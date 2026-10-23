@@ -56,7 +56,7 @@ fn work(test: &str) -> Rig {
 
 /// The tui over `rig` with `table`, opened over the name `file`.
 fn editor(rig: &Rig, table: Table, file: Option<&str>) -> Tui {
-    opened(&rig.host(), table, Clip::none(), "", file, None).unwrap()
+    opened(&rig.scripted(), table, Clip::none(), "", file, None).unwrap()
 }
 
 /// The region on `work/a` in the stub, then the key that hands it to
@@ -395,7 +395,7 @@ fn a_fipe_type_error_runs_nothing() {
         )
         .as_bytes(),
     );
-    let host = rig.host();
+    let host = rig.scripted();
     let mut tui = opened(
         &host,
         table(&Seen::default()),
@@ -506,7 +506,7 @@ fn an_exported_fault_is_printed_and_budget_is_read_for_each_run() {
     rig.file("work/budget", b"1000");
     let mut tui = buffer(&rig, &Seen::default());
     line(&mut tui, "load -l spin.fipe");
-    line(&mut tui, "cat budget > /self/cli/budget");
+    line(&mut tui, "cat budget > /self/fipe/budget");
     line(&mut tui, "spin -n 0");
     line(&mut tui, "pwd");
     let shown = frame(&mut tui).lines.join("\n");

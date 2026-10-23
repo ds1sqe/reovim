@@ -151,6 +151,7 @@ dependencies = [
  "reovim-module-text",
  "reovim-plugin-cli",
  "reovim-plugin-explorer",
+ "reovim-plugin-fipe",
  "reovim-plugin-markdown",
  "reovim-plugin-vim-host",
  "reovim-sdk",
@@ -314,7 +315,6 @@ version = "0.16.0-dev"
 name = "reovim-plugin-cli"
 version = "0.16.0-dev"
 dependencies = [
- "fipe",
  "reovim-client",
  "reovim-client-api",
  "reovim-client-region",
@@ -323,7 +323,6 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-rig",
  "reovim-sdk",
- "reovim-search-api",
  "reovim-text-api",
 ]
 
@@ -338,6 +337,21 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-rig",
  "reovim-sdk",
+ "reovim-text-api",
+]
+
+[[package]]
+name = "reovim-plugin-fipe"
+version = "0.16.0-dev"
+dependencies = [
+ "fipe",
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-tui",
+ "reovim-kernel-interface",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-search-api",
  "reovim-text-api",
 ]
 
@@ -401,6 +415,7 @@ dependencies = [
  "reovim-module-search",
  "reovim-module-sysutils",
  "reovim-module-text",
+ "reovim-plugin-fipe",
  "reovim-sdk",
  "reovim-text-api",
 ]

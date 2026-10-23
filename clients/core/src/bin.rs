@@ -29,7 +29,7 @@ reovim_sdk::declare! {
     api load ver 1 {
         0 run(args: Args) -> Rd: READ;
     }
-    record Args { local: bool, path: utf8(512) }
+    record Args { local: bool, path: utf8(512), cwd: Rd }
 }
 
 reovim_sdk::declare! {
@@ -130,20 +130,21 @@ impl Bin {
 
     fn script(&self, ctx: &dyn Calls, rd: Rd, path: &str) -> Result<Rd, Error> {
         use reovim_client_api::exec;
-        let cli = ops::lookup(ctx, SELF, "cli")
+        let cli = ops::lookup(ctx, SELF, "fipe")
             .and_then(|cli| ops::lookup(ctx, cli, "exec"))
             .map_err(|_| Error::Unsupported)?;
         if !ops::info(ctx, cli)?.apis.contains(&exec::hash()) {
             return Err(Error::Unsupported);
         }
-        ops::call(
+        let output = ops::call(
             ctx,
             cli,
             exec::hash(),
             &exec::decl().methods[0],
             reovim_sdk::encode(&String::from(path)),
         )?;
-        self.done(ctx, rd)
+        let output: Rd = reovim_sdk::decode(&output)?;
+        self.cells.open(ctx, DRIVER, rd, ops::bytes(ctx, output)?)
     }
 
     /// One run's output: a cell holding nothing, neither name printing
@@ -173,7 +174,11 @@ impl load::Api for Bin {
                 .rsplit_once('.')
                 .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("fipe"))
         {
-            return self.script(ctx, rd, &args.path);
+            cell::resolve(ctx, crate::client::ROOT, "/self/fipe/exec")
+                .map_err(|_| Error::Unsupported)?;
+            let target = cell::resolve(ctx, args.cwd, &args.path)?;
+            let path = ops::where_is(ctx, target)?;
+            return self.script(ctx, rd, &path);
         }
         let host = self.host()?;
         if args.local {

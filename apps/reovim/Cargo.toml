@@ -21,6 +21,7 @@ default = ["std"]
 std = ["reovim-host/std"]
 
 [dependencies]
+reovim-plugin-fipe = { path = "../../plugins/fipe" }
 reovim-client = { path = "../../clients/core" }
 reovim-client-api = { path = "../../clients/core/api" }
 reovim-client-region = { path = "../../clients/core/region" }

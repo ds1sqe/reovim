@@ -452,10 +452,10 @@ impl Key {
 pub use reovim_kernel_interface::part;
 
 declare! {
-    /// Execute Fipe files at this Client's `/self/cli/exec`.
+    /// Execute Fipe files at this Client's `/self/fipe/exec`.
     api exec ver 1 {
-        0 load(path: utf8(4096)) -> (): WRITE;
-        1 source(path: utf8(4096)) -> (): WRITE;
+        0 load(path: utf8(4096)) -> Rd: WRITE;
+        1 source(path: utf8(4096)) -> Rd: WRITE;
     }
 }
 

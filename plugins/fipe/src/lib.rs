@@ -1,0 +1,262 @@
+#![no_std]
+#![forbid(unsafe_code)]
+//! The Client's Fipe executor, independent of display regions.
+
+extern crate alloc;
+
+mod exec;
+mod export;
+mod value;
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{OnceCell, RefCell};
+use core::fmt::Write as _;
+
+use reovim_client_api::exec as execution;
+use reovim_kernel_interface::{
+    Booted, Calls, Driver, DriverId, Error, Flags, Hash, Module, Rd, Reply,
+    Rights, part,
+};
+use reovim_sdk::walk::ROOT;
+use reovim_sdk::{cell, encode, ops};
+
+/// The executor service, loaded by assembly at `/self/fipe`.
+///
+/// ```
+/// let service = reovim_plugin_fipe::boot();
+/// assert_eq!(service.drivers.len(), 1);
+/// ```
+#[must_use]
+pub fn boot() -> Booted {
+    let service = Rc::new(Loaded::default());
+    Booted { module: service.clone(), drivers: alloc::vec![service] }
+}
+
+#[derive(Default)]
+struct Loaded {
+    budget_rd: OnceCell<Rd>,
+    budget: RefCell<String>,
+    paths_rd: OnceCell<Rd>,
+    paths: RefCell<String>,
+    executor: RefCell<Option<exec::Executor>>,
+    exports: RefCell<BTreeMap<Rd, export::Export>>,
+    cells: cell::Cells,
+}
+
+impl Module for Loaded {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.executor.replace(Some(exec::Executor::new()?));
+        let exec = ctx.register(DriverId(0), home, Some("exec"))?;
+        ctx.report(
+            exec,
+            Flags::WRITE.union(Flags::CONTAINER),
+            &[execution::decl()],
+        )?;
+        let budget = ctx.register(DriverId(0), home, Some("budget"))?;
+        ctx.report(budget, Flags::READ.union(Flags::WRITE), &[])?;
+        self.budget_rd.set(budget).map_err(|_| Error::Invalid)?;
+        self.budget.replace("1000000".into());
+        let paths = ctx.register(DriverId(0), home, Some("paths"))?;
+        ctx.report(paths, Flags::READ, &[])?;
+        self.paths_rd.set(paths).map_err(|_| Error::Invalid)
+    }
+}
+
+impl Driver for Loaded {
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        rd: u64,
+        api: Hash,
+        method: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        if api == execution::hash() {
+            return execution::dispatch(self, ctx, Rd(rd), method, input)
+                .into();
+        }
+        self.function(ctx, Rd(rd), api, method, input).into()
+    }
+
+    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        Reply::ok(rd.0)
+    }
+
+    fn read(
+        &self,
+        ctx: &dyn Calls,
+        rd: u64,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        if self.budget_rd.get() == Some(&Rd(rd)) {
+            return Reply::ok(part(self.budget.borrow().as_bytes(), at, len));
+        }
+        if self.paths_rd.get() == Some(&Rd(rd)) {
+            return Reply::ok(part(self.paths.borrow().as_bytes(), at, len));
+        }
+        self.cells.read(ctx, Rd(rd), at, len).into()
+    }
+
+    fn write(
+        &self,
+        ctx: &dyn Calls,
+        rd: u64,
+        at: u64,
+        bytes: &[u8],
+    ) -> Reply<usize> {
+        if self.budget_rd.get() != Some(&Rd(rd)) || at != 0 {
+            return Reply::err(Error::Unsupported);
+        }
+        let Ok(text) = core::str::from_utf8(bytes) else {
+            return Reply::err(Error::Invalid);
+        };
+        if text.is_empty()
+            || !text.bytes().all(|b| b.is_ascii_digit())
+            || text.parse::<u64>().is_err()
+        {
+            return Reply::err(Error::Invalid);
+        }
+        self.budget.replace(text.into());
+        ctx.changed(Rd(rd), reovim_kernel_interface::Kind::Modify)
+            .map(|()| bytes.len())
+            .into()
+    }
+
+    fn close(&self, ctx: &dyn Calls, rd: u64) -> Reply<()> {
+        self.cells.close(ctx, Rd(rd)).into()
+    }
+}
+
+impl execution::Api for Loaded {
+    fn load(&self, ctx: &dyn Calls, rd: Rd, path: String) -> Result<Rd, Error> {
+        self.execute(ctx, rd, &path, true)
+    }
+
+    fn source(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        path: String,
+    ) -> Result<Rd, Error> {
+        self.execute(ctx, rd, &path, false)
+    }
+}
+
+impl Loaded {
+    fn execute(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        path: &str,
+        load: bool,
+    ) -> Result<Rd, Error> {
+        let cwd = ROOT;
+        let target = cell::resolve(ctx, cwd, path)?;
+        let path = ops::where_is(ctx, target)?;
+        let path = path.as_str();
+        let text = exec::read(ctx, path)?;
+        let budget =
+            self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
+        let mut executor =
+            self.executor.borrow_mut().take().ok_or(Error::Busy)?;
+        let result = if load {
+            executor.load(ctx, path, &text, budget)
+        } else {
+            executor.run(ctx, path, &text, budget)
+        };
+        let session = load.then(|| executor.session.clone());
+        self.executor.replace(Some(executor));
+        let (report, mut output) = result?;
+        let installed = if load && report.unit.is_some() {
+            self.install(ctx, path, &text, &session.ok_or(Error::Invalid)?)
+        } else {
+            Ok(())
+        };
+        if let Err(message) = installed {
+            let _ = writeln!(output, "{path}: {message}");
+        }
+        self.cells.open(ctx, DriverId(0), rd, output.into_bytes())
+    }
+
+    fn install(
+        &self,
+        ctx: &dyn Calls,
+        path: &str,
+        text: &str,
+        session: &fipe::session::Session,
+    ) -> Result<(), String> {
+        let stem = exec::stem(path).map_err(|e| format!("{e:?}"))?;
+        let exports = export::exports(session, path, stem, text)?;
+        let parent =
+            cell::resolve(ctx, ROOT, "/self").map_err(|e| format!("{e:?}"))?;
+        let root = ctx
+            .register(DriverId(0), parent, Some(stem))
+            .map_err(|e| format!("{e:?}"))?;
+        let result = self.register_functions(ctx, root, exports);
+        if result.is_err() {
+            let _ = ctx.unregister(root);
+            self.exports
+                .borrow_mut()
+                .retain(|rd, _| ops::info(ctx, *rd).is_ok());
+            return result.map_err(|e| format!("{e:?}"));
+        }
+        let path = format!("/self/{stem}");
+        let mut paths = self.paths.borrow_mut();
+        paths.push_str(&path);
+        paths.push('\n');
+        Ok(())
+    }
+
+    fn register_functions(
+        &self,
+        ctx: &dyn Calls,
+        root: Rd,
+        exports: Vec<export::Export>,
+    ) -> Result<(), Error> {
+        ctx.report(root, Flags::CONTAINER, &[])?;
+        for export in exports {
+            let name =
+                export.decl.api.rsplit('.').next().ok_or(Error::Invalid)?;
+            let rd = ctx.register(DriverId(0), root, Some(name))?;
+            ctx.report(
+                rd,
+                Flags::READ.union(Flags::CONTAINER),
+                core::slice::from_ref(&export.decl),
+            )?;
+            self.exports.borrow_mut().insert(rd, export);
+        }
+        Ok(())
+    }
+
+    fn function(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        api: Hash,
+        method: u16,
+        input: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let export = self
+            .exports
+            .borrow()
+            .get(&rd)
+            .cloned()
+            .ok_or(Error::Unsupported)?;
+        if method != 0 || api != export.decl.hash() {
+            return Err(Error::Unsupported);
+        }
+        let budget =
+            self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
+        let executor = self.executor.borrow_mut().take().ok_or(Error::Busy)?;
+        let output = executor.invoke(ctx, &export, input, budget);
+        self.executor.replace(Some(executor));
+        let output = output?;
+        let cell = self.cells.open(ctx, DriverId(0), rd, output)?;
+        Ok(encode(&cell))
+    }
+}

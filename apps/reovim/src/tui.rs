@@ -128,6 +128,8 @@ fn run(
     (dir, files): (&str, &[String]),
     serve: Serve,
 ) -> Result<u8, Fail> {
+    let fipe = reovim_plugin_fipe::boot();
+    host.load("fipe", fipe.module, fipe.drivers)?;
     let init = captured_config(&host.own())?;
     let line = line.map(|line| u64::try_from(line).unwrap_or(u64::MAX));
     // The one place a name is split: what comes off the first file is

@@ -54,7 +54,7 @@ fn filtering(input: Rd, pattern: &str) -> grep::Args {
 
 /// `load [-l] PATH`, `local` being the field `-l` sets.
 fn loading(local: bool, path: &str) -> bin::load::Args {
-    bin::load::Args { local, path: path.to_string() }
+    bin::load::Args { local, path: path.to_string(), cwd: ROOT }
 }
 
 /// `unload [-l] NAME`.

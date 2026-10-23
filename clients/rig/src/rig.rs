@@ -175,6 +175,26 @@ impl Rig {
         host
     }
 
+    /// A Client with the display-independent Fipe service loaded.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("scripted-example");
+    /// let host = rig.scripted();
+    /// assert!(reovim_sdk::cell::resolve(
+    ///     &host.own(), reovim_sdk::walk::ROOT, "/self/fipe/exec",
+    /// ).is_ok());
+    /// ```
+    ///
+    /// # Panics
+    /// When the service refuses to start.
+    #[must_use]
+    pub fn scripted(&self) -> Rc<Host> {
+        let host = self.host();
+        let fipe = reovim_plugin_fipe::boot();
+        host.load("fipe", fipe.module, fipe.drivers).unwrap();
+        host
+    }
+
     /// A Client of its own with the search Module loaded under
     /// `/self`, as the app's Client loads it: what a case over a
     /// Plugin that searches comes by. `budget` is the work one slice
