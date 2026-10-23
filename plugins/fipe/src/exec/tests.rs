@@ -367,3 +367,78 @@ fn sequential_lines_keep_values_and_withdraw_only_faulting_bindings() {
     assert!(report.unit.is_none(), "{output}");
     assert!(output.contains("unknown name"), "{output}");
 }
+
+#[test]
+fn tetromino_rules_run_in_fipe() {
+    let rig = reovim_rig::Rig::new("fipe-tetromino-rules");
+    let host = rig.host();
+    let ctx = host.own();
+    let source = include_str!("../../../tetromino/tetromino.fipe");
+    let mut executor = Executor::new().unwrap();
+    let (_, output) =
+        executor.run(&ctx, "/tetromino.fipe", source, 1_000_000).unwrap();
+    assert!(output.is_empty(), "{output}");
+    let fixtures = concat!(
+        "almost = map (i => if (i < 150 || (i >= 153 && i <= 156)) ",
+        "{ 0 } else { 1 }) (indices 160)\n",
+        "single = Game { board: almost, piece: 0, turn: 0, x: 3, ",
+        "y: 0, cleared: 0, over: False }\n",
+        "pair = map (i => if (i < 140 || i % 10 == 4 || ",
+        "i % 10 == 5) { 0 } else { 1 }) (indices 160)\n",
+        "double = Game { board: pair, piece: 1, turn: 0, x: 3, ",
+        "y: 0, cleared: 0, over: False }\n",
+        "blocked = map (i => if i == 4 { 1 } else { 0 }) ",
+        "(indices 160)\n",
+        "last = Game { board: blocked, piece: 0, turn: 0, x: 3, ",
+        "y: 0, cleared: 0, over: False }",
+    );
+    let (_, output) =
+        executor.run(&ctx, "/fixtures.fipe", fixtures, 1_000_000).unwrap();
+    assert!(output.is_empty(), "{output}");
+    for (expression, expected) in [
+        ("fits fresh", "True\n"),
+        ("rotate 3 4 (0, 1)", "(0, 1)\n"),
+        ("fits (placed fresh -1 0 0)", "False\n"),
+        ("(step (placed fresh 0 0 0) \"left\").x", "0\n"),
+        ("(step single \"drop\").cleared", "1\n"),
+        ("(step single \"drop\").board == empty", "True\n"),
+        ("(step double \"drop\").cleared", "2\n"),
+        ("(step double \"drop\").board == empty", "True\n"),
+        ("(step last \"drop\").over", "True\n"),
+        ("(step (step last \"drop\") \"left\").x", "3\n"),
+        ("(step fresh \"left\").x", "2\n"),
+        ("(step fresh \"left\").y", "1\n"),
+        ("(step fresh \"rotate\").turn", "1\n"),
+        ("(step fresh \"drop\").piece", "1\n"),
+        (
+            "row (step fresh \"drop\").board 15",
+            "[0, 0, 0, 1, 1, 1, 1, 0, 0, 0]\n",
+        ),
+        ("(encode (decode (encode fresh))) == (encode fresh)", "True\n"),
+    ] {
+        let (_, output) =
+            executor.run(&ctx, "/rules.fipe", expression, 1_000_000).unwrap();
+        assert_eq!(output, expected, "{expression}");
+    }
+}
+
+#[test]
+fn tetromino_rejects_invalid_persisted_state() {
+    let rig = reovim_rig::Rig::new("fipe-tetromino-state");
+    let host = rig.host();
+    let ctx = host.own();
+    let source = include_str!("../../../tetromino/tetromino.fipe");
+    let mut executor = Executor::new().unwrap();
+    let (_, output) =
+        executor.run(&ctx, "/tetromino.fipe", source, 1_000_000).unwrap();
+    assert!(output.is_empty(), "{output}");
+    for bad in [
+        "decode \"broken\"",
+        "decode \"0 0 3 0 0 0\"",
+        "decode (replace \"0\" \"9\" (encode fresh))",
+    ] {
+        let (_, output) =
+            executor.run(&ctx, "/state.fipe", bad, 1_000_000).unwrap();
+        assert!(output.contains("invalid tetromino.state"), "{output}");
+    }
+}

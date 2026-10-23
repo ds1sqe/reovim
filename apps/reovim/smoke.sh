@@ -7,7 +7,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 BIN="$(realpath "${1:-target/debug/reovim}")"
 DIR="$(mktemp -d /tmp/reovim-smoke.XXXXXXXX)"
-readonly BIN DIR
+GAME_SOURCE="$PWD/plugins/tetromino/tetromino.fipe"
+readonly BIN DIR GAME_SOURCE
 TMUX=(tmux -L "reovim-smoke-$$")
 # The editor's socket goes under the run's own runtime directory. The
 # Wayland socket lives under the real one, so `wl-copy` is told where
@@ -1022,6 +1023,80 @@ editing bound f
 keys bound Space q
 ended bound
 [[ "$ENDED" == 0 ]] || fail "the bound pane did not quit"
+
+# --- a Fipe game over a Buffer and a runaway bound resolver -----------
+mkdir -p "$DIR/tetromino" "$DIR/tetromino-home/reovim"
+printf 'buffer stays\n' > "$DIR/tetromino/f"
+cp "$DIR/tetromino/f" "$DIR/tetromino/original"
+cat > "$DIR/tetromino/runaway.fipe" <<'EOF'
+use client.resolver
+use client.keyboard
+pub resolve: resolver.Input -> resolver.Outcome = input => resolve input
+pub spin: Rd<()> -> resolver.Outcome = cwd => {
+    press = keyboard.Press { key: 122, when: 0, source: cwd }
+    resolve (resolver.Input { press, origin: 0, released: False })
+}
+EOF
+{
+    printf 'load -l /module/fs/root%s\n' "$GAME_SOURCE"
+    printf 'load -l /module/fs/root%s/tetromino/runaway.fipe\n' "$DIR"
+    printf 'bind g start\n'
+    printf 'bind h play left\n'
+    printf 'bind l play right\n'
+    printf 'bind k play rotate\n'
+    printf 'bind j play down\n'
+    printf 'bind <Space> play drop\n'
+    printf 'bind q play quit\n'
+    printf 'bind z spin\n'
+} > "$DIR/tetromino-home/reovim/init"
+start game "$DIR/tetromino" \
+    "XDG_CONFIG_HOME='$DIR/tetromino-home' $BIN f"
+editing game f
+game_buffer=/session/1/client/1/self/dev/buffers/0
+unchanged_game() {
+    cmp -s "$DIR/tetromino/original" \
+        <("$BIN" cli cat "$game_buffer") \
+        || fail "the Fipe game changed the Buffer"
+    cmp -s "$DIR/tetromino/original" "$DIR/tetromino/f" \
+        || fail "the Fipe game changed the file"
+}
+keys game g
+shown game TETROMINO
+shown game '^|...@@@@...|'
+unchanged_game
+keys game h
+shown game '^|..@@@@....|'
+keys game l k
+shown game '^|.....@....|'
+keys game Space
+shown game '^|.....#....|'
+# Keep a capture available on failure, including both active and locked blocks.
+"${TMUX[@]}" capture-pane -p -t game > "$DIR/tetromino/game-pane"
+unchanged_game
+keys game q
+shown game 'buffer stays'
+unchanged_game
+
+# The shell supplies cwd; the wrapper gives the looping resolver a
+# valid Input without manufacturing a resource or editing the Buffer.
+keys game z
+shown game 'runaway.fipe'
+"$BIN" cli dmesg > "$DIR/tetromino/dmesg"
+grep -q 'runaway.fipe .*budget is exhausted' "$DIR/tetromino/dmesg" \
+    || fail "the bound resolver's Fault is absent from dmesg"
+"${TMUX[@]}" capture-pane -p -t game > "$DIR/tetromino/fault-pane"
+keys game i X Escape
+shown game Xbuffer
+[[ "$("$BIN" cli cat "$game_buffer")" == 'Xbuffer stays' ]] \
+    || fail "the next editing key after the Fault was not answered"
+"${TMUX[@]}" capture-pane -p -t game > "$DIR/tetromino/recovered-pane"
+keys game u
+unchanged_game
+keys game ':wq' Enter
+ended game
+[[ "$ENDED" == 0 ]] || fail "the Fipe game pane did not quit"
+cmp -s "$DIR/tetromino/original" "$DIR/tetromino/f" \
+    || fail "writing after the Fipe game changed the file"
 
 # --- the point, and <Leader>y that shares it -------------------------
 # `point` prints where the cursor or the selection is, in the grammar
