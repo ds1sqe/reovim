@@ -141,7 +141,7 @@ readonly VALUE
 poured() {
     local target="$1" value="$2"
     printf '%s' "$value" > "$DIR/value"
-    "$BIN" cli cat "$VALUE" '>' "$target"
+    "$BIN" cli cat "$VALUE" '|' put "$target"
 }
 
 # Wait up to two seconds for `file` to hold `want`, which is how a
@@ -234,25 +234,25 @@ said="$("$BIN" cli dmesg)"
 said="$("$BIN" cli dmesg -l err)" && code=0 || code=$?
 [[ "$code" == 0 ]] || fail "dmesg -l err exits $code"
 [[ -z "$said" ]] || fail "dmesg -l err is not empty: $said"
-start follow "$DIR" "$BIN cli dmesg -w"
+start follow "$DIR" "$BIN cli dmesg_follow"
 shown follow 'connect session='
 poured /sys/log '<4>smoke-follows' >/dev/null
 shown follow 'smoke-follows'
-pkill -INT -f "^$BIN cli dmesg -w\$"
+pkill -INT -f "^$BIN cli dmesg_follow\$"
 ended follow
-[[ "$ENDED" == 0 ]] || fail "dmesg -w did not end on SIGINT"
+[[ "$ENDED" == 0 ]] || fail "dmesg_follow did not end on SIGINT"
 
 # A redirect belongs to the run and not to its first batch: a follower
-# under `>` goes on writing into the target for as long as it runs, so
+# through pour goes on writing into the target for as long as it runs, so
 # the file holds what came after the first read too.
 printf 'first\n' > "$DIR/tail"
 : > "$DIR/poured"
 tailed="/module/fs/root$DIR/tail"
-start pours "$DIR" "$BIN cli cat -f $tailed '>' /module/fs/root$DIR/poured"
+start pours "$DIR" "$BIN cli follow $tailed '|' pour /module/fs/root$DIR/poured"
 holds "$DIR/poured" first
-poured "$tailed" second >/dev/null
+"$BIN" cli -c "\"second\" | append $tailed" >/dev/null
 holds "$DIR/poured" $'first\nsecond'
-pkill -INT -f "^$BIN cli cat -f $tailed > /module/fs/root$DIR/poured\$"
+pkill -INT -f "^$BIN cli follow $tailed \| pour /module/fs/root$DIR/poured\$"
 ended pours
 [[ "$ENDED" == 0 ]] || fail "the follower did not end on SIGINT"
 
@@ -267,7 +267,7 @@ keys shell l s Enter
 shown shell 'coreutils  fs  search  sysutils  text'
 # `|` puts one run's output into the next run's input; every stage but
 # the last writes for no screen, so `grep` matches a name and no escape.
-keys shell l s " " "|" " " g r e p " " t e x t Enter
+keys shell l s " " "|" " " g r e p " " '"' t e x t '"' Enter
 shown shell '^text$'
 keys shell p w d Enter
 shown shell '^/module$'
@@ -311,11 +311,12 @@ second="$(carried)"
 [[ "$((second - first))" -lt 200 ]] \
     || fail "an idle second cost $((second - first)) messages"
 # A line that cannot run: one line on stderr, naming the Driver and the
-# target, and exit 1.
+# target, and the declared host-fault tier 2.
+fault_prefix='reovim: /self/term [line '
 said="$("$BIN" cli cat /session 2>&1 >/dev/null)" && code=0 || code=$?
-[[ "$said" == "reovim: cat /session: unsupported" ]] \
+[[ "$said" == "$fault_prefix"*']: host: coreutils.cat: Unsupported' ]] \
     || fail "a Container read says: $said"
-[[ "$code" == 1 ]] || fail "a Container read exits $code"
+[[ "$code" == 2 ]] || fail "a Container read exits $code"
 # Every cli run above made a Session of its own and took it away with
 # it; what `/session` holds is the editor's, 1, and the one the cli
 # doing the listing stands in.
@@ -331,9 +332,9 @@ listed="$(sessions 2)"
 [[ "$("$BIN" cli cat /sys/loglevel)" == info ]] \
     || fail "the level at boot is $("$BIN" cli cat /sys/loglevel)"
 said="$(poured /sys/loglevel loud 2>&1 >/dev/null)" && code=0 || code=$?
-[[ "$said" == "reovim: cat $VALUE: invalid" ]] \
+[[ "$said" == "$fault_prefix"*']: host: coreutils.put: Invalid' ]] \
     || fail "a token that is not a level says: $said"
-[[ "$code" == 1 ]] || fail "a token that is not a level exits $code"
+[[ "$code" == 2 ]] || fail "a token that is not a level exits $code"
 poured /sys/loglevel debug > /dev/null
 
 # The keys below go into the draft this Client holds and cost no call
@@ -371,7 +372,7 @@ count="$("$BIN" cli dmesg -l debug | wc -l)"
 # from outside stands on a mirrored rd of its `/self`. What counts the
 # watch is the Kernel's own table: the handle the proxy opened at the
 # Client is the Client's and is counted nowhere, so the number moves by
-# one and comes back. The pane ends with C-c, as the `dmesg -w` one
+# one and comes back. The pane ends with C-c, as the dmesg follower
 # above does.
 watched=/session/1/client/1/self/dev/buffers/0
 watchers="$("$BIN" cli cat /sys/info/watchers)"
@@ -416,27 +417,27 @@ rows_match() {
 [[ "$(captured)" == "$("${TMUX[@]}" capture-pane -p -t new)" ]] \
     || fail "the capture is not the pane: $(captured)"
 rows_match
-"$BIN" cli keys "$board" 'ihello<Esc>'
+"$BIN" cli -c "keys \"$board\" \"ihello<Esc>\""
 shown new hello
 [[ "$(captured)" == "$("${TMUX[@]}" capture-pane -p -t new)" ]] \
     || fail "the capture after keys is not the pane: $(captured)"
 # `<Space>` in the notation is a space. What `M-x` does is the bind
 # journey's, below: it must be the terminal that gives ALT and the
 # char in one read, which `keys` cannot.
-"$BIN" cli keys "$board" 'ia<Space>b<Esc>'
+"$BIN" cli -c "keys \"$board\" \"ia<Space>b<Esc>\""
 shown new 'a b'
-"$BIN" cli keys "$board" u
+"$BIN" cli -c "keys \"$board\" \"u\""
 # One `u` takes the whole insert back, an insert being one revision, so
 # the file this editor writes below is what it was.
-"$BIN" cli keys "$board" u
+"$BIN" cli -c "keys \"$board\" \"u\""
 for ((i = 0; i < 200; i++)); do
     [[ "$(captured)" == *hello* ]] || break
     sleep 0.01
 done
 [[ "$(captured)" != *hello* ]] || fail "the undo did not reach the tui"
 "$BIN" cli stat /bin/keys \
-    | grep -q '0 run({cwd: Rd, target: utf8(256), notation: utf8(1024)})' \
-    || fail "keys' run takes: $("$BIN" cli stat /bin/keys)"
+    | grep -q '1 value({surface:.*target:.*notation:' \
+    || fail "keys' value takes: $("$BIN" cli stat /bin/keys)"
 
 # --- the window resized, with no key typed ---------------------------
 # A resize is a reason to draw: nothing is typed here, and the frame
@@ -640,16 +641,16 @@ poured /sys/limit/log_ring 8 > /dev/null
     | grep -q 'limit name=log_ring was=4096 now=8 caller=' \
     || fail "the parameter write is not in the log it sized"
 said="$(poured /sys/limit/reentry x 2>&1 >/dev/null)" && code=0 || code=$?
-[[ "$said" == "reovim: cat $VALUE: invalid" ]] \
+[[ "$said" == "$fault_prefix"*']: host: coreutils.put: Invalid' ]] \
     || fail "a parameter that is no number says: $said"
-[[ "$code" == 1 ]] || fail "a refused parameter exits $code"
+[[ "$code" == 2 ]] || fail "a refused parameter exits $code"
 poured /sys/limit/log_ring 4096 > /dev/null
 
 [[ "$("$BIN" cli cat /sys/info/mem)" == live=* ]] \
     || fail "/sys/info/mem says $("$BIN" cli cat /sys/info/mem)"
 # One fact, one path: what stood loose under /sys is not there.
 "$BIN" cli cat /sys/mem > /dev/null 2>&1 && code=0 || code=$?
-[[ "$code" == 1 ]] || fail "/sys/mem answered a read and exited $code"
+[[ "$code" == 2 ]] || fail "/sys/mem answered a read and exited $code"
 # The clock runs while the server does.
 up="$("$BIN" cli cat /sys/info/uptime)"
 [[ "$("$BIN" cli cat /sys/info/uptime)" -gt "$up" ]] \
@@ -662,8 +663,7 @@ grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$' \
 said="$("$BIN" cli uptime)"
 grep -qE '^up ([0-9]+d )?[0-9]+h [0-9]+m [0-9]+s$' <<< "$said" \
     || fail "uptime says $said"
-expected_bins="call
-capture
+expected_bins="capture
 capture_follow
 cat
 date
@@ -680,8 +680,8 @@ uptime
 watch"
 [[ "$("$BIN" cli ls /bin)" == "$expected_bins" ]] \
     || fail "/bin holds $("$BIN" cli ls /bin)"
-"$BIN" cli stat /bin/uptime | grep -q '0 run({}) -> Rd READ' \
-    || fail "uptime's run takes a field: $("$BIN" cli stat /bin/uptime)"
+"$BIN" cli stat /bin/uptime | grep -q '1 value(' \
+    || fail "uptime's value is missing: $("$BIN" cli stat /bin/uptime)"
 "$BIN" cli cat /sys/core > "$DIR/core"
 [[ "$(head -1 "$DIR/core")" == limit\ * ]] \
     || fail "a core begins $(head -1 "$DIR/core")"
@@ -858,6 +858,14 @@ printf 'one\nTODO two\nthree\nTODO four\nfive\n' > "$DIR/marked/a"
 start marked "$DIR/marked" "$BIN a"
 editing marked a
 keys marked : g / T O D O / d Enter
+# The retained lines are visible before execution too; wait for deletion.
+for ((i = 0; i < 2000; i++)); do
+    if ! "${TMUX[@]}" capture-pane -p -t marked | grep -q '^TODO '
+    then
+        break
+    fi
+    sleep 0.001
+done
 shown marked '^one$'
 shown marked '^three$'
 shown marked '^five$'
@@ -868,7 +876,7 @@ fi
 keys marked u
 shown marked '^TODO two$'
 shown marked '^TODO four$'
-keys marked : h e l p Space g l o b a l Enter
+keys marked : h e l p Space '"' g l o b a l '"' Enter
 shown marked 'global \[spec\]'
 keys marked : q ! Enter
 ended marked
@@ -888,7 +896,7 @@ editing clibuf note
 keys clibuf : c l i Enter
 # The pane keeps no trailing space, so the prompt ends at the `>`.
 shown clibuf "^/module/fs/root$DIR/shell >$"
-# Tab on the empty prompt: several candidates, PATH's names among
+# Tab on the empty prompt: several candidates, declared names among
 # them, are a row above the prompt that comes back empty.
 keys clibuf Tab
 shown clibuf 'cat'
@@ -899,9 +907,9 @@ echo spaced > "$DIR/shell/my file"
 keys clibuf c a t Space '"' m y Space f i l e '"' Enter
 shown clibuf '^spaced$'
 # The one host that runs with color: what it paints on the way to its
-# own region it does not put in a file, a `>` writing for no screen.
+# own region it does not put in a file, whose Show is plain data.
 : > "$DIR/shell/f"
-keys clibuf l s " " / m o d u l e " " ">" " " f Enter
+keys clibuf l s " " / m o d u l e " " "|" " " p u t " " f Enter
 keys clibuf C-d
 editing clibuf note
 shown clibuf '^one$'
@@ -943,8 +951,8 @@ refused="$("$BIN" cli cat "$buffers/0/source" 2>&1 >/dev/null)" \
     && fail "the closed draft still answers"
 # A name the Client does not hold is not there, as the Kernel's own
 # lookup of one says, and not an op the Client cannot do.
-[[ "$refused" == *': invalid' ]] \
-    || fail "the closed draft says ${refused##*: }, not invalid"
+[[ "$refused" == *': host: coreutils.cat: Invalid' ]] \
+    || fail "the closed draft says ${refused##*: }, not Invalid"
 "$BIN" cli cat "$buffers/1/source" >/dev/null \
     || fail "the kept draft does not answer"
 keys several : c l i Enter
@@ -1021,13 +1029,14 @@ keys bound : b i n d Space '<' L e a d e r '>' q Space q u i t Enter
 vim=/session/1/client/1/self/vim
 keymap="$("$BIN" cli cat "$vim/keymap")"
 wanted=$'bind <Leader>q quit\nbind <Leader>w write'
-wanted+=$'\nbind <Leader>y point > /self/dev/clipboard\nbind <M-x> cli'
+wanted+=$'\nbind <Leader>y point | { Ok t => Ok (t | put '
+wanted+=$'/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli'
 [[ "$keymap" == "$wanted" ]] \
     || fail "the keymap holds $(tr '\n' ' ' <<< "$keymap")"
 [[ "$("$BIN" cli cat "$vim/options/leader")" == '<Space>' ]] \
     || fail "the leader is $("$BIN" cli cat "$vim/options/leader")"
 
-# `M-x` opens the cli buffer, and Tab on its empty line lists PATH's
+# `M-x` opens the cli buffer, and Tab on its empty line lists declared
 # names, which is the milestone's own acceptance.
 keys bound M-x
 shown bound "^/module/fs/root$DIR/bound >$"
@@ -1056,14 +1065,14 @@ EOF
 {
     printf 'load -l /module/fs/root%s\n' "$GAME_SOURCE"
     printf 'load -l /module/fs/root%s/tetromino/runaway.fipe\n' "$DIR"
-    printf 'bind g start\n'
-    printf 'bind h play left\n'
-    printf 'bind l play right\n'
-    printf 'bind k play rotate\n'
-    printf 'bind j play down\n'
-    printf 'bind <Space> play drop\n'
-    printf 'bind q play quit\n'
-    printf 'bind z spin\n'
+    printf 'bind g tetromino.start ()\n'
+    printf 'bind h tetromino.play "left"\n'
+    printf 'bind l tetromino.play "right"\n'
+    printf 'bind k tetromino.play "rotate"\n'
+    printf 'bind j tetromino.play "down"\n'
+    printf 'bind <Space> tetromino.play "drop"\n'
+    printf 'bind q tetromino.play "quit"\n'
+    printf 'bind z runaway.spin (resource ".")\n'
 } > "$DIR/tetromino-home/reovim/init"
 start game "$DIR/tetromino" \
     "XDG_CONFIG_HOME='$DIR/tetromino-home' $BIN f"
@@ -1093,12 +1102,12 @@ keys game q
 shown game 'buffer stays'
 unchanged_game
 
-# The shell supplies cwd; the wrapper gives the looping resolver a
-# valid Input without manufacturing a resource or editing the Buffer.
+# An explicit cwd resource gives the looping resolver a valid Input
+# without editing the Buffer.
 keys game z
-shown game 'runaway.fipe'
+shown game 'runaway:'
 "$BIN" cli dmesg > "$DIR/tetromino/dmesg"
-grep -q 'runaway.fipe .*budget is exhausted' "$DIR/tetromino/dmesg" \
+grep -q '/self/vim .*runaway:.*budget is exhausted' "$DIR/tetromino/dmesg" \
     || fail "the bound resolver's Fault is absent from dmesg"
 "${TMUX[@]}" capture-pane -p -t game > "$DIR/tetromino/fault-pane"
 keys game i X Escape
@@ -1117,8 +1126,8 @@ cmp -s "$DIR/tetromino/original" "$DIR/tetromino/f" \
 # --- the point, and <Leader>y that shares it -------------------------
 # `point` prints where the cursor or the selection is, in the grammar
 # a compiler, a grep and this editor all read. The key is a binding
-# like any other: `point > /self/dev/clipboard`, no sequence of the
-# Plugin's own. The leader here is the Space this pane's init set,
+# like any other: an error-preserving point match writes the clipboard.
+# The leader here is the Space this pane's init set,
 # and `<Leader>p` shows the same road to a file, which every machine
 # has where a clipboard tool is not always there.
 mkdir -p "$DIR/point"
@@ -1126,7 +1135,8 @@ seq -f 'line-%02g' 20 > "$DIR/point/README.md"
 mkdir -p "$DIR/point-home/reovim"
 {
     printf 'set leader=<Space>\n'
-    printf 'bind <Leader>p point > /module/fs/root%s/point/out\n' "$DIR"
+    printf 'bind <Leader>p point | { Ok t => Ok (t | put '
+    printf '/module/fs/root%s/point/out), Err e => Err e }\n' "$DIR"
 } > "$DIR/point-home/reovim/init"
 : > "$DIR/point/out"
 start point "$DIR/point" "XDG_CONFIG_HOME='$DIR/point-home' $BIN README.md"
@@ -1242,9 +1252,9 @@ ended md
 [[ "$ENDED" == 0 ]] || fail "the markdown pane did not quit"
 cmp -s "$DIR/md/README.md" "$DIR/md/was" || fail ":w moved the bytes"
 
-# --- the : line runs a Driver under /bin too -------------------------
-# A first token no name under `/self/vim/bin` begins is the shell's
-# line, run over the tree from the directory the file is in: `:ls`
+# --- the : line uses the declared line service -----------------------
+# Non-Vim heads run through exec.line at /self/vim, from the directory
+# the file is in: `:ls`
 # lists that directory and `:pwd` says where it stands, the first line
 # of what it printed in the status row.
 mkdir -p "$DIR/words"
@@ -1255,26 +1265,26 @@ editing words note
 echo spaced > "$DIR/words/my file"
 keys words : c a t Space '"' m y Space f i l e '"' Enter
 shown words 'spaced'
-[[ "$("$BIN" cli cat "\"/module/fs/root$DIR/words/my file\"")" == spaced ]] \
+[[ "$("$BIN" cli cat "/module/fs/root$DIR/words/my file")" == spaced ]] \
     || fail "process cli did not read a quoted path"
 keys words : l s Enter
 shown words "note  1:1  r1   alpha"
 keys words : p w d Enter
 shown words "note  1:1  r1   /module/fs/root$DIR/words"
 : > "$DIR/words/f"
-keys words : l s " " / m o d u l e " " ">" " " f Enter
+keys words : l s " " / m o d u l e " " "|" " " p u t " " f Enter
 shown words "note  1:1  r1 *$"
 # The process cli's turn at the same line, while this editor holds the
 # socket it reaches.
 : > "$DIR/f"
-"$BIN" cli ls /module '>' "/module/fs/root$DIR/f"
+"$BIN" cli ls /module '|' put "/module/fs/root$DIR/f"
 keys words : q Enter
 ended words
 [[ "$ENDED" == 0 ]] || fail ":q after a shell line did not quit"
 
 # --- one line, three hosts, one file --------------------------------
-# `ls /module > f` from `reovim cli`, from the cli buffer and from
-# Vim's `:` line: a redirect runs every stage of its line for no screen
+# `ls /module | put f` from `reovim cli`, from the cli buffer and from
+# Vim's `:` line: evaluation Show renders plain data for no screen
 # at all, so neither the buffer's color nor anyone's width reaches the
 # target, where 01.8 left the escapes in.
 for host in "$DIR/f" "$DIR/shell/f" "$DIR/words/f"; do
@@ -1283,7 +1293,7 @@ for host in "$DIR/f" "$DIR/shell/f" "$DIR/words/f"; do
 done
 
 # --- Tab on the : line: the name expanded, its usage line, the menu --
-# A token only one name under PATH begins is expanded to that name and
+# A token only one declared name begins is expanded to that name and
 # the usage line its declaration gives stands in the status row. `:w`
 # is five names — Vim's own `write`, `wq`, `wall` and `wqall`, then
 # `watch` under `/bin` — so it is the wildmenu instead, `write` current

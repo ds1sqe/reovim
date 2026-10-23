@@ -1,7 +1,7 @@
 ##! A falling-block game over the current Buffer; it edits no bytes.
 ##! Load with `load -l plugins/tetromino/tetromino.fipe`, then bind
-##! h/l/k/j/<Space>/q to `play left/right/rotate/down/drop/quit`.
-##! Run `start` to begin. Every move is also one gravity step.
+##! h/l/k/j/<Space>/q to `tetromino.play` with a quoted action string.
+##! Run `tetromino.start ()` to begin. Every move is also one gravity step.
 ##! State lives in `/self/env`'s `tetromino.state` because a loaded
 ##! function runs in its own Machine. Start replaces only that value.
 use sdk.env
@@ -149,11 +149,11 @@ show_game: Game -> () = g => {
     window.paint (window.at "/self/dev/windows/0") (image g)
 }
 
-## Start a new game, leaving the Buffer untouched: `start`.
+## Start a new game, leaving the Buffer untouched: `tetromino.start ()`.
 pub start: () -> () = unit => show_game fresh
 
 ## Advance by left, right, rotate, down or drop; quit restores the view.
-## - action: the move, for example `play left`
+## - action: the move, for example `tetromino.play "left"`
 pub play: String -> () = action => {
     if action == "quit" { window.clear (window.at "/self/dev/windows/0") }
     else if (action == "left" || action == "right" ||

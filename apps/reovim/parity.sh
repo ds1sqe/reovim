@@ -93,10 +93,23 @@ ends_in_search() {
     return 1
 }
 
-# The pane's cursor as `row col`, once it has settled.
+# A typed line may finish after the input write. Await the recorded cursor
+# and confirm it remains there; a mismatch still reports the actual value.
 cursor() {
+    local wanted="$1" actual="" i
     sleep 0.05
-    "${TMUX[@]}" display -p -t "$SESSION" '#{cursor_y} #{cursor_x}'
+    for ((i = 0; i < 400; i++)); do
+        actual="$("${TMUX[@]}" display -p -t "$SESSION" \
+            '#{cursor_y} #{cursor_x}')"
+        if [[ "$actual" == "$wanted" ]]; then
+            sleep 0.05
+            actual="$("${TMUX[@]}" display -p -t "$SESSION" \
+                '#{cursor_y} #{cursor_x}')"
+            [[ "$actual" == "$wanted" ]] && break
+        fi
+        sleep 0.005
+    done
+    printf '%s\n' "$actual"
 }
 
 run_case() {
@@ -135,8 +148,10 @@ run_case() {
         send "$token"
     done < <(tokens "$keys")
     [[ -z "$run" ]] || "${TMUX[@]}" send-keys -t "$SESSION" -l "$run"
-    local at
-    at="$(cursor)"
+    local at line vcol expect
+    IFS=: read -r line _ vcol <"$case/state"
+    expect="$((line - 1)) $((vcol - 1))"
+    at="$(cursor "$expect")"
     # The count the row shows, read before the quit takes it: nvim's
     # own `searchcount()`, recorded beside the case.
     local count="" row=""
@@ -151,10 +166,8 @@ run_case() {
         sleep 0.005
     done
     [[ -f "$work/exit" ]] || { echo "$name: did not exit"; return 1; }
-    local code line vcol expect
+    local code
     code="$(cat "$work/exit")"
-    IFS=: read -r line _ vcol <"$case/state"
-    expect="$((line - 1)) $((vcol - 1))"
     local bad=""
     cmp -s "$work/file" "$case/out" || bad+=" file"
     for extra in "$case"/in.*; do
