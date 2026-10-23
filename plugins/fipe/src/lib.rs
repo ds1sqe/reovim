@@ -6,7 +6,9 @@ extern crate alloc;
 
 mod exec;
 mod export;
+mod scope;
 mod value;
+mod write;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -39,23 +41,25 @@ pub fn boot() -> Booted {
 #[derive(Default)]
 struct Loaded {
     budget_rd: OnceCell<Rd>,
+    scope: scope::Scope,
     budget: RefCell<String>,
     paths_rd: OnceCell<Rd>,
     paths: RefCell<String>,
-    executor: RefCell<Option<exec::Executor>>,
+    executors: RefCell<BTreeMap<String, Option<exec::Executor>>>,
     exports: RefCell<BTreeMap<Rd, export::Export>>,
     cells: cell::Cells,
 }
 
 impl Module for Loaded {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
-        self.executor.replace(Some(exec::Executor::new()?));
         let exec = ctx.register(DriverId(0), home, Some("exec"))?;
         ctx.report(
             exec,
             Flags::WRITE.union(Flags::CONTAINER),
             &[execution::decl()],
         )?;
+        let scope = ctx.register(DriverId(0), home, Some("scope"))?;
+        ctx.report(scope, Flags::READ, &[reovim_sdk::env::env::decl()])?;
         let budget = ctx.register(DriverId(0), home, Some("budget"))?;
         ctx.report(budget, Flags::READ.union(Flags::WRITE), &[])?;
         self.budget_rd.set(budget).map_err(|_| Error::Invalid)?;
@@ -75,6 +79,16 @@ impl Driver for Loaded {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        if api == reovim_sdk::env::env::hash() {
+            return reovim_sdk::env::env::dispatch(
+                self,
+                ctx,
+                Rd(rd),
+                method,
+                input,
+            )
+            .into();
+        }
         if api == execution::hash() {
             return execution::dispatch(self, ctx, Rd(rd), method, input)
                 .into();
@@ -132,7 +146,45 @@ impl Driver for Loaded {
     }
 }
 
+impl reovim_sdk::env::env::Api for Loaded {
+    fn get(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        key: String,
+    ) -> Result<reovim_sdk::env::Entry, Error> {
+        let value = self.scope.get(&key);
+        Ok(reovim_sdk::env::Entry {
+            set: value.is_some(),
+            value: value.unwrap_or_default(),
+        })
+    }
+
+    fn set(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: reovim_sdk::env::Set,
+    ) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+}
+
 impl execution::Api for Loaded {
+    fn line(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        input: execution::Line,
+    ) -> Result<Rd, Error> {
+        let budget =
+            self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
+        let mut executor = self.take_executor(&input.surface)?;
+        let result = executor.line(ctx, &input.surface, &input.text, budget);
+        self.executors.borrow_mut().insert(input.surface, Some(executor));
+        self.cells.open(ctx, DriverId(0), rd, encode(&result?))
+    }
+
     fn load(&self, ctx: &dyn Calls, rd: Rd, path: String) -> Result<Rd, Error> {
         self.execute(ctx, rd, &path, true)
     }
@@ -148,6 +200,16 @@ impl execution::Api for Loaded {
 }
 
 impl Loaded {
+    fn take_executor(&self, surface: &str) -> Result<exec::Executor, Error> {
+        let mut executors = self.executors.borrow_mut();
+        if !executors.contains_key(surface) {
+            let mut executor = exec::Executor::new()?;
+            executor.scope = self.scope.clone();
+            executors.insert(surface.into(), Some(executor));
+        }
+        executors.get_mut(surface).and_then(Option::take).ok_or(Error::Busy)
+    }
+
     fn execute(
         &self,
         ctx: &dyn Calls,
@@ -162,15 +224,14 @@ impl Loaded {
         let text = exec::read(ctx, path)?;
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
-        let mut executor =
-            self.executor.borrow_mut().take().ok_or(Error::Busy)?;
+        let mut executor = self.take_executor("cli")?;
         let result = if load {
             executor.load(ctx, path, &text, budget)
         } else {
             executor.run(ctx, path, &text, budget)
         };
         let session = load.then(|| executor.session.clone());
-        self.executor.replace(Some(executor));
+        self.executors.borrow_mut().insert("cli".into(), Some(executor));
         let (report, mut output) = result?;
         let installed = if load && report.unit.is_some() {
             self.install(ctx, path, &text, &session.ok_or(Error::Invalid)?)
@@ -252,9 +313,9 @@ impl Loaded {
         }
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
-        let executor = self.executor.borrow_mut().take().ok_or(Error::Busy)?;
+        let executor = self.take_executor("cli")?;
         let output = executor.invoke(ctx, &export, input, budget, method == 1);
-        self.executor.replace(Some(executor));
+        self.executors.borrow_mut().insert("cli".into(), Some(executor));
         let output = output?;
         if method == 1 {
             return Ok(output);

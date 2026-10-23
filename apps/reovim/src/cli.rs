@@ -8,10 +8,12 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use reovim_client::{Calls, Fault, Host};
-use reovim_client_api::Key;
+use reovim_client_api::{Key, exec};
 use reovim_client_sh::{Act, Line, Miss, Open, Ran, Shell, complete};
 use reovim_host::term;
+use reovim_kernel_interface::Rights;
 use reovim_sdk::ops;
+use reovim_sdk::{cell, decode, walk::ROOT};
 
 use crate::Fail;
 use crate::remote::Remote;
@@ -28,7 +30,17 @@ const TICK: u64 = 50;
 /// Run `line`, or an interactive session when it is empty.
 pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
     let host = linked(socket)?;
+    let service = reovim_plugin_fipe::boot();
+    host.load("fipe", service.module, service.drivers)?;
     let ctx = host.own();
+    if let [flag, text] = line
+        && flag == "-c"
+    {
+        return typed(&ctx, text).map_err(|fail| match fail {
+            fail @ Fail::Typed(..) => fail,
+            fail => Fail::Typed(2, fail.to_string()),
+        });
+    }
     if !line.is_empty() {
         // One line has no session to stand in: it runs at the root.
         let mut shell = Shell::default();
@@ -40,6 +52,25 @@ pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
     } else {
         piped(&ctx, &host, color)
     }
+}
+
+/// Run the service's typed line and preserve its declared exit tier.
+fn typed(ctx: &dyn Calls, text: &str) -> Result<(), Fail> {
+    let rd = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
+    let h = ctx.open(rd, Rights::WRITE)?;
+    let mut caller = ctx;
+    let output = exec::Call(&mut caller, h)
+        .line(exec::Line { surface: "reovim cli".into(), text: text.into() });
+    let closed = ops::close(ctx, h);
+    let output = output?;
+    closed?;
+    let result: exec::LineResult = decode(&ops::bytes(ctx, output)?)?;
+    write(result.value.as_bytes())?;
+    if result.tier == 0 {
+        return Ok(());
+    }
+    let message = format!("{}{}", result.diagnostics, result.fault);
+    Err(Fail::Typed(result.tier, message.trim_end().into()))
 }
 
 /// Every op a remote asked of this Client's tree, run and answered.

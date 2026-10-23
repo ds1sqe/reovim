@@ -10,8 +10,9 @@ use fipe::embed::{Outcome, Reply, Request};
 use fipe::ir::Tables;
 use fipe::session::{Diagnostic, Report, Session};
 use fipe::token::Source;
-use fipe::value::Value;
+use fipe::value::{Prelude, Value};
 use fipe::vm::Machine;
+use reovim_client_api::exec::LineResult;
 use reovim_kernel_interface::{Calls, Decl, Error, Op, Out, Ty};
 use reovim_sdk::dynamic::{self, Value as Wire};
 use reovim_sdk::walk::ROOT;
@@ -27,6 +28,7 @@ struct Api {
 
 pub struct Executor {
     pub session: Session,
+    pub scope: crate::scope::Scope,
     apis: Vec<Api>,
     machine: Machine,
     run: Cell<u32>,
@@ -47,6 +49,7 @@ impl Executor {
         }
         Ok(Self {
             session: Session::new(declarations),
+            scope: crate::scope::Scope::default(),
             apis,
             machine: Machine::new(None),
             run: Cell::new(0),
@@ -106,12 +109,49 @@ impl Executor {
         provided: Option<(&str, &str)>,
         budget: u64,
     ) -> Result<(Report, String), Error> {
+        let (report, result) =
+            self.execute_line(ctx, path, text, provided, budget)?;
+        let mut output = result.diagnostics;
+        output.push_str(&result.value);
+        if !result.fault.is_empty() {
+            output.push_str(&result.fault);
+            output.push('\n');
+        }
+        Ok((report, output))
+    }
+
+    pub fn line(
+        &mut self,
+        ctx: &dyn Calls,
+        surface: &str,
+        text: &str,
+        budget: u64,
+    ) -> Result<LineResult, Error> {
+        self.execute_line(ctx, surface, text, None, budget)
+            .map(|(_, result)| result)
+    }
+
+    fn execute_line(
+        &mut self,
+        ctx: &dyn Calls,
+        path: &str,
+        text: &str,
+        provided: Option<(&str, &str)>,
+        budget: u64,
+    ) -> Result<(Report, LineResult), Error> {
         let mut report = self.check(ctx, path, text, provided);
         let mut output = String::new();
         for diagnostic in &report.diagnostics {
             output.push_str(&diagnostic_line(ctx, path, text, diagnostic));
         }
-        let Some(unit) = &report.unit else { return Ok((report, output)) };
+        let mut line = LineResult {
+            value: String::new(),
+            diagnostics: output,
+            fault: String::new(),
+            tier: 2,
+        };
+        let Some(unit) = &report.unit else { return Ok((report, line)) };
+        line.tier = 0;
         let program = fipe::compile::compile(unit);
         let run = self.next_run()?;
         let mut machine =
@@ -125,9 +165,15 @@ impl Executor {
         for (_, value) in
             machine.lines().iter().filter(|(_, value)| *value != Value::Unit)
         {
-            output.push_str(&fipe::value::structural::show(value, &tables));
-            output.push('\n');
+            line.value.push_str(&fipe::value::structural::show(value, &tables));
+            line.value.push('\n');
         }
+        let result_type = Prelude::new(&tables).result;
+        line.tier = u8::from(machine.lines().iter().any(|(_, value)| {
+            matches!(value, Value::Record(record)
+                if Some(record.meaning) == result_type
+                    && record.constructor == 1)
+        }));
         let fault_message =
             result.as_ref().err().map(|fault| fault_line(path, fault, &tables));
         drop(tables);
@@ -139,13 +185,13 @@ impl Executor {
         }
         self.machine = machine;
         if let Some(message) = fault_message {
-            output.push_str(&message);
-            output.push('\n');
+            line.fault.clone_from(&message);
+            line.tier = 2;
             let log = cell::resolve(ctx, ROOT, "/sys/log")?;
             ops::put(ctx, log, format!("fipe: {message}").into_bytes())?;
             report.unit = None;
         }
-        Ok((report, output))
+        Ok((report, line))
     }
 
     pub fn invoke(
@@ -235,9 +281,21 @@ impl Executor {
         request: Request,
         resources: &mut Resources<'_>,
     ) -> Reply {
-        let Request::Call { declaration, arguments, .. } = request else {
+        let Request::Call { declaration, arguments, environment } = request
+        else {
             return Reply::File(None);
         };
+        let pairs = environment
+            .into_iter()
+            .map(|(key, value)| {
+                let value = match value {
+                    Value::Text(text) => text.as_ref().clone(),
+                    value => fipe::value::structural::show(&value, tables),
+                };
+                (tables.keys[key].clone(), value)
+            })
+            .collect();
+        let _scope = self.scope.enter(pairs);
         let declared = &tables.declarations[declaration];
         let namespace = &tables.namespaces[declared.namespace];
         let result = self.call(
@@ -260,6 +318,11 @@ impl Executor {
         args: &[Value],
         resources: &mut Resources<'_>,
     ) -> Result<Value, CallError> {
+        if namespace == "commands" && matches!(name, "put" | "append") {
+            return crate::write::write(resources.ctx, name, args)
+                .map(|()| Value::Unit)
+                .map_err(Into::into);
+        }
         let api = self
             .apis
             .iter()

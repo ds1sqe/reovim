@@ -43,6 +43,7 @@ pub enum Level {
 
 /// Read `key` at `from`, then each parent through the root.
 ///
+/// The running script's `with` is the nearest level.
 /// Missing `env` children and children without this api are skipped.
 /// An explicitly set empty string shadows every outer value.
 ///
@@ -57,6 +58,9 @@ pub fn get(
     from: Rd,
     key: &str,
 ) -> Result<Option<String>, Error> {
+    if let Some(value) = scoped(ctx, key)? {
+        return Ok(Some(value));
+    }
     let mut at = from;
     loop {
         if let Some(value) = value(ctx, at, key)? {
@@ -138,4 +142,22 @@ fn directory(ctx: &dyn Calls, path: &str) -> Result<Rd, Error> {
         Err(Error::Invalid | Error::Unsupported) => Err(Error::Unsupported),
         found => found,
     }
+}
+
+/// The Fipe service is optional; a provider failure is not a missing scope.
+fn scoped(ctx: &dyn Calls, key: &str) -> Result<Option<String>, Error> {
+    let rd = match cell::resolve(ctx, ROOT, "/self/fipe/scope") {
+        Ok(rd) => rd,
+        Err(Error::Invalid | Error::Unsupported) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let out = ops::call(
+        ctx,
+        rd,
+        env::hash(),
+        &env::decl().methods[0],
+        encode(&String::from(key)),
+    )?;
+    let entry: Entry = decode(&out)?;
+    Ok(entry.set.then_some(entry.value))
 }

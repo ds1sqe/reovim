@@ -34,6 +34,8 @@ pub enum Fail {
     Client(Fault),
     /// One typed line, as the shell says it.
     Cli(Miss),
+    /// A typed line result and its declared exit tier.
+    Typed(u8, String),
     /// A file the editor has no room for, as the name was given. The
     /// Buffers hold a bounded number of bytes in all, and one file
     /// past that opens in no editor.
@@ -51,6 +53,7 @@ impl fmt::Display for Fail {
             Self::Host(error) => write!(f, "host: {error:?}"),
             Self::Client(fault) => write!(f, "{fault}"),
             Self::Cli(miss) => write!(f, "{miss}"),
+            Self::Typed(_, message) => write!(f, "{message}"),
             Self::Big(name) => write!(f, "{name}: more than the editor holds"),
             Self::Sys(name, value, error) => {
                 write!(f, "--sys {name}={value}: {}", Fault::Kernel(*error))
@@ -97,7 +100,8 @@ while another editor holds it;
 --sys NAME=VALUE writes /sys/NAME before the first module loads, and
 may be given more than once (--sys loglevel=debug --sys
 limit/log_ring=65536);
-the cli runs one typed LINE and exits, or reads lines until the end of
+the cli takes -c LINE for a typed Fipe line and its exit tier;
+otherwise it runs one LINE and exits, or reads lines until the end of
 the input; help typed at it lists every name PATH holds;
 view draws DISPLAY (a display's own directory, `.../display/0`) at
 this terminal's own size until q or Ctrl-C, drawing again on a change
@@ -270,8 +274,13 @@ fn main() -> ExitCode {
             // `eprintln!` panics on a failed write; a terminal that
             // hung up (`Fail::Signal`) takes stderr down with it, so
             // the write's own result is dropped instead.
-            let _ = writeln!(std::io::stderr(), "reovim: {fail}");
-            ExitCode::FAILURE
+            if !matches!(&fail, Fail::Typed(1, message) if message.is_empty()) {
+                let _ = writeln!(std::io::stderr(), "reovim: {fail}");
+            }
+            match fail {
+                Fail::Typed(tier, _) => ExitCode::from(tier),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }

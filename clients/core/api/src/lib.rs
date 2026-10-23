@@ -461,12 +461,25 @@ impl Key {
 pub use reovim_kernel_interface::part;
 
 declare! {
-    /// Execute Fipe files at this Client's `/self/fipe/exec`.
-    /// Each call returns its own output cell, containing diagnostics
-    /// and line values; reading and closing it retires that output.
+    /// Execute Fipe at this Client's `/self/fipe/exec`.
+    /// Each call returns its own output cell; closing retires it.
+    /// `load` and `source` contain text and share the `cli` surface.
+    /// `line` contains an encoded `LineResult`: shown values with
+    /// newlines, diagnostics, and a Fault's display text (empty when
+    /// absent). Tier is 0 for success, 1 for a shown Result.Err, and
+    /// 2 for a refused line or Fault. Surface names isolate bindings;
+    /// they do not grant authority beyond the caller's host grants.
     api exec ver 1 {
         0 load(path: utf8(4096)) -> Rd: WRITE;
         1 source(path: utf8(4096)) -> Rd: WRITE;
+        2 line(input: Line) -> Rd: WRITE;
+    }
+    record Line { surface: utf8(256), text: utf8(1_048_576) }
+    record LineResult {
+        value: utf8(1_048_576),
+        diagnostics: utf8(1_048_576),
+        fault: utf8(65_536),
+        tier: u8
     }
 }
 

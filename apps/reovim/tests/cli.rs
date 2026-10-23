@@ -257,3 +257,46 @@ fn a_cli_run_takes_its_session_with_it() {
     assert!(seen.contains(" Create "), "no Create: {seen}");
     assert!(seen.contains(" Delete "), "no Delete: {seen}");
 }
+
+#[test]
+fn typed_lines_print_values_and_preserve_error_and_fault_tiers() {
+    let server = Server::start("typed");
+    let typed = |text: &str| {
+        Command::new(env!("CARGO_BIN_EXE_reovim"))
+            .args(["cli", "--socket", &server.socket, "-c", text])
+            .output()
+            .unwrap()
+    };
+    let value = typed("40 + 2");
+    assert_eq!(value.status.code(), Some(0));
+    assert_eq!(value.stdout, b"42\n");
+    assert_eq!(value.stderr, b"");
+    let error = typed("bad: Result<I64, String> = Err \"failed\"\nbad");
+    assert_eq!(error.status.code(), Some(1));
+    assert_eq!(error.stdout, b"Err \"failed\"\n");
+    assert_eq!(error.stderr, b"");
+    let fault = typed("use text.open\ntext.open.at /missing");
+    assert_eq!(fault.status.code(), Some(2));
+    assert_eq!(fault.stdout, b"");
+    assert!(
+        String::from_utf8(fault.stderr)
+            .unwrap()
+            .starts_with("reovim: reovim cli [")
+    );
+    let refused = typed("bad: I64 = True");
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(
+        String::from_utf8(refused.stderr)
+            .unwrap()
+            .contains("reovim: reovim cli:1:")
+    );
+    let write = typed("\"hello\" | put /module/fs/root/typed");
+    assert_eq!(write.status.code(), Some(0), "{:?}", write.stderr);
+    assert_eq!(server.disk("typed"), b"hello");
+    let show = typed(concat!(
+        "type Info: Show { name: String }\n",
+        "Info { name: \"record\" } | put /module/fs/root/record"
+    ));
+    assert_eq!(show.status.code(), Some(0), "{:?}", show.stderr);
+    assert_eq!(server.disk("record"), b"Info \"record\"");
+}
