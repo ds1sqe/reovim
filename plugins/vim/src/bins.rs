@@ -11,6 +11,10 @@
 //! declares one resolves it at the run through the engine's one
 //! resolver, [`crate::Vim::lines_of`].
 //!
+//! Each node also reports `value(Request { surface, args: Input })`.
+//! That typed route reads range and bang from the surface environment;
+//! its result preserves Vim's messages as `Ok` or `Err` values.
+//!
 //! What a run of one does is the host's: it holds the `Api` impls,
 //! each answering the one effect the arm `ex` used to have.
 
@@ -186,6 +190,63 @@ pub fn declared() -> [(&'static str, Decl); 26] {
         ("goto", located::decl()),
         ("search", sought::decl()),
     ]
+    .map(|(name, decl)| (name, command_decl(name, decl)))
+}
+
+fn command_decl(name: &str, mut decl: Decl) -> Decl {
+    use reovim_kernel_interface::{Field, Method, Rights, Ty};
+    let Ty::Record(_, fields) = &decl.methods[0].input else {
+        unreachable!("a Vim bin takes an Args record")
+    };
+    let args = fields
+        .iter()
+        .filter(|field| !matches!(field.name.as_str(), "address" | "bang"))
+        .cloned()
+        .map(|mut field| {
+            if let Ty::Rest(max) = field.ty {
+                field.ty = Ty::Utf8(max);
+            }
+            field
+        })
+        .collect();
+    let field = |name: &str, ty| Field { name: name.into(), ty };
+    let output = if matches!(
+        name,
+        "write"
+            | "substitute"
+            | "set"
+            | "edit"
+            | "explore"
+            | "global"
+            | "vglobal"
+            | "buffer"
+            | "buffers"
+            | "bnext"
+            | "bprevious"
+            | "point"
+    ) {
+        Ty::Utf8(65536)
+    } else {
+        Ty::Unit
+    };
+    decl.methods.push(Method {
+        number: 1,
+        name: "value".into(),
+        input_name: Some("request".into()),
+        input: Ty::Record(
+            "Request".into(),
+            alloc::vec![
+                field("surface", Ty::Utf8(256)),
+                field("args", Ty::Record("Input".into(), args)),
+            ],
+        ),
+        output: Ty::Choice(
+            "Result".into(),
+            alloc::vec![field("Ok", output), field("Err", Ty::Utf8(65536)),],
+        ),
+        right: Rights::READ,
+    });
+    decl
 }
 
 /// The shortest legal abbreviation of a name, and the name itself:

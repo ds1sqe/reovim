@@ -80,6 +80,7 @@ extern crate alloc;
 mod resolve;
 
 mod bins;
+mod commands;
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
@@ -715,6 +716,9 @@ impl Driver for Editor {
                 input,
             )
             .into();
+        }
+        if number == 1 {
+            return commands::dispatch(self, ctx, Rd(h), input).into();
         }
         bins::dispatch(self, ctx, Rd(h), number, input).into()
     }
@@ -2632,7 +2636,9 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let bin = read(home, "bin", held)?;
     let full = declared();
     for (name, decl) in &full {
-        node(bin, name, held, core::slice::from_ref(decl))?;
+        let mut legacy = decl.clone();
+        legacy.methods.retain(|method| method.number == 0);
+        node(bin, name, held, &[legacy, decl.clone()])?;
     }
     // Every abbreviation nvim takes, the same declaration as the full
     // name it stands for: the shell's PATH lookup is exact, so each
@@ -2642,7 +2648,9 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
             .iter()
             .find(|(name, _)| *name == canon)
             .expect("an abbreviation stands for a name `declared` also has");
-        node(bin, short, held, core::slice::from_ref(decl))?;
+        let mut legacy = decl.clone();
+        legacy.methods.retain(|method| method.number == 0);
+        node(bin, short, held, &[legacy, decl.clone()])?;
     }
     let resolve = read(home, "resolve", held)?;
     let insert = read(resolve, "insert.fipe", one)?;

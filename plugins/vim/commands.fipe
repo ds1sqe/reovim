@@ -1,0 +1,52 @@
+## Write the current draft or the selected range.
+pub write: (path: String = "") -> Result<String, String>
+## Write the current draft and quit.
+pub wq: Result<(), String>
+## Quit the current editor.
+pub quit: Result<(), String>
+## Write the current draft if needed and quit.
+pub xit: Result<(), String>
+## Quit with failure status.
+pub cquit: Result<(), String>
+## Replace matches in the current line or selected range.
+pub substitute: (spec: String = "") -> Result<String, String>
+## Read or change Vim options.
+pub set: (options: String = "") -> Result<String, String>
+## Stop highlighting the last search.
+pub nohlsearch: Result<(), String>
+## Open a file in the current editor.
+pub edit: (path: String = "") -> Result<String, String>
+## Explore a directory.
+pub explore: (path: String = "") -> Result<String, String>
+## Open the command buffer.
+pub cli: Result<(), String>
+## Run a command on matching lines.
+pub global: (spec: String = "") -> Result<String, String>
+## Run a command on nonmatching lines.
+pub vglobal: (spec: String = "") -> Result<String, String>
+## Delete the current line or selected range into a register.
+pub delete: (register: String = "") -> Result<(), String>
+## Select a buffer by its name or path.
+pub buffer: (name: String = "") -> Result<String, String>
+## List the open buffers.
+pub buffers: Result<String, String>
+## Select the next buffer.
+pub bnext: Result<String, String>
+## Select the previous buffer.
+pub bprevious: Result<String, String>
+## Close a buffer by its name or path.
+pub bdelete: (name: String = "") -> Result<(), String>
+## Quit all editors.
+pub qall: Result<(), String>
+## Write every modified buffer.
+pub wall: Result<(), String>
+## Write every modified buffer and quit all editors.
+pub wqall: Result<(), String>
+## Bind keys to a command line, or remove a binding with an empty line.
+pub bind: (keys: String = "") -> (line: String = "") -> Result<(), String>
+## Print the current point or selected range as a locator.
+pub point: (col: Bool = False) -> (relative: Bool = False) -> Result<String, String>
+## Move to a locator.
+pub goto: (locator: String = "") -> Result<(), String>
+## Find a pattern, or open the search prompt with no pattern.
+pub search: (backward: Bool = False) -> (pattern: String = "") -> Result<(), String>
