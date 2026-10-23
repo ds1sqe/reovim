@@ -3,6 +3,7 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use fipe::decl::Declarations;
 use fipe::embed::{Outcome, Reply, Request};
@@ -16,7 +17,7 @@ use reovim_sdk::dynamic::{self, Value as Wire};
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, ops};
 
-use crate::value::{Mapping, Resources};
+use crate::value::{CallError, Mapping, Resources};
 
 struct Api {
     pub home: &'static str,
@@ -27,6 +28,8 @@ struct Api {
 pub struct Executor {
     pub session: Session,
     apis: Vec<Api>,
+    machine: Machine,
+    run: Cell<u32>,
 }
 
 impl Executor {
@@ -42,7 +45,12 @@ impl Executor {
                 .module(&name, &api.text)
                 .map_err(|_| Error::Invalid)?;
         }
-        Ok(Self { session: Session::new(declarations), apis })
+        Ok(Self {
+            session: Session::new(declarations),
+            apis,
+            machine: Machine::new(None),
+            run: Cell::new(0),
+        })
     }
 
     fn check(
@@ -105,8 +113,11 @@ impl Executor {
         }
         let Some(unit) = &report.unit else { return Ok((report, output)) };
         let program = fipe::compile::compile(unit);
-        let mut machine = Machine::new(Some(budget));
-        let mut resources = Resources::new(ctx);
+        let run = self.next_run()?;
+        let mut machine =
+            core::mem::replace(&mut self.machine, Machine::new(None));
+        machine.set_budget(Some(budget));
+        let mut resources = Resources::new(ctx, run);
         let outcome = machine.run(&program);
         let result =
             self.drive(&program, &mut machine, &mut resources, outcome);
@@ -120,8 +131,14 @@ impl Executor {
         let fault_message =
             result.as_ref().err().map(|fault| fault_line(path, fault, &tables));
         drop(tables);
+        if fault_message.is_some()
+            && let Some(withdrawn) =
+                report.accepted.and_then(|line| self.session.withdraw(line))
+        {
+            machine.withdraw(&withdrawn);
+        }
+        self.machine = machine;
         if let Some(message) = fault_message {
-            report.accepted.and_then(|line| self.session.withdraw(line));
             output.push_str(&message);
             output.push('\n');
             let log = cell::resolve(ctx, ROOT, "/sys/log")?;
@@ -145,7 +162,7 @@ impl Executor {
             return Err(Error::Invalid);
         };
         let Ty::Record(_, fields) = input else { return Err(Error::Invalid) };
-        let mut resources = Resources::new(ctx);
+        let mut resources = Resources::new(ctx, self.next_run()?);
         let args = {
             let tables = program.tables.borrow();
             let mut mapping = Mapping {
@@ -188,6 +205,12 @@ impl Executor {
         if typed { Ok(bytes) } else { dynamic::show(&export.result, &bytes) }
     }
 
+    fn next_run(&self) -> Result<u32, Error> {
+        let run = self.run.get().checked_add(1).ok_or(Error::NoSpace)?;
+        self.run.set(run);
+        Ok(run)
+    }
+
     fn drive(
         &self,
         program: &fipe::mir::Program,
@@ -225,8 +248,7 @@ impl Executor {
             resources,
         );
         Reply::Value(
-            result
-                .map_err(|e| format!("{namespace}.{}: {e:?}", declared.label)),
+            result.map_err(|e| format!("{namespace}.{}: {e}", declared.label)),
         )
     }
 
@@ -237,14 +259,14 @@ impl Executor {
         name: &str,
         args: &[Value],
         resources: &mut Resources<'_>,
-    ) -> Result<Value, Error> {
+    ) -> Result<Value, CallError> {
         let api = self
             .apis
             .iter()
             .find(|api| namespace == format!("{}.{}", api.home, api.decl.api))
             .ok_or(Error::Unsupported)?;
         if name == "at" {
-            return at(api, args, resources);
+            return at(api, args, resources).map_err(Into::into);
         }
         let (handle, args) = args.split_first().ok_or(Error::Invalid)?;
         let h = resources.handle(handle)?;
@@ -264,9 +286,11 @@ impl Executor {
             input,
         });
         let Out::Bytes(out) = ops::ready(out)? else {
-            return Err(Error::Invalid);
+            return Err(Error::Invalid.into());
         };
-        mapping.lift(&method.output, dynamic::decode(&method.output, &out)?)
+        mapping
+            .lift(&method.output, dynamic::decode(&method.output, &out)?)
+            .map_err(Into::into)
     }
 }
 

@@ -214,7 +214,7 @@ fn calls_reuse_the_handle_at_opened() {
     host.load("counted", driver.clone(), alloc::vec![driver.clone()]).unwrap();
     let ctx = host.own();
     let mut executor = Executor::new().unwrap();
-    let (_, output) = executor
+    let (report, output) = executor
         .run(
             &ctx,
             "/reuse.fipe",
@@ -226,7 +226,7 @@ fn calls_reuse_the_handle_at_opened() {
             1000,
         )
         .unwrap();
-    assert_eq!(output, "0\n0\n");
+    assert!(report.unit.is_some(), "{output}");
     assert_eq!(driver.opens.get(), 1, "one at, no opens at calls");
     assert_eq!(driver.calls.get(), 2);
     assert_eq!(driver.closes.get(), 1);
@@ -285,4 +285,85 @@ fn a_typed_resolver_fault_closes_run_handles_and_can_run_again() {
         reovim_sdk::decode(&next).unwrap();
     assert_eq!(next, reovim_client_api::resolver::Outcome::Insert(122));
     assert!(tracked.open.borrow().is_empty());
+}
+
+#[test]
+fn an_ended_run_resource_cannot_be_used_or_alias_another_resource() {
+    let rig = reovim_rig::Rig::new("fipe-ended-resource");
+    let host = rig.host();
+    let first = alloc::rc::Rc::new(Counting::default());
+    let second = alloc::rc::Rc::new(Counting::default());
+    host.load("first", first.clone(), alloc::vec![first.clone()]).unwrap();
+    host.load("second", second.clone(), alloc::vec![second.clone()]).unwrap();
+    let ctx = host.own();
+    let tracked = Tracked { ctx: &ctx, open: RefCell::new(Vec::new()) };
+    let mut executor = Executor::new().unwrap();
+    let (report, output) = executor
+        .run(
+            &tracked,
+            "/first.fipe",
+            "use text.open\nh = text.open.at \"/self/first/open\"",
+            1000,
+        )
+        .unwrap();
+    assert!(report.unit.is_some(), "{output}");
+    assert!(tracked.open.borrow().is_empty());
+    let (_, output) = executor
+        .run(&tracked, "/second.fipe", "text.open.new h", 1000)
+        .unwrap();
+    assert!(
+        output.contains("the resource belongs to a run that has ended"),
+        "{output}"
+    );
+    assert!(tracked.open.borrow().is_empty());
+    let (_, output) = executor
+        .run(
+            &tracked,
+            "/third.fipe",
+            concat!(
+                "_ = text.open.at \"/self/second/open\"\n",
+                "text.open.new h",
+            ),
+            1000,
+        )
+        .unwrap();
+    assert!(
+        output.contains("the resource belongs to a run that has ended"),
+        "{output}"
+    );
+    assert!(tracked.open.borrow().is_empty());
+    assert_eq!(first.calls.get(), 0, "the expired target was not called");
+    assert_eq!(second.calls.get(), 0, "a fresh resource was not substituted");
+}
+
+#[test]
+fn sequential_lines_keep_values_and_withdraw_only_faulting_bindings() {
+    let rig = reovim_rig::Rig::new("fipe-session-values");
+    let host = rig.host();
+    let ctx = host.own();
+    let mut executor = Executor::new().unwrap();
+    let (report, output) =
+        executor.run(&ctx, "/first.fipe", "kept = 40", 1000).unwrap();
+    assert!(report.unit.is_some(), "{output}");
+    let (_, output) =
+        executor.run(&ctx, "/second.fipe", "kept + 2", 1000).unwrap();
+    assert_eq!(output, "42\n");
+    let (report, output) = executor
+        .run(
+            &ctx,
+            "/fault.fipe",
+            "loop: I64 -> I64 = n => loop (n + 1)\nbad = loop 0",
+            100,
+        )
+        .unwrap();
+    assert!(report.unit.is_none(), "{output}");
+    assert!(output.contains("budget is exhausted"), "{output}");
+    assert!(executor.session.withdrawn("bad"));
+    let (_, output) =
+        executor.run(&ctx, "/next.fipe", "kept + 3", 1000).unwrap();
+    assert_eq!(output, "43\n");
+    let (report, output) =
+        executor.run(&ctx, "/missing.fipe", "bad", 1000).unwrap();
+    assert!(report.unit.is_none(), "{output}");
+    assert!(output.contains("unknown name"), "{output}");
 }

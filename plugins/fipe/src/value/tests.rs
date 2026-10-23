@@ -74,7 +74,7 @@ fn tables() -> Tables {
 fn every_wire_type_round_trips_with_values_and_bounds() {
     let ctx = Counter::default();
     let tables = tables();
-    let mut resources = Resources::new(&ctx);
+    let mut resources = Resources::new(&ctx, 1);
     let mut mapping =
         Mapping { tables: &tables, home: "text", resources: &mut resources };
     let field = |name: &str, ty| reovim_kernel_interface::Field {
@@ -133,11 +133,27 @@ fn every_wire_type_round_trips_with_values_and_bounds() {
 fn resources_close_when_a_run_returns_an_error() {
     let ctx = Counter::default();
     let run = || -> Result<(), Error> {
-        let mut resources = Resources::new(&ctx);
+        let mut resources = Resources::new(&ctx, 1);
         resources.open(Rd(9))?;
         resources.open(Rd(10))?;
         Err(Error::Invalid)
     };
     assert_eq!(run(), Err(Error::Invalid));
+    assert!(ctx.open.borrow().is_empty());
+}
+
+#[test]
+fn resource_generations_reject_aliasing_across_the_full_run_range() {
+    let ctx = Counter::default();
+    let old = {
+        let mut resources = Resources::new(&ctx, 1);
+        resources.open(Rd(9)).unwrap()
+    };
+    for run in [2, 1 << 31, u32::MAX] {
+        let mut resources = Resources::new(&ctx, run);
+        let fresh = resources.open(Rd(10)).unwrap();
+        assert_eq!(resources.handle(&old), Err(CallError::EndedRun));
+        assert_eq!(resources.handle(&fresh), Ok(Handle(10)));
+    }
     assert!(ctx.open.borrow().is_empty());
 }

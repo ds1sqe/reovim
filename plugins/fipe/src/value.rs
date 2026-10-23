@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt;
 
 use fipe::ir::Tables;
 use fipe::value::{Prelude, Record, Value};
@@ -12,45 +13,79 @@ use reovim_kernel_interface::{Calls, Error, Handle, Rd, Rights, Ty};
 use reovim_sdk::dynamic::Value as Wire;
 use reovim_sdk::ops;
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum CallError {
+    EndedRun,
+    Refused(Error),
+}
+
+impl From<Error> for CallError {
+    fn from(error: Error) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl fmt::Display for CallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EndedRun => {
+                f.write_str("the resource belongs to a run that has ended")
+            }
+            Self::Refused(error) => write!(f, "{error:?}"),
+        }
+    }
+}
+
 pub struct Resources<'a> {
     pub ctx: &'a dyn Calls,
     handles: Vec<(Rd, Handle)>,
+    run: u32,
 }
 
 impl<'a> Resources<'a> {
-    pub fn new(ctx: &'a dyn Calls) -> Self {
-        Self { ctx, handles: Vec::new() }
+    pub fn new(ctx: &'a dyn Calls, run: u32) -> Self {
+        Self { ctx, handles: Vec::new(), run }
+    }
+
+    fn value(&self, index: usize) -> Result<Value, Error> {
+        let index = u32::try_from(index).map_err(|_| Error::NoSpace)?;
+        let bits = u64::from(self.run) << 32 | u64::from(index);
+        Ok(Value::Int(i64::from_ne_bytes(bits.to_ne_bytes())))
     }
 
     pub fn received(&mut self, rd: Rd) -> Result<Value, Error> {
         if let Some(index) = self.handles.iter().position(|(at, _)| *at == rd) {
-            return Ok(Value::Int(
-                index.try_into().map_err(|_| Error::Invalid)?,
-            ));
+            return self.value(index);
         }
         self.open(rd)
     }
 
     pub fn open(&mut self, rd: Rd) -> Result<Value, Error> {
-        let index =
-            i64::try_from(self.handles.len()).map_err(|_| Error::Invalid)?;
+        let value = self.value(self.handles.len())?;
         let h = self.ctx.open(rd, Rights::READ.union(Rights::WRITE))?;
         self.handles.push((rd, h));
-        Ok(Value::Int(index))
+        Ok(value)
     }
 
     pub fn rd(&self, value: &Value) -> Result<Rd, Error> {
-        Ok(self.entry(value)?.0)
+        self.entry(value).map(|entry| entry.0).map_err(|_| Error::Invalid)
     }
 
-    pub fn handle(&self, value: &Value) -> Result<Handle, Error> {
+    pub fn handle(&self, value: &Value) -> Result<Handle, CallError> {
         Ok(self.entry(value)?.1)
     }
 
-    fn entry(&self, value: &Value) -> Result<&(Rd, Handle), Error> {
-        let Value::Int(index) = value else { return Err(Error::Invalid) };
-        let index = usize::try_from(*index).map_err(|_| Error::Invalid)?;
-        self.handles.get(index).ok_or(Error::Invalid)
+    fn entry(&self, value: &Value) -> Result<&(Rd, Handle), CallError> {
+        let Value::Int(token) = value else {
+            return Err(Error::Invalid.into());
+        };
+        let bits = u64::from_ne_bytes(token.to_ne_bytes());
+        if bits >> 32 != u64::from(self.run) {
+            return Err(CallError::EndedRun);
+        }
+        let index = usize::try_from(bits & u64::from(u32::MAX))
+            .map_err(|_| Error::Invalid)?;
+        self.handles.get(index).ok_or_else(|| Error::Invalid.into())
     }
 }
 
