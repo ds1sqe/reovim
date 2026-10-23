@@ -381,6 +381,7 @@ fn argv_boundaries_and_the_last_piped_line_own_the_exit_tier() {
     ] {
         assert_eq!(server.cli(&["cat", path], b"").unwrap(), expected);
     }
+    assert_eq!(server.cli(&["'quoted'"], b"").unwrap(), b"'quoted'\n");
     for (script, tier, stdout) in [
         ("missing\n40 + 2\n", 0, &b"42\n"[..]),
         ("40 + 2\nmissing\n", 2, &b"42\n"[..]),

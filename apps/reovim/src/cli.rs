@@ -190,7 +190,7 @@ fn argv(words: &[String]) -> String {
         .map(|word| {
             if word.is_empty()
                 || word.chars().any(char::is_whitespace)
-                || word.contains(['"', '\\'])
+                || word.contains(['"', '\'', '\\'])
             {
                 format!("{word:?}")
             } else {
