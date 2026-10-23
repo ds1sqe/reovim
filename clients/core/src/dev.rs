@@ -154,6 +154,8 @@ enum Held {
     Ask,
     Size,
     View,
+    Window,
+    Overlay,
     /// `input`, `windows`, `display` and `display/0`, which hold the
     /// rest.
     Dir,
@@ -218,6 +220,7 @@ struct State {
     client: Rd,
     dir: String,
     size: window::Size,
+    overlay: Option<String>,
     /// `display/0`'s own bytes, one slot a [`Part`]: the frame the
     /// Client last drew and the two facts of its own size, decimal
     /// text; empty until the drawer has written that part, a display
@@ -246,6 +249,7 @@ impl State {
         if step && old.is_some() {
             self.before = Some(self.ask.clone());
         }
+        self.overlay = None;
         self.ask = ask;
         old
     }
@@ -332,6 +336,7 @@ impl Dev {
             client: Rd(0),
             dir: String::from(dir),
             size: FIRST,
+            overlay: None,
             display: [Vec::new(), Vec::new(), Vec::new()],
             ask,
             exit: None,
@@ -383,6 +388,10 @@ impl Dev {
                 .map_or_else(Vec::new, |code| format!("{code}").into_bytes()),
             Held::Ask => encode(&s.ask),
             Held::Size => encode(&s.size),
+            Held::Overlay => {
+                clipped(s.overlay.as_deref().unwrap_or_default(), &s.size)
+                    .into_bytes()
+            }
             _ => return Err(Error::Unsupported),
         })
     }
@@ -422,15 +431,34 @@ impl Dev {
         len: u32,
     ) -> Result<Vec<u8>, Error> {
         if at > 0 {
-            return self.forwarded(ctx, at, len);
+            return self
+                .presented(at, len)
+                .map_or_else(|| self.forwarded(ctx, at, len), Ok);
         }
         self.swapped(ctx)?;
         let bytes = self.forwarded(ctx, 0, len)?;
-        if !self.pending() {
-            return Ok(bytes);
-        }
-        self.swapped(ctx)?;
-        self.forwarded(ctx, 0, len)
+        let bytes = if self.pending() {
+            self.swapped(ctx)?;
+            self.forwarded(ctx, 0, len)?
+        } else {
+            bytes
+        };
+        Ok(self.presented(0, len).unwrap_or(bytes))
+    }
+
+    fn presented(&self, at: u64, len: u32) -> Option<Vec<u8>> {
+        let s = self.state.borrow();
+        s.overlay.as_ref()?;
+        let over = s.cells.iter().find(|(_, held)| **held == Held::Overlay)?.0;
+        let view = window::View {
+            over: *over,
+            top: 0,
+            cursor: 0,
+            shape: reovim_client_api::BLOCK,
+            spans: Vec::new(),
+            status: String::new(),
+        };
+        Some(part(&encode(&view), at, len as usize))
     }
 
     /// Whether the frame just read left an ask of its own.
@@ -678,7 +706,17 @@ impl Module for Dev {
         self.add(ctx, home, "link", read, Held::Link)?;
         self.add(ctx, home, "open", (Flags::WRITE, &opened), Held::Open)?;
         let windows = self.add(ctx, home, "windows", dir, Held::Dir)?;
-        let zero = self.add(ctx, windows, "0", dir, Held::Dir)?;
+        let zero = self.add(
+            ctx,
+            windows,
+            "0",
+            (
+                Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
+                &[window::decl()],
+            ),
+            Held::Window,
+        )?;
+        self.add(ctx, zero, "overlay", read, Held::Overlay)?;
         self.add(ctx, zero, "ask", read, Held::Ask)?;
         self.add(ctx, zero, "size", rw, Held::Size)?;
         self.add(ctx, zero, "view", read, Held::View)?;
@@ -747,6 +785,7 @@ impl Driver for Dev {
         match held {
             Held::Open => open::dispatch(self, ctx, rd, method, input),
             Held::Env => env::dispatch(self, ctx, rd, method, input),
+            Held::Window => window::dispatch(self, ctx, rd, method, input),
             _ => Err(Error::Unsupported),
         }
         .into()
@@ -770,6 +809,24 @@ impl env::Api for Dev {
 
     fn set(&self, _: &dyn Calls, _: Rd, entry: Set) -> Result<(), Error> {
         self.state.borrow_mut().env.insert(entry.key, entry.value);
+        Ok(())
+    }
+}
+
+impl window::Api for Dev {
+    fn paint(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        text: String,
+    ) -> Result<(), Error> {
+        let overlay = ops::lookup(ctx, rd, "overlay")?;
+        self.state.borrow_mut().overlay = Some(text);
+        ctx.changed(overlay, Kind::Modify)
+    }
+
+    fn clear(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
+        self.state.borrow_mut().overlay = None;
         Ok(())
     }
 }
@@ -807,7 +864,7 @@ impl Dev {
             Held::Link => self.snapped(h, at, len, || self.carried()),
             // Each read asks the machine: the cell holds nothing.
             Held::Clipboard => Ok(part(&(self.clip.read)()?, at, len)),
-            Held::Open | Held::Dir => Err(Error::Unsupported),
+            Held::Open | Held::Dir | Held::Window => Err(Error::Unsupported),
             kept => Ok(part(&self.kept(kept)?, at, len)),
         }
     }
@@ -829,6 +886,8 @@ impl Dev {
             Held::Size => {
                 self.state.borrow_mut().size = decode(buf)?;
                 ctx.changed(rd, Kind::Modify)?;
+                let overlay = cell::resolve(ctx, rd, "../overlay")?;
+                ctx.changed(overlay, Kind::Modify)?;
                 Ok(buf.len())
             }
             // The frame, or a fact of the display's own size, whole,
@@ -903,4 +962,38 @@ fn file_rd(ctx: &dyn Calls, file: &str) -> Result<Option<Rd>, Error> {
         Err(Error::Gone | Error::Unsupported) => Ok(None),
         found => found.map(Some),
     }
+}
+
+/// Clip at cell boundaries; expand tabs and omit terminal controls.
+fn clipped(text: &str, size: &window::Size) -> String {
+    text.lines()
+        .take(usize::try_from(size.rows).unwrap_or(usize::MAX))
+        .map(|line| clipped_line(line, size.cols))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn clipped_line(line: &str, cols: u64) -> String {
+    let mut out = String::new();
+    let mut col = 0;
+    for c in line.chars().filter(|c| !c.is_control() || *c == '\t') {
+        let width = if c == '\t' {
+            8 - col % 8
+        } else {
+            reovim_client_api::width(c) as u64
+        };
+        if width > cols.saturating_sub(col) {
+            break;
+        }
+        if c == '\t' {
+            out.extend(core::iter::repeat_n(
+                ' ',
+                usize::try_from(width).unwrap_or(0),
+            ));
+        } else {
+            out.push(c);
+        }
+        col += width;
+    }
+    out
 }

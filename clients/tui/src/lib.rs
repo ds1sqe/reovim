@@ -116,6 +116,7 @@ struct Laid {
     text: String,
     head: u64,
     published: u64,
+    history: bool,
     /// One per Plugin serving looks over this rd, each opened READ.
     looks: Vec<(Rd, Handle)>,
 }
@@ -428,6 +429,9 @@ impl Tui {
     /// now: a `:w NAME` on a Buffer over nothing gives it one.
     fn refresh(&mut self) -> Result<(), Error> {
         let Some(laid) = &self.laid else { return Ok(()) };
+        if !laid.history {
+            return Ok(());
+        }
         let (h, over) = (laid.h, laid.source.is_some());
         let own = self.host.own();
         let mut ctx: &dyn Calls = &own;
@@ -621,10 +625,20 @@ impl Tui {
 /// `rd` as the tui lays a View out over it: opened READ, watched, and
 /// read whole.
 fn lay_on(ctx: &dyn Calls, rd: Rd) -> Result<Laid, Error> {
+    let history = ops::info(ctx, rd)?.apis.contains(&history::decl().hash());
     let h = ops::watch(ctx, rd)?;
     let text = String::from_utf8_lossy(&ops::whole(ctx, h)?).into_owned();
     let looks = looks_of(ctx, rd)?;
-    Ok(Laid { rd, h, source: None, text, head: 0, published: 0, looks })
+    Ok(Laid {
+        rd,
+        h,
+        source: None,
+        text,
+        head: 0,
+        published: 0,
+        history,
+        looks,
+    })
 }
 
 /// Every `looks` Driver over `rd`, each opened READ: the child named

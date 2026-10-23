@@ -52,7 +52,20 @@ declare! {
     /// it takes, styled spans, and the Plugin's own word for its
     /// region. How that becomes a picture is the Client's, which reads
     /// `over` for the text to lay the View out on.
-    api window ver 1 {}
+    ///
+    /// A script may `paint` a temporary text overlay without changing
+    /// the Buffer or its Plugin. Text is clipped to the window's cells;
+    /// `clear` restores the Plugin's view. Opening another resource
+    /// clears the overlay too. Input still reaches the original Plugin.
+    ///
+    /// ```ignore
+    /// use client.window
+    /// window.paint (window.at "/self/dev/windows/0") "hello"
+    /// ```
+    api window ver 1 {
+        0 paint(text: utf8(65536)) -> (): WRITE;
+        1 clear() -> (): WRITE;
+    }
     record Size { cols: u64, rows: u64 }
     record View { over: Rd, top: u64, cursor: u64, shape: u64,
                   spans: [Span; 4096], status: utf8(4096) }

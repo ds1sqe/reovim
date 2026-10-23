@@ -388,7 +388,10 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
             "windows"
         ]
     );
-    assert_eq!(it.names(it.at("windows/0")), ["ask", "size", "view"]);
+    assert_eq!(
+        it.names(it.at("windows/0")),
+        ["ask", "overlay", "size", "view"]
+    );
     assert_eq!(it.names(it.at("display")), ["0"]);
     assert_eq!(it.names(it.at("display/0")), ["info", "text"]);
     assert_eq!(it.names(it.at("display/0/info")), ["cols", "rows"]);
@@ -927,4 +930,38 @@ fn a_write_of_the_keyboard_is_as_many_keys_as_it_holds() {
     );
     assert_eq!(took(ctx, h).unwrap(), None, "nothing was pushed");
     ops::shut(ctx, &[h]);
+}
+
+#[test]
+fn a_window_overlay_keeps_the_plugin_and_buffer() {
+    let rig = Rig::new("dev-overlay");
+    rig.file("note", b"first\n");
+    let (table, kept) = stubs("-- STUB --");
+    let it = Dev::boot(&rig, table, "", Some("note"), None);
+    let original = it.frame();
+    let target = kept.borrow()[0].started().0.target;
+    let draft = it.bytes(target);
+    let window = it.at("windows/0");
+    let size = it.at("windows/0/size");
+    let api = window::decl();
+    let call = |number: usize, input| {
+        ops::call(&it.calls(), window, api.hash(), &api.methods[number], input)
+            .unwrap()
+    };
+    it.put(size, encode(&window::Size { cols: 4, rows: 2 }));
+    call(0, encode(&String::from("ab한z\nx\ty\nthird")));
+    it.typed(Key::Char('h'));
+    let painted = it.frame();
+    assert_eq!(it.bytes(painted.over), "ab한\nx".as_bytes());
+    assert_eq!(kept.borrow()[0].pressed(), [Key::Char('h')]);
+    assert_eq!(it.bytes(target), draft);
+    it.put(size, encode(&window::Size { cols: 2, rows: 1 }));
+    assert_eq!(it.bytes(it.frame().over), b"ab");
+    call(1, Vec::new());
+    assert_eq!(it.frame(), original);
+    assert_eq!(it.bytes(target), draft);
+    call(0, encode(&String::from("another overlay")));
+    kept.borrow()[0].will(Act::Open(target, String::from("cli")));
+    assert_ne!(it.frame().over, painted.over);
+    assert_eq!(it.bytes(target), draft);
 }

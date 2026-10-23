@@ -1126,3 +1126,31 @@ fn the_viewport_alone_is_asked() {
     tui.frame(80, 3).unwrap();
     assert_eq!(looks.asked(), [(0, 7)]);
 }
+
+#[test]
+fn a_script_overlay_draws_and_restores_the_buffer() {
+    let rig = Rig::new("tui-overlay");
+    rig.file("note", b"kept\n");
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    let original = frame(&mut tui);
+    let buffer = tui.over();
+    let ctx = host.own();
+    let rd = cell::resolve(&ctx, ROOT, "/self/dev/windows/0").unwrap();
+    let api = window::decl();
+    let call = |number: usize, input| {
+        ops::call(&ctx, rd, api.hash(), &api.methods[number], input).unwrap()
+    };
+    call(0, encode(&String::from("one\ntwo\nthree")));
+    tui.tick().unwrap();
+    assert_eq!(frame(&mut tui).lines[..3], ["one", "two", "three"]);
+    call(0, encode(&String::from("next")));
+    tui.key(Key::Char('h')).unwrap();
+    assert_eq!(frame(&mut tui).lines[0], "next");
+    assert_eq!(stub.pressed().last(), Some(&Key::Char('h')));
+    assert_eq!(tui.frame(3, 2).unwrap().lines, ["nex"]);
+    call(1, Vec::new());
+    tui.tick().unwrap();
+    assert_eq!(tui.over(), buffer);
+    assert_eq!(frame(&mut tui), original);
+}

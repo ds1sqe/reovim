@@ -7,6 +7,16 @@
 ##! it takes, styled spans, and the Plugin's own word for its
 ##! region. How that becomes a picture is the Client's, which reads
 ##! `over` for the text to lay the View out on.
+##!
+##! A script may `paint` a temporary text overlay without changing
+##! the Buffer or its Plugin. Text is clipped to the window's cells;
+##! `clear` restores the Plugin's view. Opening another resource
+##! clears the overlay too. Input still reaches the original Plugin.
+##!
+##! ```ignore
+##! use client.window
+##! window.paint (window.at "/self/dev/windows/0") "hello"
+##! ```
 ##! window api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.window>
@@ -41,3 +51,7 @@ pub type Span {
     ## The style field.
     pub style: U64,
 }
+## Needs WRITE.
+pub paint: (h: Rd<client.window>) -> (text: String) -> ()
+## Needs WRITE.
+pub clear: (h: Rd<client.window>) -> ()
