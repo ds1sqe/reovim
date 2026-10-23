@@ -78,14 +78,11 @@ fn line_service_runs_every_argument_shape_at_the_vim_surface() {
     success(&host, "delete");
     assert_eq!(editor.text(), "c d\na b\n");
     set(&host, "range", "%");
-    assert_eq!(
-        success(&host, "global \"/a/s/b/z/\""),
-        "Ok (Each [1] \"s/b/z/\" \"\")\n"
-    );
-    assert_eq!(editor.text(), "c d\na b\n");
+    assert_eq!(success(&host, "global \"/a/s/b/z/\""), "");
+    assert_eq!(editor.text(), "c d\na z\n");
     command(&editor, &host, &mut tui, "set ic");
-    assert_eq!(editor.text(), "c d\na b\n");
-    command(&editor, &host, &mut tui, "g/a/s/b/z/");
+    assert_eq!(editor.text(), "c d\na z\n");
+    command(&editor, &host, &mut tui, "g/a/s/z/z/");
     assert_eq!(editor.text(), "c d\na z\n");
     set(&host, "range", "");
     success(&host, "goto \"1\"");
@@ -152,7 +149,7 @@ fn raw_unknown_diagnostics_get_vim_words_only_at_the_colon_host() {
 }
 
 #[test]
-fn global_continuations_track_edits_and_keep_one_undo_group() {
+fn globals_track_edits_and_keep_one_undo_group() {
     let (_rig, host, editor, mut tui) = over("vim-colon-global");
     command(&editor, &host, &mut tui, "g/a/d");
     assert_eq!(editor.text(), "two\n");
@@ -172,4 +169,17 @@ fn colon_keeps_existing_shell_commands_until_the_parser_cutover() {
     host.load("coreutils", coreutils.module, coreutils.drivers).unwrap();
     typed(&mut tui, "ma:cat /self/vim/marks<CR>");
     assert_eq!(said(&mut tui), "a 1 0");
+}
+
+#[test]
+fn a_global_uses_vims_command_arguments() {
+    let (rig, host, editor, mut tui) = over("vim-global-args");
+    command(&editor, &host, &mut tui, "g/a/point -relative");
+    assert_eq!(said(&mut tui), "file:3");
+    command(&editor, &host, &mut tui, "g/a/bind <Space>w write");
+    assert!(common::cat(&host, "keymap").contains("bind <Space>w write"));
+    command(&editor, &host, &mut tui, "g/a/write my file");
+    assert_eq!(rig.disk("my file"), b"a b\ntwo\na b\n");
+    command(&editor, &host, &mut tui, "g/a/pwd");
+    assert_eq!(said(&mut tui), "E492: Not an editor command: pwd");
 }

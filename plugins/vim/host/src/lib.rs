@@ -288,8 +288,6 @@ const DRIVER: DriverId = DriverId(0);
 pub struct Editor {
     env: reovim_sdk::env::Store,
     vim: RefCell<Vim>,
-    continuation: RefCell<Option<reovim_plugin_vim::Global>>,
-    command_error: Cell<Option<Error>>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
     spent: Cell<usize>,
@@ -1411,7 +1409,10 @@ impl Editor {
     fn global_step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let next = self.vim.borrow_mut().next_marked();
         let Some(effect) = next else { return Ok(false) };
-        self.command_effect(ctx, effect)?;
+        match effect {
+            Effect::Command(command) => self.ex_command(ctx, &command.line)?,
+            effect => self.act(ctx, effect)?,
+        }
         Ok(!self.vim.borrow().ringing() && !self.stay()?.asked.get())
     }
 
