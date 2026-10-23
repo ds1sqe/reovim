@@ -18,7 +18,11 @@ pub fn result(ctx: &dyn Calls, text: &str) -> exec::LineResult {
         service,
         exec::hash(),
         &exec::decl().methods[2],
-        encode(&exec::Line { surface: "/self/term".into(), text: text.into() }),
+        encode(&exec::Line {
+            label: String::new(),
+            surface: "/self/term".into(),
+            text: text.into(),
+        }),
     )
     .unwrap();
     let output = decode(&output).unwrap();

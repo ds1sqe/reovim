@@ -61,8 +61,11 @@ fn typed(
     let rd = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
     let h = ctx.open(rd, Rights::WRITE)?;
     let mut caller = ctx;
-    let output = exec::Call(&mut caller, h)
-        .line(exec::Line { surface: "/self/term".into(), text: text.into() });
+    let output = exec::Call(&mut caller, h).line(exec::Line {
+        label: String::new(),
+        surface: "/self/term".into(),
+        text: text.into(),
+    });
     let closed = ops::close(ctx, h);
     let output = output?;
     closed?;

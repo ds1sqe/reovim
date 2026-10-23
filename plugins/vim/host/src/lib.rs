@@ -288,6 +288,7 @@ const DRIVER: DriverId = DriverId(0);
 pub struct Editor {
     env: reovim_sdk::env::Store,
     vim: RefCell<Vim>,
+    file_running: Cell<bool>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
     spent: Cell<usize>,
@@ -791,48 +792,32 @@ impl Editor {
         Ok(encode(&self.vim.borrow_mut().view(rows)))
     }
 
-    /// Run captured lines once, preserving the opening frame's message.
+    /// Check and run one captured unit, retaining the opening message.
     fn began(&self, ctx: &dyn Calls, text: &str) -> Result<(), Error> {
         let opening = self.vim.borrow_mut().saying();
-        let result = init_lines(self, ctx, text);
+        let result = self.unit(ctx, "init", text);
         self.vim.borrow_mut().say(opening);
-        result
-    }
-
-    /// Each line has its own execution boundary, but typed-command effects.
-    fn init_line(
-        &self,
-        ctx: &dyn Calls,
-        number: usize,
-        line: &str,
-        more: bool,
-    ) -> Result<bool, Error> {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            return Ok(true);
+        let result = result?;
+        for value in &result.values {
+            logged_value(ctx, value)?;
         }
-        let effect = self.vim.borrow_mut().init(line);
-        let result = self.act(ctx, effect);
-        let (message, failed) = {
-            let mut vim = self.vim.borrow_mut();
-            (vim.saying(), vim.rung())
-        };
-        result?;
-        let level = if failed { 4 } else { 6 };
-        if !message.is_empty() {
-            logged(ctx, level, &format!("init:{number}: {message}"))?;
+        for diagnostic in result.diagnostics.lines() {
+            logged_unit(ctx, diagnostic)?;
         }
-        let asked = self.stay()?.asked.get();
-        if asked && more {
+        if !result.fault.is_empty() {
+            logged_unit(ctx, &result.fault)?;
+            let mut location = result.fault.splitn(3, ':');
+            let label = location.next().ok_or(Error::Invalid)?;
+            let line = location.next().ok_or(Error::Invalid)?;
             logged(
                 ctx,
                 4,
                 &format!(
-                    "init:{number}: left; the lines after it were not run"
+                    "{label}:{line}: left; the lines after it were not run"
                 ),
             )?;
         }
-        Ok(!asked)
+        Ok(())
     }
 
     /// Run a key without holding a queue borrow across Driver calls.
@@ -2706,19 +2691,29 @@ fn made(
     decode(&out)
 }
 
-/// Stop on a successful departure without interpreting another line.
-fn init_lines(
-    editor: &Editor,
+/// Each presentation retains the severity of the value it came from.
+fn logged_value(
     ctx: &dyn Calls,
-    text: &str,
+    value: &reovim_client_api::exec::Located,
 ) -> Result<(), Error> {
-    let mut lines = text.lines().enumerate().peekable();
-    while let Some((index, line)) = lines.next() {
-        if !editor.init_line(ctx, index + 1, line, lines.peek().is_some())? {
-            break;
-        }
-    }
-    Ok(())
+    let level = if value.tier == 1 { 4 } else { 6 };
+    let plain = reovim_sdk::sgr::plain(&value.output);
+    let output = String::from_utf8_lossy(&plain);
+    logged(
+        ctx,
+        level,
+        &format!("init:{}: {}", value.line, output.trim_end_matches('\n')),
+    )
+}
+
+/// Keep the unit label and physical line, dropping its column.
+fn logged_unit(ctx: &dyn Calls, diagnostic: &str) -> Result<(), Error> {
+    let mut fields = diagnostic.splitn(4, ':');
+    let label = fields.next().ok_or(Error::Invalid)?;
+    let line = fields.next().ok_or(Error::Invalid)?;
+    let _column = fields.next().ok_or(Error::Invalid)?;
+    let message = fields.next().ok_or(Error::Invalid)?.trim_start();
+    logged(ctx, 4, &format!("{label}:{line}: {message}"))
 }
 
 /// Startup diagnostics share the Kernel's bounded log and severity levels.

@@ -28,7 +28,11 @@ pub fn line(
         rd,
         exec::hash(),
         &exec::decl().methods[2],
-        encode(&exec::Line { surface: surface.into(), text: text.into() }),
+        encode(&exec::Line {
+            label: String::new(),
+            surface: surface.into(),
+            text: text.into(),
+        }),
     )?;
     decode(&ops::bytes(ctx, decode(&out)?)?)
 }

@@ -49,7 +49,11 @@ fn line(ctx: &dyn Calls, surface: &str, text: &str) -> exec::LineResult {
     let h = ctx.open(rd, Rights::WRITE).unwrap();
     let mut caller = ctx;
     let output = exec::Call(&mut caller, h)
-        .line(exec::Line { surface: surface.into(), text: text.into() })
+        .line(exec::Line {
+            label: String::new(),
+            surface: surface.into(),
+            text: text.into(),
+        })
         .unwrap();
     ops::close(ctx, h).unwrap();
     reovim_sdk::decode(&ops::bytes(ctx, output).unwrap()).unwrap()
@@ -586,4 +590,41 @@ fn resource_resolves_cwd_and_accepts_readonly_grants() {
     let missing = line(ctx, "/self/term", "resource /missing");
     assert_eq!(missing.tier, 2, "{missing:?}");
     assert_eq!(rig.disk("note"), b"unchanged");
+}
+
+#[test]
+fn whole_units_locate_values_without_changing_aggregate_output() {
+    let rig = Rig::new("fipe-located");
+    let host = rig.scripted();
+    let ctx = host.own();
+    line(&ctx, "/self/term", "previous = 7");
+    let result = line(
+        &ctx,
+        "/self/term",
+        concat!(
+            "# counted\n\n42\n",
+            "failure: Result<I64, String> = Err \"failed\"\nfailure\n",
+            "previous\n",
+        ),
+    );
+    assert_eq!(result.output, b"42\nfailed\n7\n");
+    assert_eq!(
+        result.values,
+        [
+            exec::Located { line: 3, tier: 0, output: b"42\n".to_vec() },
+            exec::Located { line: 5, tier: 1, output: b"failed\n".to_vec() },
+            exec::Located { line: 6, tier: 0, output: b"7\n".to_vec() },
+        ]
+    );
+}
+
+#[test]
+fn located_output_has_a_bounded_number_of_entries() {
+    let rig = Rig::new("fipe-located-limit");
+    let host = rig.scripted();
+    let ctx = host.own();
+    let result = line(&ctx, "/self/term", &"\"x\"\n".repeat(4097));
+    assert_eq!(result.tier, 2);
+    assert!(result.fault.contains("unit output limit exceeded"));
+    assert_eq!(result.values.len(), 4096, "declared located-value bound");
 }

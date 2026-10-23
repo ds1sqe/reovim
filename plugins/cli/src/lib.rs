@@ -361,6 +361,7 @@ impl Loaded {
             execution::hash(),
             &execution::decl().methods[2],
             encode(&execution::Line {
+                label: String::new(),
                 surface: ops::where_is(ctx, home)?,
                 text: line.into(),
             }),

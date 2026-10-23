@@ -473,6 +473,12 @@ declare! {
     /// further work for their host to run after the current call returns.
     /// Evaluation Show casts are plain data (screen 0, no color); final
     /// presentation uses the surface screen/color via Show.presentation.
+    /// A nonempty Line.label names a whole unit in diagnostics. An empty
+    /// label uses the surface name. LineResult.values locates each nonempty
+    /// top-level presentation in the submitted text; tier is 0 for Ok or
+    /// an ordinary value, 1 for Err. The aggregate output is unchanged.
+    /// Located values share the one-MiB output budget and have at most
+    /// 4096 entries; each entry holds at most one MiB of output.
     /// Surface home paths isolate bindings;
     /// they do not grant authority beyond the caller's host grants.
     /// A load/source requested during a running line is queued on that
@@ -496,8 +502,12 @@ declare! {
         flags: [utf8(256); 256]
     }
     record File { surface: utf8(256), path: utf8(4096) }
-    record Line { surface: utf8(256), text: utf8(1_048_576) }
+    record Line {
+        surface: utf8(256), label: utf8(4096), text: utf8(1_048_576)
+    }
+    record Located { line: u64, tier: u8, output: [u8; 1_048_576] }
     record LineResult {
+        values: [Located; 4096],
         output: [u8; 1_048_576],
         diagnostics: utf8(1_048_576),
         fault: utf8(65_536),

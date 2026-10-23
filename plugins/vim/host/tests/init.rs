@@ -65,28 +65,98 @@ fn blank_and_hash_lines_are_skipped() {
 }
 
 #[test]
-fn a_failing_line_is_logged_and_the_next_runs() {
-    let rig = rig("init-failed");
-    let host = rig.utilities();
-    let mut tui = editor(&host, "set ic\nnosuch\npwd\ncat a | put out\n", "a");
+fn a_check_error_refuses_every_effect_and_counts_comments() {
+    let rig = rig("init-refused");
+    let host = rig.searching(None);
+    let mut tui =
+        editor(&host, "set ic\n# counted\nnosuch\ncat a | put out\n", "a");
+    assert_eq!(rig.disk("out"), b"");
+    let diagnostics = entries(&host);
+    assert!(
+        diagnostics.iter().any(|(level, text)| *level == 4
+            && text == "init:3: E492: Not an editor command: nosuch"),
+        "{diagnostics:?}"
+    );
+    assert_eq!(said(&mut tui), "");
+    typed(&mut tui, "/two<CR>");
+    assert!(said(&mut tui).contains("E486"));
+    assert_eq!(lines(&mut tui), ["one", "Two"]);
+}
+
+#[test]
+fn a_run_error_is_logged_and_later_lines_run() {
+    let rig = rig("init-run-error");
+    let host = rig.searching(None);
+    let mut tui =
+        editor(&host, "set ic\nset nosuch\npwd\ncat a | put out\n", "a");
     assert_eq!(rig.disk("out"), b"one\nTwo\n");
     assert_eq!(
         entries(&host),
         [
-            (4, "init:2: E492: Not an editor command: nosuch".into()),
+            (4, "init:2: E518: Unknown option: nosuch".into()),
             (6, "init:3: /module/fs/root".into()),
         ]
     );
     assert_eq!(said(&mut tui), "");
+    typed(&mut tui, "/two<CR>x");
+    assert_eq!(lines(&mut tui), ["one", "wo"]);
 }
 
 #[test]
-fn a_failed_line_rings_nothing_into_the_next() {
-    let rig = rig("init-bell");
-    let mut tui = editor(&rig.utilities(), "nosuch\ng/one/d\n", "c");
-    assert_eq!(lines(&mut tui), ["Two"]);
-    typed(&mut tui, "x");
-    assert_eq!(lines(&mut tui), ["wo"]);
+fn syntax_and_type_errors_refuse_the_whole_unit() {
+    for invalid in ["bad: I64 = True", "}"] {
+        let rig = rig("init-check-error");
+        let host = rig.utilities();
+        let _tui =
+            editor(&host, &format!("cat a | put out\n\n{invalid}\n"), "a");
+        assert_eq!(rig.disk("out"), b"");
+        let diagnostics = entries(&host);
+        assert!(diagnostics.iter().any(|(level, text)|
+            *level == 4 && text.starts_with("init:3:")
+        ), "{diagnostics:?}");
+    }
+}
+
+#[test]
+fn a_fault_stops_the_rest_of_the_file() {
+    let rig = rig("init-fault");
+    let host = rig.utilities();
+    let _tui = editor(&host, "set ic\ncat /missing\ncat a | put out\n", "a");
+    assert_eq!(rig.disk("out"), b"");
+    let diagnostics = entries(&host);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|(_, text)| text.starts_with("init:2:")
+                && text.contains("host:")),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|(_, text)| text
+                == "init:2: left; the lines after it were not run"),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn source_checks_and_runs_the_same_surface_unit() {
+    let rig = rig("init-source");
+    rig.file("good", b"set ic scs\nbind <Space>w write\n");
+    rig.file("bad", b"set noic\n# counted\nnosuch\n");
+    let host = rig.searching(None);
+    let mut tui = editor(&host, "", "a");
+    typed(&mut tui, ":source good<CR>");
+    typed(&mut tui, ":source bad<CR>");
+    assert!(
+        said(&mut tui)
+            .contains("/bad:3:1: E492: Not an editor command: nosuch"),
+        "{}",
+        said(&mut tui)
+    );
+    typed(&mut tui, "/two<CR>x w");
+    assert_eq!(rig.disk("a"), b"one\nwo\n");
 }
 
 #[test]
@@ -149,9 +219,11 @@ fn a_line_that_leaves_ends_the_run() {
         let _tui =
             opened(&host, table, Clip::none(), "", Some("a"), None).unwrap();
         assert_eq!(rig.disk("out"), b"", "{command}");
-        assert_eq!(
-            entries(&host),
-            [(4, "init:1: left; the lines after it were not run".into())]
+        let diagnostics = entries(&host);
+        assert!(
+            diagnostics.iter().any(|(_, text)| text
+                == "init:1: left; the lines after it were not run"),
+            "{diagnostics:?}"
         );
     }
 }
@@ -178,4 +250,30 @@ fn adjacent_global_lines_are_independent_undo_steps() {
     assert_eq!(lines(&mut tui), ["a", "Two", "a"]);
     typed(&mut tui, "u");
     assert_eq!(lines(&mut tui), ["one", "Two", "one"]);
+}
+
+#[test]
+fn changing_directory_affects_later_vim_commands_in_the_unit() {
+    let rig = rig("init-cwd");
+    std::fs::create_dir(rig.dir().join("child")).unwrap();
+    let host = rig.utilities();
+    let mut tui = editor(&host, "cd child\nwrite saved\n", "a");
+    assert_eq!(rig.disk("child/saved"), b"one\nTwo\n");
+    typed(&mut tui, ":pwd<CR>");
+    assert!(said(&mut tui).ends_with("/child"));
+}
+
+#[test]
+fn only_unknown_command_heads_receive_vim_words() {
+    let rig = rig("init-unknown-names");
+    let host = rig.utilities();
+    let _tui =
+        editor(&host, "set ic\n  nosuch argument\nvalue = missing\n", "a");
+    assert_eq!(
+        entries(&host),
+        [
+            (4, "init:2: E492: Not an editor command: nosuch argument".into()),
+            (4, "init:3: unknown name: missing".into()),
+        ]
+    );
 }

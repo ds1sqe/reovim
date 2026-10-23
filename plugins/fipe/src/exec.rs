@@ -98,7 +98,7 @@ impl Executor {
         text: &str,
         budget: u64,
     ) -> Result<(Report, LineResult), Error> {
-        self.execute_line(ctx, path, text, None, budget)
+        self.execute_line(ctx, path, text, None, budget, false)
     }
 
     pub fn load(
@@ -115,17 +115,20 @@ impl Executor {
             &format!("use {stem}"),
             Some((stem, text)),
             budget,
+            false,
         )
     }
 
     pub fn line(
         &mut self,
         ctx: &dyn Calls,
-        surface: &str,
+        label: &str,
         text: &str,
         budget: u64,
     ) -> Result<LineResult, Error> {
-        self.execute_line(ctx, surface, text, None, budget)
+        let path =
+            if label.is_empty() { self.surface.clone() } else { label.into() };
+        self.execute_line(ctx, &path, text, None, budget, !label.is_empty())
             .map(|(_, result)| result)
     }
 
@@ -136,6 +139,7 @@ impl Executor {
         text: &str,
         provided: Option<(&str, &str)>,
         budget: u64,
+        located: bool,
     ) -> Result<(Report, LineResult), Error> {
         let mut report = self.check(ctx, path, text, provided);
         let mut output = String::new();
@@ -143,6 +147,7 @@ impl Executor {
             output.push_str(&diagnostic_line(ctx, path, text, diagnostic));
         }
         let mut line = LineResult {
+            values: Vec::new(),
             output: Vec::new(),
             diagnostics: output,
             fault: String::new(),
@@ -167,20 +172,22 @@ impl Executor {
                 if Some(record.meaning) == result_type
                     && record.constructor == 1)
         }));
+        let follow = result.is_ok() && line.tier == 0;
         match output_lines(
-            &report,
+            (&report, text),
             &tables,
             self,
             machine.lines(),
             &mut resources,
-            &mut line.output,
-            result.is_ok() && line.tier == 0,
+            &mut line,
+            follow,
         ) {
             Ok(stream) => line.stream = stream,
             Err(fault) => result = Err(fault),
         }
-        let fault_message =
-            result.as_ref().err().map(|fault| fault_line(path, fault, &tables));
+        let fault_message = result.as_ref().err().map(|fault| {
+            reported_fault(path, text, report.offset, fault, &tables, located)
+        });
         drop(tables);
         if fault_message.is_some()
             && let Some(withdrawn) =
@@ -433,13 +440,16 @@ impl Executor {
     }
 }
 
+pub const MAX_LOCATED_VALUES: usize = 4096;
+pub const MAX_OUTPUT_BYTES: usize = 1_048_576;
+
 fn output_lines(
-    report: &Report,
+    (report, text): (&Report, &str),
     tables: &Tables,
     executor: &Executor,
     lines: &[(usize, Value)],
     resources: &mut Resources<'_>,
-    output: &mut Vec<u8>,
+    output: &mut LineResult,
     follow: bool,
 ) -> Result<reovim_kernel_interface::Rd, fipe::vm::Fault> {
     let mut stream = None;
@@ -469,14 +479,35 @@ fn output_lines(
         .map_err(|error| {
             presentation_fault(tables, *node, error.to_string())
         })?;
-        if let Some(bytes) = shown {
-            output.extend(bytes);
-        } else {
-            output.extend(
-                fipe::value::structural::show(value, tables).as_bytes(),
-            );
-            output.push(b'\n');
+        let bytes = shown.unwrap_or_else(|| {
+            let mut text = fipe::value::structural::show(value, tables);
+            text.push('\n');
+            text.into_bytes()
+        });
+        if bytes.is_empty() {
+            continue;
         }
+        if output.values.len() == MAX_LOCATED_VALUES
+            || output.output.len() + bytes.len() > MAX_OUTPUT_BYTES
+        {
+            return Err(presentation_fault(
+                tables,
+                *node,
+                "unit output limit exceeded".into(),
+            ));
+        }
+        let (line, _) = Source::new(text).line_col(
+            tables.nodes[*node].span.start.saturating_sub(report.offset),
+        );
+        let failed = matches!(value, Value::Record(record)
+            if Some(record.meaning) == Prelude::new(tables).result
+                && record.constructor == 1);
+        output.values.push(reovim_client_api::exec::Located {
+            line: line as u64,
+            tier: u8::from(failed),
+            output: bytes.clone(),
+        });
+        output.output.extend(bytes);
     }
     let Some((node, value)) = stream.filter(|_| follow) else {
         return Ok(ROOT);
@@ -496,6 +527,22 @@ fn presentation_fault(
         namespace: tables.nodes[node].namespace,
         reason: fipe::value::Reason::Host(message),
     }
+}
+
+fn reported_fault(
+    path: &str,
+    text: &str,
+    offset: usize,
+    fault: &fipe::vm::Fault,
+    tables: &Tables,
+    located: bool,
+) -> String {
+    if !located {
+        return fault_line(path, fault, tables);
+    }
+    let (line, col) =
+        Source::new(text).line_col(fault.span.start.saturating_sub(offset));
+    format!("{path}:{line}:{col}: {}", visible(&fault.reason.to_string()))
 }
 
 fn fault_line(path: &str, fault: &fipe::vm::Fault, tables: &Tables) -> String {
@@ -616,7 +663,13 @@ fn diagnostic_line(
     let source = imported.as_deref().unwrap_or(text);
     let (line, col) = Source::new(source).line_col(span.start);
     let name = stem.map_or_else(|| path.to_string(), |s| format!("{s}.fipe"));
-    let message = visible(&message);
+    let message = if message == "unknown name" {
+        let spelling =
+            Source::new(source).slice(span).unwrap_or("<unavailable>");
+        format!("{message}: {}", visible(spelling))
+    } else {
+        visible(&message)
+    };
     format!("{name}:{line}:{col}: {message}\n")
 }
 

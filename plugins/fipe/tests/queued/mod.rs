@@ -45,6 +45,7 @@ impl reovim_kernel_interface::Driver for SourceOnNew {
             exec::hash(),
             &exec::decl().methods[2],
             reovim_sdk::encode(&exec::Line {
+                label: String::new(),
                 surface: "/self/term".into(),
                 text: "42".into(),
             }),

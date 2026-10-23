@@ -209,7 +209,7 @@ impl execution::Api for Loaded {
         let (_, surface) = surface_home(ctx, &input.surface)?;
         let mut executor = self.take_executor(&surface)?;
         self.pending.borrow_mut().insert(surface.clone(), VecDeque::new());
-        let result = executor.line(ctx, &surface, &input.text, budget);
+        let result = executor.line(ctx, &input.label, &input.text, budget);
         let result = self.finish_files(ctx, &surface, &mut executor, result);
         self.executors.borrow_mut().insert(surface, Some(executor));
         self.cells.open(ctx, DriverId(0), rd, encode(&result?))
@@ -466,6 +466,7 @@ fn drain_files(
 
 const fn empty_result() -> execution::LineResult {
     execution::LineResult {
+        values: Vec::new(),
         output: Vec::new(),
         diagnostics: String::new(),
         fault: String::new(),
@@ -507,7 +508,8 @@ fn merge_result(
     if next.stream != ROOT {
         result.stream = next.stream;
     }
-    if result.output.len() + next.output.len() > 1_048_576
+    if result.values.len() + next.values.len() > exec::MAX_LOCATED_VALUES
+        || result.output.len() + next.output.len() > exec::MAX_OUTPUT_BYTES
         || result.diagnostics.len() + next.diagnostics.len() > 1_048_576
         || result.fault.len() + next.fault.len() > 65_536
     {
@@ -515,6 +517,7 @@ fn merge_result(
         result.tier = 2;
         return false;
     }
+    result.values.extend(next.values);
     result.output.extend(next.output);
     result.diagnostics.push_str(&next.diagnostics);
     result.fault.push_str(&next.fault);

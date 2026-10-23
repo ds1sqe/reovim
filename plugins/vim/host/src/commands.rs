@@ -36,7 +36,13 @@ pub fn dispatch(
         _ => return Err(Error::Invalid),
     };
     let args = request.field("args").ok_or(Error::Invalid)?;
+    if editor.file_running.get() {
+        editor.refresh_shell(ctx)?;
+    }
     let result = execute(editor, ctx, rd, name, (&range, bang), args)?;
+    if editor.file_running.get() && editor.stay()?.asked.get() {
+        return Err(Error::Closed);
+    }
     answer(&method.output, result.map(Value::Utf8))
 }
 
@@ -144,6 +150,9 @@ impl Editor {
         use reovim_kernel_interface::Rights;
         let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(line);
         let name = canonical(name);
+        if name == "source" && range.is_empty() && !bang {
+            return self.sourced(ctx, tail);
+        }
         let own = declared().iter().any(|(full, _)| *full == name);
         let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
         let mut caller = ctx;
@@ -160,8 +169,11 @@ impl Editor {
             line.into()
         };
         let h = ctx.open(service, Rights::WRITE)?;
-        let output = exec::Call(&mut caller, h)
-            .line(exec::Line { surface: "/self/vim".into(), text });
+        let output = exec::Call(&mut caller, h).line(exec::Line {
+            label: String::new(),
+            surface: "/self/vim".into(),
+            text,
+        });
         ops::close(ctx, h)?;
         let mut result: exec::LineResult = decode(&ops::bytes(ctx, output?)?)?;
         if result.stream != ROOT {
@@ -193,10 +205,71 @@ impl Editor {
             let message = String::from_utf8_lossy(&result.output);
             self.says(&crate::said_of(&message, false));
         }
+        self.refresh_shell(ctx)?;
+        Ok(())
+    }
+
+    pub(super) fn unit(
+        &self,
+        ctx: &dyn Calls,
+        label: &str,
+        text: &str,
+    ) -> Result<reovim_client_api::exec::LineResult, Error> {
+        use reovim_client_api::exec;
+        use reovim_kernel_interface::Rights;
+        self.env.put(env::Set { key: "range".into(), value: String::new() });
+        self.env.put(env::Set { key: "bang".into(), value: "false".into() });
+        let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
+        let h = ctx.open(service, Rights::WRITE)?;
+        self.file_running.set(true);
+        let mut caller = ctx;
+        let result = exec::Call(&mut caller, h).line(exec::Line {
+            surface: "/self/vim".into(),
+            label: label.into(),
+            text: prepare(text),
+        });
+        self.file_running.set(false);
+        ops::close(ctx, h)?;
+        let mut result: exec::LineResult = decode(&ops::bytes(ctx, result?)?)?;
+        result.output = reovim_sdk::sgr::plain(&result.output);
+        result.diagnostics = ex_diagnostics(label, text, &result.diagnostics);
+        self.refresh_shell(ctx)?;
+        if result.stream != ROOT {
+            let mut stream =
+                reovim_sdk::cell::Open::stream(ctx, result.stream)?;
+            stream.close(ctx)?;
+        }
+        Ok(result)
+    }
+
+    fn refresh_shell(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let mut shell = self.shell.borrow().clone();
         shell.refresh(ctx)?;
         self.rebased(ctx, shell.cwd())?;
         *self.shell.borrow_mut() = shell;
+        Ok(())
+    }
+
+    fn sourced(&self, ctx: &dyn Calls, path: &str) -> Result<(), Error> {
+        let target = self.at(ctx, path)?.ok_or(Error::Gone)?;
+        let label = ops::where_is(ctx, target)?;
+        let text = String::from_utf8(ops::bytes(ctx, target)?)
+            .map_err(|_| Error::Invalid)?;
+        let result = self.unit(ctx, &label, &text)?;
+        if result.tier == 0 {
+            self.says(&crate::said_of(
+                &String::from_utf8_lossy(&result.output),
+                false,
+            ));
+        } else {
+            let failures = failure_text(&label, &result.values);
+            self.fails(&alloc::format!(
+                "{}{}{}",
+                result.diagnostics,
+                failures,
+                result.fault
+            ));
+        }
         Ok(())
     }
 
@@ -327,4 +400,80 @@ fn flagged(flags: &str, long: &str, short: char) -> bool {
                 && !flag.starts_with("--")
                 && flag.contains(short)
     })
+}
+
+/// The surface cuts words; the executor checks the resulting unit once.
+fn prepare(text: &str) -> String {
+    let mut prepared = String::new();
+    for line in text.lines() {
+        prepare_line(&mut prepared, line);
+        prepared.push('\n');
+    }
+    prepared
+}
+
+fn prepare_line(prepared: &mut String, line: &str) {
+    let trimmed = line.trim();
+    let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(trimmed);
+    let name = canonical(name);
+    if trimmed.starts_with('#') || !declared().iter().any(|(n, _)| *n == name) {
+        prepared.push_str(line);
+        return;
+    }
+    prepared.push_str("with range ");
+    quote(prepared, range);
+    prepared.push_str(" { with bang ");
+    prepared.push_str(if bang { "True" } else { "False" });
+    prepared.push_str(" { ");
+    prepared.push_str(&cut(name, tail));
+    prepared.push_str(" } }");
+}
+
+fn failure_text(
+    label: &str,
+    values: &[reovim_client_api::exec::Located],
+) -> String {
+    use core::fmt::Write as _;
+    let mut text = String::new();
+    for value in values.iter().filter(|value| value.tier == 1) {
+        let _ = write!(
+            text,
+            "{label}:{}: {}",
+            value.line,
+            String::from_utf8_lossy(&value.output)
+        );
+    }
+    text
+}
+
+fn ex_diagnostics(label: &str, text: &str, diagnostics: &str) -> String {
+    use core::fmt::Write as _;
+    let mut output = String::new();
+    for diagnostic in diagnostics.lines() {
+        let message = unknown_command(label, text, diagnostic)
+            .unwrap_or_else(|| diagnostic.into());
+        let _ = writeln!(output, "{message}");
+    }
+    output
+}
+
+fn unknown_command(
+    label: &str,
+    text: &str,
+    diagnostic: &str,
+) -> Option<String> {
+    let located = diagnostic.strip_prefix(label)?.strip_prefix(':')?;
+    let mut fields = located.splitn(3, ':');
+    let line = fields.next()?.parse::<usize>().ok()?;
+    let column = fields.next()?.parse::<usize>().ok()?;
+    let message = fields.next()?.trim_start();
+    if !message.starts_with("unknown name") {
+        return None;
+    }
+    let original = text.lines().nth(line.checked_sub(1)?)?;
+    let head = original.chars().take_while(|ch| ch.is_whitespace()).count() + 1;
+    if column != head {
+        return None;
+    }
+    Some(alloc::format!("{label}:{line}:{column}: {E492} {}", original.trim()))
 }

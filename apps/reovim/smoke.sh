@@ -978,12 +978,16 @@ if "${TMUX[@]}" capture-pane -p -t rc | grep -q 'E492'
 then
     fail "the init failure leaked into the first frame"
 fi
-keys rc / F o o Enter x
-shown rc '^oo$'
+# The master's whole-file rule: line 3 refuses line 2's option too.
+rc_options=/session/1/client/1/self/vim/options
+[[ "$("$BIN" cli cat "$rc_options/ignorecase")" == 0 ]] \
+    || fail "a refused init changed ignorecase"
+keys rc / F o o Enter
+shown rc 'E486: Pattern not found: Foo'
 init_lines="$("$BIN" cli dmesg -t | grep '^init:')"
 [[ "$init_lines" == 'init:3: E492: Not an editor command: nosuch' ]] \
     || fail "init diagnostics: $init_lines"
-keys rc u : q Enter
+keys rc : q Enter
 ended rc
 [[ "$ENDED" == 0 ]] || fail "the init pane did not quit"
 

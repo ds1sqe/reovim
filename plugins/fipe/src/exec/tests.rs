@@ -470,3 +470,22 @@ fn tetromino_rejects_invalid_persisted_state() {
         assert!(output.contains("invalid tetromino.state"), "{output}");
     }
 }
+
+#[test]
+fn unknown_names_include_their_spelling_in_units_and_imports() {
+    let rig = reovim_rig::Rig::new("fipe-unknown-spelling");
+    rig.file("missing.fipe", b"pub value = absent\n");
+    let host = rig.host();
+    let ctx = host.own();
+    let mut executor =
+        Executor::new("/self/test", alloc::rc::Rc::default()).unwrap();
+    let (_, result) = executor
+        .run(&ctx, "/module/fs/root/main.fipe", "value = unbound", 1000)
+        .unwrap();
+    assert!(result.diagnostics.contains("unknown name: unbound"), "{result:?}");
+    let (_, result) = executor
+        .run(&ctx, "/module/fs/root/main.fipe", "use missing", 1000)
+        .unwrap();
+    assert!(result.diagnostics.contains("missing.fipe:1:"), "{result:?}");
+    assert!(result.diagnostics.contains("unknown name: absent"), "{result:?}");
+}

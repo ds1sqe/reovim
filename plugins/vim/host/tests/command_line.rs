@@ -39,7 +39,11 @@ fn line(host: &Host, text: &str) -> exec::LineResult {
     let service = cell::resolve(ctx, ROOT, "/self/fipe/exec").unwrap();
     let h = ctx.open(service, Rights::WRITE).unwrap();
     let result = exec::Call(&mut ctx, h)
-        .line(exec::Line { surface: "/self/vim".into(), text: text.into() })
+        .line(exec::Line {
+            label: String::new(),
+            surface: "/self/vim".into(),
+            text: text.into(),
+        })
         .unwrap();
     ops::close(ctx, h).unwrap();
     decode(&ops::bytes(ctx, result).unwrap()).unwrap()

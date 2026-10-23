@@ -247,15 +247,6 @@ impl Vim {
         self.searched(String::from(pattern), forward, 1)
     }
 
-    /// One line of `init`, which no key typed: the `:` line it is,
-    /// run apart from whatever ran before it, so its edits begin a
-    /// revision of their own rather than joining a replay's.
-    pub fn init(&mut self, line: &str) -> Effect {
-        self.macros.fed = false;
-        self.macros.joined = false;
-        self.ex(line)
-    }
-
     /// A bare address moves here; a command keeps its original Ex text.
     /// The host chooses the command service and owns its word cut. Address
     /// resolution still belongs to the one resolver, [`Vim::lines_of`].
