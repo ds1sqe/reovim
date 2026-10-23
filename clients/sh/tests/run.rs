@@ -793,3 +793,35 @@ fn a_utf8_name_still_pipes() {
     );
     assert!(typed(ctx, &mut shell, "stat --target \"a b\"").contains("\nrd "));
 }
+
+#[test]
+fn loaded_fipe_functions_are_live_on_every_shells_path() {
+    let rig = Rig::new("sh-fipe-path");
+    rig.file("one.fipe", b"pub ls: () -> String = unit => \"first\"");
+    rig.file(
+        "two.fipe",
+        concat!(
+            "pub ls: () -> String = unit => \"second\"\n",
+            "pub later: () -> String = unit => \"later\"",
+        )
+        .as_bytes(),
+    );
+    let host = rig.scripted();
+    let ctx = &host.own();
+    let mut shell = Shell::default();
+    assert_eq!(typed(ctx, &mut shell, "load -l /module/fs/root/one.fipe"), "");
+    assert_eq!(typed(ctx, &mut shell, "ls"), "first\n");
+    let mut other = Shell::default();
+    assert_eq!(typed(ctx, &mut other, "ls"), "first\n");
+    assert_eq!(typed(ctx, &mut shell, "load -l /module/fs/root/two.fipe"), "");
+    assert_eq!(typed(ctx, &mut other, "ls"), "second\n");
+    assert_eq!(typed(ctx, &mut other, "later"), "later\n");
+    assert_eq!(
+        reovim_client_sh::complete(ctx, &other, "la").candidates,
+        ["later"],
+    );
+    assert_eq!(
+        reovim_client_sh::complete(ctx, &other, "ls").candidates,
+        ["ls"],
+    );
+}

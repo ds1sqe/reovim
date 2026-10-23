@@ -347,12 +347,6 @@ impl Loaded {
         // Client's own may come back in here.
         let mut shell = self.state.borrow().shell.clone();
         let outcome = run(ctx, &mut shell, line);
-        let paths = cell::resolve(ctx, ROOT, "/self/fipe/paths")
-            .and_then(|rd| ops::bytes(ctx, rd))
-            .unwrap_or_default();
-        for path in String::from_utf8_lossy(&paths).lines() {
-            shell.first(path);
-        }
         self.state.borrow_mut().shell = shell;
         let said = match outcome {
             Ok(Ran { out, open }) => {

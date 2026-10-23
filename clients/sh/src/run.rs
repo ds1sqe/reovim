@@ -201,14 +201,32 @@ pub fn names(ctx: &dyn Calls, shell: &Shell) -> Vec<String> {
     names
 }
 
-/// The directories of `shell`'s PATH that resolve, in PATH's order. It
-/// is lazy, so a name the first directory holds costs no walk to the
-/// rest.
+/// Loaded functions, newest first, then the configured PATH; each
+/// directory once. Read live so every host sees a later load.
 fn dirs<'a>(
     ctx: &'a dyn Calls,
     shell: &'a Shell,
 ) -> impl Iterator<Item = Rd> + 'a {
-    shell.dirs.iter().filter_map(|path| cell::resolve(ctx, ROOT, path).ok())
+    let paths = cell::resolve(ctx, ROOT, "/self/fipe/paths")
+        .and_then(|rd| ops::bytes(ctx, rd))
+        .unwrap_or_default();
+    let loaded: Vec<Rd> = String::from_utf8_lossy(&paths)
+        .lines()
+        .rev()
+        .filter_map(|path| cell::resolve(ctx, ROOT, path).ok())
+        .collect();
+    let configured = shell
+        .dirs
+        .iter()
+        .filter_map(|path| cell::resolve(ctx, ROOT, path).ok());
+    let mut seen = Vec::new();
+    loaded.into_iter().chain(configured).filter(move |rd| {
+        if seen.contains(rd) {
+            return false;
+        }
+        seen.push(*rd);
+        true
+    })
 }
 
 /// The fields the run of `name` takes; `None` for a name `shell`'s PATH
