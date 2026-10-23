@@ -38,8 +38,14 @@ impl fmt::Display for CallError {
 
 pub struct Resources<'a> {
     pub ctx: &'a dyn Calls,
-    handles: Vec<(Rd, Handle)>,
+    handles: Vec<Resource>,
     run: u32,
+}
+
+enum Resource {
+    Opened(Rd, Handle),
+    Stream(Rd),
+    Transferred,
 }
 
 impl<'a> Resources<'a> {
@@ -54,7 +60,9 @@ impl<'a> Resources<'a> {
     }
 
     pub fn received(&mut self, rd: Rd) -> Result<Value, Error> {
-        if let Some(index) = self.handles.iter().position(|(at, _)| *at == rd) {
+        if let Some(index) = self.handles.iter().position(
+            |resource| matches!(resource, Resource::Opened(at, _) if *at == rd),
+        ) {
             return self.value(index);
         }
         self.open(rd)
@@ -63,19 +71,48 @@ impl<'a> Resources<'a> {
     pub fn open(&mut self, rd: Rd) -> Result<Value, Error> {
         let value = self.value(self.handles.len())?;
         let h = self.ctx.open(rd, Rights::READ.union(Rights::WRITE))?;
-        self.handles.push((rd, h));
+        self.handles.push(Resource::Opened(rd, h));
         Ok(value)
     }
 
+    pub fn stream(&mut self, rd: Rd) -> Result<Value, Error> {
+        let value = self.value(self.handles.len())?;
+        self.handles.push(Resource::Stream(rd));
+        Ok(value)
+    }
+
+    pub fn transfer(&mut self, value: &Value) -> Result<Rd, CallError> {
+        let index = self.index(value)?;
+        let resource = self.handles.get_mut(index).ok_or(Error::Invalid)?;
+        let Resource::Stream(rd) = resource else {
+            return Err(Error::Invalid.into());
+        };
+        let rd = *rd;
+        *resource = Resource::Transferred;
+        Ok(rd)
+    }
+
     pub fn rd(&self, value: &Value) -> Result<Rd, Error> {
-        self.entry(value).map(|entry| entry.0).map_err(|_| Error::Invalid)
+        match self.entry(value).map_err(|_| Error::Invalid)? {
+            Resource::Opened(rd, _) => Ok(*rd),
+            _ => Err(Error::Invalid),
+        }
     }
 
     pub fn handle(&self, value: &Value) -> Result<Handle, CallError> {
-        Ok(self.entry(value)?.1)
+        match self.entry(value)? {
+            Resource::Opened(_, handle) => Ok(*handle),
+            _ => Err(Error::Invalid.into()),
+        }
     }
 
-    fn entry(&self, value: &Value) -> Result<&(Rd, Handle), CallError> {
+    fn entry(&self, value: &Value) -> Result<&Resource, CallError> {
+        self.handles
+            .get(self.index(value)?)
+            .ok_or_else(|| Error::Invalid.into())
+    }
+
+    fn index(&self, value: &Value) -> Result<usize, CallError> {
         let Value::Int(token) = value else {
             return Err(Error::Invalid.into());
         };
@@ -83,17 +120,28 @@ impl<'a> Resources<'a> {
         if bits >> 32 != u64::from(self.run) {
             return Err(CallError::EndedRun);
         }
-        let index = usize::try_from(bits & u64::from(u32::MAX))
-            .map_err(|_| Error::Invalid)?;
-        self.handles.get(index).ok_or_else(|| Error::Invalid.into())
+        usize::try_from(bits & u64::from(u32::MAX))
+            .map_err(|_| Error::Invalid.into())
     }
 }
 
 impl Drop for Resources<'_> {
     fn drop(&mut self) {
-        for (_, handle) in self.handles.drain(..) {
-            ops::shut(self.ctx, &[handle]);
+        for resource in self.handles.drain(..) {
+            retire(self.ctx, &resource);
         }
+    }
+}
+
+fn retire(ctx: &dyn Calls, resource: &Resource) {
+    match resource {
+        Resource::Opened(_, handle) => ops::shut(ctx, &[*handle]),
+        Resource::Stream(rd) => {
+            if let Ok(handle) = ctx.open(*rd, Rights::READ) {
+                ops::shut(ctx, &[handle]);
+            }
+        }
+        Resource::Transferred => {}
     }
 }
 

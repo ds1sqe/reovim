@@ -27,10 +27,17 @@ fn each_source_call_keeps_its_own_output_until_read() {
         })
         .unwrap();
     ops::close(ctx, h).unwrap();
-    assert_eq!(ops::bytes(ctx, two).unwrap(), b"2\n");
-    assert_eq!(ops::bytes(ctx, one).unwrap(), b"1\n");
+    assert_eq!(read_line(ctx, two).output, b"2\n");
+    assert_eq!(read_line(ctx, one).output, b"1\n");
     assert!(ops::info(ctx, one).is_err());
     assert!(ops::info(ctx, two).is_err());
+}
+
+fn read_line(
+    ctx: &dyn Calls,
+    rd: reovim_kernel_interface::Rd,
+) -> exec::LineResult {
+    reovim_sdk::decode(&ops::bytes(ctx, rd).unwrap()).unwrap()
 }
 
 fn decoded(bytes: &[u8]) -> &str {
@@ -68,7 +75,7 @@ fn surfaces_keep_bindings_and_source_uses_its_explicit_surface() {
         })
         .unwrap();
     ops::close(&ctx, h).unwrap();
-    assert_eq!(ops::bytes(&ctx, output).unwrap(), b"");
+    assert_eq!(read_line(&ctx, output).output, b"");
     assert_eq!(decoded(&line(&ctx, "/self/term", "kept + 2").output), "42\n");
     assert_eq!(decoded(&line(&ctx, "/self/colon", "kept + 2").output), "9\n");
     assert_eq!(decoded(&line(&ctx, "/self/colon/.", "kept + 2").output), "9\n");
@@ -100,7 +107,7 @@ fn refused_lines_run_nothing_and_faults_have_a_separate_tier() {
         "failure: Result<I64, String> = Err \"failed\"\nfailure",
     );
     assert_eq!(err.tier, 1, "{}", err.diagnostics);
-    assert_eq!(decoded(&err.output), "Err \"failed\"\n");
+    assert_eq!(decoded(&err.output), "failed\n");
     let fault =
         line(&ctx, "/self/term", "use text.open\ntext.open.at /missing");
     assert_eq!(fault.tier, 2);
@@ -313,10 +320,7 @@ fn cli_commands_share_surface_env_with_the_legacy_shell() {
             "{one:?}"
         );
         let cat = line(&ctx, surface, "help \"cat\"");
-        assert!(
-            decoded(&cat.output).contains("cat [-f] [-n N] [targets..]"),
-            "{cat:?}"
-        );
+        assert!(decoded(&cat.output).contains("cat [targets]"), "{cat:?}");
         let all = line(&ctx, surface, "help");
         for name in ["pwd", "cd", "help", "env.where", "env.log", "put"] {
             assert!(decoded(&all.output).contains(name), "{all:?}");
@@ -404,7 +408,7 @@ fn help_and_completion_read_command_and_loaded_function_metadata() {
         })
         .unwrap();
     ops::close(&ctx, h).unwrap();
-    assert_eq!(ops::bytes(&ctx, output).unwrap(), b"");
+    assert_eq!(read_line(&ctx, output).output, b"");
     assert_eq!(complete("math.a"), ["math.add"]);
     assert_eq!(complete("math.add -a"), ["-amount"]);
     let help = line(&ctx, "/self/term", "help \"math.add\"");
@@ -434,14 +438,14 @@ fn source_and_exported_calls_use_their_explicit_surface() {
             path: "pwd.fipe".into(),
         })
         .unwrap();
-    assert_eq!(ops::bytes(&ctx, output).unwrap(), b"/module/fs/root\n");
+    assert_eq!(read_line(&ctx, output).output, b"/module/fs/root\n");
     let output = exec::Call(&mut caller, h)
         .load(exec::File {
             surface: "/self/colon".into(),
             path: "place.fipe".into(),
         })
         .unwrap();
-    assert_eq!(ops::bytes(&ctx, output).unwrap(), b"");
+    assert_eq!(read_line(&ctx, output).output, b"");
     ops::close(&ctx, h).unwrap();
     let function = cell::resolve(&ctx, ROOT, "/self/place/pwd").unwrap();
     let (api, method) = ops::method(&ctx, function, "call").unwrap();
@@ -481,5 +485,9 @@ fn output_keeps_checked_bytes_distinct_from_integer_vectors() {
         })
         .unwrap();
     ops::close(&ctx, h).unwrap();
-    assert_eq!(ops::bytes(&ctx, output).unwrap(), &[0, 255, 120]);
+    assert_eq!(read_line(&ctx, output).output, &[0, 255, 120]);
 }
+
+mod commands;
+
+mod queued;

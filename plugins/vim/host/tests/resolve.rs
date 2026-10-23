@@ -41,12 +41,10 @@ fn load(rig: &Rig, host: &reovim_client::Host, source: &str) {
     )
     .unwrap();
     let output = decode(&output).unwrap();
-    let diagnostics = ops::bytes(&ctx, output).unwrap();
-    assert!(
-        diagnostics.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&diagnostics)
-    );
+    let result: reovim_client_api::exec::LineResult =
+        decode(&ops::bytes(&ctx, output).unwrap()).unwrap();
+    assert_eq!(result.tier, 0, "{result:?}");
+    assert!(result.output.is_empty(), "{result:?}");
 }
 
 #[test]

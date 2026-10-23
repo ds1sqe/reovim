@@ -62,9 +62,17 @@ fn loaded(ctx: &dyn Calls) -> Result<Option<Resolver>, Error> {
             }),
         )?;
         let output: Rd = decode(&output)?;
-        let diagnostics = ops::bytes(ctx, output)?;
-        if !diagnostics.is_empty() {
-            log(ctx, &alloc::string::String::from_utf8_lossy(&diagnostics))?;
+        let result: reovim_client_api::exec::LineResult =
+            decode(&ops::bytes(ctx, output)?)?;
+        if result.tier != 0 {
+            let message = format!(
+                "{}{}{}",
+                alloc::string::String::from_utf8_lossy(&result.output),
+                result.diagnostics,
+                result.fault
+            );
+            log(ctx, &message)?;
+            return Ok(None);
         }
     }
     let Ok(rd) = cell::resolve(ctx, ROOT, "/self/insert/resolve") else {

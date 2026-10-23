@@ -29,7 +29,21 @@ pub fn output(
     value: &Value,
     resources: &mut Resources<'_>,
 ) -> Result<Option<Vec<u8>>, CallError> {
-    if byte_line(report, tables.nodes[node].span) {
+    let mut ty = line_type(report, tables.nodes[node].span);
+    let value = match value {
+        Value::Record(record)
+            if Some(record.meaning)
+                == fipe::value::Prelude::new(tables).result =>
+        {
+            ty = ty.and_then(|ty| result_payload(ty, record.constructor));
+            record.fields.first().ok_or(Error::Invalid)?
+        }
+        value => value,
+    };
+    if value == &Value::Unit {
+        return Ok(Some(Vec::new()));
+    }
+    if ty.is_some_and(byte_type) {
         let Value::Seq(values) = value else {
             return Err(Error::Invalid.into());
         };
@@ -39,19 +53,54 @@ pub fn output(
         });
         return Ok(Some(bytes.collect::<Result<_, _>>()?));
     }
-    display(tables, surface, value, resources)
+    if ty.is_some_and(host_vector) {
+        let Value::Seq(values) = value else {
+            return Err(Error::Invalid.into());
+        };
+        let mut output = Vec::new();
+        for value in values.iter() {
+            let shown = display(tables, surface, value, resources, true)?
+                .ok_or(Error::Unsupported)?;
+            output.extend(shown.as_bytes());
+        }
+        return Ok(Some(output));
+    }
+    let host = matches!(ty, Some(fipe::types::Type::Named { name, .. })
+        if matches!(name.origin, fipe::resolve::Origin::Host(_)));
+    display(tables, surface, value, resources, host)
         .map(|text| text.map(String::into_bytes))
 }
 
-fn byte_line(report: &fipe::session::Report, span: fipe::token::Span) -> bool {
+fn host_vector(ty: &fipe::types::Type) -> bool {
+    use fipe::resolve::Origin;
+    use fipe::types::Type;
+    let Type::Named { name, arguments } = ty else { return false };
+    name.origin == Origin::Prelude
+        && name.name == "Vec"
+        && matches!(arguments.as_slice(), [Type::Named { name, .. }]
+            if matches!(name.origin, Origin::Host(_)))
+}
+
+fn line_type(
+    report: &fipe::session::Report,
+    span: fipe::token::Span,
+) -> Option<&fipe::types::Type> {
     let (Some(module), Some(typed)) = (&report.module, &report.typed) else {
-        return false;
+        return None;
     };
-    module.entries.iter().any(|entry| {
-        let fipe::ast::Entry::Line(id) = entry else { return false };
-        module.expr(*id).is_some_and(|expr| expr.span == span)
-            && typed.expr(*id).is_some_and(byte_type)
+    module.entries.iter().find_map(|entry| {
+        let fipe::ast::Entry::Line(id) = entry else { return None };
+        module.expr(*id).filter(|expr| expr.span == span)?;
+        typed.expr(*id)
     })
+}
+
+fn result_payload(
+    ty: &fipe::types::Type,
+    index: usize,
+) -> Option<&fipe::types::Type> {
+    let fipe::types::Type::Named { arguments, .. } = ty else { return None };
+    arguments.get(index)
 }
 
 fn byte_type(ty: &fipe::types::Type) -> bool {
@@ -73,6 +122,7 @@ fn display(
     surface: &str,
     value: &Value,
     resources: &mut Resources<'_>,
+    host: bool,
 ) -> Result<Option<String>, CallError> {
     if let Value::Text(text) = value {
         let mut text = text.as_ref().clone();
@@ -84,9 +134,7 @@ fn display(
     let Value::Record(record) = value else { return Ok(None) };
     let meaning = &tables.meanings[record.meaning];
     let owner = &tables.namespaces[meaning.namespace];
-    if !tables.declarations.iter().any(|declared| {
-        declared.namespace == meaning.namespace && declared.label == "show"
-    }) {
+    if !host {
         return Ok(None);
     }
     let args = core::slice::from_ref(value);
@@ -158,7 +206,54 @@ pub fn call(
         *label = "prelude.Result".into();
     }
     let value = dynamic::decode(&output, &bytes)?;
+    if returns_stream(tables, owner, name) {
+        let Wire::Rd(rd) = value else { return Err(Error::Invalid.into()) };
+        return mapping.resources.stream(rd).map_err(Into::into);
+    }
     mapping.lift(&output, value).map_err(Into::into)
+}
+
+fn returns_stream(tables: &Tables, owner: &str, name: &str) -> bool {
+    tables.declarations.iter().any(|declared| {
+        if tables.namespaces[declared.namespace] != owner
+            || declared.label != name
+        {
+            return false;
+        }
+        let mut ty = &declared.ty;
+        while let fipe::ir::Type::Function { result, .. } = ty {
+            ty = result;
+        }
+        let fipe::ir::Type::Meaning { index, arguments } = ty else {
+            return false;
+        };
+        let meaning = &tables.meanings[*index];
+        meaning.label == "Rd"
+            && tables.namespaces[meaning.namespace] == "commands"
+            && matches!(arguments.as_slice(),
+                [fipe::ir::Type::Meaning { index, .. }]
+                if tables.meanings[*index].label == "Stream"
+                    && tables.namespaces[tables.meanings[*index].namespace]
+                        == "commands")
+    })
+}
+
+pub fn stream_line(
+    report: &fipe::session::Report,
+    tables: &Tables,
+    node: usize,
+) -> bool {
+    use fipe::resolve::Origin;
+    use fipe::types::Type;
+    let Some(Type::Named { name, arguments }) =
+        line_type(report, tables.nodes[node].span)
+    else {
+        return false;
+    };
+    name.origin == Origin::Commands
+        && name.name == "Rd"
+        && matches!(arguments.as_slice(), [Type::Named { name, .. }]
+            if name.origin == Origin::Commands && name.name == "Stream")
 }
 
 fn returns_result(tables: &Tables, owner: &str, name: &str) -> bool {

@@ -12,12 +12,13 @@ mod scope;
 mod value;
 mod write;
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
+use core::fmt::Write as _;
 
 use reovim_client_api::exec as execution;
 use reovim_kernel_interface::{
@@ -47,9 +48,21 @@ struct Loaded {
     paths_rd: OnceCell<Rd>,
     paths: RefCell<String>,
     executors: RefCell<BTreeMap<String, Option<exec::Executor>>>,
+    pending: RefCell<BTreeMap<String, VecDeque<Pending>>>,
     exports: RefCell<BTreeMap<Rd, export::Export>>,
     cells: cell::Cells,
 }
+
+struct Pending {
+    path: String,
+    text: String,
+    load: bool,
+    budget: u64,
+    environment: Vec<(String, String)>,
+}
+
+const MAX_PENDING_FILES: usize = 64;
+const MAX_PENDING_BYTES: usize = 8 * 1024 * 1024;
 
 impl Module for Loaded {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
@@ -195,7 +208,9 @@ impl execution::Api for Loaded {
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
         let (_, surface) = surface_home(ctx, &input.surface)?;
         let mut executor = self.take_executor(&surface)?;
+        self.pending.borrow_mut().insert(surface.clone(), VecDeque::new());
         let result = executor.line(ctx, &surface, &input.text, budget);
+        let result = self.finish_files(ctx, &surface, &mut executor, result);
         self.executors.borrow_mut().insert(surface, Some(executor));
         self.cells.open(ctx, DriverId(0), rd, encode(&result?))
     }
@@ -254,34 +269,91 @@ impl Loaded {
         let cwd = cell::resolve(ctx, ROOT, &cwd)?;
         let target = cell::resolve(ctx, cwd, &input.path)?;
         let path = ops::where_is(ctx, target)?;
-        let path = path.as_str();
-        let text = exec::read(ctx, path)?;
+        let text = exec::read(ctx, &path)?;
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
-        let mut executor = self.take_executor(&surface)?;
-        let result = if load {
-            executor.load(ctx, path, &text, budget)
-        } else {
-            executor.run(ctx, path, &text, budget)
+        let pending = Pending {
+            path,
+            text,
+            load,
+            budget,
+            environment: self.scope.snapshot(),
         };
-        let session = load.then(|| executor.session.clone());
-        self.executors.borrow_mut().insert(surface.clone(), Some(executor));
-        let (report, mut output) = result?;
-        let installed = if load && report.unit.is_some() {
-            self.install(
+        let Some(pending) = self.queue_file(&surface, pending)? else {
+            return self.cells.open(
                 ctx,
-                path,
-                &text,
-                &surface,
-                &session.ok_or(Error::Invalid)?,
-            )
-        } else {
-            Ok(())
+                DriverId(0),
+                rd,
+                encode(&empty_result()),
+            );
         };
-        if let Err(message) = installed {
-            output.extend(format!("{path}: {message}\n").as_bytes());
+        let mut executor = self.take_executor(&surface)?;
+        self.pending.borrow_mut().insert(surface.clone(), VecDeque::new());
+        let result = self.file_result(ctx, &surface, &mut executor, &pending);
+        let result = self.finish_files(ctx, &surface, &mut executor, result);
+        self.executors.borrow_mut().insert(surface, Some(executor));
+        self.cells.open(ctx, DriverId(0), rd, encode(&result?))
+    }
+
+    fn queue_file(
+        &self,
+        surface: &str,
+        pending: Pending,
+    ) -> Result<Option<Pending>, Error> {
+        let mut queues = self.pending.borrow_mut();
+        let Some(queue) = queues.get_mut(surface) else {
+            return Ok(Some(pending));
+        };
+        let held: usize = queue.iter().map(|file| file.text.len()).sum();
+        if queue.len() >= MAX_PENDING_FILES
+            || pending.text.len() > MAX_PENDING_BYTES.saturating_sub(held)
+        {
+            return Err(Error::NoSpace);
         }
-        self.cells.open(ctx, DriverId(0), rd, output)
+        queue.push_back(pending);
+        Ok(None)
+    }
+
+    fn file_result(
+        &self,
+        ctx: &dyn Calls,
+        surface: &str,
+        executor: &mut exec::Executor,
+        file: &Pending,
+    ) -> Result<execution::LineResult, Error> {
+        let _scope = self.scope.enter(file.environment.clone());
+        let (report, mut result) = if file.load {
+            executor.load(ctx, &file.path, &file.text, file.budget)?
+        } else {
+            executor.run(ctx, &file.path, &file.text, file.budget)?
+        };
+        if file.load && report.unit.is_some() {
+            let installed = self.install(
+                ctx,
+                &file.path,
+                &file.text,
+                surface,
+                &executor.session,
+            );
+            record_install(&mut result, &file.path, installed);
+        }
+        Ok(result)
+    }
+
+    fn finish_files(
+        &self,
+        ctx: &dyn Calls,
+        surface: &str,
+        executor: &mut exec::Executor,
+        result: Result<execution::LineResult, Error>,
+    ) -> Result<execution::LineResult, Error> {
+        let result = result.map(|mut result| {
+            drain_files(self, ctx, surface, executor, &mut result);
+            cancel_failed_stream(ctx, &mut result);
+            result
+        });
+        self.pending.borrow_mut().remove(surface);
+        result
     }
 
     fn install(
@@ -366,6 +438,104 @@ impl Loaded {
         }
         let cell = self.cells.open(ctx, DriverId(0), rd, output)?;
         Ok(encode(&cell))
+    }
+}
+
+fn drain_files(
+    service: &Loaded,
+    ctx: &dyn Calls,
+    surface: &str,
+    executor: &mut exec::Executor,
+    result: &mut execution::LineResult,
+) {
+    for _ in 0..MAX_PENDING_FILES {
+        let next = service
+            .pending
+            .borrow_mut()
+            .get_mut(surface)
+            .and_then(VecDeque::pop_front);
+        let Some(file) = next else { return };
+        let next = service
+            .file_result(ctx, surface, executor, &file)
+            .unwrap_or_else(file_fault);
+        if !merge_result(ctx, result, next) {
+            return;
+        }
+    }
+    if service.pending.borrow().get(surface).is_some_and(|q| !q.is_empty()) {
+        result.fault = "queued file execution limit exceeded".into();
+        result.tier = 2;
+    }
+}
+
+const fn empty_result() -> execution::LineResult {
+    execution::LineResult {
+        output: Vec::new(),
+        diagnostics: String::new(),
+        fault: String::new(),
+        tier: 0,
+        stream: ROOT,
+    }
+}
+
+fn file_fault(error: Error) -> execution::LineResult {
+    execution::LineResult {
+        fault: format!("queued file: {error:?}"),
+        tier: 2,
+        ..empty_result()
+    }
+}
+
+fn record_install(
+    result: &mut execution::LineResult,
+    path: &str,
+    installed: Result<(), String>,
+) {
+    if let Err(message) = installed {
+        let _ = writeln!(result.diagnostics, "{path}: {message}");
+        result.tier = 2;
+    }
+}
+
+fn merge_result(
+    ctx: &dyn Calls,
+    result: &mut execution::LineResult,
+    next: execution::LineResult,
+) -> bool {
+    if result.stream != ROOT && next.stream != ROOT {
+        retire_stream(ctx, next.stream);
+        result.fault = "a line can return only one stream".into();
+        result.tier = 2;
+        return false;
+    }
+    if next.stream != ROOT {
+        result.stream = next.stream;
+    }
+    if result.output.len() + next.output.len() > 1_048_576
+        || result.diagnostics.len() + next.diagnostics.len() > 1_048_576
+        || result.fault.len() + next.fault.len() > 65_536
+    {
+        result.fault = "queued file output limit exceeded".into();
+        result.tier = 2;
+        return false;
+    }
+    result.output.extend(next.output);
+    result.diagnostics.push_str(&next.diagnostics);
+    result.fault.push_str(&next.fault);
+    result.tier = result.tier.max(next.tier);
+    true
+}
+
+fn cancel_failed_stream(ctx: &dyn Calls, result: &mut execution::LineResult) {
+    if result.tier != 0 && result.stream != ROOT {
+        retire_stream(ctx, result.stream);
+        result.stream = ROOT;
+    }
+}
+
+fn retire_stream(ctx: &dyn Calls, rd: Rd) {
+    if let Ok(handle) = ctx.open(rd, Rights::READ) {
+        ops::shut(ctx, &[handle]);
     }
 }
 

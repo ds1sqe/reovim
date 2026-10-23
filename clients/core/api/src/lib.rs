@@ -463,13 +463,22 @@ pub use reovim_kernel_interface::part;
 declare! {
     /// Execute Fipe at this Client's `/self/fipe/exec`.
     /// Each call returns its own output cell; closing retires it.
-    /// `load` and `source` return text for the specified surface.
+    /// `load`, `source`, and `line` return encoded `LineResult` cells.
     /// `metadata` returns declarations for help and completion.
-    /// `line` contains an encoded `LineResult`: success output bytes,
+    /// `line` contains an encoded `LineResult`: presented output bytes,
     /// diagnostics, and a Fault's display text (empty when
     /// absent). Tier is 0 for success, 1 for a shown Result.Err, and
     /// 2 for a refused line or Fault. Surface home paths isolate bindings;
     /// they do not grant authority beyond the caller's host grants.
+    /// A load/source requested during a running line is queued on that
+    /// surface, accepted with tier 0, and executed in order after the
+    /// line on the same Session. Its output/diagnostics join the line's;
+    /// the final tier is the worst. Nested line calls remain Busy.
+    /// File continuations are bounded to 64 queued/executed requests
+    /// and 8 MiB of pending source text per active surface.
+    /// Final Ok/Err present their payload, and unit presents nothing.
+    /// Surfaces send tier-1 output to their error stream; other output
+    /// goes to their normal sink. Fault and diagnostic text are separate.
     api exec ver 1 {
         0 load(input: File) -> Rd: WRITE;
         1 source(input: File) -> Rd: WRITE;
@@ -487,7 +496,8 @@ declare! {
         output: [u8; 1_048_576],
         diagnostics: utf8(1_048_576),
         fault: utf8(65_536),
-        tier: u8
+        tier: u8,
+        stream: Rd
     }
 }
 

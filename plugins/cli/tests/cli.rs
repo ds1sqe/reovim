@@ -262,7 +262,7 @@ fn tab_lists_several_under_the_line() {
     // each its own row as the process cli's `offer` writes them,
     // above a fresh prompt; the line has no common prefix across them
     // all and comes back empty. The new declared names scroll the
-    // first two rows out of the twenty-three-row region.
+    // oldest rows out of the twenty-three-row region.
     pressed(&mut tui, &[Key::Tab]);
     let all = [
         "load",
@@ -291,7 +291,8 @@ fn tab_lists_several_under_the_line() {
     let mut shown = vec![at.clone(), "source".into()];
     shown.extend(all.iter().map(|name| String::from(*name)));
     shown.push(at.clone());
-    assert_eq!(frame(&mut tui).lines, shown[2..]);
+    let lines = frame(&mut tui).lines;
+    assert_eq!(lines, shown[shown.len() - lines.len()..]);
 
     // `c` then Tab: the names that begin with it, each its own row in
     // the order `complete` gives them, above a fresh prompt holding
@@ -397,7 +398,7 @@ fn source_calls_a_declared_api_and_prints_each_value() {
     let mut tui = buffer(&rig, &Seen::default());
     line(&mut tui, "source new.fipe");
     let shown = frame(&mut tui).lines.join("\n");
-    assert!(shown.contains("\"finished\""), "{shown}");
+    assert!(shown.contains("finished"), "{shown}");
     assert!(!shown.contains("invalid"), "{shown}");
 }
 

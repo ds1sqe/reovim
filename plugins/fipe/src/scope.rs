@@ -9,6 +9,10 @@ use core::cell::RefCell;
 pub struct Scope(Rc<RefCell<Vec<(String, String)>>>);
 
 impl Scope {
+    pub fn snapshot(&self) -> Vec<(String, String)> {
+        self.0.borrow().clone()
+    }
+
     pub fn get(&self, key: &str) -> Option<String> {
         self.0
             .borrow()

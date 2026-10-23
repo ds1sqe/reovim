@@ -78,6 +78,7 @@ fn a_module_registers_under_the_bin_above_its_home() {
     let host = over(&rig, Rvm::none());
     let own = host.own();
     let ctx: &dyn Calls = &own;
+    let server_names = names(ctx, at(ctx, "/bin"));
 
     // The row is the Host's own and the two names stand in it before
     // anything is loaded, as `/bin` holds nothing on a Kernel with no
@@ -101,7 +102,7 @@ fn a_module_registers_under_the_bin_above_its_home() {
     assert_eq!(names(ctx, at(ctx, "/self/coreutils")), Vec::<String>::new());
 
     // The server's own `/bin` gained nothing and lost nothing.
-    assert_eq!(names(ctx, at(ctx, "/bin")).len(), 13);
+    assert_eq!(names(ctx, at(ctx, "/bin")), server_names);
 
     // A Client that was given no files loads nothing of its own.
     let load = at(ctx, "/self/bin/load");

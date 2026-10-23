@@ -133,10 +133,10 @@ fn owner_results_use_the_prelude_for_both_payload_types() {
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     let ctx = host.own();
     for (line, tier, expected) in [
-        ("textual 0", 0, "Ok \"hello\"\n"),
-        ("silent 0", 0, "Ok ()\n"),
-        ("textual 1", 1, "Err \"owner's words\"\n"),
-        ("silent 1", 1, "Err \"owner's words\"\n"),
+        ("textual 0", 0, "hello\n"),
+        ("silent 0", 0, ""),
+        ("textual 1", 1, "owner's words\n"),
+        ("silent 1", 1, "owner's words\n"),
     ] {
         let result = executor.line(&ctx, "/self/term", line, 1000).unwrap();
         assert_eq!(result.tier, tier, "{result:?}");

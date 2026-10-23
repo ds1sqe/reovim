@@ -34,9 +34,13 @@ use crate::Coreutils;
 use crate::format;
 
 reovim_sdk::declare! {
+    pub use crate::values::TextResult;
     api grep ver 1 {
         0 run(args: Args) -> Rd: READ;
+        1 value(request: Request) -> TextResult: READ;
     }
+    record Request { surface: utf8(256), args: Input }
+    record Input { pattern: utf8(1024), input: [u8; 1_048_576] }
     record Args { input: Rd, cwd: Rd, pattern: utf8(1024),
                   targets: [utf8(256); 64] }
 }
@@ -46,6 +50,26 @@ pub use grep::Args;
 pub(crate) use grep::{decl, dispatch};
 
 impl grep::Api for Coreutils {
+    fn value(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        request: grep::Request,
+    ) -> Result<grep::TextResult, Error> {
+        use grep::TextResult;
+        let Ok(text) = core::str::from_utf8(&request.args.input) else {
+            return Ok(TextResult::Err("grep: invalid UTF-8 input".into()));
+        };
+        let Some(pattern) = Pattern::parse(&request.args.pattern, false, false)
+        else {
+            return Ok(TextResult::Err("grep: invalid pattern".into()));
+        };
+        Ok(matched_text(&pattern, text, "").map_or_else(
+            |_| TextResult::Err("grep: pattern budget exhausted".into()),
+            TextResult::Ok,
+        ))
+    }
+
     fn run(&self, ctx: &dyn Calls, rd: Rd, args: Args) -> Result<Rd, Error> {
         let pattern = Pattern::parse(&args.pattern, false, false)
             .ok_or(Error::Invalid)?;
@@ -88,6 +112,14 @@ fn matched(
     prefix: &str,
 ) -> Result<String, Error> {
     let text = String::from_utf8(bytes).map_err(|_| Error::Invalid)?;
+    matched_text(pattern, &text, prefix)
+}
+
+fn matched_text(
+    pattern: &Pattern,
+    text: &str,
+    prefix: &str,
+) -> Result<String, Error> {
     let mut out = String::new();
     for line in text.split_terminator('\n') {
         // A line the matcher will not spend what the pattern costs on

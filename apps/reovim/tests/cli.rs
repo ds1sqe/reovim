@@ -124,7 +124,7 @@ fn a_line_says_what_it_could_not_do_and_help_needs_no_server() {
     let entry = server.cli(&["help", "cat"], b"").unwrap();
     assert_eq!(
         String::from_utf8(entry).unwrap(),
-        "cat [-f] [-n N] [targets..]\n"
+        "cat [targets]                   Read the files in order as bytes.\n"
     );
 
     // No link is opened for `--help`, which is the app's own usage and
@@ -273,8 +273,12 @@ fn typed_lines_print_values_and_preserve_error_and_fault_tiers() {
     assert_eq!(value.stderr, b"");
     let error = typed("bad: Result<I64, String> = Err \"failed\"\nbad");
     assert_eq!(error.status.code(), Some(1));
-    assert_eq!(error.stdout, b"Err \"failed\"\n");
-    assert_eq!(error.stderr, b"");
+    assert_eq!(error.stdout, b"");
+    assert_eq!(error.stderr, b"reovim: failed\n");
+    let bytes = typed("data: Vec<U8> = [0, 255, 120]\ndata");
+    assert_eq!(bytes.status.code(), Some(0));
+    assert_eq!(bytes.stdout, [0, 255, 120]);
+    assert_eq!(bytes.stderr, b"");
     let fault = typed("use text.open\ntext.open.at /missing");
     assert_eq!(fault.status.code(), Some(2));
     assert_eq!(fault.stdout, b"");

@@ -90,8 +90,8 @@ impl Executor {
         path: &str,
         text: &str,
         budget: u64,
-    ) -> Result<(Report, Vec<u8>), Error> {
-        self.execute(ctx, path, text, None, budget)
+    ) -> Result<(Report, LineResult), Error> {
+        self.execute_line(ctx, path, text, None, budget)
     }
 
     pub fn load(
@@ -100,34 +100,15 @@ impl Executor {
         path: &str,
         text: &str,
         budget: u64,
-    ) -> Result<(Report, Vec<u8>), Error> {
+    ) -> Result<(Report, LineResult), Error> {
         let stem = stem(path)?;
-        self.execute(
+        self.execute_line(
             ctx,
             path,
             &format!("use {stem}"),
             Some((stem, text)),
             budget,
         )
-    }
-
-    fn execute(
-        &mut self,
-        ctx: &dyn Calls,
-        path: &str,
-        text: &str,
-        provided: Option<(&str, &str)>,
-        budget: u64,
-    ) -> Result<(Report, Vec<u8>), Error> {
-        let (report, result) =
-            self.execute_line(ctx, path, text, provided, budget)?;
-        let mut output = result.diagnostics.into_bytes();
-        output.extend(result.output);
-        if !result.fault.is_empty() {
-            output.extend(result.fault.as_bytes());
-            output.push(b'\n');
-        }
-        Ok((report, output))
     }
 
     pub fn line(
@@ -159,6 +140,7 @@ impl Executor {
             diagnostics: output,
             fault: String::new(),
             tier: 2,
+            stream: ROOT,
         };
         let Some(unit) = &report.unit else { return Ok((report, line)) };
         line.tier = 0;
@@ -172,22 +154,24 @@ impl Executor {
         let mut result =
             self.drive(&program, &mut machine, &mut resources, outcome);
         let tables = program.tables.borrow();
-        if let Err(fault) = output_lines(
-            &report,
-            &tables,
-            &self.surface,
-            machine.lines(),
-            &mut resources,
-            &mut line.output,
-        ) {
-            result = Err(fault);
-        }
         let result_type = Prelude::new(&tables).result;
         line.tier = u8::from(machine.lines().iter().any(|(_, value)| {
             matches!(value, Value::Record(record)
                 if Some(record.meaning) == result_type
                     && record.constructor == 1)
         }));
+        match output_lines(
+            &report,
+            &tables,
+            &self.surface,
+            machine.lines(),
+            &mut resources,
+            &mut line.output,
+            result.is_ok() && line.tier == 0,
+        ) {
+            Ok(stream) => line.stream = stream,
+            Err(fault) => result = Err(fault),
+        }
         let fault_message =
             result.as_ref().err().map(|fault| fault_line(path, fault, &tables));
         drop(tables);
@@ -403,16 +387,28 @@ fn output_lines(
     lines: &[(usize, Value)],
     resources: &mut Resources<'_>,
     output: &mut Vec<u8>,
-) -> Result<(), fipe::vm::Fault> {
+    follow: bool,
+) -> Result<reovim_kernel_interface::Rd, fipe::vm::Fault> {
+    let mut stream = None;
     for (node, value) in lines.iter().filter(|(_, value)| *value != Value::Unit)
     {
+        let follows = crate::command::stream_line(report, tables, *node);
+        if follows && stream.is_some() {
+            return Err(presentation_fault(
+                tables,
+                *node,
+                "a line can return only one stream".into(),
+            ));
+        }
+        if follows {
+            stream = Some((*node, value));
+            continue;
+        }
         let shown = crate::command::output(
             report, tables, *node, surface, value, resources,
         )
-        .map_err(|error| fipe::vm::Fault {
-            span: tables.nodes[*node].span,
-            namespace: tables.nodes[*node].namespace,
-            reason: fipe::value::Reason::Host(error.to_string()),
+        .map_err(|error| {
+            presentation_fault(tables, *node, error.to_string())
         })?;
         if let Some(bytes) = shown {
             output.extend(bytes);
@@ -423,7 +419,24 @@ fn output_lines(
             output.push(b'\n');
         }
     }
-    Ok(())
+    let Some((node, value)) = stream.filter(|_| follow) else {
+        return Ok(ROOT);
+    };
+    resources
+        .transfer(value)
+        .map_err(|error| presentation_fault(tables, node, error.to_string()))
+}
+
+fn presentation_fault(
+    tables: &Tables,
+    node: usize,
+    message: String,
+) -> fipe::vm::Fault {
+    fipe::vm::Fault {
+        span: tables.nodes[node].span,
+        namespace: tables.nodes[node].namespace,
+        reason: fipe::value::Reason::Host(message),
+    }
 }
 
 fn fault_line(path: &str, fault: &fipe::vm::Fault, tables: &Tables) -> String {

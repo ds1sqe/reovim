@@ -22,7 +22,10 @@ use crate::Coreutils;
 reovim_sdk::declare! {
     api cat ver 1 {
         0 run(args: Args) -> Rd: READ;
+        1 value(request: Request) -> [u8; 1_048_576]: READ;
     }
+    record Request { surface: utf8(256), args: Input }
+    record Input { targets: [utf8(256); 64] }
     record Args { f: bool, n: u64, cwd: Rd, targets: [utf8(256); 64] }
 }
 
@@ -31,6 +34,23 @@ pub use cat::Args;
 pub(crate) use cat::{decl, dispatch};
 
 impl cat::Api for Coreutils {
+    fn value(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: cat::Request,
+    ) -> Result<Vec<u8>, Error> {
+        let surface = crate::values::surface(ctx, &request.surface)?;
+        let cwd = crate::values::cwd(ctx, surface)?;
+        let targets = request
+            .args
+            .targets
+            .iter()
+            .map(|target| cell::resolve(ctx, cwd, target))
+            .collect::<Result<Vec<_>, _>>()?;
+        bytes(ctx, &targets)
+    }
+
     fn run(&self, ctx: &dyn Calls, rd: Rd, args: Args) -> Result<Rd, Error> {
         let mut targets = Vec::new();
         for target in &args.targets {

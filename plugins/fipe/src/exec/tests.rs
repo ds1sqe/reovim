@@ -5,6 +5,13 @@ use reovim_kernel_interface::{
     Token,
 };
 
+fn presented(output: reovim_client_api::exec::LineResult) -> String {
+    let mut bytes = output.output;
+    bytes.extend(output.diagnostics.as_bytes());
+    bytes.extend(output.fault.as_bytes());
+    String::from_utf8(bytes).unwrap()
+}
+
 struct Tracked<'a> {
     ctx: &'a dyn Calls,
     open: RefCell<Vec<Handle>>,
@@ -105,12 +112,12 @@ fn done_host_fault_and_budget_close_every_handle() {
         let mut executor = Executor::new("/self/test").unwrap();
         let (_, output) =
             executor.run(&tracked, "/test.fipe", text, budget).unwrap();
-        let output = String::from_utf8(output).unwrap();
+        let output = presented(output);
         assert!(output.contains(expected), "{output}");
         assert!(tracked.open.borrow().is_empty(), "{output}");
         let (_, output) =
             executor.run(&tracked, "/next.fipe", "42", 1000).unwrap();
-        let output = String::from_utf8(output).unwrap();
+        let output = presented(output);
         assert_eq!(output, "42\n");
     }
 }
@@ -130,13 +137,13 @@ fn imports_resolve_beside_the_file_and_errors_use_that_source() {
             1000,
         )
         .unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert_eq!(output, "neighbor\n");
     rig.file("bad.fipe", b"pub bad: I64 = True\n");
     let (_, output) = executor
         .run(&ctx, "/module/fs/root/main.fipe", "use bad", 1000)
         .unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(output.contains("bad.fipe:1:"), "{output}");
     assert!(output.contains("expected I64, found Bool"), "{output}");
     let (_, output) = executor
@@ -147,7 +154,7 @@ fn imports_resolve_beside_the_file_and_errors_use_that_source() {
             1000,
         )
         .unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(output.contains("no such member"), "{output}");
     let diagnostic = Diagnostic::Compile {
         span: fipe::token::Span::default(),
@@ -231,7 +238,7 @@ fn calls_reuse_the_handle_at_opened() {
             1000,
         )
         .unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(report.unit.is_some(), "{output}");
     assert_eq!(driver.opens.get(), 1, "one at, no opens at calls");
     assert_eq!(driver.calls.get(), 2);
@@ -259,7 +266,7 @@ fn a_typed_resolver_fault_closes_run_handles_and_can_run_again() {
     rig.file("insert.fipe", source.as_bytes());
     let mut executor = Executor::new("/self/test").unwrap();
     let (report, output) = executor.load(&tracked, path, source, 1000).unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(report.unit.is_some(), "{output}");
     let exports =
         crate::export::exports(&executor.session, path, "insert", source)
@@ -313,13 +320,13 @@ fn an_ended_run_resource_cannot_be_used_or_alias_another_resource() {
             1000,
         )
         .unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(report.unit.is_some(), "{output}");
     assert!(tracked.open.borrow().is_empty());
     let (_, output) = executor
         .run(&tracked, "/second.fipe", "text.open.new h", 1000)
         .unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(
         output.contains("the resource belongs to a run that has ended"),
         "{output}"
@@ -336,7 +343,7 @@ fn an_ended_run_resource_cannot_be_used_or_alias_another_resource() {
             1000,
         )
         .unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(
         output.contains("the resource belongs to a run that has ended"),
         "{output}"
@@ -354,11 +361,11 @@ fn sequential_lines_keep_values_and_withdraw_only_faulting_bindings() {
     let mut executor = Executor::new("/self/test").unwrap();
     let (report, output) =
         executor.run(&ctx, "/first.fipe", "kept = 40", 1000).unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(report.unit.is_some(), "{output}");
     let (_, output) =
         executor.run(&ctx, "/second.fipe", "kept + 2", 1000).unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert_eq!(output, "42\n");
     let (report, output) = executor
         .run(
@@ -368,17 +375,17 @@ fn sequential_lines_keep_values_and_withdraw_only_faulting_bindings() {
             100,
         )
         .unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(report.unit.is_none(), "{output}");
     assert!(output.contains("budget is exhausted"), "{output}");
     assert!(executor.session.withdrawn("bad"));
     let (_, output) =
         executor.run(&ctx, "/next.fipe", "kept + 3", 1000).unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert_eq!(output, "43\n");
     let (report, output) =
         executor.run(&ctx, "/missing.fipe", "bad", 1000).unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(report.unit.is_none(), "{output}");
     assert!(output.contains("unknown name"), "{output}");
 }
@@ -392,7 +399,7 @@ fn tetromino_rules_run_in_fipe() {
     let mut executor = Executor::new("/self/test").unwrap();
     let (_, output) =
         executor.run(&ctx, "/tetromino.fipe", source, 1_000_000).unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(output.is_empty(), "{output}");
     let fixtures = concat!(
         "almost = map (i => if (i < 150 || (i >= 153 && i <= 156)) ",
@@ -410,7 +417,7 @@ fn tetromino_rules_run_in_fipe() {
     );
     let (_, output) =
         executor.run(&ctx, "/fixtures.fipe", fixtures, 1_000_000).unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(output.is_empty(), "{output}");
     for (expression, expected) in [
         ("fits fresh", "True\n"),
@@ -435,7 +442,7 @@ fn tetromino_rules_run_in_fipe() {
     ] {
         let (_, output) =
             executor.run(&ctx, "/rules.fipe", expression, 1_000_000).unwrap();
-        let output = String::from_utf8(output).unwrap();
+        let output = presented(output);
         assert_eq!(output, expected, "{expression}");
     }
 }
@@ -449,7 +456,7 @@ fn tetromino_rejects_invalid_persisted_state() {
     let mut executor = Executor::new("/self/test").unwrap();
     let (_, output) =
         executor.run(&ctx, "/tetromino.fipe", source, 1_000_000).unwrap();
-    let output = String::from_utf8(output).unwrap();
+    let output = presented(output);
     assert!(output.is_empty(), "{output}");
     for bad in [
         "decode \"broken\"",
@@ -458,7 +465,7 @@ fn tetromino_rejects_invalid_persisted_state() {
     ] {
         let (_, output) =
             executor.run(&ctx, "/state.fipe", bad, 1_000_000).unwrap();
-        let output = String::from_utf8(output).unwrap();
+        let output = presented(output);
         assert!(output.contains("invalid tetromino.state"), "{output}");
     }
 }

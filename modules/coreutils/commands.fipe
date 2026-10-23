@@ -2,3 +2,46 @@
 pub put: (to: String) -> (value: Vec<U8>) -> ()
 ## Append to a writable file under /module/fs/root through the tree.
 pub append: (to: String) -> (value: Vec<U8>) -> ()
+
+## One resource, captured when a listing is read.
+pub type Entry {
+    pub rd: U64, pub name: String,
+    pub readable: Bool, pub writable: Bool, pub container: Bool,
+    pub ctime: U64, pub mtime: U64, pub atime: U64,
+    pub apis: Vec<U64>, pub group: U64,
+}
+## A listing's semantic entries and requested form.
+pub type Listing: Show {
+    pub entries: Vec<Entry>, pub targets: Vec<String>,
+    pub long: Bool, pub all: Bool,
+}
+impl Listing: Show { show: Self -> String }
+## List resources under the target directories.
+pub ls: (long: Bool = False) -> (all: Bool = False) ->
+    (targets: Vec<String> = []) -> Listing
+## Whether an entry is a container.
+pub container: Entry -> Bool = entry => entry.container
+## Keep the entries that satisfy a predicate.
+pub where: (keep: Entry -> Bool) -> (listing: Listing) -> Listing =
+    keep listing => Listing {
+        entries: filter keep listing.entries,
+        targets: listing.targets, long: listing.long, all: listing.all,
+    }
+
+## Read the files in order as bytes.
+pub cat: (targets: Vec<String> = []) -> Vec<U8>
+## Select matching lines from text; use cat to read files first.
+pub grep: (pattern: String) -> (input: Vec<U8>) -> Result<String, String>
+## Information about one resource.
+pub type Info: Show { pub entry: Entry }
+impl Info: Show { show: Self -> String }
+## Describe a resource and its declared operations.
+pub stat: (target: String = "") -> Info
+
+## A node's place in a captured resource tree.
+pub type Node { pub entry: Entry, pub parent: U64 }
+## A resource tree, before presentation.
+pub type Tree: Show { pub head: String, pub nodes: Vec<Node> }
+impl Tree: Show { show: Self -> String }
+## Draw a tree, stopping at depth L (zero means unlimited).
+pub tree: (target: String = "") -> (L: U64 = 0) -> Tree

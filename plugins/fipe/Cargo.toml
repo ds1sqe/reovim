@@ -18,6 +18,7 @@ reovim-sdk = { path = "../../sdk/rust" }
 reovim-text-api = { path = "../../modules/text/api" }
 
 [dev-dependencies]
+reovim-module-coreutils = { path = "../../modules/coreutils" }
 reovim-client = { path = "../../clients/core" }
 reovim-client-tui = { path = "../../clients/tui" }
 reovim-rig = { path = "../../clients/rig" }

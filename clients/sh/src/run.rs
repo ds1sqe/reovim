@@ -75,6 +75,29 @@ pub struct Sink<'a> {
 }
 
 impl Open {
+    /// Follow a returned stream resource using the surface's normal loop.
+    /// Closing this value cancels the stream and releases its watches.
+    ///
+    /// ```ignore
+    /// let mut stream = Open::stream(ctx, result.stream)?;
+    /// let (bytes, ended) = stream.more(ctx)?;
+    /// stream.close(ctx)?;
+    /// ```
+    ///
+    /// # Errors
+    /// The caller must be allowed to open the resource for reading.
+    pub fn stream(ctx: &dyn Calls, rd: Rd) -> Result<Self, Error> {
+        let h = ctx.open(rd, Rights::READ)?;
+        Ok(Self {
+            name: "stream".into(),
+            typed: String::new(),
+            h,
+            at: 0,
+            into: None,
+            color: true,
+        })
+    }
+
     /// What the cell holds past the last read, and whether the empty
     /// read that ends a cell came with it. Nothing and not ended is a
     /// follower with nothing new yet; a redirect takes the bytes here
@@ -190,7 +213,14 @@ pub fn stages<'a>(
 /// listing that reads better sorted sorts this itself.
 pub fn names(ctx: &dyn Calls, shell: &Shell) -> Vec<String> {
     let held = |at| ops::children(ctx, at).unwrap_or_default();
-    let under = |rd| ops::info(ctx, rd).ok()?.name;
+    let under = |rd| {
+        if ops::method(ctx, rd, "run").is_err()
+            && ops::method(ctx, rd, "value").is_ok()
+        {
+            return None;
+        }
+        ops::info(ctx, rd).ok()?.name
+    };
     let mut names: Vec<String> = Vec::new();
     for name in dirs(ctx, shell).flat_map(held).filter_map(under) {
         // The first spelling of a name wins, so each appears once.

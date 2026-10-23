@@ -16,6 +16,7 @@ extern crate alloc;
 
 pub mod bins;
 mod format;
+mod values;
 
 use bins::{cat, grep, ls, stat, tree};
 

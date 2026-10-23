@@ -20,9 +20,15 @@ use crate::Coreutils;
 use crate::format::{self, Entry};
 
 reovim_sdk::declare! {
+    use crate::values::values::Info;
     api stat ver 1 {
         0 run(args: Args) -> Rd: READ;
+        1 value(request: Request) -> Info: READ;
+        2 show(request: Show) -> utf8(1_048_576): READ;
     }
+    record Request { surface: utf8(256), args: Input }
+    record Input { target: utf8(256) }
+    record Show { surface: utf8(256), args: Info }
     record Args { cwd: Rd, color: bool, target: utf8(256) }
 }
 
@@ -31,6 +37,33 @@ pub use stat::Args;
 pub(crate) use stat::{decl, dispatch};
 
 impl stat::Api for Coreutils {
+    fn value(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: stat::Request,
+    ) -> Result<crate::values::values::Info, Error> {
+        let surface = crate::values::surface(ctx, &request.surface)?;
+        let cwd = crate::values::cwd(ctx, surface)?;
+        let rd = cell::resolve(ctx, cwd, &request.args.target)?;
+        let info = ops::info(ctx, rd)?;
+        let entry = Entry { name: format::named(rd, &info), rd, info };
+        Ok(crate::values::values::Info {
+            entry: crate::values::entry(entry, 0),
+        })
+    }
+
+    fn show(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: stat::Show,
+    ) -> Result<String, Error> {
+        let surface = crate::values::surface(ctx, &request.surface)?;
+        let color = crate::values::color(ctx, surface)?;
+        entry_text(ctx, &crate::values::restored(&request.args.entry), color)
+    }
+
     fn run(&self, ctx: &dyn Calls, rd: Rd, args: Args) -> Result<Rd, Error> {
         let target = cell::resolve(ctx, args.cwd, &args.target)?;
         let text = text(ctx, target, args.color)?;
@@ -43,7 +76,15 @@ impl stat::Api for Coreutils {
 fn text(ctx: &dyn Calls, rd: Rd, color: bool) -> Result<String, Error> {
     let info = ops::info(ctx, rd)?;
     let entry = Entry { name: format::named(rd, &info), rd, info };
-    let mut out = format::long_line(ctx, &entry, false, color)?;
+    entry_text(ctx, &entry, color)
+}
+
+fn entry_text(
+    ctx: &dyn Calls,
+    entry: &Entry,
+    color: bool,
+) -> Result<String, Error> {
+    let mut out = format::long_line(ctx, entry, false, color)?;
     let times = [
         ("rd", entry.rd.0.to_string()),
         ("ctime", format::date(entry.info.ctime)),

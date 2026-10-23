@@ -26,9 +26,13 @@ use reovim_sdk::{cell, ops};
 use crate::host::{Host, SELF, refused};
 
 reovim_sdk::declare! {
+    pub use crate::bin::LoadResult;
     api load ver 1 {
         0 run(args: Args) -> Rd: READ;
+        1 value(request: Request) -> LoadResult: READ;
     }
+    record Request { surface: utf8(256), args: Input }
+    record Input { local: bool, path: utf8(512) }
     record Args {
         local: bool, path: utf8(512), cwd: Rd, surface: utf8(256)
     }
@@ -37,7 +41,10 @@ reovim_sdk::declare! {
 reovim_sdk::declare! {
     api unload ver 1 {
         0 run(args: Args) -> Rd: READ;
+        1 value(request: Request) -> (): READ;
     }
+    record Request { surface: utf8(256), args: Input }
+    record Input { local: bool, name: utf8(64) }
     record Args { local: bool, name: utf8(64) }
 }
 
@@ -137,6 +144,20 @@ impl Bin {
         path: &str,
         surface: String,
     ) -> Result<Rd, Error> {
+        let result = Self::script_result(ctx, path, surface)?;
+        let mut output = result.output;
+        if result.tier != 0 {
+            output.extend(result.diagnostics.as_bytes());
+            output.extend(result.fault.as_bytes());
+        }
+        self.cells.open(ctx, DRIVER, rd, output)
+    }
+
+    fn script_result(
+        ctx: &dyn Calls,
+        path: &str,
+        surface: String,
+    ) -> Result<reovim_client_api::exec::LineResult, Error> {
         use reovim_client_api::exec;
         let cli = ops::lookup(ctx, SELF, "fipe")
             .and_then(|cli| ops::lookup(ctx, cli, "exec"))
@@ -152,7 +173,7 @@ impl Bin {
             reovim_sdk::encode(&exec::File { surface, path: path.into() }),
         )?;
         let output: Rd = reovim_sdk::decode(&output)?;
-        self.cells.open(ctx, DRIVER, rd, ops::bytes(ctx, output)?)
+        reovim_sdk::decode(&ops::bytes(ctx, output)?)
     }
 
     /// One run's output: a cell holding nothing, neither name printing
@@ -163,6 +184,34 @@ impl Bin {
 }
 
 impl load::Api for Bin {
+    fn value(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: load::Request,
+    ) -> Result<LoadResult, Error> {
+        let surface =
+            cell::resolve(ctx, crate::client::ROOT, &request.surface)?;
+        let cwd = reovim_sdk::env::get(ctx, surface, "cwd")?
+            .unwrap_or_else(|| "/".into());
+        let cwd = cell::resolve(ctx, crate::client::ROOT, &cwd)?;
+        let args = load::Args {
+            local: request.args.local,
+            path: request.args.path,
+            cwd,
+            surface: request.surface,
+        };
+        if script_path(args.local, &args.path) {
+            let target = cell::resolve(ctx, cwd, &args.path)?;
+            let path = ops::where_is(ctx, target)?;
+            return Self::script_result(ctx, &path, args.surface)
+                .map(|result| loaded_result(&result));
+        }
+        let output = <Self as load::Api>::run(self, ctx, rd, args)?;
+        ops::bytes(ctx, output)?;
+        Ok(LoadResult::Ok)
+    }
+
     /// `load -l PATH` into this Client, `load PATH` into the server.
     ///
     /// A path nobody typed is `Invalid` before either side is asked: a
@@ -176,12 +225,7 @@ impl load::Api for Bin {
         if args.path.is_empty() {
             return Err(Error::Invalid);
         }
-        if args.local
-            && args
-                .path
-                .rsplit_once('.')
-                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("fipe"))
-        {
+        if script_path(args.local, &args.path) {
             cell::resolve(ctx, crate::client::ROOT, "/self/fipe/exec")
                 .map_err(|_| Error::Unsupported)?;
             let target = cell::resolve(ctx, args.cwd, &args.path)?;
@@ -201,6 +245,19 @@ impl load::Api for Bin {
 }
 
 impl unload::Api for Bin {
+    fn value(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: unload::Request,
+    ) -> Result<(), Error> {
+        let args =
+            unload::Args { local: request.args.local, name: request.args.name };
+        let output = <Self as unload::Api>::run(self, ctx, rd, args)?;
+        ops::bytes(ctx, output)?;
+        Ok(())
+    }
+
     /// `unload -l NAME` out of this Client, `unload NAME` out of the
     /// server. An empty name is `Invalid`, as an empty path is, and a
     /// name the Client is nothing without is `Denied`: the Host keeps
@@ -262,5 +319,70 @@ impl Driver for Bin {
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
         self.cells.close(ctx, Rd(h)).into()
+    }
+}
+
+fn script_path(local: bool, path: &str) -> bool {
+    local
+        && path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("fipe"))
+}
+
+fn loaded_result(result: &reovim_client_api::exec::LineResult) -> LoadResult {
+    if result.tier == 0 {
+        return LoadResult::Ok;
+    }
+    let mut message = String::from_utf8_lossy(&result.output).into_owned();
+    message.push_str(&result.diagnostics);
+    message.push_str(&result.fault);
+    LoadResult::Err(message)
+}
+
+/// A load's success or the script service's own diagnostic.
+///
+/// ```ignore
+/// let result = LoadResult::Ok;
+/// ```
+#[derive(Debug)]
+pub enum LoadResult {
+    /// The module was installed.
+    Ok,
+    /// Checking, execution, or installation refused the module.
+    Err(String),
+}
+
+impl reovim_sdk::Typed for LoadResult {
+    fn ty() -> reovim_kernel_interface::Ty {
+        use reovim_kernel_interface::{Field, Ty};
+        Ty::Choice(
+            "Result".into(),
+            alloc::vec![
+                Field { name: "Ok".into(), ty: Ty::Unit },
+                Field { name: "Err".into(), ty: Ty::Utf8(4 * 1024 * 1024) },
+            ],
+        )
+    }
+}
+
+impl reovim_sdk::Encode for LoadResult {
+    fn encode(&self, output: &mut Vec<u8>) {
+        match self {
+            Self::Ok => output.push(0),
+            Self::Err(message) => {
+                output.push(1);
+                reovim_sdk::Encode::encode(message, output);
+            }
+        }
+    }
+}
+
+impl reovim_sdk::Decode for LoadResult {
+    fn decode(reader: &mut reovim_sdk::Reader<'_>) -> Option<Self> {
+        match reader.u8()? {
+            0 => Some(Self::Ok),
+            1 => Some(Self::Err(reovim_sdk::Decode::decode(reader)?)),
+            _ => None,
+        }
     }
 }

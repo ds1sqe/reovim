@@ -521,7 +521,21 @@ impl source::Api for Loaded {
             }),
         )?;
         let output: Rd = reovim_sdk::decode(&output)?;
-        self.cells.open(ctx, DriverId(0), rd, ops::bytes(ctx, output)?)
+        let result: execution::LineResult =
+            reovim_sdk::decode(&ops::bytes(ctx, output)?)?;
+        if result.stream != reovim_sdk::walk::ROOT {
+            // shortcut: 02.4 makes source consume LineResult directly.
+            let handle =
+                ctx.open(result.stream, reovim_kernel_interface::Rights::READ)?;
+            ops::close(ctx, handle)?;
+            return Err(Error::Unsupported);
+        }
+        let mut output = result.output;
+        if result.tier != 0 {
+            output.extend(result.diagnostics.as_bytes());
+            output.extend(result.fault.as_bytes());
+        }
+        self.cells.open(ctx, DriverId(0), rd, output)
     }
 }
 

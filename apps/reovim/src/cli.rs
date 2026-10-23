@@ -11,7 +11,7 @@ use reovim_client::{Calls, Fault, Host};
 use reovim_client_api::{Key, exec};
 use reovim_client_sh::{Act, Line, Miss, Open, Ran, Shell, complete};
 use reovim_host::term;
-use reovim_kernel_interface::Rights;
+use reovim_kernel_interface::{Rd, Rights};
 use reovim_sdk::ops;
 use reovim_sdk::{cell, decode, walk::ROOT};
 
@@ -38,7 +38,22 @@ pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
     if let [flag, text] = line
         && flag == "-c"
     {
-        return typed(&ctx, text).map_err(|fail| match fail {
+        let surface = cell::resolve(&ctx, ROOT, "/self/term")?;
+        reovim_sdk::env::set(
+            &ctx,
+            surface,
+            reovim_sdk::env::Level::Surface,
+            "screen",
+            &width().to_string(),
+        )?;
+        reovim_sdk::env::set(
+            &ctx,
+            surface,
+            reovim_sdk::env::Level::Surface,
+            "color",
+            if color { "true" } else { "false" },
+        )?;
+        return typed(&ctx, &host, text).map_err(|fail| match fail {
             fail @ Fail::Typed(..) => fail,
             fail => Fail::Typed(2, fail.to_string()),
         });
@@ -58,7 +73,7 @@ pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
 }
 
 /// Run the service's typed line and preserve its declared exit tier.
-fn typed(ctx: &dyn Calls, text: &str) -> Result<(), Fail> {
+fn typed(ctx: &dyn Calls, host: &Host, text: &str) -> Result<(), Fail> {
     let rd = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
     let h = ctx.open(rd, Rights::WRITE)?;
     let mut caller = ctx;
@@ -68,12 +83,34 @@ fn typed(ctx: &dyn Calls, text: &str) -> Result<(), Fail> {
     let output = output?;
     closed?;
     let result: exec::LineResult = decode(&ops::bytes(ctx, output)?)?;
-    write(&result.output)?;
+    if result.tier != 1 {
+        write(&result.output)?;
+    }
     if result.tier == 0 {
+        if result.stream != ROOT {
+            return typed_stream(ctx, host, result.stream);
+        }
         return Ok(());
     }
-    let message = format!("{}{}", result.diagnostics, result.fault);
+    let message = if result.tier == 1 {
+        String::from_utf8_lossy(&result.output).into_owned()
+    } else {
+        format!("{}{}", result.diagnostics, result.fault)
+    };
     Err(Fail::Typed(result.tier, message.trim_end().into()))
+}
+
+fn typed_stream(ctx: &dyn Calls, host: &Host, rd: Rd) -> Result<(), Fail> {
+    term::catch_interrupt();
+    let mut open = Open::stream(ctx, rd)?;
+    let (bytes, ended) = open.more(ctx)?;
+    if ended {
+        return write(&bytes).map_err(Into::into);
+    }
+    write(&bytes).inspect_err(|_| {
+        let _ = open.close(ctx);
+    })?;
+    follow(ctx, host, open, Mode::Cooked)
 }
 
 /// Every op a remote asked of this Client's tree, run and answered.
@@ -153,13 +190,17 @@ fn follow(
     if mode == Mode::Cooked {
         term::catch_interrupt();
     }
-    while mode.wait()? {
+    while mode.wait().inspect_err(|_| {
+        let _ = open.close(ctx);
+    })? {
         serve(host);
         let (bytes, ended) = open.more(ctx)?;
-        mode.show(&bytes)?;
         if ended {
-            return Ok(());
+            return mode.show(&bytes).map_err(Into::into);
         }
+        mode.show(&bytes).inspect_err(|_| {
+            let _ = open.close(ctx);
+        })?;
     }
     Ok(open.close(ctx)?)
 }
