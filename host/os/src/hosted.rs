@@ -345,9 +345,15 @@ static INTERRUPT: AtomicBool = AtomicBool::new(false);
 static INSTALLED: Once = Once::new();
 static CATCHING: Once = Once::new();
 
+std::thread_local! {
+    static PENDING_KEY: core::cell::Cell<Option<Key>> =
+        const { core::cell::Cell::new(None) };
+}
+
 /// Raw mode on the alternate screen. The first call installs the
 /// panic hook and the signal handlers.
 pub fn enter() -> Result<(), Error> {
+    PENDING_KEY.with(|pending| pending.set(None));
     terminal::enable_raw_mode()?;
     screen(b"\x1b[?1049h")?;
     INSTALLED.call_once(|| {
@@ -476,6 +482,9 @@ pub fn poll(ms: u64) -> Result<Option<Event>, Error> {
         STOP.store(true, Ordering::Relaxed);
         return Ok(None);
     }
+    if let Some(key) = PENDING_KEY.with(core::cell::Cell::take) {
+        return Ok(Some(Event::Key(key)));
+    }
     if !event::poll(Duration::ZERO)? {
         if tty::hungup(ms) {
             STOP.store(true, Ordering::Relaxed);
@@ -517,6 +526,10 @@ fn decode(key: KeyEvent) -> Option<Key> {
         KeyCode::Esc => Key::Esc,
         _ => return None,
     };
+    if ctrl && alt && matches!(decoded, Key::Ctrl(_)) {
+        PENDING_KEY.with(|pending| pending.set(Some(decoded)));
+        return Some(Key::Esc);
+    }
     Some(decoded)
 }
 
@@ -548,21 +561,28 @@ mod tests {
         }
     }
 
-    /// crossterm gives ESC and a char arriving in one read as the char
-    /// with `ALT`; Control wins where both are set, and Alt with a key
-    /// that is no char stays that key.
+    /// ESC buffered with a key is read as Alt. Vim has no Alt-Control
+    /// binding, so preserve both keys instead of discarding Escape.
+    /// Plain Alt and Alt with a non-char keep their existing meaning.
+    #[test]
+    fn buffered_escape_control_and_text_keep_their_order() {
+        let control = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let first = decode(KeyEvent::new(KeyCode::Char('o'), control));
+        let second = super::PENDING_KEY.with(core::cell::Cell::take);
+        let third =
+            decode(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert_eq!(
+            [first, second, third],
+            [Some(Key::Esc), Some(Key::Ctrl('o')), Some(Key::Char('x'))],
+        );
+        assert_eq!(super::PENDING_KEY.with(core::cell::Cell::take), None);
+    }
+
     #[test]
     fn decode_reads_alt() {
         assert_eq!(
             decode(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT)),
             Some(Key::Alt('x')),
-        );
-        assert_eq!(
-            decode(KeyEvent::new(
-                KeyCode::Char('x'),
-                KeyModifiers::CONTROL | KeyModifiers::ALT,
-            )),
-            Some(Key::Ctrl('x')),
         );
         assert_eq!(
             decode(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
