@@ -78,10 +78,15 @@ impl Open {
     /// Follow a returned stream resource using the surface's normal loop.
     /// Closing this value cancels the stream and releases its watches.
     ///
-    /// ```ignore
-    /// let mut stream = Open::stream(ctx, result.stream)?;
-    /// let (bytes, ended) = stream.more(ctx)?;
-    /// stream.close(ctx)?;
+    /// ```
+    /// # use reovim_client_api::exec::LineResult;
+    /// # use reovim_client_sh::Open;
+    /// # use reovim_kernel_interface::Calls;
+    /// # fn follow(ctx: &dyn Calls, result: &LineResult) {
+    /// let mut stream = Open::stream(ctx, result.stream).unwrap();
+    /// let (_bytes, _ended) = stream.more(ctx).unwrap();
+    /// stream.close(ctx).unwrap();
+    /// # }
     /// ```
     ///
     /// # Errors

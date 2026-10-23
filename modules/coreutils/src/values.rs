@@ -111,8 +111,10 @@ const fn shape(entry: &Entry) -> Flags {
 
 /// A text command's success or its own refusal message.
 ///
-/// ```ignore
+/// ```
+/// use reovim_module_coreutils::bins::grep::grep::TextResult;
 /// let answer = TextResult::Err("invalid UTF-8".into());
+/// assert!(matches!(answer, TextResult::Err(text) if text == "invalid UTF-8"));
 /// ```
 #[derive(Debug)]
 pub enum TextResult {

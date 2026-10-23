@@ -341,8 +341,12 @@ fn loaded_result(result: &reovim_client_api::exec::LineResult) -> LoadResult {
 
 /// A load's success or the script service's own diagnostic.
 ///
-/// ```ignore
-/// let result = LoadResult::Ok;
+/// ```
+/// use reovim_client::bin::LoadResult;
+/// let result = LoadResult::Err("not installed".into());
+/// if let LoadResult::Err(message) = result {
+///     assert_eq!(message, "not installed");
+/// }
 /// ```
 #[derive(Debug)]
 pub enum LoadResult {
