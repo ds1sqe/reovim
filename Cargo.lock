@@ -321,6 +321,7 @@ dependencies = [
  "reovim-client-sh",
  "reovim-client-tui",
  "reovim-kernel-interface",
+ "reovim-module-sysutils",
  "reovim-rig",
  "reovim-sdk",
  "reovim-text-api",

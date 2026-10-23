@@ -287,6 +287,9 @@ fn tab_lists_several_under_the_line() {
         "env.log",
         "put",
         "append",
+        "follow",
+        "dmesg_follow",
+        "capture_follow",
     ];
     let mut shown = vec![at.clone(), "source".into()];
     shown.extend(all.iter().map(|name| String::from(*name)));
@@ -299,7 +302,7 @@ fn tab_lists_several_under_the_line() {
     // their common prefix, `c` itself again. Six more rows scroll the
     // transcript, so only the tail is compared.
     pressed(&mut tui, &[Key::Char('c'), Key::Tab]);
-    let cs = ["cat", "call", "capture", "cd"];
+    let cs = ["cat", "call", "capture", "cd", "capture_follow"];
     let mut tail = vec![format!("{at}c")];
     tail.extend(cs.iter().map(|name| String::from(*name)));
     tail.push(format!("{at}c"));
@@ -532,4 +535,35 @@ fn an_exported_fault_is_printed_and_budget_is_read_for_each_run() {
     let shown = frame(&mut tui).lines.join("\n");
     assert!(shown.contains("budget is exhausted"), "{shown}");
     assert!(shown.lines().any(|s| s == "/module/fs/root/work"), "{shown}");
+}
+
+#[test]
+fn streamed_source_is_refused_without_leaving_its_resource_open() {
+    let rig = work("source-stream-close");
+    rig.file("work/tail", b"initial");
+    rig.file("work/stream.fipe", b"follow /module/fs/root/work/tail");
+    let host = rig.scripted();
+    let utilities = reovim_module_sysutils::boot("");
+    host.load("sysutils", utilities.module, utilities.drivers).unwrap();
+    let mut tui = opened(
+        &host,
+        table(&Seen::default()),
+        Clip::none(),
+        "",
+        Some("work/a"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(tui.key(Key::Char('x')), Ok(Step::Changed));
+    line(&mut tui, "source stream.fipe");
+    let shown = frame(&mut tui).lines.join("\n");
+    assert!(shown.contains("unsupported"), "{shown}");
+    let ctx = host.own();
+    let follow = reovim_sdk::cell::resolve(
+        &ctx,
+        reovim_sdk::walk::ROOT,
+        "/self/bin/follow",
+    )
+    .unwrap();
+    assert_eq!(ops::children(&ctx, follow).unwrap(), Vec::new());
 }

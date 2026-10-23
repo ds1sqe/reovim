@@ -3,8 +3,11 @@
 
 pub mod call;
 pub mod capture;
+pub mod capture_follow;
 pub mod date;
 pub mod dmesg;
+pub mod dmesg_follow;
+pub mod follow;
 pub mod keys;
 pub mod log;
 pub mod uptime;

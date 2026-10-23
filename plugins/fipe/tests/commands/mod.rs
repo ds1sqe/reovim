@@ -196,3 +196,108 @@ fn typed_native_load_and_unload_keep_the_client_authority() {
     assert_eq!(unloaded.output, b"");
     assert!(cell::resolve(&ctx, ROOT, "/self/extra").is_err());
 }
+
+#[test]
+fn declared_streams_follow_updates_and_cancel_their_resource() {
+    let rig = Rig::new("fipe-streams");
+    rig.file("tail", b"old");
+    let host = with_utilities(&rig);
+    reovim_client::dev::boot(
+        &host,
+        Box::new(|_| None),
+        reovim_client::Clip::none(),
+        "",
+        None,
+        None,
+        "",
+    )
+    .unwrap();
+    let ctx = host.own();
+    let target = cell::resolve(&ctx, ROOT, "/module/fs/root/tail").unwrap();
+    let followed = line(&ctx, "/self/term", "follow /module/fs/root/tail");
+    assert_eq!(followed.tier, 0, "{followed:?}");
+    assert_ne!(followed.stream, ROOT);
+    let mut open =
+        reovim_client_sh::Open::stream(&ctx, followed.stream).unwrap();
+    assert_eq!(open.more(&ctx).unwrap(), (b"old".to_vec(), false));
+    ops::put(&ctx, target, b"oldnew".to_vec()).unwrap();
+    assert_eq!(open.more(&ctx).unwrap(), (b"new".to_vec(), false));
+    open.close(&ctx).unwrap();
+    assert!(ops::info(&ctx, followed.stream).is_err());
+    for command in ["watch /module/fs/root/tail", "dmesg_follow -W"] {
+        let got = line(&ctx, "/self/term", command);
+        assert_eq!(got.tier, 0, "{command}: {got:?}");
+        let mut open =
+            reovim_client_sh::Open::stream(&ctx, got.stream).unwrap();
+        assert_eq!(open.more(&ctx).unwrap(), (Vec::new(), false));
+        ops::put(&ctx, target, b"oldnewupdate".to_vec()).unwrap();
+        let log = cell::resolve(&ctx, ROOT, "/sys/log").unwrap();
+        ops::put(&ctx, log, b"<3>stream oracle".to_vec()).unwrap();
+        let update = open.more(&ctx).unwrap();
+        let expected = if command.starts_with("watch") {
+            "Modify"
+        } else {
+            "stream oracle"
+        };
+        assert!(!update.1);
+        assert!(decoded(&update.0).contains(expected), "{update:?}");
+        open.close(&ctx).unwrap();
+        assert!(ops::info(&ctx, got.stream).is_err());
+    }
+    let screen = cell::resolve(&ctx, ROOT, "/self/dev/display/0/text").unwrap();
+    ops::put(
+        &ctx,
+        screen,
+        reovim_sdk::encode(&reovim_rig::screen(2, &["frame", ""])),
+    )
+    .unwrap();
+    let captured =
+        line(&ctx, "/self/term", "capture_follow /self/dev/display/0/text");
+    assert_eq!(captured.tier, 0, "{captured:?}");
+    let mut open =
+        reovim_client_sh::Open::stream(&ctx, captured.stream).unwrap();
+    assert!(decoded(&open.more(&ctx).unwrap().0).contains("frame"));
+    ops::put(
+        &ctx,
+        screen,
+        reovim_sdk::encode(&reovim_rig::screen(2, &["next", ""])),
+    )
+    .unwrap();
+    let updated = open.more(&ctx).unwrap();
+    assert!(!updated.1);
+    assert!(decoded(&updated.0).contains("next"));
+    assert!(!decoded(&updated.0).contains("frame"));
+    open.close(&ctx).unwrap();
+    assert!(ops::info(&ctx, captured.stream).is_err());
+    let abandoned =
+        line(&ctx, "/self/term", "unused = follow /module/fs/root/tail");
+    assert_eq!(abandoned.tier, 0, "{abandoned:?}");
+    let bin = cell::resolve(&ctx, ROOT, "/self/bin/follow").unwrap();
+    assert_eq!(ops::children(&ctx, bin).unwrap(), Vec::new());
+    assert_eq!(line(&ctx, "/self/term", "unused").tier, 2);
+    for source in [
+        "follow /module/fs/root/tail\nfollow /module/fs/root/tail",
+        "follow /module/fs/root/tail\npanic \"stopped\"",
+    ] {
+        let failed = line(&ctx, "/self/term", source);
+        assert_eq!(failed.tier, 2, "{failed:?}");
+        assert_eq!(failed.stream, ROOT);
+        assert_eq!(ops::children(&ctx, bin).unwrap(), Vec::new());
+    }
+}
+
+#[test]
+fn a_bounded_follow_finishes_after_its_nonempty_update() {
+    let rig = Rig::new("fipe-follow-bound");
+    rig.file("tail", b"first");
+    let host = with_utilities(&rig);
+    let ctx = host.own();
+    let got = line(&ctx, "/self/term", "follow /module/fs/root/tail -n 1");
+    assert_eq!(got.tier, 0, "{got:?}");
+    let mut stream = reovim_client_sh::Open::stream(&ctx, got.stream).unwrap();
+    assert_eq!(stream.more(&ctx).unwrap(), (b"first".to_vec(), false));
+    let target = cell::resolve(&ctx, ROOT, "/module/fs/root/tail").unwrap();
+    ops::put(&ctx, target, b"firstlast".to_vec()).unwrap();
+    assert_eq!(stream.more(&ctx).unwrap(), (b"last".to_vec(), true));
+    assert!(ops::info(&ctx, got.stream).is_err());
+}

@@ -32,3 +32,17 @@ pub dmesg: (t: Bool = False) -> (T: Bool = False) -> (H: Bool = False) ->
 pub capture: (target: String) -> String
 ## Send key notation to a keyboard resource.
 pub keys: (target: String) -> (notation: String) -> ()
+
+## Follow appended bytes, stopping after n nonempty updates (zero is unlimited).
+pub follow: (target: String) -> (n: U64 = 0) -> Rd<Stream>
+## Follow events on a resource.
+pub watch: (target: String) -> Rd<Stream>
+
+## Follow the kernel log; -W starts with new entries only.
+pub dmesg_follow: (t: Bool = False) -> (T: Bool = False) -> (H: Bool = False) ->
+    (d: Bool = False) -> (r: Bool = False) -> (x: Bool = False) ->
+    (k: Bool = False) -> (W: Bool = False) ->
+    (f: String = "") -> (l: String = "") -> Rd<Stream>
+
+## Follow rendered screen snapshots.
+pub capture_follow: (target: String) -> Rd<Stream>

@@ -23,7 +23,10 @@ use crate::Sysutils;
 reovim_sdk::declare! {
     api watch ver 1 {
         0 run(args: Args) -> Rd: READ;
+        1 value(request: Request) -> Rd: READ;
     }
+    record Request { surface: utf8(256), args: Input }
+    record Input { target: utf8(256) }
     record Args { cwd: Rd, color: bool, target: utf8(256) }
 }
 
@@ -32,6 +35,21 @@ pub use watch::Args;
 pub(crate) use watch::{decl, dispatch};
 
 impl watch::Api for Sysutils {
+    fn value(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: watch::Request,
+    ) -> Result<Rd, Error> {
+        let surface = crate::values::surface(ctx, &request.surface)?;
+        let args = Args {
+            cwd: crate::values::cwd(ctx, surface)?,
+            color: crate::values::color(ctx, surface)?,
+            target: request.args.target,
+        };
+        <Self as watch::Api>::run(self, ctx, rd, args)
+    }
+
     fn run(&self, ctx: &dyn Calls, rd: Rd, args: Args) -> Result<Rd, Error> {
         let target = cell::resolve(ctx, args.cwd, &args.target)?;
         // Named before the watch, so a run that fails leaves nothing

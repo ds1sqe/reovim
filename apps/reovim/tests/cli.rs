@@ -169,8 +169,11 @@ fn the_drivers_under_bin_come_of_linked_modules() {
     let server = Server::start("bin");
     assert_eq!(
         server.line(&["ls", "/bin"]),
-        "call\ncapture\ncat\ndate\ndmesg\ngrep\nkeys\nlog\nls\nstat\ntree\n\
-uptime\nwatch"
+        concat!(
+            "call\ncapture\ncapture_follow\ncat\ndate\ndmesg\n",
+            "dmesg_follow\nfollow\ngrep\nkeys\nlog\nls\nstat\ntree\n",
+            "uptime\nwatch"
+        )
     );
     for name in ["coreutils", "sysutils"] {
         let rd = server.rd(&format!("/module/{name}"));
@@ -303,4 +306,43 @@ fn typed_lines_print_values_and_preserve_error_and_fault_tiers() {
     ));
     assert_eq!(show.status.code(), Some(0), "{:?}", show.stderr);
     assert_eq!(server.disk("record"), b"Info \"record\"");
+}
+
+#[test]
+fn a_typed_stream_prints_and_cancels_on_sigint() {
+    use std::io::BufRead;
+    let server = Server::start("typed-stream");
+    server.file("tail", b"ready\n");
+    let mut watcher = Command::new(env!("CARGO_BIN_EXE_reovim"))
+        .args([
+            "cli",
+            "--socket",
+            &server.socket,
+            "-c",
+            "follow /module/fs/root/tail",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = watcher.stdout.take().unwrap();
+    let (sent, received) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut first = String::new();
+        std::io::BufReader::new(output).read_line(&mut first).unwrap();
+        sent.send(first).unwrap();
+    });
+    let first =
+        received.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|error| {
+            watcher.kill().unwrap();
+            panic!("typed stream never printed its first bytes: {error}");
+        });
+    reader.join().unwrap();
+    assert_eq!(first, "ready\n");
+    let pid = watcher.id().to_string();
+    Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    let stopped = watcher.wait_with_output().unwrap();
+    assert!(stopped.status.success(), "{stopped:?}");
+    assert!(stopped.stderr.is_empty(), "{stopped:?}");
 }

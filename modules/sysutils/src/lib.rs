@@ -28,10 +28,15 @@ mod entries;
 mod names;
 mod values;
 
-use bins::{call, capture, date, dmesg, keys, log, uptime, watch};
+use bins::{
+    call, capture, capture_follow, date, dmesg, dmesg_follow, follow, keys,
+    log, uptime, watch,
+};
 
 reovim_sdk::drivers!(
-    Sysutils: log, dmesg, call, watch, date, uptime, capture, keys
+    Sysutils: log, dmesg, call, watch, date, uptime, capture, keys,
+    follow, dmesg_follow,
+    capture_follow
 );
 
 /// The number the fact at `path` holds, which is the whole of what a
