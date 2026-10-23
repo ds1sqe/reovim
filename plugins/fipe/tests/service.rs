@@ -33,6 +33,10 @@ fn each_source_call_keeps_its_own_output_until_read() {
     assert!(ops::info(ctx, two).is_err());
 }
 
+fn decoded(bytes: &[u8]) -> &str {
+    core::str::from_utf8(bytes).unwrap()
+}
+
 fn line(ctx: &dyn Calls, surface: &str, text: &str) -> exec::LineResult {
     let rd = cell::resolve(ctx, ROOT, "/self/fipe/exec").unwrap();
     let h = ctx.open(rd, Rights::WRITE).unwrap();
@@ -65,9 +69,9 @@ fn surfaces_keep_bindings_and_source_uses_its_explicit_surface() {
         .unwrap();
     ops::close(&ctx, h).unwrap();
     assert_eq!(ops::bytes(&ctx, output).unwrap(), b"");
-    assert_eq!(line(&ctx, "/self/term", "kept + 2").value, "42\n");
-    assert_eq!(line(&ctx, "/self/colon", "kept + 2").value, "9\n");
-    assert_eq!(line(&ctx, "/self/colon/.", "kept + 2").value, "9\n");
+    assert_eq!(decoded(&line(&ctx, "/self/term", "kept + 2").output), "42\n");
+    assert_eq!(decoded(&line(&ctx, "/self/colon", "kept + 2").output), "9\n");
+    assert_eq!(decoded(&line(&ctx, "/self/colon/.", "kept + 2").output), "9\n");
 }
 
 #[test]
@@ -96,13 +100,13 @@ fn refused_lines_run_nothing_and_faults_have_a_separate_tier() {
         "failure: Result<I64, String> = Err \"failed\"\nfailure",
     );
     assert_eq!(err.tier, 1, "{}", err.diagnostics);
-    assert_eq!(err.value, "Err \"failed\"\n");
+    assert_eq!(decoded(&err.output), "Err \"failed\"\n");
     let fault =
         line(&ctx, "/self/term", "use text.open\ntext.open.at /missing");
     assert_eq!(fault.tier, 2);
     assert_ne!(fault.fault, "");
     assert_eq!(fault.diagnostics, "");
-    assert_eq!(line(&ctx, "/self/term", "42").value, "42\n");
+    assert_eq!(decoded(&line(&ctx, "/self/term", "42").output), "42\n");
     let budget = cell::resolve(&ctx, ROOT, "/self/fipe/budget").unwrap();
     ops::put(&ctx, budget, b"100".to_vec()).unwrap();
     let exhausted = line(
@@ -128,7 +132,7 @@ fn put_and_append_write_shown_values_and_refuse_outside_the_root() {
     ] {
         let result = line(&ctx, "/self/term", text);
         assert_eq!(result.tier, 0, "{}{}", result.diagnostics, result.fault);
-        assert_eq!(result.value, "");
+        assert_eq!(decoded(&result.output), "");
     }
     let file = cell::resolve(&ctx, ROOT, "/module/fs/root/out").unwrap();
     assert_eq!(ops::bytes(&ctx, file).unwrap(), b"hello world");
@@ -291,49 +295,74 @@ fn cli_commands_share_surface_env_with_the_legacy_shell() {
     for surface in ["/self/term", "/self/colon"] {
         let result = line(&ctx, surface, "cd /module/fs/root");
         assert_eq!(result.tier, 0, "{}{}", result.diagnostics, result.fault);
-        assert_eq!(result.value, "");
-        assert_eq!(line(&ctx, surface, "pwd").value, "\"/module/fs/root\"\n");
+        assert_eq!(decoded(&result.output), "");
+        assert_eq!(
+            decoded(&line(&ctx, surface, "pwd").output),
+            "/module/fs/root\n"
+        );
         assert_eq!(line(&ctx, surface, "cd").tier, 0);
-        assert_eq!(line(&ctx, surface, "pwd").value, "\"/\"\n");
+        assert_eq!(decoded(&line(&ctx, surface, "pwd").output), "/\n");
         assert_eq!(line(&ctx, surface, "cd \"-\"").tier, 0);
-        assert_eq!(line(&ctx, surface, "pwd").value, "\"/module/fs/root\"\n");
+        assert_eq!(
+            decoded(&line(&ctx, surface, "pwd").output),
+            "/module/fs/root\n"
+        );
         let one = line(&ctx, surface, "help \"pwd\"");
-        assert!(one.value.contains("where the line stands now"), "{one:?}");
+        assert!(
+            decoded(&one.output).contains("where the line stands now"),
+            "{one:?}"
+        );
         let cat = line(&ctx, surface, "help \"cat\"");
-        assert!(cat.value.contains("cat [-f] [-n N] [targets..]"), "{cat:?}");
+        assert!(
+            decoded(&cat.output).contains("cat [-f] [-n N] [targets..]"),
+            "{cat:?}"
+        );
         let all = line(&ctx, surface, "help");
         for name in ["pwd", "cd", "help", "env.where", "env.log", "put"] {
-            assert!(all.value.contains(name), "{all:?}");
+            assert!(decoded(&all.output).contains(name), "{all:?}");
         }
         let local = line(&ctx, surface, "env.where cwd");
-        assert!(local.value.contains("cwd=/module/fs/root"), "{local:?}");
-        let scoped = line(&ctx, surface, "with cwd /module { env.where cwd }");
-        assert!(scoped.value.contains("* with cwd=/module"), "{scoped:?}");
         assert!(
-            line(&ctx, surface, "env.where cwd")
-                .value
+            decoded(&local.output).contains("cwd=/module/fs/root"),
+            "{local:?}"
+        );
+        let scoped = line(&ctx, surface, "with cwd /module { env.where cwd }");
+        assert!(
+            decoded(&scoped.output).contains("* with cwd=/module"),
+            "{scoped:?}"
+        );
+        assert!(
+            decoded(&line(&ctx, surface, "env.where cwd").output)
                 .contains("cwd=/module/fs/root")
         );
         let home = cell::resolve(&ctx, ROOT, surface).unwrap();
         env::set(&ctx, home, Level::Surface, "cwd", "/module").unwrap();
-        assert_eq!(line(&ctx, surface, "pwd").value, "\"/module\"\n");
+        assert_eq!(decoded(&line(&ctx, surface, "pwd").output), "/module\n");
         assert!(
-            line(&ctx, surface, "env.where cwd")
-                .value
+            decoded(&line(&ctx, surface, "env.where cwd").output)
                 .contains(&format!("* {surface} cwd=/module"))
         );
         let env_log = line(&ctx, surface, "env.log");
-        assert!(env_log.value.contains("env: surface cwd="), "{env_log:?}");
+        assert!(
+            decoded(&env_log.output).contains("env: surface cwd="),
+            "{env_log:?}"
+        );
     }
     let ran = reovim_client_sh::run(&ctx, &mut shell, "pwd").unwrap();
     assert_eq!(ran.out, b"/module\n");
     reovim_client_sh::run(&ctx, &mut shell, "cd /module/fs/root").unwrap();
-    assert_eq!(line(&ctx, "/self/term", "pwd").value, "\"/module/fs/root\"\n");
-    assert_eq!(line(&ctx, "/self/colon", "pwd").value, "\"/module\"\n");
+    assert_eq!(
+        decoded(&line(&ctx, "/self/term", "pwd").output),
+        "/module/fs/root\n"
+    );
+    assert_eq!(decoded(&line(&ctx, "/self/colon", "pwd").output), "/module\n");
     let refused = line(&ctx, "/self/term", "cd file");
     assert_eq!(refused.tier, 2);
     assert!(refused.fault.contains("Unsupported"), "{refused:?}");
-    assert_eq!(line(&ctx, "/self/term", "pwd").value, "\"/module/fs/root\"\n");
+    assert_eq!(
+        decoded(&line(&ctx, "/self/term", "pwd").output),
+        "/module/fs/root\n"
+    );
     env::set(
         &ctx,
         term,
@@ -379,8 +408,11 @@ fn help_and_completion_read_command_and_loaded_function_metadata() {
     assert_eq!(complete("math.a"), ["math.add"]);
     assert_eq!(complete("math.add -a"), ["-amount"]);
     let help = line(&ctx, "/self/term", "help \"math.add\"");
-    assert!(help.value.contains("Add the supplied amount."), "{help:?}");
-    assert!(help.value.contains("math.add [amount]"), "{help:?}");
+    assert!(
+        decoded(&help.output).contains("Add the supplied amount."),
+        "{help:?}"
+    );
+    assert!(decoded(&help.output).contains("math.add [amount]"), "{help:?}");
 }
 
 #[test]
@@ -402,7 +434,7 @@ fn source_and_exported_calls_use_their_explicit_surface() {
             path: "pwd.fipe".into(),
         })
         .unwrap();
-    assert_eq!(ops::bytes(&ctx, output).unwrap(), b"\"/module/fs/root\"\n");
+    assert_eq!(ops::bytes(&ctx, output).unwrap(), b"/module/fs/root\n");
     let output = exec::Call(&mut caller, h)
         .load(exec::File {
             surface: "/self/colon".into(),
@@ -418,8 +450,36 @@ fn source_and_exported_calls_use_their_explicit_surface() {
         reovim_sdk::decode::<String>(&output).unwrap(),
         "/module/fs/root"
     );
-    assert_eq!(line(&ctx, "/self/term", "pwd").value, "\"/\"\n");
+    assert_eq!(decoded(&line(&ctx, "/self/term", "pwd").output), "/\n");
     let help = line(&ctx, "/self/colon", "help \"place.pwd\"");
     assert_eq!(help.tier, 0, "{help:?}");
     assert_eq!(line(&ctx, "/self/term", "help \"place.pwd\"").tier, 2);
+}
+
+#[test]
+fn output_keeps_checked_bytes_distinct_from_integer_vectors() {
+    let rig = Rig::new("fipe-byte-output");
+    rig.file("bytes.fipe", b"data: Vec<U8> = [0, 255, 120]\ndata");
+    let host = rig.scripted();
+    let ctx = host.own();
+    for (source, expected) in [
+        ("data: Vec<U8> = [0, 255, 120]\ndata", &[0, 255, 120][..]),
+        ("[1, 2]", &b"[1, 2]\n"[..]),
+        ("\"hello\"", &b"hello\n"[..]),
+    ] {
+        let got = line(&ctx, "/self/term", source);
+        assert_eq!(got.tier, 0, "{got:?}");
+        assert_eq!(got.output, expected);
+    }
+    let rd = cell::resolve(&ctx, ROOT, "/self/fipe/exec").unwrap();
+    let h = ctx.open(rd, Rights::WRITE).unwrap();
+    let mut caller: &dyn Calls = &ctx;
+    let output = exec::Call(&mut caller, h)
+        .source(exec::File {
+            surface: "/self/term".into(),
+            path: "/module/fs/root/bytes.fipe".into(),
+        })
+        .unwrap();
+    ops::close(&ctx, h).unwrap();
+    assert_eq!(ops::bytes(&ctx, output).unwrap(), &[0, 255, 120]);
 }

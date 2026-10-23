@@ -68,7 +68,7 @@ fn typed(ctx: &dyn Calls, text: &str) -> Result<(), Fail> {
     let output = output?;
     closed?;
     let result: exec::LineResult = decode(&ops::bytes(ctx, output)?)?;
-    write(result.value.as_bytes())?;
+    write(&result.output)?;
     if result.tier == 0 {
         return Ok(());
     }

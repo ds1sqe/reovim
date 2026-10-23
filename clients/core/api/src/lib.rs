@@ -465,8 +465,8 @@ declare! {
     /// Each call returns its own output cell; closing retires it.
     /// `load` and `source` return text for the specified surface.
     /// `metadata` returns declarations for help and completion.
-    /// `line` contains an encoded `LineResult`: shown values with
-    /// newlines, diagnostics, and a Fault's display text (empty when
+    /// `line` contains an encoded `LineResult`: success output bytes,
+    /// diagnostics, and a Fault's display text (empty when
     /// absent). Tier is 0 for success, 1 for a shown Result.Err, and
     /// 2 for a refused line or Fault. Surface home paths isolate bindings;
     /// they do not grant authority beyond the caller's host grants.
@@ -484,7 +484,7 @@ declare! {
     record File { surface: utf8(256), path: utf8(4096) }
     record Line { surface: utf8(256), text: utf8(1_048_576) }
     record LineResult {
-        value: utf8(1_048_576),
+        output: [u8; 1_048_576],
         diagnostics: utf8(1_048_576),
         fault: utf8(65_536),
         tier: u8

@@ -204,6 +204,24 @@ impl Mapping<'_, '_> {
         label: &str,
         value: Wire,
     ) -> Result<Value, Error> {
+        if name == "prelude.Result"
+            && fields.len() == 2
+            && fields[0].name == "Ok"
+            && fields[1].name == "Err"
+        {
+            let index = fields
+                .iter()
+                .position(|field| field.name == label)
+                .ok_or(Error::Invalid)?;
+            let value = self.lift(&fields[index].ty, value)?;
+            return Ok(Value::Record(Rc::new(Record {
+                meaning: Prelude::new(self.tables)
+                    .result
+                    .ok_or(Error::Invalid)?,
+                constructor: index,
+                fields: alloc::vec![value],
+            })));
+        }
         let index = fields
             .iter()
             .position(|f| f.name == label)

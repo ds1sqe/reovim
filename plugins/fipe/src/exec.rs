@@ -90,7 +90,7 @@ impl Executor {
         path: &str,
         text: &str,
         budget: u64,
-    ) -> Result<(Report, String), Error> {
+    ) -> Result<(Report, Vec<u8>), Error> {
         self.execute(ctx, path, text, None, budget)
     }
 
@@ -100,7 +100,7 @@ impl Executor {
         path: &str,
         text: &str,
         budget: u64,
-    ) -> Result<(Report, String), Error> {
+    ) -> Result<(Report, Vec<u8>), Error> {
         let stem = stem(path)?;
         self.execute(
             ctx,
@@ -118,14 +118,14 @@ impl Executor {
         text: &str,
         provided: Option<(&str, &str)>,
         budget: u64,
-    ) -> Result<(Report, String), Error> {
+    ) -> Result<(Report, Vec<u8>), Error> {
         let (report, result) =
             self.execute_line(ctx, path, text, provided, budget)?;
-        let mut output = result.diagnostics;
-        output.push_str(&result.value);
+        let mut output = result.diagnostics.into_bytes();
+        output.extend(result.output);
         if !result.fault.is_empty() {
-            output.push_str(&result.fault);
-            output.push('\n');
+            output.extend(result.fault.as_bytes());
+            output.push(b'\n');
         }
         Ok((report, output))
     }
@@ -155,7 +155,7 @@ impl Executor {
             output.push_str(&diagnostic_line(ctx, path, text, diagnostic));
         }
         let mut line = LineResult {
-            value: String::new(),
+            output: Vec::new(),
             diagnostics: output,
             fault: String::new(),
             tier: 2,
@@ -169,14 +169,18 @@ impl Executor {
         machine.set_budget(Some(budget));
         let mut resources = Resources::new(ctx, run);
         let outcome = machine.run(&program);
-        let result =
+        let mut result =
             self.drive(&program, &mut machine, &mut resources, outcome);
         let tables = program.tables.borrow();
-        for (_, value) in
-            machine.lines().iter().filter(|(_, value)| *value != Value::Unit)
-        {
-            line.value.push_str(&fipe::value::structural::show(value, &tables));
-            line.value.push('\n');
+        if let Err(fault) = output_lines(
+            &report,
+            &tables,
+            &self.surface,
+            machine.lines(),
+            &mut resources,
+            &mut line.output,
+        ) {
+            result = Err(fault);
         }
         let result_type = Prelude::new(&tables).result;
         line.tier = u8::from(machine.lines().iter().any(|(_, value)| {
@@ -352,8 +356,17 @@ impl Executor {
         let api = self
             .apis
             .iter()
-            .find(|api| namespace == format!("{}.{}", api.home, api.decl.api))
-            .ok_or(Error::Unsupported)?;
+            .find(|api| namespace == format!("{}.{}", api.home, api.decl.api));
+        let Some(api) = api else {
+            return crate::command::call(
+                tables,
+                &self.surface,
+                namespace,
+                name,
+                args,
+                resources,
+            );
+        };
         if name == "at" {
             return at(api, args, resources).map_err(Into::into);
         }
@@ -381,6 +394,36 @@ impl Executor {
             .lift(&method.output, dynamic::decode(&method.output, &out)?)
             .map_err(Into::into)
     }
+}
+
+fn output_lines(
+    report: &Report,
+    tables: &Tables,
+    surface: &str,
+    lines: &[(usize, Value)],
+    resources: &mut Resources<'_>,
+    output: &mut Vec<u8>,
+) -> Result<(), fipe::vm::Fault> {
+    for (node, value) in lines.iter().filter(|(_, value)| *value != Value::Unit)
+    {
+        let shown = crate::command::output(
+            report, tables, *node, surface, value, resources,
+        )
+        .map_err(|error| fipe::vm::Fault {
+            span: tables.nodes[*node].span,
+            namespace: tables.nodes[*node].namespace,
+            reason: fipe::value::Reason::Host(error.to_string()),
+        })?;
+        if let Some(bytes) = shown {
+            output.extend(bytes);
+        } else {
+            output.extend(
+                fipe::value::structural::show(value, tables).as_bytes(),
+            );
+            output.push(b'\n');
+        }
+    }
+    Ok(())
 }
 
 fn fault_line(path: &str, fault: &fipe::vm::Fault, tables: &Tables) -> String {

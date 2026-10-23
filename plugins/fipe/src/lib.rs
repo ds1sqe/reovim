@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+mod command;
 mod commands;
 mod exec;
 mod export;
@@ -17,7 +18,6 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
-use core::fmt::Write as _;
 
 use reovim_client_api::exec as execution;
 use reovim_kernel_interface::{
@@ -279,9 +279,9 @@ impl Loaded {
             Ok(())
         };
         if let Err(message) = installed {
-            let _ = writeln!(output, "{path}: {message}");
+            output.extend(format!("{path}: {message}\n").as_bytes());
         }
-        self.cells.open(ctx, DriverId(0), rd, output.into_bytes())
+        self.cells.open(ctx, DriverId(0), rd, output)
     }
 
     fn install(
