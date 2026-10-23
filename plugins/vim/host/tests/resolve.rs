@@ -16,6 +16,7 @@ fn bundled_resolver_applies_insert_and_alt_release() {
     let mut tui =
         opened(&host, one(vim.clone()), rig.clipping(), "", Some("file"), None)
             .unwrap();
+    vim.prepare(&host.own());
     typed(&mut tui, "i한<Left>z<Right>");
     assert_eq!(vim.text(), "z한abc\n");
     typed(&mut tui, "<M-x>");
@@ -74,6 +75,7 @@ fn runaway_resolver_logs_its_fault_and_the_next_key_is_answered() {
     let mut tui =
         opened(&host, one(vim.clone()), rig.clipping(), "", Some("file"), None)
             .unwrap();
+    vim.prepare(&host.own());
     typed(&mut tui, "ixz<Esc>");
     assert_eq!(vim.text(), "zabc\n");
     assert_eq!(vim.state().mode, reovim_client_api::mode::NORMAL);
@@ -100,6 +102,7 @@ fn a_mismatched_resolver_is_logged_and_uses_rust() {
     let mut tui =
         opened(&host, one(vim.clone()), rig.clipping(), "", Some("file"), None)
             .unwrap();
+    vim.prepare(&host.own());
     typed(&mut tui, "iz<Esc>");
     assert_eq!(vim.text(), "zabc\n");
     assert_eq!(vim.resolved_keys(), 0);
@@ -139,6 +142,7 @@ fn invalid_insert_scalars_are_logged_once_and_the_next_key_runs() {
             None,
         )
         .unwrap();
+        vim.prepare(&host.own());
         typed(&mut tui, "ixz<Esc>");
         assert_eq!(vim.text(), "zabc\n");
         let mut client = rig.client();
@@ -154,4 +158,31 @@ fn invalid_insert_scalars_are_logged_once_and_the_next_key_runs() {
             [format!("insert resolver: invalid Unicode scalar {scalar}")]
         );
     }
+}
+
+#[test]
+fn first_frame_and_resize_use_rust_until_the_assembly_prepares() {
+    let rig = Rig::new("insert-resolver-after-frame");
+    rig.file("file", b"abc\n");
+    let host = rig.scripted();
+    let vim = Editor::new();
+    let mut tui =
+        opened(&host, one(vim.clone()), rig.clipping(), "", Some("file"), None)
+            .unwrap();
+    tui.frame(132, 44).unwrap();
+    let ctx = host.own();
+    assert!(cell::resolve(&ctx, ROOT, "/self/insert/resolve").is_err());
+    typed(&mut tui, "iA");
+    assert_eq!(vim.text(), "Aabc\n");
+    assert_eq!(vim.resolved_keys(), 0);
+    vim.prepare(&ctx);
+    assert!(cell::resolve(&ctx, ROOT, "/self/insert/resolve").is_err());
+    typed(&mut tui, "B<Esc>");
+    assert_eq!(vim.text(), "ABabc\n");
+    assert_eq!(vim.resolved_keys(), 0);
+    vim.prepare(&ctx);
+    assert!(cell::resolve(&ctx, ROOT, "/self/insert/resolve").is_ok());
+    typed(&mut tui, "aC<Esc>");
+    assert_eq!(vim.text(), "ABCabc\n");
+    assert_eq!(vim.resolved_keys(), 2);
 }

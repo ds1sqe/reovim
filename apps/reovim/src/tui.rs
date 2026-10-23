@@ -13,6 +13,7 @@ use reovim_client_api::{BAR, Key, display};
 use reovim_client_region::drafted;
 use reovim_client_tui::{Frame, Step, Tui};
 use reovim_host::{clipboard, term};
+use reovim_plugin_vim_host::Editor;
 use reovim_sdk::look;
 use reovim_sdk::path::{split, under};
 use reovim_sdk::walk::ROOT;
@@ -37,9 +38,7 @@ type Serve<'a> = &'a mut dyn FnMut() -> Result<(), Fail>;
 /// One `Editor` across every swap of the region (01.0): what a stay
 /// keeps of Vim's state outlives it, and a second stay is a second
 /// `Stay` over the one engine, not a fresh one.
-fn table(init: Option<String>) -> Table {
-    use reovim_plugin_vim_host::Editor;
-    let vim = init.map_or_else(Editor::new, Editor::with_init);
+fn table(vim: Rc<Editor>) -> Table {
     Box::new(move |want| {
         let made = match want {
             Want::Named("vim") | Want::Cell => ("vim", vim.booted()),
@@ -131,6 +130,7 @@ fn run(
     let fipe = reovim_plugin_fipe::boot();
     host.load("fipe", fipe.module, fipe.drivers)?;
     let init = captured_config(&host.own())?;
+    let editor = init.map_or_else(Editor::new, Editor::with_init);
     let line = line.map(|line| u64::try_from(line).unwrap_or(u64::MAX));
     // The one place a name is split: what comes off the first file is
     // the view's to read, never this binary's.
@@ -141,7 +141,7 @@ fn run(
     }
     let dev = dev::boot(
         &host,
-        table(init),
+        table(editor.clone()),
         clip(),
         dir,
         names.first().copied(),
@@ -153,7 +153,7 @@ fn run(
     let served = host.clone();
     let mut tui = Tui::open(host, dev)?;
     term::enter()?;
-    let result = drive(&mut tui, serve, &served);
+    let result = drive(&mut tui, serve, &served, &editor);
     let _ = term::leave();
     result
 }
@@ -240,11 +240,17 @@ fn warned(ctx: &dyn Calls, text: &str) -> Result<(), Error> {
     ops::put(ctx, entry, format!("<4>{text}").into_bytes()).map(|_| ())
 }
 
-fn drive(tui: &mut Tui, serve: Serve, host: &Host) -> Result<u8, Fail> {
+fn drive(
+    tui: &mut Tui,
+    serve: Serve,
+    host: &Host,
+    editor: &Editor,
+) -> Result<u8, Fail> {
     // The shape the terminal was last told of: it is told again only
     // when the Plugin has changed it.
     let mut shape = None;
     draw(tui, &mut shape)?;
+    editor.prepare(&host.own());
     loop {
         serve()?;
         let step = match term::poll(20)? {
@@ -264,6 +270,7 @@ fn drive(tui: &mut Tui, serve: Serve, host: &Host) -> Result<u8, Fail> {
             Step::Changed => draw(tui, &mut shape)?,
             Step::Quit(code) => return Ok(code),
         }
+        editor.prepare(&host.own());
     }
 }
 
@@ -405,7 +412,16 @@ mod tests {
         };
         let client = Local::client(&kernel, None).unwrap();
         let Ok(host) = client::over(client) else { panic!("no host") };
-        dev::boot(&host, table(None), clip(), "", Some("a"), None, "").unwrap();
+        dev::boot(
+            &host,
+            table(super::Editor::new()),
+            clip(),
+            "",
+            Some("a"),
+            None,
+            "",
+        )
+        .unwrap();
 
         let own = host.own();
         let ctx: &dyn Calls = &own;
@@ -459,7 +475,7 @@ mod tests {
         };
         let client = Local::client(&kernel, None).unwrap();
         let Ok(host) = client::over(client) else { panic!("no host") };
-        let table = table(None);
+        let table = table(super::Editor::new());
         dev::boot(&host, table, clip(), "", Some("big"), None, "").unwrap();
 
         let own = host.own();

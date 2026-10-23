@@ -297,6 +297,7 @@ pub struct Editor {
     queue: RefCell<VecDeque<Input>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
+    prepared: Cell<bool>,
     resolved_keys: Cell<u64>,
     closing: Cell<Option<(Rd, Option<Rd>)>>,
     /// Captured startup lines, taken once at the first Vim frame.
@@ -436,6 +437,26 @@ impl Editor {
     #[must_use]
     pub fn booted(self: &Rc<Self>) -> Booted {
         Booted { module: self.clone(), drivers: alloc::vec![self.clone()] }
+    }
+
+    /// Load the resolver after the first frame so drawing never waits for it.
+    /// Only idle Normal mode may switch; queued keys retain their resolver.
+    ///
+    /// ```ignore
+    /// editor.prepare(&host.own());
+    /// ```
+    pub fn prepare(&self, ctx: &dyn Calls) {
+        if self.prepared.get()
+            || self.stay.borrow().is_none()
+            || !self.queue.borrow().is_empty()
+            || self.state().mode != reovim_client_api::mode::NORMAL
+        {
+            return;
+        }
+        self.prepared.set(true);
+        let resolver = resolve::load(ctx);
+        self.vim.borrow_mut().resolve_insert(resolver.is_some());
+        self.resolver.replace(resolver);
     }
 
     /// What the engine holds now, for a test of this crate to judge
@@ -611,9 +632,9 @@ impl Module for Editor {
             self.shell.replace(kept.shell);
             self.clip.set(kept.clip);
         }
-        let resolver = resolve::load(ctx);
-        self.vim.borrow_mut().resolve_insert(resolver.is_some());
-        self.resolver.replace(resolver);
+        self.vim.borrow_mut().resolve_insert(false);
+        self.resolver.replace(None);
+        self.prepared.set(false);
         self.announce(ctx)?;
         if self.spent.get() >= BUDGET {
             self.says(&format!("@: stopped after {BUDGET} keys"));

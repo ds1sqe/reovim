@@ -114,11 +114,18 @@ fn replay(case: &Path) -> Result<u64, String> {
     host.load("fipe", executor.module, executor.drivers).unwrap();
     let dev = dev::boot(&host, table, Clip::none(), "", Some("file"), None, "")
         .map_err(|error| format!("{name}: {error:?}"))?;
-    let mut tui = Tui::open(host, dev).map_err(|e| format!("{name}: {e:?}"))?;
+    let mut tui =
+        Tui::open(host.clone(), dev).map_err(|e| format!("{name}: {e:?}"))?;
+    tui.frame(80, 24).map_err(|e| format!("{name}: {e:?}"))?;
+    vim.prepare(&host.own());
     let mut quit = None;
     for key in keys {
         let step =
             tui.key(key).map_err(|fault| format!("{name}: {fault:?}"))?;
+        if step == Step::Changed {
+            tui.frame(80, 24).map_err(|e| format!("{name}: {e:?}"))?;
+            vim.prepare(&host.own());
+        }
         // No frame of a corpus case ends with a search still waiting:
         // every case here is over a text one slice covers, and a case
         // whose end state depended on a later frame would be no
