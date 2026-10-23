@@ -1,13 +1,11 @@
 ##! The resolver's own records: what a Client hands whatever turns
 ##! input into editing decisions, and what it is handed back.
 ##!
-##! A resolver is neither a Driver nor a Resource — the Rust path
-##! calls one with typed calls of its own — so this api declares
-##! data and no method: the records are what crosses where the
-##! other side is not Rust, and the shape both sides agree on
-##! where it is.
+##! The `resolve` method turns one input into a declared intention.
+##! The Client applies it and owns the editing state and presentation.
+##! Rust and script resolvers share these exact wire types.
 ##!
-##! Five records are what resolving is, and none of them is the
+##! The records describe input and execution, without copying the
 ##! text. [`Input`] is one key on its way in, a [`Press`] kept
 ##! whole with an `origin` ([`origin`](crate::origin)) saying
 ##! whose it is — the user's, a macro's or a `.`'s — and
@@ -32,13 +30,6 @@
 ##! still unanswered, 0 for none. The host reads no other field of
 ##! a resolver.
 ##!
-##! What a resolver decides beyond a line for the shell is its
-##! own host's, in that host's own types: an edit belongs to the
-##! api of the region it is made in, a jump to the Plugin that
-##! serves what is jumped to, a search to the search Module's own
-##! records. Nothing of them is declared here, and nothing is
-##! declared here for a consumer that does not exist: when one
-##! does, it brings its own declaration with it.
 ##! resolver api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.resolver>
@@ -51,6 +42,11 @@ pub type Input {
     pub origin: U64,
     ## The released field.
     pub released: Bool,
+}
+## The Released type.
+pub type Released {
+    ## The keys field.
+    pub keys: Vec<U64>,
 }
 ## The Fed type.
 pub type Fed {
@@ -84,3 +80,36 @@ pub type State {
     ## The waiting field.
     pub waiting: U64,
 }
+## The Outcome type.
+pub type Outcome {
+    ## The Nothing variant.
+    Nothing(value: ()),
+    ## The Insert variant.
+    Insert(value: U64),
+    ## The Newline variant.
+    Newline(value: ()),
+    ## The Backspace variant.
+    Backspace(value: ()),
+    ## The Left variant.
+    Left(value: ()),
+    ## The Right variant.
+    Right(value: ()),
+    ## The Up variant.
+    Up(value: ()),
+    ## The Down variant.
+    Down(value: ()),
+    ## The Home variant.
+    Home(value: ()),
+    ## The End variant.
+    End(value: ()),
+    ## The Leave variant.
+    Leave(value: ()),
+    ## The Release variant.
+    Release(value: Released),
+    ## The Replay variant.
+    Replay(value: Fed),
+    ## The Run variant.
+    Run(value: Command),
+}
+## Needs READ.
+pub resolve: (h: Rd<client.resolver>) -> (press: client.keyboard.Press) -> (origin: U64) -> (released: Bool) -> Outcome

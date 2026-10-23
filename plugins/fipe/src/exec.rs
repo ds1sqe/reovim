@@ -137,6 +137,7 @@ impl Executor {
         export: &crate::export::Export,
         bytes: &[u8],
         budget: u64,
+        typed: bool,
     ) -> Result<Vec<u8>, Error> {
         let program = &export.program;
         let input = &export.decl.methods[0].input;
@@ -176,7 +177,7 @@ impl Executor {
                 let output = format!("{message}\n").into_bytes();
                 let log = cell::resolve(ctx, ROOT, "/sys/log")?;
                 ops::put(ctx, log, format!("fipe: {message}").into_bytes())?;
-                return Ok(output);
+                return (!typed).then_some(output).ok_or(Error::Invalid);
             }
         };
         let tables = program.tables.borrow();
@@ -184,7 +185,7 @@ impl Executor {
             Mapping { tables: &tables, home: "", resources: &mut resources };
         let value = mapping.to_wire(&export.result, &value)?;
         let bytes = dynamic::encode(&export.result, &value)?;
-        dynamic::show(&export.result, &bytes)
+        if typed { Ok(bytes) } else { dynamic::show(&export.result, &bytes) }
     }
 
     fn drive(
@@ -420,6 +421,39 @@ fn apis() -> Vec<Api> {
     );
     add("sdk", reovim_sdk::env::env::decl(), reovim_sdk::env::env::text("sdk"));
     apis
+}
+
+pub fn declared_type(namespace: &str, name: &str) -> Result<Ty, Error> {
+    let api = apis()
+        .into_iter()
+        .find(|api| namespace == format!("{}.{}", api.home, api.decl.api))
+        .ok_or(Error::Invalid)?;
+    let qualified = format!("{}.{name}", api.decl.api);
+    let records = api.decl.records.into_iter().map(|(name, fields)| {
+        Ty::Record(format!("{}.{name}", api.decl.api), fields)
+    });
+    let methods = api
+        .decl
+        .methods
+        .into_iter()
+        .flat_map(|method| [method.input, method.output]);
+    records
+        .chain(methods)
+        .find_map(|ty| named_type(&ty, &qualified))
+        .ok_or(Error::Invalid)
+}
+
+fn named_type(ty: &Ty, wanted: &str) -> Option<Ty> {
+    match ty {
+        Ty::Record(name, fields) | Ty::Choice(name, fields) => {
+            if name == wanted {
+                return Some(ty.clone());
+            }
+            fields.iter().find_map(|field| named_type(&field.ty, wanted))
+        }
+        Ty::Array(_, item) | Ty::Sequence(_, item) => named_type(item, wanted),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

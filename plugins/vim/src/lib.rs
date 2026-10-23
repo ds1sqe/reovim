@@ -45,6 +45,7 @@ pub use reovim_client_api::{Key, notation};
 pub use search::Filled;
 pub use visual::Visual;
 
+use reovim_client_api::resolver::Outcome;
 /// The declared records an [`Effect`] carries: a line for the shell
 /// and the keys a replay feeds back, which are the resolver
 /// contract's own. What an effect asks of the text, of another
@@ -196,6 +197,9 @@ pub const fn asked(path: String, bang: bool) -> Open {
 /// keys in, a line for the shell, a mode, a reply to a wait.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    /// Ask the host's declared insert resolver, then resume with
+    /// [`Vim::resolved`]. No engine borrow crosses the external call.
+    Resolve(Input),
     /// Keys for the host's queue, never keyboard writes: a macro's
     /// run, or, with the flag, the keys `.` answered, which run as a
     /// repeat's. The records' `Fed { keys, repeat }`.
@@ -576,6 +580,8 @@ pub struct Vim {
     global: global::Global,
     mode: Mode,
     pending: Pending,
+    scripted: bool,
+    resolving: Option<Key>,
     /// The keys a binding may still be, and the keys a failed prefix
     /// let go for the host's queue to run again.
     held: Held,
@@ -1392,23 +1398,77 @@ impl Vim {
     }
 
     fn insert(&mut self, key: Key) -> Effect {
-        match key {
-            Key::Char(c) => self.put(c),
-            Key::Enter => {
-                let indent = self.indent_of(self.cursor);
-                self.open_line(&indent)
-            }
-            Key::Tab => self.put('\t'),
-            Key::Backspace => self.backspace(),
-            Key::Left => self.arrow(Self::left),
-            Key::Right => self.arrow(Self::right),
-            Key::Up => self.arrow(|v| v.vertical(false)),
-            Key::Down => self.arrow(|v| v.vertical(true)),
-            Key::Home => self.arrow(|v| v.go(v.line_start(v.cursor))),
-            Key::End => self.arrow(|v| v.go(v.line_end(v.cursor))),
-            Key::Esc => self.leave_insert(),
-            Key::Ctrl(_) | Key::Alt(_) => Effect::Nothing,
+        let outcome = match key {
+            Key::Char(c) => Outcome::Insert(u64::from(c)),
+            Key::Enter => Outcome::Newline,
+            Key::Tab => Outcome::Insert(u64::from('\t')),
+            Key::Backspace => Outcome::Backspace,
+            Key::Left => Outcome::Left,
+            Key::Right => Outcome::Right,
+            Key::Up => Outcome::Up,
+            Key::Down => Outcome::Down,
+            Key::Home => Outcome::Home,
+            Key::End => Outcome::End,
+            Key::Esc => Outcome::Leave,
+            Key::Ctrl(_) | Key::Alt(_) => Outcome::Nothing,
+        };
+        self.inserted(outcome)
+    }
+
+    /// Select declared insert resolution for subsequent keys.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.resolve_insert(true);
+    /// ```
+    pub const fn resolve_insert(&mut self, enabled: bool) {
+        self.scripted = enabled;
+        self.resolving = None;
+    }
+
+    /// Apply the answer to the most recent [`Effect::Resolve`].
+    /// A consumed or abandoned request has no effect.
+    ///
+    /// ```
+    /// use reovim_client_api::resolver::Outcome;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// assert_eq!(vim.resolved(Outcome::Left),
+    ///     reovim_plugin_vim::Effect::Nothing);
+    /// ```
+    pub fn resolved(&mut self, outcome: Outcome) -> Effect {
+        let Some(key) = self.resolving.take() else { return Effect::Nothing };
+        self.acted_by(key, Some(outcome))
+    }
+
+    fn inserted(&mut self, outcome: Outcome) -> Effect {
+        match outcome {
+            Outcome::Nothing | Outcome::Release(_) => Effect::Nothing,
+            Outcome::Insert(scalar) => u32::try_from(scalar)
+                .ok()
+                .and_then(char::from_u32)
+                .map_or(Effect::Nothing, |c| self.put(c)),
+            Outcome::Newline => self.open_line(&self.indent_of(self.cursor)),
+            Outcome::Backspace => self.backspace(),
+            Outcome::Left => self.arrow(Self::left),
+            Outcome::Right => self.arrow(Self::right),
+            Outcome::Up => self.arrow(|v| v.vertical(false)),
+            Outcome::Down => self.arrow(|v| v.vertical(true)),
+            Outcome::Home => self.arrow(|v| v.go(v.line_start(v.cursor))),
+            Outcome::End => self.arrow(|v| v.go(v.line_end(v.cursor))),
+            Outcome::Leave => self.leave_insert(),
+            Outcome::Replay(fed) => Effect::Fed(fed),
+            Outcome::Run(command) => Effect::Command(command),
         }
+    }
+
+    fn release(&mut self, keys: &[u64]) {
+        let Some(taken) = self.taken.clone() else { return };
+        let keys: Option<Vec<Key>> =
+            keys.iter().copied().map(Key::of).collect();
+        let Some(keys) = keys else { return };
+        self.held.released.extend(
+            keys.into_iter().map(|key| keyed(key, taken.origin, &taken.press)),
+        );
     }
 
     /// Esc: back to normal mode, the insert being the last change,
@@ -2083,7 +2143,21 @@ impl Vim {
     /// in every mode — insert, visual, the `:` line, and normal, of
     /// which its help says nothing.
     fn acted(&mut self, key: Key) -> Effect {
-        if let Key::Alt(c) = key {
+        if self.scripted && self.mode == Mode::Insert {
+            self.resolving = Some(key);
+            return self.taken.clone().map_or(Effect::Nothing, Effect::Resolve);
+        }
+        self.acted_by(key, None)
+    }
+
+    fn acted_by(&mut self, key: Key, decision: Option<Outcome>) -> Effect {
+        if let Some(Outcome::Release(released)) = &decision {
+            self.release(&released.keys);
+            return Effect::Nothing;
+        }
+        if let Key::Alt(c) = key
+            && decision.is_none()
+        {
             // Let go in the origin this key was taken with, and with
             // its press, as every key a prefix lets go is.
             self.let_alt_go(c);
@@ -2107,7 +2181,10 @@ impl Vim {
         let typed = self.mode == Mode::Insert;
         let effect = match self.mode {
             Mode::Normal => self.normal(key),
-            Mode::Insert => self.insert(key),
+            Mode::Insert => match decision {
+                Some(outcome) => self.inserted(outcome),
+                None => self.insert(key),
+            },
             Mode::Command => self.command(key),
             Mode::Visual(kind) => {
                 let effect = self.visual(kind, key);
@@ -2374,6 +2451,7 @@ impl Vim {
         self.jumps.forget_unnamed();
         self.mode = Mode::default();
         self.pending = Pending::default();
+        self.resolving = None;
         self.joining = false;
         self.held = Held::default();
         self.found = Found::default();

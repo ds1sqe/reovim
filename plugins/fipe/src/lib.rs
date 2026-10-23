@@ -247,15 +247,18 @@ impl Loaded {
             .get(&rd)
             .cloned()
             .ok_or(Error::Unsupported)?;
-        if method != 0 || api != export.decl.hash() {
+        if method > 1 || api != export.decl.hash() {
             return Err(Error::Unsupported);
         }
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
         let executor = self.executor.borrow_mut().take().ok_or(Error::Busy)?;
-        let output = executor.invoke(ctx, &export, input, budget);
+        let output = executor.invoke(ctx, &export, input, budget, method == 1);
         self.executor.replace(Some(executor));
         let output = output?;
+        if method == 1 {
+            return Ok(output);
+        }
         let cell = self.cells.open(ctx, DriverId(0), rd, output)?;
         Ok(encode(&cell))
     }

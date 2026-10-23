@@ -255,7 +255,8 @@ fn the_five_option_cells() {
             "keymap",
             "point",
             "search",
-            "bin"
+            "bin",
+            "resolve"
         ]
     );
     assert_eq!(

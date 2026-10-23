@@ -1,0 +1,35 @@
+use client.resolver
+
+# These are client.keyboard.Press's stable key encoding.
+enter: U64 = 1114112
+tab: U64 = 1114113
+backspace: U64 = 1114114
+left: U64 = 1114115
+right: U64 = 1114116
+up: U64 = 1114117
+down: U64 = 1114118
+home: U64 = 1114119
+end: U64 = 1114120
+esc: U64 = 1114121
+alt: U64 = 2293760
+
+pub resolve: resolver.Input -> resolver.Outcome = input => {
+    input.press.key | {
+        c if c < enter => resolver.Insert c,
+        c if c == enter => resolver.Newline (),
+        c if c == tab => resolver.Insert 9,
+        c if c == backspace => resolver.Backspace (),
+        c if c == left => resolver.Left (),
+        c if c == right => resolver.Right (),
+        c if c == up => resolver.Up (),
+        c if c == down => resolver.Down (),
+        c if c == home => resolver.Home (),
+        c if c == end => resolver.End (),
+        c if c == esc => resolver.Leave (),
+        c if c >= alt => {
+            keys = resolver.Released { keys: [esc, c - alt] }
+            resolver.Release keys
+        },
+        _ => resolver.Nothing (),
+    }
+}

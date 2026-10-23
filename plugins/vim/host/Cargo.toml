@@ -19,6 +19,7 @@ reovim-search-api = { path = "../../../modules/search/api" }
 reovim-text-api = { path = "../../../modules/text/api" }
 
 [dev-dependencies]
+reovim-plugin-fipe = { path = "../../fipe" }
 reovim-client = { path = "../../../clients/core" }
 reovim-client-tui = { path = "../../../clients/tui" }
 reovim-module-coreutils = { path = "../../../modules/coreutils" }

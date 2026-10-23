@@ -1,0 +1,157 @@
+//! Insert decisions cross the declared Fipe export and resume the engine.
+
+mod common;
+
+use common::one;
+use reovim_plugin_vim_host::Editor;
+use reovim_rig::{Rig, opened, typed};
+use reovim_sdk::{cell, decode, encode, ops, walk::ROOT};
+
+#[test]
+fn bundled_resolver_applies_insert_and_alt_release() {
+    let rig = Rig::new("insert-resolver");
+    rig.file("file", b"abc\n");
+    let host = rig.scripted();
+    let vim = Editor::new();
+    let mut tui =
+        opened(&host, one(vim.clone()), rig.clipping(), "", Some("file"), None)
+            .unwrap();
+    typed(&mut tui, "i한<Left>z<Right>");
+    assert_eq!(vim.text(), "z한abc\n");
+    typed(&mut tui, "<M-x>");
+    assert_eq!(vim.text(), "zabc\n");
+    assert!(vim.resolved_keys() > 0);
+}
+
+fn load(rig: &Rig, host: &reovim_client::Host, source: &str) {
+    rig.file("insert.fipe", source.as_bytes());
+    let ctx = host.own();
+    let exec = cell::resolve(&ctx, ROOT, "/self/fipe/exec").unwrap();
+    let declaration = reovim_client_api::exec::decl();
+    let output = ops::call(
+        &ctx,
+        exec,
+        declaration.hash(),
+        &declaration.methods[0],
+        encode(&String::from("/module/fs/root/insert.fipe")),
+    )
+    .unwrap();
+    let output = decode(&output).unwrap();
+    let diagnostics = ops::bytes(&ctx, output).unwrap();
+    assert!(
+        diagnostics.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&diagnostics)
+    );
+}
+
+#[test]
+fn runaway_resolver_logs_its_fault_and_the_next_key_is_answered() {
+    let rig = Rig::new("insert-resolver-runaway");
+    rig.file("file", b"abc\n");
+    let host = rig.scripted();
+    load(
+        &rig,
+        &host,
+        concat!(
+            "use client.resolver\n",
+            "use text.open\n",
+            "loop: U64 -> resolver.Outcome = n => loop (n + 1)\n",
+            "pub resolve: resolver.Input -> resolver.Outcome = input => {\n",
+            "    if input.press.key == 120 {\n",
+            "        _ = text.open.at \"/module/text/open\"\n",
+            "        loop 0\n",
+            "    } else if input.press.key == 1114121 {\n",
+            "        resolver.Leave ()\n",
+            "    } else { resolver.Insert input.press.key }\n",
+            "}\n",
+        ),
+    );
+    let ctx = host.own();
+    let budget = cell::resolve(&ctx, ROOT, "/self/fipe/budget").unwrap();
+    ops::put(&ctx, budget, b"1000".to_vec()).unwrap();
+    let vim = Editor::new();
+    let mut tui =
+        opened(&host, one(vim.clone()), rig.clipping(), "", Some("file"), None)
+            .unwrap();
+    typed(&mut tui, "ixz<Esc>");
+    assert_eq!(vim.text(), "zabc\n");
+    assert_eq!(vim.state().mode, reovim_client_api::mode::NORMAL);
+    assert_eq!(vim.resolved_keys(), 3);
+    let mut client = rig.client();
+    let log = client.resolve("/sys/log").unwrap();
+    let entries = reovim_sdk::log::parse(&client.read_all(log).unwrap());
+    assert!(
+        entries.iter().any(|entry| {
+            entry.text().contains("fipe: ")
+                && entry.text().contains("budget is exhausted")
+        }),
+        "{entries:?}"
+    );
+}
+
+#[test]
+fn a_mismatched_resolver_is_logged_and_uses_rust() {
+    let rig = Rig::new("insert-resolver-mismatch");
+    rig.file("file", b"abc\n");
+    let host = rig.scripted();
+    load(&rig, &host, "pub resolve: U64 -> U64 = key => key\n");
+    let vim = Editor::new();
+    let mut tui =
+        opened(&host, one(vim.clone()), rig.clipping(), "", Some("file"), None)
+            .unwrap();
+    typed(&mut tui, "iz<Esc>");
+    assert_eq!(vim.text(), "zabc\n");
+    assert_eq!(vim.resolved_keys(), 0);
+    let mut client = rig.client();
+    let log = client.resolve("/sys/log").unwrap();
+    let entries = reovim_sdk::log::parse(&client.read_all(log).unwrap());
+    assert!(
+        entries
+            .iter()
+            .any(|entry| { entry.text().contains("insert resolver: Invalid") })
+    );
+}
+
+#[test]
+fn invalid_insert_scalars_are_logged_once_and_the_next_key_runs() {
+    for scalar in [0xd800, u64::MAX] {
+        let rig = Rig::new(&format!("insert-invalid-{scalar}"));
+        rig.file("file", b"abc\n");
+        let host = rig.scripted();
+        let source = concat!(
+            "use client.resolver\n",
+            "pub resolve: resolver.Input -> resolver.Outcome = input => {\n",
+            "    if input.press.key == 120 { resolver.Insert INVALID }\n",
+            "    else if input.press.key == 1114121 { resolver.Leave () }\n",
+            "    else { resolver.Insert input.press.key }\n",
+            "}\n",
+        )
+        .replace("INVALID", &scalar.to_string());
+        load(&rig, &host, &source);
+        let vim = Editor::new();
+        let mut tui = opened(
+            &host,
+            one(vim.clone()),
+            rig.clipping(),
+            "",
+            Some("file"),
+            None,
+        )
+        .unwrap();
+        typed(&mut tui, "ixz<Esc>");
+        assert_eq!(vim.text(), "zabc\n");
+        let mut client = rig.client();
+        let log = client.resolve("/sys/log").unwrap();
+        let entries = reovim_sdk::log::parse(&client.read_all(log).unwrap());
+        let messages: Vec<_> = entries
+            .iter()
+            .map(reovim_sdk::log::Entry::text)
+            .filter(|text| text.contains("invalid Unicode scalar"))
+            .collect();
+        assert_eq!(
+            messages,
+            [format!("insert resolver: invalid Unicode scalar {scalar}")]
+        );
+    }
+}

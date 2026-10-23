@@ -86,6 +86,7 @@ impl Call for &dyn Calls {
 macro_rules! declare {
     (
         $( use $( $seg:ident )::+ ; )*
+        $( pub use $( $export:ident )::+ ; )*
         $( #[$($meta:tt)*] )*
         api $api:ident ver $ver:literal {
             $( $number:literal $method:ident
@@ -105,6 +106,7 @@ macro_rules! declare {
             };
             use $crate::{Decode, Encode, Reader, Typed};
             $( use $( $seg )::+ ; )*
+            $( pub use $( $export )::+ ; )*
 
             /// The declaration, as the Kernel hashes it: its
             /// methods and the records it names.

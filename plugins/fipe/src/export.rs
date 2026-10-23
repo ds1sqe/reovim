@@ -143,14 +143,24 @@ fn function(
         api: api.into(),
         ver: 1,
         records: Vec::new(),
-        methods: alloc::vec![Method {
-            number: 0,
-            name: "run".into(),
-            input_name: None,
-            input: Ty::Record(format!("{api}.Args"), fields),
-            output: Ty::Rd,
-            right: Rights::READ,
-        }],
+        methods: alloc::vec![
+            Method {
+                number: 0,
+                name: "run".into(),
+                input_name: None,
+                input: Ty::Record(format!("{api}.Args"), fields.clone()),
+                output: Ty::Rd,
+                right: Rights::READ,
+            },
+            Method {
+                number: 1,
+                name: "call".into(),
+                input_name: labels_name(&fields),
+                input: typed_input(&fields, api),
+                output: result.clone(),
+                right: Rights::READ,
+            },
+        ],
     };
     decl.check()
         .map_err(|_| format!("{api}: declaration exceeds wire bounds"))?;
@@ -165,6 +175,21 @@ fn function(
         .ok_or_else(|| format!("{api}: invocation did not check"))?;
     let program = Rc::new(fipe::compile::compile(unit));
     Ok(Export { decl, result, program, path: path.to_string() })
+}
+
+fn labels_name(fields: &[Field]) -> Option<String> {
+    match fields {
+        [field] => Some(field.name.clone()),
+        _ => None,
+    }
+}
+
+fn typed_input(fields: &[Field], api: &str) -> Ty {
+    match fields {
+        [] => Ty::Unit,
+        [field] => field.ty.clone(),
+        _ => Ty::Record(format!("{api}.Args"), fields.to_vec()),
+    }
 }
 
 fn wire(
@@ -202,6 +227,12 @@ fn named(
     depth: usize,
 ) -> Result<Ty, Error> {
     use fipe::resolve::Origin;
+    if let Origin::Host(namespace) = &name.origin {
+        if name.name == "Rd" {
+            return Ok(Ty::Rd);
+        }
+        return crate::exec::declared_type(namespace, &name.name);
+    }
     if name.origin == Origin::Prelude {
         return primitive(&name.name, args, typed, tables, depth);
     }

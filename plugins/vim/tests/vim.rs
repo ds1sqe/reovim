@@ -1360,3 +1360,36 @@ fn state_is_one_record_per_frame() {
     assert_eq!(insert.showcmd, vim.showcmd());
     assert_eq!(insert.mode, mode::INSERT, "the number the api declares");
 }
+
+#[test]
+fn an_external_insert_decision_is_applied_once_and_keeps_release_origin() {
+    use reovim_client_api::keyboard::Press;
+    use reovim_client_api::resolver::{Outcome, Released};
+    use reovim_plugin_vim::keyed;
+
+    let mut vim = on("abc\n");
+    vim.resolve_insert(true);
+    vim.key(tapped(Key::Char('i')));
+    let input = tapped(Key::Char('x'));
+    assert_eq!(vim.key(input.clone()), Effect::Resolve(input));
+    assert_eq!(vim.text(), "abc\n", "a request applies nothing");
+    vim.resolved(Outcome::Insert(u64::from('z')));
+    assert_eq!(vim.text(), "zabc\n", "the resolver chose z instead of x");
+    assert_eq!(vim.resolved(Outcome::Backspace), Effect::Nothing);
+    assert_eq!(vim.text(), "zabc\n", "the answer is consumed once");
+
+    let maker = Press { key: 0, when: 123, source: NONE };
+    let alt = keyed(Key::Alt('x'), origin::FED, &maker);
+    assert_eq!(vim.key(alt.clone()), Effect::Resolve(alt));
+    vim.resolved(Outcome::Release(Released {
+        keys: vec![Key::Esc.code(), Key::Char('x').code()],
+    }));
+    let mut expected = vec![
+        keyed(Key::Esc, origin::FED, &maker),
+        keyed(Key::Char('x'), origin::FED, &maker),
+    ];
+    for input in &mut expected {
+        input.released = true;
+    }
+    assert_eq!(vim.released(), expected);
+}

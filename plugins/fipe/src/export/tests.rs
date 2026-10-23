@@ -48,7 +48,8 @@ fn file_record_fields_keep_their_types_and_meanings() {
     )]);
     let input =
         dynamic::encode(&exports[0].decl.methods[0].input, &value).unwrap();
-    let output = executor.invoke(&ctx, &exports[0], &input, 1000).unwrap();
+    let output =
+        executor.invoke(&ctx, &exports[0], &input, 1000, false).unwrap();
     assert_eq!(output, b"{x=7}\n");
 }
 
@@ -74,7 +75,8 @@ fn file_choices_map_the_constructor_and_its_payload() {
         let value = Value::Record(alloc::vec![("value".into(), choice)]);
         let input =
             dynamic::encode(&exports[0].decl.methods[0].input, &value).unwrap();
-        let output = executor.invoke(&ctx, &exports[0], &input, 1000).unwrap();
+        let output =
+            executor.invoke(&ctx, &exports[0], &input, 1000, false).unwrap();
         assert_eq!(output, shown.as_bytes());
     }
 }
@@ -89,4 +91,15 @@ fn only_the_final_binding_can_export_a_name() {
         "private",
     );
     assert!(exports.is_empty());
+}
+
+#[test]
+fn insert_exports_the_declared_resolver_types() {
+    let (_, exports) =
+        load(include_str!("../../../vim/resolve/insert.fipe"), "insert");
+    let method = &exports[0].decl.methods[1];
+    let expected = &reovim_client_api::resolver::decl().methods[0];
+    assert_eq!(method.name, "call");
+    assert_eq!(method.input, expected.input);
+    assert_eq!(method.output, expected.output);
 }

@@ -231,3 +231,58 @@ fn calls_reuse_the_handle_at_opened() {
     assert_eq!(driver.calls.get(), 2);
     assert_eq!(driver.closes.get(), 1);
 }
+
+#[test]
+fn a_typed_resolver_fault_closes_run_handles_and_can_run_again() {
+    let rig = reovim_rig::Rig::new("fipe-resolver-handles");
+    let host = rig.host();
+    let ctx = host.own();
+    let tracked = Tracked { ctx: &ctx, open: RefCell::new(Vec::new()) };
+    let source = concat!(
+        "use client.resolver\n",
+        "use text.open\n",
+        "loop: U64 -> resolver.Outcome = n => loop (n + 1)\n",
+        "pub resolve: resolver.Input -> resolver.Outcome = input => {\n",
+        "    if input.press.key == 120 {\n",
+        "        _ = text.open.at \"/module/text/open\"\n",
+        "        loop 0\n",
+        "    } else { resolver.Insert input.press.key }\n",
+        "}\n",
+    );
+    let path = "/module/fs/root/insert.fipe";
+    rig.file("insert.fipe", source.as_bytes());
+    let mut executor = Executor::new().unwrap();
+    let (report, output) = executor.load(&tracked, path, source, 1000).unwrap();
+    assert!(report.unit.is_some(), "{output}");
+    let exports =
+        crate::export::exports(&executor.session, path, "insert", source)
+            .unwrap();
+    let source = cell::resolve(&tracked, ROOT, "/module/text/open").unwrap();
+    let input = |key| reovim_client_api::resolver::Input {
+        press: reovim_client_api::keyboard::Press { key, when: 1, source },
+        origin: reovim_client_api::origin::TYPED,
+        released: false,
+    };
+    let failed = executor.invoke(
+        &tracked,
+        &exports[0],
+        &reovim_sdk::encode(&input(120)),
+        1000,
+        true,
+    );
+    assert_eq!(failed, Err(Error::Invalid));
+    assert!(tracked.open.borrow().is_empty());
+    let next = executor
+        .invoke(
+            &tracked,
+            &exports[0],
+            &reovim_sdk::encode(&input(122)),
+            1000,
+            true,
+        )
+        .unwrap();
+    let next: reovim_client_api::resolver::Outcome =
+        reovim_sdk::decode(&next).unwrap();
+    assert_eq!(next, reovim_client_api::resolver::Outcome::Insert(122));
+    assert!(tracked.open.borrow().is_empty());
+}

@@ -125,7 +125,8 @@ fn the_registers_are_listed_by_every_name_one_can_have() {
             "keymap",
             "point",
             "search",
-            "bin"
+            "bin",
+            "resolve"
         ]
     );
     let names = listed(&host, "/self/vim/registers");

@@ -83,7 +83,8 @@ fn one_editor_started_twice_serves_every_cell() {
             "keymap",
             "point",
             "search",
-            "bin"
+            "bin",
+            "resolve"
         ]
     );
     assert_eq!(listed(&host, "/self/vim/registers").len(), 38);

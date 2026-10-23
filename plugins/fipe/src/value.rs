@@ -243,7 +243,11 @@ impl Mapping<'_, '_> {
             .iter()
             .position(|m| {
                 m.label == label
-                    && self.tables.namespaces[m.namespace] == namespace
+                    && namespace_matches(
+                        &self.tables.namespaces[m.namespace],
+                        &namespace,
+                        self.home.is_empty(),
+                    )
             })
             .ok_or(Error::Invalid)
     }
@@ -267,6 +271,14 @@ impl Mapping<'_, '_> {
         }
         Ok(())
     }
+}
+
+fn namespace_matches(found: &str, wanted: &str, exported: bool) -> bool {
+    found == wanted
+        || exported
+            && found.strip_suffix(wanted).is_some_and(|home| {
+                matches!(home, "client." | "text." | "search." | "sdk.")
+            })
 }
 
 fn unsigned(value: &Value) -> Result<u64, Error> {

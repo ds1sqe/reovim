@@ -13,6 +13,7 @@
 extern crate alloc;
 
 pub mod notation;
+mod outcome;
 
 use reovim_kernel_interface::Rd;
 use reovim_sdk::declare;
@@ -192,17 +193,16 @@ declare! {
 
 declare! {
     use crate::keyboard::Press;
+    pub use crate::outcome::Outcome;
 
     /// The resolver's own records: what a Client hands whatever turns
     /// input into editing decisions, and what it is handed back.
     ///
-    /// A resolver is neither a Driver nor a Resource — the Rust path
-    /// calls one with typed calls of its own — so this api declares
-    /// data and no method: the records are what crosses where the
-    /// other side is not Rust, and the shape both sides agree on
-    /// where it is.
+    /// The `resolve` method turns one input into a declared intention.
+    /// The Client applies it and owns the editing state and presentation.
+    /// Rust and script resolvers share these exact wire types.
     ///
-    /// Five records are what resolving is, and none of them is the
+    /// The records describe input and execution, without copying the
     /// text. [`Input`] is one key on its way in, a [`Press`] kept
     /// whole with an `origin` ([`origin`](crate::origin)) saying
     /// whose it is — the user's, a macro's or a `.`'s — and
@@ -227,15 +227,11 @@ declare! {
     /// still unanswered, 0 for none. The host reads no other field of
     /// a resolver.
     ///
-    /// What a resolver decides beyond a line for the shell is its
-    /// own host's, in that host's own types: an edit belongs to the
-    /// api of the region it is made in, a jump to the Plugin that
-    /// serves what is jumped to, a search to the search Module's own
-    /// records. Nothing of them is declared here, and nothing is
-    /// declared here for a consumer that does not exist: when one
-    /// does, it brings its own declaration with it.
-    api resolver ver 1 {}
+    api resolver ver 1 {
+        0 resolve(input: Input) -> Outcome: READ;
+    }
     record Input { press: Press, origin: u64, released: bool }
+    record Released { keys: [u64; 4096] }
     record Fed { keys: [u64; 4096], repeat: bool }
     record Command { line: utf8(4096) }
     record Reply { continuation: u64, kind: u64, text: utf8(65536),
@@ -453,6 +449,8 @@ pub use reovim_kernel_interface::part;
 
 declare! {
     /// Execute Fipe files at this Client's `/self/fipe/exec`.
+    /// Each call returns its own output cell, containing diagnostics
+    /// and line values; reading and closing it retires that output.
     api exec ver 1 {
         0 load(path: utf8(4096)) -> Rd: WRITE;
         1 source(path: utf8(4096)) -> Rd: WRITE;

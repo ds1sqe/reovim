@@ -79,7 +79,7 @@ fn others(case: &Path) -> Vec<String> {
 
 /// One case: the keys run to their quit, `file` and every `NAME` a
 /// second file, and the code after.
-fn replay(case: &Path) -> Result<(), String> {
+fn replay(case: &Path) -> Result<u64, String> {
     let name = case.file_name().unwrap().to_str().unwrap();
     let read = |file: &str| {
         std::fs::read(case.join(file))
@@ -110,6 +110,8 @@ fn replay(case: &Path) -> Result<(), String> {
     let table: Table =
         Box::new(move |_| Some((String::from("vim"), one.booted())));
     let host = rig.searching(None);
+    let executor = reovim_plugin_fipe::boot();
+    host.load("fipe", executor.module, executor.drivers).unwrap();
     let dev = dev::boot(&host, table, Clip::none(), "", Some("file"), None, "")
         .map_err(|error| format!("{name}: {error:?}"))?;
     let mut tui = Tui::open(host, dev).map_err(|e| format!("{name}: {e:?}"))?;
@@ -139,7 +141,7 @@ fn replay(case: &Path) -> Result<(), String> {
         && theirs_of == expected
         && ours_count == count;
     if matched {
-        return Ok(());
+        return Ok(vim.resolved_keys());
     }
     let show = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let mut report = format!("{name}: exit {code}, nvim {exit}");
@@ -183,8 +185,25 @@ fn every_case_ends_as_nvim_ended() {
         .filter(|p| p.is_dir())
         .collect();
     cases.sort();
-    let failed: Vec<String> =
-        cases.iter().filter_map(|c| replay(c).err()).collect();
+    let mut failed = Vec::new();
+    let mut covered = Vec::new();
+    let mut calls = 0;
+    for case in &cases {
+        match replay(case) {
+            Ok(0) => {}
+            Ok(count) => {
+                calls += count;
+                covered.push(case.file_name().unwrap().to_string_lossy());
+            }
+            Err(error) => failed.push(error),
+        }
+    }
+    eprintln!(
+        "insert resolver: {calls} calls in {} cases\n{}",
+        covered.len(),
+        covered.join("\n")
+    );
+    assert!(covered.iter().any(|name| name == "alt-insert"));
     assert!(
         failed.is_empty(),
         "{} of {} cases differ from nvim:\n\n{}",

@@ -84,8 +84,7 @@ fn every_record_round_trips() {
         showcmd: "3d".to_owned(),
         waiting: 7,
     });
-    // Five records, and none of them the text: what resolving needs
-    // in and out, and nothing of what a resolver drives.
+    // Reply kinds retain their existing protocol values.
     assert_eq!(distinct(&[reply::PASTED, reply::REFUSED]), 2);
 }
 
@@ -187,16 +186,19 @@ fn a_mode_is_the_apis_number() {
 }
 
 #[test]
-fn a_record_only_api_hashes_its_records() {
-    // `api resolver ver 1 {}`: no method, five records. Its name and
-    // its version are all a hash over the methods can see, so a
-    // reshaped record would be the same declaration to the Kernel's
-    // identity check, on both sides of the door.
+fn the_resolver_hashes_its_records_and_decision_method() {
+    // A reshaped input or decision changes the declared call identity.
     let decl = resolver::decl();
-    assert!(decl.methods.is_empty(), "the resolver declares no method");
+    let method = &decl.methods[0];
+    assert_eq!(method.name, "resolve");
+    assert_eq!(method.input, <Input as reovim_sdk::Typed>::ty());
+    assert_eq!(method.output, <resolver::Outcome as reovim_sdk::Typed>::ty());
     let named: Vec<&str> =
         decl.records.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(named, ["Input", "Fed", "Command", "Reply", "State"]);
+    assert_eq!(
+        named,
+        ["Input", "Released", "Fed", "Command", "Reply", "State"]
+    );
 
     let fields: Vec<&str> =
         decl.records[0].1.iter().map(|f| f.name.as_str()).collect();
@@ -211,4 +213,30 @@ fn a_record_only_api_hashes_its_records() {
     let mut dropped = decl.clone();
     dropped.records.pop();
     assert_ne!(dropped.hash(), decl.hash(), "one record gone");
+}
+
+#[test]
+fn every_decision_round_trips_and_unknown_tags_are_refused() {
+    use resolver::{Outcome, Released};
+    let decisions = [
+        Outcome::Nothing,
+        Outcome::Insert(u64::from('한')),
+        Outcome::Newline,
+        Outcome::Backspace,
+        Outcome::Left,
+        Outcome::Right,
+        Outcome::Up,
+        Outcome::Down,
+        Outcome::Home,
+        Outcome::End,
+        Outcome::Leave,
+        Outcome::Release(Released { keys: vec![0x11_0009, 0x78] }),
+        Outcome::Replay(Fed { keys: vec![0x78], repeat: true }),
+        Outcome::Run(Command { line: "write".into() }),
+    ];
+    for decision in decisions {
+        round_trip(&decision);
+    }
+    assert!(decode::<Outcome>(&[u8::MAX]).is_err());
+    assert!(decode::<Outcome>(&[1]).is_err());
 }

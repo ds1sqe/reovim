@@ -77,6 +77,8 @@
 
 extern crate alloc;
 
+mod resolve;
+
 mod bins;
 
 use alloc::collections::{BTreeMap, VecDeque};
@@ -294,6 +296,8 @@ pub struct Editor {
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
     spent: Cell<usize>,
+    resolver: RefCell<Option<resolve::Resolver>>,
+    resolved_keys: Cell<u64>,
     closing: Cell<Option<(Rd, Option<Rd>)>>,
     /// Captured startup lines, taken once at the first Vim frame.
     init: RefCell<Option<String>>,
@@ -403,6 +407,7 @@ struct Cells {
     /// `/self/vim/bin`, whose listing is the order a `:` line resolves
     /// a name in.
     bin: Rd,
+    insert: Rd,
 }
 
 impl Editor {
@@ -445,6 +450,17 @@ impl Editor {
     #[must_use]
     pub fn text(&self) -> String {
         String::from(self.vim.borrow().text())
+    }
+
+    /// Actual calls to the declared insert resolver across this editor.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// assert_eq!(editor.resolved_keys(), 0);
+    /// ```
+    #[must_use]
+    pub const fn resolved_keys(&self) -> u64 {
+        self.resolved_keys.get()
     }
 
     /// The cursor, as line and column.
@@ -595,6 +611,9 @@ impl Module for Editor {
             self.shell.replace(kept.shell);
             self.clip.set(kept.clip);
         }
+        let resolver = resolve::load(ctx);
+        self.vim.borrow_mut().resolve_insert(resolver.is_some());
+        self.resolver.replace(resolver);
         self.announce(ctx)?;
         if self.spent.get() >= BUDGET {
             self.says(&format!("@: stopped after {BUDGET} keys"));
@@ -635,6 +654,9 @@ impl Driver for Editor {
     ) -> Reply<Vec<u8>> {
         let Ok(stay) = self.stay() else { return Reply::err(Error::Closed) };
         let rd = Rd(h);
+        if rd == stay.cells.insert {
+            return Reply::ok(part(resolve::SOURCE.as_bytes(), at, len));
+        }
         if rd == stay.cells.view {
             return stay.surface.read(at, len, || self.framed(ctx));
         }
@@ -900,6 +922,17 @@ impl Editor {
         self.vim.borrow_mut().key(input)
     }
 
+    fn resolving(&self, ctx: &dyn Calls, input: &Input) -> Result<(), Error> {
+        let resolver = self.resolver.borrow().clone();
+        let Some(resolver) = resolver else { return Ok(()) };
+        self.resolved_keys.set(self.resolved_keys.get() + 1);
+        let outcome = resolver
+            .call(ctx, input)
+            .unwrap_or(reovim_client_api::resolver::Outcome::Nothing);
+        let effect = self.vim.borrow_mut().resolved(outcome);
+        self.act(ctx, effect)
+    }
+
     /// Keep only the fed prefix the remaining budget can reach, plus a
     /// sentinel. Typed input is never cancelled by a replay's bound.
     ///
@@ -1029,6 +1062,7 @@ impl Editor {
         let asked = asked(&effect);
         self.stale(ctx, asked, |ctx| match effect {
             Effect::Nothing | Effect::Moved => Ok(()),
+            Effect::Resolve(input) => self.resolving(ctx, &input),
             Effect::Fed(fed) => {
                 self.replayed(fed.keys, fed.repeat);
                 Ok(())
@@ -2568,6 +2602,8 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
             .expect("an abbreviation stands for a name `declared` also has");
         node(bin, short, held, core::slice::from_ref(decl))?;
     }
+    let resolve = read(home, "resolve", held)?;
+    let insert = read(resolve, "insert.fipe", one)?;
     Ok(Cells {
         view,
         mode,
@@ -2581,6 +2617,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
         point,
         search,
         bin,
+        insert,
     })
 }
 
