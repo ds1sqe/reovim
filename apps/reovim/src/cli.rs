@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use reovim_client::{Calls, Fault, Host};
 use reovim_client_api::{Key, exec};
-use reovim_client_sh::{Act, Line, Miss, Open, Ran, Shell, complete};
+use reovim_client_sh::{Act, Line, Shell, complete};
 use reovim_host::term;
 use reovim_kernel_interface::{Rd, Rights};
+use reovim_sdk::cell::Open;
 use reovim_sdk::ops;
 use reovim_sdk::{cell, decode, walk::ROOT};
 
@@ -35,35 +36,12 @@ pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
     let surface = reovim_sdk::env::surface();
     host.load("term", surface.module, surface.drivers)?;
     let ctx = host.own();
-    if let [flag, text] = line
-        && flag == "-c"
-    {
-        let surface = cell::resolve(&ctx, ROOT, "/self/term")?;
-        reovim_sdk::env::set(
-            &ctx,
-            surface,
-            reovim_sdk::env::Level::Surface,
-            "screen",
-            &width().to_string(),
-        )?;
-        reovim_sdk::env::set(
-            &ctx,
-            surface,
-            reovim_sdk::env::Level::Surface,
-            "color",
-            if color { "true" } else { "false" },
-        )?;
-        return typed(&ctx, &host, text).map_err(|fail| match fail {
-            fail @ Fail::Typed(..) => fail,
-            fail => Fail::Typed(2, fail.to_string()),
-        });
-    }
     if !line.is_empty() {
-        // One line has no session to stand in: it runs at the root.
-        let mut shell = Shell::default();
-        shell.bind(&ctx, cell::resolve(&ctx, ROOT, "/self/term")?)?;
-        let text = line.join(" ");
-        return once(&ctx, &host, &mut shell, &text, color, Mode::Cooked);
+        let text = match line {
+            [flag, text] if flag == "-c" => text.clone(),
+            _ => argv(line),
+        };
+        return once(&ctx, &host, &text, color, Mode::Cooked);
     }
     if term::is_tty() {
         terminal(&ctx, &host, color)
@@ -73,7 +51,13 @@ pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
 }
 
 /// Run the service's typed line and preserve its declared exit tier.
-fn typed(ctx: &dyn Calls, host: &Host, text: &str) -> Result<(), Fail> {
+fn typed(
+    ctx: &dyn Calls,
+    host: &Host,
+    text: &str,
+    mode: Mode,
+    color: bool,
+) -> Result<(), Fail> {
     let rd = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
     let h = ctx.open(rd, Rights::WRITE)?;
     let mut caller = ctx;
@@ -84,11 +68,11 @@ fn typed(ctx: &dyn Calls, host: &Host, text: &str) -> Result<(), Fail> {
     closed?;
     let result: exec::LineResult = decode(&ops::bytes(ctx, output)?)?;
     if result.tier != 1 {
-        write(&result.output)?;
+        mode.show(&result.output, color)?;
     }
     if result.tier == 0 {
         if result.stream != ROOT {
-            return typed_stream(ctx, host, result.stream);
+            return typed_stream(ctx, host, result.stream, mode, color);
         }
         return Ok(());
     }
@@ -100,17 +84,23 @@ fn typed(ctx: &dyn Calls, host: &Host, text: &str) -> Result<(), Fail> {
     Err(Fail::Typed(result.tier, message.trim_end().into()))
 }
 
-fn typed_stream(ctx: &dyn Calls, host: &Host, rd: Rd) -> Result<(), Fail> {
+fn typed_stream(
+    ctx: &dyn Calls,
+    host: &Host,
+    rd: Rd,
+    mode: Mode,
+    color: bool,
+) -> Result<(), Fail> {
     term::catch_interrupt();
     let mut open = Open::stream(ctx, rd)?;
     let (bytes, ended) = open.more(ctx)?;
     if ended {
-        return write(&bytes).map_err(Into::into);
+        return mode.show(&bytes, color).map_err(Into::into);
     }
-    write(&bytes).inspect_err(|_| {
+    mode.show(&bytes, color).inspect_err(|_| {
         let _ = open.close(ctx);
     })?;
-    follow(ctx, host, open, Mode::Cooked)
+    follow(ctx, host, open, mode, color)
 }
 
 /// Every op a remote asked of this Client's tree, run and answered.
@@ -141,7 +131,9 @@ enum Mode {
 }
 
 impl Mode {
-    fn show(self, bytes: &[u8]) -> Result<(), Fault> {
+    fn show(self, bytes: &[u8], color: bool) -> Result<(), Fault> {
+        let plain = (!color).then(|| reovim_sdk::sgr::plain(bytes));
+        let bytes = plain.as_deref().unwrap_or(bytes);
         match self {
             Self::Cooked => write(bytes),
             Self::Raw => shown(bytes),
@@ -165,17 +157,48 @@ impl Mode {
 fn once(
     ctx: &dyn Calls,
     host: &Host,
-    shell: &mut Shell,
     text: &str,
     color: bool,
     mode: Mode,
 ) -> Result<(), Fail> {
-    // Asked again each time, in case the terminal was resized.
-    shell.screen(width(), color);
-    let Ran { out, open } = reovim_client_sh::run(ctx, shell, text)?;
-    mode.show(&out)?;
-    let Some(open) = open else { return Ok(()) };
-    follow(ctx, host, open, mode)
+    let surface = cell::resolve(ctx, ROOT, "/self/term")?;
+    for (key, value) in
+        [("screen", width().to_string()), ("color", color.to_string())]
+    {
+        let values = ops::lookup(ctx, surface, "env")?;
+        ops::call(
+            ctx,
+            values,
+            reovim_sdk::env::env::hash(),
+            &reovim_sdk::env::env::decl().methods[1],
+            reovim_sdk::encode(&reovim_sdk::env::Set {
+                key: key.into(),
+                value,
+            }),
+        )?;
+    }
+    typed(ctx, host, text, mode, color).map_err(|fail| match fail {
+        fail @ Fail::Typed(..) => fail,
+        fail => Fail::Typed(2, fail.to_string()),
+    })
+}
+
+/// Preserve argv words that contain whitespace or literal string bytes.
+fn argv(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|word| {
+            if word.is_empty()
+                || word.chars().any(char::is_whitespace)
+                || word.contains(['"', '\\'])
+            {
+                format!("{word:?}")
+            } else {
+                word.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A run still open, read on every tick: what the cell holds now is
@@ -186,6 +209,7 @@ fn follow(
     host: &Host,
     mut open: Open,
     mode: Mode,
+    color: bool,
 ) -> Result<(), Fail> {
     if mode == Mode::Cooked {
         term::catch_interrupt();
@@ -196,9 +220,9 @@ fn follow(
         serve(host);
         let (bytes, ended) = open.more(ctx)?;
         if ended {
-            return mode.show(&bytes).map_err(Into::into);
+            return mode.show(&bytes, color).map_err(Into::into);
         }
-        mode.show(&bytes).inspect_err(|_| {
+        mode.show(&bytes, color).inspect_err(|_| {
             let _ = open.close(ctx);
         })?;
     }
@@ -211,7 +235,7 @@ fn follow(
 pub fn linked(socket: &str) -> Result<Rc<Host>, Fail> {
     match Remote::client(socket, Vec::new()) {
         Err(Fail::Host(_) | Fail::Client(Fault::Carrier)) => {
-            Err(Miss::line(&format!("no server at {socket}")).into())
+            Err(Fail::Cli(format!("no server at {socket}")))
         }
         other => crate::client::over(other?),
     }
@@ -227,22 +251,22 @@ fn write(bytes: &[u8]) -> Result<(), Fault> {
 /// the session; a fault ends the line, not the session.
 fn piped(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
     let stdin = std::io::stdin();
-    let mut shell = Shell::default();
-    shell.bind(ctx, cell::resolve(ctx, ROOT, "/self/term")?)?;
+    let mut last = Ok(());
     let mut line = String::new();
     while stdin.read_line(&mut line).map_err(|_| Fault::Carrier)? != 0 {
-        if !line.trim().is_empty() {
-            report(once(ctx, host, &mut shell, &line, color, Mode::Cooked));
+        if line.trim().is_empty() {
+            line.clear();
+            continue;
+        }
+        last = once(ctx, host, &line, color, Mode::Cooked);
+        if let Err(fail) = &last {
+            eprintln!("reovim: {fail}");
         }
         line.clear();
     }
-    Ok(())
-}
-
-/// One line's fault ends the line, not the session.
-fn report(result: Result<(), Fail>) {
-    if let Err(fail) = result {
-        eprintln!("reovim: {fail}");
+    match last {
+        Err(Fail::Typed(tier, _)) => Err(Fail::Typed(tier, String::new())),
+        other => other,
     }
 }
 
@@ -305,9 +329,10 @@ fn submit(
     if text.trim().is_empty() {
         return Ok(());
     }
-    if let Err(fail) = once(ctx, host, shell, text, color, Mode::Raw) {
+    if let Err(fail) = once(ctx, host, text, color, Mode::Raw) {
         raw(format!("reovim: {fail}\n").as_bytes())?;
     }
+    shell.refresh(ctx)?;
     Ok(())
 }
 

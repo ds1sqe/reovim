@@ -39,6 +39,6 @@ impl dmesg_follow::Api for Sysutils {
             l: input.l,
             color: crate::values::color(ctx, surface)?,
         };
-        <Self as dmesg::dmesg::Api>::run(self, ctx, rd, args)
+        self.dmesg_stream(ctx, rd, args)
     }
 }

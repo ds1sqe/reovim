@@ -1,6 +1,6 @@
 //! A stream of rendered screen snapshots, with explicit screen semantics.
 
-use crate::{Sysutils, bins::capture};
+use crate::Sysutils;
 use reovim_kernel_interface::{Calls, Error, Rd};
 
 reovim_sdk::declare! {
@@ -21,11 +21,7 @@ impl capture_follow::Api for Sysutils {
         request: capture_follow::Request,
     ) -> Result<Rd, Error> {
         let surface = crate::values::surface(ctx, &request.surface)?;
-        let args = capture::Args {
-            f: true,
-            cwd: crate::values::cwd(ctx, surface)?,
-            target: request.args.target,
-        };
-        <Self as capture::capture::Api>::run(self, ctx, rd, args)
+        let cwd = crate::values::cwd(ctx, surface)?;
+        self.capture_stream(ctx, rd, cwd, &request.args.target)
     }
 }

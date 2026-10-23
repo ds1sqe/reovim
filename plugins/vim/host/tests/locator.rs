@@ -1,5 +1,4 @@
-//! The point read back: `goto`, `reovim FILE:LOCATOR`, `:e
-//! FILE:LOCATOR` and `gF`.
+//! Read points through `goto`, startup locators, `:edit` and `gF`.
 //!
 //! The locator is the view's, not the app's and not the tree's: text's
 //! own grammar is `LINE`, `LINE:COL`, `FROM-TO` and
@@ -48,7 +47,7 @@ fn over(test: &str) -> (Rig, Tui, Rc<Host>) {
     // and a LINE:COL on the column it names.
     rig.file("other.md", b"one\n  two\nthree\n");
     rig.file("a:b", b"colon\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let tui = opened(&host, table(), Clip::none(), "", Some("README.md"), None)
         .unwrap();
     (rig, tui, host)
@@ -164,7 +163,7 @@ fn g_f_opens_what_is_under_the_cursor() {
 fn the_ask_carries_the_locator() {
     let rig = Rig::new("locator-ask");
     rig.file("README.md", &twenty());
-    let host = rig.host();
+    let host = rig.utilities();
     // What the app leaves behind it: the path it split off, and the
     // rest, which it never read.
     let dev = dev::boot(

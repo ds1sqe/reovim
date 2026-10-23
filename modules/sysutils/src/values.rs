@@ -58,6 +58,7 @@ pub fn restored(entry: &Entry) -> reovim_sdk::log::Entry {
 pub fn shown(
     ctx: &dyn Calls,
     surface: &str,
+    presentation: bool,
     entry: &Entry,
 ) -> Result<String, Error> {
     if entry.level > 7 {
@@ -67,7 +68,11 @@ pub fn shown(
         return Ok(restored(entry).line());
     }
     let surface = self::surface(ctx, surface)?;
-    crate::bins::dmesg::shown_entry(ctx, entry, color(ctx, surface)?)
+    crate::bins::dmesg::shown_entry(
+        ctx,
+        entry,
+        presentation && color(ctx, surface)?,
+    )
 }
 
 pub fn read(

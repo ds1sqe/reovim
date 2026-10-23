@@ -2,9 +2,11 @@
 //!
 //! Method 1, `value`, takes `Request { surface: String, args: Input }`.
 //! Input fields follow the Fipe declaration's argument order; a host
-//! value uses an empty record. Method 0 remains the old shell's `run`.
+//! value uses an empty record.
 //! Method 2, `show`, takes the same envelope with the semantic value as
-//! `args`; host-answered Show members use it. Wire record names are
+//! `args` and an explicit `presentation: Bool`. Evaluation casts use false
+//! for plain data; final-value presentation uses true for surface styling.
+//! Wire record names are
 //! qualified under the command owner. An Ok/Err choice becomes Result:
 //! owner error words are tier 1, whereas a host Error becomes the
 //! executor's `namespace.name: Error` Fault at tier 2.
@@ -177,7 +179,7 @@ fn display(
         Err(error) => return Err(error.into()),
     }
     let Value::Text(text) =
-        call(declarations, tables, surface, owner, "show", args, resources)?
+        call(declarations, tables, surface, owner, None, args, resources)?
     else {
         return Err(Error::Invalid.into());
     };
@@ -189,10 +191,12 @@ pub fn call(
     tables: &Tables,
     surface: &str,
     owner: &str,
-    name: &str,
+    name: Option<&str>,
     args: &[Value],
     resources: &mut Resources<'_>,
 ) -> Result<Value, CallError> {
+    let presentation = name.is_none();
+    let name = name.unwrap_or("show");
     let (rd, api, method) = if name == "show" {
         showing(declarations, tables, surface, owner, args, resources)?
     } else {
@@ -207,10 +211,12 @@ pub fn call(
     let Ty::Record(_, fields) = &input else {
         return Err(Error::Invalid.into());
     };
-    let [surface_field, arguments] = fields.as_slice() else {
-        return Err(Error::Invalid.into());
-    };
-    if surface_field.name != "surface" || arguments.name != "args" {
+    let surface_field = fields.first().ok_or(Error::Invalid)?;
+    let arguments = fields
+        .iter()
+        .find(|field| field.name == "args")
+        .ok_or(Error::Invalid)?;
+    if surface_field.name != "surface" {
         return Err(Error::Invalid.into());
     }
     let mut mapping = Mapping { tables, home: "", resources };
@@ -222,10 +228,12 @@ pub fn call(
     };
     let home = cell::resolve(mapping.resources.ctx, ROOT, surface)?;
     let home = ops::where_is(mapping.resources.ctx, home)?;
-    let input = Wire::Record(alloc::vec![
-        ("surface".into(), Wire::Utf8(home)),
-        ("args".into(), arguments),
-    ]);
+    let mut fields = alloc::vec![("surface".into(), Wire::Utf8(home))];
+    if method.number == 2 {
+        fields.push(("presentation".into(), Wire::Bool(presentation)));
+    }
+    fields.push(("args".into(), arguments));
+    let input = Wire::Record(fields);
     let bytes = ops::call(
         mapping.resources.ctx,
         rd,

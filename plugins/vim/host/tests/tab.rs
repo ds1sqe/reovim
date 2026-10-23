@@ -62,12 +62,27 @@ fn one_candidate_is_the_name_expanded_and_its_usage_line() {
     // candidate: the whole name and a space on the line, then the
     // usage line its declaration gives, `-b` among them, the bang
     // being a flag and not an environment a token never reaches.
-    assert_eq!(after(&mut tui, ":qu<Tab>"), ":quit   quit [-b]");
+    assert_eq!(
+        after(&mut tui, ":qu<Tab>"),
+        concat!(
+            ":quit   quit                            ",
+            "Quit the current editor."
+        )
+    );
     assert_eq!(
         after(&mut tui, ":wr<Tab>"),
-        ":write   write [-b] [--address ADDRESS] [path]"
+        concat!(
+            ":write   write [path]                    ",
+            "Write the current draft or the selected range."
+        )
     );
-    assert_eq!(after(&mut tui, ":nohl<Tab>"), ":nohlsearch   nohlsearch");
+    assert_eq!(
+        after(&mut tui, ":nohl<Tab>"),
+        concat!(
+            ":nohlsearch   nohlsearch                      ",
+            "Stop highlighting the last search."
+        )
+    );
 
     // A name PATH has not offers nothing, and the line stands as it
     // was typed.
@@ -141,7 +156,7 @@ fn a_cli_word_completes_as_the_cli_completes_it() {
     // with its `/`, and the flags a word takes.
     assert_eq!(after(&mut tui, ":ls al<Tab>"), ":ls alpha ");
     assert_eq!(after(&mut tui, ":cat s<Tab>"), ":cat sub/");
-    assert_eq!(after(&mut tui, ":ls -a<Tab>"), ":ls -a ");
+    assert_eq!(after(&mut tui, ":ls -a<Tab>"), ":ls -all ");
     assert_eq!(after(&mut tui, ":ls /mod<Tab>"), ":ls /module/");
 
     // A name of Vim's that takes no path takes nothing from the tree.
@@ -214,7 +229,7 @@ fn the_expanded_line_runs_the_name_it_holds() {
     // not there is what the shell says of the run that failed, not
     // E492.
     typed(&mut tui, ":w<Tab><Tab><Tab><Tab><Tab>nothere<CR>");
-    assert_eq!(said(&mut tui), "watch nothere: gone");
+    assert!(said(&mut tui).contains("sysutils.watch: Gone"));
 
     // `:q` Tab Enter quits, the draft being written.
     assert_eq!(typed(&mut tui, ":q<Tab><CR>"), Step::Quit(0));
@@ -281,7 +296,10 @@ fn under_vi_one_candidate_is_listed_as_several_are() {
     // declares, which is the one row of `DIVERGENCES`.
     assert_eq!(
         after(&mut tui, ":wr<Tab>"),
-        ":write   write [-b] [--address ADDRESS] [path]"
+        concat!(
+            ":write   write [path]                    ",
+            "Write the current draft or the selected range."
+        )
     );
 
     // `vi` is an option like the search's, and Tab writes its name
@@ -312,7 +330,10 @@ fn under_vi_one_candidate_is_listed_as_several_are() {
     typed(&mut tui, ":set novi<CR>");
     assert_eq!(
         after(&mut tui, ":wr<Tab>"),
-        ":write   write [-b] [--address ADDRESS] [path]"
+        concat!(
+            ":write   write [path]                    ",
+            "Write the current draft or the selected range."
+        )
     );
     assert_eq!(
         said_after(&mut tui, ":w<Tab>"),

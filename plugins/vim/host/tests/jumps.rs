@@ -27,7 +27,7 @@ fn over(name: &str, files: &[(&str, &[u8])]) -> (Rig, Rc<Host>, Tui) {
         rig.file(path, bytes);
     }
     let vim = Editor::new();
-    let host = rig.host();
+    let host = rig.utilities();
     let first = files.first().map(|&(path, _)| path);
     let tui = opened(&host, one(vim), Clip::none(), "", first, None).unwrap();
     (rig, host, tui)
@@ -54,7 +54,7 @@ fn a_stay_left_for_the_cli_is_one_jump_and_back_lands_where_it_was() {
         )),
         _ => Some((String::from("vim"), vim.booted())),
     });
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui =
         opened(&host, table, Clip::none(), "", Some("note"), None).unwrap();
 
@@ -75,7 +75,7 @@ fn a_stay_left_for_the_cli_is_one_jump_and_back_lands_where_it_was() {
 fn a_buffer_over_nothing_keeps_its_jumps_at_its_first_write() {
     let rig = Rig::new("jumps-sourced");
     let vim = Editor::new();
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui =
         opened(&host, one(vim), Clip::none(), "", Some("new"), None).unwrap();
 
@@ -130,7 +130,7 @@ fn opened_at_a_line_still_seeds_line_0_for_c_o_to_find() {
     let rig = Rig::new("jumps-plus-3");
     rig.file("a", b"a\nb\nc\nd\ne\n");
     let vim = Editor::new();
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui =
         opened(&host, one(vim), Clip::none(), "", Some("a"), Some(3)).unwrap();
 

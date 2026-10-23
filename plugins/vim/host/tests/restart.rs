@@ -60,7 +60,7 @@ fn one_editor_started_twice_serves_every_cell() {
     rig.file("a", b"one\ntwo\n");
     rig.file("b", b"three\n");
     let vim = Editor::new();
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui =
         opened(&host, one(vim), Clip::none(), "", Some("a"), None).unwrap();
 
@@ -106,7 +106,7 @@ fn a_start_that_fails_leaves_the_editor_startable() {
     rig.file("a", b"one\ntwo\n");
     std::fs::create_dir(rig.dir().join("d")).unwrap();
     let vim = Editor::new();
-    let host = rig.host();
+    let host = rig.utilities();
     let file = rd(&host, "a");
     let seen = Seen::default();
     let table: Table = Box::new(move |want| match want {
@@ -147,7 +147,7 @@ fn a_register_crosses_a_listing_and_a_pick() {
     rig.file("d/f", b"one\ntwo\n");
     rig.file("d/g", b"three\n");
     let vim = Editor::new();
-    let host = rig.host();
+    let host = rig.utilities();
     let g = rd(&host, "d/g");
     let seen = Seen::default();
     let table: Table = Box::new(move |want| match want {
@@ -179,7 +179,7 @@ fn cd_is_kept_across_a_swap() {
     rig.file("sub/g", b"two\n");
     rig.file("sub/h", b"three\n");
     let vim = Editor::new();
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui =
         opened(&host, one(vim), Clip::none(), "", Some("a"), None).unwrap();
 
@@ -200,7 +200,7 @@ fn a_stay_ended_by_another_door_leaves_nothing_pending() {
     rig.file("a", b"one two\n");
     rig.file("b", b"three\n");
     let vim = Editor::new();
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui =
         opened(&host, one(vim), Clip::none(), "", Some("a"), None).unwrap();
 

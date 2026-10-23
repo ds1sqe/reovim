@@ -35,7 +35,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub use command::{bin_line, ex_parts, options};
+pub use command::{ex_parts, options};
 pub use global::Global;
 pub use macros::BUDGET;
 pub use marks::Pos;

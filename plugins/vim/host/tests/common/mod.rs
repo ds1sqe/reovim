@@ -141,3 +141,42 @@ pub fn cat(host: &Rc<Host>, path: &str) -> String {
     let rd = cell::resolve(&ctx, ROOT, &format!("/self/vim/{path}")).unwrap();
     String::from_utf8(ops::bytes(&ctx, rd).unwrap()).unwrap()
 }
+
+/// Call a declared Vim command without the colon editor.
+pub fn command(
+    ctx: &dyn reovim_client::Calls,
+    name: &str,
+    args: Vec<(&str, reovim_sdk::dynamic::Value)>,
+) -> String {
+    use reovim_sdk::dynamic::{self, Value};
+    let rd =
+        cell::resolve(ctx, ROOT, &format!("/self/vim/bin/{name}")).unwrap();
+    let (api, method) = ops::method(ctx, rd, "value").unwrap();
+    let input = Value::Record(vec![
+        ("surface".into(), Value::Utf8("/self/vim".into())),
+        (
+            "args".into(),
+            Value::Record(
+                args.into_iter()
+                    .map(|(name, value)| (name.into(), value))
+                    .collect(),
+            ),
+        ),
+    ]);
+    let output = ops::call(
+        ctx,
+        rd,
+        api,
+        &method,
+        dynamic::encode(&method.input, &input).unwrap(),
+    )
+    .unwrap();
+    match dynamic::decode(&method.output, &output).unwrap() {
+        Value::Choice(_, value) => match *value {
+            Value::Unit => String::new(),
+            Value::Utf8(text) => text,
+            value => panic!("unexpected command result: {value:?}"),
+        },
+        value => panic!("unexpected command result: {value:?}"),
+    }
+}

@@ -36,7 +36,7 @@ impl Scene {
         rig.file("c", b"mno\npqr\n");
         std::fs::create_dir(rig.dir().join("sub")).unwrap();
         std::fs::create_dir(rig.dir().join("elsewhere")).unwrap();
-        let host = rig.host();
+        let host = rig.utilities();
         let editor = Editor::new();
         let held = editor.clone();
         let asks = Rc::new(Cell::new(0));
@@ -335,7 +335,7 @@ fn bd_bang_of_a_stale_draft_closes_it() {
     let a = s.draft("0");
     s.go("A!");
     let mut peer = opened(
-        &s.rig.host(),
+        &s.rig.utilities(),
         common::one(Editor::new()),
         Clip::none(),
         "",
@@ -368,10 +368,7 @@ fn buffers_lists_a_line_a_buffer_and_the_row_joins_them() {
     s.go(":e b<CR>x:buffers<CR>");
     assert_eq!(said(&mut s.tui), "0 #  a  1 %+ b");
     let ctx = s.host.own();
-    let rd = s.rd("/self/vim/bin/buffers");
-    let out = ops::call_by_name(&ctx, rd, "run", Vec::new()).unwrap();
-    let output: Rd = reovim_sdk::decode(&out).unwrap();
-    assert_eq!(ops::bytes(&ctx, output).unwrap(), b"0 #  a\n1 %+ b\n");
+    assert_eq!(common::command(&ctx, "buffers", vec![]), "0 #  a\n1 %+ b\n");
 }
 
 #[test]
@@ -498,7 +495,7 @@ fn write_all_continues_after_its_own_stale_draft() {
     s.modified(b, b"saved");
     s.go("A!");
     let mut peer = opened(
-        &s.rig.host(),
+        &s.rig.utilities(),
         common::one(Editor::new()),
         Clip::none(),
         "",
@@ -526,7 +523,7 @@ fn write_all_continues_past_another_stale_draft() {
     s.modified(b, b"pending");
     s.modified(c, b"saved");
     let mut peer = opened(
-        &s.rig.host(),
+        &s.rig.utilities(),
         common::one(Editor::new()),
         Clip::none(),
         "",
@@ -554,7 +551,7 @@ fn fixture_scratch_and_stale_drafts_have_the_required_lifecycle() {
     let mut s = Scene::new("buffers-fixture-proof", Some("a"));
     s.go("A!");
     let mut peer = opened(
-        &s.rig.host(),
+        &s.rig.utilities(),
         common::one(Editor::new()),
         Clip::none(),
         "",

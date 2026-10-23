@@ -110,8 +110,6 @@ fn replay(case: &Path) -> Result<u64, String> {
     let table: Table =
         Box::new(move |_| Some((String::from("vim"), one.booted())));
     let host = rig.searching(None);
-    let executor = reovim_plugin_fipe::boot();
-    host.load("fipe", executor.module, executor.drivers).unwrap();
     let dev = dev::boot(&host, table, Clip::none(), "", Some("file"), None, "")
         .map_err(|error| format!("{name}: {error:?}"))?;
     let mut tui =

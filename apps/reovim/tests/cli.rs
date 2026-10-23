@@ -4,7 +4,7 @@
 mod common;
 
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::Server;
 use reovim_host::link;
@@ -50,21 +50,39 @@ fn a_draft_reaches_disk_on_save_through_the_cli() {
     let original = server.file("note", b"first\n");
     server.file("second", b"second");
     let file = server.rd("/module/fs/root/note");
-    let buffer = server.line(&["call", "/module/text/open", "open", &file]);
-    let target = format!("rd:{buffer}");
+    server.line(&[
+        "-c",
+        concat!(
+            "use text.open\n",
+            "text.open.open (text.open.at /module/text/open) ",
+            "(resource /module/fs/root/note)"
+        ),
+    ]);
+    let buffer = server.rd(&format!("/module/text/{file}"));
+    let target = format!("/module/text/{file}");
 
-    // `>` is the shell's own and copies a run's output, so what the
-    // draft takes is the bytes of a second file on disk.
-    let poured = ["cat", "/module/fs/root/second", ">", &target];
+    // put writes the declared byte value into the same source-backed draft.
+    let poured = ["cat", "/module/fs/root/second", "|", "put", &target];
     assert_eq!(server.line(&poured), "");
     assert_eq!(server.line(&["cat", &target]), "second");
     assert_eq!(server.disk("note"), original, "unchanged before save");
-    assert_eq!(server.line(&["call", &target, "save"]), "");
+    assert_eq!(server.line(&["-c", &format!(
+        "use text.publish\ntext.publish.save (text.publish.at \"{target}\")"
+    )]), "");
     assert_eq!(server.disk("note"), b"second");
     assert_eq!(
-        server.line(&["call", &target, "tree"]),
-        "{nodes=[{id=1 parent=0 label=open} {id=2 parent=1 label=write}] \
-         head=2 published=2}"
+        server.line(&[
+            "-c",
+            &format!(
+                concat!(
+                    "use text.history\n",
+                    "tree = text.history.tree (text.history.at \"{}\")\n",
+                    "[tree.head, tree.published]"
+                ),
+                target
+            )
+        ]),
+        "[2, 2]"
     );
 
     // The children and the record through the cli, and the pointer
@@ -91,20 +109,24 @@ fn one_interactive_session_does_the_same() {
     // the `cd` is a name under it; the end of the input ends it, as it
     // ends sh.
     let script = format!(
-        "cd /module/text\n\
-         pwd\n\
-         call open open {file}\n\
-         cat /module/fs/root/third > {file}\n\
-         cat {file}\n\
-         call {file} nothing\n\
-         call {file} save\n"
+        concat!(
+            "use text.open\nuse text.publish\n",
+            "cd /module/text\npwd\n",
+            "opened = text.open.open (text.open.at /module/text/open) ",
+            "(resource /module/fs/root/note)\n",
+            "cat /module/fs/root/third | put /module/text/{0}\n",
+            "cat /module/text/{0}\n",
+            "missing_command\n",
+            "text.publish.save (text.publish.at /module/text/{0})\n"
+        ),
+        file
     );
     let out = String::from_utf8(server.cli(&[], script.as_bytes()).unwrap());
     let out = out.unwrap();
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 3, "{out}");
+    assert_eq!(lines.len(), 2, "{out}");
     assert_eq!(lines[0], "/module/text");
-    assert_eq!(lines[2], "third");
+    assert_eq!(lines[1], "third");
     assert_eq!(server.disk("note"), b"third");
 }
 
@@ -114,14 +136,11 @@ fn one_interactive_session_does_the_same() {
 fn a_line_says_what_it_could_not_do_and_help_needs_no_server() {
     let server = Server::start("lines");
     let held = server.cli(&["cat", "/module/fs/root"], b"").unwrap_err();
-    assert_eq!(held, "reovim: cat /module/fs/root: unsupported\n");
+    assert!(held.starts_with("reovim: /self/term ["), "{held}");
+    assert!(held.contains("coreutils.cat: Unsupported"), "{held}");
     let nonsense = server.cli(&["nonsense"], b"").unwrap_err();
-    let under = "/self/bin /bin";
-    assert_eq!(
-        nonsense,
-        format!("reovim: nonsense: not under {under}; help lists them\n")
-    );
-    let entry = server.cli(&["help", "cat"], b"").unwrap();
+    assert!(nonsense.starts_with("reovim: /self/term:1:1: unknown name"));
+    let entry = server.cli(&["-c", "help \"cat\""], b"").unwrap();
     assert_eq!(
         String::from_utf8(entry).unwrap(),
         "cat [targets]                   Read the files in order as bytes.\n"
@@ -170,7 +189,7 @@ fn the_drivers_under_bin_come_of_linked_modules() {
     assert_eq!(
         server.line(&["ls", "/bin"]),
         concat!(
-            "call\ncapture\ncapture_follow\ncat\ndate\ndmesg\n",
+            "capture\ncapture_follow\ncat\ndate\ndmesg\n",
             "dmesg_follow\nfollow\ngrep\nkeys\nlog\nls\nstat\ntree\n",
             "uptime\nwatch"
         )
@@ -178,53 +197,51 @@ fn the_drivers_under_bin_come_of_linked_modules() {
     for name in ["coreutils", "sysutils"] {
         let rd = server.rd(&format!("/module/{name}"));
         assert!(rd.parse::<u64>().unwrap() > 0, "an rd: {rd}");
-        assert_eq!(
-            server.cli(&["unload", name], b"").unwrap_err(),
-            format!("reovim: unload {name}: denied\n")
-        );
+        let error =
+            server.cli(&["-c", &format!("unload {name:?}")], b"").unwrap_err();
+        assert!(error.contains("Denied"), "{error}");
     }
 
-    // What one of each offers, as the shell will read it from the tree.
-    let said = server.line(&["stat", "/bin/ls"]);
-    assert!(said.contains("\nls v1\n"), "{said}");
-    assert!(
-        said.contains(
-            "  0 run({long: bool, all: bool, w: bool, cwd: Rd, width: u64, \
-             color: bool, targets: [utf8(256); 64]}) -> Rd READ"
-        ),
-        "{said}"
-    );
-    let said = server.line(&["stat", "/bin/dmesg"]);
-    assert!(said.contains("\ndmesg v1\n"), "{said}");
-    assert!(
-        said.contains(
-            "  0 run({t: bool, T: bool, H: bool, d: bool, r: bool, \
-             x: bool, k: bool, w: bool, W: bool, f: utf8(256), \
-             l: utf8(256), color: bool}) -> Rd READ"
-        ),
-        "{said}"
-    );
+    for name in ["ls", "dmesg"] {
+        let said = server.line(&["stat", &format!("/bin/{name}")]);
+        assert!(said.contains(&format!("\n{name} v1\n")), "{said}");
+        assert!(said.contains("  1 value("), "{said}");
+        assert!(!said.contains("  0 run("), "{said}");
+    }
 }
 
 #[test]
-fn a_bad_call_fails_before_anything_is_sent() {
+fn a_bad_typed_call_fails_before_anything_is_sent() {
     let server = Server::start("bad");
-    server.file("note", b"");
-    let err =
-        server.cli(&["call", "/module/fs/root", "create"], b"").unwrap_err();
-    assert_eq!(err, "reovim: call /module/fs/root create: invalid\n");
-    let err =
-        server.cli(&["call", "/module/fs/root", "nothing"], b"").unwrap_err();
-    assert_eq!(err, "reovim: call /module/fs/root nothing: unsupported\n");
-    let err = server.cli(&["call", "/module/fs/root", "create", "a/b"], b"");
-    assert_eq!(
-        err.unwrap_err(),
-        "reovim: call /module/fs/root create a/b: invalid\n",
-        "the Driver refuses a slash"
+    let error = server
+        .cli(
+            &[
+                "-c",
+                concat!(
+                    "use text.open\n",
+                    "\"changed\" | put /module/fs/root/unchanged\n",
+                    "text.open.new 1"
+                ),
+            ],
+            b"",
+        )
+        .unwrap_err();
+    assert!(error.contains("/self/term:"), "{error}");
+    assert!(!server.dir.join("unchanged").exists());
+    assert!(
+        server
+            .cli(&["call", "/module/fs/root", "create"], b"")
+            .unwrap_err()
+            .contains("unknown name")
     );
-    let made = server.line(&["call", "/module/fs/root", "create", "made"]);
-    assert!(made.parse::<u64>().unwrap() > 0, "an rd: {made}");
-    assert!(server.dir.join("made").exists());
+    assert!(
+        server
+            .cli(&["-c", "resource /missing"], b"")
+            .unwrap_err()
+            .contains("sdk.resource")
+    );
+    assert_eq!(server.line(&["-c", "\"new\" | put /module/fs/root/made"]), "");
+    assert_eq!(server.disk("made"), b"new");
 }
 
 /// Every cli run makes a Session of its own and takes it away again:
@@ -249,6 +266,11 @@ fn a_cli_run_takes_its_session_with_it() {
         .spawn()
         .unwrap();
     assert_eq!(server.sessions(2).len(), 2, "the watcher never connected");
+    let start = Instant::now();
+    while server.line(&["cat", "/sys/info/watchers"]) == "0" {
+        assert!(start.elapsed() < Duration::from_secs(2), "watch not ready");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     server.rd("/");
     std::thread::sleep(Duration::from_millis(200));
     let pid = watcher.id().to_string();
@@ -345,4 +367,60 @@ fn a_typed_stream_prints_and_cancels_on_sigint() {
     let stopped = watcher.wait_with_output().unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
     assert!(stopped.stderr.is_empty(), "{stopped:?}");
+}
+
+#[test]
+fn argv_boundaries_and_the_last_piped_line_own_the_exit_tier() {
+    use std::io::Write as _;
+    let server = Server::start("argv-boundaries");
+    server.file("my file", b"spaced");
+    server.file("quote\"file", b"quote");
+    for (path, expected) in [
+        ("/module/fs/root/my file", &b"spaced"[..]),
+        ("/module/fs/root/quote\"file", &b"quote"[..]),
+    ] {
+        assert_eq!(server.cli(&["cat", path], b"").unwrap(), expected);
+    }
+    for (script, tier, stdout) in [
+        ("missing\n40 + 2\n", 0, &b"42\n"[..]),
+        ("40 + 2\nmissing\n", 2, &b"42\n"[..]),
+        ("bad: Result<I64, String> = Err \"failed\"\nbad\n", 1, &b""[..]),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_reovim"))
+            .args(["cli", "--socket", &server.socket])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert_eq!(result.status.code(), Some(tier), "{result:?}");
+        assert_eq!(result.stdout, stdout);
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(stderr.matches("reovim:").count(), 1, "{stderr}");
+    }
+}
+
+#[test]
+fn presentation_strips_escapes_without_changing_pipeline_bytes() {
+    let server = Server::start("presentation");
+    let bytes = b"\x1b[7mhi\x1b[0m\n";
+    server.file("painted", bytes);
+    let path = "/module/fs/root/painted";
+    assert_eq!(server.cli(&["cat", path], b"").unwrap(), b"hi\n");
+    assert_eq!(
+        server.cli(&["--color=always", "cat", path], b"").unwrap(),
+        bytes
+    );
+    for color in ["--color=never", "--color=always"] {
+        let out = server
+            .cli(
+                &[color, "cat", path, "|", "put", "/module/fs/root/copied"],
+                b"",
+            )
+            .unwrap();
+        assert_eq!(out, b"");
+        assert_eq!(server.disk("copied"), bytes);
+    }
 }

@@ -22,7 +22,7 @@ fn committed_env_matches() {
 
 fn declarations() -> Declarations {
     let mut decls = Declarations::new();
-    decls.commands(include_str!("../commands.fipe")).unwrap();
+    decls.commands(include_str!("../resources.fipe")).unwrap();
     let modules = [
         ("text.open", include_str!("../../../modules/text/api/text.open.fipe")),
         ("text.text", include_str!("../../../modules/text/api/text.text.fipe")),
@@ -175,7 +175,7 @@ fn every_wire_type_renders_as_a_checked_host_type() {
     };
     decl.check().unwrap();
     let mut decls = Declarations::new();
-    decls.commands(include_str!("../commands.fipe")).unwrap();
+    decls.commands(include_str!("../resources.fipe")).unwrap();
     decls.module("sample", &decl.render()).unwrap();
     let mut session = Session::new(decls);
     let Outcome::Done(report) =

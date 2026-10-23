@@ -1,127 +1,43 @@
-//! `call` over the rig: what one run's output cell holds of what the
-//! target's method answered, and what a method that is not there, or an
-//! argument that does not fit, answers.
-
-use reovim_client::{Error, Fault, Flags, ROOT, Rd};
-use reovim_module_sysutils::bins::call::Args;
+//! Declared resource APIs replace the retired dynamic call command.
+mod common;
+use common::{line, text};
 use reovim_rig::Rig;
-use reovim_rig::bins::{drain, run};
-
-/// A run of `method` on `target`, from the root, with no argument.
-fn args(target: &str, method: &str) -> Args {
-    Args {
-        cwd: ROOT,
-        target: target.to_string(),
-        method: method.to_string(),
-        arg: String::new(),
-    }
-}
 
 #[test]
-fn a_run_answers_what_the_method_answered() {
-    let rig = Rig::new("call-run");
+fn source_backed_open_save_new_and_refusals() {
+    let rig = Rig::new("resource-calls");
     rig.file("note", b"hi\n");
-    let mut client = rig.client();
-    let note = client.resolve("/module/fs/root/note").unwrap();
-
-    // One Buffer per source, so a second run of the same method answers
-    // that same rd, decoded by the declaration that says it is one.
-    let open =
-        Args { arg: note.0.to_string(), ..args("/module/text/open", "open") };
-    let cell = run(&mut client, "call", &open).unwrap();
-    let said = drain(&mut client, cell);
-    let buffer: u64 = said.trim_end().parse().unwrap_or_else(|_| {
-        panic!("an rd: {said}");
-    });
-    assert_eq!(said, format!("{buffer}\n"));
-    let cell = run(&mut client, "call", &open).unwrap();
-    assert_eq!(drain(&mut client, cell), said);
-
-    // A method that answers nothing says nothing.
-    let save = args(&format!("rd:{buffer}"), "save");
-    let cell = run(&mut client, "call", &save).unwrap();
-    assert_eq!(drain(&mut client, cell), "");
+    let host = common::host(&rig);
+    let ctx = &host.own();
+    let open = concat!(
+        "text.open.open (text.open.at /module/text/open) ",
+        "(resource /module/fs/root/note)"
+    );
+    text(ctx, "use text.open\nuse text.publish");
+    text(ctx, &format!("opened = {open}"));
+    let source = common::at(ctx, "/module/fs/root/note");
+    let path = format!("/module/text/{}", source.0);
+    let buffer = common::at(ctx, &path);
+    text(ctx, &format!("opened = {open}"));
+    assert_eq!(common::at(ctx, &path), buffer);
+    text(ctx, &format!("text.publish.save (text.publish.at {path})"));
     assert_eq!(rig.disk("note"), b"hi\n");
-
-    // `new` is a Buffer of its own per run, so two runs answer two rds,
-    // both printed the same way.
-    let new = args("/module/text/open", "new");
-    let cell = run(&mut client, "call", &new).unwrap();
-    let made = drain(&mut client, cell);
-    // The number printed is an rd of the tree: the unnamed Buffer that
-    // `new` makes, named after the count of them and holding the
-    // history a Buffer offers below it.
-    let info = client.info(Rd(made.trim_end().parse().unwrap())).unwrap();
-    let whole = Flags::READ | Flags::WRITE | Flags::CONTAINER;
-    assert_eq!((info.name.as_deref(), info.flags), (Some("new1"), whole));
-    let cell = run(&mut client, "call", &new).unwrap();
-    let other = drain(&mut client, cell);
-    assert_ne!(made, other);
-    assert!(other.trim_end().parse::<u64>().unwrap() > 0, "an rd: {other}");
-
-    // An argument the declaration takes, and a relative target walked
-    // from the `cwd` the run was given.
-    let root = client.resolve("/module/fs/root").unwrap();
-    let create =
-        Args { cwd: root, arg: "made".to_string(), ..args(".", "create") };
-    let cell = run(&mut client, "call", &create).unwrap();
-    let rd = drain(&mut client, cell);
-    assert!(rd.trim_end().parse::<u64>().unwrap() > 0, "an rd: {rd}");
-    assert!(rig.dir().join("made").exists());
-}
-
-#[test]
-fn a_method_that_is_not_there_fails_the_run_and_leaves_no_cell() {
-    let rig = Rig::new("call-missing");
-    let mut client = rig.client();
-    let call = client.resolve("/bin/call").unwrap();
-
-    assert_eq!(
-        run(&mut client, "call", &args("/module/fs/root", "nothing")),
-        Err(Fault::Kernel(Error::Unsupported))
+    text(ctx, "first = text.open.new (text.open.at /module/text/open)");
+    text(ctx, "second = text.open.new (text.open.at /module/text/open)");
+    assert_ne!(
+        common::at(ctx, "/module/text/new1"),
+        common::at(ctx, "/module/text/new2")
     );
-    // An rd that offers no api at all answers the same way.
     assert_eq!(
-        run(&mut client, "call", &args("/sys/info/mem", "nothing")),
-        Err(Fault::Kernel(Error::Unsupported))
+        line(ctx, "text.publish.save (text.publish.at /module/text/missing)")
+            .tier,
+        2
     );
-    assert_eq!(client.children(call), Ok(Vec::new()));
-}
-
-#[test]
-fn an_argument_that_does_not_fit_the_declaration_fails_the_run() {
-    let rig = Rig::new("call-arg");
-    let mut client = rig.client();
-    let call = client.resolve("/bin/call").unwrap();
-
-    // A record has no one-argument spelling, so a run of another
-    // Driver under `/bin` is `Invalid` until the shell can spell one.
-    assert_eq!(
-        run(&mut client, "call", &args("/bin/stat", "run")),
-        Err(Fault::Kernel(Error::Invalid))
-    );
-    // The fs Driver refuses a name with a slash in it, and the run
-    // fails with what the method failed with.
-    let slash =
-        Args { arg: "a/b".to_string(), ..args("/module/fs/root", "create") };
-    assert_eq!(
-        run(&mut client, "call", &slash),
-        Err(Fault::Kernel(Error::Invalid))
-    );
-    assert_eq!(client.children(call), Ok(Vec::new()));
-}
-
-#[test]
-fn the_cell_is_gone_from_the_tree_once_its_reader_closes_it() {
-    let rig = Rig::new("call-close");
-    let mut client = rig.client();
-    let driver = client.resolve("/bin/call").unwrap();
-
-    let cell =
-        run(&mut client, "call", &args("/module/text/open", "new")).unwrap();
-    assert_eq!(client.children(driver), Ok(vec![cell]));
-
-    drain(&mut client, cell);
-    assert_eq!(client.info(cell), Err(Fault::Kernel(Error::Invalid)));
-    assert_eq!(client.children(driver), Ok(Vec::new()));
+    let wrong = line(ctx, "text.open.open 1 2");
+    assert_eq!(wrong.tier, 2);
+    assert_ne!(wrong.diagnostics, "");
+    assert_eq!(line(ctx, "text.open.nothing 1").tier, 2);
+    assert_eq!(line(ctx, "resource /missing").tier, 2);
+    text(ctx, "\"new\" | put /module/fs/root/made");
+    assert_eq!(rig.disk("made"), b"new");
 }

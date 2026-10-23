@@ -26,8 +26,8 @@ fn over(test: &str, clip: impl FnOnce(&Rig) -> Clip) -> (Rig, Tui) {
     let rig = Rig::new(test);
     rig.file("note", b"one\ntwo\n");
     let clip = clip(&rig);
-    let tui =
-        opened(&rig.host(), table(), clip, "", Some("note"), None).unwrap();
+    let tui = opened(&rig.utilities(), table(), clip, "", Some("note"), None)
+        .unwrap();
     (rig, tui)
 }
 

@@ -25,7 +25,6 @@ use std::io::Write as _;
 use std::process::ExitCode;
 
 use reovim_client::Fault;
-use reovim_client_sh::Miss;
 
 /// Why the binary stops, printed once on stderr.
 pub enum Fail {
@@ -33,7 +32,7 @@ pub enum Fail {
     Host(reovim_host::Error),
     Client(Fault),
     /// One typed line, as the shell says it.
-    Cli(Miss),
+    Cli(String),
     /// A typed line result and its declared exit tier.
     Typed(u8, String),
     /// A file the editor has no room for, as the name was given. The
@@ -72,12 +71,6 @@ impl From<reovim_host::Error> for Fail {
 impl From<Fault> for Fail {
     fn from(fault: Fault) -> Self {
         Self::Client(fault)
-    }
-}
-
-impl From<Miss> for Fail {
-    fn from(miss: Miss) -> Self {
-        Self::Cli(miss)
     }
 }
 
@@ -274,7 +267,7 @@ fn main() -> ExitCode {
             // `eprintln!` panics on a failed write; a terminal that
             // hung up (`Fail::Signal`) takes stderr down with it, so
             // the write's own result is dropped instead.
-            if !matches!(&fail, Fail::Typed(1, message) if message.is_empty()) {
+            if !matches!(&fail, Fail::Typed(_, message) if message.is_empty()) {
                 let _ = writeln!(std::io::stderr(), "reovim: {fail}");
             }
             match fail {

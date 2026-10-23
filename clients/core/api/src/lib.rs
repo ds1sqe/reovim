@@ -471,6 +471,8 @@ declare! {
     /// 2 for a refused line or Fault. A surface runs one line at a time;
     /// nested `line` calls to that surface return `Busy`. Commands return
     /// further work for their host to run after the current call returns.
+    /// Evaluation Show casts are plain data (screen 0, no color); final
+    /// presentation uses the surface screen/color via Show.presentation.
     /// Surface home paths isolate bindings;
     /// they do not grant authority beyond the caller's host grants.
     /// A load/source requested during a running line is queued on that

@@ -1,17 +1,7 @@
-//! `dmesg`, a Driver under `/bin`: its declaration and its run. The
-//! slots it is served through are the crate's.
+//! Semantic log entries with timestamp, mark and severity policy.
 //!
-//! One run answers with an output cell holding `/sys/log` as util-linux
-//! reads it: one line per entry, stamped from the Kernel's first, the
-//! Kernel's own numbers said in words, filtered by mark and level. The
-//! fields are dmesg's own letters, which a shell takes literally, so
-//! `-T` fills `T`; every form is a function of an entry, the boot time,
-//! the entry printed before it and the record.
-//!
-//! Under `w` or `W` the cell goes on: the run keeps its handle on the
-//! log, and a read at the cell's end answers whatever the log gained
-//! past the last sequence it saw, in the same form. `w` writes what the
-//! log already held first, `W` only what comes after.
+//! Finite values are rendered on demand. `dmesg_follow` retains the log
+//! handle and emits later entries until the receiving surface closes it.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -31,7 +21,6 @@ use crate::{Sysutils, entries};
 reovim_sdk::declare! {
     use crate::values::values::Entry;
     api dmesg ver 1 {
-        0 run(args: Args) -> Rd: READ;
         1 value(request: Request) -> [Entry; 4096]: READ;
     }
     record Request { surface: utf8(256), args: Input }
@@ -55,7 +44,6 @@ reovim_sdk::declare! {
     }
 }
 
-/// What a run takes, beside the api it belongs to.
 pub use dmesg::Args;
 pub(crate) use dmesg::{decl, dispatch};
 
@@ -105,9 +93,16 @@ impl dmesg::Api for Sysutils {
             })
             .collect())
     }
+}
 
-    fn run(&self, ctx: &dyn Calls, rd: Rd, args: Args) -> Result<Rd, Error> {
-        let (tails, held) = (args.w || args.W, !args.W);
+impl crate::Sysutils {
+    pub(crate) fn dmesg_stream(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        args: Args,
+    ) -> Result<Rd, Error> {
+        let held = !args.W;
         let form = Form::of(args)?;
         let h = entries::open(ctx)?;
         // The handle is the cell's once there is one to keep it: a run
@@ -126,10 +121,6 @@ impl dmesg::Api for Sysutils {
         } else {
             String::new()
         };
-        if !tails {
-            let _ = ctx.submit(Op::Close { h });
-            return self.cell(ctx, rd, text.into_bytes());
-        }
         let tailing = Tailing { h, from, boot, last, form, names };
         self.following(ctx, rd, text.into_bytes(), Box::new(tailing))
     }

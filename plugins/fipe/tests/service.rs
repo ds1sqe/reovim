@@ -126,7 +126,7 @@ fn refused_lines_run_nothing_and_faults_have_a_separate_tier() {
 }
 
 #[test]
-fn put_and_append_write_shown_values_and_refuse_outside_the_root() {
+fn put_and_append_write_granted_cells_and_create_only_under_fs() {
     let rig = Rig::new("fipe-write");
     rig.file("out", b"a longer old value");
     std::fs::create_dir(rig.dir().join("child")).unwrap();
@@ -167,17 +167,28 @@ fn put_and_append_write_shown_values_and_refuse_outside_the_root() {
     let bytes = ops::bytes(&ctx, file).unwrap();
     assert_eq!(bytes, b"Info \"record\"");
     for command in ["put", "append"] {
-        for target in ["/self/fipe/budget", "/module/fs/root/../../bad"] {
+        for target in ["/sys/info/time", "/module/fs/root/../../bad"] {
             let result = line(
                 &ctx,
                 "/self/term",
                 &format!("\"bad\" | {command} {target}"),
             );
             assert_eq!(result.tier, 2);
-            assert!(result.fault.contains("Denied"), "{}", result.fault);
+            assert!(
+                result.fault.contains("Denied")
+                    || result.fault.contains("Unsupported"),
+                "{}",
+                result.fault
+            );
         }
     }
+    let changed =
+        line(&ctx, "/self/term", "\"100000\" | put /self/fipe/budget");
+    assert_eq!(changed.tier, 0, "{changed:?}");
     let budget = cell::resolve(&ctx, ROOT, "/self/fipe/budget").unwrap();
+    assert_eq!(ops::bytes(&ctx, budget).unwrap(), b"100000");
+    let appended = line(&ctx, "/self/term", "\"0\" | append /self/fipe/budget");
+    assert_eq!(appended.tier, 0, "{appended:?}");
     assert_eq!(ops::bytes(&ctx, budget).unwrap(), b"1000000");
 }
 
@@ -288,7 +299,7 @@ fn with_is_nearer_than_the_surface_and_is_removed_after_calls_and_faults() {
 }
 
 #[test]
-fn cli_commands_share_surface_env_with_the_legacy_shell() {
+fn cli_commands_share_surface_env_with_completion() {
     use reovim_sdk::env::{self, Level};
     let rig = Rig::new("fipe-cli-names");
     rig.file("file", b"contents");
@@ -352,9 +363,9 @@ fn cli_commands_share_surface_env_with_the_legacy_shell() {
             "{env_log:?}"
         );
     }
-    let ran = reovim_client_sh::run(&ctx, &mut shell, "pwd").unwrap();
-    assert_eq!(ran.out, b"/module\n");
-    reovim_client_sh::run(&ctx, &mut shell, "cd /module/fs/root").unwrap();
+    shell.refresh(&ctx).unwrap();
+    assert_eq!(shell.path(), "/module");
+    assert_eq!(line(&ctx, "/self/term", "cd /module/fs/root").tier, 0);
     assert_eq!(
         decoded(&line(&ctx, "/self/term", "pwd").output),
         "/module/fs/root\n"
@@ -375,7 +386,8 @@ fn cli_commands_share_surface_env_with_the_legacy_shell() {
         "/module/fs/root/file",
     )
     .unwrap();
-    assert!(reovim_client_sh::run(&ctx, &mut shell, "cd -").is_err());
+    assert_eq!(line(&ctx, "/self/term", "cd \"-\"").tier, 2);
+    shell.refresh(&ctx).unwrap();
     assert_eq!(shell.path(), "/module/fs/root");
 }
 
@@ -491,3 +503,87 @@ fn output_keeps_checked_bytes_distinct_from_integer_vectors() {
 mod commands;
 
 mod queued;
+
+#[test]
+fn pour_follows_updates_and_closes_both_streams_on_end_or_cancel() {
+    use reovim_sdk::cell::Open;
+    for bounded in [false, true] {
+        let rig = Rig::new(&format!("pour-{bounded}"));
+        rig.file("tail", b"first");
+        rig.file("out", b"prefix:");
+        let host = rig.utilities();
+        let ctx = &host.own();
+        let source = if bounded {
+            "follow /module/fs/root/tail -n 1 | pour /module/fs/root/out"
+        } else {
+            "follow /module/fs/root/tail | pour /module/fs/root/out"
+        };
+        let result = line(ctx, "/self/term", source);
+        assert_eq!(result.tier, 0, "{result:?}");
+        let provider = cell::resolve(ctx, ROOT, "/self/bin/follow").unwrap();
+        let sources = ops::children(ctx, provider).unwrap();
+        let mut stream = Open::stream(ctx, result.stream).unwrap();
+        assert_eq!(stream.more(ctx).unwrap(), (Vec::new(), false));
+        assert_eq!(rig.disk("out"), b"prefix:first");
+        let tail = cell::resolve(ctx, ROOT, "/module/fs/root/tail").unwrap();
+        ops::put(ctx, tail, b"firstsecond".to_vec()).unwrap();
+        assert_eq!(stream.more(ctx).unwrap(), (Vec::new(), bounded));
+        assert_eq!(rig.disk("out"), b"prefix:firstsecond");
+        stream.close(ctx).unwrap();
+        assert!(ops::info(ctx, result.stream).is_err());
+        for source in sources {
+            assert!(ops::info(ctx, source).is_err());
+        }
+    }
+}
+
+#[test]
+fn pour_setup_and_write_failures_release_the_source() {
+    use reovim_sdk::cell::Open;
+    let rig = Rig::new("pour-failures");
+    rig.file("tail", b"invalid");
+    let host = rig.utilities();
+    let ctx = &host.own();
+    let provider = cell::resolve(ctx, ROOT, "/self/bin/follow").unwrap();
+    let refused = line(
+        ctx,
+        "/self/term",
+        "follow /module/fs/root/tail | pour /sys/info/time",
+    );
+    assert_eq!(refused.tier, 2, "{refused:?}");
+    assert_eq!(ops::children(ctx, provider).unwrap(), []);
+    let result = line(
+        ctx,
+        "/self/term",
+        "follow /module/fs/root/tail | pour /sys/loglevel",
+    );
+    assert_eq!(result.tier, 0, "{result:?}");
+    let mut stream = Open::stream(ctx, result.stream).unwrap();
+    assert!(stream.more(ctx).is_err());
+    assert!(ops::info(ctx, result.stream).is_err());
+    assert_eq!(ops::children(ctx, provider).unwrap(), []);
+    assert_eq!(
+        ops::bytes(ctx, cell::resolve(ctx, ROOT, "/sys/loglevel").unwrap())
+            .unwrap(),
+        b"info"
+    );
+}
+
+#[test]
+fn resource_resolves_cwd_and_accepts_readonly_grants() {
+    let rig = Rig::new("resource-grants");
+    rig.file("note", b"unchanged");
+    let host = rig.utilities();
+    let ctx = &host.own();
+    for source in [
+        "unused = resource /sys/info/time",
+        "with cwd /missing { unused = resource /sys/info/time }",
+        "with cwd /module/fs/root { unused = resource note }",
+    ] {
+        let result = line(ctx, "/self/term", source);
+        assert_eq!(result.tier, 0, "{source}: {result:?}");
+    }
+    let missing = line(ctx, "/self/term", "resource /missing");
+    assert_eq!(missing.tier, 2, "{missing:?}");
+    assert_eq!(rig.disk("note"), b"unchanged");
+}

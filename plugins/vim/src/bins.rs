@@ -1,22 +1,9 @@
-//! The names of Vim's `:` line, the declarations they take.
+//! Vim's canonical names and typed command declarations.
 //!
-//! A declaration is a shape and not a name, shared by matching names,
-//! and the rd a call comes in on is which name it is — where a Module
-//! whose names each have a shape of their own tells them apart by the
-//! api's hash. What a name takes is its declaration and nothing beside
-//! it: the range and the bang are Vim's own language, and the engine's
-//! own `ex` puts them back on the line as `--address` and `--bang`,
-//! for the shell to read as it reads any other flag. An address is
-//! text wherever it goes and never a pair of lines: a name that
-//! declares one resolves it at the run through the engine's one
-//! resolver, [`crate::Vim::lines_of`].
-//!
-//! Each node also reports `value(Request { surface, args: Input })`.
-//! That typed route reads range and bang from the surface environment;
-//! its result preserves Vim's messages as `Ok` or `Err` values.
-//!
-//! What a run of one does is the host's: it holds the `Api` impls,
-//! each answering the one effect the arm `ex` used to have.
+//! Each name reports method 1, `value(Request { surface, args: Input })`.
+//! The host reads range/bang from that surface's env and fills its private
+//! effect arguments. No token-filling parser or method-0 entry point runs.
+//! Results preserve Vim messages as `Ok` or `Err` values.
 
 use alloc::vec::Vec;
 
@@ -26,7 +13,6 @@ reovim_sdk::declare! {
     /// A name that reads nothing after it: `wq`, `xit`, `cquit`,
     /// `nohlsearch`.
     api plain ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args {}
 }
@@ -34,7 +20,6 @@ reovim_sdk::declare! {
 reovim_sdk::declare! {
     /// A name that reads a bang and nothing else: `quit`, `cli`.
     api bang ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { bang: bool }
 }
@@ -45,7 +30,6 @@ reovim_sdk::declare! {
     /// The path is the rest of the line, as nvim's is: `:w my file`
     /// names one file.
     api file ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { bang: bool, address: utf8(256), path: rest(512) }
 }
@@ -57,7 +41,6 @@ reovim_sdk::declare! {
     /// declares no field for the `--address` the engine's `ex` puts
     /// on the line is what the host words that way.
     api opened ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { bang: bool, path: rest(512) }
 }
@@ -67,7 +50,6 @@ reovim_sdk::declare! {
     /// address as text, resolved once through [`Vim::lines_of`]
     /// (`reovim_plugin_vim::Vim`) at the run.
     api subst ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { address: utf8(256), spec: rest(256) }
 }
@@ -76,7 +58,6 @@ reovim_sdk::declare! {
     /// `set`, whose options are the rest of the line. No `address`:
     /// `:'<,'>set ic` is E481 in nvim.
     api option ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { options: rest(128) }
 }
@@ -84,7 +65,6 @@ reovim_sdk::declare! {
 reovim_sdk::declare! {
     /// A global selection and the command to run on every marked line.
     api each ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { bang: bool, address: utf8(256), spec: rest(512) }
 }
@@ -92,7 +72,6 @@ reovim_sdk::declare! {
 reovim_sdk::declare! {
     /// Whole lines deleted into an optional register.
     api lines ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { address: utf8(256), register: utf8(8) }
 }
@@ -102,7 +81,6 @@ reovim_sdk::declare! {
     /// buffers. The name is the rest of the line: nvim's `:b my file`
     /// names the draft over `my file`.
     api numbered ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { bang: bool, name: rest(64) }
 }
@@ -111,10 +89,9 @@ reovim_sdk::declare! {
     /// `bind`: the keys and the `:` line they run. The line is the
     /// rest of this one, so a bound line may hold a flag of its own
     /// (`bind <C-r> search --backward`) and a `>` of its own
-    /// (`bind <Leader>y point > /self/dev/clipboard`); it is as long
+    /// (`bind <Leader>y point | put /self/dev/clipboard`); it is as long
     /// as a `:` line, which the resolver's `Command` bounds at 4096.
     api bound ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { keys: utf8(64), line: rest(4096) }
 }
@@ -126,7 +103,6 @@ reovim_sdk::declare! {
     /// put on the line as `'<,'>` text, as `binding` and the `:`
     /// prompt both do, not read here at all.
     api point ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { address: utf8(256), col: bool, relative: bool }
 }
@@ -136,7 +112,6 @@ reovim_sdk::declare! {
     /// writes it. One argument and nothing else; another domain's
     /// locator is said back, never read.
     api located ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { locator: utf8(64) }
 }
@@ -147,7 +122,6 @@ reovim_sdk::declare! {
     /// `a b`; none at all opens the prompt, which is what makes a key
     /// bound to this name the `/` key.
     api sought ver 1 {
-        0 run(args: Args) -> Rd: READ;
     }
     record Args { backward: bool, pattern: rest(1024) }
 }
@@ -195,7 +169,22 @@ pub fn declared() -> [(&'static str, Decl); 26] {
 
 fn command_decl(name: &str, mut decl: Decl) -> Decl {
     use reovim_kernel_interface::{Field, Method, Rights, Ty};
-    let Ty::Record(_, fields) = &decl.methods[0].input else {
+    let input = match name {
+        "write" => <file::Args as reovim_sdk::Typed>::ty(),
+        "edit" | "explore" => <opened::Args as reovim_sdk::Typed>::ty(),
+        "substitute" => <subst::Args as reovim_sdk::Typed>::ty(),
+        "set" => <option::Args as reovim_sdk::Typed>::ty(),
+        "global" | "vglobal" => <each::Args as reovim_sdk::Typed>::ty(),
+        "delete" => <lines::Args as reovim_sdk::Typed>::ty(),
+        "buffer" | "bdelete" => <numbered::Args as reovim_sdk::Typed>::ty(),
+        "bind" => <bound::Args as reovim_sdk::Typed>::ty(),
+        "point" => <point::Args as reovim_sdk::Typed>::ty(),
+        "goto" => <located::Args as reovim_sdk::Typed>::ty(),
+        "search" => <sought::Args as reovim_sdk::Typed>::ty(),
+        "quit" | "cli" | "qall" => <bang::Args as reovim_sdk::Typed>::ty(),
+        _ => <plain::Args as reovim_sdk::Typed>::ty(),
+    };
+    let Ty::Record(_, fields) = &input else {
         unreachable!("a Vim bin takes an Args record")
     };
     let args = fields

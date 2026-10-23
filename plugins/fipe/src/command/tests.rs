@@ -123,7 +123,9 @@ fn owner_results_use_the_prelude_for_both_payload_types() {
             ),
         )
         .unwrap();
-    let mut executor = crate::exec::Executor::new("/self/term").unwrap();
+    let mut executor =
+        crate::exec::Executor::new("/self/term", alloc::rc::Rc::default())
+            .unwrap();
     executor.session = fipe::session::Session::new(declarations);
     let Outcome::Done(report) =
         executor.session.line("use test.textual\nuse test.silent")

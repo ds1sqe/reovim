@@ -1,4 +1,2 @@
-## A resource.
-pub type Rd<Api>
-## A byte stream followed and cancelled by the receiving surface.
-pub type Stream
+## The resource at `path`, of no declared api.
+pub resource: (path: String) -> Rd<()>

@@ -52,14 +52,14 @@ fn work(test: &str) -> Rig {
 /// An editor over `d/f`, started in `d` as the app starts it there: a
 /// relative name the command gives is resolved under that.
 fn over(rig: &Rig, seen: &Seen) -> Editor {
-    opened(&rig.host(), table(seen), Clip::none(), "d", Some("d/f"), None)
+    opened(&rig.utilities(), table(seen), Clip::none(), "d", Some("d/f"), None)
         .unwrap()
 }
 
 /// The rd of `path`, a name under the root, through a Client of its
 /// own: what the ask is judged against.
 fn rd(rig: &Rig, path: &str) -> Rd {
-    let host = rig.host();
+    let host = rig.utilities();
     let own = host.own();
     cell::resolve(&own, ROOT, &format!("/module/fs/root/{path}")).unwrap()
 }

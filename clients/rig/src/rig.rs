@@ -197,6 +197,31 @@ impl Rig {
         host
     }
 
+    /// A scripted Client with the app's local command providers.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("utilities-example");
+    /// let host = rig.utilities();
+    /// let result = reovim_rig::bins::line(
+    ///     &host.own(), "/self/term", "ls /module",
+    /// ).unwrap();
+    /// assert_eq!(result.tier, 0);
+    /// ```
+    ///
+    /// # Panics
+    /// If a command provider fails to start.
+    #[must_use]
+    pub fn utilities(&self) -> Rc<Host> {
+        let host = self.scripted();
+        for (name, booted) in [
+            ("coreutils", reovim_module_coreutils::boot("")),
+            ("sysutils", reovim_module_sysutils::boot("")),
+        ] {
+            host.load(name, booted.module, booted.drivers).unwrap();
+        }
+        host
+    }
+
     /// A Client of its own with the search Module loaded under
     /// `/self`, as the app's Client loads it: what a case over a
     /// Plugin that searches comes by. `budget` is the work one slice
@@ -210,7 +235,7 @@ impl Rig {
     /// As [`Self::host`], and when the Module refuses to load.
     #[must_use]
     pub fn searching(&self, budget: Option<usize>) -> Rc<Host> {
-        let host = self.host();
+        let host = self.utilities();
         let search =
             Rc::new(budget.map_or_else(Search::new, Search::with_budget));
         host.load("search", search.clone(), vec![search]).unwrap();

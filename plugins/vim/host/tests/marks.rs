@@ -25,7 +25,7 @@ fn over(name: &str, files: &[(&str, &[u8])]) -> (Rig, Rc<Host>, Tui) {
         rig.file(path, bytes);
     }
     let vim = Editor::new();
-    let host = rig.host();
+    let host = rig.utilities();
     let first = files.first().map(|&(path, _)| path);
     let tui = opened(&host, one(vim), Clip::none(), "", first, None).unwrap();
     (rig, host, tui)

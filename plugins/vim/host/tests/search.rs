@@ -20,7 +20,6 @@ use reovim_kernel_interface::{
     Calls, Driver, Error, Hash, Module, Reply, Rights,
 };
 use reovim_module_search::Search;
-use reovim_plugin_vim::bins::subst;
 use reovim_plugin_vim::{Effect, Filled};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, lines, listed, opened, said, typed};
@@ -177,7 +176,7 @@ fn hlsearch_follows_an_insert_session() {
 fn a_client_without_search_says_so_and_no_key_breaks() {
     let rig = Rig::new("search-absent");
     rig.file("file", b"ab\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let vim = Editor::new();
     let mut tui =
         opened(&host, one(vim.clone()), Clip::none(), "", Some("file"), None)
@@ -374,7 +373,7 @@ fn wrapped(
 ) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
     let rig = Rig::new(name);
     rig.file("file", text);
-    let host = rig.host();
+    let host = rig.utilities();
     host.load("search", watched.clone(), vec![watched.clone()]).unwrap();
     let vim = Editor::new();
     let tui =
@@ -685,10 +684,20 @@ fn a_call_from_elsewhere_that_edits_ends_the_wait() {
     // A name of Vim's own, run from a Client of its own while the
     // search waits: it edits, so it ends the wait.
     let ctx = host.own();
-    let rd = cell::resolve(&ctx, ROOT, "/self/vim/bin/substitute").unwrap();
-    let args =
-        subst::Args { address: String::from("1"), spec: String::from("/a/z/") };
-    ops::call_by_name(&ctx, rd, "run", encode(&args)).unwrap();
+    let home = cell::resolve(&ctx, ROOT, "/self/vim").unwrap();
+    reovim_sdk::env::set(
+        &ctx,
+        home,
+        reovim_sdk::env::Level::Surface,
+        "range",
+        "1",
+    )
+    .unwrap();
+    common::command(
+        &ctx,
+        "substitute",
+        vec![("spec", reovim_sdk::dynamic::Value::Utf8("/a/z/".into()))],
+    );
     assert!(!vim.waiting(), "the edit ended it");
     assert_eq!(cat(&host, "pending"), "", "no operator is left waiting");
     assert!(vim.text().starts_with("z\na\n"), "the substitute's own");

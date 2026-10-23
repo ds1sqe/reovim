@@ -47,7 +47,7 @@ fn entries(host: &Rc<Host>) -> Vec<(u8, String)> {
 #[test]
 fn the_lines_run_once_across_a_second_start() {
     let rig = rig("init-once");
-    let mut tui = editor(&rig.host(), "cat a >> out\n", "a");
+    let mut tui = editor(&rig.utilities(), "cat a | append out\n", "a");
     assert_eq!(rig.disk("out"), b"one\nTwo\n");
     typed(&mut tui, ":e b<CR>");
     tui.tick().unwrap();
@@ -58,7 +58,7 @@ fn the_lines_run_once_across_a_second_start() {
 #[test]
 fn blank_and_hash_lines_are_skipped() {
     let rig = rig("init-blank");
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui = editor(&host, "\n# x\n  \n", "a");
     assert_eq!(entries(&host), [] as [(u8, String); 0]);
     assert_eq!(lines(&mut tui), ["one", "Two"]);
@@ -67,8 +67,8 @@ fn blank_and_hash_lines_are_skipped() {
 #[test]
 fn a_failing_line_is_logged_and_the_next_runs() {
     let rig = rig("init-failed");
-    let host = rig.host();
-    let mut tui = editor(&host, "set ic\nnosuch\npwd\ncat a > out\n", "a");
+    let host = rig.utilities();
+    let mut tui = editor(&host, "set ic\nnosuch\npwd\ncat a | put out\n", "a");
     assert_eq!(rig.disk("out"), b"one\nTwo\n");
     assert_eq!(
         entries(&host),
@@ -83,7 +83,7 @@ fn a_failing_line_is_logged_and_the_next_runs() {
 #[test]
 fn a_failed_line_rings_nothing_into_the_next() {
     let rig = rig("init-bell");
-    let mut tui = editor(&rig.host(), "nosuch\ng/one/d\n", "c");
+    let mut tui = editor(&rig.utilities(), "nosuch\ng/one/d\n", "c");
     assert_eq!(lines(&mut tui), ["Two"]);
     typed(&mut tui, "x");
     assert_eq!(lines(&mut tui), ["wo"]);
@@ -100,17 +100,17 @@ fn set_runs_as_typed() {
 #[test]
 fn what_start_said_outlives_the_run() {
     let rig = rig("init-start-said");
-    let mut tui = editor(&rig.host(), "nosuch\npwd\n", "new");
+    let mut tui = editor(&rig.utilities(), "nosuch\npwd\n", "new");
     assert_eq!(said(&mut tui), "\"new\" [New]");
 }
 
 #[test]
 fn a_directory_first_runs_it_at_the_first_vim() {
     let rig = rig("init-directory");
-    let host = rig.host();
+    let host = rig.utilities();
     let ctx = host.own();
     let a = cell::resolve(&ctx, ROOT, "/module/fs/root/a").unwrap();
-    let vim = Editor::with_init("cat a > out\ne b\n".into());
+    let vim = Editor::with_init("cat a | put out\ne b\n".into());
     let seen = Seen::default();
     let table: Table = Box::new(move |want| match want {
         Want::Container => Some((
@@ -139,8 +139,8 @@ fn a_directory_first_runs_it_at_the_first_vim() {
 fn a_line_that_leaves_ends_the_run() {
     for command in ["e b", "cli", "q", "explore"] {
         let rig = rig(&format!("init-leaves-{}", command.replace(' ', "-")));
-        let host = rig.host();
-        let vim = Editor::with_init(format!("{command}\ncat a > out\n"));
+        let host = rig.utilities();
+        let vim = Editor::with_init(format!("{command}\ncat a | put out\n"));
         let seen = Seen::default();
         let table: Table = Box::new(move |want| match want {
             Want::Cell => Some(("vim".into(), vim.booted())),
@@ -172,7 +172,7 @@ fn a_failed_set_keeps_the_effects_of_its_valid_options() {
 #[test]
 fn adjacent_global_lines_are_independent_undo_steps() {
     let rig = rig("init-global-steps");
-    let mut tui = editor(&rig.host(), "g/one/s//a/\ng/a/s//b/\n", "c");
+    let mut tui = editor(&rig.utilities(), "g/one/s//a/\ng/a/s//b/\n", "c");
     assert_eq!(lines(&mut tui), ["b", "Two", "b"]);
     typed(&mut tui, "u");
     assert_eq!(lines(&mut tui), ["a", "Two", "a"]);

@@ -12,27 +12,22 @@ use reovim_kernel_interface::{Op, Out, Rd, Reply, Rights};
 fn hello_loads_and_unloads_through_the_cli() {
     let server = Server::start("hello");
     let hello = server.hello();
-    assert_eq!(
-        server.ran(&["load", "/nowhere.rvm"]),
-        Err("reovim: load /nowhere.rvm: invalid".into())
-    );
+    let refused = |args: &[&str], cause: &str| {
+        let error = server.ran(args).unwrap_err();
+        assert!(error.contains(cause), "{error}");
+    };
+    refused(&["load", "/nowhere.rvm"], "Invalid");
     assert_eq!(server.ran(&["load", &hello]), Ok(String::new()));
-    assert_eq!(
-        server.ran(&["load", &hello]),
-        Err(format!("reovim: load {hello}: invalid")),
-        "taken"
-    );
+    refused(&["load", &hello], "Invalid");
     assert_eq!(server.ran(&["cat", "/module/hello/count"]), Ok("0".into()));
     // `>` is what puts bytes into an rd: the output of a run, here the
     // one byte a file on the server's own disk holds.
     server.file("seven", b"7");
-    let poured = ["cat", "/module/fs/root/seven", ">", "/module/hello/count"];
+    let poured =
+        ["cat", "/module/fs/root/seven", "|", "put", "/module/hello/count"];
     assert_eq!(server.ran(&poured), Ok(String::new()));
     assert_eq!(server.ran(&["cat", "/module/hello/count"]), Ok("7".into()));
-    assert_eq!(
-        server.ran(&["unload", "fs"]),
-        Err("reovim: unload fs: denied".into())
-    );
+    refused(&["-c", "unload \"fs\""], "Denied");
 
     // A raw link holds a handle open: unload waits for it.
     let end = link::open(&server.socket).unwrap();
@@ -51,16 +46,10 @@ fn hello_loads_and_unloads_through_the_cli() {
     else {
         panic!("open")
     };
-    assert_eq!(
-        server.ran(&["unload", "hello"]),
-        Err("reovim: unload hello: busy; try again".into())
-    );
+    refused(&["unload", "hello"], "Busy");
     ask(&Message::Request(Op::Close { h }));
     assert_eq!(server.ran(&["unload", "hello"]), Ok(String::new()));
-    assert_eq!(
-        server.ran(&["stat", "/module/hello"]),
-        Err("reovim: stat /module/hello: invalid".into())
-    );
+    refused(&["stat", "/module/hello"], "Invalid");
     let log = server.line(&["log"]);
     assert!(
         log.contains("load module=hello")

@@ -3,7 +3,8 @@
 Plugins, each hosted at a Client.
 
 - `cli`: the cli buffer: a typed line in a region of its own, run by
-  `clients/sh` as the process cli runs it.
+  `exec.line` as the process cli runs it. `clients/sh` owns line editing
+  and declaration-based completion.
 - `explorer`: a Container listed in a Buffer, with the keys that
   walk it.
 - `markdown`: the looks a `.md` draft's constructs are, served over

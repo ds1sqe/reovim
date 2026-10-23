@@ -50,7 +50,7 @@ struct Loaded {
     executors: RefCell<BTreeMap<String, Option<exec::Executor>>>,
     pending: RefCell<BTreeMap<String, VecDeque<Pending>>>,
     exports: RefCell<BTreeMap<Rd, export::Export>>,
-    cells: cell::Cells,
+    cells: Rc<cell::Cells>,
 }
 
 struct Pending {
@@ -238,7 +238,8 @@ impl Loaded {
     fn take_executor(&self, surface: &str) -> Result<exec::Executor, Error> {
         let mut executors = self.executors.borrow_mut();
         if !executors.contains_key(surface) {
-            let mut executor = exec::Executor::new(surface)?;
+            let mut executor =
+                exec::Executor::new(surface, self.cells.clone())?;
             executor.scope = self.scope.clone();
             executors.insert(surface.into(), Some(executor));
         }
@@ -424,20 +425,15 @@ impl Loaded {
             .get(&rd)
             .cloned()
             .ok_or(Error::Unsupported)?;
-        if method > 1 || api != export.decl.hash() {
+        if method != 1 || api != export.decl.hash() {
             return Err(Error::Unsupported);
         }
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
         let executor = self.take_executor(&export.surface)?;
-        let output = executor.invoke(ctx, &export, input, budget, method == 1);
+        let output = executor.invoke(ctx, &export, input, budget);
         self.executors.borrow_mut().insert(export.surface, Some(executor));
-        let output = output?;
-        if method == 1 {
-            return Ok(output);
-        }
-        let cell = self.cells.open(ctx, DriverId(0), rd, output)?;
-        Ok(encode(&cell))
+        output
     }
 }
 

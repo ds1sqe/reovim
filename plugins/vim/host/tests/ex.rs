@@ -17,11 +17,7 @@ use common::cat;
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
 use reovim_client_tui::{Step, Tui};
-use reovim_kernel_interface::Rd;
-use reovim_plugin_vim::bins::file;
 use reovim_rig::{Rig, lines, opened, said, typed};
-use reovim_sdk::walk::ROOT;
-use reovim_sdk::{cell, ops};
 
 /// Vim for a cell; nothing else is opened here. One `Editor` across
 /// every swap, as the app's own table gives one (01.0).
@@ -38,7 +34,7 @@ fn over(test: &str) -> (Rig, Tui, Rc<Host>) {
     let rig = Rig::new(test);
     std::fs::create_dir_all(rig.dir().join("d")).unwrap();
     rig.file("d/note", b"one a\ntwo a\nthree a\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let tui = opened(&host, table(), Clip::none(), "d", Some("d/note"), None)
         .unwrap();
     (rig, tui, host)
@@ -54,7 +50,7 @@ fn twelve(name: &str) -> (Rig, Tui, Rc<Host>) {
         writeln!(lines, "a {n}").unwrap();
     }
     rig.file("d/note", lines.as_bytes());
-    let host = rig.host();
+    let host = rig.utilities();
     let tui = opened(&host, table(), Clip::none(), "d", Some("d/note"), None)
         .unwrap();
     (rig, tui, host)
@@ -93,10 +89,22 @@ fn the_address_and_the_bang_reach_a_run_as_flags() {
     // token never fills: `write` takes `-b`, `--address ADDRESS`
     // (the lines a ranged `:w` writes) and a path, `substitute`
     // `--address ADDRESS` and its spec.
-    assert_eq!(typed(&mut tui, ":help write<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "write [-b] [--address ADDRESS] [path]");
-    assert_eq!(typed(&mut tui, ":help substitute<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "substitute [--address ADDRESS] [spec]");
+    assert_eq!(typed(&mut tui, ":help \"write\"<CR>"), Step::Changed);
+    assert_eq!(
+        said(&mut tui),
+        concat!(
+            "write [path]                    ",
+            "Write the current draft or the selected range."
+        )
+    );
+    assert_eq!(typed(&mut tui, ":help \"substitute\"<CR>"), Step::Changed);
+    assert_eq!(
+        said(&mut tui),
+        concat!(
+            "substitute [spec]               ",
+            "Replace matches in the current line or selected range."
+        )
+    );
 
     // The bang is `bang`, which neither of these lines holds a token
     // for: `:q` over a draft is refused and `:q!` is not.
@@ -163,7 +171,7 @@ fn a_colon_line_is_a_shell_line() {
     let listed = said(&mut tui);
     assert!(listed.contains("coreutils"), "{listed}");
     assert_eq!(
-        typed(&mut tui, ":ls /module | grep coreutils<CR>"),
+        typed(&mut tui, ":ls /module | grep \"coreutils\"<CR>"),
         Step::Changed
     );
     assert_eq!(said(&mut tui), "coreutils", "the pipe filters it");
@@ -374,12 +382,15 @@ fn a_name_of_vims_own_runs_from_outside_every_frame_of_its_own() {
     // Client of its own, takes the state afresh, and writes the file
     // the region is editing.
     let ctx = host.own();
-    let rd = cell::resolve(&ctx, ROOT, "/self/vim/bin/write").unwrap();
-    let args =
-        file::Args { bang: false, address: String::new(), path: String::new() };
-    let out = ops::call_by_name(&ctx, rd, "run", reovim_sdk::encode(&args));
-    let cell: Rd = reovim_sdk::decode(&out.unwrap()).unwrap();
-    assert_eq!(ops::bytes(&ctx, cell).unwrap(), b"", "it said nothing");
+    assert_eq!(
+        common::command(
+            &ctx,
+            "write",
+            vec![("path", reovim_sdk::dynamic::Value::Utf8(String::new())),]
+        ),
+        "",
+        "it said nothing"
+    );
     assert_eq!(rig.disk("d/note"), b"xone a\ntwo a\nthree a\n");
 }
 
@@ -484,4 +495,15 @@ fn a_quote_in_an_argument_is_text() {
     assert_eq!(typed(&mut tui, "ggccx | y<Esc>"), Step::Changed);
     assert_eq!(typed(&mut tui, ":g/x | y/d<CR>"), Step::Changed);
     assert_eq!(lines(&mut tui), ["two a", "three a"]);
+}
+
+#[test]
+fn a_plain_status_keeps_pipeline_bytes_unchanged() {
+    let (rig, mut tui, _host) = over("ex-presentation");
+    let bytes = b"\x1b[7mhi\x1b[0m\n";
+    rig.file("d/painted", bytes);
+    typed(&mut tui, ":cat painted<CR>");
+    assert_eq!(said(&mut tui), "hi");
+    typed(&mut tui, ":cat painted | put copied<CR>");
+    assert_eq!(rig.disk("d/copied"), bytes);
 }

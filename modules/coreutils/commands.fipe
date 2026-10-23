@@ -45,3 +45,6 @@ pub type Tree: Show { pub head: String, pub nodes: Vec<Node> }
 impl Tree: Show { show: Self -> String }
 ## Draw a tree, stopping at depth L (zero means unlimited).
 pub tree: (target: String = "") -> (L: U64 = 0) -> Tree
+
+## Append every update of `stream` to `to` while it is followed.
+pub pour: (to: String) -> (stream: Rd<Stream>) -> Rd<Stream>

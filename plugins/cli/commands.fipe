@@ -4,3 +4,5 @@ pub cd: (target: String = "/") -> ()
 pub pwd: String
 ## these lines, or the one for name
 pub help: (name: String = "") -> String
+## Check a file, then execute it in this surface's Session.
+pub source: (path: String) -> ()

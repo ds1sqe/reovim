@@ -1,7 +1,6 @@
 //! The command line: `:` and what a person types after it, and the
 //! `/` and `?` prompts that share it.
 
-use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -784,33 +783,6 @@ pub fn ex_parts(line: &str) -> (&str, &str, bool, &str) {
     (range, name, bang, arg)
 }
 
-/// Prepare a line for the retained bin parser.
-///
-/// ```
-/// assert_eq!(reovim_plugin_vim::bin_line("2w! out"),
-///     "w --bang --address 2 out");
-/// ```
-#[must_use]
-pub fn bin_line(line: &str) -> String {
-    let (address, name, bang, arg) = ex_parts(line);
-    if name.is_empty() {
-        return line.trim().into();
-    }
-    let mut built = String::from(name);
-    if bang {
-        built.push_str(" --bang");
-    }
-    if !address.is_empty() {
-        built.push_str(" --address ");
-        built.push_str(&quoted(address));
-    }
-    if !arg.is_empty() {
-        built.push(' ');
-        built.push_str(arg);
-    }
-    built
-}
-
 /// What Tab found, as the status row says it after the line: the usage
 /// line of the one name that may run, as its declaration gives it;
 /// several as nvim's wildmenu lists them, the one the line holds in
@@ -984,45 +956,6 @@ fn offset_of(text: &str) -> isize {
     total
 }
 
-/// `text` quoted by the shell's own rule where it holds a blank, so a
-/// `--address` flag whose text does is one token still; `text` itself
-/// where it holds none, an address rarely doing.
-fn quoted(text: &str) -> String {
-    // A mark's own `'` is as much the shell's to misread as a blank:
-    // `'<,'>` holds two, and either quote char, blank or not, must be
-    // quoted so `words` reads the address as one token and not the
-    // marks as an opened and closed run of its own.
-    if !text.contains(char::is_whitespace) && !text.contains(['\'', '"']) {
-        return String::from(text);
-    }
-    if !text.contains('\'') {
-        return format!("'{text}'");
-    }
-    if !text.contains('"') {
-        return format!("\"{text}\"");
-    }
-    // Both quote chars, and the shell's reading holds no backslash to
-    // escape either: one token is written as quoted runs side by side,
-    // which `words` joins back, every `'` its own `"'"` between them.
-    let mut out = String::new();
-    let run = |out: &mut String, part: &str| {
-        if !part.is_empty() {
-            out.push('\'');
-            out.push_str(part);
-            out.push('\'');
-        }
-    };
-    let mut runs = text.split('\'');
-    if let Some(first) = runs.next() {
-        run(&mut out, first);
-    }
-    for part in runs {
-        out.push_str("\"'\"");
-        run(&mut out, part);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::string::String;
@@ -1030,9 +963,7 @@ mod tests {
 
     use reovim_pattern::Pattern;
 
-    use super::{
-        address_span, offset_of, quoted, split_unescaped, substituted,
-    };
+    use super::{address_span, offset_of, split_unescaped, substituted};
 
     fn subst(line: &str, pat: &str, rep: &str, all: bool) -> Option<String> {
         let pattern = Pattern::parse(pat, false, false).unwrap();
@@ -1059,19 +990,6 @@ mod tests {
         assert_eq!(split_unescaped("a\\\\/b", '/'), vec!["a\\\\", "b"]);
         assert_eq!(split_unescaped("", '/'), vec![""]);
         assert_eq!(split_unescaped("a/", '/'), vec!["a", ""]);
-    }
-
-    /// The shell reads a token by its quotes and no backslash of any:
-    /// an address that holds one quote char is wrapped in the other,
-    /// and one that holds both is written as runs side by side, which
-    /// `words` joins back into the one token it was.
-    #[test]
-    fn an_address_is_one_token_whatever_quotes_it_holds() {
-        assert_eq!(quoted("5,10"), "5,10", "nothing to quote");
-        assert_eq!(quoted("'<,'>"), "\"'<,'>\"");
-        assert_eq!(quoted("/a b/"), "'/a b/'");
-        assert_eq!(quoted("/\"x\"/"), "'/\"x\"/'");
-        assert_eq!(quoted("/it's \"x\"/"), "'/it'\"'\"'s \"x\"/'");
     }
 
     #[test]

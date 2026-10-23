@@ -1,23 +1,36 @@
-//! What a case over a Driver under `/bin` does: make the run, then
-//! read the cell it answered with, the way a shell reads one.
-//!
-//! What stays beside the case is the record its own Driver takes.
+//! Typed command integration and stream-reading helpers for tests.
 
 use reovim_client::{Calls, Client, Error, Fault, Handle, Rd, Rights};
-use reovim_sdk::{Encode, decode, encode, ops};
+use reovim_sdk::{decode, encode, ops};
 
-/// `call /bin/<name> run {..}`: the rd of the output cell.
+/// Submit one line at an existing surface and decode its typed result.
+///
+/// ```ignore
+/// let result = reovim_rig::bins::line(ctx, "/self/term", "ls /module")?;
+/// assert_eq!(result.tier, 0);
+/// ```
 ///
 /// # Errors
-/// The fault the call answered with.
-pub fn run<A: Encode>(
-    client: &mut Client,
-    name: &str,
-    args: &A,
-) -> Result<Rd, Fault> {
-    let rd = client.resolve(&format!("/bin/{name}"))?;
-    let out = client.call_by_name(rd, "run", encode(args))?;
-    Ok(decode(&out)?)
+/// Tree, call, result-cell read and decoding errors propagate.
+pub fn line(
+    ctx: &dyn Calls,
+    surface: &str,
+    text: &str,
+) -> Result<reovim_client_api::exec::LineResult, Error> {
+    use reovim_client_api::exec;
+    let rd = reovim_sdk::cell::resolve(
+        ctx,
+        reovim_sdk::walk::ROOT,
+        "/self/fipe/exec",
+    )?;
+    let out = ops::call(
+        ctx,
+        rd,
+        exec::hash(),
+        &exec::decl().methods[2],
+        encode(&exec::Line { surface: surface.into(), text: text.into() }),
+    )?;
+    decode(&ops::bytes(ctx, decode(&out)?)?)
 }
 
 /// The cell `rd` read at an offset to the empty read that ends it, and
@@ -38,15 +51,6 @@ pub fn drain(client: &mut Client, rd: Rd) -> String {
     }
     client.close(h).unwrap();
     String::from_utf8(bytes).unwrap()
-}
-
-/// The text one run's output cell holds, read to its end.
-///
-/// # Panics
-/// When the run is refused, or as [`drain`].
-pub fn text<A: Encode>(client: &mut Client, name: &str, args: &A) -> String {
-    let cell = run(client, name, args).unwrap();
-    drain(client, cell)
 }
 
 /// The cell read at `at`, as a shell reads a following one.
@@ -76,35 +80,6 @@ pub fn so_far(client: &mut Client, h: Handle, at: u64) -> String {
         assert!(!chunk.is_empty(), "a follower is never over");
         bytes.extend(chunk);
     }
-}
-
-/// `run` of the name `rd` with `args`: the rd of the output cell.
-///
-/// Over whatever `Calls` the caller holds, which is what a Driver
-/// loaded at a Client is run through; the union is what lets a target
-/// name the other side.
-///
-/// # Errors
-/// What the call answered with.
-pub fn ran<A: Encode>(ctx: &dyn Calls, rd: Rd, args: &A) -> Result<Rd, Error> {
-    let out = ops::call_by_name(ctx, rd, "run", encode(args))?;
-    decode(&out)
-}
-
-/// That run's output cell read whole, as text.
-///
-/// # Errors
-/// As [`ran`], and what the read says.
-///
-/// # Panics
-/// When the cell holds bytes that are no text.
-pub fn said<A: Encode>(
-    ctx: &dyn Calls,
-    rd: Rd,
-    args: &A,
-) -> Result<String, Error> {
-    let held = ops::bytes(ctx, ran(ctx, rd, args)?)?;
-    Ok(String::from_utf8(held).unwrap())
 }
 
 /// The handles `/sys/core` says are watching `rd`.

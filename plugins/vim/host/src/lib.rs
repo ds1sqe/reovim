@@ -97,7 +97,7 @@ use reovim_client_api::{
     NONE, buffers, draft, open, origin, part, reply, resolver,
 };
 use reovim_client_region::{Region, Surface, count, drafted};
-use reovim_client_sh::{self as sh, Ran, Shell};
+use reovim_client_sh::{self as sh, Shell};
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Module,
     Rd, Reply, Rights,
@@ -257,14 +257,7 @@ const E45: &str = "E45: 'readonly' option is set (add ! to override)";
 const E140: &str = "E140: Use ! to write partial buffer";
 /// What a name whose grammar holds no range says to one.
 const E481: &str = "E481: No range allowed";
-/// Vim's own word for the range, read off a `:` line by the engine's
-/// `ex`, put back on it as a flag, and named an option of the Shell
-/// here so no positional ever takes it ([`kept_of`]). A record with
-/// no field of this name takes no range at all, which is what the
-/// shell's `undeclared` Miss says and [`Editor::ran`] words E481.
-const ADDRESS: &str = "address";
-/// What a `:` line says of a first token neither Vim's own list nor
-/// PATH has.
+/// What a `:` line says of an unknown command head.
 const E492: &str = "E492: Not an editor command:";
 /// What `:explore` says to a name that is not on disk: Vim's word for
 /// a directory it cannot find, the name as the person typed it.
@@ -296,6 +289,7 @@ pub struct Editor {
     env: reovim_sdk::env::Store,
     vim: RefCell<Vim>,
     continuation: RefCell<Option<reovim_plugin_vim::Global>>,
+    command_error: Cell<Option<Error>>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
     spent: Cell<usize>,
@@ -357,9 +351,6 @@ struct Stay {
     reads: Cell<usize>,
     /// The rds under Vim's home, as `start` was answered with them.
     cells: Cells,
-    /// What the runs of Vim's own names printed, until each is read
-    /// and closed.
-    outputs: cell::Cells,
     /// Set while the draft is stale: `framed` makes no closing `sync`
     /// then, so W12 is one row until the next key and not every
     /// frame's. False again at the next `start`.
@@ -559,7 +550,7 @@ impl Editor {
 }
 
 impl Module for Editor {
-    /// A stay at the Plugin: its own `Surface`, cells and outputs,
+    /// A stay at the Plugin: its own `Surface` and state cells,
     /// made once every fallible call this needs has answered, so a
     /// `start` that fails leaves nothing half made and no borrow of
     /// the engine outstanding; the engine is filled only after, and
@@ -621,7 +612,6 @@ impl Module for Editor {
             sought: RefCell::new(None),
             reads: Cell::new(0),
             cells,
-            outputs: cell::Cells::default(),
             stale: Cell::new(false),
             leaving: Cell::new(false),
             asked: Cell::new(false),
@@ -694,9 +684,10 @@ impl Driver for Editor {
         if rd == stay.cells.view {
             return stay.surface.read(at, len, || self.framed(ctx));
         }
-        let output = || stay.outputs.read(ctx, rd, at, len).into();
-        self.held(ctx, &stay, rd)
-            .map_or_else(output, |held| Reply::ok(part(&held, at, len)))
+        self.held(ctx, &stay, rd).map_or_else(
+            || Reply::err(Error::Unsupported),
+            |held| Reply::ok(part(&held, at, len)),
+        )
     }
 
     /// One of Vim's own names run: the rd called on is which name.
@@ -721,11 +712,11 @@ impl Driver for Editor {
         if number == 1 {
             return commands::dispatch(self, ctx, Rd(h), input).into();
         }
-        bins::dispatch(self, ctx, Rd(h), number, input).into()
+        Reply::err(Error::Unsupported)
     }
 
-    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
-        self.stay().and_then(|stay| stay.outputs.close(ctx, Rd(h))).into()
+    fn close(&self, _: &dyn Calls, _: u64) -> Reply<()> {
+        self.stay().map(|_| ()).into()
     }
 }
 
@@ -1342,45 +1333,22 @@ impl Editor {
         Ok(())
     }
 
-    /// One of Vim's own names run: the effect it asks for, with the
-    /// bookkeeping a key's own effect gets, then done, and what Vim
-    /// would have said in its status row as the bytes of the run's
-    /// output cell.
-    ///
-    /// The borrow of the engine is that block's and is gone before
-    /// anything is submitted, which is what lets a run of one of these
-    /// come back into this Plugin while the key that typed the line is
-    /// still on the stack.
+    /// Perform a declared command's effect and return its status message.
+    /// The engine borrow ends before the effect can call back into the host.
     ///
     /// # Errors
-    /// Whatever the effect's own calls fail with, and as
-    /// `cell::Cells::open`.
+    /// Whatever the effect's own calls fail with.
     pub(crate) fn did(
         &self,
         ctx: &dyn Calls,
-        rd: Rd,
         made: impl FnOnce(&mut Vim) -> Effect,
-    ) -> Result<Rd, Error> {
-        // `did` is `:s` and Vim's own `bin` names, never typing.
+    ) -> Result<String, Error> {
         let effect = self.vim.borrow_mut().ran(made);
         if let Err(error) = self.act(ctx, effect) {
             self.reloaded(ctx)?;
             return Err(error);
         }
-        let said = self.vim.borrow_mut().saying();
-        self.stay()?.outputs.open(ctx, DRIVER, rd, said.into_bytes())
-    }
-
-    /// A message already said, as a run's own output cell: the door a
-    /// bin whose address failed before it could reach [`Self::did`]
-    /// uses instead, `ran`'s own clear having nothing here to lose.
-    pub(crate) fn said(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        text: String,
-    ) -> Result<Rd, Error> {
-        self.stay()?.outputs.open(ctx, DRIVER, rd, text.into_bytes())
+        Ok(self.vim.borrow_mut().saying())
     }
 
     /// Where the cursor or the selection is, as `/self/vim/bin/point`
@@ -1424,37 +1392,11 @@ impl Editor {
         Ok(Some(from_dir(&under(cwd)?, &path)))
     }
 
-    /// Mark first, then run each line after releasing the engine borrow.
-    pub(crate) fn globally(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        range: Option<(usize, usize)>,
-        spec: &str,
-        invert: bool,
-    ) -> Result<Rd, Error> {
-        let picked = {
-            let mut vim = self.vim.borrow_mut();
-            vim.say(String::new());
-            let range = range.unwrap_or_else(|| (0, vim.line_count() - 1));
-            vim.picked(range, spec, invert)
-        };
-        if picked {
-            self.global_lines(ctx, Self::act)?;
-        }
-        let said = self.vim.borrow_mut().saying();
-        self.stay()?.outputs.open(ctx, DRIVER, rd, said.into_bytes())
-    }
-
     /// Always retire the selection, including a failed call's exit.
-    fn global_lines(
-        &self,
-        ctx: &dyn Calls,
-        run: fn(&Self, &dyn Calls, Effect) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let mut result = self.global_step(ctx, run);
+    fn global_lines(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let mut result = self.global_step(ctx);
         while result == Ok(true) {
-            result = self.global_step(ctx, run);
+            result = self.global_step(ctx);
         }
         let result = result.map(|_| ());
         self.vim.borrow_mut().unpicked();
@@ -1466,14 +1408,10 @@ impl Editor {
 
     /// No borrow is held while a line calls back through the tree. A
     /// line that rang, or asked the region away, is the run's last.
-    fn global_step(
-        &self,
-        ctx: &dyn Calls,
-        run: fn(&Self, &dyn Calls, Effect) -> Result<(), Error>,
-    ) -> Result<bool, Error> {
+    fn global_step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let next = self.vim.borrow_mut().next_marked();
         let Some(effect) = next else { return Ok(false) };
-        run(self, ctx, effect)?;
+        self.command_effect(ctx, effect)?;
         Ok(!self.vim.borrow().ringing() && !self.stay()?.asked.get())
     }
 
@@ -2300,41 +2238,9 @@ impl Editor {
         Ok(true)
     }
 
-    /// A `:` line the shell is to run, whole — Vim's own bin names
-    /// stand first on the Shell's PATH (`kept_of`), so the one call
-    /// reaches either kind alike, and a first token PATH has not is
-    /// E492, which is Vim's own; a range on a name whose record
-    /// declares no `address` is E481, which is Vim's own too, the
-    /// shell having Missed on a flag the declaration lacks and said
-    /// so; every other `Miss` is said as the shell says it. What Vim
-    /// would have said arrives as the run's
-    /// output cell, every one of its lines joined into the row, as
-    /// `:buffers` needs for more than its own first; a line of the
-    /// shell's own — a first token none of Vim's names is — shows
-    /// only its first, a row having nowhere to put a listing whole.
-    ///
-    /// The Shell is a copy for the run, taken and not borrowed: the
-    /// Driver it reaches is this Plugin, whose state the key that
-    /// typed the line is running over, and which finds it as it left
-    /// it — `:cli`'s own read of where it stands among them, still
-    /// mid-run, `self.shell` held by no borrow to conflict with.
+    /// Run the typed line at the Vim surface.
     fn ran(&self, ctx: &dyn Calls, line: &str) -> Result<(), Error> {
-        let line = reovim_plugin_vim::bin_line(line);
-        let line = line.as_str();
-        let first = line.split_whitespace().next().unwrap_or_default();
-        let vims_own = self.vims_own(ctx, first)?.is_some();
-        let mut shell = self.shell.borrow().clone();
-        let was = shell.cwd();
-        let outcome = sh::run(ctx, &mut shell, line);
-        let moved = shell.cwd();
-        *self.shell.borrow_mut() = shell;
-        match outcome {
-            Ok(ran) => self.says(&said_of(&printed(ctx, ran), vims_own)),
-            Err(miss) if miss.unknown => self.fails(&format!("{E492} {line}")),
-            Err(miss) if no_range(&miss) => self.fails(E481),
-            Err(miss) => self.fails(&format!("{miss}")),
-        }
-        if moved == was { Ok(()) } else { self.rebased(ctx, moved) }
+        self.line(ctx, line)
     }
 
     /// Where `:cd` left the Shell, taken as the directory Vim works
@@ -2580,8 +2486,7 @@ struct Kept {
 
 /// Where the editor stands, found from `region`: the directory the
 /// Client started in, the mirror's own root, where that directory is
-/// under it, a Shell over it with Vim's own `bin` first on its PATH
-/// and Vim's own `address` named an option of it, and the clipboard
+/// under it, completion state over that directory, and the clipboard
 /// rd when the Client serves one.
 fn kept_of(ctx: &dyn Calls, region: &Region) -> Result<Kept, Error> {
     let dir = region.cwd(ctx)?;
@@ -2591,13 +2496,7 @@ fn kept_of(ctx: &dyn Calls, region: &Region) -> Result<Kept, Error> {
     // root, which is a place to stand.
     let root = cell::resolve(ctx, ROOT, "/module/fs/root").unwrap_or(ROOT);
     let cwd = cell::resolve(ctx, root, &dir).unwrap_or(root);
-    let mut shell = Shell::at(cwd, ops::where_is(ctx, cwd)?);
-    shell.first("/self/vim/bin");
-    // Vim's own word, said by Vim's own host: the address `ex` reads
-    // off a `:` line and puts back on it as `--address` is never a
-    // token a positional takes, which no shape of a declaration says
-    // and the shell is right not to guess.
-    shell.option(ADDRESS);
+    let shell = Shell::at(cwd, ops::where_is(ctx, cwd)?);
     let clip = cell::resolve(ctx, ROOT, "/self/dev/clipboard").ok();
     Ok(Kept { dir, root, cwd, shell, clip })
 }
@@ -2611,8 +2510,7 @@ fn kept_of(ctx: &dyn Calls, region: &Region) -> Result<Kept, Error> {
 /// from its table ever after: one first filled later would never be
 /// listed.
 ///
-/// A name under `bin` is a Container, so a run's output cell goes under
-/// it, and READ, so whoever runs it may hold the right `run` asks for.
+/// Each bin reports its declared typed command operation.
 fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let node = |at, name: &str, flags, decls: &[Decl]| {
         let rd = ctx.register(DRIVER, at, Some(name))?;
@@ -2728,14 +2626,6 @@ pub fn named(ctx: &dyn Calls, rd: Rd) -> Result<String, Error> {
     ops::info(ctx, rd)?.name.ok_or(Error::Unsupported)
 }
 
-/// Whether `miss` is a range handed to a name whose grammar has none:
-/// the shell says a token under a dash names no field of the record,
-/// and `--address` is the one such token Vim's own `ex` ever writes,
-/// the word being the host's and named here and at [`kept_of`] alone.
-fn no_range(miss: &sh::Miss) -> bool {
-    miss.undeclared && miss.target.strip_prefix("--") == Some(ADDRESS)
-}
-
 /// A `ran` run's own output cell, `out`, read for the row: every line
 /// joined, what Vim itself would have said needing more than its
 /// first, as `:buffers` does; the shell's own line, a first token none
@@ -2836,16 +2726,6 @@ fn logged(ctx: &dyn Calls, level: u8, text: &str) -> Result<(), Error> {
     ops::put(ctx, log, format!("<{level}>{text}").into_bytes()).map(|_| ())
 }
 
-/// What a run printed, its cell closed where the run came back open: a
-/// Driver that follows is read this once and no more, one row of a
-/// status line having nowhere to put more.
-fn printed(ctx: &dyn Calls, ran: Ran) -> String {
-    let Ran { out, open } = ran;
-    if let Some(mut open) = open {
-        let _ = open.close(ctx);
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 #[cfg(test)]
 mod macro_queue_tests {
     use super::*;
@@ -3114,7 +2994,7 @@ mod macro_queue_tests {
     ) {
         rig.file("a", b"abc\n");
         rig.file("b", b"def\n");
-        let host = rig.host();
+        let host = rig.utilities();
         let editor = Editor::new();
         let held = editor.clone();
         let table: reovim_client::dev::Table =

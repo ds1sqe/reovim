@@ -18,6 +18,7 @@ use reovim_kernel_interface::{Decl, Error, Field, Method, Rights, Ty};
 pub struct Export {
     pub decl: Decl,
     pub result: Ty,
+    pub arguments: Vec<Field>,
     pub program: Rc<fipe::mir::Program>,
     pub path: String,
     pub doc: String,
@@ -27,10 +28,7 @@ pub struct Export {
 impl Export {
     pub fn command(&self) -> reovim_client_api::exec::Command {
         let name = self.decl.api.clone();
-        let fields = match &self.decl.methods[0].input {
-            Ty::Record(_, fields) => fields.as_slice(),
-            _ => &[],
-        };
+        let fields = &self.arguments;
         let mut form = name.clone();
         let flags = fields
             .iter()
@@ -172,24 +170,14 @@ fn function(
         api: api.into(),
         ver: 1,
         records: Vec::new(),
-        methods: alloc::vec![
-            Method {
-                number: 0,
-                name: "run".into(),
-                input_name: None,
-                input: Ty::Record(format!("{api}.Args"), fields.clone()),
-                output: Ty::Rd,
-                right: Rights::READ,
-            },
-            Method {
-                number: 1,
-                name: "call".into(),
-                input_name: labels_name(&fields),
-                input: typed_input(&fields, api),
-                output: result.clone(),
-                right: Rights::READ,
-            },
-        ],
+        methods: alloc::vec![Method {
+            number: 1,
+            name: "call".into(),
+            input_name: labels_name(&fields),
+            input: typed_input(&fields, api),
+            output: result.clone(),
+            right: Rights::READ,
+        },],
     };
     decl.check()
         .map_err(|_| format!("{api}: declaration exceeds wire bounds"))?;
@@ -206,6 +194,7 @@ fn function(
     Ok(Export {
         decl,
         result,
+        arguments: fields,
         program,
         path: path.to_string(),
         doc: String::new(),

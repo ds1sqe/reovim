@@ -12,8 +12,7 @@ use reovim_client_api::{Key, keyboard};
 use reovim_kernel_interface::{
     Driver, DriverId, Error, Event, Flags, Kind, Module, Rd, Reply, Rights,
 };
-use reovim_module_sysutils::bins::{capture, keys};
-use reovim_rig::bins::said;
+use reovim_module_sysutils::bins::{capture::capture, keys::keys};
 use reovim_rig::{Rig, screen};
 use reovim_sdk::{cell, ops};
 
@@ -358,26 +357,32 @@ fn a_client_captures_another_clients_screen_and_types_into_it() {
 
     // b's own `capture` reads it through the mirror: one file, and a
     // mirrored rd is a target like any other.
-    let args = capture::Args {
-        f: false,
-        cwd: ROOT,
-        target: format!("{there}/display/0/text"),
+    let args = capture::Request {
+        surface: "/".into(),
+        args: capture::Input { target: format!("{there}/display/0/text") },
     };
     let run = at(&theirs, "/self/bin/capture");
-    let seen = said(&theirs, run, &args);
+    let seen =
+        ops::call_by_name(&theirs, run, "value", reovim_sdk::encode(&args))
+            .and_then(|out| reovim_sdk::decode::<String>(&out));
     assert_eq!(seen.as_deref(), Ok("hi\ncursor 0 0 block\n"));
 
     // And b's `keys` types into a's keyboard: one write of every code,
     // so the line costs a one tick and not seven.
     let keyboard = at(&mine, "/self/dev/input/keyboard");
     let h = mine.open(keyboard, Rights::READ).unwrap();
-    let typing = keys::Args {
-        cwd: ROOT,
-        target: format!("{there}/input/keyboard"),
-        notation: String::from("ihello<Esc>"),
+    let typing = keys::Request {
+        surface: "/".into(),
+        args: keys::Input {
+            target: format!("{there}/input/keyboard"),
+            notation: "ihello<Esc>".into(),
+        },
     };
     let run = at(&theirs, "/self/bin/keys");
-    assert_eq!(said(&theirs, run, &typing).as_deref(), Ok(""));
+    assert_eq!(
+        ops::call_by_name(&theirs, run, "value", reovim_sdk::encode(&typing)),
+        Ok(Vec::new())
+    );
 
     // What a reads of its own keyboard is what b typed, stamped with
     // a's own rd: a slot does not name its caller.

@@ -14,12 +14,8 @@ use common::cat;
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
 use reovim_client_tui::{Step, Tui};
-use reovim_kernel_interface::Rd;
-use reovim_plugin_vim::bins::bound;
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, Seen, Stub, lines, listed, opened, said, status, typed};
-use reovim_sdk::walk::ROOT;
-use reovim_sdk::{cell, ops};
 
 /// An editor over `note`, whose text is `text`, with one stub for
 /// every region Vim hands on — the cli among them — and the Host its
@@ -28,7 +24,7 @@ fn over(name: &str, text: &[u8]) -> (Rig, Tui, Rc<Host>, Seen) {
     let rig = Rig::new(name);
     rig.file("note", text);
     rig.file("other", b"elsewhere\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let vim = Editor::new();
     let seen = Seen::default();
     let held = seen.clone();
@@ -142,13 +138,19 @@ fn a_bad_notation_is_said_and_nothing_bound() {
     let (_rig, mut tui, host, _seen) = three("bind-bad-notation");
     assert_eq!(
         cat(&host, "keymap"),
-        "bind <Leader>y point > /self/dev/clipboard\nbind <M-x> cli\n"
+        concat!(
+            "bind <Leader>y point | { Ok t => Ok (t | put ",
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n"
+        )
     );
     typed(&mut tui, ":bind <lt>Nope> cli<CR>");
     assert_eq!(said(&mut tui), "E474: Invalid argument: <Nope>");
     assert_eq!(
         cat(&host, "keymap"),
-        "bind <Leader>y point > /self/dev/clipboard\nbind <M-x> cli\n",
+        concat!(
+            "bind <Leader>y point | { Ok t => Ok (t | put ",
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n"
+        ),
         "as it was"
     );
 }
@@ -156,9 +158,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
 #[test]
 fn help_bind_says_its_form() {
     let (_rig, mut tui, host, _seen) = three("bind-help");
-    let fipe = reovim_plugin_fipe::boot();
-    host.load("fipe", fipe.module, fipe.drivers).unwrap();
-    typed(&mut tui, ":help bind<CR>");
+    typed(&mut tui, ":help \"bind\"<CR>");
     let help = said(&mut tui);
     assert!(help.starts_with("bind [keys] [line]"), "{help}");
     assert!(help.contains("Bind keys to a command line"), "{help}");
@@ -217,10 +217,11 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
     typed(&mut tui, ":set leader=\\<CR>");
     assert_eq!(
         cat(&host, "keymap"),
-        "bind <Leader>w write\n\
-         bind <Leader>y point > /self/dev/clipboard\n\
-         bind <M-x> cli\n\
-         bind \\w quit\n"
+        concat!(
+            "bind <Leader>w write\nbind <Leader>y point | { Ok t => Ok ",
+            "(t | put /self/dev/clipboard), Err e => Err e }\nbind ",
+            "<M-x> cli\nbind \\w quit\n"
+        )
     );
 
     // Both read `\w` now; the first in the map's order answers, so
@@ -233,7 +234,10 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
     assert_eq!(said(&mut tui), "");
     assert_eq!(
         cat(&host, "keymap"),
-        "bind <Leader>y point > /self/dev/clipboard\nbind <M-x> cli\n"
+        concat!(
+            "bind <Leader>y point | { Ok t => Ok (t | put ",
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n"
+        )
     );
     typed(&mut tui, ":bind \\w<CR>");
     assert_eq!(said(&mut tui), "E31: No such mapping");
@@ -242,8 +246,6 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
 #[test]
 fn the_five_option_cells() {
     let (_rig, mut tui, host, _seen) = three("bind-options");
-    let booted = reovim_module_coreutils::boot("");
-    host.load("coreutils", booted.module, booted.drivers).unwrap();
 
     assert_eq!(
         listed(&host, "/self/vim"),
@@ -285,7 +287,7 @@ fn the_five_option_cells() {
 
     // No cell is a writer: `set` is, and a redirect into one is
     // refused by the tree with the option left where it stood.
-    typed(&mut tui, ":cat note > /self/vim/options/ignorecase<CR>");
+    typed(&mut tui, ":cat note | put /self/vim/options/ignorecase<CR>");
     assert_ne!(said(&mut tui), "", "the redirect was refused");
     assert_eq!(cat(&host, "options/ignorecase"), "1\n");
 }
@@ -298,8 +300,10 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
     let script = cat(&host, "keymap");
     assert_eq!(
         script,
-        "bind <Leader>w write\n\
-         bind <Leader>y point > /self/dev/clipboard\n",
+        concat!(
+            "bind <Leader>w write\nbind <Leader>y point | { Ok t => Ok ",
+            "(t | put /self/dev/clipboard), Err e => Err e }\n"
+        ),
         "an unbound default is no line"
     );
 
@@ -307,7 +311,7 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
     // editor, and claims no more: that one has its own default.
     let second = Rig::new("bind-keymap-cell-again");
     second.file("note", b"one\ntwo\nthree\n");
-    let host = second.host();
+    let host = second.utilities();
     let vim = Editor::with_init(script);
     let table: Table =
         Box::new(move |_| Some((String::from("vim"), vim.booted())));
@@ -317,9 +321,11 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
     assert_eq!(second.disk("note"), b"ne\ntwo\nthree\n");
     assert_eq!(
         cat(&host, "keymap"),
-        "bind <Leader>w write\n\
-         bind <Leader>y point > /self/dev/clipboard\n\
-         bind <M-x> cli\n"
+        concat!(
+            "bind <Leader>w write\nbind <Leader>y point | { Ok t => Ok ",
+            "(t | put /self/dev/clipboard), Err e => Err e }\nbind ",
+            "<M-x> cli\n"
+        )
     );
 }
 
@@ -596,13 +602,15 @@ fn a_budget_ending_at_a_prefix_is_not_finished_by_a_typed_key() {
 fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
     let (_rig, _tui, host, _seen) = three("bind-blanks");
     let ctx = host.own();
-    let rd = cell::resolve(&ctx, ROOT, "/self/vim/bin/bind").unwrap();
     let ran = |keys: &str, line: &str| {
-        let args =
-            bound::Args { keys: String::from(keys), line: String::from(line) };
-        let out = ops::call_by_name(&ctx, rd, "run", reovim_sdk::encode(&args));
-        let cell: Rd = reovim_sdk::decode(&out.unwrap()).unwrap();
-        String::from_utf8(ops::bytes(&ctx, cell).unwrap()).unwrap()
+        common::command(
+            &ctx,
+            "bind",
+            vec![
+                ("keys", reovim_sdk::dynamic::Value::Utf8(keys.into())),
+                ("line", reovim_sdk::dynamic::Value::Utf8(line.into())),
+            ],
+        )
     };
 
     // The cell is a script read back at blanks and at line ends, so
@@ -615,15 +623,20 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
     );
     assert_eq!(
         cat(&host, "keymap"),
-        "bind <Leader>y point > /self/dev/clipboard\nbind <M-x> cli\n",
+        concat!(
+            "bind <Leader>y point | { Ok t => Ok (t | put ",
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n"
+        ),
         "as it was"
     );
     assert_eq!(ran("<Space>b", "write"), "");
     assert_eq!(
         cat(&host, "keymap"),
-        "bind <Leader>y point > /self/dev/clipboard\n\
-         bind <M-x> cli\n\
-         bind <Space>b write\n"
+        concat!(
+            "bind <Leader>y point | { Ok t => Ok (t | put ",
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> ",
+            "cli\nbind <Space>b write\n"
+        )
     );
 }
 
@@ -631,7 +644,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
 fn a_bind_line_of_init_works() {
     let rig = Rig::new("bind-init");
     rig.file("note", b"one\ntwo\nthree\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let vim = Editor::with_init(String::from(
         "set leader=<Space>\nbind <Leader>w write\n",
     ));

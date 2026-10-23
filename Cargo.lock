@@ -200,6 +200,7 @@ dependencies = [
 name = "reovim-client-sh"
 version = "0.16.0-dev"
 dependencies = [
+ "reovim-client",
  "reovim-client-api",
  "reovim-kernel-interface",
  "reovim-module-coreutils",
@@ -255,6 +256,7 @@ name = "reovim-module-coreutils"
 version = "0.16.0-dev"
 dependencies = [
  "reovim-client",
+ "reovim-client-api",
  "reovim-kernel-interface",
  "reovim-pattern",
  "reovim-rig",

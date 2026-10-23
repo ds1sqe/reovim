@@ -65,9 +65,13 @@ impl Default for Keymap {
     /// has it. `bind KEYS` may take either binding away.
     fn default() -> Self {
         let mut map = BTreeMap::new();
+        // shortcut: dev.2 miscompiles Result |:; use |: after its fix.
         map.insert(
             String::from("<Leader>y"),
-            String::from("point > /self/dev/clipboard"),
+            String::from(concat!(
+                "point | { Ok t => Ok (t | put /self/dev/clipboard), Err e ",
+                "=> Err e }"
+            )),
         );
         map.insert(String::from("<M-x>"), String::from("cli"));
         Self { map, leader: String::from("\\") }
@@ -229,9 +233,11 @@ mod tests {
         assert_eq!(vim.keymap.fact(&keys("<CR>").unwrap()), quit);
         assert_eq!(
             vim.keymap.text(),
-            "bind <Enter> quit\n\
-             bind <Leader>y point > /self/dev/clipboard\n\
-             bind <M-x> cli\n",
+            concat!(
+                "bind <Enter> quit\nbind <Leader>y point | { Ok t => Ok (t ",
+                "| put /self/dev/clipboard), Err e => Err e }\nbind <M-x> ",
+                "cli\n"
+            ),
             "one binding of those keys, beside the default"
         );
     }

@@ -12,9 +12,9 @@ use std::rc::Rc;
 
 use reovim_client::{Calls, Error, Host, ROOT, Rd, Rvm, SELF, bin};
 use reovim_host::clock;
-use reovim_module_coreutils::bins::{grep, ls};
+use reovim_module_coreutils::bins::ls::ls;
 use reovim_rig::Rig;
-use reovim_rig::bins::said as run;
+use reovim_sdk::dynamic::{self, Value};
 use reovim_sdk::{cell, encode, ops};
 
 /// A Host of its own over `rig`, `/self/bin` served and `rvm` behind
@@ -31,40 +31,66 @@ fn names(ctx: &dyn Calls, rd: Rd) -> Vec<String> {
     ops::children(ctx, rd).unwrap().into_iter().filter_map(under).collect()
 }
 
-/// A listing of `cwd` itself, as a shell fills the record: no flag, no
-/// width, no color, no target.
-const fn listing(cwd: Rd) -> ls::Args {
-    ls::Args {
-        long: false,
-        all: false,
-        w: false,
-        cwd,
-        width: 0,
-        color: false,
-        targets: Vec::new(),
-    }
+fn listing(ctx: &dyn Calls, rd: Rd, target: &str) -> Result<String, Error> {
+    let out = ops::call_by_name(
+        ctx,
+        rd,
+        "value",
+        encode(&ls::Request {
+            surface: "/".into(),
+            args: ls::Input {
+                long: false,
+                all: false,
+                targets: vec![target.into()],
+            },
+        }),
+    )?;
+    let (_, method) = ops::method(ctx, rd, "value")?;
+    let value = dynamic::decode(&method.output, &out)?;
+    let Some(Value::Sequence(entries)) = value.field("entries") else {
+        return Err(Error::Invalid);
+    };
+    entries
+        .iter()
+        .map(|entry| match entry.field("name") {
+            Some(Value::Utf8(name)) => Ok(format!("{name}\n")),
+            _ => Err(Error::Invalid),
+        })
+        .collect()
 }
-
-/// `grep PATTERN` over the cell a stage before answered, as a shell
-/// fills the record for the stage after a `|`: no target of its own.
-fn filtering(input: Rd, pattern: &str) -> grep::Args {
-    let pattern = pattern.to_string();
-    grep::Args { input, cwd: ROOT, pattern, targets: Vec::new() }
+fn loading(
+    ctx: &dyn Calls,
+    rd: Rd,
+    local: bool,
+    path: &str,
+) -> Result<bin::LoadResult, Error> {
+    let out = ops::call_by_name(
+        ctx,
+        rd,
+        "value",
+        encode(&bin::load::Request {
+            surface: "/".into(),
+            args: bin::load::Input { local, path: path.into() },
+        }),
+    )?;
+    reovim_sdk::decode(&out)
 }
-
-/// `load [-l] PATH`, `local` being the field `-l` sets.
-fn loading(local: bool, path: &str) -> bin::load::Args {
-    bin::load::Args {
-        local,
-        path: path.to_string(),
-        cwd: ROOT,
-        surface: String::new(),
-    }
-}
-
-/// `unload [-l] NAME`.
-fn unloading(local: bool, name: &str) -> bin::unload::Args {
-    bin::unload::Args { local, name: name.to_string() }
+fn unloading(
+    ctx: &dyn Calls,
+    rd: Rd,
+    local: bool,
+    name: &str,
+) -> Result<(), Error> {
+    let out = ops::call_by_name(
+        ctx,
+        rd,
+        "value",
+        encode(&bin::unload::Request {
+            surface: "/".into(),
+            args: bin::unload::Input { local, name: name.into() },
+        }),
+    )?;
+    reovim_sdk::decode(&out)
 }
 
 /// The rd of `path`, which must be there.
@@ -106,14 +132,14 @@ fn a_module_registers_under_the_bin_above_its_home() {
 
     // A Client that was given no files loads nothing of its own.
     let load = at(ctx, "/self/bin/load");
-    assert_eq!(
-        run(ctx, load, &loading(true, "x.rvm")),
+    assert!(matches!(
+        loading(ctx, load, true, "x.rvm"),
         Err(Error::Unsupported)
-    );
-    assert_eq!(
-        run(ctx, load, &loading(true, "hello.fipe")),
+    ));
+    assert!(matches!(
+        loading(ctx, load, true, "hello.fipe"),
         Err(Error::Unsupported)
-    );
+    ));
 
     // `unload` takes every rd the Module serves, by owner and not by
     // subtree, so the five under `/self/bin` go with the home.
@@ -138,9 +164,8 @@ fn a_clients_own_name_reads_both_sides_and_the_servers_reads_one() {
     // One Driver, two cwds: the `Calls` it was handed is the union, so
     // the Client's own tree and the server's are the same op to it.
     let mine = at(ctx, "/self/bin/ls");
-    assert_eq!(run(ctx, mine, &listing(SELF)).unwrap(), "bin\ncoreutils\n");
-    let root = at(ctx, "/module/fs/root");
-    assert_eq!(run(ctx, mine, &listing(root)).unwrap(), "note\n");
+    assert_eq!(listing(ctx, mine, "/self").unwrap(), "bin\ncoreutils\n");
+    assert_eq!(listing(ctx, mine, "/module/fs/root").unwrap(), "note\n");
 
     // The server's `/bin/ls` handed the same local cwd is refused, and
     // rightly: `/bin` is the server's userland and that rd is no rd of
@@ -150,19 +175,8 @@ fn a_clients_own_name_reads_both_sides_and_the_servers_reads_one() {
     // milestone 5, which serves `/self` on the wire as `client/<cid>`,
     // is what ends it for good.
     let theirs = at(ctx, "/bin/ls");
-    assert_eq!(run(ctx, theirs, &listing(SELF)), Err(Error::Invalid));
-    assert_eq!(run(ctx, theirs, &listing(root)).unwrap(), "note\n");
-
-    // A stage's input is the same fact about the same rd: the cell a
-    // run of this Client's answered is no rd the server can open, so
-    // the server's `grep` handed it is `Invalid` and the cell stands;
-    // this Client's own then reads it, which is what ends it.
-    let out = ops::call_by_name(ctx, mine, "run", encode(&listing(SELF)));
-    let cell: Rd = reovim_sdk::decode(&out.unwrap()).unwrap();
-    let held = filtering(cell, "core");
-    assert_eq!(run(ctx, at(ctx, "/bin/grep"), &held), Err(Error::Invalid));
-    let ours = at(ctx, "/self/bin/grep");
-    assert_eq!(run(ctx, ours, &held).unwrap(), "coreutils\n");
+    assert_eq!(listing(ctx, theirs, "/self"), Err(Error::Invalid));
+    assert_eq!(listing(ctx, theirs, "/module/fs/root").unwrap(), "note\n");
 }
 
 #[test]
@@ -187,26 +201,29 @@ fn load_gives_this_client_the_module_the_rvm_answered_with() {
     // what it answered into this Client, from inside the Driver slot
     // the Host called, which is the depth guard doing its work. The
     // cell it answers with holds nothing, as neither name prints.
-    assert_eq!(run(ctx, load, &loading(true, "anything.rvm")).unwrap(), "");
+    assert!(matches!(
+        loading(ctx, load, true, "anything.rvm").unwrap(),
+        bin::LoadResult::Ok
+    ));
     assert_eq!(asked.get(), 1);
     let held = ["load", "unload", "stat", "ls", "tree", "cat", "grep"];
     assert_eq!(names(ctx, bin), held);
     let mine = at(ctx, "/self/bin/ls");
-    assert_eq!(run(ctx, mine, &listing(SELF)).unwrap(), "bin\ncoreutils\n");
+    assert_eq!(listing(ctx, mine, "/self").unwrap(), "bin\ncoreutils\n");
 
     // A path nobody typed is the Driver's own answer, before the file
     // is reached for: a declaration says which fields a run has and
     // not which of them it needs.
-    assert_eq!(run(ctx, load, &loading(true, "")), Err(Error::Invalid));
-    assert_eq!(run(ctx, unload, &unloading(true, "")), Err(Error::Invalid));
+    assert!(matches!(loading(ctx, load, true, ""), Err(Error::Invalid)));
+    assert_eq!(unloading(ctx, unload, true, ""), Err(Error::Invalid));
     assert_eq!(asked.get(), 1);
 
     // `unload -l` takes it back out of this Client; without the flag
     // both names speak to the link instead, and the rig's server loads
     // nothing for anybody.
-    assert_eq!(run(ctx, unload, &unloading(true, "coreutils")).unwrap(), "");
+    assert_eq!(unloading(ctx, unload, true, "coreutils"), Ok(()));
     assert_eq!(names(ctx, bin), ["load", "unload"]);
-    let sent = run(ctx, load, &loading(false, "anything.rvm"));
-    assert_eq!(sent, Err(Error::Unsupported));
+    let sent = loading(ctx, load, false, "anything.rvm");
+    assert!(matches!(sent, Err(Error::Unsupported)));
     assert_eq!(asked.get(), 1, "the wire's side reads no file here");
 }

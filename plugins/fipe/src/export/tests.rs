@@ -7,7 +7,9 @@ fn load(source: &str, stem: &str) -> (crate::exec::Executor, Vec<Export>) {
     let path = format!("/module/fs/root/{stem}.fipe");
     let host = rig.host();
     let ctx = host.own();
-    let mut executor = crate::exec::Executor::new("/self/test").unwrap();
+    let mut executor =
+        crate::exec::Executor::new("/self/test", alloc::rc::Rc::default())
+            .unwrap();
     let (report, output) = executor.load(&ctx, &path, source, 1000).unwrap();
     assert!(report.unit.is_some(), "{output:?}");
     let exports = exports(&executor.session, &path, stem, source).unwrap();
@@ -17,9 +19,7 @@ fn load(source: &str, stem: &str) -> (crate::exec::Executor, Vec<Export>) {
 #[test]
 fn written_integer_widths_are_kept_in_exported_fields() {
     let (_, exports) = load("pub echo: U8 -> U8 = byte => byte", "width");
-    let Ty::Record(_, fields) = &exports[0].decl.methods[0].input else {
-        panic!("input record")
-    };
+    let fields = &exports[0].arguments;
     assert_eq!(fields[0].name, "byte");
     assert_eq!(fields[0].ty, Ty::U8);
     assert_eq!(exports[0].result, Ty::U8);
@@ -46,11 +46,16 @@ fn file_record_fields_keep_their_types_and_meanings() {
         "point".into(),
         Value::Record(alloc::vec![("x".into(), Value::U8(7))])
     )]);
-    let input =
-        dynamic::encode(&exports[0].decl.methods[0].input, &value).unwrap();
-    let output =
-        executor.invoke(&ctx, &exports[0], &input, 1000, false).unwrap();
-    assert_eq!(output, b"{x=7}\n");
+    let input = dynamic::encode(
+        &Ty::Record("Args".into(), exports[0].arguments.clone()),
+        &value,
+    )
+    .unwrap();
+    let output = executor.invoke(&ctx, &exports[0], &input, 1000).unwrap();
+    assert_eq!(
+        dynamic::decode(&exports[0].result, &output).unwrap(),
+        Value::Record(alloc::vec![("x".into(), Value::U8(7))])
+    );
 }
 
 #[test]
@@ -67,17 +72,20 @@ fn file_choices_map_the_constructor_and_its_payload() {
     let rig = reovim_rig::Rig::new("fipe-choice");
     let host = rig.host();
     let ctx = host.own();
-    for (label, value, shown) in [
-        ("Empty", Value::Unit, "Empty()\n"),
-        ("Item", Value::U8(7), "Item(7)\n"),
-    ] {
+    for (label, value) in [("Empty", Value::Unit), ("Item", Value::U8(7))] {
         let choice = Value::Choice(label.into(), Box::new(value));
-        let value = Value::Record(alloc::vec![("value".into(), choice)]);
-        let input =
-            dynamic::encode(&exports[0].decl.methods[0].input, &value).unwrap();
-        let output =
-            executor.invoke(&ctx, &exports[0], &input, 1000, false).unwrap();
-        assert_eq!(output, shown.as_bytes());
+        let value =
+            Value::Record(alloc::vec![("value".into(), choice.clone())]);
+        let input = dynamic::encode(
+            &Ty::Record("Args".into(), exports[0].arguments.clone()),
+            &value,
+        )
+        .unwrap();
+        let output = executor.invoke(&ctx, &exports[0], &input, 1000).unwrap();
+        assert_eq!(
+            dynamic::decode(&exports[0].result, &output).unwrap(),
+            choice
+        );
     }
 }
 
@@ -97,7 +105,7 @@ fn only_the_final_binding_can_export_a_name() {
 fn insert_exports_the_declared_resolver_types() {
     let (_, exports) =
         load(include_str!("../../../vim/resolve/insert.fipe"), "insert");
-    let method = &exports[0].decl.methods[1];
+    let method = &exports[0].decl.methods[0];
     let expected = &reovim_client_api::resolver::decl().methods[0];
     assert_eq!(method.name, "call");
     assert_eq!(method.input, expected.input);

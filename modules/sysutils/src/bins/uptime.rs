@@ -1,9 +1,4 @@
-//! `uptime`, a Driver under `/bin`: its declaration and its run. The
-//! slots it is served through are the crate's.
-//!
-//! One run answers with an output cell holding one line: how long the
-//! Kernel has been up, which is the span `/sys/info/uptime` counts,
-//! said in days, hours, minutes and seconds.
+//! Capture the kernel uptime and render its elapsed duration.
 
 use alloc::format;
 use alloc::string::String;
@@ -14,20 +9,17 @@ use crate::{Sysutils, fact};
 
 reovim_sdk::declare! {
     api uptime ver 1 {
-        0 run(args: Args) -> Rd: READ;
         1 value(request: Request) -> Uptime: READ;
         2 show(request: Show) -> utf8(4096): READ;
     }
     record Request { surface: utf8(256), args: Input }
     record Input {}
-    record Show { surface: utf8(256), args: Uptime }
+    record Show { surface: utf8(256), presentation: bool, args: Uptime }
     record Uptime { nanos: u64 }
-    record Args {}
 }
 
 /// What a run takes, beside the api it belongs to: a record with no
 /// field, which is how a run that takes nothing is declared.
-pub use uptime::Args;
 pub(crate) use uptime::{decl, dispatch};
 
 /// The fact this run is a wording of.
@@ -50,10 +42,6 @@ impl uptime::Api for Sysutils {
         request: uptime::Show,
     ) -> Result<String, Error> {
         Ok(spelled(request.args.nanos))
-    }
-
-    fn run(&self, ctx: &dyn Calls, rd: Rd, _: Args) -> Result<Rd, Error> {
-        self.cell(ctx, rd, spelled(fact(ctx, UPTIME)?).into_bytes())
     }
 }
 

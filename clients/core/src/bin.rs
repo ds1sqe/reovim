@@ -1,16 +1,7 @@
-//! `/self/bin`'s two names, which is how this Client loads.
+//! Client-owned load and unload providers under `/self/bin`.
 //!
-//! `load` and `unload` are messages of the link and not ops, so no
-//! `Calls` can spell them. The Client may speak to the link and to its
-//! own Host, and this is the one Driver that is the Client's own: it
-//! stands under no Module, `ModuleId(0)` serving it, and no `unload`
-//! reaches it.
-//!
-//! Each name declares one `run`, with `local` the flag that says which
-//! side is meant: `load PATH` is the server's userland and `load -l
-//! PATH` this Client's. A run answers one output cell holding nothing,
-//! as every Driver under a `bin` does, so a redirect and the reads
-//! that end a run are the same code they are for `ls`.
+//! Native modules use the host's loader or link. Fipe files use the
+//! declared executor and retain the calling surface's Session.
 
 use alloc::boxed::Box;
 use alloc::rc::{Rc, Weak};
@@ -28,24 +19,18 @@ use crate::host::{Host, SELF, refused};
 reovim_sdk::declare! {
     pub use crate::bin::LoadResult;
     api load ver 1 {
-        0 run(args: Args) -> Rd: READ;
         1 value(request: Request) -> LoadResult: READ;
     }
     record Request { surface: utf8(256), args: Input }
     record Input { local: bool, path: utf8(512) }
-    record Args {
-        local: bool, path: utf8(512), cwd: Rd, surface: utf8(256)
-    }
 }
 
 reovim_sdk::declare! {
     api unload ver 1 {
-        0 run(args: Args) -> Rd: READ;
         1 value(request: Request) -> (): READ;
     }
     record Request { surface: utf8(256), args: Input }
     record Input { local: bool, name: utf8(64) }
-    record Args { local: bool, name: utf8(64) }
 }
 
 /// The one Driver, which is the Client's own: both names are served by
@@ -94,7 +79,6 @@ pub struct Bin {
     host: Weak<Host>,
     rvm: Rvm,
     hashes: [Hash; 2],
-    cells: cell::Cells,
 }
 
 /// `load` and `unload` under `/self/bin`, served by `host`.
@@ -128,29 +112,12 @@ impl Bin {
             host: Rc::downgrade(host),
             rvm,
             hashes: decls().each_ref().map(Decl::hash),
-            cells: cell::Cells::default(),
         }
     }
 
     /// The Host, while the Client it belongs to is still there.
     fn host(&self) -> Result<Rc<Host>, Error> {
         self.host.upgrade().ok_or(Error::Gone)
-    }
-
-    fn script(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        path: &str,
-        surface: String,
-    ) -> Result<Rd, Error> {
-        let result = Self::script_result(ctx, path, surface)?;
-        let mut output = result.output;
-        if result.tier != 0 {
-            output.extend(result.diagnostics.as_bytes());
-            output.extend(result.fault.as_bytes());
-        }
-        self.cells.open(ctx, DRIVER, rd, output)
     }
 
     fn script_result(
@@ -175,100 +142,59 @@ impl Bin {
         let output: Rd = reovim_sdk::decode(&output)?;
         reovim_sdk::decode(&ops::bytes(ctx, output)?)
     }
-
-    /// One run's output: a cell holding nothing, neither name printing
-    /// anything.
-    fn done(&self, ctx: &dyn Calls, rd: Rd) -> Result<Rd, Error> {
-        self.cells.open(ctx, DRIVER, rd, Vec::new())
-    }
 }
 
 impl load::Api for Bin {
     fn value(
         &self,
         ctx: &dyn Calls,
-        rd: Rd,
+        _: Rd,
         request: load::Request,
     ) -> Result<LoadResult, Error> {
-        let surface =
-            cell::resolve(ctx, crate::client::ROOT, &request.surface)?;
-        let cwd = reovim_sdk::env::get(ctx, surface, "cwd")?
-            .unwrap_or_else(|| "/".into());
-        let cwd = cell::resolve(ctx, crate::client::ROOT, &cwd)?;
-        let args = load::Args {
-            local: request.args.local,
-            path: request.args.path,
-            cwd,
-            surface: request.surface,
-        };
-        if script_path(args.local, &args.path) {
-            let target = cell::resolve(ctx, cwd, &args.path)?;
-            let path = ops::where_is(ctx, target)?;
-            return Self::script_result(ctx, &path, args.surface)
-                .map(|result| loaded_result(&result));
-        }
-        let output = <Self as load::Api>::run(self, ctx, rd, args)?;
-        ops::bytes(ctx, output)?;
-        Ok(LoadResult::Ok)
-    }
-
-    /// `load -l PATH` into this Client, `load PATH` into the server.
-    ///
-    /// A path nobody typed is `Invalid` before either side is asked: a
-    /// declaration says which fields a run has and not which it needs.
-    fn run(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        args: load::Args,
-    ) -> Result<Rd, Error> {
-        if args.path.is_empty() {
-            return Err(Error::Invalid);
-        }
-        if script_path(args.local, &args.path) {
+        if script_path(request.args.local, &request.args.path) {
+            let surface =
+                cell::resolve(ctx, crate::client::ROOT, &request.surface)?;
+            let cwd = reovim_sdk::env::get(ctx, surface, "cwd")?
+                .unwrap_or_else(|| "/".into());
+            let cwd = cell::resolve(ctx, crate::client::ROOT, &cwd)?;
             cell::resolve(ctx, crate::client::ROOT, "/self/fipe/exec")
                 .map_err(|_| Error::Unsupported)?;
-            let target = cell::resolve(ctx, args.cwd, &args.path)?;
+            let target = cell::resolve(ctx, cwd, &request.args.path)?;
             let path = ops::where_is(ctx, target)?;
-            return self.script(ctx, rd, &path, args.surface);
+            return Self::script_result(ctx, &path, request.surface)
+                .map(|result| loaded_result(&result));
         }
-        let host = self.host()?;
-        if args.local {
-            let (name, booted) = (self.rvm.0)(&args.path)?;
-            host.load(&name, booted.module, booted.drivers)?;
-        } else {
-            // The borrow of the wire lasts exactly this statement.
-            host.wire().load(&args.path).map_err(|f| refused(&f))?;
-        }
-        self.done(ctx, rd)
+        self.install(&request.args)?;
+        Ok(LoadResult::Ok)
     }
 }
 
 impl unload::Api for Bin {
     fn value(
         &self,
-        ctx: &dyn Calls,
-        rd: Rd,
+        _: &dyn Calls,
+        _: Rd,
         request: unload::Request,
     ) -> Result<(), Error> {
-        let args =
-            unload::Args { local: request.args.local, name: request.args.name };
-        let output = <Self as unload::Api>::run(self, ctx, rd, args)?;
-        ops::bytes(ctx, output)?;
+        self.remove(&request.args)
+    }
+}
+
+impl Bin {
+    fn install(&self, args: &load::Input) -> Result<(), Error> {
+        if args.path.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let host = self.host()?;
+        if args.local {
+            let (name, booted) = (self.rvm.0)(&args.path)?;
+            host.load(&name, booted.module, booted.drivers)?;
+        } else {
+            host.wire().load(&args.path).map_err(|f| refused(&f))?;
+        }
         Ok(())
     }
-
-    /// `unload -l NAME` out of this Client, `unload NAME` out of the
-    /// server. An empty name is `Invalid`, as an empty path is, and a
-    /// name the Client is nothing without is `Denied`: the Host keeps
-    /// its own devices, its own row and the Plugin holding the region
-    /// from every door, this one and the swap alike.
-    fn run(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        args: unload::Args,
-    ) -> Result<Rd, Error> {
+    fn remove(&self, args: &unload::Input) -> Result<(), Error> {
         if args.name.is_empty() {
             return Err(Error::Invalid);
         }
@@ -278,23 +204,13 @@ impl unload::Api for Bin {
         } else {
             host.wire().unload(&args.name).map_err(|f| refused(&f))?;
         }
-        self.done(ctx, rd)
+        Ok(())
     }
 }
 
 impl Driver for Bin {
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
         Reply::ok(rd.0)
-    }
-
-    fn read(
-        &self,
-        ctx: &dyn Calls,
-        h: u64,
-        at: u64,
-        len: usize,
-    ) -> Reply<Vec<u8>> {
-        self.cells.read(ctx, Rd(h), at, len).into()
     }
 
     /// The api the Host checked the rd offers says which run this is;
@@ -315,10 +231,6 @@ impl Driver for Bin {
             _ => Err(Error::Unsupported),
         };
         ran.into()
-    }
-
-    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
-        self.cells.close(ctx, Rd(h)).into()
     }
 }
 

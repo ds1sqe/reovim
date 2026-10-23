@@ -10,8 +10,9 @@ use std::rc::Rc;
 
 use reovim_client::{Calls, Clip, Error, Host, ROOT, Rd, Rights, Table, dev};
 use reovim_client_api::{BAR, Key, display, keyboard};
-use reovim_module_sysutils::bins::{capture, keys};
-use reovim_rig::bins::{ran, said};
+
+mod common;
+use common::line;
 use reovim_rig::{Rig, screen};
 use reovim_sdk::{cell, decode, encode, look, ops};
 
@@ -24,16 +25,17 @@ fn none() -> Table {
 /// A Client with `/self/dev` booted and sysutils loaded of its own, as
 /// the app's Client loads it.
 fn editor(rig: &Rig) -> Rc<Host> {
-    let host = rig.host();
+    let host = common::host(rig);
     dev::boot(&host, none(), Clip::none(), "", None, None, "").unwrap();
-    let booted = reovim_module_sysutils::boot("");
-    host.load("sysutils", booted.module, booted.drivers).unwrap();
     host
 }
 
-/// `capture [-f] TARGET`, as a shell fills the record: from the root.
-fn args(f: bool, target: &str) -> capture::Args {
-    capture::Args { f, cwd: ROOT, target: target.to_string() }
+fn capture(ctx: &dyn Calls) -> Result<String, String> {
+    let result = line(ctx, &format!("capture {DISPLAY}"));
+    if result.tier != 0 {
+        return Err(result.fault);
+    }
+    Ok(String::from_utf8(result.output).unwrap())
 }
 
 /// The rd of `path`, which must be there.
@@ -54,8 +56,7 @@ fn a_run_prints_the_rows_of_a_screen_and_the_cursor_last() {
     let rig = Rig::new("capture");
     let host = editor(&rig);
     let ctx = host.own();
-    let run = at(&ctx, "/self/bin/capture");
-    let printed = || said(&ctx, run, &args(false, DISPLAY));
+    let printed = || capture(&ctx);
 
     // One line a row, and the cursor on a line of its own.
     drew(&ctx, &screen(3, &["hi", "", "there"]));
@@ -98,8 +99,7 @@ fn a_run_of_each_kind_writes_its_own_sgr() {
     let rig = Rig::new("capture-looks");
     let host = editor(&rig);
     let ctx = host.own();
-    let run = at(&ctx, "/self/bin/capture");
-    let printed = || said(&ctx, run, &args(false, DISPLAY));
+    let printed = || capture(&ctx);
 
     // No table and no theme: `capture` asks `look::painted` for the
     // bits and nothing else, a palette 0-7, 8-15, past 15, an rgb fg
@@ -131,8 +131,7 @@ fn a_look_no_theme_names_still_writes_its_sgr() {
     let rig = Rig::new("capture-unknown-look");
     let host = editor(&rig);
     let ctx = host.own();
-    let run = at(&ctx, "/self/bin/capture");
-    let printed = || said(&ctx, run, &args(false, DISPLAY));
+    let printed = || capture(&ctx);
 
     // `italic` and `strike` name no row of the theme at all, and
     // `capture` writes their bits regardless: a reader shows what its
@@ -150,8 +149,7 @@ fn a_run_past_the_text_is_clamped_to_one_space() {
     let rig = Rig::new("capture-clamped-run");
     let host = editor(&rig);
     let ctx = host.own();
-    let run = at(&ctx, "/self/bin/capture");
-    let printed = || said(&ctx, run, &args(false, DISPLAY));
+    let printed = || capture(&ctx);
 
     // `to` one past `text`'s own length is the newline a selection
     // runs into: `painted` clamps it to one space, as the app draws
@@ -171,8 +169,7 @@ fn a_run_that_goes_backwards_prints_the_line_plain() {
     let rig = Rig::new("capture-backwards-run");
     let host = editor(&rig);
     let ctx = host.own();
-    let run = at(&ctx, "/self/bin/capture");
-    let printed = || said(&ctx, run, &args(false, DISPLAY));
+    let printed = || capture(&ctx);
 
     // A run whose `to` comes before its own `from` is another
     // Client's mistake, or worse, and not a range to slice on: the
@@ -199,9 +196,9 @@ fn bytes_that_do_not_decode_as_a_screen_are_refused() {
 
     // What a cell means is the Client's, and a reader given bytes that
     // are no `Screen` says so rather than drawing whatever it holds.
-    let run = at(&ctx, "/self/bin/capture");
-    let refused = said(&ctx, run, &args(false, DISPLAY));
-    assert_eq!(refused, Err(Error::Invalid));
+    let refused = line(&ctx, &format!("capture {DISPLAY}"));
+    assert_eq!(refused.tier, 2);
+    assert!(refused.fault.contains("Invalid"));
 }
 
 #[test]
@@ -211,8 +208,9 @@ fn a_following_run_prints_the_whole_screen_again_for_every_frame() {
     let ctx = host.own();
     drew(&ctx, &screen(1, &["one"]));
 
-    let run = at(&ctx, "/self/bin/capture");
-    let cell = ran(&ctx, run, &args(true, DISPLAY)).unwrap();
+    let result = line(&ctx, &format!("capture_follow {DISPLAY}"));
+    assert_eq!(result.tier, 0, "{result:?}");
+    let cell = result.stream;
     let h = ctx.open(cell, Rights::READ).unwrap();
     let first = ops::read(&ctx, h, 0, 64).unwrap();
     assert_eq!(first, b"one\ncursor 0 0 block\n");
@@ -235,15 +233,11 @@ fn a_run_of_keys_types_a_whole_notation_in_one_write() {
     let ctx = host.own();
     let keyboard = at(&ctx, "/self/dev/input/keyboard");
     let h = ctx.open(keyboard, Rights::READ).unwrap();
-    let run = at(&ctx, "/self/bin/keys");
-    let typing = |notation: &str| keys::Args {
-        cwd: ROOT,
-        target: "/self/dev/input/keyboard".to_string(),
-        notation: notation.to_string(),
-    };
-
     // Seven keys, and a run that says nothing answers nothing.
-    assert_eq!(said(&ctx, run, &typing("ihello<Esc>")).as_deref(), Ok(""));
+    assert_eq!(
+        line(&ctx, "keys /self/dev/input/keyboard \"ihello<Esc>\"").tier,
+        0
+    );
     let mut taken = Vec::new();
     while let Ok(bytes) = ops::read(&ctx, h, 0, 4096) {
         let press: keyboard::Press = decode(&bytes).unwrap();
@@ -254,7 +248,7 @@ fn a_run_of_keys_types_a_whole_notation_in_one_write() {
     assert_eq!(taken, typed);
 
     // A notation that names nothing is refused, and nothing is typed.
-    assert_eq!(said(&ctx, run, &typing("<Nope>")), Err(Error::Invalid));
+    assert_eq!(line(&ctx, "keys /self/dev/input/keyboard \"<Nope>\"").tier, 2);
     assert_eq!(ops::read(&ctx, h, 0, 4096), Err(Error::Busy));
     ops::shut(&ctx, &[h]);
 }

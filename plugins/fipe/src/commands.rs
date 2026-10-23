@@ -15,6 +15,7 @@ use reovim_sdk::env::{self, Level};
 use reovim_sdk::{cell, ops, walk::ROOT};
 
 const OWNERS: &[(&str, &str, &str, &str)] = &[
+    ("sdk", "", "", include_str!("../../../sdk/rust/commands.fipe")),
     ("vim", "", "/self/vim", include_str!("../../vim/commands.fipe")),
     ("client", "", "", include_str!("../../../clients/core/commands.fipe")),
     ("cli", "", "", include_str!("../../cli/commands.fipe")),
@@ -35,7 +36,7 @@ const OWNERS: &[(&str, &str, &str, &str)] = &[
 
 pub fn declarations(declarations: &mut Declarations) -> Result<(), Error> {
     declarations
-        .commands(include_str!("../../../sdk/rust/commands.fipe"))
+        .commands(include_str!("../../../sdk/rust/resources.fipe"))
         .map_err(|_| Error::Invalid)?;
     for (owner, _, _, text) in OWNERS {
         declarations.module(owner, text).map_err(|_| Error::Invalid)?;
@@ -135,22 +136,6 @@ fn documentation(namespace: &Namespace, label: &str) -> Option<String> {
     })
 }
 
-pub fn with_paths(
-    ctx: &dyn Calls,
-    surface: &str,
-    mut commands: Vec<Command>,
-) -> Vec<Command> {
-    // shortcut: PATH metadata remains until the shell cutover in 02.4.
-    let mut shell = reovim_client_sh::Shell::default();
-    shell.first(&format!("{surface}/bin"));
-    for command in reovim_client_sh::path_commands(ctx, &shell) {
-        if !commands.iter().any(|held| held.name == command.name) {
-            commands.push(command);
-        }
-    }
-    commands
-}
-
 pub fn help(commands: &[Command], name: &str) -> Result<String, Error> {
     if !name.is_empty() {
         return commands
@@ -186,12 +171,29 @@ pub fn call(
             cd(ctx, home, target)?;
             return Ok(Value::Unit);
         }
+        ("cli", "source", [Value::Text(path)]) => {
+            let cwd = env::get(ctx, home, "cwd")?.unwrap_or_else(|| "/".into());
+            let cwd = cell::resolve(ctx, ROOT, &cwd)?;
+            let path = cell::resolve(ctx, cwd, path)?;
+            let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
+            let out = ops::call(
+                ctx,
+                service,
+                reovim_client_api::exec::hash(),
+                &reovim_client_api::exec::decl().methods[1],
+                reovim_sdk::encode(&reovim_client_api::exec::File {
+                    surface: surface.into(),
+                    path: ops::where_is(ctx, path)?,
+                }),
+            )?;
+            let out = reovim_sdk::decode(&out)?;
+            ops::bytes(ctx, out)?;
+            return Ok(Value::Unit);
+        }
         ("cli", "pwd", []) => {
             env::get(ctx, home, "cwd")?.unwrap_or_else(|| "/".into())
         }
-        ("cli", "help", [Value::Text(name)]) => {
-            help(&with_paths(ctx, surface, commands.to_vec()), name)?
-        }
+        ("cli", "help", [Value::Text(name)]) => help(commands, name)?,
         ("cli.env", "where", [Value::Text(key)]) => env::trace(ctx, home, key)?,
         ("cli.env", "log", [from]) => log(ctx, crate::value::unsigned(from)?)?,
         _ => return Err(Error::Unsupported),

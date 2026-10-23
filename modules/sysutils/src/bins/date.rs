@@ -1,9 +1,4 @@
-//! `date`, a Driver under `/bin`: its declaration and its run. The
-//! slots it is served through are the crate's.
-//!
-//! One run answers with an output cell holding one line: the moment
-//! `/sys/info/time` counts, as a calendar reads it in UTC. There is no
-//! timezone, the host offering none, and no clock of the reader's own.
+//! Capture the kernel clock and render its UTC calendar date.
 
 use alloc::format;
 use alloc::string::String;
@@ -15,20 +10,17 @@ use crate::{Sysutils, fact};
 
 reovim_sdk::declare! {
     api date ver 1 {
-        0 run(args: Args) -> Rd: READ;
         1 value(request: Request) -> Date: READ;
         2 show(request: Show) -> utf8(4096): READ;
     }
     record Request { surface: utf8(256), args: Input }
     record Input {}
-    record Show { surface: utf8(256), args: Date }
+    record Show { surface: utf8(256), presentation: bool, args: Date }
     record Date { nanos: u64 }
-    record Args {}
 }
 
 /// What a run takes, beside the api it belongs to: a record with no
 /// field, which is how a run that takes nothing is declared.
-pub use date::Args;
 pub(crate) use date::{decl, dispatch};
 
 /// The fact this run is a wording of.
@@ -51,10 +43,6 @@ impl date::Api for Sysutils {
         request: date::Show,
     ) -> Result<String, Error> {
         Ok(spelled(request.args.nanos))
-    }
-
-    fn run(&self, ctx: &dyn Calls, rd: Rd, _: Args) -> Result<Rd, Error> {
-        self.cell(ctx, rd, spelled(fact(ctx, TIME)?).into_bytes())
     }
 }
 

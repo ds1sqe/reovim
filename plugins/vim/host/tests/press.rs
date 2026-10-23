@@ -25,7 +25,7 @@ use reovim_sdk::{cell, decode, ops};
 fn over(name: &str, text: &[u8]) -> (Rig, Tui, Rc<Host>, Rc<Editor>) {
     let rig = Rig::new(name);
     rig.file("note", text);
-    let host = rig.host();
+    let host = rig.utilities();
     let editor = Editor::new();
     let tui = opened(
         &host,

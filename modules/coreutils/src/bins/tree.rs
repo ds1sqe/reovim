@@ -1,11 +1,6 @@
-//! `tree`, a Driver under `/bin`: its declaration and its
-//! run. The slots it is served through are the crate's.
+//! Capture a resource tree and render its hierarchy, depth and kinds.
 //!
-//! One run answers with an output cell holding the target and what is
-//! under it, Containers first and then cells, each by name, ending
-//! with the count of what was drawn. `L` stops the walk that many
-//! levels down and 0 does not stop it; an empty target is the `cwd`
-//! the run was given, whose path the first line then says.
+//! Paths resolve from the surface; evaluation casts remain plain data.
 
 use alloc::format;
 use alloc::string::String;
@@ -21,18 +16,14 @@ use crate::format::{self, Entry};
 reovim_sdk::declare! {
     use crate::values::values::Tree;
     api tree ver 1 {
-        0 run(args: Args) -> Rd: READ;
         1 value(request: Request) -> Tree: READ;
         2 show(request: Show) -> utf8(1_048_576): READ;
     }
     record Request { surface: utf8(256), args: Input }
     record Input { target: utf8(256), L: u64 }
-    record Show { surface: utf8(256), args: Tree }
-    record Args { L: u64, cwd: Rd, color: bool, target: utf8(256) }
+    record Show { surface: utf8(256), presentation: bool, args: Tree }
 }
 
-/// What a run takes, beside the api it belongs to.
-pub use tree::Args;
 pub(crate) use tree::{decl, dispatch};
 
 impl tree::Api for Coreutils {
@@ -43,15 +34,8 @@ impl tree::Api for Coreutils {
         request: tree::Request,
     ) -> Result<crate::values::values::Tree, Error> {
         let surface = crate::values::surface(ctx, &request.surface)?;
-        snapshot(
-            ctx,
-            &Args {
-                L: request.args.L,
-                cwd: crate::values::cwd(ctx, surface)?,
-                color: false,
-                target: request.args.target,
-            },
-        )
+        let cwd = crate::values::cwd(ctx, surface)?;
+        snapshot(ctx, cwd, &request.args)
     }
 
     fn show(
@@ -61,25 +45,19 @@ impl tree::Api for Coreutils {
         request: tree::Show,
     ) -> Result<String, Error> {
         let surface = crate::values::surface(ctx, &request.surface)?;
-        shown(&request.args, crate::values::color(ctx, surface)?)
+        shown(
+            &request.args,
+            request.presentation && crate::values::color(ctx, surface)?,
+        )
     }
-
-    fn run(&self, ctx: &dyn Calls, rd: Rd, args: Args) -> Result<Rd, Error> {
-        let text = text(ctx, &args)?;
-        self.cell(ctx, rd, text.into_bytes())
-    }
-}
-
-/// The target on its own line, what is under it, and the counts.
-fn text(ctx: &dyn Calls, args: &Args) -> Result<String, Error> {
-    shown(&snapshot(ctx, args)?, args.color)
 }
 
 fn snapshot(
     ctx: &dyn Calls,
-    args: &Args,
+    cwd: Rd,
+    args: &tree::Input,
 ) -> Result<crate::values::values::Tree, Error> {
-    let rd = cell::resolve(ctx, args.cwd, &args.target)?;
+    let rd = cell::resolve(ctx, cwd, &args.target)?;
     let info = ops::info(ctx, rd)?;
     let head = if args.target.is_empty() {
         ops::where_is(ctx, rd)?

@@ -56,7 +56,7 @@ fn work(test: &str) -> Rig {
 
 /// The tui over `rig` with `table`, opened over the name `file`.
 fn editor(rig: &Rig, table: Table, file: Option<&str>) -> Tui {
-    opened(&rig.scripted(), table, Clip::none(), "", file, None).unwrap()
+    opened(&rig.utilities(), table, Clip::none(), "", file, None).unwrap()
 }
 
 /// The region on `work/a` in the stub, then the key that hands it to
@@ -146,8 +146,11 @@ fn a_line_that_does_not_run_prints_the_miss_the_shell_prints() {
     let mut tui = buffer(&rig, &seen);
     line(&mut tui, "ls /x");
     let at = prompt("work");
-    let said = "ls /x: invalid";
-    assert_eq!(frame(&mut tui).lines, [format!("{at}ls /x"), said.into(), at]);
+    let shown = frame(&mut tui).lines;
+    assert_eq!(shown.first(), Some(&format!("{at}ls /x")));
+    assert!(shown[1].starts_with("/self/cli ["), "{shown:?}");
+    assert!(shown[1].contains("coreutils.ls: Invalid"));
+    assert_eq!(shown.last(), Some(&at));
 }
 
 #[test]
@@ -157,24 +160,16 @@ fn a_following_line_goes_on_printing_with_no_key_pressed() {
     let mut tui = buffer(&rig, &seen);
     // `-f` follows, and the run comes back open: the buffer keeps it
     // and every frame asks it for what its Driver has since.
-    assert_eq!(line(&mut tui, "cat -f a"), Step::Changed);
+    assert_eq!(line(&mut tui, "follow a"), Step::Changed);
     let at = prompt("work");
-    let shown = [format!("{at}cat -f a"), "first".into(), at.clone()];
+    let shown = [format!("{at}follow a"), "first".into(), at.clone()];
     assert_eq!(frame(&mut tui).lines, shown, "what the cell held");
     let mut other = rig.client();
-    let cat = other.resolve("/bin/cat").unwrap();
-    assert_eq!(other.children(cat).unwrap().len(), 1, "the cell it follows");
 
     let a = other.resolve("/module/fs/root/work/a").unwrap();
     other.write_all(a, b"first\nsecond\n".to_vec()).unwrap();
     assert_eq!(tui.tick(), Ok(Step::Changed), "no key was pressed");
-    let shown = [
-        format!("{at}cat -f a"),
-        "first".into(),
-        "first".into(),
-        "second".into(),
-        at,
-    ];
+    let shown = [format!("{at}follow a"), "first".into(), "second".into(), at];
     assert_eq!(frame(&mut tui).lines, shown, "what the target holds now");
 }
 
@@ -186,9 +181,9 @@ fn an_escape_a_batch_ends_inside_waits_for_the_batch_after_it() {
     rig.file("work/esc", b"one\x1b");
     let seen = Seen::default();
     let mut tui = buffer(&rig, &seen);
-    assert_eq!(line(&mut tui, "cat -f esc"), Step::Changed);
+    assert_eq!(line(&mut tui, "follow esc"), Step::Changed);
     let at = prompt("work");
-    let shown = [format!("{at}cat -f esc"), "one".into(), at];
+    let shown = [format!("{at}follow esc"), "one".into(), at];
     assert_eq!(frame(&mut tui).lines, shown, "no half of an escape is text");
 
     // The batch after it begins with what was held back, so the escape
@@ -198,8 +193,8 @@ fn an_escape_a_batch_ends_inside_waits_for_the_batch_after_it() {
     other.write_all(esc, b"one\x1b[32mtwo\x1b[0m\n".to_vec()).unwrap();
     assert_eq!(tui.tick(), Ok(Step::Changed), "no key was pressed");
     let frame = frame(&mut tui);
-    assert_eq!(frame.lines[2], "onetwo", "the escapes are out of the text");
-    let run = display::Run { from: 3, to: 6, style: sgr::look(GREEN) };
+    assert_eq!(frame.lines[2], "two", "the escapes are out of the text");
+    let run = display::Run { from: 0, to: 3, style: sgr::look(GREEN) };
     assert_eq!(frame.runs[2], [run], "where the run stood");
 }
 
@@ -222,8 +217,8 @@ fn a_listing_leaves_no_escape_in_the_text_and_a_span_per_name() {
     // of its own on the one row.
     line(&mut tui, "ls /");
     let root = frame(&mut tui);
-    assert_eq!(root.lines[3], "bin  module  session  sys  var");
-    let names = ["bin", "module", "session", "sys", "var"];
+    assert_eq!(root.lines[3], "bin  module  self  session  sys  var");
+    let names = ["bin", "module", "self", "session", "sys", "var"];
     let mut runs = vec![run];
     let mut from = 0u64;
     for name in names {
@@ -265,33 +260,35 @@ fn tab_lists_several_under_the_line() {
     // oldest rows out of the twenty-three-row region.
     pressed(&mut tui, &[Key::Tab]);
     let all = [
+        "resource",
         "load",
         "unload",
-        "stat",
-        "ls",
-        "tree",
-        "cat",
-        "grep",
-        "log",
-        "dmesg",
-        "call",
-        "watch",
-        "date",
-        "uptime",
-        "capture",
-        "keys",
         "cd",
         "pwd",
         "help",
+        "source",
         "env.where",
         "env.log",
         "put",
         "append",
+        "ls",
+        "cat",
+        "grep",
+        "stat",
+        "tree",
+        "pour",
+        "date",
+        "uptime",
+        "log",
+        "dmesg",
+        "capture",
+        "keys",
         "follow",
+        "watch",
         "dmesg_follow",
         "capture_follow",
     ];
-    let mut shown = vec![at.clone(), "source".into()];
+    let mut shown = vec![at.clone()];
     shown.extend(all.iter().map(|name| String::from(*name)));
     shown.push(at.clone());
     let lines = frame(&mut tui).lines;
@@ -302,7 +299,7 @@ fn tab_lists_several_under_the_line() {
     // their common prefix, `c` itself again. Six more rows scroll the
     // transcript, so only the tail is compared.
     pressed(&mut tui, &[Key::Char('c'), Key::Tab]);
-    let cs = ["cat", "call", "capture", "cd", "capture_follow"];
+    let cs = ["cd", "cat", "capture", "capture_follow"];
     let mut tail = vec![format!("{at}c")];
     tail.extend(cs.iter().map(|name| String::from(*name)));
     tail.push(format!("{at}c"));
@@ -367,7 +364,7 @@ fn a_region_over_a_cell_leaves_the_line_at_the_root() {
     let mut tui = editor(&rig, table, Some("work/a"));
     assert_eq!(frame(&mut tui).lines, ["/ > "]);
     line(&mut tui, "ls");
-    let shown = ["/ > ls", "bin  module  session  sys  var", "/ > "];
+    let shown = ["/ > ls", "bin  module  self  session  sys  var", "/ > "];
     assert_eq!(frame(&mut tui).lines, shown, "the tree's own root");
 }
 
@@ -399,7 +396,7 @@ fn source_calls_a_declared_api_and_prints_each_value() {
         .as_bytes(),
     );
     let mut tui = buffer(&rig, &Seen::default());
-    line(&mut tui, "source new.fipe");
+    line(&mut tui, "source \"new.fipe\"");
     let shown = frame(&mut tui).lines.join("\n");
     assert!(shown.contains("finished"), "{shown}");
     assert!(!shown.contains("invalid"), "{shown}");
@@ -418,7 +415,7 @@ fn a_fipe_type_error_runs_nothing() {
         )
         .as_bytes(),
     );
-    let host = rig.scripted();
+    let host = rig.utilities();
     let mut tui = opened(
         &host,
         table(&Seen::default()),
@@ -429,7 +426,7 @@ fn a_fipe_type_error_runs_nothing() {
     )
     .unwrap();
     tui.key(Key::Char('x')).unwrap();
-    line(&mut tui, "source bad.fipe");
+    line(&mut tui, "source \"bad.fipe\"");
     let shown = frame(&mut tui).lines.join("\n");
     assert!(shown.contains("bad.fipe:3:"), "{shown}");
     let ctx = host.own();
@@ -455,13 +452,13 @@ fn a_loaded_public_function_is_a_shell_command() {
         .as_bytes(),
     );
     let mut tui = buffer(&rig, &Seen::default());
-    line(&mut tui, "load -l hello.fipe");
-    line(&mut tui, "help greet");
-    line(&mut tui, "greet --name reovim");
-    line(&mut tui, "greet positional");
-    line(&mut tui, "pick left right");
+    line(&mut tui, "load -l \"hello.fipe\"");
+    line(&mut tui, "help \"hello.greet\"");
+    line(&mut tui, "hello.greet -name reovim");
+    line(&mut tui, "hello.greet positional");
+    line(&mut tui, "hello.pick left right");
     let shown = frame(&mut tui).lines.join("\n");
-    assert!(shown.contains("greet [name]"), "{shown}");
+    assert!(shown.contains("hello.greet [name]"), "{shown}");
     assert!(shown.lines().any(|s| s == "reovim"), "{shown}");
     assert!(shown.lines().any(|s| s == "positional"), "{shown}");
     assert!(shown.lines().any(|s| s == "right"), "{shown}");
@@ -472,7 +469,7 @@ fn load_refuses_a_polymorphic_public_function() {
     let rig = work("fipe-unlabeled");
     rig.file("work/unlabeled.fipe", b"pub greet = name => name\n");
     let mut tui = buffer(&rig, &Seen::default());
-    line(&mut tui, "load -l unlabeled.fipe");
+    line(&mut tui, "load -l \"unlabeled.fipe\"");
     let shown = frame(&mut tui).lines.join("\n");
     assert!(shown.contains("unmappable"), "{shown}");
 }
@@ -491,7 +488,7 @@ fn a_fipe_budget_fault_is_logged_and_the_next_line_runs() {
         .as_bytes(),
     );
     let mut tui = buffer(&rig, &Seen::default());
-    line(&mut tui, "source loop.fipe");
+    line(&mut tui, "source \"loop.fipe\"");
     line(&mut tui, "pwd");
     let shown = frame(&mut tui).lines.join("\n");
     assert!(shown.contains("budget is exhausted"), "{shown}");
@@ -516,8 +513,8 @@ fn a_defaulted_parameter_is_exposed_by_its_definition_name() {
         b"pub depth: I64 -> I64 = (depth = 1) => depth\n",
     );
     let mut tui = buffer(&rig, &Seen::default());
-    line(&mut tui, "load -l defaults.fipe");
-    line(&mut tui, "depth --depth 7");
+    line(&mut tui, "load -l \"defaults.fipe\"");
+    line(&mut tui, "defaults.depth -depth 7");
     let shown = frame(&mut tui).lines.join("\n");
     assert!(shown.lines().any(|s| s == "7"), "{shown}");
 }
@@ -528,9 +525,9 @@ fn an_exported_fault_is_printed_and_budget_is_read_for_each_run() {
     rig.file("work/spin.fipe", b"pub spin: I64 -> I64 = n => spin (n + 1)\n");
     rig.file("work/budget", b"1000");
     let mut tui = buffer(&rig, &Seen::default());
-    line(&mut tui, "load -l spin.fipe");
-    line(&mut tui, "cat budget > /self/fipe/budget");
-    line(&mut tui, "spin -n 0");
+    line(&mut tui, "load -l \"spin.fipe\"");
+    line(&mut tui, "cat budget | put /self/fipe/budget");
+    line(&mut tui, "spin.spin -n 0");
     line(&mut tui, "pwd");
     let shown = frame(&mut tui).lines.join("\n");
     assert!(shown.contains("budget is exhausted"), "{shown}");
@@ -538,13 +535,11 @@ fn an_exported_fault_is_printed_and_budget_is_read_for_each_run() {
 }
 
 #[test]
-fn streamed_source_is_refused_without_leaving_its_resource_open() {
+fn streamed_source_is_followed_and_cancellation_releases_its_resource() {
     let rig = work("source-stream-close");
     rig.file("work/tail", b"initial");
     rig.file("work/stream.fipe", b"follow /module/fs/root/work/tail");
-    let host = rig.scripted();
-    let utilities = reovim_module_sysutils::boot("");
-    host.load("sysutils", utilities.module, utilities.drivers).unwrap();
+    let host = rig.utilities();
     let mut tui = opened(
         &host,
         table(&Seen::default()),
@@ -555,9 +550,11 @@ fn streamed_source_is_refused_without_leaving_its_resource_open() {
     )
     .unwrap();
     assert_eq!(tui.key(Key::Char('x')), Ok(Step::Changed));
-    line(&mut tui, "source stream.fipe");
+    line(&mut tui, "source \"stream.fipe\"");
     let shown = frame(&mut tui).lines.join("\n");
-    assert!(shown.contains("unsupported"), "{shown}");
+    assert!(shown.lines().any(|line| line == "initial"), "{shown}");
+    pressed(&mut tui, &[Key::Ctrl('c')]);
+    tui.tick().unwrap();
     let ctx = host.own();
     let follow = reovim_sdk::cell::resolve(
         &ctx,

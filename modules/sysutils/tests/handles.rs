@@ -13,9 +13,10 @@ use reovim_kernel_interface::{
     Rd, Reply, Rights, Token,
 };
 use reovim_module_sysutils::Sysutils;
-use reovim_module_sysutils::bins::dmesg::dmesg::Api as Dmesg;
+use reovim_module_sysutils::bins::dmesg_follow::dmesg_follow;
+use reovim_module_sysutils::bins::dmesg_follow::dmesg_follow::Api as Dmesg;
+use reovim_module_sysutils::bins::watch::watch;
 use reovim_module_sysutils::bins::watch::watch::Api as Watch;
-use reovim_module_sysutils::bins::{dmesg, watch};
 use reovim_sdk::walk::ROOT;
 
 /// A tree that answers the ops a run makes of it: every `Lookup` is
@@ -71,6 +72,11 @@ impl Calls for Tree {
 
     fn submit(&self, op: Op) -> Reply<Out> {
         match op {
+            Op::Lookup { name, .. }
+                if matches!(name.as_str(), "self" | "env") =>
+            {
+                Reply::err(Error::Unsupported)
+            }
             Op::Lookup { rd, .. } => Reply::ok(Out::Rd(Rd(rd.0 + 1))),
             Op::Info { rd } => Reply::ok(Out::Info(named(rd))),
             Op::Watch { .. } => Reply::ok(Out::Unit),
@@ -98,27 +104,28 @@ fn named(rd: Rd) -> Info {
 
 /// A `dmesg` run with nothing asked for but the tail, which is the run
 /// that keeps its handle on the log.
-const fn tailing() -> dmesg::Args {
-    dmesg::Args {
-        t: false,
-        T: false,
-        H: false,
-        d: false,
-        r: false,
-        x: false,
-        k: false,
-        w: true,
-        W: false,
-        f: String::new(),
-        l: String::new(),
-        color: false,
+fn tailing() -> dmesg_follow::Request {
+    dmesg_follow::Request {
+        surface: "/".into(),
+        args: dmesg_follow::Input {
+            t: false,
+            T: false,
+            H: false,
+            d: false,
+            r: false,
+            x: false,
+            k: false,
+            W: false,
+            f: String::new(),
+            l: String::new(),
+        },
     }
 }
 
 #[test]
 fn a_dmesg_that_cannot_read_the_log_hands_its_handle_back() {
     let tree = Tree::default();
-    let run = Dmesg::run(&Sysutils::default(), &tree, ROOT, tailing());
+    let run = Dmesg::value(&Sysutils::default(), &tree, ROOT, tailing());
 
     assert_eq!(run, Err(Error::Denied));
     assert_eq!(tree.closed(), [Handle(1)], "the handle on the log");
@@ -127,9 +134,11 @@ fn a_dmesg_that_cannot_read_the_log_hands_its_handle_back() {
 #[test]
 fn a_watch_that_cannot_read_the_ring_hands_its_watch_back() {
     let tree = Tree::default();
-    let args =
-        watch::Args { cwd: ROOT, color: false, target: String::from("note") };
-    let run = Watch::run(&Sysutils::default(), &tree, ROOT, args);
+    let args = watch::Request {
+        surface: "/".into(),
+        args: watch::Input { target: "note".into() },
+    };
+    let run = Watch::value(&Sysutils::default(), &tree, ROOT, args);
 
     assert_eq!(run, Err(Error::Denied));
     assert_eq!(tree.closed(), [Handle(1)], "the handle that watched");

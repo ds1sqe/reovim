@@ -153,7 +153,7 @@ fn over(
     let rig = Rig::new(name);
     rig.file("note", text);
     rig.file("other", b"three\nfour\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let editor = Editor::new();
     let table = one(Rc::clone(&editor));
     let tui = opened(&host, table, clip, "", Some("note"), None).unwrap();

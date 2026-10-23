@@ -73,7 +73,7 @@ fn ok(value: Value) -> Value {
 #[test]
 fn declarations_expose_arguments_without_the_ex_environment() {
     for (name, declaration) in declared() {
-        let method = &declaration.methods[1];
+        let method = &declaration.methods[0];
         assert_eq!(method.number, 1, "{name}");
         assert_eq!(method.name, "value", "{name}");
         declaration.check().unwrap();

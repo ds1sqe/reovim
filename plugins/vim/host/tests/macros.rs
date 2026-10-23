@@ -14,7 +14,7 @@ use reovim_sdk::{cell, decode, ops};
 fn recording_and_append_are_visible_without_changing_unnamed() {
     let rig = Rig::new("macro-recording");
     rig.file("file", b"abcdef\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui =
         opened(&host, one(Editor::new()), Clip::none(), "", Some("file"), None)
             .unwrap();
@@ -33,7 +33,7 @@ fn recording_and_append_are_visible_without_changing_unnamed() {
 fn replay_never_writes_keyboard_events() {
     let rig = Rig::new("macro-stream");
     rig.file("file", b"abcdef\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui =
         opened(&host, one(Editor::new()), Clip::none(), "", Some("file"), None)
             .unwrap();
@@ -57,7 +57,7 @@ fn a_recursive_run_stops_and_the_next_typed_key_works() {
     let rig = Rig::new("macro-budget");
     rig.file("file", b"lh@a\nabcdef\n");
     let mut tui = opened(
-        &rig.host(),
+        &rig.utilities(),
         one(Editor::new()),
         Clip::none(),
         "",
@@ -76,7 +76,7 @@ fn nested_replay_writes_changed_bytes_to_disk() {
     let rig = Rig::new("macro-nested-save");
     rig.file("file", b":w\n@c\n@b\nold\n");
     let mut tui = opened(
-        &rig.host(),
+        &rig.utilities(),
         one(Editor::new()),
         Clip::none(),
         "",
@@ -93,7 +93,7 @@ fn first_edit_after_motion_and_dot_belongs_to_the_run() {
     let rig = Rig::new("macro-undo-dot");
     rig.file("file", b"jx.\nabcdef\nghijkl\n");
     let mut tui = opened(
-        &rig.host(),
+        &rig.utilities(),
         one(Editor::new()),
         Clip::none(),
         "",
@@ -114,7 +114,7 @@ fn ex_driver_edits_keep_the_macro_revision() {
     let rig = Rig::new("macro-ex-undo");
     rig.file("file", b":s/a/x/\n:s/b/y/\naabb\n");
     let mut tui = opened(
-        &rig.host(),
+        &rig.utilities(),
         one(Editor::new()),
         Clip::none(),
         "",
@@ -134,7 +134,7 @@ fn clipboard_completion_keeps_the_macro_revision() {
     rig.file("file", b"x\"+px\nabcdef\n");
     rig.clip(b"Q");
     let mut tui = opened(
-        &rig.host(),
+        &rig.utilities(),
         one(Editor::new()),
         rig.clipping(),
         "",
@@ -154,7 +154,7 @@ fn a_run_crosses_a_buffer_and_starts_its_own_undo_step() {
     rig.file("file", b"x:e! other\nx\n");
     rig.file("other", b"abc\n");
     let mut tui = opened(
-        &rig.host(),
+        &rig.utilities(),
         one(Editor::new()),
         Clip::none(),
         "",
@@ -179,7 +179,7 @@ fn switching_at_the_budget_keeps_the_diagnostic_and_drops_the_tail() {
     rig.file("file", format!("{macro_text}\n").as_bytes());
     rig.file("other", b"abc\n");
     let mut tui = opened(
-        &rig.host(),
+        &rig.utilities(),
         one(Editor::new()),
         Clip::none(),
         "",
@@ -199,7 +199,7 @@ fn switching_at_the_budget_keeps_the_diagnostic_and_drops_the_tail() {
 fn a_bell_drops_replay_but_preserves_typed_keys_in_one_frame() {
     let rig = Rig::new("macro-typed-bell");
     rig.file("file", b"hx\nabcdef\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui =
         opened(&host, one(Editor::new()), Clip::none(), "", Some("file"), None)
             .unwrap();
@@ -218,13 +218,13 @@ fn a_bell_drops_replay_but_preserves_typed_keys_in_one_frame() {
 fn stale_draft_stops_the_remaining_macro_edits() {
     let rig = Rig::new("macro-stale");
     rig.file("file", b"abcdef\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let mut first =
         opened(&host, one(Editor::new()), Clip::none(), "", Some("file"), None)
             .unwrap();
     typed(&mut first, "qaxq");
     let mut second = opened(
-        &rig.host(),
+        &rig.utilities(),
         one(Editor::new()),
         Clip::none(),
         "",
@@ -261,7 +261,7 @@ fn stale_draft_stops_the_remaining_macro_edits() {
 fn stale_replay_reaches_its_first_edit_then_drops_its_tail() {
     let rig = Rig::new("macro-stale-motion");
     rig.file("file", b"abcdef\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let editor = Editor::new();
     let mut first = opened(
         &host,
@@ -274,7 +274,7 @@ fn stale_replay_reaches_its_first_edit_then_drops_its_tail() {
     .unwrap();
     typed(&mut first, "qalxq");
     let mut second = opened(
-        &rig.host(),
+        &rig.utilities(),
         one(Editor::new()),
         Clip::none(),
         "",
@@ -320,7 +320,7 @@ fn a_dot_inside_a_run_ends_where_its_keys_end() {
     rig.file("file", b".\nabc\nabc\n");
     let vim = Editor::new();
     let mut tui = opened(
-        &rig.host(),
+        &rig.utilities(),
         one(vim.clone()),
         Clip::none(),
         "",

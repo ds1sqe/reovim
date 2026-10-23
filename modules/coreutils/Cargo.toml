@@ -14,6 +14,7 @@ reovim-pattern = { path = "../../lib/pattern" }
 reovim-sdk = { path = "../../sdk/rust" }
 
 [dev-dependencies]
+reovim-client-api = { path = "../../clients/core/api" }
 reovim-client = { path = "../../clients/core" }
 reovim-rig = { path = "../../clients/rig" }
 

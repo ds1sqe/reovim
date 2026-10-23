@@ -32,7 +32,7 @@ fn table() -> Table {
 fn over(test: &str) -> (Rig, Tui, Rc<Host>) {
     let rig = Rig::new(test);
     rig.file("note", b"one\ntwo\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let tui =
         opened(&host, table(), Clip::none(), "", Some("note"), None).unwrap();
     (rig, tui, host)
@@ -145,8 +145,6 @@ fn a_cell_read_from_inside_vims_own_frame_finds_the_state_free() {
     let (rig, mut tui, host) = over("cells-reentry");
     // The Client's own coreutils, as the app loads it: the server's
     // `cat` would be handed a local rd, which is milestone 5's.
-    let booted = reovim_module_coreutils::boot("");
-    host.load("coreutils", booted.module, booted.drivers).unwrap();
 
     // The line runs inside the frame that took the key, and reads the
     // state that frame is running over: no borrow of it is held there,

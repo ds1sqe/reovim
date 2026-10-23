@@ -22,7 +22,6 @@ use reovim_host::clock;
 use reovim_kernel_interface::{
     Booted, Calls, Driver, Error, Handle, Kind, Module, Rd, Reply, Rights,
 };
-use reovim_rig::bins::said;
 use reovim_rig::{Rig, screen, shown};
 use reovim_sdk::{cell, decode, encode, ops};
 
@@ -857,8 +856,12 @@ fn the_names_the_client_is_nothing_without_are_not_unloaded() {
     let ctx: &dyn Calls = &own;
     let unload = cell::resolve(ctx, SELF, "bin/unload").unwrap();
     let taking = |name: &str| {
-        let args = bin::unload::Args { local: true, name: String::from(name) };
-        said(ctx, unload, &args)
+        let args = bin::unload::Request {
+            surface: "/".into(),
+            args: bin::unload::Input { local: true, name: name.into() },
+        };
+        ops::call_by_name(ctx, unload, "value", encode(&args))
+            .and_then(|bytes| reovim_sdk::decode::<()>(&bytes))
     };
 
     // The devices the Client speaks through, the row the Host serves
@@ -877,7 +880,7 @@ fn the_names_the_client_is_nothing_without_are_not_unloaded() {
     // What this Client loaded of its own userland still goes.
     let coreutils = reovim_module_coreutils::boot("");
     it.host.load("coreutils", coreutils.module, coreutils.drivers).unwrap();
-    assert_eq!(taking("coreutils").as_deref(), Ok(""));
+    assert_eq!(taking("coreutils"), Ok(()));
     assert_eq!(it.names(SELF), ["bin", "dev", "env", "stub"]);
 }
 

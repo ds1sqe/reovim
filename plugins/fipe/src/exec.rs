@@ -34,12 +34,16 @@ pub struct Executor {
     pub loaded: Vec<reovim_client_api::exec::Command>,
     pub scope: crate::scope::Scope,
     apis: Vec<Api>,
+    cells: alloc::rc::Rc<cell::Cells>,
     machine: Machine,
     run: Cell<u32>,
 }
 
 impl Executor {
-    pub fn new(surface: &str) -> Result<Self, Error> {
+    pub fn new(
+        surface: &str,
+        cells: alloc::rc::Rc<cell::Cells>,
+    ) -> Result<Self, Error> {
         let apis = apis();
         let mut declarations = Declarations::new();
         crate::commands::declarations(&mut declarations)?;
@@ -59,6 +63,7 @@ impl Executor {
             loaded: Vec::new(),
             scope: crate::scope::Scope::default(),
             apis,
+            cells,
             machine: Machine::new(None),
             run: Cell::new(0),
         })
@@ -200,10 +205,9 @@ impl Executor {
         export: &crate::export::Export,
         bytes: &[u8],
         budget: u64,
-        typed: bool,
     ) -> Result<Vec<u8>, Error> {
         let program = &export.program;
-        let input = &export.decl.methods[0].input;
+        let input = &Ty::Record("Args".into(), export.arguments.clone());
         let Wire::Record(values) = dynamic::decode(input, bytes)? else {
             return Err(Error::Invalid);
         };
@@ -237,10 +241,9 @@ impl Executor {
             Err(fault) => {
                 let message =
                     fault_line(&export.path, &fault, &program.tables.borrow());
-                let output = format!("{message}\n").into_bytes();
                 let log = cell::resolve(ctx, ROOT, "/sys/log")?;
                 ops::put(ctx, log, format!("fipe: {message}").into_bytes())?;
-                return (!typed).then_some(output).ok_or(Error::Invalid);
+                return Err(Error::Invalid);
             }
         };
         let tables = program.tables.borrow();
@@ -248,7 +251,7 @@ impl Executor {
             Mapping { tables: &tables, home: "", resources: &mut resources };
         let value = mapping.to_wire(&export.result, &value)?;
         let bytes = dynamic::encode(&export.result, &value)?;
-        if typed { Ok(bytes) } else { dynamic::show(&export.result, &bytes) }
+        Ok(bytes)
     }
 
     fn next_run(&self) -> Result<u32, Error> {
@@ -310,6 +313,47 @@ impl Executor {
         )
     }
 
+    fn resource(
+        &self,
+        args: &[Value],
+        resources: &mut Resources<'_>,
+    ) -> Result<Value, CallError> {
+        let [Value::Text(path)] = args else {
+            return Err(Error::Invalid.into());
+        };
+        let cwd = crate::write::from(resources.ctx, &self.surface, path)?;
+        let rd = cell::resolve(resources.ctx, cwd, path)?;
+        resources.open(rd).map_err(Into::into)
+    }
+
+    fn pour(
+        &self,
+        args: &[Value],
+        resources: &mut Resources<'_>,
+    ) -> Result<Value, CallError> {
+        let [Value::Text(path), source] = args else {
+            return Err(Error::Invalid.into());
+        };
+        let source_rd = resources.rd(source)?;
+        let rd = crate::write::pour(
+            resources.ctx,
+            &self.surface,
+            path,
+            source_rd,
+            &self.cells,
+        )?;
+        if let Err(error) = resources.transfer(source) {
+            let _ = self.cells.close(resources.ctx, rd);
+            return Err(error);
+        }
+        resources
+            .stream(rd)
+            .inspect_err(|_| {
+                let _ = self.cells.close(resources.ctx, rd);
+            })
+            .map_err(Into::into)
+    }
+
     fn call(
         &self,
         tables: &Tables,
@@ -318,6 +362,12 @@ impl Executor {
         args: &[Value],
         resources: &mut Resources<'_>,
     ) -> Result<Value, CallError> {
+        if namespace == "sdk" && name == "resource" {
+            return self.resource(args, resources);
+        }
+        if namespace == "coreutils" && name == "pour" {
+            return self.pour(args, resources);
+        }
         if namespace == "coreutils" && matches!(name, "put" | "append") {
             return crate::write::write(
                 resources.ctx,
@@ -349,7 +399,7 @@ impl Executor {
                 tables,
                 &self.surface,
                 namespace,
-                name,
+                Some(name),
                 args,
                 resources,
             );

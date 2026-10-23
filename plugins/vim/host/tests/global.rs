@@ -38,7 +38,7 @@ fn revision(tui: &mut Tui) -> u64 {
 fn the_three_names_resolve_and_s_stays_substitute() {
     let rig = Rig::new("global-names");
     rig.file("note", b"a\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui = editor(&host, &Editor::new());
     // The listing is the 26 full names, in `declared`'s own order,
     // and every abbreviation nvim takes for one of them beside them —
@@ -51,10 +51,22 @@ fn the_three_names_resolve_and_s_stays_substitute() {
         at += names[at..].iter().position(|n| n.as_str() == *name).unwrap() + 1;
     }
     assert_eq!(names.len(), 106, "26 full names and every abbreviation");
-    typed(&mut tui, ":help global<CR>");
-    assert_eq!(said(&mut tui), "global [-b] [--address ADDRESS] [spec]");
-    typed(&mut tui, ":help delete<CR>");
-    assert_eq!(said(&mut tui), "delete [--address ADDRESS] [register]");
+    typed(&mut tui, ":help \"global\"<CR>");
+    assert_eq!(
+        said(&mut tui),
+        concat!(
+            "global [spec]                   ",
+            "Run a command on matching lines."
+        )
+    );
+    typed(&mut tui, ":help \"delete\"<CR>");
+    assert_eq!(
+        said(&mut tui),
+        concat!(
+            "delete [register]               ",
+            "Delete the current line or selected range into a register."
+        )
+    );
     typed(&mut tui, ":s/a/b/<CR>");
     assert_eq!(lines(&mut tui), ["b"]);
 }
@@ -63,7 +75,7 @@ fn the_three_names_resolve_and_s_stays_substitute() {
 fn a_global_is_one_revision_and_one_undo() {
     let rig = Rig::new("global-undo");
     rig.file("note", b"a\na\na\n");
-    let mut tui = editor(&rig.host(), &Editor::new());
+    let mut tui = editor(&rig.utilities(), &Editor::new());
     let before = revision(&mut tui);
     typed(&mut tui, ":g/a/s//b/<CR>");
     assert_eq!(lines(&mut tui), ["b", "b", "b"]);
@@ -80,7 +92,7 @@ fn a_spent_pattern_leaves_the_text_and_the_history() {
     let text = format!("{}\nc\n", "a".repeat(30));
     rig.file("note", text.as_bytes());
     let vim = Editor::new();
-    let mut tui = editor(&rig.host(), &vim);
+    let mut tui = editor(&rig.utilities(), &vim);
     let before = revision(&mut tui);
     typed(&mut tui, r":g/\(a*\)*b/d<CR>");
     assert!(said(&mut tui).starts_with("E363:"));
@@ -92,7 +104,7 @@ fn a_spent_pattern_leaves_the_text_and_the_history() {
 fn a_global_inside_a_global_is_e147_and_changes_nothing() {
     let rig = Rig::new("global-recursive");
     rig.file("note", b"a\na\n");
-    let mut tui = editor(&rig.host(), &Editor::new());
+    let mut tui = editor(&rig.utilities(), &Editor::new());
     typed(&mut tui, ":g/a/g/a/d<CR>");
     assert_eq!(said(&mut tui), "E147: Cannot do :global recursive");
     assert_eq!(lines(&mut tui), ["a", "a"]);
@@ -105,7 +117,7 @@ fn a_line_that_fails_ends_the_run() {
     let rig = Rig::new("global-line-fails");
     rig.file("note", b"b\na\na\n");
     let vim = Editor::new();
-    let mut tui = editor(&rig.host(), &vim);
+    let mut tui = editor(&rig.utilities(), &vim);
     typed(&mut tui, ":g/a/foo<CR>");
     assert_eq!(said(&mut tui), "E492: Not an editor command: foo");
     assert_eq!(vim.position(), (1, 0));
@@ -121,7 +133,7 @@ fn a_line_that_leaves_ends_the_run() {
     let rig = Rig::new("global-line-leaves");
     rig.file("note", b"a\nb\na\n");
     let vim = Editor::new();
-    let mut tui = editor(&rig.host(), &vim);
+    let mut tui = editor(&rig.utilities(), &vim);
     typed(&mut tui, "G");
     assert_eq!(vim.position(), (2, 0));
     typed(&mut tui, ":g/a/cli<CR>");
@@ -132,7 +144,7 @@ fn a_line_that_leaves_ends_the_run() {
 fn a_global_in_a_macro_joins_its_run() {
     let rig = Rig::new("global-macro");
     rig.file("note", b"x:g/a/s//b/\na a\na a\n");
-    let mut tui = editor(&rig.host(), &Editor::new());
+    let mut tui = editor(&rig.utilities(), &Editor::new());
     typed(&mut tui, "\"ayyj@a");
     assert_eq!(lines(&mut tui), ["x:g/b/s//b/", " b", "b a"]);
     typed(&mut tui, "u");
@@ -199,7 +211,7 @@ fn queued(host: &Rc<Host>, text: &str) {
 fn a_typed_global_reaches_six_of_eight() {
     let rig = Rig::new("global-depth");
     rig.file("note", "a\n".repeat(300).as_bytes());
-    let host = rig.host();
+    let host = rig.utilities();
     let vim = Editor::new();
     let _tui = editor(&host, &vim);
     let depth = Rc::new(Depth);
@@ -217,7 +229,7 @@ fn a_typed_global_reaches_six_of_eight() {
 fn a_refused_edit_reloads_the_draft_and_ends_the_global() {
     let rig = Rig::new("global-depth-refused");
     rig.file("note", "a\n".repeat(300).as_bytes());
-    let host = rig.host();
+    let host = rig.utilities();
     let vim = Editor::new();
     let mut tui = editor(&host, &vim);
     let depth = Rc::new(Depth);
@@ -228,7 +240,7 @@ fn a_refused_edit_reloads_the_draft_and_ends_the_global() {
     let _ = ops::bytes(&ctx, rd);
     let draft = cell::resolve(&ctx, SELF, "dev/buffers/0").unwrap();
     let actual = ops::bytes(&ctx, draft).unwrap();
-    assert!(vim.status().contains("busy"));
+    assert!(vim.status().contains("Busy"), "{}", vim.status());
     let expected = format!("{}{}", "b\n".repeat(256), "a\n".repeat(44));
     assert_eq!(actual, expected.as_bytes());
     assert_eq!(vim.text().as_bytes(), actual);

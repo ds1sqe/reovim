@@ -122,7 +122,7 @@ fn explicit_clipboard_selection_is_named_for_automatic_registers() {
 fn the_thirty_eight_cells_have_their_distinct_contents() {
     let rig = Rig::new("register-cells");
     rig.file("file", b"one\ntwo\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let mut tui =
         opened(&host, one(Editor::new()), Clip::none(), "", Some("file"), None)
             .unwrap();
@@ -143,7 +143,7 @@ fn the_thirty_eight_cells_have_their_distinct_contents() {
 fn ex_dash_selects_small_register_but_numeric_counts_stay_refused() {
     let rig = Rig::new("register-ex-dash");
     rig.file("file", b"one\ntwo\nthree\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let editor = Editor::new();
     let mut tui = opened(
         &host,
@@ -181,7 +181,7 @@ fn g_and_h_in_one_frame_read_the_resized_window() {
             text
         });
         rig.file("file", text.as_bytes());
-        let host = rig.host();
+        let host = rig.utilities();
         let editor = Editor::new();
         let mut tui = opened(
             &host,
@@ -219,7 +219,7 @@ fn g_and_h_in_one_frame_read_the_resized_window() {
 fn invalid_ex_delete_arguments_preserve_text_and_registers() {
     let rig = Rig::new("register-ex-invalid");
     rig.file("file", b"one\ntwo\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let editor = Editor::new();
     let mut tui = opened(
         &host,

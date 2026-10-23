@@ -3,10 +3,8 @@
 //! The cli buffer: a shell in a region of its own; a Module a Client
 //! loads.
 //!
-//! It knows no Module and no name: every line is run by clients/sh, the
-//! same `run` the process cli runs and the same `complete`, over the
-//! one door the Client hands it and from where a `Shell` of its own
-//! stands.
+//! Every line runs through exec.line at this surface. Completion and
+//! line editing are shared with the terminal client.
 //! Nothing here is a second line editor either; the keys go to the
 //! shell's own `Line`, history and all.
 //!
@@ -20,7 +18,7 @@
 //! `env` holds this surface's named text values. A whole read of
 //! `view` is one frame. A run
 //! that came back open is a Driver that follows, and each frame asks
-//! it for what it has since, so a `cat -f` in the buffer shows new
+//! it for what it has since, so a `follow` in the buffer shows new
 //! bytes with no key pressed.
 //!
 //! `source PATH` checks a Fipe file before running it under the surface's
@@ -33,29 +31,22 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::rc::Rc;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 
 use reovim_client_api::{BAR, Key, NONE, exec as execution, window};
 use reovim_client_region::{Surface, count, drafted};
-use reovim_client_sh::{Act, Line, Open, Ran, Shell, complete, run};
+use reovim_client_sh::{Act, Line, Shell, complete};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Flags, Handle, Hash, Module, Rd,
     Reply, Rights,
 };
+use reovim_sdk::cell::Open;
 use reovim_sdk::env::{Store, env};
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, encode, ops, sgr};
 use reovim_text_api::text;
-
-reovim_sdk::declare! {
-    /// Check and execute a Fipe file on this surface.
-    api source ver 1 {
-        0 run(args: Args) -> Rd: READ;
-    }
-    record Args { path: utf8(4096), cwd: Rd }
-}
 
 /// The cli buffer, ready for a Client to load.
 #[must_use]
@@ -120,15 +111,6 @@ impl Module for Loaded {
     /// was opened, the first prompt shown, and the one cell a Plugin
     /// serves, `view`, beside its `env` api.
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
-        let bin = ctx.register(DriverId(0), home, Some("bin"))?;
-        ctx.report(bin, Flags::CONTAINER, &[])?;
-        let source = ctx.register(DriverId(0), bin, Some("source"))?;
-        ctx.report(
-            source,
-            Flags::READ.union(Flags::CONTAINER),
-            &[source::decl()],
-        )?;
-        self.state.borrow_mut().shell.first("/self/cli/bin");
         let view = self.surface.start(ctx, home)?;
         self.view.set(view).map_err(|_| Error::Invalid)?;
         let rd = ctx.register(DriverId(0), home, Some("env"))?;
@@ -163,9 +145,6 @@ impl Driver for Loaded {
         let rd = Rd(rd);
         if api == env::hash() {
             return env::dispatch(&self.env, ctx, rd, method, input).into();
-        }
-        if api == source::hash() {
-            return source::dispatch(self, ctx, rd, method, input).into();
         }
         Reply::err(Error::Unsupported)
     }
@@ -225,7 +204,7 @@ impl Loaded {
         let (bytes, ended) = match open.more(ctx) {
             Ok(more) => more,
             Err(miss) => {
-                self.state.borrow_mut().said(&format!("{miss}\n"));
+                self.state.borrow_mut().said(&format!("{miss:?}\n"));
                 return true;
             }
         };
@@ -250,7 +229,7 @@ impl Loaded {
         cli.rows = count(held.rows);
         // What a run writes for: the columns a listing lays its names
         // across, and color, which `read` takes back out of the text.
-        cli.shell.screen(held.cols.max(1), true);
+
         Ok(())
     }
 
@@ -263,10 +242,12 @@ impl Loaded {
         if over == NONE {
             return;
         }
-        // Nothing of this is typed, so nothing of it is transcript.
-        let mut shell = core::mem::take(&mut self.state.borrow_mut().shell);
-        let _ = run(ctx, &mut shell, &format!("cd rd:{}", over.0));
-        self.state.borrow_mut().shell = shell;
+        if ops::info(ctx, over)
+            .is_ok_and(|info| info.flags.contains(Flags::CONTAINER))
+            && let Ok(path) = ops::where_is(ctx, over)
+        {
+            self.state.borrow_mut().shell = Shell::at(over, path);
+        }
     }
 
     /// One key, which is the shell's line editor's: its acts, and the
@@ -331,17 +312,61 @@ impl Loaded {
         }
         // The borrow is gone before the line runs: a Driver of this
         // Client's own may come back in here.
-        let mut shell = self.state.borrow().shell.clone();
-        let outcome = run(ctx, &mut shell, line);
-        self.state.borrow_mut().shell = shell;
-        let said = match outcome {
-            Ok(Ran { out, open }) => {
-                self.state.borrow_mut().following = open;
-                String::from_utf8_lossy(&out).into_owned()
-            }
-            Err(miss) => format!("{miss}\n"),
-        };
+        let outcome = self
+            .execute(ctx, line)
+            .and_then(|result| self.output(ctx, &result));
+        let said = outcome.unwrap_or_else(|error| format!("{error:?}\n"));
         self.state.borrow_mut().said(&said);
+    }
+
+    fn output(
+        &self,
+        ctx: &dyn Calls,
+        result: &execution::LineResult,
+    ) -> Result<String, Error> {
+        if let Some(mut previous) = self.state.borrow_mut().following.take() {
+            let _ = previous.close(ctx);
+        }
+        if result.stream != ROOT {
+            self.state.borrow_mut().following =
+                Some(Open::stream(ctx, result.stream)?);
+        }
+        Ok(format!(
+            "{}{}{}",
+            String::from_utf8_lossy(&result.output),
+            result.diagnostics,
+            result.fault
+        ))
+    }
+
+    fn execute(
+        &self,
+        ctx: &dyn Calls,
+        line: &str,
+    ) -> Result<execution::LineResult, Error> {
+        let home = cell::resolve(ctx, ROOT, "/self/cli")?;
+        let cols = self.state.borrow().cols;
+        self.env.put(reovim_sdk::env::Set {
+            key: "screen".into(),
+            value: cols.to_string(),
+        });
+        self.env.put(reovim_sdk::env::Set {
+            key: "color".into(),
+            value: "true".into(),
+        });
+        let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
+        let output = ops::call(
+            ctx,
+            service,
+            execution::hash(),
+            &execution::decl().methods[2],
+            encode(&execution::Line {
+                surface: ops::where_is(ctx, home)?,
+                text: line.into(),
+            }),
+        )?;
+        let output = reovim_sdk::decode(&output)?;
+        reovim_sdk::decode(&ops::bytes(ctx, output)?)
     }
 
     /// The Buffer filled with what the region shows now, whole, so a
@@ -494,49 +519,6 @@ fn read(
     let to = at + text.len() as u64;
     spans.extend(open.map(|run| window::Span { to, ..run }));
     (text, spans)
-}
-
-impl source::Api for Loaded {
-    fn run(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        args: source::Args,
-    ) -> Result<Rd, Error> {
-        let target = cell::resolve(ctx, args.cwd, &args.path)?;
-        let path = ops::where_is(ctx, target)?;
-        let exec = cell::resolve(ctx, ROOT, "/self/fipe/exec")
-            .map_err(|_| Error::Unsupported)?;
-        let output = ops::call(
-            ctx,
-            exec,
-            execution::hash(),
-            &execution::decl().methods[1],
-            reovim_sdk::encode(&execution::File {
-                surface: ops::where_is(
-                    ctx,
-                    ops::parent(ctx, ops::parent(ctx, rd)?)?,
-                )?,
-                path,
-            }),
-        )?;
-        let output: Rd = reovim_sdk::decode(&output)?;
-        let result: execution::LineResult =
-            reovim_sdk::decode(&ops::bytes(ctx, output)?)?;
-        if result.stream != reovim_sdk::walk::ROOT {
-            // shortcut: 02.4 makes source consume LineResult directly.
-            let handle =
-                ctx.open(result.stream, reovim_kernel_interface::Rights::READ)?;
-            ops::close(ctx, handle)?;
-            return Err(Error::Unsupported);
-        }
-        let mut output = result.output;
-        if result.tier != 0 {
-            output.extend(result.diagnostics.as_bytes());
-            output.extend(result.fault.as_bytes());
-        }
-        self.cells.open(ctx, DriverId(0), rd, output)
-    }
 }
 
 #[cfg(test)]

@@ -1,12 +1,7 @@
-//! `watch`, a Driver under `/bin`: its declaration and its run. The
-//! slots it is served through are the crate's.
+//! Follow resource events by identity.
 //!
-//! One run answers with an output cell that holds nothing and goes on:
-//! it watches its target, and a read at the cell's end answers `seq
-//! kind name` for everything that happened to the target since the read
-//! before, the name being the child's where an event names one, else
-//! the target's own. Nothing the Kernel's ring held before the run is
-//! this run's to say.
+//! Render each event's sequence, kind and name. The returned stream owns
+//! its watch until cancellation.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -22,16 +17,12 @@ use crate::Sysutils;
 
 reovim_sdk::declare! {
     api watch ver 1 {
-        0 run(args: Args) -> Rd: READ;
         1 value(request: Request) -> Rd: READ;
     }
     record Request { surface: utf8(256), args: Input }
     record Input { target: utf8(256) }
-    record Args { cwd: Rd, color: bool, target: utf8(256) }
 }
 
-/// What a run takes, beside the api it belongs to.
-pub use watch::Args;
 pub(crate) use watch::{decl, dispatch};
 
 impl watch::Api for Sysutils {
@@ -42,16 +33,9 @@ impl watch::Api for Sysutils {
         request: watch::Request,
     ) -> Result<Rd, Error> {
         let surface = crate::values::surface(ctx, &request.surface)?;
-        let args = Args {
-            cwd: crate::values::cwd(ctx, surface)?,
-            color: crate::values::color(ctx, surface)?,
-            target: request.args.target,
-        };
-        <Self as watch::Api>::run(self, ctx, rd, args)
-    }
-
-    fn run(&self, ctx: &dyn Calls, rd: Rd, args: Args) -> Result<Rd, Error> {
-        let target = cell::resolve(ctx, args.cwd, &args.target)?;
+        let cwd = crate::values::cwd(ctx, surface)?;
+        let color = crate::values::color(ctx, surface)?;
+        let target = cell::resolve(ctx, cwd, &request.args.target)?;
         // Named before the watch, so a run that fails leaves nothing
         // open; a name that changes after is a Move the run says.
         let info = ops::info(ctx, target)?;
@@ -61,8 +45,7 @@ impl watch::Api for Sysutils {
         // that ends before that hands it back here.
         let since = ops::since(ctx, 0);
         let cursor = since.inspect_err(|_| ops::shut(ctx, &[h]))?.1;
-        let happening =
-            Happening { h, target, name, color: args.color, cursor };
+        let happening = Happening { h, target, name, color, cursor };
         self.following(ctx, rd, Vec::new(), Box::new(happening))
     }
 }

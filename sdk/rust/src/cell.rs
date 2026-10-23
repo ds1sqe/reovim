@@ -1,13 +1,9 @@
-//! The output cell a run answers with.
+//! Byte cells, pull streams and resource-path helpers.
 //!
-//! A Driver under `/bin` is a Driver like any other: its method 0
-//! registers one unnamed rd of bytes under itself and answers with it,
-//! and whoever opened that rd reads it at an offset until the read is
-//! empty and closes it, which takes it out of the tree. A run that
-//! follows gives its cell a [`Follow`], and then the end of the bytes
-//! is not the end: the read there does the following's work. Beside the
-//! cells, the two lookups such a Driver makes: the nearest `bin` above
-//! its home, where it registers itself, and the rd a path names.
+//! Typed services return values directly and may return a Stream resource.
+//! A stream cell serves bytes by offset; a read at its end asks its
+//! [`Follow`] for another update. Closing the reader releases the stream
+//! and its retained handles. Finite service responses may also use cells.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -270,4 +266,69 @@ fn made(ctx: &dyn Calls, driver: DriverId, parent: Rd) -> Result<Rd, Error> {
         let _ = ctx.unregister(rd);
     }
     reported.map(|()| rd)
+}
+
+/// An open output stream, read incrementally until end or cancellation.
+///
+/// ```ignore
+/// let mut stream = reovim_sdk::cell::Open::stream(ctx, rd)?;
+/// let (bytes, ended) = stream.more(ctx)?;
+/// stream.close(ctx)?;
+/// ```
+#[derive(Debug)]
+pub struct Open {
+    h: Option<reovim_kernel_interface::Handle>,
+    at: u64,
+}
+impl Open {
+    /// Open a stream for reading. The caller owns closing it.
+    ///
+    /// # Errors
+    /// Opening errors propagate.
+    pub fn stream(ctx: &dyn Calls, rd: Rd) -> Result<Self, Error> {
+        Ok(Self {
+            h: Some(ctx.open(rd, reovim_kernel_interface::Rights::READ)?),
+            at: 0,
+        })
+    }
+    /// Read all currently available bytes; Busy leaves the stream open.
+    /// End or a read failure closes it.
+    ///
+    /// # Errors
+    /// Read and close failures propagate.
+    pub fn more(&mut self, ctx: &dyn Calls) -> Result<(Vec<u8>, bool), Error> {
+        let result = self.read(ctx);
+        if !matches!(&result, Ok((_, false))) {
+            let closed = self.close(ctx);
+            let result = result?;
+            closed?;
+            return Ok(result);
+        }
+        result
+    }
+    fn read(&mut self, ctx: &dyn Calls) -> Result<(Vec<u8>, bool), Error> {
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = match ops::read(
+                ctx,
+                self.h.ok_or(Error::Closed)?,
+                self.at,
+                64 * 1024,
+            ) {
+                Ok(chunk) if chunk.is_empty() => return Ok((bytes, true)),
+                Ok(chunk) => chunk,
+                Err(Error::Busy) => return Ok((bytes, false)),
+                Err(error) => return Err(error),
+            };
+            self.at += chunk.len() as u64;
+            bytes.extend(chunk);
+        }
+    }
+    /// Cancel the stream and release its watches.
+    ///
+    /// # Errors
+    /// Closing errors propagate.
+    pub fn close(&mut self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.h.take().map_or(Ok(()), |h| ops::close(ctx, h))
+    }
 }

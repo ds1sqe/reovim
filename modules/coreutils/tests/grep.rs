@@ -1,159 +1,84 @@
-//! `grep` over the rig: the lines of each target the pattern is found
-//! in, the name a second target puts before them, what a pattern the
-//! matcher has not does to the run, and the dialect being Vim's.
-
-use reovim_client::{Client, Error, Fault, ROOT};
-use reovim_module_coreutils::bins::grep::Args;
+//! Semantic behavior through the declared line service.
+mod common;
+use common::{line, text};
 use reovim_rig::Rig;
-use reovim_rig::bins::{run, text};
-
-/// A run of the pattern over the targets, as a shell fills the record:
-/// from the root, with no stage standing before this one.
-fn args(pattern: &str, targets: &[&str]) -> Args {
-    Args {
-        input: ROOT,
-        cwd: ROOT,
-        pattern: pattern.to_string(),
-        targets: targets.iter().map(|t| (*t).to_string()).collect(),
-    }
-}
 
 #[test]
-fn a_run_writes_every_line_of_a_target_the_pattern_is_found_in() {
-    let rig = Rig::new("grep-lines");
+fn lines_pipeline_and_vim_dialect() {
+    let rig = Rig::new("grep-values");
     rig.file("one", b"alpha\nbeta\ngamma\n");
-    let mut client = rig.client();
-    let one = "/module/fs/root/one";
-
-    assert_eq!(text(&mut client, "grep", &args("ph", &[one])), "alpha\n");
-    assert_eq!(text(&mut client, "grep", &args("^beta$", &[one])), "beta\n");
-    // Every line a match stands in, in the order they stand.
-    let all = "alpha\nbeta\ngamma\n";
-    assert_eq!(text(&mut client, "grep", &args("a", &[one])), all);
-    // An empty pattern matches at the start of every line, as grep(1)'s
-    // does: nothing to find is found everywhere, not nowhere.
-    assert_eq!(text(&mut client, "grep", &args("", &[one])), all);
-    // A line is what a `\n` ends, so the last one needs none of its own.
     rig.file("two", b"delta\nepsilon");
-    let two = "/module/fs/root/two";
-    assert_eq!(text(&mut client, "grep", &args("psi", &[two])), "epsilon\n");
-    // Nothing found is an empty cell, which is nothing printed.
-    assert_eq!(text(&mut client, "grep", &args("zeta", &[one])), "");
-    // No target at all is nowhere to look.
-    assert_eq!(text(&mut client, "grep", &args("a", &[])), "");
-}
-
-#[test]
-fn more_than_one_target_puts_each_targets_name_before_its_lines() {
-    let rig = Rig::new("grep-named");
-    rig.file("one", b"alpha\nbeta\n");
-    rig.file("two", b"phi\nalpha\n");
-    let mut client = rig.client();
-    let root = client.resolve("/module/fs/root").unwrap();
-
-    // One target names nothing: the lines are its own.
-    let mut here = args("ph", &["one"]);
-    here.cwd = root;
-    assert_eq!(text(&mut client, "grep", &here), "alpha\n");
-
-    // Two name each line, which is the only thing that makes them
-    // readable, and each target is walked from the cwd of the record.
-    let mut both = args("ph", &["one", "two"]);
-    both.cwd = root;
-    let said = "one:alpha\ntwo:phi\ntwo:alpha\n";
-    assert_eq!(text(&mut client, "grep", &both), said);
-}
-
-#[test]
-fn a_pattern_or_a_target_the_run_cannot_take_leaves_no_cell() {
-    let rig = Rig::new("grep-refused");
-    rig.file("one", b"alpha\n");
-    let mut client = rig.client();
-    let grep = client.resolve("/bin/grep").unwrap();
-    let one = "/module/fs/root/one";
-
-    // The pattern is parsed before any target is read, so a pattern the
-    // matcher has not is the answer even where the target is not there.
-    for target in [one, "/nowhere"] {
+    rig.file("dialect", b"fn main\nfnb\nAlpha\naaa\nax\n");
+    let host = common::host(&rig);
+    let ctx = &host.own();
+    for (pattern, expected) in [
+        ("ph", "alpha\n"),
+        ("^beta$", "beta\n"),
+        ("a", "alpha\nbeta\ngamma\n"),
+        ("", "alpha\nbeta\ngamma\n"),
+        ("zeta", ""),
+    ] {
         assert_eq!(
-            run(&mut client, "grep", &args("a\\{2}", &[target])),
-            Err(Fault::Kernel(Error::Invalid)),
-            "{target}"
+            text(ctx, &format!("cat /module/fs/root/one | grep {pattern:?}")),
+            expected
         );
     }
-    // A Container holds no bytes, and a run stops at the first target
-    // that fails.
     assert_eq!(
-        run(&mut client, "grep", &args("a", &["/module/fs/root"])),
-        Err(Fault::Kernel(Error::Unsupported))
+        text(ctx, "cat /module/fs/root/two | grep \"psi\""),
+        "epsilon\n"
     );
-    assert_eq!(
-        run(&mut client, "grep", &args("a", &[one, "/nowhere"])),
-        Err(Fault::Kernel(Error::Invalid))
-    );
-    assert_eq!(
-        client.children(grep),
-        Ok(Vec::new()),
-        "a cell for a failed run"
-    );
+
+    for (pattern, expected) in [
+        ("\\<fn\\>", "fn main\n"),
+        ("fn\\b", "fnb\n"),
+        ("a\\+a", "aaa\n"),
+        ("a+a", ""),
+        ("\\(a\\|b\\)x", "ax\n"),
+        ("(a|b)x", ""),
+        ("alpha", ""),
+        ("\\calpha", "Alpha\n"),
+    ] {
+        assert_eq!(
+            text(
+                ctx,
+                &format!("cat /module/fs/root/dialect | grep {pattern:?}")
+            ),
+            expected
+        );
+    }
+    assert_eq!(text(ctx, "grep \"a\""), "");
 }
 
 #[test]
-fn an_input_is_read_before_the_targets_and_stands_under_no_name() {
-    let rig = Rig::new("grep-input");
-    rig.file("one", b"alpha\nbeta\n");
-    let mut client = rig.client();
-    let grep = client.resolve("/bin/grep").unwrap();
-    let one = "/module/fs/root/one";
-
-    // The cell one run answered with is what the next one reads: the
-    // shell fills `input` with it and no token ever spells it. The
-    // lines stand under no name, the cell being nobody's file.
-    let cell = run(&mut client, "grep", &args("a", &[one])).unwrap();
-    let mut after = args("^beta", &[]);
-    after.input = cell;
-    assert_eq!(text(&mut client, "grep", &after), "beta\n");
-    // One reader: reading it ended it, and neither run left a cell.
-    assert_eq!(client.children(grep), Ok(Vec::new()));
-
-    // An input and a target are both read, the input first; and an rd
-    // this run cannot open is no place to look, the cell it named
-    // having been read and ended already.
-    let cell = run(&mut client, "grep", &args("a", &[one])).unwrap();
-    let mut both = args("beta", &[one]);
-    both.input = cell;
-    assert_eq!(text(&mut client, "grep", &both), "beta\nbeta\n");
-    let mut gone = args("a", &[]);
-    gone.input = cell;
-    assert_eq!(
-        run(&mut client, "grep", &gone),
-        Err(Fault::Kernel(Error::Invalid))
-    );
-    assert_eq!(client.children(grep), Ok(Vec::new()));
+fn invalid_input_and_pattern_are_typed_errors() {
+    let rig = Rig::new("grep-refusals");
+    rig.file("raw", &[255]);
+    let host = common::host(&rig);
+    let ctx = &host.own();
+    for (source, expected) in [
+        (r#"grep "a\\{2}""#, "grep: invalid pattern\n"),
+        (
+            r#"cat /module/fs/root/raw | grep "a""#,
+            "grep: invalid UTF-8 input\n",
+        ),
+    ] {
+        let result = line(ctx, source);
+        assert_eq!(result.tier, 1, "{result:?}");
+        assert_eq!(result.output, expected.as_bytes());
+    }
+    assert_eq!(line(ctx, "cat /missing | grep \"a\"").tier, 2);
 }
 
 #[test]
-fn the_dialect_is_vims_and_not_posix() {
-    let rig = Rig::new("grep-dialect");
-    rig.file("one", b"fn main\nfnb\nAlpha\naaa\nax\n");
-    let mut client = rig.client();
-    let one = "/module/fs/root/one";
-    let found = |client: &mut Client, pattern: &str| {
-        text(client, "grep", &args(pattern, &[one]))
-    };
-
-    // `\<` and `\>` are the ends of a name; `\b` is no atom of this
-    // dialect, so it is the letter it spells.
-    assert_eq!(found(&mut client, "\\<fn\\>"), "fn main\n");
-    assert_eq!(found(&mut client, "fn\\b"), "fnb\n");
-    // One or more is `\+`, a group is `\(...\)` and its alternatives
-    // are `\|`; the POSIX spelling of each is the literal it reads as.
-    assert_eq!(found(&mut client, "a\\+a"), "aaa\n");
-    assert_eq!(found(&mut client, "a+a"), "");
-    assert_eq!(found(&mut client, "\\(a\\|b\\)x"), "ax\n");
-    assert_eq!(found(&mut client, "(a|b)x"), "");
-    // Case is the pattern's own: `\c` asks for case-blindness, there
-    // being no flag to ask with.
-    assert_eq!(found(&mut client, "alpha"), "");
-    assert_eq!(found(&mut client, "\\calpha"), "Alpha\n");
+#[ignore = "fipe dev.2 panics on a marked pipe of a Result; \
+    reported to the Fipe peer 2026-10-24"]
+fn two_grep_stages_keep_the_good_result_payload() {
+    let rig = Rig::new("marked-grep-pipe");
+    rig.file("one", b"alpha\nbeta\ngamma\n");
+    let host = common::host(&rig);
+    let ctx = &host.own();
+    let result =
+        line(ctx, "cat /module/fs/root/one | grep \"a\" |: grep \"^beta\"");
+    assert_eq!(result.tier, 0, "{result:?}");
+    assert_eq!(result.output, b"beta\n");
 }

@@ -1,4 +1,4 @@
-//! Typed command calls reuse the effects behind the retained bin route.
+//! Typed command providers reuse the editor's validated effect paths.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -24,8 +24,8 @@ pub fn dispatch(
         .into_iter()
         .find(|(full, _)| *full == canonical(&name))
         .ok_or(Error::Unsupported)?;
-    let legacy = &declaration.methods[0];
-    let method = &declaration.methods[1];
+    let input_type = bins::arguments(canonical(&name));
+    let method = &declaration.methods[0];
     let request = dynamic::decode(&method.input, input)?;
     let Some(Value::Utf8(surface)) = request.field("surface") else {
         return Err(Error::Invalid);
@@ -37,7 +37,7 @@ pub fn dispatch(
         Some("true" | "True") => true,
         _ => return Err(Error::Invalid),
     };
-    let Ty::Record(_, fields) = &legacy.input else {
+    let Ty::Record(_, fields) = &input_type else {
         return Err(Error::Invalid);
     };
     if !range.is_empty() && !fields.iter().any(|f| f.name == "address") {
@@ -64,11 +64,11 @@ pub fn dispatch(
             Ok((field.name.clone(), value))
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let input = dynamic::encode(&legacy.input, &Value::Record(values))?;
-    let output = bins::dispatch(editor, ctx, rd, 0, &input)?;
-    let output = decode(&output)?;
-    let text = String::from_utf8(ops::bytes(ctx, output)?)
-        .map_err(|_| Error::Invalid)?;
+    let input = dynamic::encode(&input_type, &Value::Record(values))?;
+    let text =
+        bins::dispatch(editor, ctx, rd, &input).inspect_err(|error| {
+            editor.command_error.set(Some(*error));
+        })?;
     let failed = editor.vim.borrow_mut().rung();
     if failed {
         editor.fails(&text);
@@ -148,7 +148,6 @@ fn answer(ty: &Ty, result: Result<Value, String>) -> Result<Vec<u8>, Error> {
 impl Editor {
     /// Prepare and execute an Ex command through the declared line service.
     /// Range and bang are surface env keys; the final String is quoted whole.
-    /// The live key route uses the retained shell until the host cutover.
     ///
     /// ```ignore
     /// editor.line(ctx, "2,3delete")?;
@@ -160,28 +159,38 @@ impl Editor {
     pub fn line(&self, ctx: &dyn Calls, line: &str) -> Result<(), Error> {
         use reovim_client_api::exec;
         use reovim_kernel_interface::Rights;
-        use reovim_sdk::env::{Level, set};
         self.continuation.borrow_mut().take();
+        self.command_error.set(None);
         let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(line);
         let name = canonical(name);
         let own = declared().iter().any(|(full, _)| *full == name);
         let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
         let mut caller = ctx;
-        let home = cell::resolve(ctx, ROOT, "/self/vim")?;
-        set(ctx, home, Level::Surface, "range", range)?;
-        set(
-            ctx,
-            home,
-            Level::Surface,
-            "bang",
-            if bang { "true" } else { "false" },
-        )?;
-        let text = if own { cut(name, tail) } else { line.into() };
+        self.env.put(env::Set { key: "range".into(), value: range.into() });
+        self.env.put(env::Set {
+            key: "bang".into(),
+            value: if bang { "true" } else { "false" }.into(),
+        });
+        let text = if own {
+            cut(name, tail)
+        } else if !range.is_empty() || bang {
+            alloc::format!("{name} {tail}")
+        } else {
+            line.into()
+        };
         let h = ctx.open(service, Rights::WRITE)?;
         let output = exec::Call(&mut caller, h)
             .line(exec::Line { surface: "/self/vim".into(), text });
         ops::close(ctx, h)?;
-        let result: exec::LineResult = decode(&ops::bytes(ctx, output?)?)?;
+        let mut result: exec::LineResult = decode(&ops::bytes(ctx, output?)?)?;
+        if result.stream != ROOT {
+            let mut stream =
+                reovim_sdk::cell::Open::stream(ctx, result.stream)?;
+            let (bytes, _) = stream.more(ctx)?;
+            stream.close(ctx)?;
+            result.output.extend(bytes);
+        }
+        result.output = reovim_sdk::sgr::plain(&result.output);
         if result.diagnostics.starts_with("/self/vim:1:1: unknown name") {
             self.fails(&alloc::format!("{E492} {line}"));
         } else if result.tier == 2 {
@@ -191,30 +200,41 @@ impl Editor {
                 result.fault
             ));
         } else if result.tier == 1 {
-            let message = self.vim.borrow_mut().saying();
+            let message = String::from_utf8_lossy(&result.output);
             self.fails(&crate::said_of(&message, true));
+        } else if own && name == "point" {
+            let message = String::from_utf8_lossy(&result.output);
+            self.says(&crate::said_of(&message, true));
         } else if own {
             let message = self.vim.borrow_mut().saying();
             self.says(&crate::said_of(&message, true));
+        } else {
+            let message = String::from_utf8_lossy(&result.output);
+            self.says(&crate::said_of(&message, false));
         }
+        let mut shell = self.shell.borrow().clone();
+        shell.refresh(ctx)?;
+        self.rebased(ctx, shell.cwd())?;
+        *self.shell.borrow_mut() = shell;
         let pending = self.continuation.borrow_mut().take();
         if result.tier == 0
             && let Some(pending) = pending
         {
             self.vim.borrow_mut().resume_global(pending);
-            self.global_lines(ctx, Self::command_effect)?;
+            self.global_lines(ctx)?;
         }
         Ok(())
     }
 
-    fn command_effect(
+    pub(super) fn command_effect(
         &self,
         ctx: &dyn Calls,
         effect: reovim_plugin_vim::Effect,
     ) -> Result<(), Error> {
         match effect {
             reovim_plugin_vim::Effect::Command(command) => {
-                self.line(ctx, &command.line)
+                self.line(ctx, &command.line)?;
+                self.command_error.take().map_or(Ok(()), Err)
             }
             effect => self.act(ctx, effect),
         }

@@ -13,7 +13,7 @@ use reovim_sdk::walk::ROOT;
 fn a_region_delivers_every_field_of_the_declared_ask() {
     let rig = Rig::new("region-full-ask");
     rig.file("a", b"one\ntwo\nthree\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let editor = Editor::new();
     let mut tui = opened(
         &host,

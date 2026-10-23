@@ -48,7 +48,7 @@ impl Scene {
     fn new(name: &str, file: &str, text: &str) -> Self {
         let rig = Rig::new(name);
         rig.file(file, text.as_bytes());
-        let host = rig.host();
+        let host = rig.utilities();
         loaded(&host);
         let tui =
             opened(&host, table(), Clip::none(), "", Some(file), None).unwrap();
@@ -184,7 +184,7 @@ fn a_draft_that_is_no_markdown_has_no_looks() {
 fn the_child_comes_when_asked() {
     let rig = Rig::new("md-comes");
     rig.file("README.md", b"# Heading\n");
-    let host = rig.host();
+    let host = rig.utilities();
     loaded(&host);
     let dev = dev::boot(
         &host,

@@ -1,16 +1,6 @@
-//! `capture`, a Driver under `/bin`: its declaration and its run. The
-//! slots it is served through are the crate's.
+//! Render one Screen value as rows, styles and a cursor position.
 //!
-//! One run answers with an output cell holding the rows a `text` cell
-//! was last drawn with, each in its own runs painted as SGR, the
-//! status among them, and the cursor on a last line. A target that
-//! holds no `Screen` fails the run and leaves no cell. No table and no
-//! theme stand here: a look is bits already, and `look::painted` asks
-//! nothing else to draw it.
-//!
-//! Under `f` the cell goes on: the run watches its target, and a read
-//! at the cell's end answers the whole screen again for every change
-//! since the read before.
+//! `capture_follow` reuses this renderer for a stream of changed frames.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -26,16 +16,12 @@ use crate::Sysutils;
 
 reovim_sdk::declare! {
     api capture ver 1 {
-        0 run(args: Args) -> Rd: READ;
         1 value(request: Request) -> utf8(1_048_576): READ;
     }
     record Request { surface: utf8(256), args: Input }
     record Input { target: utf8(256) }
-    record Args { f: bool, cwd: Rd, target: utf8(256) }
 }
 
-/// What a run takes, beside the api it belongs to.
-pub use capture::Args;
 pub(crate) use capture::{decl, dispatch};
 
 impl capture::Api for Sysutils {
@@ -50,12 +36,17 @@ impl capture::Api for Sysutils {
         let target = cell::resolve(ctx, cwd, &request.args.target)?;
         String::from_utf8(shown(ctx, target)?).map_err(|_| Error::Invalid)
     }
+}
 
-    fn run(&self, ctx: &dyn Calls, rd: Rd, args: Args) -> Result<Rd, Error> {
-        let target = cell::resolve(ctx, args.cwd, &args.target)?;
-        if !args.f {
-            return self.cell(ctx, rd, shown(ctx, target)?);
-        }
+impl crate::Sysutils {
+    pub(crate) fn capture_stream(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        cwd: Rd,
+        path: &str,
+    ) -> Result<Rd, Error> {
+        let target = cell::resolve(ctx, cwd, path)?;
         // Watched before the first read, so nothing drawn between the
         // two is missed; a first screen that fails closes it again.
         let h = ops::watch(ctx, target)?;

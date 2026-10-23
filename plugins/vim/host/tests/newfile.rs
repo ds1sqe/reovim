@@ -30,7 +30,7 @@ fn editor(
     let table: Table =
         Box::new(move |_| Some((String::from("vim"), one.booted())));
     let tui =
-        opened(&rig.host(), table, Clip::none(), dir, file, line).unwrap();
+        opened(&rig.utilities(), table, Clip::none(), dir, file, line).unwrap();
     (tui, vim)
 }
 

@@ -34,7 +34,7 @@ fn twenty() -> Vec<u8> {
 fn over(test: &str, clip: impl FnOnce(&Rig) -> Clip) -> (Rig, Tui, Rc<Host>) {
     let rig = Rig::new(test);
     rig.file("README.md", &twenty());
-    let host = rig.host();
+    let host = rig.utilities();
     let clip = clip(&rig);
     let vim = Editor::new();
     let table: Table = Box::new(move |want| match want {
@@ -89,8 +89,14 @@ fn col_and_relative_are_flags() {
 #[test]
 fn help_point_says_its_flags() {
     let (_rig, mut tui, _host) = plain("point-help");
-    typed(&mut tui, ":help point<CR>");
-    assert_eq!(said(&mut tui), "point [--address ADDRESS] [-c] [-r]");
+    typed(&mut tui, ":help \"point\"<CR>");
+    assert_eq!(
+        said(&mut tui),
+        concat!(
+            "point [-col] [-relative]        ",
+            "Print the current point or selected range as a locator."
+        )
+    );
 }
 
 #[test]
@@ -129,7 +135,7 @@ fn a_typed_range_agrees() {
 #[test]
 fn a_draft_has_no_file_name() {
     let rig = Rig::new("point-draft");
-    let host = rig.host();
+    let host = rig.utilities();
     let vim = Editor::new();
     let table: Table =
         Box::new(move |_| Some((String::from("vim"), vim.booted())));
@@ -163,7 +169,10 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
     let (rig, mut tui, host) = over("point-keymap", Rig::clipping);
     assert_eq!(
         cat(&host, "keymap"),
-        "bind <Leader>y point > /self/dev/clipboard\nbind <M-x> cli\n"
+        concat!(
+            "bind <Leader>y point | { Ok t => Ok (t | put ",
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n"
+        )
     );
 
     typed(&mut tui, ":bind <lt>Leader>y<CR>");
@@ -174,4 +183,17 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
     typed(&mut tui, "11G\\yy");
     assert_eq!(rig.clipboard(), b"", "nothing reached the machine");
     assert_eq!(cat(&host, "registers/\""), "line-11\n");
+}
+
+#[test]
+fn the_default_copy_binding_preserves_point_errors_without_writing() {
+    let rig = Rig::new("point-copy-error");
+    let host = rig.utilities();
+    let vim = Editor::new();
+    let table: Table =
+        Box::new(move |_| Some((String::from("vim"), vim.booted())));
+    let mut tui = opened(&host, table, rig.clipping(), "", None, None).unwrap();
+    typed(&mut tui, "\\y");
+    assert_eq!(said(&mut tui), "E32: No file name");
+    assert_eq!(rig.clipboard(), b"");
 }

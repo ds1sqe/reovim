@@ -70,7 +70,12 @@ impl<'a> Resources<'a> {
 
     pub fn open(&mut self, rd: Rd) -> Result<Value, Error> {
         let value = self.value(self.handles.len())?;
-        let h = self.ctx.open(rd, Rights::READ.union(Rights::WRITE))?;
+        let h = match self.ctx.open(rd, Rights::READ.union(Rights::WRITE)) {
+            Err(Error::Denied | Error::Unsupported) => {
+                self.ctx.open(rd, Rights::READ)?
+            }
+            other => other?,
+        };
         self.handles.push(Resource::Opened(rd, h));
         Ok(value)
     }
@@ -94,8 +99,8 @@ impl<'a> Resources<'a> {
 
     pub fn rd(&self, value: &Value) -> Result<Rd, Error> {
         match self.entry(value).map_err(|_| Error::Invalid)? {
-            Resource::Opened(rd, _) => Ok(*rd),
-            _ => Err(Error::Invalid),
+            Resource::Opened(rd, _) | Resource::Stream(rd) => Ok(*rd),
+            Resource::Transferred => Err(Error::Invalid),
         }
     }
 
