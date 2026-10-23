@@ -440,8 +440,10 @@ impl Editor {
         Booted { module: self.clone(), drivers: alloc::vec![self.clone()] }
     }
 
-    /// Load the resolver after the first frame so drawing never waits for it.
-    /// Only idle Normal mode may switch; queued keys retain their resolver.
+    /// Load the resolver only after the host observes 100 ms without input.
+    /// The TUI waits after its first frame; early keys keep Rust decisions.
+    /// Only Normal mode with an empty queue may switch. Rigs may prepare
+    /// explicitly; queued keys retain their resolver.
     ///
     /// ```ignore
     /// editor.prepare(&host.own());

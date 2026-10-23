@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use reovim_client::dev::{self, Table, Want};
 use reovim_client::{Calls, Clip, Error, Fault, Host};
@@ -250,10 +251,15 @@ fn drive(
     // when the Plugin has changed it.
     let mut shape = None;
     draw(tui, &mut shape)?;
-    editor.prepare(&host.own());
+    let mut idle = Instant::now();
     loop {
         serve()?;
-        let step = match term::poll(20)? {
+        let event = term::poll(20)?;
+        let quiet = event.is_none();
+        if !quiet {
+            idle = Instant::now();
+        }
+        let step = match event {
             Some(term::Event::Key(key)) => tui.key(map(key))?,
             // A resize is a reason to draw: `draw` reads the terminal
             // again, so the frame the Plugin makes is the new shape's.
@@ -270,7 +276,15 @@ fn drive(
             Step::Changed => draw(tui, &mut shape)?,
             Step::Quit(code) => return Ok(code),
         }
-        editor.prepare(&host.own());
+        if quiet {
+            prepare_idle(editor, &host.own(), idle.elapsed());
+        }
+    }
+}
+
+fn prepare_idle(editor: &Editor, ctx: &dyn Calls, idle: Duration) {
+    if idle >= Duration::from_millis(100) {
+        editor.prepare(ctx);
     }
 }
 
@@ -376,6 +390,60 @@ mod tests {
     use crate::client;
     use crate::local::Local;
     use crate::server;
+
+    #[test]
+    fn early_input_keeps_rust_until_one_hundred_ms_idle() {
+        let dir = std::env::temp_dir()
+            .join(format!("reovim-idle-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("file"), b"abc\n").unwrap();
+        let (kernel, _modules) = server::boot(dir.to_str().unwrap(), &[])
+            .unwrap_or_else(|error| panic!("{error}"));
+        let host = client::over(Local::client(&kernel, None).unwrap())
+            .unwrap_or_else(|error| panic!("{error}"));
+        let service = reovim_plugin_fipe::boot();
+        host.load("fipe", service.module, service.drivers).unwrap();
+        let editor = super::Editor::new();
+        let dev = dev::boot(
+            &host,
+            table(editor.clone()),
+            clip(),
+            "",
+            Some("file"),
+            None,
+            "",
+        )
+        .unwrap();
+        let mut tui = super::Tui::open(host.clone(), dev).unwrap();
+        tui.frame(80, 24).unwrap();
+        super::prepare_idle(
+            &editor,
+            &host.own(),
+            std::time::Duration::from_millis(99),
+        );
+        for key in
+            [super::Key::Char('i'), super::Key::Char('x'), super::Key::Esc]
+        {
+            tui.key(key).unwrap();
+        }
+        assert_eq!(editor.text(), "xabc\n");
+        assert_eq!(editor.resolved_keys(), 0);
+        let exported = cell::resolve(&host.own(), ROOT, "/self/insert/resolve");
+        assert!(exported.is_err(), "early input did not load the resolver");
+        super::prepare_idle(
+            &editor,
+            &host.own(),
+            std::time::Duration::from_millis(100),
+        );
+        for key in
+            [super::Key::Char('i'), super::Key::Char('z'), super::Key::Esc]
+        {
+            tui.key(key).unwrap();
+        }
+        assert_eq!(editor.text(), "zxabc\n");
+        assert!(editor.resolved_keys() > 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_capture_is_the_text_or_why_not() {
