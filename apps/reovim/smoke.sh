@@ -662,7 +662,23 @@ grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$' \
 said="$("$BIN" cli uptime)"
 grep -qE '^up ([0-9]+d )?[0-9]+h [0-9]+m [0-9]+s$' <<< "$said" \
     || fail "uptime says $said"
-[[ "$("$BIN" cli ls /bin | wc -w)" == 13 ]] \
+expected_bins="call
+capture
+capture_follow
+cat
+date
+dmesg
+dmesg_follow
+follow
+grep
+keys
+log
+ls
+stat
+tree
+uptime
+watch"
+[[ "$("$BIN" cli ls /bin)" == "$expected_bins" ]] \
     || fail "/bin holds $("$BIN" cli ls /bin)"
 "$BIN" cli stat /bin/uptime | grep -q '0 run({}) -> Rd READ' \
     || fail "uptime's run takes a field: $("$BIN" cli stat /bin/uptime)"
