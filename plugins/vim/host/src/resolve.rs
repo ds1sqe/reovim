@@ -56,9 +56,10 @@ fn loaded(ctx: &dyn Calls) -> Result<Option<Resolver>, Error> {
             exec,
             declaration.hash(),
             &declaration.methods[0],
-            encode(&alloc::string::String::from(
-                "/self/vim/resolve/insert.fipe",
-            )),
+            encode(&reovim_client_api::exec::File {
+                surface: "/self/vim".into(),
+                path: "/self/vim/resolve/insert.fipe".into(),
+            }),
         )?;
         let output: Rd = decode(&output)?;
         let diagnostics = ops::bytes(ctx, output)?;

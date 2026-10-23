@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+reovim-client-sh = { path = "../../clients/sh" }
 fipe = "=0.2.0-dev.2"
 reovim-search-api = { path = "../../modules/search/api" }
 reovim-client-api = { path = "../../clients/core/api" }

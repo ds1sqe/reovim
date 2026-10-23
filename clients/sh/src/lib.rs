@@ -34,6 +34,39 @@ pub use complete::{Completion, complete};
 pub use line::{Act, Line};
 pub use run::{Open, Ran};
 
+/// The executor owns declaration metadata; the shell owns presentation.
+fn declared(
+    ctx: &dyn Calls,
+    shell: &Shell,
+) -> Result<Option<Vec<reovim_client_api::exec::Command>>, Error> {
+    let Some(surface) = &shell.surface else { return Ok(None) };
+    let rd = match reovim_sdk::cell::resolve(ctx, ROOT, "/self/fipe/exec") {
+        Ok(rd) => rd,
+        Err(Error::Invalid | Error::Unsupported) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let method = &reovim_client_api::exec::decl().methods[3];
+    let out = ops::call(
+        ctx,
+        rd,
+        reovim_client_api::exec::hash(),
+        method,
+        reovim_sdk::encode(surface),
+    )?;
+    let output = reovim_sdk::decode(&out)?;
+    let metadata: reovim_client_api::exec::Metadata =
+        reovim_sdk::decode(&ops::bytes(ctx, output)?)?;
+    Ok(Some(metadata.commands))
+}
+
+fn declared_line(command: &reovim_client_api::exec::Command) -> String {
+    if command.doc.is_empty() {
+        return command.form.clone();
+    }
+    let pad = HELP.saturating_sub(command.form.chars().count());
+    format!("{}{}{}", command.form, " ".repeat(pad), command.doc)
+}
+
 /// One name the shell runs itself, which names no rd: what it is
 /// called, what it takes after it, and the one line `help` says of it.
 struct Builtin {
@@ -106,9 +139,10 @@ fn builtin(name: &str) -> Option<&'static Builtin> {
 /// lines; a Plugin's stands where the Plugin does.
 #[derive(Clone, Debug)]
 pub struct Shell {
+    surface: Option<String>,
     cwd: Rd,
     path: String,
-    back: Option<(Rd, String)>,
+    back: Option<String>,
     /// What the host gave, by name: a field declared with this name and
     /// this value's type is filled from here and no token matches it.
     env: Vec<(String, Value)>,
@@ -139,10 +173,63 @@ impl Shell {
         let dirs = alloc::vec!["/self/bin".to_string(), "/bin".to_string()];
         let env = Vec::new();
         let options = Vec::new();
-        let mut shell = Self { cwd, path, back: None, env, options, dirs };
+        let mut shell =
+            Self { surface: None, cwd, path, back: None, env, options, dirs };
         shell.screen(0, false);
         shell.input(ROOT);
+        shell.give("surface", Value::Utf8(String::new()));
         shell
+    }
+
+    /// Bind cwd and its previous value to this surface's env child.
+    /// Local fields cache the values for prompts and legacy callers.
+    ///
+    /// ```ignore
+    /// shell.bind(ctx, surface_home)?;
+    /// ```
+    ///
+    /// # Errors
+    /// Invalid cwd paths and environment failures propagate.
+    pub fn bind(&mut self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        let path = ops::where_is(ctx, home)?;
+        self.give("surface", Value::Utf8(path.clone()));
+        self.surface = Some(path);
+        if reovim_sdk::env::get(ctx, home, "cwd")?.is_none() {
+            reovim_sdk::env::set(
+                ctx,
+                home,
+                reovim_sdk::env::Level::Surface,
+                "cwd",
+                &self.path,
+            )?;
+        }
+        self.refresh(ctx)
+    }
+
+    /// Refresh cached cwd values after another consumer sets the env.
+    ///
+    /// ```ignore
+    /// shell.refresh(ctx)?;
+    /// ```
+    ///
+    /// # Errors
+    /// Tree and environment failures propagate.
+    pub fn refresh(&mut self, ctx: &dyn Calls) -> Result<(), Error> {
+        let Some(surface) = &self.surface else { return Ok(()) };
+        let home = reovim_sdk::cell::resolve(ctx, ROOT, surface)?;
+        let path = reovim_sdk::env::get(ctx, home, "cwd")?
+            .unwrap_or_else(|| "/".into());
+        self.back = reovim_sdk::env::get(ctx, home, "cwd.previous")?;
+        if path == self.path {
+            return Ok(());
+        }
+        let cwd = reovim_sdk::cell::resolve(ctx, ROOT, &path)?;
+        if !ops::info(ctx, cwd)?.flags.contains(Flags::CONTAINER) {
+            return Err(Error::Unsupported);
+        }
+        self.cwd = cwd;
+        self.path = ops::where_is(ctx, cwd)?;
+        Ok(())
     }
 
     /// `dir` first to resolve, ahead of every directory here already: a
@@ -236,10 +323,24 @@ impl Shell {
 
     /// To `rd`, which is at `path`; where it stood is where `cd -` now
     /// goes.
-    fn go(&mut self, rd: Rd, path: String) {
-        let was = (self.cwd, core::mem::replace(&mut self.path, path));
+    fn go(
+        &mut self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        path: String,
+    ) -> Result<(), Miss> {
+        if let Some(surface) = &self.surface {
+            use reovim_sdk::env::{Level, set};
+            let home = reovim_sdk::cell::resolve(ctx, ROOT, surface)
+                .map_err(|e| miss("cd", &path, Step::Op, e, ""))?;
+            set(ctx, home, Level::Surface, "cwd.previous", &self.path)
+                .and_then(|()| set(ctx, home, Level::Surface, "cwd", &path))
+                .map_err(|e| miss("cd", &path, Step::Op, e, ""))?;
+        }
+        let was = core::mem::replace(&mut self.path, path);
         self.cwd = rd;
         self.back = Some(was);
+        Ok(())
     }
 }
 
@@ -458,6 +559,7 @@ pub fn run(
     shell: &mut Shell,
     text: &str,
 ) -> Result<Ran, Miss> {
+    shell.refresh(ctx).map_err(|e| miss("cwd", "", Step::Op, e, ""))?;
     if let Some((name, tail)) = first_word(text)
         && let Some(fields) = run::fields(ctx, shell, name)
         && decode::rest_at(&fields).is_some()
@@ -556,6 +658,11 @@ fn no_stage(cause: &str, name: &str, args: &[&str]) -> Miss {
 /// PATH gives. `None` for a name the shell cannot run.
 #[must_use]
 pub fn form(ctx: &dyn Calls, shell: &Shell, name: &str) -> Option<String> {
+    if let Ok(Some(commands)) = declared(ctx, shell)
+        && let Some(command) = commands.iter().find(|c| c.name == name)
+    {
+        return Some(command.form.clone());
+    }
     let under = || run::form(ctx, shell, name).ok();
     builtin(name).map_or_else(under, |entry| Some(entry.form()))
 }
@@ -595,6 +702,12 @@ fn help(
     shell: &Shell,
     asked: Option<&str>,
 ) -> Result<String, Miss> {
+    if let Some(commands) =
+        declared(ctx, shell).map_err(|e| miss("help", "", Step::Op, e, ""))?
+    {
+        return declared_help(ctx, shell, &commands, asked);
+    }
+    // shortcut: hosts without Fipe retain builtin metadata until 02.4.
     let Some(name) = asked else {
         let mut out = String::new();
         for entry in &BUILTINS {
@@ -614,6 +727,37 @@ fn help(
     }
 }
 
+fn declared_help(
+    ctx: &dyn Calls,
+    shell: &Shell,
+    commands: &[reovim_client_api::exec::Command],
+    asked: Option<&str>,
+) -> Result<String, Miss> {
+    if let Some(name) = asked {
+        return commands
+            .iter()
+            .find(|command| command.name == name)
+            .map(|command| format!("{}\n", declared_line(command)))
+            .map_or_else(
+                || run::form(ctx, shell, name).map(|form| format!("{form}\n")),
+                Ok,
+            );
+    }
+    let mut out = String::new();
+    for command in commands {
+        let _ = writeln!(out, "{}", declared_line(command));
+    }
+    // shortcut: PATH names keep their host policy until the cutover in 02.4.
+    for name in run::names(ctx, shell) {
+        if !commands.iter().any(|command| command.name == name) {
+            let _ = writeln!(out, "{}", run::form(ctx, shell, &name)?);
+        }
+    }
+    out.push_str(AFTER);
+    out.push('\n');
+    Ok(out)
+}
+
 /// `cd`: the root with no target, the one before it under `-`, else the
 /// Container the target names, whose path the prompt then shows.
 fn cd(
@@ -621,22 +765,14 @@ fn cd(
     shell: &mut Shell,
     target: Option<&str>,
 ) -> Result<Vec<u8>, Miss> {
-    let target = target.unwrap_or("/");
+    let mut target = target.unwrap_or("/").to_string();
     if target == "-" {
-        let Some((rd, path)) = shell.back.clone() else {
-            let (name, target) = ("cd".to_string(), target.to_string());
-            let cause = "nowhere to go back to".to_string();
-            return Err(Miss {
-                name,
-                target,
-                cause,
-                unknown: false,
-                undeclared: false,
-            });
-        };
-        shell.go(rd, path);
-        return Ok(Vec::new());
+        target = shell
+            .back
+            .clone()
+            .ok_or_else(|| no_stage("nowhere to go back to", "cd", &["-"]))?;
     }
+    let target = target.as_str();
     let rd = resolved(ctx, shell, "cd", target)?;
     let refused = |error: Error| miss("cd", target, Step::Op, error, "");
     let info = ops::info(ctx, rd).map_err(refused)?;
@@ -644,7 +780,7 @@ fn cd(
         return Err(refused(Error::Unsupported));
     }
     let path = ops::where_is(ctx, rd).map_err(refused)?;
-    shell.go(rd, path);
+    shell.go(ctx, rd, path)?;
     Ok(Vec::new())
 }
 
@@ -687,6 +823,33 @@ fn row(step: Step, error: Error) -> &'static str {
         CAUSES.iter().find(row).map(|r| r.2)
     };
     at(step).or_else(|| at(Step::Op)).unwrap_or("refused")
+}
+
+/// Forms and flags read from the commands currently served under PATH.
+///
+/// ```ignore
+/// let commands = reovim_client_sh::path_commands(ctx, &shell);
+/// assert!(commands.iter().any(|command| command.name == "ls"));
+/// ```
+#[must_use]
+pub fn path_commands(
+    ctx: &dyn Calls,
+    shell: &Shell,
+) -> Vec<reovim_client_api::exec::Command> {
+    run::names(ctx, shell)
+        .into_iter()
+        .filter_map(|name| {
+            let form = run::form(ctx, shell, &name).ok()?;
+            let fields = run::fields(ctx, shell, &name).unwrap_or_default();
+            let flags = decode::dashes(shell, &fields);
+            Some(reovim_client_api::exec::Command {
+                name,
+                form,
+                flags,
+                doc: String::new(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -29,7 +29,9 @@ reovim_sdk::declare! {
     api load ver 1 {
         0 run(args: Args) -> Rd: READ;
     }
-    record Args { local: bool, path: utf8(512), cwd: Rd }
+    record Args {
+        local: bool, path: utf8(512), cwd: Rd, surface: utf8(256)
+    }
 }
 
 reovim_sdk::declare! {
@@ -128,7 +130,13 @@ impl Bin {
         self.host.upgrade().ok_or(Error::Gone)
     }
 
-    fn script(&self, ctx: &dyn Calls, rd: Rd, path: &str) -> Result<Rd, Error> {
+    fn script(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        path: &str,
+        surface: String,
+    ) -> Result<Rd, Error> {
         use reovim_client_api::exec;
         let cli = ops::lookup(ctx, SELF, "fipe")
             .and_then(|cli| ops::lookup(ctx, cli, "exec"))
@@ -141,7 +149,7 @@ impl Bin {
             cli,
             exec::hash(),
             &exec::decl().methods[0],
-            reovim_sdk::encode(&String::from(path)),
+            reovim_sdk::encode(&exec::File { surface, path: path.into() }),
         )?;
         let output: Rd = reovim_sdk::decode(&output)?;
         self.cells.open(ctx, DRIVER, rd, ops::bytes(ctx, output)?)
@@ -178,7 +186,7 @@ impl load::Api for Bin {
                 .map_err(|_| Error::Unsupported)?;
             let target = cell::resolve(ctx, args.cwd, &args.path)?;
             let path = ops::where_is(ctx, target)?;
-            return self.script(ctx, rd, &path);
+            return self.script(ctx, rd, &path, args.surface);
         }
         let host = self.host()?;
         if args.local {

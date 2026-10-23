@@ -31,7 +31,6 @@
 
 extern crate alloc;
 
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -45,7 +44,7 @@ use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Flags, Handle, Hash, Module, Rd,
     Reply, Rights,
 };
-use reovim_sdk::env::{Entry, Set, env};
+use reovim_sdk::env::{Store, env};
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, encode, ops, sgr};
 use reovim_text_api::text;
@@ -103,13 +102,13 @@ struct Cli {
     /// Ctrl-C or Ctrl-D asked for the region back: this Plugin is
     /// over, and no key after that one is its own.
     leaving: bool,
-    env: BTreeMap<String, String>,
 }
 
 /// The buffer's state behind one `RefCell`: no borrow of it outlives an
 /// op, so a Driver that re-enters finds it free.
 #[derive(Default)]
 struct Loaded {
+    env: Store,
     state: RefCell<Cli>,
     surface: Surface,
     view: OnceCell<Rd>,
@@ -145,23 +144,10 @@ impl Module for Loaded {
         }
         self.sized(ctx)?;
         self.stand(ctx, over);
+        let mut shell = self.state.borrow().shell.clone();
+        shell.bind(ctx, home)?;
+        self.state.borrow_mut().shell = shell;
         self.fill(ctx)
-    }
-}
-
-impl env::Api for Loaded {
-    fn get(&self, _: &dyn Calls, _: Rd, key: String) -> Result<Entry, Error> {
-        let cli = self.state.borrow();
-        let value = cli.env.get(&key);
-        Ok(Entry {
-            set: value.is_some(),
-            value: value.cloned().unwrap_or_default(),
-        })
-    }
-
-    fn set(&self, _: &dyn Calls, _: Rd, entry: Set) -> Result<(), Error> {
-        self.state.borrow_mut().env.insert(entry.key, entry.value);
-        Ok(())
     }
 }
 
@@ -176,7 +162,7 @@ impl Driver for Loaded {
     ) -> Reply<Vec<u8>> {
         let rd = Rd(rd);
         if api == env::hash() {
-            return env::dispatch(self, ctx, rd, method, input).into();
+            return env::dispatch(&self.env, ctx, rd, method, input).into();
         }
         if api == source::hash() {
             return source::dispatch(self, ctx, rd, method, input).into();
@@ -362,6 +348,9 @@ impl Loaded {
     /// change is one revision. A key that moved the cursor alone
     /// leaves the text as it was and writes nothing.
     fn fill(&self, mut ctx: &dyn Calls) -> Result<(), Error> {
+        let mut shell = self.state.borrow().shell.clone();
+        shell.refresh(ctx)?;
+        self.state.borrow_mut().shell = shell;
         let Some(edit) = self.state.borrow_mut().refilled() else {
             return Ok(());
         };
@@ -523,7 +512,13 @@ impl source::Api for Loaded {
             exec,
             execution::hash(),
             &execution::decl().methods[1],
-            reovim_sdk::encode(&path),
+            reovim_sdk::encode(&execution::File {
+                surface: ops::where_is(
+                    ctx,
+                    ops::parent(ctx, ops::parent(ctx, rd)?)?,
+                )?,
+                path,
+            }),
         )?;
         let output: Rd = reovim_sdk::decode(&output)?;
         self.cells.open(ctx, DriverId(0), rd, ops::bytes(ctx, output)?)

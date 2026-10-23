@@ -20,6 +20,33 @@ pub struct Export {
     pub result: Ty,
     pub program: Rc<fipe::mir::Program>,
     pub path: String,
+    pub doc: String,
+    pub surface: String,
+}
+
+impl Export {
+    pub fn command(&self) -> reovim_client_api::exec::Command {
+        let name = self.decl.api.clone();
+        let fields = match &self.decl.methods[0].input {
+            Ty::Record(_, fields) => fields.as_slice(),
+            _ => &[],
+        };
+        let mut form = name.clone();
+        let flags = fields
+            .iter()
+            .map(|field| {
+                use core::fmt::Write as _;
+                let _ = write!(form, " [{}]", field.name);
+                format!("-{}", field.name)
+            })
+            .collect();
+        reovim_client_api::exec::Command {
+            name,
+            doc: self.doc.clone(),
+            form,
+            flags,
+        }
+    }
 }
 
 pub fn exports(
@@ -35,7 +62,8 @@ pub fn exports(
     for entry in module.entries.iter().rev() {
         let Entry::Line(id) = entry else { continue };
         let Some(expr) = module.expr(*id) else { continue };
-        let ExprKind::Bind { public, pattern, value, .. } = &expr.kind else {
+        let ExprKind::Bind { public, pattern, value, doc, .. } = &expr.kind
+        else {
             continue;
         };
         let Some(pattern) = module.pattern(*pattern) else { continue };
@@ -55,8 +83,9 @@ pub fn exports(
         }
         let labels = parameters(&module, *value)
             .map_err(|_| format!("{name}: parameters must have names"))?;
-        let export =
+        let mut export =
             function(session, path, &qualified, labels, ty, typed, &tables)?;
+        export.doc = doc.clone().unwrap_or_default();
         exports.push(export);
     }
     exports.reverse();
@@ -174,7 +203,14 @@ fn function(
         .as_ref()
         .ok_or_else(|| format!("{api}: invocation did not check"))?;
     let program = Rc::new(fipe::compile::compile(unit));
-    Ok(Export { decl, result, program, path: path.to_string() })
+    Ok(Export {
+        decl,
+        result,
+        program,
+        path: path.to_string(),
+        doc: String::new(),
+        surface: String::new(),
+    })
 }
 
 fn labels_name(fields: &[Field]) -> Option<String> {

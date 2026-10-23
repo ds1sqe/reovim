@@ -42,7 +42,7 @@ use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
     Module, Rd, Reply, Rights,
 };
-use reovim_sdk::env::{Entry, Set, env};
+use reovim_sdk::env::{Store, env};
 use reovim_sdk::{cell, decode, encode, ops};
 
 use crate::buffers::Buffers;
@@ -213,7 +213,6 @@ struct Region {
 struct State {
     home: Option<Rd>,
     cells: BTreeMap<Rd, Held>,
-    env: BTreeMap<String, String>,
     handles: BTreeMap<u64, Slot>,
     next: u64,
     /// The rd of this Client at the server, which stamps a press.
@@ -267,6 +266,7 @@ impl State {
 
 /// The Client's own Driver, and its Module.
 pub struct Dev {
+    env: Store,
     /// The Host that loaded it: a swap loads and unloads a Plugin
     /// there, which `Calls` cannot spell.
     host: Weak<Host>,
@@ -330,7 +330,6 @@ impl Dev {
         let state = State {
             home: None,
             cells: BTreeMap::new(),
-            env: BTreeMap::new(),
             handles: BTreeMap::new(),
             next: 1,
             client: Rd(0),
@@ -347,6 +346,7 @@ impl Dev {
             keys: Stream { held: VecDeque::new(), first: 0 },
         };
         Self {
+            env: Store::default(),
             host: Rc::downgrade(host),
             table,
             clip,
@@ -784,7 +784,7 @@ impl Driver for Dev {
         };
         match held {
             Held::Open => open::dispatch(self, ctx, rd, method, input),
-            Held::Env => env::dispatch(self, ctx, rd, method, input),
+            Held::Env => env::dispatch(&self.env, ctx, rd, method, input),
             Held::Window => window::dispatch(self, ctx, rd, method, input),
             _ => Err(Error::Unsupported),
         }
@@ -794,22 +794,6 @@ impl Driver for Dev {
     fn close(&self, _: &dyn Calls, h: u64) -> Reply<()> {
         self.state.borrow_mut().handles.remove(&h);
         Reply::ok(())
-    }
-}
-
-impl env::Api for Dev {
-    fn get(&self, _: &dyn Calls, _: Rd, key: String) -> Result<Entry, Error> {
-        let s = self.state.borrow();
-        let value = s.env.get(&key);
-        Ok(Entry {
-            set: value.is_some(),
-            value: value.cloned().unwrap_or_default(),
-        })
-    }
-
-    fn set(&self, _: &dyn Calls, _: Rd, entry: Set) -> Result<(), Error> {
-        self.state.borrow_mut().env.insert(entry.key, entry.value);
-        Ok(())
     }
 }
 

@@ -190,6 +190,8 @@ impl Rig {
     #[must_use]
     pub fn scripted(&self) -> Rc<Host> {
         let host = self.host();
+        let term = reovim_sdk::env::surface();
+        host.load("term", term.module, term.drivers).unwrap();
         let fipe = reovim_plugin_fipe::boot();
         host.load("fipe", fipe.module, fipe.drivers).unwrap();
         host

@@ -281,14 +281,14 @@ fn typed_lines_print_values_and_preserve_error_and_fault_tiers() {
     assert!(
         String::from_utf8(fault.stderr)
             .unwrap()
-            .starts_with("reovim: reovim cli [")
+            .starts_with("reovim: /self/term [")
     );
     let refused = typed("bad: I64 = True");
     assert_eq!(refused.status.code(), Some(2));
     assert!(
         String::from_utf8(refused.stderr)
             .unwrap()
-            .contains("reovim: reovim cli:1:")
+            .contains("reovim: /self/term:1:")
     );
     let write = typed("\"hello\" | put /module/fs/root/typed");
     assert_eq!(write.status.code(), Some(0), "{:?}", write.stderr);

@@ -1,0 +1,4 @@
+## Replace a writable file under /module/fs/root through the tree.
+pub put: (to: String) -> (value: Vec<U8>) -> ()
+## Append to a writable file under /module/fs/root through the tree.
+pub append: (to: String) -> (value: Vec<U8>) -> ()

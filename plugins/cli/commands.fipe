@@ -1,0 +1,6 @@
+## go there; none is /, - the one before
+pub cd: (target: String = "/") -> ()
+## where the line stands now
+pub pwd: String
+## these lines, or the one for name
+pub help: (name: String = "") -> String

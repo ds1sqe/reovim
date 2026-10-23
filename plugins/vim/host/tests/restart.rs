@@ -72,6 +72,7 @@ fn one_editor_started_twice_serves_every_cell() {
     assert_eq!(
         listed(&host, "/self/vim"),
         [
+            "env",
             "view",
             "mode",
             "pending",

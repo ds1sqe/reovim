@@ -347,6 +347,7 @@ dependencies = [
  "fipe",
  "reovim-client",
  "reovim-client-api",
+ "reovim-client-sh",
  "reovim-client-tui",
  "reovim-kernel-interface",
  "reovim-rig",

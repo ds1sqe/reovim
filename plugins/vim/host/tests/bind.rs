@@ -156,6 +156,8 @@ fn a_bad_notation_is_said_and_nothing_bound() {
 #[test]
 fn help_bind_says_its_form() {
     let (_rig, mut tui, host, _seen) = three("bind-help");
+    let fipe = reovim_plugin_fipe::boot();
+    host.load("fipe", fipe.module, fipe.drivers).unwrap();
     typed(&mut tui, ":help bind<CR>");
     assert_eq!(said(&mut tui), "bind [keys] [line]");
     // 26 full names and every abbreviation nvim takes for one of
@@ -244,6 +246,7 @@ fn the_five_option_cells() {
     assert_eq!(
         listed(&host, "/self/vim"),
         [
+            "env",
             "view",
             "mode",
             "pending",

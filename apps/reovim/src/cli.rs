@@ -32,6 +32,8 @@ pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
     let host = linked(socket)?;
     let service = reovim_plugin_fipe::boot();
     host.load("fipe", service.module, service.drivers)?;
+    let surface = reovim_sdk::env::surface();
+    host.load("term", surface.module, surface.drivers)?;
     let ctx = host.own();
     if let [flag, text] = line
         && flag == "-c"
@@ -44,6 +46,7 @@ pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
     if !line.is_empty() {
         // One line has no session to stand in: it runs at the root.
         let mut shell = Shell::default();
+        shell.bind(&ctx, cell::resolve(&ctx, ROOT, "/self/term")?)?;
         let text = line.join(" ");
         return once(&ctx, &host, &mut shell, &text, color, Mode::Cooked);
     }
@@ -60,7 +63,7 @@ fn typed(ctx: &dyn Calls, text: &str) -> Result<(), Fail> {
     let h = ctx.open(rd, Rights::WRITE)?;
     let mut caller = ctx;
     let output = exec::Call(&mut caller, h)
-        .line(exec::Line { surface: "reovim cli".into(), text: text.into() });
+        .line(exec::Line { surface: "/self/term".into(), text: text.into() });
     let closed = ops::close(ctx, h);
     let output = output?;
     closed?;
@@ -184,6 +187,7 @@ fn write(bytes: &[u8]) -> Result<(), Fault> {
 fn piped(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
     let stdin = std::io::stdin();
     let mut shell = Shell::default();
+    shell.bind(ctx, cell::resolve(ctx, ROOT, "/self/term")?)?;
     let mut line = String::new();
     while stdin.read_line(&mut line).map_err(|_| Fault::Carrier)? != 0 {
         if !line.trim().is_empty() {
@@ -212,6 +216,7 @@ fn terminal(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
 fn edit(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
     let mut line = Line::default();
     let mut shell = Shell::default();
+    shell.bind(ctx, cell::resolve(ctx, ROOT, "/self/term")?)?;
     draw(&line, &shell)?;
     loop {
         // A signal or a terminal that went away ends the wait for

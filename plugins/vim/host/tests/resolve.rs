@@ -34,7 +34,10 @@ fn load(rig: &Rig, host: &reovim_client::Host, source: &str) {
         exec,
         declaration.hash(),
         &declaration.methods[0],
-        encode(&String::from("/module/fs/root/insert.fipe")),
+        encode(&reovim_client_api::exec::File {
+            surface: "/self/term".into(),
+            path: "/module/fs/root/insert.fipe".into(),
+        }),
     )
     .unwrap();
     let output = decode(&output).unwrap();

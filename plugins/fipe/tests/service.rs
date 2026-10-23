@@ -15,10 +15,16 @@ fn each_source_call_keeps_its_own_output_until_read() {
     let rd = cell::resolve(ctx, ROOT, "/self/fipe/exec").unwrap();
     let h = ctx.open(rd, Rights::WRITE).unwrap();
     let one = exec::Call(&mut ctx, h)
-        .source("/module/fs/root/one.fipe".into())
+        .source(exec::File {
+            surface: "/self/term".into(),
+            path: "/module/fs/root/one.fipe".into(),
+        })
         .unwrap();
     let two = exec::Call(&mut ctx, h)
-        .source("/module/fs/root/two.fipe".into())
+        .source(exec::File {
+            surface: "/self/term".into(),
+            path: "/module/fs/root/two.fipe".into(),
+        })
         .unwrap();
     ops::close(ctx, h).unwrap();
     assert_eq!(ops::bytes(ctx, two).unwrap(), b"2\n");
@@ -39,23 +45,29 @@ fn line(ctx: &dyn Calls, surface: &str, text: &str) -> exec::LineResult {
 }
 
 #[test]
-fn surfaces_keep_bindings_and_source_uses_the_cli_surface() {
+fn surfaces_keep_bindings_and_source_uses_its_explicit_surface() {
     let rig = Rig::new("fipe-surfaces");
     rig.file("binding.fipe", b"kept = 40");
     let host = rig.scripted();
+    let colon = reovim_sdk::env::surface();
+    host.load("colon", colon.module, colon.drivers).unwrap();
     let ctx = host.own();
-    assert_eq!(line(&ctx, "colon", "kept = 7").tier, 0);
-    assert_eq!(line(&ctx, "cli", "kept").tier, 2);
+    assert_eq!(line(&ctx, "/self/colon", "kept = 7").tier, 0);
+    assert_eq!(line(&ctx, "/self/term", "kept").tier, 2);
     let rd = cell::resolve(&ctx, ROOT, "/self/fipe/exec").unwrap();
     let h = ctx.open(rd, Rights::WRITE).unwrap();
     let mut caller: &dyn Calls = &ctx;
     let output = exec::Call(&mut caller, h)
-        .source("/module/fs/root/binding.fipe".into())
+        .source(exec::File {
+            surface: "/self/term".into(),
+            path: "/module/fs/root/binding.fipe".into(),
+        })
         .unwrap();
     ops::close(&ctx, h).unwrap();
     assert_eq!(ops::bytes(&ctx, output).unwrap(), b"");
-    assert_eq!(line(&ctx, "cli", "kept + 2").value, "42\n");
-    assert_eq!(line(&ctx, "colon", "kept + 2").value, "9\n");
+    assert_eq!(line(&ctx, "/self/term", "kept + 2").value, "42\n");
+    assert_eq!(line(&ctx, "/self/colon", "kept + 2").value, "9\n");
+    assert_eq!(line(&ctx, "/self/colon/.", "kept + 2").value, "9\n");
 }
 
 #[test]
@@ -66,34 +78,38 @@ fn refused_lines_run_nothing_and_faults_have_a_separate_tier() {
     let ctx = host.own();
     let refused = line(
         &ctx,
-        "cli",
+        "/self/term",
         concat!(
             "\"changed\" | put /module/fs/root/unchanged\n",
             "bad: I64 = True"
         ),
     );
     assert_eq!(refused.tier, 2);
-    assert!(refused.diagnostics.contains("cli:2:"));
+    assert!(refused.diagnostics.contains("/self/term:2:"));
     assert!(refused.diagnostics.contains("expected I64, found Bool"));
     assert_eq!(refused.fault, "");
     let file = cell::resolve(&ctx, ROOT, "/module/fs/root/unchanged").unwrap();
     assert_eq!(ops::bytes(&ctx, file).unwrap(), b"original");
     let err = line(
         &ctx,
-        "cli",
+        "/self/term",
         "failure: Result<I64, String> = Err \"failed\"\nfailure",
     );
     assert_eq!(err.tier, 1, "{}", err.diagnostics);
     assert_eq!(err.value, "Err \"failed\"\n");
-    let fault = line(&ctx, "cli", "use text.open\ntext.open.at /missing");
+    let fault =
+        line(&ctx, "/self/term", "use text.open\ntext.open.at /missing");
     assert_eq!(fault.tier, 2);
     assert_ne!(fault.fault, "");
     assert_eq!(fault.diagnostics, "");
-    assert_eq!(line(&ctx, "cli", "42").value, "42\n");
+    assert_eq!(line(&ctx, "/self/term", "42").value, "42\n");
     let budget = cell::resolve(&ctx, ROOT, "/self/fipe/budget").unwrap();
     ops::put(&ctx, budget, b"100".to_vec()).unwrap();
-    let exhausted =
-        line(&ctx, "cli", "loop: I64 -> I64 = n => loop (n + 1)\nloop 0");
+    let exhausted = line(
+        &ctx,
+        "/self/term",
+        "loop: I64 -> I64 = n => loop (n + 1)\nloop 0",
+    );
     assert_eq!(exhausted.tier, 2);
     assert!(exhausted.fault.contains("budget is exhausted"));
 }
@@ -102,21 +118,34 @@ fn refused_lines_run_nothing_and_faults_have_a_separate_tier() {
 fn put_and_append_write_shown_values_and_refuse_outside_the_root() {
     let rig = Rig::new("fipe-write");
     rig.file("out", b"a longer old value");
+    std::fs::create_dir(rig.dir().join("child")).unwrap();
+    rig.file("child/existing", b"original");
     let host = rig.scripted();
     let ctx = host.own();
     for text in [
         "with cwd /absent { \"hello\" | put /module/fs/root/out }",
         "with cwd /module/fs/root { \" world\" | append out }",
     ] {
-        let result = line(&ctx, "cli", text);
+        let result = line(&ctx, "/self/term", text);
         assert_eq!(result.tier, 0, "{}{}", result.diagnostics, result.fault);
         assert_eq!(result.value, "");
     }
     let file = cell::resolve(&ctx, ROOT, "/module/fs/root/out").unwrap();
     assert_eq!(ops::bytes(&ctx, file).unwrap(), b"hello world");
+    let create = line(
+        &ctx,
+        "/self/term",
+        concat!("cd /module/fs/root\n", "cd child\n", "\"there\" | put out",),
+    );
+    assert_eq!(create.tier, 0, "{create:?}");
+    let child = cell::resolve(&ctx, ROOT, "/module/fs/root/child/out").unwrap();
+    assert_eq!(ops::bytes(&ctx, child).unwrap(), b"there");
+    assert_eq!(line(&ctx, "/self/term", "\"!\" | append out").tier, 0);
+    assert_eq!(rig.disk("child/out"), b"there!");
+    assert_eq!(rig.disk("out"), b"hello world");
     let shown = line(
         &ctx,
-        "cli",
+        "/self/term",
         concat!(
             "type Info: Show { name: String }\n",
             "Info { name: \"record\" } | put /module/fs/root/new"
@@ -128,8 +157,11 @@ fn put_and_append_write_shown_values_and_refuse_outside_the_root() {
     assert_eq!(bytes, b"Info \"record\"");
     for command in ["put", "append"] {
         for target in ["/self/fipe/budget", "/module/fs/root/../../bad"] {
-            let result =
-                line(&ctx, "cli", &format!("\"bad\" | {command} {target}"));
+            let result = line(
+                &ctx,
+                "/self/term",
+                &format!("\"bad\" | {command} {target}"),
+            );
             assert_eq!(result.tier, 2);
             assert!(result.fault.contains("Denied"), "{}", result.fault);
         }
@@ -216,7 +248,7 @@ fn with_is_nearer_than_the_surface_and_is_removed_after_calls_and_faults() {
     let ctx = host.own();
     let setup = line(
         &ctx,
-        "cli",
+        "/self/term",
         concat!(
             "use text.open\n",
             "run: () -> () = _ => {\n",
@@ -231,7 +263,7 @@ fn with_is_nearer_than_the_surface_and_is_removed_after_calls_and_faults() {
         "with cwd /failed { run () }",
         "run ()",
     ] {
-        let result = line(&ctx, "cli", text);
+        let result = line(&ctx, "/self/term", text);
         assert!(result.diagnostics.is_empty(), "{}", result.diagnostics);
     }
     assert_eq!(
@@ -242,4 +274,152 @@ fn with_is_nearer_than_the_surface_and_is_removed_after_calls_and_faults() {
         reovim_sdk::env::get(&ctx, *command.home.get().unwrap(), "cwd"),
         Ok(Some("/surface".into()))
     );
+}
+
+#[test]
+fn cli_commands_share_surface_env_with_the_legacy_shell() {
+    use reovim_sdk::env::{self, Level};
+    let rig = Rig::new("fipe-cli-names");
+    rig.file("file", b"contents");
+    let host = rig.scripted();
+    let colon = env::surface();
+    host.load("colon", colon.module, colon.drivers).unwrap();
+    let ctx = host.own();
+    let mut shell = reovim_client_sh::Shell::default();
+    let term = cell::resolve(&ctx, ROOT, "/self/term").unwrap();
+    shell.bind(&ctx, term).unwrap();
+    for surface in ["/self/term", "/self/colon"] {
+        let result = line(&ctx, surface, "cd /module/fs/root");
+        assert_eq!(result.tier, 0, "{}{}", result.diagnostics, result.fault);
+        assert_eq!(result.value, "");
+        assert_eq!(line(&ctx, surface, "pwd").value, "\"/module/fs/root\"\n");
+        assert_eq!(line(&ctx, surface, "cd").tier, 0);
+        assert_eq!(line(&ctx, surface, "pwd").value, "\"/\"\n");
+        assert_eq!(line(&ctx, surface, "cd \"-\"").tier, 0);
+        assert_eq!(line(&ctx, surface, "pwd").value, "\"/module/fs/root\"\n");
+        let one = line(&ctx, surface, "help \"pwd\"");
+        assert!(one.value.contains("where the line stands now"), "{one:?}");
+        let cat = line(&ctx, surface, "help \"cat\"");
+        assert!(cat.value.contains("cat [-f] [-n N] [targets..]"), "{cat:?}");
+        let all = line(&ctx, surface, "help");
+        for name in ["pwd", "cd", "help", "env.where", "env.log", "put"] {
+            assert!(all.value.contains(name), "{all:?}");
+        }
+        let local = line(&ctx, surface, "env.where cwd");
+        assert!(local.value.contains("cwd=/module/fs/root"), "{local:?}");
+        let scoped = line(&ctx, surface, "with cwd /module { env.where cwd }");
+        assert!(scoped.value.contains("* with cwd=/module"), "{scoped:?}");
+        assert!(
+            line(&ctx, surface, "env.where cwd")
+                .value
+                .contains("cwd=/module/fs/root")
+        );
+        let home = cell::resolve(&ctx, ROOT, surface).unwrap();
+        env::set(&ctx, home, Level::Surface, "cwd", "/module").unwrap();
+        assert_eq!(line(&ctx, surface, "pwd").value, "\"/module\"\n");
+        assert!(
+            line(&ctx, surface, "env.where cwd")
+                .value
+                .contains(&format!("* {surface} cwd=/module"))
+        );
+        let env_log = line(&ctx, surface, "env.log");
+        assert!(env_log.value.contains("env: surface cwd="), "{env_log:?}");
+    }
+    let ran = reovim_client_sh::run(&ctx, &mut shell, "pwd").unwrap();
+    assert_eq!(ran.out, b"/module\n");
+    reovim_client_sh::run(&ctx, &mut shell, "cd /module/fs/root").unwrap();
+    assert_eq!(line(&ctx, "/self/term", "pwd").value, "\"/module/fs/root\"\n");
+    assert_eq!(line(&ctx, "/self/colon", "pwd").value, "\"/module\"\n");
+    let refused = line(&ctx, "/self/term", "cd file");
+    assert_eq!(refused.tier, 2);
+    assert!(refused.fault.contains("Unsupported"), "{refused:?}");
+    assert_eq!(line(&ctx, "/self/term", "pwd").value, "\"/module/fs/root\"\n");
+    env::set(
+        &ctx,
+        term,
+        Level::Surface,
+        "cwd.previous",
+        "/module/fs/root/file",
+    )
+    .unwrap();
+    assert!(reovim_client_sh::run(&ctx, &mut shell, "cd -").is_err());
+    assert_eq!(shell.path(), "/module/fs/root");
+}
+
+#[test]
+fn help_and_completion_read_command_and_loaded_function_metadata() {
+    let rig = Rig::new("fipe-cli-metadata");
+    rig.file(
+        "math.fipe",
+        concat!(
+            "## Add the supplied amount.\n",
+            "pub add: I64 -> I64 = amount => amount + 1",
+        )
+        .as_bytes(),
+    );
+    let host = rig.scripted();
+    let ctx = host.own();
+    let mut shell = reovim_client_sh::Shell::default();
+    shell.bind(&ctx, cell::resolve(&ctx, ROOT, "/self/term").unwrap()).unwrap();
+    let complete =
+        |text| reovim_client_sh::complete(&ctx, &shell, text).candidates;
+    assert_eq!(complete("pu"), ["put"]);
+    assert_eq!(complete("put -t"), ["-to"]);
+    let rd = cell::resolve(&ctx, ROOT, "/self/fipe/exec").unwrap();
+    let h = ctx.open(rd, Rights::WRITE).unwrap();
+    let mut caller: &dyn Calls = &ctx;
+    let output = exec::Call(&mut caller, h)
+        .load(exec::File {
+            surface: "/self/term".into(),
+            path: "/module/fs/root/math.fipe".into(),
+        })
+        .unwrap();
+    ops::close(&ctx, h).unwrap();
+    assert_eq!(ops::bytes(&ctx, output).unwrap(), b"");
+    assert_eq!(complete("math.a"), ["math.add"]);
+    assert_eq!(complete("math.add -a"), ["-amount"]);
+    let help = line(&ctx, "/self/term", "help \"math.add\"");
+    assert!(help.value.contains("Add the supplied amount."), "{help:?}");
+    assert!(help.value.contains("math.add [amount]"), "{help:?}");
+}
+
+#[test]
+fn source_and_exported_calls_use_their_explicit_surface() {
+    let rig = Rig::new("fipe-file-surface");
+    rig.file("pwd.fipe", b"pwd");
+    rig.file("place.fipe", b"pub pwd: () -> String = ignored => cli.pwd");
+    let host = rig.scripted();
+    let colon = reovim_sdk::env::surface();
+    host.load("colon", colon.module, colon.drivers).unwrap();
+    let ctx = host.own();
+    assert_eq!(line(&ctx, "/self/colon", "cd /module/fs/root").tier, 0);
+    let rd = cell::resolve(&ctx, ROOT, "/self/fipe/exec").unwrap();
+    let h = ctx.open(rd, Rights::WRITE).unwrap();
+    let mut caller: &dyn Calls = &ctx;
+    let output = exec::Call(&mut caller, h)
+        .source(exec::File {
+            surface: "/self/colon".into(),
+            path: "pwd.fipe".into(),
+        })
+        .unwrap();
+    assert_eq!(ops::bytes(&ctx, output).unwrap(), b"\"/module/fs/root\"\n");
+    let output = exec::Call(&mut caller, h)
+        .load(exec::File {
+            surface: "/self/colon".into(),
+            path: "place.fipe".into(),
+        })
+        .unwrap();
+    assert_eq!(ops::bytes(&ctx, output).unwrap(), b"");
+    ops::close(&ctx, h).unwrap();
+    let function = cell::resolve(&ctx, ROOT, "/self/place/pwd").unwrap();
+    let (api, method) = ops::method(&ctx, function, "call").unwrap();
+    let output = ops::call(&ctx, function, api, &method, Vec::new()).unwrap();
+    assert_eq!(
+        reovim_sdk::decode::<String>(&output).unwrap(),
+        "/module/fs/root"
+    );
+    assert_eq!(line(&ctx, "/self/term", "pwd").value, "\"/\"\n");
+    let help = line(&ctx, "/self/colon", "help \"place.pwd\"");
+    assert_eq!(help.tier, 0, "{help:?}");
+    assert_eq!(line(&ctx, "/self/term", "help \"place.pwd\"").tier, 2);
 }

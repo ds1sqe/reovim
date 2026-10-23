@@ -7,6 +7,7 @@ use reovim_sdk::{cell, decode, encode, env, ops, walk::ROOT};
 
 pub fn write(
     ctx: &dyn Calls,
+    surface: &str,
     command: &str,
     args: &[Value],
 ) -> Result<(), Error> {
@@ -24,7 +25,8 @@ pub fn write(
     let cwd = if path.starts_with('/') {
         ROOT
     } else {
-        env::get(ctx, ROOT, "cwd")?
+        let home = cell::resolve(ctx, ROOT, surface)?;
+        env::get(ctx, home, "cwd")?
             .map_or(Ok(root), |path| cell::resolve(ctx, ROOT, &path))?
     };
     let target = target(ctx, root, cwd, path)?;

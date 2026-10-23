@@ -261,18 +261,37 @@ fn tab_lists_several_under_the_line() {
     // Tab on an empty line: every name PATH and the builtins hold,
     // each its own row as the process cli's `offer` writes them,
     // above a fresh prompt; the line has no common prefix across them
-    // all and comes back empty. Twenty rows fit under the twenty-three
-    // the region shows, so nothing has scrolled off yet.
+    // all and comes back empty. The new declared names scroll the
+    // first two rows out of the twenty-three-row region.
     pressed(&mut tui, &[Key::Tab]);
     let all = [
-        "load", "unload", "stat", "ls", "tree", "cat", "grep", "log", "dmesg",
-        "call", "watch", "date", "uptime", "capture", "keys", "cd", "pwd",
+        "load",
+        "unload",
+        "stat",
+        "ls",
+        "tree",
+        "cat",
+        "grep",
+        "log",
+        "dmesg",
+        "call",
+        "watch",
+        "date",
+        "uptime",
+        "capture",
+        "keys",
+        "cd",
+        "pwd",
         "help",
+        "env.where",
+        "env.log",
+        "put",
+        "append",
     ];
     let mut shown = vec![at.clone(), "source".into()];
     shown.extend(all.iter().map(|name| String::from(*name)));
     shown.push(at.clone());
-    assert_eq!(frame(&mut tui).lines, shown, "nothing has scrolled off yet");
+    assert_eq!(frame(&mut tui).lines, shown[2..]);
 
     // `c` then Tab: the names that begin with it, each its own row in
     // the order `complete` gives them, above a fresh prompt holding

@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+mod commands;
 mod exec;
 mod export;
 mod scope;
@@ -171,6 +172,19 @@ impl reovim_sdk::env::env::Api for Loaded {
 }
 
 impl execution::Api for Loaded {
+    fn metadata(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        surface: String,
+    ) -> Result<Rd, Error> {
+        let (_, surface) = surface_home(ctx, &surface)?;
+        let executor = self.take_executor(&surface)?;
+        let metadata = execution::Metadata { commands: executor.metadata() };
+        self.executors.borrow_mut().insert(surface, Some(executor));
+        self.cells.open(ctx, DriverId(0), rd, encode(&metadata))
+    }
+
     fn line(
         &self,
         ctx: &dyn Calls,
@@ -179,23 +193,29 @@ impl execution::Api for Loaded {
     ) -> Result<Rd, Error> {
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
-        let mut executor = self.take_executor(&input.surface)?;
-        let result = executor.line(ctx, &input.surface, &input.text, budget);
-        self.executors.borrow_mut().insert(input.surface, Some(executor));
+        let (_, surface) = surface_home(ctx, &input.surface)?;
+        let mut executor = self.take_executor(&surface)?;
+        let result = executor.line(ctx, &surface, &input.text, budget);
+        self.executors.borrow_mut().insert(surface, Some(executor));
         self.cells.open(ctx, DriverId(0), rd, encode(&result?))
     }
 
-    fn load(&self, ctx: &dyn Calls, rd: Rd, path: String) -> Result<Rd, Error> {
-        self.execute(ctx, rd, &path, true)
+    fn load(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        input: execution::File,
+    ) -> Result<Rd, Error> {
+        self.execute(ctx, rd, &input, true)
     }
 
     fn source(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        path: String,
+        input: execution::File,
     ) -> Result<Rd, Error> {
-        self.execute(ctx, rd, &path, false)
+        self.execute(ctx, rd, &input, false)
     }
 }
 
@@ -203,38 +223,58 @@ impl Loaded {
     fn take_executor(&self, surface: &str) -> Result<exec::Executor, Error> {
         let mut executors = self.executors.borrow_mut();
         if !executors.contains_key(surface) {
-            let mut executor = exec::Executor::new()?;
+            let mut executor = exec::Executor::new(surface)?;
             executor.scope = self.scope.clone();
             executors.insert(surface.into(), Some(executor));
         }
-        executors.get_mut(surface).and_then(Option::take).ok_or(Error::Busy)
+        let mut executor = executors
+            .get_mut(surface)
+            .and_then(Option::take)
+            .ok_or(Error::Busy)?;
+        executor.loaded = self
+            .exports
+            .borrow()
+            .values()
+            .filter(|export| export.surface == surface)
+            .map(export::Export::command)
+            .collect();
+        Ok(executor)
     }
 
     fn execute(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        path: &str,
+        input: &execution::File,
         load: bool,
     ) -> Result<Rd, Error> {
-        let cwd = ROOT;
-        let target = cell::resolve(ctx, cwd, path)?;
+        let (home, surface) = surface_home(ctx, &input.surface)?;
+        let cwd = reovim_sdk::env::get(ctx, home, "cwd")?
+            .unwrap_or_else(|| "/".into());
+        let cwd = cell::resolve(ctx, ROOT, &cwd)?;
+        let target = cell::resolve(ctx, cwd, &input.path)?;
         let path = ops::where_is(ctx, target)?;
         let path = path.as_str();
         let text = exec::read(ctx, path)?;
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
-        let mut executor = self.take_executor("cli")?;
+        let mut executor = self.take_executor(&surface)?;
         let result = if load {
             executor.load(ctx, path, &text, budget)
         } else {
             executor.run(ctx, path, &text, budget)
         };
         let session = load.then(|| executor.session.clone());
-        self.executors.borrow_mut().insert("cli".into(), Some(executor));
+        self.executors.borrow_mut().insert(surface.clone(), Some(executor));
         let (report, mut output) = result?;
         let installed = if load && report.unit.is_some() {
-            self.install(ctx, path, &text, &session.ok_or(Error::Invalid)?)
+            self.install(
+                ctx,
+                path,
+                &text,
+                &surface,
+                &session.ok_or(Error::Invalid)?,
+            )
         } else {
             Ok(())
         };
@@ -249,10 +289,14 @@ impl Loaded {
         ctx: &dyn Calls,
         path: &str,
         text: &str,
+        surface: &str,
         session: &fipe::session::Session,
     ) -> Result<(), String> {
         let stem = exec::stem(path).map_err(|e| format!("{e:?}"))?;
-        let exports = export::exports(session, path, stem, text)?;
+        let mut exports = export::exports(session, path, stem, text)?;
+        for export in &mut exports {
+            export.surface = surface.into();
+        }
         let parent =
             cell::resolve(ctx, ROOT, "/self").map_err(|e| format!("{e:?}"))?;
         let root = ctx
@@ -313,9 +357,9 @@ impl Loaded {
         }
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
-        let executor = self.take_executor("cli")?;
+        let executor = self.take_executor(&export.surface)?;
         let output = executor.invoke(ctx, &export, input, budget, method == 1);
-        self.executors.borrow_mut().insert("cli".into(), Some(executor));
+        self.executors.borrow_mut().insert(export.surface, Some(executor));
         let output = output?;
         if method == 1 {
             return Ok(output);
@@ -323,4 +367,9 @@ impl Loaded {
         let cell = self.cells.open(ctx, DriverId(0), rd, output)?;
         Ok(encode(&cell))
     }
+}
+
+fn surface_home(ctx: &dyn Calls, path: &str) -> Result<(Rd, String), Error> {
+    let home = cell::resolve(ctx, ROOT, path)?;
+    Ok((home, ops::where_is(ctx, home)?))
 }

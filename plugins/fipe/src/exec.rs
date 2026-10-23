@@ -28,6 +28,9 @@ struct Api {
 
 pub struct Executor {
     pub session: Session,
+    pub commands: Vec<reovim_client_api::exec::Command>,
+    pub surface: String,
+    pub loaded: Vec<reovim_client_api::exec::Command>,
     pub scope: crate::scope::Scope,
     apis: Vec<Api>,
     machine: Machine,
@@ -35,25 +38,32 @@ pub struct Executor {
 }
 
 impl Executor {
-    pub fn new() -> Result<Self, Error> {
+    pub fn new(surface: &str) -> Result<Self, Error> {
         let apis = apis();
         let mut declarations = Declarations::new();
-        declarations
-            .commands(include_str!("../../../sdk/rust/commands.fipe"))
-            .map_err(|_| Error::Invalid)?;
+        crate::commands::declarations(&mut declarations)?;
         for api in &apis {
             let name = format!("{}.{}", api.home, api.decl.api);
             declarations
                 .module(&name, &api.text)
                 .map_err(|_| Error::Invalid)?;
         }
+        let commands = crate::commands::metadata(&declarations);
+        let session = crate::commands::session(declarations)?;
         Ok(Self {
-            session: Session::new(declarations),
+            session,
+            commands,
+            surface: surface.into(),
+            loaded: Vec::new(),
             scope: crate::scope::Scope::default(),
             apis,
             machine: Machine::new(None),
             run: Cell::new(0),
         })
+    }
+
+    pub fn metadata(&self) -> Vec<reovim_client_api::exec::Command> {
+        self.commands.iter().chain(&self.loaded).cloned().collect()
     }
 
     fn check(
@@ -318,10 +328,26 @@ impl Executor {
         args: &[Value],
         resources: &mut Resources<'_>,
     ) -> Result<Value, CallError> {
-        if namespace == "commands" && matches!(name, "put" | "append") {
-            return crate::write::write(resources.ctx, name, args)
-                .map(|()| Value::Unit)
-                .map_err(Into::into);
+        if namespace == "coreutils" && matches!(name, "put" | "append") {
+            return crate::write::write(
+                resources.ctx,
+                &self.surface,
+                name,
+                args,
+            )
+            .map(|()| Value::Unit)
+            .map_err(Into::into);
+        }
+        if matches!(namespace, "cli" | "cli.env") {
+            return crate::commands::call(
+                resources.ctx,
+                &self.surface,
+                namespace,
+                name,
+                args,
+                &self.metadata(),
+            )
+            .map_err(Into::into);
         }
         let api = self
             .apis

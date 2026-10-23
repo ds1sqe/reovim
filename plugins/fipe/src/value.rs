@@ -316,7 +316,7 @@ fn namespace_matches(found: &str, wanted: &str, exported: bool) -> bool {
             })
 }
 
-fn unsigned(value: &Value) -> Result<u64, Error> {
+pub fn unsigned(value: &Value) -> Result<u64, Error> {
     match value {
         Value::Int(n) => (*n).try_into().map_err(|_| Error::Invalid),
         Value::Big(n) if !n.negative => {

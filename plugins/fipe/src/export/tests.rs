@@ -7,7 +7,7 @@ fn load(source: &str, stem: &str) -> (crate::exec::Executor, Vec<Export>) {
     let path = format!("/module/fs/root/{stem}.fipe");
     let host = rig.host();
     let ctx = host.own();
-    let mut executor = crate::exec::Executor::new().unwrap();
+    let mut executor = crate::exec::Executor::new("/self/test").unwrap();
     let (report, output) = executor.load(&ctx, &path, source, 1000).unwrap();
     assert!(report.unit.is_some(), "{output}");
     let exports = exports(&executor.session, &path, stem, source).unwrap();

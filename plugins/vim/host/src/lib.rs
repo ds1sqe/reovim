@@ -292,6 +292,7 @@ const DRIVER: DriverId = DriverId(0);
 /// `Rc` clone of it never outlives an op, so no read finds it held.
 #[derive(Default)]
 pub struct Editor {
+    env: reovim_sdk::env::Store,
     vim: RefCell<Vim>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
@@ -577,6 +578,12 @@ impl Module for Editor {
     /// this can fail: a `start` that fails after drops it with the
     /// local it became, never `opened`'s to see.
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        let env = ctx.register(DriverId(0), home, Some("env"))?;
+        ctx.report(
+            env,
+            Flags::READ.union(Flags::WRITE),
+            &[reovim_sdk::env::env::decl()],
+        )?;
         let closing = self.closing.take();
         let greeting = self.greeting.borrow_mut().take();
         let arrive = self.vim.borrow_mut().arrival();
@@ -629,7 +636,9 @@ impl Module for Editor {
             self.dir.replace(kept.dir);
             self.root.set(Some(kept.root));
             self.cwd.set(Some(kept.cwd));
-            self.shell.replace(kept.shell);
+            let mut shell = kept.shell;
+            shell.bind(ctx, home)?;
+            self.shell.replace(shell);
             self.clip.set(kept.clip);
         }
         self.vim.borrow_mut().resolve_insert(false);
@@ -691,10 +700,20 @@ impl Driver for Editor {
         &self,
         ctx: &dyn Calls,
         h: u64,
-        _: Hash,
+        api: Hash,
         number: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        if api == reovim_sdk::env::env::hash() {
+            return reovim_sdk::env::env::dispatch(
+                &self.env,
+                ctx,
+                Rd(h),
+                number,
+                input,
+            )
+            .into();
+        }
         bins::dispatch(self, ctx, Rd(h), number, input).into()
     }
 
