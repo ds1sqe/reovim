@@ -2,13 +2,13 @@
 //! takes, and the names under the cwd. Candidates come from the tree; a
 //! path that resolves nowhere offers nothing and is not a fault.
 
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use reovim_kernel_interface::Calls;
 use reovim_sdk::ops;
 
-use crate::{BUILTINS, Shell, declared, decode, run};
+use crate::{Shell, declared};
 
 /// What may replace the token starting at byte `from` of the line.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -40,25 +40,12 @@ pub fn complete(ctx: &dyn Calls, shell: &Shell, line: &str) -> Completion {
 
 /// What a line may begin with: the names under PATH, then the builtins.
 fn names(ctx: &dyn Calls, shell: &Shell, prefix: &str) -> Vec<String> {
-    let mut names = run::names(ctx, shell);
-    let commands = match declared(ctx, shell) {
-        Ok(Some(commands)) => commands,
-        // shortcut: hosts without Fipe retain builtin metadata until 02.4.
-        Ok(None) => {
-            return names
-                .into_iter()
-                .chain(BUILTINS.iter().map(|entry| entry.name.to_string()))
-                .filter(|name| name.starts_with(prefix))
-                .collect();
-        }
-        Err(_) => return Vec::new(),
-    };
-    for command in commands {
-        if !names.contains(&command.name) {
-            names.push(command.name);
-        }
-    }
-    names.into_iter().filter(|name| name.starts_with(prefix)).collect()
+    declared(ctx, shell)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|command| command.name)
+        .filter(|name| name.starts_with(prefix))
+        .collect()
 }
 
 /// The flag fields of the Driver the line names; a name PATH does not
@@ -72,20 +59,17 @@ fn dashes(
     let Some(name) = line.split_whitespace().next() else {
         return Vec::new();
     };
-    if let Ok(Some(commands)) = declared(ctx, shell)
-        && let Some(command) = commands.iter().find(|c| c.name == name)
-    {
-        return command
-            .flags
-            .iter()
-            .filter(|flag| flag[1..].starts_with(letters))
-            .cloned()
-            .collect();
-    }
-    // shortcut: PATH flag metadata remains until declarations land in 02.4.
-    let Some(fields) = run::fields(ctx, shell, name) else {
-        return Vec::new();
-    };
-    let begins = |flag: &String| flag[1..].starts_with(letters);
-    decode::dashes(shell, &fields).into_iter().filter(begins).collect()
+    declared(ctx, shell)
+        .unwrap_or_default()
+        .iter()
+        .find(|command| command.name == name)
+        .map(|command| {
+            command
+                .flags
+                .iter()
+                .filter(|flag| flag[1..].starts_with(letters))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
 }
