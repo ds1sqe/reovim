@@ -31,7 +31,7 @@ pub where: (keep: Entry -> Bool) -> (listing: Listing) -> Listing =
 ## Read the files in order as bytes.
 pub cat: (targets: Vec<String> = []) -> Vec<U8>
 ## Select matching lines from text; use cat to read files first.
-pub grep: (pattern: String) -> (input: Vec<U8>) -> Result<String, String>
+pub grep: (pattern: String) -> (input: Vec<U8> = []) -> Result<String, String>
 ## Information about one resource.
 pub type Info: Show { pub entry: Entry }
 impl Info: Show { show: Self -> String }

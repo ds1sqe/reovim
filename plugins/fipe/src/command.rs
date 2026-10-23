@@ -159,7 +159,7 @@ fn display(
 ) -> Result<Option<String>, CallError> {
     if let Value::Text(text) = value {
         let mut text = text.as_ref().clone();
-        if !text.ends_with('\n') {
+        if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
         return Ok(Some(text));

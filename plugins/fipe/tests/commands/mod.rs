@@ -52,6 +52,14 @@ fn finite_coreutils_keep_bytes_and_pipeline_values() {
         assert_eq!(result.tier, 0, "{command}: {result:?}");
         assert_eq!(result.output, expected, "{command}");
     }
+    for source in ["grep \"missing\"", "\"text\" | grep \"missing\""] {
+        let empty = line(&ctx, "/self/term", source);
+        assert_eq!(empty.tier, 0, "{empty:?}");
+        assert_eq!(empty.output, b"");
+    }
+    let pattern = line(&ctx, "/self/term", r#"grep "a\\{2}""#);
+    assert_eq!(pattern.tier, 1, "{pattern:?}");
+    assert_eq!(pattern.output, b"grep: invalid pattern\n");
     let filtered =
         line(&ctx, "/self/term", "ls /module/fs/root | where container");
     assert_eq!(filtered.tier, 0, "{filtered:?}");
