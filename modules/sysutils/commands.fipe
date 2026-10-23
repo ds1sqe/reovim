@@ -1,0 +1,34 @@
+## A UTC instant measured by the Kernel clock.
+pub type Date: Show { pub nanos: U64 }
+impl Date: Show { show: Self -> String }
+## Read the current UTC date and time.
+pub date: Date
+## An elapsed duration measured by the Kernel clock.
+pub type Uptime: Show { pub nanos: U64 }
+impl Uptime: Show { show: Self -> String }
+## Read how long the Kernel has been running.
+pub uptime: Uptime
+
+## The selected timestamp form and its semantic reference times.
+pub type View {
+    pub log: Bool, pub t: Bool, pub T: Bool, pub H: Bool,
+    pub d: Bool, pub r: Bool, pub x: Bool,
+    pub boot: U64, pub previous: Bool, pub last: U64,
+}
+## One structured log entry.
+pub type Entry: Show {
+    pub seq: U64, pub time: U64, pub mark: String, pub level: U8,
+    pub data: Vec<U8>, pub view: View,
+}
+impl Entry: Show { show: Self -> String }
+## Read log entries from a sequence number.
+pub log: (since: U64 = 0) -> Vec<Entry>
+## Read the kernel log using the requested timestamp and filter form.
+pub dmesg: (t: Bool = False) -> (T: Bool = False) -> (H: Bool = False) ->
+    (d: Bool = False) -> (r: Bool = False) -> (x: Bool = False) ->
+    (k: Bool = False) -> (f: String = "") -> (l: String = "") -> Vec<Entry>
+
+## Read the current frame of a screen resource.
+pub capture: (target: String) -> String
+## Send key notation to a keyboard resource.
+pub keys: (target: String) -> (notation: String) -> ()

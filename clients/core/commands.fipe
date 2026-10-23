@@ -1,0 +1,4 @@
+## Load a module on the server, or locally with -local.
+pub load: (local: Bool = False) -> (path: String) -> Result<(), String>
+## Unload a named module on the server, or locally with -local.
+pub unload: (local: Bool = False) -> (name: String) -> ()

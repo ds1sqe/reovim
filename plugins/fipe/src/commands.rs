@@ -15,9 +15,11 @@ use reovim_sdk::env::{self, Level};
 use reovim_sdk::{cell, ops, walk::ROOT};
 
 const OWNERS: &[(&str, &str, &str)] = &[
+    ("client", "", include_str!("../../../clients/core/commands.fipe")),
     ("cli", "", include_str!("../../cli/commands.fipe")),
     ("cli.env", "env.", include_str!("../../cli/env.fipe")),
     ("coreutils", "", include_str!("../../../modules/coreutils/commands.fipe")),
+    ("sysutils", "", include_str!("../../../modules/sysutils/commands.fipe")),
 ];
 
 pub fn declarations(declarations: &mut Declarations) -> Result<(), Error> {

@@ -19,9 +19,8 @@ fn each_surface_imports_a_declared_log_before_the_prelude() {
     for surface in ["/self/term", "/self/colon"] {
         let mut declarations = fipe::decl::Declarations::new();
         super::declarations(&mut declarations).unwrap();
-        declarations.module("cli", "pub log: (from: U64 = 0) -> U64").unwrap();
         let imports = super::imports(&declarations);
-        assert!(imports.contains("use cli.log\n"), "{surface}");
+        assert!(imports.contains("use sysutils.log\n"), "{surface}");
         let mut session = super::session(declarations).unwrap();
         let Outcome::Done(report) = session.line("log 5") else {
             panic!("log requested a file")
@@ -39,14 +38,15 @@ fn each_surface_imports_a_declared_log_before_the_prelude() {
         };
         let tables = program.tables.borrow();
         let declaration = &tables.declarations[declaration];
-        assert_eq!(tables.namespaces[declaration.namespace], "cli");
+        assert_eq!(tables.namespaces[declaration.namespace], "sysutils");
         assert_eq!(declaration.label, "log");
         assert_eq!(arguments, [Value::Int(5)]);
         assert_eq!(environment, alloc::vec![]);
         drop(tables);
         assert!(matches!(
-            machine.reply(&program, Reply::Value(Ok(Value::Int(99)))),
-            Outcome::Done(Ok(Value::Int(99)))
+            machine
+                .reply(&program, Reply::Value(Ok(Value::seq(alloc::vec![])))),
+            Outcome::Done(Ok(Value::Seq(_)))
         ));
     }
 }

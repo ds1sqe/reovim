@@ -68,3 +68,131 @@ fn finite_coreutils_keep_bytes_and_pipeline_values() {
         assert_eq!(got.output, old.out);
     }
 }
+
+#[test]
+fn typed_script_load_uses_the_calling_surface_session() {
+    let rig = Rig::new("fipe-typed-load");
+    rig.file("math.fipe", b"pub add: I64 -> I64 = n => n + 1");
+    rig.file("bad.fipe", b"pub bad: I64 = True");
+    let host = rig.scripted();
+    let ctx = host.own();
+    let loaded = line(&ctx, "/self/term", "load -l /module/fs/root/math.fipe");
+    assert_eq!(loaded.tier, 0, "{loaded:?}");
+    assert_eq!(line(&ctx, "/self/term", "math.add 2").output, b"3\n");
+    let refused = line(&ctx, "/self/term", "load -l /module/fs/root/bad.fipe");
+    assert_eq!(refused.tier, 2, "{refused:?}");
+    assert!(refused.diagnostics.contains("bad.fipe:1:"), "{refused:?}");
+    assert_eq!(line(&ctx, "/self/term", "math.add 2").output, b"3\n");
+    assert!(cell::resolve(&ctx, ROOT, "/self/bad").is_err());
+}
+
+fn with_utilities(rig: &Rig) -> std::rc::Rc<reovim_client::Host> {
+    let host = rig.scripted();
+    let utilities = reovim_module_sysutils::boot("");
+    host.load("sysutils", utilities.module, utilities.drivers).unwrap();
+    host
+}
+
+#[test]
+fn declared_sysutils_keep_the_finite_oracle_and_screen_effects() {
+    let rig = Rig::new("fipe-sysutils");
+    let host = with_utilities(&rig);
+    reovim_client::dev::boot(
+        &host,
+        Box::new(|_| None),
+        reovim_client::Clip::none(),
+        "",
+        None,
+        None,
+        "",
+    )
+    .unwrap();
+    let ctx = host.own();
+    let log = cell::resolve(&ctx, ROOT, "/sys/log").unwrap();
+    ops::put(&ctx, log, b"<3>command oracle".to_vec()).unwrap();
+    for command in [
+        "log 5",
+        "dmesg -t",
+        "dmesg -tx",
+        "dmesg -t -x",
+        "dmesg -T",
+        "dmesg -tx -l err",
+    ] {
+        let mut shell = reovim_client_sh::Shell::default();
+        let expected =
+            reovim_client_sh::run(&ctx, &mut shell, command).unwrap().out;
+        let got = line(&ctx, "/self/term", command);
+        assert_eq!(got.tier, 0, "{command}: {got:?}");
+        assert_eq!(got.output, expected, "{command}");
+    }
+    for command in ["date", "uptime"] {
+        let old = || {
+            reovim_client_sh::run(
+                &ctx,
+                &mut reovim_client_sh::Shell::default(),
+                command,
+            )
+            .unwrap()
+            .out
+        };
+        let before = old();
+        let got = line(&ctx, "/self/term", command);
+        let after = old();
+        assert_eq!(got.tier, 0, "{got:?}");
+        assert!(got.output == before || got.output == after, "{got:?}");
+    }
+    let screen = cell::resolve(&ctx, ROOT, "/self/dev/display/0/text").unwrap();
+    ops::put(
+        &ctx,
+        screen,
+        reovim_sdk::encode(&reovim_rig::screen(3, &["hi", "", "there"])),
+    )
+    .unwrap();
+    let captured = line(&ctx, "/self/term", "capture /self/dev/display/0/text");
+    assert_eq!(captured.tier, 0, "{captured:?}");
+    assert_eq!(captured.output, b"hi\n\nthere\ncursor 0 0 block\n");
+    let keyboard =
+        cell::resolve(&ctx, ROOT, "/self/dev/input/keyboard").unwrap();
+    let keyboard = ctx.open(keyboard, Rights::READ).unwrap();
+    let keys =
+        line(&ctx, "/self/term", "keys /self/dev/input/keyboard \"a<Esc>\"");
+    assert_eq!(keys.tier, 0, "{keys:?}");
+    assert_eq!(keys.output, b"");
+    let mut pressed = Vec::new();
+    while let Ok(bytes) = ops::read(&ctx, keyboard, 0, 4096) {
+        let press: reovim_client_api::keyboard::Press =
+            reovim_sdk::decode(&bytes).unwrap();
+        pressed.extend(reovim_client_api::Key::of(press.key));
+    }
+    assert_eq!(
+        pressed,
+        [reovim_client_api::Key::Char('a'), reovim_client_api::Key::Esc]
+    );
+    ops::close(&ctx, keyboard).unwrap();
+
+    assert_eq!(line(&ctx, "/self/term", "call /sys/info uptime").tier, 2);
+}
+
+#[test]
+fn typed_native_load_and_unload_keep_the_client_authority() {
+    let rig = Rig::new("fipe-native-load");
+    let host = std::rc::Rc::new(reovim_client::Host::over(rig.client(), || 0));
+    let reader = reovim_client::Rvm::new(Box::new(|path| {
+        assert_eq!(path, "/native.rvm");
+        Ok(("extra".into(), reovim_sdk::env::surface()))
+    }));
+    reovim_client::bin::boot(&host, reader).unwrap();
+    let term = reovim_sdk::env::surface();
+    host.load("term", term.module, term.drivers).unwrap();
+    let fipe = reovim_plugin_fipe::boot();
+    host.load("fipe", fipe.module, fipe.drivers).unwrap();
+    let ctx = host.own();
+    let loaded = line(&ctx, "/self/term", "load -l /native.rvm");
+    assert_eq!(loaded.tier, 0, "{loaded:?}");
+    assert_eq!(loaded.output, b"");
+    assert!(cell::resolve(&ctx, ROOT, "/self/extra/env").is_ok());
+    let unloaded = line(&ctx, "/self/term", "unload -l extra");
+    assert_eq!(unloaded.tier, 0, "{unloaded:?}");
+    assert_eq!(unloaded.output, b"");
+    assert!(cell::resolve(&ctx, ROOT, "/self/extra").is_err());
+}

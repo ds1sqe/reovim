@@ -26,6 +26,7 @@ use reovim_sdk::walk::ROOT;
 pub mod bins;
 mod entries;
 mod names;
+mod values;
 
 use bins::{call, capture, date, dmesg, keys, log, uptime, watch};
 

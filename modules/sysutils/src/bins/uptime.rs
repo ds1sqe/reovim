@@ -15,7 +15,13 @@ use crate::{Sysutils, fact};
 reovim_sdk::declare! {
     api uptime ver 1 {
         0 run(args: Args) -> Rd: READ;
+        1 value(request: Request) -> Uptime: READ;
+        2 show(request: Show) -> utf8(4096): READ;
     }
+    record Request { surface: utf8(256), args: Input }
+    record Input {}
+    record Show { surface: utf8(256), args: Uptime }
+    record Uptime { nanos: u64 }
     record Args {}
 }
 
@@ -28,6 +34,24 @@ pub(crate) use uptime::{decl, dispatch};
 const UPTIME: &str = "/sys/info/uptime";
 
 impl uptime::Api for Sysutils {
+    fn value(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        _: uptime::Request,
+    ) -> Result<uptime::Uptime, Error> {
+        Ok(uptime::Uptime { nanos: fact(ctx, UPTIME)? })
+    }
+
+    fn show(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        request: uptime::Show,
+    ) -> Result<String, Error> {
+        Ok(spelled(request.args.nanos))
+    }
+
     fn run(&self, ctx: &dyn Calls, rd: Rd, _: Args) -> Result<Rd, Error> {
         self.cell(ctx, rd, spelled(fact(ctx, UPTIME)?).into_bytes())
     }

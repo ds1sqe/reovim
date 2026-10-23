@@ -351,6 +351,7 @@ dependencies = [
  "reovim-client-tui",
  "reovim-kernel-interface",
  "reovim-module-coreutils",
+ "reovim-module-sysutils",
  "reovim-rig",
  "reovim-sdk",
  "reovim-search-api",

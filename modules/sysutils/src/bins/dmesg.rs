@@ -29,8 +29,15 @@ use crate::names::{KERNEL, Names, decoded};
 use crate::{Sysutils, entries};
 
 reovim_sdk::declare! {
+    use crate::values::values::Entry;
     api dmesg ver 1 {
         0 run(args: Args) -> Rd: READ;
+        1 value(request: Request) -> [Entry; 4096]: READ;
+    }
+    record Request { surface: utf8(256), args: Input }
+    record Input {
+        t: bool, T: bool, H: bool, d: bool, r: bool, x: bool, k: bool,
+        f: utf8(256), l: utf8(256)
     }
     record Args {
         t: bool,
@@ -53,6 +60,52 @@ pub use dmesg::Args;
 pub(crate) use dmesg::{decl, dispatch};
 
 impl dmesg::Api for Sysutils {
+    fn value(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: dmesg::Request,
+    ) -> Result<Vec<crate::values::Entry>, Error> {
+        let input = request.args;
+        let form = Form::of(Args {
+            t: input.t,
+            T: input.T,
+            H: input.H,
+            d: input.d,
+            r: input.r,
+            x: input.x,
+            k: input.k,
+            f: input.f,
+            l: input.l,
+            w: false,
+            W: false,
+            color: false,
+        })?;
+        let entries = crate::values::read(ctx, 0)?;
+        let boot = entries.first().map_or(0, |entry| entry.time);
+        let mut last = None;
+        Ok(entries
+            .into_iter()
+            .filter(|entry| form.shows(entry))
+            .map(|entry| {
+                let view = crate::values::View {
+                    log: false,
+                    t: form.args.t,
+                    T: form.args.T,
+                    H: form.args.H,
+                    d: form.args.d,
+                    r: form.args.r,
+                    x: form.args.x,
+                    boot,
+                    previous: last.is_some(),
+                    last: last.unwrap_or(0),
+                };
+                last = Some(entry.time);
+                crate::values::entry(entry, view)
+            })
+            .collect())
+    }
+
     fn run(&self, ctx: &dyn Calls, rd: Rd, args: Args) -> Result<Rd, Error> {
         let (tails, held) = (args.w || args.W, !args.W);
         let form = Form::of(args)?;
@@ -80,6 +133,38 @@ impl dmesg::Api for Sysutils {
         let tailing = Tailing { h, from, boot, last, form, names };
         self.following(ctx, rd, text.into_bytes(), Box::new(tailing))
     }
+}
+
+pub(crate) fn shown_entry(
+    ctx: &dyn Calls,
+    entry: &crate::values::Entry,
+    color: bool,
+) -> Result<String, Error> {
+    let view = &entry.view;
+    let form = Form::of(Args {
+        t: view.t,
+        T: view.T,
+        H: view.H,
+        d: view.d,
+        r: view.r,
+        x: view.x,
+        k: false,
+        w: false,
+        W: false,
+        f: String::new(),
+        l: String::new(),
+        color,
+    })?;
+    let entry = crate::values::restored(entry);
+    let mut names = Names::default();
+    names.learn(ctx, core::slice::from_ref(&entry));
+    Ok(line(
+        &entry,
+        view.boot,
+        view.previous.then_some(view.last),
+        &form,
+        &names,
+    ))
 }
 
 /// `w` and `W` between reads: the handle the run kept on the log, the

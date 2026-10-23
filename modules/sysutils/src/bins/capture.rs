@@ -27,7 +27,10 @@ use crate::Sysutils;
 reovim_sdk::declare! {
     api capture ver 1 {
         0 run(args: Args) -> Rd: READ;
+        1 value(request: Request) -> utf8(1_048_576): READ;
     }
+    record Request { surface: utf8(256), args: Input }
+    record Input { target: utf8(256) }
     record Args { f: bool, cwd: Rd, target: utf8(256) }
 }
 
@@ -36,6 +39,18 @@ pub use capture::Args;
 pub(crate) use capture::{decl, dispatch};
 
 impl capture::Api for Sysutils {
+    fn value(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: capture::Request,
+    ) -> Result<String, Error> {
+        let surface = crate::values::surface(ctx, &request.surface)?;
+        let cwd = crate::values::cwd(ctx, surface)?;
+        let target = cell::resolve(ctx, cwd, &request.args.target)?;
+        String::from_utf8(shown(ctx, target)?).map_err(|_| Error::Invalid)
+    }
+
     fn run(&self, ctx: &dyn Calls, rd: Rd, args: Args) -> Result<Rd, Error> {
         let target = cell::resolve(ctx, args.cwd, &args.target)?;
         if !args.f {
