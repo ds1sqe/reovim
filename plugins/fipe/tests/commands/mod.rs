@@ -56,6 +56,20 @@ fn finite_coreutils_keep_bytes_and_pipeline_values() {
         line(&ctx, "/self/term", "ls /module/fs/root | where container");
     assert_eq!(filtered.tier, 0, "{filtered:?}");
     assert_eq!(filtered.output, b"dir\n");
+    let entries = line(
+        &ctx,
+        "/self/term",
+        concat!(
+            "entries = (ls /module/fs/root).entries\n",
+            "entries | filter container",
+        ),
+    );
+    assert_eq!(entries.tier, 0, "{entries:?}");
+    assert!(decoded(&entries.output).contains("\"dir\""));
+    assert!(!decoded(&entries.output).contains("\"raw\""));
+    let empty = line(&ctx, "/self/term", "entries | filter (entry => False)");
+    assert_eq!(empty.tier, 0, "{empty:?}");
+    assert_eq!(empty.output, b"[]\n");
     let refused =
         line(&ctx, "/self/term", "cat /module/fs/root/raw | grep \"x\"");
     assert_eq!(refused.tier, 1, "{refused:?}");

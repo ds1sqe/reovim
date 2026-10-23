@@ -13,6 +13,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use fipe::decl::{Declarations, Namespace};
 use fipe::ir::Tables;
 use fipe::value::Value;
 use reovim_kernel_interface::{Error, Field, Method, Rd, Ty};
@@ -22,6 +23,7 @@ use reovim_sdk::{cell, ops, walk::ROOT};
 use crate::value::{CallError, Mapping, Resources};
 
 pub fn output(
+    declarations: &Declarations,
     report: &fipe::session::Report,
     tables: &Tables,
     node: usize,
@@ -53,32 +55,62 @@ pub fn output(
         });
         return Ok(Some(bytes.collect::<Result<_, _>>()?));
     }
-    if ty.is_some_and(host_vector) {
+    if let Some(element) = ty.and_then(host_vector) {
         let Value::Seq(values) = value else {
             return Err(Error::Invalid.into());
         };
-        let mut output = Vec::new();
-        for value in values.iter() {
-            let shown = display(tables, surface, value, resources, true)?
-                .ok_or(Error::Unsupported)?;
-            output.extend(shown.as_bytes());
-        }
-        return Ok(Some(output));
+        return display_vector(
+            declarations,
+            tables,
+            surface,
+            element,
+            values,
+            resources,
+        );
     }
     let host = matches!(ty, Some(fipe::types::Type::Named { name, .. })
         if matches!(name.origin, fipe::resolve::Origin::Host(_)));
-    display(tables, surface, value, resources, host)
+    display(declarations, tables, surface, value, resources, host)
         .map(|text| text.map(String::into_bytes))
 }
 
-fn host_vector(ty: &fipe::types::Type) -> bool {
+fn host_vector(ty: &fipe::types::Type) -> Option<&fipe::types::TypeName> {
     use fipe::resolve::Origin;
     use fipe::types::Type;
-    let Type::Named { name, arguments } = ty else { return false };
-    name.origin == Origin::Prelude
-        && name.name == "Vec"
-        && matches!(arguments.as_slice(), [Type::Named { name, .. }]
-            if matches!(name.origin, Origin::Host(_)))
+    let Type::Named { name, arguments } = ty else { return None };
+    if name.origin != Origin::Prelude || name.name != "Vec" {
+        return None;
+    }
+    let [Type::Named { name, .. }] = arguments.as_slice() else { return None };
+    matches!(name.origin, Origin::Host(_)).then_some(name)
+}
+
+fn display_vector(
+    declarations: &Declarations,
+    tables: &Tables,
+    surface: &str,
+    element: &fipe::types::TypeName,
+    values: &[Value],
+    resources: &mut Resources<'_>,
+) -> Result<Option<Vec<u8>>, CallError> {
+    let fipe::resolve::Origin::Host(owner) = &element.origin else {
+        return Err(Error::Invalid.into());
+    };
+    match find_show(declarations, resources, surface, owner, &element.name) {
+        Ok(_) => {}
+        Err(Error::Unsupported) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let mut output = Vec::new();
+    for value in values {
+        let Some(text) =
+            display(declarations, tables, surface, value, resources, true)?
+        else {
+            return Ok(None);
+        };
+        output.extend(text.as_bytes());
+    }
+    Ok(Some(output))
 }
 
 fn line_type(
@@ -118,6 +150,7 @@ fn byte_type(ty: &fipe::types::Type) -> bool {
 }
 
 fn display(
+    declarations: &Declarations,
     tables: &Tables,
     surface: &str,
     value: &Value,
@@ -138,13 +171,13 @@ fn display(
         return Ok(None);
     }
     let args = core::slice::from_ref(value);
-    match showing(tables, surface, owner, args, resources) {
+    match showing(declarations, tables, surface, owner, args, resources) {
         Ok(_) => {}
         Err(Error::Unsupported) => return Ok(None),
         Err(error) => return Err(error.into()),
     }
     let Value::Text(text) =
-        call(tables, surface, owner, "show", args, resources)?
+        call(declarations, tables, surface, owner, "show", args, resources)?
     else {
         return Err(Error::Invalid.into());
     };
@@ -152,6 +185,7 @@ fn display(
 }
 
 pub fn call(
+    declarations: &Declarations,
     tables: &Tables,
     surface: &str,
     owner: &str,
@@ -160,7 +194,7 @@ pub fn call(
     resources: &mut Resources<'_>,
 ) -> Result<Value, CallError> {
     let (rd, api, method) = if name == "show" {
-        showing(tables, surface, owner, args, resources)?
+        showing(declarations, tables, surface, owner, args, resources)?
     } else {
         let rd = named(resources.ctx, surface, name)?;
         let (api, method) = ops::method(resources.ctx, rd, "value")?;
@@ -312,6 +346,7 @@ fn bins(surface: &str) -> [String; 3] {
 }
 
 fn showing(
+    declarations: &Declarations,
     tables: &Tables,
     surface: &str,
     owner: &str,
@@ -325,11 +360,22 @@ fn showing(
     if tables.namespaces[meaning.namespace] != owner {
         return Err(Error::Invalid);
     }
+    find_show(declarations, resources, surface, owner, &meaning.label)
+}
+
+fn find_show(
+    declarations: &Declarations,
+    resources: &Resources<'_>,
+    surface: &str,
+    owner: &str,
+    label: &str,
+) -> Result<(Rd, reovim_kernel_interface::Hash, Method), Error> {
+    let namespace = declarations.get_module(owner).ok_or(Error::Unsupported)?;
     for path in bins(surface) {
         let Ok(bin) = cell::resolve(resources.ctx, ROOT, &path) else {
             continue;
         };
-        if let Some(method) = show_in(resources, bin, &meaning.label)? {
+        if let Some(method) = show_in(resources, bin, label, namespace)? {
             return Ok(method);
         }
     }
@@ -340,9 +386,10 @@ fn show_in(
     resources: &Resources<'_>,
     bin: Rd,
     label: &str,
+    namespace: &Namespace,
 ) -> Result<Option<(Rd, reovim_kernel_interface::Hash, Method)>, Error> {
     for rd in ops::children(resources.ctx, bin)? {
-        if let Some(method) = show_method(resources, rd, label)? {
+        if let Some(method) = show_method(resources, rd, label, namespace)? {
             return Ok(Some(method));
         }
     }
@@ -353,7 +400,13 @@ fn show_method(
     resources: &Resources<'_>,
     rd: Rd,
     label: &str,
+    namespace: &Namespace,
 ) -> Result<Option<(Rd, reovim_kernel_interface::Hash, Method)>, Error> {
+    let info = ops::info(resources.ctx, rd)?;
+    let Some(name) = info.name else { return Ok(None) };
+    if namespace.value(&name).is_none() {
+        return Ok(None);
+    }
     let (api, method) = match ops::method(resources.ctx, rd, "show") {
         Ok(method) => method,
         Err(Error::Unsupported | Error::Invalid) => return Ok(None),

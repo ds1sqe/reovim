@@ -28,6 +28,7 @@ struct Api {
 
 pub struct Executor {
     pub session: Session,
+    declarations: Declarations,
     pub commands: Vec<reovim_client_api::exec::Command>,
     pub surface: String,
     pub loaded: Vec<reovim_client_api::exec::Command>,
@@ -49,9 +50,10 @@ impl Executor {
                 .map_err(|_| Error::Invalid)?;
         }
         let commands = crate::commands::metadata(&declarations);
-        let session = crate::commands::session(declarations)?;
+        let session = crate::commands::session(declarations.clone())?;
         Ok(Self {
             session,
+            declarations,
             commands,
             surface: surface.into(),
             loaded: Vec::new(),
@@ -163,7 +165,7 @@ impl Executor {
         match output_lines(
             &report,
             &tables,
-            &self.surface,
+            self,
             machine.lines(),
             &mut resources,
             &mut line.output,
@@ -343,6 +345,7 @@ impl Executor {
             .find(|api| namespace == format!("{}.{}", api.home, api.decl.api));
         let Some(api) = api else {
             return crate::command::call(
+                &self.declarations,
                 tables,
                 &self.surface,
                 namespace,
@@ -383,7 +386,7 @@ impl Executor {
 fn output_lines(
     report: &Report,
     tables: &Tables,
-    surface: &str,
+    executor: &Executor,
     lines: &[(usize, Value)],
     resources: &mut Resources<'_>,
     output: &mut Vec<u8>,
@@ -405,7 +408,13 @@ fn output_lines(
             continue;
         }
         let shown = crate::command::output(
-            report, tables, *node, surface, value, resources,
+            &executor.declarations,
+            report,
+            tables,
+            *node,
+            &executor.surface,
+            value,
+            resources,
         )
         .map_err(|error| {
             presentation_fault(tables, *node, error.to_string())
