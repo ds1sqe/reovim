@@ -1,3 +1,9 @@
+## Pending global work; lines are zero-based and message is status text.
+pub type Each {
+    pub lines: Vec<U64>,
+    pub command: String,
+    pub message: String,
+}
 ## Write the current draft or the selected range.
 pub write: (path: String = "") -> Result<String, String>
 ## Write the current draft and quit.
@@ -21,9 +27,9 @@ pub explore: (path: String = "") -> Result<String, String>
 ## Open the command buffer.
 pub cli: Result<(), String>
 ## Run a command on matching lines.
-pub global: (spec: String = "") -> Result<String, String>
+pub global: (spec: String = "") -> Result<Each, String>
 ## Run a command on nonmatching lines.
-pub vglobal: (spec: String = "") -> Result<String, String>
+pub vglobal: (spec: String = "") -> Result<Each, String>
 ## Delete the current line or selected range into a register.
 pub delete: (register: String = "") -> Result<(), String>
 ## Select a buffer by its name or path.

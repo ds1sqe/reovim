@@ -14,28 +14,40 @@ use reovim_kernel_interface::{Calls, Error, Flags};
 use reovim_sdk::env::{self, Level};
 use reovim_sdk::{cell, ops, walk::ROOT};
 
-const OWNERS: &[(&str, &str, &str)] = &[
-    ("client", "", include_str!("../../../clients/core/commands.fipe")),
-    ("cli", "", include_str!("../../cli/commands.fipe")),
-    ("cli.env", "env.", include_str!("../../cli/env.fipe")),
-    ("coreutils", "", include_str!("../../../modules/coreutils/commands.fipe")),
-    ("sysutils", "", include_str!("../../../modules/sysutils/commands.fipe")),
+const OWNERS: &[(&str, &str, &str, &str)] = &[
+    ("vim", "", "/self/vim", include_str!("../../vim/commands.fipe")),
+    ("client", "", "", include_str!("../../../clients/core/commands.fipe")),
+    ("cli", "", "", include_str!("../../cli/commands.fipe")),
+    ("cli.env", "env.", "", include_str!("../../cli/env.fipe")),
+    (
+        "coreutils",
+        "",
+        "",
+        include_str!("../../../modules/coreutils/commands.fipe"),
+    ),
+    (
+        "sysutils",
+        "",
+        "",
+        include_str!("../../../modules/sysutils/commands.fipe"),
+    ),
 ];
 
 pub fn declarations(declarations: &mut Declarations) -> Result<(), Error> {
     declarations
         .commands(include_str!("../../../sdk/rust/commands.fipe"))
         .map_err(|_| Error::Invalid)?;
-    for (owner, _, text) in OWNERS {
+    for (owner, _, _, text) in OWNERS {
         declarations.module(owner, text).map_err(|_| Error::Invalid)?;
     }
     Ok(())
 }
 
-pub fn metadata(declarations: &Declarations) -> Vec<Command> {
+pub fn metadata(declarations: &Declarations, surface: &str) -> Vec<Command> {
     OWNERS
         .iter()
-        .filter_map(|(owner, prefix, _)| {
+        .filter(|(_, _, home, _)| home.is_empty() || *home == surface)
+        .filter_map(|(owner, prefix, _, _)| {
             declarations
                 .get_module(owner)
                 .map(|namespace| names(namespace, prefix))
@@ -44,10 +56,10 @@ pub fn metadata(declarations: &Declarations) -> Vec<Command> {
         .collect()
 }
 
-pub fn imports(declarations: &Declarations) -> String {
+pub fn imports(declarations: &Declarations, surface: &str) -> String {
     let mut imports = String::from("use cli.env\n");
-    for (owner, prefix, _) in OWNERS {
-        if !prefix.is_empty() {
+    for (owner, prefix, home, _) in OWNERS {
+        if !prefix.is_empty() || !home.is_empty() && *home != surface {
             continue;
         }
         let Some(namespace) = declarations.get_module(owner) else { continue };
@@ -60,8 +72,9 @@ pub fn imports(declarations: &Declarations) -> String {
 
 pub fn session(
     declarations: Declarations,
+    surface: &str,
 ) -> Result<fipe::session::Session, Error> {
-    let imports = imports(&declarations);
+    let imports = imports(&declarations, surface);
     let mut session = fipe::session::Session::new(declarations);
     let fipe::embed::Outcome::Done(report) = session.line(&imports) else {
         return Err(Error::Invalid);

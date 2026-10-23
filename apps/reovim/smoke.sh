@@ -869,7 +869,7 @@ keys marked u
 shown marked '^TODO two$'
 shown marked '^TODO four$'
 keys marked : h e l p Space g l o b a l Enter
-shown marked 'global \[-b\] \[--address ADDRESS\] \[spec\]'
+shown marked 'global \[spec\]'
 keys marked : q ! Enter
 ended marked
 [[ "$ENDED" == 0 ]] || fail "the marked pane did not quit"
@@ -1292,9 +1292,9 @@ done
 start tab "$DIR/words" "$BIN note"
 editing tab note
 keys tab : w r Tab
-shown tab ":write   write \[-b\] \[--address ADDRESS\] \[path\]"
+shown tab ":write   write \[path\]"
 keys tab Escape : q u Tab
-shown tab ":quit   quit \[-b\]"
+shown tab ":quit   quit"
 keys tab Escape i x Escape : w Tab
 shown tab ":write   \[write\]  wq  wall  wqall  watch"
 keys tab Tab

@@ -35,7 +35,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub use command::options;
+pub use command::{bin_line, ex_parts, options};
+pub use global::Global;
 pub use macros::BUDGET;
 pub use marks::Pos;
 pub use operator::Motion;
@@ -265,14 +266,9 @@ pub enum Effect {
     /// which drops what has not gone down whatever it is; without it
     /// a stale draft says W12 instead and reads nothing.
     Reload(bool),
-    /// A `:` line the shell is to run, whole: Vim's own grammar (the
-    /// address, the bang) already read off its front and put back on
-    /// as `--address`/`--bang` flags where there was one, so the
-    /// line the Client runs is `NAME [--bang] [--address ADDR] REST`
-    /// for a name of Vim's own or the line exactly as it was typed
-    /// for any other — the shell tells the two apart by lookup, not
-    /// this record. `:5,10s/a/b/` is `s --address 5,10 /a/b/`; `:ls
-    /// /module | cat` is itself.
+    /// A command line for the host, preserving Ex address and bang text.
+    /// The host expands abbreviations, sets the surface environment and
+    /// quotes the final string argument for its command service.
     Command(Command),
     /// `:cli[!]`: a shell in a region of its own, asked for by name
     /// over where the `:` line's own lines stand. `true` for `:cli!`,

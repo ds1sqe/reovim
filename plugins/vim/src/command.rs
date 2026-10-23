@@ -257,22 +257,9 @@ impl Vim {
         self.ex(line)
     }
 
-    /// One `:` line: the address text off the front, the name and the
-    /// bang past it, and the rest — Vim's own Ex grammar, read and not
-    /// resolved. A name with none of it, `%`, `5,10`, `'a,'b`, `.`,
-    /// `$`, `'<,'>`, `/pat/` and their offsets included, is put back
-    /// as `--address`, quoted where it holds a blank; the bang as
-    /// `--bang`; what the rest of Vim's `bin` sees is the same door a
-    /// typed one runs through. A first token that reads as no name —
-    /// no run of letters at its front — is nothing of Vim's own
-    /// grammar and goes to the shell exactly as it stood, address and
-    /// all: `:ls /module | cat` becomes itself.
-    ///
-    /// An address with nothing past it, `:12`, `:'a`, stays the
-    /// engine's own cursor move; a bare `:` with nothing at all moves
-    /// nothing. E20 for a mark not set is the engine's to say either
-    /// way, at the one resolver [`Vim::lines_of`] both this and every
-    /// bin call.
+    /// A bare address moves here; a command keeps its original Ex text.
+    /// The host chooses the command service and owns its word cut. Address
+    /// resolution still belongs to the one resolver, [`Vim::lines_of`].
     pub(crate) fn ex(&mut self, line: &str) -> Effect {
         let line = line.trim();
         let (address, rest) = address_span(line);
@@ -280,23 +267,7 @@ impl Vim {
         if rest.is_empty() {
             return self.addressed(address);
         }
-        let Typed { name, bang, arg } = typed(rest);
-        if name.is_empty() {
-            return Effect::Command(Command { line: String::from(rest) });
-        }
-        let mut built = String::from(name);
-        if bang {
-            built.push_str(" --bang");
-        }
-        if !address.is_empty() {
-            built.push_str(" --address ");
-            built.push_str(&quoted(address));
-        }
-        if !arg.is_empty() {
-            built.push(' ');
-            built.push_str(arg);
-        }
-        Effect::Command(Command { line: built })
+        Effect::Command(Command { line: String::from(line) })
     }
 
     /// A `:` line with no word on it: the cursor to the last line the
@@ -797,6 +768,47 @@ fn substituted(
     }
     out.push_str(&line[col.min(line.len())..]);
     Ok(Some(out))
+}
+
+/// The Ex prefix and remaining argument text, without resolving addresses.
+///
+/// ```
+/// let (range, name, bang, tail) =
+///     reovim_plugin_vim::ex_parts("2,3w! my file");
+/// assert_eq!((range, name, bang, tail), ("2,3", "w", true, "my file"));
+/// ```
+#[must_use]
+pub fn ex_parts(line: &str) -> (&str, &str, bool, &str) {
+    let (range, rest) = address_span(line.trim());
+    let Typed { name, bang, arg } = typed(rest.trim());
+    (range, name, bang, arg)
+}
+
+/// Prepare a line for the retained bin parser.
+///
+/// ```
+/// assert_eq!(reovim_plugin_vim::bin_line("2w! out"),
+///     "w --bang --address 2 out");
+/// ```
+#[must_use]
+pub fn bin_line(line: &str) -> String {
+    let (address, name, bang, arg) = ex_parts(line);
+    if name.is_empty() {
+        return line.trim().into();
+    }
+    let mut built = String::from(name);
+    if bang {
+        built.push_str(" --bang");
+    }
+    if !address.is_empty() {
+        built.push_str(" --address ");
+        built.push_str(&quoted(address));
+    }
+    if !arg.is_empty() {
+        built.push(' ');
+        built.push_str(arg);
+    }
+    built
 }
 
 /// What Tab found, as the status row says it after the line: the usage

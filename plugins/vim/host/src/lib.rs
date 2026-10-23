@@ -295,6 +295,7 @@ const DRIVER: DriverId = DriverId(0);
 pub struct Editor {
     env: reovim_sdk::env::Store,
     vim: RefCell<Vim>,
+    continuation: RefCell<Option<reovim_plugin_vim::Global>>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
     spent: Cell<usize>,
@@ -1439,17 +1440,21 @@ impl Editor {
             vim.picked(range, spec, invert)
         };
         if picked {
-            self.global_lines(ctx)?;
+            self.global_lines(ctx, Self::act)?;
         }
         let said = self.vim.borrow_mut().saying();
         self.stay()?.outputs.open(ctx, DRIVER, rd, said.into_bytes())
     }
 
     /// Always retire the selection, including a failed call's exit.
-    fn global_lines(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let mut result = self.global_step(ctx);
+    fn global_lines(
+        &self,
+        ctx: &dyn Calls,
+        run: fn(&Self, &dyn Calls, Effect) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut result = self.global_step(ctx, run);
         while result == Ok(true) {
-            result = self.global_step(ctx);
+            result = self.global_step(ctx, run);
         }
         let result = result.map(|_| ());
         self.vim.borrow_mut().unpicked();
@@ -1461,10 +1466,14 @@ impl Editor {
 
     /// No borrow is held while a line calls back through the tree. A
     /// line that rang, or asked the region away, is the run's last.
-    fn global_step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+    fn global_step(
+        &self,
+        ctx: &dyn Calls,
+        run: fn(&Self, &dyn Calls, Effect) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
         let next = self.vim.borrow_mut().next_marked();
         let Some(effect) = next else { return Ok(false) };
-        self.act(ctx, effect)?;
+        run(self, ctx, effect)?;
         Ok(!self.vim.borrow().ringing() && !self.stay()?.asked.get())
     }
 
@@ -2310,6 +2319,8 @@ impl Editor {
     /// it — `:cli`'s own read of where it stands among them, still
     /// mid-run, `self.shell` held by no borrow to conflict with.
     fn ran(&self, ctx: &dyn Calls, line: &str) -> Result<(), Error> {
+        let line = reovim_plugin_vim::bin_line(line);
+        let line = line.as_str();
         let first = line.split_whitespace().next().unwrap_or_default();
         let vims_own = self.vims_own(ctx, first)?.is_some();
         let mut shell = self.shell.borrow().clone();

@@ -10,11 +10,32 @@ use crate::operator::{Extent, Operator};
 use crate::{Effect, Vim};
 
 /// A run's still-live lines, in order, and its own command.
+///
+/// ```
+/// let pending = reovim_plugin_vim::Global::default();
+/// assert!(pending.selected().0.is_empty());
+/// ```
 #[derive(Debug, Default)]
 pub struct Global {
     pub(crate) lines: VecDeque<usize>,
     pub(crate) command: String,
     pub(crate) busy: bool,
+}
+
+impl Global {
+    /// The selected zero-based lines and the Ex command to run on each.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.loaded(b"a\nb\n");
+    /// assert!(vim.picked((0, 1), "/a/d", false));
+    /// let pending = vim.suspend_global();
+    /// assert_eq!(pending.selected().1, "d");
+    /// ```
+    #[must_use]
+    pub fn selected(&self) -> (&VecDeque<usize>, &str) {
+        (&self.lines, &self.command)
+    }
 }
 
 impl Vim {
@@ -75,6 +96,39 @@ impl Vim {
         }
         self.global = Global { lines, command: command.into(), busy: true };
         self.set_previous();
+        true
+    }
+
+    /// Transfer selected global work to the host before its executor returns.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.loaded(b"a\n");
+    /// assert!(vim.picked((0, 0), "/a/d", false));
+    /// let pending = vim.suspend_global();
+    /// assert!(vim.resume_global(pending));
+    /// ```
+    #[must_use]
+    pub fn suspend_global(&mut self) -> Global {
+        core::mem::take(&mut self.global)
+    }
+
+    /// Resume host-owned global work, refusing an active global with E147.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.loaded(b"a\n");
+    /// assert!(vim.picked((0, 0), "/a/d", false));
+    /// let pending = vim.suspend_global();
+    /// assert!(vim.resume_global(pending));
+    /// assert!(vim.next_marked().is_some());
+    /// ```
+    pub fn resume_global(&mut self, global: Global) -> bool {
+        if self.global.busy {
+            self.error("E147: Cannot do :global recursive");
+            return false;
+        }
+        self.global = global;
         true
     }
 

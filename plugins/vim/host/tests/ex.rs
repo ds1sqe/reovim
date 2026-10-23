@@ -396,15 +396,12 @@ fn an_abbreviation_is_a_name_on_path() {
     assert_eq!(cat(&host, "options/ignorecase"), "1\n");
 }
 
-/// The host holds no name table and no parser of its own: a run of
-/// one of Vim's own names is the shell's, whole, so `typed`,
-/// `expanded`, `positionals`, `cut` and `ranged` are none of its
-/// functions any more. Its own source is what says so, read here and
-/// asked of no tool outside the test.
+/// Ex address syntax stays in the engine. The host quotes the final
+/// command argument, without reintroducing the retired Ex parser.
 #[test]
 fn the_host_holds_no_parser() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let gone = ["typed", "expanded", "positionals", "cut", "ranged"];
+    let gone = ["typed", "expanded", "positionals", "ranged"];
     for file in std::fs::read_dir(&src).unwrap() {
         let file = file.unwrap().path();
         let text = std::fs::read_to_string(&file).unwrap();

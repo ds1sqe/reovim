@@ -18,6 +18,7 @@ pub fn dispatch(
     input: &[u8],
 ) -> Result<Vec<u8>, Error> {
     editor.vim.borrow_mut().rung();
+    editor.continuation.borrow_mut().take();
     let name = named(ctx, rd)?;
     let (_, declaration) = declared()
         .into_iter()
@@ -48,6 +49,10 @@ pub fn dispatch(
         return answer(&method.output, Err("E477: No ! allowed".into()));
     }
     let args = request.field("args").ok_or(Error::Invalid)?;
+    if matches!(canonical(&name), "global" | "vglobal") {
+        let invert = bang || canonical(&name) == "vglobal";
+        return global(editor, &method.output, &range, args, invert);
+    }
     let values = fields
         .iter()
         .map(|field| {
@@ -70,15 +75,197 @@ pub fn dispatch(
     } else {
         editor.says(&text);
     }
-    answer(&method.output, if failed { Err(text) } else { Ok(text) })
+    answer(
+        &method.output,
+        if failed { Err(text) } else { Ok(Value::Utf8(text)) },
+    )
 }
 
-fn answer(ty: &Ty, result: Result<String, String>) -> Result<Vec<u8>, Error> {
+fn global(
+    editor: &Editor,
+    output: &Ty,
+    range: &str,
+    args: &Value,
+    invert: bool,
+) -> Result<Vec<u8>, Error> {
+    let Some(Value::Utf8(spec)) = args.field("spec") else {
+        return Err(Error::Invalid);
+    };
+    let mut vim = editor.vim.borrow_mut();
+    vim.say(String::new());
+    let range = if range.is_empty() {
+        (0, vim.line_count() - 1)
+    } else {
+        match vim.lines_of(range) {
+            Ok(range) => range,
+            Err(_) => return answer(output, Err(vim.saying())),
+        }
+    };
+    let picked = vim.picked(range, spec, invert);
+    let message = vim.said().into();
+    if vim.ringing() {
+        return answer(output, Err(message));
+    }
+    let (lines, command) = if picked {
+        let pending = vim.suspend_global();
+        let (lines, command) = pending.selected();
+        let result = (
+            lines
+                .iter()
+                .map(|line| {
+                    u64::try_from(*line)
+                        .map(Value::U64)
+                        .map_err(|_| Error::NoSpace)
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            command.into(),
+        );
+        editor.continuation.replace(Some(pending));
+        result
+    } else {
+        (Vec::new(), String::new())
+    };
+    answer(
+        output,
+        Ok(Value::Record(alloc::vec![
+            ("lines".into(), Value::Sequence(lines)),
+            ("command".into(), Value::Utf8(command)),
+            ("message".into(), Value::Utf8(message)),
+        ])),
+    )
+}
+
+fn answer(ty: &Ty, result: Result<Value, String>) -> Result<Vec<u8>, Error> {
     let Ty::Choice(_, variants) = ty else { return Err(Error::Invalid) };
     let (name, value) = match result {
         Ok(_) if variants[0].ty == Ty::Unit => ("Ok", Value::Unit),
-        Ok(text) => ("Ok", Value::Utf8(text)),
+        Ok(value) => ("Ok", value),
         Err(text) => ("Err", Value::Utf8(text)),
     };
     dynamic::encode(ty, &Value::Choice(name.into(), Box::new(value)))
+}
+
+impl Editor {
+    /// Prepare and execute an Ex command through the declared line service.
+    /// Range and bang are surface env keys; the final String is quoted whole.
+    /// The live key route uses the retained shell until the host cutover.
+    ///
+    /// ```ignore
+    /// editor.line(ctx, "2,3delete")?;
+    /// ```
+    ///
+    /// # Errors
+    /// Tree, executor and output-cell failures propagate. Vim refusals are
+    /// shown in the status row with their original words.
+    pub fn line(&self, ctx: &dyn Calls, line: &str) -> Result<(), Error> {
+        use reovim_client_api::exec;
+        use reovim_kernel_interface::Rights;
+        use reovim_sdk::env::{Level, set};
+        self.continuation.borrow_mut().take();
+        let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(line);
+        let name = canonical(name);
+        let own = declared().iter().any(|(full, _)| *full == name);
+        let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
+        let mut caller = ctx;
+        let home = cell::resolve(ctx, ROOT, "/self/vim")?;
+        set(ctx, home, Level::Surface, "range", range)?;
+        set(
+            ctx,
+            home,
+            Level::Surface,
+            "bang",
+            if bang { "true" } else { "false" },
+        )?;
+        let text = if own { cut(name, tail) } else { line.into() };
+        let h = ctx.open(service, Rights::WRITE)?;
+        let output = exec::Call(&mut caller, h)
+            .line(exec::Line { surface: "/self/vim".into(), text });
+        ops::close(ctx, h)?;
+        let result: exec::LineResult = decode(&ops::bytes(ctx, output?)?)?;
+        if result.diagnostics.starts_with("/self/vim:1:1: unknown name") {
+            self.fails(&alloc::format!("{E492} {line}"));
+        } else if result.tier == 2 {
+            self.fails(&alloc::format!(
+                "{}{}",
+                result.diagnostics,
+                result.fault
+            ));
+        } else if result.tier == 1 {
+            let message = self.vim.borrow_mut().saying();
+            self.fails(&crate::said_of(&message, true));
+        } else if own {
+            let message = self.vim.borrow_mut().saying();
+            self.says(&crate::said_of(&message, true));
+        }
+        let pending = self.continuation.borrow_mut().take();
+        if result.tier == 0
+            && let Some(pending) = pending
+        {
+            self.vim.borrow_mut().resume_global(pending);
+            self.global_lines(ctx, Self::command_effect)?;
+        }
+        Ok(())
+    }
+
+    fn command_effect(
+        &self,
+        ctx: &dyn Calls,
+        effect: reovim_plugin_vim::Effect,
+    ) -> Result<(), Error> {
+        match effect {
+            reovim_plugin_vim::Effect::Command(command) => {
+                self.line(ctx, &command.line)
+            }
+            effect => self.act(ctx, effect),
+        }
+    }
+}
+
+fn cut(name: &str, tail: &str) -> String {
+    let mut line = String::from(name);
+    let (prefix, tail) = match name {
+        "bind" => tail
+            .split_once(char::is_whitespace)
+            .map_or((tail, ""), |(keys, line)| (keys, line.trim_start())),
+        "search" => search_flag(tail),
+        "point" => return alloc::format!("{name} {tail}"),
+        _ if !tail.is_empty() => ("", tail),
+        _ => return line,
+    };
+    if !prefix.is_empty() {
+        line.push(' ');
+        if name == "bind" {
+            quote(&mut line, prefix);
+        } else {
+            line.push_str(prefix);
+        }
+    }
+    line.push(' ');
+    quote(&mut line, tail);
+    line
+}
+
+fn search_flag(tail: &str) -> (&str, &str) {
+    let at = tail.find(char::is_whitespace).unwrap_or(tail.len());
+    let first = &tail[..at];
+    if matches!(first, "--backward" | "-backward" | "-b") {
+        (first, tail[at..].trim_start())
+    } else {
+        ("", tail)
+    }
+}
+
+fn quote(line: &mut String, text: &str) {
+    line.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => line.push_str("\\\\"),
+            '"' => line.push_str("\\\""),
+            '\n' => line.push_str("\\n"),
+            '\r' => line.push_str("\\r"),
+            '\t' => line.push_str("\\t"),
+            ch => line.push(ch),
+        }
+    }
+    line.push('"');
 }

@@ -49,8 +49,8 @@ impl Executor {
                 .module(&name, &api.text)
                 .map_err(|_| Error::Invalid)?;
         }
-        let commands = crate::commands::metadata(&declarations);
-        let session = crate::commands::session(declarations.clone())?;
+        let commands = crate::commands::metadata(&declarations, surface);
+        let session = crate::commands::session(declarations.clone(), surface)?;
         Ok(Self {
             session,
             declarations,

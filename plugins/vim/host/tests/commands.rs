@@ -130,9 +130,16 @@ fn range_and_global_use_the_existing_address_resolver() {
     set(&host, "range", "%");
     assert_eq!(
         value(&host, "global", &[("spec", text("/a/s/b/z/"))]),
-        ok(text(""))
+        ok(Value::Record(vec![
+            (
+                "lines".into(),
+                Value::Sequence(vec![Value::U64(0), Value::U64(1)])
+            ),
+            ("command".into(), text("s/b/z/")),
+            ("message".into(), text("")),
+        ]))
     );
-    assert_eq!(editor.text(), "a z\na z\n");
+    assert_eq!(editor.text(), "a b\na b\n");
     let rejected = value(&host, "edit", &[("path", text("other"))]);
     assert_eq!(
         rejected,

@@ -210,15 +210,25 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         })
         .collect();
     let field = |name: &str, ty| Field { name: name.into(), ty };
-    let output = if matches!(
+    let output = if matches!(name, "global" | "vglobal") {
+        Ty::Record(
+            "Each".into(),
+            alloc::vec![
+                field(
+                    "lines",
+                    Ty::Sequence(1_048_576, alloc::boxed::Box::new(Ty::U64))
+                ),
+                field("command", Ty::Utf8(4096)),
+                field("message", Ty::Utf8(65536)),
+            ],
+        )
+    } else if matches!(
         name,
         "write"
             | "substitute"
             | "set"
             | "edit"
             | "explore"
-            | "global"
-            | "vglobal"
             | "buffer"
             | "buffers"
             | "bnext"

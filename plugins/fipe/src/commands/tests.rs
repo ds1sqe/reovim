@@ -5,7 +5,7 @@ use fipe::value::Value;
 fn declarations_and_shadow_imports_check() {
     let mut declared = fipe::decl::Declarations::new();
     super::declarations(&mut declared).unwrap();
-    let imports = super::imports(&declared);
+    let imports = super::imports(&declared, "/self/term");
     assert!(imports.contains("use cli.cd\n"));
     let mut session = fipe::session::Session::new(declared);
     let fipe::embed::Outcome::Done(report) = session.line(&imports) else {
@@ -19,9 +19,9 @@ fn each_surface_imports_a_declared_log_before_the_prelude() {
     for surface in ["/self/term", "/self/colon"] {
         let mut declarations = fipe::decl::Declarations::new();
         super::declarations(&mut declarations).unwrap();
-        let imports = super::imports(&declarations);
+        let imports = super::imports(&declarations, surface);
         assert!(imports.contains("use sysutils.log\n"), "{surface}");
-        let mut session = super::session(declarations).unwrap();
+        let mut session = super::session(declarations, surface).unwrap();
         let Outcome::Done(report) = session.line("log 5") else {
             panic!("log requested a file")
         };
@@ -48,5 +48,22 @@ fn each_surface_imports_a_declared_log_before_the_prelude() {
                 .reply(&program, Reply::Value(Ok(Value::seq(alloc::vec![])))),
             Outcome::Done(Ok(Value::Seq(_)))
         ));
+    }
+}
+
+#[test]
+fn vim_names_are_imported_and_listed_only_at_the_vim_surface() {
+    let mut declared = fipe::decl::Declarations::new();
+    super::declarations(&mut declared).unwrap();
+    for surface in ["/self/term", "/self/cli", "/self/vim"] {
+        let imports = super::imports(&declared, surface);
+        assert_eq!(imports.contains("use vim.write\n"), surface == "/self/vim");
+        let commands = super::metadata(&declared, surface);
+        assert_eq!(
+            commands.iter().any(|command| command.name == "write"),
+            surface == "/self/vim"
+        );
+        assert!(imports.contains("use cli.cd\n"));
+        assert!(commands.iter().any(|command| command.name == "cd"));
     }
 }

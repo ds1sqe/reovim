@@ -159,7 +159,9 @@ fn help_bind_says_its_form() {
     let fipe = reovim_plugin_fipe::boot();
     host.load("fipe", fipe.module, fipe.drivers).unwrap();
     typed(&mut tui, ":help bind<CR>");
-    assert_eq!(said(&mut tui), "bind [keys] [line]");
+    let help = said(&mut tui);
+    assert!(help.starts_with("bind [keys] [line]"), "{help}");
+    assert!(help.contains("Bind keys to a command line"), "{help}");
     // 26 full names and every abbreviation nvim takes for one of
     // them, plus `explore` and `cli`'s own — reovim's, nvim naming
     // neither — each an exact node of its own under `bin`.

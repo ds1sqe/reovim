@@ -409,17 +409,15 @@ fn the_command_line_hands_its_line_on_with_the_range_it_read() {
     assert_eq!(vim.mode(), Mode::Normal);
     assert_eq!(typed(&mut vim, ":<CR>"), Effect::Moved, "an empty line");
 
-    // The engine lexes the line and does not resolve it: the address
-    // and the bang it read off the front are put back as flags, and
-    // the rest is one argument, spaces and all, by Vim's own rule.
+    // The host receives Ex text and owns its environment and word cut.
     assert_eq!(typed(&mut vim, ":w<CR>"), ex("w"));
-    assert_eq!(typed(&mut vim, ":w!<CR>"), ex("w --bang"));
-    assert_eq!(typed(&mut vim, ":w  a b <CR>"), ex("w a b"));
-    assert_eq!(typed(&mut vim, ":w! a b<CR>"), ex("w --bang a b"));
+    assert_eq!(typed(&mut vim, ":w!<CR>"), ex("w!"));
+    assert_eq!(typed(&mut vim, ":w  a b <CR>"), ex("w  a b"));
+    assert_eq!(typed(&mut vim, ":w! a b<CR>"), ex("w! a b"));
     assert_eq!(typed(&mut vim, ": x <CR>"), ex("x"));
-    assert_eq!(typed(&mut vim, ":%s/a/b/g<CR>"), ex("s --address % /a/b/g"));
-    assert_eq!(typed(&mut vim, ":2s/a/b/<CR>"), ex("s --address 2 /a/b/"));
-    assert_eq!(typed(&mut vim, ":1,$d<CR>"), ex("d --address 1,$"));
+    assert_eq!(typed(&mut vim, ":%s/a/b/g<CR>"), ex("%s/a/b/g"));
+    assert_eq!(typed(&mut vim, ":2s/a/b/<CR>"), ex("2s/a/b/"));
+    assert_eq!(typed(&mut vim, ":1,$d<CR>"), ex("1,$d"));
     // A name Vim has none of goes the same way, whole and as it was
     // typed; E492 comes back from the tree, where there is one to
     // answer it (tests/explore.rs).

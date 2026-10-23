@@ -226,10 +226,10 @@ declare! {
     /// no source is invented and a recorded stream replays. [`Fed`]
     /// is the keys a macro or a `.` replays, which the host pushes
     /// back as `Input`s rather than the resolver feeding itself.
-    /// [`Command`] is a line for the shell, whether it was typed or a
-    /// binding resolved to it: a name on PATH and its arguments, the
-    /// grammar a resolver reads off its own front — Vim's address and
-    /// bang — already flags on the line. [`Reply`] answers a wait:
+    /// [`Command`] is a line for the Client's command surface, whether
+    /// typed or resolved from a binding. The surface owns its word cut
+    /// and environment; Vim preserves Ex address and bang text until
+    /// its host prepares the line. [`Reply`] answers a wait:
     /// `kind` ([`reply`](crate::reply)) says which answer it is,
     /// `text` what the clipboard held or which operation was refused,
     /// and `error` the `Error` as the Kernel numbers it, read for a
@@ -468,7 +468,10 @@ declare! {
     /// `line` contains an encoded `LineResult`: presented output bytes,
     /// diagnostics, and a Fault's display text (empty when
     /// absent). Tier is 0 for success, 1 for a shown Result.Err, and
-    /// 2 for a refused line or Fault. Surface home paths isolate bindings;
+    /// 2 for a refused line or Fault. A surface runs one line at a time;
+    /// nested `line` calls to that surface return `Busy`. Commands return
+    /// further work for their host to run after the current call returns.
+    /// Surface home paths isolate bindings;
     /// they do not grant authority beyond the caller's host grants.
     /// A load/source requested during a running line is queued on that
     /// surface, accepted with tier 0, and executed in order after the
