@@ -30,6 +30,8 @@ pub delete: (register: String = "") -> Result<(), String>
 pub buffer: (name: String = "") -> Result<String, String>
 ## List the open buffers.
 pub buffers: Result<String, String>
+## List retained notifications.
+pub messages: Result<String, String>
 ## Select the next buffer.
 pub bnext: Result<String, String>
 ## Select the previous buffer.

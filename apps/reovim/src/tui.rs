@@ -155,6 +155,7 @@ fn run(
         ("statusline", reovim_plugin_statusline::boot()),
         ("bufferline", reovim_plugin_bufferline::boot()),
         ("minibuffer", reovim_plugin_minibuffer::boot()),
+        ("notifications", reovim_plugin_notifications::boot()),
     ] {
         host.load(name, plugin.module, plugin.drivers)?;
     }
@@ -265,7 +266,7 @@ fn drive(
     let mut idle = Instant::now();
     loop {
         serve()?;
-        let event = term::poll(20)?;
+        let event = term::poll(tui.wait_ms(20)?)?;
         let key = matches!(event, Some(term::Event::Key(_)));
         let admitted = (key && probes).then(Instant::now);
         let quiet = event.is_none();

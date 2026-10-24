@@ -1,0 +1,17 @@
+##! The attached notification View offers its next visibility deadline.
+##! Host monotonic nanoseconds, read through `/self/dev/clock`, are
+##! independent of Kernel log timestamps. Zero means no expiry.
+##! The drawer caches this deadline and reads the View once when due;
+##! that expiry read performs no source reads or wire operations.
+##!
+##! ```
+##! assert_eq!(
+##!     reovim_client_api::chrome::notification::decl().api,
+##!     "notification",
+##! );
+##! ```
+##! notification api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.notification>
+## Needs READ.
+pub deadline: (h: Rd<client.notification>) -> U64

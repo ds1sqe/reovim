@@ -87,7 +87,8 @@ fn one_editor_started_twice_serves_every_cell() {
             "searching",
             "prompt",
             "bin",
-            "resolve"
+            "resolve",
+            "messages"
         ]
     );
     assert_eq!(listed(&host, "/self/vim/registers").len(), 38);

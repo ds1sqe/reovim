@@ -586,6 +586,8 @@ pub struct Vim {
     /// What Tab last found on the `:` line; any other key drops it.
     /// Shown until the next key.
     message: String,
+    message_seq: u64,
+    message_level: u8,
     /// `at` and `before`, and what stands on the two lines, reset;
     /// their histories are kept.
     prompt: Prompt,
@@ -1765,6 +1767,28 @@ impl Vim {
     /// name — a greeting, a refusal of an operation — goes here, as
     /// a key's own word does.
     pub fn say(&mut self, message: String) {
+        self.noted(6, message);
+    }
+
+    /// The current notice's generation, severity and text. A host publishes
+    /// it after each input, preserving repeated text across inputs.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.say("saved".into());
+    /// let first = vim.notice().0;
+    /// vim.say("saved".into());
+    /// assert_ne!(vim.notice().0, first);
+    /// assert_eq!(vim.notice().1, 6);
+    /// ```
+    #[must_use]
+    pub fn notice(&self) -> (u64, u8, &str) {
+        (self.message_seq, self.message_level, &self.message)
+    }
+
+    fn noted(&mut self, level: u8, message: String) {
+        self.message_seq = self.message_seq.wrapping_add(1);
+        self.message_level = level;
         self.message = message;
     }
 
@@ -2614,12 +2638,12 @@ impl Vim {
             // every other mode is on one.
             shape: if self.mode == Mode::Insert { BAR } else { BLOCK },
             spans,
-            status: self.notice(),
+            status: self.transient(),
         }
     }
 
     /// The transient word; mode, recording and progress are separate facts.
-    fn notice(&self) -> String {
+    fn transient(&self) -> String {
         match self.mode {
             _ if !self.message.is_empty() => self.message.clone(),
             Mode::Command => String::new(),

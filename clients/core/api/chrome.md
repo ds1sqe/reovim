@@ -1,8 +1,7 @@
 # Chrome contracts
 
 Status: Experimental. The Client provides attached regions and context;
-statusline, bufferline and minibuffer Plugins use them. Notification
-presentation remains a declaration. The owning wire types are
+statusline, bufferline, minibuffer and notification Plugins use them. The owning wire types are
 in [chrome.rs](src/chrome.rs); existing window, display, resolver and
 Buffer declarations remain in [lib.rs](src/lib.rs).
 
@@ -35,7 +34,9 @@ named mode, pending, recording and searching. Bars read these facts without
 a concrete resolver type or Plugin name. The plain READ `current` cell
 beside context snapshots the last completed window::View and emits Modify
 on change; bars read current, never the effectful view cell. View.status
-holds only the originating Plugin's transient message, prompt or count.
+holds the originating Plugin's transient word or search count. With a
+notification region, ordinary messages use its stream instead; command
+output such as a history listing still uses the existing output path.
 The drawer drains wire events before any Plugin reads its subscriptions.
 Local-only subscribers use that merged cache; a subscriber with a remote
 watch may drain the wire itself. Local events produced during the frame
@@ -49,7 +50,8 @@ ask target Info.name, basename of ask.name, then `[No Name]`. A draft's
 `history.tree` supplies head and published; `[+]` means they differ.
 Pending local edits use the draft's predicted head, not the server's.
 Statusline text retains `name  line:column  rN[+]` and the existing
-mode, recording, prompt/message and search-count words at cutover.
+mode, recording, showcmd, progress and search-count words. Hosts without
+a notification region retain the transient-message fallback.
 
 The bufferline enumerates `/self/dev/buffers` in listing order. Include
 a draft with a source, or a source-less draft when active or modified
@@ -169,21 +171,56 @@ repeat input follows the same focus path, budgets and revision rules.
 ## Messages and notifications
 
 A Plugin may serve a bounded `/self/<plugin>/messages` READ stream,
-offering `messages`. Reads are sequence-addressed complete concatenated
+offering `messages`. First sequence is 1. Reads are sequence-addressed complete concatenated
 `Message { seq, level, text }` records, without a sequence prefix.
 Sequences increase monotonically; Modify means appended entries.
 Caught-up reads are empty. Too-small reads fail Invalid without
 consuming an entry. Old entries may be trimmed; a first sequence past
 the reader's cursor exposes a gap, using the log's existing rule.
 Levels are sdk::log::LEVELS (0..7); source Info supplies identity.
+The shared Plugin stream keeps 128 entries of at most 4096 UTF-8 bytes;
+longer notices end with ` [truncated]`. Repeated text remains distinct.
+Vim publishes the current generation after each input; internal command
+result copies are not additional notices. CLI output and REPL diagnostics
+and restart notices use the same declared stream.
 
-Notifications watch `/sys/log` and Plugin messages, deduplicate by
-source and sequence, and show warn and worse (0..4). Each arrival
-replaces the visible notification for three seconds on the Host clock.
-The Plugin owns bounded history, retained after fade/source removal;
-expiry changes visibility, not history. The tui schedules expiry redraw
-without ticking the source Plugin. History bounds are finite and owned
-by the notification provider; exhausting them evicts oldest entries.
+Notifications watch `/sys/log` and discovered Plugin homes/streams for
+changes, deduplicating by source and sequence. Batches follow their last
+observed source event, so the latest append wins across streams. Container-only
+export
+namespaces are enumerated; only READ namespaces are watched. Local catalog
+events discover new children. Only log levels 0..4
+(warn and worse) are admitted; every declared Plugin message is admitted
+with its truthful severity (normal 6, warning 4, error 3). Sequence gaps
+produce explicit warning entries. Removed sources retain their history.
+Malformed Plugin batches produce an error notice and retry on Modify.
+Each arrival replaces the visible notification for three seconds on the
+Host clock. `/self/dev/clock` is READ encoded u64 monotonic nanoseconds,
+independent of Kernel log timestamps. The notification View declares
+`notification.deadline() -> u64` READ; 0 means no expiry. Declarations
+are supplied before attachment; the bound notification View forwards
+only this declared READ api. Window/display records remain unchanged.
+
+The tui caches the deadline and waits at most its normal poll interval,
+shortened to that deadline. Expiry reads the View once using local state
+and clock only: no source read, Since, wire message or provider tick.
+Real merged events independently refresh sources. Simultaneous expiry
+and arrival refresh after fading, so the new entry is retained and shown.
+No notification View/source reads occur on an idle step before expiry.
+
+Current presentation replaces the bottom status row while visible; the
+statusline returns after fade. A focused minibuffer remains below it.
+Editing height and cursor do not shift. Tiny heights prioritize editing
+and the focused prompt; omitted notices remain in history. A dedicated
+message row would be a deliberate later layout change.
+
+`/self/notifications/history` is bounded plain text: 256 entries and
+64 KiB total, each at most 4096 bytes. Exhausting either bound evicts
+oldest entries. Fade changes visibility, not history. Vim's `:messages`
+(or `:mes`) reads that cell through the existing Command output path,
+like `:buffers`; its listing is not appended as another notification.
+The command returns the full history; its View word retains the existing
+4096-byte display bound.
 
 ## Compatibility and evidence
 

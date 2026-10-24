@@ -220,8 +220,8 @@ ended rebase
 # does, and the first write makes the file.
 mkdir "$DIR/new"
 start new "$DIR" "$BIN $DIR/new/note"
+shown new '"new/note" \[New\]' bottom
 editing new note
-shown new '"new/note" \[New\]'
 
 # dmesg reads the editor's log as the real one does: a stamp on every
 # line and the line the editor wrote where it listens; nothing at err
@@ -729,8 +729,8 @@ open="$(sockets)" || fail "$XDG_RUNTIME_DIR is not there"
 
 # --- a new file left unwritten leaves nothing behind -----------------
 start gone "$DIR" "$BIN $DIR/new/gone"
+shown gone '"new/gone" \[New\]' bottom
 editing gone gone
-shown gone '"new/gone" \[New\]'
 keys gone : q Enter
 ended gone
 [[ "$ENDED" == 0 ]] || fail ":q on a new file did not quit"
@@ -738,8 +738,8 @@ ended gone
 
 # --- a new file below a directory that is not there ------------------
 start deep "$DIR" "$BIN $DIR/new/a/b/x"
+shown deep '"new/a/b/x" \[New DIRECTORY\]' bottom
 editing deep x
-shown deep '"new/a/b/x" \[New DIRECTORY\]'
 keys deep i "deep" Escape : w q Enter
 ended deep
 [[ "$ENDED" == 0 ]] || fail "the deep new file did not quit"
@@ -960,8 +960,8 @@ editing several b
 keys several : b u f f e r s Enter
 shown several '0 #+'
 keys several : q Enter
+shown several 'E162:' bottom
 editing several a
-shown several 'E162:'
 keys several u : b d Enter
 editing several b
 # The draft `:bd` closed is gone from the Kernel's mirror too: the
@@ -1290,7 +1290,7 @@ cmp -s "$DIR/md/README.md" "$DIR/md/was" || fail ":w moved the bytes"
 # Non-Vim heads run through exec.line at /self/vim, from the directory
 # the file is in: `:ls`
 # lists that directory and `:pwd` says where it stands, the first line
-# of what it printed in the status row.
+# of what it printed as a temporary notification.
 mkdir -p "$DIR/words"
 echo a > "$DIR/words/alpha"
 echo one > "$DIR/words/note"
@@ -1302,9 +1302,9 @@ shown words 'spaced'
 [[ "$("$BIN" cli cat "/module/fs/root$DIR/words/my file")" == spaced ]] \
     || fail "process cli did not read a quoted path"
 keys words : l s Enter
-shown words "note  1:1  r1   alpha"
+shown words "^alpha" bottom
 keys words : p w d Enter
-shown words "note  1:1  r1   /module/fs/root$DIR/words"
+shown words "^/module/fs/root$DIR/words$" bottom
 : > "$DIR/words/f"
 keys words : l s " " / m o d u l e " " "|" " " p u t " " f Enter
 shown words "note  1:1  r1 *$"
@@ -1455,7 +1455,8 @@ shown numbered 'file  4:'
 keys numbered H
 shown numbered 'file  1:'
 keys numbered : c a t Space / s e l f / v i m / r e g i s t e r s / 0 Enter
-shown numbered 'file  1:.*   two$'
+shown numbered '^two$' bottom
+shown numbered 'file  1:'
 keys numbered : q ! Enter
 ended numbered
 [[ "$ENDED" == 0 ]] || fail "the numbered-register editor did not quit"

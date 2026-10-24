@@ -43,6 +43,9 @@ impl Editor {
         source: &str,
         result: &exec::LineResult,
     ) -> Result<(), Error> {
+        let notice = format!("{}{}", result.diagnostics, result.fault);
+        let level = if result.tier == 0 { 4 } else { 3 };
+        self.stay()?.messages.push(ctx, level, &notice)?;
         let mut output = String::from("\n");
         let mut spans = Vec::new();
         let from = source_range.end;
@@ -83,6 +86,8 @@ impl Editor {
             Ok(()) => ("[session restarted]\n".into(), sgr::DIM),
             Err(error) => (format!("{}\n", failure(error)), sgr::RED),
         };
+        let level = if style == sgr::RED { 3 } else { 6 };
+        self.stay()?.messages.push(ctx, level, &text)?;
         let range = {
             let vim = self.vim.borrow();
             self.repl.borrow().as_ref().ok_or(Error::Closed)?.range(vim.text())

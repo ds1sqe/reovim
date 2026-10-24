@@ -73,7 +73,7 @@ impl Vim {
         };
         let word = if invert { "found in every line" } else { "not found" };
         if lines.is_empty() {
-            self.message = format!("Pattern {word}: {source}");
+            self.noted(4, format!("Pattern {word}: {source}"));
             return false;
         }
         self.global = Global { lines, command: command.into(), busy: true };

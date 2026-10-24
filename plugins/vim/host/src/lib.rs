@@ -300,6 +300,7 @@ pub struct Editor {
     recorded: RefCell<Vec<u64>>,
     prompt_open: Cell<bool>,
     prompt_effect: RefCell<Option<Effect>>,
+    listing: Cell<Option<u64>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
     prepared: Cell<bool>,
@@ -365,6 +366,8 @@ struct Stay {
     facts: RefCell<Vec<(Rd, Vec<u8>)>>,
     /// The rds under Vim's home, as `start` was answered with them.
     cells: Cells,
+    messages: reovim_client_region::messages::Stream,
+    message_seq: Cell<u64>,
     /// Set while the draft is stale: `framed` makes no closing `sync`
     /// then, so W12 is one row until the next key and not every
     /// frame's. False again at the next `start`.
@@ -660,6 +663,8 @@ impl Editor {
         let kept = fresh.then(|| kept_of(ctx, region)).transpose()?;
         let rows = count(region.size(ctx)?.rows);
         let bytes = ops::whole(ctx, h)?;
+        let messages = reovim_client_region::messages::Stream::default();
+        messages.start(ctx, home)?;
         let stay = Stay {
             surface,
             h,
@@ -670,6 +675,8 @@ impl Editor {
             reads: Cell::new(0),
             facts: RefCell::new(Vec::new()),
             cells,
+            messages,
+            message_seq: Cell::new(0),
             stale: Cell::new(false),
             leaving: Cell::new(false),
             asked: Cell::new(false),
@@ -749,6 +756,12 @@ impl Driver for Editor {
     ) -> Reply<Vec<u8>> {
         let Ok(stay) = self.stay() else { return Reply::err(Error::Closed) };
         let rd = Rd(h);
+        if let Err(error) = self.publish_message(ctx) {
+            return Reply::err(error);
+        }
+        if let Some(read) = stay.messages.read(rd, at, len) {
+            return read.into();
+        }
         if rd == stay.cells.insert {
             return Reply::ok(part(resolve::SOURCE.as_bytes(), at, len));
         }
@@ -897,9 +910,36 @@ impl Editor {
             // shortcut: legacy word for hosts without passive bars.
             view.status = self.vim.borrow().status();
         }
+        let notices =
+            cell::resolve(ctx, ROOT, "/self/dev/regions/notification").is_ok();
+        let vim = self.vim.borrow();
+        let (seq, _, text) = vim.notice();
+        if notices && !text.is_empty() && self.listing.get() != Some(seq) {
+            view.status.clear();
+        }
+        drop(vim);
+        // Command output can exceed the View's bounded display word.
+        view.status.truncate(view.status.floor_char_boundary(4096));
         self.repl_finished(ctx)?;
         self.publish_facts(ctx)?;
+        self.publish_message(ctx)?;
         Ok(encode(&view))
+    }
+
+    fn publish_message(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let stay = self.stay()?;
+        let vim = self.vim.borrow();
+        let (seq, level, text) = vim.notice();
+        if stay.message_seq.get() == seq {
+            return Ok(());
+        }
+        let text = String::from(text);
+        drop(vim);
+        stay.message_seq.set(seq);
+        if self.listing.get() == Some(seq) {
+            return Ok(());
+        }
+        stay.messages.push(ctx, level, &text)
     }
 
     fn publish_facts(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -1000,6 +1040,7 @@ impl Editor {
         self.vim.borrow_mut().unfed();
         result?;
         self.ensure_prompt(ctx)?;
+        self.publish_message(ctx)?;
         self.tail();
         Ok(true)
     }
@@ -3215,7 +3256,8 @@ mod macro_queue_tests {
         let (_rig, editor, host, _tui) = refusing("refused-queue");
         let keys = ['x', 'x', 'l'].map(|c| tapped(Key::Char(c), TYPED));
         editor.queue.borrow_mut().extend(keys);
-        editor.framed(&host.own()).unwrap();
+        let rd = cell::resolve(&host.own(), ROOT, "/self/vim/view").unwrap();
+        ops::bytes(&host.own(), rd).unwrap();
         assert_eq!(editor.text(), "abc\n", "nothing went down");
         assert!(editor.queue.borrow().is_empty(), "a key behind it stood");
         assert_eq!(

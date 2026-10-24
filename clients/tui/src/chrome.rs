@@ -7,6 +7,7 @@ use super::{
 
 pub struct Chrome {
     root: Rd,
+    clock: Rd,
     bars: Vec<Bar>,
     started: bool,
 }
@@ -20,13 +21,20 @@ struct Bar {
     shown: window::View,
     source: Option<(Rd, Handle)>,
     text: String,
+    timed: bool,
+    deadline: u64,
 }
 
 impl Chrome {
     pub(super) fn open(ctx: &dyn Calls, dev: Rd) -> Result<Self, Error> {
         let root = ops::lookup(ctx, dev, "regions")?;
         let _watching = ops::watch(ctx, root)?;
-        Ok(Self { root, bars: Vec::new(), started: false })
+        Ok(Self {
+            root,
+            clock: ops::lookup(ctx, dev, "clock")?,
+            bars: Vec::new(),
+            started: false,
+        })
     }
 
     pub(super) fn update(
@@ -42,8 +50,14 @@ impl Chrome {
         if moved {
             self.bind(ctx)?;
         }
+        let now = if self.bars.iter().any(|b| b.deadline != 0) {
+            decode(&ops::bytes(ctx, self.clock)?)?
+        } else {
+            0
+        };
+        let refresh = first || changed || !events.is_empty();
         for bar in &mut self.bars {
-            moved |= bar.read(ctx)?;
+            moved |= bar.update(ctx, now, refresh)?;
         }
         Ok(moved)
     }
@@ -64,7 +78,7 @@ impl Chrome {
 
     fn bind_one(&mut self, ctx: &dyn Calls, root: Rd) -> Result<(), Error> {
         if let Some(bar) = self.bars.iter_mut().find(|bar| bar.root == root) {
-            bar.role = ops::info(ctx, root)?.name.ok_or(Error::Invalid)?;
+            bar.rebind(ctx)?;
             return Ok(());
         }
         self.bars.push(Bar::open(ctx, root)?);
@@ -116,6 +130,7 @@ impl Chrome {
                 "bufferline" => top > 0,
                 "statusline" => status,
                 "minibuffer" => focused,
+                "notification" => status && bar.shown.over != NONE,
                 _ => false,
             };
             let size = window::Size {
@@ -136,7 +151,30 @@ impl Chrome {
         shown(text, usize::from(cols))
     }
 
+    pub(super) fn wait_ms(
+        &self,
+        ctx: &dyn Calls,
+        maximum: u64,
+    ) -> Result<u64, Error> {
+        let Some(until) =
+            self.bars.iter().map(|b| b.deadline).filter(|d| *d != 0).min()
+        else {
+            return Ok(maximum);
+        };
+        let now: u64 = decode(&ops::bytes(ctx, self.clock)?)?;
+        let left = until.saturating_sub(now).div_ceil(1_000_000);
+        Ok(maximum.min(left))
+    }
+
     pub(super) fn compose(&self, frame: &mut Frame, cols: u16, rows: u16) {
+        if self.status(rows)
+            && self
+                .bars
+                .iter()
+                .any(|bar| bar.role == "notification" && bar.shown.over != NONE)
+        {
+            frame.status = self.line("notification", cols);
+        }
         let Some(bar) = self
             .bars
             .iter()
@@ -180,10 +218,44 @@ impl Chrome {
 }
 
 impl Bar {
+    fn rebind(&mut self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.role = ops::info(ctx, self.root)?.name.ok_or(Error::Invalid)?;
+        self.timed = self.role == "notification"
+            && ops::info(ctx, ops::lookup(ctx, self.root, "view")?)?
+                .apis
+                .contains(&reovim_client_api::chrome::notification::hash());
+        if !self.timed {
+            self.deadline = 0;
+        }
+        Ok(())
+    }
+
+    fn update(
+        &mut self,
+        ctx: &dyn Calls,
+        now: u64,
+        refresh: bool,
+    ) -> Result<bool, Error> {
+        let due = self.deadline != 0 && now >= self.deadline;
+        if self.role == "notification" && !due && !refresh {
+            return Ok(false);
+        }
+        let expired = due && self.read(ctx)?;
+        if !due || refresh {
+            return Ok(self.read(ctx)? || expired);
+        }
+        Ok(expired)
+    }
+
     fn open(ctx: &dyn Calls, root: Rd) -> Result<Self, Error> {
         let view = ctx.open(ops::lookup(ctx, root, "view")?, Rights::READ)?;
         let size = ctx.open(ops::lookup(ctx, root, "size")?, Rights::WRITE)?;
+        let timed = ops::info(ctx, ops::lookup(ctx, root, "view")?)?
+            .apis
+            .contains(&reovim_client_api::chrome::notification::hash());
         Ok(Self {
+            timed,
+            deadline: 0,
             role: ops::info(ctx, root)?.name.ok_or(Error::Invalid)?,
             root,
             view,
@@ -204,6 +276,13 @@ impl Bar {
 
     fn read(&mut self, ctx: &dyn Calls) -> Result<bool, Error> {
         let view: window::View = decode(&ops::whole(ctx, self.view)?)?;
+        if self.timed {
+            let mut calls = ctx;
+            self.deadline = reovim_client_api::chrome::notification::Call(
+                &mut calls, self.view,
+            )
+            .deadline()?;
+        }
         self.source(ctx, view.over)?;
         let bytes = self.source.map_or_else(
             || Ok(Vec::new()),

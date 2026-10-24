@@ -3,7 +3,9 @@
 use core::fmt::Debug;
 
 use reovim_client_api::NONE;
-use reovim_client_api::chrome::{messages, minibuffer, prompt, regions};
+use reovim_client_api::chrome::{
+    messages, minibuffer, notification, prompt, regions,
+};
 use reovim_kernel_interface::{Decl, Rd, Rights, Ty};
 use reovim_sdk::{Decode, Encode, Typed, decode, encode};
 
@@ -117,6 +119,10 @@ fn minibuffer_and_callbacks_share_the_command_line_bound() {
 
 #[test]
 fn committed_renderings_match() {
+    assert_eq!(
+        include_str!("../client.notification.fipe"),
+        notification::text("client")
+    );
     assert_eq!(include_str!("../client.regions.fipe"), regions::text("client"));
     assert_eq!(
         include_str!("../client.minibuffer.fipe"),
@@ -127,4 +133,15 @@ fn committed_renderings_match() {
         include_str!("../client.messages.fipe"),
         messages::text("client"),
     );
+}
+
+#[test]
+fn notification_deadline_uses_host_nanoseconds_and_read_rights() {
+    let decl = notification::decl();
+    let method = &decl.methods[0];
+    assert_eq!(method.name, "deadline");
+    assert_eq!(method.number, 0);
+    assert_eq!(method.input, Ty::Unit);
+    assert_eq!(method.output, Ty::U64);
+    assert_eq!(method.right, Rights::READ);
 }

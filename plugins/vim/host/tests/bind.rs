@@ -279,7 +279,8 @@ fn the_five_option_cells() {
             "searching",
             "prompt",
             "bin",
-            "resolve"
+            "resolve",
+            "messages"
         ]
     );
     assert_eq!(

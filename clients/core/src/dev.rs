@@ -148,6 +148,7 @@ impl Part {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Held {
     Clipboard,
+    Clock,
     Cwd,
     Display(Part),
     Exit,
@@ -415,6 +416,9 @@ impl Dev {
         let s = self.state.borrow();
         Ok(match held {
             Held::Cwd => s.dir.clone().into_bytes(),
+            Held::Clock => {
+                encode(&self.host.upgrade().ok_or(Error::Gone)?.now())
+            }
             Held::Exit => s
                 .exit
                 .map_or_else(Vec::new, |code| format!("{code}").into_bytes()),
@@ -736,6 +740,7 @@ impl Module for Dev {
         self.add(ctx, home, "exit", rw, Held::Exit)?;
         let input = self.add(ctx, home, "input", dir, Held::Dir)?;
         self.add(ctx, input, "keyboard", rw, Held::Keyboard)?;
+        self.add(ctx, home, "clock", read, Held::Clock)?;
         self.add(ctx, home, "link", read, Held::Link)?;
         self.add(ctx, home, "present", read, Held::Present)?;
         self.add(ctx, home, "open", (Flags::WRITE, &opened), Held::Open)?;
@@ -827,7 +832,7 @@ impl Driver for Dev {
         &self,
         ctx: &dyn Calls,
         h: u64,
-        _: Hash,
+        api: Hash,
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
@@ -839,6 +844,9 @@ impl Driver for Dev {
             Held::Env => env::dispatch(&self.env, ctx, rd, method, input),
             Held::Window => window::dispatch(self, ctx, rd, method, input),
             Held::Regions => regions::dispatch(self, ctx, rd, method, input),
+            Held::Attached(root, chrome::Part::View) => {
+                self.bar_deadline(ctx, root, api, method, input)
+            }
             _ => Err(Error::Unsupported),
         }
         .into()

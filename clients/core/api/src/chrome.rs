@@ -137,3 +137,21 @@ declare! {
     api messages ver 1 {}
     record Message { seq: u64, level: u8, text: utf8(4096) }
 }
+
+declare! {
+    /// The attached notification View offers its next visibility deadline.
+    /// Host monotonic nanoseconds, read through `/self/dev/clock`, are
+    /// independent of Kernel log timestamps. Zero means no expiry.
+    /// The drawer caches this deadline and reads the View once when due;
+    /// that expiry read performs no source reads or wire operations.
+    ///
+    /// ```
+    /// assert_eq!(
+    ///     reovim_client_api::chrome::notification::decl().api,
+    ///     "notification",
+    /// );
+    /// ```
+    api notification ver 1 {
+        0 deadline() -> u64: READ;
+    }
+}

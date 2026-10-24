@@ -30,8 +30,8 @@ pub fn dispatch(
     input: &[u8],
 ) -> Result<String, Error> {
     match canonical(&named(ctx, rd)?) {
-        "wq" | "xit" | "cquit" | "nohlsearch" | "buffers" | "bnext"
-        | "bprevious" | "wall" | "wqall" => {
+        "wq" | "xit" | "cquit" | "nohlsearch" | "buffers" | "messages"
+        | "bnext" | "bprevious" | "wall" | "wqall" => {
             vim.plain(ctx, rd, reovim_sdk::decode(input)?)
         }
         "quit" | "cli" | "qall" => {
@@ -67,6 +67,15 @@ impl Editor {
             "cquit" => self.did(ctx, |_| Effect::Quit(Quit::Abort)),
             "nohlsearch" => self.did(ctx, Vim::nohlsearch),
             "buffers" => self.did(ctx, |_| Effect::List),
+            "messages" => {
+                let rd = reovim_sdk::cell::resolve(
+                    ctx,
+                    reovim_sdk::walk::ROOT,
+                    "/self/notifications/history",
+                )?;
+                String::from_utf8(reovim_sdk::ops::bytes(ctx, rd)?)
+                    .map_err(|_| Error::Invalid)
+            }
             "bnext" => self.did(ctx, |_| Effect::Switch(Switch::Next)),
             "bprevious" => self.did(ctx, |_| Effect::Switch(Switch::Previous)),
             "wall" => self.did(ctx, |_| Effect::SaveAll),

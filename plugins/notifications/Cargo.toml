@@ -1,0 +1,30 @@
+[package]
+name = "reovim-plugin-notifications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+reovim-client-api = { path = "../../clients/core/api" }
+reovim-client-region = { path = "../../clients/core/region" }
+reovim-kernel-interface = { path = "../../kernel/interface" }
+reovim-sdk = { path = "../../sdk/rust" }
+
+[dev-dependencies]
+reovim-plugin-fipe = { path = "../fipe" }
+reovim-plugin-notebook = { path = "../notebook" }
+reovim-plugin-minibuffer = { path = "../minibuffer" }
+reovim-plugin-cli = { path = "../cli" }
+reovim-client = { path = "../../clients/core" }
+reovim-rig = { path = "../../clients/rig" }
+reovim-client-tui = { path = "../../clients/tui" }
+reovim-plugin-vim-host = { path = "../vim/host" }
+reovim-plugin-statusline = { path = "../statusline" }
+reovim-plugin-bufferline = { path = "../bufferline" }
+
+[lints]
+workspace = true

@@ -104,6 +104,7 @@ struct Loaded {
     surface: Surface,
     view: OnceCell<Rd>,
     cells: cell::Cells,
+    messages: reovim_client_region::messages::Stream,
 }
 
 impl Module for Loaded {
@@ -112,6 +113,7 @@ impl Module for Loaded {
     /// serves, `view`, beside its `env` api.
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
         let view = self.surface.start(ctx, home)?;
+        self.messages.start(ctx, home)?;
         self.view.set(view).map_err(|_| Error::Invalid)?;
         let rd = ctx.register(DriverId(0), home, Some("env"))?;
         ctx.report(rd, Flags::READ.union(Flags::WRITE), &[env::decl()])?;
@@ -162,6 +164,9 @@ impl Driver for Loaded {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if let Some(read) = self.messages.read(Rd(rd), at, len) {
+            return read.into();
+        }
         if self.view.get() == Some(&Rd(rd)) {
             return self.surface.read(at, len, || self.framed(ctx));
         }
@@ -188,7 +193,7 @@ impl Loaded {
         if self.state.borrow().leaving {
             return Ok(encode(&self.state.borrow().view()));
         }
-        moved |= self.following(ctx);
+        moved |= self.following(ctx)?;
         self.sized(ctx)?;
         if moved {
             self.fill(ctx)?;
@@ -199,26 +204,29 @@ impl Loaded {
     /// The run that came back open, asked for what its Driver has
     /// printed since: true when there was anything, which is how a
     /// `cat -f` shows new bytes with no key pressed.
-    fn following(&self, ctx: &dyn Calls) -> bool {
+    fn following(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let Some(mut open) = self.state.borrow_mut().following.take() else {
-            return false;
+            return Ok(false);
         };
         let (bytes, ended) = match open.more(ctx) {
             Ok(more) => more,
             Err(miss) => {
-                self.state.borrow_mut().said(&format!("{miss:?}\n"));
-                return true;
+                let text = format!("{miss:?}\n");
+                self.messages.push(ctx, 3, &text)?;
+                self.state.borrow_mut().said(&text);
+                return Ok(true);
             }
         };
         if !ended {
             self.state.borrow_mut().following = Some(open);
         }
         if bytes.is_empty() {
-            return false;
+            return Ok(false);
         }
         let said = String::from_utf8_lossy(&bytes).into_owned();
+        self.messages.push(ctx, 6, &said)?;
         self.state.borrow_mut().said(&said);
-        true
+        Ok(true)
     }
 
     /// The columns and rows the region has now, and what a run writes
@@ -262,7 +270,7 @@ impl Loaded {
         let act = self.state.borrow_mut().line.key(key);
         match act {
             Act::Nothing | Act::Redraw => {}
-            Act::Submit(line) => self.ran(ctx, &line),
+            Act::Submit(line) => self.ran(ctx, &line)?,
             Act::Complete => self.completing(ctx),
             // Ctrl-L: what has been run and answered goes, and the
             // line being typed stands where it stood.
@@ -307,18 +315,26 @@ impl Loaded {
     ///
     /// A run that came back open is a Driver that follows: it is kept,
     /// and every frame from now on asks it for what it has since.
-    fn ran(&self, ctx: &dyn Calls, line: &str) {
+    fn ran(&self, ctx: &dyn Calls, line: &str) -> Result<(), Error> {
         // The prompt the line was typed at, which a `cd` moves.
         if !self.state.borrow_mut().prompted(line) {
-            return;
+            return Ok(());
         }
         // The borrow is gone before the line runs: a Driver of this
         // Client's own may come back in here.
         let outcome = self
             .execute(ctx, line)
             .and_then(|result| self.output(ctx, &result));
-        let said = outcome.unwrap_or_else(|error| format!("{error:?}\n"));
+        let said = match outcome {
+            Ok(said) => said,
+            Err(error) => {
+                let text = format!("{error:?}\n");
+                self.messages.push(ctx, 3, &text)?;
+                text
+            }
+        };
         self.state.borrow_mut().said(&said);
+        Ok(())
     }
 
     fn output(
@@ -326,6 +342,20 @@ impl Loaded {
         ctx: &dyn Calls,
         result: &execution::LineResult,
     ) -> Result<String, Error> {
+        let notice = format!(
+            "{}{}{}",
+            String::from_utf8_lossy(&result.output),
+            result.diagnostics,
+            result.fault,
+        );
+        let level = if result.tier != 0 {
+            3
+        } else if result.diagnostics.is_empty() {
+            6
+        } else {
+            4
+        };
+        self.messages.push(ctx, level, &notice)?;
         if let Some(mut previous) = self.state.borrow_mut().following.take() {
             let _ = previous.close(ctx);
         }

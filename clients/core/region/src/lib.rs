@@ -11,6 +11,8 @@
 
 extern crate alloc;
 
+pub mod messages;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -20,7 +22,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 use reovim_client_api::chrome::regions;
 use reovim_client_api::{buffers, keyboard, open, window};
 use reovim_kernel_interface::{
-    Calls, DriverId, Error, Flags, Handle, Kind, Rd, Reply, Rights, part,
+    Calls, Decl, DriverId, Error, Flags, Handle, Kind, Rd, Reply, Rights, part,
 };
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, decode, ops};
@@ -213,13 +215,14 @@ pub struct Surface {
 
 impl Surface {
     /// Attach this Plugin's View as a chrome region and bind its cells.
-    /// The host owns the binding and removes it when the Plugin unloads.
+    /// The supplied declarations are reported before binding. The host
+    /// owns the binding and removes it when the Plugin unloads.
     ///
     /// ```no_run
     /// use reovim_client_region::Surface;
     /// use reovim_kernel_interface::{Calls, Error, Rd};
     /// fn attach(ctx: &dyn Calls, home: Rd) -> Result<Rd, Error> {
-    ///     Surface::default().attach(ctx, home, "statusline")
+    ///     Surface::default().attach(ctx, home, "statusline", &[])
     /// }
     /// ```
     ///
@@ -230,9 +233,10 @@ impl Surface {
         mut ctx: &dyn Calls,
         home: Rd,
         role: &str,
+        apis: &[Decl],
     ) -> Result<Rd, Error> {
         let view = ctx.register(DriverId(0), home, Some("view"))?;
-        ctx.report(view, Flags::READ, &[])?;
+        ctx.report(view, Flags::READ, apis)?;
         let rd = cell::resolve(ctx, ROOT, "/self/dev/regions")?;
         let h = ctx.open(rd, Rights::WRITE)?;
         let asked = regions::Call(&mut ctx, h)

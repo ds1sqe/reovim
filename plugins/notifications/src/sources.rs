@@ -1,0 +1,198 @@
+//! Discovery and sequence cursors, independent of notification expiry.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use reovim_client_api::chrome::messages;
+use reovim_kernel_interface::{Calls, Error, Event, Flags, Handle, Kind, Rd};
+use reovim_sdk::{cell, log, ops, walk::ROOT};
+
+use super::State;
+
+pub struct Source {
+    rd: Rd,
+    h: Handle,
+    name: String,
+    next: u64,
+    log: bool,
+}
+
+pub fn discover(
+    ctx: &dyn Calls,
+    plugins: Rd,
+    state: &mut State,
+) -> Result<Vec<Rd>, Error> {
+    let homes = ops::children(ctx, plugins)?;
+    let mut fresh = Vec::new();
+    state.homes.retain(|(rd, h)| {
+        let kept = homes.contains(rd);
+        if !kept && let Some(h) = h {
+            ops::shut(ctx, &[*h]);
+        }
+        kept
+    });
+    for home in homes {
+        discover_home(ctx, home, state, &mut fresh)?;
+    }
+    let log = cell::resolve(ctx, ROOT, "/sys/log")?;
+    attach(ctx, log, "/sys/log".into(), true, state, &mut fresh)?;
+    state.sources.retain(|source| {
+        let kept = fresh.contains(&source.rd);
+        if !kept {
+            ops::shut(ctx, &[source.h]);
+        }
+        kept
+    });
+    Ok(fresh)
+}
+
+fn discover_home(
+    ctx: &dyn Calls,
+    home: Rd,
+    state: &mut State,
+    fresh: &mut Vec<Rd>,
+) -> Result<(), Error> {
+    let info = ops::info(ctx, home)?;
+    if !info.flags.contains(Flags::CONTAINER) {
+        return Ok(());
+    }
+    if !state.homes.iter().any(|h| h.0 == home) {
+        let watching = info
+            .flags
+            .contains(Flags::READ)
+            .then(|| ops::watch(ctx, home))
+            .transpose()?;
+        state.homes.push((home, watching));
+    }
+    let Some(rd) = ops::children(ctx, home)?.into_iter().find(|rd| {
+        ops::info(ctx, *rd).is_ok_and(|i| {
+            i.name.as_deref() == Some("messages")
+                && i.apis.contains(&messages::hash())
+                && i.flags.contains(Flags::READ)
+        })
+    }) else {
+        return Ok(());
+    };
+    let name = info.name.unwrap_or_else(|| format!("rd:{}", home.0));
+    attach(ctx, rd, name, false, state, fresh)
+}
+
+fn attach(
+    ctx: &dyn Calls,
+    rd: Rd,
+    name: String,
+    log: bool,
+    state: &mut State,
+    fresh: &mut Vec<Rd>,
+) -> Result<(), Error> {
+    if !state.sources.iter().any(|source| source.rd == rd) {
+        let h = ops::watch(ctx, rd)?;
+        state.sources.push(Source { rd, h, name, next: 1, log });
+    }
+    fresh.push(rd);
+    Ok(())
+}
+
+pub fn collect(
+    ctx: &dyn Calls,
+    sources: &mut Vec<Source>,
+    state: &mut State,
+    now: u64,
+    events: &[Event],
+    fresh: &[Rd],
+    all: bool,
+) {
+    sources.retain(|source| {
+        let gone =
+            events.iter().any(|e| e.rd == source.rd && e.kind == Kind::Gone);
+        if gone {
+            ops::shut(ctx, &[source.h]);
+        }
+        !gone
+    });
+    state.homes.retain(|(rd, h)| {
+        let gone = events.iter().any(|e| e.rd == *rd && e.kind == Kind::Gone);
+        if gone && let Some(h) = h {
+            ops::shut(ctx, &[*h]);
+        }
+        !gone
+    });
+    // The last observed append wins across streams, not discovery order.
+    sources.sort_by_key(|source| {
+        events.iter().rfind(|e| e.rd == source.rd).map_or(0, |e| e.seq)
+    });
+    for source in sources {
+        let changed = events.iter().any(|e| e.rd == source.rd);
+        if (all || changed || fresh.contains(&source.rd))
+            && let Err(error) = drain(ctx, source, state, now)
+        {
+            let text = format!("{}: messages: {error:?}", source.name);
+            state.admit(&source.name, 3, &text, now);
+        }
+    }
+}
+
+fn drain(
+    ctx: &dyn Calls,
+    source: &mut Source,
+    state: &mut State,
+    now: u64,
+) -> Result<(), Error> {
+    loop {
+        let bytes = ops::read(ctx, source.h, source.next, 65536)?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let entries = entries(&bytes, source.log)?;
+        let before = source.next;
+        for entry in entries {
+            admit(source, state, &entry, now)?;
+        }
+        if source.next == before {
+            return Err(Error::Invalid);
+        }
+    }
+}
+
+fn entries(
+    bytes: &[u8],
+    kernel_log: bool,
+) -> Result<Vec<messages::Message>, Error> {
+    if !kernel_log {
+        return reovim_client_region::messages::parse(bytes);
+    }
+    Ok(log::parse(bytes)
+        .into_iter()
+        .map(|e| messages::Message {
+            seq: e.seq,
+            level: e.level,
+            text: e.text(),
+        })
+        .collect())
+}
+
+fn admit(
+    source: &mut Source,
+    state: &mut State,
+    entry: &messages::Message,
+    now: u64,
+) -> Result<(), Error> {
+    if entry.seq < source.next {
+        return Ok(());
+    }
+    if entry.seq > source.next {
+        let text = format!(
+            "{}: messages {}..{} were lost",
+            source.name,
+            source.next,
+            entry.seq - 1
+        );
+        state.admit(&source.name, 4, &text, now);
+    }
+    source.next = entry.seq.checked_add(1).ok_or(Error::NoSpace)?;
+    if !source.log || entry.level <= 4 {
+        state.admit(&source.name, entry.level, &entry.text, now);
+    }
+    Ok(())
+}

@@ -70,7 +70,7 @@ struct Session {
 
 impl Module for Minibuffer {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
-        self.surface.attach(ctx, home, "minibuffer")?;
+        self.surface.attach(ctx, home, "minibuffer", &[])?;
         let view = ops::lookup(ctx, home, "view")?;
         ctx.report(view, Flags::READ, &[resolver::decl()])?;
         let text = ctx.register(DriverId(0), home, Some("text"))?;

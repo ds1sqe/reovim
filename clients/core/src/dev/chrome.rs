@@ -5,6 +5,7 @@ use super::{
     SELF, Stream, String, Vec, VecDeque, decode, encode, ops, part, regions,
     window,
 };
+use reovim_client_api::chrome::notification;
 use reovim_client_api::resolver::{self, Input};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -164,6 +165,13 @@ impl Dev {
             return Ok(existing);
         }
         if let Some(root) = existing {
+            let apis = deadline_declaration(
+                ctx,
+                args.view,
+                args.role == "notification",
+            )?;
+            let bound = ops::lookup(ctx, root, "view")?;
+            ctx.report(bound, Flags::READ, &apis)?;
             ctx.name(root, Some(&args.role))?;
             self.state
                 .borrow_mut()
@@ -209,7 +217,20 @@ impl Dev {
             .insert(root, Held::Attached(root, Part::Dir));
         self.add(ctx, root, "ask", read, Held::Attached(root, Part::Ask))?;
         self.add(ctx, root, "size", rw, Held::Attached(root, Part::Size))?;
-        self.add(ctx, root, "view", read, Held::Attached(root, Part::View))?;
+        let notification = self
+            .state
+            .borrow()
+            .bars
+            .get(&root)
+            .is_some_and(|bar| bar.role == "notification");
+        let apis = deadline_declaration(ctx, owner, notification)?;
+        self.add(
+            ctx,
+            root,
+            "view",
+            (Flags::READ, &apis),
+            Held::Attached(root, Part::View),
+        )?;
         let input = self.add(
             ctx,
             root,
@@ -325,4 +346,38 @@ fn optional(ctx: &dyn Calls, home: Rd, name: &str) -> Result<Rd, Error> {
         Err(Error::Invalid) => Ok(NONE),
         Err(error) => Err(error),
     }
+}
+
+impl Dev {
+    pub(super) fn bar_deadline(
+        &self,
+        mut ctx: &dyn Calls,
+        root: Rd,
+        api: super::Hash,
+        method: u16,
+        input: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        if api != notification::hash() || method != 0 || !input.is_empty() {
+            return Err(Error::Unsupported);
+        }
+        let state = self.state.borrow();
+        let bar = state.bars.get(&root).ok_or(Error::Gone)?;
+        if bar.role != "notification" {
+            return Err(Error::Unsupported);
+        }
+        let h = bar.held;
+        drop(state);
+        Ok(encode(&notification::Call(&mut ctx, h).deadline()?))
+    }
+}
+
+fn deadline_declaration(
+    ctx: &dyn Calls,
+    view: Rd,
+    active: bool,
+) -> Result<Vec<super::Decl>, Error> {
+    if active && ops::info(ctx, view)?.apis.contains(&notification::hash()) {
+        return Ok(alloc::vec![notification::decl()]);
+    }
+    Ok(Vec::new())
 }

@@ -21,6 +21,7 @@ default = ["std"]
 std = ["reovim-host/std"]
 
 [dependencies]
+reovim-plugin-notifications = { path = "../../plugins/notifications" }
 reovim-plugin-statusline = { path = "../../plugins/statusline" }
 reovim-plugin-bufferline = { path = "../../plugins/bufferline" }
 reovim-plugin-minibuffer = { path = "../../plugins/minibuffer" }

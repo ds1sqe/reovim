@@ -235,6 +235,21 @@ impl Tui {
         self.stepped()
     }
 
+    /// Milliseconds until the next chrome expiry, capped by the host's
+    /// normal poll wait. An expired deadline returns zero.
+    ///
+    /// ```no_run
+    /// # use reovim_client_tui::Tui;
+    /// # use reovim_kernel_interface::Error;
+    /// fn wait(tui: &Tui) -> Result<u64, Error> { tui.wait_ms(20) }
+    /// ```
+    ///
+    /// # Errors
+    /// Failure to read the local Host clock.
+    pub fn wait_ms(&self, maximum: u64) -> Result<u64, Error> {
+        self.chrome.wait_ms(&self.ctx(), maximum)
+    }
+
     /// What to draw for `cols` by `rows`: the View laid out over the
     /// tui's own copy of the text it names. A size the region has not
     /// been written reaches it first, so the Plugin can move the View.

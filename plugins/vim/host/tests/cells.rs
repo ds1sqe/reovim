@@ -129,7 +129,8 @@ fn the_registers_are_listed_by_every_name_one_can_have() {
             "searching",
             "prompt",
             "bin",
-            "resolve"
+            "resolve",
+            "messages"
         ]
     );
     let names = listed(&host, "/self/vim/registers");

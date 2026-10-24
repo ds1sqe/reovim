@@ -167,7 +167,7 @@ impl Vim {
     }
 
     pub fn error(&mut self, message: &str) -> Effect {
-        self.message = String::from(message);
+        self.noted(3, String::from(message));
         self.ring();
         Effect::Moved
     }

@@ -40,6 +40,9 @@ pub fn dispatch(
         editor.refresh_shell(ctx)?;
     }
     let result = execute(editor, ctx, rd, name, (&range, bang), args)?;
+    if name == "messages" && result.is_ok() {
+        editor.listing.set(Some(editor.vim.borrow().notice().0));
+    }
     if editor.file_running.get() && editor.stay()?.asked.get() {
         return Err(Error::Closed);
     }
@@ -210,6 +213,9 @@ impl Editor {
         } else {
             let message = String::from_utf8_lossy(&result.output);
             self.says(&crate::said_of(&message, false));
+        }
+        if own && name == "messages" && result.tier == 0 {
+            self.listing.set(Some(self.vim.borrow().notice().0));
         }
         self.refresh_shell(ctx)?;
         Ok(())

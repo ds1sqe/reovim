@@ -52,7 +52,7 @@ struct Cells {
 
 impl Module for Statusline {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
-        self.surface.attach(ctx, home, "statusline")?;
+        self.surface.attach(ctx, home, "statusline", &[])?;
         let buffer = drafted(ctx, None)?;
         ops::put(ctx, ops::lookup(ctx, buffer, "owner")?, encode(&home))?;
         let h = ctx.open(buffer, Rights::READ.union(Rights::WRITE))?;

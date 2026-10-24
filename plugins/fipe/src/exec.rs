@@ -748,6 +748,11 @@ fn apis() -> Vec<Api> {
         client::chrome::messages::decl(),
         client::chrome::messages::text("client"),
     );
+    add(
+        "client",
+        client::chrome::notification::decl(),
+        client::chrome::notification::text("client"),
+    );
     add("client", client::keyboard::decl(), client::keyboard::text("client"));
     add("client", client::window::decl(), client::window::text("client"));
     add("client", client::display::decl(), client::display::text("client"));
