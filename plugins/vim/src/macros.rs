@@ -1,4 +1,4 @@
-//! Macro key storage and replay state.
+//! Macro register encoding and replay state.
 //!
 //! Control spelling covers ASCII letters and @, [, \, ], ^, _, ?.
 //! Tab, Enter and Esc are the canonical i, m and [ aliases; ? is DEL.
@@ -16,7 +16,6 @@ pub const BUDGET: usize = 100_000;
 #[derive(Debug, Default)]
 pub struct Macros {
     pub recording: Option<char>,
-    pub record: Vec<Key>,
     pub last: Option<char>,
     pub last_ex: String,
     pub fed: bool,
@@ -92,17 +91,23 @@ fn decode(mut chars: impl Iterator<Item = char>) -> Vec<Key> {
 impl Vim {
     pub(crate) fn record_into(&mut self, name: char) -> Effect {
         self.macros.recording = Some(name);
-        self.macros.record.clear();
         self.repeat.record.clear();
         Effect::Moved
     }
 
-    pub(crate) fn recorded(&mut self) -> Effect {
+    pub(crate) const fn recorded(&mut self) -> Effect {
         let Some(name) = self.macros.recording.take() else {
             return Effect::Nothing;
         };
-        self.macros.record.pop();
-        let text = encode(&core::mem::take(&mut self.macros.record));
+        Effect::Recorded(name)
+    }
+
+    /// Store the keys recorded by the host before focus dispatch.
+    /// Upper-case names append using the ordinary register policy.
+    pub fn recorded_keys(&mut self, name: char, keys: &[u64]) {
+        let keys =
+            keys.iter().filter_map(|code| Key::of(*code)).collect::<Vec<_>>();
+        let text = encode(&keys);
         let taken = Register { text, kind: Kind::Char };
         if name.is_ascii_uppercase() {
             self.append(name.to_ascii_lowercase(), &taken);
@@ -110,7 +115,6 @@ impl Vim {
             self.registers.insert(name, taken);
         }
         self.repeat.record.clear();
-        Effect::Moved
     }
 
     pub(crate) fn macro_run(&mut self, name: char, count: usize) -> Effect {
@@ -317,7 +321,6 @@ mod tests {
         vim.macros.last_ex = String::from("write");
         vim.leave();
         assert_eq!(vim.macros.recording, Some('a'));
-        assert_eq!(vim.macros.record, [Key::Char('l')]);
         assert_eq!(vim.macros.last, Some('b'));
         assert_eq!(vim.macros.last_ex, "write");
         assert!(!vim.macros.fed);

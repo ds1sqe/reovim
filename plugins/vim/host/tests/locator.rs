@@ -175,6 +175,8 @@ fn the_ask_carries_the_locator() {
         "12",
     )
     .unwrap();
+    let plugin = reovim_plugin_minibuffer::boot();
+    host.load("minibuffer", plugin.module, plugin.drivers).unwrap();
     let mut tui = Tui::open(host, dev).unwrap();
     assert_eq!(frame(&mut tui).cursor.0, 11, "the first frame at line 12");
     assert_eq!(at(&mut tui), "/README.md:12:1");

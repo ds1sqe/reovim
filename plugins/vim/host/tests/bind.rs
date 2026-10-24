@@ -277,6 +277,7 @@ fn the_five_option_cells() {
             "point",
             "search",
             "searching",
+            "prompt",
             "bin",
             "resolve"
         ]

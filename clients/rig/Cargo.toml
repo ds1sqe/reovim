@@ -15,6 +15,7 @@ std = ["reovim-host/std"]
 
 [dependencies]
 reovim-plugin-fipe = { path = "../../plugins/fipe" }
+reovim-plugin-minibuffer = { path = "../../plugins/minibuffer" }
 reovim-client = { path = "../core" }
 reovim-client-api = { path = "../core/api" }
 reovim-client-region = { path = "../core/region" }

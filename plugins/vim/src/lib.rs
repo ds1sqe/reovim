@@ -63,7 +63,6 @@ use reovim_client_api::resolver::Input;
 use reovim_client_api::{
     BAR, BLOCK, MATCH, NONE, SELECTION, mode, origin, reply, window,
 };
-use reovim_client_sh::Line;
 use reovim_kernel_interface::{Error, Rd};
 use search::{Found, SPANS, Search};
 use visual::{BlockInsert, Selection};
@@ -200,6 +199,8 @@ pub enum Effect {
     /// Ask the host's declared insert resolver, then resume with
     /// [`Vim::resolved`]. No engine borrow crosses the external call.
     Resolve(Input),
+    /// Finish recording the named macro from the host's input stream.
+    Recorded(char),
     /// Keys for the host's queue, never keyboard writes: a macro's
     /// run, or, with the flag, the keys `.` answered, which run as a
     /// repeat's. The records' `Fed { keys, repeat }`.
@@ -212,13 +213,13 @@ pub enum Effect {
     ///
     /// ```
     /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
-    /// use reovim_plugin_vim::{Effect, Fed, Vim, keyed, notation};
+    /// use reovim_plugin_vim::{Effect, Fed, Vim, keyed};
     /// let mut vim = Vim::default();
     /// vim.loaded(b"abc\n");
     /// let none = Press { key: 0, when: 0, source: NONE };
-    /// for key in notation::keys("qaxq@").unwrap() {
-    ///     vim.key(keyed(key, origin::TYPED, &none));
-    /// }
+    /// // The host captured and stored the recorded keys.
+    /// vim.recorded_keys('a', &[Key::Char('x').code()]);
+    /// vim.key(keyed(Key::Char('@'), origin::TYPED, &none));
     /// assert_eq!(vim.key(keyed(Key::Char('a'), origin::TYPED, &none)),
     ///     Effect::Fed(Fed { keys: vec![u64::from('x')], repeat: false }));
     /// ```
@@ -273,10 +274,6 @@ pub enum Effect {
     /// over where the `:` line's own lines stand. `true` for `:cli!`,
     /// which goes although the draft is unsaved.
     Cli(bool),
-    /// Tab on the `:` line: the line as it stands, which only the
-    /// Client can complete, the names and the paths both being in the
-    /// tree. What it finds it hands back to the line.
-    Complete(String),
     /// A put wants the clipboard's text: the continuation a
     /// [`Reply`] of kind `PASTED` answers it by.
     Clipboard(u64),
@@ -459,49 +456,18 @@ struct Put {
     continuation: u64,
 }
 
-/// The command line: what it is for, the mode it returns to, and the
-/// lines themselves, which are the shell's line editor and nothing
-/// of Vim's own.
-///
-/// There are two of them because nvim keeps two histories: everything
-/// typed after `:` walks with the `:` lines, everything after `/` and
-/// `?` with the searches.
+/// Operation state retained while the minibuffer owns the editable line.
 #[derive(Debug, Default)]
 struct Prompt {
-    /// `:`, `/` or `?`.
     at: char,
     before: Mode,
-    ex: Line,
-    search: Line,
+    text: String,
 }
 
 impl Prompt {
-    /// The line the open prompt is over.
-    const fn line(&mut self) -> &mut Line {
-        if self.at == ':' { &mut self.ex } else { &mut self.search }
-    }
-
-    /// What stands on it.
     fn text(&self) -> &str {
-        if self.at == ':' { self.ex.text() } else { self.search.text() }
+        &self.text
     }
-}
-
-/// What the last Tab on the `:` line found: the candidates, which of
-/// them the line holds now, the byte of the line they replace, and the
-/// usage line the status row says where there is one candidate and it
-/// is a name that may run.
-///
-/// Several are the wildmenu, which Tab and Ctrl-P walk. One name that
-/// may run is kept as the one candidate, for that usage line; one name
-/// found under a Container is not kept at all, there being nothing
-/// left to choose between and the next Tab going on under it.
-#[derive(Debug)]
-struct Wild {
-    candidates: Vec<String>,
-    at: usize,
-    from: usize,
-    form: Option<String>,
 }
 
 /// The cursor, the column it wanted, and the `a`-`z` marks as they
@@ -618,7 +584,6 @@ pub struct Vim {
     /// A block insert under way.
     block: Option<BlockInsert>,
     /// What Tab last found on the `:` line; any other key drops it.
-    wild: Option<Wild>,
     /// Shown until the next key.
     message: String,
     /// `at` and `before`, and what stands on the two lines, reset;
@@ -1711,9 +1676,9 @@ impl Vim {
         self.processed(key, past)
     }
 
-    /// Record a host-handled key without its ordinary editing action.
-    /// Macro recording, origin, replay and the retained press are identical
-    /// to [`Self::key`]. The host still charges its normal input budget.
+    /// Retain a host-handled key without its ordinary editing action.
+    /// Origin, replay and the retained press are identical to [`Self::key`].
+    /// The host owns recording and still charges its normal input budget.
     ///
     /// ```
     /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
@@ -1743,9 +1708,6 @@ impl Vim {
         let typed = !past && input.origin == origin::TYPED;
         if typed {
             self.macros.joined = false;
-        }
-        if typed && self.macros.recording.is_some() {
-            self.macros.record.push(key);
         }
         self.macros.fed = matches!(input.origin, origin::FED | origin::REPEAT);
         self.taken = Some(input);
@@ -2239,7 +2201,7 @@ impl Vim {
                 Some(outcome) => self.inserted(outcome),
                 None => self.insert(key),
             },
-            Mode::Command => self.command(key),
+            Mode::Command => Effect::Nothing,
             Mode::Visual(kind) => {
                 let effect = self.visual(kind, key);
                 self.settle(&effect);
@@ -2541,14 +2503,12 @@ impl Vim {
         self.anchor = 0;
         self.to_end = false;
         self.block = None;
-        self.wild = None;
         self.message.clear();
         self.repeat.record.clear();
         self.repeat.first = false;
         self.prompt.at = char::default();
         self.prompt.before = Mode::default();
-        self.prompt.ex.put(0, "");
-        self.prompt.search.put(0, "");
+        self.prompt.text.clear();
         self.source = None;
     }
 
@@ -2662,7 +2622,7 @@ impl Vim {
     fn notice(&self) -> String {
         match self.mode {
             _ if !self.message.is_empty() => self.message.clone(),
-            Mode::Command => self.prompt_status(),
+            Mode::Command => String::new(),
             _ if self.waiting() || self.found.shown.is_some() => {
                 self.count_word()
             }

@@ -29,7 +29,7 @@ pub enum Act {
 /// `cursor` is a byte index on a char boundary, `at` the history line
 /// being viewed, and `seek` what was typed before the first Up, which
 /// every later Up and Down looks for at the start of a line.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Line {
     text: String,
     cursor: usize,

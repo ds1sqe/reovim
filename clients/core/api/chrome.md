@@ -1,8 +1,8 @@
 # Chrome contracts
 
 Status: Experimental. The Client provides attached regions and context;
-statusline and bufferline Plugins use them. Minibuffer sessions and
-notification presentation remain declarations. The owning wire types are
+statusline, bufferline and minibuffer Plugins use them. Notification
+presentation remains a declaration. The owning wire types are
 in [chrome.rs](src/chrome.rs); existing window, display, resolver and
 Buffer declarations remain in [lib.rs](src/lib.rs).
 
@@ -107,19 +107,38 @@ are refused without changing focus. The host retains that window's
 identity throughout, dispatches keyboard input only to the focused
 region, and restores focus when the session or its owner disappears.
 
+The main keyboard stream remains the typed ingress while a minibuffer
+is focused. Its host queues and records each complete resolver::Input
+before calling regions.route; routing is per input, not selected when
+bytes are written. Route forwards the Input to the focused minibuffer
+View's resolver::resolve (which returns Nothing) and returns true, or
+returns false when unfocused. Only unconsumed inputs enter the main
+resolver. Typed, fed and released inputs share this path and its budgets;
+Press, origin and released remain intact. Minibuffer reads no second
+keyboard stream. Hosts with no minibuffer need no route calls.
+Before delivery, route reads the minibuffer's rendering-only View so it
+can release a disappeared owner's session, then rechecks focus. That
+input remains unconsumed if focus returned to the editing window.
+
 ## Minibuffer handover
 
-`/self/minibuffer` offers `minibuffer.open(Open { owner, prompt, text })`.
+`/self/minibuffer/line` offers `minibuffer.open` over
+`Open { owner, prompt, history, text }`.
+The Plugin home stays a container; line is its callable child.
 The owner offers `prompt.changed(text)`, `submit(text)`, `cancel()` and
-`complete(text) -> Completion { from, candidates, form }`.
+`complete(text) -> Completion { text, from, candidates, form }`.
 The line is bounded by the existing Command limit (4096 UTF-8 bytes);
-the prompt label is at most 64 bytes. The owner validates operation
+the prompt label and history namespace are at most 64 bytes each.
+Histories belong to namespaces, not owner Rds or display labels: Vim
+names `command` for `:` and `search` for both `/` and `?`, retaining
+history across Buffer stays. The owner validates operation
 limits, including search's 1024-byte pattern, through existing doors.
 A second simultaneous open is Busy; invalid owners/text change nothing.
 
 The minibuffer holds `reovim_client_sh::Line`, histories and the menu.
-Completion comes from the owner: `from` is the UTF-8 byte boundary of
-the token to replace, candidates are its replacements, as sh::Completion
+Completion comes from the owner: `text` is its normalized base line and
+`from` is a UTF-8 byte boundary in that line. Normalization also applies
+with no candidates. Candidates replace its token, as sh::Completion
 specifies, and `form` is one candidate's usage text or empty. This keeps
 style-specific option names and Ex abbreviation policy at the owner,
 which reuses sh::complete for declared names/flags and paths. The
@@ -130,6 +149,9 @@ preview. The owner retains operator/count, prior mode and saved origin.
 A rejected edit leaves the session open. Submit or cancel ends it once,
 returns focus, and reports callback failure. Owner removal also cancels.
 Release mutable Plugin state before calling another Driver.
+Owner callbacks return their outcome to the host's existing queue;
+Command/Fipe execution starts after routing returns, preserving call
+depth bounds and the ordinary execution path.
 
 For `:`, the owner prepares the existing `resolver::Command { line }`
 and runs the whole line through the shell with style names first on
@@ -143,7 +165,6 @@ Recording moves with the line to host input dispatch, before focus
 routing. Preserve the complete Press, origin and released flags;
 record typed keys once, never replayed/released keys again. Macro and
 repeat input follows the same focus path, budgets and revision rules.
-The current prompt and recording stay intact until this handover lands.
 
 ## Messages and notifications
 
@@ -169,7 +190,8 @@ by the notification provider; exhausting them evicts oldest entries.
 Window/display ABI and bottom-row text stay unchanged. The bufferline
 adds one physical top row; parity and smoke compare source coordinates
 with that offset accounted for. The real app attaches both Plugins;
-unattached hosts retain the existing fallback row. Provider tests cover
+hosts with neither passive bar retain the existing fallback row;
+minibuffer/notification alone does not disable it. Provider tests cover
 snapshot-only repaint, owner cleanup, switching and tiny heights.
-Runtime fades and minibuffer focus presentation require their providers;
-input-to-frame claims require retained latency samples.
+Notification fades require their provider; input-to-frame claims require
+retained latency samples.

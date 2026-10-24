@@ -13,10 +13,11 @@ use std::rc::Rc;
 
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
-use reovim_client_api::MATCH;
+use reovim_client_api::{MATCH, window};
 use reovim_client_tui::{Step, Tui};
 use reovim_rig::{Rig, Seen, Stub, listed, opened, typed};
 use reovim_sdk::sgr;
+use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
 /// The one editor a test drives, over whichever Plugin the table gives.
 type Editor = Tui;
@@ -72,7 +73,7 @@ fn over(rig: &Rig, seen: &Seen) -> Editor {
 fn done(name: &str, keys: &str) -> String {
     let rig = work(name);
     let seen = Seen::default();
-    let mut tui = over(&rig, &seen);
+    let (host, mut tui) = hosted(&rig, &seen);
     let step = typed(&mut tui, keys);
     let frame = tui.frame(80, 24).unwrap();
     let disk = String::from_utf8(rig.disk("d/note")).unwrap();
@@ -83,6 +84,10 @@ fn done(name: &str, keys: &str) -> String {
         Step::Quit(_) => String::from("quit"),
         _ => frame.status.clone(),
     };
+    let shown = match step {
+        Step::Quit(_) => resource_lines(&host),
+        _ => frame.lines.clone(),
+    };
     let marks = frame
         .runs
         .iter()
@@ -91,9 +96,20 @@ fn done(name: &str, keys: &str) -> String {
         .count();
     format!(
         "{step:?} [{status}] {:?} disk={disk:?} marks={marks} listed={}",
-        frame.lines,
+        shown,
         seen.borrow().len()
     )
+}
+
+/// Quit does not paint another frame; compare the completed Buffer instead.
+fn resource_lines(host: &Host) -> Vec<String> {
+    let ctx = host.own();
+    let current =
+        cell::resolve(&ctx, ROOT, "/self/dev/windows/0/current").unwrap();
+    let view: window::View =
+        decode(&ops::bytes(&ctx, current).unwrap()).unwrap();
+    let text = String::from_utf8(ops::bytes(&ctx, view.over).unwrap()).unwrap();
+    text.lines().map(String::from).collect()
 }
 
 /// One name of Vim's: a line that uses it in full, the same line by

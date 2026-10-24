@@ -148,8 +148,8 @@ fn painted(
         if rows_cut { view_rows.saturating_sub(1) } else { source_rows };
     // Rows before the status; a row at or past it is the status shown
     // inverse, as the app shows it, and cut the same way any row is.
-    let text_rows = if source_rows == 1 && !screen.lines.is_empty() {
-        1
+    let text_rows = if screen.lines.len() >= source_rows {
+        source_rows
     } else {
         source_rows.saturating_sub(1)
     };
@@ -332,6 +332,15 @@ mod tests {
         let (rows, cursor) = painted(&src, 5, (5, 1), false);
         assert_eq!(rows, ["abc  "]);
         assert_eq!(cursor, Some((0, 1)));
+    }
+
+    #[test]
+    fn a_full_height_screen_keeps_the_focused_bottom_line() {
+        let src =
+            screen(2, 1, 3, vec![line("abc", vec![]), line(":é", vec![])], "");
+        let (rows, cursor) = painted(&src, 5, (5, 2), false);
+        assert_eq!(rows, ["abc  ", ":é   "]);
+        assert_eq!(cursor, Some((1, 2)));
     }
 
     /// A viewer bigger than the source both ways fills right and below

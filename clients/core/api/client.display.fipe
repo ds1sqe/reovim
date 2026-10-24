@@ -12,9 +12,10 @@
 ##! `display/0/text` is what it shows: the frame the drawer laid
 ##! out. `lines` are its rows top to bottom, a tab already its
 ##! spaces and the rows below the last not sent; `status` stays
-##! apart, as it does in a [`window::View`]. A one-row screen with
-##! a Line uses that sole row for editing and has no status row;
-##! one with no Lines may show status alone. `row` and `col` are
+##! apart, as it does in a [`window::View`]. When Lines fill every
+##! row, they occupy the whole screen with no separate status row.
+##! A one-row screen with no Lines may show status alone.
+##! `row` and `col` are
 ##! the cursor: the line, and the BYTE in that line's `text` —
 ##! what a column is belongs to the reader, a tui counting cells
 ##! and a gui glyphs. `rows` is carried again here, the height

@@ -121,7 +121,9 @@ const fn error_no_space() -> u64 {
 #[test]
 fn a_search_answer_carries_the_wait_it_answers() {
     let mut vim = on("ab\ncd\n");
-    let Effect::Search(want) = typed(&mut vim, "/cd<CR>") else {
+    typed(&mut vim, "/");
+    vim.prompt_changed("cd".into());
+    let Effect::Search(want) = vim.prompt_submitted("cd".into()) else {
         panic!("the key asks for the list it cannot answer from")
     };
     assert_ne!(want.epoch, 0, "the wait is numbered");

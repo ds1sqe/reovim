@@ -16,11 +16,12 @@ use std::rc::Rc;
 
 use reovim_client::dev::{self, Table, Want};
 use reovim_client::{Client, Clip, Host, HostCalls, ROOT, SELF, bin, log};
-use reovim_client_api::{Key, NONE, keyboard, open, window};
+use reovim_client_api::{Key, NONE, keyboard, open, resolver, window};
 use reovim_client_region::{Region, Surface};
 use reovim_host::clock;
 use reovim_kernel_interface::{
-    Booted, Calls, Driver, Error, Handle, Kind, Module, Rd, Reply, Rights,
+    Booted, Calls, Driver, Error, Flags, Handle, Hash, Kind, Module, Rd, Reply,
+    Rights,
 };
 use reovim_rig::{Rig, screen, shown};
 use reovim_sdk::{cell, decode, encode, ops};
@@ -59,6 +60,7 @@ struct Script {
 /// What a stub holds: its script, and the `view` cell it serves.
 #[derive(Default)]
 struct Held {
+    inputs: RefCell<Vec<resolver::Input>>,
     script: RefCell<Script>,
     /// The `view` cell it serves and the cells of `/self/dev`.
     surface: Surface,
@@ -144,6 +146,7 @@ impl Stub {
 impl Module for Stub {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
         let view = self.0.surface.start(ctx, home)?;
+        ctx.report(view, Flags::READ, &[resolver::decl()])?;
         let region = self.region();
         let (ask, dir) = (region.ask(ctx)?, region.cwd(ctx)?);
         let size = region.size(ctx)?;
@@ -156,6 +159,17 @@ impl Module for Stub {
 }
 
 impl Driver for Stub {
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        _: Hash,
+        number: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        resolver::dispatch(self, ctx, Rd(h), number, input).into()
+    }
+
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
         Reply::ok(rd.0)
     }
@@ -168,6 +182,18 @@ impl Driver for Stub {
         len: usize,
     ) -> Reply<Vec<u8>> {
         self.0.surface.read(at, len, || self.framed(ctx))
+    }
+}
+
+impl resolver::Api for Stub {
+    fn resolve(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        input: resolver::Input,
+    ) -> Result<resolver::Outcome, Error> {
+        self.0.inputs.borrow_mut().push(input);
+        Ok(resolver::Outcome::Nothing)
     }
 }
 
@@ -1014,6 +1040,16 @@ fn attached_regions_validate_roles_focus_and_follow_owner_lifetime() {
     it.host.load("second", second.module, second.drivers).unwrap();
     let registry = it.at("regions");
     let h = ctx.open(registry, Rights::WRITE).unwrap();
+    let routed = resolver::Input {
+        press: keyboard::Press {
+            key: Key::Char('x').code(),
+            when: 987,
+            source: registry,
+        },
+        origin: reovim_client_api::origin::REPEAT,
+        released: true,
+    };
+    assert!(!regions::Call(&mut ctx, h).route(routed.clone()).unwrap());
     let args = Attachment { role: "statusline".into(), view: bar.view() };
     let invalid = Attachment { role: "unknown".into(), ..args };
     assert_eq!(regions::Call(&mut ctx, h).attach(invalid), Err(Error::Invalid));
@@ -1027,14 +1063,20 @@ fn attached_regions_validate_roles_focus_and_follow_owner_lifetime() {
     let input = cell::resolve(ctx, root, "input/keyboard").unwrap();
     let input = ctx.open(input, Rights::READ).unwrap();
     regions::Call(&mut ctx, h).focus(bar.view()).unwrap();
+    assert!(regions::Call(&mut ctx, h).route(routed.clone()).unwrap());
+    assert_eq!(
+        bar.0.inputs.borrow().as_slice(),
+        core::slice::from_ref(&routed)
+    );
     assert_eq!(regions::Call(&mut ctx, h).focus(other), Err(Error::Invalid));
     ops::put(ctx, board, Key::Char('b').code().to_le_bytes().to_vec()).unwrap();
-    assert_eq!(took(ctx, main).unwrap(), None);
+    assert_eq!(took(ctx, main).unwrap().unwrap().key, Key::Char('b').code());
     assert_eq!(took(ctx, input).unwrap().unwrap().key, Key::Char('b').code());
     regions::Call(&mut ctx, h).focus(NONE).unwrap();
     ops::put(ctx, board, Key::Char('c').code().to_le_bytes().to_vec()).unwrap();
     assert_eq!(took(ctx, main).unwrap().unwrap().key, Key::Char('c').code());
     it.host.unload("bar").unwrap();
+    assert!(!regions::Call(&mut ctx, h).route(routed).unwrap());
     assert!(ops::info(ctx, root).is_err());
     ops::shut(ctx, &[main, input, h]);
 }

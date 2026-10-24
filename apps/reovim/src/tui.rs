@@ -154,6 +154,7 @@ fn run(
     for (name, plugin) in [
         ("statusline", reovim_plugin_statusline::boot()),
         ("bufferline", reovim_plugin_bufferline::boot()),
+        ("minibuffer", reovim_plugin_minibuffer::boot()),
     ] {
         host.load(name, plugin.module, plugin.drivers)?;
     }
@@ -368,7 +369,9 @@ fn handoff(
 ) -> Result<(), Fail> {
     let Frame { lines, cursor, shape: wanted, status, runs } = frame;
     let wanted = *wanted;
-    let text_rows = usize::from(rows.saturating_sub(1).max(1));
+    let full = lines.len() >= usize::from(rows);
+    let text_rows =
+        usize::from(if full { rows } else { rows.saturating_sub(1).max(1) });
     let blank = String::new();
     let rest =
         std::iter::repeat_n(&blank, text_rows.saturating_sub(lines.len()));
@@ -378,12 +381,12 @@ fn handoff(
         let tuples = tupled(runs.get(row).unwrap_or(&none));
         let shown = look::painted(line, &tuples);
         let _ = write!(screen, "\x1b[2K{shown}");
-        if rows > 1 {
+        if row + 1 < usize::from(rows) {
             screen.push_str("\r\n");
         }
     }
     let status: String = status.chars().take(usize::from(cols)).collect();
-    if rows > 1 {
+    if rows > 1 && !full {
         let _ = write!(screen, "\x1b[2K\x1b[7m{status}\x1b[0m");
     }
     let (row, col) = (cursor.0 + 1, cursor.1 + 1);

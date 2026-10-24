@@ -4,10 +4,9 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use reovim_client_sh::Act;
 use reovim_pattern::{Pattern, Spent, expand};
 
-use crate::{Command, Effect, Key, Mode, Motion, Vim, Wild, minimal_edit};
+use crate::{Command, Effect, Mode, Motion, Vim, minimal_edit};
 
 /// Lines from 0, both ends included.
 type Lines = (usize, usize);
@@ -24,7 +23,7 @@ impl Vim {
     pub(crate) fn prompt(&mut self, prompt: char, count: usize) -> Effect {
         self.keep_want = true;
         self.prompt.at = prompt;
-        self.prompt.line().put(0, "");
+        self.prompt.text.clear();
         // `:` from a selection is nvim's OP_COLON operator, not a
         // prompt over it: `do_pending_operator` puts the cursor at
         // the selection's start and sets the want there, and only
@@ -38,7 +37,7 @@ impl Vim {
             self.cursor = start;
             self.clamp();
             self.keep_want = false;
-            self.prompt.line().put(0, "'<,'>");
+            self.prompt.text = String::from("'<,'>");
         }
         self.preview = (prompt != ':').then_some(crate::search::Preview {
             cursor: self.cursor,
@@ -48,132 +47,63 @@ impl Vim {
         self.prompt.before = self.mode;
         self.mode = Mode::Command;
         self.pending.count = count;
-        self.wild = None;
         Effect::Moved
     }
 
-    /// One key on the command line, which is the shell's line editor:
-    /// its acts, and before them the keys Vim reads itself, the two
-    /// ways out of the prompt and the wildmenu's own. No key on the
-    /// line moves the cursor, so every one keeps the want; what the
-    /// line runs sets it where it lands, as nvim's ex commands do
-    /// through `beginline`.
-    pub(crate) fn command(&mut self, key: Key) -> Effect {
+    /// The open prompt's label and current preview text. The line editor
+    /// belongs to the minibuffer; Vim retains only the operation state.
+    #[must_use]
+    pub fn prompt_session(&self) -> Option<(char, &str)> {
+        (self.mode == Mode::Command)
+            .then_some((self.prompt.at, self.prompt.text.as_str()))
+    }
+
+    /// Update the owner's preview from a complete minibuffer line.
+    pub fn prompt_changed(&mut self, text: String) -> Effect {
         self.keep_want = true;
-        match key {
-            // The line editor makes nothing of Esc, and keeps the line
-            // on a Backspace that has nothing to take; here both leave
-            // the prompt, as they always have.
-            Key::Esc => return self.leave_prompt(),
-            Key::Backspace if self.prompt.text().is_empty() => {
-                return self.leave_prompt();
-            }
-            // The wildmenu's own two keys, while one is open.
-            Key::Tab if self.wild.is_some() => return self.menu(true),
-            Key::Ctrl('p') if self.wild.is_some() => return self.menu(false),
-            _ => {}
-        }
-        // Every other key leaves the menu and is itself.
-        self.wild = None;
-        let key = if key == Key::Ctrl('j') { Key::Enter } else { key };
-        match self.prompt.line().key(key) {
-            Act::Nothing | Act::Clear => Effect::Nothing,
-            // The text or the cursor of a `/` or `?` line moved, so
-            // the preview follows what stands on it now.
-            Act::Redraw if self.prompt.at != ':' => self.previewed(),
-            Act::Redraw => Effect::Moved,
-            Act::Complete => self.complete(),
-            Act::Submit(line) => self.run(line),
-            // Ctrl-C, and Ctrl-D on an empty line: Esc's way out.
-            Act::Quit => self.leave_prompt(),
-        }
+        self.found.shown = None;
+        self.prompt.text = text;
+        if self.prompt.at == ':' { Effect::Moved } else { self.previewed() }
     }
 
-    /// Tab on the `:` line, which only the Client can answer: the names
-    /// and the paths a completion offers are both in the tree. Nothing
-    /// for `/` and `?`, which complete nothing.
-    fn complete(&self) -> Effect {
-        if self.prompt.at != ':' {
-            return Effect::Nothing;
+    /// Submit the external line while retaining the pending Vim motion.
+    pub fn prompt_submitted(&mut self, text: String) -> Effect {
+        self.keep_want = true;
+        let origin = self.preview.map_or(self.cursor, |preview| preview.cursor);
+        let before = self.position_of(self.inside(origin));
+        self.undone.want = self.want;
+        let mut effect = self.run(text);
+        if effect == Effect::Nothing && !self.message.is_empty() {
+            effect = Effect::Moved;
         }
-        Effect::Complete(String::from(self.prompt.text()))
+        self.around(before, false, effect)
     }
 
-    /// What Tab found where the first token stands: the names that may
-    /// run there, which the wildmenu walks. One alone is kept as the
-    /// one candidate, so the status row can say the usage line `form`
-    /// gives for it, where an argument's one name is not kept at all.
-    pub fn listed(
-        &mut self,
-        from: usize,
-        found: Vec<String>,
-        form: Option<String>,
-    ) -> Effect {
-        if found.is_empty() {
-            return Effect::Nothing;
-        }
-        self.wild = Some(Wild { candidates: found, at: 0, from, form });
-        self.take()
-    }
-
-    /// What Tab found over the tree, or among the options of `:set`:
-    /// one name is simply put on the line, as the line's own `apply`
-    /// puts it, since nothing is left to choose between and the next
-    /// Tab goes on under a Container it named; several are the wildmenu.
-    /// Nothing found leaves the line as the expansion left it.
-    pub fn offer(&mut self, from: usize, found: Vec<String>) -> Effect {
-        if found.is_empty() {
-            return Effect::Moved;
-        }
-        let alone = found.len() == 1;
-        self.wild = Some(Wild { candidates: found, at: 0, from, form: None });
-        let effect = self.take();
-        if alone {
-            self.wild = None;
+    /// Cancel the external line and restore its saved origin and mode.
+    pub fn prompt_cancelled(&mut self) -> Effect {
+        let effect = self.leave_prompt();
+        if let Some(input) = self.taken.as_ref()
+            && let Some(crate::Key::Alt(c)) = crate::key_of(&input.press)
+        {
+            self.let_alt_go(c);
         }
         effect
     }
 
-    /// The line with its first token written out as the name it stands
-    /// for, which Tab does before it completes the argument, so `:w Ca`
-    /// Tab is `:write Cargo.toml`.
-    pub fn expand(&mut self, line: &str) {
-        self.prompt.line().put(0, line);
+    /// Retain input provenance and the pending change's repeat recipe.
+    /// Editing the line and macro recording both belong to the host.
+    pub fn prompt_input(&mut self, input: crate::Input) {
+        self.message.clear();
+        self.found.shown = None;
+        if let Some(key) = self.took(input)
+            && !self.repeat.replaying
+        {
+            self.repeat.record.push(key);
+        }
     }
 
-    /// Tab and Ctrl-P in the wildmenu: the next candidate or the one
-    /// before it, wrapping at either end.
-    fn menu(&mut self, forward: bool) -> Effect {
-        let Some(wild) = &mut self.wild else { return Effect::Nothing };
-        let last = wild.candidates.len();
-        let step = if forward { 1 } else { last - 1 };
-        wild.at = (wild.at + step) % last;
-        self.take()
-    }
-
-    /// The line takes the candidate the menu stands on: the whole of
-    /// it from the byte it replaces, and the space a completion
-    /// leaves after it unless it ends in `/`, where the next Tab goes
-    /// on under it.
-    fn take(&mut self) -> Effect {
-        let Some(wild) = &self.wild else { return Effect::Nothing };
-        let text = &wild.candidates[wild.at];
-        let end = if text.ends_with('/') { "" } else { " " };
-        let (from, word) = (wild.from, alloc::format!("{text}{end}"));
-        self.prompt.line().put(from, &word);
-        Effect::Moved
-    }
-
-    /// The status word while a prompt is open: the line after its
-    /// character, and after Tab the one word's argument form and help
-    /// or the menu of the several, the current one in brackets.
     pub(crate) fn prompt_status(&self) -> String {
-        let line = alloc::format!("{}{}", self.prompt.at, self.prompt.text());
-        let mut parts = alloc::vec![line];
-        let vi = self.search.options.vi;
-        let said = self.wild.as_ref().map(|wild| found(wild, vi));
-        parts.extend(said.unwrap_or_default());
-        parts.join("  ")
+        alloc::format!("{}{}", self.prompt.at, self.prompt.text)
     }
 
     /// Esc, Ctrl-C, or Backspace on an empty line: the prompt goes,
@@ -187,8 +117,7 @@ impl Vim {
 
     fn leave_command(&mut self) {
         self.mode = self.prompt.before;
-        self.prompt.line().put(0, "");
-        self.wild = None;
+        self.prompt.text.clear();
         self.pending.count = 0;
         self.pending.operator = None;
         self.repeat.record.clear();
@@ -772,33 +701,6 @@ pub fn ex_parts(line: &str) -> (&str, &str, bool, &str) {
     let (range, rest) = address_span(line.trim());
     let Typed { name, bang, arg } = typed(rest.trim());
     (range, name, bang, arg)
-}
-
-/// What Tab found, as the status row says it after the line: the usage
-/// line of the one name that may run, as its declaration gives it;
-/// several as nvim's wildmenu lists them, the one the line holds in
-/// brackets.
-///
-/// This is where the `Tab on the : line` row of [`crate::DIVERGENCES`]
-/// is: under `vi` one candidate is listed as several are, with no
-/// usage line, which is nvim's way.
-fn found(wild: &Wild, vi: bool) -> Vec<String> {
-    if let ([_], Some(form)) = (&wild.candidates[..], &wild.form)
-        && !vi
-    {
-        return alloc::vec![form.clone()];
-    }
-    wild.candidates
-        .iter()
-        .enumerate()
-        .map(|(at, text)| {
-            if at == wild.at {
-                alloc::format!("[{text}]")
-            } else {
-                text.clone()
-            }
-        })
-        .collect()
 }
 
 /// The options `:set` takes, as Tab writes them out: the long name of

@@ -14,6 +14,7 @@
 use reovim_sdk::declare;
 
 declare! {
+    use crate::resolver::Input;
     /// `/self/dev/regions`: attach a chrome Plugin's View to a region.
     ///
     /// `attach` returns the region rd, with `ask`, `size`, `view`
@@ -28,6 +29,9 @@ declare! {
     /// The host owns focus. `focus(view)` requests keyboard focus for
     /// an attached minibuffer; NONE restores its originating window.
     /// Other Views are Invalid. Focus never changes that window's identity.
+    /// The main host records inputs before `route`; a focused minibuffer's
+    /// View receives each complete Input through resolver::resolve and
+    /// returns Nothing. With no focused minibuffer, route returns false.
     /// The tui allocates rows and clips; a Plugin specifies no coordinates.
     ///
     /// Each editing window's `context` is a READ cell of `Context`:
@@ -45,17 +49,19 @@ declare! {
     api regions ver 1 {
         0 attach(args: Attachment) -> Rd: WRITE;
         1 focus(view: Rd) -> (): WRITE;
+        2 route(input: Input) -> bool: WRITE;
     }
     record Attachment { role: utf8(16), view: Rd }
     record Context { mode: Rd, pending: Rd, recording: Rd, search: Rd }
 }
 
 declare! {
-    /// `/self/minibuffer`: the shared shell line in its own region.
+    /// `/self/minibuffer/line`: the shared shell line in its own region.
     ///
     /// `owner` offers the `prompt` api and retains the operation,
     /// count, return mode and preview origin. `prompt` is display text
-    /// such as `:`, `/` or `?`; `text` is the initial editable line.
+    /// such as `:`, `/` or `?`; `history` names the owner's history
+    /// namespace and `text` is the initial editable line.
     /// The minibuffer holds sh::Line, history and completion, requests
     /// focus while open, and returns focus on submit or cancellation.
     /// A second open while one is active is Busy. Invalid owners and
@@ -64,13 +70,15 @@ declare! {
     ///
     /// ```ignore
     /// use client.minibuffer
-    /// minibuffer.open (minibuffer.at /self/minibuffer)
-    ///     /self/editor/prompt ":" ""
+    /// minibuffer.open (minibuffer.at /self/minibuffer/line)
+    ///     /self/editor/prompt ":" "command" ""
     /// ```
     api minibuffer ver 1 {
         0 open(args: Open) -> (): WRITE;
     }
-    record Open { owner: Rd, prompt: utf8(64), text: utf8(4096) }
+    record Open {
+        owner: Rd, prompt: utf8(64), history: utf8(64), text: utf8(4096)
+    }
 }
 
 declare! {
@@ -84,7 +92,8 @@ declare! {
     /// A rejected change leaves the session open. Submit and cancel
     /// end it, including when the callback fails; failures are reported.
     /// Empty lines are valid. Calls without an active session are Invalid.
-    /// `complete` returns candidates replacing the token from byte `from`,
+    /// `complete` returns normalized `text`, then candidates replacing
+    /// the token from byte `from` in that text,
     /// as sh::Completion does; `form` is one candidate's usage or empty.
     /// The owner supplies style-specific choices and existing shell
     /// completion; the minibuffer owns menu selection and line history.
@@ -101,7 +110,8 @@ declare! {
         3 complete(text: utf8(4096)) -> Completion: READ;
     }
     record Completion {
-        from: u64, candidates: [utf8(4096); 1024], form: utf8(4096)
+        text: utf8(4096), from: u64,
+        candidates: [utf8(4096); 1024], form: utf8(4096)
     }
 }
 

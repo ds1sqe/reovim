@@ -4,14 +4,14 @@ mod common;
 
 use std::fmt::Write as _;
 
-use common::{as_of, edit, fed, let_go, on, tapped, typed};
+use common::{Vim, as_of, edit, fed, let_go, on, tapped, typed};
 use reovim_client_api::resolver::Reply;
 use reovim_client_api::{
     BAR, BLOCK, MATCH, NONE, SELECTION, mode, origin, reply,
 };
 use reovim_plugin_vim::notation::keys;
 use reovim_plugin_vim::{
-    Command, Effect, Filled, Key, Mode, Quit, Vim, Visual, Want,
+    Command, Effect, Filled, Key, Mode, Quit, Visual, Want,
 };
 use reovim_search_api::search::Match;
 

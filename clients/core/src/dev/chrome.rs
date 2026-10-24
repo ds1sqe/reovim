@@ -5,6 +5,7 @@ use super::{
     SELF, Stream, String, Vec, VecDeque, decode, encode, ops, part, regions,
     window,
 };
+use reovim_client_api::resolver::{self, Input};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Part {
@@ -24,6 +25,29 @@ pub(super) struct Bar {
 }
 
 impl regions::Api for Dev {
+    fn route(
+        &self,
+        mut ctx: &dyn Calls,
+        _: Rd,
+        input: Input,
+    ) -> Result<bool, Error> {
+        let s = self.state.borrow();
+        let Some(root) = s.focus else { return Ok(false) };
+        let view = s.bars.get(&root).ok_or(Error::Gone)?.view;
+        drop(s);
+        let _: window::View = decode(&ops::bytes(ctx, view)?)?;
+        if self.state.borrow().focus != Some(root) {
+            return Ok(false);
+        }
+        let h = ctx.open(view, Rights::READ)?;
+        let result = resolver::Call(&mut ctx, h).resolve(input);
+        ops::close(ctx, h)?;
+        if result? != resolver::Outcome::Nothing {
+            return Err(Error::Invalid);
+        }
+        Ok(true)
+    }
+
     fn attach(
         &self,
         ctx: &dyn Calls,

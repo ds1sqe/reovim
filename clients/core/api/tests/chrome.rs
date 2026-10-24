@@ -33,11 +33,13 @@ fn prompt_keeps_owner_label_and_initial_line() {
     round_trip(&minibuffer::Open {
         owner: Rd(24),
         prompt: ":".into(),
+        history: "command".into(),
         text: "'<,'>s/old/new/".into(),
     });
     round_trip(&minibuffer::Open {
         owner: Rd(24),
         prompt: "/".into(),
+        history: "search".into(),
         text: "한글".into(),
     });
 }
@@ -78,6 +80,13 @@ fn attachments_and_focus_use_resource_identity() {
     let decl = regions::decl();
     method(&decl, "attach", 0, &regions::Attachment::ty(), &Ty::Rd);
     method(&decl, "focus", 1, &Ty::Rd, &Ty::Unit);
+    method(
+        &decl,
+        "route",
+        2,
+        &reovim_client_api::resolver::Input::ty(),
+        &Ty::Bool,
+    );
     let context = fields(regions::Context::ty());
     for name in ["mode", "pending", "recording", "search"] {
         let field = context.iter().find(|field| field.name == name).unwrap();
@@ -99,6 +108,7 @@ fn minibuffer_and_callbacks_share_the_command_line_bound() {
     assert_eq!(complete.output, prompt::Completion::ty());
     assert_eq!(complete.right, Rights::READ);
     round_trip(&prompt::Completion {
+        text: "set i".into(),
         from: 4,
         candidates: vec!["ignorecase".into(), "incsearch".into()],
         form: String::new(),

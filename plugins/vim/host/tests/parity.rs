@@ -112,6 +112,9 @@ fn replay(case: &Path) -> Result<u64, String> {
     let host = rig.searching(None);
     let dev = dev::boot(&host, table, Clip::none(), "", Some("file"), None, "")
         .map_err(|error| format!("{name}: {error:?}"))?;
+    let plugin = reovim_plugin_minibuffer::boot();
+    host.load("minibuffer", plugin.module, plugin.drivers)
+        .map_err(|error| format!("{name}: {error:?}"))?;
     let mut tui =
         Tui::open(host.clone(), dev).map_err(|e| format!("{name}: {e:?}"))?;
     tui.frame(80, 24).map_err(|e| format!("{name}: {e:?}"))?;

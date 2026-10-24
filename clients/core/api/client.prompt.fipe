@@ -8,7 +8,8 @@
 ##! A rejected change leaves the session open. Submit and cancel
 ##! end it, including when the callback fails; failures are reported.
 ##! Empty lines are valid. Calls without an active session are Invalid.
-##! `complete` returns candidates replacing the token from byte `from`,
+##! `complete` returns normalized `text`, then candidates replacing
+##! the token from byte `from` in that text,
 ##! as sh::Completion does; `form` is one candidate's usage or empty.
 ##! The owner supplies style-specific choices and existing shell
 ##! completion; the minibuffer owns menu selection and line history.
@@ -23,6 +24,8 @@
 pub at: (path: String) -> Rd<client.prompt>
 ## The Completion type.
 pub type Completion {
+    ## The text field.
+    pub text: String,
     ## The from field.
     pub from: U64,
     ## The candidates field.

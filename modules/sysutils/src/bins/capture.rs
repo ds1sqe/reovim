@@ -85,7 +85,7 @@ fn shown(ctx: &dyn Calls, target: Rd) -> Result<Vec<u8>, Error> {
     for _ in screen.lines.len()..text_rows.saturating_sub(1) {
         text.push('\n');
     }
-    if screen.rows != 1 || screen.lines.is_empty() {
+    if screen.lines.len() < text_rows {
         text.push_str(screen.status.trim_end_matches(' '));
         text.push('\n');
     }

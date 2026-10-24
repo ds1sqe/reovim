@@ -55,6 +55,8 @@ pub fn opened(
     line: Option<u64>,
 ) -> Result<Tui, Error> {
     let dev = dev::boot(host, table, clip, dir, file, line, "")?;
+    let plugin = reovim_plugin_minibuffer::boot();
+    host.load("minibuffer", plugin.module, plugin.drivers)?;
     Tui::open(host.clone(), dev)
 }
 
@@ -103,7 +105,11 @@ pub fn lines(tui: &mut Tui) -> Vec<String> {
 /// # Panics
 /// As [`frame`].
 pub fn status(tui: &mut Tui) -> String {
-    frame(tui).status
+    let mut frame = frame(tui);
+    if frame.status.is_empty() && frame.lines.len() == 24 {
+        return frame.lines.pop().unwrap();
+    }
+    frame.status
 }
 
 /// What the Plugin itself put in the status row: what follows the name,
@@ -112,7 +118,11 @@ pub fn status(tui: &mut Tui) -> String {
 /// # Panics
 /// As [`frame`], and when the row holds none of that.
 pub fn said(tui: &mut Tui) -> String {
-    status(tui).split_once("   ").unwrap().1.into()
+    let mut frame = frame(tui);
+    if frame.status.is_empty() && frame.lines.len() == 24 {
+        return frame.lines.pop().unwrap();
+    }
+    frame.status.split_once("   ").unwrap().1.into()
 }
 
 /// The names `ls` lists under `path`, in the order the tree holds them.

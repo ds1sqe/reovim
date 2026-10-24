@@ -8,13 +8,33 @@
 //! a walk through the history put back on the line. What a completed
 //! path ends as is nvim's own, and the corpus judges that.
 
+use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
+use reovim_client_api::{NONE, window};
 use reovim_client_tui::{Step, Tui};
 use reovim_plugin_vim::DIVERGENCES;
-use reovim_rig::{Rig, opened, said, typed};
+use reovim_rig::{Rig, opened};
+use reovim_sdk::{cell, decode, ops, walk::ROOT};
+use std::rc::Rc;
 
 /// The one editor a test drives.
-type Editor = Tui;
+type Editor = (Rc<Host>, Tui);
+
+fn typed(editor: &mut Editor, text: &str) -> Step {
+    reovim_rig::typed(&mut editor.1, text)
+}
+
+/// The complete Plugin line; the terminal may clip a long usage form.
+fn said(editor: &mut Editor) -> String {
+    let _frame = reovim_rig::frame(&mut editor.1);
+    let ctx = editor.0.own();
+    let rd = cell::resolve(&ctx, ROOT, "/self/minibuffer/view").unwrap();
+    let view: window::View = decode(&ops::bytes(&ctx, rd).unwrap()).unwrap();
+    if view.over == NONE {
+        return reovim_rig::said(&mut editor.1);
+    }
+    String::from_utf8(ops::bytes(&ctx, view.over).unwrap()).unwrap()
+}
 
 /// Vim for a cell; nothing else is opened here. One `Editor` across
 /// every swap, as the app's own table gives one (01.0).
@@ -37,7 +57,7 @@ fn over(test: &str) -> (Rig, Editor) {
     let host = rig.searching(None);
     let tui = opened(&host, table(), Clip::none(), "d", Some("d/note"), None)
         .unwrap();
-    (rig, tui)
+    (rig, (host, tui))
 }
 
 /// `text` typed, and the status row it left, the prompt still open.

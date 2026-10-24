@@ -76,7 +76,9 @@ fn a_search_answers_through_its_own_door() {
     // asked on, the matches as the Module spells them, and how far
     // the fill got.
     let mut engine = on("a\nzzz\n");
-    let Effect::Search(want) = common::typed(&mut engine, "/zzz<CR>") else {
+    common::typed(&mut engine, "/");
+    engine.prompt_changed("zzz".into());
+    let Effect::Search(want) = engine.prompt_submitted("zzz".into()) else {
         panic!("the key asks for the list it cannot answer from")
     };
     let found = [Match { over: NONE, at: 2, len: 3 }];

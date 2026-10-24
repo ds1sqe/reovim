@@ -229,7 +229,7 @@ fn e_takes_what_another_client_did() {
     assert_eq!(lines(&mut tui), ["one"], "an idle draft does not follow it");
 
     assert_eq!(typed(&mut tui, ":e<CR>"), Step::Changed);
-    assert_eq!(lines(&mut tui), ["one", "two"]);
+    assert_eq!(lines(&mut tui), ["one", "two"], "{}", status(&mut tui));
     assert_eq!(said(&mut tui), "");
 }
 

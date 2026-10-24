@@ -4,8 +4,93 @@
 
 use reovim_client_api::keyboard::Press;
 use reovim_client_api::{NONE, origin, resolver::Input};
+use reovim_client_sh::{Act, Line};
 use reovim_plugin_vim::notation::keys;
-use reovim_plugin_vim::{Edit, Effect, Fed, Key, Vim, edited, keyed};
+use reovim_plugin_vim::{
+    Edit, Effect, Fed, Key, Mode, Vim as Engine, edited, keyed,
+};
+
+/// A test host for the engine's external line and macro handovers.
+#[derive(Default)]
+pub struct Vim {
+    engine: Engine,
+    ex: Line,
+    search: Line,
+    recorded: Vec<u64>,
+}
+
+impl core::ops::Deref for Vim {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        &self.engine
+    }
+}
+
+impl core::ops::DerefMut for Vim {
+    fn deref_mut(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+}
+
+impl Vim {
+    pub fn key(&mut self, input: Input) -> Effect {
+        match (input.origin, input.released, self.engine.recording()) {
+            (origin::TYPED, false, Some(_)) => {
+                self.recorded.push(input.press.key);
+            }
+            (origin::TYPED, false, None) => self.recorded.clear(),
+            _ => (),
+        }
+        let opened = self.engine.mode() == Mode::Command;
+        let effect =
+            if opened { self.line_key(input) } else { self.engine.key(input) };
+        if !opened && let Some((label, text)) = self.engine.prompt_session() {
+            let text = text.to_string();
+            self.line(label).put(0, &text);
+        }
+        if let Effect::Recorded(name) = effect {
+            self.recorded.pop();
+            self.engine.recorded_keys(name, &self.recorded);
+            self.recorded.clear();
+            Effect::Moved
+        } else {
+            effect
+        }
+    }
+
+    const fn line(&mut self, label: char) -> &mut Line {
+        if label == ':' { &mut self.ex } else { &mut self.search }
+    }
+
+    fn line_key(&mut self, input: Input) -> Effect {
+        let Some(key) = Key::of(input.press.key) else {
+            return Effect::Nothing;
+        };
+        let label = self.engine.prompt_session().unwrap().0;
+        self.engine.prompt_input(input);
+        let key = if key == Key::Ctrl('j') { Key::Enter } else { key };
+        let line = self.line(label);
+        let act = if matches!(key, Key::Esc | Key::Alt(_))
+            || (key == Key::Backspace && line.text().is_empty())
+        {
+            Act::Quit
+        } else {
+            line.key(key)
+        };
+        match act {
+            Act::Redraw => {
+                let text = self.line(label).text().to_string();
+                self.engine.prompt_changed(text)
+            }
+            Act::Submit(text) => self.engine.prompt_submitted(text),
+            Act::Quit => {
+                self.line(label).put(0, "");
+                self.engine.prompt_cancelled()
+            }
+            _ => Effect::Nothing,
+        }
+    }
+}
 
 /// The press this test stands for `n`: a clock of its own counting
 /// up, and the rig's own source, which is no Client of a keyboard.

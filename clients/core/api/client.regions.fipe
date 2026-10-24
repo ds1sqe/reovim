@@ -12,6 +12,9 @@
 ##! The host owns focus. `focus(view)` requests keyboard focus for
 ##! an attached minibuffer; NONE restores its originating window.
 ##! Other Views are Invalid. Focus never changes that window's identity.
+##! The main host records inputs before `route`; a focused minibuffer's
+##! View receives each complete Input through resolver::resolve and
+##! returns Nothing. With no focused minibuffer, route returns false.
 ##! The tui allocates rows and clips; a Plugin specifies no coordinates.
 ##!
 ##! Each editing window's `context` is a READ cell of `Context`:
@@ -29,6 +32,8 @@
 ##! regions api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.regions>
+use client.keyboard
+use client.resolver
 ## The Attachment type.
 pub type Attachment {
     ## The role field.
@@ -51,3 +56,5 @@ pub type Context {
 pub attach: (h: Rd<client.regions>) -> (role: String) -> (view: Rd<()>) -> Rd<()>
 ## Needs WRITE.
 pub focus: (h: Rd<client.regions>) -> (view: Rd<()>) -> ()
+## Needs WRITE.
+pub route: (h: Rd<client.regions>) -> (press: client.keyboard.Press) -> (origin: U64) -> (released: Bool) -> Bool

@@ -7,9 +7,9 @@
 
 mod common;
 
-use common::{edit, edits, on, typed};
+use common::{Vim, edit, edits, on, typed};
 use reovim_client_api::SELECTION;
-use reovim_plugin_vim::{Edit, Effect, Kind, Mode, Register, Vim, Visual};
+use reovim_plugin_vim::{Edit, Effect, Kind, Mode, Register, Visual};
 
 fn register(text: &str, kind: Kind) -> Register {
     Register { text: text.into(), kind }

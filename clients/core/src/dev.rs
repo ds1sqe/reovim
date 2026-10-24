@@ -268,15 +268,11 @@ impl State {
         old
     }
 
-    fn focused_keys(&mut self) -> Result<&mut Stream, Error> {
-        match self.focus {
-            Some(root) => self
-                .bars
-                .get_mut(&root)
-                .map(|bar| &mut bar.keys)
-                .ok_or(Error::Gone),
-            None => Ok(&mut self.keys),
-        }
+    fn pressed(&mut self, press: keyboard::Press) -> Result<(), Error> {
+        self.keys.push(press.clone());
+        let Some(root) = self.focus else { return Ok(()) };
+        self.bars.get_mut(&root).ok_or(Error::Gone)?.keys.push(press);
+        Ok(())
     }
 
     /// `display/0`'s bytes of `part`.
@@ -648,7 +644,7 @@ impl Dev {
         for code in codes {
             let key = u64::from_le_bytes(*code);
             let press = keyboard::Press { key, when, source };
-            s.focused_keys()?.push(press);
+            s.pressed(press)?;
         }
         Ok(buf.len())
     }

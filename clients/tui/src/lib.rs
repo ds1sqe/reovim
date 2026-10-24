@@ -242,10 +242,7 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn frame(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
-        let height = rows
-            .saturating_sub(self.chrome.top(rows))
-            .saturating_sub(u16::from(rows >= 2))
-            .max(1);
+        let height = self.chrome.height(rows);
         let host = self.host.clone();
         self.chrome.size(&host.own(), cols, rows)?;
         if (cols, rows) != self.size || height != self.main_rows {
@@ -273,6 +270,7 @@ impl Tui {
             frame.runs.insert(0, Vec::new());
             frame.cursor.0 += 1;
         }
+        self.chrome.compose(&mut frame, cols, rows);
         self.drew(&frame, rows)?;
         Ok(frame)
     }
@@ -740,7 +738,7 @@ impl Tui {
         if self.chrome.attached() {
             return self.chrome.line("statusline", cols);
         }
-        // shortcut: fallback until every host attaches a statusline.
+        // shortcut: fallback while neither passive bar is attached.
         self.status(cursor, word)
     }
 

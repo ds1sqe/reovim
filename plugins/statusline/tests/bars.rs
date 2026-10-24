@@ -26,6 +26,7 @@ fn scene(name: &str, text: &[u8]) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
     let dev = dev::boot(&host, table, Clip::none(), "", Some("one"), None, "")
         .unwrap();
     for (name, plugin) in [
+        ("minibuffer", reovim_plugin_minibuffer::boot()),
         ("statusline", reovim_plugin_statusline::boot()),
         ("bufferline", reovim_plugin_bufferline::boot()),
         ("notebook", reovim_plugin_notebook::boot()),
@@ -184,8 +185,8 @@ fn progress_moves_and_disappears_without_work_on_bar_reads() {
     let (_rig, host, editor, mut tui) = scene("chrome-progress", &source);
     frame(&mut tui);
     typed(&mut tui, "/needle");
-    let prompt = frame(&mut tui).status;
-    assert!(prompt.ends_with("  /needle"), "{prompt}");
+    let prompt = frame(&mut tui).lines.pop().unwrap();
+    assert_eq!(prompt, "/needle");
     typed(&mut tui, "<CR>");
     let word = frame(&mut tui).status;
     assert!(word.contains("SEARCHING "), "{word}");
@@ -236,7 +237,7 @@ fn a_non_buffer_overlay_keeps_the_editor_usable() {
 }
 
 #[test]
-fn fallback_runs_only_after_all_chrome_is_detached() {
+fn fallback_runs_only_after_passive_bars_are_detached() {
     let (_rig, host, _editor, mut tui) = scene("chrome-fallback", b"abc\n");
     frame(&mut tui);
     host.unload("statusline").unwrap();

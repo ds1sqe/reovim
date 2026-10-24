@@ -1,8 +1,8 @@
 //! Attached chrome Views, with geometry owned by the drawer.
 
 use super::{
-    BAR, CHUNK, Calls, Error, Event, Handle, Kind, NONE, Rd, Rights, String,
-    Vec, decode, encode, ops, shown, window,
+    BAR, CHUNK, Calls, Error, Event, Frame, Handle, Kind, NONE, Rd, Rights,
+    String, Vec, decode, encode, ops, shown, window,
 };
 
 pub struct Chrome {
@@ -72,11 +72,30 @@ impl Chrome {
     }
 
     pub(super) fn top(&self, rows: u16) -> u16 {
-        u16::from(rows >= 3 && self.has("bufferline"))
+        u16::from(
+            rows >= 3 + u16::from(self.focused()) && self.has("bufferline"),
+        )
     }
 
-    pub(super) const fn attached(&self) -> bool {
-        !self.bars.is_empty()
+    pub(super) fn attached(&self) -> bool {
+        self.has("statusline") || self.has("bufferline")
+    }
+
+    fn focused(&self) -> bool {
+        self.bars
+            .iter()
+            .any(|bar| bar.role == "minibuffer" && bar.shown.over != NONE)
+    }
+
+    fn status(&self, rows: u16) -> bool {
+        rows >= 2 + u16::from(self.focused())
+    }
+
+    pub(super) fn height(&self, rows: u16) -> u16 {
+        rows.max(1)
+            .saturating_sub(self.top(rows))
+            .saturating_sub(u16::from(self.status(rows)))
+            .saturating_sub(u16::from(self.focused()))
     }
 
     pub(super) fn has(&self, role: &str) -> bool {
@@ -90,10 +109,13 @@ impl Chrome {
         rows: u16,
     ) -> Result<(), Error> {
         let top = self.top(rows);
+        let focused = self.focused();
+        let status = self.status(rows);
         for bar in &mut self.bars {
             let visible = match bar.role.as_str() {
                 "bufferline" => top > 0,
-                "statusline" => rows >= 2,
+                "statusline" => status,
+                "minibuffer" => focused,
                 _ => false,
             };
             let size = window::Size {
@@ -112,6 +134,48 @@ impl Chrome {
             .find(|bar| bar.role == role)
             .map_or("", |bar| bar.text.as_str());
         shown(text, usize::from(cols))
+    }
+
+    pub(super) fn compose(&self, frame: &mut Frame, cols: u16, rows: u16) {
+        let Some(bar) = self
+            .bars
+            .iter()
+            .find(|bar| bar.role == "minibuffer" && bar.shown.over != NONE)
+        else {
+            return;
+        };
+        if rows <= 1 {
+            frame.lines.clear();
+            frame.runs.clear();
+        } else {
+            let text_rows = usize::from(self.height(rows) + self.top(rows));
+            frame.lines.resize(text_rows, String::new());
+            frame.runs.resize(text_rows, Vec::new());
+        }
+        if self.status(rows) {
+            let status =
+                shown(&core::mem::take(&mut frame.status), usize::from(cols));
+            let run = super::display::Run {
+                from: 0,
+                to: status.len() as u64,
+                style: super::look::INVERSE,
+            };
+            frame.runs.push(
+                (!status.is_empty()).then_some(run).into_iter().collect(),
+            );
+            frame.lines.push(status);
+        }
+        frame.status.clear();
+        let cursor = bar.shown.cursor.saturating_sub(bar.shown.top);
+        let cursor = super::boundary(&bar.text, super::at_of(cursor));
+        let column = bar.text[..cursor].chars().fold(0, super::next_cell);
+        frame.cursor = (
+            super::cell(frame.lines.len()),
+            super::cell(column.min(usize::from(cols.saturating_sub(1)))),
+        );
+        frame.shape = bar.shown.shape;
+        frame.lines.push(shown(&bar.text, usize::from(cols)));
+        frame.runs.push(Vec::new());
     }
 }
 

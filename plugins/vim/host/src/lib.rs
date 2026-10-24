@@ -82,6 +82,7 @@ mod resolve;
 mod bins;
 mod commands;
 mod notebook;
+mod prompts;
 mod repl;
 
 use alloc::collections::{BTreeMap, VecDeque};
@@ -92,6 +93,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::fmt::Write as _;
 
+use reovim_client_api::chrome::{minibuffer, prompt, regions};
 use reovim_client_api::keyboard;
 use reovim_client_api::origin::TYPED;
 use reovim_client_api::resolver::Input;
@@ -295,6 +297,9 @@ pub struct Editor {
     file_running: Cell<bool>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
+    recorded: RefCell<Vec<u64>>,
+    prompt_open: Cell<bool>,
+    prompt_effect: RefCell<Option<Effect>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
     prepared: Cell<bool>,
@@ -389,6 +394,8 @@ struct Sought {
 /// registered under Vim's home.
 struct Cells {
     view: Rd,
+    prompt: Rd,
+    regions: Rd,
     mode: Rd,
     pending: Rd,
     /// One rd per register that can exist, by its name.
@@ -711,6 +718,8 @@ impl Module for Editor {
     /// the Buffer just left is kept for its return, and the stay
     /// itself goes.
     fn stop(&self) {
+        self.prompt_open.set(false);
+        self.prompt_effect.borrow_mut().take();
         self.vim.borrow_mut().leave();
         let leaving = self
             .stay
@@ -781,6 +790,9 @@ impl Driver for Editor {
             )
             .into();
         }
+        if api == prompt::hash() {
+            return prompt::dispatch(self, ctx, Rd(h), number, input).into();
+        }
         if number == 1 {
             return commands::dispatch(self, ctx, Rd(h), input).into();
         }
@@ -850,6 +862,7 @@ impl Editor {
         if let Some(text) = init {
             self.began(ctx, &text)?;
         }
+        self.ensure_prompt(ctx)?;
         if !self.stay()?.asked.get() {
             let keys = self.stay()?.surface.region()?.keys(ctx)?;
             self.queue.borrow_mut().extend(
@@ -861,6 +874,7 @@ impl Editor {
             );
         }
         while self.step(ctx)? {}
+        self.ensure_prompt(ctx)?;
         self.wanted(ctx)?;
         // The second of the two flushes: an insert session ends at its
         // Esc, and every other edit at the frame that made it. A stay
@@ -876,8 +890,11 @@ impl Editor {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
         let mut view = self.vim.borrow_mut().view(rows);
-        if cell::resolve(ctx, ROOT, "/self/dev/regions/statusline").is_err() {
-            // shortcut: legacy word until all hosts attach a statusline.
+        if state.mode != Mode::Command.code()
+            && cell::resolve(ctx, ROOT, "/self/dev/regions/statusline").is_err()
+            && cell::resolve(ctx, ROOT, "/self/dev/regions/bufferline").is_err()
+        {
+            // shortcut: legacy word for hosts without passive bars.
             view.status = self.vim.borrow().status();
         }
         self.repl_finished(ctx)?;
@@ -969,8 +986,11 @@ impl Editor {
         let Some(queued) = self.queue.borrow_mut().pop_front() else {
             return Ok(false);
         };
-        let result = if let Some(action) = self.repl_key(ctx, &queued)? {
-            self.charged(&queued);
+        self.observed(&queued);
+        let result = if self.routed(ctx, queued.clone())? {
+            let effect = self.prompt_effect.borrow_mut().take();
+            effect.map_or(Ok(()), |effect| self.performed(ctx, effect))
+        } else if let Some(action) = self.repl_key(ctx, &queued)? {
             self.vim.borrow_mut().consumed(queued);
             self.stale(ctx, Some(EDIT), |ctx| self.repl_acted(ctx, action))
         } else {
@@ -979,6 +999,7 @@ impl Editor {
         };
         self.vim.borrow_mut().unfed();
         result?;
+        self.ensure_prompt(ctx)?;
         self.tail();
         Ok(true)
     }
@@ -992,7 +1013,7 @@ impl Editor {
             // Drained through the key: the typed keys that stood
             // behind the search go with it, and what was typed after
             // it runs.
-            self.queue.borrow_mut().drain(..=cut);
+            self.interrupted_inputs(cut);
             self.vim.borrow_mut().interrupted();
             self.stay()?.searching.set(NONE);
             self.tail();
@@ -1075,7 +1096,6 @@ impl Editor {
     /// a released key's maker's among them, and it stands there until
     /// the whole effect of this input has been performed.
     fn key(&self, input: Input) -> Effect {
-        self.charged(&input);
         self.vim.borrow_mut().key(input)
     }
 
@@ -1238,6 +1258,13 @@ impl Editor {
         self.stale(ctx, asked, |ctx| match effect {
             Effect::Nothing | Effect::Moved => Ok(()),
             Effect::Resolve(input) => self.resolving(ctx, &input),
+            Effect::Recorded(name) => {
+                let mut recorded = self.recorded.borrow_mut();
+                recorded.pop();
+                self.vim.borrow_mut().recorded_keys(name, &recorded);
+                recorded.clear();
+                Ok(())
+            }
             Effect::Fed(fed) => {
                 self.replayed(fed.keys, fed.repeat);
                 Ok(())
@@ -1264,7 +1291,6 @@ impl Editor {
             Effect::Reload(bang) => self.reload(ctx, bang),
             Effect::Command(command) => self.ran(ctx, &command.line),
             Effect::Cli(bang) => self.cli(ctx, bang),
-            Effect::Complete(line) => self.completing(ctx, &line),
             // The empty name, as `edited` uses: the Client's table
             // answers by the rd's shape, there being no second Vim to
             // ask for by name; see `arrive` for the rest.
@@ -2429,47 +2455,6 @@ impl Editor {
         Ok(())
     }
 
-    /// Tab on the `:` line: what may stand where the last token does,
-    /// found over the tree, which the line and the wildmenu then take.
-    ///
-    /// The first token is the names PATH holds, whose first directory
-    /// is Vim's own `bin`, so a completion offers first what the line
-    /// would run and one alone says the usage line it declares. Past
-    /// it, the name is written out and its argument is `set`'s options,
-    /// a name under the directory the editor works in, or nothing at
-    /// all; a line no name of Vim's begins is the shell's, which
-    /// completes it from where the Shell stands.
-    fn completing(&self, ctx: &dyn Calls, line: &str) -> Result<(), Error> {
-        let shell = self.shell.borrow().clone();
-        let Some((first, rest)) = line.split_once(' ') else {
-            let found = sh::complete(ctx, &shell, line);
-            let candidates = canonical_only(found.candidates);
-            let alone = match &candidates[..] {
-                [one] => sh::form(ctx, &shell, one),
-                _ => None,
-            };
-            self.vim.borrow_mut().listed(found.from, candidates, alone);
-            return Ok(());
-        };
-        let Some(name) = self.vims_own(ctx, first)? else {
-            let found = sh::complete(ctx, &shell, line);
-            self.vim.borrow_mut().offer(found.from, found.candidates);
-            return Ok(());
-        };
-        let line = format!("{name} {rest}");
-        let from = line.rfind(' ').map_or(0, |at| at + 1);
-        let word = String::from(&line[from..]);
-        self.vim.borrow_mut().expand(&line);
-        let found = match name {
-            "set" => options(&word),
-            "write" | "edit" | "explore" => self.names(ctx, &word),
-            // Every other name of Vim's takes nothing from the tree.
-            _ => Vec::new(),
-        };
-        self.vim.borrow_mut().offer(from, found);
-        Ok(())
-    }
-
     /// The names that may stand where `word` does: the children of
     /// where the editor stands, or of what `word` names under it.
     ///
@@ -2715,6 +2700,8 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let point = read(home, "point", one)?;
     let search = read(home, "search", one)?;
     let searching = read(home, "searching", one)?;
+    let prompt =
+        node(home, "prompt", one.union(Flags::WRITE), &[prompt::decl()])?;
     let bin = read(home, "bin", held)?;
     let full = declared();
     for (name, decl) in &full {
@@ -2738,6 +2725,8 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let insert = read(resolve, "insert.fipe", one)?;
     Ok(Cells {
         view,
+        prompt,
+        regions: cell::resolve(ctx, ROOT, "/self/dev/regions")?,
         mode,
         pending,
         registers,
@@ -3212,7 +3201,7 @@ mod macro_queue_tests {
         assert!(editor.queue.borrow().is_empty(), "the queue stood");
         // The editor is still here: the next key runs, and says its
         // own word over the refusal's.
-        reovim_rig::typed(&mut tui, ":nohlsearch\r");
+        reovim_rig::typed(&mut tui, ":nohlsearch<CR>");
         assert_eq!(reovim_rig::lines(&mut tui), ["abc"]);
         assert_ne!(reovim_rig::said(&mut tui), "E: edit refused: no space");
     }

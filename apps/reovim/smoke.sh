@@ -75,11 +75,15 @@ start() {
     sized "$1" "$2" 80 24 "$3"
 }
 
-# Wait up to two seconds for `pattern` on the pane of `name`.
+# Wait for `pattern`; a third argument of bottom selects the prompt row.
 shown() {
-    local name="$1" pattern="$2" i
+    local name="$1" pattern="$2" row="${3:-all}" i text
     for ((i = 0; i < 2000; i++)); do
-        if "${TMUX[@]}" capture-pane -p -t "$name" | grep -q -- "$pattern"
+        text="$("${TMUX[@]}" capture-pane -p -t "$name")"
+        if [[ "$row" == bottom ]]; then
+            text="$(tail -n 1 <<< "$text")"
+        fi
+        if grep -q -- "$pattern" <<< "$text"
         then
             return
         fi
@@ -501,8 +505,9 @@ keys new : n o h Enter
 
 # --- the match follows the pattern as it is typed --------------------
 # Incremental search is always on: the entry the line has found so far
-# is marked whatever `hlsearch` and `:noh` say, the cursor stands on
-# it, and Esc puts the cursor back where the line was opened.
+# is marked whatever `hlsearch` and `:noh` say. The window previews
+# its cursor there while the terminal caret stays in the minibuffer;
+# Esc puts the cursor back where the line was opened.
 at() {
     local position
     position="$("${TMUX[@]}" display -p -t new '#{cursor_x},#{cursor_y}')"
@@ -519,7 +524,11 @@ keys new / f r
 keys new e s h
 [[ "$(painted)" == *$'\x1b[4mfresh\x1b[0m'* ]] \
     || fail "the pattern typed on is not underlined: $(painted)"
-[[ "$(at)" == 0,0 ]] || fail "the cursor is not on the match: $(at)"
+preview="$("$BIN" cli cat /session/1/client/1/self/dev/windows/0/view \
+    | od -An -j16 -N8 -tu8 | tr -d ' \n')"
+[[ "$preview" == 0 ]] || fail "the preview cursor is not on the match: $preview"
+[[ "$(at)" == 6,22 ]] || fail "the caret is not in the minibuffer: $(at)"
+shown new '^/fresh$' bottom
 keys new Escape
 [[ "$(at)" == "$was" ]] || fail "the cursor did not come back: $(at)"
 [[ "$(painted)" != *$'\x1b[4m'* ]] || fail "a mark outlived the line"
@@ -1327,13 +1336,13 @@ done
 start tab "$DIR/words" "$BIN note"
 editing tab note
 keys tab : w r Tab
-shown tab ":write   write \[path\]"
+shown tab "^:write   write \[path\]" bottom
 keys tab Escape : q u Tab
-shown tab ":quit   quit"
+shown tab "^:quit   quit" bottom
 keys tab Escape i x Escape : w Tab
-shown tab ":write   \[write\]  wq  wall  wqall  watch"
+shown tab "^:write   \[write\]  wq  wall  wqall  watch" bottom
 keys tab Tab
-shown tab ":wq   write  \[wq\]  wall  wqall  watch"
+shown tab "^:wq   write  \[wq\]  wall  wqall  watch" bottom
 keys tab Escape : w Tab Enter
 editing tab note
 keys tab : q Enter
@@ -1353,9 +1362,9 @@ echo one > "$DIR/wild/note"
 start wild "$DIR/wild" "$BIN note"
 editing wild note
 keys wild : w " " C a Tab
-shown wild ":write Cargo.toml"
+shown wild "^:write Cargo.toml" bottom
 keys wild x
-shown wild ":write Cargo.toml x"
+shown wild "^:write Cargo.toml x" bottom
 keys wild Escape : q Enter
 ended wild
 [[ "$ENDED" == 0 ]] || fail ":q after the argument Tab did not quit"
@@ -1468,12 +1477,12 @@ lastrow() {
 # asks for the line's own list and never waits, however long the fill
 # of it is. The Enter is the wait, and the row says how far.
 keys long /
-shown long '  /$'
+shown long '^/$' bottom
 line=
 for key in z z z q; do
     keys long "$key"
     line="$line$key"
-    shown long "  /$line\$"
+    shown long "^/$line\$" bottom
 done
 keys long Enter
 # The Enter's own frame is the one that waits; the row it draws is

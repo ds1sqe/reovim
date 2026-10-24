@@ -4,7 +4,7 @@
 Usage: scripts/syntax-perf.py BINARY ARTIFACT-DIR
 REOVIM_PERF_BASELINE=1 omits cells for the unchanged-editor baseline.
 REOVIM_PERF_PROBES=all|off|parse|query|present selects detailed probes.
-The default workload is 400 insert keys, 200 scrolls and 100 saves.
+The workload measures inserts, scrolling, saves, minibuffer and incsearch.
 """
 
 import errno
@@ -310,6 +310,9 @@ class Editor:
                                 now["syntax.incremental_parse.generation"] + 1)
                         assert (now["syntax.query.view"] ==
                                 now["syntax.incremental_parse.view"])
+                if operation.startswith(("minibuffer_", "incsearch_")):
+                    assert delta["syntax.incremental_parse.attempts"] == 0
+                    assert self.signature[1][0] == b"24", self.signature
                 attempt["stages_ns"] = {
                     stage: now[stage + ".last_ns"]
                     for stage in ["syntax.incremental_parse", "syntax.query",
@@ -408,6 +411,34 @@ class Editor:
             self.samples.append(attempt)
 
 
+def minibuffer_workload(editor, directory):
+    editor.key(b"\x1b")
+    buffer = "/session/1/client/1/self/dev/buffers/0"
+    before = editor.command("cat", buffer)
+    (directory / "minibuffer-buffer-before.txt").write_bytes(before)
+    for label, prefix, operation in (
+            (b":", b"set ", "minibuffer"), (b"/", b"", "incsearch")):
+        editor.key(label)
+        for key in prefix:
+            editor.key(bytes([key]))
+        for index in range(210):
+            time.sleep(.001 + (index % 5) * .001)
+            frame = editor.key(b"f", operation + "_insert",
+                               measured=index >= 10)
+            shown = ANSI.sub(b"", frame).split(b"\r\n")[-1]
+            assert shown == label + prefix + b"f", shown
+            if index == 10:
+                (directory / (operation + ".ansi")).write_bytes(frame)
+            frame = editor.key(b"\x7f", operation + "_backspace",
+                               measured=index >= 10)
+            shown = ANSI.sub(b"", frame).split(b"\r\n")[-1]
+            assert shown == label + prefix, shown
+        editor.key(b"\x1b")
+    after = editor.command("cat", buffer)
+    (directory / "minibuffer-buffer-after.txt").write_bytes(after)
+    assert after == before, "minibuffer typing changed Buffer text"
+
+
 def pane(binary, directory):
     baseline = os.environ.get("REOVIM_PERF_BASELINE") == "1"
     original = fixture()
@@ -425,7 +456,9 @@ def pane(binary, directory):
         "fixture_bytes": len(original), "terminal": "tmux, 80x24, child PTY",
         "endpoint": "before PTY write to complete cursor-show frame received",
         "counts": {"insert_pairs": 200, "scroll": 200, "save": 100,
-                   "burst_pairs": 100, "idle_seconds": .25},
+                   "burst_pairs": 100, "idle_seconds": .25,
+                   "minibuffer_pairs": 0 if baseline else 200,
+                   "incsearch_pairs": 0 if baseline else 200},
         "loadavg": os.getloadavg(),
         "binary_sha256": hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
         "collector_pty_roundtrip_ns": calibration(),
@@ -473,14 +506,19 @@ def pane(binary, directory):
             editor.key(key)
         for _ in range(100):
             editor.burst()
+        operations = ["insert", "backspace", "scroll", "save"]
+        if not baseline:
+            minibuffer_workload(editor, directory)
+            operations += ["minibuffer_insert", "minibuffer_backspace",
+                           "incsearch_insert", "incsearch_backspace"]
         measured = [s for s in editor.samples if s["measured"]]
         result["operations"] = {
             op: distribution([s["endpoint_ns"] for s in measured
                               if s["operation"] == op])
-            for op in ("insert", "backspace", "scroll", "save")}
+            for op in operations}
         result["attempts"] = len(measured)
         result["stage_work_ns"] = {}
-        for op in ("insert", "backspace", "scroll", "save"):
+        for op in operations:
             result["stage_work_ns"][op] = stage_distributions(measured, op)
         result["breaches"] = sum(s["endpoint_ns"] >= LIMIT for s in measured)
         result["over_limit"] = [s for s in measured

@@ -154,6 +154,7 @@ dependencies = [
  "reovim-plugin-explorer",
  "reovim-plugin-fipe",
  "reovim-plugin-markdown",
+ "reovim-plugin-minibuffer",
  "reovim-plugin-notebook",
  "reovim-plugin-statusline",
  "reovim-plugin-vim-host",
@@ -397,6 +398,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-plugin-minibuffer"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-region",
+ "reovim-client-sh",
+ "reovim-client-tui",
+ "reovim-kernel-interface",
+ "reovim-plugin-bufferline",
+ "reovim-plugin-statusline",
+ "reovim-plugin-vim-host",
+ "reovim-rig",
+ "reovim-sdk",
+]
+
+[[package]]
 name = "reovim-plugin-notebook"
 version = "0.16.0-dev"
 dependencies = [
@@ -419,6 +437,7 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-plugin-bufferline",
  "reovim-plugin-cli",
+ "reovim-plugin-minibuffer",
  "reovim-plugin-notebook",
  "reovim-plugin-vim-host",
  "reovim-rig",
@@ -452,6 +471,7 @@ dependencies = [
  "reovim-module-coreutils",
  "reovim-module-search",
  "reovim-plugin-fipe",
+ "reovim-plugin-minibuffer",
  "reovim-plugin-notebook",
  "reovim-plugin-vim",
  "reovim-rig",
@@ -478,6 +498,7 @@ dependencies = [
  "reovim-module-sysutils",
  "reovim-module-text",
  "reovim-plugin-fipe",
+ "reovim-plugin-minibuffer",
  "reovim-sdk",
  "reovim-syntax-api",
  "reovim-text-api",

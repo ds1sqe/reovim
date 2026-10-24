@@ -10,11 +10,13 @@ publish = false
 
 [dependencies]
 reovim-client-api = { path = "../../clients/core/api" }
-reovim-client-sh = { path = "../../clients/sh" }
 reovim-kernel-interface = { path = "../../kernel/interface" }
 reovim-pattern = { path = "../../lib/pattern" }
 reovim-sdk = { path = "../../sdk/rust" }
 reovim-search-api = { path = "../../modules/search/api" }
+
+[dev-dependencies]
+reovim-client-sh = { path = "../../clients/sh" }
 
 [lints]
 workspace = true

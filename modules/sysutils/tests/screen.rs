@@ -52,6 +52,19 @@ fn drew(ctx: &dyn Calls, screen: &display::Screen) {
 }
 
 #[test]
+fn a_full_height_screen_captures_its_bottom_input_line_once() {
+    let rig = Rig::new("capture-full-height");
+    let host = editor(&rig);
+    let ctx = host.own();
+    let mut value = screen(2, &["abc", ":é", ""]);
+    value.row = 1;
+    value.col = 3;
+    value.shape = BAR;
+    drew(&ctx, &value);
+    assert_eq!(capture(&ctx).unwrap(), "abc\n:é\ncursor 1 2 bar\n");
+}
+
+#[test]
 fn a_run_prints_the_rows_of_a_screen_and_the_cursor_last() {
     let rig = Rig::new("capture");
     let host = editor(&rig);
