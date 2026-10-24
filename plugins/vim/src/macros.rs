@@ -27,6 +27,10 @@ fn encode(keys: &[Key]) -> String {
     let mut text = String::new();
     for &key in keys {
         let c = match key {
+            Key::Char(c @ '\u{e000}'..='\u{e00a}') => {
+                text.push('\u{e00a}');
+                c
+            }
             Key::Char(c) => c,
             Key::Esc => '\u{1b}',
             Key::Enter => '\r',
@@ -67,6 +71,7 @@ fn decode(mut chars: impl Iterator<Item = char>) -> Vec<Key> {
             '\u{e005}' => Key::Home,
             '\u{e006}' => Key::End,
             '\u{e007}' => chars.next().map_or(Key::Char(c), Key::Alt),
+            '\u{e00a}' => Key::Char(chars.next().unwrap_or(c)),
             '\0' | '\u{1c}'..='\u{1f}' => {
                 Key::Ctrl(char::from_u32(u32::from(c) + 64).unwrap())
             }
@@ -240,6 +245,15 @@ mod tests {
         let mut expected = alloc::vec![Key::Char('x'); BUDGET + 1];
         expected[0] = Key::Char(':');
         assert_eq!(vim.macro_run(':', 2), replayed(&expected));
+    }
+
+    #[test]
+    fn every_reserved_literal_round_trips_without_becoming_a_key() {
+        let keys: Vec<_> = ('\u{e000}'..='\u{e00a}')
+            .flat_map(|c| [Key::Char(c), Key::Char('x'), Key::Alt(c)])
+            .collect();
+        assert_eq!(decode(encode(&keys).chars()), keys);
+        assert_eq!(decode("\u{e00a}".chars()), [Key::Char('\u{e00a}')]);
     }
 
     #[test]
