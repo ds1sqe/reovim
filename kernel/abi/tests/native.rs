@@ -326,3 +326,107 @@ fn a_descriptor_serves_through_the_kernel() {
     assert_eq!(rig.kernel.unload("native"), Ok(()));
     assert_eq!(STOPPED.load(Ordering::Relaxed), 1);
 }
+
+unsafe extern "C" fn error_start(
+    _: Ctx,
+    calls: *const RvCalls,
+    home: u64,
+) -> RvReply {
+    // SAFETY: the adapter lends this table for the duration of the call.
+    let k = unsafe { k(calls) };
+    for (driver, name) in [(0, c"errors"), (1, c"missing")] {
+        let rd = unsafe {
+            (k.register_.unwrap())(k.ctx, driver, home, name.as_ptr())
+        };
+        if rd.status != 0 {
+            return rd;
+        }
+        let reported = unsafe {
+            (k.report.unwrap())(k.ctx, rd.value, 1, std::ptr::null(), 0)
+        };
+        if reported.status != 0 {
+            return reported;
+        }
+    }
+    RvReply::ok(0)
+}
+
+unsafe extern "C" fn error_read(
+    _: Ctx,
+    _: *const RvCalls,
+    _: u64,
+    at: u64,
+    _: *mut u8,
+    _: usize,
+) -> RvReply {
+    if at > 9 {
+        return RvReply::ok(at);
+    }
+    RvReply { status: u32::try_from(at).unwrap(), value: 0 }
+}
+
+const ERROR_DRIVER: RvDriver = RvDriver {
+    ctx: std::ptr::null_mut(),
+    lookup: None,
+    open: Some(open),
+    read: Some(error_read),
+    write: None,
+    call: None,
+    watch: None,
+    close: None,
+};
+
+static ERROR_DRIVERS: [RvDriver; 2] =
+    [ERROR_DRIVER, RvDriver { read: None, ..ERROR_DRIVER }];
+
+static ERROR_MODULE: RvModule = RvModule {
+    name: c"errors".as_ptr(),
+    start: Some(error_start),
+    stop: None,
+    drivers: ERROR_DRIVERS.as_ptr(),
+    driver_count: 2,
+    ..MODULE
+};
+
+#[test]
+fn native_reads_preserve_each_error_and_refuse_excess_counts() {
+    // SAFETY: the descriptor and its tables are immutable statics.
+    let (name, booted) =
+        unsafe { boot(&raw const ERROR_MODULE, Rc::new(())) }.unwrap();
+    let kernel = Kernel::new(|| 1, Heap::default, Limits::default());
+    kernel.load(&name, booted.module, booted.drivers).unwrap();
+    let caller = kernel.caller_new();
+    let rig = Rig { kernel, caller, seq: Cell::new(0) };
+    let rd = rig.resolve("/module/errors/errors").unwrap();
+    let Out::Handle(h) = rig.ok(Op::Open { rd, rights: Rights::READ }) else {
+        panic!("open")
+    };
+    for (at, error) in [
+        (1, Error::Denied),
+        (2, Error::Unsupported),
+        (3, Error::Invalid),
+        (4, Error::Stale),
+        (5, Error::Busy),
+        (6, Error::NoSpace),
+        (7, Error::Closed),
+        (8, Error::Gone),
+        (9, Error::Cancelled),
+    ] {
+        assert_eq!(rig.submit(Op::Read { h, at, len: 16 }), Reply::err(error));
+    }
+    assert_eq!(
+        rig.submit(Op::Read { h, at: 17, len: 16 }),
+        Reply::err(Error::Invalid)
+    );
+    rig.ok(Op::Close { h });
+    let rd = rig.resolve("/module/errors/missing").unwrap();
+    let Out::Handle(h) = rig.ok(Op::Open { rd, rights: Rights::READ }) else {
+        panic!("open")
+    };
+    assert_eq!(
+        rig.submit(Op::Read { h, at: 0, len: 16 }),
+        Reply::err(Error::Unsupported)
+    );
+    rig.ok(Op::Close { h });
+    assert_eq!(rig.kernel.unload("errors"), Ok(()));
+}

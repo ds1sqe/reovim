@@ -387,7 +387,8 @@ impl Driver for NativeDriver {
                 buf.truncate(n);
                 Reply::ok(buf)
             }
-            Reply::Ready(_) => Reply::err(Error::Invalid),
+            Reply::Ready(Ok(_)) => Reply::err(Error::Invalid),
+            Reply::Ready(Err(error)) => Reply::err(error),
             Reply::Pending(token) => Reply::Pending(token),
         }
     }
