@@ -257,3 +257,74 @@ fn an_unrun_draft_needs_no_notebook_source_representation() {
     );
     ops::shut(ctx, &[list, h]);
 }
+
+#[test]
+fn next_and_all_use_source_cells_and_stop_after_a_failed_result() {
+    let rig = Rig::new("notebook-next-all");
+    rig.file("demo.fipe", b"x = 2\n# %%\nx * 3\n# %%\nmissing\n# %%\nx * 9\n");
+    let host = rig.utilities();
+    load(&host);
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let (_, list) = open(ctx, "/self/dev/buffers");
+    let file = cell::resolve(ctx, ROOT, "/module/fs/root/demo.fipe").unwrap();
+    let draft = buffers::Call(&mut ctx, list).open(file).unwrap();
+    let name = ops::info(ctx, draft).unwrap().name.unwrap();
+    let (_, h) = open(ctx, &format!("/self/notebook/{name}"));
+    let next: notebook::Next =
+        decode(ctx, notebook::Call(&mut ctx, h).run_next(0).unwrap());
+    assert_eq!(next.run.cell, 0);
+    assert_eq!(next.run.result.tier, 0);
+    assert_eq!(next.at, 11);
+    let marker: notebook::Next =
+        decode(ctx, notebook::Call(&mut ctx, h).run_next(6).unwrap());
+    assert_eq!(marker.run.cell, 1);
+    assert_eq!(marker.run.result.output, b"6\n");
+    assert_eq!(marker.at, 22);
+    let final_cell: notebook::Next =
+        decode(ctx, notebook::Call(&mut ctx, h).run_next(38).unwrap());
+    assert_eq!(final_cell.run.cell, 3);
+    assert_eq!(final_cell.at, 38);
+    notebook::Call(&mut ctx, h).restart().unwrap();
+    let all: notebook::Cells =
+        decode(ctx, notebook::Call(&mut ctx, h).run_all().unwrap());
+    let attempts: Vec<_> = all.runs.iter().map(|r| (r.cell, r.tier)).collect();
+    assert_eq!(attempts, [(0, 0), (1, 0), (2, 2)]);
+    assert_eq!(notebook::Call(&mut ctx, h).result(3), Err(Error::Invalid));
+    notebook::Call(&mut ctx, h).restart().unwrap();
+    let second: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(1).unwrap());
+    assert_eq!(second.result.tier, 2);
+    assert!(second.result.diagnostics.contains("unknown name"));
+    ops::shut(ctx, &[list, h]);
+}
+
+#[test]
+fn run_all_stops_after_a_shown_result_error() {
+    let rig = Rig::new("notebook-all-err");
+    rig.file(
+        "demo.fipe",
+        concat!(
+            "failure: Result<I64, String> = Err \"failed\"\n",
+            "failure\n# %%\n2 + 2\n",
+        )
+        .as_bytes(),
+    );
+    let host = rig.utilities();
+    load(&host);
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let (_, list) = open(ctx, "/self/dev/buffers");
+    let file = cell::resolve(ctx, ROOT, "/module/fs/root/demo.fipe").unwrap();
+    let draft = buffers::Call(&mut ctx, list).open(file).unwrap();
+    let name = ops::info(ctx, draft).unwrap().name.unwrap();
+    let (_, h) = open(ctx, &format!("/self/notebook/{name}"));
+    let all: notebook::Cells =
+        decode(ctx, notebook::Call(&mut ctx, h).run_all().unwrap());
+    assert_eq!(
+        all.runs.iter().map(|r| (r.cell, r.tier)).collect::<Vec<_>>(),
+        [(0, 1)],
+    );
+    assert_eq!(notebook::Call(&mut ctx, h).result(1), Err(Error::Invalid));
+    ops::shut(ctx, &[list, h]);
+}

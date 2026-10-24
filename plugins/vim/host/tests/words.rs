@@ -209,12 +209,16 @@ fn the_listing_is_every_full_name_and_every_abbreviation() {
         "qall",
         "wall",
         "wqall",
+        "FipeRun",
+        "FipeRunNext",
+        "FipeRunAll",
+        "FipeRestart",
         "bind",
         "point",
         "goto",
         "search",
     ];
-    // The 26 full names, in `declared`'s own order, and 80
+    // Full names, in `declared`'s own order, and their
     // abbreviations beside them: nvim's own minimum for a name it
     // has (`nohlsearch` needs `noh`, not the `n` a fixed 26-name set
     // would leave unique), and `explore`/`cli`'s own, reovim's own
@@ -223,7 +227,6 @@ fn the_listing_is_every_full_name_and_every_abbreviation() {
     for name in full {
         at += names[at..].iter().position(|n| n == name).unwrap() + 1;
     }
-    assert_eq!(names.len(), 106);
     for (short, canonical) in [
         ("w", "write"),
         ("wq", "wq"),

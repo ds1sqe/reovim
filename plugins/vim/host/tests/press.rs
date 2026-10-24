@@ -153,7 +153,7 @@ fn an_unknown_code_is_nothing() {
 
     // No named key and no char: clients/core/api says `Key::of` has
     // none of it, and dropping it is the engine's to do.
-    wrote(&host, 0x0011_000a);
+    wrote(&host, u64::MAX);
     tui.tick().unwrap();
     assert_eq!(lines(&mut tui)[..1], ["abc"], "nothing of it");
     assert_eq!(said(&mut tui), "");

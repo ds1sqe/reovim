@@ -67,6 +67,10 @@ fn execute(
         editor.fails("E477: No ! allowed");
         return Ok(Err("E477: No ! allowed".into()));
     }
+    if matches!(name, "FipeRun" | "FipeRunNext" | "FipeRunAll" | "FipeRestart")
+    {
+        return editor.notebook(ctx, name);
+    }
     if matches!(name, "global" | "vglobal") {
         return global(editor, ctx, range, args, bang || name == "vglobal");
     }

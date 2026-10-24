@@ -11,7 +11,8 @@ use crate::Key;
 /// The keys of `text`, as Vim writes them.
 ///
 /// `<Esc>`, `<CR>`, `<BS>`, `<Tab>`, `<Left>`, `<Right>`, `<Up>`,
-/// `<Down>`, `<Home>`, `<End>`, `<C-x>`, `<M-x>`, `<Space>` and `<lt>`
+/// `<Down>`, `<Home>`, `<End>`, `<S-CR>`, `<C-CR>`, `<C-x>`, `<M-x>`,
+/// `<Space>` and `<lt>`
 /// are named; any other char is itself. `None` for a `<` that names
 /// nothing: `<M->` and `<M-xy>` name no char, and `<A-x>` is not a
 /// spelling this notation reads.
@@ -36,6 +37,8 @@ fn named(name: &str) -> Option<Key> {
     let key = match name {
         "Esc" => Key::Esc,
         "CR" | "Enter" => Key::Enter,
+        "S-CR" | "S-Enter" => Key::ShiftEnter,
+        "C-CR" | "C-Enter" => Key::CtrlEnter,
         "BS" => Key::Backspace,
         "Tab" => Key::Tab,
         "Left" => Key::Left,

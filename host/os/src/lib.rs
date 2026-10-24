@@ -258,6 +258,10 @@ pub mod term {
     pub enum Key {
         Char(char),
         Enter,
+        /// Shift and Enter, when reported distinctly by the terminal.
+        ShiftEnter,
+        /// Control and Enter, when reported distinctly by the terminal.
+        CtrlEnter,
         Tab,
         Backspace,
         Left,

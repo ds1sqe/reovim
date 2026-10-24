@@ -1032,9 +1032,11 @@ holds "$DIR/bound/f" 'ne'
 keys bound : b i n d Space '<' L e a d e r '>' q Space q u i t Enter
 vim=/session/1/client/1/self/vim
 keymap="$("$BIN" cli cat "$vim/keymap")"
-wanted=$'bind <Leader>q quit\nbind <Leader>w write'
+wanted=$'bind <C-CR> FipeRun\nbind <Leader>q quit'
+wanted+=$'\nbind <Leader>w write'
 wanted+=$'\nbind <Leader>y point | { Ok t => Ok (t | put '
 wanted+=$'/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli'
+wanted+=$'\nbind <S-CR> FipeRunNext'
 [[ "$keymap" == "$wanted" ]] \
     || fail "the keymap holds $(tr '\n' ' ' <<< "$keymap")"
 [[ "$("$BIN" cli cat "$vim/options/leader")" == '<Space>' ]] \

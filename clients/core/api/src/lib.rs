@@ -421,6 +421,10 @@ const ALT: u64 = 0x23_0000;
 pub enum Key {
     Char(char),
     Enter,
+    /// Shift and Enter, when reported distinctly by the terminal.
+    ShiftEnter,
+    /// Control and Enter, when reported distinctly by the terminal.
+    CtrlEnter,
     Tab,
     Backspace,
     Left,
@@ -456,6 +460,8 @@ impl Key {
             Self::Home => NAMED + 7,
             Self::End => NAMED + 8,
             Self::Esc => NAMED + 9,
+            Self::ShiftEnter => NAMED + 10,
+            Self::CtrlEnter => NAMED + 11,
             Self::Ctrl(c) => CTRL + u64::from(c),
             Self::Alt(c) => ALT + u64::from(c),
         }
@@ -487,6 +493,8 @@ impl Key {
             7 => Self::Home,
             8 => Self::End,
             9 => Self::Esc,
+            10 => Self::ShiftEnter,
+            11 => Self::CtrlEnter,
             _ => return None,
         })
     }
@@ -583,22 +591,29 @@ declare! {
     /// `result` refuses an unrun cell with `Invalid`. A changed snapshot
     /// returns `Stale`; generation is the draft's observed `Info.mtime`.
     /// Restart clears stored runs and restarts the draft's exec surface.
+    /// `run_next(byte)` returns an encoded `Next`: the completed run and
+    /// the next cell's first byte, or `byte` itself at the last cell.
+    /// `run_all()` returns encoded `Cells` for this invocation, in source
+    /// order, stopping after and including the first nonzero result tier.
     ///
     /// ```ignore
     /// use client.notebook
     /// notebook.cells (notebook.at /self/notebook/0)
     /// ```
-    api notebook ver 1 {
+    api notebook ver 2 {
         0 run(cell: u64) -> Rd: WRITE;
         1 run_at(byte: u64) -> Rd: WRITE;
         2 cells() -> Rd: READ;
         3 result(cell: u64) -> Rd: READ;
         4 restart() -> (): WRITE;
+        5 run_next(byte: u64) -> Rd: WRITE;
+        6 run_all() -> Rd: WRITE;
     }
     record Run {
         cell: u64, from: u64, to: u64, generation: u64,
         result: LineResult
     }
+    record Next { run: Run, at: u64 }
     record Ran {
         cell: u64, from: u64, to: u64, generation: u64, tier: u8
     }
@@ -617,6 +632,8 @@ mod tests {
     fn every() -> alloc::vec::Vec<Key> {
         let named = [
             Key::Enter,
+            Key::ShiftEnter,
+            Key::CtrlEnter,
             Key::Tab,
             Key::Backspace,
             Key::Left,
@@ -641,7 +658,7 @@ mod tests {
             assert_eq!(Key::of(key.code()), Some(key), "{key:?}");
         }
         assert_eq!(Key::of(u64::from('x')), Some(Key::Char('x')));
-        assert_eq!(Key::of(0x11_000a), None, "no such named key");
+        assert_eq!(Key::of(0x11_000c), None, "no such named key");
         assert_eq!(Key::of(0xd800), None, "not a char");
         assert_eq!(Key::of(u64::MAX), None, "not a char either");
     }
@@ -671,6 +688,22 @@ mod tests {
         assert_eq!(keys("<M->"), None);
         assert_eq!(keys("<M-xy>"), None);
         assert_eq!(keys("<A-x>"), None);
+    }
+
+    #[test]
+    fn modified_enter_has_distinct_notation_and_stable_wire_codes() {
+        assert_eq!(
+            keys("<CR><S-CR><C-CR><S-Enter><C-Enter>"),
+            Some(vec![
+                Key::Enter,
+                Key::ShiftEnter,
+                Key::CtrlEnter,
+                Key::ShiftEnter,
+                Key::CtrlEnter,
+            ]),
+        );
+        assert_eq!(Key::ShiftEnter.code(), 0x11_000a);
+        assert_eq!(Key::CtrlEnter.code(), 0x11_000b);
     }
 
     /// A `col` inside a multi-byte char (a byte no drawer ever named,

@@ -133,10 +133,10 @@ fn three_deletes_are_three_revisions_and_undo_walks_back_through_them() {
     assert_eq!(status(&mut tui), "note  1:1  r3[+]   ");
 
     // A write flushes what is pending before it publishes the head;
-    // what the first one costs past the save is the tui reading what
-    // the write left.
+    // default init has already warmed the shell lookup cache, so
+    // the only extra message is the save itself.
     assert_eq!(typed(&mut tui, "ix<Esc>"), Step::Changed);
-    assert_eq!(cost(&rig, &mut tui, ":w<CR>"), [idle, idle, idle + 2]);
+    assert_eq!(cost(&rig, &mut tui, ":w<CR>"), [idle, idle, idle + 1]);
     assert_eq!(rig.disk("note"), b"xcd\n");
     assert_eq!(status(&mut tui), "note  1:1  r5   ");
 }
@@ -167,13 +167,13 @@ fn the_second_flush_says_w12_and_keeps_the_typing() {
     // Stale from here on: `u` is a call straight on the open handle
     // and the flush it would have made costs no message, so it is an
     // idle frame's cost exactly. `:w`'s own dispatch, through the
-    // shell, costs what it always does; the flush it would have made
-    // costs no message either, one less than a save that lands (as
-    // `three_deletes...` above spends `idle + 3` on a landing one).
+    // shell, uses the cache default init already warmed. Neither
+    // the refused save nor its flush reaches the server, one less
+    // than the save that lands in `three_deletes...` above.
     let idle = idle(&rig, &mut first);
     assert_eq!(cost(&rig, &mut first, "u"), [idle]);
     assert_eq!(said(&mut first), W12);
-    assert_eq!(cost(&rig, &mut first, ":w<CR>"), [idle, idle, idle + 1]);
+    assert_eq!(cost(&rig, &mut first, ":w<CR>"), [idle; 3]);
     assert_eq!(said(&mut first), W12);
     assert_eq!(rig.disk("note"), b"one\n", "neither Client has written it");
 

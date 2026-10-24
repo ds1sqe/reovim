@@ -8,12 +8,16 @@
 ##! `result` refuses an unrun cell with `Invalid`. A changed snapshot
 ##! returns `Stale`; generation is the draft's observed `Info.mtime`.
 ##! Restart clears stored runs and restarts the draft's exec surface.
+##! `run_next(byte)` returns an encoded `Next`: the completed run and
+##! the next cell's first byte, or `byte` itself at the last cell.
+##! `run_all()` returns encoded `Cells` for this invocation, in source
+##! order, stopping after and including the first nonzero result tier.
 ##!
 ##! ```ignore
 ##! use client.notebook
 ##! notebook.cells (notebook.at /self/notebook/0)
 ##! ```
-##! notebook api, version 1.
+##! notebook api, version 2.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.notebook>
 use client.exec
@@ -29,6 +33,13 @@ pub type Run {
     pub generation: U64,
     ## The result field.
     pub result: client.exec.LineResult,
+}
+## The Next type.
+pub type Next {
+    ## The run field.
+    pub run: Run,
+    ## The at field.
+    pub at: U64,
 }
 ## The Ran type.
 pub type Ran {
@@ -58,3 +69,7 @@ pub cells: (h: Rd<client.notebook>) -> Rd<()>
 pub result: (h: Rd<client.notebook>) -> (cell: U64) -> Rd<()>
 ## Needs WRITE.
 pub restart: (h: Rd<client.notebook>) -> ()
+## Needs WRITE.
+pub run_next: (h: Rd<client.notebook>) -> (byte: U64) -> Rd<()>
+## Needs WRITE.
+pub run_all: (h: Rd<client.notebook>) -> Rd<()>

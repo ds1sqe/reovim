@@ -67,3 +67,18 @@ fn vim_names_are_imported_and_listed_only_at_the_vim_surface() {
         assert!(commands.iter().any(|command| command.name == "cd"));
     }
 }
+
+#[test]
+fn notebook_commands_are_imported_documented_and_completed_at_vim() {
+    let mut declared = fipe::decl::Declarations::new();
+    super::declarations(&mut declared).unwrap();
+    let imports = super::imports(&declared, "/self/vim");
+    let commands = super::metadata(&declared, "/self/vim");
+    for name in ["FipeRun", "FipeRunNext", "FipeRunAll", "FipeRestart"] {
+        assert!(imports.contains(&alloc::format!("use notebook.{name}\n")));
+        let command = commands.iter().find(|c| c.name == name).unwrap();
+        assert_eq!(command.form, name);
+        assert_ne!(command.doc, "");
+    }
+    assert!(super::session(declared, "/self/vim").is_ok());
+}

@@ -125,7 +125,7 @@ fn idle_runs_notify_and_content_restoration_clears_stale_style() {
 fn three_visible_outputs_frame_budget() {
     let rig = Rig::new("notebook-frame-budget");
     rig.file("note.fipe", b"1 + 1\n# %%\n2 + 2\n# %%\n3 + 3\n");
-    let (_, mut tui) = editor(&rig);
+    let (host, mut tui) = editor(&rig);
     for cell in 0..3 {
         run(&mut tui, cell);
     }
@@ -141,9 +141,23 @@ fn three_visible_outputs_frame_budget() {
         let start = std::time::Instant::now();
         println!("clock,{}", start.elapsed().as_nanos());
     }
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let node = cell::resolve(ctx, ROOT, "/self/notebook/0").unwrap();
+    let h = ctx.open(node, Rights::WRITE).unwrap();
+    for i in 0..100 {
+        let start = std::time::Instant::now();
+        let reply = notebook::Call(&mut ctx, h).run(0).unwrap();
+        let bytes = ops::bytes(ctx, reply).unwrap();
+        let elapsed = start.elapsed().as_nanos();
+        let run: notebook::Run = reovim_sdk::decode(&bytes).unwrap();
+        assert_eq!(run.result.output, b"2\n");
+        println!("cell,{i},{elapsed}");
+    }
+    ops::close(ctx, h).unwrap();
     let mut samples = Vec::new();
     for i in 0..200 {
-        for key in ["j", "k"] {
+        for key in ["j", "k", "<C-CR>"] {
             let start = std::time::Instant::now();
             typed(&mut tui, key);
             let shown = frame(&mut tui);
@@ -156,7 +170,82 @@ fn three_visible_outputs_frame_budget() {
     samples.sort_unstable();
     println!(
         "Client key-to-display ns p50={} p95={} p99={} max={}",
-        samples[199], samples[379], samples[395], samples[399]
+        samples[299], samples[569], samples[593], samples[599]
     );
-    assert!(samples[399] < 16_000_000, "16 ms hard limit");
+    assert!(samples[599] < 16_000_000, "16 ms hard limit");
+}
+
+#[test]
+fn default_keys_run_advance_keep_position_and_refresh_stale_output() {
+    let rig = Rig::new("notebook-default-keys");
+    rig.file("note.fipe", b"1 + 1\n# %%\n  2 + 2\n# %%\n3 + 3\n");
+    let (_, mut tui) = editor(&rig);
+    typed(&mut tui, "<S-CR>");
+    let shown = frame(&mut tui);
+    assert_eq!(shown.lines[1], "2");
+    assert_eq!(shown.cursor, (3, 0));
+    typed(&mut tui, "<S-CR>");
+    let shown = frame(&mut tui);
+    assert_eq!(shown.lines[4], "4");
+    assert_eq!(shown.cursor, (6, 0));
+    typed(&mut tui, "l<S-CR>");
+    let shown = frame(&mut tui);
+    assert_eq!(shown.lines[7], "6");
+    assert_eq!(shown.cursor, (6, 1), "last cell keeps its column");
+    typed(&mut tui, "gg0r9");
+    let shown = frame(&mut tui);
+    assert_eq!(shown.runs[1][0].style, sgr::look(sgr::DIM));
+    typed(&mut tui, "<C-CR>");
+    let shown = frame(&mut tui);
+    assert_eq!(shown.lines[1], "10");
+    assert_eq!(shown.runs[1][0].style, sgr::look(sgr::GREEN));
+    assert_eq!(shown.cursor, (0, 0));
+    typed(&mut tui, "i <C-CR>");
+    let shown = frame(&mut tui);
+    assert_eq!(shown.lines[0], " 9 + 1");
+    assert_eq!(shown.lines[1], "10");
+    assert_eq!(shown.cursor, (0, 1));
+    typed(&mut tui, "<S-CR>");
+    assert_eq!(frame(&mut tui).cursor, (3, 0));
+    typed(&mut tui, " <Esc>");
+    assert!(frame(&mut tui).lines[3].starts_with("   2"));
+}
+
+#[test]
+fn run_all_stops_at_failure_and_restart_retires_names() {
+    let rig = Rig::new("notebook-commands");
+    rig.file("note.fipe", b"x = 2\n# %%\nx * 3\n# %%\nmissing\n");
+    let (host, mut tui) = editor(&rig);
+    typed(&mut tui, ":FipeRunAll<CR>");
+    let shown = frame(&mut tui);
+    assert!(shown.lines.iter().any(|line| line == "6"), "{shown:?}");
+    assert!(shown.lines.iter().any(|line| line.contains("unknown name")));
+    typed(&mut tui, ":FipeRestart<CR>");
+    assert_eq!(frame(&mut tui).lines[2], "x * 3");
+    typed(&mut tui, "2j<C-CR>");
+    assert!(frame(&mut tui).lines.iter().any(|l| l.contains("unknown name")));
+    let result =
+        reovim_rig::bins::line(&host.own(), "/self/vim", "help \"FipeRunAll\"")
+            .unwrap();
+    assert!(
+        String::from_utf8(result.output).unwrap().contains("Run every cell")
+    );
+}
+
+#[test]
+fn user_init_can_override_the_default_modified_enter_binding() {
+    let rig = Rig::new("notebook-key-override");
+    rig.file("note.fipe", b"1 + 1\n");
+    let host = rig.utilities();
+    let vim = Editor::with_init("bind <C-CR> set ic\n".into());
+    let table: Table =
+        Box::new(move |_| Some((String::from("vim"), vim.booted())));
+    let mut tui =
+        opened(&host, table, Clip::none(), "", Some("note.fipe"), None)
+            .unwrap();
+    typed(&mut tui, "<C-CR>");
+    let ctx = host.own();
+    let option =
+        cell::resolve(&ctx, ROOT, "/self/vim/options/ignorecase").unwrap();
+    assert_eq!(ops::bytes(&ctx, option).unwrap(), b"1\n");
 }

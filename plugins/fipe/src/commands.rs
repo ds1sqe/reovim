@@ -18,6 +18,7 @@ const OWNERS: &[(&str, &str, &str, &str)] = &[
     ("sdk", "", "", include_str!("../../../sdk/rust/commands.fipe")),
     ("vim", "", "/self/vim", include_str!("../../vim/commands.fipe")),
     ("client", "", "", include_str!("../../../clients/core/commands.fipe")),
+    ("notebook", "", "/self/vim", include_str!("../../notebook/commands.fipe")),
     ("cli", "", "", include_str!("../../cli/commands.fipe")),
     ("cli.env", "env.", "", include_str!("../../cli/env.fipe")),
     (

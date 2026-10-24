@@ -115,14 +115,35 @@ impl notebook::Api for Loaded {
     fn run(&self, ctx: &dyn Calls, rd: Rd, cell: u64) -> Result<Rd, Error> {
         let draft = self.draft(rd)?;
         let source = Source::read(ctx, draft)?;
-        self.execute(ctx, rd, draft, &source, cell)
+        let run = self.execute(ctx, rd, draft, &source, cell)?;
+        self.reply(ctx, rd, encode(&run))
     }
 
     fn run_at(&self, ctx: &dyn Calls, rd: Rd, byte: u64) -> Result<Rd, Error> {
         let draft = self.draft(rd)?;
         let source = Source::read(ctx, draft)?;
         let cell = source.at(byte)? as u64;
-        self.execute(ctx, rd, draft, &source, cell)
+        let run = self.execute(ctx, rd, draft, &source, cell)?;
+        self.reply(ctx, rd, encode(&run))
+    }
+
+    fn run_next(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        byte: u64,
+    ) -> Result<Rd, Error> {
+        let draft = self.draft(rd)?;
+        let source = Source::read(ctx, draft)?;
+        let index = source.at(byte)?;
+        let at = source.cells.get(index + 1).map_or(byte, |r| r.start as u64);
+        let run = self.execute(ctx, rd, draft, &source, index as u64)?;
+        self.reply(ctx, rd, encode(&notebook::Next { run, at }))
+    }
+
+    fn run_all(&self, ctx: &dyn Calls, rd: Rd) -> Result<Rd, Error> {
+        let cells = execute_all(self, ctx, rd)?;
+        self.reply(ctx, rd, encode(&cells))
     }
 
     fn cells(&self, ctx: &dyn Calls, rd: Rd) -> Result<Rd, Error> {
@@ -134,16 +155,7 @@ impl notebook::Api for Loaded {
             .ok_or(Error::Invalid)?
             .runs
             .values()
-            .map(|stored| {
-                let run = &stored.run;
-                notebook::Ran {
-                    cell: run.cell,
-                    from: run.from,
-                    to: run.to,
-                    generation: run.generation,
-                    tier: run.result.tier,
-                }
-            })
+            .map(|stored| summary(&stored.run))
             .collect();
         self.reply(ctx, rd, encode(&notebook::Cells { runs }))
     }
@@ -231,7 +243,7 @@ impl Loaded {
         draft: Rd,
         source: &Source,
         cell: u64,
-    ) -> Result<Rd, Error> {
+    ) -> Result<notebook::Run, Error> {
         let index = usize::try_from(cell).map_err(|_| Error::Invalid)?;
         let range = source.cells.get(index).ok_or(Error::Invalid)?;
         self.admit(rd, cell)?;
@@ -256,14 +268,14 @@ impl Loaded {
             generation: source.generation,
             result,
         };
-        let bytes = encode(&run);
+
         let mut served = self.served.borrow_mut();
         let held =
             served.iter_mut().find(|it| it.node == rd).ok_or(Error::Invalid)?;
         held.runs.insert(
             cell,
             Stored {
-                run,
+                run: run.clone(),
                 text: source.text[range.clone()].into(),
                 stale: false,
             },
@@ -277,7 +289,7 @@ impl Loaded {
         }
         drop(served);
         self.changed(ctx, rd)?;
-        self.reply(ctx, rd, bytes)
+        Ok(run)
     }
 
     fn changed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
@@ -326,4 +338,36 @@ impl Loaded {
         }
         let _ = ctx.unregister(node);
     }
+}
+
+const fn summary(run: &notebook::Run) -> notebook::Ran {
+    notebook::Ran {
+        cell: run.cell,
+        from: run.from,
+        to: run.to,
+        generation: run.generation,
+        tier: run.result.tier,
+    }
+}
+
+fn execute_all(
+    loaded: &Loaded,
+    ctx: &dyn Calls,
+    rd: Rd,
+) -> Result<notebook::Cells, Error> {
+    let draft = loaded.draft(rd)?;
+    let source = Source::read(ctx, draft)?;
+    if source.cells.len() > 4096 {
+        return Err(Error::NoSpace);
+    }
+    let mut runs = Vec::new();
+    for index in 0..source.cells.len() {
+        let run = loaded.execute(ctx, rd, draft, &source, index as u64)?;
+        let failed = run.result.tier != 0;
+        runs.push(summary(&run));
+        if failed {
+            break;
+        }
+    }
+    Ok(notebook::Cells { runs })
 }

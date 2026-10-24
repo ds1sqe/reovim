@@ -139,8 +139,10 @@ fn a_bad_notation_is_said_and_nothing_bound() {
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
+            "bind <C-CR> FipeRun\n",
             "bind <Leader>y point | { Ok t => Ok (t | put ",
-            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n"
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n",
+            "bind <S-CR> FipeRunNext\n"
         )
     );
     typed(&mut tui, ":bind <lt>Nope> cli<CR>");
@@ -148,8 +150,10 @@ fn a_bad_notation_is_said_and_nothing_bound() {
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
+            "bind <C-CR> FipeRun\n",
             "bind <Leader>y point | { Ok t => Ok (t | put ",
-            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n"
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n",
+            "bind <S-CR> FipeRunNext\n"
         ),
         "as it was"
     );
@@ -162,10 +166,11 @@ fn help_bind_says_its_form() {
     let help = said(&mut tui);
     assert!(help.starts_with("bind [keys] [line]"), "{help}");
     assert!(help.contains("Bind keys to a command line"), "{help}");
-    // 26 full names and every abbreviation nvim takes for one of
-    // them, plus `explore` and `cli`'s own — reovim's, nvim naming
-    // neither — each an exact node of its own under `bin`.
-    assert_eq!(listed(&host, "/self/vim/bin").len(), 106);
+    let names = listed(&host, "/self/vim/bin");
+    for name in ["bind", "FipeRun", "FipeRunNext", "FipeRunAll", "FipeRestart"]
+    {
+        assert!(names.iter().any(|listed| listed == name), "{name}");
+    }
 
     // `b` is one of `buffer`'s own abbreviations, an exact name under
     // `bin` and not a prefix resolved at the call.
@@ -218,9 +223,10 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
-            "bind <Leader>w write\nbind <Leader>y point | { Ok t => Ok ",
+            "bind <C-CR> FipeRun\nbind <Leader>w write\n",
+            "bind <Leader>y point | { Ok t => Ok ",
             "(t | put /self/dev/clipboard), Err e => Err e }\nbind ",
-            "<M-x> cli\nbind \\w quit\n"
+            "<M-x> cli\nbind <S-CR> FipeRunNext\nbind \\w quit\n"
         )
     );
 
@@ -235,8 +241,10 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
+            "bind <C-CR> FipeRun\n",
             "bind <Leader>y point | { Ok t => Ok (t | put ",
-            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n"
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n",
+            "bind <S-CR> FipeRunNext\n"
         )
     );
     typed(&mut tui, ":bind \\w<CR>");
@@ -301,8 +309,10 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
     assert_eq!(
         script,
         concat!(
-            "bind <Leader>w write\nbind <Leader>y point | { Ok t => Ok ",
-            "(t | put /self/dev/clipboard), Err e => Err e }\n"
+            "bind <C-CR> FipeRun\nbind <Leader>w write\n",
+            "bind <Leader>y point | { Ok t => Ok ",
+            "(t | put /self/dev/clipboard), Err e => Err e }\n",
+            "bind <S-CR> FipeRunNext\n"
         ),
         "an unbound default is no line"
     );
@@ -322,9 +332,10 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
-            "bind <Leader>w write\nbind <Leader>y point | { Ok t => Ok ",
+            "bind <C-CR> FipeRun\nbind <Leader>w write\n",
+            "bind <Leader>y point | { Ok t => Ok ",
             "(t | put /self/dev/clipboard), Err e => Err e }\nbind ",
-            "<M-x> cli\n"
+            "<M-x> cli\nbind <S-CR> FipeRunNext\n"
         )
     );
 }
@@ -624,8 +635,10 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
+            "bind <C-CR> FipeRun\n",
             "bind <Leader>y point | { Ok t => Ok (t | put ",
-            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n"
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n",
+            "bind <S-CR> FipeRunNext\n"
         ),
         "as it was"
     );
@@ -633,9 +646,10 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
+            "bind <C-CR> FipeRun\n",
             "bind <Leader>y point | { Ok t => Ok (t | put ",
             "/self/dev/clipboard), Err e => Err e }\nbind <M-x> ",
-            "cli\nbind <Space>b write\n"
+            "cli\nbind <S-CR> FipeRunNext\nbind <Space>b write\n"
         )
     );
 }

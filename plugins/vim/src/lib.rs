@@ -1405,7 +1405,9 @@ impl Vim {
             Key::Home => Outcome::Home,
             Key::End => Outcome::End,
             Key::Esc => Outcome::Leave,
-            Key::Ctrl(_) | Key::Alt(_) => Outcome::Nothing,
+            Key::Ctrl(_) | Key::Alt(_) | Key::ShiftEnter | Key::CtrlEnter => {
+                Outcome::Nothing
+            }
         };
         self.inserted(outcome)
     }
@@ -1882,7 +1884,9 @@ impl Vim {
     /// the last byte the cursor may take (motion.rs).
     fn bound_key(&mut self, key: Key, past: bool) -> Option<Effect> {
         if self.repeat.replaying
-            || !matches!(self.mode, Mode::Normal | Mode::Visual(_))
+            || !(matches!(self.mode, Mode::Normal | Mode::Visual(_))
+                || self.mode == Mode::Insert
+                    && matches!(key, Key::ShiftEnter | Key::CtrlEnter))
             || self.pending.key.is_some()
             || self.pending.operator.is_some()
         {

@@ -373,6 +373,8 @@ const fn map(key: term::Key) -> Key {
     match key {
         term::Key::Char(c) => Key::Char(c),
         term::Key::Enter => Key::Enter,
+        term::Key::ShiftEnter => Key::ShiftEnter,
+        term::Key::CtrlEnter => Key::CtrlEnter,
         term::Key::Tab => Key::Tab,
         term::Key::Backspace => Key::Backspace,
         term::Key::Left => Key::Left,

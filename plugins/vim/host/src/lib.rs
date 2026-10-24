@@ -81,6 +81,7 @@ mod resolve;
 
 mod bins;
 mod commands;
+mod notebook;
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
@@ -298,6 +299,7 @@ pub struct Editor {
     closing: Cell<Option<(Rd, Option<Rd>)>>,
     /// Captured startup lines, taken once at the first Vim frame.
     init: RefCell<Option<String>>,
+    initialized: Cell<bool>,
     /// Where the Client started, under the root: what the announce
     /// says a new file's name by, and nothing else.
     dir: RefCell<String>,
@@ -760,6 +762,12 @@ impl Editor {
     fn framed(&self, ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
         let rows = self.sized(ctx)?;
         self.stay()?.reads.set(0);
+        if !self.initialized.get()
+            && cell::resolve(ctx, ROOT, "/self/fipe/exec").is_ok()
+        {
+            self.initialized.set(true);
+            self.began(ctx, include_str!("../init.fipe"))?;
+        }
         let init = self.init.borrow_mut().take();
         if let Some(text) = init {
             self.began(ctx, &text)?;

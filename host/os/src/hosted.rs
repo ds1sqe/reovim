@@ -342,6 +342,8 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// Set by SIGINT, and taken by `interrupted`; nothing else reads it,
 /// so a loop that does not ask keeps the default it never installed.
 static INTERRUPT: AtomicBool = AtomicBool::new(false);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static SUSPEND: AtomicBool = AtomicBool::new(false);
 static INSTALLED: Once = Once::new();
 static CATCHING: Once = Once::new();
 
@@ -354,8 +356,6 @@ std::thread_local! {
 /// panic hook and the signal handlers.
 pub fn enter() -> Result<(), Error> {
     PENDING_KEY.with(|pending| pending.set(None));
-    terminal::enable_raw_mode()?;
-    screen(b"\x1b[?1049h")?;
     INSTALLED.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -364,14 +364,28 @@ pub fn enter() -> Result<(), Error> {
         }));
         sig::install();
     });
+    if ACTIVE.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    terminal::enable_raw_mode()?;
+    ACTIVE.store(true, Ordering::Relaxed);
+    if let Err(error) = screen(b"\x1b[?1049h\x1b[>1u") {
+        let _ = leave();
+        return Err(error.into());
+    }
     Ok(())
 }
 
 /// The cursor shown in the shape the terminal chooses, the main
 /// screen, cooked mode.
 pub fn leave() -> Result<(), Error> {
-    screen(b"\x1b[?25h\x1b[0 q\x1b[?1049l")?;
-    terminal::disable_raw_mode()?;
+    if !ACTIVE.swap(false, Ordering::Relaxed) {
+        return Ok(());
+    }
+    let screen = screen(b"\x1b[<u\x1b[?25h\x1b[0 q\x1b[?1049l");
+    let mode = terminal::disable_raw_mode();
+    screen?;
+    mode?;
     Ok(())
 }
 
@@ -405,9 +419,12 @@ mod sig {
     const SIGHUP: c_int = 1;
     const SIGINT: c_int = 2;
     const SIGTERM: c_int = 15;
+    const SIGSTOP: c_int = 19;
+    const SIGTSTP: c_int = 20;
 
     unsafe extern "C" {
         fn signal(sig: c_int, handler: extern "C" fn(c_int)) -> usize;
+        fn raise(sig: c_int) -> c_int;
     }
 
     extern "C" fn stop(_: c_int) {
@@ -418,12 +435,26 @@ mod sig {
         super::INTERRUPT.store(true, Ordering::Relaxed);
     }
 
+    extern "C" fn suspend(_: c_int) {
+        super::SUSPEND.store(true, Ordering::Relaxed);
+    }
+
+    pub fn pause() -> Result<(), super::Error> {
+        // SAFETY: SIGSTOP stops this process after terminal cleanup;
+        // execution continues here when the job receives SIGCONT.
+        if unsafe { raise(SIGSTOP) } != 0 {
+            return Err(super::Error::Io);
+        }
+        Ok(())
+    }
+
     pub fn install() {
         // SAFETY: `stop` stores one bool and calls nothing, so it may
         // run at any point; the old handlers are not needed back.
         unsafe {
             signal(SIGHUP, stop);
             signal(SIGTERM, stop);
+            signal(SIGTSTP, suspend);
         }
     }
 
@@ -478,6 +509,12 @@ pub fn poll(ms: u64) -> Result<Option<Event>, Error> {
     if stopped() {
         return Ok(None);
     }
+    if SUSPEND.swap(false, Ordering::Relaxed) {
+        leave()?;
+        sig::pause()?;
+        enter()?;
+        return Ok(Some(Event::Resize));
+    }
     if tty::hungup(0) {
         STOP.store(true, Ordering::Relaxed);
         return Ok(None);
@@ -514,7 +551,13 @@ fn decode(key: KeyEvent) -> Option<Key> {
         KeyCode::Char(c) if ctrl => Key::Ctrl(c.to_ascii_lowercase()),
         KeyCode::Char(c) if alt => Key::Alt(c),
         KeyCode::Char(c) => Key::Char(c),
-        KeyCode::Enter => Key::Enter,
+        KeyCode::Enter if key.modifiers == KeyModifiers::SHIFT => {
+            Key::ShiftEnter
+        }
+        KeyCode::Enter if key.modifiers == KeyModifiers::CONTROL => {
+            Key::CtrlEnter
+        }
+        KeyCode::Enter if key.modifiers.is_empty() => Key::Enter,
         KeyCode::Tab => Key::Tab,
         KeyCode::Backspace => Key::Backspace,
         KeyCode::Left => Key::Left,
@@ -563,7 +606,7 @@ mod tests {
 
     /// ESC buffered with a key is read as Alt. Vim has no Alt-Control
     /// binding, so preserve both keys instead of discarding Escape.
-    /// Plain Alt and Alt with a non-char keep their existing meaning.
+    /// Plain Alt keeps its existing meaning.
     #[test]
     fn buffered_escape_control_and_text_keep_their_order() {
         let control = KeyModifiers::CONTROL | KeyModifiers::ALT;
@@ -579,6 +622,30 @@ mod tests {
     }
 
     #[test]
+    fn enter_modifiers_are_never_plain_enter() {
+        let cases = [
+            (KeyModifiers::NONE, Some(Key::Enter)),
+            (KeyModifiers::SHIFT, Some(Key::ShiftEnter)),
+            (KeyModifiers::CONTROL, Some(Key::CtrlEnter)),
+            (KeyModifiers::ALT, None),
+            (KeyModifiers::CONTROL | KeyModifiers::SHIFT, None),
+            (KeyModifiers::CONTROL | KeyModifiers::ALT, None),
+        ];
+        for (modifiers, expected) in cases {
+            assert_eq!(
+                decode(KeyEvent::new(KeyCode::Enter, modifiers)),
+                expected,
+            );
+        }
+        let release = KeyEvent::new_with_kind(
+            KeyCode::Enter,
+            KeyModifiers::SHIFT,
+            crossterm::event::KeyEventKind::Release,
+        );
+        assert_eq!(decode(release), None);
+    }
+
+    #[test]
     fn decode_reads_alt() {
         assert_eq!(
             decode(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT)),
@@ -586,7 +653,7 @@ mod tests {
         );
         assert_eq!(
             decode(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
-            Some(Key::Enter),
+            None,
         );
     }
 }

@@ -34,6 +34,8 @@ fn encode(keys: &[Key]) -> String {
             Key::Char(c) => c,
             Key::Esc => '\u{1b}',
             Key::Enter => '\r',
+            Key::ShiftEnter => '\u{e008}',
+            Key::CtrlEnter => '\u{e009}',
             Key::Tab => '\t',
             Key::Ctrl('?') => '\u{7f}',
             Key::Ctrl(c) => char::from_u32(u32::from(c) & 31).unwrap(),
@@ -70,6 +72,8 @@ fn decode(mut chars: impl Iterator<Item = char>) -> Vec<Key> {
             '\u{e004}' => Key::Down,
             '\u{e005}' => Key::Home,
             '\u{e006}' => Key::End,
+            '\u{e008}' => Key::ShiftEnter,
+            '\u{e009}' => Key::CtrlEnter,
             '\u{e007}' => chars.next().map_or(Key::Char(c), Key::Alt),
             '\u{e00a}' => Key::Char(chars.next().unwrap_or(c)),
             '\0' | '\u{1c}'..='\u{1f}' => {
@@ -260,6 +264,8 @@ mod tests {
     fn every_key_round_trips_and_controls_have_canonical_spellings() {
         let keys = [
             Key::Char('é'),
+            Key::ShiftEnter,
+            Key::CtrlEnter,
             Key::Esc,
             Key::Enter,
             Key::Tab,

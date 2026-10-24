@@ -133,7 +133,7 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 26] {
+pub fn declared() -> [(&'static str, Decl); 30] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
@@ -157,7 +157,11 @@ pub fn declared() -> [(&'static str, Decl); 26] {
         ("bdelete", numbered::decl()),
         ("qall", bang),
         ("wall", plain.clone()),
-        ("wqall", plain),
+        ("wqall", plain.clone()),
+        ("FipeRun", plain.clone()),
+        ("FipeRunNext", plain.clone()),
+        ("FipeRunAll", plain.clone()),
+        ("FipeRestart", plain),
         // Reovim's own, none of nvim's: no abbreviation of any.
         ("bind", bound::decl()),
         ("point", point::decl()),

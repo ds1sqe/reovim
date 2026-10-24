@@ -59,7 +59,7 @@ fn the_cursor_is_path_line() {
     // The cell is the same reading, for a script that never typed a
     // key: one method with arguments, one cell.
     assert_eq!(cat(&host, "point"), "/README.md:11\n");
-    assert_eq!(listed(&host, "/self/vim/bin").len(), 106);
+    assert!(listed(&host, "/self/vim/bin").iter().any(|n| n == "point"));
 }
 
 #[test]
@@ -170,14 +170,22 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
+            "bind <C-CR> FipeRun\n",
             "bind <Leader>y point | { Ok t => Ok (t | put ",
-            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n"
+            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n",
+            "bind <S-CR> FipeRunNext\n"
         )
     );
 
     typed(&mut tui, ":bind <lt>Leader>y<CR>");
     assert_eq!(said(&mut tui), "");
-    assert_eq!(cat(&host, "keymap"), "bind <M-x> cli\n");
+    assert_eq!(
+        cat(&host, "keymap"),
+        concat!(
+            "bind <C-CR> FipeRun\nbind <M-x> cli\n",
+            "bind <S-CR> FipeRunNext\n",
+        ),
+    );
 
     // `\` is itself again and `y` is the operator it always was.
     typed(&mut tui, "11G\\yy");

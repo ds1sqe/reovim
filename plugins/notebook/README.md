@@ -66,11 +66,33 @@ current cells; stale diagnostics keep their text but no longer paint source.
 A runtime fault without coordinates marks the whole current cell. Run and
 restart emit Modify on the looks node so idle displays redraw.
 
-Until key bindings arrive, use `:use client.notebook`, then
-`:notebook.run_at (notebook.at /self/notebook/N) BYTE`, with the draft's
-name and source byte offset. Running remains synchronous: no stepped
-execution API is declared until Fipe supports resumable checking and
-whole-cell cancellation without accepting names.
+In Normal and Insert mode, `<S-CR>` runs the cell under the cursor and
+moves to the first byte of the next cell's first source line. At the final
+cell the cursor stays. `<C-CR>` runs in place. Plain Enter keeps its existing
+meaning. Modified Enter requires a terminal reporting distinct keys through
+the enhanced keyboard protocol; legacy CR cannot distinguish them.
+
+`:FipeRun` runs in place; `:FipeRunNext` runs and advances. `:FipeRunAll`
+runs source cells in order and stops after the first failed or refused cell.
+`:FipeRestart` clears results and the current draft's accepted names.
+Commands use the active draft, including scratch drafts. They are exported
+in [commands.fipe](commands.fipe) for help and completion at the Vim surface.
+The Vim host owns cursor movement; execution uses the public notebook API.
+
+Default `bind` lines live in [Vim's init](../vim/host/init.fipe), applied
+before user init. Edit `$XDG_CONFIG_HOME/reovim/init` (or
+`~/.config/reovim/init`) to override them, for example
+`bind <S-CR> FipeRun`. The same bindings apply to modified Enter in Insert;
+there was no existing Insert binding for either key.
+
+Notebook API v2 replaces Experimental v1. `run_next(byte)` returns a cell
+encoding `Next { run, at }`: the completed `Run` and the next cell's first
+byte, or the original byte at the last cell. `run_all()` returns a cell
+encoding `Cells` with this invocation's summaries, including its first
+failure. Both calls use one source snapshot and the existing draft session.
+Running remains synchronous: no stepped execution API is declared until
+Fipe supports resumable checking and whole-cell cancellation without
+accepting names.
 
 [Client looks contract]: ../../clients/core/api/src/lib.rs
 
@@ -80,4 +102,5 @@ whole-cell cancellation without accepting names.
 
 In the release `1 + 1` probe, `Session::line` checking/lowering costs about
 0.2 ms per expression, scaling linearly; the first 25-line call takes about
-18 ms. Larger cells exceed 16 ms; input-to-frame latency is unmeasured.
+18 ms. Larger cells exceed 16 ms; short-cell keyboard measurements do not
+qualify long-cell latency.

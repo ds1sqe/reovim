@@ -268,7 +268,10 @@ fn drive(
             Some(term::Event::Key(key)) => tui.key(map(key)),
             // A resize is a reason to draw: `draw` reads the terminal
             // again, so the frame the Plugin makes is the new shape's.
-            Some(term::Event::Resize) => Ok(Step::Changed),
+            Some(term::Event::Resize) => {
+                shape = None;
+                Ok(Step::Changed)
+            }
             None if term::stopped() => return Err(Fail::Signal),
             None => tui.tick(),
         };
@@ -400,6 +403,8 @@ const fn map(key: term::Key) -> Key {
     match key {
         term::Key::Char(c) => Key::Char(c),
         term::Key::Enter => Key::Enter,
+        term::Key::ShiftEnter => Key::ShiftEnter,
+        term::Key::CtrlEnter => Key::CtrlEnter,
         term::Key::Tab => Key::Tab,
         term::Key::Backspace => Key::Backspace,
         term::Key::Left => Key::Left,

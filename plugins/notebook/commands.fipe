@@ -1,0 +1,8 @@
+## Run the cell under the cursor, keeping the cursor in place.
+pub FipeRun: Result<(), String>
+## Run the cell under the cursor and move to the next cell.
+pub FipeRunNext: Result<(), String>
+## Run every cell in order, stopping after the first failure.
+pub FipeRunAll: Result<(), String>
+## Clear the current draft's results and restart its Fipe session.
+pub FipeRestart: Result<(), String>
