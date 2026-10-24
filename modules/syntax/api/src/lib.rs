@@ -107,7 +107,9 @@ declare! {
     /// leaves its parent authoritative. Positions stay source-relative.
     /// Included ranges are half-open; at EOF a child ending there wins.
     /// `tokens` combines host and injected captures, retaining overlaps
-    /// and the ordering above. Injection gaps contribute no child tokens.
+    /// and the ordering above. Child captures are clipped to included
+    /// ranges before viewport filtering, as Neovim's highlighter does;
+    /// whole fragments survive viewport intersection, never spanning gaps.
     ///
     /// `objects` projects `textobjects.scm` over the same forest. Within
     /// each match, repeated captures of one name become one enclosing
@@ -116,7 +118,7 @@ declare! {
     /// duplicates from distinct matches remain. An empty range is empty.
     /// Kinds are capture names such as `function.inner`, without `@`.
     /// Missing object queries return `Unsupported`; no matches is empty.
-    /// `language` and `objects` currently return `Unsupported`.
+    /// `objects` currently returns `Unsupported`.
     /// The injection and consumer contract lives in modules/syntax/TREE.md.
     ///
     /// Every answer carries this view's generation, starting at 1 and

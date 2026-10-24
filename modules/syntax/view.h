@@ -1,25 +1,25 @@
 #ifndef SYNTAX_VIEW_H
 #define SYNTAX_VIEW_H
 
-struct query;
+struct grammar;
+struct forest;
 
 struct view {
     rv_rd rd;
     size_t handles;
     rv_rd source_rd;
     rv_handle source;
-    const TSLanguage *language;
+    const struct grammar *language;
     uint8_t *text, *baseline;
     uint32_t len, baseline_len;
     uint64_t generation;
     int stale, dirty, fresh, gone;
-    TSTree *tree;
-    struct query *query;
+    struct forest *forest;
     uint8_t *answer;
     struct view *next;
 };
 
-rv_reply view_new(const rv_calls *, rv_rd, const TSLanguage *,
+rv_reply view_new(const rv_calls *, rv_rd, const struct grammar *,
                   struct view *, struct view **);
 void view_free(struct view *);
 void view_reset_cursor(void);

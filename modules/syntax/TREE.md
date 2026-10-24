@@ -5,10 +5,10 @@ parse tree and any injected child trees; every tree uses the original
 snapshot's UTF-8 byte coordinates. The [view declaration](api/src/lib.rs)
 owns wire types, generation fencing, range semantics and failure bounds.
 
-Status: `language` and `objects` are declared and return `Unsupported`.
-Injections, the draft syntax child, Vim tree requests and automatic pairs
-below are agreed contracts for subsequent implementation, not supported
-behavior. `tokens`, `node` and `edit` retain their current root-tree behavior.
+Status: injections and `language` are implemented over the view forest;
+`node` selects its innermost tree and `tokens` combines its parsed languages.
+`objects` remains `Unsupported`. The draft syntax child, Vim requests and
+pairs below are agreed contracts for subsequent implementation.
 
 ## Injections and reads
 
@@ -23,6 +23,14 @@ Child trees parse included ranges over the original source, without copying
 content into a second Buffer or creating History. Edits update retained trees
 and recompute injection groups; vanished children retire. Install a refreshed
 forest atomically at the view's generation. No partial forest becomes current.
+Injection matches retain their query-root dependency scopes. After an edit,
+re-evaluate the edit range widened to touched or shifted injection scopes;
+retain other matches,
+including separate matches of a combined pattern. Offset directives retain a
+conservative whole-view dependency. Cached records and range fragments are
+bounded to 4096 each per view and share the query work budget. Tokens evaluate
+only trees intersecting the requested viewport.
+
 Missing injected grammars leave the nearest parsed ancestor authoritative;
 a missing injection query contributes no children. Malformed or unsupported
 query syntax returns `Unsupported`; resource exhaustion returns `NoSpace`.
@@ -32,7 +40,8 @@ regex subset before those queries can be enabled, rather than skipping them.
 At most sixteen child nesting levels, 256 child trees and 4096 included ranges
 belong to one view. Root depth is zero; the root is not a child tree. All
 injection evaluation shares the existing 1,000,000-unit query work budget.
-Refuse same-language, same-range recursive injections. These bounds protect
+Skip a child whose language and ranges equal an ancestor, retaining the
+parent and other children. These bounds protect
 resources; they do not establish the 16 ms input-to-frame budget.
 
 `language(at)` returns the deepest parsed included language at that byte.
@@ -43,10 +52,14 @@ the parent language and its nodes. Positions past EOF are `Invalid`.
 
 `tokens(from,to)` combines captures from all parsed languages, keeping host
 captures overlapping child content, and applies the declaration's global
-ordering and result bound. A combined document contributes no tokens in gaps
-between its included ranges. Highlighting remains Client presentation policy.
+ordering and result bound. Intersect each child capture with its included
+ranges before viewport filtering; return whole resulting fragments. This
+matches Neovim's highlighter and contributes no child tokens in gaps. Highlighting remains Client presentation policy.
 Warnings for unavailable children must be bounded; input starts no installer,
-process or network request.
+process or network request. At most 256 distinct unavailable injected grammar
+names are memoized per module lifetime; further unknown names return `NoSpace`.
+An explicit root open can retry a failed parser after installation; a successful
+load makes that grammar available at the next forest construction. Reload clears unavailable names.
 
 ## Text objects as query data
 

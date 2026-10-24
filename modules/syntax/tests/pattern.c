@@ -31,6 +31,11 @@ int main(void) {
     finds("\\v^[A-Z][A-Z0-9_]+$", 0, "UPPER_42", 1);
     finds("^[A-Z][A-Z0-9_]+$", 0, "xUPPER_42", 0);
     finds("^foo$", 0, "foo\n", 0);
+    finds("/\\*!([a-zA-Z]+:)?re2c", 0, "/*!re2c */", 1);
+    finds("/\\*!([a-zA-Z]+:)?re2c", 0, "/* prefix /*!CPP:re2c */", 1);
+    finds("/\\*!([a-zA-Z]+:)?re2c", 0, "/*!cpp2:re2c */", 0);
+    finds("/\\*!([a-zA-Z]+:)?re2c", 0, "/*!:re2c */", 0);
+    assert(!pattern_compile(&p, "(abc)?", 0));
     assert(!pattern_compile(&p, "%b()", 1));
     assert(!pattern_compile(&p, "%f[%w]", 1));
     assert(!pattern_compile(&p, "(x)%1", 1));

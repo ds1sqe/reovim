@@ -75,10 +75,11 @@ the view. Open view handles prevent module unload; unopened views are freed
 on unload. Source failures propagate, including Gone after source retirement.
 
 The [tree consumer contract](TREE.md) declares injected-language and
-text-object reads. They currently return `Unsupported`; injections and the
-Vim/Client consumers described there are not implemented by this declaration.
+text-object reads. `language` and injected trees are implemented; `objects`
+and the Vim/Client consumers described there remain subsequent work.
 
-`node(at)` returns parser kinds and byte ranges, innermost first, including
+`language(at)` selects the deepest included language; `node(at)` returns
+parser kinds and byte ranges in that tree, innermost first, including
 anonymous, ERROR and MISSING nodes under the [view contract](api/src/lib.rs).
 `edit` applies a generation-checked UTF-8 overlay without writing the source
 or creating History. Every query/edit polls source changes: unchanged baseline
@@ -91,7 +92,18 @@ parses fresh. If source events arrive during a snapshot, the view makes at most
 three attempts, then returns `Busy` while retaining the previous state. Watches
 close with handles. Ordinary reads/writes remain `Unsupported`.
 
-`tokens(from,to)` evaluates the installed highlights over that same tree.
+`injections.scm` supplies child languages and included ranges. Forest refresh
+and edits atomically replace the snapshot, retaining unchanged child parses
+and query matches. Changed tree ranges and cached query-root scopes determine
+which matches are refreshed; offsets retain conservative dependencies.
+Missing injected parsers leave the host tree usable, with one warning per
+missing name; missing injection queries mean no children. Unsupported injection
+syntax refuses the forest. Depth, tree, range and shared work limits are in
+[the tree contract](TREE.md); exhaustion preserves the previous snapshot.
+
+`tokens(from,to)` evaluates installed highlights over that same forest.
+Child captures intersect included ranges before viewport filtering, matching
+Neovim's highlighter even when one capture spans disjoint included regions.
 Queries compile once per language, and are released before grammar unload.
 Inheritance follows the leading `inherits` modeline (including optional
 parents); `extends` uses the site's single installed file. Inherited files
@@ -109,7 +121,11 @@ Neovim's all/any semantics. Lua patterns support byte classes, ranges, `.`,
 Balanced/frontier patterns, backreferences and unsupported syntax are refused.
 The Vim subset accepts ASCII literals, positive ASCII classes, anchors and
 `*`, `+`, `?` (optionally prefixed by `\v`); other Vim regex syntax is refused.
-No pinned milestone highlight file currently uses `match?`.
+No pinned milestone highlight file currently uses `match?`. Injections also
+support exactly the pinned C/Rust re2c pattern `/\\*!([a-zA-Z]+:)?re2c`.
+Other grouped Vim expressions are refused. HTML's inherited MIME-language
+`gsub!` supports only `(.+)/(.+)` -> `%2` on `injection.language`; other
+transformations are refused.
 `set! priority` supplies capture priority (default 100), using a `u32` wire
 field restricted to 0..=65535. Invalid priorities refuse the language's
 highlights at load. Match priority overrides capture priority; repeated settings
@@ -161,7 +177,8 @@ parents, offsets, overflow, work limits and ordering ties have separate tests.
 The Client chooses a parser by filename extension using Neovim v0.12.6's
 literal extension data, restricted to pinned languages, plus Fipe and explicit
 extension-only choices for content-sensitive entries (including `.h` as C).
-No parser injections or content/shebang detection are implied.
+Content/shebang detection is not implied; injected languages come from the
+server view's installed queries.
 The TUI queries `/self/dev/buffers/N/tokens` for visible source rows.
 Eight viewport ranges are retained by the Client cache and invalidated together
 on edits and relevant polled events. View generations are checked by that cache;
@@ -179,8 +196,10 @@ closes, giving one missing-parser warning per draft rather than per frame.
 `cat /module/syntax/perf` reads the hosted module's fresh_parse,
 incremental_parse and query counters. Each exposes attempts, failures, timed,
 total_ns, last_ns, max_ns, view and generation. Parsing includes parser setup
-and destruction; querying includes predicates, sorting and encoding, but
-excludes the preceding refresh. View/generation describe state at observation,
+and destruction. Query observations include each injection evaluation
+(predicates and range grouping) and each token answer (all tree captures,
+sorting and encoding). Token timing excludes its preceding refresh; injection
+queries during refresh have their own observations. View/generation describe state at observation,
 so initial parsing precedes assignment of its view rd and first generation.
 
 `cat /self/dev/present` reads the Client's frame, handoff and input counters

@@ -26,6 +26,14 @@ fn values(bytes: &[u8]) -> BTreeMap<String, u64> {
         .collect()
 }
 
+pub fn snapshot(rig: &Rig) -> BTreeMap<String, u64> {
+    let rd = rig.resolve("/module/syntax/perf").unwrap();
+    let h = rig.open(rd, Rights::READ);
+    let result = values(&read(rig, h, 0, 4096));
+    rig.close(h);
+    result
+}
+
 pub fn reset(rig: &Rig) {
     let rd = rig.resolve("/module/syntax/perf").unwrap();
     let handles =

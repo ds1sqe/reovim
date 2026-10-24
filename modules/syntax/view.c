@@ -7,6 +7,8 @@
 #include "view.h"
 #include "query.h"
 #include "perf.h"
+#include "grammar.h"
+#include "forest.h"
 
 enum { EDIT_BYTES = 65536, NODE_DEPTH = 256, KIND_BYTES = 128 };
 
@@ -238,40 +240,15 @@ static int equal(const uint8_t *a, uint32_t alen,
     return alen == blen && (!alen || memcmp(a, b, alen) == 0);
 }
 
-static TSTree *parse_tree(struct view *v, const uint8_t *text, uint32_t len,
-                     const TSTree *old) {
-    TSParser *parser = ts_parser_new();
-    TSTree *tree;
-    if (!parser)
-        return NULL;
-    if (!ts_parser_set_language(parser, v->language)) {
-        ts_parser_delete(parser);
-        return NULL;
-    }
-    tree = ts_parser_parse_string(parser, old,
-                                 text ? (const char *)text : "", len);
-    ts_parser_delete(parser);
-    return tree;
-}
-
-static TSTree *parse(struct view *v, const uint8_t *text, uint32_t len,
-                     const TSTree *old) {
-    enum perf_stage stage = old ? PERF_INCREMENTAL : PERF_FRESH;
-    uint64_t start = perf_begin(stage);
-    TSTree *tree = parse_tree(v, text, len, old);
-    perf_end(stage, start, v, tree == NULL);
-    return tree;
-}
-
 void view_free(struct view *v) {
-    ts_tree_delete(v->tree);
+    forest_free(v->forest);
     free(v->text);
     free(v->baseline);
     free(v->answer);
     free(v);
 }
 
-rv_reply view_new(const rv_calls *k, rv_rd source, const TSLanguage *language,
+rv_reply view_new(const rv_calls *k, rv_rd source, const struct grammar *language,
                   struct view *views, struct view **out) {
     struct view *v = calloc(1, sizeof *v);
     rv_reply result;
@@ -290,9 +267,7 @@ rv_reply view_new(const rv_calls *k, rv_rd source, const TSLanguage *language,
     if (result.status == RV_OK)
         result = consistent(v, k, v, &v->text, &v->len);
     if (result.status == RV_OK) {
-        v->tree = parse(v, v->text, v->len, NULL);
-        if (!v->tree)
-            result.status = RV_NOSPACE;
+        result = forest_build(v, k, NULL, NULL, &v->forest);
     }
     source_close(k, v->source);
     v->source = 0;
@@ -320,41 +295,32 @@ static TSPoint point(const uint8_t *text, uint32_t at) {
     return p;
 }
 
-static TSTree *replacement(struct view *v, const uint8_t *text, uint32_t len,
-                           uint32_t at, uint32_t old_end, uint32_t new_end) {
-    TSTree *old = NULL, *tree;
-    if (!v->fresh) {
-        TSInputEdit edit = {at, old_end, new_end, point(v->text, at),
-                           point(v->text, old_end), point(text, new_end)};
-        old = ts_tree_copy(v->tree);
-        if (!old)
-            return NULL;
-        ts_tree_edit(old, &edit);
-    }
-    tree = parse(v, text, len, old);
-    ts_tree_delete(old);
-    return tree;
-}
-
-static rv_reply install(struct view *v, uint8_t *text, uint32_t len,
-                        uint32_t at, uint32_t old_end, uint32_t new_end) {
-    TSTree *tree;
+static rv_reply install(struct view *v, const rv_calls *k,
+                        uint8_t *text, uint32_t len, uint32_t at,
+                        uint32_t old_end, uint32_t new_end) {
+    struct forest *forest = NULL;
+    struct view next = *v;
+    TSInputEdit edit = {at, old_end, new_end, point(v->text, at),
+                       point(v->text, old_end), point(text, new_end)};
+    rv_reply result;
     if (v->generation == UINT64_MAX)
         return (rv_reply){RV_NOSPACE, 0};
-    tree = replacement(v, text, len, at, old_end, new_end);
-    if (!tree)
-        return (rv_reply){RV_NOSPACE, 0};
-    ts_tree_delete(v->tree);
+    next.text = text; next.len = len;
+    result = forest_build(&next, k, v->fresh ? NULL : v->forest,
+                           &edit, &forest);
+    if (result.status != RV_OK) return result;
+    forest_free(v->forest);
     free(v->text);
-    v->tree = tree;
+    v->forest = forest;
     v->text = text;
     v->len = len;
     v->fresh = 0;
     ++v->generation;
-    return (rv_reply){RV_OK, 0};
+    return result;
 }
 
-static rv_reply adopt(struct view *v, uint8_t *text, uint32_t len) {
+static rv_reply adopt(struct view *v, const rv_calls *k,
+                       uint8_t *text, uint32_t len) {
     uint32_t prefix = 0, suffix = 0;
     while (prefix < len && prefix < v->len && text[prefix] == v->text[prefix])
         ++prefix;
@@ -365,7 +331,7 @@ static rv_reply adopt(struct view *v, uint8_t *text, uint32_t len) {
         ++suffix;
     while (suffix && (text[len - suffix] & 0xc0) == 0x80)
         --suffix;
-    return install(v, text, len, prefix, v->len - suffix, len - suffix);
+    return install(v, k, text, len, prefix, v->len - suffix, len - suffix);
 }
 
 static rv_reply refresh(struct view *v, struct view *views, const rv_calls *k) {
@@ -385,14 +351,15 @@ static rv_reply refresh(struct view *v, struct view *views, const rv_calls *k) {
         return result;
     if (v->fresh && (equal(text, len, v->text, v->len) ||
         (v->baseline && equal(text, len, v->baseline, v->baseline_len)))) {
-        TSTree *tree = parse(v, v->text, v->len, NULL);
-        if (!tree) {
+        struct forest *forest = NULL;
+        result = forest_build(v, k, NULL, NULL, &forest);
+        if (result.status != RV_OK) {
             free(text);
             v->dirty = 1;
-            return (rv_reply){RV_NOSPACE, 0};
+            return result;
         }
-        ts_tree_delete(v->tree);
-        v->tree = tree;
+        forest_free(v->forest);
+        v->forest = forest;
         v->fresh = 0;
     }
     if (equal(text, len, v->text, v->len)) {
@@ -403,7 +370,7 @@ static rv_reply refresh(struct view *v, struct view *views, const rv_calls *k) {
         v->stale = 1;
         result.status = RV_STALE;
     } else if (!v->baseline) {
-        result = adopt(v, text, len);
+        result = adopt(v, k, text, len);
         if (result.status == RV_OK)
             return result;
     }
@@ -418,7 +385,8 @@ static int boundary(struct view *v, uint64_t at) {
            (at == v->len || (v->text[at] & 0xc0) != 0x80);
 }
 
-static rv_reply edit(struct view *v, rv_bytes in, rv_bytes *out) {
+static rv_reply edit(struct view *v, const rv_calls *k,
+                      rv_bytes in, rv_bytes *out) {
     uint64_t base, at, len, next_len;
     uint32_t count;
     uint8_t *text, *baseline = NULL;
@@ -455,7 +423,7 @@ static rv_reply edit(struct view *v, rv_bytes in, rv_bytes *out) {
     if (v->len - at - len)
         memcpy(text + at + count, v->text + at + len,
                (size_t)(v->len - at - len));
-    result = install(v, text, (uint32_t)next_len, (uint32_t)at,
+    result = install(v, k, text, (uint32_t)next_len, (uint32_t)at,
                      (uint32_t)(at + len), (uint32_t)at + count);
     if (result.status != RV_OK) {
         free(baseline);
@@ -489,7 +457,7 @@ static rv_reply nodes(struct view *v, uint64_t at, rv_bytes *out) {
     size_t used = 12;
     if (at > v->len)
         return (rv_reply){RV_INVALID, 0};
-    cursor = ts_tree_cursor_new(ts_tree_root_node(v->tree));
+    cursor = ts_tree_cursor_new(ts_tree_root_node(forest_at(v, (uint32_t)at)->tree));
     for (;;) {
         TSNode n = ts_tree_cursor_current_node(&cursor);
         int candidate = ts_node_start_byte(n) <= at &&
@@ -550,7 +518,7 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
         return result;
     if (method == 0)
         return in.len == 16
-            ? query_tokens(v->query, v, get64(in.ptr), get64(in.ptr + 8), out)
+            ? query_tokens(v, get64(in.ptr), get64(in.ptr + 8), out)
             : (rv_reply){RV_INVALID, 0};
     if (!v->answer) {
         v->answer = malloc(12 + NODE_DEPTH * (20 + KIND_BYTES));
@@ -560,5 +528,19 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
     if (method == 1)
         return in.len == 8 ? nodes(v, get64(in.ptr), out)
                            : (rv_reply){RV_INVALID, 0};
-    return edit(v, in, out);
+    if (method == 3) {
+        uint64_t at;
+        const char *name;
+        size_t len;
+        if (in.len != 8 || (at = get64(in.ptr)) > v->len)
+            return (rv_reply){RV_INVALID, 0};
+        name = forest_at(v, (uint32_t)at)->grammar->name;
+        len = strlen(name);
+        put64(v->answer, v->generation);
+        put32(v->answer + 8, (uint32_t)len);
+        memcpy(v->answer + 12, name, len);
+        *out = (rv_bytes){v->answer, 12 + len};
+        return (rv_reply){RV_OK, 0};
+    }
+    return edit(v, k, in, out);
 }

@@ -40,6 +40,16 @@ impl Driver for Count {
         self.inner.call(ctx, h, api, method, input)
     }
 
+    fn read(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        self.inner.read(ctx, h, at, len)
+    }
+
     fn watch(&self, ctx: &dyn Calls, rd: Rd, on: bool) -> Reply<()> {
         self.inner.watch(ctx, rd, on)
     }
@@ -196,7 +206,7 @@ fn missing_parser_and_module() {
 fn install() -> PathBuf {
     let dir = root().join("target/syntax-paint");
     let status = Command::new(root().join("scripts/syntax-install.sh"))
-        .args(["rust", "fipe"])
+        .args(["rust", "fipe", "markdown", "markdown_inline", "html"])
         .env("REOVIM_SYNTAX_MODULE", dir.join("syntax.rvm"))
         .env("REOVIM_SYNTAX_PARSER_DIR", dir.join("site/parser"))
         .env("REOVIM_SYNTAX_CACHE_DIR", root().join("target/syntax/sources"))
@@ -228,8 +238,30 @@ fn native_tui_colours_live_drafts_and_revisits_viewports() {
     }
     rust_and_live_insert();
     fipe_screen();
+    injected_fences();
     viewport_cache();
     missing_parser_and_module();
+}
+
+fn injected_fences() {
+    let rig = Rig::new("syntax-fences-screen");
+    rig.file(
+        "note.md",
+        b"# Fences\n\n```rust\nf\n```\n\n```html\n<p>hello</p>\n```\n",
+    );
+    native(&rig);
+    let (_, mut tui) = editor(&rig, "note.md");
+    let original = frame(&mut tui);
+    colour(&original, 7, "p", "tag");
+    typed(&mut tui, "3jA");
+    typed(&mut tui, "n");
+    let live = frame(&mut tui);
+    assert_eq!(live.lines[3], "fn");
+    colour(&live, 3, "fn", "keyword");
+    typed(&mut tui, "<Esc>u");
+    let undone = frame(&mut tui);
+    assert_eq!(undone.lines[3], "f");
+    colour(&undone, 7, "p", "tag");
 }
 
 fn sample(tui: &mut Tui, key: &str, highlighted: bool) -> u128 {
@@ -294,4 +326,99 @@ fn native_insert_frame_budget() {
         samples[199], samples[379], samples[395], samples[399]
     );
     assert!(samples[399] < 16_000_000, "16 ms input-to-frame hard limit");
+}
+
+#[test]
+#[ignore = "release-only 40 KB injected-fence input-to-frame measurement"]
+fn native_injected_frame_budget() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess("native_injected_frame_budget", &install());
+        return;
+    }
+    injected_budget(true);
+}
+
+#[test]
+#[ignore = "release-only 40 KB large-fence frame timing"]
+fn native_large_injected_frame_budget() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess("native_large_injected_frame_budget", &install());
+        return;
+    }
+    injected_budget(false);
+}
+
+fn injected_budget(split: bool) {
+    let rig = Rig::new("syntax-injected-frame-budget");
+    let mut fixture = String::from("```rust\nf\n");
+    if split {
+        fixture.push_str("```\n\n```rust\n");
+    }
+    let corpus =
+        include_str!("../../../../kernel/abi/tests/syntax/corpus/rust.rs");
+    while fixture.len() + corpus.len() + 4 < 40 * 1024 {
+        fixture.push_str(corpus);
+    }
+    fixture.push_str("```\n");
+    fixture.extend(std::iter::repeat_n(' ', 40 * 1024 - fixture.len()));
+    println!(
+        "injected workload bytes={} split={split} append/backspace",
+        fixture.len()
+    );
+    rig.file("note.md", fixture.as_bytes());
+    native(&rig);
+    let (host, mut tui) = editor(&rig, "note.md");
+    frame(&mut tui);
+    typed(&mut tui, "jA");
+    for _ in 0..10 {
+        injected_sample(&mut tui, "n", true);
+        injected_sample(&mut tui, "<BS>", false);
+    }
+    let mut probes = Vec::new();
+    for _ in 0..1000 {
+        let start = Instant::now();
+        probes.push(start.elapsed().as_nanos());
+    }
+    probes.sort_unstable();
+    println!(
+        "injected clock probe ns p50={} p99={} max={}",
+        probes[499], probes[989], probes[999]
+    );
+    let mut samples = Vec::new();
+    for i in 0..200 {
+        for (key, coloured) in [("n", true), ("<BS>", false)] {
+            let elapsed = injected_sample(&mut tui, key, coloured);
+            println!("injected_sample,{i},{key},{elapsed}");
+            samples.push(elapsed);
+        }
+    }
+    samples.sort_unstable();
+    println!(
+        "injected nanoseconds p50={} p95={} p99={} max={}",
+        samples[199], samples[379], samples[395], samples[399]
+    );
+    let own = host.own();
+    let rd = cell::resolve(&own, ROOT, "/module/syntax/perf").unwrap();
+    let h = own.open(rd, Rights::READ).unwrap();
+    let counters = String::from_utf8(ops::whole(&own, h).unwrap()).unwrap();
+    ops::close(&own, h).unwrap();
+    println!("injected module counters\n{counters}");
+    assert!(samples[399] < 16_000_000, "16 ms input-to-frame hard limit");
+}
+
+fn injected_sample(tui: &mut Tui, key: &str, highlighted: bool) -> u128 {
+    let start = Instant::now();
+    typed(tui, key);
+    let screen = frame(tui);
+    let elapsed = start.elapsed().as_nanos();
+    assert_eq!(screen.lines[1], if highlighted { "fn" } else { "f" });
+    assert_eq!(
+        style(&screen, 1, 0),
+        if highlighted {
+            sgr::capture("keyword")
+        } else {
+            sgr::capture("markup.raw.block")
+        }
+    );
+    elapsed
 }

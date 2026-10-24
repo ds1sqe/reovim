@@ -18,6 +18,8 @@ use reovim_module_text::open;
 use reovim_sdk::{decode, encode};
 use reovim_syntax_api::{syntax, view};
 
+#[path = "syntax/injections.rs"]
+mod injections;
 #[path = "syntax/perf.rs"]
 mod perf;
 #[path = "syntax/tokens.rs"]
@@ -95,7 +97,7 @@ fn empty_buffer(rig: &Rig) -> Rd {
     rd
 }
 
-fn check_view(rig: &Rig, rd: Rd, highlights: bool) {
+fn check_view(rig: &Rig, rd: Rd, language: &str) {
     let Out::Info(info) = rig.submit(Op::Info { rd }).unwrap() else {
         panic!("view metadata")
     };
@@ -107,17 +109,21 @@ fn check_view(rig: &Rig, rd: Rd, highlights: bool) {
     let range = view::Range { from: 0, to: 0 };
     let edit = view::Edit { base: 1, at: 0, len: 0, text: String::new() };
     let result = rig.call(h, hash, 0, encode(&range));
-    if highlights {
+    if language == "fixture9" {
+        assert_eq!(result, Err(Error::Unsupported));
+    } else {
         let empty: view::Tokens = decode(&result.unwrap()).unwrap();
         assert_eq!(empty.generation, 1);
         assert_eq!(empty.items, [] as [view::Capture; 0]);
-    } else {
-        assert_eq!(result, Err(Error::Unsupported));
     }
     let nodes: view::Nodes =
         decode(&rig.call(h, hash, 1, encode(&0u64)).unwrap()).unwrap();
     assert_eq!(nodes.generation, 1);
-    assert_eq!(rig.call(h, hash, 3, encode(&0u64)), Err(Error::Unsupported));
+    let actual: view::Language =
+        decode(&rig.call(h, hash, 3, encode(&0u64)).unwrap()).unwrap();
+    assert_eq!(actual.generation, 1);
+    assert_eq!(actual.name, language);
+    assert_eq!(rig.call(h, hash, 3, encode(&1u64)), Err(Error::Invalid));
     assert_eq!(rig.call(h, hash, 4, encode(&range)), Err(Error::Unsupported));
     assert_eq!(rig.call(h, hash, 2, encode(&edit)), Ok(encode(&1u64)));
     assert_eq!(
@@ -181,12 +187,13 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
         assert_ne!(Some(rd), previous, "each open is independent");
         previous = Some(rd);
         rig.close(h);
-        check_view(rig, rd, language != "fixture9");
+        check_view(rig, rd, language);
     }
     if selected.as_deref().is_none_or(|name| name == "rust") {
         views::journeys(rig, endpoint, source);
         tokens::journeys(rig, endpoint, source, selected.is_none());
         perf::journey(rig, endpoint, source);
+        injections::journeys(rig, endpoint, source, selected.is_none());
     }
     let h = rig.open(endpoint, Rights::WRITE);
     invalid_names(rig, h, source);
@@ -393,37 +400,60 @@ fn installation(dir: &Path, parser_dir: &Path) {
     );
 }
 
+const FIXTURE_NAMES: &[&str] = &[
+    "fixture9",
+    "query_unknown",
+    "query_inherited",
+    "query_offset",
+    "query_bad_directive",
+    "query_bad_pattern",
+    "query_bad_vim",
+    "query_nul",
+    "query_cycle",
+    "query_duplicate",
+    "query_limit",
+    "query_work",
+    "query_contains_budget",
+    "query_many",
+    "query_priority",
+    "query_priority_bad",
+    "query_priority_negative",
+    "query_priority_overflow",
+    "query_priority_missing",
+    "query_predicates",
+    "inject_self",
+    "inject_bad",
+    "inject_bad_gsub",
+    "inject_trees",
+    "inject_ranges",
+    "inject_depth",
+    "inject_work",
+    "inject_late",
+    "inject_siblings",
+    "late",
+];
+
 fn fixture(parser_dir: &Path, dir: &Path) {
     let source = dir.join("fixture.c");
-    let names = [
-        "fixture9",
-        "query_unknown",
-        "query_inherited",
-        "query_offset",
-        "query_bad_directive",
-        "query_bad_pattern",
-        "query_bad_vim",
-        "query_nul",
-        "query_cycle",
-        "query_duplicate",
-        "query_limit",
-        "query_work",
-        "query_contains_budget",
-        "query_many",
-        "query_priority",
-        "query_priority_bad",
-        "query_priority_negative",
-        "query_priority_overflow",
-        "query_priority_missing",
-        "query_predicates",
-    ];
+    let names = FIXTURE_NAMES;
     let mut code = String::from(concat!(
         "typedef struct TSLanguage TSLanguage;\n",
         "extern const TSLanguage *tree_sitter_rust(void);\n",
         "extern const TSLanguage *tree_sitter_json(void);\n",
     ));
-    for name in names {
-        let parser = if name == "query_many" { "json" } else { "rust" };
+    for name in names.iter().copied() {
+        let parser = if matches!(
+            name,
+            "query_many"
+                | "inject_trees"
+                | "inject_ranges"
+                | "inject_depth"
+                | "inject_siblings"
+        ) {
+            "json"
+        } else {
+            "rust"
+        };
         write!(
             code,
             "const TSLanguage *tree_sitter_{name}(void) {{\n\
@@ -444,6 +474,9 @@ fn fixture(parser_dir: &Path, dir: &Path) {
         .unwrap();
     assert!(status.success(), "new language key backed by a Rust fixture");
     for name in &names[1..] {
+        if *name == "late" {
+            continue;
+        }
         std::fs::copy(
             parser_dir.join("fixture9.so"),
             parser_dir.join(format!("{name}.so")),
@@ -470,6 +503,7 @@ fn fixture(parser_dir: &Path, dir: &Path) {
     .unwrap();
     priority_fixtures(parser_dir);
     query_fixtures(parser_dir);
+    injections::fixtures(parser_dir);
 }
 
 fn priority_fixtures(parser_dir: &Path) {

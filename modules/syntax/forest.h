@@ -1,0 +1,35 @@
+#ifndef SYNTAX_FOREST_H
+#define SYNTAX_FOREST_H
+
+/* One atomic parse snapshot. Child ranges use original source coordinates. */
+struct view;
+enum { FOREST_DEPTH = 16, FOREST_TREES = 256, FOREST_RANGES = 4096,
+       QUERY_WORK = 1000000 };
+struct parsed {
+    const struct grammar *grammar;
+    TSTree *tree;
+    struct injection *injections;
+    TSRange *ranges;
+    uint32_t count;
+    unsigned depth, parent;
+};
+struct forest {
+    struct parsed trees[FOREST_TREES + 1];
+    unsigned count, ranges, records, cached_ranges;
+};
+struct injection {
+    char language[65];
+    uint16_t pattern;
+    uint32_t from, to;
+    int dirty;
+    int combined;
+    TSRange *ranges;
+    uint32_t count;
+    struct injection *next;
+};
+rv_reply forest_build(struct view *, const rv_calls *, const struct forest *,
+                      const TSInputEdit *, struct forest **);
+void forest_free(struct forest *);
+const struct parsed *forest_at(const struct view *, uint32_t);
+
+#endif

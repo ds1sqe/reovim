@@ -23,10 +23,25 @@ local function main()
     f:write(text)
     f:close()
   end
+  local fixtures = {}
   for lang, suffix in pairs(languages) do
+    fixtures[#fixtures + 1] = { lang, lang, suffix }
+  end
+  fixtures[#fixtures + 1] = { 'injections', 'markdown', 'md' }
+  fixtures[#fixtures + 1] = { 'combined', 'json', 'json', 'combined.scm' }
+  fixtures[#fixtures + 1] = {
+    'combined_siblings', 'json', 'json', 'combined-siblings.scm', 'combined.json',
+  }
+  for _, fixture in ipairs(fixtures) do
+    local stem, lang, suffix = unpack(fixture)
     ts.language.add(lang, { path = site .. '/parser/' .. lang .. '.so' })
-    local text = read(dir .. lang .. '.' .. suffix)
-    local tree = ts.get_string_parser(text, lang):parse()[1]
+    if fixture[4] then
+      ts.query.set(lang, 'injections', read(dir .. fixture[4]))
+      ts.query.set(lang, 'highlights', '(number) @number')
+    end
+    local text = read(dir .. (fixture[5] or stem .. '.' .. suffix))
+    local parser = ts.get_string_parser(text, lang)
+    parser:parse(true)
     local query = assert(ts.query.get(lang, 'highlights'))
     local predicates = {}
     for _, pattern in pairs(query.info.patterns) do
@@ -37,21 +52,31 @@ local function main()
     local names = vim.tbl_keys(predicates)
     table.sort(names)
     local listed = #names > 0 and table.concat(names, ',') or '(none)'
-    inventory[#inventory + 1] = lang .. '\t' .. listed
+    if stem == lang then
+      inventory[#inventory + 1] = lang .. '\t' .. listed
+    end
     local captures = {}
-    for id, node, metadata in query:iter_captures(tree:root(), text) do
-      local name = query.captures[id]
+    parser:for_each_tree(function(tree, owner)
+    local highlights = assert(ts.query.get(owner:lang(), 'highlights'))
+    for id, node, metadata in highlights:iter_captures(tree:root(), text) do
+      local name = highlights.captures[id]
       if name:sub(1, 1) ~= '_' then
         local r = ts.get_range(node, text, metadata[id])
-        if r[3] < #text and r[6] > 0 then
-          captures[#captures + 1] = {
-            at = r[3], len = r[6] - r[3], kind = name,
-            priority = tonumber(metadata.priority
-              or metadata[id] and metadata[id].priority) or 100,
-          }
+        -- Neovim's highlighter clips captures to the tree's included regions.
+        for _, region in ipairs(tree:included_ranges(true)) do
+          local first = math.max(r[3], region[3])
+          local last = math.min(r[6], region[6])
+          if first < last and first < #text and last > 0 then
+            captures[#captures + 1] = {
+              at = first, len = last - first, kind = name,
+              priority = tonumber(metadata.priority
+                or metadata[id] and metadata[id].priority) or 100,
+            }
+          end
         end
       end
     end
+    end)
     table.sort(captures, function(a, b)
       if a.at ~= b.at then return a.at < b.at end
       if a.len ~= b.len then return a.len > b.len end
@@ -62,8 +87,12 @@ local function main()
       lines[#lines + 1] = ('%d\t%d\t%s\t%d\n'):format(
         c.at, c.len, c.kind, c.priority)
     end
-    write(dir .. lang .. '.tsv', table.concat(lines))
-    print(lang .. ': ' .. #captures .. ' captures')
+    write(dir .. stem .. '.tsv', table.concat(lines))
+    print(stem .. ': ' .. #captures .. ' captures')
+    if fixture[4] then
+      ts.query.set(lang, 'injections', read(site .. '/queries/' .. lang .. '/injections.scm'))
+      ts.query.set(lang, 'highlights', read(site .. '/queries/' .. lang .. '/highlights.scm'))
+    end
   end
   table.sort(inventory)
   write(dir .. 'predicates.tsv', table.concat(inventory, '\n') .. '\n')

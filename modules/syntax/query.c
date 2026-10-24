@@ -11,11 +11,13 @@
 #include "query.h"
 #include "pattern.h"
 #include "perf.h"
+#include "forest.h"
+#include "grammar.h"
 
 enum { QUERY_BYTES = 1048576, QUERY_FILES = 32, CAPTURES = 4096,
        NODE_DEPTH = 256, KIND_BYTES = 128, MATCH_LIMIT = 256, WORK = 1000000 };
 enum operation { EQ, ANY_OF, CONTAINS, LUA_MATCH, VIM_MATCH, PARENT, ANCESTOR,
-                 SET, PRIORITY, OFFSET };
+                 SET, PRIORITY, OFFSET, MIME };
 struct predicate {
     enum operation op;
     int negate;
@@ -31,7 +33,7 @@ struct query {
     TSQuery *data;
     struct predicate **patterns;
     uint64_t before, after;
-    int full_range;
+    int full_range, injection, missing;
     struct query *next;
 };
 struct files {
@@ -59,7 +61,8 @@ static int key(const char *s) {
 }
 
 static int read_queries(struct files *f, const char *dir, const char *name,
-                        unsigned depth, const char **error) {
+                        unsigned depth, const char *kind, int *missing,
+                        const char **error) {
     char path[8192], *text, *line;
     FILE *file;
     long size;
@@ -75,12 +78,14 @@ static int read_queries(struct files *f, const char *dir, const char *name,
         }
     strcpy(f->names[depth], name);
     ++f->count;
-    snprintf(path, sizeof path, "%s/../queries/%s/highlights.scm", dir, name);
+    snprintf(path, sizeof path, "%s/../queries/%s/%s.scm", dir, name, kind);
     file = fopen(path, "rb");
     if (!file) {
-        if (depth && errno == ENOENT)
+        if (errno == ENOENT && (depth || !strcmp(kind, "injections"))) {
+            if (!depth) *missing = 1;
             return 1;
-        *error = "missing or unreadable highlights.scm";
+        }
+        *error = "missing or unreadable query";
         return 0;
     }
     if (fseek(file, 0, SEEK_END) || (size = ftell(file)) < 0 ||
@@ -123,7 +128,7 @@ static int read_queries(struct files *f, const char *dir, const char *name,
                     parent[plen - 1] = 0; ++parent;
                 }
                 if (!strcmp(parent, name)) continue;
-                if (!read_queries(f, dir, parent, depth + 1, error)) {
+                if (!read_queries(f, dir, parent, depth + 1, kind, missing, error)) {
                     free(text); return 0;
                 }
             }
@@ -173,14 +178,40 @@ static int validate(struct query *q, struct predicate *p, const char **error) {
     else if (!strcmp(base, "has-ancestor?")) p->op = ANCESTOR;
     else if (!strcmp(name, "set!")) p->op = SET;
     else if (!strcmp(name, "offset!")) p->op = OFFSET;
+    else if (q->injection && !strcmp(name, "gsub!")) p->op = MIME;
     else { *error = name; return 0; }
     *error = "invalid predicate/directive arguments";
+    if (p->op == MIME) {
+        uint32_t len;
+        const char *capture;
+        if (!q->injection || p->count != 4 ||
+            p->args[1].type != TSQueryPredicateStepTypeCapture ||
+            p->args[2].type != TSQueryPredicateStepTypeString ||
+            p->args[3].type != TSQueryPredicateStepTypeString) return 0;
+        capture = ts_query_capture_name_for_id(q->data,
+                                               p->args[1].value_id, &len);
+        return !strcmp(capture, "injection.language") &&
+            !strcmp(string(q, p->args[2]), "(.+)/(.+)") &&
+            !strcmp(string(q, p->args[3]), "%2");
+    }
     if (p->op == SET) {
         unsigned at = p->count > 1 &&
             p->args[1].type == TSQueryPredicateStepTypeCapture ? 2 : 1;
         int value;
         if (p->count < at + 1 || p->count > at + 2 ||
             p->args[at].type != TSQueryPredicateStepTypeString) return 0;
+        if (q->injection) {
+            const char *key = string(q, p->args[at]);
+            if (at != 1) return 0;
+            if (!strcmp(key, "injection.language"))
+                return p->count == 3 &&
+                    p->args[2].type == TSQueryPredicateStepTypeString &&
+                    strlen(string(q, p->args[2])) <= 64;
+            return p->count == 2 &&
+                (!strcmp(key, "injection.self") ||
+                 !strcmp(key, "injection.combined") ||
+                 !strcmp(key, "injection.include-children"));
+        }
         /* shortcut: conceal/URL is omitted, add with Markdown contracts. */
         if (strcmp(string(q, p->args[at]), "priority")) return 1;
         *error = "invalid capture priority";
@@ -235,7 +266,7 @@ static int compile(struct query *q, const TSLanguage *language,
     uint32_t at, i;
     TSQueryError kind;
     q->data = ts_query_new(language, f->text, (uint32_t)f->len, &at, &kind);
-    *error = "tree-sitter rejected highlights.scm";
+    *error = "tree-sitter rejected query";
     if (!q->data) return 0;
     *error = "embedded NUL in query string";
     for (i = 0; i < ts_query_string_count(q->data); ++i) {
@@ -268,26 +299,40 @@ static int compile(struct query *q, const TSLanguage *language,
     return 1;
 }
 
-struct query *query_load(const rv_calls *k, const char *dir, const char *name,
-                         const TSLanguage *language) {
+static struct query *load(const rv_calls *k, const char *dir, const char *name,
+                          const TSLanguage *language, int injection) {
     struct query *q;
     struct files f = {0};
     const char *error = "query allocation failed";
     for (q = queries; q; q = q->next)
-        if (!strcmp(q->name, name)) return q;
+        if (!strcmp(q->name, name) && q->injection == injection) return q;
     q = calloc(1, sizeof *q);
     if (!q) return NULL;
     strcpy(q->name, name);
+    q->injection = injection;
     q->next = queries; queries = q;
     f.text = malloc(QUERY_BYTES);
-    if (!f.text || !read_queries(&f, dir, name, 0, &error) ||
+    if (!f.text || !read_queries(&f, dir, name, 0,
+            injection ? "injections" : "highlights", &q->missing, &error) ||
         !compile(q, language, &f, &error)) {
         /* Error can point into the query's string table. Log before freeing. */
-        syntax_query_warning(k, name, error);
+        syntax_query_warning(k, name, injection ? "injections" : "highlights",
+                              error);
         clear(q);
     }
     free(f.text);
     return q;
+}
+
+struct query *query_load(const rv_calls *k, const char *dir, const char *name,
+                         const TSLanguage *language) {
+    return load(k, dir, name, language, 0);
+}
+
+struct query *query_injection_load(const rv_calls *k, const char *dir,
+                                   const char *name,
+                                   const TSLanguage *language) {
+    return load(k, dir, name, language, 1);
 }
 
 void query_stop(void) {
@@ -376,7 +421,8 @@ static int accepted(struct query *q, struct view *v, const TSQueryMatch *m,
         int seen = 0, yes = 1;
         int any = p->op == ANY_OF || p->op == PARENT || p->op == ANCESTOR;
         if (!spend(budget, 1)) return 0;
-        if (p->op == SET || p->op == PRIORITY || p->op == OFFSET) continue;
+        if (p->op == SET || p->op == PRIORITY || p->op == OFFSET ||
+            p->op == MIME) continue;
         for (i = 0; i < m->capture_count; ++i) {
             int result;
             if (!spend(budget, 1)) return 0;
@@ -455,55 +501,86 @@ static bool progress(TSQueryCursorState *state) {
     return !spend(budget, 1000);
 }
 
-static rv_reply tokens(struct query *q, struct view *v, uint64_t from,
-                       uint64_t to, rv_bytes *out) {
+static rv_reply collect(struct query *q, struct view *v,
+                         const struct parsed *tree, uint64_t from, uint64_t to,
+                         struct capture *captures, uint32_t *count,
+                         unsigned *budget) {
     TSQueryCursor *cursor;
     TSQueryMatch match;
-    struct capture *captures;
-    uint32_t count = 0, i;
-    unsigned budget = WORK;
-    TSQueryCursorOptions options = {&budget, progress};
-    size_t used = 12;
+    uint32_t i;
+    TSQueryCursorOptions options = {budget, progress};
     rv_reply result = {RV_OK, 0};
-    if (from > to || to > v->len) return (rv_reply){RV_INVALID, 0};
     if (!q || !q->data) return (rv_reply){RV_UNSUPPORTED, 0};
-    captures = malloc(CAPTURES * sizeof *captures);
     cursor = ts_query_cursor_new();
-    if (!captures || !cursor) {
-        free(captures);
-        if (cursor) ts_query_cursor_delete(cursor);
-        return (rv_reply){RV_NOSPACE, 0};
-    }
+    if (!cursor) return (rv_reply){RV_NOSPACE, 0};
     ts_query_cursor_set_match_limit(cursor, MATCH_LIMIT);
-    /* Full captures survive range filtering; offsets can move captures. */
     ts_query_cursor_set_byte_range(cursor,
         q->full_range || from < q->before ? 0 : (uint32_t)(from - q->before),
         q->full_range || to + q->after > v->len
             ? v->len : (uint32_t)(to + q->after));
     ts_query_cursor_exec_with_options(cursor, q->data,
-                                     ts_tree_root_node(v->tree), &options);
+                                     ts_tree_root_node(tree->tree), &options);
     while (from != to && ts_query_cursor_next_match(cursor, &match)) {
-        if (!spend(&budget, 1)) break;
-        if (!accepted(q, v, &match, &budget)) continue;
+        if (!spend(budget, 1)) break;
+        if (!accepted(q, v, &match, budget)) continue;
         for (i = 0; i < match.capture_count; ++i) {
             struct capture capture;
-            uint32_t len;
+            uint32_t len, r;
             const char *name = ts_query_capture_name_for_id(q->data,
                                        match.captures[i].index, &len);
-            if (!spend(&budget, 1)) break;
+            if (!spend(budget, 1)) break;
             if (*name == '_') continue;
             capture.kind = name;
             capture_metadata(q, v, &match, match.captures[i], &capture,
-                             &budget);
-            if (capture.at >= to || capture.end <= from) continue;
-            if (count == CAPTURES || len > KIND_BYTES) {
-                result.status = RV_NOSPACE; goto done;
+                             budget);
+            for (r = 0; r < (tree->count ? tree->count : 1); ++r) {
+                struct capture clipped = capture;
+                if (!spend(budget, 1)) break;
+                if (tree->count) {
+                    TSRange bound = tree->ranges[r];
+                    if (clipped.at < bound.start_byte) clipped.at = bound.start_byte;
+                    if (clipped.end > bound.end_byte) clipped.end = bound.end_byte;
+                }
+                if (clipped.at >= clipped.end || clipped.at >= to ||
+                    clipped.end <= from) continue;
+                if (*count == CAPTURES || len > KIND_BYTES) {
+                    result.status = RV_NOSPACE; goto done;
+                }
+                captures[(*count)++] = clipped;
             }
-            captures[count++] = capture;
         }
     }
-    if (!budget || ts_query_cursor_did_exceed_match_limit(cursor)) {
-        result.status = RV_NOSPACE; goto done;
+    if (!*budget || ts_query_cursor_did_exceed_match_limit(cursor))
+        result.status = RV_NOSPACE;
+done:
+    ts_query_cursor_delete(cursor);
+    return result;
+}
+
+static int in_viewport(const struct parsed *tree, uint64_t from, uint64_t to) {
+    uint32_t r;
+    for (r = 0; r < tree->count; ++r)
+        if (tree->ranges[r].start_byte < to && tree->ranges[r].end_byte > from)
+            return 1;
+    return 0;
+}
+
+static rv_reply tokens(struct view *v, uint64_t from, uint64_t to,
+                        rv_bytes *out) {
+    struct capture *captures;
+    uint32_t count = 0, i;
+    unsigned budget = WORK;
+    size_t used = 12;
+    rv_reply result = {RV_OK, 0};
+    if (from > to || to > v->len) return (rv_reply){RV_INVALID, 0};
+    captures = malloc(CAPTURES * sizeof *captures);
+    if (!captures) return (rv_reply){RV_NOSPACE, 0};
+    for (i = 0; i < v->forest->count; ++i) {
+        const struct parsed *tree = &v->forest->trees[i];
+        if (i && !in_viewport(tree, from, to)) continue;
+        result = collect(tree->grammar->highlights, v, tree, from, to,
+                         captures, &count, &budget);
+        if (result.status != RV_OK) goto done;
     }
     qsort(captures, count, sizeof *captures, order);
     free(v->answer);
@@ -523,14 +600,296 @@ static rv_reply tokens(struct query *q, struct view *v, uint64_t from,
     }
     *out = (rv_bytes){v->answer, used};
 done:
-    free(captures); ts_query_cursor_delete(cursor);
+    free(captures);
     return result;
 }
 
-rv_reply query_tokens(struct query *q, struct view *v, uint64_t from,
+rv_reply query_tokens(struct view *v, uint64_t from,
                        uint64_t to, rv_bytes *out) {
     uint64_t start = perf_begin(PERF_QUERY);
-    rv_reply result = tokens(q, v, from, to, out);
+    rv_reply result = tokens(v, from, to, out);
+    perf_end(PERF_QUERY, start, v, result.status != RV_OK);
+    return result;
+}
+
+void query_injections_free(struct injection *group) {
+    while (group) {
+        struct injection *next = group->next;
+        free(group->ranges);
+        free(group);
+        group = next;
+    }
+}
+
+static TSPoint moved_point(struct view *v, TSPoint point, uint32_t from,
+                            uint32_t to, unsigned *budget) {
+    while (from < to && spend(budget, 1)) {
+        if (v->text[from++] == '\n') { ++point.row; point.column = 0; }
+        else ++point.column;
+    }
+    while (from > to && spend(budget, 1)) {
+        if (v->text[--from] == '\n') {
+            uint32_t at = from;
+            --point.row;
+            point.column = 0;
+            while (at && v->text[at - 1] != '\n' && spend(budget, 1)) {
+                --at; ++point.column;
+            }
+        } else --point.column;
+    }
+    return point;
+}
+
+static TSRange capture_range(struct query *q, struct view *v,
+                              const TSQueryMatch *m, TSQueryCapture cap,
+                              unsigned *budget) {
+    struct capture meta;
+    TSRange range;
+    capture_metadata(q, v, m, cap, &meta, budget);
+    range.start_byte = meta.at; range.end_byte = meta.end;
+    range.start_point = moved_point(v, ts_node_start_point(cap.node),
+        ts_node_start_byte(cap.node), meta.at, budget);
+    range.end_point = moved_point(v, ts_node_end_point(cap.node),
+        ts_node_end_byte(cap.node), meta.end, budget);
+    return range;
+}
+
+static int append_range(struct injection *group, TSRange range,
+                         unsigned *total, unsigned *budget) {
+    TSRange *grown;
+    if (range.start_byte >= range.end_byte) return 1;
+    if (!spend(budget, 1) || *total == FOREST_RANGES) return 0;
+    grown = realloc(group->ranges, (group->count + 1) * sizeof *grown);
+    if (!grown) return 0;
+    group->ranges = grown;
+    group->ranges[group->count++] = range;
+    ++*total;
+    return 1;
+}
+
+static int clipped_range(struct injection *group, TSRange range,
+                          const struct parsed *parent, unsigned *total,
+                          unsigned *budget) {
+    uint32_t i;
+    if (!parent->count) return append_range(group, range, total, budget);
+    for (i = 0; i < parent->count; ++i) {
+        TSRange clip = range, bound = parent->ranges[i];
+        if (!spend(budget, 1)) return 0;
+        if (clip.start_byte < bound.start_byte) {
+            clip.start_byte = bound.start_byte;
+            clip.start_point = bound.start_point;
+        }
+        if (clip.end_byte > bound.end_byte) {
+            clip.end_byte = bound.end_byte;
+            clip.end_point = bound.end_point;
+        }
+        if (!append_range(group, clip, total, budget)) return 0;
+    }
+    return 1;
+}
+
+static int content_ranges(struct query *q, struct view *v,
+                           const TSQueryMatch *match, TSQueryCapture cap,
+                           int children, const struct parsed *parent,
+                           struct injection *group, unsigned *total,
+                           unsigned *budget) {
+    TSRange range = capture_range(q, v, match, cap, budget), part = range;
+    TSTreeCursor cursor;
+    int result = 0;
+    if (children || !ts_node_named_child_count(cap.node))
+        return clipped_range(group, range, parent, total, budget);
+    cursor = ts_tree_cursor_new(cap.node);
+    if (ts_tree_cursor_goto_first_child(&cursor)) do {
+        TSNode child = ts_tree_cursor_current_node(&cursor);
+        uint32_t start = ts_node_start_byte(child), end = ts_node_end_byte(child);
+        if (!spend(budget, 1)) goto done;
+        /* Indexed child reads rescan long Markdown continuation lists. */
+        if (!ts_node_is_named(child) || start == end ||
+            end <= part.start_byte || start >= range.end_byte) continue;
+        if (start > part.start_byte) {
+            part.end_byte = start;
+            part.end_point = ts_node_start_point(child);
+            if (!clipped_range(group, part, parent, total, budget)) goto done;
+        }
+        part.start_byte = end;
+        part.start_point = ts_node_end_point(child);
+    } while (ts_tree_cursor_goto_next_sibling(&cursor));
+    part.end_byte = range.end_byte; part.end_point = range.end_point;
+    result = clipped_range(group, part, parent, total, budget);
+done:
+    ts_tree_cursor_delete(&cursor);
+    return result;
+}
+
+static void captured_language(struct query *q, struct view *v,
+                               const TSQueryMatch *match, TSQueryCapture cap,
+                               char name[65], unsigned *budget) {
+    char normalized[65];
+    TSRange range = capture_range(q, v, match, cap, budget);
+    struct predicate *p;
+    uint32_t at = range.start_byte, end = range.end_byte, i, used = 0;
+    for (p = q->patterns[match->pattern_index]; p; p = p->next) {
+        if (!spend(budget, 1)) break;
+        if (p->op == MIME && p->args[1].value_id == cap.index && end > at + 2)
+            for (i = end - 2; i > at; --i) {
+                if (!spend(budget, 1)) break;
+                if (v->text[i] == '/') { at = i + 1; break; }
+            }
+    }
+    name[0] = 0;
+    for (i = at; i < end; ++i) {
+        unsigned char c = v->text[i];
+        if (!spend(budget, 1) || used == 64) return;
+        if (c == ' ' || (c >= 9 && c <= 13)) continue;
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c == '-') c = '_';
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+            return;
+        normalized[used++] = (char)c;
+    }
+    normalized[used] = 0;
+    strcpy(name, normalized);
+}
+
+static void injection_metadata(struct query *q, const TSQueryMatch *match,
+                                const struct parsed *parent, char name[65],
+                                int *combined, int *children) {
+    struct predicate *p;
+    int self = 0;
+    name[0] = 0; *combined = 0; *children = 0;
+    for (p = q->patterns[match->pattern_index]; p; p = p->next) {
+        const char *key;
+        if (p->op != SET) continue;
+        key = string(q, p->args[1]);
+        if (!strcmp(key, "injection.language"))
+            strcpy(name, string(q, p->args[2]));
+        else if (!strcmp(key, "injection.self")) self = 1;
+        else if (!strcmp(key, "injection.combined")) *combined = 1;
+        else if (!strcmp(key, "injection.include-children")) *children = 1;
+    }
+    if (self) strcpy(name, parent->grammar->name);
+}
+
+static int advance_node(TSTreeCursor *walk, uint32_t from, uint32_t to) {
+    TSNode node = ts_tree_cursor_current_node(walk);
+    if (ts_node_start_byte(node) <= to && ts_node_end_byte(node) >= from &&
+        ts_tree_cursor_goto_first_child(walk)) return 1;
+    while (!ts_tree_cursor_goto_next_sibling(walk))
+        if (!ts_tree_cursor_goto_parent(walk)) return 0;
+    return 1;
+}
+
+static int next_injection_match(struct query *q, TSQueryCursor *cursor,
+                                 TSTreeCursor *walk, int rooted,
+                                 TSQueryCursorOptions *options,
+                                 unsigned *budget, int *limited,
+                                 uint32_t from, uint32_t to, TSQueryMatch *match) {
+    while (!ts_query_cursor_next_match(cursor, match)) {
+        TSNode node;
+        if (ts_query_cursor_did_exceed_match_limit(cursor)) {
+            *limited = 1; return 0;
+        }
+        if (!rooted || !advance_node(walk, from, to)) return 0;
+        node = ts_tree_cursor_current_node(walk);
+        if (!spend(budget, 1 + ts_query_pattern_count(q->data))) return 0;
+        if (ts_node_start_byte(node) > to || ts_node_end_byte(node) < from)
+            continue;
+        ts_query_cursor_exec_with_options(cursor, q->data, node, options);
+    }
+    return 1;
+}
+
+static rv_reply injections(struct query *q, struct view *v,
+                          const struct parsed *parent,
+                          uint32_t from, uint32_t to,
+                          struct injection **out, unsigned *budget) {
+    struct injection *groups = NULL, **tail = &groups;
+    unsigned total = 0, count = 0;
+    uint32_t p;
+    int rooted = 1, limited = 0;
+    TSTreeCursor walk;
+    TSQueryCursor *cursor;
+    TSQueryMatch match;
+    TSQueryCursorOptions options = {budget, progress};
+    rv_reply result = {RV_OK, 0};
+    if (!q || !*budget) return (rv_reply){RV_NOSPACE, 0};
+    if (!q->data) return (rv_reply){RV_UNSUPPORTED, 0};
+    if (q->missing || !ts_query_pattern_count(q->data)) {
+        *out = NULL; return result;
+    }
+    for (p = 0; p < ts_query_pattern_count(q->data); ++p)
+        if (!ts_query_is_pattern_rooted(q->data, p)) rooted = 0;
+    cursor = ts_query_cursor_new();
+    if (!cursor) return (rv_reply){RV_NOSPACE, 0};
+    ts_query_cursor_set_match_limit(cursor, MATCH_LIMIT);
+    walk = ts_tree_cursor_new(ts_tree_root_node(parent->tree));
+    /* Rooted starts avoid searching long, hidden repetition ancestors. */
+    if (rooted) ts_query_cursor_set_max_start_depth(cursor, 0);
+    ts_query_cursor_exec_with_options(cursor, q->data,
+        ts_tree_root_node(parent->tree), &options);
+    while (next_injection_match(q, cursor, &walk, rooted, &options, budget,
+                                &limited, from, to, &match)) {
+        char name[65];
+        int combined, children;
+        uint32_t i;
+        struct injection *group = NULL;
+        if (!spend(budget, 1)) break;
+        if (!accepted(q, v, &match, budget)) continue;
+        injection_metadata(q, &match, parent, name, &combined, &children);
+        for (i = 0; i < match.capture_count; ++i) {
+            uint32_t len;
+            const char *kind = ts_query_capture_name_for_id(q->data,
+                match.captures[i].index, &len);
+            if (!spend(budget, 1)) break;
+            if (!strcmp(kind, "injection.language"))
+                captured_language(q, v, &match, match.captures[i], name, budget);
+        }
+        if (count++ == FOREST_RANGES) { result.status = RV_NOSPACE; break; }
+        group = calloc(1, sizeof *group);
+        if (!group) { result.status = RV_NOSPACE; break; }
+        strcpy(group->language, name);
+        group->combined = combined; group->pattern = match.pattern_index;
+        TSNode origin = rooted ? ts_tree_cursor_current_node(&walk)
+                               : ts_tree_root_node(parent->tree);
+        group->from = ts_node_start_byte(origin);
+        group->to = ts_node_end_byte(origin);
+        for (struct predicate *p = q->patterns[match.pattern_index]; p; p = p->next)
+            if (p->op == OFFSET) { group->from = 0; group->to = v->len; }
+        *tail = group; tail = &group->next;
+        for (i = 0; i < match.capture_count; ++i) {
+            uint32_t len;
+            const char *kind = ts_query_capture_name_for_id(q->data,
+                match.captures[i].index, &len);
+            if (!spend(budget, 1)) break;
+            if (!strcmp(kind, "injection.content") &&
+                !content_ranges(q, v, &match, match.captures[i], children,
+                                parent, group, &total, budget)) {
+                result.status = RV_NOSPACE; break;
+            }
+        }
+        for (i = 0; i < group->count; ++i) {
+            if (group->ranges[i].start_byte < group->from)
+                group->from = group->ranges[i].start_byte;
+            if (group->ranges[i].end_byte > group->to)
+                group->to = group->ranges[i].end_byte;
+        }
+        if (result.status != RV_OK) break;
+    }
+    if (!*budget || limited || ts_query_cursor_did_exceed_match_limit(cursor))
+        result.status = RV_NOSPACE;
+    ts_tree_cursor_delete(&walk);
+    ts_query_cursor_delete(cursor);
+    if (result.status != RV_OK) query_injections_free(groups);
+    else *out = groups;
+    return result;
+}
+
+rv_reply query_injections(struct query *q, struct view *v,
+                          const struct parsed *parent,
+                          uint32_t from, uint32_t to,
+                          struct injection **out, unsigned *budget) {
+    uint64_t start = perf_begin(PERF_QUERY);
+    rv_reply result = injections(q, v, parent, from, to, out, budget);
     perf_end(PERF_QUERY, start, v, result.status != RV_OK);
     return result;
 }

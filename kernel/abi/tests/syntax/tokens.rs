@@ -1,6 +1,6 @@
 use super::{Error, Handle, Rd, Rig, Rights, decode, encode, syntax, view};
 
-fn replace(rig: &Rig, source: Rd, old: &str, new: &str) {
+pub fn replace(rig: &Rig, source: Rd, old: &str, new: &str) {
     let h = rig.open(source, Rights::WRITE);
     let edit = reovim_module_text::text::Edit {
         at: 0,
@@ -11,16 +11,19 @@ fn replace(rig: &Rig, source: Rd, old: &str, new: &str) {
     rig.close(h);
 }
 
-fn opened(rig: &Rig, endpoint: Rd, source: Rd, lang: &str) -> Handle {
+pub fn opened(rig: &Rig, endpoint: Rd, source: Rd, lang: &str) -> Handle {
     let h = rig.open(endpoint, Rights::WRITE);
     let args = syntax::Open { source, language: lang.into() };
-    let rd = decode(&rig.call(h, syntax::hash(), 0, encode(&args)).unwrap())
-        .unwrap();
+    let rd = decode(
+        &rig.call(h, syntax::hash(), 0, encode(&args))
+            .unwrap_or_else(|error| panic!("{lang} open: {error:?}")),
+    )
+    .unwrap();
     rig.close(h);
     rig.open(rd, Rights::READ | Rights::WRITE)
 }
 
-fn tokens(
+pub fn tokens(
     rig: &Rig,
     h: Handle,
     from: u64,
@@ -30,7 +33,7 @@ fn tokens(
         .map(|bytes| decode(&bytes).unwrap())
 }
 
-fn expected(tsv: &str) -> Vec<view::Capture> {
+pub fn expected(tsv: &str) -> Vec<view::Capture> {
     tsv.lines()
         .map(|line| {
             let mut fields = line.split('\t');

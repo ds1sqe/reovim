@@ -82,6 +82,11 @@ int pattern_compile(struct pattern *p, const char *s, int lua) {
     memset(p, 0, sizeof *p);
     if (!lua && s[0] == '\\' && s[1] == 'v')
         s += 2;
+    /* The only grouped Vim expression in the pinned injection closure. */
+    if (!lua && !strcmp(s, "/\\*!([a-zA-Z]+:)?re2c")) {
+        p->re2c = 1;
+        return 1;
+    }
     if (*s == '^') {
         p->start = 1;
         ++s;
@@ -132,10 +137,31 @@ static void closure(const struct pattern *p, unsigned char *states) {
             states[j + 1] = 1;
 }
 
+static int re2c_find(const unsigned char *s, size_t len, unsigned *budget) {
+    size_t i;
+    for (i = 0; i + 3 <= len; ++i) {
+        size_t at;
+        if (*budget < 4) { *budget = 0; return 0; }
+        *budget -= 4;
+        if (memcmp(s + i, "/*!", 3)) continue;
+        at = i + 3;
+        if (len - at >= 4 && !memcmp(s + at, "re2c", 4)) return 1;
+        while (at < len && ((s[at] >= 'a' && s[at] <= 'z') ||
+                            (s[at] >= 'A' && s[at] <= 'Z'))) {
+            if (!*budget) return 0;
+            --*budget; ++at;
+        }
+        if (at > i + 3 && at < len && s[at] == ':' && len - at > 4 &&
+            !memcmp(s + at + 1, "re2c", 4)) return 1;
+    }
+    return 0;
+}
+
 int pattern_find(const struct pattern *p, const unsigned char *s, size_t len,
                  unsigned *budget) {
     unsigned char states[PATTERN_ATOMS + 1] = {1};
     size_t i;
+    if (p->re2c) return re2c_find(s, len, budget);
     for (i = 0;; ++i) {
         unsigned char next[PATTERN_ATOMS + 1] = {0};
         unsigned j;

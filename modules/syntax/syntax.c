@@ -8,17 +8,21 @@
 #include "tree_sitter/api.h"
 #include "apis.h"
 #include "perf.h"
+#include "grammar.h"
+#include "forest.h"
+#include "query.h"
 
 enum { LANGUAGE_BYTES = 64 };
 
 struct language {
-    char name[LANGUAGE_BYTES + 1];
+    struct grammar grammar;
     void *library;
-    const TSLanguage *data;
     struct language *next;
 };
 
 static struct language *languages;
+static char missing[FOREST_TREES][65];
+static unsigned missing_count;
 
 static char parser_dir[4096];
 
@@ -83,11 +87,10 @@ static void warning(const rv_calls *k, const char *name, const char *path) {
 }
 
 void syntax_query_warning(const rv_calls *k, const char *name,
-                          const char *reason) {
+                          const char *kind, const char *reason) {
     char text[8192];
     snprintf(text, sizeof text,
-        "<4>syntax: highlights for %s refused: %s; tokens Unsupported",
-        name, reason);
+        "<4>syntax: %s for %s refused: %s", kind, name, reason);
     log_warning(k, text);
 }
 
@@ -144,6 +147,7 @@ static void stop(void *ctx) {
         views = next;
     }
     query_stop();
+    missing_count = 0;
     while (languages) {
         struct language *next = languages->next;
         dlclose(languages->library);
@@ -159,7 +163,7 @@ static rv_reply open_(void *ctx, const rv_calls *k, rv_rd rd,
 }
 
 static rv_reply load_language(const rv_calls *k, const char *name,
-                              const TSLanguage **result) {
+                              const struct grammar **result) {
     struct language *loaded;
     const TSLanguage *(*entry)(void);
     const TSLanguage *data;
@@ -167,8 +171,8 @@ static rv_reply load_language(const rv_calls *k, const char *name,
     char path[sizeof parser_dir + LANGUAGE_BYTES + 5], symbol[96];
     void *library;
     for (loaded = languages; loaded; loaded = loaded->next) {
-        if (strcmp(loaded->name, name) == 0) {
-            *result = loaded->data;
+        if (strcmp(loaded->grammar.name, name) == 0) {
+            *result = &loaded->grammar;
             return (rv_reply){RV_OK, 0};
         }
     }
@@ -198,17 +202,54 @@ static rv_reply load_language(const rv_calls *k, const char *name,
         dlclose(library);
         return (rv_reply){RV_NOSPACE, 0};
     }
-    strcpy(loaded->name, name);
+    strcpy(loaded->grammar.name, name);
     loaded->library = library;
-    loaded->data = data;
-    *result = data;
+    loaded->grammar.data = data;
+    loaded->grammar.highlights = query_load(k, parser_dir, name, data);
+    loaded->grammar.injections = query_injection_load(k, parser_dir, name, data);
+    *result = &loaded->grammar;
+    for (size_t i = 0; i < missing_count; ++i)
+        if (!strcmp(missing[i], name)) {
+            --missing_count;
+            if (i != missing_count)
+                memcpy(missing[i], missing[missing_count], sizeof missing[i]);
+            break;
+        }
     loaded->next = languages;
     languages = loaded;
     return (rv_reply){RV_OK, 0};
 }
 
+rv_reply grammar_load(const rv_calls *k, const char *name, int optional,
+                       const struct grammar **out) {
+    size_t i, len = strlen(name);
+    rv_reply result;
+    if (!len || len > LANGUAGE_BYTES || name[0] < 'a' || name[0] > 'z')
+        return (rv_reply){RV_INVALID, 0};
+    for (i = 1; i < len; ++i)
+        if (!((name[i] >= 'a' && name[i] <= 'z') ||
+              (name[i] >= '0' && name[i] <= '9') || name[i] == '_'))
+            return (rv_reply){RV_INVALID, 0};
+    if (optional) {
+        struct language *known;
+        for (known = languages; known; known = known->next)
+            if (!strcmp(known->grammar.name, name)) {
+                *out = &known->grammar;
+                return (rv_reply){RV_OK, 0};
+            }
+        for (i = 0; i < missing_count; ++i)
+            if (!strcmp(missing[i], name)) return (rv_reply){RV_INVALID, 0};
+        if (missing_count == FOREST_TREES)
+            return (rv_reply){RV_NOSPACE, 0};
+    }
+    result = load_language(k, name, out);
+    if (optional && result.status == RV_INVALID)
+        strcpy(missing[missing_count++], name);
+    return result;
+}
+
 static rv_reply language(const rv_calls *k, rv_bytes in,
-                         const TSLanguage **result) {
+                         const struct grammar **result) {
     uint32_t len = 0;
     char name[LANGUAGE_BYTES + 1];
     size_t i;
@@ -235,7 +276,7 @@ static rv_reply call(void *ctx, const rv_calls *k, uint64_t h, rv_hash api,
     const rv_bytes declaration = {view_decl, sizeof view_decl};
     struct view *view;
     rv_reply rd, reported;
-    const TSLanguage *data;
+    const struct grammar *data;
     uint64_t source = 0;
     size_t i;
     (void)ctx; (void)h;
@@ -260,12 +301,6 @@ static rv_reply call(void *ctx, const rv_calls *k, uint64_t h, rv_hash api,
         k->unregister(k->ctx, rd.value);
         view_free(view);
         return reported;
-    }
-    {
-        char name[LANGUAGE_BYTES + 1];
-        memcpy(name, in.ptr + 12, in.len - 12);
-        name[in.len - 12] = 0;
-        view->query = query_load(k, parser_dir, name, data);
     }
     view->rd = rd.value;
     view->next = views;
@@ -328,7 +363,7 @@ static rv_reply view_call(void *ctx, const rv_calls *k, uint64_t h,
                           rv_bytes *out) {
     struct view *view;
     (void)ctx;
-    if (api != view_hash || method > 2)
+    if (api != view_hash || method > 3)
         return (rv_reply){RV_UNSUPPORTED, 0};
     for (view = views; view; view = view->next) {
         if (view->rd == h)
