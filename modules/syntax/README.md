@@ -59,9 +59,21 @@ with `dmesg`. Failed loads may be retried after installation. Successful
 libraries stay loaded until module unload; no process or network is started.
 
 Each accepted call returns an independent unnamed view offering the declared
-view API. View methods and ordinary reads/writes currently return
-`Unsupported`; source snapshot/lifecycle and parsing are not implemented.
-Closing the last handle retires that view. Open handles prevent module unload.
+view API. Open reads and validates UTF-8 source bytes, parses with the loaded
+language and starts generation 1. The view keeps its source Rd; it opens a
+READ source handle for the initial snapshot, then holds one while the view
+itself is open. Closing the last view handle releases the source and retires
+the view. Open view handles prevent module unload; unopened views are freed
+on unload. Source failures propagate, including Gone after source retirement.
+
+`node(at)` returns parser kinds and byte ranges, innermost first, including
+anonymous, ERROR and MISSING nodes under the [view contract](api/src/lib.rs).
+`edit` applies a generation-checked UTF-8 overlay without writing the source
+or creating History. Every query/edit refreshes the source: unchanged baseline
+bytes preserve an overlay, source bytes matching the visible text acknowledge
+it, and divergence makes the view sticky `Stale`. Without an overlay, changed
+source bytes replace the snapshot. Refresh currently reads whole bytes and
+parses afresh. `tokens` and ordinary reads/writes remain `Unsupported`.
 
 Regenerate the private C declarations after changing the Rust contract:
 
@@ -71,7 +83,9 @@ cargo run -p reovim-syntax-api --example c > modules/syntax/apis.h
 
 The example's test checks drift. The real native ABI test exercises the
 XDG parser-directory default and override, warnings, language opens, invalid
-names without warnings, unload/reload, warm installation without tools/network,
+names without warnings, unload/reload, overlays and generations, UTF-8 edit
+boundaries, source failure/recovery, exact node ancestry, Unicode, EOF, ERROR,
+MISSING and depth overflow, warm installation without tools/network,
 revision-mismatch reinstall and uncached offline failure. A test-only library
 exporting a new key backed by the installed Rust grammar proves that a ninth
 key (including digits) needs no module change or additional grammar download.

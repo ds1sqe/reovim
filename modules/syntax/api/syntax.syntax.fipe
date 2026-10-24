@@ -2,7 +2,7 @@
 ##! Buffer, never its filesystem source or a Client's mirrored draft.
 ##! `language` is an exact supported name; unknown names are `Invalid`.
 ##! Each open makes an independent view, with generation 1. The view
-##! holds a READ source handle until retirement, writes no source and
+##! holds a READ source handle while open, writes no source and
 ##! creates no History. Source failures propagate; invalid UTF-8 is
 ##! `Invalid`, more than `SOURCE_BYTES` is `NoSpace`.
 ##!

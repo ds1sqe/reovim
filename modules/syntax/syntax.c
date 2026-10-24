@@ -1,4 +1,4 @@
-/* Hosted syntax payload. View computation is not implemented yet. */
+/* Hosted syntax payload and on-demand language libraries. */
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +13,7 @@ enum { LANGUAGE_BYTES = 64 };
 struct language {
     char name[LANGUAGE_BYTES + 1];
     void *library;
+    const TSLanguage *data;
     struct language *next;
 };
 
@@ -94,11 +95,7 @@ static rv_reply directory(void) {
                      ? RV_NOSPACE : RV_OK, 0};
 }
 
-struct view {
-    rv_rd rd;
-    size_t handles;
-    struct view *next;
-};
+#include "view.h"
 
 static struct view *views;
 static rv_rd home_rd;
@@ -122,7 +119,7 @@ static void stop(void *ctx) {
     (void)ctx;
     while (views) {
         struct view *next = views->next;
-        free(views);
+        view_free(views);
         views = next;
     }
     while (languages) {
@@ -139,7 +136,8 @@ static rv_reply open_(void *ctx, const rv_calls *k, rv_rd rd,
     return (rv_reply){RV_OK, rd};
 }
 
-static rv_reply load_language(const rv_calls *k, const char *name) {
+static rv_reply load_language(const rv_calls *k, const char *name,
+                              const TSLanguage **result) {
     struct language *loaded;
     const TSLanguage *(*entry)(void);
     const TSLanguage *data;
@@ -147,8 +145,10 @@ static rv_reply load_language(const rv_calls *k, const char *name) {
     char path[sizeof parser_dir + LANGUAGE_BYTES + 5], symbol[96];
     void *library;
     for (loaded = languages; loaded; loaded = loaded->next) {
-        if (strcmp(loaded->name, name) == 0)
+        if (strcmp(loaded->name, name) == 0) {
+            *result = loaded->data;
             return (rv_reply){RV_OK, 0};
+        }
     }
     snprintf(path, sizeof path, "%s/%s.so", parser_dir, name);
     snprintf(symbol, sizeof symbol, "tree_sitter_%s", name);
@@ -178,12 +178,15 @@ static rv_reply load_language(const rv_calls *k, const char *name) {
     }
     strcpy(loaded->name, name);
     loaded->library = library;
+    loaded->data = data;
+    *result = data;
     loaded->next = languages;
     languages = loaded;
     return (rv_reply){RV_OK, 0};
 }
 
-static rv_reply language(const rv_calls *k, rv_bytes in) {
+static rv_reply language(const rv_calls *k, rv_bytes in,
+                         const TSLanguage **result) {
     uint32_t len = 0;
     char name[LANGUAGE_BYTES + 1];
     size_t i;
@@ -202,7 +205,7 @@ static rv_reply language(const rv_calls *k, rv_bytes in) {
     }
     memcpy(name, in.ptr + 12, len);
     name[len] = 0;
-    return load_language(k, name);
+    return load_language(k, name, result);
 }
 
 static rv_reply call(void *ctx, const rv_calls *k, uint64_t h, rv_hash api,
@@ -210,26 +213,30 @@ static rv_reply call(void *ctx, const rv_calls *k, uint64_t h, rv_hash api,
     const rv_bytes declaration = {view_decl, sizeof view_decl};
     struct view *view;
     rv_reply rd, reported;
+    const TSLanguage *data;
+    uint64_t source = 0;
     size_t i;
     (void)ctx; (void)h;
     if (api != syntax_hash || method != 0)
         return (rv_reply){RV_UNSUPPORTED, 0};
-    reported = language(k, in);
+    reported = language(k, in, &data);
     if (reported.status != RV_OK)
         return reported;
-    view = calloc(1, sizeof *view);
-    if (!view)
-        return (rv_reply){RV_NOSPACE, 0};
+    for (i = 0; i < 8; ++i)
+        source |= (uint64_t)in.ptr[i] << (8 * i);
+    reported = view_new(k, source, data, &view);
+    if (reported.status != RV_OK)
+        return reported;
     rd = k->register_(k->ctx, 1, home_rd, NULL);
     if (rd.status != RV_OK) {
-        free(view);
+        view_free(view);
         return rd;
     }
     reported = k->report(k->ctx, rd.value, RV_READ | RV_WRITE,
                          &declaration, 1);
     if (reported.status != RV_OK) {
         k->unregister(k->ctx, rd.value);
-        free(view);
+        view_free(view);
         return reported;
     }
     view->rd = rd.value;
@@ -244,11 +251,17 @@ static rv_reply call(void *ctx, const rv_calls *k, uint64_t h, rv_hash api,
 static rv_reply view_open(void *ctx, const rv_calls *k, rv_rd rd,
                           uint32_t rights) {
     struct view *view;
-    (void)ctx; (void)k; (void)rights;
+    (void)ctx; (void)rights;
     for (view = views; view; view = view->next) {
         if (view->rd == rd) {
             if (view->handles == SIZE_MAX)
                 return (rv_reply){RV_NOSPACE, 0};
+            if (!view->handles) {
+                rv_reply opened = k->open(k->ctx, view->source_rd, RV_READ);
+                if (opened.status != RV_OK)
+                    return opened;
+                view->source = opened.value;
+            }
             ++view->handles;
             return (rv_reply){RV_OK, rd};
         }
@@ -265,7 +278,8 @@ static rv_reply view_close(void *ctx, const rv_calls *k, uint64_t h) {
             if (--view->handles == 0) {
                 rv_reply reply = k->unregister(k->ctx, view->rd);
                 *link = view->next;
-                free(view);
+                source_close(k, view->source);
+                view_free(view);
                 return reply;
             }
             return (rv_reply){RV_OK, 0};
@@ -275,9 +289,23 @@ static rv_reply view_close(void *ctx, const rv_calls *k, uint64_t h) {
     return (rv_reply){RV_GONE, 0};
 }
 
+static rv_reply view_call(void *ctx, const rv_calls *k, uint64_t h,
+                          rv_hash api, uint16_t method, rv_bytes in,
+                          rv_bytes *out) {
+    struct view *view;
+    (void)ctx;
+    if (api != view_hash || method > 2)
+        return (rv_reply){RV_UNSUPPORTED, 0};
+    for (view = views; view; view = view->next) {
+        if (view->rd == h)
+            return view_apply(view, k, method, in, out);
+    }
+    return (rv_reply){RV_GONE, 0};
+}
+
 static const rv_driver drivers[] = {
     {NULL, NULL, open_, NULL, NULL, call, NULL, NULL},
-    {NULL, NULL, view_open, NULL, NULL, NULL, NULL, view_close},
+    {NULL, NULL, view_open, NULL, NULL, view_call, NULL, view_close},
 };
 
 static const rv_module module = {

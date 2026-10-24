@@ -1,0 +1,26 @@
+#ifndef SYNTAX_VIEW_H
+#define SYNTAX_VIEW_H
+
+struct view {
+    rv_rd rd;
+    size_t handles;
+    rv_rd source_rd;
+    rv_handle source;
+    const TSLanguage *language;
+    uint8_t *text, *baseline;
+    uint32_t len, baseline_len;
+    uint64_t generation;
+    int stale;
+    TSTree *tree;
+    uint8_t *answer;
+    struct view *next;
+};
+
+rv_reply view_new(const rv_calls *, rv_rd, const TSLanguage *,
+                  struct view **);
+void view_free(struct view *);
+rv_reply source_close(const rv_calls *, rv_handle);
+rv_reply view_apply(struct view *, const rv_calls *, uint16_t,
+                    rv_bytes, rv_bytes *);
+
+#endif

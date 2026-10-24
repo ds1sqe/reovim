@@ -16,5 +16,9 @@ cc -O2 -fPIC -std=c11 -Wall -Wextra -Werror \
     -I "$root/kernel/abi/include" \
     -I "$root/modules/syntax/vendor/tree-sitter/include" \
     -c "$root/modules/syntax/syntax.c" -o "$build_dir/syntax.o"
+cc -O2 -fPIC -std=c11 -Wall -Wextra -Werror \
+    -I "$root/kernel/abi/include" \
+    -I "$root/modules/syntax/vendor/tree-sitter/include" \
+    -c "$root/modules/syntax/view.c" -o "$build_dir/view.o"
 cc -shared -Wl,-z,defs "$build_dir/"*.o -ldl -o "$build_dir/syntax.rvm"
 mv -- "$build_dir/syntax.rvm" "$out"

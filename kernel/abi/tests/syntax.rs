@@ -17,6 +17,9 @@ use reovim_module_text::open;
 use reovim_sdk::{decode, encode};
 use reovim_syntax_api::{syntax, view};
 
+#[path = "syntax/views.rs"]
+mod views;
+
 type Entry = unsafe extern "C" fn() -> *const RvModule;
 
 struct Rig {
@@ -99,8 +102,10 @@ fn check_view(rig: &Rig, rd: Rd) {
     let range = view::Range { from: 0, to: 0 };
     let edit = view::Edit { base: 1, at: 0, len: 0, text: String::new() };
     assert_eq!(rig.call(h, hash, 0, encode(&range)), Err(Error::Unsupported));
-    assert_eq!(rig.call(h, hash, 1, encode(&0u64)), Err(Error::Unsupported));
-    assert_eq!(rig.call(h, hash, 2, encode(&edit)), Err(Error::Unsupported));
+    let nodes: view::Nodes =
+        decode(&rig.call(h, hash, 1, encode(&0u64)).unwrap()).unwrap();
+    assert_eq!(nodes.generation, 1);
+    assert_eq!(rig.call(h, hash, 2, encode(&edit)), Ok(encode(&1u64)));
     assert_eq!(
         rig.submit(Op::Read { h, at: 0, len: 1 }),
         Err(Error::Unsupported)
@@ -111,10 +116,7 @@ fn check_view(rig: &Rig, rd: Rd) {
     );
     assert_eq!(rig.kernel.unload("syntax"), Err(Error::Busy));
     rig.close(h);
-    assert_eq!(
-        rig.call(second, hash, 1, encode(&0u64)),
-        Err(Error::Unsupported)
-    );
+    assert_eq!(rig.call(second, hash, 1, encode(&0u64)), Ok(encode(&nodes)));
     rig.close(second);
     assert_eq!(rig.submit(Op::Info { rd }), Err(Error::Invalid));
 }
@@ -163,6 +165,9 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
         previous = Some(rd);
         rig.close(h);
         check_view(rig, rd);
+    }
+    if selected.as_deref().is_none_or(|name| name == "rust") {
+        views::journeys(rig, endpoint, source);
     }
     let h = rig.open(endpoint, Rights::WRITE);
     invalid_names(rig, h, source);
