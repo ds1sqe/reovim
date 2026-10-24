@@ -384,6 +384,7 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
             "input",
             "link",
             "open",
+            "present",
             "windows"
         ]
     );
@@ -427,6 +428,32 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
     assert_eq!(it.exit(), b"");
     it.put(it.at("exit"), b"3".to_vec());
     assert_eq!(it.exit(), b"3");
+}
+
+#[test]
+fn presentation_is_read_only_and_each_handle_retains_its_snapshot() {
+    use reovim_client::present::Stage;
+
+    let rig = Rig::new("dev-present");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let rd = it.at("present");
+    let own = it.calls();
+    let ctx: &dyn Calls = &own;
+    assert_eq!(ctx.open(rd, Rights::WRITE), Err(Error::Denied));
+    it.host.observe_presentation(Stage::Frame, Some(12), false);
+    let expected = it.bytes(rd);
+    let h = ctx.open(rd, Rights::READ).unwrap();
+    let mut partial = ops::read(ctx, h, 0, 7).unwrap();
+    it.host.observe_presentation(Stage::Frame, Some(5), true);
+    partial.extend(ops::read(ctx, h, 7, CHUNK).unwrap());
+    assert_eq!(partial, expected, "one snapshot for all chunks");
+    let fresh =
+        String::from_utf8(ops::read(ctx, h, 0, CHUNK).unwrap()).unwrap();
+    assert!(fresh.contains("frame.attempts 2\n"));
+    assert!(fresh.contains("frame.failures 1\n"));
+    assert!(fresh.contains("frame.total_ns 17\n"));
+    assert!(fresh.contains("frame.max_ns 12\n"));
+    ops::shut(ctx, &[h]);
 }
 
 #[test]

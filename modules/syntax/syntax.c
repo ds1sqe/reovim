@@ -7,6 +7,7 @@
 #include "reovim.h"
 #include "tree_sitter/api.h"
 #include "apis.h"
+#include "perf.h"
 
 enum { LANGUAGE_BYTES = 64 };
 
@@ -121,6 +122,7 @@ static rv_reply start(void *ctx, const rv_calls *k, rv_rd home) {
     rv_reply rd;
     (void)ctx;
     view_reset_cursor();
+    perf_reset();
     rd = directory();
     if (rd.status != RV_OK)
         return rd;
@@ -128,12 +130,14 @@ static rv_reply start(void *ctx, const rv_calls *k, rv_rd home) {
     rd = k->register_(k->ctx, 0, home, "open");
     if (rd.status != RV_OK)
         return rd;
-    return k->report(k->ctx, rd.value, RV_WRITE, &api, 1);
+    rd = k->report(k->ctx, rd.value, RV_WRITE, &api, 1);
+    return rd.status == RV_OK ? perf_register(k, home) : rd;
 }
 
 static void stop(void *ctx) {
     (void)ctx;
     view_reset_cursor();
+    perf_reset();
     while (views) {
         struct view *next = views->next;
         view_free(views);
@@ -336,10 +340,10 @@ static rv_reply view_call(void *ctx, const rv_calls *k, uint64_t h,
 static const rv_driver drivers[] = {
     {NULL, NULL, open_, NULL, NULL, call, NULL, NULL},
     {NULL, NULL, view_open, NULL, NULL, view_call, NULL, view_close},
+    {NULL, NULL, perf_open, perf_read, NULL, NULL, NULL, perf_close},
 };
-
 static const rv_module module = {
-    RV_MAGIC, RV_ABI, "syntax", NULL, start, stop, drivers, 2
+    RV_MAGIC, RV_ABI, "syntax", NULL, start, stop, drivers, 3
 };
 
 /* Load with the native ABI, for example `load target/syntax.rvm`. */

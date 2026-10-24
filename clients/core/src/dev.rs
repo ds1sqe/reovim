@@ -17,6 +17,7 @@
 //!   input/keyboard   read/write: the stream of presses
 //!   link             read: what the wire has carried, labelled text
 //!   open             call: open(Ask), back()
+//!   present          read: adapter timing and unsuccessful observations
 //!   windows/0/ask    read: the Ask this region was opened with
 //!   windows/0/size   read/write: the Size record
 //!   windows/0/view   read: the view of the Plugin holding the region
@@ -149,6 +150,7 @@ enum Held {
     Exit,
     Keyboard,
     Link,
+    Present,
     Open,
     Env,
     Ask,
@@ -704,6 +706,7 @@ impl Module for Dev {
         let input = self.add(ctx, home, "input", dir, Held::Dir)?;
         self.add(ctx, input, "keyboard", rw, Held::Keyboard)?;
         self.add(ctx, home, "link", read, Held::Link)?;
+        self.add(ctx, home, "present", read, Held::Present)?;
         self.add(ctx, home, "open", (Flags::WRITE, &opened), Held::Open)?;
         let windows = self.add(ctx, home, "windows", dir, Held::Dir)?;
         let zero = self.add(
@@ -846,6 +849,14 @@ impl Dev {
                 self.snapped(h, at, len, || Ok(self.state.borrow().shown(part)))
             }
             Held::Link => self.snapped(h, at, len, || self.carried()),
+            Held::Present => self.snapped(h, at, len, || {
+                Ok(self
+                    .host
+                    .upgrade()
+                    .ok_or(Error::Gone)?
+                    .presentation()
+                    .into_bytes())
+            }),
             // Each read asks the machine: the cell holds nothing.
             Held::Clipboard => Ok(part(&(self.clip.read)()?, at, len)),
             Held::Open | Held::Dir | Held::Window => Err(Error::Unsupported),

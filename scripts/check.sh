@@ -136,6 +136,7 @@ run_full_checks() {
     ./scripts/check-documentation.sh
     echo "==> hosted syntax payload (cc)"
     ./modules/syntax/build
+    ./scripts/syntax-perf.py --self-test
     echo "==> installed syntax parsers (pinned source cache)"
     REOVIM_SYNTAX_MODULE="$ROOT/target/syntax.rvm" \
         REOVIM_SYNTAX_PARSER_DIR="$ROOT/target/syntax/site/parser" \

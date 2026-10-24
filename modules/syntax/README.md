@@ -169,3 +169,35 @@ later, with capture order breaking ties. Plugin looks paint above tokens and
 View spans (selection/search) above those. Syntax failures leave editing usable.
 An Invalid/Unsupported parser open is remembered until the draft reloads or
 closes, giving one missing-parser warning per draft rather than per frame.
+
+## Live timing cells
+
+`cat /module/syntax/perf` reads the hosted module's fresh_parse,
+incremental_parse and query counters. Each exposes attempts, failures, timed,
+total_ns, last_ns, max_ns, view and generation. Parsing includes parser setup
+and destruction; querying includes predicates, sorting and encoding, but
+excludes the preceding refresh. View/generation describe state at observation,
+so initial parsing precedes assignment of its view rd and first generation.
+
+`cat /self/dev/present` reads the Client's frame, handoff and input counters
+with the same timing fields. Frame covers layout/display publication; handoff
+covers ANSI encoding through stdout flush. Input starts after terminal decode,
+before key mapping, and ends at flush. Same/quit inputs have separate counts.
+Read another Client through `/session/N/client/N/self/dev/present`.
+The adapter supplies monotonic durations; portable Client code reads no clock.
+Failures count attempts, without claiming a successful presentation.
+
+Counters saturate. Reads starting at offset zero capture a per-handle snapshot;
+later chunks retain it. The syntax cell permits sixteen concurrent handles
+and 4096 bytes per snapshot; exhaustion returns NoSpace. Module reload resets
+its counters. Native timing uses CLOCK_MONOTONIC; clock_failures is explicit.
+The hosted adapter uses Instant. Neither path logs or allocates to observe.
+The existing link and debug-log clocks remain unchanged.
+
+`REOVIM_PERF_PROBES=off` disables stage clocks and bookkeeping; the collector
+still measures endpoints and checks functional outcomes. `parse`, `query`,
+`present` select individual probes; unset or `all` selects all. Disabled stages
+record no observations: zero counters then mean unavailable data, not zero
+work. The portable adapter API also accepts untimed observations explicitly.
+
+For the real PTY experiment, see [the evidence runner](../../scripts/README.md).

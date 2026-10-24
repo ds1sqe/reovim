@@ -19,6 +19,7 @@ pub mod dev;
 mod fault;
 mod host;
 pub mod log;
+pub mod present;
 
 pub use bin::Rvm;
 pub use client::{Carrier, Client, Link, ROOT, Tree};

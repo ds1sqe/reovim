@@ -31,6 +31,22 @@ fn editor(rig: &Rig, dir: &str) -> Rc<Host> {
 }
 
 #[test]
+fn a_remote_reads_the_presentation_of_the_client_that_drew_it() {
+    use reovim_client::present::Stage;
+
+    let rig = Rig::new("wire-presentation");
+    let a = editor(&rig, "");
+    let b = rig.host();
+    a.observe_presentation(Stage::Input, Some(1234), false);
+    let ctx = b.own();
+    let rd = cell::resolve(&ctx, ROOT, "/session/1/client/1/self/dev/present")
+        .unwrap();
+    let read = String::from_utf8(ops::bytes(&ctx, rd).unwrap()).unwrap();
+    assert!(read.contains("input.last_ns 1234\n"));
+    assert!(read.contains("input.failures 0\n"));
+}
+
+#[test]
 fn a_client_reads_a_cell_of_another_clients_self() {
     let rig = Rig::new("wire-two-clients");
     let dir = rig.dir().to_str().unwrap().to_string();

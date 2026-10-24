@@ -10,6 +10,7 @@
 #include "view.h"
 #include "query.h"
 #include "pattern.h"
+#include "perf.h"
 
 enum { QUERY_BYTES = 1048576, QUERY_FILES = 32, CAPTURES = 4096,
        NODE_DEPTH = 256, KIND_BYTES = 128, MATCH_LIMIT = 256, WORK = 1000000 };
@@ -454,7 +455,7 @@ static bool progress(TSQueryCursorState *state) {
     return !spend(budget, 1000);
 }
 
-rv_reply query_tokens(struct query *q, struct view *v, uint64_t from,
+static rv_reply tokens(struct query *q, struct view *v, uint64_t from,
                        uint64_t to, rv_bytes *out) {
     TSQueryCursor *cursor;
     TSQueryMatch match;
@@ -523,5 +524,13 @@ rv_reply query_tokens(struct query *q, struct view *v, uint64_t from,
     *out = (rv_bytes){v->answer, used};
 done:
     free(captures); ts_query_cursor_delete(cursor);
+    return result;
+}
+
+rv_reply query_tokens(struct query *q, struct view *v, uint64_t from,
+                       uint64_t to, rv_bytes *out) {
+    uint64_t start = perf_begin(PERF_QUERY);
+    rv_reply result = tokens(q, v, from, to, out);
+    perf_end(PERF_QUERY, start, v, result.status != RV_OK);
     return result;
 }

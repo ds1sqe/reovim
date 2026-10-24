@@ -6,6 +6,7 @@
 #include "tree_sitter/api.h"
 #include "view.h"
 #include "query.h"
+#include "perf.h"
 
 enum { EDIT_BYTES = 65536, NODE_DEPTH = 256, KIND_BYTES = 128 };
 
@@ -237,7 +238,7 @@ static int equal(const uint8_t *a, uint32_t alen,
     return alen == blen && (!alen || memcmp(a, b, alen) == 0);
 }
 
-static TSTree *parse(struct view *v, const uint8_t *text, uint32_t len,
+static TSTree *parse_tree(struct view *v, const uint8_t *text, uint32_t len,
                      const TSTree *old) {
     TSParser *parser = ts_parser_new();
     TSTree *tree;
@@ -250,6 +251,15 @@ static TSTree *parse(struct view *v, const uint8_t *text, uint32_t len,
     tree = ts_parser_parse_string(parser, old,
                                  text ? (const char *)text : "", len);
     ts_parser_delete(parser);
+    return tree;
+}
+
+static TSTree *parse(struct view *v, const uint8_t *text, uint32_t len,
+                     const TSTree *old) {
+    enum perf_stage stage = old ? PERF_INCREMENTAL : PERF_FRESH;
+    uint64_t start = perf_begin(stage);
+    TSTree *tree = parse_tree(v, text, len, old);
+    perf_end(stage, start, v, tree == NULL);
     return tree;
 }
 

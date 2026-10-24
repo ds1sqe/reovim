@@ -18,6 +18,8 @@ use reovim_module_text::open;
 use reovim_sdk::{decode, encode};
 use reovim_syntax_api::{syntax, view};
 
+#[path = "syntax/perf.rs"]
+mod perf;
 #[path = "syntax/tokens.rs"]
 mod tokens;
 #[path = "syntax/views.rs"]
@@ -141,6 +143,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
     let (name, booted) = unsafe { boot(entry(), keep) }.unwrap();
     assert_eq!(name, "syntax");
     rig.kernel.load(&name, booted.module, booted.drivers).unwrap();
+    perf::reset(rig);
     let endpoint = rig.resolve("/module/syntax/open").unwrap();
     if missing {
         missing_parser(rig, endpoint, source);
@@ -180,6 +183,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
     if selected.as_deref().is_none_or(|name| name == "rust") {
         views::journeys(rig, endpoint, source);
         tokens::journeys(rig, endpoint, source, selected.is_none());
+        perf::journey(rig, endpoint, source);
     }
     let h = rig.open(endpoint, Rights::WRITE);
     invalid_names(rig, h, source);

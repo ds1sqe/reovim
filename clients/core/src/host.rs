@@ -452,6 +452,7 @@ pub struct Host {
     state: RefCell<State>,
     depth: Cell<u8>,
     clock: fn() -> u64,
+    presentation: RefCell<crate::present::Observations>,
     /// The server's row for this Client's own root, beside the client
     /// rd it hangs under: what [`Host::mirror`] learned and what says
     /// whether it still holds.
@@ -509,6 +510,7 @@ impl Host {
             state: RefCell::new(state),
             depth,
             clock,
+            presentation: RefCell::default(),
             mirror: Cell::new(None),
             said: Cell::new(0),
         }
@@ -733,6 +735,40 @@ impl Host {
 
     pub(crate) fn now(&self) -> u64 {
         (self.clock)()
+    }
+
+    /// Retain one adapter observation without reading a clock or allocating.
+    /// `ns` is monotonic elapsed time, or `None` with timing disabled.
+    /// Failed attempts remain counted; they do not imply presentation.
+    ///
+    /// ```
+    /// # fn record(host: &reovim_client::Host) {
+    /// use reovim_client::present::Stage;
+    /// host.observe_presentation(Stage::Handoff, Some(800), false);
+    /// # }
+    /// ```
+    pub fn observe_presentation(
+        &self,
+        stage: crate::present::Stage,
+        ns: Option<u64>,
+        failed: bool,
+    ) {
+        self.presentation.borrow_mut().record(stage, ns, failed);
+    }
+
+    /// Count an input that produced no frame; `quit` distinguishes exit.
+    ///
+    /// ```
+    /// # fn unchanged(host: &reovim_client::Host) {
+    /// host.unpresented(false);
+    /// # }
+    /// ```
+    pub fn unpresented(&self, quit: bool) {
+        self.presentation.borrow_mut().unpresented(quit);
+    }
+
+    pub(crate) fn presentation(&self) -> String {
+        self.presentation.borrow().render()
     }
 
     /// One step deeper into `run`, or `None` at [`REENTRY`]: the guard

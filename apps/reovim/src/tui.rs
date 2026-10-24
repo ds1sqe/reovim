@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use reovim_client::dev::{self, Table, Want};
+use reovim_client::present::Stage;
 use reovim_client::{Calls, Clip, Error, Fault, Host};
 use reovim_client_api::{BAR, Key, display};
 use reovim_client_region::drafted;
@@ -250,35 +251,75 @@ fn drive(
     // The shape the terminal was last told of: it is told again only
     // when the Plugin has changed it.
     let mut shape = None;
-    draw(tui, &mut shape)?;
+    let mode = std::env::var("REOVIM_PERF_PROBES").ok();
+    let probes = matches!(mode.as_deref(), None | Some("all" | "present"));
+    draw(tui, &mut shape, host, probes)?;
     let mut idle = Instant::now();
     loop {
         serve()?;
         let event = term::poll(20)?;
+        let key = matches!(event, Some(term::Event::Key(_)));
+        let admitted = (key && probes).then(Instant::now);
         let quiet = event.is_none();
         if !quiet {
             idle = Instant::now();
         }
         let step = match event {
-            Some(term::Event::Key(key)) => tui.key(map(key))?,
+            Some(term::Event::Key(key)) => tui.key(map(key)),
             // A resize is a reason to draw: `draw` reads the terminal
             // again, so the frame the Plugin makes is the new shape's.
-            Some(term::Event::Resize) => Step::Changed,
+            Some(term::Event::Resize) => Ok(Step::Changed),
             None if term::stopped() => return Err(Fail::Signal),
-            None => tui.tick()?,
+            None => tui.tick(),
+        };
+        let step = match step {
+            Ok(step) => step,
+            Err(error) => {
+                observed_input(host, key, admitted, true);
+                return Err(error.into());
+            }
         };
         // The step's own `Since` brought over what a remote asked of
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.
         host.serve();
         match step {
+            Step::Same if key => host.unpresented(false),
             Step::Same => {}
-            Step::Changed => draw(tui, &mut shape)?,
-            Step::Quit(code) => return Ok(code),
+            Step::Changed => {
+                let result = draw(tui, &mut shape, host, probes);
+                observed_input(host, key, admitted, result.is_err());
+                result?;
+            }
+            Step::Quit(code) => {
+                host.unpresented(true);
+                return Ok(code);
+            }
         }
         if quiet {
             prepare_idle(editor, &host.own(), idle.elapsed());
         }
+    }
+}
+
+fn elapsed(at: Instant) -> u64 {
+    u64::try_from(at.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn observed_input(
+    host: &Host,
+    key: bool,
+    start: Option<Instant>,
+    failed: bool,
+) {
+    if key {
+        observed(host, Stage::Input, start, failed);
+    }
+}
+
+fn observed(host: &Host, stage: Stage, start: Option<Instant>, failed: bool) {
+    if let Some(start) = start {
+        host.observe_presentation(stage, Some(elapsed(start)), failed);
     }
 }
 
@@ -291,10 +332,30 @@ fn prepare_idle(editor: &Editor, ctx: &dyn Calls, idle: Duration) {
 /// The whole frame: text rows, the status row inverted, the cursor
 /// hidden while it is drawn, placed after and given its shape when
 /// that is not the shape `shape` says the terminal already has.
-fn draw(tui: &mut Tui, shape: &mut Option<u64>) -> Result<(), Fail> {
+fn draw(
+    tui: &mut Tui,
+    shape: &mut Option<u64>,
+    host: &Host,
+    probes: bool,
+) -> Result<(), Fail> {
     let (cols, rows) = term::size()?;
-    let frame = tui.frame(cols, rows)?;
-    let Frame { lines, cursor, shape: wanted, status, runs } = &frame;
+    let start = probes.then(Instant::now);
+    let frame = tui.frame(cols, rows);
+    observed(host, Stage::Frame, start, frame.is_err());
+    let frame = frame?;
+    let start = probes.then(Instant::now);
+    let result = handoff(&frame, rows, cols, shape);
+    observed(host, Stage::Handoff, start, result.is_err());
+    result
+}
+
+fn handoff(
+    frame: &Frame,
+    rows: u16,
+    cols: u16,
+    shape: &mut Option<u64>,
+) -> Result<(), Fail> {
+    let Frame { lines, cursor, shape: wanted, status, runs } = frame;
     let wanted = *wanted;
     let text_rows = usize::from(rows.saturating_sub(1));
     let blank = String::new();
