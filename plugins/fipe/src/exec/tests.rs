@@ -75,6 +75,51 @@ fn declarations_load() {
             .module(&name, &api.text)
             .unwrap_or_else(|errors| panic!("{name}: {errors:?}"));
     }
+    for (name, text) in [
+        (
+            "client.picker",
+            include_str!("../../../../clients/core/api/client.picker.fipe"),
+        ),
+        (
+            "client.pick_owner",
+            include_str!("../../../../clients/core/api/client.pick_owner.fipe"),
+        ),
+        (
+            "client.keymap",
+            include_str!("../../../../clients/core/api/client.keymap.fipe"),
+        ),
+        (
+            "client.whichkey",
+            include_str!("../../../../clients/core/api/client.whichkey.fipe"),
+        ),
+        (
+            "client.view_options",
+            include_str!(
+                "../../../../clients/core/api/client.view_options.fipe"
+            ),
+        ),
+        (
+            "client.rows",
+            include_str!("../../../../clients/core/api/client.rows.fipe"),
+        ),
+        (
+            "client.theme",
+            include_str!("../../../../clients/core/api/client.theme.fipe"),
+        ),
+    ] {
+        declarations.module(name, text).unwrap();
+    }
+    let mut session = fipe::session::Session::new(declarations);
+    let source = concat!(
+        "use client.picker\nuse client.pick_owner\n",
+        "use client.keymap\nuse client.whichkey\n",
+        "use client.view_options\nuse client.rows\nuse client.theme\n1",
+    );
+    let fipe::embed::Outcome::Done(report) = session.line(source) else {
+        panic!("imports need no resource calls");
+    };
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert!(report.unit.is_some());
 }
 
 #[test]

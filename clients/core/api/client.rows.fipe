@@ -1,0 +1,37 @@
+##! The editing window's Client-owned source-to-display row mapping.
+##! `advance` is screen-row motion; logical j/k remains the owner policy.
+##! Over/head must match the current draft/revision or return Stale.
+##! At/cursor/top are UTF-8 source byte boundaries; delta is signed rows.
+##! Want is a screen column; u64::MAX retains end-of-line intent.
+##! Skip non-source virtual rows. The drawer and this service share one
+##! row builder; width/options/geometry changes invalidate its mapping.
+##! The motion owner applies the result and retains operator/selection
+##! semantics. No Kernel coordinate, window or display record changes.
+##! This is a declaration; no row service is installed by it.
+##! rows api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.rows>
+## The Move type.
+pub type Move {
+    ## The over field.
+    pub over: Rd<()>,
+    ## The head field.
+    pub head: U64,
+    ## The at field.
+    pub at: U64,
+    ## The delta field.
+    pub delta: I64,
+    ## The want field.
+    pub want: U64,
+}
+## The Position type.
+pub type Position {
+    ## The cursor field.
+    pub cursor: U64,
+    ## The top field.
+    pub top: U64,
+    ## The want field.
+    pub want: U64,
+}
+## Needs READ.
+pub advance: (h: Rd<client.rows>) -> (over: Rd<()>) -> (head: U64) -> (at: U64) -> (delta: I64) -> (want: U64) -> Position

@@ -1,0 +1,63 @@
+##! A coherent typed snapshot of the active provider's option cells.
+##! The option owner alone writes; accepted changes emit Modify on the
+##! changed cell and container. The drawer caches Values between changes.
+##! Existing five text cells retain their encoding and set semantics.
+##! New scalar cells are bool 0/1 or unsigned decimal with a newline;
+##! colorcolumn is comma-separated; listchars is encoded Listchars.
+##! Blank modes: 0 ordinary whitespace, 1 glyph, 2 color its cell.
+##! Styles are sgr meanings, never resolved look bits. Exact defaults,
+##! validation, scope and geometry are owned by `view-options.md`.
+##! Values.break_words is the user-facing linebreak option cell.
+##! This declaration does not implement new options or change defaults.
+##! view_options api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.view_options>
+## The Values type.
+pub type Values {
+    ## The number field.
+    pub number: Bool,
+    ## The relativenumber field.
+    pub relativenumber: Bool,
+    ## The wrap field.
+    pub wrap: Bool,
+    ## The break_words field.
+    pub break_words: Bool,
+    ## The cursorline field.
+    pub cursorline: Bool,
+    ## The colorcolumn field.
+    pub colorcolumn: Vec<U64>,
+    ## The scrolloff field.
+    pub scrolloff: U64,
+    ## The list field.
+    pub list: Bool,
+    ## The listchars field.
+    pub listchars: Listchars,
+    ## The signcolumn field.
+    pub signcolumn: String,
+    ## The foldlevel field.
+    pub foldlevel: U64,
+    ## The foldcolumn field.
+    pub foldcolumn: U64,
+}
+## The Listchars type.
+pub type Listchars {
+    ## The space field.
+    pub space: Blank,
+    ## The tab field.
+    pub tab: Blank,
+    ## The lf field.
+    pub lf: Blank,
+    ## The crlf field.
+    pub crlf: Blank,
+}
+## The Blank type.
+pub type Blank {
+    ## The mode field.
+    pub mode: U8,
+    ## The glyph field.
+    pub glyph: String,
+    ## The style field.
+    pub style: U64,
+}
+## Needs READ.
+pub snapshot: (h: Rd<client.view_options>) -> Values

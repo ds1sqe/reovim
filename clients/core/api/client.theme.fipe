@@ -1,0 +1,31 @@
+##! Client-owned theme data at /self/dev/theme, resolved by sdk sgr.
+##! Meanings use canonical names; captures omit @ and use dotted-parent
+##! fallback. Styles are packed look bits, not semantic meaning ids.
+##! Replacement applies over the sdk default, not the preceding theme.
+##! Duplicate names/invalid bits are Invalid and preserve the old theme.
+##! MARKER keeps HIDDEN; theme changes cannot alter source row geometry.
+##! Accepted replacement emits Modify and redraws every Client region.
+##! This declaration installs no setter or runtime palette.
+##! theme api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.theme>
+## The Theme type.
+pub type Theme {
+    ## The name field.
+    pub name: String,
+    ## The meanings field.
+    pub meanings: Vec<Entry>,
+    ## The captures field.
+    pub captures: Vec<Entry>,
+}
+## The Entry type.
+pub type Entry {
+    ## The name field.
+    pub name: String,
+    ## The style field.
+    pub style: U64,
+}
+## Needs WRITE.
+pub set: (h: Rd<client.theme>) -> (name: String) -> (meanings: Vec<Entry>) -> (captures: Vec<Entry>) -> ()
+## Needs READ.
+pub current: (h: Rd<client.theme>) -> Theme

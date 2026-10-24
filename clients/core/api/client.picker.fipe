@@ -1,0 +1,45 @@
+##! The focusable picker; the owner supplies identities and actions.
+##! A children source snapshots immediate children in listing order;
+##! item ids there are child Rds. Sequence-producing owners normalize
+##! their output to Items and retain the id-to-value association.
+##! Duplicate ids are Invalid. Validate before focus; a second session
+##! is Busy. At most 16384 entries and 16 MiB encoded candidate bytes;
+##! overflow is NoSpace, never silent truncation. Query is 256 bytes.
+##! The Plugin reuses sh::Line and owns subsequence ranking; see
+##! `picker.md`. Choosing/cancelling calls the owner once after routing.
+##! Owner/source disappearance cancels and restores editing focus.
+##! These declarations do not install a picker provider.
+##! picker api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.picker>
+## The Open type.
+pub type Open {
+    ## The owner field.
+    pub owner: Rd<()>,
+    ## The source field.
+    pub source: Rd<()>,
+    ## The prompt field.
+    pub prompt: String,
+}
+## The Items type.
+pub type Items {
+    ## The owner field.
+    pub owner: Rd<()>,
+    ## The prompt field.
+    pub prompt: String,
+    ## The items field.
+    pub items: Vec<Item>,
+}
+## The Item type.
+pub type Item {
+    ## The id field.
+    pub id: U64,
+    ## The text field.
+    pub text: String,
+    ## The doc field.
+    pub doc: String,
+}
+## Needs WRITE.
+pub children: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (source: Rd<()>) -> (prompt: String) -> ()
+## Needs WRITE.
+pub items: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (prompt: String) -> (items: Vec<Item>) -> ()

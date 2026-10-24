@@ -20,13 +20,14 @@ The declarations do not add a second shell, search or line editor.
 ## Facts the bars read
 
 Each editing window has a READ `context` cell, encoded as
-`regions::Context { mode, pending, recording, search }`. These are
+`regions::Context { mode, pending, recording, search, keymap, options }`. These are
 source Rds, NONE if unsupported. A mode source is UTF-8 mode text;
 pending is showcmd text; recording is a register name or empty; search
 is an encoded Rd of a search whose fill is in progress, or NONE.
 It names the search when filling starts and becomes NONE on completion,
 cancellation or replacement. Each change emits Modify. A Plugin may keep
 a separate held-view source for highlighting after cancellation.
+Optional keymap/options Rds name supporting declared providers, otherwise NONE.
 Bindings changing
 emit Modify on context; values changing emit Modify on their source.
 The host binds these sources from the current Plugin's optional children
@@ -232,3 +233,7 @@ minibuffer/notification alone does not disable it. Provider tests cover
 snapshot-only repaint, owner cleanup, switching and tiny heights.
 Notification fades require their provider; input-to-frame claims require
 retained latency samples.
+
+[Picker/keymap](picker.md), [view options/rows](view-options.md) and
+[theme data](theme.md) declare further Experimental contracts. They do
+not install providers or extend the current four runtime roles.

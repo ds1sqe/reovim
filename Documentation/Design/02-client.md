@@ -112,7 +112,10 @@ The Experimental [chrome contracts](../../clients/core/api/chrome.md)
 declare per-window context, Plugin regions, minibuffer handover and
 message streams. Plugins own presentation policy, the host owns focus
 and input dispatch, and the tui owns layout and painting. Declarations
-alone do not establish runtime providers.
+alone do not establish runtime providers. Further declarations cover
+[picker/keymap](../../clients/core/api/picker.md),
+[view options/rows](../../clients/core/api/view-options.md) and
+[theme data](../../clients/core/api/theme.md).
 
 ## Wire
 

@@ -7,6 +7,7 @@
 //! use reovim_client_api::{NONE, chrome::regions::Context};
 //! let context = Context {
 //!     mode: NONE, pending: NONE, recording: NONE, search: NONE,
+//!     keymap: NONE, options: NONE,
 //! };
 //! assert_eq!(context.search, NONE);
 //! ```
@@ -21,13 +22,15 @@ declare! {
     /// and `input/keyboard` children bound by the host. `view` serves
     /// `window::View` bytes.
     /// `role` is `bufferline`, `statusline`, `minibuffer` or
-    /// `notification`; other roles are Invalid. An attachment belongs
+    /// `notification`; the declared `picker` and `whichkey` roles require
+    /// their providers. Other roles are Invalid. An attachment belongs
     /// to its View's Plugin and ends when that Plugin is unloaded.
     /// Reattaching the same View updates its role without another region.
     /// A conflicting attachment for an occupied role is Busy.
     ///
     /// The host owns focus. `focus(view)` requests keyboard focus for
-    /// an attached minibuffer; NONE restores its originating window.
+    /// an attached minibuffer or picker; NONE restores the originating
+    /// window.
     /// Other Views are Invalid. Focus never changes that window's identity.
     /// The main host records inputs before `route`; a focused minibuffer's
     /// View receives each complete Input through resolver::resolve and
@@ -40,19 +43,24 @@ declare! {
     /// an encoded Rd of a search being filled, or NONE. Completion,
     /// cancellation or replacement clears that source. Changes to a
     /// source or its binding emit Modify on that source or context.
+    /// Keymap and options name declared keymap and view_options sources;
+    /// NONE means the active provider does not support that contract.
     ///
     /// ```ignore
     /// use client.regions
     /// regions.attach (regions.at /self/dev/regions)
     ///     "statusline" /self/statusline/view
     /// ```
-    api regions ver 1 {
+    api regions ver 2 {
         0 attach(args: Attachment) -> Rd: WRITE;
         1 focus(view: Rd) -> (): WRITE;
         2 route(input: Input) -> bool: WRITE;
     }
     record Attachment { role: utf8(16), view: Rd }
-    record Context { mode: Rd, pending: Rd, recording: Rd, search: Rd }
+    record Context {
+        mode: Rd, pending: Rd, recording: Rd, search: Rd,
+        keymap: Rd, options: Rd
+    }
 }
 
 declare! {
@@ -154,4 +162,130 @@ declare! {
     api notification ver 1 {
         0 deadline() -> u64: READ;
     }
+}
+
+declare! {
+    /// The focusable picker; the owner supplies identities and actions.
+    /// A children source snapshots immediate children in listing order;
+    /// item ids there are child Rds. Sequence-producing owners normalize
+    /// their output to Items and retain the id-to-value association.
+    /// Duplicate ids are Invalid. Validate before focus; a second session
+    /// is Busy. At most 16384 entries and 16 MiB encoded candidate bytes;
+    /// overflow is NoSpace, never silent truncation. Query is 256 bytes.
+    /// The Plugin reuses sh::Line and owns subsequence ranking; see
+    /// `picker.md`. Choosing/cancelling calls the owner once after routing.
+    /// Owner/source disappearance cancels and restores editing focus.
+    /// These declarations do not install a picker provider.
+    api picker ver 1 {
+        0 children(args: Open) -> (): WRITE;
+        1 items(args: Items) -> (): WRITE;
+    }
+    record Open { owner: Rd, source: Rd, prompt: utf8(64) }
+    record Items { owner: Rd, prompt: utf8(64), items: [Item; 16384] }
+    record Item { id: u64, text: utf8(1024), doc: utf8(4096) }
+}
+
+declare! {
+    /// Picker callbacks on the originating owner's resource.
+    /// Identity is opaque for supplied Items and a child Rd for children.
+    /// Revalidate the selected identity before acting. Callbacks queue the
+    /// ordinary Command/open path after routing, with no borrowed state.
+    api pick_owner ver 1 {
+        0 choose(id: u64) -> (): WRITE;
+        1 cancel() -> (): WRITE;
+    }
+}
+
+declare! {
+    /// Typed continuations beside the keymap's existing replay-script bytes.
+    /// The owner filters actual held keys using its normal Leader and
+    /// resolution order. Empty prefix yields no hints. Prefix is display
+    /// text, visibly truncated if needed; it is never executable identity.
+    /// `since` is Host monotonic ns, zero when no prefix is held. Prefix,
+    /// binding and Leader changes emit Modify. Timeout never resolves keys.
+    /// The map holds at most 4096 bindings and 4 MiB encoded binding data.
+    /// Doc is the optional third bind argument; empty docs use command
+    /// metadata's first line, then the bound line. There is one bind door.
+    api keymap ver 1 {
+        0 current() -> Hints: READ;
+    }
+    record Hints {
+        prefix: utf8(4096), since: u64, bindings: [Binding; 4096]
+    }
+    record Binding {
+        keys: utf8(64), line: utf8(4096), doc: utf8(256)
+    }
+}
+
+declare! {
+    /// The passive which-key View's next deadline in Host monotonic ns.
+    /// The prefix delay is 500 ms, for presentation only. Zero means none.
+    /// The drawer caches the deadline, shortens its poll wait, and reads
+    /// the View when due. Prefix changes arrive through Modify; no tick
+    /// or source polling is required. This declares no runtime provider.
+    api whichkey ver 1 {
+        0 deadline() -> u64: READ;
+    }
+}
+
+declare! {
+    /// A coherent typed snapshot of the active provider's option cells.
+    /// The option owner alone writes; accepted changes emit Modify on the
+    /// changed cell and container. The drawer caches Values between changes.
+    /// Existing five text cells retain their encoding and set semantics.
+    /// New scalar cells are bool 0/1 or unsigned decimal with a newline;
+    /// colorcolumn is comma-separated; listchars is encoded Listchars.
+    /// Blank modes: 0 ordinary whitespace, 1 glyph, 2 color its cell.
+    /// Styles are sgr meanings, never resolved look bits. Exact defaults,
+    /// validation, scope and geometry are owned by `view-options.md`.
+    /// Values.break_words is the user-facing linebreak option cell.
+    /// This declaration does not implement new options or change defaults.
+    api view_options ver 1 {
+        0 snapshot() -> Values: READ;
+    }
+    record Values {
+        number: bool, relativenumber: bool, wrap: bool, break_words: bool,
+        cursorline: bool, colorcolumn: [u64; 64], scrolloff: u64,
+        list: bool, listchars: Listchars, signcolumn: utf8(8),
+        foldlevel: u64, foldcolumn: u64
+    }
+    record Listchars { space: Blank, tab: Blank, lf: Blank, crlf: Blank }
+    record Blank { mode: u8, glyph: utf8(16), style: u64 }
+}
+
+declare! {
+    /// The editing window's Client-owned source-to-display row mapping.
+    /// `advance` is screen-row motion; logical j/k remains the owner policy.
+    /// Over/head must match the current draft/revision or return Stale.
+    /// At/cursor/top are UTF-8 source byte boundaries; delta is signed rows.
+    /// Want is a screen column; u64::MAX retains end-of-line intent.
+    /// Skip non-source virtual rows. The drawer and this service share one
+    /// row builder; width/options/geometry changes invalidate its mapping.
+    /// The motion owner applies the result and retains operator/selection
+    /// semantics. No Kernel coordinate, window or display record changes.
+    /// This is a declaration; no row service is installed by it.
+    api rows ver 1 {
+        0 advance(request: Move) -> Position: READ;
+    }
+    record Move { over: Rd, head: u64, at: u64, delta: i64, want: u64 }
+    record Position { cursor: u64, top: u64, want: u64 }
+}
+
+declare! {
+    /// Client-owned theme data at /self/dev/theme, resolved by sdk sgr.
+    /// Meanings use canonical names; captures omit @ and use dotted-parent
+    /// fallback. Styles are packed look bits, not semantic meaning ids.
+    /// Replacement applies over the sdk default, not the preceding theme.
+    /// Duplicate names/invalid bits are Invalid and preserve the old theme.
+    /// MARKER keeps HIDDEN; theme changes cannot alter source row geometry.
+    /// Accepted replacement emits Modify and redraws every Client region.
+    /// This declaration installs no setter or runtime palette.
+    api theme ver 1 {
+        0 set(value: Theme) -> (): WRITE;
+        1 current() -> Theme: READ;
+    }
+    record Theme {
+        name: utf8(64), meanings: [Entry; 256], captures: [Entry; 1024]
+    }
+    record Entry { name: utf8(128), style: u64 }
 }

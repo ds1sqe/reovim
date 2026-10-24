@@ -63,7 +63,8 @@ impl Call for &dyn Calls {
 ///
 /// Types: `()`, `bool`, `u8`, `u32`, `u64`, `i64`, `f64`, `Rd`,
 /// `utf8(max)`, `rest(max)`, `[T; max]` (a Sequence) and a record's
-/// name. A method takes no argument or one. Doc comments before `api`
+/// name. Bool fields of one record need distinct initials for Fipe flags.
+/// A method takes no argument or one. Doc comments before `api`
 /// document the module.
 ///
 /// `rest(max)` is `utf8(max)`'s bytes and Rust type under a tag of

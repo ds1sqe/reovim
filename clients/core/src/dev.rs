@@ -373,6 +373,8 @@ impl Dev {
                 pending: NONE,
                 recording: NONE,
                 search: NONE,
+                keymap: NONE,
+                options: NONE,
             },
             bars: BTreeMap::new(),
             retaining: None,

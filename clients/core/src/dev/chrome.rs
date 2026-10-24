@@ -121,6 +121,8 @@ impl Dev {
             pending: at("pending")?,
             recording: at("recording")?,
             search: at("searching")?,
+            keymap: NONE,
+            options: NONE,
         };
         let mut s = self.state.borrow_mut();
         if s.context == context {

@@ -21,6 +21,8 @@ fn context_keeps_sources_distinct_from_values() {
         pending: Rd(21),
         recording: NONE,
         search: Rd(22),
+        keymap: Rd(24),
+        options: Rd(25),
     };
     round_trip(&context);
     assert_eq!(decode::<Rd>(&encode(&NONE)), Ok(NONE));
@@ -80,6 +82,7 @@ fn method(decl: &Decl, name: &str, number: u16, input: &Ty, output: &Ty) {
 #[test]
 fn attachments_and_focus_use_resource_identity() {
     let decl = regions::decl();
+    assert_eq!(decl.ver, 2);
     method(&decl, "attach", 0, &regions::Attachment::ty(), &Ty::Rd);
     method(&decl, "focus", 1, &Ty::Rd, &Ty::Unit);
     method(
@@ -90,7 +93,8 @@ fn attachments_and_focus_use_resource_identity() {
         &Ty::Bool,
     );
     let context = fields(regions::Context::ty());
-    for name in ["mode", "pending", "recording", "search"] {
+    for name in ["mode", "pending", "recording", "search", "keymap", "options"]
+    {
         let field = context.iter().find(|field| field.name == name).unwrap();
         assert_eq!(field.ty, Ty::Rd);
     }

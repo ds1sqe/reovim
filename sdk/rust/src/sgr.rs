@@ -62,6 +62,19 @@ pub const FENCE: u64 = 17;
 /// of the theme whose look carries [`crate::look::HIDDEN`].
 pub const MARKER: u64 = 18;
 
+/// A whitespace cell; runtime theme providers resolve these UI meanings.
+pub const WHITESPACE: u64 = 19;
+/// A line number.
+pub const NUMBER: u64 = 20;
+/// The cursor line's number.
+pub const NUMBER_CURRENT: u64 = 21;
+/// The cursor line's background.
+pub const CURSORLINE: u64 = 22;
+/// A configured color column.
+pub const COLORCOLUMN: u64 = 23;
+/// The selected picker entry.
+pub const PICKER_SELECTION: u64 = 24;
+
 /// The seven a Driver may write, in [`style`]'s search order.
 const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];
 

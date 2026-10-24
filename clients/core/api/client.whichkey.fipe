@@ -1,0 +1,10 @@
+##! The passive which-key View's next deadline in Host monotonic ns.
+##! The prefix delay is 500 ms, for presentation only. Zero means none.
+##! The drawer caches the deadline, shortens its poll wait, and reads
+##! the View when due. Prefix changes arrive through Modify; no tick
+##! or source polling is required. This declares no runtime provider.
+##! whichkey api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.whichkey>
+## Needs READ.
+pub deadline: (h: Rd<client.whichkey>) -> U64

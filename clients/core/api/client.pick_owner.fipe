@@ -1,0 +1,11 @@
+##! Picker callbacks on the originating owner's resource.
+##! Identity is opaque for supplied Items and a child Rd for children.
+##! Revalidate the selected identity before acting. Callbacks queue the
+##! ordinary Command/open path after routing, with no borrowed state.
+##! pick_owner api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.pick_owner>
+## Needs WRITE.
+pub choose: (h: Rd<client.pick_owner>) -> (id: U64) -> ()
+## Needs WRITE.
+pub cancel: (h: Rd<client.pick_owner>) -> ()
