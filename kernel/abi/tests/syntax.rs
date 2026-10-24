@@ -2,6 +2,7 @@
 //! The real cc-only syntax payload, driven through the native ABI.
 
 use std::cell::Cell;
+use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +18,8 @@ use reovim_module_text::open;
 use reovim_sdk::{decode, encode};
 use reovim_syntax_api::{syntax, view};
 
+#[path = "syntax/tokens.rs"]
+mod tokens;
 #[path = "syntax/views.rs"]
 mod views;
 
@@ -90,7 +93,7 @@ fn empty_buffer(rig: &Rig) -> Rd {
     rd
 }
 
-fn check_view(rig: &Rig, rd: Rd) {
+fn check_view(rig: &Rig, rd: Rd, highlights: bool) {
     let Out::Info(info) = rig.submit(Op::Info { rd }).unwrap() else {
         panic!("view metadata")
     };
@@ -101,7 +104,14 @@ fn check_view(rig: &Rig, rd: Rd) {
     let hash = view::hash();
     let range = view::Range { from: 0, to: 0 };
     let edit = view::Edit { base: 1, at: 0, len: 0, text: String::new() };
-    assert_eq!(rig.call(h, hash, 0, encode(&range)), Err(Error::Unsupported));
+    let result = rig.call(h, hash, 0, encode(&range));
+    if highlights {
+        let empty: view::Tokens = decode(&result.unwrap()).unwrap();
+        assert_eq!(empty.generation, 1);
+        assert_eq!(empty.items, [] as [view::Capture; 0]);
+    } else {
+        assert_eq!(result, Err(Error::Unsupported));
+    }
     let nodes: view::Nodes =
         decode(&rig.call(h, hash, 1, encode(&0u64)).unwrap()).unwrap();
     assert_eq!(nodes.generation, 1);
@@ -150,6 +160,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
                 "lua",
                 "toml",
                 "json",
+                "fipe",
                 "fixture9",
             ]
         },
@@ -164,10 +175,11 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
         assert_ne!(Some(rd), previous, "each open is independent");
         previous = Some(rd);
         rig.close(h);
-        check_view(rig, rd);
+        check_view(rig, rd, language != "fixture9");
     }
     if selected.as_deref().is_none_or(|name| name == "rust") {
         views::journeys(rig, endpoint, source);
+        tokens::journeys(rig, endpoint, source, selected.is_none());
     }
     let h = rig.open(endpoint, Rights::WRITE);
     invalid_names(rig, h, source);
@@ -306,6 +318,7 @@ fn installation(dir: &Path, parser_dir: &Path) {
         "lua",
         "toml",
         "json",
+        "fipe",
     ];
     let cache = root().join("target/syntax/sources");
     assert!(
@@ -375,27 +388,201 @@ fn installation(dir: &Path, parser_dir: &Path) {
 
 fn fixture(parser_dir: &Path, dir: &Path) {
     let source = dir.join("fixture.c");
-    std::fs::write(
-        &source,
-        concat!(
-            "typedef struct TSLanguage TSLanguage;\n",
-            "extern const TSLanguage *tree_sitter_rust(void);\n",
-            "const TSLanguage *tree_sitter_fixture9(void) {\n",
-            "    return tree_sitter_rust();\n}\n",
-        ),
-    )
-    .unwrap();
+    let names = [
+        "fixture9",
+        "query_unknown",
+        "query_inherited",
+        "query_offset",
+        "query_bad_directive",
+        "query_bad_pattern",
+        "query_bad_vim",
+        "query_nul",
+        "query_cycle",
+        "query_duplicate",
+        "query_limit",
+        "query_work",
+        "query_contains_budget",
+        "query_many",
+        "query_priority",
+        "query_priority_bad",
+        "query_priority_negative",
+        "query_priority_overflow",
+        "query_priority_missing",
+        "query_predicates",
+    ];
+    let mut code = String::from(concat!(
+        "typedef struct TSLanguage TSLanguage;\n",
+        "extern const TSLanguage *tree_sitter_rust(void);\n",
+        "extern const TSLanguage *tree_sitter_json(void);\n",
+    ));
+    for name in names {
+        let parser = if name == "query_many" { "json" } else { "rust" };
+        write!(
+            code,
+            "const TSLanguage *tree_sitter_{name}(void) {{\n\
+                 return tree_sitter_{parser}();\n}}\n"
+        )
+        .unwrap();
+    }
+    std::fs::write(&source, code).unwrap();
     let status = Command::new("cc")
         .args(["-shared", "-fPIC", "-Wl,-z,defs", "-Wl,-rpath,$ORIGIN"])
         .arg(&source)
         .arg("-L")
         .arg(parser_dir)
-        .arg("-l:rust.so")
+        .args(["-l:rust.so", "-l:json.so"])
         .arg("-o")
         .arg(parser_dir.join("fixture9.so"))
         .status()
         .unwrap();
     assert!(status.success(), "new language key backed by a Rust fixture");
+    for name in &names[1..] {
+        std::fs::copy(
+            parser_dir.join("fixture9.so"),
+            parser_dir.join(format!("{name}.so")),
+        )
+        .unwrap();
+    }
+    let path =
+        parser_dir.parent().unwrap().join("queries/query_contains_budget");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join("highlights.scm"),
+        format!(
+            "((identifier) @variable (#contains? @variable \"{}\"))",
+            "a".repeat(4096),
+        ),
+    )
+    .unwrap();
+    let path = parser_dir.parent().unwrap().join("queries/query_many");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join("highlights.scm"),
+        "(array (number)* @number @_first @_second)",
+    )
+    .unwrap();
+    priority_fixtures(parser_dir);
+    query_fixtures(parser_dir);
+}
+
+fn priority_fixtures(parser_dir: &Path) {
+    let queries = parser_dir.parent().unwrap().join("queries");
+    for (name, value) in [
+        ("query_priority_bad", "no"),
+        ("query_priority_negative", "-1"),
+        ("query_priority_overflow", "65536"),
+        ("query_priority_missing", ""),
+    ] {
+        let path = queries.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        let query =
+            format!("((identifier) @variable (#set! priority {value}))");
+        std::fs::write(path.join("highlights.scm"), query).unwrap();
+    }
+    let path = queries.join("query_priority");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join("highlights.scm"),
+        concat!(
+            "(identifier) @variable\n",
+            "((identifier) @special (#set! priority 101))\n",
+            "((identifier) @capture (#set! @capture priority 200))\n",
+            "((identifier) @combined (#set! @combined priority 250) ",
+            "(#set! priority 99))\n",
+            "((identifier) @last (#set! priority 90) (#set! priority 91))\n",
+            "((identifier) @max (#set! priority 65535))\n",
+            "((identifier) @min (#set! priority 0))\n",
+        ),
+    )
+    .unwrap();
+}
+
+fn query_fixtures(parser_dir: &Path) {
+    let queries = parser_dir.parent().unwrap().join("queries");
+    let fixtures = [
+        (
+            "query_unknown",
+            "((identifier) @variable (#unknown-predicate? @variable))",
+        ),
+        (
+            "query_inherited",
+            concat!(
+                "; inherits: (base_optional),base_required\n",
+                "(identifier) @variable @spell @nospell @_helper\n",
+            ),
+        ),
+        (
+            "query_bad_directive",
+            "((identifier) @variable (#gsub! @variable \".\" \"x\"))",
+        ),
+        (
+            "query_bad_pattern",
+            "((identifier) @variable (#lua-match? @variable \"%b()\"))",
+        ),
+        (
+            "query_bad_vim",
+            "((identifier) @variable (#match? @variable \"(foo|bar)\"))",
+        ),
+        (
+            "query_nul",
+            "((identifier) @variable (#eq? @variable \"foo\\0bar\"))",
+        ),
+        ("query_cycle", "; inherits: cycle_a\n"),
+        ("cycle_a", "; inherits: query_cycle\n"),
+        (
+            "query_duplicate",
+            "; inherits: base_optional,base_optional\n; extends\n",
+        ),
+        (
+            "query_limit",
+            "(source_file (function_item) @function (struct_item) @type)",
+        ),
+        (
+            "query_work",
+            concat!(
+                "((source_file) @comment (#lua-match? @comment \"^",
+                "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*",
+                "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*",
+                "b$\"))",
+            ),
+        ),
+        (
+            "query_predicates",
+            concat!(
+                "((identifier) @eq (#eq? @eq \"foo\"))\n",
+                "((identifier) @ne (#not-eq? @ne \"foo\"))\n",
+                "((identifier) @any (#any-of? @any \"foo\" \"other\"))\n",
+                "((identifier) @none ",
+                "(#not-any-of? @none \"foo\" \"other\"))\n",
+                "((identifier) @has (#contains? @has \"o\" \"oo\"))\n",
+                "((identifier) @lacks (#not-contains? @lacks \"oo\"))\n",
+                "((identifier) @lua (#lua-match? @lua \"^f.*o$\"))\n",
+                "((identifier) @notlua (#not-lua-match? @notlua \"^f\"))\n",
+                "((identifier) @vim (#match? @vim \"^[f][o]+$\"))\n",
+                "((identifier) @notvim (#not-match? @notvim \"^foo$\"))\n",
+                "((identifier) @parent ",
+                "(#has-parent? @parent function_item))\n",
+                "((identifier) @notparent ",
+                "(#not-has-parent? @notparent function_item))\n",
+                "((identifier) @ancestor ",
+                "(#has-ancestor? @ancestor function_item))\n",
+                "((identifier) @notancestor ",
+                "(#not-has-ancestor? @notancestor let_declaration))",
+            ),
+        ),
+        ("base_optional", "\"fn\" @keyword"),
+        ("base_required", "; inherits: (base_skipped)\n"),
+        ("base_skipped", "(source_file) @wrong"),
+        (
+            "query_offset",
+            concat!("((identifier) @string ", "(#offset! @string 0 -1 0 1))",),
+        ),
+    ];
+    for (name, text) in fixtures {
+        let path = queries.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("highlights.scm"), text).unwrap();
+    }
 }
 
 #[test]

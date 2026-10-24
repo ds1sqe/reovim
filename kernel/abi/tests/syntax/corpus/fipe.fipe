@@ -1,0 +1,4 @@
+## Show each environment level and the value selected for key.
+pub where: (key: String) -> String
+## Read the environment writes from the host log.
+pub log: (from: U64 = 0) -> String

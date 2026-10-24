@@ -77,8 +77,9 @@ impl Draft {
     }
 }
 
+// Non-default metadata must survive server replies and local cache hits.
 fn word(at: u64, len: u64) -> view::Capture {
-    view::Capture { at, len, kind: "word".into() }
+    view::Capture { at, len, kind: "word".into(), priority: 101 }
 }
 
 #[test]

@@ -244,7 +244,7 @@ fn capture(
     if items.len() == CAPTURES as usize {
         return Err(Error::NoSpace);
     }
-    items.push(view::Capture { at, len, kind: "word".into() });
+    items.push(view::Capture { at, len, kind: "word".into(), priority: 101 });
     Ok(())
 }
 

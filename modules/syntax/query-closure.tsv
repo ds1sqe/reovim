@@ -1,4 +1,4 @@
-# language	source	path (including inherited parents)
+# language	source	destination (including inherited parents)	source path (optional)
 bash	@queries	bash/folds.scm
 bash	@queries	bash/highlights.scm
 bash	@queries	bash/indents.scm
@@ -186,3 +186,4 @@ yaml	@queries	yaml/folds.scm
 yaml	@queries	yaml/highlights.scm
 yaml	@queries	yaml/indents.scm
 yaml	@textobjects	yaml/textobjects.scm
+fipe	@fipe-queries	fipe/highlights.scm	highlights.scm

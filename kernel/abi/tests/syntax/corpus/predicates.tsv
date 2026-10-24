@@ -1,0 +1,9 @@
+c	any-of?,eq?,has-ancestor?,lua-match?,not-has-ancestor?,not-has-parent?,set!
+fipe	any-of?
+json	eq?,set!
+lua	any-of?,eq?,lua-match?
+markdown	set!
+markdown_inline	any-of?,eq?,offset!,set!
+python	any-of?,eq?,lua-match?,set!
+rust	any-of?,contains?,eq?,lua-match?
+toml	(none)

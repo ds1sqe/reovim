@@ -83,25 +83,29 @@ licences() {
 }
 
 queries() {
-    local lang="$1" owner source path
-    while IFS=$'\t' read -r owner source path; do
+    local lang="$1" owner source path origin
+    while IFS=$'\t' read -r owner source path origin; do
         [[ "$owner" == "$lang" ]] || continue
         pin "$source"
         source_tree
         [[ "$path" != /* && "$path" != *..* ]] \
             || fail "invalid query path: $path"
-        [[ -f "$tree/$location/$path" ]] || fail "missing query: $path"
+        origin="${origin:-$path}"
+        [[ "$origin" != /* && "$origin" != *..* ]] \
+            || fail "invalid query source path: $origin"
+        origin="$tree/$location/$origin"
+        [[ -f "$origin" ]] || fail "missing query: $path"
         mkdir -p "$work/queries/$(dirname "$path")"
-        cp "$tree/$location/$path" "$work/queries/$path"
+        cp "$origin" "$work/queries/$path"
         licences "$tree" "${source#@}"
     done <"$closure"
 }
 
 complete() {
-    local lang="$1" destination="$2" owner source path
+    local lang="$1" destination="$2" owner source path origin
     [[ -f "$parser_dir/$lang.so" \
         && -f "$destination.licences/NOTICE" ]] || return 1
-    while IFS=$'\t' read -r owner source path; do
+    while IFS=$'\t' read -r owner source path origin; do
         [[ "$owner" == "$lang" ]] || continue
         [[ -f "$site/queries/$path" ]] || return 1
     done <"$closure"

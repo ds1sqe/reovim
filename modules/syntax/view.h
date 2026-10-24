@@ -1,6 +1,8 @@
 #ifndef SYNTAX_VIEW_H
 #define SYNTAX_VIEW_H
 
+struct query;
+
 struct view {
     rv_rd rd;
     size_t handles;
@@ -12,6 +14,7 @@ struct view {
     uint64_t generation;
     int stale, dirty, fresh, gone;
     TSTree *tree;
+    struct query *query;
     uint8_t *answer;
     struct view *next;
 };

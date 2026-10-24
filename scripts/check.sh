@@ -140,7 +140,7 @@ run_full_checks() {
     REOVIM_SYNTAX_PARSER_DIR="$ROOT/target/syntax/site/parser" \
         REOVIM_SYNTAX_CACHE_DIR="$ROOT/target/syntax/sources" \
         ./scripts/syntax-install.sh \
-            rust c markdown markdown_inline python lua toml json
+            rust c markdown markdown_inline python lua toml json fipe
     run_product_checks --workspace
     echo "==> editor role in tmux"
     ./apps/reovim/smoke.sh \

@@ -47,9 +47,8 @@ static uint64_t lookup(const rv_calls *k, uint64_t parent, const char *name) {
     return rd;
 }
 
-static void warning(const rv_calls *k, const char *name, const char *path) {
-    char text[8192];
-    uint8_t request[sizeof text + 30] = {0};
+static void log_warning(const rv_calls *k, const char *text) {
+    uint8_t request[8192 + 30] = {0};
     rv_bytes reply;
     rv_reply opened;
     uint64_t sys = lookup(k, 0, "sys");
@@ -57,10 +56,8 @@ static void warning(const rv_calls *k, const char *name, const char *path) {
     size_t i, len;
     if (!log)
         return;
-    len = (size_t)snprintf(text, sizeof text,
-        "<4>syntax: no usable parser for %s at %s; "
-        "run scripts/syntax-install.sh %s", name, path, name);
-    if (len >= sizeof text)
+    len = strlen(text);
+    if (len > sizeof request - 30)
         return;
     opened = k->open(k->ctx, log, RV_WRITE);
     if (opened.status != RV_OK)
@@ -74,6 +71,23 @@ static void warning(const rv_calls *k, const char *name, const char *path) {
     k->submit(k->ctx, (rv_bytes){request, 30 + len}, &reply);
     request[9] = 6;
     k->submit(k->ctx, (rv_bytes){request, 18}, &reply);
+}
+
+static void warning(const rv_calls *k, const char *name, const char *path) {
+    char text[8192];
+    snprintf(text, sizeof text,
+        "<4>syntax: no usable parser for %s at %s; "
+        "run scripts/syntax-install.sh %s", name, path, name);
+    log_warning(k, text);
+}
+
+void syntax_query_warning(const rv_calls *k, const char *name,
+                          const char *reason) {
+    char text[8192];
+    snprintf(text, sizeof text,
+        "<4>syntax: highlights for %s refused: %s; tokens Unsupported",
+        name, reason);
+    log_warning(k, text);
 }
 
 static rv_reply directory(void) {
@@ -96,6 +110,7 @@ static rv_reply directory(void) {
 }
 
 #include "view.h"
+#include "query.h"
 
 static struct view *views;
 static rv_rd home_rd;
@@ -124,6 +139,7 @@ static void stop(void *ctx) {
         view_free(views);
         views = next;
     }
+    query_stop();
     while (languages) {
         struct language *next = languages->next;
         dlclose(languages->library);
@@ -240,6 +256,12 @@ static rv_reply call(void *ctx, const rv_calls *k, uint64_t h, rv_hash api,
         k->unregister(k->ctx, rd.value);
         view_free(view);
         return reported;
+    }
+    {
+        char name[LANGUAGE_BYTES + 1];
+        memcpy(name, in.ptr + 12, in.len - 12);
+        name[in.len - 12] = 0;
+        view->query = query_load(k, parser_dir, name, data);
     }
     view->rd = rd.value;
     view->next = views;

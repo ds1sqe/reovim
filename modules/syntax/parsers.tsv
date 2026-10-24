@@ -45,3 +45,5 @@ wgsl	https://github.com/szebniok/tree-sitter-wgsl	40259f3c77ea856841a4e0c4c80770
 yaml	https://github.com/tree-sitter-grammars/tree-sitter-yaml	a1c4812a73ec5e089de8e441fdea3a921e8d5079	.	false
 @queries	https://github.com/nvim-treesitter/nvim-treesitter	29212d826054bb2948fa9d3a99eca9bf6a050eb2	runtime/queries	false
 @textobjects	https://github.com/nvim-treesitter/nvim-treesitter-textobjects	5c7b0263797dfd1bd6202f2b219f3b53a80b2187	queries	false
+fipe	https://github.com/ds1sqe/fipe	6a9595d7c8efcd404e4368d3dbac5ed625403255	tools/tree-sitter	false
+@fipe-queries	https://github.com/ds1sqe/fipe	6a9595d7c8efcd404e4368d3dbac5ed625403255	tools/tree-sitter/queries	false

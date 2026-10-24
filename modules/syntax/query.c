@@ -1,0 +1,527 @@
+/* Installed highlights, their application predicates, and complete answers. */
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "reovim.h"
+#include "tree_sitter/api.h"
+#include "view.h"
+#include "query.h"
+#include "pattern.h"
+
+enum { QUERY_BYTES = 1048576, QUERY_FILES = 32, CAPTURES = 4096,
+       NODE_DEPTH = 256, KIND_BYTES = 128, MATCH_LIMIT = 256, WORK = 1000000 };
+enum operation { EQ, ANY_OF, CONTAINS, LUA_MATCH, VIM_MATCH, PARENT, ANCESTOR,
+                 SET, PRIORITY, OFFSET };
+struct predicate {
+    enum operation op;
+    int negate;
+    const TSQueryPredicateStep *args;
+    uint32_t count;
+    struct pattern *pattern;
+    int offset[4];
+    uint16_t priority;
+    struct predicate *next;
+};
+struct query {
+    char name[65];
+    TSQuery *data;
+    struct predicate **patterns;
+    uint64_t before, after;
+    int full_range;
+    struct query *next;
+};
+struct files {
+    char names[QUERY_FILES][65];
+    unsigned count;
+    char *text;
+    size_t len;
+};
+struct capture {
+    uint32_t at, end;
+    const char *kind;
+    uint16_t priority;
+};
+static struct query *queries;
+
+static int key(const char *s) {
+    size_t i, len = strlen(s);
+    if (!len || len > 64 || s[0] < 'a' || s[0] > 'z')
+        return 0;
+    for (i = 1; i < len; ++i)
+        if (!((s[i] >= 'a' && s[i] <= 'z') ||
+              (s[i] >= '0' && s[i] <= '9') || s[i] == '_'))
+            return 0;
+    return 1;
+}
+
+static int read_queries(struct files *f, const char *dir, const char *name,
+                        unsigned depth, const char **error) {
+    char path[8192], *text, *line;
+    FILE *file;
+    long size;
+    unsigned i;
+    if (!key(name) || depth == QUERY_FILES || f->count == QUERY_FILES) {
+        *error = "invalid inheritance or query-file limit";
+        return 0;
+    }
+    for (i = 0; i < depth; ++i)
+        if (!strcmp(f->names[i], name)) {
+            *error = "cyclic query inheritance";
+            return 0;
+        }
+    strcpy(f->names[depth], name);
+    ++f->count;
+    snprintf(path, sizeof path, "%s/../queries/%s/highlights.scm", dir, name);
+    file = fopen(path, "rb");
+    if (!file) {
+        if (depth && errno == ENOENT)
+            return 1;
+        *error = "missing or unreadable highlights.scm";
+        return 0;
+    }
+    if (fseek(file, 0, SEEK_END) || (size = ftell(file)) < 0 ||
+        size > QUERY_BYTES || (size_t)size > QUERY_BYTES - f->len ||
+        fseek(file, 0, SEEK_SET)) {
+        fclose(file);
+        *error = "query byte limit or read failure";
+        return 0;
+    }
+    text = malloc((size_t)size + 1);
+    if (!text) { fclose(file); *error = "query allocation failed"; return 0; }
+    if (fread(text, 1, (size_t)size, file) != (size_t)size) {
+        fclose(file); free(text); *error = "query read failed"; return 0;
+    }
+    fclose(file);
+    text[size] = 0;
+    line = text;
+    /* One installed site has one file per language; extends adds that file. */
+    while (*line == ';') {
+        char *end = strchr(line, '\n'), *s = line;
+        size_t len = end ? (size_t)(end - line) : strlen(line);
+        while (*s == ';' || *s == ' ' || *s == '\t')
+            ++s;
+        if (!strncmp(s, "inherits", 8)) {
+            char parents[4096], *parent, *save;
+            size_t n;
+            s += 8;
+            if (*s == ':') ++s;
+            while (*s == ' ' || *s == '\t') ++s;
+            n = len - (size_t)(s - line);
+            if (n >= sizeof parents) {
+                free(text); *error = "inheritance line limit"; return 0;
+            }
+            memcpy(parents, s, n); parents[n] = 0;
+            for (parent = strtok_r(parents, ", \t\r", &save); parent;
+                 parent = strtok_r(NULL, ", \t\r", &save)) {
+                size_t plen = strlen(parent);
+                if (parent[0] == '(' && plen > 2 && parent[plen - 1] == ')') {
+                    if (depth) continue;
+                    parent[plen - 1] = 0; ++parent;
+                }
+                if (!strcmp(parent, name)) continue;
+                if (!read_queries(f, dir, parent, depth + 1, error)) {
+                    free(text); return 0;
+                }
+            }
+        }
+        if (!end) break;
+        line = end + 1;
+    }
+    if ((size_t)size + 1 > QUERY_BYTES - f->len) {
+        free(text); *error = "combined query byte limit"; return 0;
+    }
+    memcpy(f->text + f->len, text, (size_t)size);
+    f->len += (size_t)size;
+    f->text[f->len++] = '\n';
+    free(text);
+    return 1;
+}
+
+static const char *string(const struct query *q, TSQueryPredicateStep s) {
+    uint32_t len;
+    return ts_query_string_value_for_id(q->data, s.value_id, &len);
+}
+
+static int integer(const struct query *q, TSQueryPredicateStep s, int *out) {
+    const char *text;
+    char *end;
+    long value;
+    if (s.type != TSQueryPredicateStepTypeString) return 0;
+    text = string(q, s);
+    errno = 0;
+    value = strtol(text, &end, 10);
+    if (errno || !*text || *end || value < INT_MIN || value > INT_MAX)
+        return 0;
+    *out = (int)value;
+    return 1;
+}
+
+static int validate(struct query *q, struct predicate *p, const char **error) {
+    const char *name = string(q, p->args[0]), *base = name;
+    uint32_t i;
+    if (!strncmp(base, "not-", 4)) { p->negate = 1; base += 4; }
+    if (!strcmp(base, "eq?")) p->op = EQ;
+    else if (!strcmp(base, "any-of?")) p->op = ANY_OF;
+    else if (!strcmp(base, "contains?")) p->op = CONTAINS;
+    else if (!strcmp(base, "lua-match?")) p->op = LUA_MATCH;
+    else if (!strcmp(base, "match?")) p->op = VIM_MATCH;
+    else if (!strcmp(base, "has-parent?")) p->op = PARENT;
+    else if (!strcmp(base, "has-ancestor?")) p->op = ANCESTOR;
+    else if (!strcmp(name, "set!")) p->op = SET;
+    else if (!strcmp(name, "offset!")) p->op = OFFSET;
+    else { *error = name; return 0; }
+    *error = "invalid predicate/directive arguments";
+    if (p->op == SET) {
+        unsigned at = p->count > 1 &&
+            p->args[1].type == TSQueryPredicateStepTypeCapture ? 2 : 1;
+        int value;
+        if (p->count < at + 1 || p->count > at + 2 ||
+            p->args[at].type != TSQueryPredicateStepTypeString) return 0;
+        /* shortcut: conceal/URL is omitted, add with Markdown contracts. */
+        if (strcmp(string(q, p->args[at]), "priority")) return 1;
+        *error = "invalid capture priority";
+        if (p->count != at + 2 ||
+            !integer(q, p->args[at + 1], &value) ||
+            value < 0 || value > UINT16_MAX) return 0;
+        p->op = PRIORITY;
+        p->priority = (uint16_t)value;
+        return 1;
+    }
+    if (p->count < 3 || p->args[1].type != TSQueryPredicateStepTypeCapture)
+        return 0;
+    if (p->op == OFFSET) {
+        if (p->count != 6) return 0;
+        for (i = 0; i < 4; ++i)
+            if (!integer(q, p->args[i + 2], &p->offset[i])) return 0;
+        if (p->offset[0] || p->offset[2]) q->full_range = 1;
+        if (p->offset[1] < 0 && (uint64_t)-(int64_t)p->offset[1] > q->after)
+            q->after = (uint64_t)-(int64_t)p->offset[1];
+        if (p->offset[3] > 0 && (uint64_t)p->offset[3] > q->before)
+            q->before = (uint64_t)p->offset[3];
+        return 1;
+    }
+    if (p->op == EQ)
+        return p->count == 3;
+    for (i = 2; i < p->count; ++i)
+        if (p->args[i].type != TSQueryPredicateStepTypeString) return 0;
+    if (p->op != LUA_MATCH && p->op != VIM_MATCH) return 1;
+    if (p->count != 3) return 0;
+    p->pattern = malloc(sizeof *p->pattern);
+    *error = "unsupported Lua/Vim pattern or allocation failed";
+    return p->pattern && pattern_compile(p->pattern, string(q, p->args[2]),
+                                         p->op == LUA_MATCH);
+}
+
+static void clear(struct query *q) {
+    uint32_t i;
+    if (q->patterns)
+        for (i = 0; i < ts_query_pattern_count(q->data); ++i) {
+            struct predicate *p = q->patterns[i];
+            while (p) {
+                struct predicate *next = p->next;
+                free(p->pattern); free(p); p = next;
+            }
+        }
+    free(q->patterns); q->patterns = NULL;
+    ts_query_delete(q->data); q->data = NULL;
+}
+
+static int compile(struct query *q, const TSLanguage *language,
+                   struct files *f, const char **error) {
+    uint32_t at, i;
+    TSQueryError kind;
+    q->data = ts_query_new(language, f->text, (uint32_t)f->len, &at, &kind);
+    *error = "tree-sitter rejected highlights.scm";
+    if (!q->data) return 0;
+    *error = "embedded NUL in query string";
+    for (i = 0; i < ts_query_string_count(q->data); ++i) {
+        uint32_t len;
+        const char *value = ts_query_string_value_for_id(q->data, i, &len);
+        if (memchr(value, 0, len)) return 0;
+    }
+    q->patterns = calloc(ts_query_pattern_count(q->data) + 1,
+                         sizeof *q->patterns);
+    *error = "query allocation failed";
+    if (!q->patterns) return 0;
+    for (i = 0; i < ts_query_pattern_count(q->data); ++i) {
+        uint32_t count, start = 0, j;
+        const TSQueryPredicateStep *steps =
+            ts_query_predicates_for_pattern(q->data, i, &count);
+        struct predicate **tail = &q->patterns[i];
+        for (j = 0; j < count; ++j) {
+            struct predicate *p;
+            if (steps[j].type != TSQueryPredicateStepTypeDone) continue;
+            p = calloc(1, sizeof *p);
+            if (!p) return 0;
+            *tail = p; tail = &p->next;
+            p->args = steps + start; p->count = j - start; start = j + 1;
+            if (!p->count ||
+                p->args[0].type != TSQueryPredicateStepTypeString ||
+                !validate(q, p, error))
+                return 0;
+        }
+    }
+    return 1;
+}
+
+struct query *query_load(const rv_calls *k, const char *dir, const char *name,
+                         const TSLanguage *language) {
+    struct query *q;
+    struct files f = {0};
+    const char *error = "query allocation failed";
+    for (q = queries; q; q = q->next)
+        if (!strcmp(q->name, name)) return q;
+    q = calloc(1, sizeof *q);
+    if (!q) return NULL;
+    strcpy(q->name, name);
+    q->next = queries; queries = q;
+    f.text = malloc(QUERY_BYTES);
+    if (!f.text || !read_queries(&f, dir, name, 0, &error) ||
+        !compile(q, language, &f, &error)) {
+        /* Error can point into the query's string table. Log before freeing. */
+        syntax_query_warning(k, name, error);
+        clear(q);
+    }
+    free(f.text);
+    return q;
+}
+
+void query_stop(void) {
+    while (queries) {
+        struct query *next = queries->next;
+        clear(queries); free(queries); queries = next;
+    }
+}
+
+static int spend(unsigned *budget, size_t n) {
+    if (n >= *budget) { *budget = 0; return 0; }
+    *budget -= (unsigned)n;
+    return 1;
+}
+
+static int node_equal(struct view *v, TSNode n, const char *s,
+                      unsigned *budget) {
+    uint32_t at = ts_node_start_byte(n), len = ts_node_end_byte(n) - at;
+    size_t size = strlen(s);
+    return spend(budget, len + size + 1) && len == size &&
+           (!len || !memcmp(v->text + at, s, len));
+}
+
+static int contains(struct view *v, TSNode n, const char *s,
+                    unsigned *budget) {
+    uint32_t at = ts_node_start_byte(n), len = ts_node_end_byte(n) - at;
+    size_t size = strlen(s), i;
+    if (!spend(budget, size + 1) || size > len) return 0;
+    for (i = 0; i <= len - size; ++i) {
+        if (!spend(budget, size + 1)) return 0;
+        if (!size || !memcmp(v->text + at + i, s, size)) return 1;
+    }
+    return 0;
+}
+
+static int node_test(struct query *q, struct view *v, struct predicate *p,
+                     TSNode node, const TSQueryMatch *m, unsigned *budget) {
+    uint32_t j;
+    if (p->op == LUA_MATCH || p->op == VIM_MATCH) {
+        uint32_t at = ts_node_start_byte(node);
+        return pattern_find(p->pattern, v->text + at,
+                            ts_node_end_byte(node) - at, budget);
+    }
+    if (p->op == EQ && p->args[2].type == TSQueryPredicateStepTypeCapture) {
+        for (j = 0; j < m->capture_count; ++j)
+            if (m->captures[j].index == p->args[2].value_id) {
+                TSNode other = m->captures[j].node;
+                uint32_t at = ts_node_start_byte(node);
+                uint32_t len = ts_node_end_byte(node) - at;
+                return spend(budget, (size_t)len + 1) &&
+                    len == ts_node_end_byte(other) -
+                           ts_node_start_byte(other) &&
+                    (!len || !memcmp(v->text + at,
+                        v->text + ts_node_start_byte(other), len));
+            }
+        return 0;
+    }
+    if (p->op == PARENT || p->op == ANCESTOR) {
+        for (node = ts_node_parent(node); !ts_node_is_null(node);
+             node = ts_node_parent(node)) {
+            for (j = 2; j < p->count; ++j) {
+                if (!spend(budget, strlen(ts_node_type(node)) +
+                           strlen(string(q, p->args[j])) + 1)) return 0;
+                if (!strcmp(ts_node_type(node), string(q, p->args[j])))
+                    return 1;
+            }
+            if (p->op == PARENT) break;
+        }
+        return 0;
+    }
+    for (j = 2; j < p->count; ++j) {
+        int yes = p->op == CONTAINS
+            ? contains(v, node, string(q, p->args[j]), budget)
+            : node_equal(v, node, string(q, p->args[j]), budget);
+        if (p->op == ANY_OF && yes) return 1;
+        if (p->op != ANY_OF && !yes) return 0;
+    }
+    return p->op != ANY_OF;
+}
+
+static int accepted(struct query *q, struct view *v, const TSQueryMatch *m,
+                    unsigned *budget) {
+    struct predicate *p;
+    for (p = q->patterns[m->pattern_index]; p; p = p->next) {
+        uint32_t i;
+        int seen = 0, yes = 1;
+        int any = p->op == ANY_OF || p->op == PARENT || p->op == ANCESTOR;
+        if (!spend(budget, 1)) return 0;
+        if (p->op == SET || p->op == PRIORITY || p->op == OFFSET) continue;
+        for (i = 0; i < m->capture_count; ++i) {
+            int result;
+            if (!spend(budget, 1)) return 0;
+            if (m->captures[i].index != p->args[1].value_id) continue;
+            seen = 1;
+            result = node_test(q, v, p, m->captures[i].node, m, budget);
+            yes = result;
+            if (result == any) break;
+        }
+        if (!seen) yes = 1;
+        if (yes == p->negate) return 0;
+    }
+    return *budget != 0;
+}
+
+static int point_byte(struct view *v, TSPoint point, int rows, int cols,
+                      uint32_t *out, unsigned *budget) {
+    int64_t row = (int64_t)point.row + rows;
+    int64_t col = (int64_t)point.column + cols;
+    uint32_t at = 0;
+    if (row < 0 || col < 0) return 0;
+    while (row && at < v->len) {
+        if (!spend(budget, 1)) return 0;
+        if (v->text[at++] == '\n') --row;
+    }
+    if (row || col > v->len - at) return 0;
+    *out = at + (uint32_t)col;
+    return 1;
+}
+
+static void capture_metadata(struct query *q, struct view *v,
+                          const TSQueryMatch *m,
+                          TSQueryCapture cap, struct capture *out,
+                          unsigned *budget) {
+    struct predicate *p;
+    int match_priority = -1, capture_priority = -1;
+    out->priority = 100;
+    out->at = ts_node_start_byte(cap.node);
+    out->end = ts_node_end_byte(cap.node);
+    for (p = q->patterns[m->pattern_index]; p; p = p->next) {
+        uint32_t at, end;
+        if (!spend(budget, 1)) return;
+        if (p->op == PRIORITY) {
+            if (p->args[1].type == TSQueryPredicateStepTypeString)
+                match_priority = p->priority;
+            else if (p->args[1].value_id == cap.index)
+                capture_priority = p->priority;
+            continue;
+        }
+        if (p->op != OFFSET || p->args[1].value_id != cap.index) continue;
+        if (point_byte(v, ts_node_start_point(cap.node), p->offset[0],
+                       p->offset[1], &at, budget) &&
+            point_byte(v, ts_node_end_point(cap.node), p->offset[2],
+                       p->offset[3], &end, budget) && at <= end) {
+            out->at = at; out->end = end;
+        }
+    }
+    if (match_priority >= 0) out->priority = (uint16_t)match_priority;
+    else if (capture_priority >= 0) out->priority = (uint16_t)capture_priority;
+}
+
+static int order(const void *a, const void *b) {
+    const struct capture *x = a, *y = b;
+    if (x->at != y->at) return x->at < y->at ? -1 : 1;
+    if (x->end != y->end) return x->end > y->end ? -1 : 1;
+    return strcmp(x->kind, y->kind);
+}
+
+static void put(uint8_t *p, uint64_t n, unsigned bytes) {
+    unsigned i;
+    for (i = 0; i < bytes; ++i) p[i] = (uint8_t)(n >> (8 * i));
+}
+
+static bool progress(TSQueryCursorState *state) {
+    unsigned *budget = state->payload;
+    return !spend(budget, 1000);
+}
+
+rv_reply query_tokens(struct query *q, struct view *v, uint64_t from,
+                       uint64_t to, rv_bytes *out) {
+    TSQueryCursor *cursor;
+    TSQueryMatch match;
+    struct capture *captures;
+    uint32_t count = 0, i;
+    unsigned budget = WORK;
+    TSQueryCursorOptions options = {&budget, progress};
+    size_t used = 12;
+    rv_reply result = {RV_OK, 0};
+    if (from > to || to > v->len) return (rv_reply){RV_INVALID, 0};
+    if (!q || !q->data) return (rv_reply){RV_UNSUPPORTED, 0};
+    captures = malloc(CAPTURES * sizeof *captures);
+    cursor = ts_query_cursor_new();
+    if (!captures || !cursor) {
+        free(captures);
+        if (cursor) ts_query_cursor_delete(cursor);
+        return (rv_reply){RV_NOSPACE, 0};
+    }
+    ts_query_cursor_set_match_limit(cursor, MATCH_LIMIT);
+    /* Full captures survive range filtering; offsets can move captures. */
+    ts_query_cursor_set_byte_range(cursor,
+        q->full_range || from < q->before ? 0 : (uint32_t)(from - q->before),
+        q->full_range || to + q->after > v->len
+            ? v->len : (uint32_t)(to + q->after));
+    ts_query_cursor_exec_with_options(cursor, q->data,
+                                     ts_tree_root_node(v->tree), &options);
+    while (from != to && ts_query_cursor_next_match(cursor, &match)) {
+        if (!spend(&budget, 1)) break;
+        if (!accepted(q, v, &match, &budget)) continue;
+        for (i = 0; i < match.capture_count; ++i) {
+            struct capture capture;
+            uint32_t len;
+            const char *name = ts_query_capture_name_for_id(q->data,
+                                       match.captures[i].index, &len);
+            if (!spend(&budget, 1)) break;
+            if (*name == '_') continue;
+            capture.kind = name;
+            capture_metadata(q, v, &match, match.captures[i], &capture,
+                             &budget);
+            if (capture.at >= to || capture.end <= from) continue;
+            if (count == CAPTURES || len > KIND_BYTES) {
+                result.status = RV_NOSPACE; goto done;
+            }
+            captures[count++] = capture;
+        }
+    }
+    if (!budget || ts_query_cursor_did_exceed_match_limit(cursor)) {
+        result.status = RV_NOSPACE; goto done;
+    }
+    qsort(captures, count, sizeof *captures, order);
+    free(v->answer);
+    v->answer = malloc(12 + (size_t)(count < NODE_DEPTH ? NODE_DEPTH : count)
+                           * (24 + KIND_BYTES));
+    if (!v->answer) { result.status = RV_NOSPACE; goto done; }
+    put(v->answer, v->generation, 8); put(v->answer + 8, count, 4);
+    for (i = 0; i < count; ++i) {
+        struct capture c = captures[i];
+        size_t len = strlen(c.kind);
+        put(v->answer + used, c.at, 8);
+        put(v->answer + used + 8, c.end - c.at, 8);
+        put(v->answer + used + 16, len, 4);
+        memcpy(v->answer + used + 20, c.kind, len);
+        put(v->answer + used + 20 + len, c.priority, 4);
+        used += 24 + len;
+    }
+    *out = (rv_bytes){v->answer, used};
+done:
+    free(captures); ts_query_cursor_delete(cursor);
+    return result;
+}

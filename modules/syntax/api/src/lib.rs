@@ -89,6 +89,10 @@ declare! {
     /// `tokens` returns whole captures intersecting `[from,to)`, ordered
     /// by `at`, then outer before inner (longer first at equal `at`),
     /// then lexicographic `kind`. An empty range returns no captures.
+    /// Names starting with `_` are predicate helpers and are omitted.
+    /// Capture priority is `set! priority` metadata, defaulting to 100.
+    /// Priorities are 0..=65535; invalid query values refuse highlights.
+    /// Conceal and URL metadata are omitted from this token API.
     /// `from > to` or `to` past text end is `Invalid`.
     /// `node(at)` returns the enclosing ancestry innermost first, with
     /// parser node kinds, including anonymous and error nodes. A node
@@ -101,6 +105,7 @@ declare! {
     /// increasing once per change to its visible text, never wrapping.
     /// A no-op edit or acknowledgement of already-visible text keeps it.
     /// Result/depth/kind overflow is `NoSpace`, never a partial answer.
+    /// Query work or match-limit exhaustion also returns `NoSpace`.
     /// Source/generation overflow is `NoSpace` and retains the last
     /// snapshot. Wire values outside declared bounds are malformed
     /// (`Invalid`). A failed edit keeps the refreshed text unchanged.
@@ -134,7 +139,9 @@ declare! {
         2 edit(edit: Edit) -> u64: WRITE;
     }
     record Range { from: u64, to: u64 }
-    record Capture { at: u64, len: u64, kind: utf8(KIND_BYTES) }
+    record Capture {
+        at: u64, len: u64, kind: utf8(KIND_BYTES), priority: u32
+    }
     record Tokens { generation: u64, items: [Capture; CAPTURES] }
     record Node { at: u64, len: u64, kind: utf8(KIND_BYTES) }
     record Nodes { generation: u64, items: [Node; NODE_DEPTH] }

@@ -13,6 +13,7 @@ the user's installed Neovim parser directory. The milestone parser origins are:
 - lua: tree-sitter-grammars/tree-sitter-lua, MIT
 - toml: tree-sitter-grammars/tree-sitter-toml, MIT
 - json: tree-sitter/tree-sitter-json, MIT
+- fipe: ds1sqe/fipe tools/tree-sitter, MIT OR Apache-2.0
 
 The other parser origins are named by their repository URLs in parsers.tsv;
 they are not bundled here. Their original licence/notice files accompany each
@@ -20,6 +21,8 @@ installation; no uniform licence is claimed for the additional parsers.
 
 The @queries and @textobjects rows pin nvim-treesitter/nvim-treesitter and
 nvim-treesitter/nvim-treesitter-textobjects respectively, both Apache-2.0.
+The @fipe-queries row pins Fipe's own highlights beside its grammar,
+under the same MIT OR Apache-2.0 terms.
 query-closure.tsv identifies the complete per-language query file closure.
 
 No parser or query source is distributed in this repository. The installer

@@ -94,7 +94,7 @@ fn revision(bridge: &Bridge) -> history::Tree {
 }
 
 fn word(at: u64, len: u64) -> view::Capture {
-    view::Capture { at, len, kind: "word".into() }
+    view::Capture { at, len, kind: "word".into(), priority: 101 }
 }
 
 fn bounded(run: fn()) {

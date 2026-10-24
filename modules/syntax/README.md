@@ -6,16 +6,17 @@ runtime and the module. Bash, a hosted C11 `cc` and the system dynamic loader
 are required. This build performs no downloads or parser generation.
 Only the runtime source is vendored; `vendor/NOTICE` owns its provenance.
 
-Install the eight milestone parsers separately:
+Install the nine milestone parsers separately:
 
 ```sh
-scripts/syntax-install.sh rust c markdown markdown_inline python lua toml json
+scripts/syntax-install.sh \
+    rust c markdown markdown_inline python lua toml json fipe
 ```
 
 The installer fetches the immutable commits in `parsers.tsv`, which covers
 all parsers installed in the user's Neovim catalogue. Full checks install only
-the eight milestone languages above. The installer always builds parser
-libraries with `cc`, so those eight generated grammars need no
+the nine milestone languages above. The installer always builds parser
+libraries with `cc`, so those nine generated grammars need no
 `tree-sitter` CLI. A `generate=true` entry instead requires the installed CLI
 to run `tree-sitter generate` before the same cc build; an absent CLI fails
 with an explanation. Parser libraries contain only their language entry and
@@ -33,10 +34,11 @@ follow Neovim's layout:
 - `parser-info/<language>.licences/`: original licences/notices and origins.
 - `queries/<language>/*.scm`: the pinned query files, including inherited parents.
 
-Query pins belong to the two `@` rows in `parsers.tsv`; `query-closure.tsv`
+Query pins belong to the `@` rows in `parsers.tsv`; `query-closure.tsv`
 lists each pinned language's required files. Missing upstream query kinds
 remain absent; markdown_inline provides only highlights. `NOTICE` names each
-source and licence. Query installation does not implement query evaluation.
+source and licence. Fipe uses its grammar repository's own queries; an optional source-path column
+in the closure maps a repository path to its installed destination.
 
 The installer caches complete source archives and extracted trees by repository
 and commit under `$XDG_CACHE_HOME/reovim/syntax` (else `$HOME/.cache/...`).
@@ -77,7 +79,43 @@ views read a snapshot and derive one UTF-8 replacement for incremental parsing;
 overlay edits use their known replacement. Overflow re-snapshots open views and
 parses fresh. If source events arrive during a snapshot, the view makes at most
 three attempts, then returns `Busy` while retaining the previous state. Watches
-close with handles. `tokens` and ordinary reads/writes remain `Unsupported`.
+close with handles. Ordinary reads/writes remain `Unsupported`.
+
+`tokens(from,to)` evaluates the installed highlights over that same tree.
+Queries compile once per language, and are released before grammar unload.
+Inheritance follows the leading `inherits` modeline (including optional
+parents); `extends` uses the site's single installed file. Inherited files
+are concatenated before the child's file. Repeated inherited files retain
+Neovim's duplicate captures; cycles are refused.
+The closure is bounded to 32 files and 1 MiB. Missing highlights, query compile
+errors, unknown predicates/directives and unsupported pattern syntax give
+`Unsupported` and one `/sys/log` warning per language per module lifetime.
+Reload the module after repairing query data.
+
+Predicates include `eq?`, `any-of?`, `contains?`, `lua-match?`, `match?`,
+`has-parent?`, `has-ancestor?` and their `not-` forms. Repeated captures use
+Neovim's all/any semantics. Lua patterns support byte classes, ranges, `.`,
+`^`, `$`, `*`, `+`, `?`, `-` and capture parentheses without backreferences.
+Balanced/frontier patterns, backreferences and unsupported syntax are refused.
+The Vim subset accepts ASCII literals, positive ASCII classes, anchors and
+`*`, `+`, `?` (optionally prefixed by `\v`); other Vim regex syntax is refused.
+No pinned milestone highlight file currently uses `match?`.
+`set! priority` supplies capture priority (default 100), using a `u32` wire
+field restricted to 0..=65535. Invalid priorities refuse the language's
+highlights at load. Match priority overrides capture priority; repeated settings
+use the last value at each level. Sorting remains independent of priority.
+Conceal and URL metadata are omitted from tokens; Markdown owns those later
+presentation/link contracts. `offset!` adjusts capture ranges. `trim!` is absent from this highlight
+closure and is refused, as are other unimplemented directives.
+
+Answers keep whole intersecting captures, with the ordering and bounds in the
+[view declaration](api/src/lib.rs). Predicate helpers starting with `_` are
+omitted; `spell`, `nospell` and `conceal` are retained. More than 4096 captures,
+a kind longer than 128 bytes, over 256 concurrent query matches, or exhaustion
+of the shared 1,000,000-unit query/predicate budget returns `NoSpace` with no
+partial answer. The progress callback charges tree-sitter work in batches of
+1000; predicate scans and matcher transitions share that budget. These are
+work bounds, not a wall-clock guarantee.
 
 Regenerate the private C declarations after changing the Rust contract:
 
@@ -93,5 +131,17 @@ MISSING and depth overflow, warm installation without tools/network,
 revision-mismatch reinstall and uncached offline failure. A test-only library
 exporting a new key backed by the installed Rust grammar proves that a ninth
 key (including digits) needs no module change or additional grammar download.
-Full checks install the eight languages into
+Full checks install the nine languages into
 `target/syntax/site/`, caching their sources under `target/syntax/sources/`.
+
+The native token tests compare semantic captures against committed Neovim
+fixtures for every milestone language. To regenerate them using the installed
+pinned parsers and queries (no default runtime queries):
+
+```sh
+nvim --headless -u NONE -l scripts/syntax-oracle.lua target/syntax/site
+```
+
+[Corpus provenance and Neovim version](../../kernel/abi/tests/syntax/corpus/README.md)
+are retained alongside the captures. Unknown query syntax, inherited/optional
+parents, offsets, overflow, work limits and ordering ties have separate tests.

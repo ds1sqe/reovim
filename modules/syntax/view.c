@@ -5,6 +5,7 @@
 #include "reovim.h"
 #include "tree_sitter/api.h"
 #include "view.h"
+#include "query.h"
 
 enum { EDIT_BYTES = 65536, NODE_DEPTH = 256, KIND_BYTES = 128 };
 
@@ -538,7 +539,9 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
     if (result.status != RV_OK)
         return result;
     if (method == 0)
-        return (rv_reply){RV_UNSUPPORTED, 0};
+        return in.len == 16
+            ? query_tokens(v->query, v, get64(in.ptr), get64(in.ptr + 8), out)
+            : (rv_reply){RV_INVALID, 0};
     if (!v->answer) {
         v->answer = malloc(12 + NODE_DEPTH * (20 + KIND_BYTES));
         if (!v->answer)
