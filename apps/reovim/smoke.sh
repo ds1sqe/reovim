@@ -107,7 +107,7 @@ ENDED=
 ended() {
     local name="$1" i
     for ((i = 0; i < 200; i++)); do
-        if [[ -f "$DIR/exit-$name" ]]; then
+        if [[ -s "$DIR/exit-$name" ]]; then
             ENDED="$(cat "$DIR/exit-$name")"
             return
         fi

@@ -162,10 +162,10 @@ run_case() {
     while IFS= read -r token; do send "$token"; done < <(tokens "$quit")
     local i
     for ((i = 0; i < 400; i++)); do
-        [[ -f "$work/exit" ]] && break
+        [[ -s "$work/exit" ]] && break
         sleep 0.005
     done
-    [[ -f "$work/exit" ]] || { echo "$name: did not exit"; return 1; }
+    [[ -s "$work/exit" ]] || { echo "$name: did not exit"; return 1; }
     local code
     code="$(cat "$work/exit")"
     local bad=""
