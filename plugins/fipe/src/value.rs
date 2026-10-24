@@ -72,7 +72,13 @@ impl<'a> Resources<'a> {
         let value = self.value(self.handles.len())?;
         let h = match self.ctx.open(rd, Rights::READ.union(Rights::WRITE)) {
             Err(Error::Denied | Error::Unsupported) => {
-                self.ctx.open(rd, Rights::READ)?
+                self.ctx.open(rd, Rights::READ)
+            }
+            other => other,
+        };
+        let h = match h {
+            Err(Error::Denied | Error::Unsupported) => {
+                self.ctx.open(rd, Rights::WRITE)?
             }
             other => other?,
         };
