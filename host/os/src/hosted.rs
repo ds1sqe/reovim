@@ -379,6 +379,11 @@ pub fn enter() -> Result<(), Error> {
     }
     terminal::enable_raw_mode()?;
     ACTIVE.store(true, Ordering::Relaxed);
+    // Kitty disambiguates keys only where supported. Legacy ESC x and
+    // Alt-x have identical bytes; requesting Kitty alone proves no support.
+    // Even modifyOtherKeys mode 2 with CSI-u encodes Alt distinctly but
+    // leaves raw ESC x folded into Alt by crossterm, losing byte provenance.
+    // Separating those encodings needs byte-level reading before crossterm.
     if let Err(error) = screen(b"\x1b[?1049h\x1b[>1u") {
         let _ = leave();
         return Err(error.into());

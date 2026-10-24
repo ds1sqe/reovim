@@ -73,6 +73,10 @@ impl Default for Keymap {
                 "=> Err e }"
             )),
         );
+        // Legacy ESC x and Alt-x share bytes, so buffered Escape then x
+        // can open the CLI. Even with extended Alt encoding, crossterm
+        // folds raw ESC x into Alt; separating them needs byte-level input
+        // before crossterm, not a timeout after bytes have coalesced.
         map.insert(String::from("<M-x>"), String::from("cli"));
         Self { map, leader: String::from("\\") }
     }
