@@ -300,6 +300,7 @@ pub struct Editor {
     /// Captured startup lines, taken once at the first Vim frame.
     init: RefCell<Option<String>>,
     initialized: Cell<bool>,
+    deferred: Cell<bool>,
     /// Where the Client started, under the root: what the announce
     /// says a new file's name by, and nothing else.
     dir: RefCell<String>,
@@ -411,6 +412,43 @@ impl Editor {
     #[must_use]
     pub fn new() -> Rc<Self> {
         Rc::new(Self::default())
+    }
+
+    /// Draw before applying defaults, retaining all keys until initialized.
+    /// Assembly calls [`Self::initialize`] after its first frame handoff and
+    /// before admitting Vim input. Editors with user init remain eager.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::deferred();
+    /// let module = editor.booted();
+    /// ```
+    #[must_use]
+    pub fn deferred() -> Rc<Self> {
+        Rc::new(Self { deferred: Cell::new(true), ..Self::default() })
+    }
+
+    /// Apply default bindings before releasing retained startup keys.
+    /// An eager editor has already applied them at its first frame.
+    /// With no Vim region yet, initialization stays pending; assembly calls
+    /// again after later frame handoffs.
+    ///
+    /// ```ignore
+    /// editor.initialize(ctx)?; // after handing off the first frame
+    /// ```
+    ///
+    /// # Errors
+    /// Default initialization failures, or Unsupported while a deferred
+    /// editor has no Fipe executor. Keys remain fenced on failure.
+    pub fn initialize(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        if self.stay.borrow().is_none() {
+            return Ok(());
+        }
+        self.defaults(ctx)?;
+        if self.deferred.get() && !self.initialized.get() {
+            return Err(Error::Unsupported);
+        }
+        self.deferred.set(false);
+        Ok(())
     }
 
     /// Startup lines held until this editor's first frame, run only once.
@@ -762,12 +800,10 @@ impl Editor {
     fn framed(&self, ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
         let rows = self.sized(ctx)?;
         self.stay()?.reads.set(0);
-        if !self.initialized.get()
-            && cell::resolve(ctx, ROOT, "/self/fipe/exec").is_ok()
-        {
-            self.initialized.set(true);
-            self.began(ctx, include_str!("../init.fipe"))?;
+        if self.deferred.get() {
+            return Ok(encode(&self.vim.borrow_mut().view(rows)));
         }
+        self.defaults(ctx)?;
         let init = self.init.borrow_mut().take();
         if let Some(text) = init {
             self.began(ctx, &text)?;
@@ -800,8 +836,23 @@ impl Editor {
         Ok(encode(&self.vim.borrow_mut().view(rows)))
     }
 
+    fn defaults(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        if self.initialized.get()
+            || cell::resolve(ctx, ROOT, "/self/fipe/exec").is_err()
+        {
+            return Ok(());
+        }
+        self.initialized.set(true);
+        let result = self.began(ctx, include_str!("../init.fipe"));
+        self.initialized.set(matches!(result, Ok(true)));
+        if !result? {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
     /// Check and run one captured unit, retaining the opening message.
-    fn began(&self, ctx: &dyn Calls, text: &str) -> Result<(), Error> {
+    fn began(&self, ctx: &dyn Calls, text: &str) -> Result<bool, Error> {
         let opening = self.vim.borrow_mut().saying();
         let result = self.unit(ctx, "init", text);
         self.vim.borrow_mut().say(opening);
@@ -825,7 +876,7 @@ impl Editor {
                 ),
             )?;
         }
-        Ok(())
+        Ok(result.tier == 0)
     }
 
     /// Run a key without holding a queue borrow across Driver calls.

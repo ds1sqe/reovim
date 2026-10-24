@@ -7,6 +7,7 @@ use std::rc::Rc;
 use common::one;
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
+use reovim_client_api::Key;
 use reovim_client_tui::Tui;
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, Seen, Stub, lines, opened, said, typed};
@@ -42,6 +43,90 @@ fn entries(host: &Rc<Host>) -> Vec<(u8, String)> {
         .filter(|entry| entry.text().starts_with("init:"))
         .map(|entry| (entry.level, entry.text()))
         .collect()
+}
+
+#[test]
+fn startup_keys_wait_for_default_modified_enter_bindings() {
+    for key in [Key::ShiftEnter, Key::CtrlEnter] {
+        for insert in [false, true] {
+            startup_key(key, insert);
+        }
+    }
+}
+
+fn startup_key(key: Key, insert: bool) {
+    let rig = rig("init-deferred-key");
+    rig.file("note.fipe", b"1 + 1\n");
+    let host = rig.utilities();
+    let notebook = reovim_plugin_notebook::boot();
+    host.load("notebook", notebook.module, notebook.drivers).unwrap();
+    let vim = Editor::deferred();
+    let mut tui = opened(
+        &host,
+        one(vim.clone()),
+        Clip::none(),
+        "",
+        Some("note.fipe"),
+        None,
+    )
+    .unwrap();
+    tui.frame(80, 24).unwrap();
+    if insert {
+        tui.key(Key::Char('i')).unwrap();
+    }
+    tui.key(key).unwrap();
+    assert_eq!(lines(&mut tui), ["1 + 1"]);
+    assert_eq!(vim.text(), "1 + 1\n");
+    vim.initialize(&host.own()).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(lines(&mut tui), ["1 + 1", "2"]);
+    assert_eq!(vim.text(), "1 + 1\n");
+}
+
+#[test]
+fn deferred_keys_stay_fenced_when_the_executor_is_missing() {
+    let rig = rig("init-deferred-no-executor");
+    let host = rig.host();
+    let vim = Editor::deferred();
+    let mut tui =
+        opened(&host, one(vim.clone()), Clip::none(), "", Some("a"), None)
+            .unwrap();
+    tui.key(Key::Char('x')).unwrap();
+    assert_eq!(
+        vim.initialize(&host.own()),
+        Err(reovim_kernel_interface::Error::Unsupported)
+    );
+    assert_eq!(lines(&mut tui), ["one", "Two"]);
+    let fipe = reovim_plugin_fipe::boot();
+    host.load("fipe", fipe.module, fipe.drivers).unwrap();
+    vim.initialize(&host.own()).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(lines(&mut tui), ["ne", "Two"]);
+}
+
+#[test]
+fn failed_defaults_do_not_release_startup_keys() {
+    let rig = rig("init-deferred-failure");
+    let host = rig.utilities();
+    let ctx = host.own();
+    let budget = cell::resolve(&ctx, ROOT, "/self/fipe/budget").unwrap();
+    ops::put(&ctx, budget, b"0".to_vec()).unwrap();
+    let vim = Editor::deferred();
+    let mut tui =
+        opened(&host, one(vim.clone()), Clip::none(), "", Some("a"), None)
+            .unwrap();
+    tui.key(Key::Char('x')).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            vim.initialize(&ctx),
+            Err(reovim_kernel_interface::Error::Invalid)
+        );
+        assert_eq!(lines(&mut tui), ["one", "Two"]);
+    }
+    ops::put(&ctx, budget, b"1000000".to_vec()).unwrap();
+    vim.initialize(&ctx).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(lines(&mut tui), ["ne", "Two"]);
 }
 
 #[test]
@@ -203,6 +288,39 @@ fn a_directory_first_runs_it_at_the_first_vim() {
     assert_eq!(lines(&mut tui), ["one", "Two"]);
     tui.tick().unwrap();
     assert_eq!(lines(&mut tui), ["other"]);
+}
+
+#[test]
+fn deferred_defaults_wait_for_the_first_vim_region() {
+    let rig = rig("init-deferred-directory");
+    let host = rig.utilities();
+    let a = cell::resolve(&host.own(), ROOT, "/module/fs/root/a").unwrap();
+    let vim = Editor::deferred();
+    let held = vim.clone();
+    let seen = Seen::default();
+    let table: Table = Box::new(move |want| match want {
+        Want::Container => Some((
+            "picker".into(),
+            Stub::typing(
+                &seen,
+                "listing",
+                Box::new(move |ctx, region, _| region.opens(ctx, a, "")),
+            ),
+        )),
+        Want::Cell => Some(("vim".into(), held.booted())),
+        Want::Named(_) => None,
+    });
+    let mut tui =
+        opened(&host, table, Clip::none(), "", Some("."), None).unwrap();
+    tui.frame(80, 24).unwrap();
+    vim.initialize(&host.own()).unwrap();
+    typed(&mut tui, "l");
+    assert_eq!(lines(&mut tui), ["one", "Two"]);
+    tui.key(Key::Char('x')).unwrap();
+    assert_eq!(lines(&mut tui), ["one", "Two"]);
+    vim.initialize(&host.own()).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(lines(&mut tui), ["ne", "Two"]);
 }
 
 #[test]
