@@ -98,6 +98,75 @@ accepting names.
 
 [declaration versioning rule]: ../../Documentation/Design/00-core.md#declaration
 
+## REPL Buffer contract
+
+This section declares the REPL's intended behavior; the REPL command and
+input handling are not implemented yet. It uses the existing exec,
+notebook and Client looks APIs, with no additional service declaration.
+
+An **entry** is the editable source at the end of a REPL transcript.
+`:FipeRepl` opens a disposable, source-less scratch draft. From a notebook,
+it binds that notebook draft's surface and resolved rd identity; elsewhere
+it binds its own scratch draft's surface. Opening from a REPL preserves
+its binding. The REPL owns no interpreter or Session: entries go through
+`exec.line` on the bound surface. Its display name is `[Fipe REPL N]`,
+where `N` is its transcript draft's numeric name; this does not rename
+the draft's canonical path.
+
+The transcript contains entered source and output as Buffer text, followed
+by the final entry. The prompt is `fipe> `. Prompt presentation is excluded
+from submitted source. Entry and output ranges are tracked through edits;
+prompt-looking output never establishes an entry boundary. Client looks
+byte spans style prompts, successful output green, and Err output,
+diagnostics and runtime faults red. The output sanitization and clipping
+bounds above apply. REPL output uses no notebook virtual output rows.
+Diagnostic spans map into their submitted source ranges.
+
+Ordinary Vim editing, movement and copying apply throughout the transcript.
+Insert-mode Enter at the end of the final entry submits that entry as
+written, appends its result and starts a fresh entry. Elsewhere Enter keeps
+its ordinary editing or movement meaning. Editing an earlier entry or
+output never executes it. A failed entry appends its diagnostic and leaves
+previously accepted names available.
+
+For now, write multiline entries with ordinary Vim editing: Normal `o` or
+`O` inside the entry adds a line, and pasted source retains its newlines.
+Insert-mode Enter at the entry's end submits all its source together.
+Incomplete input returns Fipe's own diagnostic. No continuation prompt is
+drawn. Fipe's published REPL holds ordinary entries until a blank line,
+but its continuation detector is private and its `Repl` owns a Session.
+Automatic continuation depends on a Fipe-owned pure continuation query;
+the editor must neither copy that detector nor create another interpreter.
+Once that query exists, Enter on incomplete input will insert a newline
+and display `....> ` for continuation, including Fipe's line joins and
+open constructs. Complete entries will still submit on Enter.
+
+Up/Down in the final entry recall this REPL's submitted nonblank entries,
+including failures, using prefix search and restoring the input held before
+the walk, as in [the shared line editor](../../clients/sh/src/line.rs).
+In multiline input, history starts only at its first/last row; other rows
+retain vertical movement. Outside the entry these keys remain ordinary
+Vim movement. History belongs to this REPL, independently of notebook runs.
+
+`:FipeRestart` in a shared REPL calls the bound notebook's restart, clearing
+its runs as well as accepted names. A standalone REPL uses `exec.restart`
+on its own surface. Both keep transcript and history and append a restart
+notice. Closing the bound notebook draft invalidates the binding: submit
+and restart report a closed session while retaining the transcript. There
+is no fallback Session, and a replacement at the same path cannot inherit
+the binding.
+
+Closing a shared REPL closes only its transcript draft. Closing a standalone
+REPL also retires its surface through the existing draft lifecycle and lazy
+exec cleanup. Leaving or closing a REPL never prompts to save its disposable
+transcript; ordinary scratch and notebook save guards keep their policies.
+A write in the REPL reports that it has no source target and never writes
+the bound notebook's file. Notebook writes still save only notebook source.
+
+The REPL retains the 16 ms input-to-frame limit. This contract establishes
+no latency evidence; synchronous long-entry execution has the same limits
+as notebook cells below.
+
 ## Limits
 
 In the release `1 + 1` probe, `Session::line` checking/lowering costs about
