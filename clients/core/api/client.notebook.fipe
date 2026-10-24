@@ -1,0 +1,61 @@
+##! `/self/notebook/N`: cell runs over `/self/dev/buffers/N`.
+##! The Plugin reads through public Buffer operations and uses that
+##! draft's exec surface. No execution or output changes Buffer text.
+##! See `plugins/notebook/README.md` for ranges and lifecycle.
+##! `run`, `run_at` and `result` return close-to-retire cells encoding
+##! `Run`; `cells` returns one encoding `Cells`, ordered by cell index.
+##! Summaries cover only executed cells; re-running replaces a record.
+##! `result` refuses an unrun cell with `Invalid`. A changed snapshot
+##! returns `Stale`; generation is the draft's observed `Info.mtime`.
+##! Restart clears stored runs and restarts the draft's exec surface.
+##! All methods currently return `Unsupported`.
+##!
+##! ```ignore
+##! use client.notebook
+##! notebook.cells (notebook.at /self/notebook/0)
+##! ```
+##! notebook api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.notebook>
+use client.exec
+## The Run type.
+pub type Run {
+    ## The cell field.
+    pub cell: U64,
+    ## The from field.
+    pub from: U64,
+    ## The to field.
+    pub to: U64,
+    ## The generation field.
+    pub generation: U64,
+    ## The result field.
+    pub result: client.exec.LineResult,
+}
+## The Ran type.
+pub type Ran {
+    ## The cell field.
+    pub cell: U64,
+    ## The from field.
+    pub from: U64,
+    ## The to field.
+    pub to: U64,
+    ## The generation field.
+    pub generation: U64,
+    ## The tier field.
+    pub tier: U8,
+}
+## The Cells type.
+pub type Cells {
+    ## The runs field.
+    pub runs: Vec<Ran>,
+}
+## Needs WRITE.
+pub run: (h: Rd<client.notebook>) -> (cell: U64) -> Rd<()>
+## Needs WRITE.
+pub run_at: (h: Rd<client.notebook>) -> (byte: U64) -> Rd<()>
+## Needs READ.
+pub cells: (h: Rd<client.notebook>) -> Rd<()>
+## Needs READ.
+pub result: (h: Rd<client.notebook>) -> (cell: U64) -> Rd<()>
+## Needs WRITE.
+pub restart: (h: Rd<client.notebook>) -> ()

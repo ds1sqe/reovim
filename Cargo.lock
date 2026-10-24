@@ -153,6 +153,7 @@ dependencies = [
  "reovim-plugin-explorer",
  "reovim-plugin-fipe",
  "reovim-plugin-markdown",
+ "reovim-plugin-notebook",
  "reovim-plugin-vim-host",
  "reovim-sdk",
 ]
@@ -374,6 +375,17 @@ dependencies = [
  "reovim-client-tui",
  "reovim-kernel-interface",
  "reovim-plugin-vim-host",
+ "reovim-rig",
+ "reovim-sdk",
+]
+
+[[package]]
+name = "reovim-plugin-notebook"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-kernel-interface",
  "reovim-rig",
  "reovim-sdk",
 ]

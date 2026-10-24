@@ -490,11 +490,20 @@ declare! {
     /// Final Ok/Err present their payload, and unit presents nothing.
     /// Surfaces send tier-1 output to their error stream; other output
     /// goes to their normal sink. Fault and diagnostic text are separate.
-    api exec ver 1 {
+    /// A Client draft at `/self/dev/buffers/N` is its own surface;
+    /// callers share its session only within that Client's grants.
+    /// Closing the draft invalidates the surface. Session state is reaped
+    /// by resolved rd identity on the next service call.
+    /// `restart` drops session names, exports and queued work, preserving
+    /// environment and Buffer bytes; a running surface returns `Busy`.
+    /// Version 2 replaces the Experimental version 1; callers rebuild.
+    /// Restart currently returns `Unsupported`.
+    api exec ver 2 {
         0 load(input: File) -> Rd: WRITE;
         1 source(input: File) -> Rd: WRITE;
         2 line(input: Line) -> Rd: WRITE;
         3 metadata(surface: utf8(256)) -> Rd: WRITE;
+        4 restart(surface: utf8(256)) -> (): WRITE;
     }
     record Metadata { commands: [Command; 4096] }
     record Command {
@@ -514,6 +523,42 @@ declare! {
         tier: u8,
         stream: Rd
     }
+}
+
+declare! {
+    use crate::exec::LineResult;
+
+    /// `/self/notebook/N`: cell runs over `/self/dev/buffers/N`.
+    /// The Plugin reads through public Buffer operations and uses that
+    /// draft's exec surface. No execution or output changes Buffer text.
+    /// See `plugins/notebook/README.md` for ranges and lifecycle.
+    /// `run`, `run_at` and `result` return close-to-retire cells encoding
+    /// `Run`; `cells` returns one encoding `Cells`, ordered by cell index.
+    /// Summaries cover only executed cells; re-running replaces a record.
+    /// `result` refuses an unrun cell with `Invalid`. A changed snapshot
+    /// returns `Stale`; generation is the draft's observed `Info.mtime`.
+    /// Restart clears stored runs and restarts the draft's exec surface.
+    /// All methods currently return `Unsupported`.
+    ///
+    /// ```ignore
+    /// use client.notebook
+    /// notebook.cells (notebook.at /self/notebook/0)
+    /// ```
+    api notebook ver 1 {
+        0 run(cell: u64) -> Rd: WRITE;
+        1 run_at(byte: u64) -> Rd: WRITE;
+        2 cells() -> Rd: READ;
+        3 result(cell: u64) -> Rd: READ;
+        4 restart() -> (): WRITE;
+    }
+    record Run {
+        cell: u64, from: u64, to: u64, generation: u64,
+        result: LineResult
+    }
+    record Ran {
+        cell: u64, from: u64, to: u64, generation: u64, tier: u8
+    }
+    record Cells { runs: [Ran; 4096] }
 }
 
 #[cfg(test)]

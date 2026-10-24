@@ -3,6 +3,14 @@
 #[test]
 fn committed_renderings_match() {
     assert_eq!(
+        include_str!("../client.exec.fipe"),
+        reovim_client_api::exec::text("client"),
+    );
+    assert_eq!(
+        include_str!("../client.notebook.fipe"),
+        reovim_client_api::notebook::text("client"),
+    );
+    assert_eq!(
         include_str!("../client.keyboard.fipe"),
         reovim_client_api::keyboard::text("client"),
     );

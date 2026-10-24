@@ -695,6 +695,8 @@ fn apis() -> Vec<Api> {
     add("client", client::buffers::decl(), client::buffers::text("client"));
     add("client", client::draft::decl(), client::draft::text("client"));
     add("client", client::resolver::decl(), client::resolver::text("client"));
+    add("client", client::exec::decl(), client::exec::text("client"));
+    add("client", client::notebook::decl(), client::notebook::text("client"));
     add(
         "sdk",
         reovim_sdk::progress::progress::decl(),

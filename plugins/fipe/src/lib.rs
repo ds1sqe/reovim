@@ -185,6 +185,10 @@ impl reovim_sdk::env::env::Api for Loaded {
 }
 
 impl execution::Api for Loaded {
+    fn restart(&self, _: &dyn Calls, _: Rd, _: String) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+
     fn metadata(
         &self,
         ctx: &dyn Calls,
