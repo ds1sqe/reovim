@@ -413,8 +413,16 @@ fn an_abbreviation_is_a_name_on_path() {
 fn the_host_holds_no_parser() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let gone = ["typed", "expanded", "positionals", "ranged"];
-    for file in std::fs::read_dir(&src).unwrap() {
-        let file = file.unwrap().path();
+    let mut files = vec![src];
+    while let Some(file) = files.pop() {
+        if file.is_dir() {
+            files.extend(
+                std::fs::read_dir(file)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+            continue;
+        }
         let text = std::fs::read_to_string(&file).unwrap();
         for name in gone {
             let declared = format!("fn {name}(");

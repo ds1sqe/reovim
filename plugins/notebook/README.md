@@ -105,11 +105,12 @@ accepting names.
 
 ## REPL Buffer contract
 
-This section declares the REPL's intended behavior; the REPL command and
-input handling are not implemented yet. It uses the existing exec,
+The REPL command and input handling use the existing exec,
 notebook and Client looks APIs, with no additional service declaration.
 
 An **entry** is the editable source at the end of a REPL transcript.
+Sharing applies to a `.fipe` source or a draft with notebook runs; other
+drafts open standalone REPLs.
 `:FipeRepl` opens a disposable, source-less scratch draft. From a notebook,
 it binds that notebook draft's surface and resolved rd identity; elsewhere
 it binds its own scratch draft's surface. Opening from a REPL preserves

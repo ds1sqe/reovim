@@ -82,6 +82,7 @@ mod resolve;
 mod bins;
 mod commands;
 mod notebook;
+mod repl;
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
@@ -301,6 +302,8 @@ pub struct Editor {
     init: RefCell<Option<String>>,
     initialized: Cell<bool>,
     deferred: Cell<bool>,
+    repl: RefCell<Option<repl::Repl>>,
+    returning: Cell<Option<Rd>>,
     /// Where the Client started, under the root: what the announce
     /// says a new file's name by, and nothing else.
     dir: RefCell<String>,
@@ -588,7 +591,7 @@ impl Editor {
     }
 }
 
-impl Module for Editor {
+impl Editor {
     /// A stay at the Plugin: its own `Surface` and state cells,
     /// made once every fallible call this needs has answered, so a
     /// `start` that fails leaves nothing half made and no borrow of
@@ -611,7 +614,7 @@ impl Module for Editor {
     /// `arrive` (see that field) is taken here first, before any of
     /// this can fail: a `start` that fails after drops it with the
     /// local it became, never `opened`'s to see.
-    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+    fn starting(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
         let env = ctx.register(DriverId(0), home, Some("env"))?;
         ctx.report(
             env,
@@ -635,8 +638,10 @@ impl Module for Editor {
         let cells = registered(ctx, home, view)?;
         let region = surface.region()?;
         let ask = region.ask(ctx)?;
-        let source = (ask.target != NONE).then_some(ask.target);
-        let buffer = drafted(ctx, source)?;
+        let held = self.returning.take().or_else(|| self.repl_draft(&ask.name));
+        let source =
+            (held.is_none() && ask.target != NONE).then_some(ask.target);
+        let buffer = held.map_or_else(|| drafted(ctx, source), Ok)?;
         let rights = Rights::READ.union(Rights::WRITE);
         let h = ctx.open(buffer, rights)?;
         let fresh = self.root.get().is_none();
@@ -658,9 +663,6 @@ impl Module for Editor {
         *self.stay.borrow_mut() = Some(Rc::new(stay));
         let mut vim = self.vim.borrow_mut();
         vim.opened(buffer, source, &bytes, rows, ask.line, arrive);
-        if let Some(greeting) = greeting {
-            vim.say(greeting);
-        }
         if !ask.locator.is_empty() {
             vim.goto(&ask.locator);
         }
@@ -677,11 +679,25 @@ impl Module for Editor {
         self.vim.borrow_mut().resolve_insert(false);
         self.resolver.replace(None);
         self.prepared.set(false);
-        self.announce(ctx)?;
+        self.repl_started(ctx, home)?;
+        if !self.is_repl() {
+            self.announce(ctx)?;
+        }
+        if let Some(greeting) = greeting {
+            self.vim.borrow_mut().say(greeting);
+        }
         if self.spent.get() >= BUDGET {
             self.says(&format!("@: stopped after {BUDGET} keys"));
         }
         Ok(())
+    }
+}
+
+impl Module for Editor {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.starting(ctx, home).inspect_err(|_| {
+            let _ = self.repl_dispose(ctx);
+        })
     }
 
     /// Before unload, by every door a stay ends by: what belongs to
@@ -702,7 +718,7 @@ impl Module for Editor {
 
 impl Driver for Editor {
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
-        Reply::ok(rd.0)
+        Reply::ok(self.repl_opened(rd))
     }
 
     /// A whole read of `view` is one frame: the work at its head, its
@@ -738,6 +754,16 @@ impl Driver for Editor {
         number: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        if api == reovim_client_api::looks::hash() {
+            return reovim_client_api::looks::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                number,
+                input,
+            )
+            .into();
+        }
         if api == reovim_sdk::env::env::hash() {
             return reovim_sdk::env::env::dispatch(
                 &self.env,
@@ -754,8 +780,10 @@ impl Driver for Editor {
         Reply::err(Error::Unsupported)
     }
 
-    fn close(&self, _: &dyn Calls, _: u64) -> Reply<()> {
-        self.stay().map(|_| ()).into()
+    fn close(&self, ctx: &dyn Calls, cookie: u64) -> Reply<()> {
+        self.repl_closed(ctx, cookie)
+            .and_then(|()| self.stay().map(|_| ()))
+            .into()
     }
 }
 
@@ -800,6 +828,10 @@ impl Editor {
     fn framed(&self, ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
         let rows = self.sized(ctx)?;
         self.stay()?.reads.set(0);
+        if self.stay()?.asked.get() && self.vim.borrow().buffer().is_none() {
+            return Ok(encode(&self.vim.borrow_mut().view(rows)));
+        }
+        self.repl_resumed(ctx)?;
         if self.deferred.get() {
             return Ok(encode(&self.vim.borrow_mut().view(rows)));
         }
@@ -833,7 +865,9 @@ impl Editor {
         if !insert && !self.stay()?.stale.get() && state.waiting == 0 {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
-        Ok(encode(&self.vim.borrow_mut().view(rows)))
+        let view = encode(&self.vim.borrow_mut().view(rows));
+        self.repl_finished(ctx)?;
+        Ok(view)
     }
 
     fn defaults(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -893,8 +927,14 @@ impl Editor {
         let Some(queued) = self.queue.borrow_mut().pop_front() else {
             return Ok(false);
         };
-        let effect = self.key(queued);
-        let result = self.performed(ctx, effect);
+        let result = if let Some(action) = self.repl_key(ctx, &queued)? {
+            self.charged(&queued);
+            self.vim.borrow_mut().consumed(queued);
+            self.stale(ctx, Some(EDIT), |ctx| self.repl_acted(ctx, action))
+        } else {
+            let effect = self.key(queued);
+            self.performed(ctx, effect)
+        };
         self.vim.borrow_mut().unfed();
         result?;
         self.tail();
@@ -992,6 +1032,11 @@ impl Editor {
     /// a released key's maker's among them, and it stands there until
     /// the whole effect of this input has been performed.
     fn key(&self, input: Input) -> Effect {
+        self.charged(&input);
+        self.vim.borrow_mut().key(input)
+    }
+
+    fn charged(&self, input: &Input) {
         match input.origin {
             // The input this key came back from was counted, or
             // zeroed, already.
@@ -999,7 +1044,6 @@ impl Editor {
             TYPED => self.spent.set(0),
             _ => self.spent.set(self.spent.get() + 1),
         }
-        self.vim.borrow_mut().key(input)
     }
 
     fn resolving(&self, ctx: &dyn Calls, input: &Input) -> Result<(), Error> {
@@ -1110,7 +1154,10 @@ impl Editor {
     /// the bytes and a walk of the history both end with.
     fn reloaded(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let bytes = ops::whole(ctx, self.handle()?)?;
-        self.vim.borrow_mut().loaded(&bytes);
+        let edit = self.vim.borrow_mut().loaded_edit(&bytes);
+        if let Some(edit) = edit {
+            self.repl_moved(&edit);
+        }
         Ok(())
     }
 
@@ -1139,6 +1186,11 @@ impl Editor {
     /// What `effect` asks of the Client, every answer the editor
     /// stands after caught in [`Self::stale`].
     fn act(&self, ctx: &dyn Calls, effect: Effect) -> Result<(), Error> {
+        if matches!(effect, Effect::Save(_) | Effect::SaveAs(_, _))
+            && !self.repl_writable()
+        {
+            return Ok(());
+        }
         let asked = asked(&effect);
         self.stale(ctx, asked, |ctx| match effect {
             Effect::Nothing | Effect::Moved => Ok(()),
@@ -1493,12 +1545,17 @@ impl Editor {
     /// flushes: one that does not join ends the revision that was
     /// there, whatever made it.
     fn send(&self, mut ctx: &dyn Calls, edit: Edit) -> Result<(), Error> {
+        let moved = self.is_repl().then(|| edit.clone());
         let Edit { at, len, text, join } = edit;
         if !join {
             self.sync(ctx)?;
         }
         let edit = text::Edit { at, len, text };
-        text::Call(&mut ctx, self.handle()?).replace(edit)
+        text::Call(&mut ctx, self.handle()?).replace(edit)?;
+        if let Some(moved) = moved {
+            self.repl_moved(&moved);
+        }
+        Ok(())
     }
 
     /// Those edits, in order, as a repeat replayed them.
@@ -1815,6 +1872,7 @@ impl Editor {
         let stay = self.stay()?;
         stay.surface.region()?.ends(ctx, code)?;
         stay.asked.set(true);
+        self.repl_ending();
         Ok(())
     }
 
@@ -1898,6 +1956,9 @@ impl Editor {
         ctx: &dyn Calls,
         follow: bool,
     ) -> Result<bool, Error> {
+        if self.repl_guard_origin(ctx, follow)? {
+            return Ok(true);
+        }
         let current = self.vim.borrow().buffer();
         let Some(other) = other_unsaved(ctx, self.listed(ctx)?, current)?
         else {
@@ -1920,6 +1981,9 @@ impl Editor {
         name: &str,
         bang: bool,
     ) -> Result<(), Error> {
+        if self.repl_close_origin(ctx, name, bang)? {
+            return Ok(());
+        }
         let current = self.vim.borrow().buffer().ok_or(Error::Closed)?;
         let list = self.listed(ctx)?;
         let own = name.is_empty() || named(ctx, current)? == name;
@@ -1932,7 +1996,7 @@ impl Editor {
                 return Ok(());
             }
         };
-        if !bang && unsaved_draft(ctx, draft)? {
+        if !(bang || own && self.is_repl()) && unsaved_draft(ctx, draft)? {
             self.fails(&format!(
                 "E89: No write since last change for buffer {} \
                  (add ! to override)",
@@ -1959,6 +2023,9 @@ impl Editor {
         source: Option<Rd>,
         list: &[Listed],
     ) -> Result<(), Error> {
+        if self.repl_return_origin(ctx)? {
+            return Ok(());
+        }
         let alternate = self.vim.borrow().alternate();
         let to = list
             .iter()
@@ -1967,13 +2034,16 @@ impl Editor {
             .or_else(|| neighbour(list, Some(draft), false))
             .filter(|to| Some(*to) != source)
             .unwrap_or(NONE);
-        if self.shown(ctx, to, "", true, "", "")? {
+        if self.shown(ctx, to, "", true, "", "")? && !self.is_repl() {
             self.closing.set(Some((draft, source)));
         }
         Ok(())
     }
 
     fn save_all(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        if !self.repl_writable() {
+            return Ok(false);
+        }
         let current = self.vim.borrow().buffer().ok_or(Error::Closed)?;
         let listed = self.listed(ctx)?;
         let root = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
@@ -2068,6 +2138,9 @@ impl Editor {
         ctx: &dyn Calls,
         unsaved: bool,
     ) -> Result<Option<u8>, Error> {
+        if !self.repl_writable() {
+            return Ok(None);
+        }
         // Over nothing and untouched: `:x` writes nothing, as Vim has
         // it, and there is no file to make.
         if self.vim.borrow().source().is_none() && !unsaved {
@@ -2252,6 +2325,11 @@ impl Editor {
         name: &str,
         locator: &str,
     ) -> Result<bool, Error> {
+        if self.returning.get().is_none()
+            && self.repl_guard_origin(ctx, true)?
+        {
+            return Ok(false);
+        }
         if Some(target) == self.vim.borrow().source() && plugin.is_empty() {
             return Ok(false);
         }
@@ -2426,6 +2504,9 @@ impl Editor {
 
     /// Whether the Buffer holds what its source has not.
     fn unsaved(&self, mut ctx: &dyn Calls) -> Result<bool, Error> {
+        if self.is_repl() {
+            return Ok(false);
+        }
         let revisions = history::Call(&mut ctx, self.handle()?).tree()?;
         Ok(revisions.head != revisions.published)
     }

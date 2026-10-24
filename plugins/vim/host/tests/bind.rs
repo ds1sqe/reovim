@@ -167,8 +167,14 @@ fn help_bind_says_its_form() {
     assert!(help.starts_with("bind [keys] [line]"), "{help}");
     assert!(help.contains("Bind keys to a command line"), "{help}");
     let names = listed(&host, "/self/vim/bin");
-    for name in ["bind", "FipeRun", "FipeRunNext", "FipeRunAll", "FipeRestart"]
-    {
+    for name in [
+        "bind",
+        "FipeRun",
+        "FipeRunNext",
+        "FipeRunAll",
+        "FipeRestart",
+        "FipeRepl",
+    ] {
         assert!(names.iter().any(|listed| listed == name), "{name}");
     }
 

@@ -6,3 +6,5 @@ pub FipeRunNext: Result<(), String>
 pub FipeRunAll: Result<(), String>
 ## Clear the current draft's results and restart its Fipe session.
 pub FipeRestart: Result<(), String>
+## Open a disposable REPL on this notebook's session, or its own.
+pub FipeRepl: Result<(), String>

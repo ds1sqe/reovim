@@ -213,6 +213,7 @@ fn the_listing_is_every_full_name_and_every_abbreviation() {
         "FipeRunNext",
         "FipeRunAll",
         "FipeRestart",
+        "FipeRepl",
         "bind",
         "point",
         "goto",

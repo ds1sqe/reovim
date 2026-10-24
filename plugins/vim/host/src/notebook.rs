@@ -15,6 +15,18 @@ impl Editor {
         ctx: &dyn Calls,
         name: &str,
     ) -> Result<Result<String, String>, Error> {
+        if name == "FipeRepl" {
+            return self.repl_command(ctx);
+        }
+        let repl = self.is_repl();
+        if repl && name == "FipeRestart" {
+            return self.repl_restart(ctx);
+        }
+        if repl {
+            let message = "REPL: use Enter at the final entry to submit";
+            self.fails(message);
+            return Ok(Err(message.into()));
+        }
         let rows = self.sized(ctx)?;
         let view = self.vim.borrow_mut().view(rows);
         let draft = ops::info(ctx, view.over)?.name.ok_or(Error::Invalid)?;

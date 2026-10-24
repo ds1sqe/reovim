@@ -113,6 +113,9 @@ impl Editor {
         args: file::Args,
     ) -> Result<String, Error> {
         let file::Args { bang, address, path } = args;
+        if !self.repl_writable() {
+            return Ok(self.message());
+        }
         let lines = match addressed(&self.vim, &address) {
             Ok(lines) => lines,
             Err(text) => return Ok(text),

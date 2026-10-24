@@ -1572,8 +1572,23 @@ impl Vim {
         }
     }
 
-    /// `len` bytes at `at` become `text`, as a revision of their own.
-    fn replace(&mut self, at: usize, len: usize, text: String) -> Effect {
+    /// Replace a UTF-8 byte range as a revision of its own.
+    /// A host applies the returned edits to the Buffer through its usual
+    /// effect path; [`Self::ran`] records a change made without a key.
+    /// Invalid ranges leave text unchanged and return an error message.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.loaded(b"abc\n");
+    /// vim.ran(|vim| vim.replace(1, 1, "X".into()));
+    /// assert_eq!(vim.text(), "aXc\n");
+    /// ```
+    pub fn replace(&mut self, at: usize, len: usize, text: String) -> Effect {
+        if !at.checked_add(len).is_some_and(|end| {
+            self.text.is_char_boundary(at) && self.text.is_char_boundary(end)
+        }) {
+            return self.error("E: invalid Buffer edit");
+        }
         self.joining = false;
         self.edit(at, len, text)
     }
@@ -1617,11 +1632,25 @@ impl Vim {
     /// prefix and suffix are found over chars, never a byte that
     /// splits one, so the edit's own `at` is always a boundary.
     pub fn loaded(&mut self, bytes: &[u8]) -> bool {
+        self.loaded_edit(bytes).is_some()
+    }
+
+    /// Load Buffer bytes and return the edit that moved retained positions.
+    /// A host can carry its own ranges through undo, redo and reload using
+    /// this same UTF-8 edit. Unchanged bytes return None.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.loaded(b"abc\n");
+    /// let edit = vim.loaded_edit(b"aXc\n").unwrap();
+    /// assert_eq!((edit.at, edit.len, edit.text.as_str()), (1, 1, "X"));
+    /// ```
+    pub fn loaded_edit(&mut self, bytes: &[u8]) -> Option<Edit> {
         let text = String::from_utf8_lossy(bytes);
         self.lossy = matches!(text, alloc::borrow::Cow::Owned(_));
         let walking = self.undone.walking.take();
         if text == self.text {
-            return false;
+            return None;
         }
         let synthetic = minimal_edit(0, &self.text, &text, false);
         let at = counted(synthetic.at);
@@ -1639,7 +1668,7 @@ impl Vim {
             None => self.cursor = self.cursor.min(self.bound()),
         }
         self.resettled();
-        true
+        Some(synthetic)
     }
 
     /// The cursor onto a char boundary, then Normal mode's clamp: what
@@ -1677,7 +1706,33 @@ impl Vim {
     /// assert_eq!(vim.text(), "bc\n");
     /// ```
     pub fn key(&mut self, input: Input) -> Effect {
-        let Some(key) = key_of(&input.press) else { return Effect::Nothing };
+        let past = input.released;
+        let Some(key) = self.took(input) else { return Effect::Nothing };
+        self.processed(key, past)
+    }
+
+    /// Record a host-handled key without its ordinary editing action.
+    /// Macro recording, origin, replay and the retained press are identical
+    /// to [`Self::key`]. The host still charges its normal input budget.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Vim, keyed};
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"abc\n");
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// vim.consumed(keyed(Key::Enter, origin::TYPED, &press));
+    /// assert_eq!(vim.text(), "abc\n");
+    /// assert_eq!(vim.taken().unwrap().press.key, Key::Enter.code());
+    /// ```
+    pub fn consumed(&mut self, input: Input) {
+        if self.took(input).is_some() {
+            self.message.clear();
+        }
+    }
+
+    fn took(&mut self, input: Input) -> Option<Key> {
+        let key = key_of(&input.press)?;
         let past = input.released;
         // A `.`'s keys replay, a key a prefix let go among them: the
         // release says this key is not looked up again and nothing
@@ -1694,7 +1749,7 @@ impl Vim {
         }
         self.macros.fed = matches!(input.origin, origin::FED | origin::REPEAT);
         self.taken = Some(input);
-        self.processed(key, past)
+        Some(key)
     }
 
     /// The input the engine last took: what the host reads for the
@@ -2310,6 +2365,26 @@ impl Vim {
         self.want = self.wanted();
     }
 
+    /// Enter Insert at a UTF-8 byte boundary supplied by the host.
+    /// Invalid positions leave the cursor and mode unchanged.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.loaded(b"fipe> ");
+    /// vim.insert_at(6);
+    /// assert_eq!(vim.mode(), reovim_plugin_vim::Mode::Insert);
+    /// assert_eq!(vim.position(), (0, 6));
+    /// ```
+    pub fn insert_at(&mut self, at: usize) -> Effect {
+        if !self.text.is_char_boundary(at) {
+            return self.error("E: invalid Insert position");
+        }
+        self.cursor = at;
+        self.want = self.wanted();
+        self.indent = 0;
+        self.enter_insert()
+    }
+
     /// The text the Buffer held when it was opened, whole: cleared
     /// first, so two files of the same bytes are two Buffers, then
     /// `marks` too, so its index describes this empty start truly;
@@ -2719,6 +2794,25 @@ mod tests {
 
     fn edit(at: usize, len: usize, text: &str) -> Edit {
         super::edited(at, len, String::from(text), false)
+    }
+
+    #[test]
+    fn host_edits_and_insert_positions_preserve_utf8_boundaries() {
+        let mut vim = super::Vim::default();
+        vim.loaded("λx\n".as_bytes());
+        let position = vim.position();
+        for (at, len) in [(1, 0), (0, 1), (usize::MAX, 1)] {
+            let _ = vim.replace(at, len, String::from("bad"));
+            assert_eq!(vim.text(), "λx\n");
+        }
+        let _ = vim.insert_at(1);
+        assert_eq!(vim.position(), position);
+        assert_eq!(vim.mode(), super::Mode::Normal);
+        let edit = vim.loaded_edit("λy\n".as_bytes()).unwrap();
+        assert_eq!((edit.at, edit.len, edit.text.as_str()), (2, 1, "y"));
+        let _ = vim.insert_at(2);
+        assert_eq!(vim.mode(), super::Mode::Insert);
+        assert_eq!(vim.position(), (0, 1));
     }
 
     #[test]

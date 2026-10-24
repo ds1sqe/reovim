@@ -288,9 +288,15 @@ impl Tui {
     /// the rd the View names laid out.
     fn stepped(&mut self) -> Result<Step, Error> {
         self.viewed()?;
+        let held = ops::read(&self.ctx(), self.cells.exit, 0, CHUNK)?;
+        if !held.is_empty() {
+            let text = core::str::from_utf8(&held).unwrap_or("0");
+            return Ok(Step::Quit(text.trim().parse().unwrap_or(0)));
+        }
         self.after()?;
         self.settled()?;
-        self.step()
+        let moved = core::mem::take(&mut self.moved);
+        Ok(if moved { Step::Changed } else { Step::Same })
     }
 
     /// The view read whole, which is one frame of the Plugin holding
@@ -350,18 +356,6 @@ impl Tui {
             self.name = self.named()?;
         }
         self.lay()
-    }
-
-    /// Quit once the exit cell holds a code; Changed once the View or
-    /// what it is laid out over has moved.
-    fn step(&mut self) -> Result<Step, Error> {
-        let held = ops::read(&self.ctx(), self.cells.exit, 0, CHUNK)?;
-        if !held.is_empty() {
-            let text = core::str::from_utf8(&held).unwrap_or("0");
-            return Ok(Step::Quit(text.trim().parse().unwrap_or(0)));
-        }
-        let moved = core::mem::take(&mut self.moved);
-        Ok(if moved { Step::Changed } else { Step::Same })
     }
 
     /// The tui's own copy of the laid text, read again when the events
