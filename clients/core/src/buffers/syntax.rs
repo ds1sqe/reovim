@@ -12,6 +12,11 @@ use reovim_text_api::{history, text};
 use crate::Host;
 use crate::client::ROOT;
 
+mod filetypes;
+
+/// At most eight queried viewports, all tied to one visible generation.
+const VIEWPORTS: usize = 8;
+
 pub(super) struct Syntax {
     endpoint: Rd,
     source: Rd,
@@ -21,7 +26,8 @@ pub(super) struct Syntax {
     rd: Option<Rd>,
     generation: u64,
     cursor: u64,
-    cache: Option<(view::Range, view::Tokens)>,
+    cache: Vec<(view::Range, view::Tokens)>,
+    refused: Option<Error>,
 }
 
 impl Syntax {
@@ -51,19 +57,27 @@ impl Syntax {
             rd: None,
             generation: 0,
             cursor: 0,
-            cache: None,
+            cache: Vec::new(),
+            refused: None,
         }))
     }
 
     pub(super) fn retire(&mut self, ctx: &dyn Calls) {
-        self.cache = None;
+        self.cache.clear();
         self.rd = None;
         if let Some(h) = self.handle.take() {
             let _ = ops::close(ctx, h);
         }
     }
 
+    pub(super) const fn retry(&mut self) {
+        self.refused = None;
+    }
+
     fn open(&mut self, mut ctx: &dyn Calls, bytes: &[u8]) -> Result<(), Error> {
+        if let Some(error) = self.refused {
+            return Err(error);
+        }
         let h = ctx.open(self.endpoint, Rights::WRITE)?;
         let args = syntax::Open {
             source: self.source,
@@ -71,6 +85,9 @@ impl Syntax {
         };
         let opened = syntax::Call(&mut ctx, h).open(args);
         let _ = ops::close(ctx, h);
+        self.refused = opened.as_ref().err().copied().filter(|error| {
+            matches!(error, Error::Invalid | Error::Unsupported)
+        });
         let rd = opened?;
         let h = ctx.open(rd, Rights::READ.union(Rights::WRITE))?;
         self.handle = Some(h);
@@ -134,7 +151,7 @@ impl Syntax {
     }
 
     pub(super) fn feed(&mut self, ctx: &dyn Calls, edits: &[text::Edit]) {
-        self.cache = None;
+        self.cache.clear();
         if self.handle.is_none() {
             return;
         }
@@ -156,7 +173,7 @@ impl Syntax {
     }
 
     pub(super) fn refresh(&mut self, ctx: &dyn Calls) {
-        self.cache = None;
+        self.cache.clear();
         if self.handle.is_some()
             && self.query(ctx, view::Range { from: 0, to: 0 }).is_err()
         {
@@ -176,7 +193,7 @@ impl Syntax {
         if relevant.any(|event| {
             matches!(event.kind, Kind::Modify | Kind::Overflow | Kind::Gone)
         }) {
-            self.cache = None;
+            self.cache.clear();
         }
         if events
             .iter()
@@ -205,18 +222,15 @@ impl Syntax {
         if range.to > bytes.len() as u64 {
             return Err(Error::Invalid);
         }
-        let answer = self.queried(ctx, &bytes, range.clone());
-        match answer {
-            Ok(tokens) => {
-                self.generation = tokens.generation;
-                self.cache = Some((range, tokens.clone()));
-                Ok(tokens)
-            }
-            Err(error) => {
-                self.retire(ctx);
-                Err(error)
-            }
+        let tokens = self
+            .queried(ctx, &bytes, range.clone())
+            .inspect_err(|_| self.retire(ctx))?;
+        self.generation = tokens.generation;
+        if self.cache.len() == VIEWPORTS {
+            self.cache.remove(0);
         }
+        self.cache.push((range, tokens.clone()));
+        Ok(tokens)
     }
 
     fn queried(
@@ -253,13 +267,11 @@ impl Syntax {
     }
 
     fn cached(&self, range: &view::Range) -> Option<view::Tokens> {
-        let (held, tokens) = self.cache.as_ref()?;
-        if tokens.generation != self.generation
-            || range.from < held.from
-            || range.to > held.to
-        {
-            return None;
-        }
+        let (_, tokens) = self.cache.iter().rev().find(|(held, tokens)| {
+            tokens.generation == self.generation
+                && range.from >= held.from
+                && range.to <= held.to
+        })?;
         if range.from == range.to {
             return Some(view::Tokens {
                 generation: tokens.generation,
@@ -279,16 +291,10 @@ impl Syntax {
 }
 
 fn language(name: &str) -> Option<&'static str> {
-    match name.rsplit_once('.')?.1 {
-        "rs" => Some("rust"),
-        "c" | "h" => Some("c"),
-        "md" | "markdown" => Some("markdown"),
-        "py" => Some("python"),
-        "lua" => Some("lua"),
-        "toml" => Some("toml"),
-        "json" => Some("json"),
-        _ => None,
-    }
+    let extension = name.rsplit_once('.')?.1;
+    filetypes::EXTENSIONS
+        .iter()
+        .find_map(|&(ext, language)| (ext == extension).then_some(language))
 }
 
 fn chunk_end(text: &str) -> usize {

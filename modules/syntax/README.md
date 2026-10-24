@@ -6,7 +6,7 @@ runtime and the module. Bash, a hosted C11 `cc` and the system dynamic loader
 are required. This build performs no downloads or parser generation.
 Only the runtime source is vendored; `vendor/NOTICE` owns its provenance.
 
-Install the nine milestone parsers separately:
+Install the payload and nine milestone parsers in one step:
 
 ```sh
 scripts/syntax-install.sh \
@@ -22,7 +22,13 @@ to run `tree-sitter generate` before the same cc build; an absent CLI fails
 with an explanation. Parser libraries contain only their language entry and
 external-scanner exports; each holds no tree-sitter runtime.
 
-The one module setting, `REOVIM_SYNTAX_PARSER_DIR`, selects the parser directory
+The editor optionally loads `REOVIM_SYNTAX_MODULE`, or
+`$XDG_DATA_HOME/reovim/lib/syntax.rvm`, falling back to
+`$HOME/.local/share/reovim/lib/syntax.rvm`. The installer builds the payload at
+that same path. A missing payload is silent; a present unusable one writes one
+warning to `/sys/log` and editing continues. Startup never installs anything.
+
+`REOVIM_SYNTAX_PARSER_DIR` selects the parser directory
 at module load. Its default is `$XDG_DATA_HOME/reovim/site/parser`, or
 `$HOME/.local/share/reovim/site/parser` when XDG_DATA_HOME is unset/empty.
 The installer uses the same setting. Use an absolute path. Adjacent directories
@@ -145,3 +151,21 @@ nvim --headless -u NONE -l scripts/syntax-oracle.lua target/syntax/site
 [Corpus provenance and Neovim version](../../kernel/abi/tests/syntax/corpus/README.md)
 are retained alongside the captures. Unknown query syntax, inherited/optional
 parents, offsets, overflow, work limits and ordering ties have separate tests.
+
+## Client painting
+
+The Client chooses a parser by filename extension using Neovim v0.12.6's
+literal extension data, restricted to pinned languages, plus Fipe and explicit
+extension-only choices for content-sensitive entries (including `.h` as C).
+No parser injections or content/shebang detection are implied.
+The TUI queries `/self/dev/buffers/N/tokens` for visible source rows.
+Eight viewport ranges are retained by the Client cache and invalidated together
+on edits and relevant polled events. View generations are checked by that cache;
+no captures are retained by the TUI between frames.
+
+The SDK theme resolves capture names with dotted parent fallback; unknown names
+and spell/conceal metadata draw nothing. Increasing capture priority paints
+later, with capture order breaking ties. Plugin looks paint above tokens and
+View spans (selection/search) above those. Syntax failures leave editing usable.
+An Invalid/Unsupported parser open is remembered until the draft reloads or
+closes, giving one missing-parser warning per draft rather than per frame.

@@ -26,6 +26,7 @@ use reovim_client::{Host, HostCalls, ROOT, SELF};
 use reovim_client_api::{BAR, Key, NONE, display, looks, open, window};
 use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Rd, Rights};
 use reovim_sdk::{cell, decode, encode, look, ops, sgr};
+use reovim_syntax_api::view as syntax;
 use reovim_text_api::history;
 
 /// The cells a char takes: the declarations', drawn on here and by the
@@ -515,12 +516,40 @@ impl Tui {
             bytes.push((at, end));
             at = end + 1;
         }
-        let served = self.looks(&bytes);
+        let mut served = self.tokens(&bytes);
+        served.extend(self.looks(&bytes).into_iter().map(|span| {
+            display::Run {
+                from: span.from,
+                to: span.to,
+                style: sgr::look(span.style),
+            }
+        }));
         let cursor = (cursor, width);
         for (row, &on) in bytes.iter().enumerate() {
             self.on_row(&mut frame, view, cell(row), on, cursor, &served);
         }
         frame
+    }
+
+    /// Ask the Client cache only after the visible text has been refreshed.
+    /// Captures live for this frame; generation checks belong to the cache.
+    fn tokens(&self, bytes: &[(usize, usize)]) -> Vec<display::Run> {
+        let Some(laid) = &self.laid else { return Vec::new() };
+        let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
+            return Vec::new();
+        };
+        let ctx = self.ctx();
+        let Ok(rd) = ops::lookup(&ctx, laid.rd, "tokens") else {
+            return Vec::new();
+        };
+        let Ok(h) = ctx.open(rd, Rights::READ) else { return Vec::new() };
+        let range = syntax::Range { from: as64(first.0), to: as64(last.1) };
+        let mut calls: &dyn Calls = &ctx;
+        let answer = syntax::Call(&mut calls, h).tokens(range);
+        let _ = ops::close(&ctx, h);
+        let Ok(mut tokens) = answer else { return Vec::new() };
+        tokens.items.sort_by_key(|capture| capture.priority);
+        tokens.items.iter().filter_map(token).collect()
     }
 
     /// The looks every Plugin serves over the laid rd for the bytes the
@@ -568,7 +597,7 @@ impl Tui {
     }
 
     /// What falls on the row `row`, the line of bytes `at..end`: the
-    /// looks `served` and then the View's own spans, meaning resolved
+    /// resolved looks `served` and then the View's own spans, meaning resolved
     /// to a look and cells to the bytes of `frame.lines[row]` (already
     /// pushed), and the cursor when it is there.
     ///
@@ -582,7 +611,7 @@ impl Tui {
         row: u16,
         (at, end): (usize, usize),
         (cursor, width): (usize, usize),
-        served: &[looks::Look],
+        served: &[display::Run],
     ) {
         let line = &self.text()[at..end];
         let cells = |(from, to, style): (u64, u64, u64)| {
@@ -590,7 +619,8 @@ impl Tui {
                 .map(|(from, to)| (style, cell(from), cell(to)))
         };
         let looks = served.iter().map(|it| (it.from, it.to, it.style));
-        let own = view.spans.iter().map(|it| (it.from, it.to, it.style));
+        let own =
+            view.spans.iter().map(|it| (it.from, it.to, sgr::look(it.style)));
         let spans: Vec<(u64, u16, u16)> =
             looks.chain(own).filter_map(cells).collect();
         let held = (at..=end).contains(&cursor);
@@ -620,6 +650,13 @@ impl Tui {
         let mark = if head == published { "" } else { "[+]" };
         format!("{}  {line}:{}  r{head}{mark}   {word}", self.name, column + 1)
     }
+}
+
+/// Theme metadata and unknown names never erase an overlapping capture.
+fn token(capture: &syntax::Capture) -> Option<display::Run> {
+    let style = sgr::capture(&capture.kind);
+    let to = capture.at.checked_add(capture.len)?;
+    (style != 0).then_some(display::Run { from: capture.at, to, style })
 }
 
 /// `rd` as the tui lays a View out over it: opened READ, watched, and
@@ -769,13 +806,13 @@ fn span_on(
     (from < to).then_some((from, to))
 }
 
-/// `spans` (meaning, cell-from, cell-to) on one row, resolved to looks
-/// and to the bytes of `shown` — that row already truncated to its own
+/// `spans` (resolved look, cell-from, cell-to) on one row, projected
+/// to the bytes of `shown` — that row already truncated to its own
 /// width, as the terminal draws it: the row as it is drawn, and its
 /// runs in the bytes of that.
 ///
-/// The spans are in paint order, the looks a Plugin served by rising
-/// `priority` and the View's own after them: painted here into one
+/// Paint order is syntax tokens, Plugin looks by rising priority, then
+/// the View's own spans: painted here into one
 /// look a cell, a later one over whatever an earlier one left, so a
 /// span is whole wherever it stands and nothing needs a clip to say
 /// so. A span the theme holds no look for paints nothing — it does not
@@ -794,7 +831,7 @@ fn rowed(
     let cells: usize = shown.chars().map(width).sum();
     let mut looks = vec![0u64; cells + 1];
     for &(style, from, to) in spans {
-        let look = sgr::look(style);
+        let look = style;
         if look == 0 {
             continue;
         }

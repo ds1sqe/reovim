@@ -220,6 +220,7 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-rig",
  "reovim-sdk",
+ "reovim-syntax-api",
  "reovim-text-api",
 ]
 
@@ -412,6 +413,7 @@ dependencies = [
  "reovim-client-region",
  "reovim-client-sh",
  "reovim-client-tui",
+ "reovim-kernel-abi",
  "reovim-kernel-interface",
  "reovim-module-coreutils",
  "reovim-module-search",

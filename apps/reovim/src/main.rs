@@ -11,6 +11,7 @@ mod local;
 mod log;
 mod remote;
 mod server;
+mod syntax;
 mod tui;
 mod view;
 

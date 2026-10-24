@@ -277,6 +277,7 @@ fn root() -> PathBuf {
 
 fn installer(parser_dir: &Path, cache: &Path) -> Command {
     let mut command = Command::new(root().join("scripts/syntax-install.sh"));
+    command.env("REOVIM_SYNTAX_MODULE", cache.join("syntax.rvm"));
     command.env("REOVIM_SYNTAX_PARSER_DIR", parser_dir);
     command.env("REOVIM_SYNTAX_CACHE_DIR", cache);
     command
@@ -331,13 +332,12 @@ fn installation(dir: &Path, parser_dir: &Path) {
     let tools = dir.join("tools");
     std::fs::create_dir(&tools).unwrap();
     stub(&tools, "curl");
-    stub(&tools, "cc");
     stub(&tools, "tree-sitter");
     let path = std::env::var_os("PATH").unwrap();
-    let mut paths = vec![tools.clone()];
+    let mut paths = vec![tools];
     paths.extend(std::env::split_paths(&path));
     let path = std::env::join_paths(paths).unwrap();
-    // Warm installs invoke neither the network, compiler nor generator.
+    // Warm parsers need no network or generator; the payload is rebuilt.
     assert!(
         installer(parser_dir, &cache)
             .args(languages)
@@ -346,7 +346,6 @@ fn installation(dir: &Path, parser_dir: &Path) {
             .unwrap()
             .success()
     );
-    std::fs::remove_file(tools.join("cc")).unwrap();
     let info = parser_dir.parent().unwrap().join("parser-info");
     std::fs::write(info.join("rust.revision"), "obsolete\n").unwrap();
     std::fs::write(parser_dir.join("rust.so"), "broken parser").unwrap();

@@ -53,7 +53,9 @@ pub fn boot(
         kernel.load(name, module.module.clone(), module.drivers.clone())?;
         booted.push(module);
     }
-    Ok((Rc::new(kernel), booted))
+    let kernel = Rc::new(kernel);
+    crate::syntax::load(&kernel);
+    Ok((kernel, booted))
 }
 
 /// `/sys/<name>` written `value`, on a caller of the boot's own that

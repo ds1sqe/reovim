@@ -352,6 +352,8 @@ impl Buffers {
     /// The pending revision as one `replace_many` on `over`. A draft
     /// already `stale` answers so before `pending` is even read, so no
     /// message goes; nothing pending otherwise is nothing at all.
+    /// Empty syncs leave syntax and cached viewports alone: no source write
+    /// needs acknowledgement. Every real flush refreshes before more edits.
     fn flushed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         if self.on(rd, |draft| draft.stale)? {
             return Err(Error::Stale);
@@ -359,7 +361,7 @@ impl Buffers {
         // Nothing of the borrow outlives the call: it goes down the
         // wire, and what it answers is put back in a borrow of its own.
         let Some((h, expected, edits)) = self.pending(rd)? else {
-            return self.refresh(ctx, rd);
+            return Ok(());
         };
         match sent(ctx, h, expected, &edits) {
             Ok(()) => {
@@ -642,7 +644,8 @@ impl draft::Api for Buffers {
     /// whatever was pending dropped and `stale` cleared with it.
     fn reload(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         let h = self.handle(rd)?;
-        self.reread(ctx, rd, h)
+        self.reread(ctx, rd, h)?;
+        self.syntax(rd, Syntax::retry)
     }
 }
 

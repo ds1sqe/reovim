@@ -99,6 +99,69 @@ pub fn look(meaning: u64) -> u64 {
     theme().iter().find(|&&(m, _)| m == meaning).map_or(0, |&(_, l)| l)
 }
 
+/// Resolve a tree-sitter capture name (without `@`) in the default theme.
+/// Unknown dotted subgroups fall back to their parent, as in Neovim.
+/// Unknown roots and non-colour metadata resolve to zero.
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// assert_eq!(sgr::capture("keyword.unknown"), sgr::capture("keyword"));
+/// assert_ne!(sgr::capture("keyword"), sgr::capture("string"));
+/// assert_eq!(sgr::capture("spell"), 0);
+/// ```
+#[must_use]
+pub fn capture(mut name: &str) -> u64 {
+    loop {
+        if let Some(look) = capture_group(name) {
+            return look;
+        }
+        let Some((parent, _)) = name.rsplit_once('.') else { return 0 };
+        name = parent;
+    }
+}
+
+// Neovim's standard capture links, grouped by their default highlight family.
+fn capture_group(name: &str) -> Option<u64> {
+    let resolved = match name {
+        "variable" | "variable.parameter" | "punctuation" | "none"
+        | "spell" | "nospell" | "conceal" => 0,
+        "comment" => look::ITALIC | look::fg(palette(8)),
+        "keyword" | "operator" => look::fg(palette(5)),
+        "string" | "character" => look::fg(palette(2)),
+        "constant" | "number" | "boolean" => look::fg(palette(3)),
+        "function" => look::fg(palette(4)),
+        "type" | "attribute" | "module" | "label" | "property"
+        | "markup.list" => look::fg(palette(6)),
+        "variable.builtin"
+        | "variable.parameter.builtin"
+        | "constant.builtin"
+        | "constructor"
+        | "type.builtin"
+        | "module.builtin"
+        | "attribute.builtin"
+        | "tag.builtin"
+        | "string.special"
+        | "function.builtin"
+        | "string.escape"
+        | "string.regexp"
+        | "character.special"
+        | "punctuation.special"
+        | "tag" => look::fg(palette(1)),
+        "string.special.url" | "markup.link" => look(LINK),
+        "markup.heading" => look(HEADING),
+        "markup.strong" => look(STRONG),
+        "markup.italic" => look(EMPHASIS),
+        "markup.strikethrough" => look::STRIKE,
+        "markup.raw" => look(CODE),
+        "markup.quote" => look(QUOTE),
+        "comment.error" => look(RED_BOLD),
+        "comment.warning" | "comment.todo" => look(YELLOW),
+        "comment.note" => look(BLUE),
+        _ => return None,
+    };
+    Some(resolved)
+}
+
 /// The meaning an SGR parameter stands for, `None` for one none of
 /// the seven a Driver may write draws in — the Plugin's own two
 /// apart, which no Driver writes.
@@ -270,4 +333,17 @@ mod tests {
         let bytes = b"one\x1b[3";
         assert_eq!(plain(bytes), bytes);
     }
+}
+
+#[test]
+fn captures_keep_default_families_and_recursive_fallback() {
+    assert_eq!(capture("keyword.function.language"), capture("keyword"));
+    assert_eq!(capture("string.escape.language"), capture("string.escape"));
+    assert_ne!(capture("string.escape"), capture("string"));
+    assert_ne!(capture("keyword"), capture("string"));
+    assert_ne!(capture("comment"), capture("string"));
+    assert_eq!(capture("spell"), 0);
+    assert_eq!(capture("nospell"), 0);
+    assert_eq!(capture("conceal"), 0);
+    assert_eq!(capture("unrecognized.nested"), 0);
 }

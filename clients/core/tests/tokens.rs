@@ -295,3 +295,89 @@ fn an_unpolled_source_generation_cannot_replace_the_visible_drafts_tokens() {
     draft.reload();
     assert_eq!(draft.tokens(0, 8).unwrap().items, [word(0, 2), word(3, 4)]);
 }
+
+#[test]
+fn revisiting_viewports_hits_until_the_bounded_cache_evicts_them() {
+    let rig = Rig::new("tokens-viewports");
+    rig.file("note.rs", b"a b c d e f g h i\n");
+    rig.load("syntax", syntax::boot()).unwrap();
+    let draft = Draft::open(&rig, "note.rs");
+    for at in (0..16).step_by(2) {
+        assert_eq!(draft.tokens(at, at + 1).unwrap().items, [word(at, 1)]);
+    }
+    let sent = rig.sent();
+    assert_eq!(draft.tokens(0, 1).unwrap().items, [word(0, 1)]);
+    assert_eq!(rig.sent(), sent, "the first viewport is still cached");
+    draft.tokens(16, 17).unwrap();
+    let sent = rig.sent();
+    draft.tokens(0, 1).unwrap();
+    assert!(rig.sent() > sent, "a ninth viewport evicts the oldest");
+    draft.edit(0, 1, "longer");
+    assert_eq!(draft.tokens(2, 3).unwrap().items, [word(0, 6)]);
+}
+
+#[test]
+fn permanent_open_failure_is_remembered_until_reload() {
+    let rig = Rig::new("tokens-refused");
+    rig.file("note.py", b"one\n");
+    rig.load("syntax", syntax::boot()).unwrap();
+    let draft = Draft::open(&rig, "note.py");
+    assert_eq!(draft.tokens(0, 4), Err(Error::Invalid));
+    let sent = rig.sent();
+    assert_eq!(draft.tokens(0, 4), Err(Error::Invalid));
+    assert_eq!(rig.sent(), sent, "the refused open stays local");
+    draft.edit(0, 0, "two ");
+    let sent = rig.sent();
+    assert_eq!(draft.tokens(0, 8), Err(Error::Invalid));
+    assert_eq!(rig.sent(), sent, "typing does not retry a missing parser");
+    draft.sync();
+    let own = draft.host.own();
+    let mut ctx: &dyn Calls = &own;
+    history::Call(&mut ctx, draft.h).undo().unwrap();
+    let sent = rig.sent();
+    assert_eq!(draft.tokens(0, 4), Err(Error::Invalid));
+    assert_eq!(rig.sent(), sent, "undo also keeps the refusal memo");
+    draft.reload();
+    let sent = rig.sent();
+    assert_eq!(draft.tokens(0, 4), Err(Error::Invalid));
+    assert!(rig.sent() > sent, "reload allows another open attempt");
+}
+
+#[test]
+fn empty_sync_keeps_cached_viewports_without_a_server_query() {
+    let rig = Rig::new("tokens-empty-sync");
+    rig.file("note.rs", b"one two\n");
+    rig.load("syntax", syntax::boot()).unwrap();
+    let draft = Draft::open(&rig, "note.rs");
+    let original = draft.tokens(0, 8).unwrap();
+    let sent = rig.sent();
+    draft.sync();
+    assert_eq!(draft.tokens(0, 8).unwrap(), original);
+    assert_eq!(rig.sent(), sent, "no source write needs acknowledgement");
+}
+
+#[test]
+fn a_failed_real_flush_refresh_discards_cache_and_reopens() {
+    let rig = Rig::new("tokens-failed-refresh");
+    rig.file("note.rs", b"one\n");
+    rig.load("syntax", syntax::boot()).unwrap();
+    let draft = Draft::open(&rig, "note.rs");
+    draft.tokens(0, 4).unwrap();
+    draft.edit(3, 0, " alpha");
+    let live = draft.tokens(0, 10).unwrap();
+    let ctx = draft.host.own();
+    let rd = cell::resolve(&ctx, Rd(0), "/module/syntax/0").unwrap();
+    let h = ctx.open(rd, Rights::READ).unwrap();
+    ops::close(&ctx, h).unwrap();
+    draft.sync();
+    let sent = rig.sent();
+    let reopened = draft.tokens(0, 10).unwrap();
+    assert_eq!(reopened.items, live.items);
+    assert!(rig.sent() > sent, "failed refresh cannot retain cached tokens");
+    assert!(cell::resolve(&ctx, Rd(0), "/module/syntax/1").is_ok());
+    draft.edit(9, 0, " beta");
+    assert_eq!(
+        draft.tokens(0, 15).unwrap().items,
+        [word(0, 3), word(4, 5), word(10, 4)]
+    );
+}

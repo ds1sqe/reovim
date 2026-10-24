@@ -137,7 +137,8 @@ run_full_checks() {
     echo "==> hosted syntax payload (cc)"
     ./modules/syntax/build
     echo "==> installed syntax parsers (pinned source cache)"
-    REOVIM_SYNTAX_PARSER_DIR="$ROOT/target/syntax/site/parser" \
+    REOVIM_SYNTAX_MODULE="$ROOT/target/syntax.rvm" \
+        REOVIM_SYNTAX_PARSER_DIR="$ROOT/target/syntax/site/parser" \
         REOVIM_SYNTAX_CACHE_DIR="$ROOT/target/syntax/sources" \
         ./scripts/syntax-install.sh \
             rust c markdown markdown_inline python lua toml json fipe

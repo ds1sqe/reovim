@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install pinned generated parsers and query data outside the editor.
+# Install the syntax payload, pinned parsers and queries outside the editor.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -174,3 +174,16 @@ install_parser() {
 for lang in "$@"; do
     install_parser "$lang"
 done
+
+if [[ -n "${REOVIM_SYNTAX_MODULE:-}" ]]; then
+    payload="$REOVIM_SYNTAX_MODULE"
+else
+    data="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}"
+    payload="$data/reovim/lib/syntax.rvm"
+fi
+"$root/modules/syntax/build" "$work/syntax.rvm"
+mkdir -p "$(dirname "$payload")"
+# Rename on the destination filesystem, preserving any loaded old payload.
+cp "$work/syntax.rvm" "$payload.new"
+mv "$payload.new" "$payload"
+printf 'syntax-install: installed payload at %s\n' "$payload"
