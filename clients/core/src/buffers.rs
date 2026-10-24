@@ -137,6 +137,7 @@ enum Node {
     /// An `over` or a `source` child: a read gives the rd it names.
     Pointer(Rd),
     Tokens(Rd),
+    Syntax(Rd),
     Owner {
         draft: Rd,
         owner: Rd,
@@ -268,6 +269,14 @@ impl Buffers {
                 &self.decls[5..],
                 Node::Tokens(rd),
             )?;
+            self.add(
+                ctx,
+                rd,
+                "syntax",
+                Flags::READ,
+                &self.decls[5..],
+                Node::Syntax(rd),
+            )?;
         }
         self.add(ctx, rd, "over", Flags::READ, &[], Node::Pointer(over))?;
         let Some(source) = source else {
@@ -302,6 +311,7 @@ impl Buffers {
             Node::Draft(draft) => (draft.over == over).then_some(*rd),
             Node::List
             | Node::Pointer(_)
+            | Node::Syntax(_)
             | Node::Tokens(_)
             | Node::Owner { .. } => None,
         };
@@ -514,6 +524,14 @@ impl Buffers {
                 &self.decls[5..],
                 Node::Tokens(rd),
             )?;
+            self.add(
+                ctx,
+                rd,
+                "syntax",
+                Flags::READ,
+                &self.decls[5..],
+                Node::Syntax(rd),
+            )?;
         }
         self.on(rd, |draft| draft.syntax = syntax)
     }
@@ -692,23 +710,50 @@ impl draft::Api for Buffers {
     }
 }
 
+impl Buffers {
+    fn exact<T>(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        query: impl FnOnce(&mut &dyn Calls, Handle) -> Result<(u64, T), Error>,
+    ) -> Result<T, Error> {
+        let draft = match self.state.borrow().nodes.get(&rd) {
+            Some(Node::Syntax(draft)) => *draft,
+            _ => return Err(Error::Unsupported),
+        };
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        let mut answer = Err(Error::Unsupported);
+        self.syntax(draft, |syntax| {
+            let bytes = || self.on(draft, |draft| draft.bytes.clone());
+            answer = syntax.exact(&mut ctx, &host, bytes, query);
+        })?;
+        answer
+    }
+}
+
 impl view::Api for Buffers {
     fn language(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: u64,
+        ctx: &dyn Calls,
+        rd: Rd,
+        at: u64,
     ) -> Result<view::Language, Error> {
-        Err(Error::Unsupported)
+        self.exact(ctx, rd, |ctx, h| {
+            let answer = view::Call(ctx, h).language(at)?;
+            Ok((answer.generation, answer))
+        })
     }
 
     fn objects(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: view::Range,
+        ctx: &dyn Calls,
+        rd: Rd,
+        range: view::Range,
     ) -> Result<view::Objects, Error> {
-        Err(Error::Unsupported)
+        self.exact(ctx, rd, |ctx, h| {
+            let answer = view::Call(ctx, h).objects(range)?;
+            Ok((answer.generation, answer))
+        })
     }
 
     fn tokens(
@@ -718,7 +763,7 @@ impl view::Api for Buffers {
         range: view::Range,
     ) -> Result<view::Tokens, Error> {
         let draft = match self.state.borrow().nodes.get(&rd) {
-            Some(Node::Tokens(draft)) => *draft,
+            Some(Node::Tokens(draft) | Node::Syntax(draft)) => *draft,
             _ => return Err(Error::Unsupported),
         };
         let host = self.host.upgrade().ok_or(Error::Gone)?;
@@ -730,8 +775,16 @@ impl view::Api for Buffers {
         answer
     }
 
-    fn node(&self, _: &dyn Calls, _: Rd, _: u64) -> Result<view::Nodes, Error> {
-        Err(Error::Unsupported)
+    fn node(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        at: u64,
+    ) -> Result<view::Nodes, Error> {
+        self.exact(ctx, rd, |ctx, h| {
+            let answer = view::Call(ctx, h).node(at)?;
+            Ok((answer.generation, answer))
+        })
     }
 
     fn edit(&self, _: &dyn Calls, _: Rd, _: view::Edit) -> Result<u64, Error> {

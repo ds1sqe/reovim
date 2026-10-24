@@ -20,6 +20,8 @@ use reovim_syntax_api::{syntax, view};
 
 #[path = "syntax/injections.rs"]
 mod injections;
+#[path = "syntax/objects.rs"]
+mod objects;
 #[path = "syntax/perf.rs"]
 mod perf;
 #[path = "syntax/tokens.rs"]
@@ -74,9 +76,34 @@ impl Rig {
         }
     }
 
+    fn exact(
+        &self,
+        h: Handle,
+        method: u16,
+        input: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        (0..1000)
+            .find_map(|_| {
+                let answer =
+                    self.call(h, view::hash(), method, input.to_owned());
+                exact_answer(answer)
+            })
+            .expect("exact syntax read did not settle")
+    }
+
     fn close(&self, h: Handle) {
         assert_eq!(self.submit(Op::Close { h }), Ok(Out::Unit));
     }
+}
+
+fn exact_answer(
+    answer: Result<Vec<u8>, Error>,
+) -> Option<Result<Vec<u8>, Error>> {
+    if answer == Err(Error::Busy) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        return None;
+    }
+    Some(answer)
 }
 
 fn build(path: &Path) {
@@ -108,11 +135,11 @@ fn check_view(rig: &Rig, rd: Rd, language: &str) {
     let hash = view::hash();
     let range = view::Range { from: 0, to: 0 };
     let edit = view::Edit { base: 1, at: 0, len: 0, text: String::new() };
-    let result = rig.call(h, hash, 0, encode(&range));
+    let result = tokens::tokens(rig, h, 0, 0);
     if language == "fixture9" {
         assert_eq!(result, Err(Error::Unsupported));
     } else {
-        let empty: view::Tokens = decode(&result.unwrap()).unwrap();
+        let empty = result.unwrap();
         assert_eq!(empty.generation, 1);
         assert_eq!(empty.items, [] as [view::Capture; 0]);
     }
@@ -124,7 +151,13 @@ fn check_view(rig: &Rig, rd: Rd, language: &str) {
     assert_eq!(actual.generation, 1);
     assert_eq!(actual.name, language);
     assert_eq!(rig.call(h, hash, 3, encode(&1u64)), Err(Error::Invalid));
-    assert_eq!(rig.call(h, hash, 4, encode(&range)), Err(Error::Unsupported));
+    let objects = rig.exact(h, 4, &encode(&range));
+    if matches!(language, "fipe" | "markdown_inline" | "fixture9") {
+        assert_eq!(objects, Err(Error::Unsupported));
+    } else {
+        let objects: view::Objects = decode(&objects.unwrap()).unwrap();
+        assert_eq!(objects.items, [] as [view::Object; 0]);
+    }
     assert_eq!(rig.call(h, hash, 2, encode(&edit)), Ok(encode(&1u64)));
     assert_eq!(
         rig.submit(Op::Read { h, at: 0, len: 1 }),
@@ -192,6 +225,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
     if selected.as_deref().is_none_or(|name| name == "rust") {
         views::journeys(rig, endpoint, source);
         tokens::journeys(rig, endpoint, source, selected.is_none());
+        objects::journeys(rig, endpoint, source, selected.is_none());
         perf::journey(rig, endpoint, source);
         injections::journeys(rig, endpoint, source, selected.is_none());
     }
@@ -270,11 +304,36 @@ fn child(path: &Path, missing: bool) {
     child_kernel(path, missing);
 }
 
+fn unload_compiling(rig: &Rig, path: &Path, source: Rd) {
+    let library = native::load(path.to_str().unwrap()).unwrap();
+    let entry = native::entry(&library).unwrap();
+    // SAFETY: this test built the native in-tree descriptor.
+    let entry: Entry = unsafe { std::mem::transmute(entry) };
+    let keep = Rc::new(library);
+    let (name, booted) = unsafe { boot(entry(), keep) }.unwrap();
+    rig.kernel.load(&name, booted.module, booted.drivers).unwrap();
+    let h =
+        rig.open(rig.resolve("/module/syntax/open").unwrap(), Rights::WRITE);
+    let args = syntax::Open { source, language: "rust".into() };
+    let rd: Rd =
+        decode(&rig.call(h, syntax::hash(), 0, encode(&args)).unwrap())
+            .unwrap();
+    rig.close(h);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    let began = std::time::Instant::now();
+    assert_eq!(rig.kernel.unload("syntax"), Ok(()));
+    println!("unload_pending_query_ns={}", began.elapsed().as_nanos());
+    assert_eq!(rig.submit(Op::Info { rd }), Err(Error::Invalid));
+}
+
 fn child_kernel(path: &Path, missing: bool) {
     let kernel = Kernel::new(|| 1, Heap::default, Limits::default());
     let caller = kernel.caller_new();
     let rig = Rig { kernel, caller, seq: Cell::new(0) };
     let source = empty_buffer(&rig);
+    if !missing {
+        unload_compiling(&rig, path, source);
+    }
     loaded_round(&rig, path, source, missing);
     loaded_round(&rig, path, source, missing);
     let h = rig.open(source, Rights::READ);

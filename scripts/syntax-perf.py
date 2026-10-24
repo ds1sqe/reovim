@@ -52,6 +52,14 @@ def distribution(samples):
                             ("p99", .99), ("max", 1)]}
 
 
+def continuation_service(snapshot, sequence):
+    prefix = f"present.recent.{sequence}."
+    assert all(prefix + field in snapshot
+               for field in ("frame_ns", "handoff_ns")), (
+        "frame fell out of presentation history", sequence)
+    return snapshot[prefix + "frame_ns"] + snapshot[prefix + "handoff_ns"]
+
+
 def fixture():
     corpus = (ROOT / "kernel/abi/tests/syntax/corpus/rust.rs").read_bytes()
     text = b"f\n"
@@ -94,16 +102,17 @@ class Editor:
         self.raw = (directory / "terminal.ansi").open("wb")
         self.attempts = (directory / "samples.jsonl").open("w")
         self.previous = None
+        self.frame_sequence = 0
         self.counter_paths = {}
         self.reader = None
         self.reader_log = None
         self.reader_buffer = b""
         self.samples = []
-        self.insert_edits = 0
         mode = os.environ.get("REOVIM_PERF_PROBES", "all")
         self.active = {
             "syntax.incremental_parse": mode in ("all", "parse"),
             "syntax.query": mode in ("all", "query"),
+            "syntax.slice": mode in ("all", "parse"),
             "present.frame": mode in ("all", "present"),
             "present.handoff": mode in ("all", "present"),
             "present.input": mode in ("all", "present"),
@@ -145,6 +154,93 @@ class Editor:
                 [self.binary, "cli", "--socket", self.socket, "--color=never"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=self.reader_log, bufsize=0)
+
+        attempt = {"operation": "cold_open"}
+        self.settled_frames(frame, attempt, self.received)
+        (self.directory / "cold-settlement.json").write_text(
+            json.dumps(attempt))
+
+    def before_input(self, attempt):
+        deadline = time.monotonic() + 5
+        while True:
+            counters = self.counters() if not self.baseline else None
+            recorded = (counters is not None
+                        and self.active["present.frame"])
+            emitted = (counters["present.frame.attempts"] if recorded
+                       else self.frame_sequence)
+            ready = self.pending or select.select([self.fd], [], [], .040)[0]
+            if self.frame_sequence == emitted and not ready:
+                return counters
+            if time.monotonic() >= deadline:
+                raise TimeoutError("frames did not drain before input")
+            frame = self.frame()
+            self.signature = self.semantic(frame)
+            self.frame_sequence += 1
+            prior = {"sequence": self.frame_sequence,
+                     "received_ns": self.received}
+            if recorded:
+                counters = self.counters()
+                service = continuation_service(counters, self.frame_sequence)
+                prior["service_ns"] = service
+                attempt.setdefault(
+                    "continuation_service_ns", []).append(service)
+            attempt.setdefault("before_input_frames", []).append(prior)
+
+    def settled_frames(self, frame, attempt, started):
+        observed = not self.baseline and self.active["syntax.query"]
+        attempt["settlement_observed"] = observed
+        arrivals = attempt.setdefault("frame_arrivals_ns", [
+            *attempt.get("preceding_identical_frames_ns", []),
+            self.received - started])
+        durations = attempt.setdefault("frames_ns", [
+            value - (arrivals[i - 1] if i else 0)
+            for i, value in enumerate(arrivals)])
+        last = self.received
+        sequence = self.frame_sequence + len(arrivals)
+        unseen = self.frame_sequence + 1
+        first = unseen
+        services = attempt.setdefault("continuation_service_ns", [])
+        deadline = time.monotonic() + 5
+        while True:
+            counters = self.counters() if not self.baseline else None
+            if counters is not None:
+                attempt.setdefault("frame_snapshots", []).append(counters)
+            if (counters is not None and self.active["present.frame"]
+                    and attempt["operation"] != "cold_open"):
+                for number in range(unseen, sequence + 1):
+                    service = continuation_service(counters, number)
+                    attempt.setdefault(
+                        "frame_services_ns", []).append(service)
+                    if number > first:
+                        services.append(service)
+                unseen = sequence + 1
+            settled = not observed or counters["syntax.token.settled"] == 1
+            # Off-mode has no settlement observation. Drain past one idle poll.
+            quiet = .002 if observed else .040
+            ready = self.pending or select.select([self.fd], [], [], quiet)[0]
+            emitted = (counters["present.frame.attempts"]
+                       if counters is not None and self.active["present.frame"]
+                       else sequence)
+            if settled and not ready and sequence == emitted:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError("syntax did not settle within 5 seconds")
+            frame = self.frame()
+            self.signature = self.semantic(frame)
+            arrivals.append(self.received - started)
+            durations.append(self.received - last)
+            last = self.received
+            sequence += 1
+        if counters is not None and self.active["present.frame"]:
+            self.frame_sequence = sequence
+        attempt["settled_wall_ns"] = arrivals[-1]
+        attempt["continuation_service_observed"] = (
+            not self.baseline and self.active["present.frame"])
+        attempt["settle_frames"] = len(durations) if observed else None
+        attempt["drained_frames"] = len(durations)
+        if observed:
+            attempt["settled_generation"] = counters["syntax.token.generation"]
+        return frame, counters
 
     def semantic(self, frame):
         shapes = re.findall(rb"\x1b\[([26]) q", frame)
@@ -222,11 +318,11 @@ class Editor:
             key, value = line.split()
             root = key.split(".", 1)[0]
             if root in ("fresh_parse", "incremental_parse", "query",
-                        "clock_failures", "enabled"):
+                        "clock_failures", "enabled", "slice", "token"):
                 cell = "syntax"
             else:
                 assert root in (
-                    "frame", "handoff", "input", "same", "quit"), key
+                    "frame", "handoff", "input", "same", "quit", "recent"), key
                 cell = "present"
             result[f"{cell}.{key}"] = int(value)
         return result
@@ -262,17 +358,17 @@ class Editor:
         attempt = {"operation": operation, "key_hex": key.hex(),
                    "measured": measured, "success": False}
         try:
+            baseline = self.before_input(attempt)
             before = self.signature
             observe = not self.baseline and operation != "setup"
-            if observe and self.previous is None:
-                self.previous = self.counters()
-            if self.pending:
-                raise RuntimeError("unattributed bytes before input")
+            self.previous = baseline if observe else None
             started = time.perf_counter_ns()
             if os.write(self.fd, key) != len(key):
                 raise RuntimeError("partial input write")
             frame = self.changed_frame(started, attempt)
             attempt["endpoint_ns"] = self.received - started
+            frame, settled_counters = self.settled_frames(
+                frame, attempt, started)
             plain = ANSI.sub(b"", source_frame(frame))
             if expected is not None:
                 assert plain.startswith(expected), (expected, plain[:120])
@@ -283,7 +379,7 @@ class Editor:
                 assert old and new, "scroll frame lacks source position"
                 assert int(new[1]) == int(old[1]) + 1, (old[0], new[0])
             if observe:
-                now = self.counters()
+                now = settled_counters
                 attempt["counters"] = now
                 delta = {k: now[k] - self.previous[k] for k in now
                          if k.endswith(("attempts", "failures", "timed",
@@ -291,31 +387,25 @@ class Editor:
                 attempt["delta"] = delta
                 for stage in (
                         "present.input", "present.frame", "present.handoff"):
-                    self.counted(delta, stage, 1)
+                    self.counted(delta, stage, 1 if stage == "present.input"
+                                 else attempt["drained_frames"])
                 assert all(v == 0 for k, v in delta.items()
                            if k.endswith("failures")), delta
                 assert now["syntax.clock_failures"] == 0
                 if operation == "scroll":
                     assert delta["syntax.incremental_parse.attempts"] == 0
-                    self.counted(delta, "syntax.query", 1)
-                if operation in ("insert", "backspace"):
-                    self.counted(delta, "syntax.incremental_parse", 1)
-                    # The 256-edit draft flush acknowledges via an empty query.
-                    queries = 2 if self.insert_edits == 256 else 1
-                    self.counted(delta, "syntax.query", queries)
-                    self.insert_edits = (self.insert_edits % 256) + 1
-                    if all(self.active[s] for s in (
-                            "syntax.incremental_parse", "syntax.query")):
-                        assert (now["syntax.query.generation"] ==
-                                now["syntax.incremental_parse.generation"] + 1)
-                        assert (now["syntax.query.view"] ==
-                                now["syntax.incremental_parse.view"])
+                if (operation in ("insert", "backspace")
+                        and self.active["syntax.query"]):
+                    assert now["syntax.token.settled"] == 1
+                    assert (now["syntax.token.generation"] >
+                            self.previous["syntax.token.generation"])
                 if operation.startswith(("minibuffer_", "incsearch_")):
                     assert delta["syntax.incremental_parse.attempts"] == 0
                     assert self.signature[1][0] == b"24", self.signature
                 attempt["stages_ns"] = {
                     stage: now[stage + ".last_ns"]
                     for stage in ["syntax.incremental_parse", "syntax.query",
+                                  "syntax.slice",
                                   "present.frame", "present.handoff",
                                   "present.input"]
                     if delta[stage + ".attempts"] == 1 and
@@ -323,6 +413,7 @@ class Editor:
                 attempt["stage_work_ns"] = {
                     stage: delta[stage + ".total_ns"]
                     for stage in ["syntax.incremental_parse", "syntax.query",
+                                  "syntax.slice",
                                   "present.frame", "present.handoff",
                                   "present.input"]
                     if delta[stage + ".attempts"] > 0 and
@@ -377,7 +468,7 @@ class Editor:
         attempt = {"operation": "burst", "measured": False, "success": False,
                    "key_hex": "6e7f", "frames_ns": []}
         try:
-            before = self.counters() if not self.baseline else None
+            before = self.before_input(attempt)
             started = time.perf_counter_ns()
             assert os.write(self.fd, b"n\x7f") == 2
             for expected in (b"fn\r\n", b"f\r\n"):
@@ -385,22 +476,31 @@ class Editor:
                 attempt["frames_ns"].append(self.received - started)
                 assert ANSI.sub(b"", source_frame(frame)).startswith(expected), frame[:160]
             attempt["endpoint_ns"] = attempt["frames_ns"][-1]
+            attempt["frame_arrivals_ns"] = attempt.pop("frames_ns")
+            arrivals = attempt["frame_arrivals_ns"]
+            attempt["frames_ns"] = [arrivals[0], arrivals[1] - arrivals[0]]
+            self.previous = None
+            frame, after = self.settled_frames(frame, attempt, started)
+            assert b"\x1b[35m" not in source_frame(frame).split(b"\r\n", 1)[0]
             if before is not None:
-                after = self.counters()
                 delta = {k: after[k] - before[k] for k in after
                          if k.endswith(("attempts", "failures", "timed",
                                         "total_ns"))}
                 attempt["counters"], attempt["delta"] = after, delta
-                for stage in (
-                        "syntax.incremental_parse", "syntax.query",
-                        "present.frame", "present.handoff", "present.input"):
-                    self.counted(delta, stage, 2)
+                for stage in ("present.frame", "present.handoff",
+                              "present.input"):
+                    self.counted(delta, stage, 2 if stage == "present.input"
+                                 else attempt["drained_frames"])
+                assert all(v == 0 for k, v in delta.items()
+                           if k.endswith("failures"))
                 attempt["stage_work_ns"] = {
                     stage: delta[stage + ".total_ns"]
-                    for stage in (
-                        "syntax.incremental_parse", "syntax.query",
-                        "present.frame", "present.handoff", "present.input")
-                    if delta[stage + ".timed"] == 2}
+                    for stage in ("syntax.incremental_parse", "syntax.query",
+                                  "syntax.slice",
+                                  "present.frame", "present.handoff",
+                                  "present.input")
+                    if delta[stage + ".timed"] > 0}
+                self.previous = after
             attempt["success"] = True
         except BaseException as error:
             attempt["error"] = repr(error)
@@ -520,20 +620,36 @@ def pane(binary, directory):
         result["stage_work_ns"] = {}
         for op in operations:
             result["stage_work_ns"][op] = stage_distributions(measured, op)
-        result["breaches"] = sum(s["endpoint_ns"] >= LIMIT for s in measured)
-        result["over_limit"] = [s for s in measured
-                                if s["endpoint_ns"] >= LIMIT]
-        result["success"] = all(
-            stats["p99"] <= LIMIT for stats in result["operations"].values())
-        result["burst_endpoint_ns"] = distribution([
-            s["endpoint_ns"] for s in editor.samples
-            if s["operation"] == "burst"])
-        result["burst_stage_work_ns"] = stage_distributions(
-            editor.samples, "burst")
-        result["burst_over_limit"] = [s for s in editor.samples
-                                      if s["operation"] == "burst" and
-                                      s["endpoint_ns"] >= LIMIT]
-        result["success"] &= result["burst_endpoint_ns"]["p99"] <= LIMIT
+        bursts = [sample for sample in editor.samples
+                  if sample["operation"] == "burst"]
+        gated = [s for s in editor.samples
+                 if s["operation"] in operations]
+        services = [value for sample in editor.samples
+                    for value in sample["continuation_service_ns"]]
+        result["settlement_observed"] = (
+            not baseline and editor.active["syntax.query"])
+        result["continuation_service_observed"] = (
+            not baseline and editor.active["present.frame"])
+        result["continuation_service_ns"] = (
+            distribution(services) if services else None)
+        result["continuation_service_breaches"] = (
+            sum(value > LIMIT for value in services))
+        result["settled_wall_ns"] = (
+            distribution([s["settled_wall_ns"] for s in measured]))
+        gaps = [gap for sample in measured for gap in sample["frames_ns"][1:]]
+        result["continuation_arrival_gaps_ns"] = (
+            distribution(gaps) if gaps else None)
+        result["breaches"] = sum(s["endpoint_ns"] > LIMIT for s in gated)
+        result["over_limit"] = [s for s in gated if s["endpoint_ns"] > LIMIT]
+        result["burst_endpoint_ns"] = (
+            distribution([s["endpoint_ns"] for s in bursts]))
+        result["burst_stage_work_ns"] = (
+            stage_distributions(editor.samples, "burst"))
+        result["burst_over_limit"] = [
+            s for s in bursts if any(v > LIMIT for v in s["frames_ns"][:2])]
+        result["success"] = (not result["breaches"]
+                             and not result["burst_over_limit"]
+                             and all(value <= LIMIT for value in services))
     except BaseException:
         result["error"] = traceback.format_exc()
     finally:
@@ -559,7 +675,8 @@ def pane(binary, directory):
 
 def stage_distributions(samples, operation):
     result = {}
-    for stage in ["syntax.incremental_parse", "syntax.query", "present.frame",
+    for stage in ["syntax.incremental_parse", "syntax.query",
+                                  "syntax.slice", "present.frame",
                   "present.handoff", "present.input"]:
         values = [s["stage_work_ns"][stage] for s in samples
                   if s["operation"] == operation and
@@ -592,6 +709,48 @@ def main():
         first = decoder.semantic(b"\x1b[Hfn\x1b[1;2H\x1b[6 q" + END)
         assert first == decoder.semantic(b"\x1b[Hfn\x1b[1;2H" + END)
         assert first != decoder.semantic(b"\x1b[Hfn\x1b[1;3H" + END)
+        history = {"present.recent.3.frame_ns": 7,
+                   "present.recent.3.handoff_ns": 11}
+        assert continuation_service(history, 3) == 18
+        try:
+            continuation_service(history, 2)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("expired frames must fail attribution")
+        observer = Editor.__new__(Editor)
+        observer.baseline = False
+        observer.active = {"syntax.query": True, "present.frame": True}
+        observer.frame_sequence = 0
+        observer.received = 100
+        observer.pending, observer.shape, observer.fd = b"", None, -1
+        snapshot = {"present.frame.attempts": 2, "syntax.token.settled": 1,
+                    "syntax.token.generation": 7,
+                    "present.recent.1.frame_ns": 7,
+                    "present.recent.1.handoff_ns": 11,
+                    "present.recent.2.frame_ns": 13,
+                    "present.recent.2.handoff_ns": 17}
+        observer.counters = lambda: snapshot
+        def next_frame():
+            observer.received += 100
+            return b"\x1b[Hfn\x1b[1;2H" + END
+        observer.frame = next_frame
+        original_select = select.select
+        select.select = lambda *_: ([], [], [])
+        try:
+            attempt = {"operation": "insert"}
+            observer.settled_frames(b"", attempt, 0)
+            assert observer.frame_sequence == 2
+            assert attempt["frame_services_ns"] == [18, 30]
+            assert attempt["continuation_service_ns"] == [30]
+            observer.frame_sequence = 0
+            queued = {}
+            assert observer.before_input(queued) is snapshot
+            assert ([f["sequence"] for f in queued["before_input_frames"]]
+                    == [1, 2])
+            assert queued["continuation_service_ns"] == [18, 30]
+        finally:
+            select.select = original_select
         assert len(calibration()) == 1000
         return 0
     if len(sys.argv) == 4 and sys.argv[1] == "--pane":
@@ -621,10 +780,10 @@ def main():
         subprocess.run(tmux + ["set-window-option", "-t", "evidence",
                                "remain-on-exit", "on"], check=True,
                        capture_output=True)
-        deadline = time.monotonic() + 900
+        deadline = time.monotonic() + 1800
         while not (directory / "result.json").exists():
             if time.monotonic() > deadline:
-                raise TimeoutError("collector did not finish in 15 minutes")
+                raise TimeoutError("collector did not finish in 30 minutes")
             alive = subprocess.run(
                 tmux + ["display-message", "-p", "-t", "evidence",
                         "#{pane_dead}"],

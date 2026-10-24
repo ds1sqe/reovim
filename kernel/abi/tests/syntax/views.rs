@@ -26,8 +26,7 @@ fn view_handle(rig: &Rig, endpoint: Rd, source: Rd) -> Handle {
 }
 
 fn nodes(rig: &Rig, h: Handle, at: u64) -> Result<view::Nodes, Error> {
-    rig.call(h, view::hash(), 1, encode(&at))
-        .map(|bytes| decode(&bytes).unwrap())
+    rig.exact(h, 1, &encode(&at)).map(|bytes| decode(&bytes).unwrap())
 }
 
 fn edit(

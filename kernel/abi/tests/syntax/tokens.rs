@@ -34,6 +34,7 @@ pub fn tokens(
         if answer.settled {
             return Ok(answer);
         }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     panic!("syntax did not settle");
 }
@@ -72,6 +73,7 @@ fn corpus(rig: &Rig, endpoint: Rd, source: Rd, language: &str) {
         "toml" => "toml",
         "json" => "json",
         "fipe" => "fipe",
+        "html" => "html",
         _ => unreachable!(),
     };
     let dir = super::root().join("kernel/abi/tests/syntax/corpus");
@@ -114,6 +116,7 @@ pub fn journeys(rig: &Rig, endpoint: Rd, source: Rd, all: bool) {
             "toml",
             "json",
             "fipe",
+            "html",
         ] {
             corpus(rig, endpoint, source, lang);
         }

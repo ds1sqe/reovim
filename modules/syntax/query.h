@@ -7,7 +7,10 @@ struct query *query_load(const rv_calls *, const char *, const char *,
                          const TSLanguage *);
 struct query *query_injection_load(const rv_calls *, const char *,
                                    const char *, const TSLanguage *);
+struct query *query_object_load(const rv_calls *, const char *, const char *,
+                                const TSLanguage *);
 void query_stop(void);
+int query_status(struct query *, const rv_calls *);
 struct parsed;
 struct injection;
 struct injection_query;
@@ -18,8 +21,10 @@ rv_reply query_injections_step(struct injection_query *, struct view *,
                                 uint64_t, struct injection **, unsigned *, int *);
 void query_injections_cancel(struct injection_query *);
 void query_injections_free(struct injection *);
-rv_reply query_tokens(struct view *, uint64_t, uint64_t,
+rv_reply query_tokens(struct view *, const rv_calls *, uint64_t, uint64_t,
                        rv_bytes *);
+rv_reply query_objects(struct view *, const rv_calls *, uint64_t, uint64_t,
+                         rv_bytes *);
 void syntax_query_warning(const rv_calls *, const char *, const char *,
                            const char *);
 

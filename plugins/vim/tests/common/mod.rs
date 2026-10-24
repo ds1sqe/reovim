@@ -118,6 +118,10 @@ pub fn typed(vim: &mut Vim, text: &str) -> Effect {
     let mut last = Effect::Nothing;
     for (n, key) in keys(text).unwrap().into_iter().enumerate() {
         let effect = vim.key(input(key, origin::TYPED, n));
+        let effect = match effect {
+            Effect::Tree(want) => vim.tree_found(want.epoch, None),
+            effect => effect,
+        };
         last = ran(vim, effect);
     }
     last
@@ -175,9 +179,15 @@ fn ran(vim: &mut Vim, effect: Effect) -> Effect {
 /// What `released()` holds, each through `past` and at the front, so
 /// a key that lets go of more is drained before what follows it.
 fn drained(vim: &mut Vim, mut last: Effect) -> Effect {
+    if let Effect::Tree(want) = last {
+        last = vim.tree_found(want.epoch, None);
+    }
     let mut released = vim.released();
     while !released.is_empty() {
         last = vim.key(released.remove(0));
+        if let Effect::Tree(want) = last {
+            last = vim.tree_found(want.epoch, None);
+        }
         // A released key may let go of more — an unbound Alt among
         // them — which belong in front of what still stands.
         let mut more = vim.released();
@@ -193,6 +203,10 @@ pub fn edits(vim: &mut Vim, text: &str) -> Vec<Edit> {
     let mut all = Vec::new();
     for (n, key) in keys(text).unwrap().into_iter().enumerate() {
         let effect = vim.key(input(key, origin::TYPED, n));
+        let effect = match effect {
+            Effect::Tree(want) => vim.tree_found(want.epoch, None),
+            effect => effect,
+        };
         if let Effect::Edits(more) = ran(vim, effect) {
             all.extend(more);
         }

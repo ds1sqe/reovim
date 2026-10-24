@@ -127,7 +127,7 @@ fn snapshots(rig: &Rig, endpoint: Rd) {
     source.change_at.set(65536);
     source.changing.set(100);
     calls.changed(rd, Kind::Modify).unwrap();
-    assert_eq!(nodes(rig, a, 0), Err(Error::Busy));
+    assert_eq!(rig.call(a, view::hash(), 1, encode(&0u64)), Err(Error::Busy));
     source.changing.set(0);
     source.bytes.replace(b"fn newest() {}".to_vec());
     calls.changed(rd, Kind::Modify).unwrap();

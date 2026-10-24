@@ -78,6 +78,7 @@
 extern crate alloc;
 
 mod resolve;
+mod tree;
 
 mod bins;
 mod commands;
@@ -362,6 +363,7 @@ struct Stay {
     /// crank and by `wanted` alike, so no frame reads more than
     /// `READS` times however the reads are asked for.
     reads: Cell<usize>,
+    tree_busy: Cell<bool>,
     facts: RefCell<Vec<(Rd, Vec<u8>)>>,
     /// The rds under Vim's home, as `start` was answered with them.
     cells: Cells,
@@ -635,6 +637,7 @@ impl Editor {
             sought: RefCell::new(None),
             searching: Cell::new(NONE),
             reads: Cell::new(0),
+            tree_busy: Cell::new(false),
             facts: RefCell::new(Vec::new()),
             cells,
             messages,
@@ -825,6 +828,7 @@ impl Editor {
     fn framed(&self, ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
         let rows = self.sized(ctx)?;
         self.stay()?.reads.set(0);
+        self.stay()?.tree_busy.set(false);
         if self.stay()?.asked.get() && self.vim.borrow().buffer().is_none() {
             return Ok(encode(&self.vim.borrow_mut().view(rows)));
         }
@@ -1019,6 +1023,15 @@ impl Editor {
             self.tail();
             return Ok(true);
         }
+        let tree = self.vim.borrow().tree_wants();
+        if tree.is_some() && self.stay()?.tree_busy.get() {
+            return Ok(false);
+        }
+        if let Some(want) = tree {
+            self.tree_read(ctx, &want)?;
+            self.tail();
+            return Ok(true);
+        }
         if self.stay()?.reads.get() >= READS {
             return Ok(false);
         }
@@ -1043,8 +1056,11 @@ impl Editor {
         };
         let ctrl_c =
             queue.iter().position(|input| typed(input, Key::Ctrl('c')));
-        let esc = queue.front().is_some_and(|input| typed(input, Key::Esc));
-        ctrl_c.or_else(|| esc.then_some(0))
+        let esc = queue
+            .front()
+            .is_some_and(|input| typed(input, Key::Esc))
+            .then_some(0);
+        ctrl_c.or(esc)
     }
 
     /// One effect performed as a key's is, with the clipboard after
@@ -1278,6 +1294,7 @@ impl Editor {
             }
             Effect::Clipboard(continuation) => self.pasting(ctx, continuation),
             Effect::Search(want) => self.searching(ctx, want),
+            Effect::Tree(want) => self.tree_read(ctx, &want),
             Effect::Quit(how) => self.quit(ctx, how),
             Effect::Switch(to) => self.switched(ctx, to),
             Effect::Close(name, bang) => self.closed(ctx, &name, bang),

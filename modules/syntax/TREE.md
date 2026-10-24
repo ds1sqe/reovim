@@ -7,8 +7,8 @@ owns wire types, generation fencing, range semantics and failure bounds.
 
 Status: injections and `language` are implemented over the view forest;
 `node` selects its innermost tree and `tokens` combines its parsed languages.
-`objects` remains `Unsupported`. The draft syntax child, Vim requests and
-pairs below are agreed contracts for subsequent implementation.
+The draft syntax child, Vim requests and pairs below are being connected to
+these read projections.
 
 ## Injections and reads
 
@@ -24,15 +24,34 @@ content into a second Buffer or creating History. Edits update retained trees
 and recompute injection groups; vanished children retire. Install a refreshed
 forest atomically at the view's generation. No partial forest becomes current.
 
-Each token call continues pending parsing with the named 4 ms parse budget,
-including injection matching and child parsing. Cancellation is cooperative:
+Cold open validates and allocates the source atomically, starting generation1
+unsettled with no tree. Cold query compilation runs on one hosted worker;
+it never calls the Kernel or Client, touches a view or blocks a read. Queries
+publish atomically, colours first; needed unready queries keep reads pending.
+Tokens contain no captures until the first complete
+forest is installed. An initial parsing failure is a sticky generation1 read
+error. No edited-empty-root tree is fabricated.
+
+Reads share a per-view 4 ms parse slice, including injection matching and
+child parsing. After a slice, the named 8 ms monotonic frame window prevents
+another read from advancing that view; tokens remain unsettled and exact
+reads return `Busy`. Edits do not reset this window. Cancellation is
+cooperative:
 a parser slice can overshoot its deadline until the next progress callback.
-Keep the same parser, input and old tree while resuming; a new edit cancels
-that job. The last complete forest is carried through every accepted edit by
+Keep the same parser, immutable input snapshot and old tree while resuming.
+Later edits never discard progress. Coalesce them into one conservative
+`TSInputEdit`; once the snapshot completes, shift its complete forest to
+current coordinates and parse the current snapshot incrementally. During
+continued editing that shifted forest supplies provisional colours; after
+input stops, bounded reads catch up to the exact current generation. The
+last complete forest is carried through every accepted edit by
 `ts_tree_edit`. Pending token answers use that shifted forest, carry the
 current generation and `settled: false`; syntax is provisional. Clients paint
 it, cache only settled answers and request another frame until settled.
-`node`, `objects` and `language` finish pending work before answering exactly.
+`node`, `objects` and `language` share the same slice window as tokens.
+They return exact data when settled, otherwise `Busy`. Repeated calls make
+progress without a TUI; an operator retains its request across frames until
+it succeeds, fails or is cancelled. No read forces an unbounded parse.
 
 An edit validates text, span, generation and allocation synchronously, then
 accepts its text atomically. A failure discovered during deferred parsing is
@@ -93,8 +112,11 @@ matches. Omit absent optional captures and predicate helpers beginning `_`.
 Return whole objects intersecting the requested half-open range; an empty
 range returns none. Sort by start ascending, length descending, then kind;
 retain duplicates from distinct matches. Existing capture/kind bounds apply,
-and overflow returns `NoSpace`, never truncated success. A missing query is
-`Unsupported`; an evaluated query without matches returns an empty answer.
+and overflow returns `NoSpace`, never truncated success. Skip trees with no
+object query; return `Unsupported` only when no intersecting tree has one.
+A present malformed query fails loudly. An evaluated query with no matching
+objects returns an empty answer. Objects remain whole source intervals,
+including across gaps in combined documents; do not clip them into fragments.
 
 Queries and grammars remain pinned in [parsers.tsv](parsers.tsv), with
 installed inputs listed by [query-closure.tsv](query-closure.tsv). Many
@@ -103,7 +125,7 @@ invent a substitute capture; the consumer decides its fallback.
 
 ## Draft owner, Vim and host
 
-The Client draft owner retains one synchronized syntax view. Its future
+The Client draft owner retains one synchronized syntax view. Its
 `syntax` child offers only READ projections: tokens, node, language and
 objects. The existing `tokens` child remains an alias for its token read.
 Neither exposes WRITE edit: overlay feeding and generation reconciliation
@@ -122,13 +144,17 @@ the painted viewport, so a large enclosing function remains selectable.
 Inner/around key families map f to function, c to class, a to parameter,
 o to conditional, l to loop and / to comment. Counts select successive distinct
 enclosing ranges. Repeating an object in Visual mode requires strict enclosing
-growth, including `vaf` then `af`. Markup `it`/`at` and structural brackets
-use nodes of the innermost language, not a blind angle-bracket scan.
+growth, including `vaf` then `af`. Markup `it`/`at` and `i<`/`a<` prefer
+nodes of the innermost language.
+Other existing bracket and quote objects retain Vim's text behavior.
 
 Missing view/query or absent capture falls back to existing text-only objects
 where defined (words, bracket scans, quotes, paragraphs). Unknown semantic
 objects leave text unchanged. Failure/staleness never applies an unvalidated
-range. The draft owner retains authority for reopening and retrying syntax.
+range. Before resuming, the host checks its draft mirror against the accepted
+Client draft; a changed draft cancels the request and refreshes the mirror.
+Query refusal cancels the command while preserving accepted text and the
+editor. The draft owner retains authority for reopening and retrying syntax.
 
 ## Pair ownership and unresolved data
 

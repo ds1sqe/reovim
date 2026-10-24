@@ -68,11 +68,14 @@ pub fn journey(rig: &Rig, endpoint: super::Rd, source: super::Rd) {
             .unwrap();
     rig.close(opener);
     let h = rig.open(view, Rights::READ.union(Rights::WRITE));
+    super::tokens::tokens(rig, h, 0, 0).unwrap();
     let fresh = values(&read(rig, counter, 0, 4096));
     assert_eq!(
         fresh["fresh_parse.attempts"],
         before["fresh_parse.attempts"] + 1
     );
+    assert_eq!(fresh["token.settled"], 1);
+    assert_eq!(fresh["token.generation"], 1);
     let snapshot = read(rig, counter, 0, 4096);
     let mut partial = read(rig, counter, 0, 7);
     let range = view::Range { from: 0, to: 0 };

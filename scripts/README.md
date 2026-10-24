@@ -28,14 +28,32 @@ build machine are hardcoded. Python's standard library and tmux are required.
 
 The generated 40 KiB Rust fixture repeats the committed native-test corpus.
 After ten warm-up pairs, it measures 400 insert/backspace keys, 200 scrolling
-keys and 100 saves. Each serial attempt times the write of its key to the PTY
+keys and 100 saves. It then measures 400 minibuffer edits and 400 incremental
+search edits, asserting the prompt row, unchanged source bytes and no source
+reparse. Baseline mode omits these Chrome phases. The same wall/service gates
+cover all phases. The combined collector has a 30-minute limit. Each serial
+attempt times the write of its key to the PTY
 through receipt of its complete changed frame (final cursor-show bytes).
 Unchanged queued frames remain in raw output and the attempt record, without
 resetting the timer or resending input. Tree counter deltas verify work after
-the endpoint; their reads are outside the timed interval. Esc/undo and saved
-bytes have functional checks. Missing frames/counters or semantic mismatch
+the endpoint; their reads are outside the timed interval. Queued frames are
+drained before each input clock and retained with their service attribution.
+Source settlement also drains every frame already emitted by the adapter.
+Esc/undo and saved bytes have functional checks. Missing frames/counters or semantic mismatch
 fail the run; successful operations report nearest-rank p50/p95/p99/maximum.
-Each operation's p99 must be at most 16 ms; every larger sample is retained.
+Every key-to-first-frame wall sample must be at most 16 ms. Each continuation
+frame's service time (present.frame plus handoff) has the same gate. Frame
+sequences select individual observations from the cell's 64-frame history;
+an expired or missing sequence fails attribution. All arrival gaps and
+key-to-settled wall times are retained separately, with p50/p99/maximum.
+The 20 ms input poll
+and observer scheduling shape settlement latency, not frame service time.
+The runner observes the last token answer's settled flag and generation from
+the perf cell; it never calls tokens to advance parsing outside a frame.
+Final colours are checked after settlement. With query probes off, ANSI quiet
+draining supplies an unobserved settlement approximation; service time is
+unavailable with presentation probes off. Compare off/on settlement numbers
+side by side to expose observer cost.
 This endpoint includes the PTY transport, not tmux repaint or physical display.
 
 Raw samples, terminal captures, environment and result stay in the artifact
@@ -48,11 +66,12 @@ the same functional workload and retain their actual build identities.
 
 The runner also retains a 250 ms idle process observation and 100 queued
 insert/backspace pairs. A pair uses one PTY write and records both frame
-arrivals against that original timestamp; its last-frame p99 has the same
-16 ms gate. Aggregate per-action stage work is reported separately from each
-stage's last invocation; a 256-edit capacity flush includes its extra empty
-query. Frame time already includes query time, so do not sum those overlapping
-stages. Probe-disabled stage percentiles are unavailable, never zero.
+arrivals against that original timestamp; both initial input frames have
+the same 16 ms wall gate. Aggregate per-action stage work is reported
+separately from each stage's last invocation; capacity flushes acknowledge
+edits without forcing a parse. Frame time already includes query time,
+so do not sum those overlapping stages. Probe-disabled stage percentiles
+are unavailable, never zero.
 CPU usage includes the editor and observer CLI children. `/proc` snapshots name
 the editor's RSS/high-water mark and context switches; neither measures the
 whole machine or proves why an individual process was descheduled.

@@ -1,4 +1,4 @@
-//! The tokens cell serves `view.tokens` only. Cache hits are fresh up to
+//! Both READ children share one view. Cache hits are fresh up to
 //! the last event the Client polled; they never poll the server themselves.
 
 use alloc::string::{String, ToString};
@@ -96,12 +96,9 @@ impl Syntax {
         self.handle = Some(h);
         self.rd = Some(rd);
         ops::ready(ctx.submit(Op::Watch { h, on: true }))?;
-        self.generation = view::Call(&mut ctx, h)
-            .tokens(view::Range { from: 0, to: 0 })?
-            .generation;
+        self.generation = 1;
         let head = history::Call(&mut ctx, self.source_handle).tree()?.head;
         let source = ops::whole(ctx, self.source_handle)?;
-        self.query(ctx, view::Range { from: 0, to: 0 })?;
         // Fence changes the lazy view may not have observed between reads.
         if history::Call(&mut ctx, self.source_handle).tree()?.head != head {
             return Err(Error::Stale);
@@ -178,10 +175,9 @@ impl Syntax {
 
     pub(super) fn refresh(&mut self, ctx: &dyn Calls) {
         self.cache.clear();
-        if self.handle.is_some()
-            && self.query(ctx, view::Range { from: 0, to: 0 }).is_err()
-            && self.failed.is_none()
-        {
+        // A no-op edit fences source acknowledgement without spending
+        // another parse slice before the next paint.
+        if self.handle.is_some() && self.one(ctx, 0, 0, "").is_err() {
             self.retire(ctx);
         }
     }
@@ -253,6 +249,34 @@ impl Syntax {
         }
         self.cache.push((range, tokens.clone()));
         Ok(tokens)
+    }
+
+    pub(super) fn exact<T>(
+        &mut self,
+        ctx: &mut &dyn Calls,
+        host: &Host,
+        bytes: impl FnOnce() -> Result<Vec<u8>, Error>,
+        query: impl FnOnce(&mut &dyn Calls, Handle) -> Result<(u64, T), Error>,
+    ) -> Result<T, Error> {
+        self.polled(*ctx, host);
+        let opened = match self.handle {
+            None => self.open(*ctx, &bytes()?),
+            Some(_) => Ok(()),
+        };
+        if let Err(error) = opened {
+            self.retire(*ctx);
+            return Err(error);
+        }
+        let result = query(ctx, self.handle.ok_or(Error::Gone)?);
+        let answer = result.and_then(|(generation, answer)| {
+            (generation == self.generation)
+                .then_some(answer)
+                .ok_or(Error::Stale)
+        });
+        if matches!(answer, Err(Error::Stale | Error::Gone)) {
+            self.retire(*ctx);
+        }
+        answer
     }
 
     fn grumbled(&self, ctx: &dyn Calls, error: Error) {

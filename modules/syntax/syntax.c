@@ -156,6 +156,11 @@ static void stop(void *ctx) {
     }
 }
 
+/* Dropping an assembly can dlclose its library without an explicit stop. */
+static void __attribute__((destructor)) unloaded(void) {
+    stop(NULL);
+}
+
 static rv_reply open_(void *ctx, const rv_calls *k, rv_rd rd,
                       uint32_t rights) {
     (void)ctx; (void)k; (void)rights;
@@ -218,6 +223,11 @@ static rv_reply load_language(const rv_calls *k, const char *name,
     loaded->next = languages;
     languages = loaded;
     return (rv_reply){RV_OK, 0};
+}
+
+struct query *grammar_objects(const rv_calls *k,
+                               const struct grammar *grammar) {
+    return query_object_load(k, parser_dir, grammar->name, grammar->data);
 }
 
 rv_reply grammar_load(const rv_calls *k, const char *name, int optional,

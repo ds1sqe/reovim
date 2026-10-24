@@ -9,6 +9,7 @@ local function main()
   local languages = {
     rust = 'rs', c = 'c', markdown = 'md', markdown_inline = 'md',
     python = 'py', lua = 'lua', toml = 'toml', json = 'json', fipe = 'fipe',
+    html = 'html',
   }
   vim.opt.runtimepath = { site }
   local inventory = {}
@@ -22,6 +23,55 @@ local function main()
     local f = assert(io.open(path, 'wb'))
     f:write(text)
     f:close()
+  end
+  local object_inventory = {}
+  local function objects(parser, text, stem, lang)
+    local found, predicates = {}, {}
+    parser:for_each_tree(function(tree, owner)
+      local query = ts.query.get(owner:lang(), 'textobjects')
+      if not query then return end
+      for _, pattern in pairs(query.info.patterns) do
+        for _, predicate in ipairs(pattern) do
+          predicates[predicate[1]] = true
+        end
+      end
+      for _, match, metadata in query:iter_matches(tree:root(), text, 0, -1) do
+        for id, nodes in pairs(match) do
+          local name = query.captures[id]
+          if name:sub(1, 1) ~= '_' then
+            local first, last = math.huge, 0
+            if type(nodes) ~= 'table' then nodes = { nodes } end
+            for _, node in ipairs(nodes) do
+              local range = ts.get_range(node, text, metadata[id])
+              first, last = math.min(first, range[3]), math.max(last, range[6])
+            end
+            if first < last then
+              found[#found + 1] = {
+                at = first, len = last - first, kind = name,
+              }
+            end
+          end
+        end
+      end
+    end)
+    table.sort(found, function(a, b)
+      if a.at ~= b.at then return a.at < b.at end
+      if a.len ~= b.len then return a.len > b.len end
+      return a.kind < b.kind
+    end)
+    local lines = {}
+    for _, object in ipairs(found) do
+      lines[#lines + 1] = ('%d\t%d\t%s\n'):format(
+        object.at, object.len, object.kind)
+    end
+    write(dir .. stem .. '.objects.tsv', table.concat(lines))
+    if stem == lang then
+      local names = vim.tbl_keys(predicates)
+      table.sort(names)
+      object_inventory[#object_inventory + 1] = lang .. '\t'
+        .. (#names > 0 and table.concat(names, ',') or '(none)')
+    end
+    print(stem .. ': ' .. #found .. ' objects')
   end
   local fixtures = {}
   for lang, suffix in pairs(languages) do
@@ -89,12 +139,16 @@ local function main()
     end
     write(dir .. stem .. '.tsv', table.concat(lines))
     print(stem .. ': ' .. #captures .. ' captures')
+    if not fixture[4] then objects(parser, text, stem, lang) end
     if fixture[4] then
       ts.query.set(lang, 'injections', read(site .. '/queries/' .. lang .. '/injections.scm'))
       ts.query.set(lang, 'highlights', read(site .. '/queries/' .. lang .. '/highlights.scm'))
     end
   end
   table.sort(inventory)
+  table.sort(object_inventory)
+  write(dir .. 'objects-predicates.tsv',
+    table.concat(object_inventory, '\n') .. '\n')
   write(dir .. 'predicates.tsv', table.concat(inventory, '\n') .. '\n')
   write(dir .. 'neovim.txt', tostring(version) .. '\n'
     .. 'Build: ' .. version.build .. '\n'

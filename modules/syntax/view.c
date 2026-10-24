@@ -267,9 +267,6 @@ rv_reply view_new(const rv_calls *k, rv_rd source, const struct grammar *languag
     result = view_watch(v, k);
     if (result.status == RV_OK)
         result = consistent(v, k, v, &v->text, &v->len);
-    if (result.status == RV_OK) {
-        result = forest_build(v, k, &v->forest);
-    }
     source_close(k, v->source);
     v->source = 0;
     v->fresh = 0;
@@ -278,6 +275,7 @@ rv_reply view_new(const rv_calls *k, rv_rd source, const struct grammar *languag
         return result;
     }
     v->generation = 1;
+    v->unsettled = 1;
     *out = v;
     return result;
 }
@@ -304,9 +302,10 @@ static rv_reply install(struct view *v, uint8_t *text, uint32_t len, uint32_t at
     rv_reply result;
     if (v->generation == UINT64_MAX)
         return (rv_reply){RV_NOSPACE, 0};
-    result = forest_shift(v->forest, &edit, &forest);
+    result = (rv_reply){RV_OK, 0};
+    if (v->forest) result = forest_shift(v->forest, &edit, &forest);
     if (result.status != RV_OK) return result;
-    forest_cancel(v->pending); v->pending = NULL;
+    forest_note_edit(v->pending, &edit);
     if (v->unsettled) {
         uint32_t from = v->changed_from, to = v->changed_to;
         if (from > at) from = from >= old_end ? from - old_end + new_end : at;
@@ -358,7 +357,6 @@ static rv_reply refresh(struct view *v, struct view *views, const rv_calls *k) {
         return result;
     if (v->fresh && (equal(text, len, v->text, v->len) ||
         (v->baseline && equal(text, len, v->baseline, v->baseline_len)))) {
-        forest_cancel(v->pending); v->pending = NULL;
         v->unsettled = 1; v->parse_error = 0;
     }
     if (equal(text, len, v->text, v->len)) {
@@ -515,15 +513,18 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
     if (result.status != RV_OK)
         return result;
     if (method != 2) {
-        /* shortcut: exact reads exceed 16 ms until commands await settled. */
-        result = forest_continue(v, k, method != 0);
+        result = forest_continue(v, k);
         if (result.status != RV_OK) return result;
+        if (method != 0 && v->unsettled) return (rv_reply){RV_BUSY, 0};
     }
     if (method == 0)
         return in.len == 16
-            ? query_tokens(v, get64(in.ptr), get64(in.ptr + 8), out)
+            ? query_tokens(v, k, get64(in.ptr), get64(in.ptr + 8), out)
             : (rv_reply){RV_INVALID, 0};
-    if (method == 4) return (rv_reply){RV_UNSUPPORTED, 0};
+    if (method == 4)
+        return in.len == 16
+            ? query_objects(v, k, get64(in.ptr), get64(in.ptr + 8), out)
+            : (rv_reply){RV_INVALID, 0};
     if (!v->answer) {
         v->answer = malloc(12 + NODE_DEPTH * (20 + KIND_BYTES));
         if (!v->answer)

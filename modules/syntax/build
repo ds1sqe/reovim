@@ -8,15 +8,16 @@ mkdir -p "$(dirname "$out")"
 build_dir="$(mktemp -d)"
 trap 'rm -rf -- "$build_dir"' EXIT
 
-cc -O2 -fPIC -std=c11 -D_DEFAULT_SOURCE \
+cc -O2 -pthread -fPIC -std=c11 -D_DEFAULT_SOURCE \
     -I "$root/modules/syntax/vendor/tree-sitter/include" \
     -c "$root/modules/syntax/vendor/tree-sitter/src/lib.c" \
     -o "$build_dir/runtime.o"
 for source in syntax view forest query pattern perf; do
-    cc -O2 -fPIC -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
+    cc -O2 -pthread -fPIC -std=c11 -D_POSIX_C_SOURCE=200809L \
+        -Wall -Wextra -Werror \
         -I "$root/kernel/abi/include" \
         -I "$root/modules/syntax/vendor/tree-sitter/include" \
         -c "$root/modules/syntax/$source.c" -o "$build_dir/$source.o"
 done
-cc -shared -Wl,-z,defs "$build_dir/"*.o -ldl -o "$build_dir/syntax.rvm"
+cc -shared -pthread -Wl,-z,defs "$build_dir/"*.o -ldl -o "$build_dir/syntax.rvm"
 mv -- "$build_dir/syntax.rvm" "$out"

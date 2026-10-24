@@ -28,11 +28,11 @@ struct injection {
     uint32_t count;
     struct injection *next;
 };
-rv_reply forest_build(struct view *, const rv_calls *, struct forest **);
 struct forest_job;
 rv_reply forest_shift(const struct forest *, const TSInputEdit *, struct forest **);
-rv_reply forest_continue(struct view *, const rv_calls *, int);
+rv_reply forest_continue(struct view *, const rv_calls *);
 void forest_cancel(struct forest_job *);
+void forest_note_edit(struct forest_job *, const TSInputEdit *);
 int forest_expired(uint64_t);
 void forest_free(struct forest *);
 const struct parsed *forest_at(const struct view *, uint32_t);

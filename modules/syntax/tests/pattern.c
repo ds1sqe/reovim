@@ -35,6 +35,13 @@ int main(void) {
     finds("/\\*!([a-zA-Z]+:)?re2c", 0, "/* prefix /*!CPP:re2c */", 1);
     finds("/\\*!([a-zA-Z]+:)?re2c", 0, "/*!cpp2:re2c */", 0);
     finds("/\\*!([a-zA-Z]+:)?re2c", 0, "/*!:re2c */", 0);
+    finds("^(html|section|h[0-9]|header|title|head|body)$", 0, "section", 1);
+    finds("^(html|section|h[0-9]|header|title|head|body)$", 0, "h9", 1);
+    finds("^(html|section|h[0-9]|header|title|head|body)$", 0, "h10", 0);
+    finds("^(html|section|h[0-9]|header|title|head|body)$", 0, "Body", 0);
+    finds("^[^\\(]", 0, "'arg'", 1);
+    finds("^[^\\(]", 0, "(arg)", 0);
+    finds("^[^\\(]", 0, "", 0);
     assert(!pattern_compile(&p, "(abc)?", 0));
     assert(!pattern_compile(&p, "%b()", 1));
     assert(!pattern_compile(&p, "%f[%w]", 1));

@@ -46,6 +46,7 @@ impl Vim {
     /// same kind leaves. The want is kept through all three, as nvim's
     /// `nv_visual` never touches `curswant`; Esc alone sets it again.
     pub(crate) fn enter_visual(&mut self, kind: Visual) -> Effect {
+        self.tree_selected = None;
         self.keep_want = true;
         match self.mode {
             Mode::Visual(current) if current == kind => self.leave_visual(),
@@ -68,6 +69,7 @@ impl Vim {
     /// stored here: `gv` needs the real columns back, the ones typing
     /// or a motion left the selection at, not the line's own bounds.
     pub(crate) fn leave_visual(&mut self) -> Effect {
+        self.tree_selected = None;
         if let Mode::Visual(kind) = self.mode {
             let backward = self.cursor < self.anchor;
             let (lo, hi) = self.ends();
@@ -186,7 +188,15 @@ impl Vim {
 
     /// `iw`, `ap` and the like: the object under the cursor joins the
     /// selection; a paragraph makes it linewise.
-    fn extend(&mut self, inner: bool, kind: char, n: usize) -> Effect {
+    pub(crate) fn extend(
+        &mut self,
+        inner: bool,
+        kind: char,
+        n: usize,
+    ) -> Effect {
+        if let Some(effect) = self.tree_wanting(inner, kind, n, true) {
+            return effect;
+        }
         let (lo, hi) = self.ends();
         let lines = self.mode == Mode::Visual(Visual::Line);
         // A selection already made grows by the object after it: the

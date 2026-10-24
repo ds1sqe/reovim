@@ -1,17 +1,16 @@
 //! Injected trees remain source-relative, atomic and incremental.
 
 use super::tokens::{expected, opened, replace, tokens};
-use super::{Error, Handle, Rd, Rig, Rights, decode, encode, perf, view};
+use super::{Error, Handle, Rd, Rig, decode, encode, perf, view};
 
 const DOCUMENT: &str = include_str!("corpus/injections.md");
 
 fn language(rig: &Rig, h: Handle, at: usize) -> Result<view::Language, Error> {
-    rig.call(h, view::hash(), 3, encode(&(at as u64)))
-        .map(|bytes| decode(&bytes).unwrap())
+    rig.exact(h, 3, &encode(&(at as u64))).map(|bytes| decode(&bytes).unwrap())
 }
 
 fn nodes(rig: &Rig, h: Handle, at: usize) -> view::Nodes {
-    let bytes = rig.call(h, view::hash(), 1, encode(&(at as u64))).unwrap();
+    let bytes = rig.exact(h, 1, &encode(&(at as u64))).unwrap();
     decode(&bytes).unwrap()
 }
 
@@ -39,6 +38,7 @@ pub fn journeys(rig: &Rig, endpoint: Rd, source: Rd, fixtures: bool) {
     missing_and_macro(rig, endpoint, source);
     endpoints(rig, endpoint, source);
     resumed(rig, endpoint, source);
+    continuous(rig, endpoint, source);
     if fixtures {
         custom(rig, endpoint, source);
     }
@@ -106,6 +106,7 @@ fn same_tree(rig: &Rig, endpoint: Rd, source: Rd, h: Handle, text: &str) {
 fn incremental(rig: &Rig, endpoint: Rd, source: Rd) {
     replace(rig, source, "", DOCUMENT);
     let h = opened(rig, endpoint, source, "markdown");
+    tokens(rig, h, 0, 0).unwrap();
     let before = perf::snapshot(rig);
     let mut text = DOCUMENT.to_owned();
     let at = text.find("= 3").unwrap() + 2;
@@ -193,10 +194,20 @@ fn resumed(rig: &Rig, endpoint: Rd, source: Rd) {
     let h = opened(rig, endpoint, source, "markdown");
     let at = text.find("f\n").unwrap() + 1;
     edit(rig, h, 1, at, 0, "n").unwrap();
+    let before = super::perf::snapshot(rig);
     let first = super::tokens::token_slice(rig, h, 0, 2000).unwrap();
+    let range = view::Range { from: 0, to: 1 };
+    assert_eq!(rig.call(h, view::hash(), 4, encode(&range)), Err(Error::Busy));
+    assert_eq!(rig.call(h, view::hash(), 1, encode(&0u64)), Err(Error::Busy));
+    let after = super::perf::snapshot(rig);
+    assert_eq!(
+        after["slice.attempts"] - before["slice.attempts"],
+        1,
+        "tokens, objects and node must share one slice window"
+    );
     assert_eq!(first.generation, 2);
     assert!(!first.settled, "80 KiB parse must cross a slice");
-    // Interrupt a suspended parser; all later answers use the new generation.
+    // Edit during a suspended parser; all later answers use the new generation.
     edit(rig, h, 2, at + 1, 0, "x").unwrap();
     text.insert_str(at, "nx");
     let mut frames = 0;
@@ -208,7 +219,8 @@ fn resumed(rig: &Rig, endpoint: Rd, source: Rd) {
         if answer.settled {
             break;
         }
-        assert!(frames < 1000, "cancelled parser did not resume");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        assert!(frames < 1000, "snapshot parser did not resume");
     }
     println!("resumed forest settled_frames={frames} bytes={}", text.len());
     replace(rig, source, &text.replace("fnx\n", "f\n"), &text);
@@ -221,25 +233,103 @@ fn resumed(rig: &Rig, endpoint: Rd, source: Rd) {
         assert_eq!(nodes(rig, h, at).items, nodes(rig, fresh, at).items);
     }
     rig.close(fresh);
-    // An explicit read completes pending work, including objects' refusal.
+    // Exact reads alone advance the same bounded parser slices.
     edit(rig, h, 3, at, 1, "m").unwrap();
-    let began = std::time::Instant::now();
     let range = view::Range { from: 0, to: 1 };
-    assert_eq!(
-        rig.call(h, view::hash(), 4, encode(&range)),
-        Err(Error::Unsupported)
-    );
-    println!("exact_objects_80k_ns={}", began.elapsed().as_nanos());
-    assert!(super::tokens::token_slice(rig, h, 0, 2000).unwrap().settled);
+    let objects: view::Objects =
+        decode(&rig.exact(h, 4, &encode(&range)).unwrap()).unwrap();
+    assert_eq!(objects.generation, 4);
     edit(rig, h, 4, at, 1, "n").unwrap();
-    let began = std::time::Instant::now();
     assert_eq!(language(rig, h, at).unwrap().generation, 5);
-    println!("exact_language_80k_ns={}", began.elapsed().as_nanos());
     edit(rig, h, 5, at, 1, "x").unwrap();
-    let began = std::time::Instant::now();
-    assert_eq!(nodes(rig, h, at).generation, 6);
-    println!("exact_node_80k_ns={}", began.elapsed().as_nanos());
+    let mut calls = 0;
+    loop {
+        let began = std::time::Instant::now();
+        let answer = rig.call(h, view::hash(), 1, encode(&(at as u64)));
+        println!("exact_node_slice,{calls},{}", began.elapsed().as_nanos());
+        calls += 1;
+        assert!(calls < 1000);
+        if answer == Err(Error::Busy) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            continue;
+        }
+        let answer: view::Nodes = decode(&answer.unwrap()).unwrap();
+        assert_eq!(answer.generation, 6);
+        break;
+    }
     rig.close(h);
+    replace(rig, source, &text, "");
+}
+
+fn continuous(rig: &Rig, endpoint: Rd, source: Rd) {
+    let mut text = String::from("```rust\n");
+    while text.len() < 80 * 1024 {
+        text.push_str(include_str!("corpus/rust.rs"));
+    }
+    text.push_str("```\n");
+    let baseline = text.clone();
+    replace(rig, source, "", &text);
+    let h = opened(rig, endpoint, source, "markdown");
+    let cold = super::tokens::token_slice(rig, h, 0, 2000).unwrap();
+    assert!(!cold.settled);
+    assert_eq!(cold.items, [] as [view::Capture; 0]);
+    let mut first_colour = None;
+    for i in 0..200 {
+        let (at, len, added) = if i % 4 == 3 {
+            (text.find("// α\n").unwrap(), "// α\n".len(), "")
+        } else {
+            let probe = match i % 3 {
+                0 => 8,
+                1 => text.len() / 2,
+                _ => text.len() - 4,
+            };
+            let probe = text.floor_char_boundary(probe);
+            let at = text[..probe].rfind('\n').map_or(8, |at| at + 1);
+            (at, 0, "// α\n")
+        };
+        edit(rig, h, i + 1, at, len, added).unwrap();
+        text.replace_range(at..at + len, added);
+        let start = std::time::Instant::now();
+        let answer = super::tokens::token_slice(rig, h, 0, 2000).unwrap();
+        println!("continuous_frame,{i},{}", start.elapsed().as_nanos());
+        std::thread::sleep(std::time::Duration::from_millis(4));
+        assert_eq!(answer.generation, i + 2);
+        if !answer.items.is_empty() && first_colour.is_none() {
+            first_colour = Some(i);
+        }
+        assert!(
+            answer
+                .items
+                .iter()
+                .all(|capture| capture.at + capture.len <= text.len() as u64)
+        );
+    }
+    assert!(first_colour.is_some(), "continuous typing starved the cold parse");
+    let mut settled_frames = 0;
+    while !super::tokens::token_slice(rig, h, 0, 2000).unwrap().settled {
+        settled_frames += 1;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        assert!(settled_frames < 1000);
+    }
+    println!(
+        "continuous_bound,colour={},settled={settled_frames}",
+        first_colour.unwrap()
+    );
+    replace(rig, source, &baseline, &text);
+    let fresh = opened(rig, endpoint, source, "markdown");
+    assert_eq!(
+        tokens(rig, h, 0, 2000).unwrap().items,
+        tokens(rig, fresh, 0, 2000).unwrap().items
+    );
+    for at in [0, 8, text.len() / 2, text.len() - 5, text.len()] {
+        assert_eq!(nodes(rig, h, at).items, nodes(rig, fresh, at).items);
+        assert_eq!(
+            language(rig, h, at).unwrap().name,
+            language(rig, fresh, at).unwrap().name
+        );
+    }
+    rig.close(h);
+    rig.close(fresh);
     replace(rig, source, &text, "");
 }
 
@@ -254,15 +344,13 @@ fn custom(rig: &Rig, endpoint: Rd, source: Rd) {
         expected("3\t1\tvariable\t100\n")
     );
     rig.close(h);
-    let opener = rig.open(endpoint, Rights::WRITE);
     for name in ["inject_bad", "inject_bad_gsub"] {
-        let args = super::syntax::Open { source, language: name.into() };
-        assert_eq!(
-            rig.call(opener, super::syntax::hash(), 0, encode(&args)),
-            Err(Error::Unsupported),
-        );
+        let h = opened(rig, endpoint, source, name);
+        for _ in 0..2 {
+            assert_eq!(tokens(rig, h, 0, 0), Err(Error::Unsupported));
+        }
+        rig.close(h);
     }
-    rig.close(opener);
     replace(rig, source, text, "");
     late_parser(rig, endpoint, source);
     viewport_ignores_unrelated_queries(rig, endpoint, source);

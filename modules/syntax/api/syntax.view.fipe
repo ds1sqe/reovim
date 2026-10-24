@@ -33,18 +33,24 @@
 ##! Whole objects intersecting `[from,to)` use tokens' ordering;
 ##! duplicates from distinct matches remain. An empty range is empty.
 ##! Kinds are capture names such as `function.inner`, without `@`.
-##! Missing object queries return `Unsupported`; no matches is empty.
-##! `objects` currently returns `Unsupported`.
+##! Trees without object queries contribute none; `Unsupported` means
+##! no intersecting tree has an object query. Malformed queries refuse.
+##! An evaluated query with no matches returns an empty answer.
+##! Objects remain whole intervals, including across included-range gaps.
 ##! The injection and consumer contract lives in modules/syntax/TREE.md.
 ##!
 ##! `tokens` continues pending parsing with a cooperative 4 ms budget
-##! per call, shared by injection matching and child parses. While
+##! shared by all reads, injection matching and child parses. A view
+##! waits an 8 ms monotonic window after each slice. While
 ##! pending, captures use the last complete forest shifted through
 ##! every edit; `settled` is false. Positions and generation always
 ##! describe the current text, but syntax may be provisional. Clients
 ##! paint it without caching it as final and request another frame.
 ##! A complete forest is installed atomically; `settled` then is true.
-##! `node`, `objects` and `language` finish pending work before reading.
+##! `node`, `objects` and `language` advance at most one such slice:
+##! exact success when settled, otherwise `Busy`. Repeated calls make
+##! progress without token reads. Operators retain their request and
+##! yield frames until settled; they never force a synchronous parse.
 ##!
 ##! Every answer carries this view's generation, starting at 1 and
 ##! increasing once per change to its visible text, never wrapping.

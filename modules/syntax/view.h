@@ -13,6 +13,7 @@ struct view {
     uint8_t *text, *baseline;
     uint32_t len, baseline_len;
     uint64_t generation;
+    uint64_t parse_after;
     int stale, dirty, fresh, gone;
     struct forest *forest;
     struct forest_job *pending;

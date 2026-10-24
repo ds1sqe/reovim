@@ -28,6 +28,8 @@ mod motion;
 mod object;
 mod operator;
 mod search;
+mod tree;
+pub use tree::{TreeObject, TreeWant};
 mod visual;
 mod word;
 
@@ -282,6 +284,8 @@ pub enum Effect {
     /// of [`Vim::matched`] on the want's own `epoch` finishes it,
     /// running the motion that waited again.
     Search(Want),
+    /// Read the shared syntax view and resume with `tree_found`.
+    Tree(TreeWant),
     /// A file mark or a jump list entry whose source is not the
     /// loaded Buffer's: the source to show here instead, and the
     /// position and how it lands, for the Plugin to read into
@@ -563,6 +567,9 @@ pub struct Vim {
     /// What Vim has read of one view's `matches`, and the motion
     /// waiting on it.
     found: Found,
+    tree_wait: Option<tree::Waiting>,
+    tree_answer: tree::Answer,
+    tree_selected: Option<(usize, usize)>,
     /// The `/` or `?` line's preview, while one of the two is open:
     /// the origin every way out goes back to, and the entry shown.
     preview: Option<search::Preview>,
@@ -953,7 +960,10 @@ impl Vim {
         // run it again on. Unconditional, this would put `pending`
         // back at every edit, and a record left would hold `d/b<CR>`
         // before the next change's own keys.
-        if self.found.waiting.take().is_some() {
+        self.tree_selected = None;
+        if self.found.waiting.take().is_some()
+            || self.tree_wait.take().is_some()
+        {
             self.pending = Pending::default();
             self.repeat.record.clear();
         }
@@ -1299,6 +1309,11 @@ impl Vim {
     /// anything is taken: `pending` stands through the wait, so the
     /// operator is still the operator when the motion runs again.
     fn motion(&mut self, motion: Motion, n: usize) -> Effect {
+        if let Motion::Object { inner, kind } = motion
+            && let Some(effect) = self.tree_wanting(inner, kind, n, false)
+        {
+            return effect;
+        }
         if let Some(effect) = self.wanting(motion, n) {
             return effect;
         }
@@ -2405,6 +2420,8 @@ impl Vim {
         line: u64,
         arrive: Option<Goto>,
     ) {
+        self.tree_wait = None;
+        self.tree_selected = None;
         self.arrived(source);
         self.buffer = Some(over);
         self.source = source;
@@ -2489,6 +2506,8 @@ impl Vim {
     /// no source at all are then dropped, nothing left to come back
     /// to a Buffer over nothing by.
     pub fn leave(&mut self) {
+        self.tree_wait = None;
+        self.tree_selected = None;
         let walked =
             self.arrive.as_ref().is_some_and(|g| g.land == Land::Walked);
         if self.buffer.is_some() && !walked {
@@ -2594,7 +2613,9 @@ impl Vim {
     /// search's own list while a motion waits on it, else the put
     /// waiting for the clipboard, and 0 where nothing waits.
     const fn waited_on(&self) -> u64 {
-        if self.waiting() {
+        if let Some(waiting) = &self.tree_wait {
+            waiting.epoch()
+        } else if self.waiting() {
             self.found.epoch
         } else if let Some(put) = self.put {
             put.continuation

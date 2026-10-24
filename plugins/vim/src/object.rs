@@ -49,6 +49,11 @@ impl Vim {
         kind: char,
         n: usize,
     ) -> Option<Span> {
+        if let crate::tree::Answer::Ready(answer) = self.tree_answer
+            && (answer.is_some() || kind != '<')
+        {
+            return answer;
+        }
         match kind {
             'w' | 'W' => self.word_object(inner, kind == 'W', n),
             '(' | ')' | 'b' => self.bracket_object(inner, b'(', b')', n),
@@ -315,7 +320,7 @@ impl Vim {
     /// so that newline stays; when the opener ends its line too, the
     /// lines between them are the object, and nothing between them
     /// is no object at all.
-    fn inner_block(&self, from: usize, end: usize) -> Span {
+    pub(crate) fn inner_block(&self, from: usize, end: usize) -> Span {
         let line = self.line_start(end);
         let alone = self.first_non_blank(end) == end && line > from;
         let to = if alone { line - 1 } else { end };

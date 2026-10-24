@@ -10,15 +10,18 @@
 #include "view.h"
 #include "perf.h"
 
-enum { STAGES = 3, HANDLES = 16, SNAPSHOT = 4096 };
-static const char *names[] = {"fresh_parse", "incremental_parse", "query"};
+enum { STAGES = 4, HANDLES = 16, SNAPSHOT = 4096 };
+static const char *names[] = {
+    "fresh_parse", "incremental_parse", "query", "slice"
+};
 struct timing {
     uint64_t attempts, failures, timed, total, last, max, view, generation;
 };
 struct snapshot { int open; size_t len; char bytes[SNAPSHOT]; };
 static struct timing timings[STAGES];
 static struct snapshot snapshots[HANDLES];
-static uint64_t clock_failures;
+static uint64_t clock_failures, token_generation;
+static unsigned token_settled;
 static unsigned enabled;
 
 static uint64_t add(uint64_t a, uint64_t b) {
@@ -29,10 +32,16 @@ void perf_reset(void) {
     const char *mode = getenv("REOVIM_PERF_PROBES");
     memset(timings, 0, sizeof timings);
     memset(snapshots, 0, sizeof snapshots);
-    clock_failures = 0;
-    enabled = !mode || strcmp(mode, "all") == 0 ? 7
-        : strcmp(mode, "parse") == 0 ? 3
+    clock_failures = 0; token_generation = 0; token_settled = 0;
+    enabled = !mode || strcmp(mode, "all") == 0 ? 15
+        : strcmp(mode, "parse") == 0 ? 11
         : strcmp(mode, "query") == 0 ? 4 : 0;
+}
+
+void perf_token(const struct view *v) {
+    if (!(enabled & (1u << PERF_QUERY))) return;
+    token_generation = v->generation;
+    token_settled = !v->unsettled;
 }
 
 static uint64_t now(void) {
@@ -89,8 +98,9 @@ rv_reply perf_open(void *ctx, const rv_calls *k, rv_rd rd,
 static rv_reply render(struct snapshot *s) {
     size_t used = 0, i;
     int n = snprintf(s->bytes, sizeof s->bytes,
-                     "clock_failures %" PRIu64 "\nenabled %u\n",
-                     clock_failures, enabled);
+                     "clock_failures %" PRIu64 "\nenabled %u\n"
+                     "token.generation %" PRIu64 "\ntoken.settled %u\n",
+                     clock_failures, enabled, token_generation, token_settled);
     if (n < 0 || (size_t)n >= sizeof s->bytes)
         return (rv_reply){RV_NOSPACE, 0};
     used = (size_t)n;

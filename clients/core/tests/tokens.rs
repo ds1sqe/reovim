@@ -381,3 +381,32 @@ fn a_failed_real_flush_refresh_discards_cache_and_reopens() {
         [word(0, 3), word(4, 5), word(10, 4)]
     );
 }
+
+#[test]
+fn syntax_and_tokens_share_the_draft_generation_and_private_edit_path() {
+    let rig = Rig::new("syntax-shared");
+    rig.file("note.rs", b"one two\n");
+    rig.load("syntax", syntax::boot()).unwrap();
+    let draft = Draft::open(&rig, "note.rs");
+    let own = draft.host.own();
+    let mut ctx: &dyn Calls = &own;
+    let rd = ops::lookup(ctx, draft.rd, "syntax").unwrap();
+    assert_eq!(ctx.open(rd, Rights::WRITE), Err(Error::Denied));
+    let h = ctx.open(rd, Rights::READ).unwrap();
+    let first = view::Call(&mut ctx, h).node(1).unwrap();
+    assert_eq!(first.generation, draft.tokens(0, 7).unwrap().generation);
+    draft.edit(0, 3, "alpha");
+    let nodes = view::Call(&mut ctx, h).node(1).unwrap();
+    let tokens = draft.tokens(0, 9).unwrap();
+    assert_eq!(nodes.generation, tokens.generation);
+    assert_eq!(tokens.items[0], word(0, 5));
+    assert_eq!(
+        view::Call(&mut ctx, h).objects(view::Range { from: 0, to: 1 }),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(
+        view::Call(&mut ctx, draft.tokens.unwrap()).node(1),
+        Err(Error::Unsupported)
+    );
+    ops::close(ctx, h).unwrap();
+}

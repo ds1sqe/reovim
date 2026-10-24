@@ -87,6 +87,15 @@ int pattern_compile(struct pattern *p, const char *s, int lua) {
         p->re2c = 1;
         return 1;
     }
+    if (!lua && !strcmp(s,
+            "^(html|section|h[0-9]|header|title|head|body)$")) {
+        p->html_section = 1;
+        return 1;
+    }
+    if (!lua && !strcmp(s, "^[^\\(]")) {
+        p->lua_arguments = 1;
+        return 1;
+    }
     if (*s == '^') {
         p->start = 1;
         ++s;
@@ -157,11 +166,34 @@ static int re2c_find(const unsigned char *s, size_t len, unsigned *budget) {
     return 0;
 }
 
+static int html_section(const unsigned char *s, size_t len, unsigned *budget) {
+    static const char *names[] = {
+        "html", "section", "header", "title", "head", "body"
+    };
+    unsigned i;
+    if (*budget <= len + 1) { *budget = 0; return 0; }
+    *budget -= (unsigned)len + 1;
+    if (len == 2 && s[0] == 'h' && s[1] >= '0' && s[1] <= '9') return 1;
+    for (i = 0; i < sizeof names / sizeof *names; ++i) {
+        size_t size = strlen(names[i]);
+        if (*budget <= size + 1) { *budget = 0; return 0; }
+        *budget -= (unsigned)size + 1;
+        if (len == size && !memcmp(s, names[i], size)) return 1;
+    }
+    return 0;
+}
+
 int pattern_find(const struct pattern *p, const unsigned char *s, size_t len,
                  unsigned *budget) {
     unsigned char states[PATTERN_ATOMS + 1] = {1};
     size_t i;
     if (p->re2c) return re2c_find(s, len, budget);
+    if (p->html_section) return html_section(s, len, budget);
+    if (p->lua_arguments) {
+        if (!*budget) return 0;
+        --*budget;
+        return len && s[0] != '(';
+    }
     for (i = 0;; ++i) {
         unsigned char next[PATTERN_ATOMS + 1] = {0};
         unsigned j;

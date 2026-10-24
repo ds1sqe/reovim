@@ -22,7 +22,7 @@ void forest_free(struct forest *forest) {
     free(forest);
 }
 
-enum { PARSE_BUDGET_NS = 4000000 };
+enum { PARSE_BUDGET_NS = 4000000, PARSE_WINDOW_NS = 8000000 };
 
 static uint64_t now(void) {
     struct timespec time;
@@ -46,6 +46,9 @@ struct forest_job {
     struct injection *groups, *group;
     const struct injection *match;
     uint64_t deadline;
+    struct view snapshot;
+    TSInputEdit edit;
+    int edited;
 };
 
 void forest_cancel(struct forest_job *job) {
@@ -55,6 +58,7 @@ void forest_cancel(struct forest_job *job) {
     query_injections_free(job->groups);
     forest_free(job->previous);
     forest_free(job->next);
+    free(job->snapshot.text);
     free(job);
 }
 
@@ -182,6 +186,37 @@ static TSPoint edited_point(TSPoint point, uint32_t at,
         point.row = edit->new_end_point.row;
     } else point.row = point.row - edit->old_end_point.row + edit->new_end_point.row;
     return point;
+}
+
+void forest_note_edit(struct forest_job *job, const TSInputEdit *edit) {
+    TSInputEdit before, combined, inverse;
+    if (!job) return;
+    if (!job->edited) {
+        job->edit = *edit; job->edited = 1;
+        return;
+    }
+    before = job->edit;
+    combined = before;
+    inverse = (TSInputEdit){before.start_byte, before.new_end_byte,
+        before.old_end_byte, before.start_point, before.new_end_point,
+        before.old_end_point};
+    if (edit->start_byte < before.start_byte) {
+        combined.start_byte = edit->start_byte;
+        combined.start_point = edit->start_point;
+    }
+    if (edit->old_end_byte > before.new_end_byte) {
+        combined.old_end_byte += edit->old_end_byte - before.new_end_byte;
+        combined.old_end_point = edited_point(edit->old_end_point,
+            edit->old_end_byte, &inverse, 1);
+    }
+    combined.new_end_byte = edit->new_end_byte;
+    combined.new_end_point = edit->new_end_point;
+    if (before.new_end_byte > edit->old_end_byte) {
+        combined.new_end_byte += before.new_end_byte - edit->old_end_byte;
+        combined.new_end_point = edited_point(before.new_end_point,
+            before.new_end_byte, edit, 1);
+    }
+    job->edit = combined;
 }
 
 static int copy_matches(struct parsed *after, const struct parsed *before,
@@ -513,6 +548,12 @@ static rv_reply child(struct view *v, const rv_calls *k, struct forest_job *job)
 static struct forest_job *start(struct view *v, const struct forest *old) {
     struct forest_job *job = calloc(1, sizeof *job);
     if (!job) return NULL;
+    job->snapshot = (struct view){.rd = v->rd, .language = v->language,
+        .len = v->len, .generation = v->generation,
+        .changed_from = v->changed_from, .changed_to = v->changed_to};
+    job->snapshot.text = malloc(v->len ? v->len : 1);
+    if (!job->snapshot.text) { forest_cancel(job); return NULL; }
+    if (v->len) memcpy(job->snapshot.text, v->text, v->len);
     job->budget = QUERY_WORK;
     memset(job->origins, 255, sizeof job->origins);
     job->next = calloc(1, sizeof *job->next);
@@ -539,7 +580,10 @@ static rv_reply advance(struct view *v, const rv_calls *k, struct forest_job *jo
         if (job->stage == 0) {
             if (!node->tree) result = parse(v, job);
             if (result.status != RV_OK) return result;
+            result.status = query_status(node->grammar->injections, k);
+            if (result.status != RV_OK) return result;
             result = start_matches(v, job);
+            if (result.status != RV_OK) return result;
             job->stage = 1;
         } else if (job->stage == 1) {
             struct injection *matches = NULL;
@@ -574,19 +618,6 @@ static void settled(struct forest *forest) {
     }
 }
 
-rv_reply forest_build(struct view *v, const rv_calls *k, struct forest **out) {
-    struct forest_job *job = start(v, NULL);
-    rv_reply result;
-    if (!job) return (rv_reply){RV_NOSPACE, 0};
-    result = advance(v, k, job, 0);
-    if (result.status == RV_OK) {
-        settled(job->next);
-        *out = job->next; job->next = NULL;
-    }
-    forest_cancel(job);
-    return result;
-}
-
 rv_reply forest_shift(const struct forest *old, const TSInputEdit *edit,
                         struct forest **out) {
     unsigned char touched[FOREST_TREES + 1] = {0};
@@ -595,25 +626,74 @@ rv_reply forest_shift(const struct forest *old, const TSInputEdit *edit,
     return (rv_reply){*out ? RV_OK : RV_NOSPACE, 0};
 }
 
-rv_reply forest_continue(struct view *v, const rv_calls *k, int exact) {
-    uint64_t began, deadline;
+static int same_text(const struct view *v, const struct view *snapshot) {
+    return v->len == snapshot->len &&
+        (!v->len || !memcmp(v->text, snapshot->text, v->len));
+}
+
+static rv_reply finished_snapshot(struct view *v) {
+    struct forest_job *job = v->pending;
+    struct forest *forest = NULL;
+    rv_reply result = {RV_OK, 0};
+    int same = same_text(v, &job->snapshot);
+    int exact = same && !v->fresh;
+    settled(job->next);
+    if (same) {
+        forest = job->next; job->next = NULL;
+    } else {
+        if (!job->edited) return (rv_reply){RV_INVALID, 0};
+        result = forest_shift(job->next, &job->edit, &forest);
+        if (result.status != RV_OK) return result;
+        v->changed_from = job->edit.start_byte;
+        v->changed_to = job->edit.new_end_byte;
+    }
+    forest_free(v->forest);
+    v->forest = forest;
+    v->unsettled = !exact;
+    return result;
+}
+
+static rv_reply continue_until(struct view *v, const rv_calls *k,
+                                  uint64_t deadline) {
+    while (v->unsettled && !forest_expired(deadline)) {
+        rv_reply result;
+        int superseded;
+        if (!v->pending) {
+            v->pending = start(v, v->fresh ? NULL : v->forest);
+            if (!v->pending) { v->parse_error = RV_NOSPACE; break; }
+            v->fresh = 0;
+        }
+        result = advance(&v->pending->snapshot, k, v->pending, deadline);
+        if (result.status == RV_PENDING) return (rv_reply){RV_OK, 0};
+        superseded = v->pending->edited;
+        if (result.status == RV_OK) {
+            result = finished_snapshot(v);
+            superseded = 0;
+        }
+        forest_cancel(v->pending); v->pending = NULL;
+        /* A failure of older text must not poison a newer edited snapshot. */
+        if (result.status != RV_OK && !superseded) {
+            v->parse_error = result.status; break;
+        }
+    }
+    return (rv_reply){v->parse_error ? v->parse_error : RV_OK, 0};
+}
+
+rv_reply forest_continue(struct view *v, const rv_calls *k) {
+    uint64_t began, end, measured;
     rv_reply result;
     if (v->parse_error) return (rv_reply){v->parse_error, 0};
     if (!v->unsettled) return (rv_reply){RV_OK, 0};
     began = now();
     if (began == UINT64_MAX) return (rv_reply){RV_UNSUPPORTED, 0};
-    deadline = exact ? 0 : began + PARSE_BUDGET_NS;
-    if (!v->pending) v->pending = start(v, v->fresh ? NULL : v->forest);
-    if (!v->pending) result = (rv_reply){RV_NOSPACE, 0};
-    else result = advance(v, k, v->pending, deadline);
-    if (result.status == RV_PENDING) return (rv_reply){RV_OK, 0};
-    if (result.status == RV_OK) {
-        forest_free(v->forest);
-        v->forest = v->pending->next; v->pending->next = NULL;
-        settled(v->forest);
-        v->unsettled = 0; v->fresh = 0;
-    } else v->parse_error = result.status;
-    forest_cancel(v->pending); v->pending = NULL;
+    /* Tokens and exact reads share one view's frame-length window. */
+    if (began < v->parse_after) return (rv_reply){RV_OK, 0};
+    measured = perf_begin(PERF_SLICE);
+    result = continue_until(v, k, began + PARSE_BUDGET_NS);
+    end = now();
+    if (end == UINT64_MAX) return (rv_reply){RV_UNSUPPORTED, 0};
+    v->parse_after = end + PARSE_WINDOW_NS;
+    perf_end(PERF_SLICE, measured, v, result.status != RV_OK);
     return result;
 }
 

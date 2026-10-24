@@ -67,25 +67,32 @@ with `dmesg`. Failed loads may be retried after installation. Successful
 libraries stay loaded until module unload; no process or network is started.
 
 Each accepted call returns an independent unnamed view offering the declared
-view API. Open reads and validates UTF-8 source bytes, parses with the loaded
-language and starts generation 1. The view keeps its source Rd; it opens a
+view API. Open reads and validates UTF-8 source bytes and starts generation
+1 unsettled, with no tree. Reads begin parsing in bounded slices. The view
+keeps its source Rd; it opens a
 READ source handle for the initial snapshot, then holds one while the view
 itself is open. Closing the last view handle releases the source and retires
 the view. Open view handles prevent module unload; unopened views are freed
 on unload. Source failures propagate, including Gone after source retirement.
 
 The [tree consumer contract](TREE.md) declares injected-language and
-text-object reads. `language` and injected trees are implemented; `objects`
-and the Vim/Client consumers described there remain subsequent work.
+text-object reads. The shared draft `syntax` READ child offers all view
+projections over one overlay; the `tokens` child remains a tokens-only alias.
+Vim requests captures through the host and resumes its pending operator once
+exact syntax is available; later keys stay queued in order.
 
 `language(at)` selects the deepest included language; `node(at)` returns
 parser kinds and byte ranges in that tree, innermost first, including
 anonymous, ERROR and MISSING nodes under the [view contract](api/src/lib.rs).
 `edit` accepts a generation-checked UTF-8 overlay without writing the source
 or creating History. Parsing continues in cooperative 4 ms slices on token
-reads; provisional answers carry `settled: false`. Exact reads finish pending
-work. Deferred failures stay visible for that generation until another edit
-or reopen. [TREE.md](TREE.md) owns the pending forest and Client rules. Every query/edit polls source changes: unchanged baseline
+reads; provisional answers carry `settled: false`. Exact reads advance one
+shared 4 ms slice, at most once per 8 ms window, and return `Busy` until
+settled. In-flight input is immutable;
+new edits retain its progress and shift the completed forest to current
+bytes. Deferred failures stay visible for that generation until another edit
+or reopen. [TREE.md](TREE.md) owns the pending forest and Client rules. Every
+query/edit polls source changes: unchanged baseline
 bytes preserve an overlay, source bytes matching the visible text acknowledge
 it, and divergence makes the view sticky `Stale`. Without an overlay, changed
 source bytes replace the snapshot. Clean queries do no source Read. Dirty
@@ -94,6 +101,16 @@ overlay edits use their known replacement. Overflow re-snapshots open views and
 parses fresh. If source events arrive during a snapshot, the view makes at most
 three attempts, then returns `Busy` while retaining the previous state. Watches
 close with handles. Ordinary reads/writes remain `Unsupported`.
+
+One module-owned worker reads query files and compiles each language/kind
+once, shared by all views. First requests queue highlights, injections and
+textobjects in that order. It touches no view and calls no Kernel or Client
+callback. A release/acquire ready flag publishes each complete query; callers
+never inspect partially compiled state. Until needed queries are ready,
+tokens remain unsettled and exact reads return `Busy`. Errors are retained
+and logged once on the caller's next relevant read. Unload abandons queued
+work and joins the active compile before freeing queries or grammar libraries;
+no thread survives the module.
 
 `injections.scm` supplies child languages and included ranges. Forest refresh
 and edits atomically replace the snapshot, retaining unchanged child parses
@@ -197,8 +214,10 @@ closes, giving one missing-parser warning per draft rather than per frame.
 ## Live timing cells
 
 `cat /module/syntax/perf` reads the hosted module's fresh_parse,
-incremental_parse and query counters. Each exposes attempts, failures, timed,
-total_ns, last_ns, max_ns, view and generation. Parsing includes parser setup
+incremental_parse, query and slice counters. Each exposes attempts, failures,
+timed, total_ns, last_ns, max_ns, view and generation. Query probes also retain
+the last successful token answer's settled flag and generation. Parsing
+includes parser setup
 and destruction. Query observations include each injection evaluation
 (predicates and range grouping) and each token answer (all tree captures,
 sorting and encoding). Token timing excludes its preceding refresh; injection

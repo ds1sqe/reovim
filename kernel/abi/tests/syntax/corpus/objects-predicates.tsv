@@ -1,0 +1,10 @@
+c	offset!
+fipe	(none)
+html	match?
+json	(none)
+lua	match?
+markdown	(none)
+markdown_inline	(none)
+python	lua-match?,offset!
+rust	(none)
+toml	(none)

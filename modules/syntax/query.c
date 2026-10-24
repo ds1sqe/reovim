@@ -1,5 +1,7 @@
 /* Installed highlights, their application predicates, and complete answers. */
 #include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +18,7 @@
 
 enum { QUERY_BYTES = 1048576, QUERY_FILES = 32, CAPTURES = 4096,
        NODE_DEPTH = 256, KIND_BYTES = 128, MATCH_LIMIT = 256, WORK = 1000000 };
+enum query_kind { HIGHLIGHTS, INJECTIONS, OBJECTS };
 enum operation { EQ, ANY_OF, CONTAINS, LUA_MATCH, VIM_MATCH, PARENT, ANCESTOR,
                  SET, PRIORITY, OFFSET, MIME };
 struct predicate {
@@ -33,8 +36,14 @@ struct query {
     TSQuery *data;
     struct predicate **patterns;
     uint64_t before, after;
-    int full_range, injection, missing;
-    struct query *next;
+    int full_range, missing, rooted;
+    enum query_kind kind;
+    struct query *next, *queued;
+    const TSLanguage *language;
+    char *dir;
+    char error[256];
+    atomic_int ready;
+    int reported;
 };
 struct files {
     char names[QUERY_FILES][65];
@@ -48,6 +57,12 @@ struct capture {
     uint16_t priority;
 };
 static struct query *queries;
+static const char *kinds[] = {"highlights", "injections", "textobjects"};
+static pthread_mutex_t work_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t work_ready = PTHREAD_COND_INITIALIZER;
+static pthread_t worker;
+static struct query *work_head, *work_tail;
+static int worker_started, stopping;
 
 static int key(const char *s) {
     size_t i, len = strlen(s);
@@ -81,7 +96,7 @@ static int read_queries(struct files *f, const char *dir, const char *name,
     snprintf(path, sizeof path, "%s/../queries/%s/%s.scm", dir, name, kind);
     file = fopen(path, "rb");
     if (!file) {
-        if (errno == ENOENT && (depth || !strcmp(kind, "injections"))) {
+        if (errno == ENOENT && (depth || strcmp(kind, "highlights"))) {
             if (!depth) *missing = 1;
             return 1;
         }
@@ -178,13 +193,13 @@ static int validate(struct query *q, struct predicate *p, const char **error) {
     else if (!strcmp(base, "has-ancestor?")) p->op = ANCESTOR;
     else if (!strcmp(name, "set!")) p->op = SET;
     else if (!strcmp(name, "offset!")) p->op = OFFSET;
-    else if (q->injection && !strcmp(name, "gsub!")) p->op = MIME;
+    else if (q->kind == INJECTIONS && !strcmp(name, "gsub!")) p->op = MIME;
     else { *error = name; return 0; }
     *error = "invalid predicate/directive arguments";
     if (p->op == MIME) {
         uint32_t len;
         const char *capture;
-        if (!q->injection || p->count != 4 ||
+        if (q->kind != INJECTIONS || p->count != 4 ||
             p->args[1].type != TSQueryPredicateStepTypeCapture ||
             p->args[2].type != TSQueryPredicateStepTypeString ||
             p->args[3].type != TSQueryPredicateStepTypeString) return 0;
@@ -200,7 +215,7 @@ static int validate(struct query *q, struct predicate *p, const char **error) {
         int value;
         if (p->count < at + 1 || p->count > at + 2 ||
             p->args[at].type != TSQueryPredicateStepTypeString) return 0;
-        if (q->injection) {
+        if (q->kind == INJECTIONS) {
             const char *key = string(q, p->args[at]);
             if (at != 1) return 0;
             if (!strcmp(key, "injection.language"))
@@ -278,7 +293,9 @@ static int compile(struct query *q, const TSLanguage *language,
                          sizeof *q->patterns);
     *error = "query allocation failed";
     if (!q->patterns) return 0;
+    q->rooted = 1;
     for (i = 0; i < ts_query_pattern_count(q->data); ++i) {
+        if (!ts_query_is_pattern_rooted(q->data, i)) q->rooted = 0;
         uint32_t count, start = 0, j;
         const TSQueryPredicateStep *steps =
             ts_query_predicates_for_pattern(q->data, i, &count);
@@ -299,46 +316,121 @@ static int compile(struct query *q, const TSLanguage *language,
     return 1;
 }
 
-static struct query *load(const rv_calls *k, const char *dir, const char *name,
-                          const TSLanguage *language, int injection) {
-    struct query *q;
+static void prepared(struct query *q) {
     struct files f = {0};
     const char *error = "query allocation failed";
-    for (q = queries; q; q = q->next)
-        if (!strcmp(q->name, name) && q->injection == injection) return q;
-    q = calloc(1, sizeof *q);
-    if (!q) return NULL;
-    strcpy(q->name, name);
-    q->injection = injection;
-    q->next = queries; queries = q;
     f.text = malloc(QUERY_BYTES);
-    if (!f.text || !read_queries(&f, dir, name, 0,
-            injection ? "injections" : "highlights", &q->missing, &error) ||
-        !compile(q, language, &f, &error)) {
-        /* Error can point into the query's string table. Log before freeing. */
-        syntax_query_warning(k, name, injection ? "injections" : "highlights",
-                              error);
+    if (!f.text || !read_queries(&f, q->dir, q->name, 0,
+            kinds[q->kind], &q->missing, &error) ||
+        !compile(q, q->language, &f, &error)) {
+        /* Errors can borrow query strings; retain them before freeing. */
+        snprintf(q->error, sizeof q->error, "%s", error);
         clear(q);
     }
     free(f.text);
+    free(q->dir); q->dir = NULL;
+    atomic_store_explicit(&q->ready, 1, memory_order_release);
+}
+
+static void *compile_work(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&work_lock);
+    for (;;) {
+        struct query *q;
+        while (!stopping && !work_head)
+            pthread_cond_wait(&work_ready, &work_lock);
+        if (stopping) break;
+        q = work_head;
+        work_head = q->queued;
+        if (!work_head) work_tail = NULL;
+        pthread_mutex_unlock(&work_lock);
+        prepared(q);
+        pthread_mutex_lock(&work_lock);
+    }
+    pthread_mutex_unlock(&work_lock);
+    return NULL;
+}
+
+static void queued(struct query *q) {
+    int failed = 0;
+    pthread_mutex_lock(&work_lock);
+    if (!worker_started) {
+        failed = pthread_create(&worker, NULL, compile_work, NULL);
+        worker_started = !failed;
+    }
+    if (!failed) {
+        if (work_tail) work_tail->queued = q;
+        else work_head = q;
+        work_tail = q;
+        pthread_cond_signal(&work_ready);
+    }
+    pthread_mutex_unlock(&work_lock);
+    if (failed) {
+        strcpy(q->error, "cannot start query compiler");
+        atomic_store_explicit(&q->ready, 1, memory_order_release);
+    }
+}
+
+static struct query *load(const rv_calls *k, const char *dir, const char *name,
+                          const TSLanguage *language, enum query_kind kind) {
+    struct query *q;
+    (void)k;
+    for (q = queries; q; q = q->next)
+        if (!strcmp(q->name, name) && q->kind == kind) return q;
+    q = calloc(1, sizeof *q);
+    if (!q) return NULL;
+    atomic_init(&q->ready, 0);
+    strcpy(q->name, name);
+    q->kind = kind; q->language = language;
+    q->next = queries; queries = q;
+    q->dir = strdup(dir);
+    if (q->dir) queued(q);
+    else {
+        strcpy(q->error, "query allocation failed");
+        atomic_store_explicit(&q->ready, 1, memory_order_release);
+    }
     return q;
+}
+
+int query_status(struct query *q, const rv_calls *k) {
+    if (!q) return RV_NOSPACE;
+    if (!atomic_load_explicit(&q->ready, memory_order_acquire))
+        return RV_PENDING;
+    if (!q->error[0]) return RV_OK;
+    if (!q->reported) {
+        q->reported = 1;
+        syntax_query_warning(k, q->name, kinds[q->kind], q->error);
+    }
+    return RV_UNSUPPORTED;
 }
 
 struct query *query_load(const rv_calls *k, const char *dir, const char *name,
                          const TSLanguage *language) {
-    return load(k, dir, name, language, 0);
+    return load(k, dir, name, language, HIGHLIGHTS);
 }
 
 struct query *query_injection_load(const rv_calls *k, const char *dir,
                                    const char *name,
                                    const TSLanguage *language) {
-    return load(k, dir, name, language, 1);
+    return load(k, dir, name, language, INJECTIONS);
+}
+
+struct query *query_object_load(const rv_calls *k, const char *dir,
+                                const char *name, const TSLanguage *language) {
+    return load(k, dir, name, language, OBJECTS);
 }
 
 void query_stop(void) {
+    pthread_mutex_lock(&work_lock);
+    stopping = 1;
+    pthread_cond_signal(&work_ready);
+    pthread_mutex_unlock(&work_lock);
+    if (worker_started) pthread_join(worker, NULL);
+    worker_started = 0; stopping = 0;
+    work_head = NULL; work_tail = NULL;
     while (queries) {
         struct query *next = queries->next;
-        clear(queries); free(queries); queries = next;
+        clear(queries); free(queries->dir); free(queries); queries = next;
     }
 }
 
@@ -565,7 +657,8 @@ static int in_viewport(const struct parsed *tree, uint64_t from, uint64_t to) {
     return 0;
 }
 
-static rv_reply tokens(struct view *v, uint64_t from, uint64_t to,
+static rv_reply tokens(struct view *v, const rv_calls *k,
+                         uint64_t from, uint64_t to,
                         rv_bytes *out) {
     struct capture *captures;
     uint32_t count = 0, i;
@@ -575,9 +668,11 @@ static rv_reply tokens(struct view *v, uint64_t from, uint64_t to,
     if (from > to || to > v->len) return (rv_reply){RV_INVALID, 0};
     captures = malloc(CAPTURES * sizeof *captures);
     if (!captures) return (rv_reply){RV_NOSPACE, 0};
-    for (i = 0; i < v->forest->count; ++i) {
+    for (i = 0; v->forest && i < v->forest->count; ++i) {
         const struct parsed *tree = &v->forest->trees[i];
         if (i && !in_viewport(tree, from, to)) continue;
+        result.status = query_status(tree->grammar->highlights, k);
+        if (result.status != RV_OK) goto done;
         result = collect(tree->grammar->highlights, v, tree, from, to,
                          captures, &count, &budget);
         if (result.status != RV_OK) goto done;
@@ -605,10 +700,155 @@ done:
     return result;
 }
 
-rv_reply query_tokens(struct view *v, uint64_t from,
+rv_reply query_tokens(struct view *v, const rv_calls *k, uint64_t from,
                        uint64_t to, rv_bytes *out) {
     uint64_t start = perf_begin(PERF_QUERY);
-    rv_reply result = tokens(v, from, to, out);
+    rv_reply result = tokens(v, k, from, to, out);
+    if (result.status == RV_OK) perf_token(v);
+    perf_end(PERF_QUERY, start, v, result.status != RV_OK);
+    return result;
+}
+
+static rv_reply object_match(struct query *q, struct view *v,
+                              const TSQueryMatch *match, struct capture *parts,
+                              struct capture *objects, uint32_t *count,
+                              uint64_t from, uint64_t to, unsigned *budget) {
+    uint32_t i, used = 0;
+    for (i = 0; i < match->capture_count; ++i) {
+        struct capture capture;
+        uint32_t len, at;
+        const char *name = ts_query_capture_name_for_id(q->data,
+            match->captures[i].index, &len);
+        if (!spend(budget, 1)) return (rv_reply){RV_NOSPACE, 0};
+        if (*name == '_') continue;
+        capture_metadata(q, v, match, match->captures[i], &capture, budget);
+        capture.kind = name;
+        for (at = 0; at < used; ++at) {
+            if (!spend(budget, 1)) return (rv_reply){RV_NOSPACE, 0};
+            if (!strcmp(parts[at].kind, name)) break;
+        }
+        if (at == used) {
+            if (used == CAPTURES) return (rv_reply){RV_NOSPACE, 0};
+            parts[used++] = capture;
+        } else {
+            if (capture.at < parts[at].at) parts[at].at = capture.at;
+            if (capture.end > parts[at].end) parts[at].end = capture.end;
+        }
+    }
+    for (i = 0; i < used; ++i) {
+        struct capture capture = parts[i];
+        if (!spend(budget, 1)) return (rv_reply){RV_NOSPACE, 0};
+        if (capture.at >= capture.end || capture.at >= to ||
+            capture.end <= from)
+            continue;
+        if (*count == CAPTURES || strlen(capture.kind) > KIND_BYTES)
+            return (rv_reply){RV_NOSPACE, 0};
+        objects[(*count)++] = capture;
+    }
+    return (rv_reply){RV_OK, 0};
+}
+
+static int next_match(struct query *, TSQueryCursor *, TSTreeCursor *, int,
+                      TSQueryCursorOptions *, unsigned *, int *, uint32_t,
+                      uint32_t, TSQueryMatch *, uint64_t);
+
+static rv_reply collect_objects(struct query *q, struct view *v,
+                                 const struct parsed *tree,
+                                 uint64_t from, uint64_t to,
+                                 struct capture *parts, struct capture *objects,
+                                 uint32_t *count, unsigned *budget) {
+    TSQueryCursor *cursor;
+    TSQueryMatch match;
+    TSTreeCursor walk = ts_tree_cursor_new(ts_tree_root_node(tree->tree));
+    uint32_t begin = q->full_range || from < q->before
+        ? 0 : (uint32_t)(from - q->before);
+    uint32_t end = q->full_range || to + q->after > v->len
+        ? v->len : (uint32_t)(to + q->after);
+    int limited = 0;
+    TSQueryCursorOptions options = {budget, progress};
+    rv_reply result = {RV_OK, 0};
+    cursor = ts_query_cursor_new();
+    if (!cursor) {
+        ts_tree_cursor_delete(&walk); return (rv_reply){RV_NOSPACE, 0};
+    }
+    ts_query_cursor_set_match_limit(cursor, MATCH_LIMIT);
+    /* next_match filters pattern roots, not individual captures. */
+    ts_query_cursor_set_byte_range(cursor, begin, end);
+    /* Rooted starts retain whole aggregates, including gaps, without
+       searching unrelated branches or long repetition ancestors. */
+    if (q->rooted) ts_query_cursor_set_max_start_depth(cursor, 0);
+    ts_query_cursor_exec_with_options(cursor, q->data,
+        ts_tree_root_node(tree->tree), &options);
+    while (from != to && next_match(q, cursor, &walk, q->rooted, &options,
+            budget, &limited, begin, end, &match, 0) == 1) {
+        if (!spend(budget, 1)) break;
+        if (!accepted(q, v, &match, budget)) continue;
+        result = object_match(q, v, &match, parts, objects, count,
+                                from, to, budget);
+        if (result.status != RV_OK) break;
+    }
+    if (!*budget || limited)
+        result.status = RV_NOSPACE;
+    ts_query_cursor_delete(cursor);
+    ts_tree_cursor_delete(&walk);
+    return result;
+}
+
+static rv_reply objects(struct view *v, const rv_calls *k,
+                         uint64_t from, uint64_t to,
+                         rv_bytes *out) {
+    struct capture *items = NULL, *parts = NULL;
+    uint32_t count = 0, i;
+    unsigned budget = WORK, available = 0;
+    size_t used = 12;
+    rv_reply result = {RV_NOSPACE, 0};
+    if (from > to || to > v->len) return (rv_reply){RV_INVALID, 0};
+    items = malloc(CAPTURES * sizeof *items);
+    parts = malloc(CAPTURES * sizeof *parts);
+    if (!items || !parts) goto done;
+    for (i = 0; v->forest && i < v->forest->count; ++i) {
+        const struct parsed *tree = &v->forest->trees[i];
+        struct query *q;
+        TSNode root = ts_tree_root_node(tree->tree);
+        if (i && (ts_node_start_byte(root) >= to ||
+                  ts_node_end_byte(root) <= from)) continue;
+        q = grammar_objects(k, tree->grammar);
+        result.status = query_status(q, k);
+        if (result.status == RV_PENDING) result.status = RV_BUSY;
+        if (result.status != RV_OK) goto done;
+        if (q->missing) continue;
+        ++available;
+        result = collect_objects(q, v, tree, from, to, parts, items,
+                                   &count, &budget);
+        if (result.status != RV_OK) goto done;
+    }
+    if (!available) { result.status = RV_UNSUPPORTED; goto done; }
+    qsort(items, count, sizeof *items, order);
+    free(v->answer);
+    v->answer = malloc(12 + (size_t)(count < NODE_DEPTH ? NODE_DEPTH : count)
+                           * (20 + KIND_BYTES));
+    if (!v->answer) { result.status = RV_NOSPACE; goto done; }
+    put(v->answer, v->generation, 8); put(v->answer + 8, count, 4);
+    for (i = 0; i < count; ++i) {
+        struct capture capture = items[i];
+        size_t len = strlen(capture.kind);
+        put(v->answer + used, capture.at, 8);
+        put(v->answer + used + 8, capture.end - capture.at, 8);
+        put(v->answer + used + 16, len, 4);
+        memcpy(v->answer + used + 20, capture.kind, len);
+        used += 20 + len;
+    }
+    *out = (rv_bytes){v->answer, used};
+    result.status = RV_OK;
+done:
+    free(items); free(parts);
+    return result;
+}
+
+rv_reply query_objects(struct view *v, const rv_calls *k,
+                         uint64_t from, uint64_t to, rv_bytes *out) {
+    uint64_t start = perf_begin(PERF_QUERY);
+    rv_reply result = objects(v, k, from, to, out);
     perf_end(PERF_QUERY, start, v, result.status != RV_OK);
     return result;
 }
@@ -780,7 +1020,7 @@ static int advance_node(TSTreeCursor *walk, uint32_t from, uint32_t to) {
     return 1;
 }
 
-static int next_injection_match(struct query *q, TSQueryCursor *cursor,
+static int next_match(struct query *q, TSQueryCursor *cursor,
                                  TSTreeCursor *walk, int rooted,
                                  TSQueryCursorOptions *options,
                                  unsigned *budget, int *limited,
@@ -795,9 +1035,9 @@ static int next_injection_match(struct query *q, TSQueryCursor *cursor,
         }
         if (!rooted || !advance_node(walk, from, to)) return 0;
         node = ts_tree_cursor_current_node(walk);
+        if (ts_node_start_byte(node) > to) return 0;
         if (!spend(budget, 1 + ts_query_pattern_count(q->data))) return 0;
-        if (ts_node_start_byte(node) > to || ts_node_end_byte(node) < from)
-            continue;
+        if (ts_node_end_byte(node) < from) continue;
         ts_query_cursor_exec_with_options(cursor, q->data, node, options);
     }
 }
@@ -829,18 +1069,15 @@ rv_reply query_injections_start(struct query *q,
                           uint32_t from, uint32_t to, unsigned *budget,
                           struct injection_query **out) {
     struct injection_query *state;
-    uint32_t p;
     if (!q || !*budget) return (rv_reply){RV_NOSPACE, 0};
     if (!q->data) return (rv_reply){RV_UNSUPPORTED, 0};
     state = calloc(1, sizeof *state);
     if (!state) return (rv_reply){RV_NOSPACE, 0};
     state->query = q; state->parent = parent;
     state->from = from; state->to = to;
-    state->rooted = 1; state->tail = &state->groups;
+    state->rooted = q->rooted; state->tail = &state->groups;
     state->options = (TSQueryCursorOptions){budget, progress};
     if (!q->missing && ts_query_pattern_count(q->data)) {
-        for (p = 0; p < ts_query_pattern_count(q->data); ++p)
-            if (!ts_query_is_pattern_rooted(q->data, p)) state->rooted = 0;
         state->cursor = ts_query_cursor_new();
         if (!state->cursor) { free(state); return (rv_reply){RV_NOSPACE, 0}; }
         ts_query_cursor_set_match_limit(state->cursor, MATCH_LIMIT);
@@ -863,7 +1100,7 @@ static rv_reply injection_step(struct injection_query *state, struct view *v,
     rv_reply result = {RV_OK, 0};
     int found = 0;
     *done = 0;
-    while (state->cursor && (found = next_injection_match(q, state->cursor,
+    while (state->cursor && (found = next_match(q, state->cursor,
             &state->walk, state->rooted, &state->options, budget,
             &state->limited, state->from, state->to, &match, deadline)) == 1) {
         char name[65];

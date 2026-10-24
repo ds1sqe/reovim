@@ -1,5 +1,6 @@
 c	any-of?,eq?,has-ancestor?,lua-match?,not-has-ancestor?,not-has-parent?,set!
 fipe	any-of?
+html	any-of?,eq?,set!
 json	eq?,set!
 lua	any-of?,eq?,lua-match?
 markdown	set!

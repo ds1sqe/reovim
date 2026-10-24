@@ -18,11 +18,12 @@ reovim-sdk = { path = "../../../sdk/rust" }
 reovim-search-api = { path = "../../../modules/search/api" }
 reovim-text-api = { path = "../../../modules/text/api" }
 
+reovim-syntax-api = { path = "../../../modules/syntax/api" }
+
 [dev-dependencies]
 reovim-plugin-minibuffer = { path = "../../minibuffer" }
 reovim-plugin-notebook = { path = "../../notebook" }
 reovim-kernel-abi = { path = "../../../kernel/abi" }
-reovim-syntax-api = { path = "../../../modules/syntax/api" }
 reovim-plugin-fipe = { path = "../../fipe" }
 reovim-client = { path = "../../../clients/core" }
 reovim-client-tui = { path = "../../../clients/tui" }

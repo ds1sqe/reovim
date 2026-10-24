@@ -1,7 +1,8 @@
 //! Literal extensions from Neovim v0.12.6 runtime/lua/vim/filetype.lua
 //! (Apache-2.0), restricted to modules/syntax/parsers.tsv. Filetypes sh,
 //! cs, tex and React map to their parser names. Content-sensitive c, h,
-//! cpp, cc, sh, bash, md, markdown, tex, ts and js use extension-only policy;
+//! cpp, cc, sh, bash, md, markdown, html, htm, shtml, tex, ts and js
+//! use extension-only policy;
 //! fipe is the local addition. Embedded grammars have no file extension.
 
 pub(super) const EXTENSIONS: &[(&str, &str)] = &[
@@ -51,6 +52,8 @@ pub(super) const EXTENSIONS: &[(&str, &str)] = &[
     ("h", "c"),
     ("hh", "cpp"),
     ("hpp", "cpp"),
+    ("htm", "html"),
+    ("html", "html"),
     ("http", "http"),
     ("hxx", "cpp"),
     ("ind", "latex"),
@@ -128,6 +131,7 @@ pub(super) const EXTENSIONS: &[(&str, &str)] = &[
     ("rs", "rust"),
     ("scss", "scss"),
     ("sh", "bash"),
+    ("shtml", "html"),
     ("slnf", "json"),
     ("sty", "latex"),
     ("sublime-project", "json"),

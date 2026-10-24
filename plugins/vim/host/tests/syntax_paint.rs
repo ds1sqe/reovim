@@ -82,12 +82,13 @@ fn native(rig: &Rig) -> Rc<RefCell<Vec<view::Range>>> {
     queries
 }
 
-fn editor(rig: &Rig, file: &str) -> (Rc<Host>, Tui) {
+fn editor(rig: &Rig, file: &str) -> (Rc<Host>, Tui, Rc<Editor>) {
     let host = rig.host();
     let vim = Editor::new();
-    let table: Table = Box::new(move |_| Some(("vim".into(), vim.booted())));
+    let held = vim.clone();
+    let table: Table = Box::new(move |_| Some(("vim".into(), held.booted())));
     let tui = opened(&host, table, Clip::none(), "", Some(file), None).unwrap();
-    (host, tui)
+    (host, tui, vim)
 }
 
 fn style(frame: &Frame, row: usize, at: usize) -> u64 {
@@ -107,8 +108,9 @@ fn rust_and_live_insert() {
     let rig = Rig::new("syntax-rust-screen");
     rig.file("note.rs", b"fn main() { let s = \"hello\"; } // comment\nf\n");
     native(&rig);
-    let (host, mut tui) = editor(&rig, "note.rs");
+    let (host, mut tui, _) = editor(&rig, "note.rs");
     let original = frame(&mut tui);
+    let original = settle(&mut tui, original);
     colour(&original, 0, "fn", "keyword");
     colour(&original, 0, "hello", "string");
     colour(&original, 0, "comment", "comment");
@@ -116,6 +118,7 @@ fn rust_and_live_insert() {
     assert_ne!(sgr::capture("comment"), sgr::capture("string"));
     typed(&mut tui, "jAn named() {}");
     let live = frame(&mut tui);
+    let live = settle(&mut tui, live);
     assert_eq!(live.lines[1], "fn named() {}");
     colour(&live, 1, "fn", "keyword");
     let ctx = host.own();
@@ -139,8 +142,9 @@ fn fipe_screen() {
             .as_bytes(),
     );
     native(&rig);
-    let (_, mut tui) = editor(&rig, "note.fipe");
+    let (_, mut tui, _) = editor(&rig, "note.fipe");
     let screen = frame(&mut tui);
+    let screen = settle(&mut tui, screen);
     colour(&screen, 0, "pub", "keyword");
     colour(&screen, 1, "hello", "string");
     colour(&screen, 2, "comment", "comment");
@@ -151,8 +155,16 @@ fn viewport_cache() {
     let text = "fn main() {}\n".repeat(70);
     rig.file("note.rs", text.as_bytes());
     let queries = native(&rig);
-    let (_, mut tui) = editor(&rig, "note.rs");
+    let (_, mut tui, _) = editor(&rig, "note.rs");
     tui.frame(80, 6).unwrap();
+    for _ in 0..1000 {
+        let step = tui.tick().unwrap();
+        tui.frame(80, 6).unwrap();
+        if step == Step::Same {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     queries.borrow_mut().clear();
     typed(&mut tui, "9j");
     let next = tui.frame(80, 6).unwrap();
@@ -184,7 +196,7 @@ fn missing_parser_and_module() {
     let rig = Rig::new("syntax-missing-screen");
     rig.file("note.go", b"package main\n");
     native(&rig);
-    let (host, mut tui) = editor(&rig, "note.go");
+    let (host, mut tui, _) = editor(&rig, "note.go");
     assert_eq!(frame(&mut tui).runs[0], []);
     typed(&mut tui, "A // edit");
     assert_eq!(frame(&mut tui).runs[0], []);
@@ -196,7 +208,7 @@ fn missing_parser_and_module() {
     assert_eq!(frame(&mut tui).lines[0], "package main");
     let rig = Rig::new("syntax-absent-screen");
     rig.file("note.rs", b"fn main() {}\n");
-    let (_, mut tui) = editor(&rig, "note.rs");
+    let (_, mut tui, _) = editor(&rig, "note.rs");
     typed(&mut tui, "A // edit");
     assert_eq!(frame(&mut tui).lines[0], "fn main() {} // edit");
     typed(&mut tui, "<Esc>u");
@@ -204,16 +216,23 @@ fn missing_parser_and_module() {
 }
 
 fn install() -> PathBuf {
-    let dir = root().join("target/syntax-paint");
-    let status = Command::new(root().join("scripts/syntax-install.sh"))
-        .args(["rust", "fipe", "markdown", "markdown_inline", "html"])
-        .env("REOVIM_SYNTAX_MODULE", dir.join("syntax.rvm"))
-        .env("REOVIM_SYNTAX_PARSER_DIR", dir.join("site/parser"))
-        .env("REOVIM_SYNTAX_CACHE_DIR", root().join("target/syntax/sources"))
-        .status()
-        .unwrap();
-    assert!(status.success(), "install native syntax fixtures");
-    dir
+    static SITE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    SITE.get_or_init(|| {
+        let dir = root().join("target/syntax-paint");
+        let status = Command::new(root().join("scripts/syntax-install.sh"))
+            .args(["rust", "fipe", "markdown", "markdown_inline", "html"])
+            .env("REOVIM_SYNTAX_MODULE", dir.join("syntax.rvm"))
+            .env("REOVIM_SYNTAX_PARSER_DIR", dir.join("site/parser"))
+            .env(
+                "REOVIM_SYNTAX_CACHE_DIR",
+                root().join("target/syntax/sources"),
+            )
+            .status()
+            .unwrap();
+        assert!(status.success(), "install native syntax fixtures");
+        dir
+    })
+    .clone()
 }
 
 fn subprocess(name: &str, dir: &Path) {
@@ -253,16 +272,19 @@ fn injected_fences() {
         b"# Fences\n\n```rust\nf\n```\n\n```html\n<p>hello</p>\n```\n",
     );
     native(&rig);
-    let (_, mut tui) = editor(&rig, "note.md");
+    let (_, mut tui, _) = editor(&rig, "note.md");
     let original = frame(&mut tui);
+    let original = settle(&mut tui, original);
     colour(&original, 7, "p", "tag");
     typed(&mut tui, "3jA");
     typed(&mut tui, "n");
     let live = frame(&mut tui);
+    let live = settle(&mut tui, live);
     assert_eq!(live.lines[3], "fn");
     colour(&live, 3, "fn", "keyword");
     typed(&mut tui, "<Esc>u");
     let undone = frame(&mut tui);
+    let undone = settle(&mut tui, undone);
     assert_eq!(undone.lines[3], "f");
     colour(&undone, 7, "p", "tag");
 }
@@ -273,6 +295,7 @@ fn settle(tui: &mut Tui, mut screen: Frame) -> Frame {
             return screen;
         }
         screen = frame(tui);
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     panic!("syntax redraw did not settle");
 }
@@ -288,7 +311,7 @@ fn pending_screen() {
     text.push_str("```\n");
     rig.file("note.md", text.as_bytes());
     let queries = native(&rig);
-    let (_, mut tui) = editor(&rig, "note.md");
+    let (_, mut tui, _) = editor(&rig, "note.md");
     frame(&mut tui);
     typed(&mut tui, "jAn");
     let first = frame(&mut tui);
@@ -310,7 +333,7 @@ fn failed_screen() {
     let initial = "```rust\nfn f() {}\n```\n";
     rig.file("note.md", initial.as_bytes());
     let queries = native(&rig);
-    let (host, mut tui) = editor(&rig, "note.md");
+    let (host, mut tui, _) = editor(&rig, "note.md");
     frame(&mut tui);
     let invalid = "```rust\nfn f() {}\n```\n".repeat(257);
     draft_replace(&host, tui.over().unwrap(), initial.len(), &invalid);
@@ -361,7 +384,7 @@ fn failed_open_recovers() {
     let invalid = "```rust\nfn f() {}\n```\n".repeat(257);
     rig.file("note.md", invalid.as_bytes());
     native(&rig);
-    let (host, mut tui) = editor(&rig, "note.md");
+    let (host, mut tui, _) = editor(&rig, "note.md");
     frame(&mut tui);
     draft_replace(
         &host,
@@ -389,17 +412,8 @@ fn draft_replace(host: &Host, rd: Rd, len: usize, text: &str) {
     ops::close(ctx, h).unwrap();
 }
 
-fn sample(tui: &mut Tui, key: &str, highlighted: bool) -> u128 {
-    let start = Instant::now();
-    typed(tui, key);
-    let screen = frame(tui);
-    let elapsed = start.elapsed().as_nanos();
-    assert_eq!(screen.lines[0], if highlighted { "fn" } else { "f" });
-    assert_eq!(
-        style(&screen, 0, 0),
-        if highlighted { sgr::capture("keyword") } else { 0 }
-    );
-    elapsed
+fn sample(tui: &mut Tui, key: &str, highlighted: bool) -> Vec<u128> {
+    coloured_sample(tui, key, highlighted, 0, 0)
 }
 
 #[test]
@@ -420,7 +434,7 @@ fn native_insert_frame_budget() {
     fixture.extend(std::iter::repeat_n(' ', 40 * 1024 - fixture.len()));
     rig.file("note.rs", fixture.as_bytes());
     native(&rig);
-    let (_, mut tui) = editor(&rig, "note.rs");
+    let (_, mut tui, _) = editor(&rig, "note.rs");
     frame(&mut tui);
     typed(&mut tui, "A");
     for _ in 0..10 {
@@ -440,15 +454,18 @@ fn native_insert_frame_budget() {
     let mut samples = Vec::new();
     for i in 0..200 {
         for (key, coloured) in [("n", true), ("<BS>", false)] {
-            let elapsed = sample(&mut tui, key, coloured);
-            println!("sample,{i},{key},{elapsed}");
-            samples.push(elapsed);
+            let frames = sample(&mut tui, key, coloured);
+            println!("insert_settled,{i},{key},frames={}", frames.len());
+            record_frames(&mut samples, frames, i, key);
         }
     }
     samples.sort_unstable();
     println!(
         "nanoseconds p50={} p95={} p99={} max={}",
-        samples[199], samples[379], samples[395], samples[399]
+        samples[samples.len().div_ceil(2) - 1],
+        samples[(samples.len() * 95).div_ceil(100) - 1],
+        samples[(samples.len() * 99).div_ceil(100) - 1],
+        samples[samples.len() - 1]
     );
     assert!(*samples.last().unwrap() < 16_000_000, "16 ms frame limit");
 }
@@ -494,7 +511,7 @@ fn injected_budget(split: bool) {
     );
     rig.file("note.md", fixture.as_bytes());
     native(&rig);
-    let (host, mut tui) = editor(&rig, "note.md");
+    let (host, mut tui, _) = editor(&rig, "note.md");
     frame(&mut tui);
     typed(&mut tui, "jA");
     for _ in 0..10 {
@@ -549,29 +566,550 @@ fn record_frames(
 }
 
 fn injected_sample(tui: &mut Tui, key: &str, highlighted: bool) -> Vec<u128> {
+    coloured_sample(tui, key, highlighted, 1, sgr::capture("markup.raw.block"))
+}
+
+fn coloured_sample(
+    tui: &mut Tui,
+    key: &str,
+    highlighted: bool,
+    row: usize,
+    plain_style: u64,
+) -> Vec<u128> {
+    let expected_style =
+        if highlighted { sgr::capture("keyword") } else { plain_style };
     let start = Instant::now();
     typed(tui, key);
-    let screen = frame(tui);
+    let mut screen = frame(tui);
     let mut samples = vec![start.elapsed().as_nanos()];
-    assert_eq!(screen.lines[1], if highlighted { "fn" } else { "f" });
-    let mut screen = screen;
+    assert_eq!(screen.lines[row], if highlighted { "fn" } else { "f" });
     for _ in 0..1000 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
         let start = Instant::now();
         if tui.tick().unwrap() == Step::Same {
-            break;
+            assert_eq!(style(&screen, row, 0), expected_style);
+            return samples;
         }
         screen = frame(tui);
         samples.push(start.elapsed().as_nanos());
-        assert_eq!(screen.lines[1], if highlighted { "fn" } else { "f" });
+        assert_eq!(screen.lines[row], if highlighted { "fn" } else { "f" });
     }
-    assert_eq!(tui.tick().unwrap(), Step::Same, "parse settled");
-    assert_eq!(
-        style(&screen, 1, 0),
-        if highlighted {
-            sgr::capture("keyword")
-        } else {
-            sgr::capture("markup.raw.block")
+    panic!("parse did not settle");
+}
+
+#[test]
+fn native_tree_objects_resume_over_the_shared_draft() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess(
+            "native_tree_objects_resume_over_the_shared_draft",
+            &install(),
+        );
+        return;
+    }
+    let cases = [
+        ("note.rs", "fn one() { alpha(); beta(); }\n", "dif", "fn one() {  }"),
+        ("note.rs", "fn one() { alpha(); }\nfn two() {}\n", "daf", ""),
+        (
+            "note.rs",
+            "struct One { alpha: u8, beta: u8 }\n",
+            "cicX<Esc>",
+            "struct One { X }",
+        ),
+        (
+            "note.rs",
+            "fn f(alpha: u8, beta: u8) {}\n",
+            "6lviad",
+            "fn f(, beta: u8) {}",
+        ),
+        ("note.rs", "fn a() { fn b() { x(); } }\n", "18lvafafd", ""),
+        ("note.rs", "fn a() { fn b() { x(); } }\n", "18l2daf", ""),
+        ("note.md", "# Heading\n", "cicX<Esc>", "# X"),
+        ("note.md", "# Heading\nnext\n", "dac", "next"),
+        (
+            "note.html",
+            "<div><span>hello</span></div>\n",
+            "12ldit",
+            "<div><span></span></div>",
+        ),
+        (
+            "note.rs",
+            "fn f() { let x: Vec<T>; }\n",
+            "19ldi<lt>",
+            "fn f() { let x: Vec<>; }",
+        ),
+        (
+            "note.rs",
+            "fn f() { let x = a < 10; }\n",
+            "18ldi<lt>",
+            "fn f() { let x = a < 10; }",
+        ),
+        ("note.go", "a <word> b\n", "4ldi<lt>", "a <> b"),
+    ];
+    for (i, (name, text, keys, expected)) in cases.into_iter().enumerate() {
+        tree_case(i, name, text, keys, expected);
+    }
+}
+
+fn tree_case(i: usize, name: &str, text: &str, keys: &str, expected: &str) {
+    let rig = Rig::new(&format!("tree-object-{i}"));
+    rig.file(name, text.as_bytes());
+    native(&rig);
+    let (_, mut tui, vim) = editor(&rig, name);
+    typed(&mut tui, keys);
+    tree_line(&mut tui, &vim, 0, expected);
+}
+
+fn tree_line(tui: &mut Tui, vim: &Editor, row: usize, expected: &str) {
+    let mut screen = frame(tui);
+    for _ in 0..1000 {
+        if !vim.waiting() && screen.lines[row] == expected {
+            return;
         }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        tui.tick().unwrap();
+        screen = frame(tui);
+    }
+    assert_eq!(screen.lines[row], expected);
+}
+
+fn scheduled() -> (u64, u64) {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    let mut fields = stat.split_whitespace();
+    (
+        fields.next().unwrap().parse().unwrap(),
+        fields.next().unwrap().parse().unwrap(),
+    )
+}
+
+fn tree_schedule(size: usize, phase: &str, index: usize, before: (u64, u64)) {
+    let after = scheduled();
+    println!(
+        "tree_schedule,{size},{phase},{index},{},{}",
+        after.0 - before.0,
+        after.1 - before.1
     );
-    samples
+}
+
+fn tree_work(host: &Host) -> [u64; 3] {
+    if !matches!(
+        std::env::var("REOVIM_PERF_PROBES").as_deref(),
+        Ok("all" | "parse")
+    ) {
+        return [0; 3];
+    }
+    let ctx = host.own();
+    let rd = cell::resolve(&ctx, ROOT, "/module/syntax/perf").unwrap();
+    let h = ctx.open(rd, Rights::READ).unwrap();
+    let text = String::from_utf8(ops::whole(&ctx, h).unwrap()).unwrap();
+    ops::close(&ctx, h).unwrap();
+    let mut values = [0; 3];
+    for line in text.lines() {
+        let (key, value) = line.split_once(' ').unwrap();
+        let index = match key {
+            "slice.attempts" => 0,
+            "slice.total_ns" => 1,
+            "query.total_ns" => 2,
+            _ => continue,
+        };
+        values[index] = value.parse().unwrap();
+    }
+    values
+}
+
+fn tree_worked(
+    host: &Host,
+    before: [u64; 3],
+    size: usize,
+    phase: &str,
+    i: usize,
+) {
+    let after = tree_work(host);
+    let delta =
+        [after[0] - before[0], after[1] - before[1], after[2] - before[2]];
+    println!(
+        "tree_work,{size},{phase},{i},slices={},slice_ns={},query_ns={}",
+        delta[0], delta[1], delta[2]
+    );
+    assert!(delta[0] <= 1, "reads stacked parse slices in one frame");
+}
+
+fn tree_keys(
+    host: &Host,
+    tui: &mut Tui,
+    size: usize,
+    phase: &str,
+    text: &str,
+) -> Frame {
+    let mut screen = frame(tui);
+    for (i, key) in
+        reovim_plugin_vim::notation::keys(text).unwrap().into_iter().enumerate()
+    {
+        let work = tree_work(host);
+        let schedule = scheduled();
+        let start = Instant::now();
+        tui.key(key).unwrap();
+        screen = frame(tui);
+        let elapsed = start.elapsed().as_nanos();
+        tree_schedule(size, phase, i, schedule);
+        tree_worked(host, work, size, phase, i);
+        println!("tree_frame,{size},{phase},{i},{elapsed}");
+        assert!(elapsed < 16_000_000, "{phase} key {key:?}");
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    screen
+}
+
+#[test]
+#[ignore = "release-only cold/typing/object input-to-frame measurements"]
+fn native_tree_object_frame_budget() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess("native_tree_object_frame_budget", &install());
+        return;
+    }
+    for size in [40, 80] {
+        tree_budget(size);
+    }
+    let start = Instant::now();
+    for _ in 0..1000 {
+        let _ = scheduled();
+    }
+    println!("scheduler_probe,reads=1000,ns={}", start.elapsed().as_nanos());
+}
+
+fn tree_batch(
+    host: &Host,
+    tui: &mut Tui,
+    size: usize,
+    phase: &str,
+    text: &str,
+) -> Frame {
+    let work = tree_work(host);
+    let schedule = scheduled();
+    let start = Instant::now();
+    let ctx = host.own();
+    let keyboard =
+        cell::resolve(&ctx, reovim_client::SELF, "dev/input/keyboard").unwrap();
+    let codes = reovim_plugin_vim::notation::keys(text)
+        .unwrap()
+        .into_iter()
+        .flat_map(|key| key.code().to_le_bytes())
+        .collect();
+    ops::put(&ctx, keyboard, codes).unwrap();
+    tui.tick().unwrap();
+    let screen = frame(tui);
+    let elapsed = start.elapsed().as_nanos();
+    tree_schedule(size, phase, 0, schedule);
+    tree_worked(host, work, size, phase, 0);
+    println!("tree_frame,{size},{phase},batch,{elapsed}");
+    assert!(elapsed < 16_000_000);
+    screen
+}
+
+fn tree_ready(
+    host: &Host,
+    tui: &mut Tui,
+    vim: &Editor,
+    size: usize,
+    phase: &str,
+    mut screen: Frame,
+    expected: &str,
+) -> Frame {
+    let row = usize::from(size == 80);
+    let mut coloured = None;
+    let mut operator = None;
+    for i in 0..1000 {
+        if screen.runs.iter().any(|runs| !runs.is_empty()) {
+            coloured.get_or_insert(i);
+        }
+        if !vim.waiting() && screen.lines[row] == expected {
+            operator.get_or_insert(i);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
+        let work = tree_work(host);
+        let schedule = scheduled();
+        let start = Instant::now();
+        let step = tui.tick().unwrap();
+        screen = frame(tui);
+        let elapsed = start.elapsed().as_nanos();
+        tree_schedule(size, phase, i, schedule);
+        tree_worked(host, work, size, phase, i);
+        println!("tree_frame,{size},{phase},{i},{elapsed}");
+        assert!(elapsed < 16_000_000);
+        if let Some(completed) = operator
+            && step == Step::Same
+        {
+            println!(
+                "tree_bound,{size},{phase},colour={},operator={},settled={}",
+                coloured.unwrap(),
+                completed,
+                i + 1
+            );
+            return screen;
+        }
+    }
+    panic!("tree object or parse did not settle");
+}
+
+fn tree_budget(size: usize) {
+    let corpus =
+        include_str!("../../../../kernel/abi/tests/syntax/corpus/rust.rs");
+    let rig = Rig::new(&format!("tree-frame-{size}"));
+    let mut text = if size == 80 {
+        String::from("```rust\nfn target() { alpha(); }\n")
+    } else {
+        String::from("fn target() { alpha(); }\n")
+    };
+    let closing = if size == 80 { "\n```\n" } else { "\n" };
+    let capacity = size * 1024 - closing.len();
+    while text.len() + corpus.len() + 2 < capacity {
+        text.push_str(corpus);
+    }
+    text.push_str("//");
+    text.extend(std::iter::repeat_n(' ', capacity - text.len()));
+    text.push_str(closing);
+    assert_eq!(text.len(), size * 1024);
+    println!("tree_fixture,{size},bytes={}", text.len());
+    let name = if size == 80 { "note.md" } else { "note.rs" };
+    rig.file(name, text.as_bytes());
+    native(&rig);
+    rig.file("warm.txt", b"warm\n");
+    let host = rig.utilities();
+    let vim = Editor::new();
+    let held = vim.clone();
+    let table: Table = Box::new(move |_| Some(("vim".into(), held.booted())));
+    let mut tui =
+        opened(&host, table, Clip::none(), "", Some("warm.txt"), None).unwrap();
+    frame(&mut tui);
+    let cold = tree_keys(
+        &host,
+        &mut tui,
+        size,
+        "cold_open",
+        &format!(":edit {name}<CR>"),
+    );
+    if size == 80 {
+        assert!(cold.runs.iter().all(Vec::is_empty));
+    }
+    let request =
+        if size == 80 { "jdifA // queued<Esc>" } else { "difA // queued<Esc>" };
+    let screen = tree_batch(&host, &mut tui, size, "early_request", request);
+    assert!(vim.waiting(), "cold object must wait for its queries");
+    tree_ready(
+        &host,
+        &mut tui,
+        &vim,
+        size,
+        "early_resume",
+        screen,
+        "fn target() {  } // queued",
+    );
+    tree_keys(&host, &mut tui, size, "insert", "0f{a");
+    let row = usize::from(size == 80);
+    for i in 0..200 {
+        let work = tree_work(&host);
+        let schedule = scheduled();
+        let start = Instant::now();
+        typed(&mut tui, "x");
+        let screen = frame(&mut tui);
+        let elapsed = start.elapsed().as_nanos();
+        tree_schedule(size, "typing", i, schedule);
+        tree_worked(&host, work, size, "typing", i);
+        println!("tree_frame,{size},typing,{i},{elapsed}");
+        assert!(elapsed < 16_000_000);
+        assert!(!screen.runs[row].is_empty(), "typing retains colours");
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    let screen = if size == 80 {
+        let screen = tree_batch(
+            &host,
+            &mut tui,
+            size,
+            "edited_request",
+            "x<Esc>difA // after<Esc>",
+        );
+        assert!(vim.waiting(), "edited fence object must wait for its parse");
+        screen
+    } else {
+        tree_keys(&host, &mut tui, size, "finish_insert", "<Esc>");
+        let screen = frame(&mut tui);
+        settle(&mut tui, screen);
+        tree_batch(&host, &mut tui, size, "settled_dif", "dif");
+        assert!(!vim.waiting(), "settled dif completes in its key's frame");
+        tree_keys(&host, &mut tui, size, "append", "A // after<Esc>")
+    };
+    tree_ready(
+        &host,
+        &mut tui,
+        &vim,
+        size,
+        "final_resume",
+        screen,
+        "fn target() {  } // queued // after",
+    );
+    let draft = tui.over().unwrap();
+    let final_text =
+        String::from_utf8(ops::bytes(&host.own(), draft).unwrap()).unwrap();
+    assert!(final_text.contains("fn target() {  } // queued // after"));
+}
+
+#[test]
+fn native_tree_wait_cancel_does_not_apply_a_later_parse() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess(
+            "native_tree_wait_cancel_does_not_apply_a_later_parse",
+            &install(),
+        );
+        return;
+    }
+    for cancel in ["<Esc>", "<C-c>"] {
+        cancel_tree(cancel);
+    }
+}
+
+fn cancel_tree(cancel: &str) {
+    let rig = Rig::new("tree-cancel");
+    let mut text = String::from("```rust\nfn target() { alpha(); }\n");
+    while text.len() < 80 * 1024 {
+        text.push_str(include_str!(
+            "../../../../kernel/abi/tests/syntax/corpus/rust.rs"
+        ));
+    }
+    text.push_str("```\n");
+    rig.file("note.md", text.as_bytes());
+    native(&rig);
+    let host = rig.host();
+    let vim = Editor::new();
+    let held = vim.clone();
+    let table: Table = Box::new(move |_| Some(("vim".into(), held.booted())));
+    let mut tui =
+        opened(&host, table, Clip::none(), "", Some("note.md"), None).unwrap();
+    typed(&mut tui, "jdif");
+    assert!(vim.waiting(), "cold operator must yield");
+    typed(&mut tui, cancel);
+    assert!(!vim.waiting());
+    let first = frame(&mut tui);
+    settle(&mut tui, first);
+    let draft = tui.over().unwrap();
+    assert_eq!(ops::bytes(&host.own(), draft).unwrap(), text.as_bytes());
+}
+
+#[test]
+fn native_library_drop_joins_an_active_query_compile() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess(
+            "native_library_drop_joins_an_active_query_compile",
+            &install(),
+        );
+        return;
+    }
+    for i in 0..3 {
+        let rig = Rig::new(&format!("tree-drop-{i}"));
+        rig.file("note.rs", b"fn first() {}\n");
+        native(&rig);
+        let (host, mut tui, _) = editor(&rig, "note.rs");
+        frame(&mut tui);
+        drop(tui);
+        drop(host);
+        // Dropping the Kernel can dlclose without Module::stop.
+        drop(rig);
+    }
+}
+
+#[test]
+fn native_macro_resumes_queued_keys_and_keeps_one_undo() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess(
+            "native_macro_resumes_queued_keys_and_keeps_one_undo",
+            &install(),
+        );
+        return;
+    }
+    let rig = Rig::new("tree-macro");
+    let mut text = String::from("```rust\nfn target() { alpha(); }\n");
+    while text.len() < 80 * 1024 {
+        text.push_str(include_str!(
+            "../../../../kernel/abi/tests/syntax/corpus/rust.rs"
+        ));
+    }
+    text.push_str("```\n");
+    rig.file("note.md", text.as_bytes());
+    native(&rig);
+    let (_, mut tui, vim) = editor(&rig, "note.md");
+    typed(&mut tui, "jqadifA // macro<Esc>q");
+    tree_line(&mut tui, &vim, 1, "fn target() {  } // macro");
+    typed(&mut tui, "uu");
+    tree_line(&mut tui, &vim, 1, "fn target() { alpha(); }");
+    typed(&mut tui, "@a");
+    tree_line(&mut tui, &vim, 1, "fn target() {  } // macro");
+    typed(&mut tui, "u");
+    tree_line(&mut tui, &vim, 1, "fn target() { alpha(); }");
+}
+
+#[test]
+fn native_query_refusal_keeps_accepted_text_and_the_editor() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess(
+            "native_query_refusal_keeps_accepted_text_and_the_editor",
+            &install(),
+        );
+        return;
+    }
+    let rig = Rig::new("tree-refused");
+    let text = "// a comment\n".repeat(4200);
+    rig.file("note.rs", text.as_bytes());
+    native(&rig);
+    let (host, mut tui, vim) = editor(&rig, "note.rs");
+    typed(&mut tui, "A x<Esc>0dif");
+    for _ in 0..1000 {
+        if !vim.waiting() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        tui.tick().unwrap();
+        frame(&mut tui);
+    }
+    assert!(!vim.waiting());
+    assert_eq!(reovim_rig::said(&mut tui), "Syntax query limit reached");
+    let expected = text.replacen("// a comment", "// a comment x", 1);
+    assert_eq!(
+        ops::bytes(&host.own(), tui.over().unwrap()).unwrap(),
+        expected.as_bytes()
+    );
+    typed(&mut tui, "A!<Esc>");
+    assert_eq!(frame(&mut tui).lines[0], "// a comment x!");
+}
+
+#[test]
+fn native_wait_rejects_an_answer_for_an_externally_changed_draft() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess(
+            "native_wait_rejects_an_answer_for_an_externally_changed_draft",
+            &install(),
+        );
+        return;
+    }
+    let rig = Rig::new("tree-draft-changed");
+    let old = "fn one() { alpha(); }\n";
+    let new = "fn two() { bravo(); }\n";
+    rig.file("note.rs", old.as_bytes());
+    native(&rig);
+    let (host, mut tui, vim) = editor(&rig, "note.rs");
+    typed(&mut tui, "dif");
+    assert!(vim.waiting());
+    draft_replace(&host, tui.over().unwrap(), old.len(), new);
+    for _ in 0..1000 {
+        if !vim.waiting() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        tui.tick().unwrap();
+        frame(&mut tui);
+    }
+    assert!(!vim.waiting());
+    assert_eq!(reovim_rig::said(&mut tui), "Syntax changed; command cancelled");
+    assert_eq!(
+        ops::bytes(&host.own(), tui.over().unwrap()).unwrap(),
+        new.as_bytes()
+    );
+    assert_eq!(frame(&mut tui).lines[0], "fn two() { bravo(); }");
 }
