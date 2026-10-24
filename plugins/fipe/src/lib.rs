@@ -47,6 +47,7 @@ struct Loaded {
     budget: RefCell<String>,
     paths_rd: OnceCell<Rd>,
     paths: RefCell<String>,
+    declarations: OnceCell<Result<fipe::decl::Declarations, Error>>,
     executors: RefCell<BTreeMap<Surface, Option<exec::Executor>>>,
     pending: RefCell<BTreeMap<Surface, VecDeque<Pending>>>,
     exports: RefCell<BTreeMap<Rd, export::Export>>,
@@ -315,8 +316,16 @@ impl Loaded {
     ) -> Result<exec::Executor, Error> {
         let mut executors = self.executors.borrow_mut();
         if !executors.contains_key(surface) {
-            let mut executor =
-                exec::Executor::new(&surface.path, self.cells.clone())?;
+            let declarations = self
+                .declarations
+                .get_or_init(exec::declarations)
+                .as_ref()
+                .map_err(|error| *error)?;
+            let mut executor = exec::Executor::new(
+                &surface.path,
+                self.cells.clone(),
+                declarations.clone(),
+            )?;
             executor.scope = self.scope.clone();
             executors.insert(surface.clone(), Some(executor));
         }

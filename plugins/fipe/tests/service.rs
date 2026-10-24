@@ -86,6 +86,28 @@ fn surfaces_keep_bindings_and_source_uses_its_explicit_surface() {
 }
 
 #[test]
+fn cached_declarations_keep_imports_specific_to_each_surface() {
+    let rig = Rig::new("fipe-cached-imports");
+    let host = rig.scripted();
+    let vim = reovim_sdk::env::surface();
+    host.load("vim", vim.module, vim.drivers).unwrap();
+    let ctx = host.own();
+    assert_eq!(line(&ctx, "/self/term", "kept = 7").tier, 0);
+    assert_eq!(
+        line(&ctx, "/self/term", r#"binding = keys => bind keys "unused""#)
+            .tier,
+        2
+    );
+    assert_eq!(
+        line(&ctx, "/self/vim", r#"binding = keys => bind keys "unused""#).tier,
+        0
+    );
+    assert_eq!(line(&ctx, "/self/vim", "kept").tier, 2);
+    assert_eq!(line(&ctx, "/self/term", "binding").tier, 2);
+    assert_eq!(line(&ctx, "/self/term", "kept").output, b"7\n");
+}
+
+#[test]
 fn refused_lines_run_nothing_and_faults_have_a_separate_tier() {
     let rig = Rig::new("fipe-tiers");
     rig.file("unchanged", b"original");

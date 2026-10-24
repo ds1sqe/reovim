@@ -109,8 +109,12 @@ fn done_host_fault_and_budget_close_every_handle() {
         ),
     ];
     for (text, expected, budget) in cases {
-        let mut executor =
-            Executor::new("/self/test", alloc::rc::Rc::default()).unwrap();
+        let mut executor = Executor::new(
+            "/self/test",
+            alloc::rc::Rc::default(),
+            crate::exec::declarations().unwrap(),
+        )
+        .unwrap();
         let (_, output) =
             executor.run(&tracked, "/test.fipe", text, budget).unwrap();
         let output = presented(output);
@@ -129,8 +133,12 @@ fn imports_resolve_beside_the_file_and_errors_use_that_source() {
     rig.file("helper.fipe", b"pub greet: String -> String = name => name\n");
     let host = rig.host();
     let ctx = host.own();
-    let mut executor =
-        Executor::new("/self/test", alloc::rc::Rc::default()).unwrap();
+    let mut executor = Executor::new(
+        "/self/test",
+        alloc::rc::Rc::default(),
+        crate::exec::declarations().unwrap(),
+    )
+    .unwrap();
     let (_, output) = executor
         .run(
             &ctx,
@@ -227,8 +235,12 @@ fn calls_reuse_the_handle_at_opened() {
     let driver = alloc::rc::Rc::new(Counting::default());
     host.load("counted", driver.clone(), alloc::vec![driver.clone()]).unwrap();
     let ctx = host.own();
-    let mut executor =
-        Executor::new("/self/test", alloc::rc::Rc::default()).unwrap();
+    let mut executor = Executor::new(
+        "/self/test",
+        alloc::rc::Rc::default(),
+        crate::exec::declarations().unwrap(),
+    )
+    .unwrap();
     let (report, output) = executor
         .run(
             &ctx,
@@ -267,8 +279,12 @@ fn a_typed_resolver_fault_closes_run_handles_and_can_run_again() {
     );
     let path = "/module/fs/root/insert.fipe";
     rig.file("insert.fipe", source.as_bytes());
-    let mut executor =
-        Executor::new("/self/test", alloc::rc::Rc::default()).unwrap();
+    let mut executor = Executor::new(
+        "/self/test",
+        alloc::rc::Rc::default(),
+        crate::exec::declarations().unwrap(),
+    )
+    .unwrap();
     let (report, output) = executor.load(&tracked, path, source, 1000).unwrap();
     let output = presented(output);
     assert!(report.unit.is_some(), "{output}");
@@ -308,8 +324,12 @@ fn an_ended_run_resource_cannot_be_used_or_alias_another_resource() {
     host.load("second", second.clone(), alloc::vec![second.clone()]).unwrap();
     let ctx = host.own();
     let tracked = Tracked { ctx: &ctx, open: RefCell::new(Vec::new()) };
-    let mut executor =
-        Executor::new("/self/test", alloc::rc::Rc::default()).unwrap();
+    let mut executor = Executor::new(
+        "/self/test",
+        alloc::rc::Rc::default(),
+        crate::exec::declarations().unwrap(),
+    )
+    .unwrap();
     let (report, output) = executor
         .run(
             &tracked,
@@ -356,8 +376,12 @@ fn sequential_lines_keep_values_and_withdraw_only_faulting_bindings() {
     let rig = reovim_rig::Rig::new("fipe-session-values");
     let host = rig.host();
     let ctx = host.own();
-    let mut executor =
-        Executor::new("/self/test", alloc::rc::Rc::default()).unwrap();
+    let mut executor = Executor::new(
+        "/self/test",
+        alloc::rc::Rc::default(),
+        crate::exec::declarations().unwrap(),
+    )
+    .unwrap();
     let (report, output) =
         executor.run(&ctx, "/first.fipe", "kept = 40", 1000).unwrap();
     let output = presented(output);
@@ -395,8 +419,12 @@ fn tetromino_rules_run_in_fipe() {
     let host = rig.host();
     let ctx = host.own();
     let source = include_str!("../../../tetromino/tetromino.fipe");
-    let mut executor =
-        Executor::new("/self/test", alloc::rc::Rc::default()).unwrap();
+    let mut executor = Executor::new(
+        "/self/test",
+        alloc::rc::Rc::default(),
+        crate::exec::declarations().unwrap(),
+    )
+    .unwrap();
     let (_, output) =
         executor.run(&ctx, "/tetromino.fipe", source, 1_000_000).unwrap();
     let output = presented(output);
@@ -453,8 +481,12 @@ fn tetromino_rejects_invalid_persisted_state() {
     let host = rig.host();
     let ctx = host.own();
     let source = include_str!("../../../tetromino/tetromino.fipe");
-    let mut executor =
-        Executor::new("/self/test", alloc::rc::Rc::default()).unwrap();
+    let mut executor = Executor::new(
+        "/self/test",
+        alloc::rc::Rc::default(),
+        crate::exec::declarations().unwrap(),
+    )
+    .unwrap();
     let (_, output) =
         executor.run(&ctx, "/tetromino.fipe", source, 1_000_000).unwrap();
     let output = presented(output);
@@ -477,8 +509,12 @@ fn unknown_names_include_their_spelling_in_units_and_imports() {
     rig.file("missing.fipe", b"pub value = absent\n");
     let host = rig.host();
     let ctx = host.own();
-    let mut executor =
-        Executor::new("/self/test", alloc::rc::Rc::default()).unwrap();
+    let mut executor = Executor::new(
+        "/self/test",
+        alloc::rc::Rc::default(),
+        crate::exec::declarations().unwrap(),
+    )
+    .unwrap();
     let (_, result) = executor
         .run(&ctx, "/module/fs/root/main.fipe", "value = unbound", 1000)
         .unwrap();

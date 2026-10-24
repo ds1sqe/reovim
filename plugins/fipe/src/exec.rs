@@ -43,16 +43,9 @@ impl Executor {
     pub fn new(
         surface: &str,
         cells: alloc::rc::Rc<cell::Cells>,
+        declarations: Declarations,
     ) -> Result<Self, Error> {
         let apis = apis();
-        let mut declarations = Declarations::new();
-        crate::commands::declarations(&mut declarations)?;
-        for api in &apis {
-            let name = format!("{}.{}", api.home, api.decl.api);
-            declarations
-                .module(&name, &api.text)
-                .map_err(|_| Error::Invalid)?;
-        }
         let commands = crate::commands::metadata(&declarations, surface);
         let session = crate::commands::session(declarations.clone(), surface)?;
         Ok(Self {
@@ -709,6 +702,16 @@ fn diagnostic_line(
         visible(&message)
     };
     format!("{name}:{line}:{col}: {message}\n")
+}
+
+pub fn declarations() -> Result<Declarations, Error> {
+    let mut declarations = Declarations::new();
+    crate::commands::declarations(&mut declarations)?;
+    for api in apis() {
+        let name = format!("{}.{}", api.home, api.decl.api);
+        declarations.module(&name, &api.text).map_err(|_| Error::Invalid)?;
+    }
+    Ok(declarations)
 }
 
 fn apis() -> Vec<Api> {
