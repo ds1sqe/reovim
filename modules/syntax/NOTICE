@@ -1,0 +1,27 @@
+Syntax dependency origins
+
+The vendored tree-sitter 0.27.1 runtime is MIT; vendor/NOTICE and vendor/PINS
+identify its source, nested notices and licence files.
+
+parsers.tsv identifies immutable source commits for every language found in
+the user's installed Neovim parser directory. The milestone parser origins are:
+- rust: tree-sitter/tree-sitter-rust, MIT
+- c: tree-sitter/tree-sitter-c, MIT
+- markdown and markdown_inline:
+  tree-sitter-grammars/tree-sitter-markdown, MIT
+- python: tree-sitter/tree-sitter-python, MIT
+- lua: tree-sitter-grammars/tree-sitter-lua, MIT
+- toml: tree-sitter-grammars/tree-sitter-toml, MIT
+- json: tree-sitter/tree-sitter-json, MIT
+
+The other parser origins are named by their repository URLs in parsers.tsv;
+they are not bundled here. Their original licence/notice files accompany each
+installation; no uniform licence is claimed for the additional parsers.
+
+The @queries and @textobjects rows pin nvim-treesitter/nvim-treesitter and
+nvim-treesitter/nvim-treesitter-textobjects respectively, both Apache-2.0.
+query-closure.tsv identifies the complete per-language query file closure.
+
+No parser or query source is distributed in this repository. The installer
+preserves upstream licence/notice files and origin pins alongside each
+installed parser under site/parser-info/<language>.licences/.

@@ -16,3 +16,5 @@ The contributor checks, and the end-to-end runner.
   active documentation.
 - `e2e.py`: server and CLI scenarios against already-built binaries;
   the scenarios themselves are in `e2e_cases`.
+- [syntax-install.sh](../modules/syntax/README.md): install pinned native
+  parsers, query files and licences into Reovim's data directory.

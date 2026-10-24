@@ -236,6 +236,9 @@ dependencies = [
  "reovim-host",
  "reovim-kernel-interface",
  "reovim-kernel-runtime",
+ "reovim-module-text",
+ "reovim-sdk",
+ "reovim-syntax-api",
 ]
 
 [[package]]

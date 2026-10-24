@@ -13,3 +13,7 @@ reovim-sdk = { path = "../../../sdk/rust" }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "c"
+test = true

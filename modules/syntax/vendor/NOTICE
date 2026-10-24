@@ -1,0 +1,12 @@
+Vendored runtime provenance
+
+PINS records the tree-sitter 0.27.1 source URL and immutable commit.
+Runtime source and headers are copied without modification from its
+published package. MIT: LICENSES/tree-sitter-LICENSE.
+
+Nested notices remain with their sources:
+- tree-sitter/src/unicode/LICENSE (Unicode/ICU)
+- tree-sitter/src/wasm-stdlib/libc/LICENSE (optional Wasm libc)
+
+Grammar and query sources are installed separately; ../NOTICE identifies
+those origins and ../parsers.tsv pins them. None is bundled here.

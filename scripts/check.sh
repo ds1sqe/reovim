@@ -134,6 +134,13 @@ run_full_checks() {
     cargo fmt --manifest-path "$PRODUCT_MANIFEST" --all --check
     echo "==> documentation"
     ./scripts/check-documentation.sh
+    echo "==> hosted syntax payload (cc)"
+    ./modules/syntax/build
+    echo "==> installed syntax parsers (pinned source cache)"
+    REOVIM_SYNTAX_PARSER_DIR="$ROOT/target/syntax/site/parser" \
+        REOVIM_SYNTAX_CACHE_DIR="$ROOT/target/syntax/sources" \
+        ./scripts/syntax-install.sh \
+            rust c markdown markdown_inline python lua toml json
     run_product_checks --workspace
     echo "==> editor role in tmux"
     ./apps/reovim/smoke.sh \

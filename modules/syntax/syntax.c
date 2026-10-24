@@ -1,0 +1,288 @@
+/* Hosted syntax payload. View computation is not implemented yet. */
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "reovim.h"
+#include "tree_sitter/api.h"
+#include "apis.h"
+
+enum { LANGUAGE_BYTES = 64 };
+
+struct language {
+    char name[LANGUAGE_BYTES + 1];
+    void *library;
+    struct language *next;
+};
+
+static struct language *languages;
+
+static char parser_dir[4096];
+
+static void put64(uint8_t *out, uint64_t value) {
+    size_t i;
+    for (i = 0; i < 8; ++i)
+        out[i] = (uint8_t)(value >> (8 * i));
+}
+
+static uint64_t lookup(const rv_calls *k, uint64_t parent, const char *name) {
+    uint8_t request[32] = {0};
+    rv_bytes reply;
+    rv_reply result;
+    uint64_t rd = 0;
+    size_t i, len = strlen(name);
+    /* Sequence 0, Request, Lookup; these internal names fit one length byte. */
+    request[8] = 1;
+    put64(request + 10, parent);
+    request[18] = (uint8_t)len;
+    memcpy(request + 22, name, len);
+    result = k->submit(k->ctx, (rv_bytes){request, 22 + len}, &reply);
+    if (result.status != RV_OK || reply.len != 19 ||
+        reply.ptr[8] != 2 || reply.ptr[9] != 0 || reply.ptr[10] != 1)
+        return 0;
+    for (i = 0; i < 8; ++i)
+        rd |= (uint64_t)reply.ptr[11 + i] << (8 * i);
+    return rd;
+}
+
+static void warning(const rv_calls *k, const char *name, const char *path) {
+    char text[8192];
+    uint8_t request[sizeof text + 30] = {0};
+    rv_bytes reply;
+    rv_reply opened;
+    uint64_t sys = lookup(k, 0, "sys");
+    uint64_t log = sys ? lookup(k, sys, "log") : 0;
+    size_t i, len;
+    if (!log)
+        return;
+    len = (size_t)snprintf(text, sizeof text,
+        "<4>syntax: no usable parser for %s at %s; "
+        "run scripts/syntax-install.sh %s", name, path, name);
+    if (len >= sizeof text)
+        return;
+    opened = k->open(k->ctx, log, RV_WRITE);
+    if (opened.status != RV_OK)
+        return;
+    request[8] = 1;
+    request[9] = 3;
+    put64(request + 10, opened.value);
+    for (i = 0; i < 4; ++i)
+        request[26 + i] = (uint8_t)(len >> (8 * i));
+    memcpy(request + 30, text, len);
+    k->submit(k->ctx, (rv_bytes){request, 30 + len}, &reply);
+    request[9] = 6;
+    k->submit(k->ctx, (rv_bytes){request, 18}, &reply);
+}
+
+static rv_reply directory(void) {
+    const char *configured = getenv("REOVIM_SYNTAX_PARSER_DIR");
+    const char *data = getenv("XDG_DATA_HOME");
+    const char *home = getenv("HOME");
+    int len;
+    if (configured && *configured)
+        len = snprintf(parser_dir, sizeof parser_dir, "%s", configured);
+    else if (data && *data)
+        len = snprintf(parser_dir, sizeof parser_dir,
+                       "%s/reovim/site/parser", data);
+    else if (home && *home)
+        len = snprintf(parser_dir, sizeof parser_dir,
+                       "%s/.local/share/reovim/site/parser", home);
+    else
+        return (rv_reply){RV_INVALID, 0};
+    return (rv_reply){len < 0 || (size_t)len >= sizeof parser_dir
+                     ? RV_NOSPACE : RV_OK, 0};
+}
+
+struct view {
+    rv_rd rd;
+    size_t handles;
+    struct view *next;
+};
+
+static struct view *views;
+static rv_rd home_rd;
+static uint8_t answer[8];
+
+static rv_reply start(void *ctx, const rv_calls *k, rv_rd home) {
+    const rv_bytes api = {syntax_decl, sizeof syntax_decl};
+    rv_reply rd;
+    (void)ctx;
+    rd = directory();
+    if (rd.status != RV_OK)
+        return rd;
+    home_rd = home;
+    rd = k->register_(k->ctx, 0, home, "open");
+    if (rd.status != RV_OK)
+        return rd;
+    return k->report(k->ctx, rd.value, RV_WRITE, &api, 1);
+}
+
+static void stop(void *ctx) {
+    (void)ctx;
+    while (views) {
+        struct view *next = views->next;
+        free(views);
+        views = next;
+    }
+    while (languages) {
+        struct language *next = languages->next;
+        dlclose(languages->library);
+        free(languages);
+        languages = next;
+    }
+}
+
+static rv_reply open_(void *ctx, const rv_calls *k, rv_rd rd,
+                      uint32_t rights) {
+    (void)ctx; (void)k; (void)rights;
+    return (rv_reply){RV_OK, rd};
+}
+
+static rv_reply load_language(const rv_calls *k, const char *name) {
+    struct language *loaded;
+    const TSLanguage *(*entry)(void);
+    const TSLanguage *data;
+    TSParser *parser;
+    char path[sizeof parser_dir + LANGUAGE_BYTES + 5], symbol[96];
+    void *library;
+    for (loaded = languages; loaded; loaded = loaded->next) {
+        if (strcmp(loaded->name, name) == 0)
+            return (rv_reply){RV_OK, 0};
+    }
+    snprintf(path, sizeof path, "%s/%s.so", parser_dir, name);
+    snprintf(symbol, sizeof symbol, "tree_sitter_%s", name);
+    library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!library) {
+        warning(k, name, path);
+        return (rv_reply){RV_INVALID, 0};
+    }
+    entry = (const TSLanguage *(*)(void))dlsym(library, symbol);
+    parser = ts_parser_new();
+    if (!parser) {
+        dlclose(library);
+        return (rv_reply){RV_NOSPACE, 0};
+    }
+    data = entry ? entry() : NULL;
+    if (!data || !ts_parser_set_language(parser, data)) {
+        ts_parser_delete(parser);
+        dlclose(library);
+        warning(k, name, path);
+        return (rv_reply){RV_INVALID, 0};
+    }
+    ts_parser_delete(parser);
+    loaded = malloc(sizeof *loaded);
+    if (!loaded) {
+        dlclose(library);
+        return (rv_reply){RV_NOSPACE, 0};
+    }
+    strcpy(loaded->name, name);
+    loaded->library = library;
+    loaded->next = languages;
+    languages = loaded;
+    return (rv_reply){RV_OK, 0};
+}
+
+static rv_reply language(const rv_calls *k, rv_bytes in) {
+    uint32_t len = 0;
+    char name[LANGUAGE_BYTES + 1];
+    size_t i;
+    if (in.len < 12)
+        return (rv_reply){RV_INVALID, 0};
+    for (i = 0; i < 4; ++i)
+        len |= (uint32_t)in.ptr[8 + i] << (8 * i);
+    if (len == 0 || len > LANGUAGE_BYTES || in.len - 12 != len)
+        return (rv_reply){RV_INVALID, 0};
+    if (in.ptr[12] < 'a' || in.ptr[12] > 'z')
+        return (rv_reply){RV_INVALID, 0};
+    for (i = 1; i < len; ++i) {
+        uint8_t c = in.ptr[12 + i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+            return (rv_reply){RV_INVALID, 0};
+    }
+    memcpy(name, in.ptr + 12, len);
+    name[len] = 0;
+    return load_language(k, name);
+}
+
+static rv_reply call(void *ctx, const rv_calls *k, uint64_t h, rv_hash api,
+                     uint16_t method, rv_bytes in, rv_bytes *out) {
+    const rv_bytes declaration = {view_decl, sizeof view_decl};
+    struct view *view;
+    rv_reply rd, reported;
+    size_t i;
+    (void)ctx; (void)h;
+    if (api != syntax_hash || method != 0)
+        return (rv_reply){RV_UNSUPPORTED, 0};
+    reported = language(k, in);
+    if (reported.status != RV_OK)
+        return reported;
+    view = calloc(1, sizeof *view);
+    if (!view)
+        return (rv_reply){RV_NOSPACE, 0};
+    rd = k->register_(k->ctx, 1, home_rd, NULL);
+    if (rd.status != RV_OK) {
+        free(view);
+        return rd;
+    }
+    reported = k->report(k->ctx, rd.value, RV_READ | RV_WRITE,
+                         &declaration, 1);
+    if (reported.status != RV_OK) {
+        k->unregister(k->ctx, rd.value);
+        free(view);
+        return reported;
+    }
+    view->rd = rd.value;
+    view->next = views;
+    views = view;
+    for (i = 0; i < sizeof answer; ++i)
+        answer[i] = (uint8_t)(rd.value >> (8 * i));
+    *out = (rv_bytes){answer, sizeof answer};
+    return (rv_reply){RV_OK, 0};
+}
+
+static rv_reply view_open(void *ctx, const rv_calls *k, rv_rd rd,
+                          uint32_t rights) {
+    struct view *view;
+    (void)ctx; (void)k; (void)rights;
+    for (view = views; view; view = view->next) {
+        if (view->rd == rd) {
+            if (view->handles == SIZE_MAX)
+                return (rv_reply){RV_NOSPACE, 0};
+            ++view->handles;
+            return (rv_reply){RV_OK, rd};
+        }
+    }
+    return (rv_reply){RV_GONE, 0};
+}
+
+static rv_reply view_close(void *ctx, const rv_calls *k, uint64_t h) {
+    struct view **link = &views;
+    (void)ctx;
+    while (*link) {
+        struct view *view = *link;
+        if (view->rd == h) {
+            if (--view->handles == 0) {
+                rv_reply reply = k->unregister(k->ctx, view->rd);
+                *link = view->next;
+                free(view);
+                return reply;
+            }
+            return (rv_reply){RV_OK, 0};
+        }
+        link = &view->next;
+    }
+    return (rv_reply){RV_GONE, 0};
+}
+
+static const rv_driver drivers[] = {
+    {NULL, NULL, open_, NULL, NULL, call, NULL, NULL},
+    {NULL, NULL, view_open, NULL, NULL, NULL, NULL, view_close},
+};
+
+static const rv_module module = {
+    RV_MAGIC, RV_ABI, "syntax", NULL, start, stop, drivers, 2
+};
+
+/* Load with the native ABI, for example `load target/syntax.rvm`. */
+const rv_module *rv_module_entry(void) { return &module; }

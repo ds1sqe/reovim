@@ -13,6 +13,9 @@ reovim-host = { path = "../../host/os" }
 reovim-kernel-interface = { path = "../interface" }
 
 [dev-dependencies]
+reovim-module-text = { path = "../../modules/text" }
+reovim-sdk = { path = "../../sdk/rust" }
+reovim-syntax-api = { path = "../../modules/syntax/api" }
 reovim-host = { path = "../../host/os", features = ["std"] }
 reovim-kernel-runtime = { path = "../runtime" }
 

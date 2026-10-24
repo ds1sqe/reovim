@@ -13,5 +13,7 @@ Modules the Kernel loads. Each Module holds one or more Drivers.
 - `sysutils`: the Module that provides the Drivers under `/bin` that
   face the Kernel itself: `log`, `dmesg`, `call`, `watch`, `date`,
   `uptime`, `capture`, and `keys`.
+- [syntax](syntax/README.md): a hosted C Module loading separately
+  installed tree-sitter parsers; view computation is still unsupported.
 - `text`: the text Driver: a Buffer over any rd, with edit history
   and a `publish.save` back to the source.
