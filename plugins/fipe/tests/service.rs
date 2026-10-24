@@ -628,3 +628,37 @@ fn located_output_has_a_bounded_number_of_entries() {
     assert!(result.fault.contains("unit output limit exceeded"));
     assert_eq!(result.values.len(), 4096, "declared located-value bound");
 }
+
+#[test]
+fn diagnostics_keep_submitted_spans_separate_from_imported_sources() {
+    let rig = Rig::new("fipe-diagnostic-spans");
+    rig.file("broken.fipe", b"pub value = missing_in_file\n");
+    let host = rig.scripted();
+    let ctx = host.own();
+    for text in ["missing_here", "bad: I64 = True"] {
+        let result = line(&ctx, "/self/term", text);
+        assert_eq!(result.tier, 2, "{result:?}");
+        let diagnostic = &result.spans[0];
+        let from = usize::try_from(diagnostic.from).unwrap();
+        let to = usize::try_from(diagnostic.to).unwrap();
+        let spelling = &text[from..to];
+        assert!(matches!(spelling, "missing_here" | "True"), "{result:?}");
+        assert_eq!(diagnostic.severity, 2);
+        assert!(result.diagnostics.contains(&diagnostic.text));
+    }
+    let rd = cell::resolve(&ctx, ROOT, "/self/fipe/exec").unwrap();
+    let h = ctx.open(rd, Rights::WRITE).unwrap();
+    let mut caller: &dyn Calls = &ctx;
+    let reply = exec::Call(&mut caller, h)
+        .line(exec::Line {
+            surface: "/self/term".into(),
+            label: "/module/fs/root/input.fipe".into(),
+            text: "use broken\nbroken.value".into(),
+        })
+        .unwrap();
+    let imported = read_line(&ctx, reply);
+    ops::close(&ctx, h).unwrap();
+    assert_eq!(imported.tier, 2, "{imported:?}");
+    assert!(imported.diagnostics.contains("missing_in_file"), "{imported:?}");
+    assert!(imported.spans.is_empty(), "{imported:?}");
+}

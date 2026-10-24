@@ -142,7 +142,7 @@ fn cells_share_a_real_draft_session_and_keep_latest_located_results() {
 }
 
 #[test]
-fn exec_version_two_resolves_and_runs_restart() {
+fn exec_version_three_resolves_and_runs_restart() {
     let rig = Rig::new("notebook-restart-contract");
     let host = rig.scripted();
     let own = host.own();
@@ -152,7 +152,7 @@ fn exec_version_two_resolves_and_runs_restart() {
     assert_eq!(hash, exec::hash());
     assert_eq!(method.name, "restart");
     let declaration = ops::decl(ctx, hash).unwrap();
-    assert_eq!(declaration.ver, 2);
+    assert_eq!(declaration.ver, 3);
     let h = ctx.open(rd, Rights::WRITE).unwrap();
     assert_eq!(exec::Call(&mut ctx, h).restart("/self/term".into()), Ok(()));
     ops::close(ctx, h).unwrap();
@@ -226,4 +226,34 @@ fn whole_empty_and_marker_only_drafts_run_and_busy_keeps_records() {
     ops::close(ctx, h).unwrap();
     ops::close(ctx, dh).unwrap();
     ops::close(ctx, list).unwrap();
+}
+
+#[test]
+fn an_unrun_draft_needs_no_notebook_source_representation() {
+    let rig = Rig::new("notebook-unrun-bytes");
+    rig.file("bytes", b"\xff\n");
+    let host = rig.utilities();
+    load(&host);
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let (_, list) = open(ctx, "/self/dev/buffers");
+    let file = cell::resolve(ctx, ROOT, "/module/fs/root/bytes").unwrap();
+    let draft = buffers::Call(&mut ctx, list).open(file).unwrap();
+    let name = ops::info(ctx, draft).unwrap().name.unwrap();
+    let node =
+        cell::resolve(ctx, ROOT, &format!("/self/notebook/{name}/looks"))
+            .unwrap();
+    let h = ctx.open(node, Rights::READ).unwrap();
+    let range = reovim_client_api::looks::Range { from: 0, to: 2 };
+    assert_eq!(
+        reovim_client_api::looks::Call(&mut ctx, h)
+            .lines(range.clone())
+            .unwrap(),
+        []
+    );
+    assert_eq!(
+        reovim_client_api::looks::Call(&mut ctx, h).runs(range).unwrap(),
+        []
+    );
+    ops::shut(ctx, &[list, h]);
 }

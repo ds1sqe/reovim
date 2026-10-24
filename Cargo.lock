@@ -418,6 +418,7 @@ dependencies = [
  "reovim-module-coreutils",
  "reovim-module-search",
  "reovim-plugin-fipe",
+ "reovim-plugin-notebook",
  "reovim-plugin-vim",
  "reovim-rig",
  "reovim-sdk",

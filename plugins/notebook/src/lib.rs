@@ -7,18 +7,20 @@
 
 extern crate alloc;
 
+mod output;
 mod source;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use reovim_client_api::{exec, notebook};
+use reovim_client_api::{exec, looks, notebook};
 use reovim_kernel_interface::{
-    Booted, Calls, Driver, DriverId, Error, Flags, Hash, Module, Rd, Reply,
-    Rights,
+    Booted, Calls, Driver, DriverId, Error, Flags, Hash, Kind, Module, Rd,
+    Reply, Rights,
 };
 use reovim_sdk::{cell, decode, encode, ops, walk::ROOT};
 
@@ -39,8 +41,16 @@ pub fn boot() -> Booted {
 struct Served {
     node: Rd,
     draft: Rd,
-    runs: BTreeMap<u64, notebook::Run>,
+    looks: Rd,
+    source: Option<Source>,
+    runs: BTreeMap<u64, Stored>,
     replies: Vec<Rd>,
+}
+
+struct Stored {
+    run: notebook::Run,
+    text: String,
+    stale: bool,
 }
 
 #[derive(Default)]
@@ -74,6 +84,9 @@ impl Driver for Loaded {
         input: &[u8],
     ) -> Reply<Vec<u8>> {
         self.reap(ctx);
+        if api == looks::hash() {
+            return looks::dispatch(self, ctx, Rd(h), method, input).into();
+        }
         if api != notebook::hash() {
             return Reply::err(Error::Unsupported);
         }
@@ -121,12 +134,15 @@ impl notebook::Api for Loaded {
             .ok_or(Error::Invalid)?
             .runs
             .values()
-            .map(|run| notebook::Ran {
-                cell: run.cell,
-                from: run.from,
-                to: run.to,
-                generation: run.generation,
-                tier: run.result.tier,
+            .map(|stored| {
+                let run = &stored.run;
+                notebook::Ran {
+                    cell: run.cell,
+                    from: run.from,
+                    to: run.to,
+                    generation: run.generation,
+                    tier: run.result.tier,
+                }
             })
             .collect();
         self.reply(ctx, rd, encode(&notebook::Cells { runs }))
@@ -137,7 +153,7 @@ impl notebook::Api for Loaded {
             let served = self.served.borrow();
             let held =
                 served.iter().find(|it| it.node == rd).ok_or(Error::Invalid)?;
-            encode(held.runs.get(&cell).ok_or(Error::Invalid)?)
+            encode(&held.runs.get(&cell).ok_or(Error::Invalid)?.run)
         };
         self.reply(ctx, rd, bytes)
     }
@@ -153,13 +169,12 @@ impl notebook::Api for Loaded {
             encode(&surface),
         )?;
         let mut served = self.served.borrow_mut();
-        served
-            .iter_mut()
-            .find(|it| it.node == rd)
-            .ok_or(Error::Invalid)?
-            .runs
-            .clear();
-        Ok(())
+        let held =
+            served.iter_mut().find(|it| it.node == rd).ok_or(Error::Invalid)?;
+        held.runs.clear();
+        held.source = None;
+        drop(served);
+        self.changed(ctx, rd)
     }
 }
 
@@ -173,9 +188,13 @@ impl Loaded {
             Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
             &[notebook::decl()],
         )?;
+        let looks = ctx.register(DriverId(0), node, Some("looks"))?;
+        ctx.report(looks, Flags::READ, &[looks::decl()])?;
         self.served.borrow_mut().push(Served {
             node,
             draft,
+            looks,
+            source: None,
             runs: BTreeMap::new(),
             replies: Vec::new(),
         });
@@ -238,14 +257,38 @@ impl Loaded {
             result,
         };
         let bytes = encode(&run);
-        self.served
-            .borrow_mut()
-            .iter_mut()
+        let mut served = self.served.borrow_mut();
+        let held =
+            served.iter_mut().find(|it| it.node == rd).ok_or(Error::Invalid)?;
+        held.runs.insert(
+            cell,
+            Stored {
+                run,
+                text: source.text[range.clone()].into(),
+                stale: false,
+            },
+        );
+        if held
+            .source
+            .as_ref()
+            .is_some_and(|cached| cached.generation != source.generation)
+        {
+            held.source = None;
+        }
+        drop(served);
+        self.changed(ctx, rd)?;
+        self.reply(ctx, rd, bytes)
+    }
+
+    fn changed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        let looks = self
+            .served
+            .borrow()
+            .iter()
             .find(|it| it.node == rd)
             .ok_or(Error::Invalid)?
-            .runs
-            .insert(cell, run);
-        self.reply(ctx, rd, bytes)
+            .looks;
+        ctx.changed(looks, Kind::Modify)
     }
 
     fn admit(&self, rd: Rd, cell: u64) -> Result<(), Error> {

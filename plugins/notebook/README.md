@@ -11,7 +11,7 @@ one Client draft, not the server Buffer or its file. A granted cli,
 notebook or REPL caller can use that same surface with `/self/fipe/exec`.
 Path knowledge grants no authority. Sessions use the existing Fipe Executor;
 there is no second interpreter. The [declaration versioning rule] requires
-exec version 2 for restart; Experimental version 1 callers must rebuild.
+exec version 3 for typed diagnostic spans; Experimental older callers rebuild.
 
 When a draft closes, its path stops resolving. Fipe reaps its session,
 queued work and exports on the next service call, checking the resolved rd
@@ -46,11 +46,31 @@ preserving environment and Buffer bytes. A running surface answers `Busy`.
 Notebook `restart()` also clears stored runs. The Buffer contains only
 source text; runs and output are Plugin state and never saved to its file.
 
-The [Client looks contract] declares display-only rows for notebook output
-and other Plugin annotations. This Plugin does not serve them yet, and the
-TUI does not draw them. Running remains synchronous: no stepped execution
-API is declared until Fipe supports resumable checking and whole-cell
-cancellation without accepting names.
+The [Client looks contract] is served at `/self/notebook/N/looks`.
+`lines` places located values, diagnostic text and runtime faults below the
+cell's last source line. Successful output is green, Err output and errors
+are red. Each logical output line is one row, clipped to 4096 UTF-8 bytes;
+controls other than tabs are replaced. At most 4096 rows are returned,
+with `[output clipped]` replacing the last row on overflow. The TUI clips
+rows to the window, scrolls them with source, and keeps its source cursor
+visible. Rows take no cursor position and never become saved source.
+
+Unrun drafts require no source read. For drafts with runs, the parsed cell
+ranges and each run's stale flag are cached by the public `Info.mtime`.
+`lines` and `runs` share that snapshot; an edit refreshes it once.
+Runs retain their source cell bytes. A changed current cell range or content
+makes its output dim; unrelated generation changes do not. Restoring the
+same range and bytes makes the output current again. Removed cell indices
+have no output anchor. `runs` maps exec diagnostic spans to Buffer bytes for
+current cells; stale diagnostics keep their text but no longer paint source.
+A runtime fault without coordinates marks the whole current cell. Run and
+restart emit Modify on the looks node so idle displays redraw.
+
+Until key bindings arrive, use `:use client.notebook`, then
+`:notebook.run_at (notebook.at /self/notebook/N) BYTE`, with the draft's
+name and source byte offset. Running remains synchronous: no stepped
+execution API is declared until Fipe supports resumable checking and
+whole-cell cancellation without accepting names.
 
 [Client looks contract]: ../../clients/core/api/src/lib.rs
 

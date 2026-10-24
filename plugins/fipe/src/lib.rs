@@ -544,6 +544,7 @@ fn drain_files(
 
 const fn empty_result() -> execution::LineResult {
     execution::LineResult {
+        spans: Vec::new(),
         values: Vec::new(),
         output: Vec::new(),
         diagnostics: String::new(),

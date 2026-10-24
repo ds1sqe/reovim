@@ -514,14 +514,13 @@ impl Tui {
             shape: view.shape,
             ..Frame::default()
         };
-        let mut at = start_of(text, boundary(text, at_of(view.top)));
-        let last = text.len() - usize::from(text.ends_with('\n'));
-        let mut bytes: Vec<(usize, usize)> = Vec::new();
-        while bytes.len() < height && at <= last {
-            let end = end_of(text, at);
-            frame.lines.push(shown(&text[at..end], width));
-            bytes.push((at, end));
-            at = end + 1;
+        let at = start_of(text, boundary(text, at_of(view.top)));
+        let mut bytes = source_rows(text, at, height);
+        let mut virtuals = self.lines(&bytes);
+        let first = visible_top(&bytes, &virtuals, cursor, height);
+        if first > 0 {
+            bytes = source_rows(text, bytes[first].0, height);
+            virtuals = self.lines(&bytes);
         }
         let mut served = self.tokens(&bytes);
         served.extend(self.looks(&bytes).into_iter().map(|span| {
@@ -531,9 +530,14 @@ impl Tui {
                 style: sgr::look(span.style),
             }
         }));
-        let cursor = (cursor, width);
-        for (row, &on) in bytes.iter().enumerate() {
-            self.on_row(&mut frame, view, cell(row), on, cursor, &served);
+        let mut next = 0;
+        while next < bytes.len() && frame.lines.len() < height {
+            let on = bytes[next];
+            next += 1;
+            let row = cell(frame.lines.len());
+            frame.lines.push(shown(&text[on.0..on.1], width));
+            self.on_row(&mut frame, view, row, on, (cursor, width), &served);
+            virtual_rows(&mut frame, anchored(&virtuals, on), width, height);
         }
         frame
     }
@@ -581,6 +585,58 @@ impl Tui {
         }
         found.sort_by_key(|look| look.priority);
         found
+    }
+
+    /// Complete virtual rows for the prospective source viewport.
+    fn lines(&self, bytes: &[(usize, usize)]) -> Vec<looks::Virtual> {
+        let Some(laid) = &self.laid else { return Vec::new() };
+        let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
+            return Vec::new();
+        };
+        let to = if last.1 + 1 == self.text().len() {
+            self.text().len()
+        } else {
+            last.1
+        };
+        let range = looks::Range { from: as64(first.0), to: as64(to) };
+        let own = self.ctx();
+        let mut ctx: &dyn Calls = &own;
+        let mut found = Vec::new();
+        for &(rd, h) in &laid.looks {
+            match looks::Call(&mut ctx, h).lines(range.clone()) {
+                Ok(lines) => self.valid_lines(rd, &range, lines, &mut found),
+                Err(Error::Unsupported) => (),
+                Err(error) => self.grumbled(rd, error),
+            }
+        }
+        found.sort_by_key(|line| (line.at, line.priority));
+        found
+    }
+
+    fn valid_lines(
+        &self,
+        rd: Rd,
+        range: &looks::Range,
+        lines: Vec<looks::Virtual>,
+        found: &mut Vec<looks::Virtual>,
+    ) {
+        let valid = |line: &looks::Virtual| {
+            let at = at_of(line.at);
+            (range.from..=range.to).contains(&line.at)
+                && self.text().is_char_boundary(at)
+                && !line.text.chars().any(|c| c.is_control() && c != '\t')
+        };
+        let invalid = lines.iter().any(|line| !valid(line));
+        found.extend(lines.into_iter().filter(valid).map(|mut line| {
+            line.at -= u64::from(
+                line.at == as64(self.text().len())
+                    && self.text().ends_with('\n'),
+            );
+            line
+        }));
+        if invalid {
+            self.grumbled(rd, Error::Invalid);
+        }
     }
 
     /// `runs` of one looks Driver, through the handle held on it.
@@ -657,6 +713,78 @@ impl Tui {
         let mark = if head == published { "" } else { "[+]" };
         format!("{}  {line}:{}  r{head}{mark}   {word}", self.name, column + 1)
     }
+}
+
+fn source_rows(
+    text: &str,
+    mut at: usize,
+    height: usize,
+) -> Vec<(usize, usize)> {
+    let last = text.len() - usize::from(text.ends_with('\n'));
+    let mut bytes = Vec::new();
+    while bytes.len() < height && at <= last {
+        let end = end_of(text, at);
+        bytes.push((at, end));
+        at = end + 1;
+    }
+    bytes
+}
+
+fn virtual_rows(
+    frame: &mut Frame,
+    lines: &[looks::Virtual],
+    width: usize,
+    height: usize,
+) {
+    for line in lines.iter().take(height - frame.lines.len()) {
+        virtual_row(frame, line, width);
+    }
+}
+
+fn anchored(
+    lines: &[looks::Virtual],
+    (at, end): (usize, usize),
+) -> &[looks::Virtual] {
+    let first = lines.partition_point(|line| at_of(line.at) < at);
+    let last = lines.partition_point(|line| at_of(line.at) <= end);
+    &lines[first..last]
+}
+
+/// Drop source rows until output above the cursor fits beside it.
+fn visible_top(
+    bytes: &[(usize, usize)],
+    lines: &[looks::Virtual],
+    cursor: usize,
+    height: usize,
+) -> usize {
+    let Some(on) =
+        bytes.iter().position(|&(at, end)| (at..=end).contains(&cursor))
+    else {
+        return 0;
+    };
+    let costs: Vec<usize> = bytes[..on]
+        .iter()
+        .map(|&span| 1 + anchored(lines, span).len())
+        .collect();
+    let mut row: usize = costs.iter().sum();
+    let mut first = 0;
+    while row >= height {
+        row -= costs[first];
+        first += 1;
+    }
+    first
+}
+
+fn virtual_row(frame: &mut Frame, line: &looks::Virtual, width: usize) {
+    let text = shown(&line.text, width);
+    let style = sgr::look(line.style);
+    let runs = if style == 0 || text.is_empty() {
+        Vec::new()
+    } else {
+        vec![display::Run { from: 0, to: as64(text.len()), style }]
+    };
+    frame.lines.push(text);
+    frame.runs.push(runs);
 }
 
 /// Theme metadata and unknown names never erase an overlapping capture.

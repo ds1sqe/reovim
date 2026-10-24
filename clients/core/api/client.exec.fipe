@@ -33,8 +33,14 @@
 ##! by resolved rd identity on the next service call.
 ##! `restart` drops session names, exports and queued work, preserving
 ##! environment and Buffer bytes; a running surface returns `Busy`.
-##! Version 2 replaces the Experimental version 1; callers rebuild.
-##! exec api, version 2.
+##! `spans` carries submitted-text diagnostic byte ranges, half-open,
+##! with severity 2 for errors. Imported-file diagnostics have no
+##! submitted-text span and remain in `diagnostics` only. Diagnostic
+##! text is clipped to 4096 UTF-8 bytes; rendered diagnostics remain
+##! unchanged. Queued-file diagnostics never borrow the caller's
+##! source coordinates. A runtime Fault may have no span.
+##! Version 3 replaces Experimental version 2; callers rebuild.
+##! exec api, version 3.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.exec>
 ## The Metadata type.
@@ -78,8 +84,21 @@ pub type Located {
     ## The output field.
     pub output: Vec<U8>,
 }
+## The Diagnostic type.
+pub type Diagnostic {
+    ## The from field.
+    pub from: U64,
+    ## The to field.
+    pub to: U64,
+    ## The severity field.
+    pub severity: U8,
+    ## The text field.
+    pub text: String,
+}
 ## The LineResult type.
 pub type LineResult {
+    ## The spans field.
+    pub spans: Vec<Diagnostic>,
     ## The values field.
     pub values: Vec<Located>,
     ## The output field.

@@ -143,10 +143,14 @@ impl Executor {
     ) -> Result<(Report, LineResult), Error> {
         let mut report = self.check(ctx, path, text, provided);
         let mut output = String::new();
+        let mut spans = Vec::new();
         for diagnostic in &report.diagnostics {
-            output.push_str(&diagnostic_line(ctx, path, text, diagnostic));
+            let message = diagnostic_line(ctx, path, text, diagnostic);
+            record_diagnostic(&mut spans, diagnostic, &message)?;
+            output.push_str(&message);
         }
         let mut line = LineResult {
+            spans,
             values: Vec::new(),
             output: Vec::new(),
             diagnostics: output,
@@ -634,6 +638,40 @@ pub fn read(ctx: &dyn Calls, path: &str) -> Result<String, Error> {
 fn file(ctx: &dyn Calls, path: &str, stem: &str) -> Option<String> {
     let (parent, _) = path.rsplit_once('/')?;
     read(ctx, &format!("{parent}/{stem}.fipe")).ok()
+}
+
+fn record_diagnostic(
+    spans: &mut Vec<reovim_client_api::exec::Diagnostic>,
+    diagnostic: &Diagnostic,
+    message: &str,
+) -> Result<(), Error> {
+    let Some(span) = diagnostic_span(diagnostic) else { return Ok(()) };
+    if spans.len() == 4096 {
+        return Err(Error::NoSpace);
+    }
+    let mut end = message.len().min(4096);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    spans.push(reovim_client_api::exec::Diagnostic {
+        from: span.start as u64,
+        to: span.end as u64,
+        severity: 2,
+        text: message[..end].into(),
+    });
+    Ok(())
+}
+
+const fn diagnostic_span(diagnostic: &Diagnostic) -> Option<fipe::token::Span> {
+    match diagnostic {
+        Diagnostic::Syntax(e) => Some(e.span),
+        Diagnostic::Resolve(e) => Some(e.span),
+        Diagnostic::Type(e) => Some(e.span),
+        Diagnostic::Compile { span, .. } => Some(*span),
+        Diagnostic::File { .. }
+        | Diagnostic::FileResolve { .. }
+        | Diagnostic::FileType { .. } => None,
+    }
 }
 
 fn diagnostic_line(

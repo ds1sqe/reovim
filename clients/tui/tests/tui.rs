@@ -852,6 +852,8 @@ fn a_none_view_does_not_hide_current_gone() {
 #[derive(Default)]
 struct Served {
     looks: Vec<looks::Look>,
+    lines: Vec<looks::Virtual>,
+    line_queries: Vec<(u64, u64)>,
     asked: Vec<(u64, u64)>,
     refuses: VecDeque<Error>,
 }
@@ -922,9 +924,11 @@ impl looks::Api for Looks {
         &self,
         _: &dyn Calls,
         _: Rd,
-        _: looks::Range,
+        range: looks::Range,
     ) -> Result<Vec<looks::Virtual>, Error> {
-        Err(Error::Unsupported)
+        let mut served = self.served.borrow_mut();
+        served.line_queries.push((range.from, range.to));
+        Ok(served.lines.clone())
     }
 
     fn runs(
@@ -1162,6 +1166,70 @@ fn a_script_overlay_draws_and_restores_the_buffer() {
     tui.tick().unwrap();
     assert_eq!(tui.over(), buffer);
     assert_eq!(frame(&mut tui), original);
+}
+
+fn virtual_line(at: u64, text: &str, style: u64) -> looks::Virtual {
+    looks::Virtual { at, priority: 0, text: text.into(), style }
+}
+
+#[test]
+fn virtual_rows_clip_and_keep_source_cursor_visible() {
+    let rig = Rig::new("virtual-cursor");
+    rig.file("note", b"one\ntwo\nthree\nfour\n");
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    let looks = looking(&host, stub.buffer());
+    looks.served.borrow_mut().lines = vec![
+        virtual_line(3, "answer\ttoo wide", sgr::GREEN),
+        virtual_line(3, "second", sgr::RED),
+    ];
+    looks
+        .served
+        .borrow_mut()
+        .lines
+        .extend((0..8).map(|_| virtual_line(3, "clipped", sgr::GREEN)));
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    let frame = tui.frame(6, 4).unwrap();
+    assert_eq!(frame.lines, ["one", "answer", "second"]);
+    assert_eq!(frame.cursor, (0, 0));
+    assert_eq!(frame.runs[1], [drawn(0, 6, sgr::GREEN)]);
+    press(&mut tui, &stub, Act::Show(view(4, ""))).unwrap();
+    let frame = tui.frame(6, 4).unwrap();
+    assert_eq!(frame.lines, ["two", "three", "four"]);
+    assert_eq!(frame.cursor, (0, 0));
+    assert_eq!(
+        ops::bytes(&host.own(), stub.buffer()).unwrap(),
+        b"one\ntwo\nthree\nfour\n"
+    );
+}
+
+#[test]
+fn virtual_rows_order_owners_validate_text_and_include_eof() {
+    let rig = Rig::new("virtual-validation");
+    rig.file("note", "한\n".as_bytes());
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    let first = looking(&host, stub.buffer());
+    let second =
+        loading(&host, "second-looks", stub.buffer(), vec![looks::decl()]);
+    let mut later = virtual_line(4, "later", sgr::RED);
+    later.priority = 9;
+    first.served.borrow_mut().lines = vec![
+        later,
+        virtual_line(4, "first", sgr::GREEN),
+        virtual_line(1, "bad boundary", sgr::RED),
+        virtual_line(4, "bad\x1b[31m", sgr::RED),
+        virtual_line(4, "bad\nline", sgr::RED),
+        virtual_line(99, "bad anchor", sgr::RED),
+    ];
+    second.served.borrow_mut().lines =
+        vec![virtual_line(4, "second", sgr::DIM)];
+    debugged(&host);
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    let frame = tui.frame(12, 6).unwrap();
+    assert_eq!(frame.lines, ["한", "first", "second", "later"]);
+    assert_eq!(first.served.borrow().line_queries, [(0, 4)]);
+    assert_eq!(grumbles(&host).len(), 1);
+    host.unload("looks-stub").unwrap();
+    assert_eq!(tui.frame(12, 6).unwrap().lines, ["한", "second"]);
 }
 
 #[test]

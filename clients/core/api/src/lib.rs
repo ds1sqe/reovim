@@ -153,8 +153,7 @@ declare! {
     /// Buffer text, editing operations or saved bytes.
     ///
     /// Version 2 replaces Experimental version 1; callers rebuild.
-    /// `lines` is declared only: existing providers return Unsupported
-    /// and the TUI does not yet draw it.
+    /// Providers without display-only rows may return Unsupported.
     ///
     /// ```ignore
     /// use client.looks
@@ -533,8 +532,14 @@ declare! {
     /// by resolved rd identity on the next service call.
     /// `restart` drops session names, exports and queued work, preserving
     /// environment and Buffer bytes; a running surface returns `Busy`.
-    /// Version 2 replaces the Experimental version 1; callers rebuild.
-    api exec ver 2 {
+    /// `spans` carries submitted-text diagnostic byte ranges, half-open,
+    /// with severity 2 for errors. Imported-file diagnostics have no
+    /// submitted-text span and remain in `diagnostics` only. Diagnostic
+    /// text is clipped to 4096 UTF-8 bytes; rendered diagnostics remain
+    /// unchanged. Queued-file diagnostics never borrow the caller's
+    /// source coordinates. A runtime Fault may have no span.
+    /// Version 3 replaces Experimental version 2; callers rebuild.
+    api exec ver 3 {
         0 load(input: File) -> Rd: WRITE;
         1 source(input: File) -> Rd: WRITE;
         2 line(input: Line) -> Rd: WRITE;
@@ -551,7 +556,11 @@ declare! {
         surface: utf8(256), label: utf8(4096), text: utf8(1_048_576)
     }
     record Located { line: u64, tier: u8, output: [u8; 1_048_576] }
+    record Diagnostic {
+        from: u64, to: u64, severity: u8, text: utf8(4096)
+    }
     record LineResult {
+        spans: [Diagnostic; 4096],
         values: [Located; 4096],
         output: [u8; 1_048_576],
         diagnostics: utf8(1_048_576),

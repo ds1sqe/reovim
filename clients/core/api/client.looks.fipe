@@ -42,8 +42,7 @@
 ##! Buffer text, editing operations or saved bytes.
 ##!
 ##! Version 2 replaces Experimental version 1; callers rebuild.
-##! `lines` is declared only: existing providers return Unsupported
-##! and the TUI does not yet draw it.
+##! Providers without display-only rows may return Unsupported.
 ##!
 ##! ```ignore
 ##! use client.looks
