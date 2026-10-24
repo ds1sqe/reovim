@@ -102,6 +102,15 @@ impl Driver for Loaded {
 }
 
 impl looks::Api for Loaded {
+    fn lines(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: looks::Range,
+    ) -> Result<Vec<looks::Virtual>, Error> {
+        Err(Error::Unsupported)
+    }
+
     /// The looks of the lines `args` meets. The draft is read whole: a
     /// draft is small, and a read of the range widened to whole lines
     /// is what a case that shows the whole too slow would ask for.

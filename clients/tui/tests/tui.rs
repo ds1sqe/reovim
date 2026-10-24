@@ -918,6 +918,15 @@ impl Driver for Looks {
 }
 
 impl looks::Api for Looks {
+    fn lines(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: looks::Range,
+    ) -> Result<Vec<looks::Virtual>, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn runs(
         &self,
         _: &dyn Calls,

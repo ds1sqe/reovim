@@ -124,12 +124,49 @@ declare! {
     /// never a colour, and `priority` orders the painting, the higher
     /// over the lower and the region's own spans over both. The Plugin
     /// is called and never ticked: it parses what the range holds when
-    /// it is asked.
-    api looks ver 1 {
+    /// it is asked. Queries must not advance background execution.
+    ///
+    /// `lines` answers complete display-only rows below source lines.
+    /// Each `Virtual.at` is a UTF-8 Buffer byte boundary: the row goes
+    /// below the source line containing it; a newline belongs to the
+    /// preceding line, and EOF is legal. Both query endpoints include
+    /// anchors (`from <= at <= to`), unlike the half-open `runs` spans.
+    /// Repeated anchors supply consecutive rows, in reply order.
+    /// `priority` orders groups at one anchor, lower first; equal
+    /// priorities across providers follow discovery order. `style`
+    /// is a semantic theme meaning, as in `Look`.
+    ///
+    /// Text contains no CR, LF or terminal controls except tabs,
+    /// expanded through the drawer's normal text path. Rows clip to
+    /// window width without wrapping and consume display height.
+    /// Invalid text/anchors are refused or omitted with a diagnostic.
+    /// Rows scroll with their source line and hide when it is outside
+    /// the viewport or folded away. A source cursor never enters them;
+    /// the drawer adjusts source top to keep its display row visible.
+    /// Tall output clips at the bottom; no independent output scrolling.
+    ///
+    /// The Plugin node owns rows, with no separate installation or ID.
+    /// Omission removes a row next frame; Plugin removal or draft close
+    /// removes all its rows. The Plugin recomputes anchors after edits
+    /// and owns stale styling, replacement and clearing. Changes must
+    /// emit Modify on the node to request redraw. Rows never enter
+    /// Buffer text, editing operations or saved bytes.
+    ///
+    /// Version 2 replaces Experimental version 1; callers rebuild.
+    /// `lines` is declared only: existing providers return Unsupported
+    /// and the TUI does not yet draw it.
+    ///
+    /// ```ignore
+    /// use client.looks
+    /// looks.lines (looks.at /self/notebook/0/looks) 0 100
+    /// ```
+    api looks ver 2 {
         0 runs(args: Range) -> [Look; 4096]: READ;
+        1 lines(args: Range) -> [Virtual; 4096]: READ;
     }
     record Range { from: u64, to: u64 }
     record Look { from: u64, to: u64, style: u64, priority: u64 }
+    record Virtual { at: u64, priority: u64, text: utf8(4096), style: u64 }
 }
 
 declare! {

@@ -46,6 +46,14 @@ preserving environment and Buffer bytes. A running surface answers `Busy`.
 Notebook `restart()` also clears stored runs. The Buffer contains only
 source text; runs and output are Plugin state and never saved to its file.
 
+The [Client looks contract] declares display-only rows for notebook output
+and other Plugin annotations. This Plugin does not serve them yet, and the
+TUI does not draw them. Running remains synchronous: no stepped execution
+API is declared until Fipe supports resumable checking and whole-cell
+cancellation without accepting names.
+
+[Client looks contract]: ../../clients/core/api/src/lib.rs
+
 [declaration versioning rule]: ../../Documentation/Design/00-core.md#declaration
 
 ## Limits

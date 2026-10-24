@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use reovim_client::dev::{self, Clip, Table, Want};
 use reovim_client::{Host, ROOT};
-use reovim_client_api::display;
+use reovim_client_api::{display, looks};
 use reovim_client_tui::Tui;
 use reovim_kernel_interface::Error;
 use reovim_plugin_vim_host::Editor;
@@ -223,4 +223,22 @@ fn a_save_writes_the_bytes_unchanged() {
     s.lines();
     s.go(":w<CR>");
     assert_eq!(s.rig.disk("README.md"), text.as_bytes(), "a look edits none");
+}
+
+#[test]
+fn virtual_lines_are_declared_but_not_implemented() {
+    let mut s = over("md-virtual-contract", "# Heading");
+    s.lines();
+    let ctx = s.host.own();
+    let node = cell::resolve(&ctx, ROOT, "/self/markdown/0/looks").unwrap();
+    assert_eq!(
+        ops::call(
+            &ctx,
+            node,
+            looks::hash(),
+            &looks::decl().methods[1],
+            reovim_sdk::encode(&looks::Range { from: 0, to: 9 }),
+        ),
+        Err(Error::Unsupported),
+    );
 }
