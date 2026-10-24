@@ -10,17 +10,19 @@ struct view {
     uint8_t *text, *baseline;
     uint32_t len, baseline_len;
     uint64_t generation;
-    int stale;
+    int stale, dirty, fresh, gone;
     TSTree *tree;
     uint8_t *answer;
     struct view *next;
 };
 
 rv_reply view_new(const rv_calls *, rv_rd, const TSLanguage *,
-                  struct view **);
+                  struct view *, struct view **);
 void view_free(struct view *);
+void view_reset_cursor(void);
 rv_reply source_close(const rv_calls *, rv_handle);
-rv_reply view_apply(struct view *, const rv_calls *, uint16_t,
+rv_reply view_watch(struct view *, const rv_calls *);
+rv_reply view_apply(struct view *, struct view *, const rv_calls *, uint16_t,
                     rv_bytes, rv_bytes *);
 
 #endif

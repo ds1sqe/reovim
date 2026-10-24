@@ -1,11 +1,14 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use reovim_kernel_interface::{Calls, Driver, DriverId, Flags, Module};
+use reovim_kernel_interface::{Calls, Driver, DriverId, Flags, Kind, Module};
 use reovim_module_text::{history, text};
 
 use super::{Error, Handle, Op, Out, Rd, Reply, Rig, Rights};
 use super::{decode, encode, syntax, view};
+
+#[path = "incremental.rs"]
+mod incremental;
 
 fn opened(rig: &Rig, endpoint: Rd, source: Rd) -> Result<Rd, Error> {
     let h = rig.open(endpoint, Rights::WRITE);
@@ -70,6 +73,7 @@ pub fn journeys(rig: &Rig, endpoint: Rd, source: Rd) {
     refresh_precedes_edits_and_errors_preserve_text(rig, endpoint, source);
     node_ancestry_unicode_eof_errors_and_depth(rig, endpoint, source);
     source_lifecycle_and_failed_snapshots(rig, endpoint);
+    incremental::journeys(rig, endpoint, source);
 }
 
 fn overlays_acknowledge_and_divergence_is_sticky(
@@ -246,6 +250,10 @@ struct Source {
     error: Cell<Option<Error>>,
     fail_at: Cell<Option<u64>>,
     opens: Cell<u64>,
+    reads: Cell<u64>,
+    watches: Cell<u64>,
+    changing: Cell<u64>,
+    change_at: Cell<u64>,
 }
 
 impl Module for Source {
@@ -268,11 +276,17 @@ impl Driver for Source {
 
     fn read(
         &self,
-        _: &dyn Calls,
+        ctx: &dyn Calls,
         _: u64,
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        self.reads.set(self.reads.get() + 1);
+        if self.changing.get() > 0 && at >= self.change_at.get() {
+            self.changing.set(self.changing.get() - 1);
+            self.bytes.borrow_mut()[0] ^= 1;
+            ctx.changed(self.rd.get().unwrap(), Kind::Modify).unwrap();
+        }
         if let Some(error) = self.error.get() {
             return Reply::err(error);
         }
@@ -283,6 +297,15 @@ impl Driver for Source {
         let at = usize::try_from(at).unwrap().min(bytes.len());
         let end = (at + len).min(bytes.len());
         Reply::ok(bytes[at..end].to_vec())
+    }
+
+    fn watch(&self, _: &dyn Calls, _: Rd, on: bool) -> Reply<()> {
+        if on {
+            self.watches.set(self.watches.get() + 1);
+        } else {
+            self.watches.set(self.watches.get() - 1);
+        }
+        Reply::ok(())
     }
 
     fn close(&self, _: &dyn Calls, _: u64) -> Reply<()> {
@@ -327,18 +350,23 @@ fn source_lifecycle_and_failed_snapshots(rig: &Rig, endpoint: Rd) {
     assert_eq!(source.opens.get(), 1);
     let before = nodes(rig, h, 3).unwrap();
     source.error.set(Some(Error::Denied));
+    rig.kernel.calls(id).changed(rd, Kind::Modify).unwrap();
     assert_eq!(nodes(rig, h, 3), Err(Error::Denied));
     source.error.set(None);
     source.bytes.replace(vec![0xff]);
+    rig.kernel.calls(id).changed(rd, Kind::Modify).unwrap();
     assert_eq!(nodes(rig, h, 3), Err(Error::Invalid));
     source.error.set(Some(Error::Cancelled));
+    rig.kernel.calls(id).changed(rd, Kind::Modify).unwrap();
     assert_eq!(edit(rig, h, 1, 0, 0, ""), Err(Error::Cancelled));
     source.error.set(None);
     source.bytes.replace(vec![b' '; 65537]);
     source.fail_at.set(Some(65536));
+    rig.kernel.calls(id).changed(rd, Kind::Modify).unwrap();
     assert_eq!(nodes(rig, h, 3), Err(Error::Cancelled));
     source.fail_at.set(None);
     source.bytes.replace(b"fn f() {}".to_vec());
+    rig.kernel.calls(id).changed(rd, Kind::Modify).unwrap();
     assert_eq!(nodes(rig, h, 3).unwrap(), before);
     rig.kernel.calls(id).unregister(rd).unwrap();
     assert_eq!(nodes(rig, h, 3), Err(Error::Gone));
@@ -351,5 +379,6 @@ fn source_lifecycle_and_failed_snapshots(rig: &Rig, endpoint: Rd) {
     );
     rig.close(h);
     assert_eq!(source.opens.get(), 0);
+    assert_eq!(source.watches.get(), 0);
     rig.kernel.unload("source").unwrap();
 }

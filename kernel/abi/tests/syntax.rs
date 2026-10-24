@@ -238,6 +238,13 @@ fn missing_parser(rig: &Rig, endpoint: Rd, source: Rd) {
 }
 
 fn child(path: &Path, missing: bool) {
+    // Keep C static storage resident across module reloads and Kernels.
+    let _resident = native::load(path.to_str().unwrap()).unwrap();
+    child_kernel(path, missing);
+    child_kernel(path, missing);
+}
+
+fn child_kernel(path: &Path, missing: bool) {
     let kernel = Kernel::new(|| 1, Heap::default, Limits::default());
     let caller = kernel.caller_new();
     let rig = Rig { kernel, caller, seq: Cell::new(0) };

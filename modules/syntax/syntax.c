@@ -105,6 +105,7 @@ static rv_reply start(void *ctx, const rv_calls *k, rv_rd home) {
     const rv_bytes api = {syntax_decl, sizeof syntax_decl};
     rv_reply rd;
     (void)ctx;
+    view_reset_cursor();
     rd = directory();
     if (rd.status != RV_OK)
         return rd;
@@ -117,6 +118,7 @@ static rv_reply start(void *ctx, const rv_calls *k, rv_rd home) {
 
 static void stop(void *ctx) {
     (void)ctx;
+    view_reset_cursor();
     while (views) {
         struct view *next = views->next;
         view_free(views);
@@ -224,7 +226,7 @@ static rv_reply call(void *ctx, const rv_calls *k, uint64_t h, rv_hash api,
         return reported;
     for (i = 0; i < 8; ++i)
         source |= (uint64_t)in.ptr[i] << (8 * i);
-    reported = view_new(k, source, data, &view);
+    reported = view_new(k, source, data, views, &view);
     if (reported.status != RV_OK)
         return reported;
     rd = k->register_(k->ctx, 1, home_rd, NULL);
@@ -261,6 +263,12 @@ static rv_reply view_open(void *ctx, const rv_calls *k, rv_rd rd,
                 if (opened.status != RV_OK)
                     return opened;
                 view->source = opened.value;
+                opened = view_watch(view, k);
+                if (opened.status != RV_OK) {
+                    source_close(k, view->source);
+                    view->source = 0;
+                    return opened;
+                }
             }
             ++view->handles;
             return (rv_reply){RV_OK, rd};
@@ -298,7 +306,7 @@ static rv_reply view_call(void *ctx, const rv_calls *k, uint64_t h,
         return (rv_reply){RV_UNSUPPORTED, 0};
     for (view = views; view; view = view->next) {
         if (view->rd == h)
-            return view_apply(view, k, method, in, out);
+            return view_apply(view, views, k, method, in, out);
     }
     return (rv_reply){RV_GONE, 0};
 }

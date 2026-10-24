@@ -69,11 +69,15 @@ on unload. Source failures propagate, including Gone after source retirement.
 `node(at)` returns parser kinds and byte ranges, innermost first, including
 anonymous, ERROR and MISSING nodes under the [view contract](api/src/lib.rs).
 `edit` applies a generation-checked UTF-8 overlay without writing the source
-or creating History. Every query/edit refreshes the source: unchanged baseline
+or creating History. Every query/edit polls source changes: unchanged baseline
 bytes preserve an overlay, source bytes matching the visible text acknowledge
 it, and divergence makes the view sticky `Stale`. Without an overlay, changed
-source bytes replace the snapshot. Refresh currently reads whole bytes and
-parses afresh. `tokens` and ordinary reads/writes remain `Unsupported`.
+source bytes replace the snapshot. Clean queries do no source Read. Dirty
+views read a snapshot and derive one UTF-8 replacement for incremental parsing;
+overlay edits use their known replacement. Overflow re-snapshots open views and
+parses fresh. If source events arrive during a snapshot, the view makes at most
+three attempts, then returns `Busy` while retaining the previous state. Watches
+close with handles. `tokens` and ordinary reads/writes remain `Unsupported`.
 
 Regenerate the private C declarations after changing the Rust contract:
 

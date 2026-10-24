@@ -1,4 +1,4 @@
-/* Private view state, source snapshots and fresh tree computation. */
+/* Private view state, watched snapshots and incremental trees. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -56,6 +56,65 @@ rv_reply source_close(const rv_calls *k, rv_handle h) {
     request[9] = 6;
     put64(request + 10, h);
     return submit(k, request, sizeof request, 0, &out);
+}
+
+static uint64_t cursor;
+
+void view_reset_cursor(void) { cursor = 0; }
+
+rv_reply view_watch(struct view *v, const rv_calls *k) {
+    uint8_t request[19] = {0};
+    rv_bytes out;
+    request[8] = 1;
+    request[9] = 5;
+    put64(request + 10, v->source);
+    request[18] = 1;
+    v->dirty = 1;
+    return submit(k, request, sizeof request, 0, &out);
+}
+
+static rv_reply poll(const rv_calls *k, struct view *views) {
+    uint8_t request[18] = {0};
+    rv_bytes out;
+    uint32_t count, i;
+    size_t at = 4;
+    rv_reply result;
+    request[8] = 1;
+    request[9] = 9;
+    put64(request + 10, cursor);
+    result = submit(k, request, sizeof request, 7, &out);
+    if (result.status != RV_OK)
+        return result;
+    if (out.len < 16)
+        return (rv_reply){RV_INVALID, 0};
+    count = get32(out.ptr);
+    for (i = 0; i < count; ++i) {
+        uint64_t rd;
+        uint8_t kind, child;
+        struct view *v;
+        if (out.len - at < 18)
+            return (rv_reply){RV_INVALID, 0};
+        rd = get64(out.ptr + at + 8);
+        kind = out.ptr[at + 16];
+        child = out.ptr[at + 17];
+        if (kind > 6 || child > 1 || out.len - at < 18 + 8u * child)
+            return (rv_reply){RV_INVALID, 0};
+        at += 18 + 8u * child;
+        for (v = views; v; v = v->next) {
+            if (!v->source || (kind != 6 && v->source_rd != rd))
+                continue;
+            v->dirty = 1;
+            if (kind == 6)
+                v->fresh = 1;
+            if (kind == 5)
+                v->gone = 1;
+        }
+    }
+    if (out.len - at != 12 || get32(out.ptr + at + 8) != 0)
+        return (rv_reply){RV_INVALID, 0};
+    /* Since reports ring gaps as Overflow; filtered gaps are normal. */
+    cursor = get64(out.ptr + at);
+    return (rv_reply){RV_OK, 0};
 }
 
 static int utf8(const uint8_t *s, size_t len) {
@@ -143,12 +202,42 @@ static rv_reply snapshot(const rv_calls *k, rv_handle h, uint8_t **text,
     return (rv_reply){RV_OK, 0};
 }
 
+static rv_reply consistent(struct view *v, const rv_calls *k,
+                           struct view *views, uint8_t **text, uint32_t *len) {
+    unsigned attempt;
+    rv_reply result = poll(k, views);
+    if (result.status != RV_OK)
+        return result;
+    for (attempt = 0; attempt < 3; ++attempt) {
+        rv_reply observed;
+        if (v->gone)
+            return (rv_reply){RV_GONE, 0};
+        v->dirty = 0;
+        *text = NULL;
+        result = snapshot(k, v->source, text, len);
+        observed = poll(k, views);
+        if (observed.status != RV_OK || v->dirty || v->gone) {
+            free(*text);
+            *text = NULL;
+            v->dirty = 1;
+            if (observed.status != RV_OK)
+                return observed;
+            continue;
+        }
+        if (result.status != RV_OK)
+            v->dirty = 1;
+        return result;
+    }
+    return (rv_reply){v->gone ? RV_GONE : RV_BUSY, 0};
+}
+
 static int equal(const uint8_t *a, uint32_t alen,
                  const uint8_t *b, uint32_t blen) {
     return alen == blen && (!alen || memcmp(a, b, alen) == 0);
 }
 
-static TSTree *parse(struct view *v, const uint8_t *text, uint32_t len) {
+static TSTree *parse(struct view *v, const uint8_t *text, uint32_t len,
+                     const TSTree *old) {
     TSParser *parser = ts_parser_new();
     TSTree *tree;
     if (!parser)
@@ -157,7 +246,7 @@ static TSTree *parse(struct view *v, const uint8_t *text, uint32_t len) {
         ts_parser_delete(parser);
         return NULL;
     }
-    tree = ts_parser_parse_string(parser, NULL,
+    tree = ts_parser_parse_string(parser, old,
                                  text ? (const char *)text : "", len);
     ts_parser_delete(parser);
     return tree;
@@ -172,26 +261,31 @@ void view_free(struct view *v) {
 }
 
 rv_reply view_new(const rv_calls *k, rv_rd source, const TSLanguage *language,
-                  struct view **out) {
+                  struct view *views, struct view **out) {
     struct view *v = calloc(1, sizeof *v);
     rv_reply result;
     if (!v)
         return (rv_reply){RV_NOSPACE, 0};
     v->language = language;
     v->source_rd = source;
+    v->next = views;
     result = k->open(k->ctx, source, RV_READ);
     if (result.status != RV_OK) {
         view_free(v);
         return result;
     }
     v->source = result.value;
-    result = snapshot(k, v->source, &v->text, &v->len);
+    result = view_watch(v, k);
+    if (result.status == RV_OK)
+        result = consistent(v, k, v, &v->text, &v->len);
     if (result.status == RV_OK) {
-        v->tree = parse(v, v->text, v->len);
+        v->tree = parse(v, v->text, v->len, NULL);
         if (!v->tree)
             result.status = RV_NOSPACE;
     }
     source_close(k, v->source);
+    v->source = 0;
+    v->fresh = 0;
     if (result.status != RV_OK) {
         view_free(v);
         return result;
@@ -201,11 +295,42 @@ rv_reply view_new(const rv_calls *k, rv_rd source, const TSLanguage *language,
     return result;
 }
 
-static rv_reply install(struct view *v, uint8_t *text, uint32_t len) {
+static TSPoint point(const uint8_t *text, uint32_t at) {
+    TSPoint p = {0, 0};
+    uint32_t i;
+    for (i = 0; i < at; ++i) {
+        if (text[i] == '\n') {
+            ++p.row;
+            p.column = 0;
+        } else {
+            ++p.column;
+        }
+    }
+    return p;
+}
+
+static TSTree *replacement(struct view *v, const uint8_t *text, uint32_t len,
+                           uint32_t at, uint32_t old_end, uint32_t new_end) {
+    TSTree *old = NULL, *tree;
+    if (!v->fresh) {
+        TSInputEdit edit = {at, old_end, new_end, point(v->text, at),
+                           point(v->text, old_end), point(text, new_end)};
+        old = ts_tree_copy(v->tree);
+        if (!old)
+            return NULL;
+        ts_tree_edit(old, &edit);
+    }
+    tree = parse(v, text, len, old);
+    ts_tree_delete(old);
+    return tree;
+}
+
+static rv_reply install(struct view *v, uint8_t *text, uint32_t len,
+                        uint32_t at, uint32_t old_end, uint32_t new_end) {
     TSTree *tree;
     if (v->generation == UINT64_MAX)
         return (rv_reply){RV_NOSPACE, 0};
-    tree = parse(v, text, len);
+    tree = replacement(v, text, len, at, old_end, new_end);
     if (!tree)
         return (rv_reply){RV_NOSPACE, 0};
     ts_tree_delete(v->tree);
@@ -213,20 +338,51 @@ static rv_reply install(struct view *v, uint8_t *text, uint32_t len) {
     v->tree = tree;
     v->text = text;
     v->len = len;
+    v->fresh = 0;
     ++v->generation;
     return (rv_reply){RV_OK, 0};
 }
 
-static rv_reply refresh(struct view *v, const rv_calls *k) {
-    uint8_t *text;
+static rv_reply adopt(struct view *v, uint8_t *text, uint32_t len) {
+    uint32_t prefix = 0, suffix = 0;
+    while (prefix < len && prefix < v->len && text[prefix] == v->text[prefix])
+        ++prefix;
+    while (prefix && prefix < len && (text[prefix] & 0xc0) == 0x80)
+        --prefix;
+    while (suffix < len - prefix && suffix < v->len - prefix &&
+           text[len - suffix - 1] == v->text[v->len - suffix - 1])
+        ++suffix;
+    while (suffix && (text[len - suffix] & 0xc0) == 0x80)
+        --suffix;
+    return install(v, text, len, prefix, v->len - suffix, len - suffix);
+}
+
+static rv_reply refresh(struct view *v, struct view *views, const rv_calls *k) {
+    uint8_t *text = NULL;
     uint32_t len;
-    /* Whole snapshots and fresh parses precede incremental Watch/Since. */
-    rv_reply result = snapshot(k, v->source, &text, &len);
+    rv_reply result = poll(k, views);
     if (result.status != RV_OK)
         return result;
-    if (v->stale) {
-        free(text);
+    if (v->gone)
+        return (rv_reply){RV_GONE, 0};
+    if (v->stale)
         return (rv_reply){RV_STALE, 0};
+    if (!v->dirty)
+        return (rv_reply){RV_OK, 0};
+    result = consistent(v, k, views, &text, &len);
+    if (result.status != RV_OK)
+        return result;
+    if (v->fresh && (equal(text, len, v->text, v->len) ||
+        (v->baseline && equal(text, len, v->baseline, v->baseline_len)))) {
+        TSTree *tree = parse(v, v->text, v->len, NULL);
+        if (!tree) {
+            free(text);
+            v->dirty = 1;
+            return (rv_reply){RV_NOSPACE, 0};
+        }
+        ts_tree_delete(v->tree);
+        v->tree = tree;
+        v->fresh = 0;
     }
     if (equal(text, len, v->text, v->len)) {
         free(v->baseline);
@@ -236,11 +392,13 @@ static rv_reply refresh(struct view *v, const rv_calls *k) {
         v->stale = 1;
         result.status = RV_STALE;
     } else if (!v->baseline) {
-        result = install(v, text, len);
+        result = adopt(v, text, len);
         if (result.status == RV_OK)
             return result;
     }
     free(text);
+    if (result.status != RV_OK)
+        v->dirty = 1;
     return result;
 }
 
@@ -286,7 +444,8 @@ static rv_reply edit(struct view *v, rv_bytes in, rv_bytes *out) {
     if (v->len - at - len)
         memcpy(text + at + count, v->text + at + len,
                (size_t)(v->len - at - len));
-    result = install(v, text, (uint32_t)next_len);
+    result = install(v, text, (uint32_t)next_len, (uint32_t)at,
+                     (uint32_t)(at + len), (uint32_t)at + count);
     if (result.status != RV_OK) {
         free(baseline);
         free(text);
@@ -372,9 +531,10 @@ found:
     return (rv_reply){RV_OK, 0};
 }
 
-rv_reply view_apply(struct view *v, const rv_calls *k, uint16_t method,
+rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
+                    uint16_t method,
                     rv_bytes in, rv_bytes *out) {
-    rv_reply result = refresh(v, k);
+    rv_reply result = refresh(v, views, k);
     if (result.status != RV_OK)
         return result;
     if (method == 0)
