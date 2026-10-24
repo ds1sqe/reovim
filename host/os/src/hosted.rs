@@ -11,8 +11,8 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Once;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Once, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
@@ -142,6 +142,16 @@ pub fn remove(path: &str) -> Result<(), Error> {
 
 pub fn now() -> u64 {
     nanos(SystemTime::now())
+}
+
+pub fn monotonic() -> u64 {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    let origin = *ORIGIN.get_or_init(Instant::now);
+    monotonic_at(origin, Instant::now())
+}
+
+fn monotonic_at(origin: Instant, at: Instant) -> u64 {
+    u64::try_from(at.duration_since(origin).as_nanos()).unwrap_or(u64::MAX)
 }
 
 pub struct Listener(UnixListener);
@@ -643,6 +653,23 @@ mod tests {
             crossterm::event::KeyEventKind::Release,
         );
         assert_eq!(decode(release), None);
+    }
+
+    #[test]
+    fn monotonic_ticks_advance_across_a_backwards_wall_clock_change() {
+        let instant = std::time::Instant::now();
+        let sample =
+            |wall, at| (super::nanos(wall), super::monotonic_at(instant, at));
+        let before = sample(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(100),
+            instant,
+        );
+        let after = sample(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(10),
+            instant + std::time::Duration::from_secs(3),
+        );
+        assert!(after.0 < before.0, "simulated wall time moved backwards");
+        assert_eq!(after.1 - before.1, 3_000_000_000);
     }
 
     #[test]

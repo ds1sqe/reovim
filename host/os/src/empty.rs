@@ -46,6 +46,10 @@ pub const fn now() -> u64 {
     0
 }
 
+pub const fn monotonic() -> u64 {
+    0
+}
+
 /// No allocator to count: the three stand at 0.
 pub const fn heap() -> Heap {
     Heap { live: 0, peak: 0, allocs: 0 }

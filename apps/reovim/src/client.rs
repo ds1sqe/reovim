@@ -25,7 +25,7 @@ const MINE: [&str; 3] = ["coreutils", "search", "sysutils"];
 /// Plugins that serve no region of their own, and `/self/bin`'s `load`
 /// and `unload` over the `.rvm` files of this machine.
 pub fn over(client: Client) -> Result<Rc<Host>, Fail> {
-    let host = Rc::new(Host::over(client, clock::now));
+    let host = Rc::new(Host::over(client, clock::monotonic));
     bin::boot(&host, Rvm::new(Box::new(reovim_kernel_abi::load)))?;
     for (name, boot) in MODULES.iter().filter(|(name, _)| MINE.contains(name)) {
         // The root is the server's disk, which these two never read:

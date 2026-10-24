@@ -178,6 +178,18 @@ pub mod clock {
     pub fn now() -> u64 {
         backend::now()
     }
+
+    /// Monotonic nanoseconds since a process-local origin, independent
+    /// of wall-clock changes. The empty backend answers 0.
+    ///
+    /// ```
+    /// let before = reovim_host::clock::monotonic();
+    /// assert!(reovim_host::clock::monotonic() >= before);
+    /// ```
+    #[must_use]
+    pub fn monotonic() -> u64 {
+        backend::monotonic()
+    }
 }
 
 /// Links that carry whole messages between two ends.
