@@ -119,6 +119,23 @@ impl Rig {
         Self { dir, kernel: Rc::new(kernel), clipboard, sent, hosts }
     }
 
+    /// Load a server-side test fixture under `/module/<name>`.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("server-fixture");
+    /// rig.load("search", reovim_module_search::boot("")).unwrap();
+    /// ```
+    ///
+    /// # Errors
+    /// The Kernel's module installation error.
+    pub fn load(
+        &self,
+        name: &str,
+        booted: Booted,
+    ) -> Result<(), reovim_kernel_interface::Error> {
+        self.kernel.load(name, booted.module, booted.drivers).map(|_| ())
+    }
+
     /// What the clipboard holds.
     #[must_use]
     pub fn clipboard(&self) -> Vec<u8> {

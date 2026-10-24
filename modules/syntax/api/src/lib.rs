@@ -1,0 +1,142 @@
+#![no_std]
+#![forbid(unsafe_code)]
+//! Syntax views compute over a server Buffer plus one Client's draft.
+//!
+//! ```
+//! use reovim_syntax_api::{syntax, view};
+//! assert_eq!(syntax::decl().api, "syntax");
+//! assert_eq!(view::decl().methods[0].name, "tokens");
+//! ```
+
+extern crate alloc;
+
+use reovim_sdk::declare;
+
+/// Maximum source bytes; positions must fit the parser's `u32` offsets.
+///
+/// ```
+/// assert_eq!(reovim_syntax_api::SOURCE_BYTES, u64::from(u32::MAX));
+/// ```
+pub const SOURCE_BYTES: u64 = u32::MAX as u64;
+
+/// Maximum language-name bytes, for example `rust`.
+///
+/// ```
+/// assert!("rust".len() <= reovim_syntax_api::LANGUAGE_BYTES as usize);
+/// ```
+pub const LANGUAGE_BYTES: u32 = 64;
+
+/// Maximum replacement bytes per edit; larger changes need several edits.
+///
+/// ```
+/// assert!("hello".len() <= reovim_syntax_api::EDIT_BYTES as usize);
+/// ```
+pub const EDIT_BYTES: u32 = 65_536;
+
+/// Maximum capture or node kind bytes, without a leading `@`.
+///
+/// ```
+/// assert!("keyword".len() <= reovim_syntax_api::KIND_BYTES as usize);
+/// ```
+pub const KIND_BYTES: u32 = 128;
+
+/// Maximum captures in one answer; overflow fails instead of truncating.
+///
+/// ```
+/// assert_eq!(reovim_syntax_api::CAPTURES, 4096);
+/// ```
+pub const CAPTURES: u32 = 4096;
+
+/// Maximum enclosing nodes in one answer; overflow fails atomically.
+///
+/// ```
+/// assert_eq!(reovim_syntax_api::NODE_DEPTH, 256);
+/// ```
+pub const NODE_DEPTH: u32 = 256;
+
+declare! {
+    use crate::LANGUAGE_BYTES;
+
+    /// `/module/syntax/open`: open a derived view over a server text
+    /// Buffer, never its filesystem source or a Client's mirrored draft.
+    /// `language` is an exact supported name; unknown names are `Invalid`.
+    /// Each open makes an independent view, with generation 1. The view
+    /// holds a READ source handle until retirement, writes no source and
+    /// creates no History. Source failures propagate; invalid UTF-8 is
+    /// `Invalid`, more than `SOURCE_BYTES` is `NoSpace`.
+    ///
+    /// ```ignore
+    /// use syntax.syntax
+    /// syntax.open (syntax.at "/module/syntax/open") {source, language: "rust"}
+    /// ```
+    api syntax ver 1 {
+        0 open(args: Open) -> Rd: WRITE;
+    }
+    record Open { source: Rd, language: utf8(LANGUAGE_BYTES) }
+}
+
+declare! {
+    use crate::CAPTURES;
+    use crate::EDIT_BYTES;
+    use crate::KIND_BYTES;
+    use crate::NODE_DEPTH;
+
+    /// A syntax view: READ queries and a WRITE draft-overlay operation.
+    /// Read-only means the source is never edited; ordinary Write is
+    /// unsupported. Clients hold their view handle until done with it;
+    /// closing it retires the view. Offsets and lengths are UTF-8 bytes.
+    ///
+    /// `tokens` returns whole captures intersecting `[from,to)`, ordered
+    /// by `at`, then outer before inner (longer first at equal `at`),
+    /// then lexicographic `kind`. An empty range returns no captures.
+    /// `from > to` or `to` past text end is `Invalid`.
+    /// `node(at)` returns the enclosing ancestry innermost first, with
+    /// parser node kinds, including anonymous and error nodes. A node
+    /// encloses `at` in its half-open span; at EOF include nodes ending
+    /// there, and include a missing zero-length node exactly at `at`.
+    /// `at` past EOF is `Invalid`. Syntax errors are data, not failures.
+    /// Capture names are semantic query names without `@`, never colours.
+    ///
+    /// Every answer carries this view's generation, starting at 1 and
+    /// increasing once per change to its visible text, never wrapping.
+    /// A no-op edit or acknowledgement of already-visible text keeps it.
+    /// Result/depth/kind overflow is `NoSpace`, never a partial answer.
+    /// Source/generation overflow is `NoSpace` and retains the last
+    /// snapshot. Wire values outside declared bounds are malformed
+    /// (`Invalid`). A failed edit keeps the refreshed text unchanged.
+    ///
+    /// `edit` replaces `len` bytes at `at` in the view alone; `base`
+    /// must equal the generation after source refresh, else `Stale`.
+    /// Invalid spans or split UTF-8 boundaries are `Invalid`. The Client
+    /// pushes its pending draft changes before querying; the server
+    /// never calls the Client back for bytes. The returned generation
+    /// is the base for the next edit; a stale result must not be painted.
+    ///
+    /// Before queries/edits the view refreshes its server source. While
+    /// an overlay exists, unchanged baseline bytes retain it; source
+    /// bytes equal to the visible text acknowledge and drop it without
+    /// a second generation bump. Any other source change makes the
+    /// view `Stale` until reopened, preserving its overlay. The feeder
+    /// pushes edits in draft order and refreshes the view after EVERY
+    /// draft sync (Esc, capacity flush or any other flush), before
+    /// pushing more. Coalescing across a sync is unsupported (`Stale`).
+    /// Without an overlay, source changes replace the visible text.
+    /// Source Gone/denial and other refresh failures propagate. Failed
+    /// snapshots never become current. No source merging is implied.
+    ///
+    /// ```ignore
+    /// use syntax.view
+    /// view.tokens (view.at "/module/syntax/0") {from: 0, to: 12}
+    /// ```
+    api view ver 1 {
+        0 tokens(range: Range) -> Tokens: READ;
+        1 node(at: u64) -> Nodes: READ;
+        2 edit(edit: Edit) -> u64: WRITE;
+    }
+    record Range { from: u64, to: u64 }
+    record Capture { at: u64, len: u64, kind: utf8(KIND_BYTES) }
+    record Tokens { generation: u64, items: [Capture; CAPTURES] }
+    record Node { at: u64, len: u64, kind: utf8(KIND_BYTES) }
+    record Nodes { generation: u64, items: [Node; NODE_DEPTH] }
+    record Edit { base: u64, at: u64, len: u64, text: utf8(EDIT_BYTES) }
+}

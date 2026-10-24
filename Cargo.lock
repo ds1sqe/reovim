@@ -403,6 +403,7 @@ dependencies = [
  "reovim-rig",
  "reovim-sdk",
  "reovim-search-api",
+ "reovim-syntax-api",
  "reovim-text-api",
 ]
 
@@ -441,6 +442,13 @@ dependencies = [
 
 [[package]]
 name = "reovim-search-api"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-sdk",
+]
+
+[[package]]
+name = "reovim-syntax-api"
 version = "0.16.0-dev"
 dependencies = [
  "reovim-sdk",
