@@ -688,6 +688,10 @@ impl Host {
     pub(crate) fn shed(&self, name: &str) -> Result<(), Error> {
         let (id, loaded) = self.state.borrow_mut().take_module(name)?;
         let mine = self.state.borrow().served_by(id);
+        // Unload closes observers too; tell them while watches still exist.
+        for &rd in mine.iter().rev() {
+            self.state.borrow_mut().emit(rd, Kind::Gone, None);
+        }
         // The borrow is gone before a handle closes: a Driver's own
         // `close` slot may ask this Host anything.
         let held = self.state.borrow().held_by(id, &mine);

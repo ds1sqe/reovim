@@ -324,6 +324,11 @@ impl Tui {
         }
         self.reread(&events)?;
         self.relook(&events)?;
+        if let Some(laid) = &self.laid {
+            self.moved |= events
+                .iter()
+                .any(|event| laid.looks.iter().any(|&(rd, _)| rd == event.rd));
+        }
         self.refresh()
     }
 
@@ -393,7 +398,9 @@ impl Tui {
     /// next frame on, and a frame with another Plugin's looks in it is
     /// a frame to draw.
     fn relook(&mut self, events: &[Event]) -> Result<(), Error> {
-        let came = |e: &Event| e.rd == SELF && e.kind == Kind::Create;
+        let came = |e: &Event| {
+            (e.rd == SELF && e.kind == Kind::Create) || e.kind == Kind::Gone
+        };
         let Some(rd) = self.over().filter(|_| events.iter().any(came)) else {
             return Ok(());
         };
@@ -691,7 +698,7 @@ fn looks_of(ctx: &dyn Calls, rd: Rd) -> Result<Vec<(Rd, Handle)>, Error> {
     let mut found = Vec::new();
     for home in ops::children(ctx, SELF)? {
         let Some(node) = serving(ctx, home, &name) else { continue };
-        let Ok(h) = ctx.open(node, Rights::READ) else { continue };
+        let Ok(h) = ops::watch(ctx, node) else { continue };
         found.push((node, h));
     }
     Ok(found)

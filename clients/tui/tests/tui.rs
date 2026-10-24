@@ -1163,3 +1163,17 @@ fn a_script_overlay_draws_and_restores_the_buffer() {
     assert_eq!(tui.over(), buffer);
     assert_eq!(frame(&mut tui), original);
 }
+
+#[test]
+fn unloading_a_looks_plugin_requests_redraw() {
+    let rig = Rig::new("looks-unload");
+    rig.file("note", b"kept\n");
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    let looks = looking(&host, stub.buffer());
+    looks.serves(vec![looked(0, 4, sgr::STRONG, 0)]);
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    assert_eq!(frame(&mut tui).runs[0], [drawn(0, 4, sgr::STRONG)]);
+    host.unload("looks-stub").unwrap();
+    assert_eq!(tui.tick(), Ok(Step::Changed));
+    assert_eq!(frame(&mut tui).runs[0], []);
+}
