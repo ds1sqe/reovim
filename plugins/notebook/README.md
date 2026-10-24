@@ -85,10 +85,8 @@ before user init. Edit `$XDG_CONFIG_HOME/reovim/init` (or
 `bind <S-CR> FipeRun`. The same bindings apply to modified Enter in Insert;
 there was no existing Insert binding for either key.
 
-Without a user init file, the app draws its first frame before applying
-defaults, then finishes initialization before admitting keys. Keys typed
-during startup wait for those bindings. With a user init file, defaults and
-user overrides run in order before the first frame, preserving its effects.
+The app applies defaults, then any user init, before drawing the first frame.
+The first visible editor frame is ready for input, including notebook keys.
 
 Notebook API v2 replaces Experimental v1. `run_next(byte)` returns a cell
 encoding `Next { run, at }`: the completed `Run` and the next cell's first

@@ -132,7 +132,7 @@ fn run(
     let fipe = reovim_plugin_fipe::boot();
     host.load("fipe", fipe.module, fipe.drivers)?;
     let init = captured_config(&host.own())?;
-    let editor = init.map_or_else(Editor::deferred, Editor::with_init);
+    let editor = init.map_or_else(Editor::new, Editor::with_init);
     let line = line.map(|line| u64::try_from(line).unwrap_or(u64::MAX));
     // The one place a name is split: what comes off the first file is
     // the view's to read, never this binary's.
@@ -262,7 +262,6 @@ fn drive(
     let mode = std::env::var("REOVIM_PERF_PROBES").ok();
     let probes = matches!(mode.as_deref(), None | Some("all" | "present"));
     draw(tui, &mut shape, host, probes)?;
-    editor.initialize(&host.own())?;
     let mut idle = Instant::now();
     loop {
         serve()?;
@@ -302,7 +301,6 @@ fn drive(
                 let result = draw(tui, &mut shape, host, probes);
                 observed_input(host, key, admitted, result.is_err());
                 result?;
-                editor.initialize(&host.own())?;
             }
             Step::Quit(code) => {
                 host.unpresented(true);
