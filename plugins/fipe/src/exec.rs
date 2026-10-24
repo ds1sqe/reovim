@@ -728,6 +728,26 @@ fn apis() -> Vec<Api> {
         reovim_search_api::search::decl(),
         reovim_search_api::search::text("search"),
     );
+    add(
+        "client",
+        client::chrome::regions::decl(),
+        client::chrome::regions::text("client"),
+    );
+    add(
+        "client",
+        client::chrome::minibuffer::decl(),
+        client::chrome::minibuffer::text("client"),
+    );
+    add(
+        "client",
+        client::chrome::prompt::decl(),
+        client::chrome::prompt::text("client"),
+    );
+    add(
+        "client",
+        client::chrome::messages::decl(),
+        client::chrome::messages::text("client"),
+    );
     add("client", client::keyboard::decl(), client::keyboard::text("client"));
     add("client", client::window::decl(), client::window::text("client"));
     add("client", client::display::decl(), client::display::text("client"));

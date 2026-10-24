@@ -1,0 +1,29 @@
+##! `/self/<plugin>/messages`: a sequence-addressed READ stream.
+##!
+##! A read at a sequence returns complete encoded Message records
+##! from there, concatenated without a collection prefix; an empty
+##! read means caught up. Each append emits Modify. Sequences only
+##! increase; a bounded source drops its oldest entries, and a
+##! reader detects a gap when the first retained seq exceeds its
+##! cursor, as with /sys/log. A read too small for the next whole
+##! record is Invalid and consumes nothing.
+##! `level` uses sdk::log::LEVELS (0 through 7); `text` is UTF-8.
+##! Info identifies the source; no Plugin name is copied into messages.
+##!
+##! ```
+##! use reovim_client_api::chrome::messages::Message;
+##! let warning = Message { seq: 1, level: 4, text: "missing".into() };
+##! assert_eq!(warning.level, 4);
+##! ```
+##! messages api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.messages>
+## The Message type.
+pub type Message {
+    ## The seq field.
+    pub seq: U64,
+    ## The level field.
+    pub level: U8,
+    ## The text field.
+    pub text: String,
+}

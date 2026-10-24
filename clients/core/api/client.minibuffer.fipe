@@ -1,0 +1,30 @@
+##! `/self/minibuffer`: the shared shell line in its own region.
+##!
+##! `owner` offers the `prompt` api and retains the operation,
+##! count, return mode and preview origin. `prompt` is display text
+##! such as `:`, `/` or `?`; `text` is the initial editable line.
+##! The minibuffer holds sh::Line, history and completion, requests
+##! focus while open, and returns focus on submit or cancellation.
+##! A second open while one is active is Busy. Invalid owners and
+##! invalid text are refused before changing the active session.
+##! Owner removal cancels the session and restores window focus.
+##!
+##! ```ignore
+##! use client.minibuffer
+##! minibuffer.open (minibuffer.at /self/minibuffer)
+##!     /self/editor/prompt ":" ""
+##! ```
+##! minibuffer api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.minibuffer>
+## The Open type.
+pub type Open {
+    ## The owner field.
+    pub owner: Rd<()>,
+    ## The prompt field.
+    pub prompt: String,
+    ## The text field.
+    pub text: String,
+}
+## Needs WRITE.
+pub open: (h: Rd<client.minibuffer>) -> (owner: Rd<()>) -> (prompt: String) -> (text: String) -> ()

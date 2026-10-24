@@ -106,6 +106,14 @@ those keys go again when none does, is the resolver's; the host runs
 what it is handed back. Nothing of a keymap crosses the wire, and a
 Plugin that needs no modes is given no mode system.
 
+## Chrome
+
+The Experimental [chrome contracts](../../clients/core/api/chrome.md)
+declare per-window context, Plugin regions, minibuffer handover and
+message streams. Plugins own presentation policy, the host owns focus
+and input dispatch, and the tui owns layout and painting. Declarations
+alone do not establish runtime providers.
+
 ## Wire
 
 Client as user: `lookup`, `info`, `parent`, `children`, `open`, `read`,

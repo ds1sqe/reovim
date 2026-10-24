@@ -684,3 +684,22 @@ fn diagnostics_keep_submitted_spans_separate_from_imported_sources() {
     assert!(imported.diagnostics.contains("missing_in_file"), "{imported:?}");
     assert!(imported.spans.is_empty(), "{imported:?}");
 }
+
+#[test]
+fn chrome_declarations_import_without_runtime_providers() {
+    let rig = Rig::new("fipe-chrome-contracts");
+    let host = rig.scripted();
+    let result = line(
+        &host.own(),
+        "/self/term",
+        concat!(
+            "use client.regions\n",
+            "use client.minibuffer\n",
+            "use client.prompt\n",
+            "use client.messages\n",
+            "1",
+        ),
+    );
+    assert_eq!(result.tier, 0, "{result:?}");
+    assert_eq!(result.output, b"1\n");
+}

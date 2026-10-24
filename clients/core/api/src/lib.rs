@@ -12,6 +12,7 @@
 
 extern crate alloc;
 
+pub mod chrome;
 pub mod notation;
 mod outcome;
 

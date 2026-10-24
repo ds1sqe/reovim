@@ -1,0 +1,40 @@
+##! The originating host's minibuffer callbacks, on `Open.owner`.
+##!
+##! `changed` supplies the complete edited line for preview;
+##! `submit` supplies it once to commit; `cancel` restores the
+##! saved origin. The minibuffer releases its mutable state before
+##! calling the owner. The owner uses the existing Command/shell
+##! and search::seek doors; no resolver state crosses this api.
+##! A rejected change leaves the session open. Submit and cancel
+##! end it, including when the callback fails; failures are reported.
+##! Empty lines are valid. Calls without an active session are Invalid.
+##! `complete` returns candidates replacing the token from byte `from`,
+##! as sh::Completion does; `form` is one candidate's usage or empty.
+##! The owner supplies style-specific choices and existing shell
+##! completion; the minibuffer owns menu selection and line history.
+##! PATH/cwd come from the owner's existing env, not another Open field.
+##!
+##! ```ignore
+##! use client.prompt
+##! prompt.changed (prompt.at /self/editor/prompt) "needle"
+##! ```
+##! prompt api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.prompt>
+## The Completion type.
+pub type Completion {
+    ## The from field.
+    pub from: U64,
+    ## The candidates field.
+    pub candidates: Vec<String>,
+    ## The form field.
+    pub form: String,
+}
+## Needs WRITE.
+pub changed: (h: Rd<client.prompt>) -> (text: String) -> ()
+## Needs WRITE.
+pub submit: (h: Rd<client.prompt>) -> (text: String) -> ()
+## Needs WRITE.
+pub cancel: (h: Rd<client.prompt>) -> ()
+## Needs READ.
+pub complete: (h: Rd<client.prompt>) -> (text: String) -> Completion
