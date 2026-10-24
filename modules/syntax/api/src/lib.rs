@@ -79,6 +79,7 @@ declare! {
     use crate::CAPTURES;
     use crate::EDIT_BYTES;
     use crate::KIND_BYTES;
+    use crate::LANGUAGE_BYTES;
     use crate::NODE_DEPTH;
 
     /// A syntax view: READ queries and a WRITE draft-overlay operation.
@@ -100,6 +101,23 @@ declare! {
     /// there, and include a missing zero-length node exactly at `at`.
     /// `at` past EOF is `Invalid`. Syntax errors are data, not failures.
     /// Capture names are semantic query names without `@`, never colours.
+    ///
+    /// `language(at)` returns the deepest parsed injected language;
+    /// `node(at)` traverses only that tree. A missing injected parser
+    /// leaves its parent authoritative. Positions stay source-relative.
+    /// Included ranges are half-open; at EOF a child ending there wins.
+    /// `tokens` combines host and injected captures, retaining overlaps
+    /// and the ordering above. Injection gaps contribute no child tokens.
+    ///
+    /// `objects` projects `textobjects.scm` over the same forest. Within
+    /// each match, repeated captures of one name become one enclosing
+    /// interval, after offsets; absent optional captures are omitted.
+    /// Whole objects intersecting `[from,to)` use tokens' ordering;
+    /// duplicates from distinct matches remain. An empty range is empty.
+    /// Kinds are capture names such as `function.inner`, without `@`.
+    /// Missing object queries return `Unsupported`; no matches is empty.
+    /// `language` and `objects` currently return `Unsupported`.
+    /// The injection and consumer contract lives in modules/syntax/TREE.md.
     ///
     /// Every answer carries this view's generation, starting at 1 and
     /// increasing once per change to its visible text, never wrapping.
@@ -137,6 +155,8 @@ declare! {
         0 tokens(range: Range) -> Tokens: READ;
         1 node(at: u64) -> Nodes: READ;
         2 edit(edit: Edit) -> u64: WRITE;
+        3 language(at: u64) -> Language: READ;
+        4 objects(range: Range) -> Objects: READ;
     }
     record Range { from: u64, to: u64 }
     record Capture {
@@ -145,5 +165,8 @@ declare! {
     record Tokens { generation: u64, items: [Capture; CAPTURES] }
     record Node { at: u64, len: u64, kind: utf8(KIND_BYTES) }
     record Nodes { generation: u64, items: [Node; NODE_DEPTH] }
+    record Language { generation: u64, name: utf8(LANGUAGE_BYTES) }
+    record Object { at: u64, len: u64, kind: utf8(KIND_BYTES) }
+    record Objects { generation: u64, items: [Object; CAPTURES] }
     record Edit { base: u64, at: u64, len: u64, text: utf8(EDIT_BYTES) }
 }

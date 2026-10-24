@@ -6,17 +6,17 @@ runtime and the module. Bash, a hosted C11 `cc` and the system dynamic loader
 are required. This build performs no downloads or parser generation.
 Only the runtime source is vendored; `vendor/NOTICE` owns its provenance.
 
-Install the payload and nine milestone parsers in one step:
+Install the payload and the milestone parsers in one step:
 
 ```sh
 scripts/syntax-install.sh \
-    rust c markdown markdown_inline python lua toml json fipe
+    rust c markdown markdown_inline python lua toml json fipe html
 ```
 
 The installer fetches the immutable commits in `parsers.tsv`, which covers
-all parsers installed in the user's Neovim catalogue. Full checks install only
-the nine milestone languages above. The installer always builds parser
-libraries with `cc`, so those nine generated grammars need no
+all parsers installed in the user's Neovim catalogue. Full checks install the
+ten milestone languages above, including HTML for injected markup. The
+installer always builds parser libraries with `cc`, so those grammars need no
 `tree-sitter` CLI. A `generate=true` entry instead requires the installed CLI
 to run `tree-sitter generate` before the same cc build; an absent CLI fails
 with an explanation. Parser libraries contain only their language entry and
@@ -73,6 +73,10 @@ READ source handle for the initial snapshot, then holds one while the view
 itself is open. Closing the last view handle releases the source and retires
 the view. Open view handles prevent module unload; unopened views are freed
 on unload. Source failures propagate, including Gone after source retirement.
+
+The [tree consumer contract](TREE.md) declares injected-language and
+text-object reads. They currently return `Unsupported`; injections and the
+Vim/Client consumers described there are not implemented by this declaration.
 
 `node(at)` returns parser kinds and byte ranges, innermost first, including
 anonymous, ERROR and MISSING nodes under the [view contract](api/src/lib.rs).
@@ -137,7 +141,7 @@ MISSING and depth overflow, warm installation without tools/network,
 revision-mismatch reinstall and uncached offline failure. A test-only library
 exporting a new key backed by the installed Rust grammar proves that a ninth
 key (including digits) needs no module change or additional grammar download.
-Full checks install the nine languages into
+Full checks install the milestone languages into
 `target/syntax/site/`, caching their sources under `target/syntax/sources/`.
 
 The native token tests compare semantic captures against committed Neovim

@@ -117,6 +117,8 @@ fn check_view(rig: &Rig, rd: Rd, highlights: bool) {
     let nodes: view::Nodes =
         decode(&rig.call(h, hash, 1, encode(&0u64)).unwrap()).unwrap();
     assert_eq!(nodes.generation, 1);
+    assert_eq!(rig.call(h, hash, 3, encode(&0u64)), Err(Error::Unsupported));
+    assert_eq!(rig.call(h, hash, 4, encode(&range)), Err(Error::Unsupported));
     assert_eq!(rig.call(h, hash, 2, encode(&edit)), Ok(encode(&1u64)));
     assert_eq!(
         rig.submit(Op::Read { h, at: 0, len: 1 }),
@@ -164,6 +166,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
                 "toml",
                 "json",
                 "fipe",
+                "html",
                 "fixture9",
             ]
         },
@@ -324,6 +327,7 @@ fn installation(dir: &Path, parser_dir: &Path) {
         "toml",
         "json",
         "fipe",
+        "html",
     ];
     let cache = root().join("target/syntax/sources");
     assert!(

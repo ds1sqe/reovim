@@ -7,6 +7,7 @@ parsers.tsv identifies immutable source commits for every language found in
 the user's installed Neovim parser directory. The milestone parser origins are:
 - rust: tree-sitter/tree-sitter-rust, MIT
 - c: tree-sitter/tree-sitter-c, MIT
+- html: tree-sitter/tree-sitter-html, MIT
 - markdown and markdown_inline:
   tree-sitter-grammars/tree-sitter-markdown, MIT
 - python: tree-sitter/tree-sitter-python, MIT

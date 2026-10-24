@@ -18,6 +18,23 @@
 ##! `at` past EOF is `Invalid`. Syntax errors are data, not failures.
 ##! Capture names are semantic query names without `@`, never colours.
 ##!
+##! `language(at)` returns the deepest parsed injected language;
+##! `node(at)` traverses only that tree. A missing injected parser
+##! leaves its parent authoritative. Positions stay source-relative.
+##! Included ranges are half-open; at EOF a child ending there wins.
+##! `tokens` combines host and injected captures, retaining overlaps
+##! and the ordering above. Injection gaps contribute no child tokens.
+##!
+##! `objects` projects `textobjects.scm` over the same forest. Within
+##! each match, repeated captures of one name become one enclosing
+##! interval, after offsets; absent optional captures are omitted.
+##! Whole objects intersecting `[from,to)` use tokens' ordering;
+##! duplicates from distinct matches remain. An empty range is empty.
+##! Kinds are capture names such as `function.inner`, without `@`.
+##! Missing object queries return `Unsupported`; no matches is empty.
+##! `language` and `objects` currently return `Unsupported`.
+##! The injection and consumer contract lives in modules/syntax/TREE.md.
+##!
 ##! Every answer carries this view's generation, starting at 1 and
 ##! increasing once per change to its visible text, never wrapping.
 ##! A no-op edit or acknowledgement of already-visible text keeps it.
@@ -94,6 +111,29 @@ pub type Nodes {
     ## The items field.
     pub items: Vec<Node>,
 }
+## The Language type.
+pub type Language {
+    ## The generation field.
+    pub generation: U64,
+    ## The name field.
+    pub name: String,
+}
+## The Object type.
+pub type Object {
+    ## The at field.
+    pub at: U64,
+    ## The len field.
+    pub len: U64,
+    ## The kind field.
+    pub kind: String,
+}
+## The Objects type.
+pub type Objects {
+    ## The generation field.
+    pub generation: U64,
+    ## The items field.
+    pub items: Vec<Object>,
+}
 ## The Edit type.
 pub type Edit {
     ## The base field.
@@ -111,3 +151,7 @@ pub tokens: (h: Rd<syntax.view>) -> (from: U64) -> (to: U64) -> Tokens
 pub node: (h: Rd<syntax.view>) -> (at: U64) -> Nodes
 ## Needs WRITE.
 pub edit: (h: Rd<syntax.view>) -> (base: U64) -> (at: U64) -> (len: U64) -> (text: String) -> U64
+## Needs READ.
+pub language: (h: Rd<syntax.view>) -> (at: U64) -> Language
+## Needs READ.
+pub objects: (h: Rd<syntax.view>) -> (from: U64) -> (to: U64) -> Objects

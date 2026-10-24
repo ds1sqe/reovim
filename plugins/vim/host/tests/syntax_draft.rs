@@ -343,3 +343,25 @@ fn missed_sync() {
         [word(0, text.len() as u64)]
     );
 }
+
+#[test]
+fn declared_tree_projections_refuse_without_changing_the_draft() {
+    let rig = Rig::new("syntax-projections");
+    rig.file("note", b"one\n");
+    rig.load("syntax", syntax::boot()).unwrap();
+    let host = rig.utilities();
+    let mut tui = editor(&host);
+    let mut bridge = Bridge::open(&host);
+    typed(&mut tui, "A two");
+    let before = bridge.tokens(0, 8).unwrap();
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let mut call = view::Call(&mut ctx, bridge.h);
+    assert_eq!(call.language(0), Err(Error::Unsupported));
+    assert_eq!(
+        call.objects(view::Range { from: 0, to: 8 }),
+        Err(Error::Unsupported),
+    );
+    assert_eq!(bridge.tokens(0, 8).unwrap(), before);
+    assert_eq!(lines(&mut tui), ["one two"]);
+}

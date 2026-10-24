@@ -1,0 +1,123 @@
+# Tree consumer contract
+
+A syntax view is one Client draft's parsed snapshot. A forest is its root
+parse tree and any injected child trees; every tree uses the original
+snapshot's UTF-8 byte coordinates. The [view declaration](api/src/lib.rs)
+owns wire types, generation fencing, range semantics and failure bounds.
+
+Status: `language` and `objects` are declared and return `Unsupported`.
+Injections, the draft syntax child, Vim tree requests and automatic pairs
+below are agreed contracts for subsequent implementation, not supported
+behavior. `tokens`, `node` and `edit` retain their current root-tree behavior.
+
+## Injections and reads
+
+`injections.scm` selects child-language content. Captured language names and
+fixed `injection.language` metadata select installed grammars;
+`injection.self` selects the containing tree's grammar. Multiple content
+captures in one match form one document; `injection.combined` joins matches
+of that pattern and language. `injection.include-children` includes child
+text, otherwise child-node text is excluded. Apply query offsets first.
+
+Child trees parse included ranges over the original source, without copying
+content into a second Buffer or creating History. Edits update retained trees
+and recompute injection groups; vanished children retire. Install a refreshed
+forest atomically at the view's generation. No partial forest becomes current.
+Missing injected grammars leave the nearest parsed ancestor authoritative;
+a missing injection query contributes no children. Malformed or unsupported
+query syntax returns `Unsupported`; resource exhaustion returns `NoSpace`.
+The pinned C/Rust re2c injection predicates require extending the existing
+regex subset before those queries can be enabled, rather than skipping them.
+
+At most sixteen child nesting levels, 256 child trees and 4096 included ranges
+belong to one view. Root depth is zero; the root is not a child tree. All
+injection evaluation shares the existing 1,000,000-unit query work budget.
+Refuse same-language, same-range recursive injections. These bounds protect
+resources; they do not establish the 16 ms input-to-frame budget.
+
+`language(at)` returns the deepest parsed included language at that byte.
+`node(at)` returns ancestry in that same tree, innermost first; it does not
+append ancestors from the host language. Both use half-open included ranges;
+a child ending at EOF remains eligible there. Missing injected parsers return
+the parent language and its nodes. Positions past EOF are `Invalid`.
+
+`tokens(from,to)` combines captures from all parsed languages, keeping host
+captures overlapping child content, and applies the declaration's global
+ordering and result bound. A combined document contributes no tokens in gaps
+between its included ranges. Highlighting remains Client presentation policy.
+Warnings for unavailable children must be bounded; input starts no installer,
+process or network request.
+
+## Text objects as query data
+
+`objects(from,to)` evaluates `textobjects.scm` over the same forest.
+It is a capture projection, like `tokens`; `node` remains the only structural
+traversal. Node-kind mappings cannot replace query offsets, punctuation or
+quantified captures. Each object is `{at,len,kind}`, with semantic capture
+names such as `function.inner`, without `@` or paint priority.
+
+Within each query match, apply capture offsets then aggregate repeated
+captures of the same name to their enclosing interval. Do not merge different
+matches. Omit absent optional captures and predicate helpers beginning `_`.
+Return whole objects intersecting the requested half-open range; an empty
+range returns none. Sort by start ascending, length descending, then kind;
+retain duplicates from distinct matches. Existing capture/kind bounds apply,
+and overflow returns `NoSpace`, never truncated success. A missing query is
+`Unsupported`; an evaluated query without matches returns an empty answer.
+
+Queries and grammars remain pinned in [parsers.tsv](parsers.tsv), with
+installed inputs listed by [query-closure.tsv](query-closure.tsv). Many
+languages lack particular inner/outer captures. Absence is not permission to
+invent a substitute capture; the consumer decides its fallback.
+
+## Draft owner, Vim and host
+
+The Client draft owner retains one synchronized syntax view. Its future
+`syntax` child offers only READ projections: tokens, node, language and
+objects. The existing `tokens` child remains an alias for its token read.
+Neither exposes WRITE edit: overlay feeding and generation reconciliation
+stay private to the draft owner. All reads use the same visible draft,
+lifetime, event invalidation and generation fences as the existing cache.
+
+The no_std Vim engine requests an object, its host reads through the declared
+Client syntax child, and the engine resumes with checked ranges. No engine
+borrow spans the external call. The request retains an epoch, cursor or
+selection bounds, capture name and count; stale answers cannot operate on
+another text state. Returned spans must fit current UTF-8 draft boundaries.
+The host owns calls, the engine owns operator/count/selection behavior;
+neither parses or opens a separate syntax view. Selection is independent of
+the painted viewport, so a large enclosing function remains selectable.
+
+Inner/around key families map f to function, c to class, a to parameter,
+o to conditional, l to loop and / to comment. Counts select successive distinct
+enclosing ranges. Repeating an object in Visual mode requires strict enclosing
+growth, including `vaf` then `af`. Markup `it`/`at` and structural brackets
+use nodes of the innermost language, not a blind angle-bracket scan.
+
+Missing view/query or absent capture falls back to existing text-only objects
+where defined (words, bracket scans, quotes, paragraphs). Unknown semantic
+objects leave text unchanged. Failure/staleness never applies an unvalidated
+range. The draft owner retains authority for reopening and retrying syntax.
+
+## Pair ownership and unresolved data
+
+Active Input currently inserts individual scalars; no automatic pair Plugin
+exists. Bracket text objects are scans, not automatic insertion. The planned
+Client pairs Plugin must first establish Input's `( [ { " '` fallback.
+
+`node(at)` currently supplies only `{at,len,kind}`. Missing flags, parse
+states and expected terminals are not exposed; recovery may yield ERROR
+without any missing closer. Dynamic markup closers need tag structure/text.
+There is no declared generic owed-text API or promise that these fields alone
+can synthesize all closers. Before adding a pair declaration, run a bounded
+real-grammar probe covering Rust `<` versus `a<10`, HTML `<p`, Python quotes
+and ERROR recovery. This prerequisite belongs to the pair implementation.
+
+Pair policy reads the current innermost tree after every accepted key. Owed
+suffix edits join the typed key's insert transaction through normal draft
+edits; they do not independently sync or create another undo step. Step over
+an existing closer. Retain provenance only for Plugin-inserted suffix ranges,
+update it on typing and clear it on unrelated edits, cursor departure, reload
+or staleness. Quote promotion must distinguish an owned closer from authored
+text. Without a tree, use only the five Input fallback pairs. Kernel, Runtime
+and the syntax Module own no input or pair-edit policy.

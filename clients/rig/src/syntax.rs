@@ -141,6 +141,24 @@ impl syntax::Api for Syntax {
 }
 
 impl view::Api for Syntax {
+    fn language(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: u64,
+    ) -> Result<view::Language, Error> {
+        Err(Error::Unsupported)
+    }
+
+    fn objects(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: view::Range,
+    ) -> Result<view::Objects, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn tokens(
         &self,
         ctx: &dyn Calls,
