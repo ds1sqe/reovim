@@ -388,6 +388,7 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-rig",
  "reovim-sdk",
+ "reovim-text-api",
 ]
 
 [[package]]

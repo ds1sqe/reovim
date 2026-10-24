@@ -2,8 +2,7 @@
 
 The notebook Plugin is a Client service at `/self/notebook`. A lookup of a
 live draft name `N` exposes the `notebook` declaration at
-`/self/notebook/N`. Scratch drafts are included. The methods currently
-return `Unsupported`; this page specifies their implementation contract.
+`/self/notebook/N`. Scratch drafts are included.
 The declarations and wire bounds live in
 [client API](../../clients/core/api/src/lib.rs).
 
@@ -48,3 +47,9 @@ Notebook `restart()` also clears stored runs. The Buffer contains only
 source text; runs and output are Plugin state and never saved to its file.
 
 [declaration versioning rule]: ../../Documentation/Design/00-core.md#declaration
+
+## Limits
+
+In the release `1 + 1` probe, `Session::line` checking/lowering costs about
+0.2 ms per expression, scaling linearly; the first 25-line call takes about
+18 ms. Larger cells exceed 16 ms; input-to-frame latency is unmeasured.

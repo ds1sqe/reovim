@@ -16,6 +16,7 @@ reovim-sdk = { path = "../../sdk/rust" }
 [dev-dependencies]
 reovim-client = { path = "../../clients/core" }
 reovim-rig = { path = "../../clients/rig" }
+reovim-text-api = { path = "../../modules/text/api" }
 
 [lints]
 workspace = true

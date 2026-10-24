@@ -537,7 +537,6 @@ declare! {
     /// `result` refuses an unrun cell with `Invalid`. A changed snapshot
     /// returns `Stale`; generation is the draft's observed `Info.mtime`.
     /// Restart clears stored runs and restarts the draft's exec surface.
-    /// All methods currently return `Unsupported`.
     ///
     /// ```ignore
     /// use client.notebook

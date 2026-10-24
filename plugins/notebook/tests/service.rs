@@ -6,61 +6,139 @@ use reovim_kernel_interface::{Calls, Error, Rights};
 use reovim_rig::{Rig, bins};
 use reovim_sdk::{cell, ops, walk::ROOT};
 
-#[test]
-fn live_drafts_offer_the_notebook_contract_and_typed_stubs() {
-    let rig = Rig::new("notebook-contract");
-    rig.file("demo.fipe", b"# %%\n42\n");
-    let host = rig.utilities();
-    dev::boot(&host, Box::new(|_| None), Clip::none(), "", None, None, "")
+fn load(host: &std::rc::Rc<reovim_client::Host>) {
+    dev::boot(host, Box::new(|_| None), Clip::none(), "", None, None, "")
         .unwrap();
     let booted = reovim_plugin_notebook::boot();
     host.load("notebook", booted.module, booted.drivers).unwrap();
-    let own = host.own();
-    let mut ctx: &dyn Calls = &own;
-    let list = cell::resolve(ctx, ROOT, "/self/dev/buffers").unwrap();
-    let h = ctx.open(list, Rights::WRITE).unwrap();
-    let file = cell::resolve(ctx, ROOT, "/module/fs/root/demo.fipe").unwrap();
-    let draft = buffers::Call(&mut ctx, h).open(file).unwrap();
-    let name = ops::info(ctx, draft).unwrap().name.unwrap();
-    let path = format!("/self/notebook/{name}");
-    let rd = cell::resolve(ctx, ROOT, &path).unwrap();
-    assert!(ops::info(ctx, rd).unwrap().apis.contains(&notebook::hash()));
-    let both = Rights::READ.union(Rights::WRITE);
-    let call = ctx.open(rd, both).unwrap();
-    assert_eq!(notebook::Call(&mut ctx, call).run(0), Err(Error::Unsupported));
-    assert_eq!(
-        notebook::Call(&mut ctx, call).run_at(0),
-        Err(Error::Unsupported)
-    );
-    assert_eq!(notebook::Call(&mut ctx, call).cells(), Err(Error::Unsupported));
-    assert_eq!(
-        notebook::Call(&mut ctx, call).result(0),
-        Err(Error::Unsupported)
-    );
-    assert_eq!(
-        notebook::Call(&mut ctx, call).restart(),
-        Err(Error::Unsupported)
-    );
-    ops::close(ctx, call).unwrap();
+}
+
+fn open(
+    ctx: &dyn Calls,
+    path: &str,
+) -> (reovim_kernel_interface::Rd, reovim_kernel_interface::Handle) {
+    let rd = cell::resolve(ctx, ROOT, path).unwrap();
+    let h = ctx.open(rd, Rights::READ.union(Rights::WRITE)).unwrap();
+    (rd, h)
+}
+
+fn decode<T: reovim_sdk::Decode>(
+    ctx: &dyn Calls,
+    rd: reovim_kernel_interface::Rd,
+) -> T {
+    reovim_sdk::decode(&ops::bytes(ctx, rd).unwrap()).unwrap()
+}
+
+fn listed(ctx: &dyn Calls, path: &str) {
     let listing =
         bins::line(ctx, "/self/term", &format!("stat {path}")).unwrap();
-    assert_eq!(listing.tier, 0, "{listing:?}");
     let shown = String::from_utf8(listing.output).unwrap();
     for method in ["run", "run_at", "cells", "result", "restart"] {
         assert!(shown.contains(method), "{shown}");
     }
-    let script =
-        format!("use client.notebook\nnotebook.cells (notebook.at {path})");
-    let refused = bins::line(ctx, "/self/term", &script).unwrap();
-    assert!(refused.diagnostics.is_empty(), "{refused:?}");
-    assert!(refused.fault.contains("Unsupported"), "{refused:?}");
-    buffers::Call(&mut ctx, h).close(draft).unwrap();
-    let home = cell::resolve(ctx, ROOT, "/self/notebook").unwrap();
-    assert!(ops::lookup(ctx, home, "missing").is_err());
-    assert!(ops::lookup(ctx, home, &name).is_err());
+}
+
+#[test]
+fn cells_share_a_real_draft_session_and_keep_latest_located_results() {
+    let rig = Rig::new("notebook-cells");
+    let source = b"# %%\n// preamble\n# %%\nx = 2\n# %%\nx * 3\n";
+    rig.file("demo.fipe", source);
+    let host = rig.utilities();
+    load(&host);
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let (_, list) = open(ctx, "/self/dev/buffers");
+    let file = cell::resolve(ctx, ROOT, "/module/fs/root/demo.fipe").unwrap();
+    let draft = buffers::Call(&mut ctx, list).open(file).unwrap();
+    let name = ops::info(ctx, draft).unwrap().name.unwrap();
+    let path = format!("/self/notebook/{name}");
+    let (rd, h) = open(ctx, &path);
+    assert!(ops::info(ctx, rd).unwrap().apis.contains(&notebook::hash()));
+    assert_eq!(notebook::Call(&mut ctx, h).result(1), Err(Error::Invalid));
+    assert_eq!(notebook::Call(&mut ctx, h).run(3), Err(Error::Invalid));
+    assert_eq!(notebook::Call(&mut ctx, h).run_at(999), Err(Error::Invalid));
+    let first: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(1).unwrap());
+    assert_eq!((first.cell, first.from, first.to), (1, 22, 28));
+    assert_eq!(first.generation, ops::info(ctx, draft).unwrap().mtime);
+    assert_eq!(first.result.tier, 0, "{first:?}");
+    let second: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run_at(28).unwrap());
+    assert_eq!((second.cell, second.from, second.to), (2, 33, 39));
+    assert_eq!(second.result.output, b"6\n");
+    assert_eq!(second.result.values[0].line, 1);
+    assert_eq!(second.result.values[0].output, b"6\n");
+    let prefix = &source[..usize::try_from(second.from).unwrap()];
+    let before = core::str::from_utf8(prefix).unwrap().lines().count();
+    assert_eq!(before as u64 + second.result.values[0].line, 6);
+    let held: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).result(2).unwrap());
+    assert_eq!(held, second);
+    let summaries: notebook::Cells =
+        decode(ctx, notebook::Call(&mut ctx, h).cells().unwrap());
+    assert_eq!(
+        summaries
+            .runs
+            .iter()
+            .map(|run| (run.cell, run.tier))
+            .collect::<Vec<_>>(),
+        [(1, 0), (2, 0)]
+    );
+    let (_, draft_h) = open(ctx, &format!("/self/dev/buffers/{name}"));
+    reovim_text_api::text::Call(&mut ctx, draft_h)
+        .replace(reovim_text_api::text::Edit {
+            at: 26,
+            len: 1,
+            text: "4".into(),
+        })
+        .unwrap();
+    let rerun: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(1).unwrap());
+    assert_ne!(rerun.generation, first.generation);
+    let held: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).result(1).unwrap());
+    assert_eq!(held, rerun);
+    let later: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run_at(39).unwrap());
+    assert_eq!(later.result.output, b"12\n");
+    reovim_text_api::text::Call(&mut ctx, draft_h)
+        .replace(reovim_text_api::text::Edit {
+            at: 22,
+            len: 6,
+            text: "x = 9\n1 / 0\n".into(),
+        })
+        .unwrap();
+    let failed: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(1).unwrap());
+    assert_eq!(failed.result.tier, 2);
+    let later: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(2).unwrap());
+    assert_eq!(later.result.output, b"12\n");
+    notebook::Call(&mut ctx, h).restart().unwrap();
+    let summaries: notebook::Cells =
+        decode(ctx, notebook::Call(&mut ctx, h).cells().unwrap());
+    assert_eq!(summaries.runs, []);
+    assert_eq!(notebook::Call(&mut ctx, h).result(1), Err(Error::Invalid));
+    let unknown: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(2).unwrap());
+    assert_eq!(unknown.result.tier, 2);
+    assert!(
+        unknown
+            .result
+            .diagnostics
+            .contains(&format!("/self/dev/buffers/{name}:cell 2")),
+        "{unknown:?}"
+    );
+    listed(ctx, &path);
+    let reply = notebook::Call(&mut ctx, h).cells().unwrap();
+    buffers::Call(&mut ctx, list).close(draft).unwrap();
+    assert!(notebook::Call(&mut ctx, h).cells().is_err());
     assert!(ops::info(ctx, rd).is_err());
-    ops::close(ctx, h).unwrap();
-    assert_eq!(rig.disk("demo.fipe"), b"# %%\n42\n");
+    assert!(ops::info(ctx, reply).is_err());
+    for handle in [h, draft_h, list] {
+        ops::close(ctx, handle).unwrap();
+    }
+    assert_eq!(rig.disk("demo.fipe"), source);
 }
 
 #[test]
@@ -89,4 +167,63 @@ fn exec_version_two_resolves_and_runs_restart() {
     .unwrap();
     assert!(result.diagnostics.is_empty(), "{result:?}");
     assert!(result.fault.contains("Busy"), "{result:?}");
+}
+
+#[test]
+fn whole_empty_and_marker_only_drafts_run_and_busy_keeps_records() {
+    let rig = Rig::new("notebook-empty-busy");
+    let host = rig.utilities();
+    load(&host);
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let (_, list) = open(ctx, "/self/dev/buffers");
+    let draft = buffers::Call(&mut ctx, list).scratch().unwrap();
+    let surface = ops::where_is(ctx, draft).unwrap();
+    let name = ops::info(ctx, draft).unwrap().name.unwrap();
+    let path = format!("/self/notebook/{name}");
+    let (node, h) = open(ctx, &path);
+    let (_, dh) = open(ctx, &surface);
+    let mut previous = 0;
+    for (text, from, to, output) in [
+        ("", 0, 0, ""),
+        ("# %%", 4, 4, ""),
+        ("# %%\n", 5, 5, ""),
+        ("42", 0, 2, "42\n"),
+    ] {
+        reovim_text_api::text::Call(&mut ctx, dh)
+            .replace(reovim_text_api::text::Edit {
+                at: 0,
+                len: previous,
+                text: text.into(),
+            })
+            .unwrap();
+        previous = text.len() as u64;
+        let run: notebook::Run =
+            decode(ctx, notebook::Call(&mut ctx, h).run_at(previous).unwrap());
+        assert_eq!((run.cell, run.from, run.to), (0, from, to));
+        assert_eq!(run.result.tier, 0, "{run:?}");
+        assert_eq!(run.result.output, output.as_bytes());
+    }
+    let held: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).result(0).unwrap());
+    for call in [
+        format!("notebook.run (notebook.at {path}) 0"),
+        format!("notebook.restart (notebook.at {path})"),
+    ] {
+        let result =
+            bins::line(ctx, &surface, &format!("use client.notebook\n{call}"))
+                .unwrap();
+        assert!(result.fault.contains("Busy"), "{result:?}");
+        let latest: notebook::Run =
+            decode(ctx, notebook::Call(&mut ctx, h).result(0).unwrap());
+        assert_eq!(latest, held);
+    }
+    buffers::Call(&mut ctx, list).close(draft).unwrap();
+    let home = cell::resolve(ctx, ROOT, "/self/notebook").unwrap();
+    assert!(ops::lookup(ctx, home, "missing").is_err());
+    assert!(ops::info(ctx, node).is_err());
+    assert!(ops::lookup(ctx, home, &name).is_err());
+    ops::close(ctx, h).unwrap();
+    ops::close(ctx, dh).unwrap();
+    ops::close(ctx, list).unwrap();
 }
