@@ -363,7 +363,7 @@ static rv_reply view_call(void *ctx, const rv_calls *k, uint64_t h,
                           rv_bytes *out) {
     struct view *view;
     (void)ctx;
-    if (api != view_hash || method > 3)
+    if (api != view_hash || method > 4)
         return (rv_reply){RV_UNSUPPORTED, 0};
     for (view = views; view; view = view->next) {
         if (view->rd == h)

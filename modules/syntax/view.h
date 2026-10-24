@@ -15,6 +15,10 @@ struct view {
     uint64_t generation;
     int stale, dirty, fresh, gone;
     struct forest *forest;
+    struct forest_job *pending;
+    uint32_t changed_from, changed_to;
+    int unsettled;
+    uint32_t parse_error;
     uint8_t *answer;
     struct view *next;
 };

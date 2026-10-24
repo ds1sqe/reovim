@@ -28,6 +28,7 @@ pub(super) struct Syntax {
     cursor: u64,
     cache: Vec<(view::Range, view::Tokens)>,
     refused: Option<Error>,
+    failed: Option<(u64, Error)>,
 }
 
 impl Syntax {
@@ -59,11 +60,13 @@ impl Syntax {
             cursor: 0,
             cache: Vec::new(),
             refused: None,
+            failed: None,
         }))
     }
 
     pub(super) fn retire(&mut self, ctx: &dyn Calls) {
         self.cache.clear();
+        self.failed = None;
         self.rd = None;
         if let Some(h) = self.handle.take() {
             let _ = ops::close(ctx, h);
@@ -152,6 +155,7 @@ impl Syntax {
 
     pub(super) fn feed(&mut self, ctx: &dyn Calls, edits: &[text::Edit]) {
         self.cache.clear();
+        self.failed = None;
         if self.handle.is_none() {
             return;
         }
@@ -176,6 +180,7 @@ impl Syntax {
         self.cache.clear();
         if self.handle.is_some()
             && self.query(ctx, view::Range { from: 0, to: 0 }).is_err()
+            && self.failed.is_none()
         {
             self.retire(ctx);
         }
@@ -218,19 +223,46 @@ impl Syntax {
         if let Some(tokens) = self.cached(&range) {
             return Ok(tokens);
         }
+        if let Some((generation, error)) = self.failed
+            && generation == self.generation
+        {
+            return Err(error);
+        }
         let bytes = bytes()?;
         if range.to > bytes.len() as u64 {
             return Err(Error::Invalid);
         }
-        let tokens = self
-            .queried(ctx, &bytes, range.clone())
-            .inspect_err(|_| self.retire(ctx))?;
+        let tokens = match self.queried(ctx, &bytes, range.clone()) {
+            Ok(tokens) => tokens,
+            Err(error @ (Error::NoSpace | Error::Unsupported)) => {
+                self.failed = Some((self.generation, error));
+                self.grumbled(ctx, error);
+                return Err(error);
+            }
+            Err(error) => {
+                self.retire(ctx);
+                return Err(error);
+            }
+        };
         self.generation = tokens.generation;
+        if !tokens.settled {
+            return Ok(tokens);
+        }
         if self.cache.len() == VIEWPORTS {
             self.cache.remove(0);
         }
         self.cache.push((range, tokens.clone()));
         Ok(tokens)
+    }
+
+    fn grumbled(&self, ctx: &dyn Calls, error: Error) {
+        let said = alloc::format!(
+            "<4>syntax source={} generation={} {error:?}",
+            self.source.0,
+            self.generation
+        );
+        let Ok(log) = cell::resolve(ctx, ROOT, "/sys/log") else { return };
+        let _ = ops::put(ctx, log, said.into_bytes());
     }
 
     fn queried(
@@ -276,6 +308,7 @@ impl Syntax {
             return Some(view::Tokens {
                 generation: tokens.generation,
                 items: Vec::new(),
+                settled: true,
             });
         }
         let items = tokens
@@ -286,7 +319,11 @@ impl Syntax {
             })
             .cloned()
             .collect();
-        Some(view::Tokens { generation: tokens.generation, items })
+        Some(view::Tokens {
+            generation: tokens.generation,
+            items,
+            settled: true,
+        })
     }
 }
 

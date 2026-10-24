@@ -1,6 +1,7 @@
 /* Atomic forests over one draft snapshot; unchanged child parses are retained. */
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "reovim.h"
 #include "tree_sitter/api.h"
@@ -21,19 +22,77 @@ void forest_free(struct forest *forest) {
     free(forest);
 }
 
-static TSTree *parse(struct view *v, const struct parsed *parsed,
-                     const TSTree *old) {
+enum { PARSE_BUDGET_NS = 4000000 };
+
+static uint64_t now(void) {
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC, &time)) return UINT64_MAX;
+    return (uint64_t)time.tv_sec * 1000000000 + (uint64_t)time.tv_nsec;
+}
+
+int forest_expired(uint64_t deadline) {
+    return deadline && now() >= deadline;
+}
+
+struct forest_job {
+    struct forest *next, *previous;
+    unsigned char touched[FOREST_TREES + 1], complete[FOREST_TREES + 1];
+    unsigned origins[FOREST_TREES + 1];
+    unsigned index, budget;
+    int stage;
+    uint32_t from, to;
+    TSParser *parser;
+    struct injection_query *query;
+    struct injection *groups, *group;
+    const struct injection *match;
+    uint64_t deadline;
+};
+
+void forest_cancel(struct forest_job *job) {
+    if (!job) return;
+    if (job->parser) ts_parser_delete(job->parser);
+    query_injections_cancel(job->query);
+    query_injections_free(job->groups);
+    forest_free(job->previous);
+    forest_free(job->next);
+    free(job);
+}
+
+static const char *input(void *payload, uint32_t at, TSPoint point,
+                          uint32_t *count) {
+    const struct view *v = payload;
+    (void)point;
+    *count = at < v->len ? v->len - at : 0;
+    return v->text ? (const char *)v->text + (at < v->len ? at : v->len) : "";
+}
+
+static bool parse_progress(TSParseState *state) {
+    const struct forest_job *job = state->payload;
+    return forest_expired(job->deadline);
+}
+
+static rv_reply parse(struct view *v, struct forest_job *job) {
+    struct parsed *node = &job->next->trees[job->index];
+    unsigned origin = job->origins[job->index];
+    const TSTree *old = job->previous && origin != UINT32_MAX
+        ? job->previous->trees[origin].tree : NULL;
     enum perf_stage stage = old ? PERF_INCREMENTAL : PERF_FRESH;
-    uint64_t start = perf_begin(stage);
-    TSParser *parser = ts_parser_new();
-    TSTree *tree = NULL;
-    if (parser && ts_parser_set_language(parser, parsed->grammar->data) &&
-        ts_parser_set_included_ranges(parser, parsed->ranges, parsed->count))
-        tree = ts_parser_parse_string(parser, old,
-            v->text ? (const char *)v->text : "", v->len);
-    if (parser) ts_parser_delete(parser);
-    perf_end(stage, start, v, tree == NULL);
-    return tree;
+    uint64_t start;
+    if (!job->parser) {
+        job->parser = ts_parser_new();
+        if (!job->parser ||
+            !ts_parser_set_language(job->parser, node->grammar->data) ||
+            !ts_parser_set_included_ranges(job->parser, node->ranges, node->count))
+            return (rv_reply){RV_NOSPACE, 0};
+    }
+    start = perf_begin(stage);
+    node->tree = ts_parser_parse_with_options(job->parser, old,
+        (TSInput){v, input, TSInputEncodingUTF8, NULL},
+        (TSParseOptions){job, parse_progress});
+    perf_end(stage, start, v, 0);
+    if (!node->tree) return (rv_reply){job->deadline ? RV_PENDING : RV_NOSPACE, 0};
+    ts_parser_delete(job->parser); job->parser = NULL;
+    return (rv_reply){RV_OK, 0};
 }
 
 static int range_order(const void *a, const void *b) {
@@ -138,6 +197,7 @@ static int copy_matches(struct parsed *after, const struct parsed *before,
         copy = copy_record(match);
         if (!copy) return 0;
         *tail = copy; tail = &copy->next;
+        if (!edit) continue;
         copy->dirty = match->dirty ||
             (match->from <= edit->old_end_byte && match->to >= edit->start_byte) ||
             edited_byte(match->from, edit, 0) != match->from ||
@@ -205,32 +265,38 @@ static int sort_matches(struct injection **head) {
     return 1;
 }
 
-static rv_reply refresh_matches(struct view *v,
-                                 struct parsed *node, struct parsed *old,
-                                 const TSInputEdit *edit, unsigned *budget) {
+static rv_reply start_matches(struct view *v, struct forest_job *job) {
+    struct parsed *node = &job->next->trees[job->index];
+    struct parsed *old = job->previous && job->origins[job->index] != UINT32_MAX
+        ? &job->previous->trees[job->origins[job->index]] : NULL;
     uint32_t from = 0, to = v->len;
-    struct injection *matches = NULL;
-    rv_reply result;
     if (old) {
         int expanded;
-        from = edit->start_byte; to = edit->new_end_byte;
+        from = v->changed_from; to = v->changed_to;
         do {
             struct injection *m;
             expanded = 0;
             for (m = old->injections; m; m = m->next) {
-                if (!*budget) return (rv_reply){RV_NOSPACE, 0};
-                --*budget;
+                if (!job->budget) return (rv_reply){RV_NOSPACE, 0};
+                --job->budget;
                 if (!m->dirty && (m->from > to || m->to < from)) continue;
                 if (m->from < from) { from = m->from; expanded = 1; }
                 if (m->to > to) { to = m->to; expanded = 1; }
             }
         } while (expanded);
     }
-    TSNode root = ts_tree_root_node(node->tree);
-    if (!old || (ts_node_start_byte(root) <= to && ts_node_end_byte(root) >= from)) {
-        result = query_injections(node->grammar->injections, v, node,
-                                   from, to, &matches, budget);
-        if (result.status != RV_OK) return result;
+    job->from = from; job->to = to;
+    return query_injections_start(node->grammar->injections, node, from, to,
+                                   &job->budget, &job->query);
+}
+
+static rv_reply finish_matches(struct forest_job *job, struct injection *matches) {
+    struct parsed *node = &job->next->trees[job->index];
+    struct parsed *old = job->previous && job->origins[job->index] != UINT32_MAX
+        ? &job->previous->trees[job->origins[job->index]] : NULL;
+    for (struct injection *m = matches; m; m = m->next) {
+        if (m->from < job->from) job->from = m->from;
+        if (m->to > job->to) job->to = m->to;
     }
     if (old) {
         struct injection **tail = &matches, *m = old->injections;
@@ -239,51 +305,50 @@ static rv_reply refresh_matches(struct view *v,
         while (m) {
             struct injection *next = m->next;
             m->next = NULL;
-            if (m->dirty || (m->from <= to && m->to >= from))
+            if (m->dirty || (m->from <= job->to && m->to >= job->from))
                 query_injections_free(m);
             else { *tail = m; tail = &m->next; }
             m = next;
         }
     }
     node->injections = matches;
-    return (rv_reply){sort_matches(&node->injections) ? RV_OK : RV_NOSPACE, 0};
+    return (rv_reply){sort_matches(&node->injections) &&
+        cache_bounds(job->next, node->injections) ? RV_OK : RV_NOSPACE, 0};
 }
 
-static rv_reply grouped_matches(const rv_calls *k, const struct injection *matches,
-                        struct injection **out, unsigned *budget) {
-    struct injection *head = NULL, **tail = &head;
-    for (; matches; matches = matches->next) {
-        const struct grammar *grammar;
-        struct injection *group = NULL;
-        rv_reply result;
-        if (!*budget) { query_injections_free(head); return (rv_reply){RV_NOSPACE, 0}; }
-        --*budget;
-        if (!matches->count || !*matches->language) continue;
-        result = grammar_load(k, matches->language, 1, &grammar);
-        if (result.status == RV_INVALID) continue;
-        if (result.status != RV_OK) { query_injections_free(head); return result; }
-        if (matches->combined)
-            for (group = head; group; group = group->next) {
-                if (!*budget) { query_injections_free(head); return (rv_reply){RV_NOSPACE, 0}; }
-                --*budget;
-                if (group->combined && group->pattern == matches->pattern &&
-                    !strcmp(group->language, matches->language)) break;
-            }
-        if (group) {
-            TSRange *ranges = realloc(group->ranges,
-                (group->count + matches->count) * sizeof *ranges);
-            if (!ranges) { query_injections_free(head); return (rv_reply){RV_NOSPACE, 0}; }
-            group->ranges = ranges;
-            memcpy(ranges + group->count, matches->ranges,
-                   matches->count * sizeof *ranges);
-            group->count += matches->count;
-        } else {
-            group = copy_record(matches);
-            if (!group) { query_injections_free(head); return (rv_reply){RV_NOSPACE, 0}; }
-            *tail = group; tail = &group->next;
+static rv_reply group_match(const rv_calls *k, struct forest_job *job) {
+    const struct injection *match = job->match;
+    const struct grammar *grammar;
+    struct injection *group = NULL, **tail = &job->groups;
+    rv_reply result;
+    job->match = match->next;
+    if (!job->budget) return (rv_reply){RV_NOSPACE, 0};
+    --job->budget;
+    if (!match->count || !*match->language) return (rv_reply){RV_OK, 0};
+    result = grammar_load(k, match->language, 1, &grammar);
+    if (result.status == RV_INVALID) return (rv_reply){RV_OK, 0};
+    if (result.status != RV_OK) return result;
+    for (; *tail; tail = &(*tail)->next) {
+        if (!job->budget) return (rv_reply){RV_NOSPACE, 0};
+        --job->budget;
+        if (match->combined && (*tail)->combined &&
+            (*tail)->pattern == match->pattern &&
+            !strcmp((*tail)->language, match->language)) {
+            group = *tail; break;
         }
     }
-    *out = head;
+    if (group) {
+        TSRange *ranges = realloc(group->ranges,
+            (group->count + match->count) * sizeof *ranges);
+        if (!ranges) return (rv_reply){RV_NOSPACE, 0};
+        group->ranges = ranges;
+        memcpy(ranges + group->count, match->ranges, match->count * sizeof *ranges);
+        group->count += match->count;
+    } else {
+        group = copy_record(match);
+        if (!group) return (rv_reply){RV_NOSPACE, 0};
+        *tail = group;
+    }
     return (rv_reply){RV_OK, 0};
 }
 
@@ -300,11 +365,13 @@ static struct forest *edited(const struct forest *old, const TSInputEdit *edit,
         uint32_t r;
         after->grammar = before->grammar;
         after->parent = before->parent;
-        if (before->count &&
+        after->depth = before->depth;
+        touched[i] = before->touched;
+        if (edit && before->count &&
             edit->start_byte <= before->ranges[before->count - 1].end_byte &&
             edit->old_end_byte >= before->ranges[0].start_byte)
             touched[i] |= 2;
-        for (r = 0; r < before->count; ++r)
+        for (r = 0; edit && r < before->count; ++r)
             if (edit->start_byte <= before->ranges[r].end_byte &&
                 edit->old_end_byte >= before->ranges[r].start_byte)
                 touched[i] |= 1;
@@ -313,7 +380,8 @@ static struct forest *edited(const struct forest *old, const TSInputEdit *edit,
         }
         after->tree = ts_tree_copy(before->tree);
         if (!after->tree) { forest_free(copy); return NULL; }
-        ts_tree_edit(after->tree, edit);
+        if (edit) ts_tree_edit(after->tree, edit);
+        after->touched = touched[i];
         if (i) {
             after->ranges = ts_tree_included_ranges(after->tree, &after->count);
             if (!after->ranges) { forest_free(copy); return NULL; }
@@ -339,7 +407,7 @@ static int descendants_available(const struct forest *old, unsigned parent,
     return 1;
 }
 
-static TSTree *child_tree(struct view *v, struct parsed *child,
+static TSTree *child_tree(struct parsed *child,
                            struct forest *old, const unsigned char *touched,
                            unsigned *budget, unsigned *matched,
                            unsigned *retained) {
@@ -354,7 +422,7 @@ static TSTree *child_tree(struct view *v, struct parsed *child,
                 !same_ranges(before->ranges, before->count,
                              child->ranges, child->count)) continue;
             *matched = i;
-            if (touched[i] & 1) return parse(v, child, before->tree);
+            if (touched[i] & 1) return NULL;
             if (!(touched[i] & 2) && descendants_available(old, i, touched, budget))
                 *retained = i;
             if (*retained) {
@@ -364,7 +432,7 @@ static TSTree *child_tree(struct view *v, struct parsed *child,
             }
             return ts_tree_copy(before->tree);
         }
-    return parse(v, child, NULL);
+    return NULL;
 }
 
 static rv_reply retain_children(struct view *v, struct forest *next,
@@ -401,94 +469,151 @@ static rv_reply retain_children(struct view *v, struct forest *next,
     return (rv_reply){RV_OK, 0};
 }
 
-static rv_reply children(struct view *v, const rv_calls *k,
-                          struct forest *forest, unsigned parent,
-                          struct forest *old, const unsigned char *touched,
-                          unsigned *budget, unsigned char *complete,
-                          unsigned *origins, const TSInputEdit *edit) {
-    struct injection *groups = NULL, *group;
-    struct parsed *node = &forest->trees[parent];
-    struct parsed *before = old && origins[parent] != UINT32_MAX
-        ? &old->trees[origins[parent]] : NULL;
-    rv_reply result = refresh_matches(v, node, before, edit, budget);
+static rv_reply child(struct view *v, const rv_calls *k, struct forest_job *job) {
+    struct forest *forest = job->next;
+    struct parsed *node = &forest->trees[job->index], *child;
+    struct injection *group = job->group;
+    const struct grammar *grammar;
+    unsigned retained, index;
+    rv_reply result;
+    job->group = group->next;
+    if (!job->budget) return (rv_reply){RV_NOSPACE, 0};
+    --job->budget;
+    if (!group->count) return (rv_reply){RV_OK, 0};
+    normalize(group);
+    result = grammar_load(k, group->language, 1, &grammar);
+    if (result.status == RV_INVALID) return (rv_reply){RV_OK, 0};
     if (result.status != RV_OK) return result;
-    if (!cache_bounds(forest, node->injections)) return (rv_reply){RV_NOSPACE, 0};
-    result = grouped_matches(k, node->injections, &groups, budget);
-    if (result.status != RV_OK) return result;
-    for (group = groups; group; group = group->next) {
-        const struct grammar *grammar;
-        struct parsed *child;
-        unsigned retained = 0, index;
-        if (!*budget) { result.status = RV_NOSPACE; break; }
-        --*budget;
-        if (!group->count) continue;
-        normalize(group);
-        result = grammar_load(k, group->language, 1, &grammar);
-        if (result.status == RV_INVALID) { result.status = RV_OK; continue; }
-        if (result.status != RV_OK) break;
-        if (recursive(forest, parent, grammar, group, v->len)) continue;
-        if (node->depth == FOREST_DEPTH || forest->count == FOREST_TREES + 1 ||
-            group->count > FOREST_RANGES - forest->ranges) {
-            result.status = RV_NOSPACE; break;
-        }
-        index = forest->count++;
-        child = &forest->trees[index];
-        child->grammar = grammar;
-        child->depth = node->depth + 1;
-        child->parent = parent;
-        child->ranges = group->ranges; group->ranges = NULL;
-        child->count = group->count;
-        forest->ranges += child->count;
-        child->tree = child_tree(v, child, old, touched, budget,
-                                  &origins[index], &retained);
-        if (!child->tree) { result.status = RV_NOSPACE; break; }
-        if (retained) {
-            child->injections = old->trees[retained].injections;
-            old->trees[retained].injections = NULL;
-            if (!cache_bounds(forest, child->injections)) { result.status = RV_NOSPACE; break; }
-            /* No changed byte lies in this subtree's bounding span. */
-            result = retain_children(v, forest, index, old, retained,
-                                      budget, complete);
-            if (result.status != RV_OK) break;
-            complete[index] = 1;
-        }
-    }
-    query_injections_free(groups);
+    if (recursive(forest, job->index, grammar, group, v->len))
+        return (rv_reply){RV_OK, 0};
+    if (node->depth == FOREST_DEPTH || forest->count == FOREST_TREES + 1 ||
+        group->count > FOREST_RANGES - forest->ranges)
+        return (rv_reply){RV_NOSPACE, 0};
+    index = forest->count++;
+    child = &forest->trees[index];
+    child->grammar = grammar;
+    child->depth = node->depth + 1;
+    child->parent = job->index;
+    child->ranges = group->ranges; group->ranges = NULL;
+    child->count = group->count;
+    forest->ranges += child->count;
+    child->tree = child_tree(child, job->previous, job->touched,
+                             &job->budget, &job->origins[index], &retained);
+    if (!job->budget) return (rv_reply){RV_NOSPACE, 0};
+    if (!retained) return (rv_reply){RV_OK, 0};
+    child->injections = job->previous->trees[retained].injections;
+    job->previous->trees[retained].injections = NULL;
+    if (!cache_bounds(forest, child->injections)) return (rv_reply){RV_NOSPACE, 0};
+    result = retain_children(v, forest, index, job->previous, retained,
+                              &job->budget, job->complete);
+    job->complete[index] = 1;
     return result;
 }
 
-rv_reply forest_build(struct view *v, const rv_calls *k,
-                      const struct forest *old, const TSInputEdit *edit,
-                      struct forest **out) {
-    struct forest *next = calloc(1, sizeof *next), *previous = NULL;
-    unsigned char touched[FOREST_TREES + 1] = {0};
-    unsigned char complete[FOREST_TREES + 1] = {0};
-    unsigned i, budget = QUERY_WORK;
-    unsigned origins[FOREST_TREES + 1];
-    memset(origins, 255, sizeof origins);
-    rv_reply result = {RV_NOSPACE, 0};
-    if (!next) return result;
+static struct forest_job *start(struct view *v, const struct forest *old) {
+    struct forest_job *job = calloc(1, sizeof *job);
+    if (!job) return NULL;
+    job->budget = QUERY_WORK;
+    memset(job->origins, 255, sizeof job->origins);
+    job->next = calloc(1, sizeof *job->next);
+    if (!job->next) { forest_cancel(job); return NULL; }
     if (old) {
-        previous = edited(old, edit, touched, &budget);
-        origins[0] = 0;
-        if (!previous) goto done;
+        job->previous = edited(old, NULL, job->touched, &job->budget);
+        if (!job->previous) { forest_cancel(job); return NULL; }
+        job->origins[0] = 0;
     }
-    next->count = 1;
-    next->trees[0].grammar = v->language;
-    next->trees[0].tree = parse(v, &next->trees[0],
-                               previous ? previous->trees[0].tree : NULL);
-    if (!next->trees[0].tree) goto done;
-    for (i = 0; i < next->count; ++i) {
-        if (complete[i]) continue;
-        result = children(v, k, next, i, previous, touched, &budget, complete,
-                           origins, edit);
-        if (result.status != RV_OK) goto done;
+    job->next->count = 1;
+    job->next->trees[0].grammar = v->language;
+    return job;
+}
+
+static rv_reply advance(struct view *v, const rv_calls *k, struct forest_job *job,
+                          uint64_t deadline) {
+    rv_reply result = {RV_OK, 0};
+    job->deadline = deadline;
+    while (job->index < job->next->count) {
+        struct parsed *node = &job->next->trees[job->index];
+        if (!job->budget) return (rv_reply){RV_NOSPACE, 0};
+        if (forest_expired(deadline)) return (rv_reply){RV_PENDING, 0};
+        if (job->complete[job->index]) { ++job->index; continue; }
+        if (job->stage == 0) {
+            if (!node->tree) result = parse(v, job);
+            if (result.status != RV_OK) return result;
+            result = start_matches(v, job);
+            job->stage = 1;
+        } else if (job->stage == 1) {
+            struct injection *matches = NULL;
+            int done;
+            result = query_injections_step(job->query, v, deadline, &matches,
+                                             &job->budget, &done);
+            if (result.status != RV_OK) return result;
+            if (!done) return (rv_reply){RV_PENDING, 0};
+            query_injections_cancel(job->query); job->query = NULL;
+            result = finish_matches(job, matches);
+            job->match = node->injections;
+            job->stage = 2;
+        } else if (job->stage == 2) {
+            if (job->match) result = group_match(k, job);
+            else { job->group = job->groups; job->stage = 3; }
+        } else if (job->group) result = child(v, k, job);
+        else {
+            query_injections_free(job->groups); job->groups = NULL;
+            ++job->index; job->stage = 0;
+        }
+        if (result.status != RV_OK) return result;
     }
-    if (!budget) { result.status = RV_NOSPACE; goto done; }
-    *out = next; next = NULL;
-done:
-    forest_free(previous);
-    forest_free(next);
+    return result;
+}
+
+static void settled(struct forest *forest) {
+    unsigned i;
+    for (i = 0; i < forest->count; ++i) {
+        struct injection *m;
+        forest->trees[i].touched = 0;
+        for (m = forest->trees[i].injections; m; m = m->next) m->dirty = 0;
+    }
+}
+
+rv_reply forest_build(struct view *v, const rv_calls *k, struct forest **out) {
+    struct forest_job *job = start(v, NULL);
+    rv_reply result;
+    if (!job) return (rv_reply){RV_NOSPACE, 0};
+    result = advance(v, k, job, 0);
+    if (result.status == RV_OK) {
+        settled(job->next);
+        *out = job->next; job->next = NULL;
+    }
+    forest_cancel(job);
+    return result;
+}
+
+rv_reply forest_shift(const struct forest *old, const TSInputEdit *edit,
+                        struct forest **out) {
+    unsigned char touched[FOREST_TREES + 1] = {0};
+    unsigned budget = QUERY_WORK;
+    *out = edited(old, edit, touched, &budget);
+    return (rv_reply){*out ? RV_OK : RV_NOSPACE, 0};
+}
+
+rv_reply forest_continue(struct view *v, const rv_calls *k, int exact) {
+    uint64_t began, deadline;
+    rv_reply result;
+    if (v->parse_error) return (rv_reply){v->parse_error, 0};
+    if (!v->unsettled) return (rv_reply){RV_OK, 0};
+    began = now();
+    if (began == UINT64_MAX) return (rv_reply){RV_UNSUPPORTED, 0};
+    deadline = exact ? 0 : began + PARSE_BUDGET_NS;
+    if (!v->pending) v->pending = start(v, v->fresh ? NULL : v->forest);
+    if (!v->pending) result = (rv_reply){RV_NOSPACE, 0};
+    else result = advance(v, k, v->pending, deadline);
+    if (result.status == RV_PENDING) return (rv_reply){RV_OK, 0};
+    if (result.status == RV_OK) {
+        forest_free(v->forest);
+        v->forest = v->pending->next; v->pending->next = NULL;
+        settled(v->forest);
+        v->unsettled = 0; v->fresh = 0;
+    } else v->parse_error = result.status;
+    forest_cancel(v->pending); v->pending = NULL;
     return result;
 }
 

@@ -121,6 +121,15 @@ declare! {
     /// `objects` currently returns `Unsupported`.
     /// The injection and consumer contract lives in modules/syntax/TREE.md.
     ///
+    /// `tokens` continues pending parsing with a cooperative 4 ms budget
+    /// per call, shared by injection matching and child parses. While
+    /// pending, captures use the last complete forest shifted through
+    /// every edit; `settled` is false. Positions and generation always
+    /// describe the current text, but syntax may be provisional. Clients
+    /// paint it without caching it as final and request another frame.
+    /// A complete forest is installed atomically; `settled` then is true.
+    /// `node`, `objects` and `language` finish pending work before reading.
+    ///
     /// Every answer carries this view's generation, starting at 1 and
     /// increasing once per change to its visible text, never wrapping.
     /// A no-op edit or acknowledgement of already-visible text keeps it.
@@ -128,7 +137,12 @@ declare! {
     /// Query work or match-limit exhaustion also returns `NoSpace`.
     /// Source/generation overflow is `NoSpace` and retains the last
     /// snapshot. Wire values outside declared bounds are malformed
-    /// (`Invalid`). A failed edit keeps the refreshed text unchanged.
+    /// (`Invalid`). Edits validate bytes, spans, base and allocations
+    /// synchronously and accept text atomically. A later parse failure
+    /// is sticky for that generation: every read returns the error;
+    /// no successful partial answer or generation rollback is allowed.
+    /// The next edit or reopen retries; Clients omit syntax on failure
+    /// and log once per generation. A rejected edit keeps text unchanged.
     ///
     /// `edit` replaces `len` bytes at `at` in the view alone; `base`
     /// must equal the generation after source refresh, else `Stale`.
@@ -164,7 +178,9 @@ declare! {
     record Capture {
         at: u64, len: u64, kind: utf8(KIND_BYTES), priority: u32
     }
-    record Tokens { generation: u64, items: [Capture; CAPTURES] }
+    record Tokens {
+        generation: u64, items: [Capture; CAPTURES], settled: bool
+    }
     record Node { at: u64, len: u64, kind: utf8(KIND_BYTES) }
     record Nodes { generation: u64, items: [Node; NODE_DEPTH] }
     record Language { generation: u64, name: utf8(LANGUAGE_BYTES) }

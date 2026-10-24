@@ -81,8 +81,11 @@ and the Vim/Client consumers described there remain subsequent work.
 `language(at)` selects the deepest included language; `node(at)` returns
 parser kinds and byte ranges in that tree, innermost first, including
 anonymous, ERROR and MISSING nodes under the [view contract](api/src/lib.rs).
-`edit` applies a generation-checked UTF-8 overlay without writing the source
-or creating History. Every query/edit polls source changes: unchanged baseline
+`edit` accepts a generation-checked UTF-8 overlay without writing the source
+or creating History. Parsing continues in cooperative 4 ms slices on token
+reads; provisional answers carry `settled: false`. Exact reads finish pending
+work. Deferred failures stay visible for that generation until another edit
+or reopen. [TREE.md](TREE.md) owns the pending forest and Client rules. Every query/edit polls source changes: unchanged baseline
 bytes preserve an overlay, source bytes matching the visible text acknowledge
 it, and divergence makes the view sticky `Stale`. Without an overlay, changed
 source bytes replace the snapshot. Clean queries do no source Read. Dirty

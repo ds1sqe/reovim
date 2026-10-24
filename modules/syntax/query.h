@@ -10,8 +10,13 @@ struct query *query_injection_load(const rv_calls *, const char *,
 void query_stop(void);
 struct parsed;
 struct injection;
-rv_reply query_injections(struct query *, struct view *, const struct parsed *,
-                          uint32_t, uint32_t, struct injection **, unsigned *);
+struct injection_query;
+rv_reply query_injections_start(struct query *, const struct parsed *,
+                                 uint32_t, uint32_t, unsigned *,
+                                 struct injection_query **);
+rv_reply query_injections_step(struct injection_query *, struct view *,
+                                uint64_t, struct injection **, unsigned *, int *);
+void query_injections_cancel(struct injection_query *);
 void query_injections_free(struct injection *);
 rv_reply query_tokens(struct view *, uint64_t, uint64_t,
                        rv_bytes *);

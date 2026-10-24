@@ -38,6 +38,7 @@ pub fn journeys(rig: &Rig, endpoint: Rd, source: Rd, fixtures: bool) {
     incremental(rig, endpoint, source);
     missing_and_macro(rig, endpoint, source);
     endpoints(rig, endpoint, source);
+    resumed(rig, endpoint, source);
     if fixtures {
         custom(rig, endpoint, source);
     }
@@ -109,6 +110,7 @@ fn incremental(rig: &Rig, endpoint: Rd, source: Rd) {
     let mut text = DOCUMENT.to_owned();
     let at = text.find("= 3").unwrap() + 2;
     let mut generation = edit(rig, h, 1, at, 1, "42").unwrap();
+    nodes(rig, h, at);
     let after = perf::snapshot(rig);
     assert_eq!(after["fresh_parse.attempts"], before["fresh_parse.attempts"]);
     // The host tree and the Rust child reparse; every sibling is reused.
@@ -124,6 +126,7 @@ fn incremental(rig: &Rig, endpoint: Rd, source: Rd) {
         ("```rust", "rust"),
         ("rust\nfn", "```rust\nfn"),
         ("café", "变量"),
+        ("\n```\n\n```html", "\n~~~\n\n```html"),
     ] {
         let at = text.find(find).unwrap();
         let old = text.clone();
@@ -178,6 +181,66 @@ fn endpoints(rig: &Rig, endpoint: Rd, source: Rd) {
     );
     rig.close(h);
     replace(rig, source, text, "");
+}
+
+fn resumed(rig: &Rig, endpoint: Rd, source: Rd) {
+    let mut text = String::from("```rust\nf\n");
+    while text.len() < 80 * 1024 {
+        text.push_str(include_str!("corpus/rust.rs"));
+    }
+    text.push_str("```\n");
+    replace(rig, source, "", &text);
+    let h = opened(rig, endpoint, source, "markdown");
+    let at = text.find("f\n").unwrap() + 1;
+    edit(rig, h, 1, at, 0, "n").unwrap();
+    let first = super::tokens::token_slice(rig, h, 0, 2000).unwrap();
+    assert_eq!(first.generation, 2);
+    assert!(!first.settled, "80 KiB parse must cross a slice");
+    // Interrupt a suspended parser; all later answers use the new generation.
+    edit(rig, h, 2, at + 1, 0, "x").unwrap();
+    text.insert_str(at, "nx");
+    let mut frames = 0;
+    loop {
+        let answer = super::tokens::token_slice(rig, h, 0, 2000).unwrap();
+        frames += 1;
+        assert_eq!(answer.generation, 3);
+        assert!(answer.items.iter().all(|c| c.at + c.len <= text.len() as u64));
+        if answer.settled {
+            break;
+        }
+        assert!(frames < 1000, "cancelled parser did not resume");
+    }
+    println!("resumed forest settled_frames={frames} bytes={}", text.len());
+    replace(rig, source, &text.replace("fnx\n", "f\n"), &text);
+    let fresh = opened(rig, endpoint, source, "markdown");
+    assert_eq!(
+        tokens(rig, h, 0, 2000).unwrap().items,
+        tokens(rig, fresh, 0, 2000).unwrap().items
+    );
+    for at in 0..=text.len() {
+        assert_eq!(nodes(rig, h, at).items, nodes(rig, fresh, at).items);
+    }
+    rig.close(fresh);
+    // An explicit read completes pending work, including objects' refusal.
+    edit(rig, h, 3, at, 1, "m").unwrap();
+    let began = std::time::Instant::now();
+    let range = view::Range { from: 0, to: 1 };
+    assert_eq!(
+        rig.call(h, view::hash(), 4, encode(&range)),
+        Err(Error::Unsupported)
+    );
+    println!("exact_objects_80k_ns={}", began.elapsed().as_nanos());
+    assert!(super::tokens::token_slice(rig, h, 0, 2000).unwrap().settled);
+    edit(rig, h, 4, at, 1, "n").unwrap();
+    let began = std::time::Instant::now();
+    assert_eq!(language(rig, h, at).unwrap().generation, 5);
+    println!("exact_language_80k_ns={}", began.elapsed().as_nanos());
+    edit(rig, h, 5, at, 1, "x").unwrap();
+    let began = std::time::Instant::now();
+    assert_eq!(nodes(rig, h, at).generation, 6);
+    println!("exact_node_80k_ns={}", began.elapsed().as_nanos());
+    rig.close(h);
+    replace(rig, source, &text, "");
 }
 
 fn custom(rig: &Rig, endpoint: Rd, source: Rd) {
@@ -293,13 +356,18 @@ fn bound(
     replace(rig, source, "", valid);
     let h = opened(rig, endpoint, source, name);
     let before = nodes(rig, h, 0);
+    assert_eq!(edit(rig, h, 1, 0, valid.len(), invalid), Ok(2), "{name}");
+    assert_eq!(tokens(rig, h, 0, 0), Err(Error::NoSpace), "{name}");
     assert_eq!(
-        edit(rig, h, 1, 0, valid.len(), invalid),
+        rig.call(h, view::hash(), 1, encode(&0_u64)),
         Err(Error::NoSpace),
-        "{name}"
+        "sticky failure for {name}"
     );
-    assert_eq!(nodes(rig, h, 0), before, "failed forest retains {name}");
-    assert_eq!(language(rig, h, 0).unwrap().generation, 1);
+    assert_eq!(language(rig, h, 0), Err(Error::NoSpace));
+    assert_eq!(edit(rig, h, 2, 0, invalid.len(), valid), Ok(3));
+    let recovered = nodes(rig, h, 0);
+    assert_eq!(recovered.items, before.items, "recover {name}");
+    assert_eq!(recovered.generation, 3);
     rig.close(h);
     replace(rig, source, valid, "");
 }

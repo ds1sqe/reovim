@@ -598,6 +598,7 @@ static rv_reply tokens(struct view *v, uint64_t from, uint64_t to,
         put(v->answer + used + 20 + len, c.priority, 4);
         used += 24 + len;
     }
+    v->answer[used++] = (uint8_t)!v->unsettled;
     *out = (rv_bytes){v->answer, used};
 done:
     free(captures);
@@ -783,8 +784,11 @@ static int next_injection_match(struct query *q, TSQueryCursor *cursor,
                                  TSTreeCursor *walk, int rooted,
                                  TSQueryCursorOptions *options,
                                  unsigned *budget, int *limited,
-                                 uint32_t from, uint32_t to, TSQueryMatch *match) {
-    while (!ts_query_cursor_next_match(cursor, match)) {
+                                 uint32_t from, uint32_t to, TSQueryMatch *match,
+                                 uint64_t deadline) {
+    for (;;) {
+        if (forest_expired(deadline)) return -1;
+        if (ts_query_cursor_next_match(cursor, match)) return 1;
         TSNode node;
         if (ts_query_cursor_did_exceed_match_limit(cursor)) {
             *limited = 1; return 0;
@@ -796,39 +800,72 @@ static int next_injection_match(struct query *q, TSQueryCursor *cursor,
             continue;
         ts_query_cursor_exec_with_options(cursor, q->data, node, options);
     }
-    return 1;
 }
 
-static rv_reply injections(struct query *q, struct view *v,
-                          const struct parsed *parent,
-                          uint32_t from, uint32_t to,
-                          struct injection **out, unsigned *budget) {
-    struct injection *groups = NULL, **tail = &groups;
-    unsigned total = 0, count = 0;
-    uint32_t p;
-    int rooted = 1, limited = 0;
+struct injection_query {
+    struct query *query;
+    const struct parsed *parent;
+    uint32_t from, to;
+    struct injection *groups, **tail;
+    unsigned total, count;
+    int rooted, limited;
     TSTreeCursor walk;
     TSQueryCursor *cursor;
-    TSQueryMatch match;
-    TSQueryCursorOptions options = {budget, progress};
-    rv_reply result = {RV_OK, 0};
+    TSQueryCursorOptions options;
+};
+
+void query_injections_cancel(struct injection_query *state) {
+    if (!state) return;
+    if (state->cursor) {
+        ts_tree_cursor_delete(&state->walk);
+        ts_query_cursor_delete(state->cursor);
+    }
+    query_injections_free(state->groups);
+    free(state);
+}
+
+rv_reply query_injections_start(struct query *q,
+                          const struct parsed *parent,
+                          uint32_t from, uint32_t to, unsigned *budget,
+                          struct injection_query **out) {
+    struct injection_query *state;
+    uint32_t p;
     if (!q || !*budget) return (rv_reply){RV_NOSPACE, 0};
     if (!q->data) return (rv_reply){RV_UNSUPPORTED, 0};
-    if (q->missing || !ts_query_pattern_count(q->data)) {
-        *out = NULL; return result;
+    state = calloc(1, sizeof *state);
+    if (!state) return (rv_reply){RV_NOSPACE, 0};
+    state->query = q; state->parent = parent;
+    state->from = from; state->to = to;
+    state->rooted = 1; state->tail = &state->groups;
+    state->options = (TSQueryCursorOptions){budget, progress};
+    if (!q->missing && ts_query_pattern_count(q->data)) {
+        for (p = 0; p < ts_query_pattern_count(q->data); ++p)
+            if (!ts_query_is_pattern_rooted(q->data, p)) state->rooted = 0;
+        state->cursor = ts_query_cursor_new();
+        if (!state->cursor) { free(state); return (rv_reply){RV_NOSPACE, 0}; }
+        ts_query_cursor_set_match_limit(state->cursor, MATCH_LIMIT);
+        state->walk = ts_tree_cursor_new(ts_tree_root_node(parent->tree));
+        /* Rooted starts avoid searching long, hidden repetition ancestors. */
+        if (state->rooted) ts_query_cursor_set_max_start_depth(state->cursor, 0);
+        ts_query_cursor_exec_with_options(state->cursor, q->data,
+            ts_tree_root_node(parent->tree), &state->options);
     }
-    for (p = 0; p < ts_query_pattern_count(q->data); ++p)
-        if (!ts_query_is_pattern_rooted(q->data, p)) rooted = 0;
-    cursor = ts_query_cursor_new();
-    if (!cursor) return (rv_reply){RV_NOSPACE, 0};
-    ts_query_cursor_set_match_limit(cursor, MATCH_LIMIT);
-    walk = ts_tree_cursor_new(ts_tree_root_node(parent->tree));
-    /* Rooted starts avoid searching long, hidden repetition ancestors. */
-    if (rooted) ts_query_cursor_set_max_start_depth(cursor, 0);
-    ts_query_cursor_exec_with_options(cursor, q->data,
-        ts_tree_root_node(parent->tree), &options);
-    while (next_injection_match(q, cursor, &walk, rooted, &options, budget,
-                                &limited, from, to, &match)) {
+    *out = state;
+    return (rv_reply){RV_OK, 0};
+}
+
+static rv_reply injection_step(struct injection_query *state, struct view *v,
+                                uint64_t deadline, struct injection **out,
+                                unsigned *budget, int *done) {
+    struct query *q = state->query;
+    const struct parsed *parent = state->parent;
+    TSQueryMatch match;
+    rv_reply result = {RV_OK, 0};
+    int found = 0;
+    *done = 0;
+    while (state->cursor && (found = next_injection_match(q, state->cursor,
+            &state->walk, state->rooted, &state->options, budget,
+            &state->limited, state->from, state->to, &match, deadline)) == 1) {
         char name[65];
         int combined, children;
         uint32_t i;
@@ -844,18 +881,18 @@ static rv_reply injections(struct query *q, struct view *v,
             if (!strcmp(kind, "injection.language"))
                 captured_language(q, v, &match, match.captures[i], name, budget);
         }
-        if (count++ == FOREST_RANGES) { result.status = RV_NOSPACE; break; }
+        if (state->count++ == FOREST_RANGES) { result.status = RV_NOSPACE; break; }
         group = calloc(1, sizeof *group);
         if (!group) { result.status = RV_NOSPACE; break; }
         strcpy(group->language, name);
         group->combined = combined; group->pattern = match.pattern_index;
-        TSNode origin = rooted ? ts_tree_cursor_current_node(&walk)
+        TSNode origin = state->rooted ? ts_tree_cursor_current_node(&state->walk)
                                : ts_tree_root_node(parent->tree);
         group->from = ts_node_start_byte(origin);
         group->to = ts_node_end_byte(origin);
         for (struct predicate *p = q->patterns[match.pattern_index]; p; p = p->next)
             if (p->op == OFFSET) { group->from = 0; group->to = v->len; }
-        *tail = group; tail = &group->next;
+        *state->tail = group; state->tail = &group->next;
         for (i = 0; i < match.capture_count; ++i) {
             uint32_t len;
             const char *kind = ts_query_capture_name_for_id(q->data,
@@ -863,7 +900,7 @@ static rv_reply injections(struct query *q, struct view *v,
             if (!spend(budget, 1)) break;
             if (!strcmp(kind, "injection.content") &&
                 !content_ranges(q, v, &match, match.captures[i], children,
-                                parent, group, &total, budget)) {
+                                parent, group, &state->total, budget)) {
                 result.status = RV_NOSPACE; break;
             }
         }
@@ -875,21 +912,24 @@ static rv_reply injections(struct query *q, struct view *v,
         }
         if (result.status != RV_OK) break;
     }
-    if (!*budget || limited || ts_query_cursor_did_exceed_match_limit(cursor))
+    if (!*budget || state->limited || (state->cursor &&
+        ts_query_cursor_did_exceed_match_limit(state->cursor)))
         result.status = RV_NOSPACE;
-    ts_tree_cursor_delete(&walk);
-    ts_query_cursor_delete(cursor);
-    if (result.status != RV_OK) query_injections_free(groups);
-    else *out = groups;
+    if (result.status != RV_OK || found != -1) {
+        *done = 1;
+        if (result.status == RV_OK) {
+            *out = state->groups;
+            state->groups = NULL;
+        }
+    }
     return result;
 }
 
-rv_reply query_injections(struct query *q, struct view *v,
-                          const struct parsed *parent,
-                          uint32_t from, uint32_t to,
-                          struct injection **out, unsigned *budget) {
+rv_reply query_injections_step(struct injection_query *state, struct view *v,
+                                uint64_t deadline, struct injection **out,
+                                unsigned *budget, int *done) {
     uint64_t start = perf_begin(PERF_QUERY);
-    rv_reply result = injections(q, v, parent, from, to, out, budget);
+    rv_reply result = injection_step(state, v, deadline, out, budget, done);
     perf_end(PERF_QUERY, start, v, result.status != RV_OK);
     return result;
 }

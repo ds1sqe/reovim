@@ -241,6 +241,7 @@ static int equal(const uint8_t *a, uint32_t alen,
 }
 
 void view_free(struct view *v) {
+    forest_cancel(v->pending);
     forest_free(v->forest);
     free(v->text);
     free(v->baseline);
@@ -267,7 +268,7 @@ rv_reply view_new(const rv_calls *k, rv_rd source, const struct grammar *languag
     if (result.status == RV_OK)
         result = consistent(v, k, v, &v->text, &v->len);
     if (result.status == RV_OK) {
-        result = forest_build(v, k, NULL, NULL, &v->forest);
+        result = forest_build(v, k, &v->forest);
     }
     source_close(k, v->source);
     v->source = 0;
@@ -295,32 +296,38 @@ static TSPoint point(const uint8_t *text, uint32_t at) {
     return p;
 }
 
-static rv_reply install(struct view *v, const rv_calls *k,
-                        uint8_t *text, uint32_t len, uint32_t at,
+static rv_reply install(struct view *v, uint8_t *text, uint32_t len, uint32_t at,
                         uint32_t old_end, uint32_t new_end) {
     struct forest *forest = NULL;
-    struct view next = *v;
     TSInputEdit edit = {at, old_end, new_end, point(v->text, at),
                        point(v->text, old_end), point(text, new_end)};
     rv_reply result;
     if (v->generation == UINT64_MAX)
         return (rv_reply){RV_NOSPACE, 0};
-    next.text = text; next.len = len;
-    result = forest_build(&next, k, v->fresh ? NULL : v->forest,
-                           &edit, &forest);
+    result = forest_shift(v->forest, &edit, &forest);
     if (result.status != RV_OK) return result;
+    forest_cancel(v->pending); v->pending = NULL;
+    if (v->unsettled) {
+        uint32_t from = v->changed_from, to = v->changed_to;
+        if (from > at) from = from >= old_end ? from - old_end + new_end : at;
+        if (to >= at) to = to >= old_end ? to - old_end + new_end : new_end;
+        v->changed_from = from < at ? from : at;
+        v->changed_to = to > new_end ? to : new_end;
+    } else {
+        v->changed_from = at; v->changed_to = new_end;
+    }
     forest_free(v->forest);
     free(v->text);
     v->forest = forest;
     v->text = text;
     v->len = len;
-    v->fresh = 0;
+    v->unsettled = 1;
+    v->parse_error = 0;
     ++v->generation;
     return result;
 }
 
-static rv_reply adopt(struct view *v, const rv_calls *k,
-                       uint8_t *text, uint32_t len) {
+static rv_reply adopt(struct view *v, uint8_t *text, uint32_t len) {
     uint32_t prefix = 0, suffix = 0;
     while (prefix < len && prefix < v->len && text[prefix] == v->text[prefix])
         ++prefix;
@@ -331,7 +338,7 @@ static rv_reply adopt(struct view *v, const rv_calls *k,
         ++suffix;
     while (suffix && (text[len - suffix] & 0xc0) == 0x80)
         --suffix;
-    return install(v, k, text, len, prefix, v->len - suffix, len - suffix);
+    return install(v, text, len, prefix, v->len - suffix, len - suffix);
 }
 
 static rv_reply refresh(struct view *v, struct view *views, const rv_calls *k) {
@@ -351,16 +358,8 @@ static rv_reply refresh(struct view *v, struct view *views, const rv_calls *k) {
         return result;
     if (v->fresh && (equal(text, len, v->text, v->len) ||
         (v->baseline && equal(text, len, v->baseline, v->baseline_len)))) {
-        struct forest *forest = NULL;
-        result = forest_build(v, k, NULL, NULL, &forest);
-        if (result.status != RV_OK) {
-            free(text);
-            v->dirty = 1;
-            return result;
-        }
-        forest_free(v->forest);
-        v->forest = forest;
-        v->fresh = 0;
+        forest_cancel(v->pending); v->pending = NULL;
+        v->unsettled = 1; v->parse_error = 0;
     }
     if (equal(text, len, v->text, v->len)) {
         free(v->baseline);
@@ -370,7 +369,7 @@ static rv_reply refresh(struct view *v, struct view *views, const rv_calls *k) {
         v->stale = 1;
         result.status = RV_STALE;
     } else if (!v->baseline) {
-        result = adopt(v, k, text, len);
+        result = adopt(v, text, len);
         if (result.status == RV_OK)
             return result;
     }
@@ -385,8 +384,7 @@ static int boundary(struct view *v, uint64_t at) {
            (at == v->len || (v->text[at] & 0xc0) != 0x80);
 }
 
-static rv_reply edit(struct view *v, const rv_calls *k,
-                      rv_bytes in, rv_bytes *out) {
+static rv_reply edit(struct view *v, rv_bytes in, rv_bytes *out) {
     uint64_t base, at, len, next_len;
     uint32_t count;
     uint8_t *text, *baseline = NULL;
@@ -423,7 +421,7 @@ static rv_reply edit(struct view *v, const rv_calls *k,
     if (v->len - at - len)
         memcpy(text + at + count, v->text + at + len,
                (size_t)(v->len - at - len));
-    result = install(v, k, text, (uint32_t)next_len, (uint32_t)at,
+    result = install(v, text, (uint32_t)next_len, (uint32_t)at,
                      (uint32_t)(at + len), (uint32_t)at + count);
     if (result.status != RV_OK) {
         free(baseline);
@@ -516,10 +514,16 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
     rv_reply result = refresh(v, views, k);
     if (result.status != RV_OK)
         return result;
+    if (method != 2) {
+        /* shortcut: exact reads exceed 16 ms until commands await settled. */
+        result = forest_continue(v, k, method != 0);
+        if (result.status != RV_OK) return result;
+    }
     if (method == 0)
         return in.len == 16
             ? query_tokens(v, get64(in.ptr), get64(in.ptr + 8), out)
             : (rv_reply){RV_INVALID, 0};
+    if (method == 4) return (rv_reply){RV_UNSUPPORTED, 0};
     if (!v->answer) {
         v->answer = malloc(12 + NODE_DEPTH * (20 + KIND_BYTES));
         if (!v->answer)
@@ -542,5 +546,5 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
         *out = (rv_bytes){v->answer, 12 + len};
         return (rv_reply){RV_OK, 0};
     }
-    return edit(v, k, in, out);
+    return edit(v, in, out);
 }

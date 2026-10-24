@@ -23,6 +23,24 @@ Child trees parse included ranges over the original source, without copying
 content into a second Buffer or creating History. Edits update retained trees
 and recompute injection groups; vanished children retire. Install a refreshed
 forest atomically at the view's generation. No partial forest becomes current.
+
+Each token call continues pending parsing with the named 4 ms parse budget,
+including injection matching and child parsing. Cancellation is cooperative:
+a parser slice can overshoot its deadline until the next progress callback.
+Keep the same parser, input and old tree while resuming; a new edit cancels
+that job. The last complete forest is carried through every accepted edit by
+`ts_tree_edit`. Pending token answers use that shifted forest, carry the
+current generation and `settled: false`; syntax is provisional. Clients paint
+it, cache only settled answers and request another frame until settled.
+`node`, `objects` and `language` finish pending work before answering exactly.
+
+An edit validates text, span, generation and allocation synchronously, then
+accepts its text atomically. A failure discovered during deferred parsing is
+sticky for that generation; every read returns that error, never a successful
+partial answer or a rolled-back generation. The shifted fallback stays
+private on error. The next edit or reopen retries from the retained complete
+trees carried through all edits. Clients omit syntax and log once per failed
+generation.
 Injection matches retain their query-root dependency scopes. After an edit,
 re-evaluate the edit range widened to touched or shifted injection scopes;
 retain other matches,

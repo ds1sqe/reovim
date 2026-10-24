@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use reovim_client::dev::{Clip, Table};
 use reovim_client::{Host, ROOT};
-use reovim_client_tui::{Frame, Tui};
+use reovim_client_tui::{Frame, Step, Tui};
 use reovim_kernel_interface::{Booted, Calls, Driver, Hash, Rd, Reply, Rights};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, frame, opened, typed};
@@ -239,6 +239,9 @@ fn native_tui_colours_live_drafts_and_revisits_viewports() {
     rust_and_live_insert();
     fipe_screen();
     injected_fences();
+    pending_screen();
+    failed_screen();
+    failed_open_recovers();
     viewport_cache();
     missing_parser_and_module();
 }
@@ -262,6 +265,128 @@ fn injected_fences() {
     let undone = frame(&mut tui);
     assert_eq!(undone.lines[3], "f");
     colour(&undone, 7, "p", "tag");
+}
+
+fn settle(tui: &mut Tui, mut screen: Frame) -> Frame {
+    for _ in 0..1000 {
+        if tui.tick().unwrap() == Step::Same {
+            return screen;
+        }
+        screen = frame(tui);
+    }
+    panic!("syntax redraw did not settle");
+}
+
+fn pending_screen() {
+    let rig = Rig::new("syntax-pending-screen");
+    let mut text = String::from("```rust\nf\n");
+    while text.len() < 80 * 1024 {
+        text.push_str(include_str!(
+            "../../../../kernel/abi/tests/syntax/corpus/rust.rs"
+        ));
+    }
+    text.push_str("```\n");
+    rig.file("note.md", text.as_bytes());
+    let queries = native(&rig);
+    let (_, mut tui) = editor(&rig, "note.md");
+    frame(&mut tui);
+    typed(&mut tui, "jAn");
+    let first = frame(&mut tui);
+    let before = queries.borrow().len();
+    assert_eq!(first.lines[1], "fn");
+    assert_eq!(tui.tick().unwrap(), Step::Changed);
+    let next = frame(&mut tui);
+    assert!(queries.borrow().len() > before, "provisional answer not cached");
+    let final_screen = settle(&mut tui, next);
+    colour(&final_screen, 1, "fn", "keyword");
+    let before = queries.borrow().len();
+    frame(&mut tui);
+    assert_eq!(queries.borrow().len(), before, "settled answer cached");
+    assert_eq!(tui.tick().unwrap(), Step::Same);
+}
+
+fn failed_screen() {
+    let rig = Rig::new("syntax-failed-screen");
+    let initial = "```rust\nfn f() {}\n```\n";
+    rig.file("note.md", initial.as_bytes());
+    let queries = native(&rig);
+    let (host, mut tui) = editor(&rig, "note.md");
+    frame(&mut tui);
+    let invalid = "```rust\nfn f() {}\n```\n".repeat(257);
+    draft_replace(&host, tui.over().unwrap(), initial.len(), &invalid);
+    tui.tick().unwrap();
+    let first = frame(&mut tui);
+    settle(&mut tui, first);
+    let before = queries.borrow().len();
+    for _ in 0..10 {
+        frame(&mut tui);
+    }
+    assert_eq!(queries.borrow().len(), before, "failed generation memoized");
+    let failures = warnings(&host)
+        .into_iter()
+        .filter(|entry| {
+            entry.text().contains("syntax source=")
+                && entry.text().contains("NoSpace")
+        })
+        .count();
+    assert_eq!(failures, 1, "one warning for failed generation");
+    draft_replace(
+        &host,
+        tui.over().unwrap(),
+        invalid.len(),
+        "```rust\nf\n```\n",
+    );
+    tui.tick().unwrap();
+    let first = frame(&mut tui);
+    settle(&mut tui, first);
+    let own = host.own();
+    let rd = ops::lookup(&own, tui.over().unwrap(), "tokens").unwrap();
+    let h = own.open(rd, Rights::READ).unwrap();
+    let mut ctx: &dyn Calls = &own;
+    let recovered = view::Call(&mut ctx, h)
+        .tokens(view::Range { from: 0, to: 14 })
+        .unwrap();
+    ops::close(&own, h).unwrap();
+    assert!(recovered.settled);
+    assert!(
+        recovered
+            .items
+            .iter()
+            .any(|c| { c.at == 8 && c.len == 1 && c.kind == "variable" })
+    );
+}
+
+fn failed_open_recovers() {
+    let rig = Rig::new("syntax-failed-open-screen");
+    let invalid = "```rust\nfn f() {}\n```\n".repeat(257);
+    rig.file("note.md", invalid.as_bytes());
+    native(&rig);
+    let (host, mut tui) = editor(&rig, "note.md");
+    frame(&mut tui);
+    draft_replace(
+        &host,
+        tui.over().unwrap(),
+        invalid.len(),
+        "```rust\nfn f() {}\n```\n",
+    );
+    tui.tick().unwrap();
+    let first = frame(&mut tui);
+    let screen = settle(&mut tui, first);
+    colour(&screen, 1, "fn", "keyword");
+}
+
+fn draft_replace(host: &Host, rd: Rd, len: usize, text: &str) {
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let h = ctx.open(rd, Rights::READ.union(Rights::WRITE)).unwrap();
+    reovim_text_api::text::Call(&mut ctx, h)
+        .replace(reovim_text_api::text::Edit {
+            at: 0,
+            len: len as u64,
+            text: text.into(),
+        })
+        .unwrap();
+    ops::close(ctx, h).unwrap();
 }
 
 fn sample(tui: &mut Tui, key: &str, highlighted: bool) -> u128 {
@@ -325,7 +450,7 @@ fn native_insert_frame_budget() {
         "nanoseconds p50={} p95={} p99={} max={}",
         samples[199], samples[379], samples[395], samples[399]
     );
-    assert!(samples[399] < 16_000_000, "16 ms input-to-frame hard limit");
+    assert!(*samples.last().unwrap() < 16_000_000, "16 ms frame limit");
 }
 
 #[test]
@@ -356,11 +481,13 @@ fn injected_budget(split: bool) {
     }
     let corpus =
         include_str!("../../../../kernel/abi/tests/syntax/corpus/rust.rs");
-    while fixture.len() + corpus.len() + 4 < 40 * 1024 {
+    let kib = std::env::var("REOVIM_INJECTED_KIB")
+        .map_or(40, |value| value.parse::<usize>().unwrap());
+    while fixture.len() + corpus.len() + 4 < kib * 1024 {
         fixture.push_str(corpus);
     }
     fixture.push_str("```\n");
-    fixture.extend(std::iter::repeat_n(' ', 40 * 1024 - fixture.len()));
+    fixture.extend(std::iter::repeat_n(' ', kib * 1024 - fixture.len()));
     println!(
         "injected workload bytes={} split={split} append/backspace",
         fixture.len()
@@ -387,15 +514,18 @@ fn injected_budget(split: bool) {
     let mut samples = Vec::new();
     for i in 0..200 {
         for (key, coloured) in [("n", true), ("<BS>", false)] {
-            let elapsed = injected_sample(&mut tui, key, coloured);
-            println!("injected_sample,{i},{key},{elapsed}");
-            samples.push(elapsed);
+            let frames = injected_sample(&mut tui, key, coloured);
+            println!("injected_settled,{i},{key},frames={}", frames.len());
+            record_frames(&mut samples, frames, i, key);
         }
     }
     samples.sort_unstable();
     println!(
         "injected nanoseconds p50={} p95={} p99={} max={}",
-        samples[199], samples[379], samples[395], samples[399]
+        samples[samples.len().div_ceil(2) - 1],
+        samples[(samples.len() * 95).div_ceil(100) - 1],
+        samples[(samples.len() * 99).div_ceil(100) - 1],
+        samples[samples.len() - 1]
     );
     let own = host.own();
     let rd = cell::resolve(&own, ROOT, "/module/syntax/perf").unwrap();
@@ -403,15 +533,38 @@ fn injected_budget(split: bool) {
     let counters = String::from_utf8(ops::whole(&own, h).unwrap()).unwrap();
     ops::close(&own, h).unwrap();
     println!("injected module counters\n{counters}");
-    assert!(samples[399] < 16_000_000, "16 ms input-to-frame hard limit");
+    assert!(*samples.last().unwrap() < 16_000_000, "16 ms frame limit");
 }
 
-fn injected_sample(tui: &mut Tui, key: &str, highlighted: bool) -> u128 {
+fn record_frames(
+    samples: &mut Vec<u128>,
+    frames: Vec<u128>,
+    i: usize,
+    key: &str,
+) {
+    for (index, elapsed) in frames.into_iter().enumerate() {
+        println!("injected_sample,{i},{key},{index},{elapsed}");
+        samples.push(elapsed);
+    }
+}
+
+fn injected_sample(tui: &mut Tui, key: &str, highlighted: bool) -> Vec<u128> {
     let start = Instant::now();
     typed(tui, key);
     let screen = frame(tui);
-    let elapsed = start.elapsed().as_nanos();
+    let mut samples = vec![start.elapsed().as_nanos()];
     assert_eq!(screen.lines[1], if highlighted { "fn" } else { "f" });
+    let mut screen = screen;
+    for _ in 0..1000 {
+        let start = Instant::now();
+        if tui.tick().unwrap() == Step::Same {
+            break;
+        }
+        screen = frame(tui);
+        samples.push(start.elapsed().as_nanos());
+        assert_eq!(screen.lines[1], if highlighted { "fn" } else { "f" });
+    }
+    assert_eq!(tui.tick().unwrap(), Step::Same, "parse settled");
     assert_eq!(
         style(&screen, 1, 0),
         if highlighted {
@@ -420,5 +573,5 @@ fn injected_sample(tui: &mut Tui, key: &str, highlighted: bool) -> u128 {
             sgr::capture("markup.raw.block")
         }
     );
-    elapsed
+    samples
 }

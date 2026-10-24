@@ -23,6 +23,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use reovim_client::{Host, HostCalls, LOCAL_BASE, ROOT, SELF};
 use reovim_client_api::{BAR, Key, NONE, display, looks, open, window};
@@ -149,6 +150,7 @@ pub struct Tui {
     told: Option<(u16, u16)>,
     /// The View, the text or the revisions moved since the last step.
     moved: bool,
+    syntax_pending: Cell<bool>,
     /// Where this Client stands in the one stream of events, which the
     /// Host numbers for both sides.
     cursor: u64,
@@ -190,6 +192,7 @@ impl Tui {
             chrome,
             told: None,
             moved: false,
+            syntax_pending: Cell::new(false),
             cursor: 0,
         };
         tui.stepped()?;
@@ -327,7 +330,8 @@ impl Tui {
         self.settled()?;
         let host = self.host.clone();
         self.moved |= self.chrome.update(&host.own(), &events)?;
-        let moved = core::mem::take(&mut self.moved);
+        let moved =
+            core::mem::take(&mut self.moved) || self.syntax_pending.get();
         Ok(if moved { Step::Changed } else { Step::Same })
     }
 
@@ -530,6 +534,7 @@ impl Tui {
     /// The View in cells: the lines from its top, the spans and the
     /// cursor on them, and the status row.
     fn laid_out(&self, cols: u16, rows: u16) -> Frame {
+        self.syntax_pending.set(false);
         let width = usize::from(cols.max(1));
         let height = usize::from(rows.saturating_sub(1).max(1));
         let text = self.text();
@@ -590,6 +595,7 @@ impl Tui {
         let answer = syntax::Call(&mut calls, h).tokens(range);
         let _ = ops::close(&ctx, h);
         let Ok(mut tokens) = answer else { return Vec::new() };
+        self.syntax_pending.set(!tokens.settled);
         tokens.items.sort_by_key(|capture| capture.priority);
         tokens.items.iter().filter_map(token).collect()
     }

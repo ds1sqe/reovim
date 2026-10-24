@@ -29,6 +29,21 @@ pub fn tokens(
     from: u64,
     to: u64,
 ) -> Result<view::Tokens, Error> {
+    for _ in 0..1000 {
+        let answer = token_slice(rig, h, from, to)?;
+        if answer.settled {
+            return Ok(answer);
+        }
+    }
+    panic!("syntax did not settle");
+}
+
+pub fn token_slice(
+    rig: &Rig,
+    h: Handle,
+    from: u64,
+    to: u64,
+) -> Result<view::Tokens, Error> {
     rig.call(h, view::hash(), 0, encode(&view::Range { from, to }))
         .map(|bytes| decode(&bytes).unwrap())
 }

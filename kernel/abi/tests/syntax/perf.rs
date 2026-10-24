@@ -94,6 +94,7 @@ pub fn journey(rig: &Rig, endpoint: super::Rd, source: super::Rd) {
     assert!(after["query.total_ns"] >= after["query.max_ns"]);
     let edit = view::Edit { base: 1, at: 0, len: 0, text: "fn x() {}".into() };
     rig.call(h, view::hash(), 2, encode(&edit)).unwrap();
+    super::tokens::tokens(rig, h, 0, 0).unwrap();
     let parsed = values(&read(rig, counter, 0, 4096));
     assert_eq!(
         parsed["incremental_parse.attempts"],

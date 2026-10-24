@@ -175,7 +175,7 @@ impl view::Api for Syntax {
         for (at, len) in words(&v.text) {
             capture(&mut items, &range, at, len)?;
         }
-        Ok(view::Tokens { generation: v.generation, items })
+        Ok(view::Tokens { generation: v.generation, items, settled: true })
     }
 
     fn node(

@@ -198,6 +198,7 @@ fn refusals() {
         bridge.tokens(1, 2).unwrap(),
         view::Tokens {
             generation: original.generation,
+            settled: true,
             items: vec![word(0, 2)],
         }
     );
@@ -272,7 +273,7 @@ fn overflow() {
     assert_eq!(bridge.tokens(0, text.len() as u64), Err(Error::NoSpace));
     assert_eq!(
         bridge.tokens(0, 1).unwrap(),
-        view::Tokens { generation: 1, items: vec![word(0, 1)] }
+        view::Tokens { generation: 1, items: vec![word(0, 1)], settled: true }
     );
 }
 
