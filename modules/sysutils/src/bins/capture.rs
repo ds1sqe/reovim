@@ -85,8 +85,10 @@ fn shown(ctx: &dyn Calls, target: Rd) -> Result<Vec<u8>, Error> {
     for _ in screen.lines.len()..text_rows.saturating_sub(1) {
         text.push('\n');
     }
-    text.push_str(screen.status.trim_end_matches(' '));
-    text.push('\n');
+    if screen.rows != 1 || screen.lines.is_empty() {
+        text.push_str(screen.status.trim_end_matches(' '));
+        text.push('\n');
+    }
     let shape = if screen.shape == BAR { "bar" } else { "block" };
     let (row, col) = (screen.row, column(&screen));
     let _ = writeln!(text, "cursor {row} {col} {shape}");

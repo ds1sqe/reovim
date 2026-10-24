@@ -326,7 +326,7 @@ impl Vim {
     /// what is held so far with a `+`, and how far the fill has gone
     /// and how long that leaves follow. Once the count answers it is
     /// that pair alone.
-    pub(crate) fn row(&self) -> String {
+    pub(crate) fn count_word(&self) -> String {
         let forward = match self.found.waiting.map(|waiting| waiting.motion) {
             Some(Motion::Search { forward } | Motion::Star { forward }) => {
                 forward
@@ -343,6 +343,14 @@ impl Vim {
         }
         let held = self.found.after.len() + self.found.before.len();
         let _ = write!(row, "[?/{held}+]");
+        row
+    }
+
+    pub(crate) fn row(&self) -> String {
+        let mut row = self.count_word();
+        if self.counted().is_some() {
+            return row;
+        }
         let Some((done, total, eta)) = self.found.progress else { return row };
         if total > 0 {
             // Thousandths, so `42.005%` is never read as `42.5%`.

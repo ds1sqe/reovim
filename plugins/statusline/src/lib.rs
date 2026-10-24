@@ -1,0 +1,297 @@
+#![no_std]
+#![forbid(unsafe_code)]
+//! The statusline: presentation over the editing window's cells.
+//!
+//! ```
+//! let _plugin = reovim_plugin_statusline::boot();
+//! ```
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::cell::{OnceCell, RefCell};
+use core::fmt::Write as _;
+
+use reovim_client_api::chrome::regions::Context;
+use reovim_client_api::{BLOCK, NONE, open, window};
+use reovim_client_region::{Surface, drafted};
+use reovim_kernel_interface::{
+    Booted, Calls, Driver, Error, Flags, Handle, Module, Rd, Reply, Rights,
+};
+use reovim_sdk::walk::ROOT;
+use reovim_sdk::{cell, decode, encode, ops, progress};
+use reovim_text_api::{history, text};
+
+/// A statusline Plugin over the Client's declared chrome region.
+///
+/// ```
+/// let _plugin = reovim_plugin_statusline::boot();
+/// ```
+#[must_use]
+pub fn boot() -> Booted {
+    let plugin = Rc::new(Statusline::default());
+    Booted { module: plugin.clone(), drivers: alloc::vec![plugin] }
+}
+
+#[derive(Default)]
+struct Statusline {
+    surface: Surface,
+    buffer: OnceCell<(Rd, Handle)>,
+    cells: OnceCell<Cells>,
+    text: RefCell<String>,
+}
+
+struct Cells {
+    current: Rd,
+    context: Rd,
+    ask: Rd,
+}
+
+impl Module for Statusline {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.surface.attach(ctx, home, "statusline")?;
+        let buffer = drafted(ctx, None)?;
+        ops::put(ctx, ops::lookup(ctx, buffer, "owner")?, encode(&home))?;
+        let h = ctx.open(buffer, Rights::READ.union(Rights::WRITE))?;
+        self.buffer.set((buffer, h)).map_err(|_| Error::Busy)?;
+        let at = |name| cell::resolve(ctx, ROOT, name);
+        let cells = Cells {
+            current: at("/self/dev/windows/0/current")?,
+            context: at("/self/dev/windows/0/context")?,
+            ask: at("/self/dev/windows/0/ask")?,
+        };
+        self.surface.watch(ctx, cells.current)?;
+        self.surface.watch(ctx, cells.ask)?;
+        self.surface.watch(ctx, cells.context)?;
+        self.cells.set(cells).map_err(|_| Error::Busy)
+    }
+}
+
+impl Driver for Statusline {
+    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        Reply::ok(rd.0)
+    }
+
+    fn read(
+        &self,
+        ctx: &dyn Calls,
+        _: u64,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        self.surface.read(at, len, || self.framed(ctx))
+    }
+}
+
+impl Statusline {
+    fn framed(&self, mut ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
+        let cells = self.cells.get().ok_or(Error::Closed)?;
+        let bytes = ops::bytes(ctx, cells.current)?;
+        let word = if !self.surface.changed(ctx)? {
+            self.text.borrow().clone()
+        } else if bytes.is_empty() {
+            String::new()
+        } else {
+            let view: window::View = decode(&bytes)?;
+            let ask: open::Ask = decode(&ops::bytes(ctx, cells.ask)?)?;
+            let context: Context = decode(&ops::bytes(ctx, cells.context)?)?;
+            row(ctx, &self.surface, &view, &ask, &context)?
+        };
+        let &(buffer, h) = self.buffer.get().ok_or(Error::Closed)?;
+        if *self.text.borrow() != word {
+            let edit = text::Edit {
+                at: 0,
+                len: self.text.borrow().len() as u64,
+                text: word.clone(),
+            };
+            text::Call(&mut ctx, h).replace(edit)?;
+            *self.text.borrow_mut() = word;
+        }
+        Ok(encode(&window::View {
+            over: buffer,
+            top: 0,
+            cursor: 0,
+            shape: BLOCK,
+            spans: Vec::new(),
+            status: String::new(),
+        }))
+    }
+}
+
+fn row(
+    mut ctx: &dyn Calls,
+    surface: &Surface,
+    view: &window::View,
+    ask: &open::Ask,
+    context: &Context,
+) -> Result<String, Error> {
+    for rd in [context.mode, context.pending, context.recording, context.search]
+    {
+        if rd != NONE {
+            surface.watch(ctx, rd)?;
+        }
+    }
+    if view.over != NONE {
+        surface.watch(ctx, view.over)?;
+    }
+    let name = name(ctx, view.over, ask)?;
+    let (line, col, head, published) = if view.over == NONE {
+        (1, 1, 0, 0)
+    } else {
+        let h = ctx.open(view.over, Rights::READ)?;
+        let position = position(ctx, h, view.cursor);
+        let tree = if ops::info(ctx, view.over)?.apis.contains(&history::hash())
+        {
+            history::Call(&mut ctx, h).tree().map(Some)
+        } else {
+            Ok(None)
+        };
+        ops::close(ctx, h)?;
+        let (line, col) = position?;
+        let (head, published) = tree?.map_or((0, 0), |t| (t.head, t.published));
+        (line, col, head, published)
+    };
+    let mark = if head == published { "" } else { "[+]" };
+    let mut word = view.status.clone();
+    let mode = fact(ctx, context.mode)?;
+    if word.is_empty() && !matches!(mode.as_str(), "" | "normal" | "command") {
+        word = format!("-- {} --", mode.to_uppercase());
+    }
+    append(&mut word, &fact(ctx, context.pending)?);
+    let recording = fact(ctx, context.recording)?;
+    if !recording.is_empty() {
+        append(
+            &mut word,
+            &format!("recording @{}", recording.to_ascii_lowercase()),
+        );
+    }
+    if mode != "command" {
+        append(&mut word, &progress_word(ctx, surface, context.search)?);
+    }
+    Ok(format!("{name}  {line}:{col}  r{head}{mark}   {word}"))
+}
+
+fn append(word: &mut String, extra: &str) {
+    if extra.is_empty() {
+        return;
+    }
+    if !word.is_empty() {
+        word.push(' ');
+    }
+    word.push_str(extra);
+}
+
+fn fact(ctx: &dyn Calls, rd: Rd) -> Result<String, Error> {
+    if rd == NONE {
+        return Ok(String::new());
+    }
+    let bytes = ops::bytes(ctx, rd)?;
+    let text = core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
+    Ok(text.trim_end_matches('\n').to_string())
+}
+
+fn name(ctx: &dyn Calls, draft: Rd, ask: &open::Ask) -> Result<String, Error> {
+    if draft != NONE && ops::info(ctx, draft)?.flags.contains(Flags::CONTAINER)
+    {
+        match ops::lookup(ctx, draft, "source") {
+            Ok(rd) => {
+                let source = decode(&ops::bytes(ctx, rd)?)?;
+                return Ok(ops::info(ctx, source)?.name.unwrap_or_default());
+            }
+            Err(Error::Invalid) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if ask.target != NONE {
+        return Ok(ops::info(ctx, ask.target)?.name.unwrap_or_default());
+    }
+    Ok(ask
+        .name
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("[No Name]")
+        .into())
+}
+
+fn position(
+    ctx: &dyn Calls,
+    h: Handle,
+    cursor: u64,
+) -> Result<(u64, u64), Error> {
+    let (mut at, mut line, mut col) = (0, 1, 1);
+    while at < cursor {
+        let len = u32::try_from((cursor - at).min(64 * 1024))
+            .map_err(|_| Error::Invalid)?;
+        let bytes = ops::read(ctx, h, at, len)?;
+        if bytes.is_empty() {
+            break;
+        }
+        (line, col) = counted(&bytes, line, col);
+        at += bytes.len() as u64;
+    }
+    Ok((line, col))
+}
+
+fn progress_word(
+    ctx: &dyn Calls,
+    surface: &Surface,
+    source: Rd,
+) -> Result<String, Error> {
+    if source == NONE {
+        return Ok(String::new());
+    }
+    let view: Rd = decode(&ops::bytes(ctx, source)?)?;
+    if view == NONE {
+        return Ok(String::new());
+    }
+    let rd = ops::lookup(ctx, view, "progress")?;
+    surface.watch(ctx, rd)?;
+    let info = ops::info(ctx, rd)?;
+    if !info.apis.contains(&progress::hash()) {
+        return Err(Error::Invalid);
+    }
+    let value = progress::read(ctx, rd)?;
+    let parent = ops::parent(ctx, view)?;
+    let verb = ops::info(ctx, parent)?.name.ok_or(Error::Invalid)?;
+    Ok(progress_text(&verb, &info, &value))
+}
+
+fn progress_text(
+    verb: &str,
+    info: &reovim_kernel_interface::Info,
+    value: &progress::Progress,
+) -> String {
+    if value.total != 0 && value.done >= value.total {
+        return String::new();
+    }
+    let mut word = format!("{}ING ", verb.to_uppercase());
+    if value.total == 0 {
+        word.push_str(&value.done.to_string());
+    } else {
+        let scaled = u128::from(value.done) * 100_000 / u128::from(value.total);
+        let _ = write!(word, "{}.{:03}%", scaled / 1000, scaled % 1000);
+    }
+    if let Some(eta) = progress::eta(info, value) {
+        let _ = write!(word, " ~{}s", eta.div_ceil(1_000_000_000));
+    }
+    word
+}
+
+fn counted(bytes: &[u8], mut line: u64, mut col: u64) -> (u64, u64) {
+    for byte in bytes {
+        if *byte == b'\n' {
+            line += 1;
+            col = 1;
+        } else if byte & 0xc0 != 0x80 {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+#[cfg(test)]
+mod tests;

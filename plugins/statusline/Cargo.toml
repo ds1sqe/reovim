@@ -1,0 +1,36 @@
+[package]
+name = "reovim-plugin-statusline"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+reovim-client-api = { path = "../../clients/core/api" }
+reovim-client-region = { path = "../../clients/core/region" }
+reovim-kernel-interface = { path = "../../kernel/interface" }
+reovim-sdk = { path = "../../sdk/rust" }
+reovim-text-api = { path = "../../modules/text/api" }
+
+[dev-dependencies]
+reovim-client = { path = "../../clients/core" }
+reovim-client-tui = { path = "../../clients/tui" }
+reovim-rig = { path = "../../clients/rig" }
+
+[lints]
+workspace = true
+
+[dev-dependencies.reovim-plugin-bufferline]
+path = "../bufferline"
+
+[dev-dependencies.reovim-plugin-vim-host]
+path = "../vim/host"
+
+[dev-dependencies.reovim-plugin-cli]
+path = "../cli"
+
+[dev-dependencies.reovim-plugin-notebook]
+path = "../notebook"

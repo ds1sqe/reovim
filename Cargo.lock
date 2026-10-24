@@ -149,11 +149,13 @@ dependencies = [
  "reovim-module-search",
  "reovim-module-sysutils",
  "reovim-module-text",
+ "reovim-plugin-bufferline",
  "reovim-plugin-cli",
  "reovim-plugin-explorer",
  "reovim-plugin-fipe",
  "reovim-plugin-markdown",
  "reovim-plugin-notebook",
+ "reovim-plugin-statusline",
  "reovim-plugin-vim-host",
  "reovim-sdk",
 ]
@@ -320,6 +322,20 @@ name = "reovim-pattern"
 version = "0.16.0-dev"
 
 [[package]]
+name = "reovim-plugin-bufferline"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-region",
+ "reovim-client-tui",
+ "reovim-kernel-interface",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-text-api",
+]
+
+[[package]]
 name = "reovim-plugin-cli"
 version = "0.16.0-dev"
 dependencies = [
@@ -387,6 +403,24 @@ dependencies = [
  "reovim-client",
  "reovim-client-api",
  "reovim-kernel-interface",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-text-api",
+]
+
+[[package]]
+name = "reovim-plugin-statusline"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-region",
+ "reovim-client-tui",
+ "reovim-kernel-interface",
+ "reovim-plugin-bufferline",
+ "reovim-plugin-cli",
+ "reovim-plugin-notebook",
+ "reovim-plugin-vim-host",
  "reovim-rig",
  "reovim-sdk",
  "reovim-text-api",

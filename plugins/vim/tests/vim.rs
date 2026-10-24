@@ -280,7 +280,8 @@ fn a_view_keeps_the_cursor_in_the_region() {
     assert_eq!(vim.view(1).top, 4, "one row shows the cursor's line");
     typed(&mut vim, "i");
     let view = vim.view(2);
-    assert_eq!(view.status, "-- INSERT --");
+    assert_eq!(view.status, "", "mode is a separate statusline fact");
+    assert_eq!(vim.status(), "-- INSERT --");
     assert_eq!(view.shape, BAR, "insert stands between chars");
     typed(&mut vim, "<Esc>");
     assert_eq!(vim.view(2).shape, BLOCK, "every other mode is on one");

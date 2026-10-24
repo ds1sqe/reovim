@@ -2654,7 +2654,19 @@ impl Vim {
             // every other mode is on one.
             shape: if self.mode == Mode::Insert { BAR } else { BLOCK },
             spans,
-            status: self.status(),
+            status: self.notice(),
+        }
+    }
+
+    /// The transient word; mode, recording and progress are separate facts.
+    fn notice(&self) -> String {
+        match self.mode {
+            _ if !self.message.is_empty() => self.message.clone(),
+            Mode::Command => self.prompt_status(),
+            _ if self.waiting() || self.found.shown.is_some() => {
+                self.count_word()
+            }
+            _ => String::new(),
         }
     }
 

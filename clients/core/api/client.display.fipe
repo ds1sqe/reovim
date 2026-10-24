@@ -4,15 +4,17 @@
 ##! `display/0/info` is what THIS one is, a file a fact, as
 ##! `/sys/info` is what the Kernel is: `rows` and `cols`, decimal
 ##! text the drawer wrote, are the whole terminal (not the
-##! region's own `windows/0/size`, which is `rows - 1`, the status
-##! row taken out), and a missing file is a fact this display has
+##! region's own `windows/0/size`, which excludes chrome rows), and
+##! a missing file is a fact this display has
 ##! not — a gui would add `pixels`, `ppi`, a length, none of it
 ##! moving what is here.
 ##!
 ##! `display/0/text` is what it shows: the frame the drawer laid
 ##! out. `lines` are its rows top to bottom, a tab already its
 ##! spaces and the rows below the last not sent; `status` stays
-##! apart, as it does in a [`window::View`]. `row` and `col` are
+##! apart, as it does in a [`window::View`]. A one-row screen with
+##! a Line uses that sole row for editing and has no status row;
+##! one with no Lines may show status alone. `row` and `col` are
 ##! the cursor: the line, and the BYTE in that line's `text` —
 ##! what a column is belongs to the reader, a tui counting cells
 ##! and a gui glyphs. `rows` is carried again here, the height

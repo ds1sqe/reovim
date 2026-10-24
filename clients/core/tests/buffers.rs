@@ -618,7 +618,7 @@ fn save_writes_the_file_and_save_as_gives_a_draft_over_nothing_one() {
     // A draft over nothing has no source until a `save_as` gives the
     // Buffer under it one, and then it is that file's.
     let scratch = it.scratch();
-    assert_eq!(it.names(scratch.rd), ["over"]);
+    assert_eq!(it.names(scratch.rd), ["over", "owner"]);
     it.edit(scratch, 0, 0, "made\n").unwrap();
     it.save(scratch, Some(target));
     assert_eq!(rig.disk("other"), b"made\n");

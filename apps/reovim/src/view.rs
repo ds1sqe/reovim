@@ -148,7 +148,11 @@ fn painted(
         if rows_cut { view_rows.saturating_sub(1) } else { source_rows };
     // Rows before the status; a row at or past it is the status shown
     // inverse, as the app shows it, and cut the same way any row is.
-    let text_rows = source_rows.saturating_sub(1);
+    let text_rows = if source_rows == 1 && !screen.lines.is_empty() {
+        1
+    } else {
+        source_rows.saturating_sub(1)
+    };
 
     let mut rows = Vec::with_capacity(shown_rows);
     for at in 0..shown_rows {
@@ -320,6 +324,14 @@ mod tests {
 
     fn run(from: u64, to: u64, style: u64) -> display::Run {
         display::Run { from, to, style }
+    }
+
+    #[test]
+    fn a_one_row_source_keeps_its_editing_text_and_cursor() {
+        let src = screen(1, 0, 1, vec![line("abc", vec![])], "");
+        let (rows, cursor) = painted(&src, 5, (5, 1), false);
+        assert_eq!(rows, ["abc  "]);
+        assert_eq!(cursor, Some((0, 1)));
     }
 
     /// A viewer bigger than the source both ways fills right and below

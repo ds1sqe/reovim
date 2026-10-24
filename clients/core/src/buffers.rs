@@ -25,6 +25,13 @@
 //! a server syntax view on the first query and feeds live draft edits;
 //! contained ranges at that generation answer without a server request.
 //!
+//! A source-less draft's `owner` cell is an encoded Rd, initially NONE.
+//! Claiming it once binds the draft to that Plugin's unload lifecycle;
+//! later writes are Busy. Claimed drafts are disposable and cannot save
+//! as a source. Source-backed drafts have no owner cell; a normal scratch
+//! gaining a source loses its unclaimed owner cell. The bufferline omits
+//! claimed drafts, including transcripts and its own presentation text.
+//!
 //! This is the second Driver of the `dev` Module and holds none of
 //! what `Dev` holds: a draft needs `ctx` and nothing else, the server
 //! Buffer being an rd the union routes. Every method that needs the
@@ -32,6 +39,7 @@
 //! it, and no borrow of the state outlives a submit: a flush goes down
 //! the wire from inside a slot the Host called.
 
+mod ownership;
 mod syntax;
 
 use alloc::boxed::Box;
@@ -41,7 +49,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use reovim_client_api::{buffers, draft, part};
+use reovim_client_api::{NONE, buffers, draft, part};
 use reovim_kernel_interface::{
     Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind, Rd, Reply,
     Rights, spliced,
@@ -129,6 +137,10 @@ enum Node {
     /// An `over` or a `source` child: a read gives the rd it names.
     Pointer(Rd),
     Tokens(Rd),
+    Owner {
+        draft: Rd,
+        owner: Rd,
+    },
 }
 
 #[derive(Default)]
@@ -138,6 +150,9 @@ struct State {
     /// Drafts made so far, which names the next: the count `:buffers`
     /// will want, and not the rd modules/text names a Buffer by.
     made: u64,
+    retaining: Option<Rd>,
+    leases: BTreeMap<u64, Rd>,
+    next_lease: u64,
 }
 
 /// The drafts, and the list that makes them.
@@ -255,7 +270,17 @@ impl Buffers {
             )?;
         }
         self.add(ctx, rd, "over", Flags::READ, &[], Node::Pointer(over))?;
-        let Some(source) = source else { return Ok(rd) };
+        let Some(source) = source else {
+            self.add(
+                ctx,
+                rd,
+                "owner",
+                Flags::READ.union(Flags::WRITE),
+                &[],
+                Node::Owner { draft: rd, owner: NONE },
+            )?;
+            return Ok(rd);
+        };
         self.add(ctx, rd, "source", Flags::READ, &[], Node::Pointer(source))?;
         Ok(rd)
     }
@@ -265,6 +290,7 @@ impl Buffers {
     fn forgotten(&self, draft: Rd, below: &[Rd]) {
         let mut s = self.state.borrow_mut();
         s.nodes.remove(&draft);
+        s.leases.retain(|_, owned| *owned != draft);
         for rd in below {
             s.nodes.remove(rd);
         }
@@ -274,7 +300,10 @@ impl Buffers {
     fn held(&self, over: Rd) -> Option<Rd> {
         let same = |(rd, node): (&Rd, &Node)| match node {
             Node::Draft(draft) => (draft.over == over).then_some(*rd),
-            Node::List | Node::Pointer(_) | Node::Tokens(_) => None,
+            Node::List
+            | Node::Pointer(_)
+            | Node::Tokens(_)
+            | Node::Owner { .. } => None,
         };
         self.state.borrow().nodes.iter().find_map(same)
     }
@@ -405,8 +434,9 @@ impl Buffers {
 
     /// The head is what a save just stored, as the server marks it:
     /// what makes `head != published` false until the next edit.
-    fn published(&self, rd: Rd) -> Result<(), Error> {
-        self.on(rd, |draft| draft.tree.published = draft.tree.head)
+    fn published(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.on(rd, |draft| draft.tree.published = draft.tree.head)?;
+        ctx.changed(rd, Kind::Modify)
     }
 
     /// The server's truth, whole: the Buffer read and its history
@@ -468,9 +498,10 @@ impl Buffers {
             return Ok(());
         }
         self.on(rd, |draft| draft.source = Some(target))?;
-        self.published(rd)?;
+        self.published(ctx, rd)?;
         let pointer = Node::Pointer(target);
         self.add(ctx, rd, "source", Flags::READ, &[], pointer)?;
+        self.sourced(ctx, rd)?;
         let (over, h) = self.on(rd, |draft| (draft.over, draft.h))?;
         let syntax =
             Syntax::for_source(ctx, Some(target), over, h)?.map(Box::new);
@@ -493,6 +524,9 @@ impl Buffers {
         match s.nodes.get(&rd) {
             Some(Node::Draft(draft)) => Ok(part(&draft.bytes, at, len)),
             Some(Node::Pointer(named)) => Ok(part(&encode(named), at, len)),
+            Some(Node::Owner { owner, .. }) => {
+                Ok(part(&encode(owner), at, len))
+            }
             _ => Err(Error::Unsupported),
         }
     }
@@ -506,6 +540,12 @@ impl Buffers {
         at: u64,
         buf: &[u8],
     ) -> Result<usize, Error> {
+        if matches!(
+            self.state.borrow().nodes.get(&rd),
+            Some(Node::Owner { .. })
+        ) {
+            return self.claim(ctx, rd, at, buf);
+        }
         let text = core::str::from_utf8(buf).map_err(|_| Error::Invalid)?;
         let end = self.on(rd, |draft| draft.bytes.len() as u64)?;
         let len = end - at.min(end);
@@ -619,7 +659,7 @@ impl publish::Api for Buffers {
         self.flushed(ctx, rd)?;
         let h = self.handle(rd)?;
         publish::Call(&mut ctx, h).save()?;
-        self.published(rd)
+        self.published(ctx, rd)
     }
 
     fn save_as(
@@ -628,6 +668,9 @@ impl publish::Api for Buffers {
         rd: Rd,
         target: Rd,
     ) -> Result<(), Error> {
+        if self.disposable(ctx, rd) {
+            return Err(Error::Unsupported);
+        }
         self.flushed(ctx, rd)?;
         let h = self.handle(rd)?;
         publish::Call(&mut ctx, h).save_as(target)?;
@@ -700,7 +743,7 @@ impl Driver for Buffers {
     /// The rd itself, as modules/text's Buffer does: nothing a draft
     /// holds is one handle's.
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
-        Reply::ok(rd.0)
+        self.opened(rd).into()
     }
 
     fn read(
@@ -721,6 +764,15 @@ impl Driver for Buffers {
         buf: &[u8],
     ) -> Reply<usize> {
         self.writing(ctx, Rd(h), at, buf).into()
+    }
+
+    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        let owned = self.state.borrow_mut().leases.remove(&h);
+        owned
+            .map_or(Ok(()), |draft| {
+                buffers::Api::close(self, ctx, draft, draft)
+            })
+            .into()
     }
 
     fn call(

@@ -84,6 +84,7 @@ fn one_editor_started_twice_serves_every_cell() {
             "keymap",
             "point",
             "search",
+            "searching",
             "bin",
             "resolve"
         ]

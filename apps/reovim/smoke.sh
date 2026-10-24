@@ -85,6 +85,7 @@ shown() {
         fi
         sleep 0.001
     done
+    "${TMUX[@]}" capture-pane -e -p -t "$name" > "$DIR/$name-failed.ansi"
     fail "$name never showed $pattern"
 }
 
@@ -306,6 +307,7 @@ first="$(carried)"
 # the serving of these two reads.
 sleep 1
 second="$(carried)"
+printf 'smoke.sh: idle second %s messages\n' "$((second - first))"
 [[ "$second" -gt "$first" ]] \
     || fail "an idle editor's link stood still at $first"
 [[ "$((second - first))" -lt 200 ]] \
@@ -502,7 +504,10 @@ keys new : n o h Enter
 # is marked whatever `hlsearch` and `:noh` say, the cursor stands on
 # it, and Esc puts the cursor back where the line was opened.
 at() {
-    "${TMUX[@]}" display -p -t new '#{cursor_x},#{cursor_y}'
+    local position
+    position="$("${TMUX[@]}" display -p -t new '#{cursor_x},#{cursor_y}')"
+    # Compare source rows, below the one-row bufferline.
+    printf '%s,%s\n' "${position%,*}" "$(( ${position#*,} - 1 ))"
 }
 keys new : s e t " " n o h l s Enter
 keys new '$'
@@ -585,10 +590,12 @@ sized viewcut "$DIR" 60 12 "$BIN view $screen"
 shown viewcut "+$omitted rows"
 readarray -t cut < <("${TMUX[@]}" capture-pane -p -t viewcut)
 [[ "${#cut[@]}" == 12 ]] || fail "a 60x12 view has ${#cut[@]} rows, not 12"
-[[ "${cut[0]}" == fresh ]] \
-    || fail "viewcut row 0 (short, uncut) is not just fresh: ${cut[0]}"
-[[ "${cut[1]}" == "${long:0:59}>" ]] \
-    || fail "viewcut row 1 is not the long row cut at 59, then >: ${cut[1]}"
+[[ "${cut[0]}" == '*note' ]] \
+    || fail "viewcut row 0 is not the bufferline: ${cut[0]}"
+[[ "${cut[1]}" == fresh ]] \
+    || fail "viewcut row 1 (short, uncut) is not just fresh: ${cut[1]}"
+[[ "${cut[2]}" == "${long:0:59}>" ]] \
+    || fail "viewcut row 2 is not the long row cut at 59, then >: ${cut[2]}"
 [[ "${cut[11]}" == "+$omitted rows" ]] \
     || fail "viewcut's last row is not +$omitted rows: ${cut[11]}"
 keys viewcut q
@@ -927,8 +934,16 @@ echo gamma > "$DIR/several/c"
 start several "$DIR/several" "$BIN a b missing c"
 editing several a
 listed="$("$BIN" cli ls /session/1/client/1/self/dev/buffers)"
-[[ "$listed" == $'0\n1\n2' ]] \
-    || fail "several opened $(tr '\n' ' ' <<< "$listed"), not 0 1 2"
+# The three user drafts precede the two owned bar drafts.
+[[ "$listed" == $'0\n1\n2\n3\n4' ]] \
+    || fail "several's drafts are $(tr '\n' ' ' <<< "$listed")"
+for draft in 3 4; do
+    owner="$("$BIN" cli cat \
+        "/session/1/client/1/self/dev/buffers/$draft/owner" \
+        | od -An -tu8 | tr -d ' \n')"
+    [[ -n "$owner" && "$owner" != 18446744073709551615 ]] \
+        || fail "bar draft $draft is not owned"
+done
 "$BIN" cli dmesg -t | grep -q "^open .*/several/missing: gone\$" \
     || fail "missing is not said in the log"
 keys several x : b n Enter
@@ -945,8 +960,8 @@ editing several b
 # old row is refused.
 buffers=/session/1/client/1/self/dev/buffers
 listed="$("$BIN" cli ls "$buffers")"
-[[ "$listed" == $'1\n2' ]] \
-    || fail "after :bd the listing is $(tr '\n' ' ' <<< "$listed"), not 1 2"
+[[ "$listed" == $'1\n2\n3\n4' ]] \
+    || fail "after :bd the listing is $(tr '\n' ' ' <<< "$listed")"
 refused="$("$BIN" cli cat "$buffers/0/source" 2>&1 >/dev/null)" \
     && fail "the closed draft still answers"
 # A name the Client does not hold is not there, as the Kernel's own
@@ -957,13 +972,17 @@ refused="$("$BIN" cli cat "$buffers/0/source" 2>&1 >/dev/null)" \
     || fail "the kept draft does not answer"
 keys several : c l i Enter
 keys several l s " " / s e l f / d e v / b u f f e r s Enter
-shown several '^1  2  3$'
+shown several '^1  2  3  4  5$'
 # The cli buffer came after the listing this shell took: the Client
 # says a name came under `buffers`, so the mirror lists it too.
 listed="$("$BIN" cli ls "$buffers")"
-[[ "$listed" == $'1\n2\n3' ]] \
-    || fail "after :cli the listing is $(tr '\n' ' ' <<< "$listed"), not 1 2 3"
+[[ "$listed" == $'1\n2\n3\n4\n5' ]] \
+    || fail "after :cli the listing is $(tr '\n' ' ' <<< "$listed")"
 keys several C-d
+editing several b
+listed="$("$BIN" cli ls "$buffers")"
+[[ "$listed" == $'1\n2\n3\n4' ]] \
+    || fail "the cli transcript outlived its owner: $listed"
 keys several : q Enter
 ended several
 [[ "$ENDED" == 0 ]] || fail "the several tree did not quit"

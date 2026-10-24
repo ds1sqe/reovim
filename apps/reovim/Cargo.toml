@@ -21,6 +21,8 @@ default = ["std"]
 std = ["reovim-host/std"]
 
 [dependencies]
+reovim-plugin-statusline = { path = "../../plugins/statusline" }
+reovim-plugin-bufferline = { path = "../../plugins/bufferline" }
 reovim-plugin-fipe = { path = "../../plugins/fipe" }
 reovim-client = { path = "../../clients/core" }
 reovim-client-api = { path = "../../clients/core/api" }

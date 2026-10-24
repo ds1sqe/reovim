@@ -11,14 +11,16 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{OnceCell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
+use reovim_client_api::chrome::regions;
 use reovim_client_api::{buffers, keyboard, open, window};
 use reovim_kernel_interface::{
-    Calls, DriverId, Error, Flags, Handle, Rd, Reply, Rights, part,
+    Calls, DriverId, Error, Flags, Handle, Kind, Rd, Reply, Rights, part,
 };
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, decode, ops};
@@ -205,9 +207,51 @@ impl Region {
 pub struct Surface {
     region: OnceCell<Region>,
     frames: RefCell<Vec<u8>>,
+    watches: RefCell<BTreeMap<Rd, Handle>>,
+    cursor: Cell<Option<u64>>,
 }
 
 impl Surface {
+    /// Attach this Plugin's View as a chrome region and bind its cells.
+    /// The host owns the binding and removes it when the Plugin unloads.
+    ///
+    /// ```no_run
+    /// use reovim_client_region::Surface;
+    /// use reovim_kernel_interface::{Calls, Error, Rd};
+    /// fn attach(ctx: &dyn Calls, home: Rd) -> Result<Rd, Error> {
+    ///     Surface::default().attach(ctx, home, "statusline")
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Invalid role/View, an occupied role, or a failed cell binding.
+    pub fn attach(
+        &self,
+        mut ctx: &dyn Calls,
+        home: Rd,
+        role: &str,
+    ) -> Result<Rd, Error> {
+        let view = ctx.register(DriverId(0), home, Some("view"))?;
+        ctx.report(view, Flags::READ, &[])?;
+        let rd = cell::resolve(ctx, ROOT, "/self/dev/regions")?;
+        let h = ctx.open(rd, Rights::WRITE)?;
+        let asked = regions::Call(&mut ctx, h)
+            .attach(regions::Attachment { role: role.into(), view });
+        ops::close(ctx, h)?;
+        let root = asked?;
+        let at = |name| cell::resolve(ctx, root, name);
+        let region = Region {
+            keyboard: ctx.open(at("input/keyboard")?, Rights::READ)?,
+            cwd: cell::resolve(ctx, ROOT, "/self/dev/cwd")?,
+            ask: at("ask")?,
+            size: at("size")?,
+            open: cell::resolve(ctx, ROOT, "/self/dev/open")?,
+            exit: cell::resolve(ctx, ROOT, "/self/dev/exit")?,
+        };
+        self.region.set(region).map_err(|_| Error::Busy)?;
+        Ok(view)
+    }
+
     /// `view` registered under `home` and reported READ, and the cells
     /// of `/self/dev` found; the answer is that cell's rd.
     ///
@@ -219,6 +263,60 @@ impl Surface {
         ctx.report(view, Flags::READ, &[])?;
         let _ = self.region.set(Region::of(ctx)?);
         Ok(view)
+    }
+
+    /// Watch a dependency once; unload closes the retained handle.
+    ///
+    /// ```no_run
+    /// # use reovim_client_region::Surface;
+    /// # use reovim_kernel_interface::{Calls, Error, Rd};
+    /// fn watch(s: &Surface, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+    ///     s.watch(ctx, rd)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// The dependency's open/watch failure.
+    pub fn watch(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        if !self.watches.borrow().contains_key(&rd) {
+            let h = ops::watch(ctx, rd)?;
+            self.watches.borrow_mut().insert(rd, h);
+        }
+        Ok(())
+    }
+
+    /// Whether dependencies changed since the previous read, or this
+    /// is the first read. Gaps invalidate all cached presentation.
+    ///
+    /// ```no_run
+    /// # use reovim_client_region::Surface;
+    /// # use reovim_kernel_interface::{Calls, Error};
+    /// fn changed(s: &Surface, ctx: &dyn Calls) -> Result<bool, Error> {
+    ///     s.changed(ctx)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// The event cursor read failure.
+    pub fn changed(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let first = self.cursor.get().is_none();
+        let (events, cursor) = ops::since(ctx, self.cursor.get().unwrap_or(0))?;
+        self.cursor.set(Some(cursor));
+        let changed = events.iter().any(|event| {
+            event.kind == Kind::Overflow
+                || self.watches.borrow().contains_key(&event.rd)
+        });
+        for event in events.iter().filter(|event| event.kind == Kind::Gone) {
+            self.forgotten(ctx, event.rd);
+        }
+        Ok(first || changed)
+    }
+
+    fn forgotten(&self, ctx: &dyn Calls, rd: Rd) {
+        let h = self.watches.borrow_mut().remove(&rd);
+        if let Some(h) = h {
+            ops::shut(ctx, &[h]);
+        }
     }
 
     /// The cells of `/self/dev` this Plugin holds.

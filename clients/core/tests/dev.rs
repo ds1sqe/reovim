@@ -385,12 +385,13 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
             "link",
             "open",
             "present",
+            "regions",
             "windows"
         ]
     );
     assert_eq!(
         it.names(it.at("windows/0")),
-        ["ask", "overlay", "size", "view"]
+        ["ask", "context", "current", "overlay", "size", "view"]
     );
     assert_eq!(it.names(it.at("display")), ["0"]);
     assert_eq!(it.names(it.at("display/0")), ["info", "text"]);
@@ -994,4 +995,46 @@ fn a_window_overlay_keeps_the_plugin_and_buffer() {
     kept.borrow()[0].will(Act::Open(target, String::from("cli")));
     assert_ne!(it.frame().over, painted.over);
     assert_eq!(it.bytes(target), draft);
+}
+
+#[test]
+fn attached_regions_validate_roles_focus_and_follow_owner_lifetime() {
+    use reovim_client_api::chrome::regions::{self, Attachment};
+    let rig = Rig::new("dev-attachments");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let own = it.calls();
+    let mut ctx: &dyn Calls = &own;
+    let board = it.at("input/keyboard");
+    let main = ctx.open(board, Rights::READ).unwrap();
+    ops::put(ctx, board, Key::Char('a').code().to_le_bytes().to_vec()).unwrap();
+    assert_eq!(took(ctx, main).unwrap().unwrap().key, Key::Char('a').code());
+    let (bar, booted) = Stub::booted("bar");
+    it.host.load("bar", booted.module, booted.drivers).unwrap();
+    let (_, second) = Stub::booted("second");
+    it.host.load("second", second.module, second.drivers).unwrap();
+    let registry = it.at("regions");
+    let h = ctx.open(registry, Rights::WRITE).unwrap();
+    let args = Attachment { role: "statusline".into(), view: bar.view() };
+    let invalid = Attachment { role: "unknown".into(), ..args };
+    assert_eq!(regions::Call(&mut ctx, h).attach(invalid), Err(Error::Invalid));
+    let root = regions::Call(&mut ctx, h).attach(args.clone()).unwrap();
+    assert_eq!(regions::Call(&mut ctx, h).attach(args), Ok(root));
+    let other = cell::resolve(ctx, ROOT, "/self/second/view").unwrap();
+    let conflict = Attachment { role: "statusline".into(), view: other };
+    assert_eq!(regions::Call(&mut ctx, h).attach(conflict), Err(Error::Busy));
+    let moved = Attachment { role: "minibuffer".into(), view: bar.view() };
+    assert_eq!(regions::Call(&mut ctx, h).attach(moved), Ok(root));
+    let input = cell::resolve(ctx, root, "input/keyboard").unwrap();
+    let input = ctx.open(input, Rights::READ).unwrap();
+    regions::Call(&mut ctx, h).focus(bar.view()).unwrap();
+    assert_eq!(regions::Call(&mut ctx, h).focus(other), Err(Error::Invalid));
+    ops::put(ctx, board, Key::Char('b').code().to_le_bytes().to_vec()).unwrap();
+    assert_eq!(took(ctx, main).unwrap(), None);
+    assert_eq!(took(ctx, input).unwrap().unwrap().key, Key::Char('b').code());
+    regions::Call(&mut ctx, h).focus(NONE).unwrap();
+    ops::put(ctx, board, Key::Char('c').code().to_le_bytes().to_vec()).unwrap();
+    assert_eq!(took(ctx, main).unwrap().unwrap().key, Key::Char('c').code());
+    it.host.unload("bar").unwrap();
+    assert!(ops::info(ctx, root).is_err());
+    ops::shut(ctx, &[main, input, h]);
 }

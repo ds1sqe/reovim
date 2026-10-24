@@ -1,6 +1,6 @@
 //! Contracts shared by chrome Plugins and their Client host.
 //!
-//! These declarations have no runtime providers yet. See the contract
+//! The Client provides region bindings and facts. See the contract
 //! in `clients/core/api/chrome.md` for ownership and presentation.
 //!
 //! ```
@@ -33,7 +33,8 @@ declare! {
     /// Each editing window's `context` is a READ cell of `Context`:
     /// source Rds, NONE when absent. Mode is UTF-8 text; pending is
     /// showcmd text; recording is register text or empty; search is
-    /// an encoded Rd of the held search view, or NONE. Changes to a
+    /// an encoded Rd of a search being filled, or NONE. Completion,
+    /// cancellation or replacement clears that source. Changes to a
     /// source or its binding emit Modify on that source or context.
     ///
     /// ```ignore

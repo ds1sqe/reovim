@@ -184,6 +184,7 @@ struct State {
     /// Which Module opened each handle, either side of the union: what
     /// `unload` closes for a Module that is going.
     openers: BTreeMap<Handle, ModuleId>,
+    remote_watches: BTreeMap<Handle, ModuleId>,
     /// What a local `report` published, by hash.
     decls: BTreeMap<Hash, Decl>,
     /// The two rds on the way to the server's `/sys/decls`.
@@ -488,6 +489,7 @@ impl Host {
             drivers: alloc::vec![Vec::new()],
             modules: alloc::vec![None],
             openers: BTreeMap::new(),
+            remote_watches: BTreeMap::new(),
             decls: BTreeMap::new(),
             fixed: Fixed::default(),
             events: VecDeque::new(),
@@ -662,6 +664,19 @@ impl Host {
         }
     }
 
+    /// Hold a resource for the Plugin serving `owner`, using its normal
+    /// unload/close lifecycle. Providers use a dedicated lease cookie.
+    pub(crate) fn hold(&self, owner: Rd, rd: Rd) -> Result<Handle, Error> {
+        let module = match self.state.borrow().node(owner)?.owner {
+            Owner::Home(module) | Owner::Driver { module, .. } => module,
+            Owner::Container | Owner::Decl(_) => return Err(Error::Invalid),
+        };
+        match open(self, module, rd, Rights::READ)? {
+            Out::Handle(h) => Ok(h),
+            _ => Err(Error::Invalid),
+        }
+    }
+
     /// Unload the Module named `name`, asked for by name: what
     /// `/self/bin/unload` runs and what anything above the Client may
     /// ask for.
@@ -731,6 +746,22 @@ impl Host {
     #[must_use]
     pub const fn own(&self) -> HostCalls<'_> {
         self.calls(ModuleId(0))
+    }
+
+    /// Read the merged event cache without polling the wire. The drawer
+    /// drains its own Since before running Plugins, then reads this cache
+    /// to include local events produced during the same frame.
+    ///
+    /// ```no_run
+    /// use reovim_client::Host;
+    /// fn observe(host: &Host) {
+    ///     let (events, next) = host.events(0);
+    ///     assert!(events.iter().all(|event| event.seq <= next));
+    /// }
+    /// ```
+    #[must_use]
+    pub fn events(&self, cursor: u64) -> (Vec<Event>, u64) {
+        self.state.borrow().since(cursor)
     }
 
     pub(crate) fn now(&self) -> u64 {
@@ -842,8 +873,8 @@ impl Host {
     /// One op on the union, one step deeper; past the cap it is `Busy`,
     /// so a chain of Drivers ends at an error and not at the stack.
     ///
-    /// `module` is who is asking, which only `Open` uses: a handle is
-    /// remembered as its opener's, so `unload` closes it.
+    /// `module` identifies handle/subscription ownership. Unload closes
+    /// its handles; local-only subscribers read the merged event cache.
     fn run(&self, module: ModuleId, op: Op) -> Answer {
         let Some(_depth) = self.deeper() else { return Err(Error::Busy) };
         match op {
@@ -863,9 +894,9 @@ impl Host {
             Op::Call { h, api, method, input } => {
                 call(self, h, api, method, input)
             }
-            Op::Watch { h, on } => watch(self, h, on),
+            Op::Watch { h, on } => watch(self, module, h, on),
             Op::Close { h } => close(self, h),
-            Op::Since { cursor } => since(self, cursor),
+            Op::Since { cursor } => since(self, module, cursor),
             // No local token exists, so a caller asking after one is
             // asking the server.
             op @ (Op::Ask { .. } | Op::Cancel { .. }) => self.sent(op),
@@ -1244,9 +1275,15 @@ fn call(
     Ok(Out::Bytes(out))
 }
 
-fn watch(host: &Host, h: Handle, on: bool) -> Answer {
+fn watch(host: &Host, module: ModuleId, h: Handle, on: bool) -> Answer {
     if !local(h.0) {
-        return host.sent(Op::Watch { h, on });
+        let answer = host.sent(Op::Watch { h, on })?;
+        if on {
+            host.state.borrow_mut().remote_watches.insert(h, module);
+        } else {
+            host.state.borrow_mut().remote_watches.remove(&h);
+        }
+        return Ok(answer);
     }
     let (slot, owner) = held(host, h, Rights::READ)?;
     if let Some(open) = host.state.borrow_mut().handles.get_mut(&h) {
@@ -1262,6 +1299,7 @@ fn watch(host: &Host, h: Handle, on: bool) -> Answer {
 
 fn close(host: &Host, h: Handle) -> Answer {
     host.state.borrow_mut().openers.remove(&h);
+    host.state.borrow_mut().remote_watches.remove(&h);
     if !local(h.0) {
         host.wire.borrow_mut().close(h).map_err(|f| refused(&f))?;
         return Ok(Out::Unit);
@@ -1279,20 +1317,30 @@ fn close(host: &Host, h: Handle) -> Answer {
     Ok(Out::Unit)
 }
 
-/// The wire drained into the ring first and the answer taken from the
-/// ring, so one number means one thing on both sides and a caller holds
-/// one cursor and not two.
-fn since(host: &Host, cursor: u64) -> Answer {
-    let drained = host.wire.borrow_mut().since().map_err(|f| refused(&f))?;
-    let mut s = host.state.borrow_mut();
-    for event in drained {
-        s.push(event);
+/// The Client and remote subscribers drain the wire first. Local-only
+/// Plugins use the ring the drawer already drained before their frame;
+/// one cursor still numbers events from both sides.
+fn since(host: &Host, module: ModuleId, cursor: u64) -> Answer {
+    let remote = module == ModuleId(0)
+        || host.state.borrow().remote_watches.values().any(|m| *m == module);
+    if remote {
+        drain(host)?;
     }
+    let s = host.state.borrow();
     let (events, cursor) = s.since(cursor);
     // The ops the server asked of this Client are not events: the
     // wire's own list is kept for [`Host::serve`], which is the one
     // thing that runs one.
     Ok(Out::Events { events, cursor, serve: Vec::new() })
+}
+
+fn drain(host: &Host) -> Result<(), Error> {
+    let drained = host.wire.borrow_mut().since().map_err(|f| refused(&f))?;
+    let mut s = host.state.borrow_mut();
+    for event in drained {
+        s.push(event);
+    }
+    Ok(())
 }
 
 /// The slot for `h` if its rd still exists and it holds `need`, with

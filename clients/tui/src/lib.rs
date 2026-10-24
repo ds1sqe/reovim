@@ -16,13 +16,15 @@
 
 extern crate alloc;
 
+mod chrome;
+
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use reovim_client::{Host, HostCalls, ROOT, SELF};
+use reovim_client::{Host, HostCalls, LOCAL_BASE, ROOT, SELF};
 use reovim_client_api::{BAR, Key, NONE, display, looks, open, window};
 use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Rd, Rights};
 use reovim_sdk::{cell, decode, encode, look, ops, sgr};
@@ -138,6 +140,8 @@ pub struct Tui {
     name: String,
     /// The size `frame` was last asked for.
     size: (u16, u16),
+    main_rows: u16,
+    chrome: chrome::Chrome,
     /// The size `display/0/info` was last told, `None` until it has
     /// been: the display's own facts, told on the first frame and
     /// whenever the terminal's size moves, not on `self.size`, which
@@ -162,6 +166,7 @@ impl Tui {
     /// What the Client says.
     pub fn open(host: Rc<Host>, dev: Rd) -> Result<Self, Error> {
         let cells = Cells::of(&host.own(), dev)?;
+        let chrome = chrome::Chrome::open(&host.own(), dev)?;
         // A Plugin's home coming under `/self` is a `looks` Driver a
         // later frame reads, so the tui watches its own root for as
         // long as it runs and never closes that watch.
@@ -181,6 +186,8 @@ impl Tui {
             laid: None,
             name: String::from(UNNAMED),
             size: FIRST,
+            main_rows: FIRST.1 - 1,
+            chrome,
             told: None,
             moved: false,
             cursor: 0,
@@ -232,12 +239,17 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn frame(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
-        if (cols, rows) != self.size {
+        let height = rows
+            .saturating_sub(self.chrome.top(rows))
+            .saturating_sub(u16::from(rows >= 2))
+            .max(1);
+        let host = self.host.clone();
+        self.chrome.size(&host.own(), cols, rows)?;
+        if (cols, rows) != self.size || height != self.main_rows {
             self.size = (cols, rows);
-            let size = window::Size {
-                cols: u64::from(cols),
-                rows: u64::from(rows.saturating_sub(1)),
-            };
+            self.main_rows = height;
+            let size =
+                window::Size { cols: u64::from(cols), rows: u64::from(height) };
             ops::write(&self.ctx(), self.cells.size, 0, encode(&size))?;
             self.stepped()?;
         }
@@ -249,7 +261,15 @@ impl Tui {
             ops::write(&self.ctx(), self.cells.rows, 0, line(rows))?;
             ops::write(&self.ctx(), self.cells.cols, 0, line(cols))?;
         }
-        let frame = self.laid_out(cols, rows);
+        let mut frame = self.laid_out(cols, height.saturating_add(1));
+        if rows == 1 {
+            frame.status.clear();
+        }
+        if self.chrome.top(rows) > 0 {
+            frame.lines.insert(0, self.chrome.line("bufferline", cols));
+            frame.runs.insert(0, Vec::new());
+            frame.cursor.0 += 1;
+        }
         self.drew(&frame, rows)?;
         Ok(frame)
     }
@@ -287,14 +307,26 @@ impl Tui {
     /// Plugin holding it, then what that left on the watched rds, then
     /// the rd the View names laid out.
     fn stepped(&mut self) -> Result<Step, Error> {
+        // Drain before any Plugin reads its subscriptions in this frame.
+        let _events = ops::since(&self.ctx(), self.cursor)?;
+        let wire = self.host.wire().link().messages;
         self.viewed()?;
+        let remote =
+            self.shown.as_ref().is_some_and(|view| view.over.0 < LOCAL_BASE);
+        // Remote mutations notify through the wire; local drafts announce
+        // their changes locally without a second drain.
+        if remote && self.host.wire().link().messages != wire {
+            let _events = ops::since(&self.ctx(), self.cursor)?;
+        }
         let held = ops::read(&self.ctx(), self.cells.exit, 0, CHUNK)?;
         if !held.is_empty() {
             let text = core::str::from_utf8(&held).unwrap_or("0");
             return Ok(Step::Quit(text.trim().parse().unwrap_or(0)));
         }
-        self.after()?;
+        let events = self.after()?;
         self.settled()?;
+        let host = self.host.clone();
+        self.moved |= self.chrome.update(&host.own(), &events)?;
         let moved = core::mem::take(&mut self.moved);
         Ok(if moved { Step::Changed } else { Step::Same })
     }
@@ -315,10 +347,11 @@ impl Tui {
 
     /// The events drained: the laid text read again on a Modify or an
     /// Overflow, and the revisions and the name after it.
-    fn after(&mut self) -> Result<(), Error> {
-        let events = self.since()?;
+    fn after(&mut self) -> Result<Vec<Event>, Error> {
+        let (events, cursor) = self.host.events(self.cursor);
+        self.cursor = cursor;
         if events.is_empty() {
-            return Ok(());
+            return Ok(events);
         }
         // A new View owns the next layout. Events from its departed
         // draft must not refresh or retire the replacement.
@@ -326,7 +359,7 @@ impl Tui {
             view.over != NONE && self.over() != Some(view.over)
         });
         if replaced {
-            return Ok(());
+            return Ok(events);
         }
         self.reread(&events)?;
         self.relook(&events)?;
@@ -335,7 +368,8 @@ impl Tui {
                 .iter()
                 .any(|event| laid.looks.iter().any(|&(rd, _)| rd == event.rd));
         }
-        self.refresh()
+        self.refresh()?;
+        Ok(events)
     }
 
     /// What happened on the watched rds since the last ask, the cursor
@@ -500,11 +534,14 @@ impl Tui {
         let height = usize::from(rows.saturating_sub(1).max(1));
         let text = self.text();
         let Some(view) = self.shown.as_ref() else {
-            return Frame { status: self.status(0, ""), ..Frame::default() };
+            return Frame {
+                status: self.status_row(cols, 0, ""),
+                ..Frame::default()
+            };
         };
         let cursor = boundary(text, at_of(view.cursor));
         let mut frame = Frame {
-            status: self.status(cursor, &view.status),
+            status: self.status_row(cols, cursor, &view.status),
             shape: view.shape,
             ..Frame::default()
         };
@@ -691,6 +728,14 @@ impl Tui {
             let on = cell_at(line, cursor - at, view.shape);
             frame.cursor = (cell(row), cell(on.min(width - 1)));
         }
+    }
+
+    fn status_row(&self, cols: u16, cursor: usize, word: &str) -> String {
+        if self.chrome.attached() {
+            return self.chrome.line("statusline", cols);
+        }
+        // shortcut: fallback until every host attaches a statusline.
+        self.status(cursor, word)
     }
 
     /// The status row: the name, where the cursor is, the revision and

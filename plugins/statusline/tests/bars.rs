@@ -1,0 +1,250 @@
+//! Real Plugins over the public region and draft contracts.
+
+use std::rc::Rc;
+
+use reovim_client::Host;
+use reovim_client::dev::{self, Clip, Table, Want};
+use reovim_client_api::{Key, NONE, window};
+use reovim_client_region::drafted;
+use reovim_client_tui::Tui;
+use reovim_kernel_interface::{Calls, Error, Kind, Rd, Rights};
+use reovim_plugin_vim_host::Editor;
+use reovim_rig::{Rig, frame, typed};
+use reovim_sdk::{cell, decode, encode, ops, walk::ROOT};
+
+fn scene(name: &str, text: &[u8]) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
+    let rig = Rig::new(name);
+    rig.file("one", text);
+    rig.file("two", b"second\n");
+    let host = rig.searching(None);
+    let editor = Editor::new();
+    let one = editor.clone();
+    let table: Table = Box::new(move |want| match want {
+        Want::Named("cli") => Some(("cli".into(), reovim_plugin_cli::boot())),
+        _ => Some(("vim".into(), one.booted())),
+    });
+    let dev = dev::boot(&host, table, Clip::none(), "", Some("one"), None, "")
+        .unwrap();
+    for (name, plugin) in [
+        ("statusline", reovim_plugin_statusline::boot()),
+        ("bufferline", reovim_plugin_bufferline::boot()),
+        ("notebook", reovim_plugin_notebook::boot()),
+    ] {
+        host.load(name, plugin.module, plugin.drivers).unwrap();
+    }
+    let tui = Tui::open(host.clone(), dev).unwrap();
+    (rig, host, editor, tui)
+}
+
+fn at(ctx: &dyn Calls, path: &str) -> Rd {
+    cell::resolve(ctx, ROOT, path).unwrap()
+}
+
+#[test]
+fn plugins_own_the_row_and_current_buffer_mark() {
+    let (_rig, host, _editor, mut tui) = scene("chrome-bars", b"first\n");
+    let first = frame(&mut tui);
+    assert_eq!(first.lines[0], "*one");
+    assert_eq!(first.lines[1], "first");
+    assert_eq!(first.cursor, (1, 0));
+    assert_eq!(first.status, "one  1:1  r1   ");
+    typed(&mut tui, "iX");
+    let inserted = frame(&mut tui);
+    assert!(inserted.status.contains("[+]"), "{}", inserted.status);
+    assert!(inserted.status.contains("-- INSERT --"));
+    typed(&mut tui, "<Esc>qaq");
+    typed(&mut tui, "qA");
+    assert!(frame(&mut tui).status.contains("recording @a"));
+    typed(&mut tui, "q:e! two<CR>");
+    assert_eq!(frame(&mut tui).lines[0], "one  *two");
+    typed(&mut tui, ":bn<CR>");
+    assert_eq!(frame(&mut tui).lines[0], "*one  two");
+    let ctx = host.own();
+    let bar = at(&ctx, "/self/dev/regions/statusline/view");
+    let view: window::View = decode(&ops::bytes(&ctx, bar).unwrap()).unwrap();
+    let own = String::from_utf8(ops::bytes(&ctx, view.over).unwrap()).unwrap();
+    assert_eq!(
+        frame(&mut tui).status,
+        own,
+        "the attached Plugin supplies the full row, bypassing fallback"
+    );
+}
+
+#[test]
+fn tiny_heights_keep_the_editing_row_before_passive_bars() {
+    let (_rig, host, _editor, mut tui) = scene("chrome-tiny", b"first\n");
+    let one = tui.frame(20, 1).unwrap();
+    assert_eq!(one.lines[0], "first");
+    assert_eq!(one.cursor, (0, 0));
+    assert_eq!(one.status, "");
+    let captured = reovim_rig::bins::line(
+        &host.own(),
+        "/self/term",
+        "capture /self/dev/display/0/text",
+    )
+    .unwrap();
+    assert_eq!(captured.output, b"first\ncursor 0 0 block\n");
+    let two = tui.frame(20, 2).unwrap();
+    assert_eq!(two.lines[0], "first");
+    assert!(two.status.starts_with("one  1:1"));
+    let three = tui.frame(20, 3).unwrap();
+    assert_eq!(three.lines, ["*one", "first"]);
+    assert_eq!(three.cursor, (1, 0));
+}
+
+#[test]
+fn statusline_repaints_read_only_the_completed_view() {
+    let (rig, host, editor, mut tui) = scene("chrome-snapshot", b"abc\n");
+    frame(&mut tui);
+    let resolved = editor.resolved_keys();
+    let ctx = host.own();
+    let keyboard = at(&ctx, "/self/dev/input/keyboard");
+    ops::put(&ctx, keyboard, Key::Char('x').code().to_le_bytes().to_vec())
+        .unwrap();
+    let bar = at(&ctx, "/self/dev/regions/statusline/view");
+    let wire = rig.sent();
+    for _ in 0..4 {
+        ops::bytes(&ctx, bar).unwrap();
+    }
+    assert_eq!(rig.sent(), wire, "local subscriptions do not poll the wire");
+    assert_eq!(editor.resolved_keys(), resolved, "no queued key executed");
+    assert_eq!(editor.text(), "abc\n");
+    tui.tick().unwrap();
+    assert_eq!(editor.text(), "bc\n");
+}
+
+#[test]
+fn ownership_is_write_once_and_owner_unload_closes_the_scratch() {
+    let (rig, host, _editor, mut tui) = scene("chrome-owner", b"abc\n");
+    let plugin = reovim_sdk::env::surface();
+    host.load("owner", plugin.module, plugin.drivers).unwrap();
+    let ctx = host.own();
+    let draft = drafted(&ctx, None).unwrap();
+    let owner = at(&ctx, "/self/owner");
+    let cell = ops::lookup(&ctx, draft, "owner").unwrap();
+    assert_eq!(decode::<Rd>(&ops::bytes(&ctx, cell).unwrap()), Ok(NONE));
+    ops::put(&ctx, cell, encode(&owner)).unwrap();
+    assert_eq!(ops::put(&ctx, cell, encode(&owner)), Err(Error::Busy));
+    assert_eq!(ops::put(&ctx, cell, encode(&NONE)), Err(Error::Busy));
+    let target = at(&ctx, "/module/fs/root/two");
+    let h = ctx.open(draft, Rights::READ.union(Rights::WRITE)).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    assert_eq!(
+        reovim_text_api::publish::Call(&mut calls, h).save_as(target),
+        Err(Error::Unsupported),
+    );
+    ops::close(&ctx, h).unwrap();
+    assert_eq!(
+        rig.disk("two"),
+        b"second\n",
+        "disposal cannot erase a saved file"
+    );
+    host.unload("owner").unwrap();
+    assert!(ops::info(&ctx, draft).is_err(), "owned draft retired");
+    tui.tick().unwrap();
+    assert_eq!(frame(&mut tui).lines[0], "*one");
+}
+
+#[test]
+fn cli_and_repl_transcripts_never_join_the_bufferline() {
+    let (_rig, _host, _editor, mut tui) = scene("chrome-transcripts", b"abc\n");
+    typed(&mut tui, ":cli<CR>");
+    assert_eq!(frame(&mut tui).lines[0], "one");
+    typed(&mut tui, "<C-d>");
+    assert_eq!(frame(&mut tui).lines[0], "*one");
+    typed(&mut tui, ":FipeRepl<CR>");
+    assert_eq!(frame(&mut tui).lines[0], "one");
+    typed(&mut tui, "<Esc>:e one<CR>");
+    assert_eq!(frame(&mut tui).lines[0], "*one");
+}
+
+#[test]
+fn an_unloaded_bar_releases_its_attachment_and_draft() {
+    let (_rig, host, _editor, mut tui) = scene("chrome-unload", b"abc\n");
+    frame(&mut tui);
+    let ctx = host.own();
+    let node = at(&ctx, "/self/dev/regions/bufferline");
+    let watching = ops::watch(&ctx, node).unwrap();
+    let cursor = ops::since(&ctx, 0).unwrap().1;
+    host.unload("bufferline").unwrap();
+    assert!(cell::resolve(&ctx, ROOT, "/self/dev/regions/bufferline").is_err());
+    let events = ops::since(&ctx, cursor).unwrap().0;
+    assert!(
+        events.iter().any(|event| event.rd == node && event.kind == Kind::Gone)
+    );
+    ops::shut(&ctx, &[watching]);
+    tui.tick().unwrap();
+    assert_eq!(frame(&mut tui).lines[0], "abc");
+}
+
+#[test]
+fn progress_moves_and_disappears_without_work_on_bar_reads() {
+    let mut source = b"abc\n".repeat(250_000);
+    source.extend_from_slice(b"needle\n");
+    let (_rig, host, editor, mut tui) = scene("chrome-progress", &source);
+    frame(&mut tui);
+    typed(&mut tui, "/needle");
+    let prompt = frame(&mut tui).status;
+    assert!(prompt.ends_with("  /needle"), "{prompt}");
+    typed(&mut tui, "<CR>");
+    let word = frame(&mut tui).status;
+    assert!(word.contains("SEARCHING "), "{word}");
+    assert!(word.contains('%'), "{word}");
+    let ctx = host.own();
+    let source = at(&ctx, "/self/vim/search");
+    let view: Rd = decode(&ops::bytes(&ctx, source).unwrap()).unwrap();
+    let progress = ops::lookup(&ctx, view, "progress").unwrap();
+    let before = reovim_sdk::progress::read(&ctx, progress).unwrap();
+    let bar = at(&ctx, "/self/dev/regions/statusline/view");
+    for _ in 0..4 {
+        ops::bytes(&ctx, bar).unwrap();
+    }
+    assert_eq!(reovim_sdk::progress::read(&ctx, progress), Ok(before));
+    let mut turns = 0;
+    while editor.waiting() {
+        tui.tick().unwrap();
+        turns += 1;
+        assert!(turns < 1000, "bounded search completes");
+    }
+    let word = frame(&mut tui).status;
+    assert!(!word.contains("SEARCHING"), "{word}");
+    assert!(word.contains("[1/1]"), "{word}");
+    typed(&mut tui, "gg/absent<CR>");
+    assert!(frame(&mut tui).status.contains("SEARCHING"));
+    typed(&mut tui, "<C-c>");
+    let cancelled = frame(&mut tui).status;
+    assert!(!cancelled.contains('%'), "{cancelled}");
+}
+
+#[test]
+fn a_non_buffer_overlay_keeps_the_editor_usable() {
+    let (_rig, host, editor, mut tui) = scene("chrome-overlay", b"abc\n");
+    frame(&mut tui);
+    let ctx = host.own();
+    let root = at(&ctx, "/self/dev/windows/0");
+    let h = ctx.open(root, Rights::WRITE).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    window::Call(&mut calls, h).paint("TETROMINO\n|board|".into()).unwrap();
+    tui.tick().unwrap();
+    let painted = frame(&mut tui);
+    assert_eq!(painted.lines[1], "TETROMINO");
+    assert_eq!(editor.text(), "abc\n");
+    window::Call(&mut calls, h).clear().unwrap();
+    ops::close(&ctx, h).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(frame(&mut tui).lines[1], "abc");
+}
+
+#[test]
+fn fallback_runs_only_after_all_chrome_is_detached() {
+    let (_rig, host, _editor, mut tui) = scene("chrome-fallback", b"abc\n");
+    frame(&mut tui);
+    host.unload("statusline").unwrap();
+    tui.tick().unwrap();
+    let without_status = frame(&mut tui);
+    assert_eq!(without_status.lines[0], "*one");
+    assert_eq!(without_status.status, "", "remaining chrome owns presentation");
+    host.unload("bufferline").unwrap();
+    tui.tick().unwrap();
+    assert_eq!(frame(&mut tui).status, "one  1:1  r1   ");
+}

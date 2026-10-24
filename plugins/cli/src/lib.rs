@@ -117,6 +117,8 @@ impl Module for Loaded {
         ctx.report(rd, Flags::READ.union(Flags::WRITE), &[env::decl()])?;
         let over = self.surface.region()?.ask(ctx)?.target;
         let buffer = drafted(ctx, None)?;
+        let owner = ops::lookup(ctx, buffer, "owner")?;
+        ops::put(ctx, owner, encode(&home))?;
         let rights = Rights::READ.union(Rights::WRITE);
         let h = ctx.open(buffer, rights)?;
         {

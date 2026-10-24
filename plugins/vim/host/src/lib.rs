@@ -158,6 +158,7 @@ fn holding(ctx: &dyn Calls, view: Rd, want: &Want) -> Result<Sought, Error> {
 /// The view Vim holds ended: `matches`, then the handle whose close
 /// ends the view itself.
 fn unsought(ctx: &dyn Calls, stay: &Stay) {
+    stay.searching.set(NONE);
     let Some(sought) = stay.sought.borrow_mut().take() else { return };
     let _ = ops::close(ctx, sought.matches);
     let _ = ops::close(ctx, sought.held);
@@ -195,6 +196,7 @@ fn seeking(
     match sought {
         Ok(()) => {
             resought(stay, want);
+            stay.searching.set(view);
             Ok(())
         }
         Err(Error::Invalid) => Err(Error::Invalid),
@@ -349,11 +351,13 @@ struct Stay {
     search: Option<Rd>,
     /// The view Vim holds open, and where it has read to.
     sought: RefCell<Option<Sought>>,
+    searching: Cell<Rd>,
     /// How many reads of `matches` this frame has made: zeroed at the
     /// head of `framed`, and spent by a key's own `act`, by a wait's
     /// crank and by `wanted` alike, so no frame reads more than
     /// `READS` times however the reads are asked for.
     reads: Cell<usize>,
+    facts: RefCell<Vec<(Rd, Vec<u8>)>>,
     /// The rds under Vim's home, as `start` was answered with them.
     cells: Cells,
     /// Set while the draft is stale: `framed` makes no closing `sync`
@@ -404,6 +408,7 @@ struct Cells {
     point: Rd,
     /// `/self/vim/search`: the rd of the view Vim holds, or `NONE`.
     search: Rd,
+    searching: Rd,
     /// `/self/vim/bin`, whose listing is the order a `:` line resolves
     /// a name in.
     bin: Rd,
@@ -654,7 +659,9 @@ impl Editor {
             name: (!ask.name.is_empty()).then(|| ask.name.clone()),
             search: cell::resolve(ctx, ROOT, "/self/search/open").ok(),
             sought: RefCell::new(None),
+            searching: Cell::new(NONE),
             reads: Cell::new(0),
+            facts: RefCell::new(Vec::new()),
             cells,
             stale: Cell::new(false),
             leaving: Cell::new(false),
@@ -794,6 +801,9 @@ impl Editor {
     /// is no cell of the state's.
     fn held(&self, ctx: &dyn Calls, stay: &Stay, rd: Rd) -> Option<Vec<u8>> {
         let cells = &stay.cells;
+        if rd == cells.searching {
+            return Some(encode(&stay.searching.get()));
+        }
         if rd == cells.search {
             let held = stay.sought.borrow();
             let view = held.as_ref().map_or(NONE, |sought| sought.view);
@@ -865,9 +875,41 @@ impl Editor {
         if !insert && !self.stay()?.stale.get() && state.waiting == 0 {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
-        let view = encode(&self.vim.borrow_mut().view(rows));
+        let mut view = self.vim.borrow_mut().view(rows);
+        if cell::resolve(ctx, ROOT, "/self/dev/regions/statusline").is_err() {
+            // shortcut: legacy word until all hosts attach a statusline.
+            view.status = self.vim.borrow().status();
+        }
         self.repl_finished(ctx)?;
-        Ok(view)
+        self.publish_facts(ctx)?;
+        Ok(encode(&view))
+    }
+
+    fn publish_facts(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let stay = self.stay()?;
+        let c = &stay.cells;
+        for rd in [c.mode, c.pending, c.recording, c.search, c.searching] {
+            self.publish_fact(ctx, &stay, rd)?;
+        }
+        Ok(())
+    }
+
+    fn publish_fact(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        let bytes = self.held(ctx, stay, rd).ok_or(Error::Invalid)?;
+        let mut facts = stay.facts.borrow_mut();
+        let old = facts.iter().find(|(r, _)| *r == rd);
+        if old.is_some_and(|(_, old)| *old == bytes) {
+            return Ok(());
+        }
+        facts.retain(|(r, _)| *r != rd);
+        facts.push((rd, bytes));
+        drop(facts);
+        ctx.changed(rd, reovim_kernel_interface::Kind::Modify)
     }
 
     fn defaults(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -952,6 +994,7 @@ impl Editor {
             // it runs.
             self.queue.borrow_mut().drain(..=cut);
             self.vim.borrow_mut().interrupted();
+            self.stay()?.searching.set(NONE);
             self.tail();
             return Ok(true);
         }
@@ -1314,6 +1357,7 @@ impl Editor {
         ops::close(ctx, h)?;
         let view = opened?;
         *stay.sought.borrow_mut() = Some(holding(ctx, view, want)?);
+        stay.searching.set(view);
         Ok(())
     }
 
@@ -1354,6 +1398,8 @@ impl Editor {
         // reads are of a local rd and crank nothing.
         if filled == Filled::More {
             self.told(ctx, progress)?;
+        } else {
+            stay.searching.set(NONE);
         }
         Ok(self.answered(epoch, &found, filled))
     }
@@ -2668,6 +2714,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let keymap = read(home, "keymap", one)?;
     let point = read(home, "point", one)?;
     let search = read(home, "search", one)?;
+    let searching = read(home, "searching", one)?;
     let bin = read(home, "bin", held)?;
     let full = declared();
     for (name, decl) in &full {
@@ -2701,6 +2748,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
         keymap,
         point,
         search,
+        searching,
         bin,
         insert,
     })

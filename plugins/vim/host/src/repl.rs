@@ -206,6 +206,8 @@ impl Editor {
         ctx.report(looks, Flags::READ, &[looks::decl()])?;
         self.repl.borrow_mut().as_mut().ok_or(Error::Closed)?.looks =
             Some(looks);
+        let owner = ops::lookup(ctx, draft, "owner")?;
+        ops::put(ctx, owner, crate::encode(&looks))?;
         // This handle lives until module unload; its close owns disposal.
         let owner_handle = ctx.open(looks, Rights::READ)?;
         let mut held = self.repl.borrow_mut();

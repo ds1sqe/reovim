@@ -276,6 +276,7 @@ fn the_five_option_cells() {
             "keymap",
             "point",
             "search",
+            "searching",
             "bin",
             "resolve"
         ]

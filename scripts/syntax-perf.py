@@ -37,6 +37,13 @@ LIMIT = 16_000_000
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def source_frame(frame):
+    first, separator, rest = frame.partition(b"\r\n")
+    if separator and ANSI.sub(b"", first) == b"*fixture.rs":
+        return rest
+    return frame
+
+
 def distribution(samples):
     values = sorted(samples)
     assert values, "no successful observations"
@@ -117,6 +124,10 @@ class Editor:
     def start(self):
         frame = self.frame()
         self.signature = self.semantic(frame)
+        (self.directory / "chrome.json").write_text(json.dumps({
+            "bufferline": source_frame(frame) != frame,
+            "statusline": b"fixture.rs  1:1  r" in ANSI.sub(b"", frame),
+        }))
         (self.directory / "open.ansi").write_bytes(frame)
         if not self.baseline:
             for cell, path in [
@@ -262,7 +273,7 @@ class Editor:
                 raise RuntimeError("partial input write")
             frame = self.changed_frame(started, attempt)
             attempt["endpoint_ns"] = self.received - started
-            plain = ANSI.sub(b"", frame)
+            plain = ANSI.sub(b"", source_frame(frame))
             if expected is not None:
                 assert plain.startswith(expected), (expected, plain[:120])
             if operation == "scroll":
@@ -317,9 +328,9 @@ class Editor:
             else:
                 self.previous = None
             if expected == b"fn":
-                assert b"\x1b[35mfn\x1b[0m" in frame.split(b"\r\n", 1)[0]
+                assert b"\x1b[35mfn\x1b[0m" in source_frame(frame).split(b"\r\n", 1)[0]
             if expected == b"f\r\n":
-                assert b"\x1b[35m" not in frame.split(b"\r\n", 1)[0]
+                assert b"\x1b[35m" not in source_frame(frame).split(b"\r\n", 1)[0]
             attempt["success"] = True
         except BaseException as error:
             attempt["error"] = repr(error)
@@ -369,7 +380,7 @@ class Editor:
             for expected in (b"fn\r\n", b"f\r\n"):
                 frame = self.changed_frame(started, attempt)
                 attempt["frames_ns"].append(self.received - started)
-                assert ANSI.sub(b"", frame).startswith(expected), frame[:160]
+                assert ANSI.sub(b"", source_frame(frame)).startswith(expected), frame[:160]
             attempt["endpoint_ns"] = attempt["frames_ns"][-1]
             if before is not None:
                 after = self.counters()
@@ -533,6 +544,8 @@ def main():
             "p50": 50, "p95": 95, "p99": 99, "max": 100}
         assert len(fixture()) == 40 * 1024
         assert fixture().startswith(b"f\n")
+        assert source_frame(b"*fixture.rs\r\nfn") == b"fn"
+        assert source_frame(b"fn\r\nstatus") == b"fn\r\nstatus"
         assert ANSI.sub(b"", b"\x1b[H\x1b[35mfn\x1b[0m") == b"fn"
         assert stage_distributions([], "insert")["present.input"] == {
             "observed": 0, "percentiles": None}

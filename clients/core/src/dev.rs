@@ -38,6 +38,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+mod chrome;
+
+use reovim_client_api::chrome::regions;
 use reovim_client_api::{NONE, keyboard, open, part, window};
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
@@ -156,6 +159,10 @@ enum Held {
     Ask,
     Size,
     View,
+    Current,
+    Context,
+    Regions,
+    Attached(Rd, chrome::Part),
     Window,
     Overlay,
     /// `input`, `windows`, `display` and `display/0`, which hold the
@@ -171,6 +178,7 @@ struct Slot {
     /// For a cell made at the read, what this handle read at 0, which
     /// every read past it is served from; empty for the rest.
     snap: Vec<u8>,
+    lease: bool,
 }
 
 /// The stream of presses, and how many have fallen off its front.
@@ -239,6 +247,11 @@ struct State {
     before: Option<open::Ask>,
     region: Option<Region>,
     keys: Stream,
+    current: Vec<u8>,
+    context: regions::Context,
+    bars: BTreeMap<Rd, chrome::Bar>,
+    retaining: Option<Rd>,
+    focus: Option<Rd>,
 }
 
 impl State {
@@ -253,6 +266,17 @@ impl State {
         self.overlay = None;
         self.ask = ask;
         old
+    }
+
+    fn focused_keys(&mut self) -> Result<&mut Stream, Error> {
+        match self.focus {
+            Some(root) => self
+                .bars
+                .get_mut(&root)
+                .map(|bar| &mut bar.keys)
+                .ok_or(Error::Gone),
+            None => Ok(&mut self.keys),
+        }
     }
 
     /// `display/0`'s bytes of `part`.
@@ -346,6 +370,16 @@ impl Dev {
             before: None,
             region: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
+            current: Vec::new(),
+            context: regions::Context {
+                mode: NONE,
+                pending: NONE,
+                recording: NONE,
+                search: NONE,
+            },
+            bars: BTreeMap::new(),
+            retaining: None,
+            focus: None,
         };
         Self {
             env: Store::default(),
@@ -390,6 +424,8 @@ impl Dev {
                 .map_or_else(Vec::new, |code| format!("{code}").into_bytes()),
             Held::Ask => encode(&s.ask),
             Held::Size => encode(&s.size),
+            Held::Current => s.current.clone(),
+            Held::Context => encode(&s.context),
             Held::Overlay => {
                 clipped(s.overlay.as_deref().unwrap_or_default(), &s.size)
                     .into_bytes()
@@ -433,19 +469,21 @@ impl Dev {
         len: u32,
     ) -> Result<Vec<u8>, Error> {
         if at > 0 {
-            return self
-                .presented(at, len)
-                .map_or_else(|| self.forwarded(ctx, at, len), Ok);
+            return Ok(part(&self.state.borrow().current, at, len as usize));
         }
         self.swapped(ctx)?;
-        let bytes = self.forwarded(ctx, 0, len)?;
+        let bytes = self.forwarded(ctx)?;
         let bytes = if self.pending() {
             self.swapped(ctx)?;
-            self.forwarded(ctx, 0, len)?
+            self.forwarded(ctx)?
         } else {
             bytes
         };
-        Ok(self.presented(0, len).unwrap_or(bytes))
+        let bytes = self.presented(0, u32::MAX).unwrap_or(bytes);
+        // The effectful View is read once by the drawer; chrome reads
+        // the completed snapshot without advancing the editor again.
+        self.snapshot(ctx, &bytes)?;
+        Ok(part(&bytes, 0, len as usize))
     }
 
     fn presented(&self, at: u64, len: u32) -> Option<Vec<u8>> {
@@ -470,16 +508,11 @@ impl Dev {
     }
 
     /// The read passed on to the Plugin holding the region.
-    fn forwarded(
-        &self,
-        ctx: &dyn Calls,
-        at: u64,
-        len: u32,
-    ) -> Result<Vec<u8>, Error> {
+    fn forwarded(&self, ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
         let view =
             self.state.borrow().region.as_ref().map(|region| region.view);
         let Some(view) = view else { return Ok(Vec::new()) };
-        ops::read(ctx, view, at, len)
+        ops::whole(ctx, view)
     }
 
     /// What `open` or `back` left, acted on: one ask per step, and the
@@ -580,6 +613,7 @@ impl Dev {
         };
         host.keeps(&name);
         self.state.borrow_mut().region = Some(Region { name, view });
+        self.bind_context(ctx)?;
         Ok(())
     }
 
@@ -613,7 +647,8 @@ impl Dev {
         let source = s.client;
         for code in codes {
             let key = u64::from_le_bytes(*code);
-            s.keys.push(keyboard::Press { key, when, source });
+            let press = keyboard::Press { key, when, source };
+            s.focused_keys()?.push(press);
         }
         Ok(buf.len())
     }
@@ -708,6 +743,16 @@ impl Module for Dev {
         self.add(ctx, home, "link", read, Held::Link)?;
         self.add(ctx, home, "present", read, Held::Present)?;
         self.add(ctx, home, "open", (Flags::WRITE, &opened), Held::Open)?;
+        self.add(
+            ctx,
+            home,
+            "regions",
+            (
+                Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
+                &[regions::decl()],
+            ),
+            Held::Regions,
+        )?;
         let windows = self.add(ctx, home, "windows", dir, Held::Dir)?;
         let zero = self.add(
             ctx,
@@ -723,6 +768,8 @@ impl Module for Dev {
         self.add(ctx, zero, "ask", read, Held::Ask)?;
         self.add(ctx, zero, "size", rw, Held::Size)?;
         self.add(ctx, zero, "view", read, Held::View)?;
+        self.add(ctx, zero, "current", read, Held::Current)?;
+        self.add(ctx, zero, "context", read, Held::Context)?;
 
         let host = self.host.upgrade().ok_or(Error::Gone)?;
         let client = host.wire().cid();
@@ -749,8 +796,14 @@ impl Driver for Dev {
         let h = s.next;
         s.next += 1;
         // A handle on the keyboard starts at the end of the stream.
-        let at = s.keys.end();
-        s.handles.insert(h, Slot { rd, at, snap: Vec::new() });
+        let at = match s.cells.get(&rd) {
+            Some(Held::Attached(root, chrome::Part::Keyboard)) => {
+                s.bars.get(root).map_or(0, |bar| bar.keys.end())
+            }
+            _ => s.keys.end(),
+        };
+        let lease = s.retaining == Some(rd);
+        s.handles.insert(h, Slot { rd, at, snap: Vec::new(), lease });
         Reply::ok(h)
     }
 
@@ -789,14 +842,17 @@ impl Driver for Dev {
             Held::Open => open::dispatch(self, ctx, rd, method, input),
             Held::Env => env::dispatch(&self.env, ctx, rd, method, input),
             Held::Window => window::dispatch(self, ctx, rd, method, input),
+            Held::Regions => regions::dispatch(self, ctx, rd, method, input),
             _ => Err(Error::Unsupported),
         }
         .into()
     }
 
-    fn close(&self, _: &dyn Calls, h: u64) -> Reply<()> {
-        self.state.borrow_mut().handles.remove(&h);
-        Reply::ok(())
+    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        let slot = self.state.borrow_mut().handles.remove(&h);
+        slot.filter(|slot| slot.lease)
+            .map_or(Ok(()), |slot| self.detach(ctx, slot.rd))
+            .into()
     }
 }
 
@@ -842,6 +898,9 @@ impl Dev {
         let (held, _, place) = self.slot(h)?;
         match held {
             Held::Keyboard => self.pressed(h, place, len),
+            Held::Attached(root, part) => {
+                self.bar_read(ctx, h, root, part, at, len)
+            }
             Held::View => {
                 self.viewed(ctx, at, u32::try_from(len).unwrap_or(u32::MAX))
             }
@@ -859,7 +918,9 @@ impl Dev {
             }),
             // Each read asks the machine: the cell holds nothing.
             Held::Clipboard => Ok(part(&(self.clip.read)()?, at, len)),
-            Held::Open | Held::Dir | Held::Window => Err(Error::Unsupported),
+            Held::Open | Held::Dir | Held::Window | Held::Regions => {
+                Err(Error::Unsupported)
+            }
             kept => Ok(part(&self.kept(kept)?, at, len)),
         }
     }
@@ -873,6 +934,9 @@ impl Dev {
     ) -> Result<usize, Error> {
         let (held, rd, _) = self.slot(h)?;
         match held {
+            Held::Attached(root, part) => {
+                self.bar_write(ctx, root, part, rd, at, buf)
+            }
             Held::Keyboard => self.typed(buf),
             Held::Exit => self.ending(buf),
             // The size the region is drawn for, which the tui writes

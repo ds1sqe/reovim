@@ -151,6 +151,12 @@ fn run(
         locator,
     )?;
     drafts(&host.own(), &names)?;
+    for (name, plugin) in [
+        ("statusline", reovim_plugin_statusline::boot()),
+        ("bufferline", reovim_plugin_bufferline::boot()),
+    ] {
+        host.load(name, plugin.module, plugin.drivers)?;
+    }
     // The tui takes the Host; what answers a remote holds it too.
     let served = host.clone();
     let mut tui = Tui::open(host, dev)?;
@@ -362,19 +368,24 @@ fn handoff(
 ) -> Result<(), Fail> {
     let Frame { lines, cursor, shape: wanted, status, runs } = frame;
     let wanted = *wanted;
-    let text_rows = usize::from(rows.saturating_sub(1));
+    let text_rows = usize::from(rows.saturating_sub(1).max(1));
     let blank = String::new();
     let rest =
         std::iter::repeat_n(&blank, text_rows.saturating_sub(lines.len()));
     let mut screen = String::from("\x1b[?25l\x1b[H");
     let none = Vec::new();
-    for (row, line) in lines.iter().chain(rest).enumerate() {
+    for (row, line) in lines.iter().chain(rest).take(text_rows).enumerate() {
         let tuples = tupled(runs.get(row).unwrap_or(&none));
         let shown = look::painted(line, &tuples);
-        let _ = write!(screen, "\x1b[2K{shown}\r\n");
+        let _ = write!(screen, "\x1b[2K{shown}");
+        if rows > 1 {
+            screen.push_str("\r\n");
+        }
     }
     let status: String = status.chars().take(usize::from(cols)).collect();
-    let _ = write!(screen, "\x1b[2K\x1b[7m{status}\x1b[0m");
+    if rows > 1 {
+        let _ = write!(screen, "\x1b[2K\x1b[7m{status}\x1b[0m");
+    }
     let (row, col) = (cursor.0 + 1, cursor.1 + 1);
     let _ = write!(screen, "\x1b[{row};{col}H");
     if *shape != Some(wanted) {

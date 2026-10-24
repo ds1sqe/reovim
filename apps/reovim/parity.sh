@@ -133,7 +133,8 @@ run_case() {
     keys="${keys%"$quit"}"
     SESSION="$name"
     # bash, not the login shell, so `$?` reads the same everywhere.
-    "${TMUX[@]}" new-session -d -s "$SESSION" -x 80 -y 24 -c "$work" \
+    # Keep the corpus's 23 editing rows after adding the bufferline.
+    "${TMUX[@]}" new-session -d -s "$SESSION" -x 80 -y 25 -c "$work" \
         bash -c "$BIN file; echo \$? > '$work/exit'; sleep 1"
     shown 'file  [0-9]*:[0-9]*  r[0-9]*' \
         || { echo "$name: no frame"; return 1; }
@@ -150,7 +151,8 @@ run_case() {
     [[ -z "$run" ]] || "${TMUX[@]}" send-keys -t "$SESSION" -l "$run"
     local at line vcol expect
     IFS=: read -r line _ vcol <"$case/state"
-    expect="$((line - 1)) $((vcol - 1))"
+    # The bufferline owns terminal row zero; source coordinates stay nvim's.
+    expect="$line $((vcol - 1))"
     at="$(cursor "$expect")"
     # The count the row shows, read before the quit takes it: nvim's
     # own `searchcount()`, recorded beside the case.

@@ -1,7 +1,8 @@
 # Chrome contracts
 
-Status: declarations only, Experimental. No runtime provider or layout
-cutover is established by these declarations. The owning wire types are
+Status: Experimental. The Client provides attached regions and context;
+statusline and bufferline Plugins use them. Minibuffer sessions and
+notification presentation remain declarations. The owning wire types are
 in [chrome.rs](src/chrome.rs); existing window, display, resolver and
 Buffer declarations remain in [lib.rs](src/lib.rs).
 
@@ -23,9 +24,24 @@ Each editing window has a READ `context` cell, encoded as
 `regions::Context { mode, pending, recording, search }`. These are
 source Rds, NONE if unsupported. A mode source is UTF-8 mode text;
 pending is showcmd text; recording is a register name or empty; search
-is an encoded Rd of the held search view, or NONE. Bindings changing
+is an encoded Rd of a search whose fill is in progress, or NONE.
+It names the search when filling starts and becomes NONE on completion,
+cancellation or replacement. Each change emits Modify. A Plugin may keep
+a separate held-view source for highlighting after cancellation.
+Bindings changing
 emit Modify on context; values changing emit Modify on their source.
-Bars read these facts without a concrete resolver type or Plugin name.
+The host binds these sources from the current Plugin's optional children
+named mode, pending, recording and searching. Bars read these facts without
+a concrete resolver type or Plugin name. The plain READ `current` cell
+beside context snapshots the last completed window::View and emits Modify
+on change; bars read current, never the effectful view cell. View.status
+holds only the originating Plugin's transient message, prompt or count.
+The drawer drains wire events before any Plugin reads its subscriptions.
+Local-only subscribers use that merged cache; a subscriber with a remote
+watch may drain the wire itself. Local events produced during the frame
+are merged before chrome reads, keeping text and revision in one frame.
+A frame over a server resource that performed wire traffic drains again
+for its own remote effects; local drafts announce their changes locally.
 
 Use the window's existing `window::View.over` for its active draft and
 `cursor` for its position. Name resolution follows source Info.name,
@@ -40,8 +56,11 @@ a draft with a source, or a source-less draft when active or modified
 (head differs from published). Mark View.over as active. No duplicate
 list is maintained. A source-less inactive name is `[No Name]`; only
 the active ask currently supplies an intended absent filename.
-Modified Plugin transcripts are not yet excluded by this filter; their
-exclusion is a bufferline implementation decision, not a new type here.
+Source-less drafts expose an encoded-Rd owner cell, initially NONE.
+It is write-once to a Plugin-owned Rd; subsequent writes are Busy.
+Owner unload closes the draft. Non-NONE owners identify disposable
+transcripts and bar text, which the bufferline excludes. Source-backed
+drafts have no owner cell; owned drafts cannot acquire a saved source.
 
 ## Progress
 
@@ -67,8 +86,8 @@ owns timestamps; progress carries no presentation fields.
 ## Region attachment
 
 `/self/dev/regions` offers `regions`. `attach(Attachment { role, view })`
-returns a region rd whose `ask`, `size`, `view` and `input/keyboard`
-are bound by the host. The supplied View is a normal `window::View`,
+returns `/self/dev/regions/<role>`, whose `ask`, `size`, `view` and
+`input/keyboard` are bound by the host. The supplied View is a normal `window::View`,
 with text served by its `over` rd. The four closed roles are
 `bufferline`, `statusline`, `minibuffer` and `notification`. Invalid
 roles/views fail Invalid; an occupied role fails Busy. Reattaching the
@@ -147,9 +166,10 @@ by the notification provider; exhausting them evicts oldest entries.
 
 ## Compatibility and evidence
 
-Existing window/display ABI and status text stay unchanged in this
-minor. Provider cutovers must preserve the parity corpus's search count
-and cursor semantics and the editor smoke's row/name/revision checks.
-Declared types and generated Fipe renderings are checked here. Runtime
-regions, focus, fades and the 16 ms input-to-frame limit require actual
-provider journeys and retained latency samples at implementation.
+Window/display ABI and bottom-row text stay unchanged. The bufferline
+adds one physical top row; parity and smoke compare source coordinates
+with that offset accounted for. The real app attaches both Plugins;
+unattached hosts retain the existing fallback row. Provider tests cover
+snapshot-only repaint, owner cleanup, switching and tiny heights.
+Runtime fades and minibuffer focus presentation require their providers;
+input-to-frame claims require retained latency samples.
