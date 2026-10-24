@@ -51,6 +51,14 @@ impl reovim_kernel_interface::Driver for SourceOnNew {
             }),
         );
         assert_eq!(nested, Err(Error::Busy));
+        let restarted = ops::call(
+            ctx,
+            service,
+            exec::hash(),
+            &exec::decl().methods[4],
+            reovim_sdk::encode(&String::from("/self/term")),
+        );
+        assert_eq!(restarted, Err(Error::Busy));
         for path in &self.0 {
             let output = ops::call(
                 ctx,

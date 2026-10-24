@@ -497,7 +497,6 @@ declare! {
     /// `restart` drops session names, exports and queued work, preserving
     /// environment and Buffer bytes; a running surface returns `Busy`.
     /// Version 2 replaces the Experimental version 1; callers rebuild.
-    /// Restart currently returns `Unsupported`.
     api exec ver 2 {
         0 load(input: File) -> Rd: WRITE;
         1 source(input: File) -> Rd: WRITE;

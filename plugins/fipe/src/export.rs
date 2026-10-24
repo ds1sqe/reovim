@@ -22,7 +22,7 @@ pub struct Export {
     pub program: Rc<fipe::mir::Program>,
     pub path: String,
     pub doc: String,
-    pub surface: String,
+    pub surface: crate::Surface,
 }
 
 impl Export {
@@ -198,7 +198,10 @@ fn function(
         program,
         path: path.to_string(),
         doc: String::new(),
-        surface: String::new(),
+        surface: crate::Surface {
+            rd: reovim_sdk::walk::ROOT,
+            path: String::new(),
+        },
     })
 }
 

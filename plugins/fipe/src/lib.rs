@@ -47,10 +47,17 @@ struct Loaded {
     budget: RefCell<String>,
     paths_rd: OnceCell<Rd>,
     paths: RefCell<String>,
-    executors: RefCell<BTreeMap<String, Option<exec::Executor>>>,
-    pending: RefCell<BTreeMap<String, VecDeque<Pending>>>,
+    executors: RefCell<BTreeMap<Surface, Option<exec::Executor>>>,
+    pending: RefCell<BTreeMap<Surface, VecDeque<Pending>>>,
     exports: RefCell<BTreeMap<Rd, export::Export>>,
+    roots: RefCell<BTreeMap<Rd, Surface>>,
     cells: Rc<cell::Cells>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Surface {
+    rd: Rd,
+    path: String,
 }
 
 struct Pending {
@@ -93,6 +100,7 @@ impl Driver for Loaded {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        self.reap(ctx);
         if api == reovim_sdk::env::env::hash() {
             return reovim_sdk::env::env::dispatch(
                 self,
@@ -185,8 +193,19 @@ impl reovim_sdk::env::env::Api for Loaded {
 }
 
 impl execution::Api for Loaded {
-    fn restart(&self, _: &dyn Calls, _: Rd, _: String) -> Result<(), Error> {
-        Err(Error::Unsupported)
+    fn restart(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        path: String,
+    ) -> Result<(), Error> {
+        let (_, surface) = surface_home(ctx, &path)?;
+        if self.executors.borrow().get(&surface).is_some_and(Option::is_none) {
+            return Err(Error::Busy);
+        }
+        let result = self.retire(ctx, &surface);
+        self.refresh_paths(ctx);
+        result
     }
 
     fn metadata(
@@ -239,13 +258,67 @@ impl execution::Api for Loaded {
 }
 
 impl Loaded {
-    fn take_executor(&self, surface: &str) -> Result<exec::Executor, Error> {
+    fn reap(&self, ctx: &dyn Calls) {
+        let stale: Vec<_> = self
+            .executors
+            .borrow()
+            .keys()
+            .filter(|surface| {
+                surface.rd != ROOT
+                    && cell::resolve(ctx, ROOT, &surface.path) != Ok(surface.rd)
+            })
+            .cloned()
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        // Cleanup failure must not block calls on unrelated surfaces.
+        for surface in stale {
+            let _ = self.retire(ctx, &surface);
+        }
+        self.refresh_paths(ctx);
+    }
+
+    fn retire(&self, ctx: &dyn Calls, surface: &Surface) -> Result<(), Error> {
+        let roots: Vec<_> = self
+            .roots
+            .borrow()
+            .iter()
+            .filter(|(_, owner)| *owner == surface)
+            .map(|(rd, _)| *rd)
+            .collect();
+        for root in roots {
+            unregister_root(ctx, root)?;
+            self.roots.borrow_mut().remove(&root);
+        }
+        self.exports.borrow_mut().retain(|_, e| e.surface != *surface);
+        self.pending.borrow_mut().remove(surface);
+        self.executors.borrow_mut().remove(surface);
+        Ok(())
+    }
+
+    fn refresh_paths(&self, ctx: &dyn Calls) {
+        let paths: Vec<_> = self
+            .roots
+            .borrow()
+            .keys()
+            .filter_map(|rd| ops::where_is(ctx, *rd).ok())
+            .collect();
+        self.paths.replace(
+            paths.join("\n") + if paths.is_empty() { "" } else { "\n" },
+        );
+    }
+
+    fn take_executor(
+        &self,
+        surface: &Surface,
+    ) -> Result<exec::Executor, Error> {
         let mut executors = self.executors.borrow_mut();
         if !executors.contains_key(surface) {
             let mut executor =
-                exec::Executor::new(surface, self.cells.clone())?;
+                exec::Executor::new(&surface.path, self.cells.clone())?;
             executor.scope = self.scope.clone();
-            executors.insert(surface.into(), Some(executor));
+            executors.insert(surface.clone(), Some(executor));
         }
         let mut executor = executors
             .get_mut(surface)
@@ -255,7 +328,7 @@ impl Loaded {
             .exports
             .borrow()
             .values()
-            .filter(|export| export.surface == surface)
+            .filter(|export| export.surface == *surface)
             .map(export::Export::command)
             .collect();
         Ok(executor)
@@ -302,7 +375,7 @@ impl Loaded {
 
     fn queue_file(
         &self,
-        surface: &str,
+        surface: &Surface,
         pending: Pending,
     ) -> Result<Option<Pending>, Error> {
         let mut queues = self.pending.borrow_mut();
@@ -322,7 +395,7 @@ impl Loaded {
     fn file_result(
         &self,
         ctx: &dyn Calls,
-        surface: &str,
+        surface: &Surface,
         executor: &mut exec::Executor,
         file: &Pending,
     ) -> Result<execution::LineResult, Error> {
@@ -348,7 +421,7 @@ impl Loaded {
     fn finish_files(
         &self,
         ctx: &dyn Calls,
-        surface: &str,
+        surface: &Surface,
         executor: &mut exec::Executor,
         result: Result<execution::LineResult, Error>,
     ) -> Result<execution::LineResult, Error> {
@@ -366,13 +439,13 @@ impl Loaded {
         ctx: &dyn Calls,
         path: &str,
         text: &str,
-        surface: &str,
+        surface: &Surface,
         session: &fipe::session::Session,
     ) -> Result<(), String> {
         let stem = exec::stem(path).map_err(|e| format!("{e:?}"))?;
         let mut exports = export::exports(session, path, stem, text)?;
         for export in &mut exports {
-            export.surface = surface.into();
+            export.surface = surface.clone();
         }
         let parent =
             cell::resolve(ctx, ROOT, "/self").map_err(|e| format!("{e:?}"))?;
@@ -387,6 +460,7 @@ impl Loaded {
                 .retain(|rd, _| ops::info(ctx, *rd).is_ok());
             return result.map_err(|e| format!("{e:?}"));
         }
+        self.roots.borrow_mut().insert(root, surface.clone());
         let path = format!("/self/{stem}");
         let mut paths = self.paths.borrow_mut();
         paths.push_str(&path);
@@ -444,7 +518,7 @@ impl Loaded {
 fn drain_files(
     service: &Loaded,
     ctx: &dyn Calls,
-    surface: &str,
+    surface: &Surface,
     executor: &mut exec::Executor,
     result: &mut execution::LineResult,
 ) {
@@ -542,7 +616,17 @@ fn retire_stream(ctx: &dyn Calls, rd: Rd) {
     }
 }
 
-fn surface_home(ctx: &dyn Calls, path: &str) -> Result<(Rd, String), Error> {
+fn surface_home(ctx: &dyn Calls, path: &str) -> Result<(Rd, Surface), Error> {
     let home = cell::resolve(ctx, ROOT, path)?;
-    Ok((home, ops::where_is(ctx, home)?))
+    let path = ops::where_is(ctx, home)?;
+    // Other surfaces keep their path-scoped sessions across Plugin reloads.
+    let rd = if path.starts_with("/self/dev/buffers/") { home } else { ROOT };
+    Ok((home, Surface { rd, path }))
+}
+
+fn unregister_root(ctx: &dyn Calls, root: Rd) -> Result<(), Error> {
+    match ctx.unregister(root) {
+        Err(Error::Gone) => Ok(()),
+        result => result,
+    }
 }

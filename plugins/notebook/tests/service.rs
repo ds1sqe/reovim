@@ -64,7 +64,7 @@ fn live_drafts_offer_the_notebook_contract_and_typed_stubs() {
 }
 
 #[test]
-fn exec_version_two_resolves_restart_but_does_not_run_it() {
+fn exec_version_two_resolves_and_runs_restart() {
     let rig = Rig::new("notebook-restart-contract");
     let host = rig.scripted();
     let own = host.own();
@@ -76,10 +76,7 @@ fn exec_version_two_resolves_restart_but_does_not_run_it() {
     let declaration = ops::decl(ctx, hash).unwrap();
     assert_eq!(declaration.ver, 2);
     let h = ctx.open(rd, Rights::WRITE).unwrap();
-    assert_eq!(
-        exec::Call(&mut ctx, h).restart("/self/term".into()),
-        Err(Error::Unsupported)
-    );
+    assert_eq!(exec::Call(&mut ctx, h).restart("/self/term".into()), Ok(()));
     ops::close(ctx, h).unwrap();
     let result = bins::line(
         ctx,
@@ -91,5 +88,5 @@ fn exec_version_two_resolves_restart_but_does_not_run_it() {
     )
     .unwrap();
     assert!(result.diagnostics.is_empty(), "{result:?}");
-    assert!(result.fault.contains("Unsupported"), "{result:?}");
+    assert!(result.fault.contains("Busy"), "{result:?}");
 }
