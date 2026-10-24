@@ -15,6 +15,8 @@ mod editor;
 mod rig;
 #[cfg(feature = "std")]
 mod stub;
+#[cfg(feature = "std")]
+pub mod syntax;
 
 #[cfg(feature = "std")]
 pub use editor::{

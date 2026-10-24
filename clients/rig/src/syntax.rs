@@ -1,4 +1,9 @@
-//! Server-only word parser fixture; never linked into the application.
+//! Server-only word-parser test fixture, without tree-sitter.
+//!
+//! ```
+//! let rig = reovim_rig::Rig::new("word-parser");
+//! rig.load("syntax", reovim_rig::syntax::boot()).unwrap();
+//! ```
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -282,7 +287,13 @@ impl Driver for Syntax {
     }
 }
 
-/// Assemble the server-side word-parser fixture.
+/// Assemble the server-side word-parser fixture, supporting `rust`.
+///
+/// ```
+/// let rig = reovim_rig::Rig::new("syntax-fixture");
+/// rig.load("syntax", reovim_rig::syntax::boot()).unwrap();
+/// ```
+#[must_use]
 pub fn boot() -> Booted {
     let syntax = Rc::new(Syntax::default());
     Booted { module: syntax.clone(), drivers: vec![syntax] }

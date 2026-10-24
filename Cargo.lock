@@ -176,6 +176,7 @@ dependencies = [
  "reovim-module-text",
  "reovim-rig",
  "reovim-sdk",
+ "reovim-syntax-api",
  "reovim-text-api",
 ]
 
@@ -425,6 +426,7 @@ dependencies = [
  "reovim-module-text",
  "reovim-plugin-fipe",
  "reovim-sdk",
+ "reovim-syntax-api",
  "reovim-text-api",
 ]
 

@@ -18,7 +18,12 @@
 //!                            bytes; text, history, publish, draft
 //! /self/dev/buffers/0/over   read: the server Buffer's rd
 //! /self/dev/buffers/0/source read: the file's rd, where there is one
+//! /self/dev/buffers/0/tokens call: view.tokens, when syntax is available
 //! ```
+//!
+//! A tokens cache is fresh up to the Client's last event poll. It opens
+//! a server syntax view on the first query and feeds live draft edits;
+//! contained ranges at that generation answer without a server request.
 //!
 //! This is the second Driver of the `dev` Module and holds none of
 //! what `Dev` holds: a draft needs `ctx` and nothing else, the server
@@ -27,7 +32,11 @@
 //! it, and no borrow of the state outlives a submit: a flush goes down
 //! the wire from inside a slot the Host called.
 
+mod syntax;
+
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::rc::Weak;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -38,9 +47,12 @@ use reovim_kernel_interface::{
     Rights, spliced,
 };
 use reovim_sdk::{cell, encode, ops};
+use reovim_syntax_api::view;
 use reovim_text_api::{history, open as text_open, publish, text};
 
+use crate::Host;
 use crate::client::ROOT;
+use syntax::Syntax;
 
 /// This Driver's number in the `dev` Module.
 const ME: DriverId = DriverId(1);
@@ -72,6 +84,7 @@ struct Draft {
     /// Set once a flush the server answered `Stale` was not sent
     /// again: cleared only by `reload`, with `pending`.
     stale: bool,
+    syntax: Option<Box<Syntax>>,
 }
 
 impl Draft {
@@ -115,6 +128,7 @@ enum Node {
     Draft(Draft),
     /// An `over` or a `source` child: a read gives the rd it names.
     Pointer(Rd),
+    Tokens(Rd),
 }
 
 #[derive(Default)]
@@ -128,23 +142,25 @@ struct State {
 
 /// The drafts, and the list that makes them.
 pub struct Buffers {
-    /// The list's own api, then the four a draft offers.
-    decls: [Decl; 5],
-    hashes: [Hash; 5],
+    /// The list, the draft's apis, then the tokens child's declaration.
+    decls: [Decl; 6],
+    hashes: [Hash; 6],
+    host: Weak<Host>,
     state: RefCell<State>,
 }
 
 impl Buffers {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(host: Weak<Host>) -> Self {
         let decls = [
             buffers::decl(),
             text::decl(),
             history::decl(),
             publish::decl(),
             draft::decl(),
+            view::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
-        Self { decls, hashes, state: RefCell::new(State::default()) }
+        Self { decls, hashes, host, state: RefCell::new(State::default()) }
     }
 
     /// `/self/dev/buffers` under `home`, which the Module's `start`
@@ -207,17 +223,37 @@ impl Buffers {
             s.made += 1;
             (s.made - 1).to_string()
         };
+        let syntax = Syntax::for_source(ctx, source, over, h)?.map(Box::new);
+        let has_syntax = syntax.is_some();
         let pending = Vec::new();
-        let draft =
-            Draft { over, h, source, bytes, tree, pending, stale: false };
+        let draft = Draft {
+            over,
+            h,
+            source,
+            bytes,
+            tree,
+            pending,
+            stale: false,
+            syntax,
+        };
         let rd = self.add(
             ctx,
             list,
             &name,
             NODE,
-            &self.decls[1..],
+            &self.decls[1..5],
             Node::Draft(draft),
         )?;
+        if has_syntax {
+            self.add(
+                ctx,
+                rd,
+                "tokens",
+                Flags::READ,
+                &self.decls[5..],
+                Node::Tokens(rd),
+            )?;
+        }
         self.add(ctx, rd, "over", Flags::READ, &[], Node::Pointer(over))?;
         let Some(source) = source else { return Ok(rd) };
         self.add(ctx, rd, "source", Flags::READ, &[], Node::Pointer(source))?;
@@ -238,7 +274,7 @@ impl Buffers {
     fn held(&self, over: Rd) -> Option<Rd> {
         let same = |(rd, node): (&Rd, &Node)| match node {
             Node::Draft(draft) => (draft.over == over).then_some(*rd),
-            Node::List | Node::Pointer(_) => None,
+            Node::List | Node::Pointer(_) | Node::Tokens(_) => None,
         };
         self.state.borrow().nodes.iter().find_map(same)
     }
@@ -253,6 +289,19 @@ impl Buffers {
     ) -> Result<T, Error> {
         let mut s = self.state.borrow_mut();
         Ok(f(drafted(&mut s, rd)?))
+    }
+
+    /// Take the syntax state out before any call can re-enter the Host.
+    fn syntax(&self, rd: Rd, f: impl FnOnce(&mut Syntax)) -> Result<(), Error> {
+        let Some(mut syntax) = self.on(rd, |draft| draft.syntax.take())? else {
+            return Ok(());
+        };
+        f(&mut syntax);
+        self.on(rd, |draft| draft.syntax = Some(syntax))
+    }
+
+    fn refresh(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.syntax(rd, |syntax| syntax.refresh(ctx))
     }
 
     /// The handle this Driver holds on the draft's server Buffer.
@@ -271,7 +320,7 @@ impl Buffers {
         ctx: &dyn Calls,
         rd: Rd,
         expected: u64,
-        edits: Vec<text::Edit>,
+        edits: &[text::Edit],
     ) -> Result<(), Error> {
         if self.on(rd, |draft| draft.stale)? {
             return Err(Error::Stale);
@@ -288,14 +337,15 @@ impl Buffers {
         // The edits are all or nothing, so they land on a copy first,
         // as modules/text lands one `replace_many`.
         let mut next = draft.bytes.clone();
-        for edit in &edits {
+        for edit in edits {
             next = spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
         }
         draft.bytes = next;
-        draft.pending.extend(edits);
+        draft.pending.extend_from_slice(edits);
         // The borrow is gone before the Modify: what a watcher does
         // with it re-enters this Host.
         drop(s);
+        self.syntax(rd, |syntax| syntax.feed(ctx, edits))?;
         ctx.changed(rd, Kind::Modify)
     }
 
@@ -309,10 +359,13 @@ impl Buffers {
         // Nothing of the borrow outlives the call: it goes down the
         // wire, and what it answers is put back in a borrow of its own.
         let Some((h, expected, edits)) = self.pending(rd)? else {
-            return Ok(());
+            return self.refresh(ctx, rd);
         };
         match sent(ctx, h, expected, &edits) {
-            Ok(()) => self.landed(rd),
+            Ok(()) => {
+                self.landed(rd)?;
+                self.refresh(ctx, rd)
+            }
             // The head moved under the pending edits: they are not
             // sent again. The draft keeps them, pending, and is
             // `stale` from here on, answering every further flush the
@@ -320,6 +373,7 @@ impl Buffers {
             // server's head in their place.
             Err(Error::Stale) => {
                 self.on(rd, |draft| draft.stale = true)?;
+                self.syntax(rd, |syntax| syntax.retire(ctx))?;
                 Err(Error::Stale)
             }
             Err(other) => Err(other),
@@ -372,6 +426,7 @@ impl Buffers {
             draft.pending.clear();
             draft.stale = false;
         })?;
+        self.syntax(rd, |syntax| syntax.retire(ctx))?;
         ctx.changed(rd, Kind::Modify)
     }
 
@@ -413,7 +468,21 @@ impl Buffers {
         self.on(rd, |draft| draft.source = Some(target))?;
         self.published(rd)?;
         let pointer = Node::Pointer(target);
-        self.add(ctx, rd, "source", Flags::READ, &[], pointer).map(|_| ())
+        self.add(ctx, rd, "source", Flags::READ, &[], pointer)?;
+        let (over, h) = self.on(rd, |draft| (draft.over, draft.h))?;
+        let syntax =
+            Syntax::for_source(ctx, Some(target), over, h)?.map(Box::new);
+        if syntax.is_some() {
+            self.add(
+                ctx,
+                rd,
+                "tokens",
+                Flags::READ,
+                &self.decls[5..],
+                Node::Tokens(rd),
+            )?;
+        }
+        self.on(rd, |draft| draft.syntax = syntax)
     }
 
     /// The draft's bytes, or the rd an `over` or a `source` names.
@@ -439,7 +508,7 @@ impl Buffers {
         let end = self.on(rd, |draft| draft.bytes.len() as u64)?;
         let len = end - at.min(end);
         let edit = text::Edit { at, len, text: text.to_string() };
-        self.edited(ctx, rd, 0, alloc::vec![edit])?;
+        self.edited(ctx, rd, 0, &[edit])?;
         Ok(buf.len())
     }
 
@@ -453,7 +522,7 @@ impl Buffers {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let [list, text, history, publish, draft] = self.hashes;
+        let [list, text, history, publish, draft, view] = self.hashes;
         match api {
             a if a == list => buffers::dispatch(self, ctx, rd, number, input),
             a if a == text => text::dispatch(self, ctx, rd, number, input),
@@ -464,6 +533,7 @@ impl Buffers {
                 publish::dispatch(self, ctx, rd, number, input)
             }
             a if a == draft => draft::dispatch(self, ctx, rd, number, input),
+            a if a == view => view::dispatch(self, ctx, rd, number, input),
             _ => Err(Error::Unsupported),
         }
     }
@@ -493,6 +563,7 @@ impl buffers::Api for Buffers {
     fn close(&self, ctx: &dyn Calls, _: Rd, draft: Rd) -> Result<(), Error> {
         let h = self.handle(draft)?;
         let sent = self.flushed(ctx, draft);
+        self.syntax(draft, |syntax| syntax.retire(ctx))?;
         let below = ops::children(ctx, draft);
         self.forgotten(draft, below.as_deref().unwrap_or(&[]));
         let gone = ctx.unregister(draft);
@@ -508,7 +579,7 @@ impl text::Api for Buffers {
         rd: Rd,
         edit: text::Edit,
     ) -> Result<(), Error> {
-        self.edited(ctx, rd, 0, alloc::vec![edit])
+        self.edited(ctx, rd, 0, &[edit])
     }
 
     fn replace_many(
@@ -517,7 +588,7 @@ impl text::Api for Buffers {
         rd: Rd,
         many: text::Many,
     ) -> Result<(), Error> {
-        self.edited(ctx, rd, many.expected, many.edits)
+        self.edited(ctx, rd, many.expected, &many.edits)
     }
 }
 
@@ -572,6 +643,35 @@ impl draft::Api for Buffers {
     fn reload(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         let h = self.handle(rd)?;
         self.reread(ctx, rd, h)
+    }
+}
+
+impl view::Api for Buffers {
+    fn tokens(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        range: view::Range,
+    ) -> Result<view::Tokens, Error> {
+        let draft = match self.state.borrow().nodes.get(&rd) {
+            Some(Node::Tokens(draft)) => *draft,
+            _ => return Err(Error::Unsupported),
+        };
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        let mut answer = Err(Error::Unsupported);
+        self.syntax(draft, |syntax| {
+            let bytes = || self.on(draft, |draft| draft.bytes.clone());
+            answer = syntax.tokens(ctx, &host, bytes, range);
+        })?;
+        answer
+    }
+
+    fn node(&self, _: &dyn Calls, _: Rd, _: u64) -> Result<view::Nodes, Error> {
+        Err(Error::Unsupported)
+    }
+
+    fn edit(&self, _: &dyn Calls, _: Rd, _: view::Edit) -> Result<u64, Error> {
+        Err(Error::Unsupported)
     }
 }
 

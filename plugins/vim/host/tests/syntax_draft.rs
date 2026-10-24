@@ -1,7 +1,7 @@
 //! Executable draft-to-server spike, using the real Vim/Client and wire.
 //! The Client bridge and word parser are scaffolding, not product wiring.
 
-mod syntax;
+use reovim_rig::syntax;
 
 use std::rc::Rc;
 use std::sync::mpsc;

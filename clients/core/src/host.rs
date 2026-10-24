@@ -464,6 +464,11 @@ pub struct Host {
 }
 
 impl Host {
+    /// Already-polled events; reading a cache never drains the wire.
+    pub(crate) fn polled(&self, cursor: u64) -> (Vec<Event>, u64) {
+        self.state.borrow().since(cursor)
+    }
+
     /// The Host over `wire`, holding `/self` and the `bin` a Module
     /// this Client loads registers its names under, and the Client's
     /// own `ModuleId(0)`, whose Driver [`Self::serves`] gives it.

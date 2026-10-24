@@ -350,7 +350,7 @@ impl Dev {
             host: Rc::downgrade(host),
             table,
             clip,
-            buffers: Rc::new(Buffers::new()),
+            buffers: Rc::new(Buffers::new(Rc::downgrade(host))),
             state: RefCell::new(state),
         }
     }
