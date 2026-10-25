@@ -14,6 +14,128 @@ use reovim_kernel_interface::{Error, Rd};
 use reovim_rig::{Limits, Rig, Seen, Stub, frame, opened, pressed};
 use reovim_sdk::encode;
 
+fn creation_scene(name: &str) -> (Rig, std::rc::Rc<reovim_client::Host>, Tui) {
+    let rig = work(name);
+    let host = rig.host();
+    let dev = reovim_client::dev::boot(
+        &host,
+        table(&Seen::default()),
+        Clip::none(),
+        "",
+        Some("work"),
+        None,
+        "",
+    )
+    .unwrap();
+    let plugin = reovim_plugin_minibuffer::boot();
+    host.load("minibuffer", plugin.module, plugin.drivers).unwrap();
+    let plugin = reovim_plugin_notifications::boot();
+    host.load("notifications", plugin.module, plugin.drivers).unwrap();
+    let mut tui = Tui::open(host.clone(), dev).unwrap();
+    frame(&mut tui);
+    (rig, host, tui)
+}
+
+fn selected(tui: &mut Tui) -> String {
+    let frame = frame(tui);
+    frame.lines[usize::from(frame.cursor.0)].clone()
+}
+
+#[test]
+fn create_uses_minibuffer_and_selects_the_file_and_directory() {
+    let (rig, _host, mut tui) = creation_scene("create");
+    reovim_rig::typed(&mut tui, "a");
+    assert_eq!(frame(&mut tui).lines.last().unwrap(), "Create: ");
+    reovim_rig::typed(&mut tui, "new file<CR>");
+    assert_eq!(std::fs::read(rig.dir().join("work/new file")).unwrap(), b"");
+    assert_eq!(selected(&mut tui), "new file");
+    reovim_rig::typed(&mut tui, "aempty/<CR>");
+    assert!(rig.dir().join("work/empty").is_dir());
+    assert_eq!(selected(&mut tui), "empty/");
+    press(&mut tui, Key::Enter);
+    assert_eq!(frame(&mut tui).lines, ["../"]);
+}
+
+#[test]
+fn existing_and_invalid_names_notify_without_changing_the_selection() {
+    let (rig, host, mut tui) = creation_scene("create-refused");
+    reovim_rig::typed(&mut tui, "j");
+    let before = selected(&mut tui);
+    reovim_rig::typed(&mut tui, "aa<CR>");
+    assert_eq!(std::fs::read(rig.dir().join("work/a")).unwrap(), b"first\n");
+    assert_eq!(selected(&mut tui), before);
+    reovim_rig::typed(&mut tui, "anested/file<CR>");
+    assert!(!rig.dir().join("work/nested").exists());
+    assert_eq!(selected(&mut tui), before);
+    let ctx = host.own();
+    let rd = reovim_sdk::cell::resolve(
+        &ctx,
+        reovim_sdk::walk::ROOT,
+        "/self/notifications/history",
+    )
+    .unwrap();
+    let history =
+        String::from_utf8(reovim_sdk::ops::bytes(&ctx, rd).unwrap()).unwrap();
+    assert!(history.contains("Explorer create: Stale"), "{history}");
+    assert!(history.contains("Explorer create: Invalid"), "{history}");
+}
+
+#[test]
+fn empty_and_cancelled_creation_restore_focus_without_mutation() {
+    let (rig, _host, mut tui) = creation_scene("create-cancel");
+    reovim_rig::typed(&mut tui, "j");
+    let before = selected(&mut tui);
+    reovim_rig::typed(&mut tui, "aabandoned<Esc>");
+    assert_eq!(selected(&mut tui), before);
+    assert!(!rig.dir().join("work/abandoned").exists());
+    reovim_rig::typed(&mut tui, "a<CR>");
+    assert_eq!(selected(&mut tui), before);
+    reovim_rig::typed(&mut tui, "j");
+    assert_eq!(selected(&mut tui), "a");
+}
+
+#[test]
+fn a_rejected_prompt_edit_notifies_and_keeps_the_session_usable() {
+    let (rig, host, mut tui) = creation_scene("create-prompt-bound");
+    reovim_rig::typed(&mut tui, "a");
+    let ctx = host.own();
+    let keyboard = reovim_sdk::cell::resolve(
+        &ctx,
+        reovim_sdk::walk::ROOT,
+        "/self/dev/input/keyboard",
+    )
+    .unwrap();
+    let batch = Key::Char('x').code().to_le_bytes().repeat(1024);
+    for _ in 0..4 {
+        reovim_sdk::ops::put(&ctx, keyboard, batch.clone()).unwrap();
+        tui.tick().unwrap();
+    }
+    tui.key(Key::Char('x')).unwrap();
+    let view = reovim_sdk::cell::resolve(
+        &ctx,
+        reovim_sdk::walk::ROOT,
+        "/self/minibuffer/view",
+    )
+    .unwrap();
+    let shown: reovim_client_api::window::View =
+        reovim_sdk::decode(&reovim_sdk::ops::bytes(&ctx, view).unwrap())
+            .unwrap();
+    assert_ne!(shown.over, reovim_client_api::NONE, "prompt remains open");
+    let history = reovim_sdk::cell::resolve(
+        &ctx,
+        reovim_sdk::walk::ROOT,
+        "/self/notifications/history",
+    )
+    .unwrap();
+    let history =
+        String::from_utf8(reovim_sdk::ops::bytes(&ctx, history).unwrap())
+            .unwrap();
+    assert!(history.contains("Explorer create: Invalid"), "{history}");
+    reovim_rig::typed(&mut tui, "<Esc>avalid<CR>");
+    assert_eq!(std::fs::read(rig.dir().join("work/valid")).unwrap(), b"");
+    assert_eq!(selected(&mut tui), "valid");
+}
+
 /// The app's table in the small: the explorer for a Container, the
 /// stub for a cell.
 fn table(seen: &Seen) -> Table {

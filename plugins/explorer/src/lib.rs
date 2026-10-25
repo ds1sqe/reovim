@@ -3,8 +3,8 @@
 //! The explorer: a Container listed in a Buffer of its own, and the
 //! few keys that walk it; a Module a Client loads.
 //!
-//! It knows no filesystem and no Module. A Container is whatever the
-//! tree says is one, and its listing is `children`, `info` and the
+//! A Container is whatever the tree says is one, and its listing is
+//! `children`, `info` and the
 //! name each child has under it: `../` first where there is a parent,
 //! then the Containers with a `/` after the name, then the cells,
 //! each span a Container bold blue and a cell that offers an api
@@ -17,24 +17,32 @@
 //! entry under the cursor, naming no Plugin, so which Plugin a
 //! directory or a file gets is the Client's table's; `-` asks for the
 //! parent the same way. The keys are netrw's hand-full, not an engine.
+//! `a` asks the shared minibuffer for a name, then uses the directory's
+//! declared Fs create or mkdir operation under WRITE. A trailing slash
+//! chooses a directory. Success selects the returned Resource; failures
+//! enter the Plugin's message stream for notifications.
 //!
-//! One cell is served, `view`: a whole read of it is one frame, and
+//! A whole read of `view` is one frame, and
 //! the frame is where the work happens. The keys it has not taken, what
 //! changed under the Container since its last frame, and the View.
+//! `prompt` serves minibuffer callbacks; `messages` is sequence-addressed.
 
 extern crate alloc;
+
+mod creating;
 
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, OnceCell, RefCell};
 
+use reovim_client_api::chrome::prompt;
 use reovim_client_api::{BLOCK, BLUE, GREEN, Key, NONE, window};
 use reovim_client_region::{Surface, count, drafted};
 use reovim_kernel_interface::{
-    Booted, Calls, Driver, Error, Event, Flags, Handle, Kind, Module, Rd,
-    Reply, Rights,
+    Booted, Calls, Driver, DriverId, Error, Event, Flags, Handle, Hash, Kind,
+    Module, Rd, Reply, Rights,
 };
 use reovim_sdk::{encode, ops};
 use reovim_text_api::text;
@@ -127,6 +135,10 @@ struct Explorer {
 struct Loaded {
     state: RefCell<Explorer>,
     surface: Surface,
+    prompt: OnceCell<Rd>,
+    regions: OnceCell<Rd>,
+    creating: Cell<bool>,
+    messages: reovim_client_region::messages::Stream,
 }
 
 impl Module for Loaded {
@@ -135,6 +147,11 @@ impl Module for Loaded {
     /// Plugin serves, `view`.
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
         self.surface.start(ctx, home)?;
+        self.messages.start(ctx, home)?;
+        let prompt = ctx.register(DriverId(0), home, Some("prompt"))?;
+        ctx.report(prompt, Flags::READ.union(Flags::WRITE), &[prompt::decl()])?;
+        self.prompt.set(prompt).map_err(|_| Error::Busy)?;
+        self.bind_regions(ctx)?;
         let dir = container(ctx, self.surface.region()?.ask(ctx)?.target)?;
         let buffer = drafted(ctx, None)?;
         let rights = Rights::READ.union(Rights::WRITE);
@@ -165,11 +182,29 @@ impl Driver for Loaded {
     fn read(
         &self,
         ctx: &dyn Calls,
-        _: u64,
+        cookie: u64,
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if let Some(result) = self.messages.read(Rd(cookie), at, len) {
+            return result.into();
+        }
         self.surface.read(at, len, || self.framed(ctx))
+    }
+
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        cookie: u64,
+        api: Hash,
+        number: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        if api == prompt::hash() && self.prompt.get() == Some(&Rd(cookie)) {
+            return prompt::dispatch(self, ctx, Rd(cookie), number, input)
+                .into();
+        }
+        Reply::err(Error::Unsupported)
     }
 }
 
@@ -179,14 +214,25 @@ impl Loaded {
     /// and the View.
     fn framed(&self, ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
         let keys = self.surface.region()?.keys(ctx)?;
-        for key in keys.iter().filter_map(|press| Key::of(press.key)) {
-            // What the last key had to say stood until this one.
-            self.state.borrow_mut().message = String::new();
-            self.pressed(ctx, key)?;
+        for press in &keys {
+            self.input(ctx, press)?;
         }
         self.changed(ctx)?;
         self.sized(ctx)?;
         Ok(encode(&self.state.borrow_mut().view()))
+    }
+
+    fn input(
+        &self,
+        ctx: &dyn Calls,
+        press: &reovim_client_api::keyboard::Press,
+    ) -> Result<(), Error> {
+        if self.routed(ctx, press.clone())? {
+            return Ok(());
+        }
+        let Some(key) = Key::of(press.key) else { return Ok(()) };
+        self.state.borrow_mut().message = String::new();
+        self.pressed(ctx, key)
     }
 
     /// A child that appeared, went or was renamed under the Container
@@ -230,6 +276,11 @@ impl Loaded {
             Key::Char('G') => it.at = it.last(),
             Key::Char('g') => it.half_g = true,
             Key::Char(':') => it.prompt = Some(String::new()),
+            Key::Char('a') => {
+                drop(it);
+                let result = self.create_prompt(ctx);
+                return self.creation_result(ctx, result);
+            }
             Key::Char('-') => {
                 let dir = it.dir;
                 drop(it);
