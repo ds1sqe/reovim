@@ -6,13 +6,20 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::history::{Node, Tree};
+use crate::pieces::{Patch, Pieces};
+use reovim_kernel_interface::Error;
+
+enum Value {
+    Text(Vec<u8>),
+    Bytes(Vec<Patch>),
+}
 
 /// One stored state: its parent's revision (0 for the first), the
-/// method that made it and the whole draft.
+/// method that made it and its retained value.
 struct State {
     parent: u64,
     label: String,
-    bytes: Vec<u8>,
+    value: Value,
 }
 
 /// Revisions are numbered from 1 in the order made; 0 is "none".
@@ -20,13 +27,25 @@ pub struct History {
     states: Vec<State>,
     head: u64,
     published: u64,
+    pieces: Option<Pieces>,
+    piece_slots: usize,
 }
 
 impl History {
     /// The first state, labelled `label`, published.
     pub fn new(label: &str, bytes: Vec<u8>) -> Self {
-        let first = State { parent: 0, label: String::from(label), bytes };
-        Self { states: alloc::vec![first], head: 1, published: 1 }
+        let first = State {
+            parent: 0,
+            label: String::from(label),
+            value: Value::Text(bytes),
+        };
+        Self {
+            states: alloc::vec![first],
+            head: 1,
+            published: 1,
+            pieces: None,
+            piece_slots: 0,
+        }
     }
 
     fn state(&self, rev: u64) -> Option<&State> {
@@ -35,8 +54,72 @@ impl History {
     }
 
     /// The draft: the state at head.
-    pub fn draft(&self) -> &[u8] {
-        self.state(self.head).map_or(&[], |s| &s.bytes)
+    pub fn draft(&self) -> Result<&[u8], Error> {
+        match self.state(self.head).map(|state| &state.value) {
+            Some(Value::Text(bytes)) => Ok(bytes),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    pub fn lazy(length: u64) -> Self {
+        let first = State {
+            parent: 0,
+            label: String::from("open"),
+            value: Value::Bytes(Vec::new()),
+        };
+        Self {
+            states: alloc::vec![first],
+            head: 1,
+            published: 1,
+            pieces: Some(Pieces::new(length)),
+            piece_slots: 2,
+        }
+    }
+
+    pub const fn pieces(&self) -> Option<&Pieces> {
+        self.pieces.as_ref()
+    }
+
+    pub fn length(&self) -> u64 {
+        self.pieces.as_ref().map_or_else(
+            || self.draft().map_or(0, |bytes| bytes.len() as u64),
+            Pieces::len,
+        )
+    }
+
+    pub const fn byte_room(&self) -> Result<(), Error> {
+        if self.states.len() >= 4096 {
+            return Err(Error::NoSpace);
+        }
+        Ok(())
+    }
+
+    pub fn reserve_byte_state(
+        &mut self,
+        slots: usize,
+        patches: usize,
+    ) -> Result<(), Error> {
+        self.byte_room()?;
+        if slots > self.piece_slots + 4 * patches {
+            return Err(Error::NoSpace);
+        }
+        self.states.try_reserve_exact(1).map_err(|_| Error::NoSpace)
+    }
+
+    pub fn commit_bytes(
+        &mut self,
+        label: String,
+        pieces: Pieces,
+        patches: Vec<Patch>,
+    ) {
+        self.piece_slots += 4 * patches.len();
+        self.states.push(State {
+            parent: self.head,
+            label,
+            value: Value::Bytes(patches),
+        });
+        self.pieces = Some(pieces);
+        self.head = self.states.len() as u64;
     }
 
     pub const fn head(&self) -> u64 {
@@ -46,7 +129,11 @@ impl History {
     /// `bytes` as a new child of head; head moves there.
     pub fn commit(&mut self, label: &str, bytes: Vec<u8>) {
         let label = String::from(label);
-        self.states.push(State { parent: self.head, label, bytes });
+        self.states.push(State {
+            parent: self.head,
+            label,
+            value: Value::Text(bytes),
+        });
         self.head = self.states.len() as u64;
     }
 
@@ -68,39 +155,73 @@ impl History {
     }
 
     /// Head to its parent; false at the first state.
-    pub fn undo(&mut self) -> bool {
-        match self.state(self.head).map(|s| s.parent) {
-            Some(parent) if parent != 0 => {
-                self.head = parent;
-                true
-            }
-            _ => false,
+    pub fn undo(&mut self) -> Result<bool, Error> {
+        let parent = self.state(self.head).map_or(0, |state| state.parent);
+        if parent == 0 {
+            return Ok(false);
         }
+        self.goto(parent)
     }
 
     /// Head to its newest child; false without one.
-    pub fn redo(&mut self) -> bool {
-        let newest = self
-            .states
-            .iter()
-            .rposition(|s| s.parent == self.head)
-            .map(|index| index as u64 + 1);
-        match newest {
-            Some(rev) => {
-                self.head = rev;
-                true
-            }
-            None => false,
+    pub fn redo(&mut self) -> Result<bool, Error> {
+        let newest = self.states.iter().rposition(|s| s.parent == self.head);
+        newest.map_or(Ok(false), |index| self.goto(index as u64 + 1))
+    }
+
+    fn ancestry(&self, mut revision: u64) -> Vec<u64> {
+        let mut path = Vec::new();
+        while let Some(state) = self.state(revision) {
+            path.push(revision);
+            revision = state.parent;
         }
+        path
+    }
+
+    fn restored(&self, revision: u64) -> Result<Option<Pieces>, Error> {
+        let Some(mut pieces) = self.pieces.clone() else { return Ok(None) };
+        let mut old = self.ancestry(self.head);
+        let mut new = self.ancestry(revision);
+        while old.last().is_some() && old.last() == new.last() {
+            old.pop();
+            new.pop();
+        }
+        for revision in old {
+            self.restore_patches(&mut pieces, revision, false)?;
+        }
+        for revision in new.into_iter().rev() {
+            self.restore_patches(&mut pieces, revision, true)?;
+        }
+        Ok(Some(pieces))
+    }
+
+    fn restore_patches(
+        &self,
+        pieces: &mut Pieces,
+        revision: u64,
+        forward: bool,
+    ) -> Result<(), Error> {
+        let Some(State { value: Value::Bytes(patches), .. }) =
+            self.state(revision)
+        else {
+            return Err(Error::Invalid);
+        };
+        restore(patches, pieces, forward)
     }
 
     /// Head to `rev`; false for an unknown one.
-    pub fn goto(&mut self, rev: u64) -> bool {
+    pub fn goto(&mut self, rev: u64) -> Result<bool, Error> {
         if self.state(rev).is_none() {
-            return false;
+            return Ok(false);
         }
+        let pieces = self.restored(rev)?;
+        if pieces.as_ref().is_some_and(|parts| parts.slots() > self.piece_slots)
+        {
+            return Err(Error::NoSpace);
+        }
+        self.pieces = pieces;
         self.head = rev;
-        true
+        Ok(true)
     }
 
     /// The declared `Tree`: the nodes in revision order, then head
@@ -114,4 +235,30 @@ impl History {
         let nodes = self.states.iter().enumerate().map(node).collect();
         Tree { nodes, head: self.head, published: self.published }
     }
+}
+
+impl History {
+    pub fn byte_cost(patches: &Vec<Patch>) -> usize {
+        patches.iter().map(Patch::cost).sum::<usize>()
+            + patches.capacity() * core::mem::size_of::<Patch>()
+            + 2 * core::mem::size_of::<State>()
+            + 16
+    }
+}
+
+fn restore(
+    patches: &[Patch],
+    pieces: &mut Pieces,
+    forward: bool,
+) -> Result<(), Error> {
+    if forward {
+        for patch in patches {
+            patch.forward(pieces)?;
+        }
+    } else {
+        for patch in patches.iter().rev() {
+            patch.backward(pieces)?;
+        }
+    }
+    Ok(())
 }

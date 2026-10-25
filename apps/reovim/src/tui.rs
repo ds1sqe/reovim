@@ -762,15 +762,14 @@ mod tests {
     /// its own does not. Behind a name that opened, the same file is
     /// skipped and said, as any other name the open refuses.
     #[test]
-    fn a_first_file_past_what_the_editor_holds_is_named() {
+    fn a_first_file_past_the_remaining_buffer_budget_is_named() {
         let dir = std::env::temp_dir()
             .join(format!("reovim-too-big-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("a"), "alpha").unwrap();
-        // Sparse: no byte of it is written, and the read of it is
-        // what a Buffer of 64 MiB refuses.
+        // This eager source exceeds the room left after alpha.
         let big = std::fs::File::create(dir.join("big")).unwrap();
-        big.set_len(65 << 20).unwrap();
+        big.set_len(64 << 20).unwrap();
         drop(big);
         let root = dir.to_str().unwrap();
 
@@ -784,6 +783,7 @@ mod tests {
 
         let own = host.own();
         let ctx: &dyn Calls = &own;
+        let Ok(()) = drafts(ctx, &["a"]) else { panic!("alpha did not open") };
         let Err(fail) = drafts(ctx, &["big"]) else {
             panic!("a file the editor cannot hold was opened")
         };

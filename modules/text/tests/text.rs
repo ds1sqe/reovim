@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use reovim_host::clock;
 use reovim_kernel_interface::{
-    Booted, Caller, Error, Handle, Kind, Op, Out, Rd, Reply, Rights,
+    Booted, Caller, Calls, Driver, Error, Handle, Hash, Kind, Op, Out, Rd,
+    Reply, Rights,
 };
 use reovim_kernel_runtime::{Heap, Kernel, Limits, ROOT};
 use reovim_module_text::{Text, bytes, history, open, publish, text};
@@ -23,6 +24,7 @@ struct Rig {
     root: Rd,
     /// `/module/text/open`.
     open: Rd,
+    source_reads: Rc<std::cell::Cell<u64>>,
 }
 
 /// One node of `tree`: `(id, parent, label)`.
@@ -48,13 +50,26 @@ impl Rig {
     fn with_limit(test: &str, limit: usize) -> Self {
         let dir = Dir::new(test);
         let kernel = Kernel::new(clock::now, Heap::default, Limits::default());
-        load(&kernel, "fs", &reovim_module_fs::boot(dir.0.to_str().unwrap()));
+        let fs = Rc::new(reovim_module_fs::Fs::new(
+            dir.0.to_str().unwrap().to_string(),
+        ));
+        let source_reads = Rc::new(std::cell::Cell::new(0));
+        let counted = Rc::new(CountedFs(fs.clone(), source_reads.clone()));
+        kernel.load("fs", fs, vec![counted]).unwrap();
         let driver = Rc::new(Text::with_limit(limit));
         let booted = Booted { module: driver.clone(), drivers: vec![driver] };
         load(&kernel, "text", &booted);
         let caller = kernel.caller_new();
         let seq = std::cell::Cell::new(0);
-        let mut rig = Self { dir, kernel, caller, seq, root: ROOT, open: ROOT };
+        let mut rig = Self {
+            dir,
+            kernel,
+            caller,
+            seq,
+            root: ROOT,
+            open: ROOT,
+            source_reads,
+        };
         let modules = rig.lookup(ROOT, "module");
         rig.root = rig.lookup(rig.lookup(modules, "fs"), "root");
         rig.open = rig.lookup(rig.lookup(modules, "text"), "open");
@@ -499,4 +514,273 @@ fn raw_reads_are_exact_guarded_and_bounded() {
         Reply::ok(Out::Bytes(encode(&2_u64)))
     );
     assert_eq!(rig.read(buffer), data[65_536..]);
+}
+
+struct CountedFs(Rc<reovim_module_fs::Fs>, Rc<std::cell::Cell<u64>>);
+
+impl Driver for CountedFs {
+    fn lookup(&self, ctx: &dyn Calls, rd: Rd, name: &str) -> Reply<Rd> {
+        self.0.lookup(ctx, rd, name)
+    }
+
+    fn open(&self, ctx: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
+        Driver::open(self.0.as_ref(), ctx, rd, rights)
+    }
+
+    fn read(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        self.1.set(self.1.get() + len as u64);
+        Driver::read(self.0.as_ref(), ctx, h, at, len)
+    }
+
+    fn write(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        at: u64,
+        data: &[u8],
+    ) -> Reply<usize> {
+        Driver::write(self.0.as_ref(), ctx, h, at, data)
+    }
+
+    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        Driver::close(self.0.as_ref(), ctx, h)
+    }
+
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        api: Hash,
+        number: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        Driver::call(self.0.as_ref(), ctx, h, api, number, input)
+    }
+}
+
+impl Rig {
+    fn large(&self) -> (Rd, Handle) {
+        use std::io::{Seek, SeekFrom, Write};
+        let path = self.dir.0.join("large");
+        let mut file = std::fs::File::create(path).unwrap();
+        file.set_len(100_000_000).unwrap();
+        file.write_all(b"start").unwrap();
+        file.seek(SeekFrom::Start(99_999_997)).unwrap();
+        file.write_all(b"end").unwrap();
+        let source = self.lookup(self.root, "large");
+        let buffer = self.buffer(source);
+        (buffer, self.open(buffer, Rights::READ | Rights::WRITE))
+    }
+
+    fn raw_read(&self, h: Handle, expected: u64, at: u64, len: u32) -> Vec<u8> {
+        let request = bytes::Read { expected, at, len };
+        match self.call(h, "bytes", 1, encode(&request)) {
+            Reply::Ready(Ok(Out::Bytes(wire))) => decode(&wire).unwrap(),
+            other => panic!("raw read: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn large_bytes_open_without_source_reads_and_read_bounded_ranges() {
+    let rig = Rig::new("large-ranges");
+    let (buffer, h) = rig.large();
+    assert_eq!(rig.source_reads.get(), 0, "no source payload read at open");
+    let Out::Info(info) = rig.ok(Op::Info { rd: buffer }) else {
+        panic!("info")
+    };
+    assert!(info.apis.contains(&bytes::hash()));
+    assert!(!info.apis.contains(&text::hash()));
+    assert_eq!(rig.raw_read(h, 1, 0, 5), b"start");
+    assert_eq!(rig.raw_read(h, 1, 50_000_000, 3), [0; 3]);
+    assert_eq!(rig.raw_read(h, 1, 99_999_997, 3), b"end");
+    assert!(rig.source_reads.get() < 4 * 65_536, "bounded three ranges");
+    assert_eq!(rig.raw_read(h, 1, 100_000_000, 0), []);
+    assert_eq!(rig.raw_read(h, 1, 65_535, 2), [0, 0]);
+    assert_eq!(
+        rig.ok(Op::Read { h, at: 99_999_997, len: 100 }),
+        Out::Bytes(b"end".to_vec())
+    );
+}
+
+#[test]
+fn large_byte_patches_restore_insert_delete_and_branches() {
+    use std::os::unix::fs::FileExt;
+    let rig = Rig::new("large-patches");
+    let (_, h) = rig.large();
+    let edits = vec![
+        bytes::Edit { at: 1, len: 2, bytes: b"XYZ".to_vec() },
+        bytes::Edit { at: 2, len: 2, bytes: b"!".to_vec() },
+    ];
+    assert_eq!(
+        raw_replace(&rig, h, 1, edits),
+        Reply::ok(Out::Bytes(encode(&2_u64)))
+    );
+    assert_eq!(rig.raw_read(h, 2, 0, 5), b"sX!rt");
+    assert_eq!(rig.history(h, 2, vec![]), DONE);
+    assert_eq!(rig.raw_read(h, 1, 0, 5), b"start");
+    let edits = vec![bytes::Edit { at: 0, len: 5, bytes: b"other".to_vec() }];
+    assert_eq!(
+        raw_replace(&rig, h, 1, edits),
+        Reply::ok(Out::Bytes(encode(&3_u64)))
+    );
+    assert_eq!(rig.raw_read(h, 3, 0, 5), b"other");
+    assert_eq!(rig.history(h, 1, encode(&2_u64)), DONE);
+    assert_eq!(rig.raw_read(h, 2, 0, 5), b"sX!rt");
+    assert_eq!(rig.history(h, 2, vec![]), DONE);
+    assert_eq!(rig.history(h, 3, vec![]), DONE);
+    assert_eq!(rig.raw_read(h, 3, 0, 5), b"other");
+    assert_eq!(rig.raw_read(h, 3, 99_999_997, 3), b"end");
+    let mut disk = [0; 5];
+    std::fs::File::open(rig.dir.0.join("large"))
+        .unwrap()
+        .read_exact_at(&mut disk, 0)
+        .unwrap();
+    assert_eq!(disk, *b"start");
+}
+
+#[test]
+fn large_byte_refusals_preserve_history_and_payload() {
+    let rig = Rig::with_limit("large-refusal", (4 << 16) + 4096);
+    let (_, h) = rig.large();
+    let before = rig.tree(h);
+    let invalid = vec![
+        bytes::Edit { at: 0, len: 1, bytes: b"x".to_vec() },
+        bytes::Edit { at: 100_000_000, len: 1, bytes: vec![] },
+    ];
+    assert_eq!(raw_replace(&rig, h, 1, invalid), Reply::err(Error::Invalid));
+    assert_eq!(rig.source_reads.get(), 0, "validate every range before I/O");
+    let too_large =
+        vec![bytes::Edit { at: 0, len: 0, bytes: vec![128; 65_536] }];
+    assert_eq!(raw_replace(&rig, h, 1, too_large), Reply::err(Error::NoSpace));
+    assert_eq!(rig.source_reads.get(), 0, "quota refusal precedes preimages");
+    assert_eq!(raw_replace(&rig, h, 0, vec![]), Reply::err(Error::Invalid));
+    assert_eq!(raw_replace(&rig, h, 2, vec![]), Reply::err(Error::Stale));
+    assert_eq!(rig.replace(h, 0, 1, "x"), Reply::err(Error::Unsupported));
+    assert_eq!(rig.tree(h), before);
+    assert_eq!(rig.raw_read(h, 1, 0, 5), b"start");
+}
+
+#[test]
+fn large_source_cache_evicts_and_detects_change_before_cached_reads() {
+    use std::io::{Seek, SeekFrom, Write};
+    let rig = Rig::new("large-cache");
+    let (_, h) = rig.large();
+    for block in 0..5 {
+        assert_eq!(rig.raw_read(h, 1, block * 65_536 + 20, 1), [0]);
+    }
+    let before = rig.source_reads.get();
+    assert_eq!(rig.raw_read(h, 1, 20, 1), [0]);
+    assert_eq!(
+        rig.source_reads.get() - before,
+        65_536,
+        "five distinct blocks evict the first from the four-block cache"
+    );
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(rig.dir.0.join("large"))
+        .unwrap();
+    file.seek(SeekFrom::Start(20)).unwrap();
+    file.write_all(&[99]).unwrap();
+    let request = bytes::Read { expected: 1, at: 20, len: 1 };
+    assert_eq!(
+        rig.call(h, "bytes", 1, encode(&request)),
+        Reply::err(Error::Stale)
+    );
+    assert_eq!(rig.call(h, "bytes", 0, vec![]), Reply::err(Error::Stale));
+    assert_eq!(rig.history(h, 2, vec![]), Reply::err(Error::Stale));
+    assert_eq!(rig.tree(h).1, 1);
+}
+
+#[test]
+fn large_history_restores_values_across_many_overlapping_branches() {
+    let rig = Rig::new("large-branches");
+    let (_, h) = rig.large();
+    let mut initial = vec![0; 128];
+    initial[..5].copy_from_slice(b"start");
+    let mut states = vec![initial];
+    let mut head = 1;
+    let mut choice = 17_u64;
+    for step in 1..=150 {
+        choice = choice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let target = usize::try_from(choice % states.len() as u64).unwrap() + 1;
+        assert_eq!(rig.history(h, 1, encode(&(target as u64))), DONE);
+        let mut next = states[target - 1].clone();
+        let at = step * 17 % (next.len() - 4);
+        let len = step % 4;
+        let inserted = vec![u8::try_from(step).unwrap(); (step + 1) % 4];
+        let edit = bytes::Edit {
+            at: at as u64,
+            len: len as u64,
+            bytes: inserted.clone(),
+        };
+        let revision = states.len() as u64 + 1;
+        assert_eq!(
+            raw_replace(&rig, h, target as u64, vec![edit]),
+            Reply::ok(Out::Bytes(encode(&revision)))
+        );
+        next.splice(at..at + len, inserted);
+        assert_eq!(
+            rig.raw_read(h, revision, 0, u32::try_from(next.len()).unwrap()),
+            next
+        );
+        let length = 100_000_000 - 128 + next.len() as u64;
+        assert_eq!(rig.raw_read(h, revision, length - 3, 3), b"end");
+        states.push(next);
+        head = revision;
+    }
+    assert_eq!(rig.tree(h).1, head);
+    assert_eq!(rig.history(h, 1, encode(&1_u64)), DONE);
+    assert_eq!(rig.raw_read(h, 1, 0, 5), b"start");
+}
+
+#[test]
+fn large_history_refuses_a_child_past_its_declared_tree_bound() {
+    let rig = Rig::new("large-history-bound");
+    let (_, h) = rig.large();
+    for head in 1..4096_u64 {
+        assert_eq!(
+            raw_replace(&rig, h, head, vec![]),
+            Reply::ok(Out::Bytes(encode(&(head + 1))))
+        );
+    }
+    assert_eq!(raw_replace(&rig, h, 4096, vec![]), Reply::err(Error::NoSpace));
+    let (nodes, head, published) = rig.tree(h);
+    assert_eq!((head, published), (4096, 1));
+    assert_eq!(nodes.last().unwrap().1, 4095);
+    assert_eq!(rig.raw_read(h, 4096, 0, 5), b"start");
+    assert_eq!(rig.history(h, 1, encode(&1_u64)), DONE);
+    assert_eq!(rig.raw_read(h, 1, 0, 5), b"start");
+}
+
+#[test]
+fn refused_large_admission_releases_its_source_lease() {
+    use reovim_sdk::source;
+    let rig = Rig::with_limit("large-admission", 1);
+    std::fs::File::create(rig.dir.0.join("large"))
+        .unwrap()
+        .set_len(100_000_000)
+        .unwrap();
+    let file = rig.lookup(rig.root, "large");
+    // More than the Fs provider's 64 live leases must remain possible.
+    for _ in 0..65 {
+        assert_eq!(rig.open_call(file), Reply::err(Error::NoSpace));
+    }
+    let h = rig.open(file, Rights::READ);
+    let Out::Bytes(wire) =
+        rig.ok(Op::Call { h, api: source::hash(), method: 0, input: vec![] })
+    else {
+        panic!("lease")
+    };
+    let lease: source::Lease = decode(&wire).unwrap();
+    assert_eq!(lease.length, 100_000_000);
+    let held = rig.open(lease.over, Rights::READ);
+    rig.ok(Op::Close { h: held });
+    assert_eq!(rig.source_reads.get(), 0);
 }

@@ -67,7 +67,7 @@ impl Text {
         let target = target.or(*source).ok_or(Error::Invalid)?;
         let adopt = source.is_none() && !state.opened.contains_key(&target);
         let publish = *source == Some(target) || adopt;
-        let bytes = history.draft().to_vec();
+        let bytes = history.draft()?.to_vec();
         drop(state);
         let job = ctx.register(DriverId(0), rd, None)?;
         let started = Self::begin_save(ctx, job, target, bytes);
