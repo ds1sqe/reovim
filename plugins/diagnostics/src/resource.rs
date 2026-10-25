@@ -87,12 +87,15 @@ impl Diagnostics {
     }
 
     fn current(&self, ctx: &dyn Calls, node: Rd) -> Result<(), Error> {
-        let (draft, expected, options, version, dependencies) = {
+        let (draft, expected, options, version, dependencies, options_current) = {
             let served = self.served.borrow();
             let held = served
                 .iter()
                 .find(|s| s.node == node || s.looks == node)
                 .ok_or(Error::Gone)?;
+            let computed = held.installed.as_ref().map(|i| i.options_version);
+            let options_current = held.failure.is_some()
+                || computed.is_none_or(|v| v == held.options_version);
             let dependencies = held
                 .installed
                 .as_ref()
@@ -104,6 +107,7 @@ impl Diagnostics {
                 held.producer.options,
                 held.options_version,
                 dependencies,
+                options_current,
             )
         };
         if generation(ctx, draft)? != expected {
@@ -111,6 +115,9 @@ impl Diagnostics {
         }
         let config = cell::resolve(ctx, ROOT, options)?;
         if ops::info(ctx, config)?.mtime != version {
+            return Err(Error::Busy);
+        }
+        if !options_current {
             return Err(Error::Busy);
         }
         if let Some((paths, expected)) = dependencies

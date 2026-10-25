@@ -32,6 +32,7 @@ impl Test {
     fn new(name: &str) -> Self {
         let rig = Rig::new(name);
         rig.file("demo.fipe", b"value = 1\n");
+        rig.file("options", b"");
         let host = rig.host();
         dev::boot(
             &host,
@@ -57,7 +58,7 @@ impl Test {
         let service = Diagnostics::new(vec![Producer {
             name: "test",
             suffix: ".fipe",
-            options: "/self/dev/cwd",
+            options: "/module/fs/root/options",
         }]);
         let boot = service.booted();
         let module =
@@ -337,4 +338,29 @@ fn open_dependency_text_uses_buffer_generations_and_invalidates_older_results()
     test.complete(2, &checked);
     test.tick(311_000_000);
     assert_eq!(test.snapshot().unwrap().version, original.version);
+}
+
+#[test]
+fn configuration_changes_hide_the_previous_check_until_its_replacement() {
+    let test = Test::new("diagnostics-config-version");
+    test.tick(0);
+    test.tick(150_000_000);
+    test.complete(0, &output(Some("previous configuration")));
+    test.tick(151_000_000);
+    let version = test.snapshot().unwrap().version;
+    let ctx = test.host.own();
+    let options = cell::resolve(&ctx, ROOT, "/module/fs/root/options").unwrap();
+    ops::put(&ctx, options, b"changed".to_vec()).unwrap();
+    assert_eq!(test.snapshot(), Err(Error::Busy));
+    test.tick(160_000_000);
+    assert_eq!(test.snapshot(), Err(Error::Busy));
+    assert_eq!(test.looks(), []);
+    test.tick(310_000_000);
+    assert_eq!(test.completions.borrow()[1].0.options, "changed");
+    assert_eq!(test.snapshot(), Err(Error::Busy));
+    test.complete(1, &output(None));
+    test.tick(311_000_000);
+    let current = test.snapshot().unwrap();
+    assert_eq!(current.version, version);
+    assert_eq!(current.records, []);
 }

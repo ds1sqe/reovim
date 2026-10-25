@@ -54,7 +54,9 @@ published as complete. A successful snapshot with no records means clean.
 
 Checking runs off the frame on an immutable source snapshot after a 150 ms
 trailing edit debounce; opening a Buffer schedules the same check. Edits
-immediately invalidate the installed snapshot. One check may run and one
+immediately invalidate the installed snapshot. Configuration changes also
+invalidate earlier checks when the Buffer bytes stay unchanged. One check
+may run and one
 latest pending snapshot may wait per Buffer; another edit replaces the
 pending one. Reads and drawing never run or advance analysis. Host assembly
 provides the worker; portable Client contracts stay no_std + alloc.

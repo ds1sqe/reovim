@@ -117,7 +117,7 @@ fn begin(ctx: &dyn Calls, held: &mut Served) {
         let handle = started(ctx, held.producer.name, &input)?;
         Ok(Active {
             generation: held.generation,
-            options: held.options.clone(),
+            options_version: held.options_version,
             input,
             handle,
             rounds: 1,
@@ -190,7 +190,9 @@ fn collect(ctx: &dyn Calls, held: &mut Served, mut active: Active) {
         }
     };
     let _ = ops::close(ctx, active.handle);
-    if active.generation != held.generation || active.options != held.options {
+    if active.generation != held.generation
+        || active.options_version != held.options_version
+    {
         return;
     }
     if !status.error.is_empty() {
@@ -216,7 +218,9 @@ fn refused(
     error: Error,
     why: &str,
 ) {
-    if active.generation == held.generation && active.options == held.options {
+    if active.generation == held.generation
+        && active.options_version == held.options_version
+    {
         failed(ctx, held, error, why);
     }
 }
@@ -284,7 +288,7 @@ fn continued(
     held.active = Some(Active {
         handle,
         generation: active.generation,
-        options: active.options.clone(),
+        options_version: active.options_version,
         input: active.input.clone(),
         rounds: active.rounds + 1,
     });
@@ -348,6 +352,7 @@ fn installed(
     let keys = used.iter().map(|f| Some((f.source, f.version))).collect();
     held.installed = Some(Installed {
         snapshot,
+        options_version: active.options_version,
         text: active.input.text.clone(),
         rendered,
         paths,

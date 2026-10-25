@@ -38,6 +38,7 @@ pub struct Producer {
 
 struct Installed {
     snapshot: Snapshot,
+    options_version: u64,
     text: String,
     rendered: String,
     paths: Vec<String>,
@@ -46,7 +47,7 @@ struct Installed {
 
 struct Active {
     generation: u64,
-    options: String,
+    options_version: u64,
     input: analysis::Input,
     handle: Handle,
     rounds: u8,
