@@ -34,14 +34,15 @@ impl Vim {
 
     /// `at` is an empty line: on a `\n` that starts its line.
     pub(crate) fn empty_line(&self, at: usize) -> bool {
-        self.text[at..].starts_with('\n') && self.line_start(at) == at
+        self.buffer_state.text[at..].starts_with('\n')
+            && self.line_start(at) == at
     }
 
     /// Forward over chars of `class` from `at`; blanks stop at an
     /// empty line, since that is a word.
     fn skip(&self, mut at: usize, class: Class, big: bool) -> usize {
         let word = |at| class == Class::Blank && self.empty_line(at);
-        let len = self.text.len();
+        let len = self.buffer_state.text.len();
         while at < len && self.class_at(at, big) == class && !word(at) {
             at = self.forward_char(at);
         }
@@ -50,7 +51,9 @@ impl Vim {
 
     /// Forward over blanks, empty lines included.
     fn skip_blanks(&self, mut at: usize, big: bool) -> usize {
-        while at < self.text.len() && self.class_at(at, big) == Class::Blank {
+        while at < self.buffer_state.text.len()
+            && self.class_at(at, big) == Class::Blank
+        {
             at = self.forward_char(at);
         }
         at
@@ -76,11 +79,11 @@ impl Vim {
 
     /// `w`: the start of the next word, an empty line counting as one.
     pub(crate) fn word_forward(&mut self, big: bool) -> Effect {
-        if self.cursor >= self.text.len() {
+        if self.window.cursor >= self.buffer_state.text.len() {
             return Effect::Nothing;
         }
-        let start = self.class_at(self.cursor, big);
-        let mut at = self.forward_char(self.cursor);
+        let start = self.class_at(self.window.cursor, big);
+        let mut at = self.forward_char(self.window.cursor);
         if start != Class::Blank {
             at = self.skip(at, start, big);
         }
@@ -91,12 +94,12 @@ impl Vim {
     /// the line it is on rather than crossing it, and at the text's
     /// end.
     pub(crate) fn word_forward_op(&mut self, big: bool) -> Effect {
-        if self.cursor >= self.text.len() {
+        if self.window.cursor >= self.buffer_state.text.len() {
             return Effect::Nothing;
         }
-        let end = self.line_end(self.cursor);
-        let start = self.class_at(self.cursor, big);
-        let mut at = self.forward_char(self.cursor);
+        let end = self.line_end(self.window.cursor);
+        let start = self.class_at(self.window.cursor, big);
+        let mut at = self.forward_char(self.window.cursor);
         if start != Class::Blank {
             at = self.skip(at, start, big);
         }
@@ -117,16 +120,16 @@ impl Vim {
 
     /// The cursor is on a blank.
     pub(crate) fn on_blank(&self) -> bool {
-        self.class_at(self.cursor, false) == Class::Blank
+        self.class_at(self.window.cursor, false) == Class::Blank
     }
 
     /// `e`: the end of the word, or of the next one when on an end.
     pub(crate) fn word_end(&mut self, big: bool) -> Effect {
-        if self.cursor >= self.text.len() {
+        if self.window.cursor >= self.buffer_state.text.len() {
             return Effect::Nothing;
         }
-        let start = self.class_at(self.cursor, big);
-        let mut at = self.forward_char(self.cursor);
+        let start = self.class_at(self.window.cursor, big);
+        let mut at = self.forward_char(self.window.cursor);
         if start == Class::Blank || self.class_at(at, big) != start {
             at = self.skip_blanks(at, big);
         }
@@ -137,11 +140,11 @@ impl Vim {
     /// `b`: the start of the word before, an empty line counting as
     /// one.
     pub(crate) fn word_back(&mut self, big: bool) -> Effect {
-        if self.cursor == 0 {
+        if self.window.cursor == 0 {
             return Effect::Nothing;
         }
-        let start = self.class_at(self.cursor, big);
-        let mut at = self.prev_char(self.cursor);
+        let start = self.class_at(self.window.cursor, big);
+        let mut at = self.prev_char(self.window.cursor);
         if start == Class::Blank || self.class_at(at, big) != start {
             at = self.back_over_blanks(at, big);
         }
@@ -153,11 +156,11 @@ impl Vim {
     }
     /// Back to the previous word end, retaining empty lines as stops.
     pub(crate) fn word_end_back(&mut self, big: bool) -> Effect {
-        if self.cursor == 0 {
+        if self.window.cursor == 0 {
             return Effect::Nothing;
         }
-        let word = self.class_at(self.cursor, big);
-        let mut at = self.prev_char(self.cursor);
+        let word = self.class_at(self.window.cursor, big);
+        let mut at = self.prev_char(self.window.cursor);
         if word != Class::Blank && self.class_at(at, big) == word {
             at = self.skip_back(at, word, big);
             at = self.prev_char(at);

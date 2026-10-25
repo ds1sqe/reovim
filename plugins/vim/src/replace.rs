@@ -23,7 +23,7 @@ fn continued(vim: &mut Vim, text: &str, count: usize) -> Vec<Edit> {
     let mut edits = Vec::new();
     for c in text.chars().cycle().take(text.chars().count() * count) {
         let effect = match c {
-            '\n' => vim.open_line(&vim.indent_of(vim.cursor)),
+            '\n' => vim.open_line(&vim.indent_of(vim.window.cursor)),
             c => vim.overtyped(c),
         };
         if let Effect::Edits(more) = effect {
@@ -40,41 +40,45 @@ impl Vim {
         }
         self.enter_insert();
         self.mode = Mode::Replace;
-        self.replacing =
-            Replacing { start: self.cursor, count, overwritten: Vec::new() };
+        self.replacing = Replacing {
+            start: self.window.cursor,
+            count,
+            overwritten: Vec::new(),
+        };
         Effect::Moved
     }
 
     pub(super) fn overtyped(&mut self, c: char) -> Effect {
         self.indent = 0;
-        let at = self.cursor;
+        let at = self.window.cursor;
         let end = self.forward_char(at).min(self.line_end(at));
-        let text = String::from(&self.text[at..end]);
+        let text = String::from(&self.buffer_state.text[at..end]);
         self.replacing.overwritten.push(Overwritten {
             at,
             inserted: c.len_utf8(),
             text,
         });
-        self.cursor += c.len_utf8();
+        self.window.cursor += c.len_utf8();
         self.edit(at, end - at, String::from(c))
     }
 
     pub(super) fn replace_backspace(&mut self) -> Effect {
         let old = self.replacing.overwritten.pop();
-        let Some(old) = old.filter(|old| old.at + old.inserted == self.cursor)
+        let Some(old) =
+            old.filter(|old| old.at + old.inserted == self.window.cursor)
         else {
             let effect = self.left();
             self.replace_moved();
             return effect;
         };
-        self.cursor = old.at;
+        self.window.cursor = old.at;
         self.edit(old.at, old.inserted, old.text)
     }
 
     pub(super) fn replace_moved(&mut self) {
         if self.mode == Mode::Replace {
             self.replacing = Replacing {
-                start: self.cursor,
+                start: self.window.cursor,
                 count: 1,
                 overwritten: Vec::new(),
             };
@@ -83,7 +87,9 @@ impl Vim {
 
     pub(super) fn leave_replace(&mut self) -> Effect {
         let repeat = core::mem::take(&mut self.replacing);
-        let text = String::from(&self.text[repeat.start..self.cursor]);
+        let text = String::from(
+            &self.buffer_state.text[repeat.start..self.window.cursor],
+        );
         let work = text.chars().count().checked_mul(repeat.count);
         if work.is_none_or(|n| n > crate::macros::BUDGET) {
             self.leave_insert();

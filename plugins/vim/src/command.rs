@@ -34,14 +34,14 @@ impl Vim {
         {
             let start = self.selection_start(kind);
             self.leave_visual();
-            self.cursor = start;
+            self.window.cursor = start;
             self.clamp();
             self.keep_want = false;
             self.prompt.text = String::from("'<,'>");
         }
         self.preview = (prompt != ':').then_some(crate::search::Preview {
-            cursor: self.cursor,
-            top: self.top,
+            cursor: self.window.cursor,
+            top: self.window.top,
             at: None,
         });
         self.prompt.before = self.mode;
@@ -76,9 +76,10 @@ impl Vim {
     /// Submit the external line while retaining the pending Vim motion.
     pub fn prompt_submitted(&mut self, text: String) -> Effect {
         self.keep_want = true;
-        let origin = self.preview.map_or(self.cursor, |preview| preview.cursor);
+        let origin =
+            self.preview.map_or(self.window.cursor, |preview| preview.cursor);
         let before = self.position_of(self.inside(origin));
-        self.undone.want = self.want;
+        self.buffer_state.undone.want = self.window.want;
         let mut effect = self.run(text);
         if effect == Effect::Nothing && !self.message.is_empty() {
             effect = Effect::Moved;
@@ -215,8 +216,8 @@ impl Vim {
         // nvim's `do_one_cmd` clamps a bare address to the last line
         // where a name past the same address is `E16` instead.
         let last = self.line_count().saturating_sub(1);
-        let at = self.line_at(range.1.min(last)).unwrap_or(self.cursor);
-        self.go_clamped(self.at_screen_column(at, self.want))
+        let at = self.line_at(range.1.min(last)).unwrap_or(self.window.cursor);
+        self.go_clamped(self.at_screen_column(at, self.window.want))
     }
 
     /// The one resolver a bin's own `address: utf8` text and the
@@ -297,9 +298,10 @@ impl Vim {
         let Some(from) = self.line_at(first) else {
             return String::new();
         };
-        let to =
-            self.line_at(last).map_or(self.text.len(), |at| self.line_end(at));
-        let mut text = String::from(&self.text[from..to]);
+        let to = self
+            .line_at(last)
+            .map_or(self.buffer_state.text.len(), |at| self.line_end(at));
+        let mut text = String::from(&self.buffer_state.text[from..to]);
         text.push('\n');
         text
     }
@@ -445,7 +447,7 @@ impl Vim {
     ) -> Result<bool, Effect> {
         let start = self.line_at(line).unwrap_or(0);
         let end = self.line_end(start);
-        match pattern.find(&self.text[start..end], 0) {
+        match pattern.find(&self.buffer_state.text[start..end], 0) {
             Ok(found) => Ok(found.is_some()),
             Err(Spent) => Err(self.too_costly()),
         }
@@ -458,9 +460,9 @@ impl Vim {
     /// The arguments are the rest of the line, whitespace and all, so
     /// they are split here and not by the shell.
     pub fn set(&mut self, args: &str) -> Effect {
-        let before = self.view_options.clone();
+        let before = self.window.view_options.clone();
         args.split_whitespace().all(|arg| self.set_one(arg));
-        if self.view_options != before {
+        if self.window.view_options != before {
             self.reflowed();
         }
         Effect::Moved
@@ -541,8 +543,8 @@ impl Vim {
             "smartcase" => options.smartcase,
             "hlsearch" => options.hlsearch,
             "vi" => options.vi,
-            "number" => self.view_options.number,
-            "relativenumber" => self.view_options.relativenumber,
+            "number" => self.window.view_options.number,
+            "relativenumber" => self.window.view_options.relativenumber,
             "leader" => {
                 return Some(alloc::format!("{}\n", self.keymap.leader));
             }
@@ -558,12 +560,14 @@ impl Vim {
             "ic" | "ignorecase" => &mut options.ignorecase,
             "scs" | "smartcase" => &mut options.smartcase,
             "hls" | "hlsearch" => &mut options.hlsearch,
-            "nu" | "number" => &mut self.view_options.number,
-            "rnu" | "relativenumber" => &mut self.view_options.relativenumber,
-            "wrap" => &mut self.view_options.wrap,
-            "lbr" | "linebreak" => &mut self.view_options.break_words,
-            "cul" | "cursorline" => &mut self.view_options.cursorline,
-            "list" => &mut self.view_options.list,
+            "nu" | "number" => &mut self.window.view_options.number,
+            "rnu" | "relativenumber" => {
+                &mut self.window.view_options.relativenumber
+            }
+            "wrap" => &mut self.window.view_options.wrap,
+            "lbr" | "linebreak" => &mut self.window.view_options.break_words,
+            "cul" | "cursorline" => &mut self.window.view_options.cursorline,
+            "list" => &mut self.window.view_options.list,
             // No short form, and no `compatible`: that is Vim's own
             // option with Vim's own meaning, which this is not.
             "vi" => &mut options.vi,
@@ -620,7 +624,7 @@ impl Vim {
         let changes: Result<Vec<_>, Spent> = starts
             .map(|start| (start, self.line_end(start)))
             .map(|(start, end)| {
-                let line = &self.text[start..end];
+                let line = &self.buffer_state.text[start..end];
                 let done = substituted(line, &pattern, &replacement, global);
                 done.map(|text| text.map(|text| (start, end, text)))
             })
@@ -640,11 +644,11 @@ impl Vim {
             self.owed_eol(start, end - start, &mut text);
             let edit = minimal_edit(
                 start,
-                &self.text[start..end],
+                &self.buffer_state.text[start..end],
                 &text,
                 !edits.is_empty(),
             );
-            self.text.replace_range(start..end, &text);
+            self.buffer_state.text.replace_range(start..end, &text);
             last = Some(last.map_or_else(
                 || start + text.rfind('\n').map_or(0, |i| i + 1),
                 |below| below + text.len() - (end - start),
@@ -664,13 +668,13 @@ impl Vim {
         // after a `:s` lands at the start of the topmost line
         // changed, not at the column the key before it stood in.
         let top = top.map(|at| self.position_of(at).0);
-        self.undone.saved = top;
-        self.undone.want = 0;
+        self.buffer_state.undone.saved = top;
+        self.buffer_state.undone.want = 0;
         // Where nvim's `do_sub` ends: `beginline(BL_WHITE | BL_FIX)`,
         // the want set there.
-        self.cursor = self.first_non_blank(line);
+        self.window.cursor = self.first_non_blank(line);
         self.clamp();
-        self.want = self.wanted();
+        self.window.want = self.wanted();
         self.joining = false;
         Effect::Edits(edits)
     }

@@ -19,11 +19,11 @@ impl Vim {
     /// ```
     #[must_use]
     pub const fn view_options(&self) -> &Values {
-        &self.view_options
+        &self.window.view_options
     }
 
     pub(crate) fn view_shown(&self, name: &str) -> Option<String> {
-        let values = &self.view_options;
+        let values = &self.window.view_options;
         let on = match name {
             "wrap" => values.wrap,
             "linebreak" => values.break_words,
@@ -67,22 +67,22 @@ impl Vim {
 
     fn set_scrolloff(&mut self, value: &str) -> bool {
         let Ok(value) = value.parse::<u32>() else { return false };
-        self.view_options.scrolloff = u64::from(value);
+        self.window.view_options.scrolloff = u64::from(value);
         true
     }
 
     fn set_columns(&mut self, value: &str) -> bool {
         let Some(columns) = columns(value) else { return false };
-        self.view_options.colorcolumn = columns;
+        self.window.view_options.colorcolumn = columns;
         true
     }
 
     fn set_blanks(&mut self, value: &str) -> bool {
-        let mut blanks = self.view_options.listchars.clone();
+        let mut blanks = self.window.view_options.listchars.clone();
         if !value.split(',').all(|item| blank_item(&mut blanks, item)) {
             return false;
         }
-        self.view_options.listchars = blanks;
+        self.window.view_options.listchars = blanks;
         true
     }
 }

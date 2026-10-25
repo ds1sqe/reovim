@@ -55,7 +55,7 @@ impl Vim {
                 Effect::Moved
             }
             _ => {
-                self.anchor = self.cursor;
+                self.window.anchor = self.window.cursor;
                 self.mode = Mode::Visual(kind);
                 Effect::Moved
             }
@@ -71,13 +71,13 @@ impl Vim {
     pub(crate) fn leave_visual(&mut self) -> Effect {
         self.tree_selected = None;
         if let Mode::Visual(kind) = self.mode {
-            let backward = self.cursor < self.anchor;
+            let backward = self.window.cursor < self.window.anchor;
             let (lo, hi) = self.ends();
             let (lo, hi) = (self.pos_at(lo), self.pos_at(hi));
-            self.marks.local.insert('<', lo);
-            self.marks.local.insert('>', hi);
-            self.last_visual =
-                Some(Selection { kind, want: self.want, backward });
+            self.buffer_state.marks.local.insert('<', lo);
+            self.buffer_state.marks.local.insert('>', hi);
+            self.buffer_state.last_visual =
+                Some(Selection { kind, want: self.window.want, backward });
         }
         self.mode = Mode::Normal;
         self.clamp();
@@ -89,17 +89,20 @@ impl Vim {
     /// with them, as nvim's `nv_gv_cmd` restores `vi_curswant`: a `$`
     /// selection reaches every line's end again.
     pub(crate) fn reselect(&mut self) -> Effect {
-        let Some(last) = self.last_visual else { return Effect::Nothing };
-        let (Some(&lo), Some(&hi)) =
-            (self.marks.local.get(&'<'), self.marks.local.get(&'>'))
-        else {
+        let Some(last) = self.buffer_state.last_visual else {
+            return Effect::Nothing;
+        };
+        let (Some(&lo), Some(&hi)) = (
+            self.buffer_state.marks.local.get(&'<'),
+            self.buffer_state.marks.local.get(&'>'),
+        ) else {
             return Effect::Nothing;
         };
         let (lo, hi) = (self.byte_at(lo), self.byte_at(hi));
         let (anchor, cursor) = if last.backward { (hi, lo) } else { (lo, hi) };
-        self.anchor = anchor.min(self.bound());
-        self.cursor = cursor.min(self.bound());
-        self.want = last.want;
+        self.window.anchor = anchor.min(self.bound());
+        self.window.cursor = cursor.min(self.bound());
+        self.window.want = last.want;
         self.keep_want = true;
         self.mode = Mode::Visual(last.kind);
         Effect::Moved
@@ -128,7 +131,10 @@ impl Vim {
             Key::Char('V') => self.enter_visual(Visual::Line),
             Key::Ctrl('v') => self.enter_visual(Visual::Block),
             Key::Char('o') => {
-                core::mem::swap(&mut self.anchor, &mut self.cursor);
+                core::mem::swap(
+                    &mut self.window.anchor,
+                    &mut self.window.cursor,
+                );
                 Effect::Moved
             }
             Key::Char('d' | 'x') => {
@@ -184,8 +190,8 @@ impl Vim {
         }
         if motion == Motion::LineEnd {
             self.repeat(n - 1, |v| v.vertical(true));
-            let effect = self.go(self.line_end(self.cursor));
-            self.want = usize::MAX;
+            let effect = self.go(self.line_end(self.window.cursor));
+            self.window.want = usize::MAX;
             self.keep_want = true;
             return effect;
         }
@@ -209,14 +215,14 @@ impl Vim {
         // line after its last when it holds whole lines, else the
         // char after its end.
         let at = match (lo == hi, lines) {
-            (true, _) => self.cursor,
+            (true, _) => self.window.cursor,
             (false, true) => self.line_end(hi) + 1,
             (false, false) => self.forward_char(hi),
         };
         let at = at.min(self.bound());
-        let here = core::mem::replace(&mut self.cursor, at);
+        let here = core::mem::replace(&mut self.window.cursor, at);
         let span = self.object_span(inner, kind, n);
-        self.cursor = here;
+        self.window.cursor = here;
         let Some((from, to, span_kind)) = span else { return Effect::Nothing };
         let last = if span_kind == Extent::Linewise {
             // Whole lines leave the cursor at the last line's start,
@@ -228,8 +234,8 @@ impl Vim {
         if span_kind == Extent::Linewise {
             self.mode = Mode::Visual(Visual::Line);
         }
-        self.anchor = if lo == hi { from } else { lo.min(from) };
-        self.cursor = if lo == hi { last } else { hi.max(last) };
+        self.window.anchor = if lo == hi { from } else { lo.min(from) };
+        self.window.cursor = if lo == hi { last } else { hi.max(last) };
         Effect::Moved
     }
 
@@ -285,8 +291,11 @@ impl Vim {
     ) -> (usize, usize) {
         let end = self.line_end(start);
         let from = self.at_column(start, left);
-        let to =
-            if self.to_end { end } else { self.at_column(start, right + 1) };
+        let to = if self.window.to_end {
+            end
+        } else {
+            self.at_column(start, right + 1)
+        };
         (from, to)
     }
 
@@ -325,7 +334,7 @@ impl Vim {
             Operator::Yank => {
                 let register = self.block_register(&ranges);
                 self.store(register, Took::Yank);
-                self.cursor = top_left;
+                self.window.cursor = top_left;
                 Effect::Moved
             }
             Operator::Delete | Operator::Change => {
@@ -341,14 +350,19 @@ impl Vim {
 
     /// The selection's byte ends, low then high.
     fn ends(&self) -> (usize, usize) {
-        (self.anchor.min(self.cursor), self.anchor.max(self.cursor))
+        (
+            self.window.anchor.min(self.window.cursor),
+            self.window.anchor.max(self.window.cursor),
+        )
     }
 
     /// The selection's first and last line, and its left and right
     /// column.
     fn corners(&self) -> ((usize, usize), (usize, usize)) {
-        let (a, c) =
-            (self.position_of(self.anchor), self.position_of(self.cursor));
+        let (a, c) = (
+            self.position_of(self.window.anchor),
+            self.position_of(self.window.cursor),
+        );
         ((a.0.min(c.0), a.0.max(c.0)), (a.1.min(c.1), a.1.max(c.1)))
     }
 
@@ -369,12 +383,12 @@ impl Vim {
         let mut edits = Vec::new();
         for from in reaching.into_iter().rev() {
             let (a, b, text) = self.block_shift_at(from, right, 8 * times);
-            self.text.replace_range(a..b, &text);
+            self.buffer_state.text.replace_range(a..b, &text);
             let join = !edits.is_empty();
             edits.push(edited(a, b - a, text, join));
         }
         let start = self.line_at(self.position_of(ranges[0].0).0).unwrap_or(0);
-        self.cursor = self.at_column(start, left);
+        self.window.cursor = self.at_column(start, left);
         self.clamp();
         self.joining = false;
         Effect::Edits(edits)
@@ -393,21 +407,25 @@ impl Vim {
         let start = self.line_start(from);
         let blank = |c: char| c == ' ' || c == '\t';
         if right {
-            let before = self.text[start..from].trim_end_matches(blank).len();
+            let before = self.buffer_state.text[start..from]
+                .trim_end_matches(blank)
+                .len();
             let ws = start + before;
             let (a, b) = (self.cells(start, ws), self.cells(start, from));
             return (ws, from, crate::operator::whitespace(a, b + cells));
         }
-        let run = self.text[from..].len()
-            - self.text[from..].trim_start_matches(blank).len();
+        let run = self.buffer_state.text[from..].len()
+            - self.buffer_state.text[from..].trim_start_matches(blank).len();
         let ws = from + run;
         let (a, b) = (self.cells(start, from), self.cells(start, ws));
         (from, ws, crate::operator::whitespace(a, b - (b - a).min(cells)))
     }
 
     fn block_register(&self, ranges: &[(usize, usize)]) -> Register {
-        let pieces: Vec<&str> =
-            ranges.iter().map(|&(a, b)| &self.text[a..b]).collect();
+        let pieces: Vec<&str> = ranges
+            .iter()
+            .map(|&(a, b)| &self.buffer_state.text[a..b])
+            .collect();
         Register { text: pieces.join("\n"), kind: Kind::Block }
     }
 
@@ -423,7 +441,7 @@ impl Vim {
         self.store(register, Took::Delete { one: false });
         let effect = self.block_edits(ranges, |_| String::new());
         let start = self.line_at(lines.0).unwrap_or(0);
-        self.cursor = self.at_column(start, left);
+        self.window.cursor = self.at_column(start, left);
         if op == Operator::Change {
             self.begin_block_insert(lines.0, lines.1, (left, left), false);
         } else {
@@ -442,7 +460,7 @@ impl Vim {
             s.chars().map(|c| crate::operator::recase(op, c)).collect()
         };
         let effect = self.block_edits(ranges, cased);
-        self.cursor = top_left;
+        self.window.cursor = top_left;
         effect
     }
 
@@ -456,9 +474,9 @@ impl Vim {
         let mut edits = Vec::new();
         // An empty range is a line short of the block: nothing to do.
         for &(from, to) in ranges.iter().rev().filter(|&&(a, b)| a < b) {
-            let mut text = with(&self.text[from..to]);
+            let mut text = with(&self.buffer_state.text[from..to]);
             self.owed_eol(from, to - from, &mut text);
-            self.text.replace_range(from..to, &text);
+            self.buffer_state.text.replace_range(from..to, &text);
             let join = !edits.is_empty();
             edits.push(edited(from, to - from, text, join));
         }
@@ -483,10 +501,10 @@ impl Vim {
                 alloc::vec![(lo, hi)]
             }
         };
-        let start = ranges.first().map_or(self.cursor, |r| r.0);
+        let start = ranges.first().map_or(self.window.cursor, |r| r.0);
         self.leave_visual();
         let effect = self.block_edits(&ranges, replaced);
-        self.cursor = start;
+        self.window.cursor = start;
         self.clamp();
         self.joining = false;
         effect
@@ -497,7 +515,7 @@ impl Vim {
         let (lo, hi) = self.ends();
         let lines = self.position_of(hi).0 - self.position_of(lo).0 + 1;
         self.leave_visual();
-        self.cursor = lo;
+        self.window.cursor = lo;
         let effect = self.join(lines.max(2));
         self.settle(&effect);
         effect
@@ -535,7 +553,8 @@ impl Vim {
             (false, true) => alloc::format!("\n{text}\n"),
             (false, false) => text,
         };
-        let taken = self.text[at..at + len].trim_end_matches('\n').into();
+        let taken =
+            self.buffer_state.text[at..at + len].trim_end_matches('\n').into();
         self.leave_visual();
         let below = put.starts_with('\n');
         let inline = shape == Kind::Char
@@ -546,7 +565,7 @@ impl Vim {
         let effect = self.replace(at, len, put);
         let kind = if lines { Kind::Line } else { Kind::Char };
         self.store(Register { text: taken, kind }, Took::Delete { one: false });
-        self.cursor =
+        self.window.cursor =
             if inline { self.prev_char(end) } else { at + usize::from(below) };
         self.clamp();
         effect
@@ -566,7 +585,7 @@ impl Vim {
         let start = self.line_at(lines.0).unwrap_or(0);
         if kind == Kind::Char {
             let effect = self.block_edits(&ranges, |_| text.clone());
-            self.cursor = self.at_column(start, left);
+            self.window.cursor = self.at_column(start, left);
             self.joining = false;
             return effect;
         }
@@ -575,7 +594,8 @@ impl Vim {
             self.block_edits(&ranges, |_| String::new()),
         );
         let line = if kind == Kind::Line { lines.1 } else { lines.0 };
-        self.cursor = self.at_column(self.line_at(line).unwrap_or(start), left);
+        self.window.cursor =
+            self.at_column(self.line_at(line).unwrap_or(start), left);
         let put = if kind == Kind::Line {
             self.paste_lines(true, 1, &text)
         } else {
@@ -593,7 +613,7 @@ impl Vim {
     fn block_insert(&mut self, append: bool) -> Effect {
         let ((top, bottom), (left, right)) = self.corners();
         let column = if append { right + 1 } else { left };
-        let to_end = append && self.to_end;
+        let to_end = append && self.window.to_end;
         self.leave_visual();
         self.begin_block_insert(top, bottom, (column, left), to_end);
         Effect::Moved
@@ -614,10 +634,10 @@ impl Vim {
         } else {
             self.at_column(start, column)
         };
-        self.cursor = from;
+        self.window.cursor = from;
         self.mode = Mode::Insert;
         self.indent = 0;
-        self.block =
+        self.window.block =
             Some(BlockInsert { first, last, column, left, to_end, from });
     }
 
@@ -626,12 +646,13 @@ impl Vim {
     /// the cursor at the block's top-left, as nvim leaves it.
     pub(crate) fn finish_block(&mut self, block: BlockInsert) -> Effect {
         let typed = self
+            .buffer_state
             .text
-            .get(block.from..self.cursor)
+            .get(block.from..self.window.cursor)
             .map(String::from)
             .filter(|t| !t.is_empty() && !t.contains('\n'));
         let top = self.line_at(block.first).unwrap_or(0);
-        self.cursor = self.at_column(top, block.left);
+        self.window.cursor = self.at_column(top, block.left);
         let Some(typed) = typed else { return Effect::Moved };
         let columns: Vec<usize> = (block.first + 1..=block.last)
             .rev()
@@ -639,7 +660,7 @@ impl Vim {
             .collect();
         let mut edits = Vec::new();
         for at in columns {
-            self.text.insert_str(at, &typed);
+            self.buffer_state.text.insert_str(at, &typed);
             edits.push(edited(at, 0, typed.clone(), true));
         }
         if edits.is_empty() { Effect::Moved } else { Effect::Edits(edits) }
@@ -653,7 +674,7 @@ impl Vim {
         if block.to_end {
             return Some(end);
         }
-        let chars = self.text[start..end].chars().count();
+        let chars = self.buffer_state.text[start..end].chars().count();
         (chars >= block.column).then(|| self.at_column(start, block.column))
     }
 
@@ -688,7 +709,7 @@ impl Vim {
         rows.filter_map(|line| self.line_at(line))
             .map(|start| {
                 let (from, to) = self.block_range(start, left, right);
-                (from, to + usize::from(self.to_end))
+                (from, to + usize::from(self.window.to_end))
             })
             .collect()
     }

@@ -35,7 +35,8 @@ pub struct Waiting {
 impl Vim {
     pub(crate) const fn reflowed(&mut self) {
         self.row_want = None;
-        let want = if self.want == usize::MAX { Some(u64::MAX) } else { None };
+        let want =
+            if self.window.want == usize::MAX { Some(u64::MAX) } else { None };
         if let Some(waiting) = &mut self.row_wait {
             waiting.request.want = want;
         }
@@ -46,7 +47,7 @@ impl Vim {
         motion: Motion,
         n: usize,
     ) -> Option<Effect> {
-        if !self.view_options.wrap
+        if !self.window.view_options.wrap
             || self.row_answer.is_some()
             || !matches!(motion, Motion::ScreenDown | Motion::ScreenUp)
         {
@@ -60,11 +61,11 @@ impl Vim {
         let count = i64::try_from(count).unwrap_or(i64::MAX);
         let request = RowWant {
             epoch: self.continuing(),
-            at: self.cursor,
+            at: self.window.cursor,
             delta: if motion == Motion::ScreenUp { -count } else { count },
-            want: self
-                .row_want
-                .or_else(|| (self.want == usize::MAX).then_some(u64::MAX)),
+            want: self.row_want.or_else(|| {
+                (self.window.want == usize::MAX).then_some(u64::MAX)
+            }),
         };
         self.row_wait = Some(Waiting {
             request: request.clone(),
@@ -105,9 +106,12 @@ impl Vim {
             return Effect::Nothing;
         }
         let at = usize::try_from(position.cursor).unwrap_or(usize::MAX);
-        if self.cursor != waiting.request.at
-            || !self.text.is_char_boundary(at)
-            || !self.text.is_char_boundary(crate::counted(position.top))
+        if self.window.cursor != waiting.request.at
+            || !self.buffer_state.text.is_char_boundary(at)
+            || !self
+                .buffer_state
+                .text
+                .is_char_boundary(crate::counted(position.top))
         {
             self.interrupted();
             return Effect::Nothing;
@@ -136,7 +140,7 @@ impl Vim {
         self.row_top = Some(crate::counted(position.top));
         self.row_want = Some(position.want);
         let effect = self.go_clamped(crate::counted(position.cursor));
-        self.want =
+        self.window.want =
             if position.want == u64::MAX { usize::MAX } else { self.wanted() };
         self.keep_want = true;
         effect

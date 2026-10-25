@@ -46,7 +46,7 @@ fn applied(vim: &mut Vim, (cut, edit): (core::ops::Range<usize>, Edit)) {
     if edit.len == 0 && edit.text.is_empty() {
         return;
     }
-    vim.text.replace_range(cut, &edit.text);
+    vim.buffer_state.text.replace_range(cut, &edit.text);
     vim.marked(&edit);
 }
 
@@ -59,17 +59,17 @@ impl Vim {
     /// let mut vim = Vim::default();
     /// vim.loaded(b"ab\n");
     /// vim.loaded_spans(&[edited(1, 1, "C".into(), false)]).unwrap();
-    /// assert_eq!(vim.text(), "aC\n");
+    /// assert_eq!(vim.buffer_state.text(), "aC\n");
     /// ```
     ///
     /// # Errors
     /// `Invalid` for lossy text, overlapping or non-overwrite spans, bad
     /// ranges or scalar boundaries; `NoSpace` above 256 spans or 64 KiB.
     pub fn loaded_spans(&mut self, edits: &[Edit]) -> Result<(), Error> {
-        if self.lossy {
+        if self.buffer_state.lossy {
             return Err(Error::Invalid);
         }
-        let changes = changes(&self.text, edits)?;
+        let changes = changes(&self.buffer_state.text, edits)?;
         for edit in changes {
             applied(self, edit);
         }

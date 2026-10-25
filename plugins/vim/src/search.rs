@@ -379,7 +379,7 @@ impl Vim {
         if self.found.key.as_ref() != Some(&self.seeking()) {
             return None;
         }
-        self.found.rank(self.cursor)
+        self.found.rank(self.window.cursor)
     }
 
     /// The key of the list Vim wants now: the `/` or `?` line's own
@@ -448,14 +448,19 @@ impl Vim {
             }
             _ => return None,
         };
-        if self.lossy || self.search.pattern.is_empty() {
+        if self.buffer_state.lossy || self.search.pattern.is_empty() {
             return None;
         }
         let key = self.seeking();
         if self.found.key.as_ref() != Some(&key) {
-            self.begun(key, self.cursor);
+            self.begun(key, self.window.cursor);
         }
-        let looked = self.found.nth(self.cursor, forward, n, &self.text);
+        let looked = self.found.nth(
+            self.window.cursor,
+            forward,
+            n,
+            &self.buffer_state.text,
+        );
         let answered = !matches!(looked, Looked::Unknown);
         if answered || self.found.filled != Filled::More {
             return None;
@@ -495,7 +500,7 @@ impl Vim {
             .iter()
             .map(|one| (counted(one.at), counted(one.len)))
             .collect();
-        let start = self.found.start(&self.text);
+        let start = self.found.start(&self.buffer_state.text);
         let after = entries.iter().filter(|entry| entry.0 >= start);
         self.found.after.extend(after.copied());
         let before = entries.iter().filter(|entry| entry.0 < start);
@@ -553,20 +558,24 @@ impl Vim {
         let key = self.seeking();
         // An open line's own list comes next, before `hlsearch`'s.
         if let Some(preview) = self.preview
-            && !self.lossy
+            && !self.buffer_state.lossy
             && !self.prompt.text().is_empty()
         {
             return self.previewing(preview, key);
         }
         let Search { options, stale, .. } = &self.search;
-        if !options.hlsearch || *stale || key.0.is_empty() || self.lossy {
+        if !options.hlsearch
+            || *stale
+            || key.0.is_empty()
+            || self.buffer_state.lossy
+        {
             return None;
         }
         if self.found.filled != Filled::More {
             return None;
         }
         if self.found.key.as_ref() != Some(&key) {
-            let top = self.line_at(self.top).unwrap_or(0);
+            let top = self.line_at(self.window.top).unwrap_or(0);
             self.begun(key, top);
         }
         Some(self.asking())
@@ -604,8 +613,8 @@ impl Vim {
         let Some(preview) = self.preview else {
             return Effect::Nothing;
         };
-        self.cursor = self.inside(preview.cursor);
-        self.top = preview.top;
+        self.window.cursor = self.inside(preview.cursor);
+        self.window.top = preview.top;
         self.preview = Some(Preview { at: None, ..preview });
         let key = self.seeking();
         if self.prompt.text().is_empty()
@@ -615,9 +624,12 @@ impl Vim {
         }
         let forward = self.prompt.at == '/';
         let n = self.pending.count.max(1);
-        let Looked::At(at) =
-            self.found.nth(self.cursor, forward, n, &self.text)
-        else {
+        let Looked::At(at) = self.found.nth(
+            self.window.cursor,
+            forward,
+            n,
+            &self.buffer_state.text,
+        ) else {
             return Effect::Moved;
         };
         let entry = self
@@ -644,8 +656,8 @@ impl Vim {
     /// cursor is resettled as a reload leaves one.
     pub(crate) fn unpreviewed(&mut self) {
         let Some(preview) = self.preview.take() else { return };
-        self.cursor = preview.cursor;
-        self.top = preview.top;
+        self.window.cursor = preview.cursor;
+        self.window.top = preview.top;
         self.resettled();
     }
 
@@ -655,7 +667,7 @@ impl Vim {
     /// `marked` — the line puts it back and the text holds it.
     pub(crate) fn inside(&self, at: usize) -> usize {
         let mut at = at.min(self.bound());
-        while !self.text.is_char_boundary(at) {
+        while !self.buffer_state.text.is_char_boundary(at) {
             at -= 1;
         }
         at
@@ -664,14 +676,19 @@ impl Vim {
     /// `/` or `?` run, or `n` and `N`: the cursor onto the entry the
     /// lookup names, or the word that says why there is none.
     pub(crate) fn search(&mut self, forward: bool, n: usize) -> Effect {
-        if self.lossy {
+        if self.buffer_state.lossy {
             return self
                 .word("E486: this text is not UTF-8 and is not searched");
         }
         if self.search.pattern.is_empty() {
             return self.word("E35: No previous regular expression");
         }
-        match self.found.nth(self.cursor, forward, n, &self.text) {
+        match self.found.nth(
+            self.window.cursor,
+            forward,
+            n,
+            &self.buffer_state.text,
+        ) {
             Looked::At(at) => self.alighted(at, forward),
             Looked::None => self.not_found(),
             Looked::Unknown => self.unanswered(),
@@ -698,7 +715,7 @@ impl Vim {
     fn onto(&mut self, at: usize) -> Effect {
         let to = self.landing(at);
         self.search.stale = false;
-        if to != self.cursor {
+        if to != self.window.cursor {
             self.set_previous();
         }
         self.go(to);
@@ -709,7 +726,8 @@ impl Vim {
     /// or the last char of its line where the entry is that line's
     /// end and no operator is running, which is where nvim shows it.
     fn landing(&self, at: usize) -> usize {
-        let ends = at >= self.text.len() || self.text.as_bytes()[at] == b'\n';
+        let ends = at >= self.buffer_state.text.len()
+            || self.buffer_state.text.as_bytes()[at] == b'\n';
         if ends && !self.pending.running { self.last_char(at) } else { at }
     }
 
@@ -735,7 +753,7 @@ impl Vim {
     /// refuses it for good.
     fn long_line(&self) -> bool {
         let line = usize::try_from(LINE).unwrap_or(usize::MAX);
-        self.text.split_inclusive('\n').any(|one| one.len() > line)
+        self.buffer_state.text.split_inclusive('\n').any(|one| one.len() > line)
     }
 
     /// `*` and `#`: the keyword under or after the cursor as the
@@ -788,9 +806,10 @@ impl Vim {
     /// after it on the same line: what `*` reads as a word and what
     /// `gF` reads as a name.
     fn run_at_cursor(&self, held: impl Fn(char) -> bool) -> Option<String> {
-        let start = self.line_start(self.cursor);
-        let line = &self.text[start..self.line_end(self.cursor)];
-        let col = self.cursor - start;
+        let start = self.line_start(self.window.cursor);
+        let line =
+            &self.buffer_state.text[start..self.line_end(self.window.cursor)];
+        let col = self.window.cursor - start;
         let from = line[col..].find(&held).map(|i| col + i)?;
         let first = line[..from].rfind(|c: char| !held(c)).map_or(0, |i| i + 1);
         let stop = line[from..]
@@ -822,7 +841,10 @@ impl Vim {
         // leaves holds no entry.
         let (from, upto) = if marking {
             let last = self.line_at(top.saturating_add(height));
-            (self.line_at(top).unwrap_or(0), last.unwrap_or(self.text.len()))
+            (
+                self.line_at(top).unwrap_or(0),
+                last.unwrap_or(self.buffer_state.text.len()),
+            )
         } else {
             (0, 0)
         };

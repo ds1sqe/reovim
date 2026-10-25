@@ -33,6 +33,7 @@ mod rows;
 mod search;
 mod tree;
 mod view_options;
+pub mod windows;
 pub use tree::{TreeObject, TreeWant};
 mod visual;
 mod word;
@@ -512,15 +513,15 @@ struct Undone {
     before: Vec<Change>,
     count: usize,
     /// An undo (`false`) or redo (`true`) is waiting for its reload.
-    /// Never outlives one key, so a `Place` carries it for free.
+    /// Never outlives one key, so the Buffer state carries it.
     walking: Option<bool>,
     /// The column the key now under way wanted when it began, which
     /// what it runs may have moved on before the snapshot is taken:
     /// an ex `:d` sets a want of its own where it leaves the cursor,
     /// and a `:g` one per marked line, where nvim's own `curswant`
     /// is recomputed by no ex line at all. Read by [`Vim::snapshot`]
-    /// alone, and no longer than the key, so a `Place` carries it as
-    /// it carries `walking`.
+    /// alone, and no longer than the key, so the Buffer state carries it with
+    /// `walking`.
     want: usize,
     /// The line a change records its cursor on, at that line's
     /// column 0, where the key itself stood somewhere else: nvim's
@@ -531,29 +532,46 @@ struct Undone {
     saved: Option<usize>,
 }
 
-/// What one Buffer keeps of Vim between a `left` and the `opened` that
-/// finds it again: the cursor, the first line shown, the undo cursor
-/// list, the visual marks and the local marks. Kept in
-/// [`Vim::places`], by the draft's rd. Not the index: that is never
-/// stale, always rebuilt by the `loaded` inside the `opened` that
-/// restores this.
-#[derive(Debug, Default)]
+/// One window's remembered view of a Buffer.
+#[derive(Clone, Debug, Default)]
 struct Place {
-    cursor: usize,
+    cursor: Pos,
     top: usize,
-    undone: Undone,
-    last_visual: Option<Selection>,
-    marks: BTreeMap<char, Pos>,
+    options: reovim_client_api::chrome::view_options::Values,
 }
 
-/// The text, the cursor as a byte index on a char boundary, the first
-/// line shown, and the mode. In normal mode the cursor sits on a
-/// char, never past the last one of its line; insert may sit past it.
-///
-/// The fields below are of three kinds: one stay at the Plugin, reset
-/// by `left` and filled again by the next `start`; one Buffer, kept in
-/// a `Place` across a `left` and restored by the `opened` that finds
-/// the same draft again; and kept, which no swap touches.
+#[derive(Clone, Debug, Default)]
+struct WindowState {
+    /// Inactive positions use line/column through multi-edit batches.
+    position: Pos,
+    anchor: usize,
+    to_end: bool,
+    block: Option<BlockInsert>,
+    buffer: Option<Rd>,
+    source: Option<Rd>,
+    cursor: usize,
+    top: usize,
+    view_options: reovim_client_api::chrome::view_options::Values,
+    left: Option<Rd>,
+    alt: Option<Rd>,
+    want: usize,
+    rows: usize,
+    columns: usize,
+    jumps: Jumps,
+    remembered: BTreeMap<Rd, Place>,
+}
+
+#[derive(Debug, Default)]
+struct BufferState {
+    text: String,
+    lossy: bool,
+    undone: Undone,
+    last_visual: Option<Selection>,
+    marks: Marks,
+}
+
+/// One Vim session and its active window/Buffer working state.
+/// Inactive contexts retain their owned state by Resource identity.
 // The bell, insert joining, wanted column and visual end are independent
 // state flags; combining them into an enum would invent invalid coupling.
 #[allow(clippy::struct_excessive_bools)]
@@ -609,13 +627,6 @@ pub struct Vim {
     /// Text for the clipboard, until the tui takes it.
     clipboard: Option<String>,
     put: Option<Put>,
-    /// The selection's other end in visual mode.
-    anchor: usize,
-    /// `$` was the last motion of a selection: it reaches every line's
-    /// end.
-    to_end: bool,
-    /// A block insert under way.
-    block: Option<BlockInsert>,
     /// What Tab last found on the `:` line; any other key drops it.
     /// Shown until the next key.
     message: String,
@@ -624,34 +635,11 @@ pub struct Vim {
     /// `at` and `before`, and what stands on the two lines, reset;
     /// their histories are kept.
     prompt: Prompt,
-    /// The draft `start` opened over what the region is on: what the
-    /// View it shows is in the bytes of.
-    buffer: Option<Rd>,
-    /// What the Buffer under it is over, once it is over anything.
-    source: Option<Rd>,
-
-    // One Buffer, in a `Place`.
-    text: String,
-    /// The bytes the draft held were not UTF-8, so `text` is what
-    /// `from_utf8_lossy` made of them: nothing is searched over it,
-    /// the Module reading the draft's own bytes and not this. Set at
-    /// the head of `loaded`, so `opened` sets it again.
-    lossy: bool,
-    cursor: usize,
-    top: usize,
-    undone: Undone,
-    last_visual: Option<Selection>,
-    /// This Buffer's local marks, `a`-`z` and `' [ ] < > .`, and the
-    /// index that moves them.
-    marks: Marks,
 
     // Kept.
     /// The bindings and the leader, which no swap of the region
     /// touches: a binding an `init` made outlives every Buffer.
     keymap: Keymap,
-    view_options: reovim_client_api::chrome::view_options::Values,
-    left: Option<Rd>,
-    alt: Option<Rd>,
     /// The unnamed register, `None` until something fills it; an
     /// empty yank fills it, an empty delete does not.
     register: Option<Register>,
@@ -664,21 +652,11 @@ pub struct Vim {
     /// `.record` is reset by `left`; `.last` is kept.
     repeat: Repeat,
     search: Search,
-    /// A Buffer's `Place`, from its `left` to the `opened` that finds
-    /// the same draft again.
-    places: BTreeMap<Rd, Place>,
-    /// The screen column a vertical motion wants, `usize::MAX` after
-    /// `$`.
-    want: usize,
-    /// How many rows the region has: what `top` scrolls by.
-    rows: usize,
-    columns: usize,
+    /// Inactive Buffer working state, shared by every window over it.
+    buffers: BTreeMap<Rd, BufferState>,
     /// `A`-`Z`, by source: not one Buffer's, and not moved by an edit
     /// in a Buffer that is not the one they name.
     files: BTreeMap<char, (Rd, Pos)>,
-    /// `<C-o>` and `<Tab>`'s own list: one for every Buffer, moved
-    /// through `marked` as the file marks are.
-    jumps: Jumps,
     /// A file mark or a jump list entry named by a Buffer that is not
     /// the loaded one: set by the Plugin once `Effect::Goto`'s ask has
     /// gone out, never by the engine itself, so a refused ask leaves
@@ -692,6 +670,10 @@ pub struct Vim {
     /// `<C-o>`'s and `<Tab>`'s own, exact like `EXACT` but not itself
     /// a jump, so `jump_to` sets neither `'` nor a list entry for it.
     arrive: Option<Goto>,
+    window: WindowState,
+    buffer_state: BufferState,
+    window_id: Option<Rd>,
+    windows: BTreeMap<Rd, WindowState>,
 }
 
 /// The input of `key` in `origin`, taking `from`'s clock and source,
@@ -730,7 +712,7 @@ fn key_of(press: &Press) -> Option<Key> {
 impl Vim {
     #[must_use]
     pub fn text(&self) -> &str {
-        &self.text
+        &self.buffer_state.text
     }
 
     #[must_use]
@@ -818,16 +800,20 @@ impl Vim {
         redo: bool,
         lines: usize,
     ) {
-        let made = self.undone.before.len() - self.undone.count;
+        let made = self.buffer_state.undone.before.len()
+            - self.buffer_state.undone.count;
         let before = if redo {
-            self.undone.count = self.undone.count.saturating_sub(1);
-            self.undone.before.get(made)
+            self.buffer_state.undone.count =
+                self.buffer_state.undone.count.saturating_sub(1);
+            self.buffer_state.undone.before.get(made)
         } else {
-            self.undone.count = (self.undone.count + 1).min(made.max(1));
-            made.checked_sub(1).and_then(|i| self.undone.before.get(i))
+            self.buffer_state.undone.count =
+                (self.buffer_state.undone.count + 1).min(made.max(1));
+            made.checked_sub(1)
+                .and_then(|i| self.buffer_state.undone.before.get(i))
         };
         if !redo && let Some(change) = before {
-            self.marks.local.extend(change.marks.iter().copied());
+            self.buffer_state.marks.local.extend(change.marks.iter().copied());
         }
         let now = self.line_count();
         let line = match before {
@@ -846,20 +832,23 @@ impl Vim {
         // left, that undo's own landing having set it.
         let want = match before {
             Some(change) if !redo => change.want,
-            _ => self.want,
+            _ => self.window.want,
         };
-        self.cursor = match before {
+        self.window.cursor = match before {
             Some(_) if now != lines => self.at_screen_column(start, want),
             Some(change) if change.cursor.0 == line => {
                 self.at_column(start, change.cursor.1)
             }
-            _ => self.at_screen_column(start, self.want),
+            _ => self.at_screen_column(start, self.window.want),
         };
-        self.want = self.wanted();
-        self.marks.local.insert('[', Pos { line: top, column: 0 });
-        self.marks.local.insert(']', Pos { line: bottom, column: 0 });
+        self.window.want = self.wanted();
+        self.buffer_state.marks.local.insert('[', Pos { line: top, column: 0 });
+        self.buffer_state
+            .marks
+            .local
+            .insert(']', Pos { line: bottom, column: 0 });
         let dot = if redo { bottom } else { top };
-        self.marks.local.insert('.', Pos { line: dot, column: 0 });
+        self.buffer_state.marks.local.insert('.', Pos { line: dot, column: 0 });
     }
 
     /// `[`, from the lowest edit start of `edits`, and `]`, from the
@@ -910,8 +899,12 @@ impl Vim {
             self.macros.joined = false;
         }
         match effect {
-            Effect::Undo => return self.undone.walking = Some(false),
-            Effect::Redo => return self.undone.walking = Some(true),
+            Effect::Undo => {
+                return self.buffer_state.undone.walking = Some(false);
+            }
+            Effect::Redo => {
+                return self.buffer_state.undone.walking = Some(true);
+            }
             _ => {}
         }
         let own = effect_edits(effect).first().is_some_and(|e| !e.join);
@@ -923,7 +916,7 @@ impl Vim {
         // it, exactly as a typed change's first edit does.
         let first =
             !edits.is_empty() && core::mem::take(&mut self.repeat.first);
-        let saved = self.undone.saved.take().map(|line| (line, 0));
+        let saved = self.buffer_state.undone.saved.take().map(|line| (line, 0));
         if starting && (!self.repeat.replaying || first) {
             self.snapshot(saved.unwrap_or(before));
         }
@@ -938,15 +931,21 @@ impl Vim {
     /// marks as they stood. `before` is the change's own cursor
     /// where it kept one (`Undone::saved`), the key's own else.
     fn snapshot(&mut self, before: (usize, usize)) {
-        let made = self.undone.before.len() - self.undone.count;
-        self.undone.before.truncate(made);
-        let marks = self.marks.local.range('a'..='z').map(|(&c, &p)| (c, p));
-        self.undone.before.push(Change {
+        let made = self.buffer_state.undone.before.len()
+            - self.buffer_state.undone.count;
+        self.buffer_state.undone.before.truncate(made);
+        let marks = self
+            .buffer_state
+            .marks
+            .local
+            .range('a'..='z')
+            .map(|(&c, &p)| (c, p));
+        self.buffer_state.undone.before.push(Change {
             cursor: before,
-            want: self.undone.want,
+            want: self.buffer_state.undone.want,
             marks: marks.collect(),
         });
-        self.undone.count = 0;
+        self.buffer_state.undone.count = 0;
     }
 
     /// `[`, `]` and `.` after `edits`: `batch_span` reads the text
@@ -960,10 +959,10 @@ impl Vim {
     fn mark_batch(&mut self, edits: &[Edit], starting: bool, typed: bool) {
         let Some((open, close)) = self.batch_span(edits, typed) else { return };
         if starting {
-            self.marks.local.insert('[', open);
-            self.marks.local.insert('.', open);
+            self.buffer_state.marks.local.insert('[', open);
+            self.buffer_state.marks.local.insert('.', open);
         }
-        self.marks.local.insert(']', close);
+        self.buffer_state.marks.local.insert(']', close);
     }
 
     /// The one door every edit reaches positions through: the local
@@ -998,11 +997,12 @@ impl Vim {
             self.pending = Pending::default();
             self.repeat.record.clear();
         }
-        let source = self.source;
-        self.marks.moved(
+        self.move_windows(edit);
+        let source = self.window.source;
+        self.buffer_state.marks.moved(
             edit,
             &mut self.files,
-            &mut self.jumps.list,
+            &mut self.window.jumps.list,
             source,
             &mut self.global.lines,
         );
@@ -1013,14 +1013,15 @@ impl Vim {
     /// boundaries of the text so a wide char never splits, never
     /// before `floor`.
     pub(crate) fn last_char_before(&self, end: usize, floor: usize) -> usize {
-        let before_nl = end - usize::from(self.text[..end].ends_with('\n'));
+        let before_nl =
+            end - usize::from(self.buffer_state.text[..end].ends_with('\n'));
         if before_nl <= floor { floor } else { self.prev_char(before_nl) }
     }
 
     /// `at` as a [`Pos`]: the line it is on, and its column, in
     /// bytes from that line's own start, as nvim's `col` reads.
     pub(crate) fn pos_at(&self, at: usize) -> Pos {
-        let line = self.text[..at].matches('\n').count();
+        let line = self.buffer_state.text[..at].matches('\n').count();
         Pos { line, column: at - self.line_start(at) }
     }
 
@@ -1032,7 +1033,7 @@ impl Vim {
         let line = pos.line.min(self.line_count() - 1);
         let start = self.line_at(line).unwrap_or(0);
         let mut at = start.saturating_add(pos.column).min(self.line_end(start));
-        while !self.text.is_char_boundary(at) {
+        while !self.buffer_state.text.is_char_boundary(at) {
             at -= 1;
         }
         at
@@ -1041,7 +1042,7 @@ impl Vim {
     /// The cursor's line and column, in chars from 0.
     #[must_use]
     pub fn position(&self) -> (usize, usize) {
-        self.position_of(self.cursor)
+        self.position_of(self.window.cursor)
     }
 
     /// A digit onto the count: `0` only after another, being a motion
@@ -1107,29 +1108,29 @@ impl Vim {
             Key::Char('i') => self.enter_insert(),
             Key::Char('R') => self.enter_replace(n),
             Key::Char('a') => {
-                self.cursor = self.append_at();
+                self.window.cursor = self.append_at();
                 self.enter_insert()
             }
             Key::Char('I') => {
-                self.cursor = self.first_non_blank(self.cursor);
+                self.window.cursor = self.first_non_blank(self.window.cursor);
                 self.enter_insert()
             }
             Key::Char('A') => {
-                self.cursor = self.line_end(self.cursor);
+                self.window.cursor = self.line_end(self.window.cursor);
                 self.enter_insert()
             }
             Key::Char('o') => {
-                let indent = self.indent_of(self.cursor);
-                self.cursor = self.line_end(self.cursor);
+                let indent = self.indent_of(self.window.cursor);
+                self.window.cursor = self.line_end(self.window.cursor);
                 self.enter_insert();
                 self.open_line(&indent)
             }
             Key::Char('O') => {
-                let indent = self.indent_of(self.cursor);
-                self.cursor = self.line_start(self.cursor);
+                let indent = self.indent_of(self.window.cursor);
+                self.window.cursor = self.line_start(self.window.cursor);
                 self.enter_insert();
                 let effect = self.put_str(&alloc::format!("{indent}\n"));
-                self.cursor -= 1;
+                self.window.cursor -= 1;
                 self.indent = indent.len();
                 effect
             }
@@ -1286,14 +1287,17 @@ impl Vim {
             Key::Enter => '\n',
             _ => return Effect::Nothing,
         };
-        let at = self.cursor;
+        let at = self.window.cursor;
         let end = self.line_end(at);
-        if self.text[at..end].chars().count() < n {
+        if self.buffer_state.text[at..end].chars().count() < n {
             self.ring();
             return Effect::Nothing;
         }
-        let len: usize =
-            self.text[at..end].chars().take(n).map(char::len_utf8).sum();
+        let len: usize = self.buffer_state.text[at..end]
+            .chars()
+            .take(n)
+            .map(char::len_utf8)
+            .sum();
         let (text, last) = if c == '\n' {
             // One break for the whole count, the cursor on the line
             // it opened.
@@ -1303,7 +1307,7 @@ impl Vim {
             (core::iter::repeat_n(c, n).collect(), (n - 1) * c.len_utf8())
         };
         let effect = self.replace(at, len, text);
-        self.cursor = at + last;
+        self.window.cursor = at + last;
         self.clamp();
         effect
     }
@@ -1478,7 +1482,7 @@ impl Vim {
     /// ```
     #[must_use]
     pub const fn insertion_cursor(&self) -> usize {
-        self.cursor
+        self.window.cursor
     }
 
     /// Accept a scalar after the pair provider declined step-over.
@@ -1490,7 +1494,7 @@ impl Vim {
     /// assert_eq!(vim.text(), "(");
     /// ```
     pub fn pair_scalar(&mut self, scalar: char) -> Effect {
-        let before = self.position_of(self.inside(self.cursor));
+        let before = self.position_of(self.inside(self.window.cursor));
         let effect = self.put(scalar);
         self.around(before, true, effect)
     }
@@ -1522,26 +1526,26 @@ impl Vim {
             usize::try_from(reply.cursor).map_err(|_| Error::Invalid)?;
         let end = at.checked_add(len).ok_or(Error::Invalid)?;
         if self.mode != Mode::Insert
-            || !self.text.is_char_boundary(at)
-            || !self.text.is_char_boundary(end)
+            || !self.buffer_state.text.is_char_boundary(at)
+            || !self.buffer_state.text.is_char_boundary(end)
         {
             return Err(Error::Invalid);
         }
-        let mut next = self.text.clone();
+        let mut next = self.buffer_state.text.clone();
         if reply.edit {
             next.replace_range(at..end, &reply.text);
         }
         if !next.is_char_boundary(cursor) {
             return Err(Error::Invalid);
         }
-        let before = self.position_of(self.inside(self.cursor));
+        let before = self.position_of(self.inside(self.window.cursor));
         let effect = if reply.edit {
             self.edit(at, len, reply.text)
         } else {
             Effect::Moved
         };
-        self.cursor = cursor;
-        self.want = self.wanted();
+        self.window.cursor = cursor;
+        self.window.want = self.wanted();
         Ok(self.around(before, true, effect))
     }
 
@@ -1560,7 +1564,9 @@ impl Vim {
                 .ok()
                 .and_then(char::from_u32)
                 .map_or(Effect::Nothing, |c| self.typing(c)),
-            Outcome::Newline => self.open_line(&self.indent_of(self.cursor)),
+            Outcome::Newline => {
+                self.open_line(&self.indent_of(self.window.cursor))
+            }
             Outcome::Backspace if self.mode == Mode::Replace => {
                 self.replace_backspace()
             }
@@ -1569,8 +1575,10 @@ impl Vim {
             Outcome::Right => self.arrow(Self::right),
             Outcome::Up => self.arrow(|v| v.vertical(false)),
             Outcome::Down => self.arrow(|v| v.vertical(true)),
-            Outcome::Home => self.arrow(|v| v.go(v.line_start(v.cursor))),
-            Outcome::End => self.arrow(|v| v.go(v.line_end(v.cursor))),
+            Outcome::Home => {
+                self.arrow(|v| v.go(v.line_start(v.window.cursor)))
+            }
+            Outcome::End => self.arrow(|v| v.go(v.line_end(v.window.cursor))),
             Outcome::Leave if self.mode == Mode::Replace => {
                 self.leave_replace()
             }
@@ -1597,13 +1605,13 @@ impl Vim {
         if !self.repeat.replaying {
             self.repeat.last = core::mem::take(&mut self.repeat.record);
         }
-        if let Some(block) = self.block.take() {
+        if let Some(block) = self.window.block.take() {
             let effect = self.finish_block(block);
             self.clamp();
             return effect;
         }
         let dropped = self.drop_indent();
-        self.cursor = self.stepped_back();
+        self.window.cursor = self.stepped_back();
         dropped.unwrap_or(Effect::Moved)
     }
 
@@ -1612,9 +1620,9 @@ impl Vim {
     /// with the same edit, so that line is left empty.
     fn open_line(&mut self, indent: &str) -> Effect {
         let pending = core::mem::take(&mut self.indent);
-        let at = self.cursor - pending;
+        let at = self.window.cursor - pending;
         let text = alloc::format!("\n{indent}");
-        self.cursor = at + text.len();
+        self.window.cursor = at + text.len();
         self.indent = indent.len();
         self.edit(at, pending, text)
     }
@@ -1626,8 +1634,8 @@ impl Vim {
         if pending == 0 {
             return None;
         }
-        let at = self.cursor - pending;
-        self.cursor = at;
+        let at = self.window.cursor - pending;
+        self.window.cursor = at;
         Some(self.edit(at, pending, String::new()))
     }
 
@@ -1660,25 +1668,27 @@ impl Vim {
 
     /// `text` at the cursor.
     fn put_str(&mut self, text: &str) -> Effect {
-        let at = self.cursor;
-        self.cursor += text.len();
+        let at = self.window.cursor;
+        self.window.cursor += text.len();
         self.edit(at, 0, String::from(text))
     }
 
     fn backspace(&mut self) -> Effect {
         self.indent = 0;
-        let Some(c) = self.text[..self.cursor].chars().next_back() else {
+        let Some(c) =
+            self.buffer_state.text[..self.window.cursor].chars().next_back()
+        else {
             return Effect::Nothing;
         };
-        self.cursor -= c.len_utf8();
-        self.edit(self.cursor, c.len_utf8(), String::new())
+        self.window.cursor -= c.len_utf8();
+        self.edit(self.window.cursor, c.len_utf8(), String::new())
     }
 
     /// `len` bytes at `at` become `text`, joined to the revision
     /// under way when an insert is.
     fn edit(&mut self, at: usize, len: usize, mut text: String) -> Effect {
         self.owed_eol(at, len, &mut text);
-        self.text.replace_range(at..at + len, &text);
+        self.buffer_state.text.replace_range(at..at + len, &text);
         let join = core::mem::replace(&mut self.joining, true);
         Effect::Edits(alloc::vec![edited(at, len, text, join)])
     }
@@ -1691,9 +1701,13 @@ impl Vim {
     /// line, as nvim holds `["11", ""]`. The splices that can reach
     /// the end (`edit`, `:s`, a block's) pass here first.
     pub(crate) fn owed_eol(&self, at: usize, len: usize, text: &mut String) {
-        let last = at + len == self.text.len() && !self.text.ends_with('\n');
-        let tail =
-            if text.is_empty() { &self.text[..at] } else { text.as_str() };
+        let last = at + len == self.buffer_state.text.len()
+            && !self.buffer_state.text.ends_with('\n');
+        let tail = if text.is_empty() {
+            &self.buffer_state.text[..at]
+        } else {
+            text.as_str()
+        };
         let owed = last && tail.ends_with('\n');
         if owed {
             text.push('\n');
@@ -1713,7 +1727,8 @@ impl Vim {
     /// ```
     pub fn replace(&mut self, at: usize, len: usize, text: String) -> Effect {
         if !at.checked_add(len).is_some_and(|end| {
-            self.text.is_char_boundary(at) && self.text.is_char_boundary(end)
+            self.buffer_state.text.is_char_boundary(at)
+                && self.buffer_state.text.is_char_boundary(end)
         }) {
             return self.error("E: invalid Buffer edit");
         }
@@ -1775,25 +1790,25 @@ impl Vim {
     /// ```
     pub fn loaded_edit(&mut self, bytes: &[u8]) -> Option<Edit> {
         let text = String::from_utf8_lossy(bytes);
-        self.lossy = matches!(text, alloc::borrow::Cow::Owned(_));
-        let walking = self.undone.walking.take();
-        if text == self.text {
+        self.buffer_state.lossy = matches!(text, alloc::borrow::Cow::Owned(_));
+        let walking = self.buffer_state.undone.walking.take();
+        if text == self.buffer_state.text {
             return None;
         }
-        let synthetic = minimal_edit(0, &self.text, &text, false);
+        let synthetic = minimal_edit(0, &self.buffer_state.text, &text, false);
         let at = counted(synthetic.at);
-        let top = self.text[..at].matches('\n').count();
+        let top = self.buffer_state.text[..at].matches('\n').count();
         // Not `synthetic.text.len()` whole: a trailing `\n` of the
         // inserted text is the *next* line's own start, not this
         // one's, and would count one line too many.
         let put = synthetic.text.strip_suffix('\n').unwrap_or(&synthetic.text);
         let bottom = text[..at + put.len()].matches('\n').count();
         let lines = self.line_count();
-        self.text = text.into_owned();
+        self.buffer_state.text = text.into_owned();
         self.marked(&synthetic);
         match walking {
             Some(redo) => self.undone_cursor(top, bottom, redo, lines),
-            None => self.cursor = self.cursor.min(self.bound()),
+            None => self.window.cursor = self.window.cursor.min(self.bound()),
         }
         self.resettled();
         Some(synthetic)
@@ -1803,8 +1818,8 @@ impl Vim {
     /// `loaded` leaves the cursor at, and what a `Place` restored by
     /// `opened` is put through too.
     pub(crate) fn resettled(&mut self) {
-        while !self.text.is_char_boundary(self.cursor) {
-            self.cursor -= 1;
+        while !self.buffer_state.text.is_char_boundary(self.window.cursor) {
+            self.window.cursor -= 1;
         }
         if self.mode == Mode::Normal {
             self.clamp();
@@ -1964,9 +1979,9 @@ impl Vim {
     /// changed columns let screen motions infer their new column.
     /// [`Vim::view`] supplies the rows again when drawing.
     pub const fn resized(&mut self, rows: usize, columns: usize) {
-        self.rows = rows;
-        if self.columns != columns {
-            self.columns = columns;
+        self.window.rows = rows;
+        if self.window.columns != columns {
+            self.window.columns = columns;
             self.reflowed();
         }
     }
@@ -1975,19 +1990,19 @@ impl Vim {
     /// [`Vim::opened`]: an rd the engine was handed and hands back.
     #[must_use]
     pub const fn buffer(&self) -> Option<Rd> {
-        self.buffer
+        self.window.buffer
     }
 
     /// What that draft is over, `None` for a Buffer over nothing.
     #[must_use]
     pub const fn source(&self) -> Option<Rd> {
-        self.source
+        self.window.source
     }
 
     /// The alternate Buffer, `#`: the source of the one left last.
     #[must_use]
     pub const fn alternate(&self) -> Option<Rd> {
-        self.alt
+        self.window.alt
     }
 
     /// Where a [`Goto`] into another Buffer is to land: the host sets
@@ -2010,7 +2025,11 @@ impl Vim {
         let order = ('a'..='z').chain(['\'', '.', '[', ']', '<', '>']);
         let mut out: Vec<(char, Pos, Option<Rd>)> = order
             .filter_map(|name| {
-                self.marks.local.get(&name).map(|&pos| (name, pos, None))
+                self.buffer_state
+                    .marks
+                    .local
+                    .get(&name)
+                    .map(|&pos| (name, pos, None))
             })
             .collect();
         out.extend(
@@ -2026,14 +2045,15 @@ impl Vim {
     /// source it is of where that is not this Buffer's.
     #[must_use]
     pub fn jumps(&self) -> (usize, Vec<(Pos, Option<Rd>)>) {
-        let here = self.source;
+        let here = self.window.source;
         let list = self
+            .window
             .jumps
             .list
             .iter()
             .map(|jump| (jump.pos, jump.source.filter(|&s| Some(s) != here)))
             .collect();
-        (self.jumps.at, list)
+        (self.window.jumps.at, list)
     }
 
     /// The keys a failed prefix let go, in the order they were taken,
@@ -2215,8 +2235,13 @@ impl Vim {
     /// and `col()` say them.
     fn locator(&self, col: bool, range: Option<(usize, usize)>) -> String {
         let Some((from, to)) = range else { return self.here(col) };
-        let ends = self.marks.local.get(&'<').zip(self.marks.local.get(&'>'));
-        let kind = self.last_visual.map(|last| last.kind);
+        let ends = self
+            .buffer_state
+            .marks
+            .local
+            .get(&'<')
+            .zip(self.buffer_state.marks.local.get(&'>'));
+        let kind = self.buffer_state.last_visual.map(|last| last.kind);
         match (kind, ends) {
             (Some(Visual::Char | Visual::Block), Some((lo, hi))) => {
                 alloc::format!(
@@ -2234,7 +2259,7 @@ impl Vim {
     /// Where the cursor is: its line, and its column beside it under
     /// `col`.
     fn here(&self, col: bool) -> String {
-        let at = self.pos_at(self.cursor);
+        let at = self.pos_at(self.window.cursor);
         if !col {
             return alloc::format!("{}", at.line + 1);
         }
@@ -2269,9 +2294,9 @@ impl Vim {
             return Effect::Moved;
         };
         let pos = Pos { line: line.max(1) - 1, column: column.max(1) - 1 };
-        self.cursor = self.byte_at(pos);
+        self.window.cursor = self.byte_at(pos);
         self.clamp();
-        self.want = self.wanted();
+        self.window.want = self.wanted();
         Effect::Moved
     }
 
@@ -2387,14 +2412,15 @@ impl Vim {
         if !self.repeat.replaying {
             self.repeat.record.push(key);
         }
-        self.undone.walking = None;
+        self.buffer_state.undone.walking = None;
         // While a `/` or `?` line is open the cursor stands on what
         // the preview found; the change the line runs begins where
         // the line was opened, which is where undo belongs.
-        let origin =
-            self.preview.map_or_else(|| self.cursor, |preview| preview.cursor);
+        let origin = self
+            .preview
+            .map_or_else(|| self.window.cursor, |preview| preview.cursor);
         let before = self.position_of(self.inside(origin));
-        self.undone.want = self.want;
+        self.buffer_state.undone.want = self.window.want;
         // Caught before the mode this key leaves: a block insert's
         // Esc is still Insert here, so `finish_block`'s own edits, on
         // the way out, still read as typed; a `c` that enters Insert
@@ -2435,10 +2461,10 @@ impl Vim {
     ) -> Effect {
         self.changing(before, &mut effect, typed);
         if !core::mem::take(&mut self.keep_want) {
-            self.want = self.wanted();
+            self.window.want = self.wanted();
         }
         if matches!(self.mode, Mode::Visual(_)) {
-            self.to_end = self.want == usize::MAX;
+            self.window.to_end = self.window.want == usize::MAX;
         }
         effect
     }
@@ -2516,11 +2542,13 @@ impl Vim {
     /// `fixendofline` does: its own edit, through `marked`, since it
     /// reaches no key's `changing`.
     pub fn fixed_eol(&mut self) -> Option<Edit> {
-        if self.text.is_empty() || self.text.ends_with('\n') {
+        if self.buffer_state.text.is_empty()
+            || self.buffer_state.text.ends_with('\n')
+        {
             return None;
         }
-        let at = self.text.len();
-        self.text.push('\n');
+        let at = self.buffer_state.text.len();
+        self.buffer_state.text.push('\n');
         let edit = edited(at, 0, String::from("\n"), false);
         self.marked(&edit);
         Some(edit)
@@ -2530,9 +2558,9 @@ impl Vim {
     /// where the Client said to begin, and the column wanted from
     /// then on, as nvim's `beginline` sets `w_set_curswant`.
     pub fn begin(&mut self, at: usize) {
-        self.cursor = self.first_non_blank(at.min(self.bound()));
+        self.window.cursor = self.first_non_blank(at.min(self.bound()));
         self.clamp();
-        self.want = self.wanted();
+        self.window.want = self.wanted();
     }
 
     /// Enter Insert at a UTF-8 byte boundary supplied by the host.
@@ -2546,11 +2574,11 @@ impl Vim {
     /// assert_eq!(vim.position(), (0, 6));
     /// ```
     pub fn insert_at(&mut self, at: usize) -> Effect {
-        if !self.text.is_char_boundary(at) {
+        if !self.buffer_state.text.is_char_boundary(at) {
             return self.error("E: invalid Insert position");
         }
-        self.cursor = at;
-        self.want = self.wanted();
+        self.window.cursor = at;
+        self.window.want = self.wanted();
         self.indent = 0;
         self.enter_insert()
     }
@@ -2595,40 +2623,36 @@ impl Vim {
         self.tree_wait = None;
         self.tree_selected = None;
         self.arrived(source);
-        self.buffer = Some(over);
-        self.source = source;
-        self.rows = rows;
+        self.window.buffer = Some(over);
+        self.window.source = source;
+        self.window.rows = rows;
         // A stay's own first list is numbered like every other wait,
         // so no outcome ever waits on 0: `marked` moves it from here
         // on, and a text no edit has touched has this number still.
         self.found.epoch = self.continuing();
-        self.text.clear();
-        self.marks = Marks::default();
+        self.buffer_state = self.buffers.remove(&over).unwrap_or_default();
         self.loaded(bytes);
-        let place = (line == 0)
-            .then(|| self.buffer.and_then(|rd| self.places.remove(&rd)))
-            .flatten();
+        let place =
+            (line == 0).then(|| self.window.remembered.remove(&over)).flatten();
         match place {
-            Some(Place { cursor, top, undone, last_visual, marks }) => {
-                self.cursor = cursor;
-                self.top = top;
-                self.undone = undone;
-                self.last_visual = last_visual;
-                self.marks.local = marks;
+            Some(Place { cursor, top, options }) => {
+                self.window.cursor = self.byte_at(cursor);
+                self.window.top = top;
+                self.window.view_options = options;
                 self.resettled();
                 // nvim's `buflist_getfpos` sets `w_set_curswant`
                 // after it restores the cursor, as `begin` does for
                 // a Buffer that left no `Place` behind.
-                self.want = self.wanted();
+                self.window.want = self.wanted();
             }
             None => self.begin(self.beginning(line)),
         }
-        if self.jumps.list.is_empty() {
-            let source = self.source;
-            self.jumps.push(Jump { source, pos: Pos::default() });
+        if self.window.jumps.list.is_empty() {
+            let source = self.window.source;
+            self.window.jumps.push(Jump { source, pos: Pos::default() });
         }
         if let Some(goto) = arrive
-            && Some(goto.over) == self.source
+            && Some(goto.over) == self.window.source
         {
             self.jump_to(goto.pos, goto.land);
         }
@@ -2636,19 +2660,23 @@ impl Vim {
 
     fn arrived(&mut self, source: Option<Rd>) {
         if let Some(left) =
-            self.left.take().filter(|left| Some(*left) != source)
+            self.window.left.take().filter(|left| Some(*left) != source)
         {
-            self.alt = Some(left);
+            self.window.alt = Some(left);
         }
-        if self.alt == source {
-            self.alt = None;
+        if self.window.alt == source {
+            self.window.alt = None;
         }
     }
 
     pub fn forgot(&mut self, draft: Rd, source: Option<Rd>) {
-        self.places.remove(&draft);
+        self.buffers.remove(&draft);
+        self.window.remembered.remove(&draft);
+        for window in self.windows.values_mut() {
+            window.forgot(draft, source);
+        }
         if let Some(source) = source {
-            self.jumps.forget(source);
+            self.window.jumps.forget(source);
         }
     }
 
@@ -2665,8 +2693,12 @@ impl Vim {
     /// ```
     pub fn retired(&mut self, draft: Rd, source: Rd) {
         self.forgot(draft, Some(source));
-        self.left = self.left.filter(|rd| *rd != source);
-        self.alt = self.alt.filter(|rd| *rd != source);
+        self.window.left = self.window.left.filter(|rd| *rd != source);
+        self.window.alt = self.window.alt.filter(|rd| *rd != source);
+        for window in self.windows.values_mut() {
+            window.left = window.left.filter(|rd| *rd != source);
+            window.alt = window.alt.filter(|rd| *rd != source);
+        }
     }
 
     /// Where `opened` begins with no kept `Place`: the byte line
@@ -2679,13 +2711,9 @@ impl Vim {
         }
     }
 
-    /// A stay at the Plugin ends: `self.buffer` says which draft it
-    /// was over, and what belongs to it is kept in a `Place`, by that
-    /// rd, for the `opened` that finds it again. What belongs to the
-    /// stay itself goes back to its defaults; what is kept goes
-    /// untouched. A second call, `start` having failed before a draft
-    /// was opened, finds no buffer and writes no `Place` over a good
-    /// one.
+    /// End the active binding. Buffer state is retained by draft rd;
+    /// the window remembers its view separately. Session state survives.
+    /// A second leave without an opened Buffer overwrites neither.
     ///
     /// Every door a Buffer is left by is a jump, the cursor's own
     /// place pushed, unless the stay ends by a walk of the jump list
@@ -2702,24 +2730,27 @@ impl Vim {
         self.tree_selected = None;
         let walked =
             self.arrive.as_ref().is_some_and(|g| g.land == Land::Walked);
-        if self.buffer.is_some() && !walked {
-            let pos = self.pos_at(self.cursor);
-            self.jumps.push(Jump { source: self.source, pos });
+        if self.window.buffer.is_some() && !walked {
+            let pos = self.pos_at(self.window.cursor);
+            self.window.jumps.push(Jump { source: self.window.source, pos });
         }
-        if let Some(buffer) = self.buffer.take() {
-            self.left = self.source;
-            self.places.insert(
+        if let Some(buffer) = self.window.buffer.take() {
+            self.window.left = self.window.source;
+            self.window.remembered.insert(
                 buffer,
                 Place {
-                    cursor: self.cursor,
-                    top: self.top,
-                    undone: core::mem::take(&mut self.undone),
-                    last_visual: self.last_visual.take(),
-                    marks: core::mem::take(&mut self.marks.local),
+                    cursor: self.pos_at(self.window.cursor),
+                    top: self.window.top,
+                    options: self.window.view_options.clone(),
                 },
             );
+            self.buffers
+                .insert(buffer, core::mem::take(&mut self.buffer_state));
         }
-        self.jumps.forget_unnamed();
+        self.window.cursor = 0;
+        self.window.top = 0;
+        self.window.want = 0;
+        self.window.jumps.forget_unnamed();
         self.mode = Mode::default();
         self.replacing = replace::Replacing::default();
         self.pending = Pending::default();
@@ -2736,24 +2767,24 @@ impl Vim {
         self.indent = 0;
         self.clipboard = None;
         self.put = None;
-        self.anchor = 0;
-        self.to_end = false;
-        self.block = None;
+        self.window.anchor = 0;
+        self.window.to_end = false;
+        self.window.block = None;
         self.message.clear();
         self.repeat.record.clear();
         self.repeat.first = false;
         self.prompt.at = char::default();
         self.prompt.before = Mode::default();
         self.prompt.text.clear();
-        self.source = None;
+        self.window.source = None;
     }
 
     /// A Buffer over nothing gains `rd` as its source: every jump it
     /// made while it had none is `rd`'s now, so it is still tracked
     /// once this Buffer is left and later found again by name.
     pub fn sourced(&mut self, rd: Rd) {
-        self.jumps.named(rd);
-        self.source = self.source.or(Some(rd));
+        self.window.jumps.named(rd);
+        self.window.source = self.window.source.or(Some(rd));
     }
 
     /// The byte line `n` starts at, counted from 1 and clamped to the
@@ -2768,10 +2799,10 @@ impl Vim {
     fn scrolled(&mut self, height: usize) {
         let height = height.max(1);
         let line = self.position().0;
-        if line < self.top {
-            self.top = line;
-        } else if line >= self.top.saturating_add(height) {
-            self.top = line + 1 - height;
+        if line < self.window.top {
+            self.window.top = line;
+        } else if line >= self.window.top.saturating_add(height) {
+            self.window.top = line + 1 - height;
         }
     }
 
@@ -2826,7 +2857,7 @@ impl Vim {
     /// matches as byte spans, and the status word.
     #[must_use]
     pub fn view(&mut self, rows: usize) -> window::View {
-        self.rows = rows;
+        self.window.rows = rows;
         self.scrolled(rows);
         let height = rows.max(1);
         // A `/` or `?` line opened from visual draws its selection
@@ -2836,26 +2867,29 @@ impl Vim {
             mode => mode,
         };
         let selected = match mode {
-            Mode::Visual(kind) => self.selection_spans(kind, self.top, height),
+            Mode::Visual(kind) => {
+                self.selection_spans(kind, self.window.top, height)
+            }
             _ => Vec::new(),
         };
         let room = SPANS - selected.len().min(SPANS);
-        let marks = self.search_spans(self.top, height, room);
+        let marks = self.search_spans(self.window.top, height, room);
         // A match first, a selection last: the selection is on top
         // where the two overlap, whole even where it begins inside a
         // match.
         let mut spans: Vec<window::Span> =
             marks.into_iter().map(span(MATCH)).collect();
         spans.extend(selected.into_iter().map(span(SELECTION)));
+        let top = self.line_at(self.window.top).unwrap_or(0);
+        let top = if self.window.view_options.wrap {
+            self.row_top.unwrap_or(top)
+        } else {
+            top
+        };
         window::View {
-            over: self.buffer.unwrap_or(NONE),
-            top: if self.view_options.wrap {
-                self.row_top
-                    .unwrap_or_else(|| self.line_at(self.top).unwrap_or(0))
-            } else {
-                self.line_at(self.top).unwrap_or(0)
-            } as u64,
-            cursor: self.cursor as u64,
+            over: self.window.buffer.unwrap_or(NONE),
+            top: top as u64,
+            cursor: self.window.cursor as u64,
             // Insert puts the cursor between chars, as nvim draws it;
             // every other mode is on one.
             shape: if self.mode == Mode::Insert { BAR } else { BLOCK },

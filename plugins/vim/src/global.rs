@@ -52,6 +52,7 @@ impl Vim {
             return false;
         };
         let found: Result<VecDeque<_>, Spent> = self
+            .buffer_state
             .text
             .split('\n')
             .take(self.line_count())
@@ -90,8 +91,8 @@ impl Vim {
     /// The command runs after this borrow ends, through the usual path.
     pub fn next_marked(&mut self) -> Option<Effect> {
         let line = self.global.lines.pop_front()?;
-        self.cursor = self.line_at(line)?;
-        self.want = self.wanted();
+        self.window.cursor = self.line_at(line)?;
+        self.window.want = self.wanted();
         let command = self.global.command.clone();
         Some(self.ex(&command))
     }
@@ -112,8 +113,9 @@ impl Vim {
         self.pending.register = name;
         let effect =
             self.apply(Operator::Delete, (from, to, Extent::Linewise), false);
-        self.cursor = self.first_non_blank(self.line_start(self.cursor));
-        self.want = self.wanted();
+        self.window.cursor =
+            self.first_non_blank(self.line_start(self.window.cursor));
+        self.window.want = self.wanted();
         effect
     }
 
@@ -229,7 +231,7 @@ mod tests {
         assert_ne!(vim.delete((0, 0), "q"), Effect::Nothing);
         assert_eq!(vim.text(), "  b\n  c\n");
         assert_eq!(vim.position(), (0, 2));
-        assert_eq!(vim.want, vim.wanted());
+        assert_eq!(vim.window.want, vim.wanted());
         assert!(!vim.keep_want);
         assert_eq!(vim.registers.get(&'q').unwrap().text, "  a");
         assert_eq!(vim.registers.get(&'q').unwrap().kind, Kind::Line);

@@ -67,8 +67,10 @@ impl Vim {
         }
         let capture = family(kind)?;
         let selection = visual.then(|| {
-            let (lo, hi) =
-                (self.anchor.min(self.cursor), self.anchor.max(self.cursor));
+            let (lo, hi) = (
+                self.window.anchor.min(self.window.cursor),
+                self.window.anchor.max(self.window.cursor),
+            );
             (lo, self.forward_char(hi))
         });
         let strict = selection
@@ -81,11 +83,12 @@ impl Vim {
                 .map_or(1, |(_, count)| count.max(1))
                 .saturating_mul(n)
         };
-        let (from, to) = strict
-            .unwrap_or_else(|| (self.cursor, self.forward_char(self.cursor)));
+        let (from, to) = strict.unwrap_or_else(|| {
+            (self.window.cursor, self.forward_char(self.window.cursor))
+        });
         let want = TreeWant {
             epoch: self.continuing(),
-            at: self.cursor,
+            at: self.window.cursor,
             selection,
             grow: strict.is_some(),
             capture,
@@ -127,13 +130,14 @@ impl Vim {
         }
         let selection = waiting.visual.then(|| {
             (
-                self.anchor.min(self.cursor),
-                self.forward_char(self.anchor.max(self.cursor)),
+                self.window.anchor.min(self.window.cursor),
+                self.forward_char(self.window.anchor.max(self.window.cursor)),
             )
         });
-        let current = self.cursor == waiting.want.at
+        let current = self.window.cursor == waiting.want.at
             && selection == waiting.want.selection;
-        let valid_object = |object: &TreeObject| object.valid(&self.text);
+        let valid_object =
+            |object: &TreeObject| object.valid(&self.buffer_state.text);
         let valid = current
             && objects.is_none_or(|objects| objects.iter().all(valid_object));
         if !valid {
@@ -172,8 +176,8 @@ impl Vim {
         self.repeat.replaying = was;
         if waiting.visual && effect == Effect::Moved {
             self.tree_selected = Some((
-                self.anchor.min(self.cursor),
-                self.forward_char(self.anchor.max(self.cursor)),
+                self.window.anchor.min(self.window.cursor),
+                self.forward_char(self.window.anchor.max(self.window.cursor)),
             ));
         }
         if span.is_none() && !matches!(waiting.kind, '<') {
@@ -192,7 +196,7 @@ impl Vim {
             return inner_span(objects, request);
         }
         let matches = |object: &&TreeObject| {
-            object.matches(request.capture, ".outer", &self.text)
+            object.matches(request.capture, ".outer", &self.buffer_state.text)
                 && object.contains(request.from, request.to)
                 && (waiting.inner
                     || !request.grow
