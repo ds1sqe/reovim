@@ -4,10 +4,10 @@ Build a reliable, extensible editing system. Preserve data, make failure and
 recovery explicit, then measure performance. Text and Markdown are domains;
 the Kernel supports other state models through the same editing mechanisms.
 
-The first product is Markdown source editing with a derived preview, a
-TypeScript GUI and a TUI supporting Kitty graphics. Both Clients share one
-editing authority and keep independent views. SSR is the GUI's initial
-presentation direction; its framework and deployment remain open.
+The first product is the TUI Markdown source editor: coloured headings,
+bold text, concealed markers off the cursor's line, and fenced Rust syntax
+colours over a tinted background. `<Leader>y` copies a file-and-line
+reference that `reovim README.md:12` opens at the shared line.
 
 ## Design
 
