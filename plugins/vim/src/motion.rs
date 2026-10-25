@@ -199,10 +199,16 @@ impl Vim {
     /// there, so a selection reaching past a shorter line takes its
     /// newline too.
     pub(crate) fn vertical(&mut self, down: bool) -> Effect {
-        let line = self.position().0;
-        let target = if down { line + 1 } else { line.wrapping_sub(1) };
+        let start = if down {
+            let end = self.line_end(self.cursor);
+            (end < self.bound()).then_some(end + 1)
+        } else {
+            self.line_start(self.cursor)
+                .checked_sub(1)
+                .map(|at| self.line_start(at))
+        };
         self.keep_want = true;
-        let Some(start) = self.line_at(target) else { return Effect::Nothing };
+        let Some(start) = start else { return Effect::Nothing };
         let to = self.at_screen_column(start, self.want);
         match self.mode {
             Mode::Insert | Mode::Replace | Mode::Visual(_) => self.go(to),

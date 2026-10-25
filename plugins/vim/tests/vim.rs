@@ -1481,3 +1481,46 @@ fn retiring_a_source_removes_dead_alternate_navigation() {
     );
     assert_eq!(vim.alternate(), None);
 }
+
+#[test]
+fn adjacent_line_motion_preserves_bounds_counts_and_source_units() {
+    for (text, keys, position) in [
+        ("", "100j100k", (0, 0)),
+        ("a\n", "100j100k", (0, 0)),
+        ("a\nb", "100j", (1, 0)),
+        ("a\n\nβγ\nz\n", "3j", (3, 0)),
+        ("a\n\nβγ\nz\n", "3j100k", (0, 0)),
+        ("ab\n\nαβ\n\nq\n", "l2j", (2, 1)),
+        ("a\r\n\r\nβz\r\n", "l2j", (2, 1)),
+        ("가나\n\nab\n", "l2j", (2, 1)),
+    ] {
+        let mut vim = on(text);
+        typed(&mut vim, keys);
+        assert_eq!(vim.position(), position, "{text:?} {keys}");
+        assert_eq!(vim.text(), text);
+    }
+}
+
+#[test]
+fn adjacent_line_motion_keeps_mode_column_and_movement_effects() {
+    let mut vim = on("a\n\nβ\n");
+    assert_eq!(typed(&mut vim, "k"), Effect::Nothing);
+    assert_eq!(typed(&mut vim, "2j"), Effect::Moved);
+    assert_eq!(vim.position(), (2, 0));
+    assert_eq!(typed(&mut vim, "j"), Effect::Nothing);
+    assert_eq!(typed(&mut vim, "2k"), Effect::Moved);
+    assert_eq!(typed(&mut vim, "k"), Effect::Nothing);
+    for mode in ["i", "R"] {
+        let mut vim = on("abc\nx\n");
+        typed(&mut vim, &format!("ll{mode}<Down>"));
+        assert_eq!(vim.position(), (1, 1));
+        typed(&mut vim, "<Up>");
+        assert_eq!(vim.position(), (0, 2));
+        assert!(matches!(vim.mode(), Mode::Insert | Mode::Replace));
+        assert_eq!(vim.text(), "abc\nx\n");
+    }
+    let mut vim = on("abc\nx\nlong\n");
+    typed(&mut vim, "llv2j");
+    assert_eq!(vim.position(), (2, 2));
+    assert_eq!(vim.mode(), Mode::Visual(Visual::Char));
+}
