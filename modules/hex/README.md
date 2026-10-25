@@ -3,11 +3,12 @@
 The Experimental declarations live in [api/src/lib.rs](api/src/lib.rs).
 A hex view is a text-compatible derived Buffer over a byte Buffer. It uses
 [source_view.open](../text/api/source-view.md) at `/module/hex/open`;
-that owner defines leases, invalidation, mounting and closing. No runtime
-provider is implemented by this contract crate.
+that owner defines leases, invalidation, mounting and closing. The portable
+Module implements the projection over the current eager Buffer storage.
 
 The root has READ and WRITE rights for its declared calls. It supplies
-ordinary READ text, `hex/1`, `text/1`, History and publish.
+ordinary READ text, `hex/1`, `text/1`, [readback](../text/api/readback.md),
+History and publish.
 History and publish forward to the source; the view owns no undo states.
 All revisions below are source History heads. Undo/redo on either context
 therefore changes the same bytes, and saving writes source bytes.
@@ -76,3 +77,19 @@ translated edits exceeding the source transaction budget are `NoSpace`.
 Clients retain explicit spans rather than infer changes from the displayed
 diff, admit a versioned view directly and refresh canonical lanes after an
 accepted edit. Vim contains no hex edit opcodes or formatter.
+
+## Canonical cache and corrections
+
+A view retains at most 8 MiB of canonical text, only the contiguous prefix
+actually requested. Reads beyond that bound render just their requested
+range without caching it. Each read is fenced by the source revision and
+size. Accepted cell edits refresh only touched cached cells; external
+Modify or Overflow clears the prefix. Retirement frees it.
+
+`readback.changed` returns the last accepted text call's complete canonical
+rows, keyed by its before/after source History heads. Source movement or
+an unknown baseline is `Stale`. Clients validate the bounded corrections
+and update their draft and Vim text by spans; there is no whole-view
+readback after an accepted edit. Opening and history traversal still use
+the Client's existing whole-draft representation; source residency and
+viewport admission need their own implementation and measurements.

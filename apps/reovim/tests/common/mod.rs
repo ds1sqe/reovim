@@ -91,15 +91,14 @@ impl Server {
         std::fs::read(self.dir.join(name)).unwrap()
     }
 
-    /// The `--log` file once it holds `wanted` lines, within two
-    /// seconds.
-    pub fn logged(&self, wanted: usize) -> String {
+    /// The `--log` file once its semantic condition holds, within two seconds.
+    pub fn logged(&self, ready: impl Fn(&str) -> bool) -> String {
         let start = Instant::now();
         let read = || {
             std::fs::read_to_string(self.dir.join("log")).unwrap_or_default()
         };
         let mut text = read();
-        while text.lines().count() < wanted {
+        while !ready(&text) {
             assert!(start.elapsed() < Duration::from_secs(2), "{text}");
             std::thread::sleep(Duration::from_millis(10));
             text = read();

@@ -1,0 +1,21 @@
+[package]
+name = "reovim-module-hex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+reovim-kernel-interface = { path = "../../kernel/interface" }
+reovim-sdk = { path = "../../sdk/rust" }
+reovim-hex-api = { path = "api" }
+reovim-text-api = { path = "../text/api" }
+
+[dev-dependencies]
+reovim-rig = { path = "../../clients/rig" }
+
+[lints]
+workspace = true

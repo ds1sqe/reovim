@@ -1,0 +1,23 @@
+##! Optional bounded canonical corrections after an accepted edit.
+##! Token and overwrite rules: `modules/text/api/readback.md`.
+##! readback api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<text.readback>
+## The Changed type.
+pub type Changed {
+    ## The revision field.
+    pub revision: U64,
+    ## The length field.
+    pub length: U64,
+    ## The edits field.
+    pub edits: Vec<Patch>,
+}
+## The Patch type.
+pub type Patch {
+    ## The at field.
+    pub at: U64,
+    ## The text field.
+    pub text: String,
+}
+## Needs READ.
+pub changed: (h: Rd<text.readback>) -> (expected: U64) -> Changed

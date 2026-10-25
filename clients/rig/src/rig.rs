@@ -136,6 +136,23 @@ impl Rig {
         self.kernel.load(name, booted.module, booted.drivers).map(|_| ())
     }
 
+    /// Unload a server fixture to exercise Resource disappearance.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("unload-fixture");
+    /// rig.load("search", reovim_module_search::boot("")).unwrap();
+    /// rig.unload("search").unwrap();
+    /// ```
+    ///
+    /// # Errors
+    /// The Kernel's module removal error.
+    pub fn unload(
+        &self,
+        name: &str,
+    ) -> Result<(), reovim_kernel_interface::Error> {
+        self.kernel.unload(name)
+    }
+
     /// What the clipboard holds.
     #[must_use]
     pub fn clipboard(&self) -> Vec<u8> {

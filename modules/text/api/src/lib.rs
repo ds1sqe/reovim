@@ -85,3 +85,13 @@ declare! {
         0 open(source: Rd) -> Rd: WRITE;
     }
 }
+
+declare! {
+    /// Optional bounded canonical corrections after an accepted edit.
+    /// Token and overwrite rules: `modules/text/api/readback.md`.
+    api readback ver 1 {
+        0 changed(expected: u64) -> Changed: READ;
+    }
+    record Changed { revision: u64, length: u64, edits: [Patch; 256] }
+    record Patch { at: u64, text: utf8(65536) }
+}

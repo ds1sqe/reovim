@@ -146,6 +146,7 @@ dependencies = [
  "reovim-kernel-runtime",
  "reovim-module-coreutils",
  "reovim-module-fs",
+ "reovim-module-hex",
  "reovim-module-search",
  "reovim-module-sysutils",
  "reovim-module-text",
@@ -310,6 +311,17 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-kernel-runtime",
  "reovim-sdk",
+]
+
+[[package]]
+name = "reovim-module-hex"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-hex-api",
+ "reovim-kernel-interface",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-text-api",
 ]
 
 [[package]]

@@ -5,11 +5,24 @@ mod common;
 
 use common::Server;
 
+fn message(line: &str) -> &str {
+    line.split_once(" kernel 6 ").unwrap().1
+}
+
 #[test]
 fn the_log_file_holds_every_entry() {
     let server = Server::with("file", &[], true);
-    // The five loads and the sink's own connect line, before any link.
-    let first = server.logged(6);
+    // Startup finishes with the sink's own connection.
+    let first =
+        server.logged(|text| text.contains(" kernel 6 connect session="));
+    let loaded: Vec<_> = first
+        .lines()
+        .filter_map(|line| {
+            line.split_once(" kernel 6 load module=").map(|(_, name)| name)
+        })
+        .collect();
+    let expected: Vec<_> = include_str!("../modules").lines().collect();
+    assert_eq!(loaded, expected);
     assert!(first.starts_with("1 "), "{first}");
     // Each at its level: the Kernel's own are `info`, which is 6.
     assert!(first.contains(" kernel 6 load module=fs\n"), "{first}");
@@ -20,19 +33,30 @@ fn the_log_file_holds_every_entry() {
     // The cli's link, from its connect to the disconnect its end
     // writes; the `call` pair the op made is measurement, kept at
     // `debug`, so it is not here.
-    let text = server.logged(8);
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 8, "{text}");
-    let link = lines[6].split_once(" kernel 6 connect ").unwrap().1;
-    assert!(lines[7].ends_with(&format!("disconnect {link}")), "{text}");
+    let text =
+        server.logged(|text| text.contains(" kernel 6 disconnect session="));
+    assert!(text.starts_with(&first), "{text}");
+    let ended = text
+        .lines()
+        .find(|line| line.contains(" kernel 6 disconnect "))
+        .unwrap();
+    let link = ended.split_once(" kernel 6 disconnect ").unwrap().1;
+    let events: Vec<_> = text[first.len()..].lines().map(message).collect();
+    assert_eq!(
+        events,
+        [format!("connect {link}"), format!("disconnect {link}")]
+    );
     assert!(!text.contains("call rd="), "{text}");
 
-    // `cli log` shows the same entries, and its own connect after them.
+    // `cli log` includes the saved entries and its own new connection.
     let shown = server.out(&["log"]);
     assert!(shown.starts_with(&text), "{shown}");
-    assert_eq!(shown.lines().count(), 9, "{shown}");
-    let from = server.out(&["log", "8"]);
-    assert!(from.starts_with(lines[7]), "{from}");
+    let extra: Vec<_> = shown[text.len()..].lines().map(message).collect();
+    let [entry] = extra.as_slice() else { panic!("{shown}") };
+    assert!(entry.starts_with("connect session="), "{shown}");
+    let sequence = ended.split_whitespace().next().unwrap();
+    let from = server.out(&["log", sequence]);
+    assert!(from.starts_with(ended), "{from}");
 
     // The same run as `dmesg` reads it: what a link did, and nothing
     // of what it asked for.

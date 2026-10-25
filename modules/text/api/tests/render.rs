@@ -62,3 +62,11 @@ fn full_raw_read_has_only_one_length_prefix() {
     let oversized = encode(&vec![255_u8; 65_537]);
     assert!(dynamic::decode(&output, &oversized).is_err());
 }
+
+#[test]
+fn canonical_readback_rendering_matches() {
+    assert_eq!(
+        include_str!("../text.readback.fipe"),
+        reovim_text_api::readback::text("text")
+    );
+}
