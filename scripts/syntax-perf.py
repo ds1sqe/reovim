@@ -261,7 +261,8 @@ class Editor:
         observed = not self.baseline and self.active["syntax.query"]
         attempt["settlement_observed"] = observed
         arrivals = attempt.setdefault("frame_arrivals_ns", [
-            *attempt.get("preceding_identical_frames_ns", []),
+            *sorted([*attempt.get("preceding_identical_frames_ns", []),
+                     *attempt.get("preceding_background_frames_ns", [])]),
             self.received - started])
         durations = attempt.setdefault("frames_ns", [
             value - (arrivals[i - 1] if i else 0)
@@ -373,17 +374,23 @@ class Editor:
         self.received = self.frame_arrivals.popleft()
         return frame + END
 
-    def changed_frame(self, started, attempt):
+    def changed_frame(self, started, attempt, expected=None):
         duplicates = attempt.setdefault("preceding_identical_frames_ns", [])
+        background = attempt.setdefault("preceding_background_frames_ns", [])
         deadline = time.monotonic() + 5
         while True:
             frame = self.frame()
             signature = self.semantic(frame)
-            if signature != self.signature:
-                self.signature = signature
+            identical = signature == self.signature
+            self.signature = signature
+            current = (expected is None or source_text(
+                frame, self.numbered).startswith(expected))
+            if not identical and current:
                 return frame
-            duplicates.append(self.received - started)
-            if len(duplicates) > 128 or time.monotonic() > deadline:
+            prior = duplicates if identical else background
+            prior.append(self.received - started)
+            expired = time.monotonic() > deadline
+            if len(duplicates) + len(background) > 128 or expired:
                 raise RuntimeError("no changed frame for input")
 
     def command(self, *args):
@@ -480,7 +487,8 @@ class Editor:
             started = time.perf_counter_ns()
             if os.write(self.fd, key) != len(key):
                 raise RuntimeError("partial input write")
-            frame = self.changed_frame(started, attempt)
+            oracle = expected if self.filename == "fixture.fipe" else None
+            frame = self.changed_frame(started, attempt, oracle)
             attempt["endpoint_ns"] = self.received - started
             if self.filename == "fixture.fipe":
                 attempt["workers_after"] = workers(self.pid)
@@ -1039,6 +1047,18 @@ def main():
         first = decoder.semantic(b"\x1b[Hfn\x1b[1;2H\x1b[6 q" + END)
         assert first == decoder.semantic(b"\x1b[Hfn\x1b[1;2H" + END)
         assert first != decoder.semantic(b"\x1b[Hfn\x1b[1;3H" + END)
+        endpoint = Editor.__new__(Editor)
+        endpoint.pending, endpoint.frame_arrivals = b"", deque()
+        endpoint.shape, endpoint.numbered = None, False
+        endpoint.signature = endpoint.semantic(b"\x1b[Hold\x1b[1;1H" + END)
+        background = b"\x1b[Hold\x1b[1;2H" + END
+        typed_frame = b"\x1b[Hnew\x1b[1;4H" + END
+        endpoint.queue_output(background, 100)
+        endpoint.queue_output(typed_frame, 200)
+        attempt = {}
+        assert endpoint.changed_frame(0, attempt, b"new") == typed_frame
+        assert endpoint.received == 200
+        assert attempt["preceding_background_frames_ns"] == [100]
         history = {"present.recent.3.frame_ns": 7,
                    "present.recent.3.handoff_ns": 11}
         assert continuation_service(history, 3) == 18
@@ -1119,6 +1139,14 @@ def main():
             assert batched["frame_arrivals_ns"] == [100, 200, 200]
             assert batched["frame_services_ns"] == [18, 30, 42]
             assert batched["continuation_service_ns"] == [30, 42]
+            observer.frame_sequence = 0
+            observer.received = 300
+            preceding = {"operation": "insert",
+                         "preceding_background_frames_ns": [100],
+                         "preceding_identical_frames_ns": [200]}
+            observer.settled_frames(b"", preceding, 0)
+            assert preceding["frame_arrivals_ns"] == [100, 200, 300]
+            assert preceding["frame_services_ns"] == [18, 30, 42]
             snapshot["present.frame.attempts"] = 2
             observer.counters = lambda: snapshot
             observer.frame = next_frame
