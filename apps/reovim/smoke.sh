@@ -271,7 +271,7 @@ shown shell '^/ >'
 keys shell c d " " / m o d u l e Enter
 shown shell '^/module >'
 keys shell l s Enter
-shown shell 'coreutils  fs  hex  search  sysutils  text'
+shown shell 'coreutils  elf  fs  hex  search  sysutils  text'
 # `|` puts one run's output into the next run's input; every stage but
 # the last writes for no screen, so `grep` matches a name and no escape.
 keys shell l s " " "|" " " g r e p " " '"' t e x t '"' Enter
@@ -1504,8 +1504,9 @@ ended words
 # Vim's `:` line: evaluation Show renders plain data for no screen
 # at all, so neither the buffer's color nor anyone's width reaches the
 # target, where 01.8 left the escapes in.
+module_names=$'coreutils\nelf\nfs\nhex\nsearch\nsysutils\ntext'
 for host in "$DIR/f" "$DIR/shell/f" "$DIR/words/f"; do
-    [[ "$(cat "$host")" == $'coreutils\nfs\nhex\nsearch\nsysutils\ntext' ]] \
+    [[ "$(cat "$host")" == "$module_names" ]] \
         || fail "$host holds $(tr '\n' ' ' < "$host")"
 done
 

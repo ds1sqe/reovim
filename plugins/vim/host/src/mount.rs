@@ -2,6 +2,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use reovim_client_api::{NONE, buffers, draft};
 use reovim_kernel_interface::{Calls, DriverId, Error, Flags, Rd, Rights};
@@ -16,12 +17,17 @@ pub const LEASE: u64 = 1;
 pub struct Mounted {
     original: Rd,
     source: Rd,
-    draft: Rd,
     view: Rd,
+    drafts: Vec<(Rd, Rd)>,
+    transferring: bool,
 }
 
-fn editable(ctx: &dyn Calls, view: Rd) -> Result<(), Error> {
-    let apis = ops::info(ctx, view)?.apis;
+fn presentable(ctx: &dyn Calls, view: Rd) -> Result<(), Error> {
+    let info = ops::info(ctx, view)?;
+    if info.flags.contains(Flags::READ) && !info.flags.contains(Flags::WRITE) {
+        return Ok(());
+    }
+    let apis = info.apis;
     [text::hash(), history::hash(), publish::hash()]
         .iter()
         .all(|api| apis.contains(api))
@@ -38,10 +44,12 @@ fn refreshed(ctx: &dyn Calls, original: Rd) -> Result<(), Error> {
 }
 
 fn forgotten(vim: &mut reovim_plugin_vim::Vim, mounted: &Mounted) {
-    if vim.buffer() == Some(mounted.draft) {
+    if mounted.drafts.iter().any(|(draft, _)| Some(*draft) == vim.buffer()) {
         vim.leave();
     }
-    vim.retired(mounted.draft, mounted.view);
+    for (draft, view) in &mounted.drafts {
+        vim.retired(*draft, *view);
+    }
 }
 
 impl Editor {
@@ -75,10 +83,17 @@ impl Editor {
         let view = result?;
         // The Client draft's source handle bridges the upcoming Plugin swap.
         let lease = ctx.open(view, Rights::READ)?;
-        let draft = editable(ctx, view).and_then(|()| drafted(ctx, Some(view)));
+        let draft =
+            presentable(ctx, view).and_then(|()| drafted(ctx, Some(view)));
         let _ = ops::close(ctx, lease);
         let draft = draft?;
-        self.mounted.replace(Some(Mounted { original, source, draft, view }));
+        self.mounted.replace(Some(Mounted {
+            original,
+            source,
+            view,
+            drafts: alloc::vec![(draft, view)],
+            transferring: false,
+        }));
         let shown =
             self.shown(ctx, view, "vim", true, "", "").inspect_err(|_| {
                 let _ = self.mount_closed(ctx);
@@ -111,11 +126,12 @@ impl Editor {
         home: Rd,
         buffer: Rd,
     ) -> Result<(), Error> {
-        let active =
-            self.mounted.borrow().as_ref().is_some_and(|m| m.draft == buffer);
-        if !active {
+        let pointer = ops::lookup(ctx, buffer, "over")?;
+        let over: Rd = decode(&ops::bytes(ctx, pointer)?)?;
+        if !self.mount_contains(ctx, over)? {
             return Ok(());
         }
+        self.mount_draft(buffer, over);
         let rd = ctx.register(DriverId(0), home, Some("mounted"))?;
         ctx.report(rd, Flags::READ, &[])?;
         self.mount_retaining.set(Some(rd));
@@ -124,11 +140,47 @@ impl Editor {
         held.map(|_| ())
     }
 
+    pub(super) fn mount_contains(
+        &self,
+        ctx: &dyn Calls,
+        target: Rd,
+    ) -> Result<bool, Error> {
+        let Some(root) = self.mounted.borrow().as_ref().map(|m| m.view) else {
+            return Ok(false);
+        };
+        contains(ctx, root, target)
+    }
+
+    pub(super) fn mount_transfer(&self) {
+        let Some(mounted) = &mut *self.mounted.borrow_mut() else { return };
+        mounted.transferring = mounted
+            .drafts
+            .iter()
+            .any(|(draft, _)| Some(*draft) == self.vim.borrow().buffer());
+    }
+
+    fn mount_transferred(&self) -> bool {
+        let mut state = self.mounted.borrow_mut();
+        let Some(mounted) = state.as_mut() else { return false };
+        core::mem::take(&mut mounted.transferring)
+    }
+
+    fn mount_draft(&self, buffer: Rd, over: Rd) {
+        let Some(mounted) = &mut *self.mounted.borrow_mut() else { return };
+        mounted.transferring = false;
+        if !mounted.drafts.iter().any(|(draft, _)| *draft == buffer) {
+            mounted.drafts.push((buffer, over));
+        }
+    }
+
     pub(super) fn mount_cookie(&self, rd: Rd) -> Option<u64> {
         (self.mount_retaining.get() == Some(rd)).then_some(LEASE)
     }
 
     pub(super) fn mount_closed(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        if self.mount_transferred() {
+            return Ok(());
+        }
         let Some(mounted) = self.mounted.borrow_mut().take() else {
             return Ok(());
         };
@@ -140,9 +192,26 @@ impl Editor {
         let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
         let h = ctx.open(list, Rights::WRITE)?;
         let mut calls = ctx;
-        let result = buffers::Call(&mut calls, h).close(mounted.draft);
+        let mut result = Ok(());
+        for (draft, _) in mounted.drafts.iter().rev() {
+            let closed = buffers::Call(&mut calls, h).close(*draft);
+            result = result.and(closed);
+        }
         let _ = ops::close(ctx, h);
         forgotten(&mut self.vim.borrow_mut(), &mounted);
         restored.and(result)
     }
+}
+
+fn contains(ctx: &dyn Calls, root: Rd, mut target: Rd) -> Result<bool, Error> {
+    for _ in 0..64 {
+        if target == root {
+            return Ok(true);
+        }
+        if target == ROOT || target == NONE {
+            return Ok(false);
+        }
+        target = ops::parent(ctx, target)?;
+    }
+    Err(Error::NoSpace)
 }

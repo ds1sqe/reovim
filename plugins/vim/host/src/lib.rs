@@ -2533,6 +2533,8 @@ impl Editor {
         if Some(target) == self.vim.borrow().source() && plugin.is_empty() {
             return Ok(false);
         }
+        let mounted = self.mount_contains(ctx, target)?;
+        let plugin = if mounted && plugin.is_empty() { "vim" } else { plugin };
         let file = target == NONE
             || !ops::info(ctx, target)?.flags.contains(Flags::CONTAINER);
         let unnamed = self.vim.borrow().source().is_none();
@@ -2555,7 +2557,10 @@ impl Editor {
             },
         )?;
         stay.asked.set(true);
-        if file && matches!(plugin, "" | "vim") {
+        if mounted && plugin == "vim" {
+            self.mount_transfer();
+        }
+        if (file || mounted) && matches!(plugin, "" | "vim") {
             stay.leaving.set(true);
         }
         Ok(true)

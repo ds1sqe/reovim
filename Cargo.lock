@@ -145,6 +145,7 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-kernel-runtime",
  "reovim-module-coreutils",
+ "reovim-module-elf",
  "reovim-module-fs",
  "reovim-module-hex",
  "reovim-module-search",
@@ -300,6 +301,17 @@ dependencies = [
  "reovim-pattern",
  "reovim-rig",
  "reovim-sdk",
+]
+
+[[package]]
+name = "reovim-module-elf"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-elf-api",
+ "reovim-kernel-interface",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-text-api",
 ]
 
 [[package]]
@@ -578,6 +590,7 @@ dependencies = [
  "reovim-kernel-abi",
  "reovim-kernel-interface",
  "reovim-module-coreutils",
+ "reovim-module-elf",
  "reovim-module-hex",
  "reovim-module-search",
  "reovim-plugin-diagnostics",

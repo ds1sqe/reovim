@@ -46,6 +46,7 @@ reovim-kernel-interface = { path = "../../kernel/interface" }
 reovim-kernel-runtime = { path = "../../kernel/runtime" }
 reovim-module-coreutils = { path = "../../modules/coreutils" }
 reovim-module-hex = { path = "../../modules/hex" }
+reovim-module-elf = { path = "../../modules/elf" }
 reovim-module-text = { path = "../../modules/text" }
 reovim-module-fs = { path = "../../modules/fs" }
 reovim-module-search = { path = "../../modules/search" }

@@ -22,6 +22,7 @@ reovim-text-api = { path = "../../../modules/text/api" }
 reovim-syntax-api = { path = "../../../modules/syntax/api" }
 
 [dev-dependencies]
+reovim-module-elf = { path = "../../../modules/elf" }
 reovim-module-hex = { path = "../../../modules/hex" }
 reovim-plugin-markdown = { path = "../../markdown" }
 reovim-plugin-diagnostics = { path = "../../diagnostics" }

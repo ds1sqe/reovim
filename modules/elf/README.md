@@ -3,7 +3,8 @@
 The Experimental declarations live in [api/src/lib.rs](api/src/lib.rs).
 The view uses [source_view.open](../text/api/source-view.md) at
 `/module/elf/open` over a byte Buffer. That owner defines lease, mounting,
-closing and invalidation. This crate implements no parser or provider.
+closing and invalidation. This crate implements a portable checked parser
+and provider without a parser-library dependency.
 
 The root `/module/elf/<view>` has READ and CONTAINER rights and the READ
 `elf/1` API. Its READ children are `source`, `header`, `sections`, `symbols`.

@@ -32,8 +32,11 @@ selects providers through the existing declared-call boundary.
 
 The factory and lease follow the existing syntax view lifecycle; this
 contract does not change syntax's separate `view/1` query API. The hex
-provider and Vim commands implement editable Buffer factories. Read-only
-Container providers need their own context lease and presentation path.
+provider supplies an editable Buffer. Read-only providers use immutable
+Client presentations without History. Their root presentation owns the
+root READ lease across child navigation; leaving the subtree or umount
+retires all its presentations. Vim shows these Resources read-only and
+refuses mutations with E21.
 A Client admits an already versioned Buffer directly, preserves original
 edit spans and uses source History. Normalizing views additionally supply
 [bounded readback](readback.md); the Client and Vim apply those corrections

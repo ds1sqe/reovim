@@ -479,11 +479,14 @@ impl Tui {
     fn settled(&mut self) -> Result<(), Error> {
         let bytes = ops::read(&self.ctx(), self.cells.ask, 0, CHUNK)?;
         let ask: open::Ask = decode(&bytes)?;
-        if ask != self.ask {
-            self.ask = ask;
+        let changed = ask != self.ask;
+        self.ask = ask;
+        // Retired child sources cannot supply the replacement's name.
+        self.lay()?;
+        if changed {
             self.name = self.named()?;
         }
-        self.lay()
+        Ok(())
     }
 
     /// The tui's own copy of the laid text, read again when the events
@@ -785,7 +788,12 @@ impl Tui {
             .as_ref()
             .map_or((0, 0), |laid| (laid.head, laid.published));
         let mark = if head == published { "" } else { "[+]" };
-        format!("{}  {line}:{}  r{head}{mark}   {word}", self.name, column + 1)
+        let revision = if self.laid.as_ref().is_some_and(|laid| !laid.history) {
+            String::from("[readonly]")
+        } else {
+            format!("r{head}{mark}")
+        };
+        format!("{}  {line}:{}  {revision}   {word}", self.name, column + 1)
     }
 }
 
