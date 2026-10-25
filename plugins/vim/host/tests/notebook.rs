@@ -252,3 +252,21 @@ fn user_init_can_override_the_default_modified_enter_binding() {
         cell::resolve(&ctx, ROOT, "/self/vim/options/ignorecase").unwrap();
     assert_eq!(ops::bytes(&ctx, option).unwrap(), b"1\n");
 }
+
+#[test]
+fn a_nested_runtime_fault_does_not_retire_the_buffer_session() {
+    let rig = Rig::new("notebook-nested-fault");
+    rig.file(
+        "note.fipe",
+        b"kept = 40\n# %%\ncat /module/fs/root/missing\n# %%\nkept + 2\n",
+    );
+    let (_, mut tui) = editor(&rig);
+    frame(&mut tui);
+    typed(&mut tui, ":FipeRun<CR>:3<CR>:FipeRun<CR>");
+    let failed = frame(&mut tui);
+    assert!(failed.status.contains("host:"), "{failed:?}");
+    assert!(!failed.status.contains("Stale"), "{failed:?}");
+    typed(&mut tui, ":5<CR>:FipeRun<CR>");
+    let kept = frame(&mut tui);
+    assert!(kept.lines.iter().any(|line| line == "42"), "{kept:?}");
+}

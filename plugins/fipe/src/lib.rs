@@ -306,6 +306,8 @@ impl Loaded {
         Ok(bytes.len())
     }
 
+    /// Retire only a Gone or a different identity; transient lookup failures
+    /// cannot prove that a Session's Buffer has disappeared.
     fn reap(&self, ctx: &dyn Calls) {
         let stale: Vec<_> = self
             .executors
@@ -313,7 +315,11 @@ impl Loaded {
             .keys()
             .filter(|surface| {
                 surface.rd != ROOT
-                    && cell::resolve(ctx, ROOT, &surface.path) != Ok(surface.rd)
+                    && match cell::resolve(ctx, ROOT, &surface.path) {
+                        Ok(rd) => rd != surface.rd,
+                        Err(Error::Gone) => true,
+                        _ => false,
+                    }
             })
             .cloned()
             .collect();
