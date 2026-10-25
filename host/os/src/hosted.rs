@@ -14,13 +14,18 @@ use std::process::{Command, Stdio};
 #[cfg(test)]
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Once, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 
 use crate::term::{Event, Key};
 use crate::{Entry, Error, Kind, Stat};
+
+#[path = "hosted/input.rs"]
+mod input;
 
 #[cfg(target_os = "linux")]
 pub fn thread_cpu() -> Result<u64, Error> {
@@ -630,17 +635,18 @@ pub fn enter() -> Result<(), Error> {
         }));
         sig::install();
     });
-    if ACTIVE.load(Ordering::Relaxed) {
+    if ACTIVE.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
-    terminal::enable_raw_mode()?;
-    ACTIVE.store(true, Ordering::Relaxed);
-    // Kitty disambiguates keys only where supported. Legacy ESC x and
-    // Alt-x have identical bytes; requesting Kitty alone proves no support.
-    // Even modifyOtherKeys mode 2 with CSI-u encodes Alt distinctly but
-    // leaves raw ESC x folded into Alt by crossterm, losing byte provenance.
-    // Separating those encodings needs byte-level reading before crossterm.
-    if let Err(error) = screen(b"\x1b[?1049h\x1b[>1u") {
+    if let Err(error) = terminal::enable_raw_mode() {
+        ACTIVE.store(false, Ordering::Release);
+        return Err(error.into());
+    }
+    if let Err(error) = input::start() {
+        let _ = leave();
+        return Err(error);
+    }
+    if let Err(error) = screen(b"\x1b[?1049h\x1b[>1u\x1b[?u") {
         let _ = leave();
         return Err(error.into());
     }
@@ -653,8 +659,10 @@ pub fn leave() -> Result<(), Error> {
     if !ACTIVE.swap(false, Ordering::Relaxed) {
         return Ok(());
     }
+    let stopped = input::stop();
     let screen = screen(b"\x1b[<u\x1b[?25h\x1b[0 q\x1b[?1049l");
     let mode = terminal::disable_raw_mode();
+    stopped?;
     screen?;
     mode?;
     Ok(())
@@ -745,12 +753,13 @@ mod tty {
 
     use super::WakeReceiver;
 
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum Ready {
         Idle,
         Input,
         Gone,
         Wake,
+        Failed,
     }
 
     const POLLIN: c_short = 0x001;
@@ -769,12 +778,6 @@ mod tty {
         fn poll(fds: *mut Pollfd, count: c_ulong, ms: c_int) -> c_int;
     }
 
-    /// Up to `ms` for stdin to have something; true when what it has
-    /// is a hangup.
-    pub fn hungup(ms: u64) -> bool {
-        ready(0, ms, None) == Ready::Gone
-    }
-
     pub(super) fn ready(
         input: c_int,
         ms: u64,
@@ -788,7 +791,10 @@ mod tty {
         let ms = c_int::try_from(ms).unwrap_or(c_int::MAX);
         // SAFETY: both entries are initialized; poll writes only revents.
         let count = unsafe { poll(fds.as_mut_ptr(), 2, ms) };
-        if count <= 0 {
+        if count < 0 {
+            return poll_failure();
+        }
+        if count == 0 {
             return Ready::Idle;
         }
         if fds[0].revents & GONE != 0 {
@@ -802,14 +808,19 @@ mod tty {
         }
         Ready::Idle
     }
+
+    fn poll_failure() -> Ready {
+        if std::io::Error::last_os_error().kind()
+            == std::io::ErrorKind::Interrupted
+        {
+            Ready::Idle
+        } else {
+            Ready::Failed
+        }
+    }
 }
 
-/// One event within `ms`; a key is decoded, a resize is handed on as
-/// it is, anything else is `None`, and nothing is waited for after a
-/// signal. The wait is on stdin here: crossterm's own spins forever on
-/// a terminal that has gone away, so a hangup already in effect is
-/// caught first, with no wait, before crossterm ever sees the fd. A
-/// hangup stops the editor the way SIGHUP does.
+/// One event from the bounded hosted reader; app work cannot delay decoding.
 pub fn poll(ms: u64) -> Result<Option<Event>, Error> {
     poll_with(ms, None)
 }
@@ -834,28 +845,7 @@ fn poll_with(
         enter()?;
         return Ok(Some(Event::Resize));
     }
-    if tty::hungup(0) {
-        STOP.store(true, Ordering::Relaxed);
-        return Ok(None);
-    }
-    if let Some(key) = PENDING_KEY.with(core::cell::Cell::take) {
-        return Ok(Some(Event::Key(key)));
-    }
-    if !event::poll(Duration::ZERO)? {
-        match tty::ready(0, ms, wake) {
-            tty::Ready::Gone => STOP.store(true, Ordering::Relaxed),
-            tty::Ready::Wake => wake.ok_or(Error::Io)?.received()?,
-            tty::Ready::Idle | tty::Ready::Input => {}
-        }
-        return Ok(None);
-    }
-    match event::read()? {
-        event::Event::Key(key) => Ok(decode(key).map(Event::Key)),
-        // The shape the event carries is not handed on: several may
-        // stand in the queue, and `size` is the one that is current.
-        event::Event::Resize(..) => Ok(Some(Event::Resize)),
-        _ => Ok(None),
-    }
+    input::poll(ms, wake)
 }
 
 pub fn size() -> Result<(u16, u16), Error> {

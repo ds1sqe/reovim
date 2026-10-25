@@ -84,3 +84,8 @@ first frame showing `Xone`. `key_from_exec_ns` measures launch-to-key-result;
 It reports both first frame and edited frame, even when they coincide.
 Early injection can precede exec slightly; retain its offset in comparisons.
 The explicit Kitty Escape used to quit keeps adjacent `:` unambiguous.
+
+The [hosted terminal input owner](../../host/os/terminal.md) continuously
+decodes while init blocks; its bounded handoff preserves observed Escape
+timing independently of the main thread. That contract also owns pressure,
+terminal lifecycle and the limits of arrival-time observation.
