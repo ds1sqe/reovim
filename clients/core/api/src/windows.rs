@@ -49,7 +49,7 @@ declare! {
         13 only(window: Rd) -> (): WRITE;
         14 geometry(provider: Rd) -> (): WRITE;
     }
-    record Split { window: Rd, ask: Ask, axis: u8, before: bool }
+    record Split { window: Rd, ask: Ask, axis: u8, before: bool, size: u64 }
     record Show { window: Rd, ask: Ask }
     record Focus { window: Rd, direction: utf8(8) }
     record Resize { window: Rd, cols: i64, rows: i64 }
@@ -221,7 +221,7 @@ declare! {
         2 hit(request: Hit) -> Rd: READ;
         3 resize(request: Resize) -> Weights: READ;
         4 fit(request: Fit) -> Weights: READ;
-        5 split(request: Split) -> (): READ;
+        5 split(request: Split) -> Weights: READ;
         6 bounds() -> Size: READ;
         7 equalize(request: Equalize) -> Weights: READ;
     }
@@ -233,7 +233,9 @@ declare! {
     record Hit { tree: Tree, row: u64, col: u64 }
     record Resize { tree: Tree, window: Rd, cols: i64, rows: i64, after: Rd }
     record Fit { tree: Tree, window: Rd, axis: u8, size: u64, after: Rd }
-    record Split { tree: Tree, window: Rd, axis: u8 }
+    record Split {
+        tree: Tree, window: Rd, axis: u8, before: bool, size: u64, after: Rd
+    }
     record Weight { node: Rd, share: u64, total: u64 }
     record Weights { items: [Weight; 256], next: Rd }
     record Equalize { tree: Tree, after: Rd }

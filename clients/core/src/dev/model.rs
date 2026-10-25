@@ -3,6 +3,8 @@
 use super::{BTreeMap, Error, Handle, NONE, Rd, Vec};
 use reovim_client_api::windows::{geometry, tabs, windows};
 
+pub(super) struct Weights(Vec<geometry::Weight>);
+
 pub(super) struct Model {
     pub(super) windows: Rd,
     pub(super) nodes_home: Rd,
@@ -96,6 +98,7 @@ impl Model {
         }
         self.recent = self.focused;
         self.focused = window;
+        self.zoomed = NONE;
         self.revision += 1;
     }
 
@@ -123,19 +126,35 @@ impl Model {
         if order.contains(&self.recent) { self.recent } else { self.focused }
     }
 
-    pub(super) fn weights(
-        &mut self,
-        weights: &[geometry::Weight],
-    ) -> Result<(), Error> {
-        for weight in weights {
-            validate_weight(self, weight)?;
+    pub(super) fn prepare_weights(
+        &self,
+        weights: Vec<geometry::Weight>,
+        split: Option<Rd>,
+    ) -> Result<Weights, Error> {
+        for weight in &weights {
+            validate_weight(self, weight, split)?;
         }
-        for weight in weights {
-            let node = self.nodes.get_mut(&weight.node).ok_or(Error::Gone)?;
+        Ok(Weights(weights))
+    }
+
+    pub(super) fn install_weights(&mut self, weights: Weights) {
+        self.revision += u64::from(!weights.0.is_empty());
+        for weight in weights.0 {
+            let node = self
+                .nodes
+                .get_mut(&weight.node)
+                .expect("validated weights retain their nodes during a change");
             node.share = weight.share;
             node.total = weight.total;
         }
-        self.revision += u64::from(!weights.is_empty());
+    }
+
+    pub(super) fn weights(
+        &mut self,
+        weights: Vec<geometry::Weight>,
+    ) -> Result<(), Error> {
+        let prepared = self.prepare_weights(weights, None)?;
+        self.install_weights(prepared);
         Ok(())
     }
 }
@@ -156,9 +175,13 @@ fn ordered_node(
 fn validate_weight(
     model: &Model,
     weight: &geometry::Weight,
+    split: Option<Rd>,
 ) -> Result<(), Error> {
     let node = model.nodes.get(&weight.node).ok_or(Error::Gone)?;
-    if node.axis == 0 || weight.share == 0 || weight.share >= weight.total {
+    if (node.axis == 0 && split != Some(weight.node))
+        || weight.share == 0
+        || weight.share >= weight.total
+    {
         return Err(Error::Invalid);
     }
     Ok(())

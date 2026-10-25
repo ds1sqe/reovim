@@ -171,3 +171,17 @@ fn a_multi_edit_block_uses_each_edits_intermediate_coordinate_space() {
     vim.activate_window(Rd(2)).unwrap();
     assert_eq!(vim.position(), (2, 3));
 }
+
+#[test]
+fn focus_finishes_replace_mode_before_selecting_another_window() {
+    let mut vim = shared();
+    typed(&mut vim, "RXY");
+    let _ = vim.finish_window();
+    vim.activate_window(Rd(2)).unwrap();
+    assert_eq!(vim.mode(), Mode::Normal);
+    assert_eq!(vim.text(), "XYpha\nbeta\ngamma\ndelta\n");
+    typed(&mut vim, "l");
+    assert_eq!(vim.position(), (0, 1));
+    vim.activate_window(Rd(1)).unwrap();
+    assert_eq!(vim.position(), (0, 1));
+}

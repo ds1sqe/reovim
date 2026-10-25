@@ -179,3 +179,50 @@ fn canonical_corrections_use_client_generation_tokens() {
         Err(reovim_kernel_interface::Error::Stale)
     );
 }
+
+#[test]
+fn mounted_views_live_until_the_last_window_leaves_them() {
+    use reovim_client_api::windows::windows;
+    use reovim_client_api::{NONE, open};
+    let mut scene = Scene::new("vim-hex-window-lease");
+    let original = scene.tui.over().unwrap();
+    scene.go(":mount hex<Enter>");
+    let mounted = scene.tui.over().unwrap();
+    let view = scene.view();
+    let host = scene.host.clone();
+    let ctx = host.own();
+    let manager = scene.rd("/self/dev/windows");
+    let h = ctx.open(manager, Rights::READ | Rights::WRITE).unwrap();
+    let mut caller: &dyn Calls = &ctx;
+    let mut call = windows::Call(&mut caller, h);
+    let first = call.current().unwrap().window;
+    call.split(windows::Split {
+        window: NONE,
+        ask: open::Ask {
+            target: NONE,
+            plugin: String::new(),
+            name: String::new(),
+            line: 0,
+            locator: String::new(),
+        },
+        axis: 1,
+        before: false,
+        size: 0,
+    })
+    .unwrap();
+    scene.tui.tick().unwrap();
+    scene.tui.frame(80, 24).unwrap();
+    scene.go("10lrA");
+    scene.go(":e other<Enter>");
+    assert_eq!(scene.editor.text(), "other\n");
+    assert!(ops::info(&ctx, mounted).is_ok());
+    assert!(ops::info(&ctx, view).is_ok());
+    call.close(first).unwrap();
+    ops::close(&ctx, h).unwrap();
+    scene.tui.tick().unwrap();
+    scene.tui.frame(80, 24).unwrap();
+    assert!(ops::info(&ctx, mounted).is_err());
+    assert!(ops::info(&ctx, view).is_err());
+    assert_eq!(ops::bytes(&ctx, original).unwrap(), [160, 255, 65, 46]);
+    assert_eq!(scene.editor.text(), "other\n");
+}

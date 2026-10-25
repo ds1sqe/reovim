@@ -67,7 +67,11 @@ windows.current before and after a multi-call traversal, retrying if it moved.
 
 Split copies the source window's local view/options into a new context; its
 Buffer remains shared. NONE Ask.target inherits that Buffer and Plugin;
-otherwise the existing open Ask rules apply. Show changes only one window's
+otherwise the existing open Ask rules apply. Size zero uses default split
+balancing; a positive size requests the new pane's extent on the split axis.
+Geometry returns prospective split fractions before any attachment. Core
+validates all pages, prepares the real child identities, then installs the
+split tree and fractions together. Show changes only one window's
 binding. Focus with an empty direction names a window; directional requests
 are resolved by TUI geometry. Previous means previous in traversal order;
 last means the final leaf. Recent selects the last accessed window in that
@@ -77,7 +81,8 @@ retired; selecting current leaves recent unchanged.
 Resize requests signed cell deltas; minima/neighbor choice are TUI policy.
 Equalize asks geometry for equal leaf sizes, including separators and
 cell remainders. Zoom changes visible allocation while
-preserving tree/weights; closing its target clears zoom. Tile inserts a float
+preserving tree/weights; focusing another window or closing its target
+clears zoom. Tile inserts a float
 beside the focused tiled window using the default split policy.
 
 Invalid axis/direction, cross-tab references, source ownership or sizes are
@@ -95,7 +100,11 @@ Activate hands over the single modal transaction. Detach retires that context.
 Show prepares a replacement from that window's Ask, returning its new View;
 preparation failure preserves the old View, input handoff and Ask. Its parent
 publishes the existing context facts and a READ `over` cell containing the
-Buffer Rd. Root Plugin facts remain aliases for the active session context.
+Buffer Rd. A READ `snapshot` sibling gives a fresh passive `window::View`
+without processing input, changing modal state or consuming queued keys.
+Geometry projects its cursor through the same rows/options used to paint;
+last-completed window.current remains the fallback for legacy Plugins.
+Root Plugin facts remain aliases for the active session context.
 Legacy Plugins without this companion retain single-window support; a second
 attachment is refused before changing that Plugin's state.
 

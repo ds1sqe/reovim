@@ -17,12 +17,16 @@
 extern crate alloc;
 
 mod chrome;
+mod composition;
+mod geometry;
 mod layout;
+mod panes;
 mod presentation;
 mod rows;
 mod theme;
 mod view_options;
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -85,10 +89,7 @@ const FIRST: (u16, u16) = (80, 24);
 /// The cells of `/self/dev` the tui holds open for as long as it runs.
 struct Cells {
     keyboard: Handle,
-    size: Handle,
     exit: Handle,
-    ask: Handle,
-    view: Handle,
     display: Handle,
     /// `display/0/info/rows` and `.../cols`: the terminal's own size,
     /// written whenever it changes, beside the region's `size`.
@@ -102,15 +103,30 @@ impl Cells {
         let at = |path: &str| cell::resolve(ctx, dev, path);
         Ok(Self {
             keyboard: ctx.open(at("input/keyboard")?, Rights::WRITE)?,
-            size: ctx.open(at("windows/0/size")?, Rights::WRITE)?,
             exit: ctx.open(at("exit")?, Rights::READ)?,
-            ask: ctx.open(at("windows/0/ask")?, Rights::READ)?,
-            view: ctx.open(at("windows/0/view")?, Rights::READ)?,
             display: ctx.open(at("display/0/text")?, Rights::WRITE)?,
             rows: ctx.open(at("display/0/info/rows")?, Rights::WRITE)?,
             cols: ctx.open(at("display/0/info/cols")?, Rights::WRITE)?,
         })
     }
+}
+
+struct PaneCells {
+    size: Handle,
+    ask: Handle,
+    view: Handle,
+}
+
+struct Pane {
+    window: Rd,
+    cells: PaneCells,
+    shown: Option<window::View>,
+    bytes: Vec<u8>,
+    ask: open::Ask,
+    name: String,
+    options: view_options::Options,
+    layout: Rc<layout::Layout>,
+    size: (u16, u16),
 }
 
 /// The rd a View named, laid out here: the handle the tui reads and
@@ -151,23 +167,18 @@ enum Timed {
 pub struct Tui {
     host: Rc<Host>,
     cells: Cells,
-    /// The last View, and the bytes it came in: a read that gives the
-    /// same bytes is nothing to draw.
-    shown: Option<window::View>,
-    bytes: Vec<u8>,
-    /// What the region was opened with, as `windows/0/ask` says now.
-    ask: open::Ask,
-    /// What the View last named, opened and watched here.
+    pane: Pane,
+    panes: BTreeMap<Rd, Pane>,
     laid: Option<Laid>,
-    /// What the status row calls the region.
-    name: String,
+    cached: BTreeMap<Rd, Laid>,
+    dirty: BTreeSet<Rd>,
     /// The size `frame` was last asked for.
     size: (u16, u16),
     main_rows: u16,
     chrome: chrome::Chrome,
-    options: view_options::Options,
     theme: theme::Theme,
-    layout: Rc<layout::Layout>,
+    geometry: Rc<geometry::Geometry>,
+    layouts: Rc<layout::Layouts>,
     /// The size `display/0/info` was last told, `None` until it has
     /// been: the display's own facts, told on the first frame and
     /// whenever the terminal's size moves, not on `self.size`, which
@@ -182,6 +193,7 @@ pub struct Tui {
     /// Where this Client stands in the one stream of events, which the
     /// Host numbers for both sides.
     cursor: u64,
+    revision: u64,
 }
 
 impl Tui {
@@ -253,17 +265,22 @@ impl Tui {
         dev: Rd,
         observer: Option<fn(&str, bool)>,
     ) -> Result<Self, Error> {
-        let layout = startup_observed(observer, "tui.layout", || {
-            layout::Layout::install(&host, dev)
-        })?;
+        let (layouts, geometry) =
+            startup_observed(observer, "tui.layout", || {
+                let layouts = layout::Layouts::install(&host)?;
+                let geometry =
+                    geometry::Geometry::install(&host, dev, layouts.clone())?;
+                Ok::<_, Error>((layouts, geometry))
+            })?;
+        let focused = geometry.focused(&host.own())?.window;
         let cells = startup_observed(observer, "tui.cells", || {
             Cells::of(&host.own(), dev)
         })?;
         let chrome = startup_observed(observer, "tui.chrome", || {
             chrome::Chrome::open(&host.own(), dev)
         })?;
-        let options = startup_observed(observer, "tui.options", || {
-            view_options::Options::open(&host.own(), dev)
+        let pane = startup_observed(observer, "tui.options", || {
+            Pane::open(&host, focused, &layouts)
         })?;
         let theme = startup_observed(observer, "tui.theme", || {
             theme::Theme::open(&host.own(), dev)
@@ -275,23 +292,17 @@ impl Tui {
         let mut tui = Self {
             host,
             cells,
-            shown: None,
-            bytes: Vec::new(),
-            ask: open::Ask {
-                target: NONE,
-                plugin: String::new(),
-                name: String::new(),
-                line: 0,
-                locator: String::new(),
-            },
+            pane,
+            panes: BTreeMap::new(),
             laid: None,
-            name: String::from(UNNAMED),
+            cached: BTreeMap::new(),
+            dirty: BTreeSet::new(),
             size: FIRST,
             main_rows: FIRST.1 - 1,
             chrome,
-            options,
             theme,
-            layout,
+            geometry,
+            layouts,
             told: None,
             moved: false,
             syntax_pending: Cell::new(false),
@@ -299,6 +310,7 @@ impl Tui {
             timing: Cell::new(None),
             timing_looks: None,
             cursor: 0,
+            revision: 0,
         };
         startup_observed(observer, "tui.first_view", || tui.stepped())?;
         // What the Plugin's own opening left on the watched rds is
@@ -363,15 +375,18 @@ impl Tui {
     /// What the Client says.
     pub fn frame(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
         self.timing.set(self.timing_clock.map(|_| FrameTiming::default()));
+        self.syntax_pending.set(false);
+        if self.geometry.focused(&self.ctx())?.revision != self.revision {
+            self.stepped()?;
+        }
         let height = self.chrome.height(rows);
+        self.geometry.size(cols, height);
         let host = self.host.clone();
         self.chrome.size(&host.own(), cols, rows)?;
         if (cols, rows) != self.size || height != self.main_rows {
             self.size = (cols, rows);
             self.main_rows = height;
-            let size =
-                window::Size { cols: u64::from(cols), rows: u64::from(height) };
-            ops::write(&self.ctx(), self.cells.size, 0, encode(&size))?;
+            self.size_panes()?;
             self.stepped()?;
         }
         if self.told != Some((cols, rows)) {
@@ -382,7 +397,7 @@ impl Tui {
             ops::write(&self.ctx(), self.cells.rows, 0, line(rows))?;
             ops::write(&self.ctx(), self.cells.cols, 0, line(cols))?;
         }
-        let mut frame = self.laid_out(cols, height.saturating_add(1));
+        let mut frame = self.compose_panes(cols, height)?;
         if rows == 1 {
             frame.status.clear();
         }
@@ -432,11 +447,16 @@ impl Tui {
     /// the rd the View names laid out.
     fn stepped(&mut self) -> Result<Step, Error> {
         // Drain before any Plugin reads its subscriptions in this frame.
-        let _events = ops::since(&self.ctx(), self.cursor)?;
+        let (events, _) = ops::since(&self.ctx(), self.cursor)?;
+        self.mark_cached(&events);
         let wire = self.host.wire().link().messages;
-        self.viewed()?;
-        let remote =
-            self.shown.as_ref().is_some_and(|view| view.over.0 < LOCAL_BASE);
+        self.focused_view()?;
+        self.retire_panes()?;
+        let remote = self
+            .pane
+            .shown
+            .as_ref()
+            .is_some_and(|view| view.over.0 < LOCAL_BASE);
         // Remote mutations notify through the wire; local drafts announce
         // their changes locally without a second drain.
         if remote && self.host.wire().link().messages != wire {
@@ -447,12 +467,16 @@ impl Tui {
             let text = core::str::from_utf8(&held).unwrap_or("0");
             return Ok(Step::Quit(text.trim().parse().unwrap_or(0)));
         }
+        self.passive_views()?;
         let events = self.after()?;
         self.settled()?;
+        self.prune_text()?;
         let host = self.host.clone();
         self.moved |= self.chrome.update(&host.own(), &events)?;
-        self.moved |= self.options.update(&host.own(), &events)?;
+        self.moved |= self.pane.options.update(&host.own(), &events)?;
+        self.update_options(&events)?;
         self.moved |= self.theme.update(&host.own(), &events)?;
+        self.revision = self.geometry.focused(&self.ctx())?.revision;
         let moved =
             core::mem::take(&mut self.moved) || self.syntax_pending.get();
         Ok(if moved { Step::Changed } else { Step::Same })
@@ -462,12 +486,12 @@ impl Tui {
     /// the region. A region no Plugin holds reads empty and what was
     /// drawn stands.
     fn viewed(&mut self) -> Result<(), Error> {
-        let bytes = ops::whole(&self.ctx(), self.cells.view)?;
-        if bytes.is_empty() || bytes == self.bytes {
+        let bytes = ops::whole(&self.ctx(), self.pane.cells.view)?;
+        if bytes.is_empty() || bytes == self.pane.bytes {
             return Ok(());
         }
-        self.shown = Some(decode(&bytes)?);
-        self.bytes = bytes;
+        self.pane.shown = Some(decode(&bytes)?);
+        self.pane.bytes = bytes;
         self.moved = true;
         Ok(())
     }
@@ -480,9 +504,10 @@ impl Tui {
         if events.is_empty() {
             return Ok(events);
         }
+        self.mark_cached(&events);
         // A new View owns the next layout. Events from its departed
         // draft must not refresh or retire the replacement.
-        let replaced = self.shown.as_ref().is_some_and(|view| {
+        let replaced = self.pane.shown.as_ref().is_some_and(|view| {
             view.over != NONE && self.over() != Some(view.over)
         });
         if replaced {
@@ -510,14 +535,14 @@ impl Tui {
     /// What the region says of itself now: the ask it was opened with,
     /// which names it, and the rd the View names laid out.
     fn settled(&mut self) -> Result<(), Error> {
-        let bytes = ops::read(&self.ctx(), self.cells.ask, 0, CHUNK)?;
+        let bytes = ops::read(&self.ctx(), self.pane.cells.ask, 0, CHUNK)?;
         let ask: open::Ask = decode(&bytes)?;
-        let changed = ask != self.ask;
-        self.ask = ask;
+        let changed = ask != self.pane.ask;
+        self.pane.ask = ask;
         // Retired child sources cannot supply the replacement's name.
         self.lay()?;
         if changed {
-            self.name = self.named()?;
+            self.pane.name = self.named()?;
         }
         Ok(())
     }
@@ -528,7 +553,7 @@ impl Tui {
     /// editor.
     fn reread(&mut self, events: &[Event]) -> Result<(), Error> {
         let Some(laid) = &self.laid else { return Ok(()) };
-        let (rd, h) = (laid.rd, laid.h);
+        let rd = laid.rd;
         let source = laid.source.map(|(source, _)| source);
         let on = |rd: Rd, kind: Kind| {
             events.iter().any(|e| e.rd == rd && e.kind == kind)
@@ -542,6 +567,13 @@ impl Tui {
         if !overflow && !on(rd, Kind::Modify) && !over {
             return Ok(());
         }
+        self.read_text()
+    }
+
+    fn read_text(&mut self) -> Result<(), Error> {
+        let Some(h) = self.laid.as_ref().map(|laid| laid.h) else {
+            return Ok(());
+        };
         let bytes = ops::whole(&self.ctx(), h)?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if let Some(laid) = &mut self.laid {
@@ -563,6 +595,10 @@ impl Tui {
         let Some(rd) = self.over().filter(|_| events.iter().any(came)) else {
             return Ok(());
         };
+        self.refresh_looks(rd)
+    }
+
+    fn refresh_looks(&mut self, rd: Rd) -> Result<(), Error> {
         let found = looks_of(&self.ctx(), rd)?;
         let Some(laid) = &mut self.laid else { return Ok(()) };
         let before = core::mem::replace(&mut laid.looks, found);
@@ -576,19 +612,26 @@ impl Tui {
     /// and what was laid before closed. A View over what is laid
     /// already leaves it where it is.
     fn lay(&mut self) -> Result<(), Error> {
-        let named = self.shown.as_ref().map(|view| view.over);
+        let named = self.pane.shown.as_ref().map(|view| view.over);
         let Some(rd) = named else { return Ok(()) };
         if rd == NONE || self.over() == Some(rd) {
             return Ok(());
         }
-        let laid = lay_on(&self.ctx(), rd)?;
+        let laid = match self.cached.remove(&rd) {
+            Some(laid) => laid,
+            None => lay_on(&self.ctx(), rd)?,
+        };
         if let Some(before) = self.laid.replace(laid) {
-            unlay(&self.ctx(), &before)?;
+            self.park_text(before)?;
+        }
+        if self.dirty.remove(&rd) {
+            self.read_text()?;
+            self.refresh_looks(rd)?;
         }
         self.moved = true;
         // The name first: it is what takes the source, which the
         // revisions after it then see.
-        self.name = self.named()?;
+        self.pane.name = self.named()?;
         self.refresh()
     }
 
@@ -611,7 +654,7 @@ impl Tui {
         }
         // What is laid out may have taken a source since.
         if !over {
-            self.name = self.named()?;
+            self.pane.name = self.named()?;
         }
         Ok(())
     }
@@ -623,11 +666,11 @@ impl Tui {
         if let Some(source) = self.source()? {
             return name_of(&self.ctx(), source);
         }
-        if self.ask.target != NONE {
-            return name_of(&self.ctx(), self.ask.target);
+        if self.pane.ask.target != NONE {
+            return name_of(&self.ctx(), self.pane.ask.target);
         }
-        let opened =
-            (!self.ask.name.is_empty()).then(|| own_name(&self.ask.name));
+        let opened = (!self.pane.ask.name.is_empty())
+            .then(|| own_name(&self.pane.ask.name));
         Ok(String::from(opened.unwrap_or(UNNAMED)))
     }
 
@@ -751,12 +794,8 @@ impl Tui {
         lines: Vec<looks::Virtual>,
         found: &mut Vec<looks::Virtual>,
     ) {
-        let valid = |line: &looks::Virtual| {
-            let at = at_of(line.at);
-            (range.from..=range.to).contains(&line.at)
-                && self.text().is_char_boundary(at)
-                && !line.text.chars().any(|c| c.is_control() && c != '\t')
-        };
+        let valid =
+            |line: &looks::Virtual| valid_virtual(self.text(), range, line);
         let invalid = lines.iter().any(|line| !valid(line));
         found.extend(lines.into_iter().filter(valid).map(|mut line| {
             line.at -= u64::from(
@@ -826,8 +865,23 @@ impl Tui {
         } else {
             format!("r{head}{mark}")
         };
-        format!("{}  {line}:{}  {revision}   {word}", self.name, column + 1)
+        format!(
+            "{}  {line}:{}  {revision}   {word}",
+            self.pane.name,
+            column + 1
+        )
     }
+}
+
+fn valid_virtual(
+    text: &str,
+    range: &looks::Range,
+    line: &looks::Virtual,
+) -> bool {
+    let at = at_of(line.at);
+    (range.from..=range.to).contains(&line.at)
+        && text.is_char_boundary(at)
+        && !line.text.chars().any(|c| c.is_control() && c != '\t')
 }
 
 fn virtual_rows(

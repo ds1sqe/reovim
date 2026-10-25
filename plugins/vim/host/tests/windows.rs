@@ -85,9 +85,9 @@ impl geometry::Api for Fitting {
         &self,
         _: &dyn Calls,
         _: Rd,
-        _: geometry::Split,
-    ) -> Result<(), Error> {
-        Ok(())
+        request: geometry::Split,
+    ) -> Result<geometry::Weights, Error> {
+        self.weights(request.after)
     }
     fn allocate(
         &self,
@@ -136,6 +136,10 @@ struct Windows {
 
 impl Windows {
     fn new(name: &str) -> Self {
+        Self::built(name, true)
+    }
+
+    fn built(name: &str, mock: bool) -> Self {
         let rig = Rig::new(name);
         rig.file("a", b"alpha\nbeta\ngamma\ndelta\n");
         rig.file("b", b"other\n");
@@ -171,9 +175,20 @@ impl Windows {
             first,
             fitting: fitting.clone(),
         };
-        it.api(|call| call.geometry(fitting.rd.get())).unwrap();
+        if mock {
+            it.api(|call| call.geometry(fitting.rd.get())).unwrap();
+        }
         it.view(first);
         it
+    }
+
+    fn with_tui(name: &str) -> (Self, reovim_client_tui::Tui) {
+        let it = Self::built(name, false);
+        let root = ops::parent(&it.host.own(), it.manager).unwrap();
+        let mut tui =
+            reovim_client_tui::Tui::open(it.host.clone(), root).unwrap();
+        tui.frame(80, 23).unwrap();
+        (it, tui)
     }
 
     fn api<T, F>(&self, run: F) -> Result<T, Error>
@@ -195,6 +210,7 @@ impl Windows {
                 ask: empty(),
                 axis: 1,
                 before: false,
+                size: 0,
             })
         })
         .unwrap()
@@ -447,6 +463,7 @@ fn returning_to_a_parked_editor_activates_the_focused_context() {
             ask: empty(),
             axis: 1,
             before: false,
+            size: 0,
         })),
         Err(Error::Unsupported)
     );
@@ -584,4 +601,256 @@ fn pending_save_keeps_its_input_context_until_completion() {
     it.focus(it.first);
     assert_eq!(source.bytes(), b"xbefore\n");
     assert_eq!(it.view(it.first).over, it.view(second).over);
+}
+
+#[test]
+fn fresh_snapshot_leaves_pending_operator_and_queued_input_untouched() {
+    let it = Windows::new("window-snapshot");
+    let second = it.split();
+    it.typed("jld");
+    let ctx = it.host.own();
+    let info = it.api(|call| call.inspect(second)).unwrap();
+    let snapshot =
+        cell::resolve(&ctx, ops::parent(&ctx, info.view).unwrap(), "snapshot")
+            .unwrap();
+    assert_eq!(ctx.open(snapshot, Rights::WRITE), Err(Error::Denied));
+    let keyboard =
+        cell::resolve(&ctx, ROOT, "/self/dev/input/keyboard").unwrap();
+    let press = keys("d").unwrap()[0].code().to_le_bytes().to_vec();
+    ops::put(&ctx, keyboard, press).unwrap();
+    let fresh: window::View =
+        decode(&ops::bytes(&ctx, snapshot).unwrap()).unwrap();
+    assert_eq!(fresh.cursor, 7);
+    let facts = context(&it, second);
+    assert_eq!(ops::bytes(&ctx, facts.pending).unwrap(), b"d");
+    assert_eq!(
+        ops::bytes(&ctx, fresh.over).unwrap(),
+        b"alpha\nbeta\ngamma\ndelta\n"
+    );
+    it.view(second);
+    assert_eq!(ops::bytes(&ctx, fresh.over).unwrap(), b"alpha\ngamma\ndelta\n");
+    assert_eq!(it.view(it.first).cursor, 0);
+}
+
+#[test]
+fn tui_draws_shared_text_and_independent_cursors_in_two_columns() {
+    use reovim_client_tui::Step;
+    let (it, mut tui) = Windows::with_tui("window-tui-columns");
+    let second = it.split();
+    tui.tick().unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    let (left, right) = frame.lines[0].split_once('│').unwrap();
+    assert_eq!(left.trim_end(), "alpha");
+    assert_eq!(right.trim_end(), "alpha");
+    assert_eq!(frame.cursor, (0, 40));
+    reovim_rig::typed(&mut tui, "jll");
+    assert_eq!(tui.frame(80, 23).unwrap().cursor, (1, 42));
+    assert_eq!(it.view(it.first).cursor, 0);
+    it.focus(it.first);
+    tui.tick().unwrap();
+    reovim_rig::typed(&mut tui, "iX<Esc>");
+    let frame = tui.frame(80, 23).unwrap();
+    let (left, right) = frame.lines[0].split_once('│').unwrap();
+    assert_eq!(left.trim_end(), "Xalpha");
+    assert_eq!(right.trim_end(), "Xalpha");
+    assert_eq!(it.view(second).cursor, 9);
+    assert_eq!(tui.tick().unwrap(), Step::Same);
+}
+
+#[test]
+fn tui_focus_uses_fresh_cursor_projection_and_retires_closed_panes() {
+    let (it, mut tui) = Windows::with_tui("window-tui-neighbours");
+    let text = "line\n".repeat(80);
+    it.rig.file("long", text.as_bytes());
+    it.typed(":edit long<CR>");
+    let right = it.split();
+    let lower = it
+        .api(|call| {
+            call.split(windows::Split {
+                window: right,
+                ask: empty(),
+                axis: 2,
+                before: false,
+                size: 0,
+            })
+        })
+        .unwrap();
+    it.focus(it.first);
+    tui.tick().unwrap();
+    it.typed("gg2j");
+    it.api(|call| {
+        call.focus(windows::Focus {
+            window: it.first,
+            direction: "right".into(),
+        })
+    })
+    .unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, right);
+    it.focus(it.first);
+    it.typed("gg17j");
+    it.api(|call| {
+        call.focus(windows::Focus {
+            window: it.first,
+            direction: "right".into(),
+        })
+    })
+    .unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, lower);
+    tui.tick().unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.cursor.0 >= 11);
+    it.api(|call| call.close(lower)).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.api(|call| call.inspect(lower)), Err(Error::Gone));
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines.iter().all(|line| !line.contains('─')));
+}
+
+#[test]
+fn tui_clips_unicode_and_window_local_gutters_at_the_separator() {
+    let (it, mut tui) = Windows::with_tui("window-tui-unicode");
+    it.rig.file("unicode", "你e\u{301}\talpha\nlast\n".as_bytes());
+    it.typed(":edit unicode<CR>");
+    let second = it.split();
+    tui.tick().unwrap();
+    reovim_rig::typed(&mut tui, ":set number<CR>");
+    let frame = tui.frame(80, 23).unwrap();
+    let (left, right) = frame.lines[0].split_once('│').unwrap();
+    assert!(left.starts_with("你e\u{301}"));
+    assert_eq!(left.chars().map(reovim_client_tui::width).sum::<usize>(), 39);
+    assert!(right.starts_with("  1 你e\u{301}"), "{right:?}");
+    assert!(options(&it, second).number);
+    assert!(!options(&it, it.first).number);
+    assert_eq!(frame.cursor.1, 44);
+}
+
+#[test]
+fn tui_caches_different_buffers_and_closes_the_departed_context() {
+    let (it, mut tui) = Windows::with_tui("window-tui-buffers");
+    let second = it.split();
+    tui.tick().unwrap();
+    reovim_rig::typed(&mut tui, ":edit b<CR>");
+    let frame = tui.frame(80, 23).unwrap();
+    let (left, right) = frame.lines[0].split_once('│').unwrap();
+    assert_eq!(left.trim_end(), "alpha");
+    assert_eq!(right.trim_end(), "other");
+    let other = it.view(second).over;
+    it.focus(it.first);
+    tui.tick().unwrap();
+    reovim_rig::typed(&mut tui, "iX<Esc>");
+    let frame = tui.frame(80, 23).unwrap();
+    let (left, right) = frame.lines[0].split_once('│').unwrap();
+    assert_eq!(left.trim_end(), "Xalpha");
+    assert_eq!(right.trim_end(), "other");
+    assert_eq!(ops::bytes(&it.host.own(), other).unwrap(), b"other\n");
+    it.api(|call| call.close(second)).unwrap();
+    tui.tick().unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    assert_eq!(frame.lines[0], "Xalpha");
+    assert_eq!(it.api(|call| call.inspect(second)), Err(Error::Gone));
+}
+
+#[test]
+fn four_panes_share_edits_and_focus_restores_the_tree_after_zoom() {
+    use reovim_client_tui::Step;
+    let (it, mut tui) = Windows::with_tui("window-tui-four");
+    let right = it.split();
+    it.api(|call| {
+        call.split(windows::Split {
+            window: right,
+            ask: empty(),
+            axis: 2,
+            before: false,
+            size: 0,
+        })
+    })
+    .unwrap();
+    let lower = it
+        .api(|call| {
+            call.split(windows::Split {
+                window: it.first,
+                ask: empty(),
+                axis: 2,
+                before: false,
+                size: 0,
+            })
+        })
+        .unwrap();
+    tui.tick().unwrap();
+    reovim_rig::typed(&mut tui, "iX<Esc>");
+    let frame = tui.frame(80, 23).unwrap();
+    for row in [0, 11] {
+        let (left, right) = frame.lines[row].split_once('│').unwrap();
+        assert_eq!(left.trim_end(), "Xalpha");
+        assert_eq!(right.trim_end(), "Xalpha");
+    }
+    assert_eq!(tui.tick().unwrap(), Step::Same);
+    it.api(|call| call.zoom(lower)).unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    assert_eq!(frame.lines[0], "Xalpha");
+    assert!(frame.lines.iter().all(|line| !line.contains('│')));
+    it.focus(it.first);
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines[0].contains('│'));
+    assert_eq!(frame.cursor, (0, 0));
+}
+
+#[test]
+fn failed_split_weight_pages_preserve_the_live_input_transaction() {
+    use reovim_client_api::windows::tabs;
+    let it = Windows::new("window-split-pages");
+    it.split();
+    it.typed("d");
+    let before = it.api(read_current).unwrap();
+    let tab: tabs::Tab =
+        decode(&ops::bytes(&it.host.own(), before.tab).unwrap()).unwrap();
+    let root = it.api(|call| call.node(tab.root)).unwrap();
+    let source = root.second;
+    it.fitting.pages.replace(vec![
+        geometry::Weights {
+            items: vec![geometry::Weight { node: source, share: 1, total: 2 }],
+            next: source,
+        },
+        geometry::Weights {
+            items: vec![geometry::Weight {
+                node: tab.root,
+                share: 1,
+                total: 2,
+            }],
+            next: NONE,
+        },
+    ]);
+    it.fitting.fail.set(true);
+    assert_eq!(
+        it.api(|call| call.split(windows::Split {
+            window: NONE,
+            ask: empty(),
+            axis: 1,
+            before: false,
+            size: 0,
+        })),
+        Err(Error::Busy)
+    );
+    assert_eq!(it.api(read_current).unwrap(), before);
+    let facts = context(&it, before.window);
+    assert_eq!(ops::bytes(&it.host.own(), facts.pending).unwrap(), b"d");
+    it.fitting.fail.set(false);
+    it.fitting.pages.borrow_mut()[1].items[0].total = 0;
+    assert_eq!(
+        it.api(|call| call.split(windows::Split {
+            window: NONE,
+            ask: empty(),
+            axis: 1,
+            before: false,
+            size: 0,
+        })),
+        Err(Error::Invalid)
+    );
+    assert_eq!(it.api(read_current).unwrap(), before);
+    assert_eq!(ops::bytes(&it.host.own(), facts.pending).unwrap(), b"d");
+    it.typed("d");
+    assert_eq!(
+        ops::bytes(&it.host.own(), it.view(before.window).over).unwrap(),
+        b"beta\ngamma\ndelta\n"
+    );
 }

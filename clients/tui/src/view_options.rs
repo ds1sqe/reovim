@@ -4,13 +4,13 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use reovim_client_api::NONE;
 use reovim_client_api::chrome::{regions, view_options};
-use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Rd, Rights};
+use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Rd};
 use reovim_sdk::{cell, decode, ops};
 
 pub struct Options {
     context: Rd,
     h: Handle,
-    source: Option<(Rd, Handle, Handle)>,
+    source: Option<(Rd, Handle)>,
     started: bool,
     pub values: view_options::Values,
 }
@@ -33,12 +33,11 @@ impl Options {
         label[label.len().saturating_sub(width)..].into()
     }
 
-    pub fn open(ctx: &dyn Calls, dev: Rd) -> Result<Self, Error> {
-        let context = cell::resolve(ctx, dev, "windows/0/context")?;
-        let _watching = ops::watch(ctx, context)?;
+    pub fn open(ctx: &dyn Calls, window: Rd) -> Result<Self, Error> {
+        let context = cell::resolve(ctx, window, "context")?;
         Ok(Self {
             context,
-            h: ctx.open(context, Rights::READ)?,
+            h: ops::watch(ctx, context)?,
             source: None,
             started: false,
             values: view_options::Values::default(),
@@ -58,7 +57,7 @@ impl Options {
             let context: regions::Context = decode(&ops::whole(ctx, self.h)?)?;
             self.bind(ctx, context.options)?;
         }
-        let Some((rd, h, _)) = self.source else {
+        let Some((rd, h)) = self.source else {
             return Ok(context_changed);
         };
         if !context_changed && !changed(rd) {
@@ -69,26 +68,25 @@ impl Options {
         Ok(true)
     }
 
+    pub fn close(self, ctx: &dyn Calls) {
+        let mut handles = alloc::vec![self.h];
+        handles.extend(self.source.map(|(_, h)| h));
+        ops::shut(ctx, &handles);
+    }
+
     fn bind(&mut self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        if self.source.is_some_and(|(old, _, _)| old == rd) {
+        if self.source.is_some_and(|(old, _)| old == rd) {
             return Ok(());
         }
-        if let Some((_, h, watching)) = self.source.take() {
-            ops::shut(ctx, &[h, watching]);
+        if let Some((_, h)) = self.source.take() {
+            ops::shut(ctx, &[h]);
         }
         self.values = view_options::Values::default();
         if rd == NONE {
             return Ok(());
         }
-        let h = ctx.open(rd, Rights::READ)?;
-        let watching = match ops::watch(ctx, rd) {
-            Ok(watching) => watching,
-            Err(error) => {
-                ops::shut(ctx, &[h]);
-                return Err(error);
-            }
-        };
-        self.source = Some((rd, h, watching));
+        let h = ops::watch(ctx, rd)?;
+        self.source = Some((rd, h));
         Ok(())
     }
 }

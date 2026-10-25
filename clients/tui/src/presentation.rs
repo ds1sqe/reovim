@@ -10,8 +10,7 @@ use reovim_sdk::{look, sgr};
 
 impl Tui {
     pub(super) fn laid_out(&self, cols: u16, height: u16) -> Frame {
-        self.syntax_pending.set(false);
-        let Some(view) = self.shown.as_ref() else {
+        let Some(view) = self.pane.shown.as_ref() else {
             return Frame {
                 status: self.status_row(cols, 0, ""),
                 ..Frame::default()
@@ -19,15 +18,15 @@ impl Tui {
         };
         let width = usize::from(cols.max(1));
         let lines = self.laid.as_ref().map_or(1, |laid| laid.line_count);
-        let gutter = self.options.width(lines, width);
+        let gutter = self.pane.options.width(lines, width);
         let width = width - gutter;
         let height = usize::from(height.saturating_sub(1).max(1));
         let text = self.text();
         let cursor = boundary(text, at_of(view.cursor));
-        let requested_top = self.layout.initial(view);
-        let margin = at_of(self.options.values.scrolloff).min(height / 2);
+        let requested_top = self.pane.layout.initial(view);
+        let margin = at_of(self.pane.options.values.scrolloff).min(height / 2);
         let look_height =
-            if self.options.values.wrap { height * 2 } else { height };
+            if self.pane.options.values.wrap { height * 2 } else { height };
         let look_range =
             source_range(text, requested_top, cursor, look_height, margin);
         let range =
@@ -41,7 +40,7 @@ impl Tui {
         let rows = rows::build(
             text,
             width,
-            &self.options.values,
+            &self.pane.options.values,
             &rows::hidden(decorations.iter().map(|(_, run)| run)),
             cursor,
             range,
@@ -51,7 +50,7 @@ impl Tui {
             cursor,
             requested_top,
             height,
-            at_of(self.options.values.scrolloff),
+            at_of(self.pane.options.values.scrolloff),
         );
         let bytes: Vec<_> = rows[first..]
             .iter()
@@ -62,7 +61,7 @@ impl Tui {
         let shown = &rows[first..rows.len().min(first + height)];
         let shift = crate::visible_top(shown, &virtuals, cursor, height);
         let first = first + shift;
-        self.layout.top.set(rows[first].at);
+        self.pane.layout.top.set(rows[first].at);
         let bytes: Vec<_> = rows[first..]
             .iter()
             .take(height)
@@ -71,7 +70,7 @@ impl Tui {
         if shift > 0 {
             virtuals = self.lines(&bytes);
         }
-        if shift > 0 && !self.options.values.wrap {
+        if shift > 0 && !self.pane.options.values.wrap {
             decorations = decorated(self, &bytes);
         }
         let mut layers = decorations;
@@ -110,7 +109,7 @@ fn paint_row(
     served: &[display::Run],
     current: usize,
 ) {
-    let values = &tui.options.values;
+    let values = &tui.pane.options.values;
     let theme = &tui.theme.values;
     let cursorline = values.cursorline && row.line == current;
     let normal = crate::theme::normal(theme);
@@ -202,7 +201,7 @@ fn draw_rows(
     served: &[display::Run],
     virtuals: &[reovim_client_api::looks::Virtual],
 ) {
-    let view = tui.shown.as_ref().expect("draw follows a View");
+    let view = tui.pane.shown.as_ref().expect("draw follows a View");
     let cursor = boundary(tui.text(), at_of(view.cursor));
     let current = view_options::line_at(tui.text(), cursor);
     for (index, row) in rows[first..].iter().enumerate().take(height) {
@@ -243,7 +242,7 @@ fn number(
             frame,
             on,
             (row.line, current, gutter),
-            &tui.options,
+            &tui.pane.options,
             &tui.theme.values,
         );
         return;
@@ -254,7 +253,7 @@ fn number(
     }
 }
 
-fn source_range(
+pub fn source_range(
     text: &str,
     top: usize,
     cursor: usize,

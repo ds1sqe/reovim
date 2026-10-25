@@ -1,0 +1,186 @@
+//! Compose existing pane Frames without reimplementing text projection.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use reovim_client_api::display;
+use reovim_client_api::windows::geometry::Rect;
+use reovim_kernel_interface::Error;
+
+use crate::{Frame, Tui, as64, cell, look, theme};
+
+struct Piece {
+    area: Rect,
+    frame: Frame,
+}
+
+impl Tui {
+    pub(super) fn compose_panes(
+        &mut self,
+        cols: u16,
+        height: u16,
+    ) -> Result<Frame, Error> {
+        let areas = self.rectangles()?;
+        if areas.len() == 1 {
+            self.select(areas[0].window)?;
+            self.lay()?;
+            return Ok(self.laid_out(cols, height.saturating_add(1)));
+        }
+        let focused = self.geometry.focused(&self.ctx())?.window;
+        let mut pieces = Vec::new();
+        for area in areas {
+            self.select(area.window)?;
+            self.lay()?;
+            let frame = self.laid_out(
+                cell(crate::at_of(area.cols)),
+                cell(crate::at_of(area.rows)).saturating_add(1),
+            );
+            pieces.push(Piece { area, frame });
+        }
+        self.select(focused)?;
+        self.lay()?;
+        let active = pieces
+            .iter()
+            .find(|piece| piece.area.window == focused)
+            .ok_or(Error::Gone)?;
+        let mut frame = Frame {
+            cursor: (
+                cell(crate::at_of(active.area.row)) + active.frame.cursor.0,
+                cell(crate::at_of(active.area.col)) + active.frame.cursor.1,
+            ),
+            shape: active.frame.shape,
+            status: active.frame.status.clone(),
+            ..Frame::default()
+        };
+        let base = theme::normal(&self.theme.values);
+        for row in 0..height {
+            let line = compose_row(&pieces, u64::from(row), cols, base);
+            frame.lines.push(line.text);
+            frame.runs.push(line.runs);
+        }
+        Ok(frame)
+    }
+}
+
+fn compose_row(
+    pieces: &[Piece],
+    row: u64,
+    cols: u16,
+    base: u64,
+) -> display::Line {
+    let mut visible: Vec<_> = pieces
+        .iter()
+        .filter(|piece| {
+            piece.area.row <= row && row < piece.area.row + piece.area.rows
+        })
+        .collect();
+    visible.sort_by_key(|piece| piece.area.col);
+    let mut line = display::Line { text: String::new(), runs: Vec::new() };
+    let mut column = 0;
+    for piece in visible {
+        separators(&mut line, pieces, row, column, piece.area.col, base);
+        let local = crate::at_of(row - piece.area.row);
+        let text = piece.frame.lines.get(local).map_or("", String::as_str);
+        let runs = piece.frame.runs.get(local).map_or(&[][..], Vec::as_slice);
+        let width = cell(crate::at_of(piece.area.cols));
+        append(&mut line, pane_line(text, runs, width, base));
+        column = piece.area.col + piece.area.cols;
+    }
+    separators(&mut line, pieces, row, column, u64::from(cols), base);
+    line
+}
+
+fn pane_line(
+    text: &str,
+    runs: &[display::Run],
+    width: u16,
+    base: u64,
+) -> display::Line {
+    let mut line = crate::chrome::painted_line(text, runs, base, width);
+    let cells = line.text.chars().fold(0, crate::next_cell);
+    let style = runs
+        .iter()
+        .filter(|run| run.from <= as64(text.len()) && as64(text.len()) < run.to)
+        .fold(base, |style, run| look::over(style, run.style));
+    let start = as64(line.text.len());
+    line.text.push_str(&" ".repeat(usize::from(width).saturating_sub(cells)));
+    if style != 0 && start < as64(line.text.len()) {
+        line.runs.push(display::Run {
+            from: start,
+            to: as64(line.text.len()),
+            style,
+        });
+    }
+    line
+}
+
+fn append(line: &mut display::Line, piece: display::Line) {
+    let offset = as64(line.text.len());
+    line.text.push_str(&piece.text);
+    line.runs.extend(piece.runs.into_iter().map(|run| display::Run {
+        from: run.from + offset,
+        to: run.to + offset,
+        style: run.style,
+    }));
+}
+
+fn separators(
+    line: &mut display::Line,
+    pieces: &[Piece],
+    row: u64,
+    from: u64,
+    to: u64,
+    base: u64,
+) {
+    let start = as64(line.text.len());
+    for col in from..to {
+        line.text.push(separator(pieces, row, col));
+    }
+    if base != 0 && start < as64(line.text.len()) {
+        line.runs.push(display::Run {
+            from: start,
+            to: as64(line.text.len()),
+            style: base,
+        });
+    }
+}
+
+fn separator(pieces: &[Piece], row: u64, col: u64) -> char {
+    let above = row.checked_sub(1).is_some_and(|row| gap(pieces, row, col));
+    let below = gap(pieces, row + 1, col);
+    let left = col.checked_sub(1).is_some_and(|col| gap(pieces, row, col));
+    let right = gap(pieces, row, col + 1);
+    match (above, below, left, right) {
+        (true, true, true, true) => '┼',
+        (true, true, true, false) => '┤',
+        (true, true, false, true) => '├',
+        (true, false, true, true) => '┴',
+        (false, true, true, true) => '┬',
+        (true, _, _, _) | (_, true, _, _) => '│',
+        (_, _, true, _) | (_, _, _, true) => '─',
+        _ => isolated(pieces, col),
+    }
+}
+
+fn isolated(pieces: &[Piece], col: u64) -> char {
+    if pieces.iter().any(|piece| {
+        piece.area.col == col + 1 || piece.area.col + piece.area.cols == col
+    }) {
+        '│'
+    } else {
+        '─'
+    }
+}
+
+fn gap(pieces: &[Piece], row: u64, col: u64) -> bool {
+    let inside = pieces.iter().any(|piece| {
+        row < piece.area.row + piece.area.rows
+            && col < piece.area.col + piece.area.cols
+    });
+    inside
+        && !pieces.iter().any(|piece| {
+            piece.area.row <= row
+                && row < piece.area.row + piece.area.rows
+                && piece.area.col <= col
+                && col < piece.area.col + piece.area.cols
+        })
+}

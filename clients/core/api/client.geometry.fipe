@@ -111,6 +111,12 @@ pub type Split {
     pub window: Rd<()>,
     ## The axis field.
     pub axis: U8,
+    ## The before field.
+    pub before: Bool,
+    ## The size field.
+    pub size: U64,
+    ## The after field.
+    pub after: Rd<()>,
 }
 ## The Weight type.
 pub type Weight {
@@ -146,7 +152,7 @@ pub resize: (h: Rd<client.geometry>) -> (tree: Tree) -> (window: Rd<()>) -> (col
 ## Needs READ.
 pub fit: (h: Rd<client.geometry>) -> (tree: Tree) -> (window: Rd<()>) -> (axis: U8) -> (size: U64) -> (after: Rd<()>) -> Weights
 ## Needs READ.
-pub split: (h: Rd<client.geometry>) -> (tree: Tree) -> (window: Rd<()>) -> (axis: U8) -> ()
+pub split: (h: Rd<client.geometry>) -> (tree: Tree) -> (window: Rd<()>) -> (axis: U8) -> (before: Bool) -> (size: U64) -> (after: Rd<()>) -> Weights
 ## Needs READ.
 pub bounds: (h: Rd<client.geometry>) -> client.window.Size
 ## Needs READ.

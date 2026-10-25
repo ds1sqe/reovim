@@ -1,9 +1,11 @@
 //! The drawer's row provider, installed by composition once per window.
 
+use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use reovim_client::Host;
 use reovim_client_api::{
     NONE,
@@ -11,13 +13,14 @@ use reovim_client_api::{
     draft, window,
 };
 use reovim_kernel_interface::{
-    Calls, Driver, DriverId, Error, Flags, Hash, Module, Rd, Reply, Rights,
+    Calls, Driver, DriverId, Error, Flags, Hash, Module, ModuleId, Rd, Reply,
+    Rights,
 };
-use reovim_sdk::{cell, decode, ops};
+use reovim_sdk::{decode, ops};
 use reovim_text_api::history;
 
 pub struct Layout {
-    rd: Cell<Rd>,
+    window: Rd,
     pub top: Cell<usize>,
     hint: Cell<(Rd, u64)>,
 }
@@ -31,39 +34,95 @@ impl Layout {
             super::at_of(view.top)
         }
     }
+}
 
-    pub fn install(host: &Host, dev: Rd) -> Result<Rc<Self>, Error> {
-        let layout = Rc::new(Self {
-            rd: Cell::new(NONE),
+struct Entry {
+    rd: Rd,
+    layout: Rc<Layout>,
+}
+
+pub struct Layouts {
+    home: Cell<Rd>,
+    module: Cell<Option<ModuleId>>,
+    entries: RefCell<BTreeMap<Rd, Entry>>,
+}
+
+impl Layouts {
+    pub fn install(host: &Host) -> Result<Rc<Self>, Error> {
+        let layouts = Rc::new(Self {
+            home: Cell::new(NONE),
+            module: Cell::new(None),
+            entries: RefCell::new(BTreeMap::new()),
+        });
+        let module = host.load(
+            "tui-rows",
+            layouts.clone(),
+            alloc::vec![layouts.clone()],
+        )?;
+        layouts.module.set(Some(module));
+        host.keeps("tui-rows");
+        Ok(layouts)
+    }
+
+    pub fn get(&self, window: Rd) -> Option<Rc<Layout>> {
+        self.entries.borrow().get(&window).map(|entry| entry.layout.clone())
+    }
+
+    pub fn window(&self, host: &Host, window: Rd) -> Result<Rc<Layout>, Error> {
+        if let Some(layout) = self.get(window) {
+            return Ok(layout);
+        }
+        let ctx = host.calls(self.module.get().ok_or(Error::Closed)?);
+        let rd = ctx.register(
+            DriverId(0),
+            self.home.get(),
+            Some(&format!("{}", window.0)),
+        )?;
+        if let Err(error) = ctx.report(rd, Flags::READ, &[rows::decl()]) {
+            ctx.unregister(rd)?;
+            return Err(error);
+        }
+        let layout = Rc::new(Layout {
+            window,
             top: Cell::new(0),
             hint: Cell::new((NONE, u64::MAX)),
         });
-        host.load("tui-rows", layout.clone(), alloc::vec![layout.clone()])?;
-        let ctx = host.own();
-        let zero = cell::resolve(&ctx, dev, "windows/0")?;
-        let h = ctx.open(zero, Rights::WRITE)?;
-        let mut calls: &dyn Calls = &ctx;
-        let result = window::Call(&mut calls, h).layout(layout.rd.get());
-        let _ = ops::close(&ctx, h);
-        if let Err(error) = result {
-            let _ = host.unload("tui-rows");
+        if let Err(error) = bind_layout(host, window, rd) {
+            ctx.unregister(rd)?;
             return Err(error);
         }
-        host.keeps("tui-rows");
+        self.entries
+            .borrow_mut()
+            .insert(window, Entry { rd, layout: layout.clone() });
         Ok(layout)
+    }
+
+    pub fn forget(&self, host: &Host, window: Rd) -> Result<(), Error> {
+        let Some(entry) = self.entries.borrow_mut().remove(&window) else {
+            return Ok(());
+        };
+        let ctx = host.calls(self.module.get().ok_or(Error::Closed)?);
+        ctx.unregister(entry.rd)
     }
 }
 
-impl Module for Layout {
-    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
-        let rd = ctx.register(DriverId(0), home, Some("rows"))?;
-        ctx.report(rd, Flags::READ, &[rows::decl()])?;
-        self.rd.set(rd);
+fn bind_layout(host: &Host, window: Rd, provider: Rd) -> Result<(), Error> {
+    let own = host.own();
+    let h = own.open(window, Rights::WRITE)?;
+    let mut calls: &dyn Calls = &own;
+    let result = window::Call(&mut calls, h).layout(provider);
+    let closed = ops::close(&own, h);
+    result.and(closed)
+}
+
+impl Module for Layouts {
+    fn start(&self, _: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.home.set(home);
         Ok(())
     }
 }
 
-impl Driver for Layout {
+impl Driver for Layouts {
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
         Reply::ok(rd.0)
     }
@@ -76,7 +135,14 @@ impl Driver for Layout {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
-        rows::dispatch(self, ctx, Rd(h), method, input).into()
+        let layout = self
+            .entries
+            .borrow()
+            .values()
+            .find(|entry| entry.rd == Rd(h))
+            .map(|entry| entry.layout.clone());
+        let Some(layout) = layout else { return Reply::err(Error::Gone) };
+        rows::dispatch(&*layout, ctx, Rd(h), method, input).into()
     }
 }
 
@@ -102,7 +168,7 @@ impl Layout {
         draft: reovim_kernel_interface::Handle,
         request: &rows::Move,
     ) -> Result<rows::Position, Error> {
-        let zero = cell::resolve(*ctx, reovim_client::SELF, "dev/windows/0")?;
+        let zero = self.window;
         let current = ops::bytes(*ctx, ops::lookup(*ctx, zero, "current")?)?;
         if !current.is_empty()
             && decode::<window::View>(&current)?.over != request.over
@@ -178,7 +244,10 @@ impl Layout {
     }
 }
 
-fn values(mut ctx: &dyn Calls, rd: Rd) -> Result<view_options::Values, Error> {
+pub fn values(
+    mut ctx: &dyn Calls,
+    rd: Rd,
+) -> Result<view_options::Values, Error> {
     if rd == NONE {
         return Ok(view_options::Values::default());
     }
@@ -188,7 +257,7 @@ fn values(mut ctx: &dyn Calls, rd: Rd) -> Result<view_options::Values, Error> {
     result
 }
 
-fn conceal(
+pub fn conceal(
     ctx: &dyn Calls,
     draft: Rd,
     range: (usize, usize),

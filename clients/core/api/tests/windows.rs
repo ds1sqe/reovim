@@ -17,6 +17,7 @@ fn split_keeps_buffer_identity_separate_from_window_identity() {
         },
         axis: 1,
         before: false,
+        size: 0,
     };
     assert_eq!(decode::<windows::Split>(&encode(&split)), Ok(split));
     let decl = windows::decl();

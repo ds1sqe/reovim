@@ -27,7 +27,7 @@ impl Editor {
         )?;
         let view = ctx.register(DRIVER, home, Some("view"))?;
         ctx.report(view, Flags::READ, &[])?;
-        self.legacy.replace(Some(Rc::new(registered(ctx, home, view)?)));
+        self.legacy.replace(Some(Rc::new(registered(ctx, home, view, false)?)));
         self.messages.borrow().start(ctx, home)?;
         self.home.set(Some(home));
         self.window_owner.set(Some(windows));
@@ -295,7 +295,10 @@ impl Editor {
         Ok(())
     }
 
-    fn discard_stay(ctx: &dyn Calls, stay: &Stay) -> Result<(), Error> {
+    pub(super) fn discard_stay(
+        ctx: &dyn Calls,
+        stay: &Stay,
+    ) -> Result<(), Error> {
         let mut result = stay.surface.close(ctx);
         if let Some(sought) = stay.sought.borrow_mut().take() {
             let matches = ops::close(ctx, sought.matches);
@@ -303,8 +306,9 @@ impl Editor {
             result = result.and(matches).and(held);
         }
         let closed = ops::close(ctx, stay.h);
+        let lease = stay.mounted.take().map_or(Ok(()), |h| ops::close(ctx, h));
         let removed = ctx.unregister(stay.home);
-        result.and(closed).and(removed)
+        result.and(closed).and(lease).and(removed)
     }
 
     fn retire_stay(&self, ctx: &dyn Calls, stay: &Stay) {
@@ -331,6 +335,9 @@ fn passive_start(
 
 impl Cells {
     fn owns(&self, rd: Rd) -> bool {
+        if self.snapshot == Some(rd) {
+            return true;
+        }
         [
             self.view,
             self.over,

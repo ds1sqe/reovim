@@ -392,11 +392,19 @@ impl Dev {
         let (owner, name, ask, parent, number, size) =
             self.split_origin(origin, &request.ask)?;
         let (h, tree) = self.geometry_tree(ctx)?;
-        geometry::Call(&mut ctx, h).split(geometry::Split {
-            tree,
-            window: origin,
-            axis: request.axis,
+        let weights = geometry_weights(|after| {
+            geometry::Call(&mut ctx, h).split(geometry::Split {
+                tree: tree.clone(),
+                window: origin,
+                axis: request.axis,
+                before: request.before,
+                size: request.size,
+                after,
+            })
         })?;
+        let at = self.state.borrow().model.leaf(origin)?;
+        let weights =
+            self.state.borrow().model.prepare_weights(weights, Some(at))?;
         let root = self.window_cells(ctx, parent, &format!("{number}"), ask)?;
         self.state.borrow_mut().pane_mut(root)?.size = size;
         self.state.borrow_mut().model.next += 1;
@@ -405,9 +413,14 @@ impl Dev {
             self.retire_window(ctx, root)?;
             return Err(error);
         }
-        if let Err(error) =
-            self.split_tree(ctx, origin, root, request.axis, request.before)
-        {
+        if let Err(error) = self.split_tree(
+            ctx,
+            origin,
+            root,
+            request.axis,
+            request.before,
+            weights,
+        ) {
             self.retire_window(ctx, root)?;
             return Err(error);
         }
@@ -478,6 +491,7 @@ impl Dev {
         window: Rd,
         axis: u8,
         before: bool,
+        weights: super::model::Weights,
     ) -> Result<(), Error> {
         let at = self.state.borrow().model.leaf(origin)?;
         let old = self.state.borrow().model.node(at)?;
@@ -517,6 +531,7 @@ impl Dev {
                 total: 2,
             },
         );
+        s.model.install_weights(weights);
         s.model.zoomed = NONE;
         s.model.focus(window);
         Ok(())
@@ -591,7 +606,7 @@ impl Dev {
     fn retire_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
         let pane = self.state.borrow_mut().panes.remove(&window);
         let Some(pane) = pane else { return Ok(()) };
-        let mut result = Ok(());
+        let mut result = pane.layout.map_or(Ok(()), |h| ops::close(ctx, h));
         for region in pane.parked.values().chain(pane.region.as_ref()) {
             let closed = ops::close(ctx, region.view);
             let detached = self.retire_context(ctx, window, region);
@@ -707,7 +722,7 @@ impl Dev {
                 after,
             })
         })?;
-        self.state.borrow_mut().model.weights(&weights)?;
+        self.state.borrow_mut().model.weights(weights)?;
         self.notify_windows(ctx)
     }
     fn fit_window(
@@ -729,7 +744,7 @@ impl Dev {
                 after,
             })
         })?;
-        self.state.borrow_mut().model.weights(&weights)?;
+        self.state.borrow_mut().model.weights(weights)?;
         self.notify_windows(ctx)
     }
     fn equalize_tab(&self, mut ctx: &dyn Calls, tab: Rd) -> Result<(), Error> {
@@ -741,7 +756,7 @@ impl Dev {
             geometry::Call(&mut ctx, h)
                 .equalize(geometry::Equalize { tree: tree.clone(), after })
         })?;
-        self.state.borrow_mut().model.weights(&weights)?;
+        self.state.borrow_mut().model.weights(weights)?;
         self.notify_windows(ctx)
     }
     fn zoom_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {

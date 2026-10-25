@@ -394,6 +394,7 @@ struct PreparedStay {
 /// Made whole at `start`, once every fallible call it needs has
 /// answered, and dropped at `stop`.
 struct Stay {
+    mounted: Cell<Option<Handle>>,
     modifiable: bool,
     window: Rd,
     home: Rd,
@@ -451,6 +452,7 @@ struct Sought {
 /// registered under Vim's home.
 struct Cells {
     view: Rd,
+    snapshot: Option<Rd>,
     over: Rd,
     prompt: Rd,
     pick: Rd,
@@ -700,6 +702,7 @@ impl Editor {
                 }
             };
         let stay = Stay {
+            mounted: Cell::new(None),
             modifiable: ops::info(ctx, buffer)?.apis.contains(&history::hash()),
             window,
             home,
@@ -718,7 +721,15 @@ impl Editor {
             leaving: Cell::new(false),
             asked: Cell::new(false),
         };
-        Ok(PreparedStay { stay: Rc::new(stay), source, bytes, rows, ask, kept })
+        let stay = Rc::new(stay);
+        match self.mount_hold(ctx, home, buffer) {
+            Ok(lease) => stay.mounted.set(lease),
+            Err(error) => {
+                let _ = Self::discard_stay(ctx, &stay);
+                return Err(error);
+            }
+        }
+        Ok(PreparedStay { stay, source, bytes, rows, ask, kept })
     }
 
     fn prepare_parts(
@@ -729,7 +740,7 @@ impl Editor {
         surface: &Surface,
         view: Rd,
     ) -> Result<PreparedParts, Error> {
-        let cells = Rc::new(registered(ctx, home, view)?);
+        let cells = Rc::new(registered(ctx, home, view, true)?);
         let region = surface.region()?;
         let ask = region.ask(ctx)?;
         let inherited = (ask.target == NONE)
@@ -817,7 +828,6 @@ impl Editor {
         self.vim.borrow_mut().resolve_insert(false);
         self.resolver.replace(None);
         self.prepared.set(false);
-        self.mount_hold(ctx, self.stay()?.home, buffer)?;
         self.reset_finished_save();
         self.repl_started(ctx, self.home.get().ok_or(Error::Closed)?)?;
         if !self.is_repl() {
@@ -895,20 +905,19 @@ impl Driver for Editor {
         let Ok((stay, cells)) = self.read_context(rd) else {
             return Reply::err(Error::Closed);
         };
-        let active = match self.active_context(ctx, &stay) {
-            Ok(active) => active,
-            Err(error) => return Reply::err(error),
-        };
-        if active && let Err(error) = self.publish_message(ctx) {
-            return Reply::err(error);
+        if cells.snapshot == Some(rd) {
+            return self
+                .vim
+                .borrow()
+                .window_view(stay.window)
+                .map(|view| part(&encode(&view), at, len))
+                .into();
         }
         if rd == cells.insert {
             return Reply::ok(part(resolve::SOURCE.as_bytes(), at, len));
         }
         if rd == cells.view {
-            return stay
-                .surface
-                .read(at, len, || self.context_frame(ctx, &stay, active));
+            return self.read_view(ctx, &stay, at, len);
         }
         self.held_cells(ctx, &stay, &cells, rd).map_or_else(
             || Reply::err(Error::Unsupported),
@@ -1029,6 +1038,23 @@ impl Editor {
     /// is no cell of the state's.
     fn held(&self, ctx: &dyn Calls, stay: &Stay, rd: Rd) -> Option<Vec<u8>> {
         self.held_cells(ctx, stay, &stay.cells, rd)
+    }
+
+    fn read_view(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        let active = match self.active_context(ctx, stay) {
+            Ok(active) => active,
+            Err(error) => return Reply::err(error),
+        };
+        if active && let Err(error) = self.publish_message(ctx) {
+            return Reply::err(error);
+        }
+        stay.surface.read(at, len, || self.context_frame(ctx, stay, active))
     }
 
     fn context_frame(
@@ -3007,7 +3033,12 @@ fn kept_of(ctx: &dyn Calls, region: &Region) -> Result<Kept, Error> {
 /// listed.
 ///
 /// Each bin reports its declared typed command operation.
-fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
+fn registered(
+    ctx: &dyn Calls,
+    home: Rd,
+    view: Rd,
+    fresh: bool,
+) -> Result<Cells, Error> {
     let node = |at, name: &str, flags, decls: &[Decl]| {
         let rd = ctx.register(DRIVER, at, Some(name))?;
         ctx.report(rd, flags, decls)?;
@@ -3016,6 +3047,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let read = |at, name: &str, flags| node(at, name, flags, &[]);
     let one = Flags::READ;
     let held = one.union(Flags::CONTAINER);
+    let snapshot = fresh.then(|| read(home, "snapshot", one)).transpose()?;
     let over_buffer = read(home, "over", one)?;
     let mode = read(home, "mode", one)?;
     let pending = read(home, "pending", one)?;
@@ -3076,6 +3108,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let insert = read(resolve, "insert.fipe", one)?;
     Ok(Cells {
         view,
+        snapshot,
         over: over_buffer,
         prompt,
         pick,
@@ -3548,6 +3581,24 @@ mod macro_queue_tests {
                 other => self.calls.submit(other),
             }
         }
+    }
+
+    #[test]
+    fn window_facts_do_not_depend_on_live_focus_queries() {
+        let (_rig, editor, host, _tui) = scene("fact-focus-query");
+        let ctx = host.own();
+        let dev = cell::resolve(&ctx, ROOT, "/self/dev").unwrap();
+        let refused = Refused {
+            calls: &ctx,
+            info: None,
+            opening: None,
+            lookup: Some((dev, Error::Denied)),
+        };
+        let mode = editor.stay().unwrap().cells.mode;
+        assert_eq!(
+            editor.read(&refused, mode.0, 0, 64),
+            Reply::ok(b"normal\n".to_vec())
+        );
     }
 
     /// The scene every case below stands on: `a` open, `b` beside it.
