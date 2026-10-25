@@ -76,6 +76,9 @@ fn execute(
     ) {
         return editor.notebook(ctx, name);
     }
+    if matches!(name, "DiagnosticNext" | "DiagnosticPrevious") {
+        return editor.diagnostic(ctx, name == "DiagnosticPrevious");
+    }
     if matches!(name, "global" | "vglobal") {
         return global(editor, ctx, range, args, bang || name == "vglobal");
     }

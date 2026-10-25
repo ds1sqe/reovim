@@ -36,6 +36,10 @@ fn declarations() -> Declarations {
             "client.diagnostics",
             include_str!("../../../clients/core/api/client.diagnostics.fipe"),
         ),
+        (
+            "client.analysis",
+            include_str!("../../../clients/core/api/client.analysis.fipe"),
+        ),
         ("text.open", include_str!("../../../modules/text/api/text.open.fipe")),
         ("text.text", include_str!("../../../modules/text/api/text.text.fipe")),
         (

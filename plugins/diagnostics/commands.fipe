@@ -1,0 +1,4 @@
+## Move to the next current diagnostic, wrapping at the last one.
+pub DiagnosticNext: Result<(), String>
+## Move to the previous current diagnostic, wrapping at the first one.
+pub DiagnosticPrevious: Result<(), String>

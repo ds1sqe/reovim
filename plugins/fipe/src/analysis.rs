@@ -37,7 +37,8 @@ pub const fn producer() -> reovim_plugin_diagnostics::Producer {
 /// Interface sources are declarations only; no provider is loaded.
 ///
 /// ```no_run
-/// # fn check(input: Vec<u8>) -> Result<Vec<u8>, reovim_kernel_interface::Error> {
+/// # use reovim_kernel_interface::Error;
+/// # fn check(input: Vec<u8>) -> Result<Vec<u8>, Error> {
 /// reovim_plugin_fipe::analysis::check(input)
 /// # }
 /// ```

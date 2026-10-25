@@ -1,2 +1,4 @@
 bind <S-CR> "FipeRunNext" "Run next code block"
 bind <C-CR> "FipeRun" "Run code block"
+bind ]d "DiagnosticNext" "Next diagnostic"
+bind [d "DiagnosticPrevious" "Previous diagnostic"

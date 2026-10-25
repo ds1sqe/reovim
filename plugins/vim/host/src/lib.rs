@@ -84,6 +84,7 @@ mod tree;
 
 mod bins;
 mod commands;
+mod diagnostics;
 mod hints;
 mod notebook;
 mod picking;
@@ -980,6 +981,12 @@ impl Editor {
             view.status.clear();
         }
         drop(vim);
+        if state.mode != Mode::Command.code()
+            && self.vim.borrow().notice().2.is_empty()
+            && let Some(message) = self.diagnostic_line(ctx, &view)
+        {
+            view.status = message;
+        }
         // Command output can exceed the View's bounded display word.
         view.status.truncate(view.status.floor_char_boundary(4096));
         self.repl_finished(ctx)?;
