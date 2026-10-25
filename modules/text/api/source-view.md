@@ -31,8 +31,10 @@ no separate close opcode and no list of hex/ELF names in Vim. Composition
 selects providers through the existing declared-call boundary.
 
 The factory and lease follow the existing syntax view lifecycle; this
-contract does not change syntax's separate `view/1` query API. Runtime
-providers, command routing and direct admission of a versioned view by the
-Client are separate implementation work. A Client must preserve original
-edit spans, refresh canonical text after accepted edits and use the source
-History instead of wrapping a view in another editable Buffer.
+contract does not change syntax's separate `view/1` query API. The hex
+provider and Vim commands implement editable Buffer factories. Read-only
+Container providers need their own context lease and presentation path.
+A Client admits an already versioned Buffer directly, preserves original
+edit spans and uses source History. Normalizing views additionally supply
+[bounded readback](readback.md); the Client and Vim apply those corrections
+without rereading the whole view.

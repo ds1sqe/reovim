@@ -51,6 +51,12 @@ pub fn dispatch(
         "goto" => vim.goto_command(ctx, rd, reovim_sdk::decode(input)?),
         "search" => vim.search_command(ctx, rd, reovim_sdk::decode(input)?),
         "pick" => vim.pick_command(ctx, reovim_sdk::decode(input)?),
+        "mount" => {
+            let args: reovim_plugin_vim::bins::mounted::Args =
+                reovim_sdk::decode(input)?;
+            vim.mount(ctx, &args.name)
+        }
+        "umount" => vim.umount(ctx),
         _ => Err(Error::Unsupported),
     }
 }
@@ -383,6 +389,7 @@ pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
         "goto" => located::Args::ty(),
         "search" => sought::Args::ty(),
         "pick" => picked::Args::ty(),
+        "mount" => reovim_plugin_vim::bins::mounted::Args::ty(),
         "quit" | "cli" | "qall" => bang::Args::ty(),
         _ => plain::Args::ty(),
     }

@@ -27,6 +27,7 @@ mod marks;
 mod motion;
 mod object;
 mod operator;
+mod readback;
 mod replace;
 mod rows;
 mod search;
@@ -2649,6 +2650,23 @@ impl Vim {
         if let Some(source) = source {
             self.jumps.forget(source);
         }
+    }
+
+    /// Forget a draft whose source Resource has also retired.
+    /// Ordinary draft closure uses `forgot`; its source may still reopen.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.opened(Rd(1), Some(Rd(2)), b"x\n", 23, 0, None);
+    /// vim.leave();
+    /// vim.retired(Rd(1), Rd(2));
+    /// assert_eq!(vim.alternate(), None);
+    /// ```
+    pub fn retired(&mut self, draft: Rd, source: Rd) {
+        self.forgot(draft, Some(source));
+        self.left = self.left.filter(|rd| *rd != source);
+        self.alt = self.alt.filter(|rd| *rd != source);
     }
 
     /// Where `opened` begins with no kept `Place`: the byte line

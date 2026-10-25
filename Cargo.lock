@@ -577,6 +577,7 @@ dependencies = [
  "reovim-kernel-abi",
  "reovim-kernel-interface",
  "reovim-module-coreutils",
+ "reovim-module-hex",
  "reovim-module-search",
  "reovim-plugin-diagnostics",
  "reovim-plugin-explorer",

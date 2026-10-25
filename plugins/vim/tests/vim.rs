@@ -11,7 +11,7 @@ use reovim_client_api::{
 };
 use reovim_plugin_vim::notation::keys;
 use reovim_plugin_vim::{
-    Command, Effect, Filled, Key, Mode, Quit, Visual, Want,
+    Command, Effect, Filled, Key, Mode, Quit, Visual, Want, edited,
 };
 use reovim_search_api::search::Match;
 
@@ -1410,4 +1410,74 @@ fn replace_mode_has_its_own_code_and_skips_insert_pairs_and_bindings() {
     assert_eq!(vim.status(), "-- REPLACE --");
     typed(&mut vim, "<Esc>");
     assert_eq!(vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn canonical_spans_keep_marks_and_do_not_replace_dot() {
+    let mut vim = on("abcd\n");
+    typed(&mut vim, "llma0rx");
+    vim.loaded_spans(&[edited(0, 1, "X".into(), false)]).unwrap();
+    assert_eq!(vim.text(), "Xbcd\n");
+    typed(&mut vim, "`a");
+    assert_eq!(vim.position(), (0, 2));
+    typed(&mut vim, ".");
+    assert_eq!(vim.text(), "Xbxd\n", "dot still repeats the person's rx");
+}
+
+#[test]
+fn canonical_spans_validate_the_entire_batch_before_installation() {
+    use reovim_kernel_interface::Error;
+    let mut vim = on("aλz\n");
+    let first = edited(0, 1, "A".into(), false);
+    for invalid in [
+        edited(2, 1, "X".into(), false),
+        edited(1, 1, "X".into(), false),
+        edited(9, 1, "X".into(), false),
+        edited(1, 0, "X".into(), false),
+        edited(0, 1, "X".into(), false),
+    ] {
+        assert_eq!(
+            vim.loaded_spans(&[first.clone(), invalid]),
+            Err(Error::Invalid)
+        );
+        assert_eq!(vim.text(), "aλz\n");
+    }
+    vim.loaded_spans(&[edited(1, 2, "Ψ".into(), false)]).unwrap();
+    assert_eq!(vim.text(), "aΨz\n");
+}
+
+#[test]
+fn retiring_a_source_removes_dead_alternate_navigation() {
+    let mut vim = Vim::default();
+    vim.opened(
+        reovim_kernel_interface::Rd(1),
+        Some(reovim_kernel_interface::Rd(11)),
+        b"one\n",
+        23,
+        0,
+        None,
+    );
+    vim.leave();
+    vim.opened(
+        reovim_kernel_interface::Rd(2),
+        Some(reovim_kernel_interface::Rd(12)),
+        b"two\n",
+        23,
+        0,
+        None,
+    );
+    vim.leave();
+    vim.retired(
+        reovim_kernel_interface::Rd(2),
+        reovim_kernel_interface::Rd(12),
+    );
+    vim.opened(
+        reovim_kernel_interface::Rd(1),
+        Some(reovim_kernel_interface::Rd(11)),
+        b"one\n",
+        23,
+        0,
+        None,
+    );
+    assert_eq!(vim.alternate(), None);
 }

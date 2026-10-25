@@ -92,6 +92,12 @@ reovim_sdk::declare! {
 }
 
 reovim_sdk::declare! {
+    /// A source view provider selected by its Module name.
+    api mounted ver 1 {}
+    record Args { name: utf8(64) }
+}
+
+reovim_sdk::declare! {
     /// `bind`: the keys and the `:` line they run. The line is the
     /// rest of this one, so a bound line may hold a flag of its own
     /// (`bind <C-r> search --backward`) and a `>` of its own
@@ -159,7 +165,7 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 36] {
+pub fn declared() -> [(&'static str, Decl); 38] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
@@ -199,6 +205,8 @@ pub fn declared() -> [(&'static str, Decl); 36] {
         ("goto", located::decl()),
         ("search", sought::decl()),
         ("pick", picked::decl()),
+        ("mount", mounted::decl()),
+        ("umount", plain::decl()),
     ]
     .map(|(name, decl)| (name, command_decl(name, decl)))
 }
@@ -219,6 +227,7 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         "goto" => <located::Args as reovim_sdk::Typed>::ty(),
         "search" => <sought::Args as reovim_sdk::Typed>::ty(),
         "pick" => <picked::Args as reovim_sdk::Typed>::ty(),
+        "mount" => <mounted::Args as reovim_sdk::Typed>::ty(),
         "quit" | "cli" | "qall" => <bang::Args as reovim_sdk::Typed>::ty(),
         _ => <plain::Args as reovim_sdk::Typed>::ty(),
     };

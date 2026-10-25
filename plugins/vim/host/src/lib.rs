@@ -77,7 +77,9 @@
 
 extern crate alloc;
 
+mod mount;
 mod pairs;
+mod readback;
 mod resolve;
 mod saves;
 mod tree;
@@ -327,6 +329,8 @@ pub struct Editor {
     initialized: Cell<bool>,
     repl: RefCell<Option<repl::Repl>>,
     returning: Cell<Option<Rd>>,
+    mounted: RefCell<Option<mount::Mounted>>,
+    mount_retaining: Cell<Option<Rd>>,
     /// Where the Client started, under the root: what the announce
     /// says a new file's name by, and nothing else.
     dir: RefCell<String>,
@@ -694,6 +698,7 @@ impl Editor {
         self.vim.borrow_mut().resolve_insert(false);
         self.resolver.replace(None);
         self.prepared.set(false);
+        self.mount_hold(ctx, home, buffer)?;
         self.repl_started(ctx, home)?;
         if !self.is_repl() {
             self.announce(ctx)?;
@@ -712,6 +717,7 @@ impl Module for Editor {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
         self.starting(ctx, home).inspect_err(|_| {
             let _ = self.repl_dispose(ctx);
+            let _ = self.mount_closed(ctx);
         })
     }
 
@@ -743,7 +749,7 @@ impl Module for Editor {
 
 impl Driver for Editor {
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
-        Reply::ok(self.repl_opened(rd))
+        Reply::ok(self.mount_cookie(rd).unwrap_or_else(|| self.repl_opened(rd)))
     }
 
     /// A whole read of `view` is one frame: the work at its head, its
@@ -865,6 +871,9 @@ impl Driver for Editor {
     }
 
     fn close(&self, ctx: &dyn Calls, cookie: u64) -> Reply<()> {
+        if cookie == mount::LEASE {
+            return self.mount_closed(ctx).into();
+        }
         self.repl_closed(ctx, cookie)
             .and_then(|()| self.stay().map(|_| ()))
             .into()
@@ -1307,7 +1316,15 @@ impl Editor {
     /// `Stale` where the server refused it — read by [`Self::stale`],
     /// the one place that answer is read.
     fn sync(&self, mut ctx: &dyn Calls) -> Result<(), Error> {
-        draft::Call(&mut ctx, self.handle()?).sync()
+        let h = self.handle()?;
+        let mut call = draft::Call(&mut ctx, h);
+        let before = call.generation()?;
+        call.sync()?;
+        let after = call.generation()?;
+        if after != before {
+            self.canonical(ctx, h, before, after)?;
+        }
+        Ok(())
     }
 
     /// Every `Err` `done` may answer that the editor stands after,
@@ -1338,6 +1355,14 @@ impl Editor {
             self.reloaded(ctx)?;
             self.fails(W12);
             self.stay()?.stale.set(true);
+            return Ok(());
+        }
+        if asked == Some(EDIT)
+            && matches!(error, Error::Invalid | Error::Denied)
+        {
+            self.reload(ctx, true)?;
+            self.fails(&format!("E: edit refused: {error:?}"));
+            self.queue.borrow_mut().clear();
             return Ok(());
         }
         let Some(what) = asked.filter(|_| error == Error::NoSpace) else {

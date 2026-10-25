@@ -39,6 +39,7 @@
 //! it, and no borrow of the state outlives a submit: a flush goes down
 //! the wire from inside a slot the Host called.
 
+mod canonical;
 mod ownership;
 mod saves;
 mod syntax;
@@ -57,7 +58,7 @@ use reovim_kernel_interface::{
 };
 use reovim_sdk::{cell, encode, ops};
 use reovim_syntax_api::view;
-use reovim_text_api::{history, open as text_open, publish, text};
+use reovim_text_api::{history, open as text_open, publish, readback, text};
 
 use crate::Host;
 use crate::client::ROOT;
@@ -94,6 +95,8 @@ struct Draft {
     /// Set once a flush the server answered `Stale` was not sent
     /// again: cleared only by `reload`, with `pending`.
     stale: bool,
+    readback: bool,
+    corrections: Option<(u64, readback::Changed)>,
     syntax: Option<Box<Syntax>>,
 }
 
@@ -103,6 +106,7 @@ impl Draft {
             self.generation =
                 self.generation.checked_add(1).ok_or(Error::NoSpace)?;
             self.bytes = bytes;
+            self.corrections = None;
         }
         Ok(())
     }
@@ -171,8 +175,8 @@ struct State {
 /// The drafts, and the list that makes them.
 pub struct Buffers {
     /// The list, the draft's apis, then the tokens child's declaration.
-    decls: [Decl; 6],
-    hashes: [Hash; 6],
+    decls: [Decl; 7],
+    hashes: [Hash; 7],
     host: Weak<Host>,
     state: RefCell<State>,
 }
@@ -185,6 +189,7 @@ impl Buffers {
             history::decl(),
             publish::decl(),
             draft::decl(),
+            readback::decl(),
             view::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
@@ -246,6 +251,10 @@ impl Buffers {
         let list = self.state.borrow().list.ok_or(Error::Invalid)?;
         let bytes = ops::whole(ctx, h)?;
         let tree = history::Call(&mut ctx, h).tree()?;
+        let readback = ops::info(ctx, over)?.apis.contains(&readback::hash());
+        if readback {
+            core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
+        }
         let name = {
             let mut s = self.state.borrow_mut();
             s.made += 1;
@@ -263,6 +272,8 @@ impl Buffers {
             tree,
             pending,
             stale: false,
+            readback,
+            corrections: None,
             syntax,
         };
         let rd = self.add(
@@ -270,7 +281,7 @@ impl Buffers {
             list,
             &name,
             NODE,
-            &self.decls[1..5],
+            &self.decls[1..5 + usize::from(readback)],
             Node::Draft(draft),
         )?;
         if has_syntax {
@@ -279,7 +290,7 @@ impl Buffers {
                 rd,
                 "tokens",
                 Flags::READ,
-                &self.decls[5..],
+                &self.decls[6..],
                 Node::Tokens(rd),
             )?;
             self.add(
@@ -287,7 +298,7 @@ impl Buffers {
                 rd,
                 "syntax",
                 Flags::READ,
-                &self.decls[5..],
+                &self.decls[6..],
                 Node::Syntax(rd),
             )?;
         }
@@ -391,6 +402,7 @@ impl Buffers {
         // as modules/text lands one `replace_many`.
         let mut next = draft.bytes.clone();
         for edit in edits {
+            canonical::edit_boundary(&next, edit, draft.readback)?;
             next = spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
         }
         draft.content(next)?;
@@ -418,7 +430,7 @@ impl Buffers {
         };
         match sent(ctx, h, expected, &edits) {
             Ok(()) => {
-                self.landed(rd)?;
+                self.landed(ctx, rd)?;
                 self.refresh(ctx, rd)
             }
             // The head moved under the pending edits: they are not
@@ -449,7 +461,10 @@ impl Buffers {
 
     /// The revision the server just made, which is the one the draft
     /// has been reporting: the prediction, kept.
-    fn landed(&self, rd: Rd) -> Result<(), Error> {
+    fn landed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        if self.on(rd, |draft| draft.readback)? {
+            return self.canonical(ctx, rd);
+        }
         self.on(rd, |draft| {
             draft.tree = draft.tree();
             draft.pending.clear();
@@ -538,7 +553,7 @@ impl Buffers {
                 rd,
                 "tokens",
                 Flags::READ,
-                &self.decls[5..],
+                &self.decls[6..],
                 Node::Tokens(rd),
             )?;
             self.add(
@@ -546,7 +561,7 @@ impl Buffers {
                 rd,
                 "syntax",
                 Flags::READ,
-                &self.decls[5..],
+                &self.decls[6..],
                 Node::Syntax(rd),
             )?;
         }
@@ -599,7 +614,7 @@ impl Buffers {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let [list, text, history, publish, draft, view] = self.hashes;
+        let [list, text, history, publish, draft, readback, view] = self.hashes;
         match api {
             a if a == list => buffers::dispatch(self, ctx, rd, number, input),
             a if a == text => text::dispatch(self, ctx, rd, number, input),
@@ -610,6 +625,9 @@ impl Buffers {
                 publish::dispatch(self, ctx, rd, number, input)
             }
             a if a == draft => draft::dispatch(self, ctx, rd, number, input),
+            a if a == readback => {
+                readback::dispatch(self, ctx, rd, number, input)
+            }
             a if a == view => view::dispatch(self, ctx, rd, number, input),
             _ => Err(Error::Unsupported),
         }
@@ -957,6 +975,15 @@ fn drafted(s: &mut State, rd: Rd) -> Result<&mut Draft, Error> {
 /// A Buffer of the server's over `source`, or over nothing: the rd a
 /// draft stands on.
 fn buffer(mut ctx: &dyn Calls, source: Option<Rd>) -> Result<Rd, Error> {
+    if let Some(source) = source {
+        let apis = ops::info(ctx, source)?.apis;
+        if [text::hash(), history::hash(), publish::hash()]
+            .iter()
+            .all(|api| apis.contains(api))
+        {
+            return Ok(source);
+        }
+    }
     let opener = cell::resolve(ctx, ROOT, TEXT)?;
     let h = ctx.open(opener, Rights::WRITE)?;
     let mut call = text_open::Call(&mut ctx, h);

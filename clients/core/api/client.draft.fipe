@@ -16,7 +16,8 @@
 ##! two before its scalar so the scalar and its single suffix edit
 ##! stay on the same side of a capacity boundary.
 ##! `generation` counts atomic visible content changes, including
-##! pending edits, undo, redo and reload. Reads and sync preserve it.
+##! pending edits, undo, redo and reload. Reads preserve it; sync
+##! preserves it unless canonical content differs from the draft.
 ##! It is Buffer-owned and independent of syntax view generations.
 ##! Capture it before and after reading source to reject stale text;
 ##! fence close/reopen additionally by the resolved draft rd.

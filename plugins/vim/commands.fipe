@@ -57,3 +57,7 @@ pub goto: (locator: String = "") -> Result<(), String>
 pub search: (backward: Bool = False) -> (pattern: String = "") -> Result<(), String>
 ## Open the files, buffers or commands picker.
 pub pick: (source: String = "files") -> Result<(), String>
+## Open a source view selected by its Module name.
+pub mount: (name: String) -> Result<(), String>
+## Close the mounted view and return to its source context.
+pub umount: Result<(), String>
