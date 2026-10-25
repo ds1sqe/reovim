@@ -1061,12 +1061,14 @@ holds "$DIR/bound/f" 'ne'
 keys bound : b i n d Space '<' L e a d e r '>' q Space q u i t Enter
 vim=/session/1/client/1/self/vim
 keymap="$("$BIN" cli cat "$vim/keymap")"
-wanted=$'bind <C-CR> FipeRun\nbind <Leader>fb pick buffers'
-wanted+=$'\nbind <Leader>ff pick files\nbind <Leader>q quit'
-wanted+=$'\nbind <Leader>w write'
-wanted+=$'\nbind <Leader>y point | { Ok t => Ok (t | put '
-wanted+=$'/self/dev/clipboard), Err e => Err e }\nbind <M-x> pick commands'
-wanted+=$'\nbind <S-CR> FipeRunNext'
+wanted=$'bind <C-CR> "FipeRun" "Run code block"'
+wanted+=$'\nbind <Leader>fb "pick buffers" "Switch buffer"'
+wanted+=$'\nbind <Leader>ff "pick files" "Find file"'
+wanted+=$'\nbind <Leader>q quit\nbind <Leader>w write'
+wanted+=$'\nbind <Leader>y "point | { Ok t => Ok (t | put '
+wanted+=$'/self/dev/clipboard), Err e => Err e }" "Copy point to clipboard"'
+wanted+=$'\nbind <M-x> "pick commands" "Run command"'
+wanted+=$'\nbind <S-CR> "FipeRunNext" "Run next code block"'
 [[ "$keymap" == "$wanted" ]] \
     || fail "the keymap holds $(tr '\n' ' ' <<< "$keymap")"
 [[ "$("$BIN" cli cat "$vim/options/leader")" == '<Space>' ]] \
@@ -1074,6 +1076,11 @@ wanted+=$'\nbind <S-CR> FipeRunNext'
 
 # Default pickers follow the configured leader. M-x chooses a declared
 # command; the explicit cli command retains command-buffer completion.
+keys bound Space
+shown bound 'Find file'
+keys bound Escape
+[[ "$("${TMUX[@]}" capture-pane -p -t bound)" != *'Find file'* ]] \
+    || fail "which-key outlived its prefix"
 keys bound Space f f
 shown bound '^Files>'
 keys bound Escape

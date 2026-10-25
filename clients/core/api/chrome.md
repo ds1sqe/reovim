@@ -1,7 +1,8 @@
 # Chrome contracts
 
 Status: Experimental. The Client provides attached regions and context;
-statusline, bufferline, minibuffer, notification and picker Plugins use them.
+Statusline, bufferline, minibuffer, notification, picker and which-key
+Plugins use them.
 The owning wire types are
 in [chrome.rs](src/chrome.rs); existing window, display, resolver and
 Buffer declarations remain in [lib.rs](src/lib.rs).
@@ -93,17 +94,18 @@ owns timestamps; progress carries no presentation fields.
 returns `/self/dev/regions/<role>`, whose `ask`, `size`, `view` and
 `input/keyboard` are bound by the host. The supplied View is a normal `window::View`,
 with text served by its `over` rd. The closed roles are `bufferline`,
-`statusline`, `minibuffer`, `notification` and `picker`. Invalid
+`statusline`, `minibuffer`, `notification`, `picker` and `whichkey`. Invalid
 roles/views fail Invalid; an occupied role fails Busy. Reattaching the
 same View updates its role. Plugin unload removes its attachments.
 Attach validates before changing any binding.
 
 Order: bufferline, editing window, statusline, then an open minibuffer or
-picker; notifications occupy the bottom auxiliary area. The picker has a
+picker; passive which-key follows when neither is open. Notifications
+occupy the status area. The picker has a
 query and at most eight candidate rows. In tiny displays, preserve an
 editing row and the focused query before passive bars.
 The tui sizes and clips all rows and tells each region its own size.
-An inactive minibuffer/notification consumes no rows. No Plugin holds
+Inactive auxiliary regions consume no rows. No Plugin holds
 terminal coordinates or assumes the editing window's old size.
 
 `focus(view)` requests an attached minibuffer or picker while its session

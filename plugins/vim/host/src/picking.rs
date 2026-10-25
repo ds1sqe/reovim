@@ -358,7 +358,7 @@ fn push(
     Ok(())
 }
 
-fn metadata(mut ctx: &dyn Calls) -> Result<Vec<exec::Command>, Error> {
+pub fn metadata(mut ctx: &dyn Calls) -> Result<Vec<exec::Command>, Error> {
     let rd = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
     let h = ctx.open(rd, Rights::WRITE)?;
     let result = exec::Call(&mut ctx, h).metadata("/self/vim".into());

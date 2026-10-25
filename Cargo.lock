@@ -161,6 +161,7 @@ dependencies = [
  "reovim-plugin-picker",
  "reovim-plugin-statusline",
  "reovim-plugin-vim-host",
+ "reovim-plugin-whichkey",
  "reovim-sdk",
 ]
 
@@ -542,6 +543,22 @@ dependencies = [
  "reovim-search-api",
  "reovim-syntax-api",
  "reovim-text-api",
+]
+
+[[package]]
+name = "reovim-plugin-whichkey"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-region",
+ "reovim-client-tui",
+ "reovim-kernel-interface",
+ "reovim-plugin-fipe",
+ "reovim-plugin-minibuffer",
+ "reovim-plugin-vim-host",
+ "reovim-rig",
+ "reovim-sdk",
 ]
 
 [[package]]

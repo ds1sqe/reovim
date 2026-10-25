@@ -170,10 +170,13 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
-            "bind <C-CR> FipeRun\n",
-            "bind <Leader>y point | { Ok t => Ok (t | put ",
-            "/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli\n",
-            "bind <S-CR> FipeRunNext\n"
+            "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>y \"point | { Ok t => Ok (t | put",
+            " /self/dev/clipboard), Err e => Err e }\" \"Cop",
+            "y point to clipboard\"\n",
+            "bind <M-x> \"cli\" \"Open CLI\"\n",
+            "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
+            "k\"\n",
         )
     );
 
@@ -182,8 +185,10 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
-            "bind <C-CR> FipeRun\nbind <M-x> cli\n",
-            "bind <S-CR> FipeRunNext\n",
+            "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <M-x> \"cli\" \"Open CLI\"\n",
+            "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
+            "k\"\n",
         ),
     );
 

@@ -45,7 +45,8 @@ pub wall: Result<(), String>
 ## Write every modified buffer and quit all editors.
 pub wqall: Result<(), String>
 ## Bind keys to a command line, or remove a binding with an empty line.
-pub bind: (keys: String = "") -> (line: String = "") -> Result<(), String>
+pub bind: (keys: String = "") -> (line: String = "") ->
+    (doc: String = "") -> Result<(), String>
 ## Print the current point or selected range as a locator.
 pub point: (col: Bool = False) -> (relative: Bool = False) -> Result<String, String>
 ## Move to a locator.

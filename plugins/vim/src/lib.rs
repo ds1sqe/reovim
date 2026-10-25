@@ -2227,6 +2227,16 @@ impl Vim {
     /// back at blanks, so KEYS holds no blank — nvim's `:map` spells
     /// one `<Space>` — and LINE holds no line end.
     pub fn bind(&mut self, keys: &str, line: &str) -> Effect {
+        self.bind_with_doc(keys, line, "")
+    }
+
+    /// Bind a command with an optional presentation description.
+    pub fn bind_with_doc(
+        &mut self,
+        keys: &str,
+        line: &str,
+        doc: &str,
+    ) -> Effect {
         if keys.is_empty() {
             return self.error("E471: Argument required");
         }
@@ -2242,7 +2252,13 @@ impl Vim {
         if line.is_empty() {
             return self.unbound(&read);
         }
-        self.keymap.put(&read, keys, line);
+        if keys.len() > 64
+            || line.len() > 4096
+            || doc.len() > 256
+            || !self.keymap.put(&read, keys, line, doc)
+        {
+            return self.error("E: keymap refused: NoSpace");
+        }
         Effect::Moved
     }
 

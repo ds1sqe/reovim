@@ -91,9 +91,11 @@ reovim_sdk::declare! {
     /// (`bind <C-r> search --backward`) and a `>` of its own
     /// (`bind <Leader>y point | put /self/dev/clipboard`); it is as long
     /// as a `:` line, which the resolver's `Command` bounds at 4096.
-    api bound ver 1 {
+    /// A quoted LINE opts into a third optional presentation doc; legacy
+    /// unquoted lines retain their entire rest, including pipes/spaces.
+    api bound ver 2 {
     }
-    record Args { keys: utf8(64), line: rest(4096) }
+    record Args { keys: utf8(64), line: rest(4096), doc: utf8(256) }
 }
 
 reovim_sdk::declare! {

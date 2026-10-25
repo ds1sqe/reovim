@@ -105,16 +105,26 @@ impl Chrome {
             .find(|bar| bar.role == "picker" && bar.shown.over != NONE)
     }
 
+    fn whichkey(&self) -> Option<&Bar> {
+        self.bars
+            .iter()
+            .find(|bar| bar.role == "whichkey" && bar.shown.over != NONE)
+    }
+
+    fn panel_bar(&self) -> Option<&Bar> {
+        let minibuffer = self
+            .bars
+            .iter()
+            .find(|bar| bar.role == "minibuffer" && bar.shown.over != NONE);
+        self.picker().or(minibuffer).or_else(|| self.whichkey())
+    }
+
     fn panel(&self, rows: u16) -> u16 {
-        self.picker().map_or_else(
-            || u16::from(self.focused()),
-            |bar| {
-                let wanted =
-                    u16::try_from(bar.text.lines().count().clamp(1, 9))
-                        .unwrap_or(9);
-                wanted.min(rows.saturating_sub(1).max(1))
-            },
-        )
+        let Some(bar) = self.panel_bar() else { return 0 };
+        let wanted =
+            u16::try_from(bar.text.lines().count().clamp(1, 9)).unwrap_or(9);
+        let minimum = u16::from(bar.role != "whichkey");
+        wanted.min(rows.saturating_sub(1).max(minimum))
     }
 
     fn status(&self, rows: u16) -> bool {
@@ -145,7 +155,7 @@ impl Chrome {
         for bar in &mut self.bars {
             let active = bar.shown.over != NONE;
             let height = match bar.role.as_str() {
-                "picker" if active => panel,
+                "picker" | "whichkey" if active => panel,
                 "bufferline" => u16::from(top > 0),
                 "statusline" => u16::from(status),
                 "minibuffer" => u16::from(focused && active),
@@ -192,12 +202,11 @@ impl Chrome {
         {
             frame.status = self.line("notification", cols);
         }
-        let bar = self.picker().or_else(|| {
-            self.bars
-                .iter()
-                .find(|bar| bar.role == "minibuffer" && bar.shown.over != NONE)
-        });
-        let Some(bar) = bar else { return };
+        let Some(bar) = self.panel_bar() else { return };
+        if self.panel(rows) == 0 {
+            return;
+        }
+        let cursor = (frame.cursor, frame.shape);
         if rows <= 1 {
             frame.lines.clear();
             frame.runs.clear();
@@ -221,16 +230,19 @@ impl Chrome {
         }
         frame.status.clear();
         bar.compose(frame, cols, self.panel(rows));
+        if bar.role == "whichkey" {
+            (frame.cursor, frame.shape) = cursor;
+        }
     }
 }
 
 impl Bar {
     fn rebind(&mut self, ctx: &dyn Calls) -> Result<(), Error> {
         self.role = ops::info(ctx, self.root)?.name.ok_or(Error::Invalid)?;
-        self.timed = self.role == "notification"
+        self.timed = matches!(self.role.as_str(), "notification" | "whichkey")
             && ops::info(ctx, ops::lookup(ctx, self.root, "view")?)?
                 .apis
-                .contains(&reovim_client_api::chrome::notification::hash());
+                .contains(&deadline_api(&self.role));
         if !self.timed {
             self.deadline = 0;
         }
@@ -244,7 +256,7 @@ impl Bar {
         refresh: bool,
     ) -> Result<bool, Error> {
         let due = self.deadline != 0 && now >= self.deadline;
-        if self.role == "notification" && !due && !refresh {
+        if self.timed && !due && !refresh {
             return Ok(false);
         }
         let expired = due && self.read(ctx)?;
@@ -257,13 +269,15 @@ impl Bar {
     fn open(ctx: &dyn Calls, root: Rd) -> Result<Self, Error> {
         let view = ctx.open(ops::lookup(ctx, root, "view")?, Rights::READ)?;
         let size = ctx.open(ops::lookup(ctx, root, "size")?, Rights::WRITE)?;
-        let timed = ops::info(ctx, ops::lookup(ctx, root, "view")?)?
-            .apis
-            .contains(&reovim_client_api::chrome::notification::hash());
+        let role = ops::info(ctx, root)?.name.ok_or(Error::Invalid)?;
+        let timed = matches!(role.as_str(), "notification" | "whichkey")
+            && ops::info(ctx, ops::lookup(ctx, root, "view")?)?
+                .apis
+                .contains(&deadline_api(&role));
         Ok(Self {
             timed,
             deadline: 0,
-            role: ops::info(ctx, root)?.name.ok_or(Error::Invalid)?,
+            role,
             root,
             view,
             size,
@@ -284,21 +298,21 @@ impl Bar {
     fn read(&mut self, ctx: &dyn Calls) -> Result<bool, Error> {
         let view: window::View = decode(&ops::whole(ctx, self.view)?)?;
         if self.timed {
-            let mut calls = ctx;
-            self.deadline = reovim_client_api::chrome::notification::Call(
-                &mut calls, self.view,
-            )
-            .deadline()?;
+            self.deadline = read_deadline(ctx, self.view, &self.role)?;
         }
         self.source(ctx, view.over)?;
         // Eight escaped label/doc rows and a query fit this read bound.
-        let limit = if self.role == "picker" { 256 * 1024 } else { CHUNK };
+        let limit = if matches!(self.role.as_str(), "picker" | "whichkey") {
+            256 * 1024
+        } else {
+            CHUNK
+        };
         let bytes = self.source.map_or_else(
             || Ok(Vec::new()),
             |(_, h)| ops::read(ctx, h, view.top, limit),
         )?;
         let text = String::from_utf8_lossy(&bytes);
-        let text = if self.role == "picker" {
+        let text = if matches!(self.role.as_str(), "picker" | "whichkey") {
             text.into_owned()
         } else {
             text.lines().next().unwrap_or("").into()
@@ -392,4 +406,24 @@ fn bar_runs(
             (from < to).then_some(super::display::Run { from, to, style })
         })
         .collect()
+}
+
+fn deadline_api(role: &str) -> reovim_kernel_interface::Hash {
+    if role == "whichkey" {
+        reovim_client_api::chrome::whichkey::hash()
+    } else {
+        reovim_client_api::chrome::notification::hash()
+    }
+}
+
+fn read_deadline(
+    mut ctx: &dyn Calls,
+    view: Handle,
+    role: &str,
+) -> Result<u64, Error> {
+    if role == "whichkey" {
+        reovim_client_api::chrome::whichkey::Call(&mut ctx, view).deadline()
+    } else {
+        reovim_client_api::chrome::notification::Call(&mut ctx, view).deadline()
+    }
 }

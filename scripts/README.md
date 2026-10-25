@@ -109,3 +109,10 @@ include idle wait and are not frame service times. The 16 ms gate applies
 to opening and every measured input frame during loading and after
 completion; query p99 is reported separately. Every failed
 attempt, raw terminal stream and capture stays in the artifact directory.
+
+The picker collector also waits for visible which-key continuations and
+retains 200 input-to-frame cancellation samples after ten warmups. Each
+trial waits for the real 500 ms hint delay, so a run takes about two
+minutes. The same 16 ms input bound applies; the intentional delay is
+outside the measured cancellation endpoint. `whichkey-visible.txt` and
+the raw terminal stream retain the displayed hints.

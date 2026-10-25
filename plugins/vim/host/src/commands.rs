@@ -310,11 +310,20 @@ impl Editor {
 }
 
 fn cut(name: &str, tail: &str) -> String {
+    if name == "bind" {
+        let Ok((keys, command, doc)) = binding_args(tail) else {
+            return alloc::format!("bind {tail}");
+        };
+        let mut line = String::from("bind ");
+        quote(&mut line, keys);
+        line.push(' ');
+        quote(&mut line, &command);
+        line.push(' ');
+        quote(&mut line, &doc);
+        return line;
+    }
     let mut line = String::from(name);
     let (prefix, tail) = match name {
-        "bind" => tail
-            .split_once(char::is_whitespace)
-            .map_or((tail, ""), |(keys, line)| (keys, line.trim_start())),
         "search" => search_flag(tail),
         "point" => return alloc::format!("{name} {tail}"),
         _ if !tail.is_empty() => ("", tail),
@@ -322,11 +331,7 @@ fn cut(name: &str, tail: &str) -> String {
     };
     if !prefix.is_empty() {
         line.push(' ');
-        if name == "bind" {
-            quote(&mut line, prefix);
-        } else {
-            line.push_str(prefix);
-        }
+        line.push_str(prefix);
     }
     line.push(' ');
     quote(&mut line, tail);
@@ -360,14 +365,19 @@ fn quote(line: &mut String, text: &str) {
 
 /// Ex owns the inner command's words, including its final String.
 fn ex_args(name: &str, tail: &str) -> Result<Value, &'static str> {
+    if name == "bind" {
+        let (keys, line, doc) = binding_args(tail)?;
+        return Ok(Value::Record(alloc::vec![
+            ("keys".into(), Value::Utf8(keys.into())),
+            ("line".into(), Value::Utf8(line)),
+            ("doc".into(), Value::Utf8(doc)),
+        ]));
+    }
     let input = bins::arguments(name);
     let Ty::Record(_, fields) = input else {
         return Err("E474: Invalid argument");
     };
     let (prefix, tail) = match name {
-        "bind" => tail
-            .split_once(char::is_whitespace)
-            .map_or((tail, ""), |(key, tail)| (key, tail.trim_start())),
         "search" => search_flag(tail),
         "point" => (tail, ""),
         _ => ("", tail),
@@ -380,7 +390,6 @@ fn ex_args(name: &str, tail: &str) -> Result<Value, &'static str> {
         fields.iter().filter(|f| !matches!(f.name.as_str(), "address" | "bang"))
     {
         let value = match field.name.as_str() {
-            "keys" => Value::Utf8(prefix.into()),
             "backward" => Value::Bool(!prefix.is_empty()),
             "col" => Value::Bool(flagged(prefix, "--col", 'c')),
             "relative" => Value::Bool(flagged(prefix, "--relative", 'r')),
@@ -488,4 +497,49 @@ fn unknown_command(
         return None;
     }
     Some(alloc::format!("{label}:{line}:{column}: {E492} {}", original.trim()))
+}
+
+fn binding_args(tail: &str) -> Result<(&str, String, String), &'static str> {
+    let (keys, tail) = tail
+        .split_once(char::is_whitespace)
+        .map_or((tail, ""), |(keys, tail)| (keys, tail.trim_start()));
+    if !tail.starts_with('"') {
+        return Ok((keys, tail.into(), String::new()));
+    }
+    let (line, rest) = quoted(tail)?;
+    let rest = rest.trim_start();
+    if rest.is_empty() {
+        return Ok((keys, line, String::new()));
+    }
+    let (doc, rest) = quoted(rest)?;
+    if !rest.trim().is_empty() {
+        return Err("E488: Trailing characters");
+    }
+    Ok((keys, line, doc))
+}
+
+fn quoted(text: &str) -> Result<(String, &str), &'static str> {
+    let mut chars = text.char_indices();
+    if chars.next() != Some((0, '"')) {
+        return Err("E474: Expected quoted binding description");
+    }
+    let mut out = String::new();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '"' => return Ok((out, &text[at + 1..])),
+            '\\' => out.push(escaped(chars.next().map(|(_, c)| c))?),
+            ch => out.push(ch),
+        }
+    }
+    Err("E474: Unterminated binding string")
+}
+
+const fn escaped(ch: Option<char>) -> Result<char, &'static str> {
+    match ch {
+        Some('n') => Ok('\n'),
+        Some('r') => Ok('\r'),
+        Some('t') => Ok('\t'),
+        Some(ch @ ('\\' | '"')) => Ok(ch),
+        _ => Err("E474: Invalid binding escape"),
+    }
 }

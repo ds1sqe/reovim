@@ -1,7 +1,7 @@
 # Picker and keymap contracts
 
-Status: Experimental. `plugins/picker` provides the picker; which-key
-remains a declaration. Rust owners use the picker declarations directly;
+Status: Experimental. `plugins/picker` and `plugins/whichkey` provide
+the picker and passive continuation hints. Rust owners use the picker declarations directly;
 Fipe registration awaits a Fipe-level consumer (render/import tests remain).
 Attachment/focus behavior is in
 [chrome](chrome.md). Wire shapes are in [chrome.rs](src/chrome.rs);
@@ -15,7 +15,7 @@ snapshot. The owner retains the operation and the association between an
 id and its original value. The picker owns query editing, matching and
 selection. The Client owns focus and the drawer owns geometry.
 
-The `picker` role is focusable; `whichkey` remains a declared passive role.
+The `picker` role is focusable; `whichkey` is passive and never requests focus.
 Picker uses
 `sh::Line`, with its own query, rather than replacing the existing
 minibuffer's owner or adding selection keys to every prompt callback.
@@ -117,9 +117,12 @@ empty hints and since=0. Modify announces prefix/binding/Leader changes.
 Keys retain their original notation (64 bytes); line is at most 4096 and
 doc at most 256. The map keeps at most 4096 bindings and 4 MiB encoded data;
 overflow preserves the previous map. Docs are the optional third argument
-to the existing bind command, default empty; two-argument syntax remains.
-Its Experimental command declaration changes version when providers and
-direct callers migrate together. There is no second bind method. Empty doc
+to the existing bind command, default empty; two-argument syntax remains. Quoted command text opts into the optional
+third argument: `bind KEYS "LINE" "DOC"`. Unquoted command text still takes
+the entire rest of its line, including pipes and spaces. Replay quotes
+command and doc only when a description exists.
+The Experimental bound command is version 2; its providers and direct
+callers migrate together. There is no second bind method. Empty doc
 uses the simple command's metadata first line, then the bound line.
 
 Which-key reads Context.keymap through this declaration, never parses the

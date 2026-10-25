@@ -5,7 +5,7 @@ use super::{
     SELF, Stream, String, Vec, VecDeque, decode, encode, ops, part, regions,
     window,
 };
-use reovim_client_api::chrome::notification;
+use reovim_client_api::chrome::{keymap, notification, whichkey};
 use reovim_client_api::resolver::{self, Input};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -62,6 +62,7 @@ impl regions::Api for Dev {
                 | "minibuffer"
                 | "notification"
                 | "picker"
+                | "whichkey"
         ) || !ops::info(ctx, args.view)?.flags.contains(Flags::READ)
         {
             return Err(Error::Invalid);
@@ -130,7 +131,7 @@ impl Dev {
             pending: at("pending")?,
             recording: at("recording")?,
             search: at("searching")?,
-            keymap: NONE,
+            keymap: declared_keymap(ctx, home)?,
             options: NONE,
         };
         let mut s = self.state.borrow_mut();
@@ -176,11 +177,7 @@ impl Dev {
             return Ok(existing);
         }
         if let Some(root) = existing {
-            let apis = deadline_declaration(
-                ctx,
-                args.view,
-                args.role == "notification",
-            )?;
+            let apis = deadline_declaration(ctx, args.view, &args.role)?;
             let bound = ops::lookup(ctx, root, "view")?;
             ctx.report(bound, Flags::READ, &apis)?;
             ctx.name(root, Some(&args.role))?;
@@ -228,13 +225,14 @@ impl Dev {
             .insert(root, Held::Attached(root, Part::Dir));
         self.add(ctx, root, "ask", read, Held::Attached(root, Part::Ask))?;
         self.add(ctx, root, "size", rw, Held::Attached(root, Part::Size))?;
-        let notification = self
+        let role = self
             .state
             .borrow()
             .bars
             .get(&root)
-            .is_some_and(|bar| bar.role == "notification");
-        let apis = deadline_declaration(ctx, owner, notification)?;
+            .map(|bar| bar.role.clone())
+            .ok_or(Error::Gone)?;
+        let apis = deadline_declaration(ctx, owner, &role)?;
         self.add(
             ctx,
             root,
@@ -368,27 +366,48 @@ impl Dev {
         method: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        if api != notification::hash() || method != 0 || !input.is_empty() {
+        if method != 0 || !input.is_empty() {
             return Err(Error::Unsupported);
         }
         let state = self.state.borrow();
         let bar = state.bars.get(&root).ok_or(Error::Gone)?;
-        if bar.role != "notification" {
+        let allowed = (bar.role == "notification"
+            && api == notification::hash())
+            || (bar.role == "whichkey" && api == whichkey::hash());
+        if !allowed {
             return Err(Error::Unsupported);
         }
         let h = bar.held;
         drop(state);
-        Ok(encode(&notification::Call(&mut ctx, h).deadline()?))
+        let deadline = if api == notification::hash() {
+            notification::Call(&mut ctx, h).deadline()?
+        } else {
+            whichkey::Call(&mut ctx, h).deadline()?
+        };
+        Ok(encode(&deadline))
     }
 }
 
 fn deadline_declaration(
     ctx: &dyn Calls,
     view: Rd,
-    active: bool,
+    role: &str,
 ) -> Result<Vec<super::Decl>, Error> {
-    if active && ops::info(ctx, view)?.apis.contains(&notification::hash()) {
-        return Ok(alloc::vec![notification::decl()]);
+    let declaration = match role {
+        "notification" => notification::decl(),
+        "whichkey" => whichkey::decl(),
+        _ => return Ok(Vec::new()),
+    };
+    if ops::info(ctx, view)?.apis.contains(&declaration.hash()) {
+        return Ok(alloc::vec![declaration]);
     }
     Ok(Vec::new())
+}
+
+fn declared_keymap(ctx: &dyn Calls, home: Rd) -> Result<Rd, Error> {
+    let rd = optional(ctx, home, "keymap")?;
+    if rd == NONE || ops::info(ctx, rd)?.apis.contains(&keymap::hash()) {
+        return Ok(rd);
+    }
+    Ok(NONE)
 }

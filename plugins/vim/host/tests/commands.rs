@@ -113,7 +113,11 @@ fn file_substitution_options_and_binding_keep_their_text() {
         value(
             &host,
             "bind",
-            &[("keys", text("<C-r>")), ("line", text("search --backward")),]
+            &[
+                ("keys", text("<C-r>")),
+                ("line", text("search --backward")),
+                ("doc", text(""))
+            ]
         ),
         ok(Value::Unit)
     );

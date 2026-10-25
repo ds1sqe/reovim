@@ -21,9 +21,8 @@ declare! {
     /// `attach` returns the region rd, with `ask`, `size`, `view`
     /// and `input/keyboard` children bound by the host. `view` serves
     /// `window::View` bytes.
-    /// `role` is `bufferline`, `statusline`, `minibuffer` or
-    /// `notification`; the declared `picker` and `whichkey` roles require
-    /// their providers. Other roles are Invalid. An attachment belongs
+    /// `role` is `bufferline`, `statusline`, `minibuffer`, `notification`,
+    /// `picker` or `whichkey`. Other roles are Invalid. An attachment belongs
     /// to its View's Plugin and ends when that Plugin is unloaded.
     /// Reattaching the same View updates its role without another region.
     /// A conflicting attachment for an occupied role is Busy.
@@ -231,7 +230,7 @@ declare! {
     /// The prefix delay is 500 ms, for presentation only. Zero means none.
     /// The drawer caches the deadline, shortens its poll wait, and reads
     /// the View when due. Prefix changes arrive through Modify; no tick
-    /// or source polling is required. This declares no runtime provider.
+    /// or source polling is required. The which-key Plugin provides it.
     api whichkey ver 1 {
         0 deadline() -> u64: READ;
     }

@@ -10,8 +10,11 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use reovim_client_api::notation;
 use reovim_client_api::resolver::Input;
+use reovim_client_api::{
+    chrome::keymap::{Binding, Hints},
+    notation,
+};
 
 use crate::Key;
 
@@ -54,7 +57,8 @@ pub struct Held {
 #[derive(Debug)]
 pub struct Keymap {
     /// KEYS as typed, to the `:` line they run.
-    map: BTreeMap<String, String>,
+    map: BTreeMap<String, Binding>,
+    pub(crate) revision: u64,
     /// What `<Leader>` stands for, as typed.
     pub(crate) leader: String,
 }
@@ -68,17 +72,17 @@ impl Default for Keymap {
         // shortcut: dev.2 miscompiles Result |:; use |: after its fix.
         map.insert(
             String::from("<Leader>y"),
-            String::from(concat!(
+            binding("<Leader>y", concat!(
                 "point | { Ok t => Ok (t | put /self/dev/clipboard), Err e ",
                 "=> Err e }"
-            )),
+            ), "Copy point to clipboard"),
         );
         // Legacy ESC x and Alt-x share bytes, so buffered Escape then x
         // can open the CLI. Even with extended Alt encoding, crossterm
         // folds raw ESC x into Alt; separating them needs byte-level input
         // before crossterm, not a timeout after bytes have coalesced.
-        map.insert(String::from("<M-x>"), String::from("cli"));
-        Self { map, leader: String::from("\\") }
+        map.insert(String::from("<M-x>"), binding("<M-x>", "cli", "Open CLI"));
+        Self { map, leader: String::from("\\"), revision: 0 }
     }
 }
 
@@ -100,10 +104,10 @@ impl Keymap {
     pub(crate) fn fact(&self, keys: &[Key]) -> Fact {
         let mut exact: Option<&String> = None;
         let mut longer = false;
-        for (bound, line) in &self.map {
+        for (bound, binding) in &self.map {
             let read = self.read(bound);
             let read = read.as_deref().unwrap_or_default();
-            exact = exact.or_else(|| (read == keys).then_some(line));
+            exact = exact.or_else(|| (read == keys).then_some(&binding.line));
             longer |= read.len() > keys.len() && read.starts_with(keys);
         }
         match (exact, longer) {
@@ -126,13 +130,44 @@ impl Keymap {
         for bound in &gone {
             self.map.remove(bound);
         }
+        if !gone.is_empty() {
+            self.revision = self.revision.wrapping_add(1);
+        }
         !gone.is_empty()
     }
 
     /// KEYS put to `line`, whatever else read the same taken away.
-    pub(crate) fn put(&mut self, keys: &[Key], spelled: &str, line: &str) {
+    pub(crate) fn put(
+        &mut self,
+        keys: &[Key],
+        spelled: &str,
+        line: &str,
+        doc: &str,
+    ) -> bool {
+        let kept = self
+            .map
+            .iter()
+            .filter(|(bound, _)| self.read(bound).as_deref() != Some(keys));
+        let (count, bytes) = kept.fold(
+            (1, 4 + 12 + spelled.len() + line.len() + doc.len()),
+            |(count, bytes), (_, binding)| {
+                (
+                    count + 1,
+                    bytes
+                        + 12
+                        + binding.keys.len()
+                        + binding.line.len()
+                        + binding.doc.len(),
+                )
+            },
+        );
+        if count > 4096 || bytes > 4 * 1024 * 1024 {
+            return false;
+        }
         self.unbind(keys);
-        self.map.insert(String::from(spelled), String::from(line));
+        self.map.insert(spelled.into(), binding(spelled, line, doc));
+        self.revision = self.revision.wrapping_add(1);
+        true
     }
 
     /// What `/self/vim/keymap` reads: a line `bind KEYS LINE` a
@@ -141,14 +176,96 @@ impl Keymap {
     /// line of it.
     pub(crate) fn text(&self) -> String {
         let mut out = String::new();
-        for (keys, line) in &self.map {
+        for (keys, binding) in &self.map {
             out.push_str("bind ");
             out.push_str(keys);
             out.push(' ');
-            out.push_str(line);
+            replay(&mut out, binding);
             out.push('\n');
         }
         out
+    }
+}
+
+fn binding(keys: &str, line: &str, doc: &str) -> Binding {
+    Binding { keys: keys.into(), line: line.into(), doc: doc.into() }
+}
+
+fn replay(out: &mut String, binding: &Binding) {
+    if binding.doc.is_empty() {
+        out.push_str(&binding.line);
+        return;
+    }
+    quote(out, &binding.line);
+    out.push(' ');
+    quote(out, &binding.doc);
+}
+
+fn quote(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+impl crate::Vim {
+    /// Actual held keys and binding generation for event publication.
+    #[must_use]
+    pub fn binding_state(&self) -> (Vec<Key>, u64) {
+        (
+            self.held
+                .keys
+                .iter()
+                .filter_map(|input| crate::key_of(&input.press))
+                .collect(),
+            self.keymap.revision,
+        )
+    }
+
+    /// Continuations filtered with the resolver's actual Leader expansion.
+    #[must_use]
+    pub fn binding_hints(&self, since: u64) -> Hints {
+        let (keys, _) = self.binding_state();
+        if keys.is_empty() {
+            return Hints {
+                prefix: String::new(),
+                since: 0,
+                bindings: Vec::new(),
+            };
+        }
+        let mut prefix = String::new();
+        for key in &keys {
+            let text = match key {
+                Key::Char(' ') => String::from("<Space>"),
+                Key::Char(c) => alloc::format!("{c}"),
+                Key::Ctrl(c) => alloc::format!("<C-{c}>"),
+                Key::Alt(c) => alloc::format!("<M-{c}>"),
+                named => alloc::format!("<{named:?}>"),
+            };
+            prefix.push_str(&text);
+        }
+        if prefix.len() > 4096 {
+            prefix.truncate(prefix.floor_char_boundary(4093));
+            prefix.push_str("...");
+        }
+        let bindings = self
+            .keymap
+            .map
+            .iter()
+            .filter_map(|(bound, value)| {
+                let read = self.keymap.read(bound)?;
+                read.starts_with(&keys).then(|| value.clone())
+            })
+            .collect();
+        Hints { prefix, since, bindings }
     }
 }
 
@@ -167,7 +284,7 @@ mod tests {
         let mut keymap = Keymap::default();
         keymap.map.clear();
         for (keys, line) in bound {
-            keymap.map.insert(String::from(*keys), String::from(*line));
+            keymap.map.insert(String::from(*keys), binding(keys, line, ""));
         }
         keymap
     }
@@ -238,11 +355,46 @@ mod tests {
         assert_eq!(
             vim.keymap.text(),
             concat!(
-                "bind <Enter> quit\nbind <Leader>y point | { Ok t => Ok (t ",
-                "| put /self/dev/clipboard), Err e => Err e }\nbind <M-x> ",
-                "cli\n"
+                "bind <Enter> quit\n",
+                "bind <Leader>y \"point | { Ok t => Ok (t | put",
+                " /self/dev/clipboard), Err e => Err e }\" \"Cop",
+                "y point to clipboard\"\n",
+                "bind <M-x> \"cli\" \"Open CLI\"\n",
             ),
             "one binding of those keys, beside the default"
+        );
+    }
+
+    #[test]
+    fn entry_limit_preserves_the_map_and_allows_replacement() {
+        let mut keymap = map(&[("keep", "original")]);
+        for n in 0..4095 {
+            let keys = alloc::format!("b{n}");
+            keymap.map.insert(keys.clone(), binding(&keys, "line", ""));
+        }
+        let fresh = keys("fresh").unwrap();
+        assert!(!keymap.put(&fresh, "fresh", "new", ""));
+        assert_eq!(keymap.fact(&fresh), Fact::None);
+        let keep = keys("keep").unwrap();
+        assert_eq!(keymap.fact(&keep), Fact::Exact("original".into()));
+        assert!(keymap.put(&keep, "keep", "replacement", "description"));
+        assert_eq!(keymap.fact(&keep), Fact::Exact("replacement".into()));
+    }
+
+    #[test]
+    fn byte_limit_refuses_without_losing_prior_bindings() {
+        let mut keymap = map(&[("keep", "original")]);
+        let line = "x".repeat(4096);
+        let refused = (0..2048)
+            .map(|n| alloc::format!("b{n}"))
+            .find(|spelled| {
+                !keymap.put(&keys(spelled).unwrap(), spelled, &line, "")
+            })
+            .expect("the encoded byte bound is enforced");
+        assert_eq!(keymap.fact(&keys(&refused).unwrap()), Fact::None);
+        assert_eq!(
+            keymap.fact(&keys("keep").unwrap()),
+            Fact::Exact("original".into())
         );
     }
 }

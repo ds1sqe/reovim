@@ -84,6 +84,7 @@ mod tree;
 
 mod bins;
 mod commands;
+mod hints;
 mod notebook;
 mod picking;
 mod prompts;
@@ -308,6 +309,7 @@ pub struct Editor {
     prompt_effect: RefCell<Option<Effect>>,
     listing: Cell<Option<u64>>,
     picking: RefCell<picking::Picking>,
+    hints: RefCell<hints::Hints>,
     draft_names: RefCell<BTreeMap<Rd, String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
@@ -809,6 +811,16 @@ impl Driver for Editor {
             )
             .into();
         }
+        if api == reovim_client_api::chrome::keymap::hash() {
+            return reovim_client_api::chrome::keymap::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                number,
+                input,
+            )
+            .into();
+        }
         if api == reovim_client_api::chrome::pick_owner::hash() {
             return reovim_client_api::chrome::pick_owner::dispatch(
                 self,
@@ -981,6 +993,7 @@ impl Editor {
     }
 
     fn publish_facts(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.publish_hints(ctx)?;
         let stay = self.stay()?;
         let c = &stay.cells;
         for rd in
@@ -1018,9 +1031,9 @@ impl Editor {
         self.initialized.set(true);
         if cell::resolve(ctx, ROOT, "/self/picker/open").is_ok() {
             let mut vim = self.vim.borrow_mut();
-            vim.bind("<Leader>ff", "pick files");
-            vim.bind("<Leader>fb", "pick buffers");
-            vim.bind("<M-x>", "pick commands");
+            vim.bind_with_doc("<Leader>ff", "pick files", "Find file");
+            vim.bind_with_doc("<Leader>fb", "pick buffers", "Switch buffer");
+            vim.bind_with_doc("<M-x>", "pick commands", "Run command");
         }
         let result = self.began(ctx, include_str!("../init.fipe"));
         self.initialized.set(matches!(result, Ok(true)));
@@ -1096,6 +1109,7 @@ impl Editor {
         self.picked(ctx);
         self.ensure_prompt(ctx)?;
         self.publish_message(ctx)?;
+        self.observe_hints(ctx)?;
         self.tail();
         Ok(true)
     }
@@ -1625,6 +1639,7 @@ impl Editor {
             self.reloaded(ctx)?;
             return Err(error);
         }
+        self.publish_hints(ctx)?;
         Ok(self.vim.borrow_mut().saying())
     }
 
@@ -2732,7 +2747,12 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     for name in ["ignorecase", "smartcase", "hlsearch", "vi", "leader"] {
         options.insert(read(over, name, one)?, name);
     }
-    let keymap = read(home, "keymap", one)?;
+    let keymap = node(
+        home,
+        "keymap",
+        one,
+        &[reovim_client_api::chrome::keymap::decl()],
+    )?;
     let point = read(home, "point", one)?;
     let search = read(home, "search", one)?;
     let searching = read(home, "searching", one)?;

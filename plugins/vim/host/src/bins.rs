@@ -222,8 +222,8 @@ impl Editor {
         _: Rd,
         args: bound::Args,
     ) -> Result<String, Error> {
-        let bound::Args { keys, line } = args;
-        self.did(ctx, move |vim| vim.bind(&keys, &line))
+        let bound::Args { keys, line, doc } = args;
+        self.did(ctx, move |vim| vim.bind_with_doc(&keys, &line, &doc))
     }
 }
 

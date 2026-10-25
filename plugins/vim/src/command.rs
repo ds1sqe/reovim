@@ -501,6 +501,7 @@ impl Vim {
     fn set_value(&mut self, arg: &str, name: &str, value: &str) -> bool {
         if name == "leader" && self.keymap.read(value).is_some() {
             self.keymap.leader = String::from(value);
+            self.keymap.revision = self.keymap.revision.wrapping_add(1);
             return true;
         }
         if name == "leader" {

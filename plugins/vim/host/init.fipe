@@ -1,2 +1,2 @@
-bind <S-CR> FipeRunNext
-bind <C-CR> FipeRun
+bind <S-CR> "FipeRunNext" "Run next code block"
+bind <C-CR> "FipeRun" "Run code block"

@@ -201,6 +201,34 @@ def journeys(editor):
     editor.capture("command-chosen")
 
 
+def visible_hints(editor, result):
+    for index in range(210):
+        editor.key(b"\\", "whichkey-prefix")
+        deadline = time.monotonic() + 2
+        while b"Find file" not in editor.signature[0]:
+            if time.monotonic() > deadline:
+                raise TimeoutError("which-key did not show its continuations")
+            editor.signature = editor.semantic(editor.frame())
+        if index == 0:
+            editor.capture("whichkey-visible")
+            capture = m.subprocess.check_output(
+                ["tmux", "capture-pane", "-p", "-e"])
+            (editor.directory / "whichkey-visible.tmux.ansi").write_bytes(
+                capture)
+        editor.key(b"\x1b", "whichkey-cancel", index >= 10)
+        assert b"Find file" not in editor.signature[0]
+    samples = [sample for sample in editor.samples
+               if sample["operation"] == "whichkey-cancel"
+               and sample["measured"]]
+    result["whichkey_attempts"] = len(samples)
+    assert len(samples) == 200
+    result["whichkey_visible_input_ns"] = m.distribution(
+        [sample["endpoint_ns"] for sample in samples])
+    result["whichkey_over_limit"] = [sample for sample in samples
+                                    if sample["endpoint_ns"] >= m.LIMIT]
+    result["whichkey_success"] = not result["whichkey_over_limit"]
+
+
 def pane(binary, directory):
     source = fixture(directory)
     environment = dict(
@@ -227,12 +255,14 @@ def pane(binary, directory):
         loading(editor, result)
         queries(editor, result)
         journeys(editor)
+        visible_hints(editor, result)
         result["loading_success"] = all(
             row["max"] < m.LIMIT for row in result["loading_input"].values())
         result["open_success"] = result["open_10000_ns"] < m.LIMIT
         result["success"] = (result["query_success"]
                              and result["loading_success"]
-                             and result["open_success"])
+                             and result["open_success"]
+                             and result["whichkey_success"])
     except BaseException:
         result["error"] = traceback.format_exc()
     finally:

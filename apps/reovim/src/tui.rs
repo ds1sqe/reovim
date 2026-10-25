@@ -156,6 +156,7 @@ fn run(
         ("bufferline", reovim_plugin_bufferline::boot()),
         ("minibuffer", reovim_plugin_minibuffer::boot()),
         ("picker", reovim_plugin_picker::boot()),
+        ("whichkey", reovim_plugin_whichkey::boot()),
         ("notifications", reovim_plugin_notifications::boot()),
     ] {
         host.load(name, plugin.module, plugin.drivers)?;
