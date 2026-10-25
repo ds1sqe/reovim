@@ -8,7 +8,7 @@ use reovim_client::Host;
 use reovim_client_api::{
     NONE,
     chrome::{regions, rows, view_options},
-    window,
+    draft, window,
 };
 use reovim_kernel_interface::{
     Calls, Driver, DriverId, Error, Flags, Hash, Module, Rd, Reply, Rights,
@@ -114,8 +114,8 @@ impl Layout {
         let context: regions::Context =
             decode(&ops::bytes(*ctx, ops::lookup(*ctx, zero, "context")?)?)?;
         let values = values(*ctx, context.options)?;
-        let tree = history::Call(ctx, draft).tree()?;
-        if tree.head != request.head {
+        let current = revision(ctx, request.over, draft)?;
+        if current != request.head {
             return Err(Error::Stale);
         }
         let text = String::from_utf8(ops::whole(*ctx, draft)?)
@@ -154,7 +154,7 @@ impl Layout {
             super::at_of(size.rows).max(1),
             super::at_of(values.scrolloff),
         );
-        if history::Call(ctx, draft).tree()?.head != request.head
+        if revision(ctx, request.over, draft)? != request.head
             || values != self::values(*ctx, context.options)?
             || size
                 != decode(&ops::bytes(*ctx, ops::lookup(*ctx, zero, "size")?)?)?
@@ -213,4 +213,16 @@ fn conceal(
         }
     }
     Ok(super::rows::hidden(runs.iter()))
+}
+
+fn revision(
+    ctx: &mut &dyn Calls,
+    over: Rd,
+    h: reovim_kernel_interface::Handle,
+) -> Result<u64, Error> {
+    if ops::info(*ctx, over)?.apis.contains(&history::hash()) {
+        history::Call(ctx, h).tree().map(|tree| tree.head)
+    } else {
+        draft::Call(ctx, h).generation()
+    }
 }

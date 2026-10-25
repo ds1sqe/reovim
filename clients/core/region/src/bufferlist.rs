@@ -22,7 +22,7 @@ pub struct Entry {
 /// # Errors
 /// Resource, metadata or History read failures.
 pub fn entry(
-    mut ctx: &dyn Calls,
+    ctx: &dyn Calls,
     draft: Rd,
     active: Rd,
     ask: &open::Ask,
@@ -31,11 +31,7 @@ pub fn entry(
         return Ok(None);
     }
     let source = optional(ctx, draft, "source")?;
-    let h = ctx.open(draft, Rights::READ)?;
-    let tree = history::Call(&mut ctx, h).tree();
-    ops::close(ctx, h)?;
-    let tree = tree?;
-    if source.is_none() && draft != active && tree.head == tree.published {
+    if source.is_none() && draft != active && !modified(ctx, draft)? {
         return Ok(None);
     }
     let name = if let Some(source) = source {
@@ -58,4 +54,15 @@ fn optional(
         Err(Error::Invalid) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+fn modified(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+    if !ops::info(ctx, draft)?.apis.contains(&history::hash()) {
+        return Ok(false);
+    }
+    let h = ctx.open(draft, Rights::READ)?;
+    let tree = history::Call(&mut ctx, h).tree();
+    ops::close(ctx, h)?;
+    let tree = tree?;
+    Ok(tree.head != tree.published)
 }

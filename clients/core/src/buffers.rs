@@ -90,7 +90,7 @@ struct Draft {
     generation: u64,
     /// The server's history as of the last flush. Its head is the
     /// revision the pending edits are taken against.
-    tree: history::Tree,
+    tree: Option<history::Tree>,
     pending: Vec<text::Edit>,
     /// Set once a flush the server answered `Stale` was not sent
     /// again: cleared only by `reload`, with `pending`.
@@ -101,6 +101,11 @@ struct Draft {
 }
 
 impl Draft {
+    fn published(&mut self, revision: u64) -> Result<(), Error> {
+        self.tree.as_mut().ok_or(Error::Denied)?.published = revision;
+        Ok(())
+    }
+
     fn content(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
         if self.bytes != bytes {
             self.generation =
@@ -117,11 +122,12 @@ impl Draft {
     /// modules/text numbers a state by how many it holds and not by
     /// its parent, so the one the flush will make is one past the
     /// last, which after an undo is not one past head.
-    const fn revision(&self) -> u64 {
+    fn revision(&self) -> Result<u64, Error> {
+        let tree = self.tree.as_ref().ok_or(Error::Denied)?;
         if self.pending.is_empty() {
-            self.tree.head
+            Ok(tree.head)
         } else {
-            self.tree.nodes.len() as u64 + 1
+            Ok(tree.nodes.len() as u64 + 1)
         }
     }
 
@@ -129,18 +135,18 @@ impl Draft {
     /// flush will make: a prediction, the server numbering revisions
     /// from 1 in the order made, and it is what makes `head !=
     /// published` true while a person is typing.
-    fn tree(&self) -> history::Tree {
-        let mut tree = self.tree.clone();
+    fn tree(&self) -> Result<history::Tree, Error> {
+        let mut tree = self.tree.clone().ok_or(Error::Denied)?;
         if self.pending.is_empty() {
-            return tree;
+            return Ok(tree);
         }
         tree.nodes.push(history::Node {
-            id: self.revision(),
+            id: self.revision()?,
             parent: tree.head,
             label: String::from("replace"),
         });
-        tree.head = self.revision();
-        tree
+        tree.head = self.revision()?;
+        Ok(tree)
     }
 }
 
@@ -233,7 +239,13 @@ impl Buffers {
         if let Some(rd) = self.held(over) {
             return Ok(rd);
         }
-        let h = ctx.open(over, Rights::READ.union(Rights::WRITE))?;
+        let readonly = !ops::info(ctx, over)?.flags.contains(Flags::WRITE);
+        let rights = if readonly {
+            Rights::READ
+        } else {
+            Rights::READ.union(Rights::WRITE)
+        };
+        let h = ctx.open(over, rights)?;
         // The handle is the draft's, and there is no draft but the one
         // below: no path out of here leaves it open.
         self.kept(ctx, over, source, h).inspect_err(|_| ops::shut(ctx, &[h]))
@@ -250,7 +262,9 @@ impl Buffers {
     ) -> Result<Rd, Error> {
         let list = self.state.borrow().list.ok_or(Error::Invalid)?;
         let bytes = ops::whole(ctx, h)?;
-        let tree = history::Call(&mut ctx, h).tree()?;
+        let versioned = ops::info(ctx, over)?.apis.contains(&history::hash());
+        let tree =
+            versioned.then(|| history::Call(&mut ctx, h).tree()).transpose()?;
         let readback = ops::info(ctx, over)?.apis.contains(&readback::hash());
         if readback {
             core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
@@ -260,7 +274,11 @@ impl Buffers {
             s.made += 1;
             (s.made - 1).to_string()
         };
-        let syntax = Syntax::for_source(ctx, source, over, h)?.map(Box::new);
+        let syntax = if tree.is_some() {
+            Syntax::for_source(ctx, source, over, h)?.map(Box::new)
+        } else {
+            None
+        };
         let has_syntax = syntax.is_some();
         let pending = Vec::new();
         let draft = Draft {
@@ -276,14 +294,11 @@ impl Buffers {
             corrections: None,
             syntax,
         };
-        let rd = self.add(
-            ctx,
-            list,
-            &name,
-            NODE,
-            &self.decls[1..5 + usize::from(readback)],
-            Node::Draft(draft),
-        )?;
+        let mut apis = self.decls[1..5 + usize::from(readback)].to_vec();
+        if !versioned {
+            apis.retain(|d| d.hash() != history::hash());
+        }
+        let rd = self.add(ctx, list, &name, NODE, &apis, Node::Draft(draft))?;
         if has_syntax {
             self.add(
                 ctx,
@@ -368,6 +383,12 @@ impl Buffers {
         self.syntax(rd, |syntax| syntax.refresh(ctx))
     }
 
+    fn writable(&self, rd: Rd) -> Result<(), Error> {
+        self.on(rd, |draft| draft.tree.is_some())?
+            .then_some(())
+            .ok_or(Error::Denied)
+    }
+
     /// The handle this Driver holds on the draft's server Buffer.
     fn handle(&self, rd: Rd) -> Result<Handle, Error> {
         self.on(rd, |draft| draft.h)
@@ -389,13 +410,14 @@ impl Buffers {
         if self.on(rd, |draft| draft.stale)? {
             return Err(Error::Stale);
         }
+        self.on(rd, |draft| draft.revision())??;
         let more = edits.len();
         if self.on(rd, |draft| draft.pending.len() + more > EDITS)? {
             self.flushed(ctx, rd)?;
         }
         let mut s = self.state.borrow_mut();
         let draft = drafted(&mut s, rd)?;
-        if expected != 0 && expected != draft.revision() {
+        if expected != 0 && expected != draft.revision()? {
             return Err(Error::Stale);
         }
         // The edits are all or nothing, so they land on a copy first,
@@ -454,8 +476,11 @@ impl Buffers {
         rd: Rd,
     ) -> Result<Option<(Handle, u64, Vec<text::Edit>)>, Error> {
         self.on(rd, |draft| {
-            let sends = (draft.h, draft.tree.head, draft.pending.clone());
-            (!draft.pending.is_empty()).then_some(sends)
+            draft
+                .tree
+                .as_ref()
+                .filter(|_| !draft.pending.is_empty())
+                .map(|tree| (draft.h, tree.head, draft.pending.clone()))
         })
     }
 
@@ -466,15 +491,20 @@ impl Buffers {
             return self.canonical(ctx, rd);
         }
         self.on(rd, |draft| {
-            draft.tree = draft.tree();
+            draft.tree = Some(draft.tree()?);
             draft.pending.clear();
-        })
+            Ok(())
+        })?
     }
 
     /// The head is what a save just stored, as the server marks it:
     /// what makes `head != published` false until the next edit.
     fn published(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        self.on(rd, |draft| draft.tree.published = draft.tree.head)?;
+        self.on(rd, |draft| {
+            let tree = draft.tree.as_mut().ok_or(Error::Denied)?;
+            tree.published = tree.head;
+            Ok(())
+        })??;
         ctx.changed(rd, Kind::Modify)
     }
 
@@ -490,7 +520,9 @@ impl Buffers {
         h: Handle,
     ) -> Result<(), Error> {
         let bytes = ops::whole(ctx, h)?;
-        let tree = history::Call(&mut ctx, h).tree()?;
+        let versioned = self.on(rd, |draft| draft.tree.is_some())?;
+        let tree =
+            versioned.then(|| history::Call(&mut ctx, h).tree()).transpose()?;
         self.on(rd, |draft| {
             draft.content(bytes)?;
             draft.tree = tree;
@@ -512,6 +544,7 @@ impl Buffers {
         rd: Rd,
         back: bool,
     ) -> Result<(), Error> {
+        self.writable(rd)?;
         self.flushed(ctx, rd)?;
         let h = self.handle(rd)?;
         let mut call = history::Call(&mut ctx, h);
@@ -539,7 +572,7 @@ impl Buffers {
             return Ok(());
         }
         self.on(rd, |draft| draft.source = Some(target))?;
-        self.on(rd, |draft| draft.tree.published = revision)?;
+        self.on(rd, |draft| draft.published(revision))??;
         ctx.changed(rd, Kind::Modify)?;
         let pointer = Node::Pointer(target);
         self.add(ctx, rd, "source", Flags::READ, &[], pointer)?;
@@ -690,12 +723,13 @@ impl text::Api for Buffers {
 
 impl history::Api for Buffers {
     fn tree(&self, _: &dyn Calls, rd: Rd) -> Result<history::Tree, Error> {
-        self.on(rd, |draft| draft.tree())
+        self.on(rd, |draft| draft.tree())?
     }
 
     /// `Unsupported`: what walks a history by revision is an undo tree
     /// over the server Buffer, which a caller reaches through `over`.
-    fn goto(&self, _: &dyn Calls, _: Rd, _: u64) -> Result<(), Error> {
+    fn goto(&self, _: &dyn Calls, rd: Rd, _: u64) -> Result<(), Error> {
+        self.writable(rd)?;
         Err(Error::Unsupported)
     }
 
@@ -728,6 +762,7 @@ impl publish::Api for Buffers {
     }
 
     fn save(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.writable(rd)?;
         self.saving_idle(ctx, rd)?;
         self.flushed(ctx, rd)?;
         let h = self.handle(rd)?;
@@ -744,11 +779,12 @@ impl publish::Api for Buffers {
         if self.disposable(ctx, rd) {
             return Err(Error::Unsupported);
         }
+        self.writable(rd)?;
         self.saving_idle(ctx, rd)?;
         self.flushed(ctx, rd)?;
         let h = self.handle(rd)?;
         publish::Call(&mut ctx, h).save_as(target)?;
-        self.adopted(ctx, rd, target, self.on(rd, |draft| draft.tree.head)?)
+        self.adopted(ctx, rd, target, self.on(rd, |draft| draft.revision())??)
     }
 }
 
@@ -976,7 +1012,13 @@ fn drafted(s: &mut State, rd: Rd) -> Result<&mut Draft, Error> {
 /// draft stands on.
 fn buffer(mut ctx: &dyn Calls, source: Option<Rd>) -> Result<Rd, Error> {
     if let Some(source) = source {
-        let apis = ops::info(ctx, source)?.apis;
+        let info = ops::info(ctx, source)?;
+        if info.flags.contains(Flags::READ)
+            && !info.flags.contains(Flags::WRITE)
+        {
+            return Ok(source);
+        }
+        let apis = info.apis;
         if [text::hash(), history::hash(), publish::hash()]
             .iter()
             .all(|api| apis.contains(api))

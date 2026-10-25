@@ -92,6 +92,7 @@ sequence of at most one: empty infers the current row column from at;
 one value retains that screen column. Position { cursor, top, want }
 returns source-byte positions and concrete retained intent; u64::MAX means
 end-of-line intent. Width/options/geometry changes invalidate mapping.
+A read-only draft has no History; head then names its content generation.
 The service and drawer share one row builder. Over/head mismatch is Stale;
 no silent logical fallback when wrap is enabled. With wrap off and no
 mapping provider, retain today's path. The resolver applies the returned

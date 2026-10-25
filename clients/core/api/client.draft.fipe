@@ -1,5 +1,8 @@
 ##! `/self/dev/buffers/N`: the draft's own api, beside the `text`,
-##! `history` and `publish` every Buffer offers.
+##! `history` and `publish` editable Buffers offer. Read-only
+##! presentations retain a READ source handle and have no History.
+##! They reject edits and publication with `Denied`; sync/reload
+##! and content generation remain available.
 ##!
 ##! A `replace` on a draft joins the pending revision and `sync` is
 ##! what makes it a state on the server. A caller that wants a

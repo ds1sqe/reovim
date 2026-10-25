@@ -23,7 +23,7 @@ fn draft() -> Draft {
         source: None,
         bytes: "aλz\n".as_bytes().to_vec(),
         generation: 7,
-        tree: tree(1),
+        tree: Some(tree(1)),
         pending: vec![text::Edit { at: 0, len: 1, text: "a".into() }],
         stale: false,
         readback: true,
@@ -49,7 +49,7 @@ fn malformed_later_patch_cannot_partially_install_corrections() {
     assert_eq!(draft.bytes, before);
     assert_eq!(draft.pending, pending);
     assert_eq!(draft.generation, 7);
-    assert_eq!(draft.tree.head, 1);
+    assert_eq!(draft.tree.as_ref().unwrap().head, 1);
 }
 
 #[test]

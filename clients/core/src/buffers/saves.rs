@@ -60,7 +60,7 @@ impl Buffers {
             return Err(Error::Unsupported);
         }
         self.saving_idle(ctx, rd)?;
-        let revision = self.on(rd, |draft| draft.revision())?;
+        let revision = self.on(rd, |draft| draft.revision())??;
         if expected != 0 && expected != revision {
             return Err(Error::Stale);
         }
@@ -74,6 +74,7 @@ impl Buffers {
         if count >= MAX_SAVES {
             return Err(Error::NoSpace);
         }
+        self.writable(rd)?;
         self.flushed(ctx, rd)?;
         let job = ctx.register(ME, rd, None)?;
         let started = self.begin_save(ctx, job, rd, revision, target);
@@ -187,7 +188,7 @@ impl Buffers {
         if let Some(target) = target {
             return self.install_as(ctx, rd, target, revision);
         }
-        self.on(rd, |draft| draft.tree.published = revision)?;
+        self.on(rd, |draft| draft.published(revision))??;
         ctx.changed(rd, Kind::Modify)
     }
 
@@ -202,7 +203,7 @@ impl Buffers {
             return self.adopted(ctx, rd, target, revision);
         }
         if self.on(rd, |draft| draft.source == Some(target))? {
-            self.on(rd, |draft| draft.tree.published = revision)?;
+            self.on(rd, |draft| draft.published(revision))??;
             ctx.changed(rd, Kind::Modify)?;
         }
         Ok(())

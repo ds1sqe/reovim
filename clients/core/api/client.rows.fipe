@@ -1,6 +1,7 @@
 ##! The editing window's Client-owned source-to-display row mapping.
 ##! `advance` is screen-row motion; logical j/k remains the owner policy.
 ##! Over/head must match the current draft/revision or return Stale.
+##! Without History, head is the draft's content generation.
 ##! At/cursor/top are UTF-8 source byte boundaries; delta is signed rows.
 ##! Want is empty to infer at, or one screen column; u64::MAX
 ##! retains end-of-line intent.

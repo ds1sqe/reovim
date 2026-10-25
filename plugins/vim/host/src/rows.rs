@@ -1,7 +1,7 @@
 //! Only the layout service owns wrapped source-to-screen geometry.
 
 use crate::Editor;
-use reovim_client_api::chrome::rows;
+use reovim_client_api::{chrome::rows, draft};
 use reovim_kernel_interface::{Calls, Error, Rights};
 use reovim_plugin_vim::RowWant;
 use reovim_sdk::{cell, ops, walk::ROOT};
@@ -55,7 +55,12 @@ impl Editor {
         want: &RowWant,
     ) -> Result<rows::Position, Error> {
         let over = self.vim.borrow().buffer().ok_or(Error::Gone)?;
-        let head = history::Call(&mut ctx, self.handle()?).tree()?.head;
+        let h = self.handle()?;
+        let head = if ops::info(ctx, over)?.apis.contains(&history::hash()) {
+            history::Call(&mut ctx, h).tree()?.head
+        } else {
+            draft::Call(&mut ctx, h).generation()?
+        };
         let layout = cell::resolve(ctx, ROOT, "/self/dev/windows/0/layout")?;
         let h = ctx.open(layout, Rights::READ)?;
         let request = rows::Move {

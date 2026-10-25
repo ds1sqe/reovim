@@ -138,13 +138,14 @@ fn row(
         surface.watch(ctx, view.over)?;
     }
     let name = name(ctx, view.over, ask)?;
+    let versioned = view.over != NONE
+        && ops::info(ctx, view.over)?.apis.contains(&history::hash());
     let (line, col, head, published) = if view.over == NONE {
         (1, 1, 0, 0)
     } else {
         let h = ctx.open(view.over, Rights::READ)?;
         let position = position(ctx, h, view.cursor);
-        let tree = if ops::info(ctx, view.over)?.apis.contains(&history::hash())
-        {
+        let tree = if versioned {
             history::Call(&mut ctx, h).tree().map(Some)
         } else {
             Ok(None)
@@ -171,7 +172,14 @@ fn row(
     if mode != "command" {
         append(&mut word, &progress_word(ctx, surface, context.search)?);
     }
-    Ok(format!("{name}  {line}:{col}  r{head}{mark}   {word}"))
+    let revision = if versioned {
+        format!("r{head}{mark}")
+    } else if view.over != NONE {
+        String::from("[readonly]")
+    } else {
+        String::new()
+    };
+    Ok(format!("{name}  {line}:{col}  {revision}   {word}"))
 }
 
 fn append(word: &mut String, extra: &str) {

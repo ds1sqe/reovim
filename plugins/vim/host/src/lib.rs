@@ -261,6 +261,7 @@ const E37: &str = "E37: No write since last change (add ! to override)";
 const E13: &str = "E13: File exists (add ! to override)";
 /// What a write says when the host would not make the file.
 const E212: &str = "E212: Can't open file for writing";
+const E21: &str = "E21: Cannot make changes, 'modifiable' is off";
 /// What a write says of a source the tree will not let it reach. No
 /// `Info` carries a mode and `modules/fs` reports every file
 /// writable, so a read-only source is met at the write and nowhere
@@ -363,6 +364,7 @@ struct Listed {
 /// Made whole at `start`, once every fallible call it needs has
 /// answered, and dropped at `stop`.
 struct Stay {
+    modifiable: bool,
     surface: Surface,
     /// The draft this stay is over, READ and WRITE: every read and
     /// write of the Buffer goes through it, and its close is the
@@ -664,6 +666,7 @@ impl Editor {
         let messages = reovim_client_region::messages::Stream::default();
         messages.start(ctx, home)?;
         let stay = Stay {
+            modifiable: ops::info(ctx, buffer)?.apis.contains(&history::hash()),
             surface,
             h,
             name: (!ask.name.is_empty()).then(|| ask.name.clone()),
@@ -1355,6 +1358,12 @@ impl Editor {
             Err(error) => error,
             other => return other,
         };
+        if error == Error::Denied && !self.stay()?.modifiable {
+            self.reloaded(ctx)?;
+            self.fails(E21);
+            self.queue.borrow_mut().clear();
+            return Ok(());
+        }
         if error == Error::Stale {
             self.reloaded(ctx)?;
             self.fails(W12);
@@ -1438,6 +1447,14 @@ impl Editor {
             return Ok(());
         }
         let asked = asked(&effect);
+        if !self.stay()?.modifiable
+            && matches!(asked, Some(EDIT | "undo" | "redo" | "write"))
+        {
+            self.reloaded(ctx)?;
+            self.fails(E21);
+            self.queue.borrow_mut().clear();
+            return Ok(());
+        }
         self.stale(ctx, asked, |ctx| match effect {
             Effect::Nothing | Effect::Moved => Ok(()),
             Effect::Resolve(input) => self.resolving(ctx, &input),
@@ -2646,7 +2663,7 @@ impl Editor {
 
     /// Whether the Buffer holds what its source has not.
     fn unsaved(&self, mut ctx: &dyn Calls) -> Result<bool, Error> {
-        if self.is_repl() {
+        if self.is_repl() || !self.stay()?.modifiable {
             return Ok(false);
         }
         let revisions = history::Call(&mut ctx, self.handle()?).tree()?;
@@ -2713,6 +2730,9 @@ fn neighbour(
 }
 
 fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+    if !ops::info(ctx, draft)?.apis.contains(&history::hash()) {
+        return Ok(false);
+    }
     let h = ctx.open(draft, Rights::READ)?;
     let result = history::Call(&mut ctx, h).tree();
     let closed = ops::close(ctx, h);

@@ -52,6 +52,8 @@ Use the window's existing `window::View.over` for its active draft and
 ask target Info.name, basename of ask.name, then `[No Name]`. A draft's
 `history.tree` supplies head and published; `[+]` means they differ.
 Pending local edits use the draft's predicted head, not the server's.
+Read-only drafts have no History and show `[readonly]` in place of `rN`;
+they are never modified drafts.
 Statusline text retains `name  line:column  rN[+]` and the existing
 mode, recording, showcmd, progress and search-count words. Hosts without
 a notification region retain the transient-message fallback.

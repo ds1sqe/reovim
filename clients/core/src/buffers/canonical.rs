@@ -79,7 +79,7 @@ fn corrected(
     draft.generation = generation;
     change.revision = generation;
     draft.corrections = Some((before, change));
-    draft.tree = tree;
+    draft.tree = Some(tree);
     draft.pending.clear();
     Ok(changed)
 }
@@ -98,8 +98,12 @@ fn different(
 
 impl Buffers {
     fn corrections(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
-        let (h, expected, before) =
-            self.on(rd, |d| (d.h, d.tree.head, d.generation))?;
+        let (h, expected, before) = self.on(rd, |d| {
+            d.tree
+                .as_ref()
+                .map(|tree| (d.h, tree.head, d.generation))
+                .ok_or(Error::Denied)
+        })??;
         let change = readback::Call(&mut ctx, h).changed(expected)?;
         let tree = history::Call(&mut ctx, h).tree()?;
         self.on(rd, |draft| corrected(draft, before, tree, change))?
