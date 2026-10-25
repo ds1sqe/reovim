@@ -777,6 +777,24 @@ impl Buffers {
 }
 
 impl view::Api for Buffers {
+    fn folds(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: view::Range,
+    ) -> Result<view::Folds, Error> {
+        Err(Error::Unsupported)
+    }
+
+    fn indent(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: view::IndentAt,
+    ) -> Result<view::Indent, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn language(
         &self,
         ctx: &dyn Calls,

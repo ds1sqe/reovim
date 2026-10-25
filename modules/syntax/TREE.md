@@ -123,6 +123,42 @@ installed inputs listed by [query-closure.tsv](query-closure.tsv). Many
 languages lack particular inner/outer captures. Absence is not permission to
 invent a substitute capture; the consumer decides its fallback.
 
+## Folds and indentation as query data
+
+`folds(range)` and `indent(IndentAt)` are declared READ projections over this
+same forest. They are not implemented: native dispatch, the Client provider
+and the rig fixture currently answer `Unsupported`. No new query loading or
+Client presentation behavior is implied by these declarations. The
+[view declaration](api/src/lib.rs) owns their records, coordinates and bounds.
+
+Folds are whole adjusted `@fold` query candidates, with quantified captures
+grouped per match. Duplicates and single-line candidates remain. Chrome owns
+conversion to row intervals and levels, equal-row deduplication,
+foldminlines/foldnestmax, closed state, hiding rows and fold summaries. The
+fold corpus acceptance compares levels per line with Neovim's `foldexpr`:
+that level derivation runs in the test harness over the returned candidates,
+not in this Module. This preserves query facts without baking a window's
+options or foldexpr's lossy start encoding into the syntax contract.
+
+Indentation is the pinned indents query's ancestor/metadata calculation for
+one source line, with positive effective width and uniform tabstop supplied
+by the caller. It uses source whitespace and donor delimiter byte columns;
+it reads no server/window options. Signed advice preserves both -1 (Vim's
+keep-current-indent result) and other negatives from incomplete syntax.
+Clients retain existing indentation for any negative result. A missing query
+is explicit `Unsupported`, distinct from a present query's zero advice;
+never invent or substitute a query. The selected non-comment tree must
+actually include the line start, so a combined child does not advise a gap
+merely because its root span crosses it.
+
+Both reads follow the existing exact-read generation/Busy/slice rule above,
+including query readiness and sticky parse failures. Existing forest, closure,
+query-work and match bounds remain; folds reuse the capture answer bound and
+indent walks reuse the node-depth bound. Exhaustion fails atomically, with no
+partial result. A bounded calculation is not evidence of the 16 ms frame
+budget: actual evaluation and input-to-frame measurements belong to the
+implementation journeys. Chrome's drawing and edit policy remain Clients'.
+
 ## Draft owner, Vim and host
 
 The Client draft owner retains one synchronized syntax view. Its

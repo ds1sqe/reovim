@@ -52,6 +52,36 @@
 ##! Objects remain whole intervals, including across included-range gaps.
 ##! The injection and consumer contract lives in modules/syntax/TREE.md.
 ##!
+##! `folds` projects `folds.scm` as whole adjusted `@fold` candidates
+##! intersecting `[from,to)`, ordered by start then descending length.
+##! Within each match, quantified captures use the first adjusted start
+##! and last adjusted end. Keep duplicates from distinct matches and
+##! single-line candidates; an empty range is empty. Do not split a
+##! candidate across combined injection gaps. Trees without the query
+##! contribute none; no intersecting query is `Unsupported`. Window
+##! fold levels, row deduplication, foldminlines/foldnestmax and closed
+##! state belong to Clients, not this projection.
+##!
+##! `indent` projects `indents.scm` for a zero-based source line. A final
+##! LF ends a line rather than starting another; empty text has line 0.
+##! A nonexistent line or zero width/tabstop is `Invalid`. `width` is
+##! the caller's positive effective shiftwidth (a Vim shiftwidth of 0
+##! resolves to tabstop); `tabstop` supplies uniform tab stops. No
+##! server/window option is read and variable tab stops are unsupported.
+##! Choose the innermost non-comment tree whose included ranges contain
+##! the line start, with the existing EOF rule; a missing query there is
+##! `Unsupported`, never a substituted parent query. Apply the pinned
+##! ancestor/capture metadata calculation using the source whitespace.
+##! Absolute alignment uses delimiter byte columns, as the donor does.
+##! Nonnegative `columns` is an indentation count; -1 is Vim's "keep
+##! current indent". Other negative results are preserved too: an
+##! incomplete Python break followed by a blank line gives -width
+##! (for example -4), not necessarily -1. Clients keep the existing
+##! indent for any negative value; it is not a negative space count.
+##! A present query with no advice gives 0. Arithmetic overflow is
+##! `NoSpace`; an indent ancestor walk is bounded by `NODE_DEPTH`.
+##! These two projections are declared but not implemented yet.
+##!
 ##! `tokens` continues pending parsing with a cooperative 4 ms budget
 ##! shared by all reads, injection matching and child parses. A view
 ##! waits an 8 ms monotonic window after each slice. While
@@ -60,7 +90,8 @@
 ##! describe the current text, but syntax may be provisional. Clients
 ##! paint it without caching it as final and request another frame.
 ##! A complete forest is installed atomically; `settled` then is true.
-##! `node`, `objects` and `language` advance at most one such slice:
+##! `node`, `objects`, `language`, `folds` and `indent` advance at most
+##! one such slice:
 ##! exact success when settled, otherwise `Busy`. Repeated calls make
 ##! progress without token reads. Operators retain their request and
 ##! yield frames until settled; they never force a synchronous parse.
@@ -197,6 +228,36 @@ pub type Objects {
     ## The items field.
     pub items: Vec<Object>,
 }
+## The Fold type.
+pub type Fold {
+    ## The at field.
+    pub at: U64,
+    ## The len field.
+    pub len: U64,
+}
+## The Folds type.
+pub type Folds {
+    ## The generation field.
+    pub generation: U64,
+    ## The items field.
+    pub items: Vec<Fold>,
+}
+## The IndentAt type.
+pub type IndentAt {
+    ## The line field.
+    pub line: U64,
+    ## The width field.
+    pub width: U32,
+    ## The tabstop field.
+    pub tabstop: U32,
+}
+## The Indent type.
+pub type Indent {
+    ## The generation field.
+    pub generation: U64,
+    ## The columns field.
+    pub columns: I64,
+}
 ## The Edit type.
 pub type Edit {
     ## The base field.
@@ -218,3 +279,7 @@ pub edit: (h: Rd<syntax.view>) -> (base: U64) -> (at: U64) -> (len: U64) -> (tex
 pub language: (h: Rd<syntax.view>) -> (at: U64) -> Language
 ## Needs READ.
 pub objects: (h: Rd<syntax.view>) -> (from: U64) -> (to: U64) -> Objects
+## Needs READ.
+pub folds: (h: Rd<syntax.view>) -> (from: U64) -> (to: U64) -> Folds
+## Needs READ.
+pub indent: (h: Rd<syntax.view>) -> (line: U64) -> (width: U32) -> (tabstop: U32) -> Indent

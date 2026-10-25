@@ -405,6 +405,18 @@ fn syntax_and_tokens_share_the_draft_generation_and_private_edit_path() {
         Err(Error::Unsupported)
     );
     assert_eq!(
+        view::Call(&mut ctx, h).folds(view::Range { from: 0, to: 1 }),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(
+        view::Call(&mut ctx, h).indent(view::IndentAt {
+            line: 0,
+            width: 4,
+            tabstop: 8
+        }),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(
         view::Call(&mut ctx, draft.tokens.unwrap()).node(1),
         Err(Error::Unsupported)
     );

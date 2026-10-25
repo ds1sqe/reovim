@@ -160,6 +160,9 @@ fn check_view(rig: &Rig, rd: Rd, language: &str) {
         let objects: view::Objects = decode(&objects.unwrap()).unwrap();
         assert_eq!(objects.items, [] as [view::Object; 0]);
     }
+    assert_eq!(rig.call(h, hash, 5, encode(&range)), Err(Error::Unsupported));
+    let indent = view::IndentAt { line: 0, width: 4, tabstop: 8 };
+    assert_eq!(rig.call(h, hash, 6, encode(&indent)), Err(Error::Unsupported));
     assert_eq!(rig.call(h, hash, 2, encode(&edit)), Ok(encode(&1u64)));
     assert_eq!(
         rig.submit(Op::Read { h, at: 0, len: 1 }),
