@@ -1627,7 +1627,7 @@ second="$(lastrow)"
 [[ "$second" == *%* ]] || fail "the row stopped saying how far: $second"
 [[ "$first" != "$second" ]] || fail "the row never moved: $first"
 keys long C-c
-shown long 'big  1:1  r'
+shown long '^big  1:1  r[0-9][0-9]* *$' bottom
 [[ "$(lastrow)" != *%* ]] || fail "the row outlived it: $(lastrow)"
 keys long : q Enter
 ended long
