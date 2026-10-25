@@ -10,6 +10,16 @@ use reovim_bitflags::rv_bitflags;
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Rd(pub u64);
 
+impl Rd {
+    /// An absent resource, reserved across all descriptor spaces.
+    /// Providers never allocate it; opening it refuses the request.
+    ///
+    /// ```
+    /// assert_eq!(reovim_kernel_interface::Rd::NONE.0, u64::MAX);
+    /// ```
+    pub const NONE: Self = Self(u64::MAX);
+}
+
 /// A caller's open handle on one Resource, with the rights it asked for.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Handle(pub u64);

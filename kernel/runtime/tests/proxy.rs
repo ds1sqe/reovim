@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use common::tick;
 use reovim_kernel_interface::wire::{Message, decode, encode};
 use reovim_kernel_interface::{
-    Error, Event, Flags, Handle, Info, Kind, Op, Out, Outcome, Rd, Reply,
-    Rights, Token,
+    Decl, Error, Event, Flags, Handle, Info, Kind, Method, Op, Out, Outcome,
+    Rd, Reply, Rights, Token, Ty,
 };
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, NoLoader, ROOT};
 
@@ -24,6 +24,7 @@ const MODE: Rd = Rd(BASE + 3);
 /// A cell the Client has and lists under nothing until it registers
 /// it: what a name that came looks like.
 const MORE: Rd = Rd(BASE + 4);
+const DECL_CELL: Rd = Rd(BASE + 5);
 
 /// One node of the Client's own tree.
 struct Node {
@@ -114,6 +115,11 @@ struct Client {
     /// The rds it registered since, each under its parent, which it
     /// lists and finds from then on.
     added: Vec<(Rd, Rd)>,
+    declaration: Option<Decl>,
+    decl_bytes: Vec<u8>,
+    chunk: Option<usize>,
+    call_output: Vec<u8>,
+    parents: BTreeMap<Rd, Rd>,
 }
 
 impl Client {
@@ -170,6 +176,14 @@ impl Client {
     /// other is a child of the node it is asked under, as this Client
     /// holds it now.
     fn found(&self, rd: Rd, name: &str) -> Outcome {
+        if rd == Rd(2)
+            && self
+                .declaration
+                .as_ref()
+                .is_some_and(|decl| name == format!("{:016x}", decl.hash().0))
+        {
+            return Ok(Out::Rd(DECL_CELL));
+        }
         if rd == ROOT && name == "self" {
             return Ok(Out::Rd(SELF));
         }
@@ -200,11 +214,13 @@ impl Client {
         match op {
             Op::Lookup { rd, name } => self.found(rd, &name),
             Op::Children { rd } => Ok(Out::Rds(self.node(rd)?.children)),
-            Op::Info { rd } => {
-                self.node(rd)?;
-                Ok(Out::Info(info(rd)?))
-            }
+            Op::Info { rd } => self.metadata(rd).map(Out::Info),
             Op::Open { rd, .. } => Ok(Out::Handle(self.opened(rd)?)),
+            Op::Call { h, .. } => {
+                self.handles.get(&h).ok_or(Error::Invalid)?;
+                Ok(Out::Bytes(self.call_output.clone()))
+            }
+            Op::Parent { rd } => self.parent(rd).map(Out::Rd),
             Op::Read { h, at, len } => self.read(h, at, len),
             // A watch is on a handle this Client gave; the close that
             // ends it is the whole of the dropping.
@@ -221,7 +237,9 @@ impl Client {
     }
 
     fn opened(&mut self, rd: Rd) -> Result<Handle, Error> {
-        self.node(rd)?;
+        if rd != DECL_CELL {
+            self.node(rd)?;
+        }
         self.next_handle += 1;
         let h = Handle(BASE + self.next_handle);
         self.handles.insert(h, rd);
@@ -230,10 +248,46 @@ impl Client {
 
     fn read(&self, h: Handle, at: u64, len: u32) -> Outcome {
         let rd = *self.handles.get(&h).ok_or(Error::Invalid)?;
-        let bytes = node(rd)?.bytes;
+        let bytes = if rd == DECL_CELL {
+            self.decl_bytes.as_slice()
+        } else {
+            node(rd)?.bytes
+        };
         let at = usize::try_from(at).unwrap_or(usize::MAX).min(bytes.len());
-        let end = at.saturating_add(len as usize).min(bytes.len());
+        let len = self.chunk.unwrap_or(len as usize).min(len as usize);
+        let end = at.saturating_add(len).min(bytes.len());
         Ok(Out::Bytes(bytes[at..end].to_vec()))
+    }
+
+    fn metadata(&self, rd: Rd) -> Result<Info, Error> {
+        if self.parents.contains_key(&rd) && node(rd).is_err() {
+            return Ok(Info {
+                name: None,
+                flags: Flags::READ.union(Flags::CONTAINER),
+                ctime: 0,
+                mtime: 0,
+                atime: 0,
+                apis: vec![],
+            });
+        }
+        self.node(rd)?;
+        let mut info = info(rd)?;
+        if rd == MODE {
+            info.apis = self.declaration.iter().map(Decl::hash).collect();
+        }
+        Ok(info)
+    }
+
+    fn parent(&self, rd: Rd) -> Result<Rd, Error> {
+        if let Some(parent) = self.parents.get(&rd) {
+            return Ok(*parent);
+        }
+        match rd {
+            MORE | CWD => Ok(DEV),
+            DEV | MODE => Ok(SELF),
+            SELF => Ok(ROOT),
+            _ => Err(Error::Gone),
+        }
     }
 }
 
@@ -390,7 +444,7 @@ fn waited_on(
     side: &mut Side,
     token: Token,
 ) -> Outcome {
-    for _ in 0..8 {
+    for _ in 0..256 {
         client.turn(kernel);
         match side.request(kernel, Op::Ask { token }) {
             Reply::Ready(outcome) => return outcome,
@@ -885,4 +939,346 @@ fn a_row_the_client_registers_after_a_listing_reaches_the_next_listing() {
     let at = rig.client.served();
     assert_eq!(rig.rds(dev), again);
     assert_eq!(rig.client.since(at), "", "the Client was asked");
+}
+
+fn callable(output: Ty) -> Rig {
+    let mut rig = Rig::new();
+    let decl = Decl {
+        api: "proxy.raw".into(),
+        ver: 1,
+        records: vec![],
+        methods: vec![Method {
+            number: 0,
+            name: "answer".into(),
+            input_name: None,
+            input: Ty::Unit,
+            output,
+            right: Rights::READ,
+        }],
+    };
+    rig.client.decl_bytes = decl.canonical();
+    rig.client.declaration = Some(decl);
+    rig
+}
+
+fn callable_mode(rig: &mut Rig) -> (Rd, Handle, Op) {
+    let root = rig.root();
+    let rd = rig.lookup(root, "mode");
+    let h = rig.opened(rd);
+    let api = rig.client.declaration.as_ref().unwrap().hash();
+    (rd, h, Op::Call { h, api, method: 0, input: vec![] })
+}
+
+#[test]
+fn a_slow_remote_call_is_pending_busy_and_then_a_typed_answer() {
+    let mut rig = callable(Ty::U64);
+    rig.client.chunk = Some(13);
+    rig.client.call_output = 42_u64.to_le_bytes().to_vec();
+    let (_, _, op) = callable_mode(&mut rig);
+    let Reply::Pending(token) = rig.remote.request(&rig.kernel, op) else {
+        panic!("call did not wait for its Client")
+    };
+    let ask = Op::Ask { token };
+    assert_eq!(
+        rig.remote.request(&rig.kernel, ask.clone()),
+        Reply::Pending(token)
+    );
+    assert_eq!(
+        rig.remote.request(&rig.kernel, ask.clone()),
+        Reply::Pending(token)
+    );
+    rig.client.turn(&rig.kernel);
+    assert_eq!(
+        rig.remote.request(&rig.kernel, ask),
+        Reply::ok(Out::Bytes(42_u64.to_le_bytes().to_vec()))
+    );
+}
+
+#[test]
+fn a_bad_declaration_closes_its_handle_and_does_not_publish_a_row() {
+    let mut wrong_hash = callable(Ty::U64).client.decl_bytes;
+    wrong_hash[4] ^= 1;
+    for bytes in [vec![0], wrong_hash, vec![0; Decl::MAX_BYTES + 1]] {
+        let mut rig = callable(Ty::U64);
+        rig.client.decl_bytes = bytes;
+        let root = rig.root();
+        let op = Op::Lookup { rd: root, name: "mode".into() };
+        assert_eq!(rig.ask(op), Err(Error::Invalid));
+        assert!(rig.client.handles.is_empty(), "declaration handle leaked");
+        let canonical = rig.client.declaration.as_ref().unwrap().canonical();
+        rig.client.decl_bytes = canonical;
+        let mode = rig.lookup(root, "mode");
+        let expected = rig.client.declaration.as_ref().unwrap().hash();
+        let Ok(Out::Info(info)) = rig.ask(Op::Info { rd: mode }) else {
+            panic!("recovery did not install the mirror")
+        };
+        assert_eq!(info.apis, [expected]);
+    }
+}
+
+#[test]
+fn a_call_on_a_gone_resource_and_a_bad_successful_reply_are_refused() {
+    let mut rig = callable(Ty::U64);
+    rig.client.call_output = vec![1];
+    let (_, _, op) = callable_mode(&mut rig);
+    assert_eq!(rig.ask(op.clone()), Err(Error::Invalid));
+    rig.client.unregister(&rig.kernel, MODE);
+    assert_eq!(rig.ask(op), Err(Error::Gone));
+}
+
+#[test]
+fn returned_resources_are_shaped_through_their_actual_ancestors() {
+    let mut rig = callable(Ty::Rd);
+    rig.client.call_output = MORE.0.to_le_bytes().to_vec();
+    let (_, _, op) = callable_mode(&mut rig);
+    let Ok(Out::Bytes(bytes)) = rig.ask(op) else { panic!("no result") };
+    let rd = Rd(u64::from_le_bytes(bytes.try_into().unwrap()));
+    let root = rig.root();
+    let dev = rig.lookup(root, "dev");
+    assert_eq!(rig.ask(Op::Parent { rd }), Ok(Out::Rd(dev)));
+    let h = rig.opened(rd);
+    assert_eq!(
+        rig.ask(Op::Read { h, at: 0, len: 64 }),
+        Ok(Out::Bytes(b"more".to_vec()))
+    );
+}
+
+#[test]
+fn returned_ancestry_refuses_cycles_and_paths_past_the_bound() {
+    let mut cycle = callable(Ty::Rd);
+    cycle.client.parents.insert(MORE, MORE);
+    cycle.client.call_output = MORE.0.to_le_bytes().to_vec();
+    let (_, _, op) = callable_mode(&mut cycle);
+    assert_eq!(cycle.ask(op), Err(Error::Invalid));
+    let mut deep = callable(Ty::Rd);
+    let first = Rd(BASE + 100);
+    for offset in 0..65 {
+        deep.client
+            .parents
+            .insert(Rd(first.0 + offset), Rd(first.0 + offset + 1));
+    }
+    deep.client.call_output = first.0.to_le_bytes().to_vec();
+    let (_, _, op) = callable_mode(&mut deep);
+    assert_eq!(deep.ask(op), Err(Error::NoSpace));
+}
+
+#[test]
+fn attrib_refresh_withdraws_old_apis_and_installs_the_new_declaration() {
+    let mut rig = callable(Ty::U64);
+    rig.client.call_output = 42_u64.to_le_bytes().to_vec();
+    let (rd, _, old) = callable_mode(&mut rig);
+    let mut decl = rig.client.declaration.clone().unwrap();
+    decl.ver = 2;
+    decl.methods[0].output = Ty::Bool;
+    rig.client.decl_bytes = decl.canonical();
+    rig.client.declaration = Some(decl.clone());
+    rig.client.call_output = vec![1];
+    assert_eq!(
+        rig.client.changed(&rig.kernel, MODE, Kind::Attrib),
+        Reply::ok(Out::Unit)
+    );
+    let Ok(Out::Info(pending)) = rig.ask(Op::Info { rd }) else {
+        panic!("no info")
+    };
+    assert_eq!(pending.apis, []);
+    rig.settled();
+    let Ok(Out::Info(current)) = rig.ask(Op::Info { rd }) else {
+        panic!("no info")
+    };
+    assert_eq!(current.apis, [decl.hash()]);
+    assert_eq!(rig.ask(old), Err(Error::Unsupported));
+    let h = rig.opened(rd);
+    assert_eq!(
+        rig.ask(Op::Call { h, api: decl.hash(), method: 0, input: vec![] }),
+        Ok(Out::Bytes(vec![1]))
+    );
+}
+
+#[test]
+fn a_conflicting_api_version_stores_nothing_and_can_recover() {
+    let mut rig = callable(Ty::U64);
+    let (rd, _, _) = callable_mode(&mut rig);
+    let original = rig.client.declaration.clone().unwrap();
+    let mut conflict = original.clone();
+    conflict.methods[0].output = Ty::Bool;
+    rig.client.decl_bytes = conflict.canonical();
+    rig.client.declaration = Some(conflict.clone());
+    rig.client.changed(&rig.kernel, MODE, Kind::Attrib);
+    rig.settled();
+    let Ok(Out::Info(info)) = rig.ask(Op::Info { rd }) else {
+        panic!("no info")
+    };
+    assert_eq!(info.apis, []);
+    let sys = rig.lookup(ROOT, "sys");
+    let decls = rig.lookup(sys, "decls");
+    assert_eq!(
+        rig.ask(Op::Lookup {
+            rd: decls,
+            name: format!("{:016x}", conflict.hash().0)
+        }),
+        Err(Error::Invalid)
+    );
+    rig.client.decl_bytes = original.canonical();
+    rig.client.declaration = Some(original.clone());
+    rig.client.changed(&rig.kernel, MODE, Kind::Attrib);
+    rig.settled();
+    let Ok(Out::Info(info)) = rig.ask(Op::Info { rd }) else {
+        panic!("no info")
+    };
+    assert_eq!(info.apis, [original.hash()]);
+}
+
+#[test]
+fn a_late_info_reply_cannot_recreate_a_resource_that_went() {
+    let mut rig = callable(Ty::U64);
+    let root = rig.root();
+    let Reply::Pending(token) = rig
+        .remote
+        .request(&rig.kernel, Op::Lookup { rd: root, name: "mode".into() })
+    else {
+        panic!("no wait")
+    };
+    rig.client.turn(&rig.kernel);
+    let (_, jobs) = rig.client.side.since(&rig.kernel);
+    let [(own, op @ Op::Info { rd: MODE })] = jobs.as_slice() else {
+        panic!("{jobs:?}")
+    };
+    let outcome = rig.client.run(op.clone());
+    rig.client.unregister(&rig.kernel, MODE);
+    assert_eq!(
+        rig.client.side.request(&rig.kernel, Op::Done { token: *own, outcome }),
+        Reply::ok(Out::Unit)
+    );
+    assert_eq!(rig.waited(token), Err(Error::Gone));
+}
+
+#[test]
+fn deletion_during_declaration_read_still_closes_the_client_handle() {
+    let mut rig = callable(Ty::U64);
+    let root = rig.root();
+    let Reply::Pending(token) = rig
+        .remote
+        .request(&rig.kernel, Op::Lookup { rd: root, name: "mode".into() })
+    else {
+        panic!("no wait")
+    };
+    for _ in 0..4 {
+        rig.client.turn(&rig.kernel);
+    }
+    let (_, jobs) = rig.client.side.since(&rig.kernel);
+    let [(own, op @ Op::Read { .. })] = jobs.as_slice() else {
+        panic!("{jobs:?}")
+    };
+    let outcome = rig.client.run(op.clone());
+    rig.client.unregister(&rig.kernel, MODE);
+    rig.client.side.request(&rig.kernel, Op::Done { token: *own, outcome });
+    assert_eq!(rig.waited(token), Err(Error::Gone));
+    assert!(rig.client.handles.is_empty());
+}
+
+#[test]
+fn cancelling_a_declaration_walk_does_not_leave_a_client_handle() {
+    let mut rig = callable(Ty::U64);
+    let root = rig.root();
+    let Reply::Pending(token) = rig
+        .remote
+        .request(&rig.kernel, Op::Lookup { rd: root, name: "mode".into() })
+    else {
+        panic!("no wait")
+    };
+    for _ in 0..4 {
+        rig.client.turn(&rig.kernel);
+    }
+    assert_eq!(
+        rig.remote.request(&rig.kernel, Op::Cancel { token }),
+        Reply::ok(Out::Unit)
+    );
+    rig.settled();
+    assert!(rig.client.handles.is_empty());
+    assert_eq!(rig.waited(token), Err(Error::Cancelled));
+}
+
+#[test]
+fn an_old_refresh_reply_cannot_replace_newer_installed_metadata() {
+    let mut rig = callable(Ty::U64);
+    let (rd, _, _) = callable_mode(&mut rig);
+    rig.client.changed(&rig.kernel, MODE, Kind::Attrib);
+    let (_, jobs) = rig.client.side.since(&rig.kernel);
+    let [(token, op @ Op::Info { rd: MODE })] = jobs.as_slice() else {
+        panic!("{jobs:?}")
+    };
+    let old = rig.client.run(op.clone());
+    let mut next = rig.client.declaration.clone().unwrap();
+    next.ver = 2;
+    rig.client.decl_bytes = next.canonical();
+    rig.client.declaration = Some(next.clone());
+    rig.client.changed(&rig.kernel, MODE, Kind::Attrib);
+    rig.settled();
+    rig.client
+        .side
+        .request(&rig.kernel, Op::Done { token: *token, outcome: old });
+    let Ok(Out::Info(info)) = rig.ask(Op::Info { rd }) else {
+        panic!("no info")
+    };
+    assert_eq!(info.apis, [next.hash()]);
+}
+
+#[test]
+fn the_link_ending_cancels_a_call_and_its_token_is_owned_by_its_caller() {
+    let mut rig = callable(Ty::U64);
+    let (_, _, op) = callable_mode(&mut rig);
+    let Reply::Pending(token) = rig.remote.request(&rig.kernel, op) else {
+        panic!("no wait")
+    };
+    let mut other = rig.other();
+    assert_eq!(
+        other.request(&rig.kernel, Op::Ask { token }),
+        Reply::err(Error::Denied)
+    );
+    rig.client.side.link.end(&rig.kernel);
+    assert_eq!(
+        rig.remote.request(&rig.kernel, Op::Ask { token }),
+        Reply::err(Error::Cancelled)
+    );
+}
+
+#[test]
+fn a_returned_path_at_the_ancestry_bound_is_supported() {
+    let mut rig = callable(Ty::Rd);
+    let first = Rd(BASE + 1000);
+    for offset in 0..63 {
+        rig.client
+            .parents
+            .insert(Rd(first.0 + offset), Rd(first.0 + offset + 1));
+    }
+    rig.client.parents.insert(Rd(first.0 + 63), SELF);
+    rig.client.call_output = first.0.to_le_bytes().to_vec();
+    let (_, _, op) = callable_mode(&mut rig);
+    let Ok(Out::Bytes(bytes)) = rig.ask(op) else { panic!("no result") };
+    let mut rd = Rd(u64::from_le_bytes(bytes.try_into().unwrap()));
+    for _ in 0..64 {
+        rd = rig.rd(Op::Parent { rd });
+    }
+    assert_eq!(rd, rig.root());
+}
+
+#[test]
+fn a_late_returned_resource_info_cannot_survive_its_gone_notice() {
+    let mut rig = callable(Ty::Rd);
+    rig.client.call_output = MORE.0.to_le_bytes().to_vec();
+    let (_, _, op) = callable_mode(&mut rig);
+    let Reply::Pending(token) = rig.remote.request(&rig.kernel, op) else {
+        panic!("call did not wait")
+    };
+    for _ in 0..4 {
+        rig.client.turn(&rig.kernel);
+    }
+    let (_, jobs) = rig.client.side.since(&rig.kernel);
+    let [(own, op @ Op::Info { rd: MORE })] = jobs.as_slice() else {
+        panic!("{jobs:?}")
+    };
+    let outcome = rig.client.run(op.clone());
+    rig.client.unregister(&rig.kernel, MORE);
+    rig.client.side.request(&rig.kernel, Op::Done { token: *own, outcome });
+    assert_eq!(rig.waited(token), Err(Error::Gone));
 }

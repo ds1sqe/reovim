@@ -261,6 +261,13 @@ fn inner(ty: &Ty) -> bool {
 }
 
 impl Decl {
+    /// Maximum canonical declaration size accepted by this interface.
+    ///
+    /// ```
+    /// assert_eq!(reovim_kernel_interface::Decl::MAX_BYTES, 64 * 1024);
+    /// ```
+    pub const MAX_BYTES: usize = MAX_BYTES;
+
     /// The bytes every language produces for this declaration.
     #[must_use]
     pub fn canonical(&self) -> Vec<u8> {

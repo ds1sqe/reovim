@@ -28,7 +28,7 @@ use diagnostics::Diagnostic as RuntimeDiagnostic;
 /// No tree gives it out: the server counts rds up from 0 and a Client
 /// from its own base, and the root itself is `Rd(0)`, which a region
 /// may perfectly well be opened on.
-pub const NONE: Rd = Rd(u64::MAX);
+pub const NONE: Rd = Rd::NONE;
 
 declare! {
     /// `/self/dev/input/keyboard`: what was typed, a stream.

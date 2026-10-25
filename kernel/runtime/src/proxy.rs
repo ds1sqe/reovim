@@ -9,15 +9,19 @@
 //! the answer to the Client's next `Op::Since`, which connection.rs
 //! splices; what comes back is one `Op::Done` per op, in any order.
 
-use alloc::collections::{BTreeMap, VecDeque};
+mod declarations;
+mod identities;
+
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use reovim_kernel_interface::{
-    Calls, Driver, DriverId, Error, Flags, Handle, Hash, Info, Kind, ModuleId,
-    Op, Out, Outcome, Rd, Reply, Rights, Token,
+    Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Info, Kind,
+    ModuleId, Op, Out, Outcome, Rd, Reply, Rights, Token, Ty,
 };
 
 use crate::dispatch::mark;
@@ -93,6 +97,12 @@ enum Promise {
 }
 
 /// What the proxy does with the Client's answer.
+enum After {
+    Walk(Walk),
+    Returned(Box<identities::Returned>),
+    Refresh { row: Rd, stamp: Token },
+}
+
 enum Then {
     /// `open`, `read`, `write` and `call`: the Client's outcome is the
     /// caller's, where it is the shape the op promises.
@@ -102,17 +112,33 @@ enum Then {
     Drop,
     /// The one forwarded `Lookup { ROOT, "self" }`: the rd it answers
     /// is what the row already registered at `rd` stands for.
-    Root { rd: Rd },
+    Root {
+        rd: Rd,
+    },
     /// A `lookup` or a `children`: the rds it answers are mirrored
     /// under `at` before the caller sees them.
-    Found { at: Rd, want: Want },
+    Found {
+        at: Rd,
+        want: Want,
+    },
     /// An `Info` the proxy asked for itself, to give the rd the walk
     /// stopped at its name and flags.
     Shape(Walk),
+    /// Canonical declarations loaded before a mirror row is published.
+    Declaration(Box<declarations::Loading>),
+    Call(Ty),
+    Parent(Box<identities::Returned>),
+    ResultInfo(Box<identities::Returned>),
+    Refresh {
+        row: Rd,
+        stamp: Token,
+    },
     /// The `Open` behind a forwarded watch on the mirror row `rd`: the
     /// handle it answers is what the watch then goes out on. Nobody
     /// waits on it.
-    Watching { rd: Rd },
+    Watching {
+        rd: Rd,
+    },
 }
 
 /// A mirrored rd somebody watches, and what the proxy holds at the
@@ -164,6 +190,12 @@ struct State {
     /// the proxy keeps for each. A row goes when the last watcher does.
     watched: BTreeMap<Rd, Watched>,
     next: u64,
+    /// The reported types needed to translate a Driver call at this boundary.
+    decls: BTreeMap<Hash, Decl>,
+    /// Only the latest metadata request may replace the current report.
+    refresh: BTreeMap<Rd, Token>,
+    /// Keep Gone while an older metadata answer could recreate its row.
+    retired: BTreeSet<Rd>,
 }
 
 impl State {
@@ -190,8 +222,16 @@ impl State {
     /// row for its rd yet, which leaves it queued and everything
     /// behind it with it.
     fn next_out(&mut self) -> Option<(Token, Op, Then)> {
+        let Self { queue, waiting, retired, .. } = self;
+        retired.retain(|rd| {
+            queue.iter().any(|job| references(&job.then, *rd))
+                || waiting.values().any(|then| references(then, *rd))
+        });
         let front = self.queue.front()?;
-        let op = outgoing(self, &front.op)?;
+        let op = match front.then {
+            Then::Declaration(_) => front.op.clone(),
+            _ => outgoing(self, &front.op)?,
+        };
         let job = self.queue.pop_front()?;
         Some((job.token, op, job.then))
     }
@@ -294,6 +334,21 @@ impl Proxy {
                 self.walk(kernel, id, token, walk)
             }
             Then::Shape(walk) => self.shaped(kernel, id, token, walk, &outcome),
+            Then::Call(ty) => {
+                identities::answered(self, kernel, id, token, ty, outcome)
+            }
+            Then::Parent(returned) => identities::parented(
+                self, kernel, id, token, *returned, outcome,
+            ),
+            Then::ResultInfo(returned) => {
+                identities::shaped(self, kernel, id, token, *returned, outcome)
+            }
+            Then::Refresh { row, stamp } => {
+                self.refreshed(kernel, id, token, row, stamp, outcome)
+            }
+            Then::Declaration(loading) => declarations::answered(
+                self, kernel, id, token, *loading, outcome,
+            ),
             Then::Watching { rd } => {
                 self.opened(token, rd, &outcome);
                 Ok(())
@@ -350,10 +405,12 @@ impl Proxy {
         rd: Rd,
         kind: Kind,
     ) {
+        self.note_gone(rd, kind);
         let row = self.state.borrow().to_server.get(&rd).copied();
         let told = row.map(|row| match kind {
             Kind::Gone => self.retire(kernel, id, row),
             Kind::Create => unlist(kernel, id, row),
+            Kind::Attrib => self.refresh(kernel, id, rd, row),
             kind => kernel.calls(id).changed(row, kind),
         });
         if matches!(told, Some(Ok(()))) {
@@ -363,6 +420,71 @@ impl Proxy {
         kernel.say(DEBUG, || {
             alloc::format!("changed rd={} kind={name} dropped", rd.0)
         });
+    }
+
+    fn note_gone(&self, rd: Rd, kind: Kind) {
+        if kind != Kind::Gone {
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        let held = state.queue.iter().any(|job| references(&job.then, rd))
+            || state.waiting.values().any(|then| references(then, rd));
+        if held {
+            state.retired.insert(rd);
+        }
+    }
+
+    fn refresh(
+        &self,
+        kernel: &Kernel,
+        id: ModuleId,
+        client: Rd,
+        row: Rd,
+    ) -> Result<(), Error> {
+        let token = self.state.borrow_mut().token();
+        kernel.calls(id).report(row, Flags::empty(), &[])?;
+        self.state.borrow_mut().refresh.insert(row, token);
+        self.hold(
+            token,
+            Op::Info { rd: client },
+            Then::Refresh { row, stamp: token },
+        );
+        Ok(())
+    }
+
+    fn refreshed(
+        &self,
+        kernel: &Kernel,
+        id: ModuleId,
+        token: Token,
+        row: Rd,
+        stamp: Token,
+        outcome: Outcome,
+    ) -> Result<(), Error> {
+        let after = After::Refresh { row, stamp };
+        let Ok(Out::Info(info)) = outcome else {
+            return declarations::completed(
+                self,
+                kernel,
+                id,
+                token,
+                after,
+                Err(errored(&outcome)),
+            );
+        };
+        let client = self.state.borrow().to_client.get(&row).copied();
+        let Some(client) = client else {
+            return declarations::completed(
+                self,
+                kernel,
+                id,
+                token,
+                after,
+                Err(Error::Gone),
+            );
+        };
+        let install = declarations::Installation::new(client, row, info, after);
+        declarations::install(self, kernel, id, token, install)
     }
 
     /// The Client unregistered the rd behind the mirror row `row`: the
@@ -401,6 +523,9 @@ impl Proxy {
         let Ok(Out::Rd(root)) = outcome else {
             return Err(Error::Invalid);
         };
+        if *root == Rd::NONE {
+            return Err(Error::Invalid);
+        }
         self.state.borrow_mut().bind(*root, rd);
         Ok(())
     }
@@ -421,6 +546,9 @@ impl Proxy {
         let Some(&rd) = walk.rest.first() else {
             return kernel.calls(id).done(token, walk.answer());
         };
+        if rd == Rd::NONE {
+            return kernel.calls(id).done(token, Err(Error::Invalid));
+        }
         // Its name and flags are the Client's; the row is made when
         // they land.
         self.hold(token, Op::Info { rd }, Then::Shape(walk));
@@ -454,13 +582,13 @@ impl Proxy {
             // Another walk made the row while this one asked for it.
             return self.walk(kernel, id, token, walk);
         }
-        match row(&calls, walk.at, info) {
-            Ok(server) => self.state.borrow_mut().bind(rd, server),
-            // The mirror cannot hold it; the caller hears why rather
-            // than waiting for ever.
-            Err(error) => return calls.done(token, Err(error)),
-        }
-        self.walk(kernel, id, token, walk)
+        let install = declarations::Installation::new(
+            rd,
+            walk.at,
+            info.clone(),
+            After::Walk(walk),
+        );
+        declarations::install(self, kernel, id, token, install)
     }
 
     /// One more op on a token a caller is already waiting on: it goes
@@ -536,15 +664,19 @@ impl Driver for Proxy {
 
     fn call(
         &self,
-        _: &dyn Calls,
+        ctx: &dyn Calls,
         h: u64,
         api: Hash,
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
-        let input = input.to_vec();
+        let mapped = identities::input(self, ctx, api, method, input);
+        let (input, output) = match mapped {
+            Ok(value) => value,
+            Err(error) => return Reply::err(error),
+        };
         let op = Op::Call { h: Handle(h), api, method, input };
-        self.queue(op, Then::Answer(Promise::Bytes))
+        self.queue(op, Then::Call(output))
     }
 
     fn watch(&self, _: &dyn Calls, rd: Rd, on: bool) -> Reply<()> {
@@ -597,6 +729,7 @@ fn unlist(kernel: &Kernel, id: ModuleId, row: Rd) -> Result<(), Error> {
 /// those leave waiting.
 fn forget(s: &mut State, below: &[Rd]) -> Vec<Token> {
     for server in below {
+        s.refresh.remove(server);
         if let Some(client) = s.to_client.remove(server) {
             s.to_server.remove(&client);
         }
@@ -624,7 +757,14 @@ fn waited(s: &mut State, job: &Job) -> Option<Token> {
             s.watched.remove(&rd);
             None
         }
-        Then::Drop | Then::Root { .. } | Then::Shape(_) => None,
+        Then::Drop
+        | Then::Root { .. }
+        | Then::Shape(_)
+        | Then::Declaration(_)
+        | Then::Call(_)
+        | Then::Parent(_)
+        | Then::ResultInfo(_)
+        | Then::Refresh { .. } => None,
     }
 }
 
@@ -680,13 +820,18 @@ fn promised(promise: Promise, outcome: Outcome) -> Outcome {
     }
 }
 
-/// One mirror row for a Client's rd: registered under `at` with the
-/// Client's name and reported with its flags. The apis are empty, so a
-/// remote `call` on a mirrored rd is `Unsupported` at the Kernel and
-/// never reaches here; that is 05.5's.
-fn row(calls: &dyn Calls, at: Rd, info: &Info) -> Result<Rd, Error> {
+/// Publish a complete mirror row through the ordinary report authority.
+fn row(
+    calls: &dyn Calls,
+    at: Rd,
+    info: &Info,
+    apis: &[Decl],
+) -> Result<Rd, Error> {
     let rd = calls.register(DriverId(0), at, info.name.as_deref())?;
-    calls.report(rd, info.flags, &[])?;
+    if let Err(error) = calls.report(rd, info.flags, apis) {
+        let _ = calls.unregister(rd);
+        return Err(error);
+    }
     Ok(rd)
 }
 
@@ -728,5 +873,16 @@ const fn word(op: &Op) -> &'static str {
         Op::Close { .. } => "close",
         // Nothing else is ever queued.
         _ => "op",
+    }
+}
+
+fn references(then: &Then, rd: Rd) -> bool {
+    match then {
+        Then::Shape(walk) => walk.rest.contains(&rd),
+        Then::Declaration(loading) => declarations::references(loading, rd),
+        Then::Parent(returned) | Then::ResultInfo(returned) => {
+            identities::references(returned, rd)
+        }
+        _ => false,
     }
 }

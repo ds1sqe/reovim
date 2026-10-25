@@ -205,7 +205,9 @@ api "history"  id=…  ver=1
   only the `history` bytes; either may be replaced without recompile.
 - Types: Unit, Bool, U8, U32, U64, I64, F64, Bytes(max), Utf8(max),
   Record, Sequence(max), Array(n), Choice, Rd. Rd is a u64 rd id; the
-  callee opens it under its own rights. Bounds: 64 KiB per declaration,
+  callee opens it under its own rights. `Rd::NONE` (`u64::MAX`) is the
+  shared absent-resource value: never allocated, refused by ordinary opens,
+  and preserved across identity translation. Bounds: 64 KiB per declaration,
   256 methods, depth 16.
 - Language helpers derive from the bytes: Rust `declare!` gives a trait
   and a typed wrapper, C a header, Python builds methods at import.

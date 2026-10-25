@@ -135,6 +135,21 @@ carries four kinds where a Module's carries two: `Modify` and
 subtree; `Create` unmarks its listing, so the next `children` asks
 the Client again.
 
+Mirrored APIs use declarations read asynchronously from the serving Client's
+`/sys/decls/<hash>`, verified against their canonical identity and installed by
+the ordinary [report and call authority](00-core.md). Received
+Attrib withdraws old APIs until refreshed metadata is installed; a failed
+refresh leaves them withdrawn.
+Only declared Rd fields cross identity spaces: nested fields are translated,
+new returned resources are mirrored under their actual parents, and shared
+server IDs remain shared. Parent walks refuse cycles and more than 64 levels.
+The shared absent-resource sentinel is preserved without a resource walk.
+Opaque integers and bytes are never interpreted as resource identities.
+A forwarded call stays Pending until the Client sends Done; an unanswered
+Ask returns Pending with the same token. Client serving remains at depth zero.
+This does not introduce local Driver Pending support or make synchronous VM
+execution cooperative.
+
 Every call carries the per-connection sequence from Reply. On reconnect
 the Client presents the credential, repeats unanswered sequences, and
 resumes each watch with `since(cursor)`.

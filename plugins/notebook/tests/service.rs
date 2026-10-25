@@ -511,3 +511,51 @@ fn a_cell_that_edits_its_captured_buffer_cannot_publish_the_old_result() {
     assert_eq!(runtime_snapshot(ctx).records, []);
     ops::shut(ctx, &[h, list]);
 }
+
+#[test]
+fn a_remote_reads_run_output_and_reset_fences_its_partly_read_reply() {
+    let rig = Rig::new("notebook-remote-reset");
+    rig.file(
+        "remote.fipe",
+        b"# %%\nkept = 40\n# %%\nkept + 2\n# %%\ncat /module/fs/root/missing\n",
+    );
+    let host = rig.utilities();
+    load(&host);
+    let own = host.own();
+    let mut local: &dyn Calls = &own;
+    let (_, buffers_h) = open(local, "/self/dev/buffers");
+    let file =
+        cell::resolve(local, ROOT, "/module/fs/root/remote.fipe").unwrap();
+    buffers::Call(&mut local, buffers_h).open(file).unwrap();
+    let remote = rig.host();
+    let own = remote.own();
+    let mut ctx: &dyn Calls = &own;
+    let path = "/session/1/client/1/self/notebook/0";
+    let (_, h) = open(ctx, path);
+    let first: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(0).unwrap());
+    assert_eq!(first.result.tier, 0);
+    let result = notebook::Call(&mut ctx, h).run(1).unwrap();
+    let result_h = ctx.open(result, Rights::READ).unwrap();
+    let prefix = ops::read(ctx, result_h, 0, 1).unwrap();
+    assert_eq!(prefix, 1_u64.to_le_bytes()[..1]);
+    let current: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).result(1).unwrap());
+    assert_eq!(current.result.output, b"42\n");
+    notebook::Call(&mut ctx, h).restart().unwrap();
+    assert_eq!(ops::read(ctx, result_h, 1, 32), Err(Error::Stale));
+    let fresh: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(1).unwrap());
+    assert_eq!(fresh.result.tier, 2);
+    assert!(fresh.result.diagnostics.contains("kept"));
+    let failed: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(2).unwrap());
+    assert_eq!(failed.result.tier, 2);
+    let rd = cell::resolve(ctx, ROOT, &format!("{path}/diagnostics")).unwrap();
+    let snapshot_h = ctx.open(rd, Rights::READ).unwrap();
+    let snapshot = diagnostics::Call(&mut ctx, snapshot_h).snapshot().unwrap();
+    assert_eq!(snapshot.records[0].source, "fipe.run");
+    ops::close(ctx, snapshot_h).unwrap();
+    ops::close(ctx, result_h).unwrap();
+    ops::close(ctx, h).unwrap();
+}
