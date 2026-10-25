@@ -35,6 +35,10 @@ const OWNERS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
+pub fn owns_module(name: &str) -> bool {
+    OWNERS.iter().any(|(owner, _, _, _)| *owner == name)
+}
+
 pub fn declarations(declarations: &mut Declarations) -> Result<(), Error> {
     declarations
         .commands(include_str!("../../../sdk/rust/resources.fipe"))

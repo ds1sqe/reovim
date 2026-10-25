@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+pub mod analysis;
 mod command;
 mod commands;
 mod exec;
@@ -43,6 +44,8 @@ pub fn boot() -> Booted {
 #[derive(Default)]
 struct Loaded {
     budget_rd: OnceCell<Rd>,
+    interfaces_rd: OnceCell<Rd>,
+    interfaces: RefCell<String>,
     scope: scope::Scope,
     budget: RefCell<String>,
     paths_rd: OnceCell<Rd>,
@@ -74,6 +77,9 @@ const MAX_PENDING_BYTES: usize = 8 * 1024 * 1024;
 
 impl Module for Loaded {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        let interfaces = ctx.register(DriverId(0), home, Some("interfaces"))?;
+        ctx.report(interfaces, Flags::READ.union(Flags::WRITE), &[])?;
+        self.interfaces_rd.set(interfaces).map_err(|_| Error::Invalid)?;
         let exec = ctx.register(DriverId(0), home, Some("exec"))?;
         ctx.report(
             exec,
@@ -130,6 +136,13 @@ impl Driver for Loaded {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if self.interfaces_rd.get() == Some(&Rd(rd)) {
+            return Reply::ok(part(
+                self.interfaces.borrow().as_bytes(),
+                at,
+                len,
+            ));
+        }
         if self.budget_rd.get() == Some(&Rd(rd)) {
             return Reply::ok(part(self.budget.borrow().as_bytes(), at, len));
         }
@@ -146,6 +159,9 @@ impl Driver for Loaded {
         at: u64,
         bytes: &[u8],
     ) -> Reply<usize> {
+        if self.interfaces_rd.get() == Some(&Rd(rd)) && at == 0 {
+            return self.set_interfaces(ctx, Rd(rd), bytes).into();
+        }
         if self.budget_rd.get() != Some(&Rd(rd)) || at != 0 {
             return Reply::err(Error::Unsupported);
         }
@@ -259,6 +275,21 @@ impl execution::Api for Loaded {
 }
 
 impl Loaded {
+    fn set_interfaces(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        bytes: &[u8],
+    ) -> Result<usize, Error> {
+        if bytes.len() > 65536 {
+            return Err(Error::Invalid);
+        }
+        let text = core::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
+        self.interfaces.replace(text.into());
+        ctx.changed(rd, reovim_kernel_interface::Kind::Modify)?;
+        Ok(bytes.len())
+    }
+
     fn reap(&self, ctx: &dyn Calls) {
         let stale: Vec<_> = self
             .executors

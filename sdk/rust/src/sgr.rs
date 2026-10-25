@@ -74,6 +74,14 @@ pub const CURSORLINE: u64 = 22;
 pub const COLORCOLUMN: u64 = 23;
 /// The selected picker entry.
 pub const PICKER_SELECTION: u64 = 24;
+/// An error diagnostic, underlined in the default theme.
+pub const DIAGNOSTIC_ERROR: u64 = 25;
+/// A warning diagnostic, underlined in the default theme.
+pub const DIAGNOSTIC_WARNING: u64 = 26;
+/// An information diagnostic, underlined in the default theme.
+pub const DIAGNOSTIC_INFORMATION: u64 = 27;
+/// A hint diagnostic, underlined in the default theme.
+pub const DIAGNOSTIC_HINT: u64 = 28;
 
 /// The seven a Driver may write, in [`style`]'s search order.
 const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];
@@ -82,7 +90,7 @@ const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];
 /// each of the seven a Driver writes is the string this crate always
 /// drew it in, so the bytes of `ls`, `dmesg` and `watch` do not move
 /// with it.
-fn theme() -> [(u64, u64); 18] {
+fn theme() -> [(u64, u64); 22] {
     [
         (SELECTION, look::INVERSE),
         (MATCH, look::UNDERLINE),
@@ -102,6 +110,10 @@ fn theme() -> [(u64, u64); 18] {
         (LINK, look::UNDERLINE | look::fg(palette(4))),
         (FENCE, look::bg(palette(236))),
         (MARKER, look::HIDDEN),
+        (DIAGNOSTIC_ERROR, look::UNDERLINE | look::fg(palette(1))),
+        (DIAGNOSTIC_WARNING, look::UNDERLINE | look::fg(palette(3))),
+        (DIAGNOSTIC_INFORMATION, look::UNDERLINE | look::fg(palette(4))),
+        (DIAGNOSTIC_HINT, look::UNDERLINE | look::fg(palette(8))),
     ]
 }
 

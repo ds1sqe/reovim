@@ -847,3 +847,70 @@ declare! {
         source: utf8(256), from: u64, to: u64, message: utf8(1024)
     }
 }
+
+declare! {
+    /// `/self/dev/jobs`: start owned work on a composition's producer.
+    /// Only input bytes and output bytes cross the worker boundary.
+    /// A Client without a backend returns Unsupported. Each returned
+    /// job offers client.job; closing it never waits or cancels work.
+    /// At most 64 observed jobs are retained per Client.
+    ///
+    /// ```ignore
+    /// use client.jobs
+    /// jobs.start (jobs.at /self/dev/jobs) -producer "fipe" -input []
+    /// ```
+    api jobs ver 1 {
+        0 start(request: Request) -> Rd: WRITE;
+    }
+    record Request { producer: utf8(64), input: [u8; 32 * 1024 * 1024] }
+}
+
+declare! {
+    /// A job returned by client.jobs.start, with nonblocking completion.
+    /// Poll never advances work. Pending has done=false; completion has
+    /// done=true, and either output or an error named by the Kernel's
+    /// Error vocabulary. Repeated polls retain the outcome. Output is
+    /// bounded to one MiB; an oversized result is Invalid.
+    ///
+    /// ```ignore
+    /// use client.job
+    /// # h is the rd returned by jobs.start.
+    /// # job.poll h
+    /// ```
+    api job ver 1 {
+        0 poll() -> Status: READ;
+    }
+    record Status { done: bool, error: utf8(16), output: [u8; 1 << 20] }
+}
+
+declare! {
+    use crate::diagnostics::Diagnostic;
+
+    /// Owned analysis messages passed through client.jobs.
+    /// A producer consumes Input bytes and returns Output bytes. It
+    /// cannot read a live Client. `needed` requests absolute resource
+    /// paths for the next bounded round; no result is installed until
+    /// needed is empty. `error` refuses the current check.
+    /// `options` is the producer's explicit configuration; previous
+    /// configuration/files are its last accepted declaration batch.
+    /// `accepted` permits replacing that batch after a successful check.
+    ///
+    /// ```ignore
+    /// use client.analysis
+    /// # Input and Output encode the worker's owned values.
+    /// ```
+    api analysis ver 1 {}
+    record File {
+        path: utf8(4096), source: Rd, version: u64,
+        text: utf8(8 * 1024 * 1024)
+    }
+    record Input {
+        path: utf8(4096), text: utf8(8 * 1024 * 1024),
+        options: utf8(65536), files: [File; 64],
+        previous: utf8(65536), previous_files: [File; 64]
+    }
+    record Output {
+        records: [Diagnostic; 64], needed: [utf8(4096); 64],
+        used: [utf8(4096); 64], accepted: bool, error: utf8(4096)
+    }
+}

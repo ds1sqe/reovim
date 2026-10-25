@@ -1,0 +1,22 @@
+##! `/self/dev/jobs`: start owned work on a composition's producer.
+##! Only input bytes and output bytes cross the worker boundary.
+##! A Client without a backend returns Unsupported. Each returned
+##! job offers client.job; closing it never waits or cancels work.
+##! At most 64 observed jobs are retained per Client.
+##!
+##! ```ignore
+##! use client.jobs
+##! jobs.start (jobs.at /self/dev/jobs) -producer "fipe" -input []
+##! ```
+##! jobs api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.jobs>
+## The Request type.
+pub type Request {
+    ## The producer field.
+    pub producer: String,
+    ## The input field.
+    pub input: Vec<U8>,
+}
+## Needs WRITE.
+pub start: (h: Rd<client.jobs>) -> (producer: String) -> (input: Vec<U8>) -> Rd<()>

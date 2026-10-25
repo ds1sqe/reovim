@@ -30,6 +30,14 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
 #[test]
 fn committed_renderings_match() {
     assert_eq!(
+        include_str!("../client.jobs.fipe"),
+        reovim_client_api::jobs::text("client")
+    );
+    assert_eq!(
+        include_str!("../client.job.fipe"),
+        reovim_client_api::job::text("client")
+    );
+    assert_eq!(
         include_str!("../client.saving.fipe"),
         reovim_client_api::saving::text("client")
     );

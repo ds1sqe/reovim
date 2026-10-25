@@ -1,6 +1,6 @@
 # Buffer diagnostics
 
-Status: Experimental declaration; no provider is installed yet.
+Status: Experimental. Hosted TUI assembly installs the Fipe producer.
 [Declaration](src/lib.rs), [Fipe rendering](client.diagnostics.fipe).
 
 A **draft** is the Client's editable Buffer at `/self/dev/buffers/N`.
@@ -8,14 +8,16 @@ A **content generation** is its Buffer-owned counter, advancing on every
 content change, including pending edits, undo, redo and reload, whether or
 not syntax is available. It is not the coalesced History revision or file
 mtime. A **snapshot** is all diagnostics checked against one such generation.
-Public access to that counter is a prerequisite for implementing this API.
+`client.draft.generation()` supplies that counter without a syntax provider.
 
 ## Resource and record
 
 `/self/diagnostics/N` is a read-only rd for that draft. The Client diagnostics
 provider owns one installed `Snapshot { version, records }`; adapters supply
-Fipe analysis now and Code's language-server diagnostics later. Replacing
-one producer's diagnostics preserves other producers at the same generation.
+Fipe analysis now and Code's language-server diagnostics later. Current
+support selects one composition-provided producer per Buffer. Merging
+multiple producers waits for Code's second actual producer; the record's
+source field already identifies the producer.
 A record contains a producer `source`, `from`, `to`, optional `code`,
 `severity`, `message` and `related`. The rd identifies the Buffer; source is a producer
 label, not a filename. Imported-file diagnostics belong to their own Buffer,
@@ -66,6 +68,9 @@ Fipe checks use isolated state with the same host declarations/import inputs.
 
 Read and `snapshot()` return Busy until a current result is available;
 a failed check exposes its failure rather than a false-clean result.
+Read names the failed current version and error, then retains the previous
+snapshot under a separate `previous snapshot:` header and its own version.
+`snapshot()` returns the current failure; old records are never drawn.
 Closing a draft yields Gone. Publishing, invalidating or failing emits Modify
 on diagnostics and its looks provider so a Client redraws. A successful
 result replaces the old producer's records atomically. Deterministic order
@@ -90,14 +95,22 @@ one record remains one line of inert text; do not truncate the stored record.
 Severity names are error, warning, information, hint. Clean output has only
 the version line. The typed snapshot preserves exact original messages.
 
-The planned agent journey uses the same Client resources as the TUI:
+The agent journey uses the same Client resources as the TUI:
 
 ```sh
-reovim cli 'cat /self/diagnostics/0'
-reovim cli 'use client.diagnostics; diagnostics.snapshot (diagnostics.at /self/diagnostics/0)'
-reovim cli 'use client.notebook; notebook.run_at (notebook.at /self/notebook/0) 0'
-reovim cli 'use client.notebook; notebook.restart (notebook.at /self/notebook/0)'
+reovim cli cat /self/diagnostics/0
+reovim cli -c 'use client.diagnostics
+diagnostics.snapshot (diagnostics.at /self/diagnostics/0)'
+reovim cli -c 'use client.notebook
+notebook.run_at (notebook.at /self/notebook/0) 0'
+reovim cli -c 'use client.notebook
+notebook.restart (notebook.at /self/notebook/0)'
 ```
+
+The typed examples run in the owning Client's embedded CLI. An external
+process uses the mirrored path with `reovim cli cat`; remote typed calls
+through the Client proxy are not implemented yet. The native Client tests
+exercise `snapshot()` directly through the same declaration.
 
 These paths require the same Client scope/grants as the edited draft; N is
 resolved from that Client's Buffer tree, not a global Buffer number. Typed
@@ -109,7 +122,7 @@ Diagnostics checking does not change those execution semantics.
 
 ## Presentation
 
-The first implementation supplies underlines via [looks](client.looks.fipe),
+The implementation supplies underlines via [looks](client.looks.fipe),
 using severity theme meanings, plus a message for the cursor's source line
 through the Client message/status surface. At overlaps the highest severity
 wins (smallest numeric value); multiple messages use snapshot order.
@@ -118,3 +131,35 @@ line message without a fabricated byte span. `]d`/`[d` navigate current
 records by byte start. Messages and decorations use only current generations.
 Signs and diagnostic virtual text wait for Chrome 4; no new layout mechanism
 or Buffer text is introduced. Notebook output rows keep their existing owner.
+
+## Owned checks and selected interfaces
+
+Plugins submit owned `client.analysis.Input` bytes through
+[client.jobs](client.jobs.fipe); hosted composition binds the producer
+function to the shared host job primitive used by durable saves. No host
+library is linked into the diagnostics Plugin. A Client without a backend
+answers Unsupported. Neither a live Calls object nor a Session crosses
+threads. The [owned message declaration](client.analysis.fipe) carries
+source snapshots and requested resource paths, never a filesystem reader.
+
+Missing inputs are captured through granted reads: at most 64 files,
+8 MiB per source batch and eight rounds. Open drafts take precedence over
+saved source, with Buffer generations fencing unsaved input. Dependency
+bytes are cached by resolved rd and version; obsolete captures are pruned.
+Changes to an observed open input invalidate dependent results. Filesystem
+watching and proactive rechecks after an import changes on disk are outside
+current support; a later Buffer/configuration change refreshes its inputs.
+
+Fipe's `/self/fipe/interfaces` option is UTF-8 lines of
+`module /absolute/native/path.fipi`, in dependency order. There is no
+provider loading, filename-based identity, discovery, tilde or environment
+expansion. For example, an init line may write:
+
+```fipe
+"demo.math /absolute/interfaces/arithmetic.fipi" | put /self/fipe/interfaces
+```
+
+The pinned checker parses these through public Declarations::module.
+Invalid updates retain the last accepted declaration batch and report an
+error diagnostic that names the failed interface. Missing/denied/invalid
+source input instead fails the current check, retaining its older snapshot.

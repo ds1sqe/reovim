@@ -25,6 +25,14 @@ fn declarations() -> Declarations {
     decls.commands(include_str!("../resources.fipe")).unwrap();
     let modules = [
         (
+            "client.jobs",
+            include_str!("../../../clients/core/api/client.jobs.fipe"),
+        ),
+        (
+            "client.job",
+            include_str!("../../../clients/core/api/client.job.fipe"),
+        ),
+        (
             "client.diagnostics",
             include_str!("../../../clients/core/api/client.diagnostics.fipe"),
         ),

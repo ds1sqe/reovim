@@ -297,6 +297,7 @@ pub struct Dev {
     clip: Clip,
     /// The second Driver, which holds the drafts and nothing else.
     buffers: Rc<Buffers>,
+    jobs: Rc<crate::jobs::Jobs>,
     state: RefCell<State>,
 }
 
@@ -324,7 +325,7 @@ pub fn boot(
 ) -> Result<Rd, Error> {
     let dev = Rc::new(Dev::new(host, table, clip, dir, file, line, locator));
     let drivers: Vec<Rc<dyn Driver>> =
-        alloc::vec![dev.clone(), dev.buffers.clone()];
+        alloc::vec![dev.clone(), dev.buffers.clone(), dev.jobs.clone()];
     host.load("dev", dev.clone(), drivers)?;
     // A Client with no devices reads no key and draws no frame, so the
     // name is nobody's to unload.
@@ -386,6 +387,7 @@ impl Dev {
             table,
             clip,
             buffers: Rc::new(Buffers::new(Rc::downgrade(host))),
+            jobs: host.jobs.clone(),
             state: RefCell::new(state),
         }
     }
@@ -724,6 +726,7 @@ impl Module for Dev {
         let rw = (Flags::READ.union(Flags::WRITE), &[][..]);
         let dir = (Flags::READ.union(Flags::CONTAINER), &[][..]);
         self.buffers.start(ctx, home)?;
+        self.jobs.install(ctx, home)?;
         self.add(
             ctx,
             SELF,

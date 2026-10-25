@@ -8,6 +8,7 @@ mod cli;
 mod client;
 mod dump;
 mod frame_trace;
+mod jobs;
 mod local;
 mod log;
 mod remote;

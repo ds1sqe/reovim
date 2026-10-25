@@ -1,0 +1,25 @@
+##! A job returned by client.jobs.start, with nonblocking completion.
+##! Poll never advances work. Pending has done=false; completion has
+##! done=true, and either output or an error named by the Kernel's
+##! Error vocabulary. Repeated polls retain the outcome. Output is
+##! bounded to one MiB; an oversized result is Invalid.
+##!
+##! ```ignore
+##! use client.job
+##! # h is the rd returned by jobs.start.
+##! # job.poll h
+##! ```
+##! job api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.job>
+## The Status type.
+pub type Status {
+    ## The done field.
+    pub done: Bool,
+    ## The error field.
+    pub error: String,
+    ## The output field.
+    pub output: Vec<U8>,
+}
+## Needs READ.
+pub poll: (h: Rd<client.job>) -> Status

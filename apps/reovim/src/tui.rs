@@ -132,6 +132,18 @@ fn run(
     (dir, files): (&str, &[String]),
     serve: Serve,
 ) -> Result<u8, Fail> {
+    host.bind_jobs(Box::new(|name, input| {
+        if name != "fipe" {
+            return Err(Error::Unsupported);
+        }
+        crate::jobs::start(reovim_plugin_fipe::analysis::check, input)
+    }))?;
+    let diagnostics = reovim_plugin_diagnostics::Diagnostics::new(vec![
+        reovim_plugin_fipe::analysis::producer(),
+    ]);
+    let service = diagnostics.booted();
+    let diagnostic_module =
+        host.load("diagnostics", service.module, service.drivers)?;
     let fipe = reovim_plugin_fipe::boot();
     host.load("fipe", fipe.module, fipe.drivers)?;
     let init = captured_config(&host.own())?;
@@ -168,7 +180,13 @@ fn run(
     let served = host.clone();
     let mut tui = Tui::open(host, dev)?;
     term::enter()?;
-    let result = drive(&mut tui, serve, &served, &editor);
+    let result = drive(
+        &mut tui,
+        serve,
+        &served,
+        &editor,
+        (&diagnostics, diagnostic_module),
+    );
     let _ = term::leave();
     result
 }
@@ -260,6 +278,10 @@ fn drive(
     serve: Serve,
     host: &Host,
     editor: &Editor,
+    diagnostics: (
+        &reovim_plugin_diagnostics::Diagnostics,
+        reovim_kernel_interface::ModuleId,
+    ),
 ) -> Result<u8, Fail> {
     // The shape the terminal was last told of: it is told again only
     // when the Plugin has changed it.
@@ -269,8 +291,14 @@ fn drive(
     let trace = crate::frame_trace::Trace::open(host, tui)?;
     draw(tui, &mut shape, host, probes, trace)?;
     let mut idle = Instant::now();
+    let mut diagnostic_error = None;
     loop {
         serve()?;
+        checks(
+            diagnostics.0,
+            &host.calls(diagnostics.1),
+            &mut diagnostic_error,
+        )?;
         let event = term::poll(tui.wait_ms(20)?)?;
         let key = matches!(event, Some(term::Event::Key(_)));
         let admitted = (key && probes).then(Instant::now);
@@ -317,6 +345,22 @@ fn drive(
             prepare_idle(editor, &host.own(), idle.elapsed());
         }
     }
+}
+
+fn checks(
+    service: &reovim_plugin_diagnostics::Diagnostics,
+    ctx: &dyn Calls,
+    previous: &mut Option<Error>,
+) -> Result<(), Fail> {
+    let failure = service.tick(ctx, reovim_host::clock::monotonic()).err();
+    if failure == *previous {
+        return Ok(());
+    }
+    *previous = failure;
+    if let Some(error) = failure {
+        warned(ctx, &format!("diagnostics: {error:?}"))?;
+    }
+    Ok(())
 }
 
 fn elapsed(at: Instant) -> u64 {

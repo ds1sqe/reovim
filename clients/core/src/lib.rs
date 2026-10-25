@@ -18,6 +18,7 @@ mod client;
 pub mod dev;
 mod fault;
 mod host;
+pub mod jobs;
 pub mod log;
 pub mod present;
 

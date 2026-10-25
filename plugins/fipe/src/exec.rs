@@ -704,6 +704,13 @@ fn diagnostic_line(
     format!("{name}:{line}:{col}: {message}\n")
 }
 
+pub fn owns_module(name: &str) -> bool {
+    crate::commands::owns_module(name)
+        || apis()
+            .iter()
+            .any(|api| name == format!("{}.{}", api.home, api.decl.api))
+}
+
 pub fn declarations() -> Result<Declarations, Error> {
     let mut declarations = Declarations::new();
     crate::commands::declarations(&mut declarations)?;
@@ -765,6 +772,8 @@ fn apis() -> Vec<Api> {
     add("client", client::saving::decl(), client::saving::text("client"));
     add("client", client::exec::decl(), client::exec::text("client"));
     add("client", client::notebook::decl(), client::notebook::text("client"));
+    add("client", client::jobs::decl(), client::jobs::text("client"));
+    add("client", client::job::decl(), client::job::text("client"));
     add(
         "client",
         client::diagnostics::decl(),
@@ -775,6 +784,7 @@ fn apis() -> Vec<Api> {
         reovim_sdk::progress::progress::decl(),
         reovim_sdk::progress::progress::text("sdk"),
     );
+    add("client", client::analysis::decl(), client::analysis::text("client"));
     add("sdk", reovim_sdk::env::env::decl(), reovim_sdk::env::env::text("sdk"));
     apis
 }

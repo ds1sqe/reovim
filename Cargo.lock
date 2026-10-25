@@ -151,6 +151,7 @@ dependencies = [
  "reovim-module-text",
  "reovim-plugin-bufferline",
  "reovim-plugin-cli",
+ "reovim-plugin-diagnostics",
  "reovim-plugin-explorer",
  "reovim-plugin-fipe",
  "reovim-plugin-markdown",
@@ -366,6 +367,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-plugin-diagnostics"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-kernel-interface",
+ "reovim-rig",
+ "reovim-sdk",
+]
+
+[[package]]
 name = "reovim-plugin-explorer"
 version = "0.16.0-dev"
 dependencies = [
@@ -394,6 +406,7 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-module-coreutils",
  "reovim-module-sysutils",
+ "reovim-plugin-diagnostics",
  "reovim-rig",
  "reovim-sdk",
  "reovim-search-api",

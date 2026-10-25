@@ -1,0 +1,56 @@
+##! Owned analysis messages passed through client.jobs.
+##! A producer consumes Input bytes and returns Output bytes. It
+##! cannot read a live Client. `needed` requests absolute resource
+##! paths for the next bounded round; no result is installed until
+##! needed is empty. `error` refuses the current check.
+##! `options` is the producer's explicit configuration; previous
+##! configuration/files are its last accepted declaration batch.
+##! `accepted` permits replacing that batch after a successful check.
+##!
+##! ```ignore
+##! use client.analysis
+##! # Input and Output encode the worker's owned values.
+##! ```
+##! analysis api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.analysis>
+use client.diagnostics
+## The File type.
+pub type File {
+    ## The path field.
+    pub path: String,
+    ## The source field.
+    pub source: Rd<()>,
+    ## The version field.
+    pub version: U64,
+    ## The text field.
+    pub text: String,
+}
+## The Input type.
+pub type Input {
+    ## The path field.
+    pub path: String,
+    ## The text field.
+    pub text: String,
+    ## The options field.
+    pub options: String,
+    ## The files field.
+    pub files: Vec<File>,
+    ## The previous field.
+    pub previous: String,
+    ## The previous_files field.
+    pub previous_files: Vec<File>,
+}
+## The Output type.
+pub type Output {
+    ## The records field.
+    pub records: Vec<client.diagnostics.Diagnostic>,
+    ## The needed field.
+    pub needed: Vec<String>,
+    ## The used field.
+    pub used: Vec<String>,
+    ## The accepted field.
+    pub accepted: Bool,
+    ## The error field.
+    pub error: String,
+}

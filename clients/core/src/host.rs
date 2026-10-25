@@ -449,6 +449,7 @@ impl Drop for Depth<'_> {
 /// The Client's own `Calls`: the wire beside the local tree, and one
 /// door over both.
 pub struct Host {
+    pub(crate) jobs: Rc<crate::jobs::Jobs>,
     wire: RefCell<Client>,
     state: RefCell<State>,
     depth: Cell<u8>,
@@ -508,6 +509,7 @@ impl Host {
         state.insert(SELF, Some("bin"), Owner::Container, flags, now);
         let depth = Cell::new(0);
         Self {
+            jobs: Rc::default(),
             wire: RefCell::new(wire),
             state: RefCell::new(state),
             depth,
@@ -516,6 +518,22 @@ impl Host {
             mirror: Cell::new(None),
             said: Cell::new(0),
         }
+    }
+
+    /// Bind the composition's owned-work backend once.
+    ///
+    /// ```
+    /// # fn configure(host: &reovim_client::Host) {
+    /// host.bind_jobs(Box::new(|_, _| {
+    ///     Err(reovim_client::Error::Unsupported)
+    /// })).unwrap();
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Invalid when already bound. Unbound Clients answer Unsupported.
+    pub fn bind_jobs(&self, start: crate::jobs::Start) -> Result<(), Error> {
+        self.jobs.bind(start)
     }
 
     /// The `Client` behind the Host, for a caller that must speak to
