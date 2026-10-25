@@ -6,6 +6,8 @@ mod folds;
 mod indent;
 #[path = "syntax_pairs/mod.rs"]
 mod pairs;
+#[path = "syntax_role/mod.rs"]
+mod role;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};

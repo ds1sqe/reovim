@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # The editor role, checked the only way it can be: the real binary in a
-# terminal, run by the programs that read $EDITOR. Needs tmux and git.
+# terminal, run by the programs that read $EDITOR. Needs tmux, git and
+# the pinned syntax payload/parsers installed by scripts/check.sh.
 #
 #   apps/reovim/smoke.sh [BINARY]     default target/debug/reovim
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 BIN="$(realpath "${1:-target/debug/reovim}")"
 DIR="$(mktemp -d /tmp/reovim-smoke.XXXXXXXX)"
+ROOT="$PWD"
 GAME_SOURCE="$PWD/plugins/tetromino/tetromino.fipe"
-readonly BIN DIR GAME_SOURCE
+readonly BIN DIR GAME_SOURCE ROOT
 TMUX=(tmux -L "reovim-smoke-$$")
 # The editor's socket goes under the run's own runtime directory. The
 # Wayland socket lives under the real one, so `wl-copy` is told where
@@ -1248,6 +1250,104 @@ ended locator
 # holds, and the tui composes them: the construct in the theme's look
 # and its markers concealed off the cursor's line, back on it. Nothing
 # of the file moves, so `:w` writes the bytes that were read.
+# --- the Language role, over the installed native syntax payload -----
+language_capture() {
+    local name="$1" phase="$2" file="$DIR/language/$1-$2"
+    "${TMUX[@]}" capture-pane -p -t "$name" > "$file.txt"
+    "${TMUX[@]}" capture-pane -e -p -t "$name" > "$file.ansi"
+    printf 'smoke.sh: language capture %s %s\n' "$name" "$phase"
+    cat "$file.ansi"
+}
+
+language_colours() {
+    local name="$1" background="$2" i file="$DIR/language/$1-colours.ansi"
+    for ((i = 0; i < 200; i++)); do
+        "$BIN" cli --socket "$DIR/$name.sock" --color=always capture \
+            /session/1/client/1/self/dev/display/0/text > "$file"
+        if grep -qF $'\033[35'"${background}mfn" "$file" \
+            && grep -qF $'\033[32'"${background}m\"syntax words\"" "$file" \
+            && grep -qF $'\033[3;90'"${background}m// grammar comment" "$file"
+        then
+            language_capture "$name" painted
+            return
+        fi
+        sleep 0.01
+    done
+    fail "$name lacks keyword, string or comment paint"
+}
+
+language_role() {
+    local source="$ROOT/plugins/vim/host/tests/syntax_role/role.rs"
+    local module="${REOVIM_SYNTAX_MODULE:-$ROOT/target/syntax.rvm}"
+    local parsers="${REOVIM_SYNTAX_PARSER_DIR:-$ROOT/target/syntax/site/parser}"
+    local command="REOVIM_SYNTAX_MODULE='$module'"
+    command+=" REOVIM_SYNTAX_PARSER_DIR='$parsers' $BIN"
+    [[ -f "$module" && -f "$parsers/rust.so" ]] \
+        || fail 'Language smoke needs the installed pinned syntax payload'
+    mkdir -p "$DIR/language"
+    cp "$source" "$DIR/language/role.rs"
+    start lang-rust "$DIR/language" \
+        "$command --socket $DIR/lang-rust.sock role.rs"
+    editing lang-rust role.rs
+    language_colours lang-rust ''
+    keys lang-rust g g d i f
+    keys lang-rust : w Enter
+    shown lang-rust '^type Alias = Vec;$'
+    grep -q '^fn language_role() {' "$DIR/language/role.rs" \
+        || fail 'dif removed the function instead of its body'
+    if grep -qE 'let message|consume\(message\)' "$DIR/language/role.rs"
+    then
+        fail 'dif left function body statements'
+    fi
+    language_capture lang-rust function-inner
+    keys lang-rust u : w Enter
+    cmp -s "$source" "$DIR/language/role.rs" \
+        || fail 'undo did not restore the function body'
+    keys lang-rust G '$' i '<'
+    shown lang-rust '^type Alias = Vec<>;$'
+    language_capture lang-rust owed-angle
+    keys lang-rust '>' Escape : w Enter
+    sed 's/Vec;/Vec<>;/' "$source" > "$DIR/language/paired.rs"
+    cmp -s "$DIR/language/paired.rs" "$DIR/language/role.rs" \
+        || fail 'the typed closer did not step over the owned angle'
+    keys lang-rust u : w Enter
+    cmp -s "$source" "$DIR/language/role.rs" \
+        || fail 'one undo did not remove the generated pair'
+    keys lang-rust : q Enter
+    ended lang-rust
+    [[ "$ENDED" == 0 ]] || fail 'the Rust language pane did not quit'
+
+    {
+        printf '# Language role\n\n```rust\n'
+        cat "$source"
+        printf '```\n\n```html\n\n```\n'
+    } > "$DIR/language/role.md"
+    cp "$DIR/language/role.md" "$DIR/language/original.md"
+    start lang-md "$DIR/language" \
+        "$command --socket $DIR/lang-md.sock role.md"
+    editing lang-md role.md
+    language_colours lang-md ';48;5;236'
+    keys lang-md g g 7 j '$' i '<'
+    shown lang-md '^type Alias = Vec<>;$'
+    language_capture lang-md rust-fence-angle
+    keys lang-md '>' Escape u
+    keys lang-md G k 0 i '<'
+    shown lang-md '^<></>$'
+    keys lang-md p
+    shown lang-md '^<p></p>$'
+    language_capture lang-md html-fence-pair
+    keys lang-md '>' Escape : w Enter
+    sed '/^```html$/,$s/^$/<p><\/p>/' "$DIR/language/original.md" \
+        > "$DIR/language/paired.md"
+    cmp -s "$DIR/language/paired.md" "$DIR/language/role.md" \
+        || fail 'the injected HTML pair or Rust-fence undo was wrong'
+    keys lang-md : q Enter
+    ended lang-md
+    [[ "$ENDED" == 0 ]] || fail 'the Markdown language pane did not quit'
+    echo 'smoke.sh: Language paint, objects and injected pairs hold'
+}
+language_role
+
 mkdir -p "$DIR/md"
 {
     printf '# Heading\n\n'
