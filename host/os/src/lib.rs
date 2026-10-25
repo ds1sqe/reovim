@@ -19,6 +19,8 @@ use alloc::vec::Vec;
 #[cfg_attr(not(feature = "std"), path = "empty.rs")]
 mod backend;
 
+pub mod job;
+
 #[cfg(feature = "std")]
 mod counting;
 

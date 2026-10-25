@@ -1,0 +1,47 @@
+use super::{Error, Job};
+use std::sync::{Mutex, mpsc};
+
+static RUNNING: Mutex<(usize, usize)> = Mutex::new((0, 0));
+const JOBS: usize = 64;
+const BYTES: usize = 64 * 1024 * 1024;
+
+struct Admission(usize);
+
+impl Admission {
+    fn new(bytes: usize) -> Result<Self, Error> {
+        let mut running = RUNNING.lock().map_err(|_| Error::Io)?;
+        if running.0 >= JOBS || bytes > BYTES.saturating_sub(running.1) {
+            return Err(Error::Io);
+        }
+        running.0 += 1;
+        running.1 += bytes;
+        drop(running);
+        Ok(Self(bytes))
+    }
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        if let Ok(mut running) = RUNNING.lock() {
+            running.0 -= 1;
+            running.1 -= self.0;
+        }
+    }
+}
+
+pub(super) fn start<T: Send + 'static>(
+    bytes: usize,
+    run: impl FnOnce() -> T + Send + 'static,
+) -> Result<Job<T>, Error> {
+    let admitted = Admission::new(bytes)?;
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::Builder::new().name("reovim-job".into()).spawn(move || {
+        let value = run();
+        drop(admitted);
+        let _ = sender.send(value);
+    })?;
+    Ok(Job { receiver })
+}
+
+#[cfg(test)]
+mod tests;

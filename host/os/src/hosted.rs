@@ -11,7 +11,9 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, Once, OnceLock, mpsc};
+#[cfg(test)]
+use std::sync::mpsc;
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -264,17 +266,16 @@ impl Drop for Reservation {
 }
 
 pub struct Replacement {
-    receiver: mpsc::Receiver<Result<(), Error>>,
+    job: crate::job::Job<Result<(), Error>>,
     result: Option<Result<(), Error>>,
 }
 
 impl Replacement {
     pub fn poll(&mut self) -> Option<Result<(), Error>> {
         if self.result.is_none() {
-            self.result = match self.receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err(Error::Io)),
+            self.result = match self.job.poll() {
+                Ok(result) => result,
+                Err(error) => Some(Err(error)),
             };
         }
         self.result
@@ -294,15 +295,12 @@ fn background_replace(
     write: impl FnOnce() -> Result<(), Error> + Send + 'static,
 ) -> Result<Replacement, Error> {
     let reservation = reserved(path, bytes)?;
-    let (sender, receiver) = mpsc::sync_channel(1);
-    std::thread::Builder::new().name("reovim-save".into()).spawn(
-        move || {
-            let result = write();
-            drop(reservation);
-            let _ = sender.send(result);
-        },
-    )?;
-    Ok(Replacement { receiver, result: None })
+    let job = crate::job::start(bytes, move || {
+        let result = write();
+        drop(reservation);
+        result
+    })?;
+    Ok(Replacement { job, result: None })
 }
 
 #[cfg(test)]
