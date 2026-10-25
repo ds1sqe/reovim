@@ -1,5 +1,5 @@
 //! Optional pairing calls never lend an engine borrow across the ABI.
-use crate::Editor;
+use crate::{Editor, Key};
 use reovim_client_api::pairs::{self, PairDecision, PairKey};
 use reovim_kernel_interface::{Calls, Error, Rights};
 use reovim_sdk::ops;
@@ -48,6 +48,13 @@ impl Editor {
             self.performed(ctx, effect)?;
             self.vim.borrow_mut().unfed();
             self.tail();
+            return Ok(true);
+        }
+        let command = self.queue.borrow().front().is_some_and(|queued| {
+            !matches!(Key::of(queued.press.key), Some(Key::Char(_)))
+        });
+        if command {
+            self.pair_clear(ctx);
             return Ok(true);
         }
         if self.pair_busy.get() {

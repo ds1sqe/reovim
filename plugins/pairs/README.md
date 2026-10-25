@@ -30,10 +30,12 @@ its generated half together. Owned step-over also re-reads syntax, so a
 completed call can prove that a tentative angle must be withdrawn.
 
 An exact syntax read may return Busy. The host retains that accepted key's
-request across frames and queues subsequent input in order. No frame spins or
-forces a synchronous parse. Escape or Ctrl-C cancels pending generation and
-leaves Insert while retaining accepted text; stale or failed queries discard
-pending generated edits and keep accepted text. Every completed answer is
+request across frames and queues subsequent scalar input in order. No frame
+spins or forces a synchronous parse. A queued non-scalar key, such as Backspace
+or movement, cancels pending generation and provenance, then runs normally.
+Accepted text remains until that command changes it. Escape or Ctrl-C cancels
+pending generation and leaves Insert while retaining accepted text. Stale or
+failed queries discard pending generated edits and keep accepted text. Every completed answer is
 fenced against the host's current draft bytes before application. Engine
 bookkeeping updates marks, undo and cursor for generated edits too.
 
