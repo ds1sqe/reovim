@@ -27,6 +27,7 @@ import sys
 import termios
 import time
 import traceback
+import tty
 
 ROOT = Path(__file__).resolve().parent.parent
 END = b"\x1b[?25h"
@@ -123,8 +124,8 @@ def snapshot(binary, socket, fd, chunks, directory):
             process.communicate()
 
 
-def stop(pid, fd, chunks):
-    os.write(fd, b":q!\r")
+def stop(pid, fd, chunks, inserting=False):
+    os.write(fd, (b"\x1b[27u" if inserting else b"") + b":q!\r")
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
         ended, status = os.waitpid(pid, os.WNOHANG)
@@ -140,7 +141,7 @@ def stop(pid, fd, chunks):
     raise TimeoutError("editor did not quit")
 
 
-def attempt(binary, variant, directory):
+def attempt(binary, variant, directory, early_key=False):
     directory.mkdir()
     (directory / "startup.txt").write_bytes(FIXTURE)
     env = os.environ.copy()
@@ -163,8 +164,14 @@ def attempt(binary, variant, directory):
                           str(directory / "startup.txt")], env)
     alive = True
     try:
+        if early_key:
+            # Raw before injection prevents cooked echo/canonical buffering.
+            tty.setraw(fd)
+            result["key_injected_ns"] = time.monotonic_ns()
+            os.write(fd, b"iX")
         deadline = time.monotonic() + 5
         pending = b""
+        first = None
         while True:
             arrived = receive(fd, chunks, deadline)
             pending += chunks[-1]
@@ -172,27 +179,38 @@ def attempt(binary, variant, directory):
                 continue
             frames = pending.split(END)
             pending = frames.pop()
-            ready = [frame + END for frame in frames if
-                     b"one\r\ntwo" in ANSI.sub(b"", frame)
-                     and b"startup.txt" in frame]
-            if ready:
-                (directory / "first.ansi").write_bytes(ready[0])
+            for frame in frames:
+                plain = ANSI.sub(b"", frame)
+                if b"one\r\ntwo" not in plain or b"startup.txt" not in frame:
+                    continue
+                if first is None:
+                    first = arrived
+                    (directory / "first.ansi").write_bytes(frame + END)
+                if early_key and b"Xone\r\ntwo" in plain:
+                    result["key_frame_ns"] = arrived
+                    (directory / "key.ansi").write_bytes(frame + END)
+            if first is not None and (not early_key or "key_frame_ns" in result):
                 break
         started, cpu_started = struct.unpack("!QQ", origin[:])
-        assert 0 < started <= arrived
-        result.update(exec_ns=started, frame_ns=arrived,
-                      endpoint_ns=arrived - started)
+        assert 0 < started <= first
+        result.update(exec_ns=started, frame_ns=first,
+                      endpoint_ns=first - started)
+        if early_key:
+            result.update(
+                key_injection_offset_ns=result["key_injected_ns"] - started,
+                key_from_exec_ns=result["key_frame_ns"] - started,
+                key_latency_ns=result["key_frame_ns"] - result["key_injected_ns"])
         (directory / "process.status").write_bytes(
             Path(f"/proc/{pid}/status").read_bytes())
         if variant == "on":
             capture = snapshot(binary, socket, fd, chunks, directory)
             main = capture["spans"][0]
-            assert started <= main["start_ns"] <= arrived
+            assert started <= main["start_ns"] <= first
             result.update(capture=capture,
                 process_start_ns=main["start_ns"] - started,
                 process_start_cpu_ns=main["cpu_start_ns"] - cpu_started,
-                handoff_observer_to_reader_ns=arrived - main["end_ns"])
-        result["exit"] = stop(pid, fd, chunks)
+                handoff_observer_to_reader_ns=first - main["end_ns"])
+        result["exit"] = stop(pid, fd, chunks, early_key)
         alive = False
         assert result["exit"] == 0
         assert (directory / "startup.txt").read_bytes() == FIXTURE
@@ -223,6 +241,11 @@ def summary(results):
                              for r in selected),
             "endpoint_ns": distribution([r["endpoint_ns"] for r in passed])
                            if passed else None}
+        for metric in ("key_injection_offset_ns", "key_from_exec_ns",
+                       "key_latency_ns"):
+            values = [r[metric] for r in passed if metric in r]
+            if values:
+                answer[variant][metric] = distribution(values)
     cycles = {}
     for record in results:
         cycles.setdefault(record["cycle"], {})[record["variant"]] = record
@@ -310,6 +333,9 @@ def main():
     parser.add_argument("directory", nargs="?")
     parser.add_argument("--pristine")
     parser.add_argument("--development", action="store_true")
+    parser.add_argument("--early-key", action="store_true",
+                        help="inject iX at launch; retain injection offset and "
+                             "time to the first edited frame")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -333,6 +359,7 @@ def main():
                                     time.thread_time_ns())
             calibration.append(time.monotonic_ns() - before)
     metadata = {"development_only": args.development,
+        "early_key": args.early_key,
         "source": subprocess.check_output(["git", "rev-parse", "HEAD"],
                                            cwd=ROOT, text=True).strip(),
         "platform": platform.platform(), "python": sys.version,
@@ -357,7 +384,7 @@ def main():
         order = variants[cycle % len(variants):] + variants[:cycle % len(variants)]
         for variant in order:
             record = attempt(binaries[variant], variant,
-                             directory / f"{cycle:02d}-{variant}")
+                             directory / f"{cycle:02d}-{variant}", args.early_key)
             record.update(cycle=cycle, loadavg=os.getloadavg())
             results.append(record)
             with (directory / "samples.jsonl").open("a") as stream:

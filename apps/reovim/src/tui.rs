@@ -204,6 +204,7 @@ fn run(
     })?;
     let editor = init.map_or_else(Editor::new, Editor::with_init);
     editor.observe_startup(crate::startup::observer());
+    editor.hold_init(true);
     let line = line.map(|line| u64::try_from(line).unwrap_or(u64::MAX));
     // The one place a name is split: what comes off the first file is
     // the view's to read, never this binary's.
@@ -406,6 +407,14 @@ fn drive(
     let probes = matches!(mode.as_deref(), None | Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
     draw(tui, &mut shape, host, probes, trace)?;
+    editor.hold_init(false);
+    let initialized = tui.tick()?;
+    host.serve();
+    match initialized {
+        Step::Changed => draw(tui, &mut shape, host, probes, trace)?,
+        Step::Quit(code) => return Ok(code),
+        Step::Same => {}
+    }
     let mut idle = Instant::now();
     let mut diagnostic_error = None;
     loop {

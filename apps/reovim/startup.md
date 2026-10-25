@@ -62,3 +62,25 @@ physical display latency. Never silently subtract estimated probe overhead.
 `--development` runs one functional off/on cycle and is not performance
 evidence. Qualification and attribution use the lead's quiet-home runs.
 Initialization changes require separate agreement after those measurements.
+
+The terminal app holds Vim initialization through its first successful flush,
+then runs bundled and captured user Fipe init before polling terminal keys.
+No key is consumed before both install their bindings. The assembly-only
+`Editor::hold_init` gate has no Plugin/tree operation; other assemblies retain
+first-view init. Held views neither read the keyboard nor step effects.
+Keys already admitted retain their keyboard stream position. Bytes arriving
+during synchronous init remain in the existing tty handoff, then use the
+ordinary input path in order. Init errors/quit return before terminal polling.
+
+That first frame shows built-in theme/options. Visible user changes repaint
+through the next `Changed` step; bind-only defaults need no forced repaint.
+An initial directory still initializes Vim on its first later view.
+The startup snapshot ends at the first flush, so it excludes deferred init.
+
+`--early-key` additionally injects `iX` into a raw PTY immediately after fork
+and retains the injection timestamp, its signed offset from exec, and the
+first frame showing `Xone`. `key_from_exec_ns` measures launch-to-key-result;
+`key_latency_ns` starts at the actual injection, not an assumed zero offset.
+It reports both first frame and edited frame, even when they coincide.
+Early injection can precede exec slightly; retain its offset in comparisons.
+The explicit Kitty Escape used to quit keeps adjacent `:` unambiguous.

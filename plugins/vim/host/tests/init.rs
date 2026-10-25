@@ -10,7 +10,7 @@ use common::one;
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
 use reovim_client_api::Key;
-use reovim_client_tui::Tui;
+use reovim_client_tui::{Step, Tui};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, Seen, Stub, lines, opened, said, typed};
 use reovim_sdk::walk::ROOT;
@@ -45,6 +45,85 @@ fn entries(host: &Rc<Host>) -> Vec<(u8, String)> {
         .filter(|entry| entry.text().starts_with("init:"))
         .map(|entry| (entry.level, entry.text()))
         .collect()
+}
+
+fn held(host: &Rc<Host>, init: &str) -> (Rc<Editor>, Tui) {
+    let vim = Editor::with_init(init.into());
+    vim.hold_init(true);
+    let tui = opened(host, one(vim.clone()), Clip::none(), "", Some("a"), None)
+        .unwrap();
+    (vim, tui)
+}
+
+#[test]
+fn held_keys_keep_order_and_run_after_the_user_binding_override() {
+    let rig = rig("init-held-keys");
+    let host = rig.utilities();
+    let (vim, mut tui) = held(&host, "bind <C-CR> set ic\n");
+    for key in [
+        Key::CtrlEnter,
+        Key::Char('i'),
+        Key::Char('A'),
+        Key::Char('B'),
+        Key::Esc,
+    ] {
+        tui.key(key).unwrap();
+    }
+    assert_eq!(lines(&mut tui)[..2], ["one", "Two"]);
+    let option =
+        cell::resolve(&host.own(), ROOT, "/self/vim/options/ignorecase")
+            .unwrap();
+    assert_eq!(ops::bytes(&host.own(), option).unwrap(), b"0\n");
+    vim.hold_init(false);
+    assert_eq!(tui.tick().unwrap(), Step::Changed);
+    assert_eq!(lines(&mut tui)[..2], ["ABone", "Two"]);
+    assert_eq!(ops::bytes(&host.own(), option).unwrap(), b"1\n");
+    assert_eq!(rig.disk("a"), b"one\nTwo\n");
+}
+
+#[test]
+fn held_visual_init_changes_the_next_frame_once() {
+    let rig = rig("init-held-visual");
+    let host = rig.utilities();
+    let (vim, mut tui) = held(&host, "set nu\ncolorscheme alternate\n");
+    let first = tui.frame(80, 24).unwrap();
+    assert_eq!(first.lines[0], "one");
+    vim.hold_init(false);
+    assert_eq!(tui.tick().unwrap(), Step::Changed);
+    let configured = tui.frame(80, 24).unwrap();
+    assert!(configured.lines[0].contains("1 one"));
+    assert_ne!(configured.runs, first.runs);
+    assert_eq!(tui.tick().unwrap(), Step::Same);
+    assert_eq!(tui.frame(80, 24).unwrap(), configured);
+    assert_eq!(rig.disk("a"), b"one\nTwo\n");
+}
+
+#[test]
+fn held_quit_precedes_a_buffered_edit() {
+    let rig = rig("init-held-quit");
+    let host = rig.utilities();
+    let (vim, mut tui) = held(&host, "q\n");
+    tui.key(Key::Char('x')).unwrap();
+    assert_eq!(lines(&mut tui)[0], "one");
+    vim.hold_init(false);
+    assert_eq!(tui.tick().unwrap(), Step::Quit(0));
+    assert_eq!(vim.text(), "one\nTwo\n");
+}
+
+#[test]
+fn releasing_failed_defaults_preserves_the_buffered_key() {
+    let rig = rig("init-held-failure");
+    let host = rig.utilities();
+    let (vim, mut tui) = held(&host, "");
+    let budget = cell::resolve(&host.own(), ROOT, "/self/fipe/budget").unwrap();
+    ops::put(&host.own(), budget, b"0".to_vec()).unwrap();
+    tui.key(Key::Char('x')).unwrap();
+    vim.hold_init(false);
+    assert_eq!(tui.tick(), Err(reovim_kernel_interface::Error::Invalid));
+    assert_eq!(vim.text(), "one\nTwo\n");
+    ops::put(&host.own(), budget, b"1000000".to_vec()).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(lines(&mut tui)[..2], ["ne", "Two"]);
 }
 
 #[test]

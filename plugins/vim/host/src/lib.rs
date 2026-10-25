@@ -328,6 +328,7 @@ pub struct Editor {
     /// Captured startup lines, taken once at the first Vim frame.
     init: RefCell<Option<String>>,
     initialized: Cell<bool>,
+    init_held: Cell<bool>,
     startup: Cell<Option<StartupObserver>>,
     repl: RefCell<Option<repl::Repl>>,
     notebooks: RefCell<Vec<notebook::Continuation>>,
@@ -485,6 +486,22 @@ impl Editor {
     #[must_use]
     pub fn with_init(text: String) -> Rc<Self> {
         Rc::new(Self { init: RefCell::new(Some(text)), ..Self::default() })
+    }
+
+    /// Hold startup for native app assembly; no Plugin operation exposes it.
+    /// While held, views render without consuming keys or stepping effects.
+    /// No key is consumed before bundled and user init install their bindings.
+    /// Release after the first flush, then tick before admitting terminal keys.
+    /// Other assemblies keep the default first-view initialization.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// editor.hold_init(true);
+    /// // Assemble and flush the initial view, then release and tick.
+    /// editor.hold_init(false);
+    /// ```
+    pub fn hold_init(&self, held: bool) {
+        self.init_held.set(held);
     }
 
     /// Its Module and its one Driver, for a table to give. Every start
@@ -958,21 +975,9 @@ impl Editor {
         if self.stay()?.asked.get() && self.vim.borrow().buffer().is_none() {
             return Ok(encode(&self.vim.borrow_mut().view(rows)));
         }
-        self.poll_save(ctx)?;
-        self.repl_resumed(ctx)?;
-        self.defaults(ctx)?;
-        let init = self.init.borrow_mut().take();
-        if let Some(text) = init {
-            self.observed_init(ctx, "vim.user_init", &text)?;
+        if !self.init_held.get() {
+            self.initialized_input(ctx)?;
         }
-        self.picked(ctx);
-        self.ensure_prompt(ctx)?;
-        if !self.stay()?.asked.get() {
-            let keys = self.stay()?.surface.region()?.keys(ctx)?;
-            keys.into_iter()
-                .try_for_each(|press| self.notebook_input(ctx, press))?;
-        }
-        while self.step(ctx)? {}
         self.fill_picker(ctx);
         self.ensure_prompt(ctx)?;
         self.wanted(ctx)?;
@@ -1022,6 +1027,25 @@ impl Editor {
         self.publish_facts(ctx)?;
         self.publish_message(ctx)?;
         Ok(encode(&view))
+    }
+
+    fn initialized_input(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.poll_save(ctx)?;
+        self.repl_resumed(ctx)?;
+        self.defaults(ctx)?;
+        let init = self.init.borrow_mut().take();
+        if let Some(text) = init {
+            self.observed_init(ctx, "vim.user_init", &text)?;
+        }
+        self.picked(ctx);
+        self.ensure_prompt(ctx)?;
+        if !self.stay()?.asked.get() {
+            let keys = self.stay()?.surface.region()?.keys(ctx)?;
+            keys.into_iter()
+                .try_for_each(|press| self.notebook_input(ctx, press))?;
+        }
+        while self.step(ctx)? {}
+        Ok(())
     }
 
     fn publish_message(&self, ctx: &dyn Calls) -> Result<(), Error> {
