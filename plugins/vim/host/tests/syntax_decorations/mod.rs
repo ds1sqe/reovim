@@ -70,3 +70,56 @@ fn ready(
     }
     Some(answer)
 }
+
+#[test]
+fn first_changed_frame_keeps_fence_presentation() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess(
+            "decorations::first_changed_frame_keeps_fence_presentation",
+            &install(),
+        );
+        return;
+    }
+    let mut source = String::from("```rust\nf\n");
+    let body =
+        include_str!("../../../../../kernel/abi/tests/syntax/corpus/rust.rs");
+    while source.len() + body.len() < 40 * 1024 {
+        source.push_str(body);
+    }
+    source.push_str("```\n");
+    let rig = Rig::new("markdown-first-changed-frame");
+    rig.file("README.md", source.as_bytes());
+    let answers = std::rc::Rc::default();
+    super::observed_native(&rig, &answers);
+    let (host, mut tui, _) = editor(&rig, "README.md");
+    let markdown = reovim_plugin_markdown::boot();
+    host.load("markdown", markdown.module, markdown.drivers).unwrap();
+    typed(&mut tui, "jA");
+    let first = super::frame(&mut tui);
+    super::settle(&mut tui, first);
+    for key in ["n", "<BS>"] {
+        answers.borrow_mut().clear();
+        typed(&mut tui, key);
+        let changed = super::frame(&mut tui);
+        assert_fence_presentation(&changed);
+        assert!(
+            answers.borrow().iter().any(|answer| !answer.settled),
+            "first changed frame must exercise retained captures"
+        );
+        assert_eq!(tui.tick().unwrap(), super::Step::Changed);
+        let final_frame = super::settle(&mut tui, changed);
+        assert_fence_presentation(&final_frame);
+    }
+}
+
+fn assert_fence_presentation(frame: &super::Frame) {
+    use reovim_sdk::{look, sgr};
+    assert_eq!(frame.lines[0], "rust", "opening marker stays concealed");
+    let background = look::over(0, sgr::look(sgr::FENCE));
+    // Retained syntax may vary while parsing; the fence owns its background.
+    for row in 0..=1 {
+        let paint = super::style(frame, row, 0);
+        assert_eq!(look::over(paint, background), paint, "fence background");
+        assert_ne!(paint, 0);
+    }
+}

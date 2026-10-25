@@ -136,7 +136,7 @@ fn diagnostic_looks_follow_edits_without_virtual_output() {
             .runs(looks::Range { from, to })
             .unwrap();
         ops::close(&ctx, h).unwrap();
-        result
+        result.items
     };
     let source = read(0, 13);
     assert!(source.iter().any(|span| span.from == 6

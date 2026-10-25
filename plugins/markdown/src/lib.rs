@@ -16,22 +16,25 @@
 //! range meets: the construct's own meaning over its text and `MARKER`
 //! over the markers, which the drawer conceals. It names meanings and
 //! never colours, and it edits nothing: `:w` writes the bytes it read.
+//! Structural captures come from the public syntax view. Without a usable
+//! Markdown grammar/query there are no decorations; no local parse runs.
 
 extern crate alloc;
 
-mod parse;
+mod looks;
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use reovim_client_api::looks;
+use reovim_client_api::looks as api;
 use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Flags, Hash, Module, Rd, Reply,
     Rights,
 };
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, decode, ops};
+use reovim_syntax_api::view;
 
 /// The one Driver of this Module, which serves every node it has.
 const ME: DriverId = DriverId(0);
@@ -94,35 +97,47 @@ impl Driver for Loaded {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
-        if api != looks::hash() {
+        if api != api::hash() {
             return Reply::err(Error::Unsupported);
         }
-        looks::dispatch(self, ctx, Rd(h), method, input).into()
+        api::dispatch(self, ctx, Rd(h), method, input).into()
     }
 }
 
-impl looks::Api for Loaded {
+impl api::Api for Loaded {
     fn lines(
         &self,
         _: &dyn Calls,
         _: Rd,
-        _: looks::Range,
-    ) -> Result<Vec<looks::Virtual>, Error> {
+        _: api::Range,
+    ) -> Result<Vec<api::Virtual>, Error> {
         Err(Error::Unsupported)
     }
 
-    /// The looks of the lines `args` meets. The draft is read whole: a
-    /// draft is small, and a read of the range widened to whole lines
-    /// is what a case that shows the whole too slow would ask for.
+    /// Present the structural captures over the requested source lines.
     fn runs(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        args: looks::Range,
-    ) -> Result<Vec<looks::Look>, Error> {
-        let bytes = ops::bytes(ctx, self.draft(rd)?)?;
+        args: api::Range,
+    ) -> Result<api::Runs, Error> {
+        let draft = self.draft(rd)?;
+        let bytes = ops::bytes(ctx, draft)?;
         let text = core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
-        Ok(parse::looks(text, &args))
+        let visible = viewport(&bytes, &args)?;
+        let syntax = ops::lookup(ctx, draft, "syntax")?;
+        let h = ctx.open(syntax, Rights::READ)?;
+        let mut calls = ctx;
+        let answer = view::Call(&mut calls, h).decorations(view::Range {
+            from: visible.start as u64,
+            to: visible.end as u64,
+        });
+        let _ = ops::close(ctx, h);
+        let answer = answer?;
+        Ok(api::Runs {
+            items: looks::looks(text, visible, &answer.items)?,
+            settled: answer.settled,
+        })
     }
 }
 
@@ -138,7 +153,7 @@ impl Loaded {
         let node = ctx.register(ME, home, Some(name))?;
         ctx.report(node, Flags::READ.union(Flags::CONTAINER), &[])?;
         let looks = ctx.register(ME, node, Some("looks"))?;
-        ctx.report(looks, Flags::READ, &[looks::decl()])?;
+        ctx.report(looks, Flags::READ, &[api::decl()])?;
         self.served.borrow_mut().push(Served { node, looks, draft });
         Ok(node)
     }
@@ -177,4 +192,23 @@ fn ours(ctx: &dyn Calls, draft: Rd) -> bool {
     let Ok(info) = ops::info(ctx, source) else { return false };
     let name = info.name.unwrap_or_default();
     SUFFIXES.iter().any(|end| name.ends_with(end))
+}
+
+/// Widen to the source lines the drawer asks to present.
+fn viewport(
+    bytes: &[u8],
+    args: &api::Range,
+) -> Result<core::ops::Range<usize>, Error> {
+    let from = usize::try_from(args.from).map_err(|_| Error::Invalid)?;
+    let to = usize::try_from(args.to).map_err(|_| Error::Invalid)?;
+    if from > to || to > bytes.len() {
+        return Err(Error::Invalid);
+    }
+    let start =
+        bytes[..from].iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+    let end = bytes[to..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(bytes.len(), |at| to + at);
+    Ok(start..end)
 }

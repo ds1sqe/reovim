@@ -30,17 +30,19 @@ impl looks::Api for Loaded {
         ctx: &dyn Calls,
         rd: Rd,
         args: looks::Range,
-    ) -> Result<Vec<looks::Look>, Error> {
+    ) -> Result<looks::Runs, Error> {
         self.refresh_output(ctx, rd)?;
         let served = self.served.borrow();
         let held =
             served.iter().find(|it| it.looks == rd).ok_or(Error::Invalid)?;
-        let Some(source) = &held.source else { return Ok(Vec::new()) };
+        let Some(source) = &held.source else {
+            return Ok(looks::Runs { items: Vec::new(), settled: true });
+        };
         let mut runs = Vec::new();
         for stored in held.runs.values() {
             diagnostics(&mut runs, source, stored, &args);
         }
-        Ok(runs)
+        Ok(looks::Runs { items: runs, settled: true })
     }
 }
 

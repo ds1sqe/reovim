@@ -420,10 +420,12 @@ dependencies = [
  "reovim-client",
  "reovim-client-api",
  "reovim-client-tui",
+ "reovim-kernel-abi",
  "reovim-kernel-interface",
  "reovim-plugin-vim-host",
  "reovim-rig",
  "reovim-sdk",
+ "reovim-syntax-api",
 ]
 
 [[package]]

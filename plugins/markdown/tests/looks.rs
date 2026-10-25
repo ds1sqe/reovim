@@ -6,6 +6,8 @@
 //! back on it. What a key means is Vim's and its own corpus judges it;
 //! how a look is composed is the tui's and clients/tui judges that.
 
+mod common;
+
 use std::rc::Rc;
 
 use reovim_client::dev::{self, Clip, Table, Want};
@@ -48,6 +50,7 @@ impl Scene {
     fn new(name: &str, file: &str, text: &str) -> Self {
         let rig = Rig::new(name);
         rig.file(file, text.as_bytes());
+        common::native(&rig);
         let host = rig.utilities();
         loaded(&host);
         let tui =
@@ -57,12 +60,12 @@ impl Scene {
 
     /// The rows the frame shows.
     fn lines(&mut self) -> Vec<String> {
-        frame(&mut self.tui).lines
+        common::settled(&mut self.tui).lines
     }
 
     /// The runs of row `row`, in the bytes that row is drawn in.
     fn runs(&mut self, row: usize) -> Vec<display::Run> {
-        frame(&mut self.tui).runs[row].clone()
+        common::settled(&mut self.tui).runs[row].clone()
     }
 
     /// Those keys, in Vim's notation.
@@ -91,6 +94,9 @@ fn over(name: &str, second: &str) -> Scene {
 
 #[test]
 fn a_heading_is_the_heading_look() {
+    if common::parent("a_heading_is_the_heading_look") {
+        return;
+    }
     let mut s = over("md-heading", "# Heading");
     assert_eq!(s.lines()[1], "Heading", "the hashes are markers");
     assert_eq!(s.runs(1), [drawn(0, 7, sgr::HEADING)]);
@@ -101,6 +107,9 @@ fn a_heading_is_the_heading_look() {
 
 #[test]
 fn strong_and_emphasis() {
+    if common::parent("strong_and_emphasis") {
+        return;
+    }
     let mut s = over("md-strong", "**bold** and *soft*");
     assert_eq!(s.lines()[1], "bold and soft");
     let off = [drawn(0, 4, sgr::STRONG), drawn(9, 13, sgr::EMPHASIS)];
@@ -113,6 +122,9 @@ fn strong_and_emphasis() {
 
 #[test]
 fn a_code_span() {
+    if common::parent("a_code_span") {
+        return;
+    }
     let mut s = over("md-code", "use `cargo test` now");
     assert_eq!(s.lines()[1], "use cargo test now");
     assert_eq!(s.runs(1), [drawn(4, 14, sgr::CODE)]);
@@ -123,6 +135,9 @@ fn a_code_span() {
 
 #[test]
 fn a_link() {
+    if common::parent("a_link") {
+        return;
+    }
     let mut s = over("md-link", "see [the docs](http://x) now");
     assert_eq!(s.lines()[1], "see the docs now", "the url is a marker");
     assert_eq!(s.runs(1), [drawn(4, 12, sgr::LINK)]);
@@ -133,6 +148,9 @@ fn a_link() {
 
 #[test]
 fn a_quote() {
+    if common::parent("a_quote") {
+        return;
+    }
     let mut s = over("md-quote", "> quoted");
     assert_eq!(s.lines()[1], "quoted");
     assert_eq!(s.runs(1), [drawn(0, 6, sgr::QUOTE)]);
@@ -143,6 +161,9 @@ fn a_quote() {
 
 #[test]
 fn a_rule() {
+    if common::parent("a_rule") {
+        return;
+    }
     let mut s = over("md-rule", "---");
     assert_eq!(s.lines()[1], "---", "a rule is all text and no marker");
     assert_eq!(s.runs(1), [drawn(0, 3, sgr::RULE)]);
@@ -153,6 +174,9 @@ fn a_rule() {
 
 #[test]
 fn a_fence_is_tinted_and_nothing_inside_is_parsed() {
+    if common::parent("a_fence_is_tinted_and_nothing_inside_is_parsed") {
+        return;
+    }
     let text = "plain\n```rust\nlet x = **not bold**;\n```\n";
     let mut s = Scene::new("md-fence", "README.md", text);
     let shown = ["plain", "rust", "let x = **not bold**;", ""];
@@ -169,6 +193,9 @@ fn a_fence_is_tinted_and_nothing_inside_is_parsed() {
 
 #[test]
 fn a_draft_that_is_no_markdown_has_no_looks() {
+    if common::parent("a_draft_that_is_no_markdown_has_no_looks") {
+        return;
+    }
     let mut s = Scene::new("md-plain", "a.txt", "plain\n**bold**\n");
     s.rig.file("b.markdown", b"plain\n**bold**\n");
     assert_eq!(s.lines()[1], "**bold**", "the bytes stand as they are");
@@ -181,8 +208,12 @@ fn a_draft_that_is_no_markdown_has_no_looks() {
 
 #[test]
 fn the_child_comes_when_asked() {
+    if common::parent("the_child_comes_when_asked") {
+        return;
+    }
     let rig = Rig::new("md-comes");
     rig.file("README.md", b"# Heading\n");
+    common::native(&rig);
     let host = rig.utilities();
     loaded(&host);
     let dev = dev::boot(
@@ -203,6 +234,9 @@ fn the_child_comes_when_asked() {
 
 #[test]
 fn a_draft_that_goes_takes_its_child() {
+    if common::parent("a_draft_that_goes_takes_its_child") {
+        return;
+    }
     let mut s = over("md-gone", "# Heading");
     s.rig.file("b.md", b"# Second\n");
     s.rig.file("c.md", b"# Third\n");
@@ -217,6 +251,9 @@ fn a_draft_that_goes_takes_its_child() {
 
 #[test]
 fn a_save_writes_the_bytes_unchanged() {
+    if common::parent("a_save_writes_the_bytes_unchanged") {
+        return;
+    }
     let text = "# Heading\n\n**bold** and `code`\n\n```rust\nlet x = 1;\n```\n";
     let mut s = Scene::new("md-save", "README.md", text);
     s.lines();
@@ -227,6 +264,9 @@ fn a_save_writes_the_bytes_unchanged() {
 
 #[test]
 fn virtual_lines_are_declared_but_not_implemented() {
+    if common::parent("virtual_lines_are_declared_but_not_implemented") {
+        return;
+    }
     let mut s = over("md-virtual-contract", "# Heading");
     s.lines();
     let ctx = s.host.own();
@@ -241,4 +281,17 @@ fn virtual_lines_are_declared_but_not_implemented() {
         ),
         Err(Error::Unsupported),
     );
+}
+
+#[test]
+fn missing_markdown_grammar_leaves_plain_source() {
+    if common::missing_parser("missing_markdown_grammar_leaves_plain_source") {
+        return;
+    }
+    let mut scene = over("md-missing-grammar", "**bold**");
+    assert_eq!(scene.lines()[1], "**bold**");
+    assert_eq!(scene.runs(1), []);
+    scene.go("jA!");
+    assert_eq!(scene.lines()[1], "**bold**!");
+    assert_eq!(scene.runs(1), []);
 }

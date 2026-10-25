@@ -1,6 +1,6 @@
 //! Committed host declarations track the public APIs.
 
-use reovim_client_api::looks::{self, Look, Range, Virtual};
+use reovim_client_api::looks::{self, Range, Runs, Virtual};
 use reovim_kernel_interface::{Rights, Ty};
 use reovim_sdk::{Typed, decode, encode};
 
@@ -13,12 +13,12 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
     assert_eq!(decode::<Vec<Virtual>>(&encode(&rows)), Ok(rows));
 
     let decl = looks::decl();
-    assert_eq!(decl.ver, 2);
+    assert_eq!(decl.ver, 3);
     let runs = &decl.methods[0];
     assert_eq!(runs.number, 0);
     assert_eq!(runs.name, "runs");
     assert_eq!(runs.input, Range::ty());
-    assert_eq!(runs.output, Ty::Sequence(4096, Box::new(Look::ty())));
+    assert_eq!(runs.output, Runs::ty());
     let lines = &decl.methods[1];
     assert_eq!(lines.number, 1);
     assert_eq!(lines.name, "lines");

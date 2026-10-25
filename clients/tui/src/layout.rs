@@ -204,7 +204,7 @@ fn conceal(
             to: super::as64(range.1),
         });
         let _ = ops::close(ctx, h);
-        for span in result? {
+        for span in result?.items {
             runs.push(reovim_client_api::display::Run {
                 from: span.from,
                 to: span.to,

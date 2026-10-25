@@ -232,25 +232,28 @@ impl looks::Api for Diagnostics {
         ctx: &dyn Calls,
         rd: Rd,
         range: looks::Range,
-    ) -> Result<Vec<looks::Look>, Error> {
+    ) -> Result<looks::Runs, Error> {
         if self.current(ctx, rd).is_err() {
-            return Ok(Vec::new());
+            return Ok(looks::Runs { items: Vec::new(), settled: true });
         }
         let served = self.served.borrow();
         let held = served.iter().find(|s| s.looks == rd).ok_or(Error::Gone)?;
         if held.failure.is_some() {
-            return Ok(Vec::new());
+            return Ok(looks::Runs { items: Vec::new(), settled: true });
         }
-        let Some(installed) = &held.installed else { return Ok(Vec::new()) };
+        let Some(installed) = &held.installed else {
+            return Ok(looks::Runs { items: Vec::new(), settled: true });
+        };
         if installed.snapshot.version != held.generation {
-            return Ok(Vec::new());
+            return Ok(looks::Runs { items: Vec::new(), settled: true });
         }
-        Ok(installed
+        let items = installed
             .snapshot
             .records
             .iter()
             .filter_map(|record| decoration(record, &installed.text, &range))
-            .collect())
+            .collect();
+        Ok(looks::Runs { items, settled: true })
     }
 }
 

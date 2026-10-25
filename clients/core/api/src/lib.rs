@@ -135,6 +135,10 @@ declare! {
     /// is called and never ticked: it parses what the range holds when
     /// it is asked. Queries must not advance background execution.
     ///
+    /// `Runs.settled` is false while exact current presentation is pending.
+    /// Retained runs remain usable; the drawer requests a continuation.
+    /// Cold providers may return Busy and request the same continuation.
+    ///
     /// `lines` answers complete display-only rows below source lines.
     /// Each `Virtual.at` is a UTF-8 Buffer byte boundary: the row goes
     /// below the source line containing it; a newline belongs to the
@@ -161,18 +165,19 @@ declare! {
     /// emit Modify on the node to request redraw. Rows never enter
     /// Buffer text, editing operations or saved bytes.
     ///
-    /// Version 2 replaces Experimental version 1; callers rebuild.
+    /// Version 3 replaces Experimental version 2; callers rebuild.
     /// Providers without display-only rows may return Unsupported.
     ///
     /// ```ignore
     /// use client.looks
     /// looks.lines (looks.at /self/notebook/0/looks) 0 100
     /// ```
-    api looks ver 2 {
-        0 runs(args: Range) -> [Look; 4096]: READ;
+    api looks ver 3 {
+        0 runs(args: Range) -> Runs: READ;
         1 lines(args: Range) -> [Virtual; 4096]: READ;
     }
     record Range { from: u64, to: u64 }
+    record Runs { items: [Look; 4096], settled: bool }
     record Look { from: u64, to: u64, style: u64, priority: u64 }
     record Virtual { at: u64, priority: u64, text: utf8(4096), style: u64 }
 }

@@ -5,8 +5,6 @@ parse tree and any injected child trees; every tree uses the original
 snapshot's UTF-8 byte coordinates. The [view declaration](api/src/lib.rs)
 owns wire types, generation fencing, range semantics and failure bounds.
 
-Status: parsed forests, query projections and their Client readers follow.
-
 `tokens` preserves `spell` and `nospell` together where they overlap.
 The installed queries own word coverage; clients own spell-check policy.
 A URL is not automatically `nospell`: most language queries only mark
@@ -184,6 +182,8 @@ implementation journeys. Chrome's drawing and edit policy remain Clients'.
 It mirrors folds' absent/malformed-query `Unsupported`, valid-empty result,
 and allocation/capture/match/work `NoSpace` cases. Like tokens, completed
 viewport captures shift through edits and carry `settled: false` until ready.
+[Markdown](../../plugins/markdown/src/lib.rs) leaves source plain without its
+grammar and has no fallback parser.
 
 ## Draft owner, Vim and host
 

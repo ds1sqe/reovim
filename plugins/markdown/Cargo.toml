@@ -13,7 +13,10 @@ reovim-client-api = { path = "../../clients/core/api" }
 reovim-kernel-interface = { path = "../../kernel/interface" }
 reovim-sdk = { path = "../../sdk/rust" }
 
+reovim-syntax-api = { path = "../../modules/syntax/api" }
+
 [dev-dependencies]
+reovim-kernel-abi = { path = "../../kernel/abi" }
 reovim-client = { path = "../../clients/core" }
 reovim-client-tui = { path = "../../clients/tui" }
 reovim-plugin-vim-host = { path = "../../plugins/vim/host" }

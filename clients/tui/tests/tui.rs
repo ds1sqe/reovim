@@ -954,12 +954,14 @@ impl looks::Api for Looks {
         _: &dyn Calls,
         _: Rd,
         args: looks::Range,
-    ) -> Result<Vec<looks::Look>, Error> {
+    ) -> Result<looks::Runs, Error> {
         let mut served = self.served.borrow_mut();
         served.asked.push((args.from, args.to));
         match served.refuses.pop_front() {
             Some(error) => Err(error),
-            None => Ok(served.looks.clone()),
+            None => {
+                Ok(looks::Runs { items: served.looks.clone(), settled: true })
+            }
         }
     }
 }

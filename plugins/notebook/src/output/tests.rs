@@ -150,7 +150,10 @@ fn unchanged_frames_share_one_read_and_an_edit_refreshes_once() {
             looks::Api::lines(&loaded, &counted, rd, range.clone()).unwrap();
         assert_eq!(lines[0].text, "42");
         assert_eq!(lines[0].style, sgr::GREEN);
-        assert_eq!(looks::Api::runs(&loaded, &counted, rd, range).unwrap(), []);
+        assert_eq!(
+            looks::Api::runs(&loaded, &counted, rd, range).unwrap().items,
+            []
+        );
     }
     assert_eq!(counted.starts.get(), 1, "one initial source split");
     assert_eq!(counted.reads.get(), before, "unchanged frames never read");
@@ -180,7 +183,10 @@ fn unchanged_frames_share_one_read_and_an_edit_refreshes_once() {
         let lines =
             looks::Api::lines(&loaded, &counted, rd, range.clone()).unwrap();
         assert_eq!(lines[0].style, sgr::DIM);
-        assert_eq!(looks::Api::runs(&loaded, &counted, rd, range).unwrap(), []);
+        assert_eq!(
+            looks::Api::runs(&loaded, &counted, rd, range).unwrap().items,
+            []
+        );
     }
     assert_eq!(counted.starts.get(), 3, "one edit caused one new split");
     assert_eq!(counted.reads.get(), after, "unchanged frames never reread");

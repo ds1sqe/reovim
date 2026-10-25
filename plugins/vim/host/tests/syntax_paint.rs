@@ -32,6 +32,7 @@ struct Count {
     inner: Rc<dyn Driver>,
     queries: Rc<RefCell<Vec<view::Range>>>,
     record: bool,
+    decorations: Rc<RefCell<Vec<view::Decorations>>>,
 }
 
 impl Driver for Count {
@@ -50,7 +51,11 @@ impl Driver for Count {
         if self.record && api == view::hash() && method == 0 {
             self.queries.borrow_mut().push(decode(input).unwrap());
         }
-        self.inner.call(ctx, h, api, method, input)
+        let answer = self.inner.call(ctx, h, api, method, input);
+        if api == view::hash() && method == 7 {
+            observed_decoration(&answer, &self.decorations);
+        }
+        answer
     }
 
     fn read(
@@ -77,6 +82,22 @@ fn root() -> PathBuf {
 }
 
 fn native(rig: &Rig) -> Rc<RefCell<Vec<view::Range>>> {
+    observed_native(rig, &Rc::default())
+}
+
+fn observed_decoration(
+    reply: &Reply<Vec<u8>>,
+    answers: &RefCell<Vec<view::Decorations>>,
+) {
+    if let Reply::Ready(Ok(bytes)) = reply {
+        answers.borrow_mut().push(decode(bytes).unwrap());
+    }
+}
+
+fn observed_native(
+    rig: &Rig,
+    decorations: &Rc<RefCell<Vec<view::Decorations>>>,
+) -> Rc<RefCell<Vec<view::Range>>> {
     let path = std::env::var("REOVIM_SYNTAX_MODULE").unwrap();
     let (name, module) = reovim_kernel_abi::load(&path).unwrap();
     let queries = Rc::new(RefCell::new(Vec::new()));
@@ -87,6 +108,7 @@ fn native(rig: &Rig) -> Rc<RefCell<Vec<view::Range>>> {
             Rc::new(Count {
                 inner,
                 queries: queries.clone(),
+                decorations: decorations.clone(),
                 record: std::env::var_os("REOVIM_PAINT_COUNT_OFF").is_none(),
             }) as Rc<dyn Driver>
         })

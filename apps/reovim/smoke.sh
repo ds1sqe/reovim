@@ -1376,7 +1376,18 @@ mkdir -p "$DIR/md"
     printf '```rust\nlet x = 1;\n```\n'
 } > "$DIR/md/README.md"
 cp "$DIR/md/README.md" "$DIR/md/was"
-start md "$DIR/md" "$BIN README.md"
+# Isolate decoration assertions from the installed highlight theme queries.
+md_module="${REOVIM_SYNTAX_MODULE:-$ROOT/target/syntax.rvm}"
+md_parsers="${REOVIM_SYNTAX_PARSER_DIR:-$ROOT/target/syntax/site/parser}"
+mkdir -p "$DIR/md-site/parser" "$DIR/md-site/queries"
+for language in markdown markdown_inline; do
+    cp "$md_parsers/$language.so" "$DIR/md-site/parser/"
+    cp -R "$md_parsers/../queries/$language" "$DIR/md-site/queries/"
+    : > "$DIR/md-site/queries/$language/highlights.scm"
+done
+md_command="REOVIM_SYNTAX_MODULE='$md_module'"
+md_command+=" REOVIM_SYNTAX_PARSER_DIR='$DIR/md-site/parser' $BIN"
+start md "$DIR/md" "$md_command README.md"
 editing md README.md
 mdself=/session/1/client/1/self
 # What the tui drew, each run in its own SGR, as `capture` paints it.

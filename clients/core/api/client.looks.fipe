@@ -16,6 +16,10 @@
 ##! is called and never ticked: it parses what the range holds when
 ##! it is asked. Queries must not advance background execution.
 ##!
+##! `Runs.settled` is false while exact current presentation is pending.
+##! Retained runs remain usable; the drawer requests a continuation.
+##! Cold providers may return Busy and request the same continuation.
+##!
 ##! `lines` answers complete display-only rows below source lines.
 ##! Each `Virtual.at` is a UTF-8 Buffer byte boundary: the row goes
 ##! below the source line containing it; a newline belongs to the
@@ -42,14 +46,14 @@
 ##! emit Modify on the node to request redraw. Rows never enter
 ##! Buffer text, editing operations or saved bytes.
 ##!
-##! Version 2 replaces Experimental version 1; callers rebuild.
+##! Version 3 replaces Experimental version 2; callers rebuild.
 ##! Providers without display-only rows may return Unsupported.
 ##!
 ##! ```ignore
 ##! use client.looks
 ##! looks.lines (looks.at /self/notebook/0/looks) 0 100
 ##! ```
-##! looks api, version 2.
+##! looks api, version 3.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.looks>
 ## The Range type.
@@ -58,6 +62,13 @@ pub type Range {
     pub from: U64,
     ## The to field.
     pub to: U64,
+}
+## The Runs type.
+pub type Runs {
+    ## The items field.
+    pub items: Vec<Look>,
+    ## The settled field.
+    pub settled: Bool,
 }
 ## The Look type.
 pub type Look {
@@ -82,6 +93,6 @@ pub type Virtual {
     pub style: U64,
 }
 ## Needs READ.
-pub runs: (h: Rd<client.looks>) -> (from: U64) -> (to: U64) -> Vec<Look>
+pub runs: (h: Rd<client.looks>) -> (from: U64) -> (to: U64) -> Runs
 ## Needs READ.
 pub lines: (h: Rd<client.looks>) -> (from: U64) -> (to: U64) -> Vec<Virtual>

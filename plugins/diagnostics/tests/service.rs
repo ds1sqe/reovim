@@ -117,7 +117,7 @@ impl Test {
     fn looks(&self) -> Vec<looks::Look> {
         let ctx = self.host.own();
         let node = ops::lookup(&ctx, self.node(), "looks").unwrap();
-        decode(
+        decode::<looks::Runs>(
             &ops::call(
                 &ctx,
                 node,
@@ -128,6 +128,7 @@ impl Test {
             .unwrap(),
         )
         .unwrap()
+        .items
     }
 }
 

@@ -633,7 +633,7 @@ impl Tui {
         let answer = syntax::Call(&mut calls, h).tokens(range);
         let _ = ops::close(&ctx, h);
         let Ok(mut tokens) = answer else { return Vec::new() };
-        self.syntax_pending.set(!tokens.settled);
+        self.syntax_pending.set(self.syntax_pending.get() || !tokens.settled);
         tokens.items.sort_by_key(|capture| capture.priority);
         tokens.items.iter().filter_map(token).collect()
     }
@@ -733,7 +733,18 @@ impl Tui {
     ) -> Result<Vec<looks::Look>, Error> {
         let own = self.host.own();
         let mut ctx: &dyn Calls = &own;
-        looks::Call(&mut ctx, h).runs(range)
+        match looks::Call(&mut ctx, h).runs(range) {
+            Ok(runs) => {
+                self.syntax_pending
+                    .set(self.syntax_pending.get() || !runs.settled);
+                Ok(runs.items)
+            }
+            Err(Error::Busy) => {
+                self.syntax_pending.set(true);
+                Err(Error::Busy)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// One looks Driver's trouble, in the log at `debug`; the frame

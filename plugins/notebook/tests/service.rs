@@ -252,7 +252,7 @@ fn an_unrun_draft_needs_no_notebook_source_representation() {
         []
     );
     assert_eq!(
-        reovim_client_api::looks::Call(&mut ctx, h).runs(range).unwrap(),
+        reovim_client_api::looks::Call(&mut ctx, h).runs(range).unwrap().items,
         []
     );
     ops::shut(ctx, &[list, h]);

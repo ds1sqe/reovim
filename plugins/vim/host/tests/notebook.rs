@@ -112,7 +112,8 @@ fn idle_runs_notify_and_content_restoration_clears_stale_style() {
     assert_eq!(
         looks::Call(&mut ctx, lh)
             .runs(looks::Range { from: 0, to: SOURCE.len() as u64 })
-            .unwrap(),
+            .unwrap()
+            .items,
         []
     );
     notebook::Call(&mut ctx, h).restart().unwrap();

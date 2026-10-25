@@ -125,14 +125,14 @@ impl looks::Api for Editor {
         _: &dyn Calls,
         rd: Rd,
         args: looks::Range,
-    ) -> Result<Vec<looks::Look>, Error> {
+    ) -> Result<looks::Runs, Error> {
         let held = self.repl.borrow();
         let repl = held
             .as_ref()
             .filter(|it| it.looks == Some(rd))
             .ok_or(Error::Gone)?;
         let vim = self.vim.borrow();
-        Ok(repl
+        let items = repl
             .spans
             .iter()
             .filter(|span| {
@@ -148,7 +148,8 @@ impl looks::Api for Editor {
                 style: span.style,
                 priority: if span.diagnostic { 100 } else { 10 },
             })
-            .collect())
+            .collect();
+        Ok(looks::Runs { items, settled: true })
     }
 
     fn lines(
