@@ -54,6 +54,7 @@ pub struct Fs {
     decl: Decl,
     nodes: RefCell<BTreeMap<Rd, Node>>,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
+    by_path: RefCell<BTreeMap<String, Rd>>,
 }
 
 /// `name` below `dir`, with one slash between even for a root of `/`.
@@ -97,6 +98,7 @@ impl Fs {
             decl: fs::decl(),
             nodes: RefCell::new(BTreeMap::new()),
             saves: RefCell::default(),
+            by_path: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -107,8 +109,7 @@ impl Fs {
     }
 
     fn known(&self, path: &str) -> Option<Rd> {
-        let nodes = self.nodes.borrow();
-        nodes.iter().find(|(_, n)| n.path == path).map(|(rd, _)| *rd)
+        self.by_path.borrow().get(path).copied()
     }
 
     /// Register `path` as `name` under `parent`, unless it already is.
@@ -131,6 +132,7 @@ impl Fs {
             (FILE, core::slice::from_ref(&store))
         };
         ctx.report(rd, flags, apis)?;
+        self.by_path.borrow_mut().insert(path.clone(), rd);
         self.nodes.borrow_mut().insert(rd, Node { path, dir, seen: None });
         Ok(rd)
     }
@@ -138,10 +140,8 @@ impl Fs {
     /// The rd's path is gone from disk: forget the rd and its subtree.
     fn lost(&self, ctx: &dyn Calls, rd: Rd, path: &str) -> Error {
         let _ = ctx.unregister(rd);
-        let below = |n: &Node| {
-            n.path.strip_prefix(path).is_none_or(|rest| !rest.starts_with('/'))
-        };
-        self.nodes.borrow_mut().retain(|_, n| n.path != path && below(n));
+        self.nodes.borrow_mut().retain(|_, node| !below(&node.path, path));
+        self.by_path.borrow_mut().retain(|name, _| !below(name, path));
         Error::Gone
     }
 
@@ -328,3 +328,11 @@ impl fs::Api for Fs {
         self.make(ctx, rd, &name, true)
     }
 }
+
+fn below(path: &str, parent: &str) -> bool {
+    path == parent
+        || path.strip_prefix(parent).is_some_and(|rest| rest.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests;
