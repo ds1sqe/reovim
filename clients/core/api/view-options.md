@@ -43,9 +43,11 @@ No periodic source polling or Kernel settings mechanism is added.
 | foldcolumn | u64 | 0 | 0..9; later fold rendering |
 
 Defaults preserve the existing parity journey. Number gutter width is
-max(4, decimal digits in the source line count), plus a separator; subtract
-it before wrapping. No numberwidth option is introduced. Relative numbers
-count logical source lines; wrap continuation rows do not repeat numbers.
+max(4, digits + 1), including the separator, where digits is the decimal
+length of the source line count. Subtract it before wrapping. This is
+nvim’s default numberwidth: width grows from four to five at 1000 lines.
+No numberwidth option is introduced. Relative numbers count logical source
+lines; wrap continuation rows do not repeat numbers.
 Narrow terminals clip the gutter to preserve at least one text column.
 Sign/fold settings do not claim implemented signs/folds from declarations.
 

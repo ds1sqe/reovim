@@ -32,11 +32,11 @@ fn scene(name: &str, text: &[u8]) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
 fn unsupported_context_hides_numbers_and_returning_restores_editor_options() {
     let (_rig, _host, _editor, mut tui) = scene("number-context", b"one\n");
     typed(&mut tui, ":set nu<CR>");
-    assert_eq!(frame(&mut tui).lines, ["   1 one"]);
+    assert_eq!(frame(&mut tui).lines, ["  1 one"]);
     typed(&mut tui, ":explore<CR>");
     assert!(frame(&mut tui).lines.iter().any(|s| s == "one"));
     typed(&mut tui, "G<CR>");
-    assert_eq!(frame(&mut tui).lines, ["   1 one"]);
+    assert_eq!(frame(&mut tui).lines, ["  1 one"]);
 }
 
 #[test]
@@ -67,14 +67,14 @@ fn absolute_relative_both_and_off_preserve_source_columns() {
     assert_eq!(frame(&mut tui).lines, ["one", "two", "three"]);
     assert!(!snapshot(&host).number);
     typed(&mut tui, ":set number<CR>");
-    assert_eq!(frame(&mut tui).lines, ["   1 one", "   2 two", "   3 three"]);
+    assert_eq!(frame(&mut tui).lines, ["  1 one", "  2 two", "  3 three"]);
     typed(&mut tui, "jl");
     assert_eq!(editor.position(), (1, 1));
-    assert_eq!(frame(&mut tui).cursor, (1, 6));
+    assert_eq!(frame(&mut tui).cursor, (1, 5));
     typed(&mut tui, ":set relativenumber<CR>");
-    assert_eq!(frame(&mut tui).lines, ["   1 one", "   2 two", "   1 three"]);
+    assert_eq!(frame(&mut tui).lines, ["  1 one", "  2 two", "  1 three"]);
     typed(&mut tui, ":set nonumber<CR>");
-    assert_eq!(frame(&mut tui).lines, ["   1 one", "   0 two", "   1 three"]);
+    assert_eq!(frame(&mut tui).lines, ["  1 one", "  0 two", "  1 three"]);
     assert!(snapshot(&host).relativenumber);
     typed(&mut tui, ":set norelativenumber<CR>");
     assert_eq!(frame(&mut tui).lines, ["one", "two", "three"]);
@@ -89,17 +89,17 @@ fn gutter_follows_scroll_and_retains_source_column_with_tabs_and_utf8() {
         scene("numbers-scroll", text.as_bytes());
     typed(&mut tui, ":set nu rnu<CR>30Gll");
     let shown = tui.frame(20, 6).unwrap();
-    assert!(shown.lines[0].starts_with("   4 "), "{:?}", shown.lines);
+    assert!(shown.lines[0].starts_with("  4 "), "{:?}", shown.lines);
     let at = usize::from(shown.cursor.0);
-    assert!(shown.lines[at].starts_with("  30 "));
+    assert!(shown.lines[at].starts_with(" 30 "));
     assert_eq!(editor.position(), (29, 2));
-    assert_eq!(shown.cursor.1, 14, "five gutter, eight tab cells, alpha");
+    assert_eq!(shown.cursor.1, 13, "four gutter, eight tab cells, alpha");
 }
 
 #[test]
-fn width_is_stable_at_99_100_and_grows_at_9999_10000() {
+fn width_grows_at_1000_and_10000_as_nvim() {
     for (lines, prefix) in
-        [(99, "  99 "), (100, " 100 "), (9999, "9999 "), (10000, "10000 ")]
+        [(999, "999 "), (1000, "1000 "), (9999, "9999 "), (10000, "10000 ")]
     {
         let text = "x\n".repeat(lines);
         let (_rig, _host, _editor, mut tui) =

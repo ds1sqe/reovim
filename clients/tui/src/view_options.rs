@@ -21,7 +21,7 @@ impl Options {
         if !self.number && !self.relative {
             return 0;
         }
-        (lines.to_string().len().max(4) + 1).min(cols.saturating_sub(1))
+        (lines.to_string().len() + 1).max(4).min(cols.saturating_sub(1))
     }
 
     pub fn label(&self, line: usize, current: usize, width: usize) -> String {
