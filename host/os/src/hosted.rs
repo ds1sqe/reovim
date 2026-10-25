@@ -20,6 +20,47 @@ use crossterm::terminal;
 use crate::term::{Event, Key};
 use crate::{Entry, Error, Kind, Stat};
 
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn thread_cpu() -> Result<u64, Error> {
+    #[repr(C)]
+    struct Timespec {
+        seconds: core::ffi::c_long,
+        nanos: core::ffi::c_long,
+    }
+    unsafe extern "C" {
+        fn clock_gettime(clock: core::ffi::c_int, time: *mut Timespec) -> i32;
+    }
+    let mut time = Timespec { seconds: 0, nanos: 0 };
+    // Linux CLOCK_THREAD_CPUTIME_ID; the pointer is writable and aligned.
+    if unsafe { clock_gettime(3, &raw mut time) } != 0 {
+        return Err(Error::Io);
+    }
+    let seconds = u64::try_from(time.seconds).map_err(|_| Error::Io)?;
+    let nanos = u64::try_from(time.nanos).map_err(|_| Error::Io)?;
+    seconds
+        .checked_mul(1_000_000_000)
+        .and_then(|s| s.checked_add(nanos))
+        .ok_or(Error::Io)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub const fn thread_cpu() -> Result<u64, Error> {
+    Err(Error::Unsupported)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn thread_cpu_accounts_for_work_on_the_calling_thread() {
+    let before = thread_cpu().unwrap();
+    let mut value = 1u64;
+    for i in 1..100_000u64 {
+        value = core::hint::black_box(value.wrapping_mul(i));
+    }
+    core::hint::black_box(value);
+    assert!(thread_cpu().unwrap() > before);
+}
+
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         match error.kind() {

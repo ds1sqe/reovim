@@ -76,6 +76,24 @@ def continuation_service(snapshot, sequence):
     return snapshot[prefix + "frame_ns"] + snapshot[prefix + "handoff_ns"]
 
 
+def frame_trace(snapshot, sequence):
+    prefix = f"present.recent.{sequence}."
+    names = ("frame_ns", "handoff_ns", "frame_cpu_ns", "handoff_cpu_ns",
+             "tokens_wall_ns", "tokens_cpu_ns", "looks_wall_ns",
+             "looks_cpu_ns", "slice_wall_ns", "slice_cpu_ns",
+             "observer_wall_ns", "observer_cpu_ns")
+    assert all(prefix + name in snapshot for name in names), (
+        "frame trace missing or expired", sequence)
+    trace = {name: snapshot[prefix + name] for name in names}
+    trace["sequence"] = sequence
+    trace["rest_wall_ns"] = (trace["frame_ns"] - trace["tokens_wall_ns"]
+                             - trace["looks_wall_ns"])
+    trace["rest_cpu_ns"] = (trace["frame_cpu_ns"] - trace["tokens_cpu_ns"]
+                            - trace["looks_cpu_ns"])
+    assert trace["rest_wall_ns"] >= 0 and trace["rest_cpu_ns"] >= 0, trace
+    return trace
+
+
 def fixture():
     corpus = (ROOT / "kernel/abi/tests/syntax/corpus/rust.rs").read_bytes()
     text = b"f\n"
@@ -113,6 +131,7 @@ class Editor:
         self.binary, self.directory = binary, directory
         self.filename = filename
         self.baseline = baseline
+        self.trace = os.environ.get("REOVIM_PERF_FRAME_TRACE") == "1"
         self.pending = b""
         self.frame_arrivals = deque()
         self.received = 0
@@ -206,6 +225,9 @@ class Editor:
                 prior["service_ns"] = service
                 attempt.setdefault(
                     "continuation_service_ns", []).append(service)
+                if self.trace:
+                    attempt.setdefault("frame_trace", []).append(
+                        frame_trace(counters, self.frame_sequence))
             attempt.setdefault("before_input_frames", []).append(prior)
 
     def settled_frames(self, frame, attempt, started):
@@ -231,13 +253,16 @@ class Editor:
             if counters is not None:
                 attempt.setdefault("frame_snapshots", []).append(counters)
             if (counters is not None and self.active["present.frame"]
-                    and attempt["operation"] != "cold_open"):
+                    and (attempt["operation"] != "cold_open" or self.trace)):
                 for number in range(unseen, sequence + 1):
                     service = continuation_service(counters, number)
                     attempt.setdefault(
                         "frame_services_ns", []).append(service)
                     if number > first:
                         services.append(service)
+                    if self.trace:
+                        attempt.setdefault("frame_trace", []).append(
+                            frame_trace(counters, number))
                 unseen = sequence + 1
             settled = not observed or counters["syntax.token.settled"] == 1
             # Off-mode has no settlement observation. Drain past one idle poll.
@@ -401,8 +426,8 @@ class Editor:
             if not chunk:
                 raise RuntimeError("observer EOF; see observer.stderr")
             self.reader_buffer += chunk
-            if len(self.reader_buffer) > 32768:
-                raise RuntimeError("observer response exceeded 32 KiB")
+            if len(self.reader_buffer) > 65536:
+                raise RuntimeError("observer response exceeded 64 KiB")
 
     def counted(self, delta, stage, expected):
         expected = expected if self.active[stage] else 0
@@ -605,6 +630,7 @@ def record_environment(binary, directory, original, baseline, counts, numbered):
         "python": sys.version,
         "clock": vars(time.get_clock_info("perf_counter")),
         "probe_mode": os.environ.get("REOVIM_PERF_PROBES", "all"),
+        "frame_trace": os.environ.get("REOVIM_PERF_FRAME_TRACE") == "1",
         "baseline": baseline, "numbers": numbered,
         "clock_pairs_ns": clock_probes,
         "fixture_bytes": len(original), "terminal": "tmux, 80x24, child PTY",
@@ -897,8 +923,25 @@ def main():
             pass
         else:
             raise AssertionError("expired frames must fail attribution")
+        trace_values = {
+            "frame_ns": 100, "handoff_ns": 4, "frame_cpu_ns": 60,
+            "handoff_cpu_ns": 2, "tokens_wall_ns": 30, "tokens_cpu_ns": 20,
+            "looks_wall_ns": 19, "looks_cpu_ns": 7, "slice_wall_ns": 25,
+            "slice_cpu_ns": 22, "observer_wall_ns": 5, "observer_cpu_ns": 3,
+        }
+        traced = {"present.recent.3." + k: v for k, v in trace_values.items()}
+        attribution = frame_trace(traced, 3)
+        assert attribution["rest_wall_ns"] == 51
+        assert attribution["rest_cpu_ns"] == 33
+        try:
+            frame_trace(history, 3)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("missing trace must fail attribution")
         observer = Editor.__new__(Editor)
         observer.baseline = False
+        observer.trace = False
         observer.active = {"syntax.query": True, "present.frame": True}
         observer.frame_sequence = 0
         observer.received = 100
@@ -984,6 +1027,10 @@ def main():
     binary = str(Path(sys.argv[1]).resolve(strict=True))
     mode = os.environ.get("REOVIM_PERF_PROBES", "all")
     assert mode in ("all", "off", "parse", "query", "present"), mode
+    if os.environ.get("REOVIM_PERF_FRAME_TRACE") == "1":
+        assert mode == "all", "frame trace requires all probes"
+        assert os.environ.get("REOVIM_PERF_FENCED") == "1", (
+            "frame trace selects the Markdown looks provider")
     directory = Path(sys.argv[2]).resolve()
     directory.mkdir(parents=True, exist_ok=False)
     server = "syntax-perf-" + uuid.uuid4().hex[:12]

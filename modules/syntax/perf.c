@@ -23,6 +23,8 @@ static struct snapshot snapshots[HANDLES];
 static uint64_t clock_failures, token_generation;
 static unsigned token_settled;
 static unsigned enabled;
+static unsigned frame_trace;
+static uint64_t slice_cpu_start, slice_cpu_total;
 
 static uint64_t add(uint64_t a, uint64_t b) {
     return b > UINT64_MAX - a ? UINT64_MAX : a + b;
@@ -36,6 +38,9 @@ void perf_reset(void) {
     enabled = !mode || strcmp(mode, "all") == 0 ? 15
         : strcmp(mode, "parse") == 0 ? 11
         : strcmp(mode, "query") == 0 ? 4 : 0;
+    mode = getenv("REOVIM_PERF_FRAME_TRACE");
+    frame_trace = mode && strcmp(mode, "1") == 0;
+    slice_cpu_start = slice_cpu_total = 0;
 }
 
 void perf_token(const struct view *v) {
@@ -44,9 +49,9 @@ void perf_token(const struct view *v) {
     token_settled = !v->unsettled;
 }
 
-static uint64_t now(void) {
+static uint64_t clock_ns(clockid_t clock) {
     struct timespec time;
-    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
+    if (clock_gettime(clock, &time) != 0) {
         clock_failures = add(clock_failures, 1);
         return 0;
     }
@@ -54,7 +59,9 @@ static uint64_t now(void) {
 }
 
 uint64_t perf_begin(enum perf_stage stage) {
-    return enabled & (1u << stage) ? now() : 0;
+    if (frame_trace && stage == PERF_SLICE)
+        slice_cpu_start = clock_ns(CLOCK_THREAD_CPUTIME_ID);
+    return enabled & (1u << stage) ? clock_ns(CLOCK_MONOTONIC) : 0;
 }
 
 void perf_end(enum perf_stage stage, uint64_t start, const struct view *v,
@@ -62,7 +69,14 @@ void perf_end(enum perf_stage stage, uint64_t start, const struct view *v,
     struct timing *t = &timings[stage];
     uint64_t end;
     if (!(enabled & (1u << stage))) return;
-    end = start ? now() : 0;
+    end = start ? clock_ns(CLOCK_MONOTONIC) : 0;
+    if (frame_trace && stage == PERF_SLICE) {
+        uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
+        if (slice_cpu_start && cpu >= slice_cpu_start)
+            slice_cpu_total = add(slice_cpu_total, cpu - slice_cpu_start);
+        else if (slice_cpu_start && cpu)
+            clock_failures = add(clock_failures, 1);
+    }
     t->attempts = add(t->attempts, 1);
     t->failures = add(t->failures, failed != 0);
     t->view = v->rd;
@@ -99,8 +113,10 @@ static rv_reply render(struct snapshot *s) {
     size_t used = 0, i;
     int n = snprintf(s->bytes, sizeof s->bytes,
                      "clock_failures %" PRIu64 "\nenabled %u\n"
-                     "token.generation %" PRIu64 "\ntoken.settled %u\n",
-                     clock_failures, enabled, token_generation, token_settled);
+                     "token.generation %" PRIu64 "\ntoken.settled %u\n"
+                     "slice.trace_enabled %u\nslice.cpu_total_ns %" PRIu64
+                     "\n", clock_failures, enabled, token_generation,
+                     token_settled, frame_trace, slice_cpu_total);
     if (n < 0 || (size_t)n >= sizeof s->bytes)
         return (rv_reply){RV_NOSPACE, 0};
     used = (size_t)n;

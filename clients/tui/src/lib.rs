@@ -127,6 +127,23 @@ struct Laid {
     looks: Vec<(Rd, Handle)>,
 }
 
+/// Per-frame service times, each `[wall_ns, thread_cpu_ns]`.
+///
+/// Tokens and looks are disjoint; parsing can occur within either.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FrameTiming {
+    /// Token reads and conversion to display runs.
+    pub tokens: [u64; 2],
+    /// Reads of the looks provider selected by the hosted adapter.
+    pub looks: [u64; 2],
+}
+
+#[derive(Clone, Copy)]
+enum Timed {
+    Tokens,
+    Looks,
+}
+
 /// One region of a terminal over `/self/dev`.
 pub struct Tui {
     host: Rc<Host>,
@@ -154,12 +171,50 @@ pub struct Tui {
     /// The View, the text or the revisions moved since the last step.
     moved: bool,
     syntax_pending: Cell<bool>,
+    timing_clock: Option<fn() -> Option<[u64; 2]>>,
+    timing: Cell<Option<FrameTiming>>,
+    timing_looks: Option<Rd>,
     /// Where this Client stands in the one stream of events, which the
     /// Host numbers for both sides.
     cursor: u64,
 }
 
 impl Tui {
+    /// Enable per-frame service timing with a hosted wall/thread-CPU clock.
+    ///
+    /// A failed clock invalidates that frame's timing. Disabled by default;
+    /// the ordinary path reads no clock. The callback must not perform I/O.
+    pub const fn trace_frames(
+        &mut self,
+        clock: fn() -> Option<[u64; 2]>,
+        looks: Rd,
+    ) {
+        self.timing_clock = Some(clock);
+        self.timing_looks = Some(looks);
+    }
+
+    /// The last frame's nested timings, or `None` if disabled or failed.
+    #[must_use]
+    pub const fn frame_timing(&self) -> Option<FrameTiming> {
+        self.timing.get()
+    }
+
+    fn timed_looks<T>(&self, rd: Rd, f: impl FnOnce() -> T) -> T {
+        if self.timing_looks == Some(rd) {
+            self.timed(Timed::Looks, f)
+        } else {
+            f()
+        }
+    }
+
+    fn timed<T>(&self, stage: Timed, f: impl FnOnce() -> T) -> T {
+        let Some(clock) = self.timing_clock else { return f() };
+        let start = clock();
+        let result = f();
+        self.timing.set(timing_added(self.timing.get(), stage, start, clock()));
+        result
+    }
+
     /// The region of the `/self/dev` at `dev`, ready to draw.
     ///
     /// The cells it writes and reads are opened once and held: the
@@ -198,6 +253,9 @@ impl Tui {
             told: None,
             moved: false,
             syntax_pending: Cell::new(false),
+            timing_clock: None,
+            timing: Cell::new(None),
+            timing_looks: None,
             cursor: 0,
         };
         tui.stepped()?;
@@ -262,6 +320,7 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn frame(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
+        self.timing.set(self.timing_clock.map(|_| FrameTiming::default()));
         let height = self.chrome.height(rows);
         let host = self.host.clone();
         self.chrome.size(&host.own(), cols, rows)?;
@@ -581,7 +640,7 @@ impl Tui {
             bytes = source_rows(text, bytes[first].0, height);
             virtuals = self.lines(&bytes);
         }
-        let mut served = self.tokens(&bytes);
+        let mut served = self.timed(Timed::Tokens, || self.tokens(&bytes));
         served.extend(self.looks(&bytes).into_iter().map(|span| {
             display::Run {
                 from: span.from,
@@ -651,7 +710,8 @@ impl Tui {
         let range = looks::Range { from: as64(first.0), to: as64(last.1) };
         let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
-            match self.runs(h, range.clone()) {
+            let answer = self.timed_looks(rd, || self.runs(h, range.clone()));
+            match answer {
                 Ok(runs) => found.extend(runs),
                 Err(error) => self.grumbled(rd, error),
             }
@@ -672,11 +732,10 @@ impl Tui {
             last.1
         };
         let range = looks::Range { from: as64(first.0), to: as64(to) };
-        let own = self.ctx();
-        let mut ctx: &dyn Calls = &own;
         let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
-            match looks::Call(&mut ctx, h).lines(range.clone()) {
+            let answer = self.virtuals(rd, h, range.clone());
+            match answer {
                 Ok(lines) => self.valid_lines(rd, &range, lines, &mut found),
                 Err(Error::Unsupported) => (),
                 Err(error) => self.grumbled(rd, error),
@@ -684,6 +743,17 @@ impl Tui {
         }
         found.sort_by_key(|line| (line.at, line.priority));
         found
+    }
+
+    fn virtuals(
+        &self,
+        rd: Rd,
+        h: Handle,
+        range: looks::Range,
+    ) -> Result<Vec<looks::Virtual>, Error> {
+        let own = self.ctx();
+        let mut ctx: &dyn Calls = &own;
+        self.timed_looks(rd, || looks::Call(&mut ctx, h).lines(range))
     }
 
     fn valid_lines(
@@ -1147,4 +1217,62 @@ fn shown(line: &str, width: usize) -> String {
 /// stop of eight, a wide char two cells on.
 const fn next_cell(cell: usize, c: char) -> usize {
     if c == '\t' { cell / 8 * 8 + 8 } else { cell + width(c) }
+}
+
+fn timing_added(
+    timing: Option<FrameTiming>,
+    stage: Timed,
+    start: Option<[u64; 2]>,
+    end: Option<[u64; 2]>,
+) -> Option<FrameTiming> {
+    let (mut timing, start, end) = (timing?, start?, end?);
+    let part = match stage {
+        Timed::Tokens => &mut timing.tokens,
+        Timed::Looks => &mut timing.looks,
+    };
+    part[0] = part[0].checked_add(end[0].checked_sub(start[0])?)?;
+    part[1] = part[1].checked_add(end[1].checked_sub(start[1])?)?;
+    Some(timing)
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::{FrameTiming, Timed, timing_added};
+
+    #[test]
+    fn nested_service_timings_accumulate_and_fail_closed() {
+        let timing = timing_added(
+            Some(FrameTiming::default()),
+            Timed::Looks,
+            Some([100, 20]),
+            Some([130, 25]),
+        )
+        .unwrap();
+        let timing = timing_added(
+            Some(timing),
+            Timed::Looks,
+            Some([150, 30]),
+            Some([190, 40]),
+        )
+        .unwrap();
+        assert_eq!(timing.looks, [70, 15]);
+        assert_eq!(timing.tokens, [0, 0]);
+        assert!(
+            timing_added(
+                Some(timing),
+                Timed::Tokens,
+                Some([200, 50]),
+                Some([199, 51])
+            )
+            .is_none()
+        );
+        assert!(
+            timing_added(Some(timing), Timed::Tokens, Some([200, 50]), None)
+                .is_none()
+        );
+        assert!(
+            timing_added(None, Timed::Tokens, Some([200, 50]), Some([210, 51]))
+                .is_none()
+        );
+    }
 }

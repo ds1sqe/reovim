@@ -787,6 +787,18 @@ impl Host {
         self.presentation.borrow_mut().record(stage, ns, failed);
     }
 
+    /// Attach opt-in attribution to the last completed frame/handoff pair.
+    /// No clock, allocation or output is performed here.
+    ///
+    /// # Errors
+    /// `Invalid` if no pair is current or it already has a trace.
+    pub fn observe_frame_trace(
+        &self,
+        trace: crate::present::FrameTrace,
+    ) -> Result<(), Error> {
+        self.presentation.borrow_mut().trace(trace)
+    }
+
     /// Count an input that produced no frame; `quit` distinguishes exit.
     ///
     /// ```

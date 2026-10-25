@@ -35,6 +35,28 @@ gates, checks final fenced Rust colours and unchanged Buffer/file bytes,
 and omits scrolling, save and prompt workloads. Baseline mode is unavailable
 for this parsed-fence workload.
 
+For causal attribution on that workload, set `REOVIM_PERF_FRAME_TRACE=1`
+with `REOVIM_PERF_PROBES=all`. It requires the bare same-thread Linux
+editor and a Markdown draft. The existing 64-frame presentation history
+then also retains wall/thread-CPU times for tokens, the actual Markdown
+looks provider, syntax slices and output handoff, plus frame CPU and observer
+work. No second stream or editing-path file sink is created. The portable
+TUI receives a hosted clock; with tracing disabled it reads no clock or
+extra syntax counters. Missing clocks, records or expired sequences fail
+attribution instead of becoming zero. The bounded observer reply is 64 KiB.
+
+`frame_trace` in each raw sample preserves those sequenced observations.
+Remaining TUI time is frame minus token/looks time; those scopes are disjoint.
+Syntax slices are nested evidence within the frame, not another addend.
+Wall minus thread CPU includes descheduling and blocking, not proof of a
+scheduler cause. Public syntax counters are read immediately before/after
+each traced frame on that same thread, outside its service clock; their
+cost is retained as observer work. Trace admission uses the existing ring
+without allocation or output. Estimate: two counter snapshots and two clock
+reads per timed boundary, plus fixed ring storage. Measure its actual cost
+with fresh trace-off/on/on/off runs of this same workload and retain p99,
+CPU, memory and raw samples side by side; never subtract the overhead.
+
 The generated 40 KiB Rust fixture repeats the committed native-test corpus.
 After ten warm-up pairs, it measures 400 insert/backspace keys, 200 scrolling
 keys and 100 saves. It then measures 400 minibuffer edits and 400 incremental

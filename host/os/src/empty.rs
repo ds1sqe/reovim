@@ -50,6 +50,10 @@ pub const fn monotonic() -> u64 {
     0
 }
 
+pub const fn thread_cpu() -> Result<u64, Error> {
+    Err(Error::Unsupported)
+}
+
 /// No allocator to count: the three stand at 0.
 pub const fn heap() -> Heap {
     Heap { live: 0, peak: 0, allocs: 0 }

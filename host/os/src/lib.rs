@@ -279,6 +279,15 @@ pub mod clock {
     pub fn monotonic() -> u64 {
         backend::monotonic()
     }
+
+    /// CPU nanoseconds consumed by this thread, excluding descheduling.
+    /// Available on the Linux hosted backend; never substitutes wall time.
+    ///
+    /// # Errors
+    /// `Unsupported` without that backend, or `Io` on clock failure.
+    pub fn thread_cpu() -> Result<u64, super::Error> {
+        backend::thread_cpu()
+    }
 }
 
 /// Links that carry whole messages between two ends.

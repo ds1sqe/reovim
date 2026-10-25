@@ -84,6 +84,9 @@ pub fn remote(
     line: Option<usize>,
     files: &[String],
 ) -> Result<u8, Fail> {
+    if std::env::var("REOVIM_PERF_FRAME_TRACE").as_deref() == Ok("1") {
+        return Err(Fail::Cli("frame trace requires the bare editor".into()));
+    }
     let credential = format!("tui:{}", std::process::id()).into_bytes();
     let client = Remote::client(socket, credential)?;
     run(crate::client::over(client)?, line, ("", files), &mut || Ok(()))
@@ -263,7 +266,8 @@ fn drive(
     let mut shape = None;
     let mode = std::env::var("REOVIM_PERF_PROBES").ok();
     let probes = matches!(mode.as_deref(), None | Some("all" | "present"));
-    draw(tui, &mut shape, host, probes)?;
+    let trace = crate::frame_trace::Trace::open(host, tui)?;
+    draw(tui, &mut shape, host, probes, trace)?;
     let mut idle = Instant::now();
     loop {
         serve()?;
@@ -300,7 +304,7 @@ fn drive(
             Step::Same if key => host.unpresented(false),
             Step::Same => {}
             Step::Changed => {
-                let result = draw(tui, &mut shape, host, probes);
+                let result = draw(tui, &mut shape, host, probes, trace);
                 observed_input(host, key, admitted, result.is_err());
                 result?;
             }
@@ -350,16 +354,24 @@ fn draw(
     shape: &mut Option<u64>,
     host: &Host,
     probes: bool,
+    trace: Option<crate::frame_trace::Trace>,
 ) -> Result<(), Fail> {
     let (cols, rows) = term::size()?;
+    let traced = trace.map(|trace| trace.start(host)).transpose()?;
     let start = probes.then(Instant::now);
     let frame = tui.frame(cols, rows);
     observed(host, Stage::Frame, start, frame.is_err());
     let frame = frame?;
+    let traced =
+        traced.map(crate::frame_trace::Started::constructed).transpose()?;
     let start = probes.then(Instant::now);
     let result = handoff(&frame, rows, cols, shape);
     observed(host, Stage::Handoff, start, result.is_err());
-    result
+    result?;
+    if let Some(traced) = traced {
+        traced.finish(host, tui)?;
+    }
+    Ok(())
 }
 
 fn handoff(
