@@ -1339,15 +1339,50 @@ language_role() {
     {
         printf '# Language role\n\n```rust\n'
         cat "$source"
-        printf '```\n\n```html\n\n```\n'
-    } > "$DIR/language/role.md"
-    cp "$DIR/language/role.md" "$DIR/language/original.md"
+        printf '```\n\n**bold**\nshared point\n\n```html\n\n```\n'
+    } > "$DIR/language/README.md"
+    cp "$DIR/language/README.md" "$DIR/language/original.md"
+    local tools="$DIR/language/clipboard-tools"
+    local clipboard="$DIR/language/clipboard"
+    mkdir -p "$tools"
+    printf '#!/bin/sh\ncat > "$REOVIM_SMOKE_CLIPBOARD"\n' > "$tools/wl-copy"
+    printf '#!/bin/sh\ncat "$REOVIM_SMOKE_CLIPBOARD"\n' > "$tools/wl-paste"
+    chmod +x "$tools/wl-copy" "$tools/wl-paste"
+    : > "$clipboard"
+    command="PATH='$tools:$PATH' REOVIM_SMOKE_CLIPBOARD='$clipboard' $command"
     start lang-md "$DIR/language" \
-        "$command --socket $DIR/lang-md.sock role.md"
-    editing lang-md role.md
+        "$command --socket $DIR/lang-md.sock README.md"
+    editing lang-md README.md
     # The same Rust foregrounds/attributes, plus the fence background.
     language_colours lang-md ';48;5;236'
     echo 'smoke.sh: fence retains standalone Rust token colours'
+    shown lang-md '^bold$'
+    shown lang-md '^rust$'
+    local screen="$DIR/language/markdown-role.ansi"
+    local self=/session/1/client/1/self
+    "$BIN" cli --socket "$DIR/lang-md.sock" --color=always capture \
+        "$self/dev/display/0/text" > "$screen"
+    grep -qF $'\033[1;34m# Language role' "$screen" \
+        || fail 'the role heading lacks its colour'
+    grep -qF $'\033[1mbold' "$screen" || fail 'the role text is not bold'
+    keys lang-md 1 1 G
+    shown lang-md '^\*\*bold\*\*$'
+    keys lang-md 1 2 G '\' y
+    shown lang-md '^bold$'
+    shown lang-md '^Language role$'
+    holds "$clipboard" "$DIR/language/README.md:12"
+    local point
+    point="$("$BIN" cli --socket "$DIR/lang-md.sock" cat \
+        "$self/dev/clipboard")"
+    [[ "$point" == "$DIR/language/README.md:12" ]] \
+        || fail "the Markdown role copied $point"
+    [[ "$("$BIN" cli --socket "$DIR/lang-md.sock" cat "$self/vim/point")" \
+        == "$point" ]] || fail 'the copied point differs from its cell'
+    language_capture lang-md markdown-role
+    keys lang-md : w Enter
+    shown lang-md written bottom
+    cmp -s "$DIR/language/original.md" "$DIR/language/README.md" \
+        || fail 'saving the decorated Markdown role changed its source'
     keys lang-md g g 7 j '$' i '<'
     shown lang-md '^type Alias = Vec<>;$'
     language_capture lang-md rust-fence-angle
@@ -1360,12 +1395,26 @@ language_role() {
     keys lang-md '>' Escape : w Enter
     sed '/^```html$/,$s/^$/<p><\/p>/' "$DIR/language/original.md" \
         > "$DIR/language/paired.md"
-    cmp -s "$DIR/language/paired.md" "$DIR/language/role.md" \
+    cmp -s "$DIR/language/paired.md" "$DIR/language/README.md" \
         || fail 'the injected HTML pair or Rust-fence undo was wrong'
     keys lang-md : q Enter
     ended lang-md
     [[ "$ENDED" == 0 ]] || fail 'the Markdown language pane did not quit'
     echo 'smoke.sh: Language paint, objects and injected pairs hold'
+    local locator="${point#"$DIR/language/"}"
+    [[ "$locator" == README.md:12 ]] || fail 'the role locator changed'
+    start md-point "$DIR/language" \
+        "$command --socket $DIR/md-point.sock '$locator'"
+    editing md-point README.md
+    shown md-point 'README.md  12:1  r'
+    shown md-point '^shared point$'
+    [[ "$("$BIN" cli --socket "$DIR/md-point.sock" cat "$self/vim/point")" \
+        == "$point" ]] || fail 'the Markdown role reference did not reopen'
+    language_capture md-point reopened-point
+    keys md-point : q Enter
+    ended md-point
+    [[ "$ENDED" == 0 ]] || fail 'the reopened Markdown pane did not quit'
+    echo 'smoke.sh: Markdown role paint, save and point round trip hold'
 }
 language_role
 
