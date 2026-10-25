@@ -76,8 +76,9 @@ pub fn typed(tui: &mut Tui, text: &str) -> Step {
 ///
 /// `host` owns the editor's Client. Reads do not advance a job; ticks pump
 /// running batches and queued saves, then collect their deferred exit.
-/// A failed batch is terminal too, so callers can assert its error. No Vim
-/// save cell or an idle cell returns `Step::Same` without stepping.
+/// A failed batch is terminal too, so callers can assert its error. After
+/// an observed batch, drain changed frames through queued region switches.
+/// No save cell or an initially idle cell returns without stepping.
 ///
 /// ```no_run
 /// fn finish(host: &reovim_client::Host, tui: &mut reovim_client_tui::Tui) {
@@ -89,34 +90,62 @@ pub fn typed(tui: &mut Tui, text: &str) -> Step {
 /// On malformed/refused state, a refused step, or a batch unfinished in
 /// five seconds. A displayed message is never a completion condition.
 pub fn finish_write(host: &Host, tui: &mut Tui) -> Step {
+    let sequence = save_state(host).map_or(0, |state| state.sequence);
+    finish_write_since(host, tui, sequence)
+}
+
+/// Complete a write observed since `sequence`, including queued switches.
+/// A sequence advanced by the typed keys survives a per-stay idle reset.
+///
+/// # Panics
+/// As [`finish_write`].
+pub fn finish_write_since(host: &Host, tui: &mut Tui, sequence: u64) -> Step {
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut step = Step::Same;
-    let mut collected = None;
+    let mut observed = false;
+    let mut quiet = false;
     while let Some(state) = save_state(host) {
-        match state.phase.as_str() {
-            "running" => {}
-            "done" | "failed" if collected != Some(state.sequence) => {
-                collected = Some(state.sequence);
+        observed |= state.sequence != sequence;
+        let finished = match state.phase.as_str() {
+            "running" => {
+                observed = true;
+                false
             }
-            "idle" | "done" | "failed" => return step,
+            "done" | "failed" => {
+                observed = true;
+                true
+            }
+            "idle" if !observed => return step,
+            "idle" => true,
             phase => panic!("invalid save phase: {phase}"),
+        };
+        if finished && quiet {
+            return step;
         }
         assert!(
             std::time::Instant::now() < deadline,
             "save batch {} did not complete",
             state.sequence
         );
-        step = tui.tick().unwrap();
-        if matches!(step, Step::Quit(_)) {
-            return step;
+        let next = tui.tick().unwrap();
+        if matches!(next, Step::Quit(_)) {
+            return next;
+        }
+        quiet = next == Step::Same;
+        if !quiet {
+            step = next;
         }
         std::thread::yield_now();
     }
     step
 }
 
-fn save_state(host: &Host) -> Option<reovim_client_api::saving::State> {
+/// Read the declared save state without advancing a job or a frame.
+///
+/// # Panics
+/// On a malformed or refused save-state read.
+pub fn save_state(host: &Host) -> Option<reovim_client_api::saving::State> {
     let ctx = host.own();
     let rd = match cell::resolve(&ctx, ROOT, "/self/vim/saving") {
         Ok(rd) => rd,

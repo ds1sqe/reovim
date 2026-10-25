@@ -205,6 +205,13 @@ pub fn completed(
     tui: &mut reovim_client_tui::Tui,
     keys: &str,
 ) -> reovim_client_tui::Step {
+    let sequence = reovim_rig::save_state(host).map_or(0, |s| s.sequence);
     let step = reovim_rig::typed(tui, keys);
-    completed_step(host, tui, step)
+    if matches!(step, reovim_client_tui::Step::Quit(_)) {
+        return step;
+    }
+    match reovim_rig::finish_write_since(host, tui, sequence) {
+        reovim_client_tui::Step::Same => step,
+        completed => completed,
+    }
 }

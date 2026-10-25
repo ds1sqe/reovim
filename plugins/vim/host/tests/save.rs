@@ -63,6 +63,49 @@ fn saving(host: &Host) -> saving::State {
 }
 
 #[test]
+fn finish_write_follows_queued_switches_before_the_final_edit() {
+    let (rig, source, host, mut tui) = fixture("finish-queued-switches");
+    let _other = second(&rig, &host);
+    typed(&mut tui, "ix<Esc>:w<CR>:b1<CR>:b0<CR>iz<Esc>");
+    assert!(source.started());
+    source.complete(Ok(()));
+    reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(lines(&mut tui)[0], "zxbefore");
+    assert_eq!(source.bytes(), b"xbefore\n");
+}
+
+#[test]
+fn finish_write_since_drains_a_batch_already_reset_by_a_handoff() {
+    let (rig, source, host, mut tui) = fixture("finish-reset-switch");
+    let _other = second(&rig, &host);
+    let sequence = saving(&host).sequence;
+    typed(&mut tui, "ix<Esc>:w<CR>:b1<CR>:b0<CR>iz<Esc>");
+    source.complete(Ok(()));
+    tui.tick().unwrap();
+    assert_eq!(saving(&host).phase, "idle");
+    assert!(saving(&host).sequence > sequence);
+    reovim_rig::finish_write_since(&host, &mut tui, sequence);
+    assert_eq!(lines(&mut tui)[0], "zxbefore");
+    assert_eq!(source.bytes(), b"xbefore\n");
+}
+
+#[test]
+fn an_idle_finish_write_does_not_advance_a_pending_switch() {
+    let (rig, _source, host, mut tui) = fixture("finish-idle-switch");
+    let _other = second(&rig, &host);
+    let ctx = host.own();
+    let current =
+        cell::resolve(&ctx, ROOT, "/self/dev/windows/0/current").unwrap();
+    let before = ops::bytes(&ctx, current).unwrap();
+    let target = cell::resolve(&ctx, ROOT, "/module/second/file").unwrap();
+    Region::of(&ctx).unwrap().opens(&ctx, target, "vim").unwrap();
+    assert_eq!(reovim_rig::finish_write(&host, &mut tui), Step::Same);
+    assert_eq!(ops::bytes(&ctx, current).unwrap(), before);
+    assert_eq!(tui.tick().unwrap(), Step::Changed);
+    assert_ne!(ops::bytes(&ctx, current).unwrap(), before);
+}
+
+#[test]
 fn save_state_reports_jobs_without_advancing_them() {
     use reovim_kernel_interface::{Calls, Kind, Rights};
     let (_rig, source, host, mut tui) = fixture("save-state");

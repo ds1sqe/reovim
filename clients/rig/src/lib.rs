@@ -24,8 +24,8 @@ pub mod syntax;
 
 #[cfg(feature = "std")]
 pub use editor::{
-    finish_write, frame, lines, listed, opened, pressed, said, screen, status,
-    typed,
+    finish_write, finish_write_since, frame, lines, listed, opened, pressed,
+    said, save_state, screen, status, typed,
 };
 pub use reovim_kernel_runtime::Limits;
 #[cfg(feature = "std")]
