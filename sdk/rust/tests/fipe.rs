@@ -24,6 +24,10 @@ fn declarations() -> Declarations {
     let mut decls = Declarations::new();
     decls.commands(include_str!("../resources.fipe")).unwrap();
     let modules = [
+        (
+            "client.diagnostics",
+            include_str!("../../../clients/core/api/client.diagnostics.fipe"),
+        ),
         ("text.open", include_str!("../../../modules/text/api/text.open.fipe")),
         ("text.text", include_str!("../../../modules/text/api/text.text.fipe")),
         (
@@ -213,4 +217,18 @@ fn nested_host_namespaces_keep_open_exports_distinct() {
         assert!(report.diagnostics.is_empty(), "{line}: {report:?}");
         assert!(report.accepted.is_some(), "{line}: {report:?}");
     }
+}
+
+#[test]
+fn diagnostics_snapshot_call_checks_with_the_packaged_language() {
+    let mut session = Session::new(declarations());
+    let Outcome::Done(report) = session.line(concat!(
+        "use client.diagnostics\n",
+        "snapshot = diagnostics.snapshot ",
+        "(diagnostics.at /self/diagnostics/0)",
+    )) else {
+        panic!("declared diagnostics resolved as a file");
+    };
+    assert!(report.diagnostics.is_empty(), "{report:?}");
+    assert!(report.accepted.is_some());
 }

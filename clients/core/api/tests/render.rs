@@ -78,3 +78,48 @@ fn committed_renderings_match() {
         reovim_client_api::resolver::text("client"),
     );
 }
+
+#[test]
+fn diagnostics_preserve_optional_codes_and_snapshot_version() {
+    use reovim_client_api::diagnostics::{self, Diagnostic, Related, Snapshot};
+
+    let absent = Diagnostic {
+        source: "fipe".into(),
+        from: 3,
+        to: 6,
+        code: vec![],
+        severity: 1,
+        message: "expected U64, found String".into(),
+        related: vec![Related {
+            source: "file:///project/types.fipe".into(),
+            from: 0,
+            to: 3,
+            message: "type declared here".into(),
+        }],
+    };
+    let present = Diagnostic {
+        source: "rust-analyzer".into(),
+        code: vec!["E0308".into()],
+        ..absent.clone()
+    };
+    let snapshot = Snapshot { version: 7, records: vec![absent, present] };
+    let encoded = encode(&snapshot);
+    assert!(reovim_kernel_interface::value::fits(&encoded, &Snapshot::ty()));
+    assert_eq!(decode::<Snapshot>(&encoded), Ok(snapshot.clone()));
+    let mut invalid = snapshot;
+    invalid.records[0].code = vec!["E1".into(), "E2".into()];
+    assert!(!reovim_kernel_interface::value::fits(
+        &encode(&invalid),
+        &Snapshot::ty(),
+    ));
+    let decl = diagnostics::decl();
+    decl.check().unwrap();
+    let method = decl.method(0).unwrap();
+    assert_eq!(method.name, "snapshot");
+    assert_eq!(method.right, Rights::READ);
+    assert_eq!(method.output, Snapshot::ty());
+    assert_eq!(
+        include_str!("../client.diagnostics.fipe"),
+        diagnostics::text("client"),
+    );
+}

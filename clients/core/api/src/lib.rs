@@ -800,3 +800,43 @@ impl Default for saving::State {
         }
     }
 }
+
+declare! {
+    /// `/self/diagnostics/N`: analysis of `/self/dev/buffers/N`.
+    ///
+    /// Read returns UTF-8 compiler lines; `snapshot` returns their typed
+    /// source. Both use one installed Snapshot and never run analysis.
+    /// `version` is the Buffer-owned content generation, advanced on
+    /// every content change, including unsaved edits, undo and reload.
+    /// It is neither a History revision nor a file modification time.
+    /// Results are fenced by resolved draft identity and generation.
+    /// Pending or invalidated results return Busy; draft close is Gone.
+    ///
+    /// `source` identifies the producer, e.g. "fipe" or "rust-analyzer".
+    /// `from..to` is a half-open UTF-8 byte span in this Buffer version;
+    /// an empty span anchors a point, including EOF. Severity follows
+    /// LSP: 1 error, 2 warning, 3 information, 4 hint.
+    /// `code` is a sequence of at most one string: [] means absent,
+    /// ["E1"] means present. No empty-string sentinel is used.
+    /// `related` locates supporting messages in other sources; its
+    /// `source` is a source locator, not the producer label.
+    /// A successful empty records sequence means checked and clean.
+    /// See `diagnostics.md` for bounds, lifecycle and text grammar.
+    ///
+    /// ```ignore
+    /// use client.diagnostics
+    /// diagnostics.snapshot (diagnostics.at /self/diagnostics/0)
+    /// ```
+    api diagnostics ver 1 {
+        0 snapshot() -> Snapshot: READ;
+    }
+    record Snapshot { version: u64, records: [Diagnostic; 64] }
+    record Diagnostic {
+        source: utf8(256), from: u64, to: u64,
+        code: [utf8(256); 1], severity: u8, message: utf8(4096),
+        related: [Related; 8]
+    }
+    record Related {
+        source: utf8(256), from: u64, to: u64, message: utf8(1024)
+    }
+}

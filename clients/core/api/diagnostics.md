@@ -1,0 +1,120 @@
+# Buffer diagnostics
+
+Status: Experimental declaration; no provider is installed yet.
+[Declaration](src/lib.rs), [Fipe rendering](client.diagnostics.fipe).
+
+A **draft** is the Client's editable Buffer at `/self/dev/buffers/N`.
+A **content generation** is its Buffer-owned counter, advancing on every
+content change, including pending edits, undo, redo and reload, whether or
+not syntax is available. It is not the coalesced History revision or file
+mtime. A **snapshot** is all diagnostics checked against one such generation.
+Public access to that counter is a prerequisite for implementing this API.
+
+## Resource and record
+
+`/self/diagnostics/N` is a read-only rd for that draft. The Client diagnostics
+provider owns one installed `Snapshot { version, records }`; adapters supply
+Fipe analysis now and Code's language-server diagnostics later. Replacing
+one producer's diagnostics preserves other producers at the same generation.
+A record contains a producer `source`, `from`, `to`, optional `code`,
+`severity`, `message` and `related`. The rd identifies the Buffer; source is a producer
+label, not a filename. Imported-file diagnostics belong to their own Buffer,
+never to the active Buffer's byte coordinates.
+
+`from..to` is half-open, in UTF-8 bytes of the exact snapshot. Require
+`from <= to <= source byte length` and scalar boundaries. An empty range
+anchors a point; EOF is valid. Clients derive line/column from that version's
+text, never from the current text after a later edit. Code adapters convert
+LSP's negotiated position encoding and document version before publication.
+
+Severity uses LSP values: 1 error, 2 warning, 3 information, 4 hint. Fipe's
+current errors map to 1, its warnings to 2; no severity is inferred from
+message text. `code` uses the existing Sequence wire type, bounded to one
+UTF-8 string: zero items is absent, one item is present. There is no Option
+wire type and no empty-string sentinel. Stable Fipe codes can fill it later.
+
+The declaration bounds a snapshot to 64 records, each producer/code to
+256 UTF-8 bytes and each message to 4096 UTF-8 bytes. Each record may
+carry up to eight related locations with a source locator
+(up to 256 bytes), half-open from/to byte offsets and message (1024 bytes).
+Related source is a canonical source URI, or a Client draft path for a
+source without a URI; it differs from the primary producer label. LSP
+relatedInformation and Fipe secondary locations use this same shape.
+Related locations describe the analysis-time source, may be in another
+file, and are not current-version Buffer decorations or automatically
+applied edits. Recheck their source before navigation. This bounded shape
+keeps even the largest Snapshot below one MiB of encoded data.
+These are protocol bounds. Invalid spans/severities/encoding and exceeded
+bounds return Invalid, not silent truncation or a clean snapshot. No partial analysis is
+published as complete. A successful snapshot with no records means clean.
+
+## Scheduling and lifecycle
+
+Checking runs off the frame on an immutable source snapshot after a 150 ms
+trailing edit debounce; opening a Buffer schedules the same check. Edits
+immediately invalidate the installed snapshot. One check may run and one
+latest pending snapshot may wait per Buffer; another edit replaces the
+pending one. Reads and drawing never run or advance analysis. Host assembly
+provides the worker; portable Client contracts stay no_std + alloc.
+
+Before installing a reply, compare its resolved draft identity and content
+generation with the live Buffer. Discard stale replies, even after close and
+reopen under the same N. Closing retires the diagnostics rd, drops pending
+work and prevents later publication. A non-preemptible dev.2 check may finish
+and be discarded. Analysis never accepts names into the notebook Session.
+Fipe checks use isolated state with the same host declarations/import inputs.
+
+Read and `snapshot()` return Busy until a current result is available;
+a failed check exposes its failure rather than a false-clean result.
+Closing a draft yields Gone. Publishing, invalidating or failing emits Modify
+on diagnostics and its looks provider so a Client redraws. A successful
+result replaces the old producer's records atomically. Deterministic order
+is by from, to, severity, source, code and message.
+
+## One rd for people and agents
+
+`snapshot()` needs READ and returns the typed Snapshot directly. Ordinary
+Read returns UTF-8 presentation of that same installed snapshot. It begins
+with `version: N\n`; each diagnostic then occupies one compiler-style line:
+
+```text
+main.fipe:12:7: error: cannot add String and U64
+main.fipe:18:1: warning[W1]: ambiguous call
+```
+
+The grammar is `path:line:col: severity[code]: message`; omit `[code]` when
+absent. Line and byte column are 1-based; tabs count as one byte and CRLF
+advances at LF. Path is the draft's canonical name, or its scratch name.
+Escape CR, LF, terminal controls and backslashes in path/code/message so
+one record remains one line of inert text; do not truncate the stored record.
+Severity names are error, warning, information, hint. Clean output has only
+the version line. The typed snapshot preserves exact original messages.
+
+The planned agent journey uses the same Client resources as the TUI:
+
+```sh
+reovim cli 'cat /self/diagnostics/0'
+reovim cli 'use client.diagnostics; diagnostics.snapshot (diagnostics.at /self/diagnostics/0)'
+reovim cli 'use client.notebook; notebook.run_at (notebook.at /self/notebook/0) 0'
+reovim cli 'use client.notebook; notebook.restart (notebook.at /self/notebook/0)'
+```
+
+These paths require the same Client scope/grants as the edited draft; N is
+resolved from that Client's Buffer tree, not a global Buffer number. Typed
+call results use the normal CLI presentation, with no private agent route.
+Notebook's [existing declaration](client.notebook.fipe) owns run/result/reset
+behavior. Reset is `restart()`. No notebook cancel call is currently
+declared: runs are synchronous and restart returns Busy during a run.
+Diagnostics checking does not change those execution semantics.
+
+## Presentation
+
+The first implementation supplies underlines via [looks](client.looks.fipe),
+using severity theme meanings, plus a message for the cursor's source line
+through the Client message/status surface. At overlaps the highest severity
+wins (smallest numeric value); multiple messages use snapshot order.
+Zero-width diagnostics underline the next scalar when present; EOF has a
+line message without a fabricated byte span. `]d`/`[d` navigate current
+records by byte start. Messages and decorations use only current generations.
+Signs and diagnostic virtual text wait for Chrome 4; no new layout mechanism
+or Buffer text is introduced. Notebook output rows keep their existing owner.
