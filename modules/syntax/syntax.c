@@ -240,6 +240,11 @@ struct query *grammar_indents(const rv_calls *k,
     return query_indent_load(k, parser_dir, grammar->name, grammar->data);
 }
 
+struct query *grammar_decorations(const rv_calls *k,
+                                  const struct grammar *grammar) {
+    return query_decoration_load(k, parser_dir, grammar->name, grammar->data);
+}
+
 rv_reply grammar_load(const rv_calls *k, const char *name, int optional,
                        const struct grammar **out) {
     size_t i, len = strlen(name);
@@ -383,7 +388,7 @@ static rv_reply view_call(void *ctx, const rv_calls *k, uint64_t h,
                           rv_bytes *out) {
     struct view *view;
     (void)ctx;
-    if (api != view_hash || method > 6)
+    if (api != view_hash || method > 7)
         return (rv_reply){RV_UNSUPPORTED, 0};
     for (view = views; view; view = view->next) {
         if (view->rd == h)

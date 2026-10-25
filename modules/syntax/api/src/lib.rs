@@ -207,6 +207,14 @@ declare! {
     /// The next edit or reopen retries; Clients omit syntax on failure
     /// and log once per generation. A rejected edit keeps text unchanged.
     ///
+    /// `decorations` projects installed Plugin-owned `decorations.scm`
+    /// queries as whole adjusted source intervals, preserving repeated
+    /// captures without grouping. Completed viewport results shift through
+    /// edits and can answer `settled: false` while exact work is pending;
+    /// cold/outside retained coverage is `Busy`. Missing/malformed queries
+    /// and bounds mirror folds. modules/syntax/DECORATIONS.md owns these
+    /// cases, cache lifetime and the shared cooperative work window.
+    ///
     /// `edit` replaces `len` bytes at `at` in the view alone; `base`
     /// must equal the generation after source refresh, else `Stale`.
     /// Invalid spans or split UTF-8 boundaries are `Invalid`. The Client
@@ -238,6 +246,7 @@ declare! {
         4 objects(range: Range) -> Objects: READ;
         5 folds(range: Range) -> Folds: READ;
         6 indent(args: IndentAt) -> Indent: READ;
+        7 decorations(range: Range) -> Decorations: READ;
     }
     record Range { from: u64, to: u64 }
     record Capture {
@@ -262,5 +271,9 @@ declare! {
     record Folds { generation: u64, items: [Fold; CAPTURES] }
     record IndentAt { line: u64, width: u32, tabstop: u32 }
     record Indent { generation: u64, columns: i64 }
+    record Decoration { at: u64, len: u64, kind: utf8(KIND_BYTES) }
+    record Decorations {
+        generation: u64, items: [Decoration; CAPTURES], settled: bool
+    }
     record Edit { base: u64, at: u64, len: u64, text: utf8(EDIT_BYTES) }
 }

@@ -13,6 +13,8 @@ struct query *query_fold_load(const rv_calls *, const char *, const char *,
                               const TSLanguage *);
 struct query *query_indent_load(const rv_calls *, const char *, const char *,
                                 const TSLanguage *);
+struct query *query_decoration_load(const rv_calls *, const char *, const char *,
+                                    const TSLanguage *);
 void query_stop(void);
 int query_status(struct query *, const rv_calls *);
 struct parsed;
@@ -32,6 +34,11 @@ rv_reply query_objects(struct view *, const rv_calls *, uint64_t, uint64_t,
 rv_reply query_folds(struct view *, const rv_calls *, uint64_t, uint64_t,
                        rv_bytes *);
 void query_folds_cancel(struct view *);
+rv_reply query_decorations(struct view *, const rv_calls *, uint64_t, uint64_t,
+                            rv_bytes *);
+void query_decorations_cancel(struct view *);
+void query_decorations_invalidate(struct view *);
+void query_decorations_edit(struct view *, const TSInputEdit *);
 struct indent_node;
 rv_reply query_indent_nodes(struct view *, const rv_calls *,
                               const struct parsed *, struct indent_node *,

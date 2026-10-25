@@ -1,5 +1,6 @@
 //! Emit the committed C declarations for the cc-only syntax build.
 //! Run: cargo run -p reovim-syntax-api --example c > modules/syntax/apis.h
+//! `--write` regenerates the header and matching Fipe declarations together.
 
 use std::fmt::Write;
 
@@ -32,6 +33,21 @@ fn bytes(out: &mut String, bytes: &[u8]) {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--write") {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(root.join("../apis.h"), header()).unwrap();
+        std::fs::write(
+            root.join("syntax.syntax.fipe"),
+            reovim_syntax_api::syntax::text("syntax"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("syntax.view.fipe"),
+            reovim_syntax_api::view::text("syntax"),
+        )
+        .unwrap();
+        return;
+    }
     print!("{}", header());
 }
 

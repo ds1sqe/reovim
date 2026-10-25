@@ -1,0 +1,72 @@
+use super::{
+    Calls, Host, Rig, Tui, editor, install, native, ops, subprocess, typed,
+};
+use reovim_kernel_interface::{Error, Handle, Rights};
+use reovim_syntax_api::view;
+
+#[test]
+fn native_decorations_follow_the_client_draft() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess(
+            "decorations::native_decorations_follow_the_client_draft",
+            &install(),
+        );
+        return;
+    }
+    let rig = Rig::new("decorations-client");
+    rig.file("README.md", b"# Native\n");
+    native(&rig);
+    let (host, mut tui, _) = editor(&rig, "README.md");
+    let own = host.own();
+    let syntax = ops::lookup(&own, tui.over().unwrap(), "syntax").unwrap();
+    let h = own.open(syntax, Rights::READ).unwrap();
+    let first = answer(&host, h, "# Native\n".len() as u64);
+    assert_heading(&first, "# Native\n");
+    typed(&mut tui, "Anew");
+    let draft = current(&host, &tui);
+    assert_eq!(draft, "# Nativenew\n");
+    let edited = answer(&host, h, draft.len() as u64);
+    assert!(edited.generation > first.generation);
+    assert_heading(&edited, &draft);
+    ops::close(&own, h).unwrap();
+}
+
+fn current(host: &Host, tui: &Tui) -> String {
+    String::from_utf8(ops::bytes(&host.own(), tui.over().unwrap()).unwrap())
+        .unwrap()
+}
+
+fn assert_heading(answer: &view::Decorations, text: &str) {
+    assert!(answer.settled);
+    let heading = answer.items.iter().find(|c| c.kind == "heading").unwrap();
+    assert_eq!(heading.at, 0);
+    assert_eq!(heading.len, text.len() as u64);
+    let marker = answer.items.iter().find(|c| c.kind == "marker").unwrap();
+    assert_eq!((marker.at, marker.len), (0, "# ".len() as u64));
+}
+
+fn answer(host: &Host, h: Handle, to: u64) -> view::Decorations {
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    (0..1000)
+        .find_map(|_| {
+            ready(
+                view::Call(&mut ctx, h)
+                    .decorations(view::Range { from: 0, to }),
+            )
+        })
+        .expect("Client decorations did not settle")
+        .unwrap()
+}
+
+fn ready(
+    answer: Result<view::Decorations, Error>,
+) -> Option<Result<view::Decorations, Error>> {
+    if answer == Err(Error::Busy)
+        || answer.as_ref().is_ok_and(|value| !value.settled)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        return None;
+    }
+    Some(answer)
+}

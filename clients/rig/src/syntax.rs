@@ -141,6 +141,15 @@ impl syntax::Api for Syntax {
 }
 
 impl view::Api for Syntax {
+    fn decorations(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: view::Range,
+    ) -> Result<view::Decorations, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn folds(
         &self,
         ctx: &dyn Calls,

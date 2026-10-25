@@ -118,6 +118,14 @@
 ##! The next edit or reopen retries; Clients omit syntax on failure
 ##! and log once per generation. A rejected edit keeps text unchanged.
 ##!
+##! `decorations` projects installed Plugin-owned `decorations.scm`
+##! queries as whole adjusted source intervals, preserving repeated
+##! captures without grouping. Completed viewport results shift through
+##! edits and can answer `settled: false` while exact work is pending;
+##! cold/outside retained coverage is `Busy`. Missing/malformed queries
+##! and bounds mirror folds. modules/syntax/DECORATIONS.md owns these
+##! cases, cache lifetime and the shared cooperative work window.
+##!
 ##! `edit` replaces `len` bytes at `at` in the view alone; `base`
 ##! must equal the generation after source refresh, else `Stale`.
 ##! Invalid spans or split UTF-8 boundaries are `Invalid`. The Client
@@ -266,6 +274,24 @@ pub type Indent {
     ## The columns field.
     pub columns: I64,
 }
+## The Decoration type.
+pub type Decoration {
+    ## The at field.
+    pub at: U64,
+    ## The len field.
+    pub len: U64,
+    ## The kind field.
+    pub kind: String,
+}
+## The Decorations type.
+pub type Decorations {
+    ## The generation field.
+    pub generation: U64,
+    ## The items field.
+    pub items: Vec<Decoration>,
+    ## The settled field.
+    pub settled: Bool,
+}
 ## The Edit type.
 pub type Edit {
     ## The base field.
@@ -291,3 +317,5 @@ pub objects: (h: Rd<syntax.view>) -> (from: U64) -> (to: U64) -> Objects
 pub folds: (h: Rd<syntax.view>) -> (from: U64) -> (to: U64) -> Folds
 ## Needs READ.
 pub indent: (h: Rd<syntax.view>) -> (line: U64) -> (width: U32) -> (tabstop: U32) -> Indent
+## Needs READ.
+pub decorations: (h: Rd<syntax.view>) -> (from: U64) -> (to: U64) -> Decorations

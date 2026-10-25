@@ -77,10 +77,12 @@ lua	@queries	lua/highlights.scm
 lua	@queries	lua/indents.scm
 lua	@textobjects	lua/textobjects.scm
 luadoc	@queries	luadoc/highlights.scm
+markdown	@reovim	markdown/decorations.scm	plugins/markdown/queries/markdown/decorations.scm
 markdown	@queries	markdown/folds.scm
 markdown	@queries	markdown/highlights.scm
 markdown	@queries	markdown/indents.scm
 markdown	@textobjects	markdown/textobjects.scm
+markdown_inline	@reovim	markdown_inline/decorations.scm	plugins/markdown/queries/markdown_inline/decorations.scm
 markdown_inline	@queries	markdown_inline/highlights.scm
 meson	@queries	meson/folds.scm
 meson	@queries	meson/highlights.scm

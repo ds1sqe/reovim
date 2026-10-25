@@ -842,6 +842,11 @@ check_cache_owner_for_path() {
             printf '%s\n' global
             return
             ;;
+        # Installed query data is also consumed by the native syntax tests.
+        plugins/markdown/queries/*)
+            printf '%s\n' global
+            return
+            ;;
         CODE_STYLE.md | rustfmt.toml | clippy.toml | ci.json | .gitignore)
             printf '%s\n' global
             return

@@ -243,6 +243,7 @@ static int equal(const uint8_t *a, uint32_t alen,
 
 void view_free(struct view *v) {
     query_folds_cancel(v);
+    query_decorations_cancel(v);
     forest_cancel(v->pending);
     forest_free(v->forest);
     free(v->text);
@@ -308,6 +309,7 @@ static rv_reply install(struct view *v, uint8_t *text, uint32_t len, uint32_t at
     if (v->forest) result = forest_shift(v->forest, &edit, &forest);
     if (result.status != RV_OK) return result;
     forest_note_edit(v->pending, &edit);
+    query_decorations_edit(v, &edit);
     if (v->unsettled) {
         uint32_t from = v->changed_from, to = v->changed_to;
         if (from > at) from = from >= old_end ? from - old_end + new_end : at;
@@ -610,7 +612,7 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
     if (method != 2) {
         result = forest_continue(v, k);
         if (result.status != RV_OK) return result;
-        if (method != 0 && v->unsettled) return (rv_reply){RV_BUSY, 0};
+        if (method != 0 && method != 7 && v->unsettled) return (rv_reply){RV_BUSY, 0};
     }
     if (method == 0)
         return in.len == 16
@@ -623,6 +625,10 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
     if (method == 5)
         return in.len == 16
             ? query_folds(v, k, get64(in.ptr), get64(in.ptr + 8), out)
+            : (rv_reply){RV_INVALID, 0};
+    if (method == 7)
+        return in.len == 16
+            ? query_decorations(v, k, get64(in.ptr), get64(in.ptr + 8), out)
             : (rv_reply){RV_INVALID, 0};
     if (method == 6)
         return in.len == 16

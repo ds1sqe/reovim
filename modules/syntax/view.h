@@ -17,7 +17,7 @@ struct view {
     int stale, dirty, fresh, gone;
     struct forest *forest;
     struct forest_job *pending;
-    struct fold_query *folds;
+    struct projection *folds, *decorations;
     uint32_t changed_from, changed_to;
     int unsettled;
     uint32_t parse_error;

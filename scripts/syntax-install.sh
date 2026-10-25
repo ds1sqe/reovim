@@ -83,21 +83,30 @@ licences() {
 }
 
 queries() {
-    local lang="$1" owner source path origin
+    local lang="$1" owner source path origin source_root plugin_query
+    plugin_query="plugins/markdown/queries/$lang/decorations.scm"
     while IFS=$'\t' read -r owner source path origin; do
         [[ "$owner" == "$lang" ]] || continue
-        pin "$source"
-        source_tree
         [[ "$path" != /* && "$path" != *..* ]] \
             || fail "invalid query path: $path"
         origin="${origin:-$path}"
         [[ "$origin" != /* && "$origin" != *..* ]] \
             || fail "invalid query source path: $origin"
-        origin="$tree/$location/$origin"
+        if [[ "$source" == @reovim ]]; then
+            [[ "$origin" == "$plugin_query" ]] \
+                || fail "invalid Plugin query source: $origin"
+            source_root="$root"
+            origin="$root/$origin"
+        else
+            pin "$source"
+            source_tree
+            source_root="$tree"
+            origin="$tree/$location/$origin"
+        fi
         [[ -f "$origin" ]] || fail "missing query: $path"
         mkdir -p "$work/queries/$(dirname "$path")"
         cp "$origin" "$work/queries/$path"
-        licences "$tree" "${source#@}"
+        licences "$source_root" "${source#@}"
     done <"$closure"
 }
 
@@ -113,13 +122,23 @@ complete() {
 
 install_parser() {
     local lang="$1" grammar_revision src destination
+    local owner source path origin blob plugin_query
     local -a sources
+    plugin_query="plugins/markdown/queries/$lang/decorations.scm"
     pin "$lang"
     grammar_revision="$revision"
     printf '%s\n' "$revision" >"$work/revision"
     {
         awk -F '\t' '$1 ~ /^@/' "$pins"
         awk -F '\t' -v name="$lang" '$1 == name' "$closure"
+        while IFS=$'\t' read -r owner source path origin; do
+            [[ "$owner" == "$lang" && "$source" == @reovim ]] || continue
+            [[ "$origin" == "$plugin_query" ]] \
+                || fail "invalid Plugin query source: $origin"
+            blob="$(git -C "$root" hash-object --no-filters -- "$origin")" \
+                || fail "cannot identify Plugin query: $origin"
+            printf 'git-blob\t%s\t%s\n' "$origin" "$blob"
+        done <"$closure"
     } >"$work/query-pins"
     destination="$site/parser-info/$lang"
     if complete "$lang" "$destination" \

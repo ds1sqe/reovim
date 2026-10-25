@@ -14,5 +14,6 @@ rv_reply grammar_load(const rv_calls *, const char *, int,
 struct query *grammar_objects(const rv_calls *, const struct grammar *);
 struct query *grammar_folds(const rv_calls *, const struct grammar *);
 struct query *grammar_indents(const rv_calls *, const struct grammar *);
+struct query *grammar_decorations(const rv_calls *, const struct grammar *);
 
 #endif

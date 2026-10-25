@@ -5,10 +5,7 @@ parse tree and any injected child trees; every tree uses the original
 snapshot's UTF-8 byte coordinates. The [view declaration](api/src/lib.rs)
 owns wire types, generation fencing, range semantics and failure bounds.
 
-Status: injections and `language` are implemented over the view forest;
-`node` selects its innermost tree and `tokens` combines its parsed languages.
-The draft syntax child, Vim requests and pairs below are being connected to
-these read projections.
+Status: parsed forests, query projections and their Client readers follow.
 
 `tokens` preserves `spell` and `nospell` together where they overlap.
 The installed queries own word coverage; clients own spell-check policy.
@@ -183,11 +180,15 @@ partial result. A bounded calculation is not evidence of the 16 ms frame
 budget: actual evaluation and input-to-frame measurements belong to the
 implementation journeys. Chrome's drawing and edit policy remain Clients'.
 
+[Decorations](DECORATIONS.md) uses Plugin-owned `decorations.scm` files.
+It mirrors folds' absent/malformed-query `Unsupported`, valid-empty result,
+and allocation/capture/match/work `NoSpace` cases. Like tokens, completed
+viewport captures shift through edits and carry `settled: false` until ready.
+
 ## Draft owner, Vim and host
 
-The Client draft owner retains one synchronized syntax view. Its
-`syntax` child offers only READ projections: tokens, node, language and
-objects. The existing `tokens` child remains an alias for its token read.
+Each draft has one synchronized view. Its `syntax` child forwards the
+[READ projections](api/src/lib.rs); `tokens` aliases the token read.
 Neither exposes WRITE edit: overlay feeding and generation reconciliation
 stay private to the draft owner. All reads use the same visible draft,
 lifetime, event invalidation and generation fences as the existing cache.

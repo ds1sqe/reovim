@@ -38,13 +38,13 @@ follow Neovim's layout:
 - `parser-info/<language>.revision`: its immutable grammar commit.
 - `parser-info/<language>.queries`: query-source pins and installed closure.
 - `parser-info/<language>.licences/`: original licences/notices and origins.
-- `queries/<language>/*.scm`: the pinned query files, including inherited parents.
+- `queries/<language>/*.scm`: installed query files, including inherited parents.
 
-Query pins belong to the `@` rows in `parsers.tsv`; `query-closure.tsv`
+Upstream query pins belong to the `@` rows in `parsers.tsv`; `query-closure.tsv`
 lists each pinned language's required files. Missing upstream query kinds
-remain absent; markdown_inline provides only highlights. `NOTICE` names each
-source and licence. Fipe uses its grammar repository's own queries; an optional source-path column
-in the closure maps a repository path to its installed destination.
+remain absent. Plugin-owned [decorations](DECORATIONS.md) use `@reovim` closure
+rows; their Git blob identities and repository licence join installed provenance.
+Fipe's queries map source paths to installed files; local inputs need Git.
 
 The installer caches complete source archives and extracted trees by repository
 and commit under `$XDG_CACHE_HOME/reovim/syntax` (else `$HOME/.cache/...`).

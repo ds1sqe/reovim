@@ -793,6 +793,18 @@ impl Buffers {
 }
 
 impl view::Api for Buffers {
+    fn decorations(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        range: view::Range,
+    ) -> Result<view::Decorations, Error> {
+        self.exact(ctx, rd, |ctx, h| {
+            let answer = view::Call(ctx, h).decorations(range)?;
+            Ok((answer.generation, answer))
+        })
+    }
+
     fn folds(
         &self,
         ctx: &dyn Calls,

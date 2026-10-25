@@ -20,6 +20,8 @@ use reovim_syntax_api::{syntax, view};
 
 #[path = "syntax/corpus.rs"]
 mod corpus;
+#[path = "syntax/decorations.rs"]
+mod decorations;
 #[path = "syntax/folds.rs"]
 mod folds;
 #[path = "syntax/indent.rs"]
@@ -258,6 +260,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
         }
         indent::journeys(rig, endpoint, source, selected.is_none());
         folds::journeys(rig, endpoint, source, selected.is_none());
+        decorations::journeys(rig, endpoint, source, selected.is_none());
         views::journeys(rig, endpoint, source);
         if selected.is_none() {
             pairs::journeys(rig, endpoint, source);
@@ -458,6 +461,7 @@ fn installation(dir: &Path, parser_dir: &Path) {
             .unwrap()
             .success()
     );
+    plugin_queries(parser_dir, &cache, &path);
     let info = parser_dir.parent().unwrap().join("parser-info");
     std::fs::write(info.join("rust.revision"), "obsolete\n").unwrap();
     std::fs::write(parser_dir.join("rust.so"), "broken parser").unwrap();
@@ -497,6 +501,36 @@ fn installation(dir: &Path, parser_dir: &Path) {
     );
 }
 
+fn plugin_queries(parser_dir: &Path, cache: &Path, path: &std::ffi::OsStr) {
+    let site = parser_dir.parent().unwrap();
+    let installed = site.join("queries/markdown/decorations.scm");
+    std::fs::remove_file(&installed).unwrap();
+    assert!(
+        installer(parser_dir, cache)
+            .arg("markdown")
+            .env("PATH", path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    for language in ["markdown", "markdown_inline"] {
+        let origin =
+            format!("plugins/markdown/queries/{language}/decorations.scm");
+        assert_eq!(
+            std::fs::read(
+                site.join(format!("queries/{language}/decorations.scm"))
+            )
+            .unwrap(),
+            std::fs::read(root().join(&origin)).unwrap(),
+        );
+        let notice = std::fs::read_to_string(
+            site.join(format!("parser-info/{language}.licences/NOTICE")),
+        )
+        .unwrap();
+        assert!(notice.contains(&origin), "Plugin query origin is retained");
+    }
+}
+
 const FIXTURE_NAMES: &[&str] = &[
     "fixture9",
     "indent_empty",
@@ -514,6 +548,13 @@ const FIXTURE_NAMES: &[&str] = &[
     "indent_missing",
     "indent_child",
     "jsdoc",
+    "deco_missing",
+    "deco_empty",
+    "deco_bad",
+    "deco_many",
+    "deco_repeat",
+    "deco_work",
+    "deco_limit",
     "fold_many",
     "fold_work",
     "fold_limit",
@@ -630,6 +671,7 @@ fn fixture(parser_dir: &Path, dir: &Path) {
     query_fixtures(parser_dir);
     injections::fixtures(parser_dir);
     folds::fixtures(parser_dir);
+    decorations::fixtures(parser_dir);
     indent::fixtures(parser_dir);
     for language in ["inject_ranges", "inject_siblings"] {
         for kind in ["textobjects", "folds", "indents"] {

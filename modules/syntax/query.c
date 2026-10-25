@@ -19,7 +19,7 @@
 
 enum { QUERY_BYTES = 1048576, QUERY_FILES = 32, CAPTURES = 4096,
        NODE_DEPTH = 256, KIND_BYTES = 128, MATCH_LIMIT = 256, WORK = 1000000 };
-enum query_kind { HIGHLIGHTS, INJECTIONS, OBJECTS, FOLDS, INDENTS };
+enum query_kind { HIGHLIGHTS, INJECTIONS, OBJECTS, FOLDS, INDENTS, DECORATIONS };
 enum operation { EQ, ANY_OF, CONTAINS, LUA_MATCH, VIM_MATCH, PARENT, ANCESTOR,
                  SET, PRIORITY, OFFSET, MIME, TRIM, KIND_EQ };
 struct predicate {
@@ -59,7 +59,8 @@ struct capture {
 };
 static struct query *queries;
 static const char *kinds[] = {
-    "highlights", "injections", "textobjects", "folds", "indents"
+    "highlights", "injections", "textobjects", "folds", "indents",
+    "decorations"
 };
 static const char *indent_kinds[] = {
     "indent.auto", "indent.begin", "indent.end", "indent.dedent",
@@ -470,6 +471,12 @@ struct query *query_fold_load(const rv_calls *k, const char *dir,
 struct query *query_indent_load(const rv_calls *k, const char *dir,
                                 const char *name, const TSLanguage *language) {
     return load(k, dir, name, language, INDENTS);
+}
+
+struct query *query_decoration_load(const rv_calls *k, const char *dir,
+                                    const char *name,
+                                    const TSLanguage *language) {
+    return load(k, dir, name, language, DECORATIONS);
 }
 
 void query_stop(void) {
@@ -958,38 +965,81 @@ rv_reply query_objects(struct view *v, const rv_calls *k,
     return result;
 }
 
-struct fold_query {
-    struct capture *items, *parts;
+struct projection {
+    struct capture *items, *parts, *saved;
     TSQueryCursor *cursor;
     TSTreeCursor walk;
     TSQueryCursorOptions options;
     struct query *query;
+    enum query_kind kind;
     unsigned budget, tree;
-    uint32_t count, base, status;
+    uint32_t count, base, status, saved_count;
+    uint64_t from, to, saved_from, saved_to;
+    uint32_t walk_from, walk_to;
     uint32_t errors[FOREST_TREES + 1];
     unsigned char present[FOREST_TREES + 1];
-    int limited, ready;
+    int limited, ready, published, has_saved;
 };
 
-static void fold_cursor_close(struct fold_query *state) {
+static int projection_tree_intersects(struct view *v, unsigned i,
+                                       uint64_t from, uint64_t to) {
+    TSNode root = ts_tree_root_node(v->forest->trees[i].tree);
+    return !i || (ts_node_start_byte(root) < to &&
+                  ts_node_end_byte(root) > from);
+}
+
+static void projection_cursor_close(struct projection *state) {
     if (!state->cursor) return;
     ts_query_cursor_delete(state->cursor);
     ts_tree_cursor_delete(&state->walk);
     state->cursor = NULL;
 }
 
-void query_folds_cancel(struct view *v) {
-    struct fold_query *state = v->folds;
+static void projection_free(struct projection **slot) {
+    struct projection *state = *slot;
     if (!state) return;
-    fold_cursor_close(state);
-    free(state->items); free(state->parts); free(state);
-    v->folds = NULL;
+    projection_cursor_close(state);
+    free(state->items); free(state->parts); free(state->saved); free(state);
+    *slot = NULL;
 }
 
-static rv_reply fold_cursor_start(struct fold_query *state, struct view *v,
-                                    const rv_calls *k) {
+void query_folds_cancel(struct view *v) { projection_free(&v->folds); }
+void query_decorations_cancel(struct view *v) {
+    projection_free(&v->decorations);
+}
+
+void query_decorations_invalidate(struct view *v) {
+    struct projection *state = v->decorations;
+    if (!state) return;
+    projection_cursor_close(state);
+    state->count = state->base = state->tree = state->status = 0;
+    state->limited = state->ready = state->published = 0;
+    state->budget = WORK;
+    memset(state->errors, 0, sizeof state->errors);
+    memset(state->present, 0, sizeof state->present);
+}
+
+void query_decorations_edit(struct view *v, const TSInputEdit *edit) {
+    struct projection *state = v->decorations;
+    uint32_t i;
+    if (!state) return;
+    query_decorations_invalidate(v);
+    if (!state->has_saved) return;
+    state->saved_from = forest_edited_byte((uint32_t)state->saved_from, edit, 0);
+    state->saved_to = forest_edited_byte((uint32_t)state->saved_to, edit, 1);
+    for (i = 0; i < state->saved_count; ++i) {
+        struct capture *c = &state->saved[i];
+        c->at = forest_edited_byte(c->at, edit, 0);
+        c->end = forest_edited_byte(c->end, edit, 1);
+    }
+    qsort(state->saved, state->saved_count, sizeof *state->saved, order);
+}
+
+static rv_reply projection_cursor_start(struct projection *state, struct view *v,
+                                         const rv_calls *k) {
     const struct parsed *tree = &v->forest->trees[state->tree];
-    struct query *q = grammar_folds(k, tree->grammar);
+    struct query *q = state->kind == FOLDS ? grammar_folds(k, tree->grammar)
+                                         : grammar_decorations(k, tree->grammar);
     rv_reply result = {query_status(q, k), 0};
     if (result.status == RV_PENDING) result.status = RV_BUSY;
     if (result.status != RV_OK) {
@@ -999,27 +1049,58 @@ static rv_reply fold_cursor_start(struct fold_query *state, struct view *v,
     if (q->missing) return (rv_reply){RV_UNSUPPORTED, 0};
     state->present[state->tree] = 1;
     state->query = q; state->base = state->count;
+    state->walk_from = q->full_range || state->from < q->before
+        ? 0 : (uint32_t)(state->from - q->before);
+    state->walk_to = q->full_range || state->to + q->after > v->len
+        ? v->len : (uint32_t)(state->to + q->after);
     state->cursor = ts_query_cursor_new();
     if (!state->cursor) return (rv_reply){RV_NOSPACE, 0};
     state->walk = ts_tree_cursor_new(ts_tree_root_node(tree->tree));
     state->options = (TSQueryCursorOptions){&state->budget, progress};
     ts_query_cursor_set_match_limit(state->cursor, MATCH_LIMIT);
     if (q->rooted) ts_query_cursor_set_max_start_depth(state->cursor, 0);
+    ts_query_cursor_set_byte_range(state->cursor, state->walk_from, state->walk_to);
     ts_query_cursor_exec_with_options(state->cursor, q->data,
         ts_tree_root_node(tree->tree), &state->options);
     return result;
 }
 
-static rv_reply fold_step(struct fold_query *state, struct view *v,
-                            const rv_calls *k, uint64_t deadline) {
+static rv_reply decoration_match(struct projection *state, struct view *v,
+                                  const TSQueryMatch *match) {
+    uint32_t i;
+    for (i = 0; i < match->capture_count; ++i) {
+        struct capture c;
+        uint32_t len;
+        const char *name = ts_query_capture_name_for_id(state->query->data,
+            match->captures[i].index, &len);
+        if (!spend(&state->budget, 1)) return (rv_reply){RV_NOSPACE, 0};
+        if (*name == '_') continue;
+        capture_metadata(state->query, v, match, match->captures[i], &c,
+                           &state->budget);
+        if (state->from == state->to || c.at >= c.end ||
+            c.at >= state->to || c.end <= state->from) continue;
+        if (state->count == CAPTURES || len > KIND_BYTES)
+            return (rv_reply){RV_NOSPACE, 0};
+        c.kind = name;
+        state->items[state->count++] = c;
+    }
+    return (rv_reply){RV_OK, 0};
+}
+
+static rv_reply projection_step(struct projection *state, struct view *v,
+                                 const rv_calls *k, uint64_t deadline) {
     while (state->tree < v->forest->count) {
         TSQueryMatch match;
         rv_reply result;
         int found;
         uint32_t before;
         if (forest_expired(deadline)) return (rv_reply){RV_BUSY, 0};
+        if (state->kind == DECORATIONS &&
+            !projection_tree_intersects(v, state->tree, state->from, state->to)) {
+            ++state->tree; continue;
+        }
         if (!state->cursor) {
-            result = fold_cursor_start(state, v, k);
+            result = projection_cursor_start(state, v, k);
             if (result.status == RV_BUSY) return result;
             if (result.status == RV_NOSPACE) return result;
             if (result.status != RV_OK) {
@@ -1029,25 +1110,27 @@ static rv_reply fold_step(struct fold_query *state, struct view *v,
         }
         found = next_match(state->query, state->cursor, &state->walk,
             state->query->rooted, &state->options, &state->budget,
-            &state->limited, 0, v->len, &match, deadline);
+            &state->limited, state->walk_from, state->walk_to, &match, deadline);
         if (!state->budget || state->limited)
             return (rv_reply){RV_NOSPACE, 0};
         if (found == -1) return (rv_reply){RV_BUSY, 0};
         if (!found) {
-            fold_cursor_close(state); ++state->tree;
+            projection_cursor_close(state); ++state->tree;
             continue;
         }
         if (!spend(&state->budget, 1)) return (rv_reply){RV_NOSPACE, 0};
         if (!accepted(state->query, v, &match, &state->budget)) continue;
         before = state->count;
-        result = group_match(state->query, v, &match, state->parts,
-            state->items, &state->count, 0, v->len, &state->budget);
+        result = state->kind == FOLDS
+            ? group_match(state->query, v, &match, state->parts,
+                state->items, &state->count, 0, v->len, &state->budget)
+            : decoration_match(state, v, &match);
         if (result.status == RV_NOSPACE || !state->budget)
             return (rv_reply){RV_NOSPACE, 0};
         if (result.status != RV_OK) {
             state->count = state->base;
             state->errors[state->tree++] = result.status;
-            fold_cursor_close(state);
+            projection_cursor_close(state);
             continue;
         }
         while (before < state->count)
@@ -1059,8 +1142,10 @@ static rv_reply fold_step(struct fold_query *state, struct view *v,
     return (rv_reply){RV_OK, 0};
 }
 
-static rv_reply fold_ready(struct view *v, const rv_calls *k) {
-    struct fold_query *state = v->folds;
+static rv_reply projection_ready(struct view *v, const rv_calls *k,
+                                  struct projection **slot, enum query_kind kind,
+                                  uint64_t from, uint64_t to) {
+    struct projection *state = *slot;
     uint64_t deadline;
     rv_reply result, paused;
     if (state && state->ready) return (rv_reply){state->status, 0};
@@ -1070,43 +1155,35 @@ static rv_reply fold_ready(struct view *v, const rv_calls *k) {
     if (!state) {
         state = calloc(1, sizeof *state);
         if (!state) return (rv_reply){RV_NOSPACE, 0};
-        v->folds = state;
-        state->items = malloc(CAPTURES * sizeof *state->items);
-        state->parts = malloc(CAPTURES * sizeof *state->parts);
+        *slot = state;
+        state->kind = kind; state->from = from; state->to = to;
         state->budget = WORK;
-        if (!state->items || !state->parts) {
-            query_folds_cancel(v); return (rv_reply){RV_NOSPACE, 0};
-        }
     }
-    result = fold_step(state, v, k, deadline);
+    if (!state->items) state->items = malloc(CAPTURES * sizeof *state->items);
+    if (kind == FOLDS && !state->parts)
+        state->parts = malloc(CAPTURES * sizeof *state->parts);
+    if (!state->items || (kind == FOLDS && !state->parts)) {
+        projection_free(slot); return (rv_reply){RV_NOSPACE, 0};
+    }
+    result = projection_step(state, v, k, deadline);
     paused = forest_pause(v);
     if (result.status != RV_OK && result.status != RV_BUSY) {
-        fold_cursor_close(state);
+        projection_cursor_close(state);
         state->status = result.status; state->ready = 1;
     }
     return paused.status == RV_OK ? result : paused;
 }
 
-static int fold_tree_intersects(struct view *v, unsigned i,
-                                  uint64_t from, uint64_t to) {
-    TSNode root = ts_tree_root_node(v->forest->trees[i].tree);
-    return !i || (ts_node_start_byte(root) < to &&
-                  ts_node_end_byte(root) > from);
+static rv_reply fold_ready(struct view *v, const rv_calls *k) {
+    return projection_ready(v, k, &v->folds, FOLDS, 0, v->len);
 }
 
-static rv_reply folds(struct view *v, const rv_calls *k,
-                        uint64_t from, uint64_t to, rv_bytes *out) {
-    struct fold_query *state;
-    uint32_t count = 0, i;
+static rv_reply projection_status(struct view *v, struct projection *state,
+                                   uint64_t from, uint64_t to) {
+    unsigned i;
     int available = 0;
-    size_t used = 12;
-    rv_reply result;
-    if (from > to || to > v->len) return (rv_reply){RV_INVALID, 0};
-    result = fold_ready(v, k);
-    if (result.status != RV_OK) return result;
-    state = v->folds;
     for (i = 0; i < v->forest->count; ++i) {
-        if (!fold_tree_intersects(v, i, from, to)) continue;
+        if (!projection_tree_intersects(v, i, from, to)) continue;
         if (state->errors[i] && state->errors[i] != RV_UNSUPPORTED)
             return (rv_reply){state->errors[i], 0};
         if (state->present[i]) {
@@ -1114,13 +1191,27 @@ static rv_reply folds(struct view *v, const rv_calls *k,
             available = 1;
         }
     }
-    if (!available) return (rv_reply){RV_UNSUPPORTED, 0};
+    return (rv_reply){available ? RV_OK : RV_UNSUPPORTED, 0};
+}
+
+static rv_reply folds(struct view *v, const rv_calls *k,
+                        uint64_t from, uint64_t to, rv_bytes *out) {
+    struct projection *state;
+    uint32_t count = 0, i;
+    size_t used = 12;
+    rv_reply result;
+    if (from > to || to > v->len) return (rv_reply){RV_INVALID, 0};
+    result = fold_ready(v, k);
+    if (result.status != RV_OK) return result;
+    state = v->folds;
+    result = projection_status(v, state, from, to);
+    if (result.status != RV_OK) return result;
     if (!view_answer(v, 12 + (size_t)state->count * 16))
         return (rv_reply){RV_NOSPACE, 0};
     for (i = 0; i < state->count; ++i) {
         struct capture c = state->items[i];
         if (from == to || c.at >= to || c.end <= from ||
-            !fold_tree_intersects(v, c.priority, from, to)) continue;
+            !projection_tree_intersects(v, c.priority, from, to)) continue;
         put(v->answer + used, c.at, 8);
         put(v->answer + used + 8, c.end - c.at, 8);
         used += 16; ++count;
@@ -1135,6 +1226,74 @@ rv_reply query_folds(struct view *v, const rv_calls *k,
     uint64_t start = perf_begin(PERF_QUERY);
     rv_reply result = folds(v, k, from, to, out);
     perf_end(PERF_QUERY, start, v, result.status != RV_OK);
+    return result;
+}
+
+static rv_reply decoration_answer(struct view *v, struct projection *state,
+                                   uint64_t from, uint64_t to, int settled,
+                                   rv_bytes *out) {
+    uint32_t i, count = 0;
+    size_t used = 12;
+    if (!view_answer(v, 13 + (size_t)state->saved_count * (20 + KIND_BYTES)))
+        return (rv_reply){RV_NOSPACE, 0};
+    for (i = 0; i < state->saved_count; ++i) {
+        struct capture c = state->saved[i];
+        size_t len;
+        if (from == to || c.at >= c.end || c.at >= to || c.end <= from) continue;
+        len = strlen(c.kind);
+        put(v->answer + used, c.at, 8);
+        put(v->answer + used + 8, c.end - c.at, 8);
+        put(v->answer + used + 16, len, 4);
+        memcpy(v->answer + used + 20, c.kind, len);
+        used += 20 + len; ++count;
+    }
+    put(v->answer, v->generation, 8); put(v->answer + 8, count, 4);
+    v->answer[used++] = (uint8_t)settled;
+    *out = (rv_bytes){v->answer, used};
+    return (rv_reply){RV_OK, 0};
+}
+
+static rv_reply decorations(struct view *v, const rv_calls *k,
+                             uint64_t from, uint64_t to, rv_bytes *out) {
+    struct projection *state = v->decorations;
+    rv_reply result = {RV_BUSY, 0};
+    if (from > to || to > v->len) return (rv_reply){RV_INVALID, 0};
+    if (state && (state->from != from || state->to != to)) {
+        query_decorations_invalidate(v);
+        state->from = from; state->to = to;
+    }
+    if (state && state->ready && state->status)
+        return (rv_reply){state->status, 0};
+    if (!v->unsettled) {
+        result = projection_ready(v, k, &v->decorations, DECORATIONS, from, to);
+        state = v->decorations;
+    }
+    if (result.status != RV_OK && result.status != RV_BUSY) return result;
+    if (result.status == RV_BUSY) {
+        if (!state || !state->has_saved || state->saved_from > from ||
+            state->saved_to < to) return result;
+        return decoration_answer(v, state, from, to, 0, out);
+    }
+    result = projection_status(v, state, from, to);
+    if (result.status != RV_OK) {
+        state->status = result.status;
+        return result;
+    }
+    if (!state->published) {
+        struct capture *previous = state->saved;
+        state->saved = state->items; state->items = previous;
+        state->saved_count = state->count;
+        state->saved_from = from; state->saved_to = to;
+        state->has_saved = state->published = 1;
+    }
+    return decoration_answer(v, state, from, to, 1, out);
+}
+
+rv_reply query_decorations(struct view *v, const rv_calls *k,
+                            uint64_t from, uint64_t to, rv_bytes *out) {
+    uint64_t start = perf_begin(PERF_QUERY);
+    rv_reply result = decorations(v, k, from, to, out);
+    perf_end(PERF_QUERY, start, v, result.status != RV_OK && result.status != RV_BUSY);
     return result;
 }
 

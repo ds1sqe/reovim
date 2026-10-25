@@ -168,7 +168,7 @@ static struct injection *copy_record(const struct injection *before) {
     return copy;
 }
 
-static uint32_t edited_byte(uint32_t at, const TSInputEdit *edit, int end) {
+uint32_t forest_edited_byte(uint32_t at, const TSInputEdit *edit, int end) {
     if (at < edit->start_byte || (!end && at == edit->start_byte)) return at;
     if (at >= edit->old_end_byte)
         return at - edit->old_end_byte + edit->new_end_byte;
@@ -235,19 +235,19 @@ static int copy_matches(struct parsed *after, const struct parsed *before,
         if (!edit) continue;
         copy->dirty = match->dirty ||
             (match->from <= edit->old_end_byte && match->to >= edit->start_byte) ||
-            edited_byte(match->from, edit, 0) != match->from ||
-            edited_byte(match->to, edit, 1) != match->to;
+            forest_edited_byte(match->from, edit, 0) != match->from ||
+            forest_edited_byte(match->to, edit, 1) != match->to;
         if (copy->dirty) *touched |= 2;
-        copy->from = edited_byte(match->from, edit, 0);
-        copy->to = edited_byte(match->to, edit, 1);
+        copy->from = forest_edited_byte(match->from, edit, 0);
+        copy->to = forest_edited_byte(match->to, edit, 1);
         for (r = 0; r < copy->count; ++r) {
             TSRange *range = &copy->ranges[r];
             range->start_point = edited_point(range->start_point,
                 range->start_byte, edit, 0);
             range->end_point = edited_point(range->end_point,
                 range->end_byte, edit, 1);
-            range->start_byte = edited_byte(range->start_byte, edit, 0);
-            range->end_byte = edited_byte(range->end_byte, edit, 1);
+            range->start_byte = forest_edited_byte(range->start_byte, edit, 0);
+            range->end_byte = forest_edited_byte(range->end_byte, edit, 1);
         }
     }
     return 1;
@@ -648,6 +648,7 @@ static rv_reply finished_snapshot(struct view *v) {
         v->changed_to = job->edit.new_end_byte;
     }
     query_folds_cancel(v);
+    query_decorations_invalidate(v);
     forest_free(v->forest);
     v->forest = forest;
     v->unsettled = !exact;
