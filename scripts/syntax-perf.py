@@ -3,12 +3,14 @@
 
 Usage: scripts/syntax-perf.py BINARY ARTIFACT-DIR
 REOVIM_PERF_BASELINE=1 omits cells for the unchanged-editor baseline.
+REOVIM_PERF_FENCED=1 measures typing in a 40 KiB Markdown Rust fence.
 REOVIM_PERF_PROBES=all|off|parse|query|present selects detailed probes.
 REOVIM_PERF_NUMBERS=1 enables absolute and relative source line numbers.
 The workload measures inserts, scrolling, saves, minibuffer and incsearch.
 """
 
 import errno
+from collections import deque
 import contextlib
 import fcntl
 import hashlib
@@ -40,7 +42,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def source_frame(frame):
     first, separator, rest = frame.partition(b"\r\n")
-    if separator and ANSI.sub(b"", first) == b"*fixture.rs":
+    if separator and ANSI.sub(b"", first) in (b"*fixture.rs", b"*fixture.md"):
         return rest
     return frame
 
@@ -107,10 +109,12 @@ def process_state(pid):
 
 
 class Editor:
-    def __init__(self, binary, directory, baseline):
+    def __init__(self, binary, directory, baseline, filename="fixture.rs"):
         self.binary, self.directory = binary, directory
+        self.filename = filename
         self.baseline = baseline
         self.pending = b""
+        self.frame_arrivals = deque()
         self.received = 0
         self.socket = str(directory / "editor.sock")
         self.raw = (directory / "terminal.ansi").open("wb")
@@ -141,7 +145,7 @@ class Editor:
             os.environ["XDG_RUNTIME_DIR"] = str(directory / "run")
             os.environ.pop("NO_COLOR", None)
             os.execv(binary, [binary, "--socket", self.socket,
-                              str(directory / "fixture.rs")])
+                              str(directory / filename)])
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ,
                     struct.pack("HHHH", 24, 80, 0, 0))
 
@@ -150,7 +154,8 @@ class Editor:
         self.signature = self.semantic(frame)
         (self.directory / "chrome.json").write_text(json.dumps({
             "bufferline": source_frame(frame) != frame,
-            "statusline": b"fixture.rs  1:1  r" in ANSI.sub(b"", frame),
+            "statusline": (self.filename.encode() + b"  1:1  r"
+                           in ANSI.sub(b"", frame)),
         }))
         (self.directory / "open.ansi").write_bytes(frame)
         if not self.baseline:
@@ -171,9 +176,11 @@ class Editor:
                 stderr=self.reader_log, bufsize=0)
 
         attempt = {"operation": "cold_open"}
-        self.settled_frames(frame, attempt, self.received)
-        (self.directory / "cold-settlement.json").write_text(
-            json.dumps(attempt))
+        try:
+            self.settled_frames(frame, attempt, self.received)
+        finally:
+            (self.directory / "cold-settlement.json").write_text(
+                json.dumps(attempt))
 
     def before_input(self, attempt):
         deadline = time.monotonic() + 5
@@ -244,12 +251,17 @@ class Editor:
                 break
             if time.monotonic() >= deadline:
                 raise TimeoutError("syntax/save did not settle within 5 seconds")
-            frame = self.frame()
-            self.signature = self.semantic(frame)
-            arrivals.append(self.received - started)
-            durations.append(self.received - last)
-            last = self.received
-            sequence += 1
+            while True:
+                frame = self.frame()
+                self.signature = self.semantic(frame)
+                arrivals.append(self.received - started)
+                durations.append(self.received - last)
+                last = self.received
+                sequence += 1
+                if saving and save_written(frame):
+                    attempt.setdefault("written_wall_ns", last - started)
+                if END not in self.pending:
+                    break
         if counters is not None and self.active["present.frame"]:
             self.frame_sequence = sequence
         attempt["settled_wall_ns"] = arrivals[-1]
@@ -269,33 +281,39 @@ class Editor:
         assert cursors, "frame lacks final cursor placement"
         return ANSI.sub(b"", frame), cursors[-1], self.shape
 
+    def queue_output(self, chunk, received):
+        complete = (self.pending + chunk).count(END) - self.pending.count(END)
+        self.pending += chunk
+        self.frame_arrivals.extend([received] * complete)
+        if len(self.pending) > 2 * 1024 * 1024:
+            raise RuntimeError("frame exceeded 2 MiB collector bound")
+
+    def read_output(self):
+        try:
+            chunk = os.read(self.fd, 65536)
+        except OSError as error:
+            if error.errno == errno.EIO:
+                raise RuntimeError("editor closed before frame") from error
+            raise
+        if not chunk:
+            raise RuntimeError("editor EOF before frame")
+        received = time.perf_counter_ns()
+        self.raw.write(chunk)
+        self.raw.flush()
+        os.write(sys.stdout.fileno(), chunk)
+        self.queue_output(chunk, received)
+
     def frame(self):
         deadline = time.monotonic() + 5
-        received = self.received
         while END not in self.pending:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("no complete editor frame within 5 seconds")
             ready, _, _ = select.select([self.fd], [], [], remaining)
-            if not ready:
-                continue
-            try:
-                chunk = os.read(self.fd, 65536)
-            except OSError as error:
-                if error.errno == errno.EIO:
-                    raise RuntimeError("editor closed before frame") from error
-                raise
-            if not chunk:
-                raise RuntimeError("editor EOF before frame")
-            received = time.perf_counter_ns()
-            self.raw.write(chunk)
-            self.raw.flush()
-            os.write(sys.stdout.fileno(), chunk)
-            self.pending += chunk
-            if len(self.pending) > 2 * 1024 * 1024:
-                raise RuntimeError("frame exceeded 2 MiB collector bound")
+            if ready:
+                self.read_output()
         frame, self.pending = self.pending.split(END, 1)
-        self.received = received
+        self.received = self.frame_arrivals.popleft()
         return frame + END
 
     def changed_frame(self, started, attempt):
@@ -312,17 +330,33 @@ class Editor:
                 raise RuntimeError("no changed frame for input")
 
     def command(self, *args):
-        answer = subprocess.run(
-            [self.binary, "cli", "--socket", self.socket,
-             "--color=never", *args],
-            capture_output=True, timeout=5)
-        if answer.returncode:
+        command = [self.binary, "cli", "--socket", self.socket,
+                   "--color=never", *args]
+        process = subprocess.Popen(command, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 5
+        try:
+            while True:
+                try:
+                    stdout, stderr = process.communicate(timeout=.01)
+                    break
+                except subprocess.TimeoutExpired as error:
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(
+                            command, 5, error.output, error.stderr) from error
+                    if select.select([self.fd], [], [], 0)[0]:
+                        self.read_output()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+        if process.returncode:
             (self.directory / "observer-error.json").write_text(json.dumps({
-                "args": args, "exit": answer.returncode,
-                "stdout": answer.stdout.decode(errors="replace"),
-                "stderr": answer.stderr.decode(errors="replace")}, indent=2))
+                "args": args, "exit": process.returncode,
+                "stdout": stdout.decode(errors="replace"),
+                "stderr": stderr.decode(errors="replace")}, indent=2))
             raise RuntimeError("observer CLI failed; see observer-error.json")
-        return answer.stdout
+        return stdout
 
     def counters(self):
         result = {}
@@ -357,8 +391,11 @@ class Editor:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or self.reader.poll() is not None:
                 raise RuntimeError("observer failed; see observer.stderr")
-            ready, _, _ = select.select([self.reader.stdout], [], [], remaining)
-            if not ready:
+            ready, _, _ = select.select(
+                [self.reader.stdout, self.fd], [], [], remaining)
+            if self.fd in ready:
+                self.read_output()
+            if self.reader.stdout not in ready:
                 continue
             chunk = os.read(self.reader.stdout.fileno(), 4096)
             if not chunk:
@@ -558,11 +595,7 @@ def minibuffer_workload(editor, directory):
     assert after == before, "minibuffer typing changed Buffer text"
 
 
-def pane(binary, directory):
-    baseline = os.environ.get("REOVIM_PERF_BASELINE") == "1"
-    numbered = os.environ.get("REOVIM_PERF_NUMBERS") == "1"
-    original = fixture()
-    (directory / "fixture.rs").write_bytes(original)
+def record_environment(binary, directory, original, baseline, counts, numbered):
     clock_probes = []
     for _ in range(1000):
         start = time.perf_counter_ns()
@@ -576,10 +609,7 @@ def pane(binary, directory):
         "clock_pairs_ns": clock_probes,
         "fixture_bytes": len(original), "terminal": "tmux, 80x24, child PTY",
         "endpoint": "before PTY write to complete cursor-show frame received",
-        "counts": {"insert_pairs": 200, "scroll": 200, "save": 100,
-                   "burst_pairs": 100, "idle_seconds": .25,
-                   "minibuffer_pairs": 0 if baseline else 200,
-                   "incsearch_pairs": 0 if baseline else 200},
+        "counts": counts,
         "loadavg": os.getloadavg(),
         "binary_sha256": hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
         "collector_pty_roundtrip_ns": calibration(),
@@ -590,6 +620,115 @@ def pane(binary, directory):
         ["git", "-C", str(ROOT), "diff", "HEAD", "--binary"]))
     (directory / "environment.json").write_text(
         json.dumps(environment, indent=2))
+
+def finish_editor(editor, directory, result):
+    if editor:
+        result["attempts_recorded"] = len(editor.samples)
+        result["failed_attempts"] = sum(
+            not s["success"] for s in editor.samples)
+        result["measured_attempts"] = sum(
+            s["measured"] for s in editor.samples)
+        try:
+            (directory / "final-process.json").write_text(json.dumps(
+                process_state(editor.pid), indent=2))
+        except OSError as error:
+            result["process_capture_error"] = repr(error)
+        editor.close()
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    result["child_process_usage"] = {
+        name: getattr(usage, name) for name in
+        ("ru_utime", "ru_stime", "ru_maxrss", "ru_nvcsw", "ru_nivcsw")}
+    publish_result(directory, result)
+
+
+def fenced_fixture():
+    prefix, suffix = b"```rust\n", b"\n```\n"
+    body = fixture()[:40 * 1024 - len(prefix) - len(suffix)]
+    return prefix + body + suffix
+
+
+def fenced_line(frame):
+    return source_frame(frame).split(b"\r\n")[1]
+
+
+def fence_keyword(line):
+    return re.search(rb"\x1b\[(?:[1-9];)*35(?:;\d+)*mfn", line) is not None
+
+
+def fenced_pane(binary, directory):
+    assert os.environ.get("REOVIM_PERF_BASELINE") != "1"
+    original = fenced_fixture()
+    (directory / "fixture.md").write_bytes(original)
+    record_environment(binary, directory, original, False, {
+        "insert_pairs": 200, "warmup_pairs": 10, "workload": "fenced_typing",
+    }, False)
+    editor = None
+    result = {"success": False, "workload": "fenced_typing"}
+    try:
+        editor = Editor(binary, directory, False, "fixture.md")
+        editor.start()
+        editor.key(b"j")
+        editor.key(b"A")
+        for index in range(210):
+            time.sleep(.001 + (index % 5) * .001)
+            for key, operation, text in (
+                    (b"n", "insert", b"fn"), (b"\x7f", "backspace", b"f")):
+                frame = editor.key(key, operation, measured=index >= 10)
+                line = fenced_line(frame)
+                assert ANSI.sub(b"", line).strip() == text, line
+                assert fence_keyword(line) == (text == b"fn"), line
+                if index == 10:
+                    (directory / (operation + ".ansi")).write_bytes(frame)
+        editor.key(b"\x1b")
+        visible = editor.command("cat", "/session/1/client/1/self/dev/buffers/0")
+        (directory / "buffer-after.md").write_bytes(visible)
+        assert visible == original, "paired typing changed Buffer bytes"
+        assert (directory / "fixture.md").read_bytes() == original
+        measured = [sample for sample in editor.samples if sample["measured"]]
+        operations = ("insert", "backspace")
+        result["operations"] = {
+            operation: distribution([
+                sample["endpoint_ns"] for sample in measured
+                if sample["operation"] == operation])
+            for operation in operations}
+        result["stage_work_ns"] = {
+            operation: stage_distributions(measured, operation)
+            for operation in operations}
+        gated = [sample for sample in editor.samples
+                 if sample["operation"] in operations]
+        services = [value for sample in editor.samples
+                    for value in sample["continuation_service_ns"]]
+        result["attempts"] = len(measured)
+        result["settled_wall_ns"] = distribution([
+            sample["settled_wall_ns"] for sample in measured])
+        result["breaches"] = sum(sample["endpoint_ns"] > LIMIT
+                                 for sample in gated)
+        result["over_limit"] = [sample for sample in gated
+                                if sample["endpoint_ns"] > LIMIT]
+        result["continuation_service_ns"] = (
+            distribution(services) if services else None)
+        result["continuation_service_breaches"] = sum(
+            value > LIMIT for value in services)
+        result["success"] = (not result["breaches"]
+                             and not result["continuation_service_breaches"])
+    except BaseException:
+        result["error"] = traceback.format_exc()
+    finally:
+        finish_editor(editor, directory, result)
+    return 0 if result["success"] else 1
+
+
+def pane(binary, directory):
+    baseline = os.environ.get("REOVIM_PERF_BASELINE") == "1"
+    numbered = os.environ.get("REOVIM_PERF_NUMBERS") == "1"
+    original = fixture()
+    (directory / "fixture.rs").write_bytes(original)
+    record_environment(binary, directory, original, baseline, {
+        "insert_pairs": 200, "scroll": 200, "save": 100,
+        "burst_pairs": 100, "idle_seconds": .25,
+        "minibuffer_pairs": 0 if baseline else 200,
+        "incsearch_pairs": 0 if baseline else 200,
+    }, numbered)
     editor = None
     result = {"success": False}
     try:
@@ -691,23 +830,7 @@ def pane(binary, directory):
     except BaseException:
         result["error"] = traceback.format_exc()
     finally:
-        if editor:
-            result["attempts_recorded"] = len(editor.samples)
-            result["failed_attempts"] = sum(
-                not s["success"] for s in editor.samples)
-            result["measured_attempts"] = sum(
-                s["measured"] for s in editor.samples)
-            try:
-                (directory / "final-process.json").write_text(json.dumps(
-                    process_state(editor.pid), indent=2))
-            except OSError as error:
-                result["process_capture_error"] = repr(error)
-            editor.close()
-        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-        result["child_process_usage"] = {
-            name: getattr(usage, name) for name in
-            ("ru_utime", "ru_stime", "ru_maxrss", "ru_nvcsw", "ru_nivcsw")}
-        publish_result(directory, result)
+        finish_editor(editor, directory, result)
     return 0 if result["success"] else 1
 
 
@@ -740,12 +863,26 @@ def main():
         assert len(fixture()) == 40 * 1024
         assert fixture().startswith(b"f\n")
         assert source_frame(b"*fixture.rs\r\nfn") == b"fn"
+        assert source_frame(b"*fixture.md\r\nrust\r\nf") == b"rust\r\nf"
+        assert len(fenced_fixture()) == 40 * 1024
+        assert fenced_fixture().startswith(b"```rust\nf\n")
+        assert fenced_fixture().endswith(b"\n```\n")
+        assert fence_keyword(b"\x1b[35;48;5;236mfn\x1b[0m")
+        assert not fence_keyword(b"\x1b[36;48;5;35mf\x1b[0m")
         assert source_frame(b"fn\r\nstatus") == b"fn\r\nstatus"
         assert source_text(b"\x1b[33m   1 \x1b[0mfn\r\n", True) == b"fn\r\n"
         assert source_text(b"fn\r\n", False) == b"fn\r\n"
         assert ANSI.sub(b"", b"\x1b[H\x1b[35mfn\x1b[0m") == b"fn"
         assert stage_distributions([], "insert")["present.input"] == {
             "observed": 0, "percentiles": None}
+        queued = Editor.__new__(Editor)
+        queued.pending, queued.frame_arrivals = b"", deque()
+        queued.queue_output(b"one" + END + b"tw", 100)
+        queued.queue_output(b"o" + END + b"three" + END, 200)
+        assert queued.frame() == b"one" + END and queued.received == 100
+        assert queued.frame() == b"two" + END and queued.received == 200
+        assert queued.frame() == b"three" + END and queued.received == 200
+        assert not queued.pending and not queued.frame_arrivals
         decoder = Editor.__new__(Editor)
         decoder.shape = None
         first = decoder.semantic(b"\x1b[Hfn\x1b[1;2H\x1b[6 q" + END)
@@ -786,6 +923,30 @@ def main():
             assert attempt["frame_services_ns"] == [18, 30]
             assert attempt["continuation_service_ns"] == [30]
             observer.frame_sequence = 0
+            observer.received = 100
+            observer.pending, observer.frame_arrivals = b"", deque()
+            observer.frame = lambda: Editor.frame(observer)
+            observer.queue_output(
+                b"\x1b[Hone\x1b[1;1H" + END
+                + b"\x1b[Htwo\x1b[1;2H" + END, 200)
+            snapshot["present.frame.attempts"] = 3
+            snapshot["present.recent.3.frame_ns"] = 19
+            snapshot["present.recent.3.handoff_ns"] = 23
+            reads = []
+            def batched_counters():
+                reads.append(True)
+                return snapshot
+            observer.counters = batched_counters
+            batched = {"operation": "insert"}
+            observer.settled_frames(b"", batched, 0)
+            assert len(reads) == 2
+            assert batched["frame_arrivals_ns"] == [100, 200, 200]
+            assert batched["frame_services_ns"] == [18, 30, 42]
+            assert batched["continuation_service_ns"] == [30, 42]
+            snapshot["present.frame.attempts"] = 2
+            observer.counters = lambda: snapshot
+            observer.frame = next_frame
+            observer.frame_sequence = 0
             queued = {}
             assert observer.before_input(queued) is snapshot
             assert ([f["sequence"] for f in queued["before_input_frames"]]
@@ -811,7 +972,9 @@ def main():
         with (directory / "collector.log").open("w") as log:
             with contextlib.redirect_stderr(log):
                 try:
-                    return pane(sys.argv[2], directory)
+                    run = (fenced_pane if os.environ.get("REOVIM_PERF_FENCED")
+                           == "1" else pane)
+                    return run(sys.argv[2], directory)
                 except BaseException:
                     publish_result(directory, {
                         "success": False, "error": traceback.format_exc()})

@@ -1,5 +1,7 @@
 //! Native syntax -> Client cache -> Vim -> TUI colour-screen journeys.
 
+#[path = "syntax_fences/mod.rs"]
+mod fences;
 #[path = "syntax_folds/mod.rs"]
 mod folds;
 #[path = "syntax_indent/mod.rs"]

@@ -28,6 +28,13 @@ build machine are hardcoded. Python's standard library and tmux are required.
 `REOVIM_PERF_NUMBERS=1` enables number and relativenumber, verifies both
 option cells and captures the gutter before running the same workload.
 
+Set `REOVIM_PERF_FENCED=1` for the fixed 40 KiB Markdown Rust-fence
+workload: ten warm-up pairs, then 400 measured insert/backspace keys.
+It uses the same PTY endpoint, observers, raw records and hard wall/service
+gates, checks final fenced Rust colours and unchanged Buffer/file bytes,
+and omits scrolling, save and prompt workloads. Baseline mode is unavailable
+for this parsed-fence workload.
+
 The generated 40 KiB Rust fixture repeats the committed native-test corpus.
 After ten warm-up pairs, it measures 400 insert/backspace keys, 200 scrolling
 keys and 100 saves. It then measures 400 minibuffer edits and 400 incremental
@@ -41,6 +48,9 @@ resetting the timer or resending input. Tree counter deltas verify work after
 the endpoint; their reads are outside the timed interval. Queued frames are
 drained before each input clock and retained with their service attribution.
 Source settlement also drains every frame already emitted by the adapter.
+Observer waits drain the editor PTY too, so queued output cannot block the
+editor's observer reply. Complete frames retain their receipt timestamps
+in order; buffered frames drain together before another counter read.
 Saves time the key through the first "writing" frame. The workload then
 waits for the later "written" frame, with the same bounded collector, before
 asserting disk bytes and issuing another save. `save_written_ns` reports

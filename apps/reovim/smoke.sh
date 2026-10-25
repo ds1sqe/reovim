@@ -1343,7 +1343,9 @@ language_role() {
     start lang-md "$DIR/language" \
         "$command --socket $DIR/lang-md.sock role.md"
     editing lang-md role.md
+    # The same Rust foregrounds/attributes, plus the fence background.
     language_colours lang-md ';48;5;236'
+    echo 'smoke.sh: fence retains standalone Rust token colours'
     keys lang-md g g 7 j '$' i '<'
     shown lang-md '^type Alias = Vec<>;$'
     language_capture lang-md rust-fence-angle
