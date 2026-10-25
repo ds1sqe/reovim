@@ -1,0 +1,136 @@
+//! Presentation values owned by set, shared through the typed snapshot.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use reovim_client_api::chrome::view_options::{Blank, Listchars, Values};
+use reovim_client_api::width;
+
+use crate::Vim;
+
+impl Vim {
+    /// The coherent presentation values retained across Buffer stays.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::Vim;
+    /// let mut vim = Vim::default();
+    /// vim.set("wrap scrolloff=3");
+    /// assert!(vim.view_options().wrap);
+    /// assert_eq!(vim.view_options().scrolloff, 3);
+    /// ```
+    #[must_use]
+    pub const fn view_options(&self) -> &Values {
+        &self.view_options
+    }
+
+    pub(crate) fn view_shown(&self, name: &str) -> Option<String> {
+        let values = &self.view_options;
+        let on = match name {
+            "wrap" => values.wrap,
+            "linebreak" => values.break_words,
+            "cursorline" => values.cursorline,
+            "list" => values.list,
+            "scrolloff" => {
+                return Some(alloc::format!("{}\n", values.scrolloff));
+            }
+            "colorcolumn" => {
+                let columns: Vec<_> = values
+                    .colorcolumn
+                    .iter()
+                    .map(alloc::string::ToString::to_string)
+                    .collect();
+                return Some(alloc::format!("{}\n", columns.join(",")));
+            }
+            _ => return None,
+        };
+        Some(alloc::format!("{}\n", u8::from(on)))
+    }
+
+    pub(crate) fn view_accepted(&mut self, arg: &str, accepted: bool) -> bool {
+        if !accepted {
+            self.refused(arg);
+        }
+        accepted
+    }
+
+    pub(crate) fn view_value(
+        &mut self,
+        name: &str,
+        value: &str,
+    ) -> Option<bool> {
+        match name {
+            "so" | "scrolloff" => Some(self.set_scrolloff(value)),
+            "cc" | "colorcolumn" => Some(self.set_columns(value)),
+            "lcs" | "listchars" => Some(self.set_blanks(value)),
+            _ => None,
+        }
+    }
+
+    fn set_scrolloff(&mut self, value: &str) -> bool {
+        let Ok(value) = value.parse::<u32>() else { return false };
+        self.view_options.scrolloff = u64::from(value);
+        true
+    }
+
+    fn set_columns(&mut self, value: &str) -> bool {
+        let Some(columns) = columns(value) else { return false };
+        self.view_options.colorcolumn = columns;
+        true
+    }
+
+    fn set_blanks(&mut self, value: &str) -> bool {
+        let mut blanks = self.view_options.listchars.clone();
+        if !value.split(',').all(|item| blank_item(&mut blanks, item)) {
+            return false;
+        }
+        self.view_options.listchars = blanks;
+        true
+    }
+}
+
+fn blank_item(blanks: &mut Listchars, item: &str) -> bool {
+    let Some((name, value)) = item.split_once(':') else { return false };
+    let blank = match name {
+        "space" => &mut blanks.space,
+        "trail" => &mut blanks.trail,
+        "tab" => &mut blanks.tab,
+        "eol" | "lf" => &mut blanks.lf,
+        "crlf" => &mut blanks.crlf,
+        _ => return false,
+    };
+    if value == "none" || value == "color" {
+        blank.mode = u8::from(value == "color") * 2;
+        return true;
+    }
+    if !valid_glyph(value, name == "tab") {
+        return false;
+    }
+    *blank = Blank { mode: 1, glyph: value.into(), style: blank.style };
+    true
+}
+
+// shortcut: scalar widths until grid and motions own grapheme cells.
+fn valid_glyph(glyph: &str, tab: bool) -> bool {
+    let valid = |c: char| !c.is_control() && width(c) > 0;
+    let cells: usize = glyph.chars().map(width).sum();
+    !glyph.is_empty()
+        && glyph.len() <= 16
+        && glyph.chars().all(valid)
+        && cells <= 2
+        && if tab {
+            glyph.chars().all(|c| width(c) == 1)
+        } else {
+            glyph.chars().count() == 1
+        }
+}
+
+fn columns(value: &str) -> Option<Vec<u64>> {
+    let mut columns = Vec::new();
+    for item in value.split(',').filter(|_| !value.is_empty()) {
+        let column = u64::from(item.parse::<u32>().ok()?);
+        if column == 0 || columns.contains(&column) || columns.len() == 64 {
+            return None;
+        }
+        columns.push(column);
+    }
+    Some(columns)
+}

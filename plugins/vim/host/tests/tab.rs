@@ -161,7 +161,8 @@ fn set_completes_the_options_and_their_no_forms() {
         said_after(&mut tui, ":set no<Tab>"),
         concat!(
             ":set noignorecase   [noignorecase]  nosmartcase  nohlsearch  novi",
-            "  nonumber  norelativenumber"
+            "  nonumber  norelativenumber  nowrap  nolinebreak",
+            "  nocursorline  nolist"
         )
     );
     typed(&mut tui, "<Esc>");

@@ -1,8 +1,8 @@
 # View options and source rows
 
-Status: Experimental contracts in [chrome.rs](src/chrome.rs). Number and
-relativenumber have a Vim provider and TUI gutter; other options and the
-row service remain declarations. [Chrome](chrome.md)
+Status: Experimental contracts in [chrome.rs](src/chrome.rs). Vim owns
+numbering and presentation option cells; the TUI draws them and provides
+the source-row service. [Chrome](chrome.md)
 owns context/region lifecycle; [picker](picker.md) owns keymap bindings.
 
 ## Cells and mutation
@@ -53,15 +53,24 @@ Sign/fold settings do not claim implemented signs/folds from declarations.
 
 ## Blank cells
 
-Listchars { space, tab, lf, crlf } holds Blank { mode, glyph, style }.
+Listchars { space, trail, tab, lf, crlf } holds Blank { mode, glyph, style }.
 Mode 0 uses ordinary whitespace rendering, 1 draws a dim glyph, 2 colors
 only the blank's cell. Style is an sdk sgr meaning. Default mode is 1,
-with glyphs `·`, `>-`, `$`, `^M` and WHITESPACE meaning; list=false keeps
-them disabled. set translates its string syntax into this structured data.
-Reject unknown modes, controls/newlines and zero-width glyphs. Space/LF/
-CRLF glyphs use at most two display cells; tab has at most two glyphs,
+with glyphs `·`, `·`, `>-`, `$`, `^M` and WHITESPACE meaning; list=false keeps
+them disabled. Trail defaults to mode 0 and wins over space on trailing
+spaces when enabled. set accepts comma-separated kind:glyph entries;
+space, trail, tab, eol (or lf), crlf name the kinds. A value of none selects
+mode 0, color selects mode 2; any accepted glyph selects mode 1.
+An invalid entry leaves the whole previous Listchars unchanged.
+Reject unknown modes and controls/newlines. Non-tab glyphs are one scalar
+of current api::width 1 or 2; tab has at most two glyphs,
 first and continuation, each one display cell. Tabs fill existing 8-cell
 stops. LF/CRLF use one or two virtual end cells; mode 2 colors one cell.
+Known shared-width gap: api::width currently counts combining marks and
+ZWJ as one, so this validation does not claim full zero-width rejection.
+The owner is grapheme clusters across api::width, the TUI cell/style grid
+and Vim motions; fixing the table alone would leave byte boundaries and
+cell attachment inconsistent. This task retains the agreed scalar fallback.
 Source bytes never change. Visual selection's newline cell keeps its
 existing nvim behavior. Theme changes affect paint, not glyph width.
 
@@ -78,13 +87,22 @@ the usable width is one cell. Kernel has no text/screen coordinates.
 The editing window's layout child offers `rows.advance(Move) -> Position`
 READ. This is the row-move operation; `advance` avoids Rust's move keyword.
 Move { over, head, at, delta, want } names draft/revision, source byte,
-signed row delta and wanted screen column. Position { cursor, top, want }
-returns source-byte positions and retained intent; u64::MAX want means
+signed row delta and optional wanted screen column. Move.want is a bounded
+sequence of at most one: empty infers the current row column from at;
+one value retains that screen column. Position { cursor, top, want }
+returns source-byte positions and concrete retained intent; u64::MAX means
 end-of-line intent. Width/options/geometry changes invalidate mapping.
 The service and drawer share one row builder. Over/head mismatch is Stale;
 no silent logical fallback when wrap is enabled. With wrap off and no
 mapping provider, retain today's path. The resolver applies the returned
 position and owns motion/operator/selection semantics.
+
+Client composition calls window.layout(provider) once at assembly. The Host
+refuses this method for every Plugin caller; ordinary paint/clear retain
+their existing WRITE rights. Dev owns the layout child and forwards its
+rows.advance to the bound READ provider. A second binding is Busy; a provider
+without the rows declaration is Invalid; unbound advance is Unsupported.
+The provider is installed by Tui::open and retained for the Client lifetime.
 
 View.top remains a byte offset and may name a wrapped-row boundary. Window
 and display records stay unchanged. A provider must revalidate current

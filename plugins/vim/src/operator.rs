@@ -285,8 +285,8 @@ impl Vim {
             Motion::High | Motion::Middle | Motion::Low => {
                 self.window_motion(motion, n)
             }
-            Motion::ScreenDown => self.repeat(n, |v| v.vertical(true)),
-            Motion::ScreenUp => self.repeat(n, |v| v.vertical(false)),
+            Motion::ScreenDown => self.row_move(true, n),
+            Motion::ScreenUp => self.row_move(false, n),
             Motion::Line(line) => self.jump(line),
             Motion::Find(kind, c) => self.repeat_find(n, kind, c, true),
             Motion::FindAgain { reversed } => self.find_again(n, reversed),

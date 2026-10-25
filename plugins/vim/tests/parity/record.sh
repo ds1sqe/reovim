@@ -4,6 +4,8 @@
 # its `in` and `keys`; `state` is the cursor as line:column:cell (the
 # column in chars, the cell on the screen, all from 1), the unnamed
 # register's type (v, V, ^V{width} or empty) and its bytes at exit.
+# An optional `screen` records screenpos row:column for wrapped/gutter cases;
+# source `state` remains unchanged. The native runner adds its bufferline.
 # These flags are the definition of "what nvim does". A case may hold
 # `in.NAME` beside `in`, another file the keys reach by that name
 # (`:e other`, say); each is copied to `NAME` beside `file`, and after
@@ -36,6 +38,11 @@ for case in "$@"; do
     leave="autocmd VimLeavePre * call writefile([line('.') . ':' \
         . charcol('.') . ':' . $cell, getregtype('\"')], '$state') \
         | call writefile(split(getreg('\"'), \"\\n\", 1), '$state', 'ab')"
+    # Wrapped rows need the screen position in addition to source columns.
+    if [[ -f "$case/screen" ]]; then
+        leave="$leave | let g:p = screenpos(win_getid(), line('.'), col('.')) \
+            | call writefile([g:p.row . ':' . g:p.col], '$work/screen')"
+    fi
     # Which match the cursor is on, and of how many: no cap and no
     # timeout, so what it says is the whole text's.
     if [[ -f "$case/count" ]]; then
@@ -62,6 +69,9 @@ for case in "$@"; do
         cp "$work/$name" "$case/out.$name"
     done
     cp "$state" "$case/state"
+    if [[ -f "$case/screen" ]]; then
+        cp "$work/screen" "$case/screen"
+    fi
     if [[ -f "$case/count" ]]; then
         cp "$work/count" "$case/count"
     fi

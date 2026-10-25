@@ -247,7 +247,7 @@ declare! {
     /// Styles are sgr meanings, never resolved look bits. Exact defaults,
     /// validation, scope and geometry are owned by `view-options.md`.
     /// Values.break_words is the user-facing linebreak option cell.
-    /// This declaration does not implement new options or change defaults.
+    /// Defaults preserve the existing editing journey.
     api view_options ver 1 {
         0 snapshot() -> Values: READ;
     }
@@ -257,7 +257,9 @@ declare! {
         list: bool, listchars: Listchars, signcolumn: utf8(8),
         foldlevel: u64, foldcolumn: u64
     }
-    record Listchars { space: Blank, tab: Blank, lf: Blank, crlf: Blank }
+    record Listchars {
+        space: Blank, trail: Blank, tab: Blank, lf: Blank, crlf: Blank
+    }
     record Blank { mode: u8, glyph: utf8(16), style: u64 }
 }
 
@@ -266,16 +268,17 @@ declare! {
     /// `advance` is screen-row motion; logical j/k remains the owner policy.
     /// Over/head must match the current draft/revision or return Stale.
     /// At/cursor/top are UTF-8 source byte boundaries; delta is signed rows.
-    /// Want is a screen column; u64::MAX retains end-of-line intent.
+    /// Want is empty to infer at, or one screen column; u64::MAX
+    /// retains end-of-line intent.
     /// Skip non-source virtual rows. The drawer and this service share one
     /// row builder; width/options/geometry changes invalidate its mapping.
     /// The motion owner applies the result and retains operator/selection
     /// semantics. No Kernel coordinate, window or display record changes.
-    /// This is a declaration; no row service is installed by it.
+    /// Client composition binds a provider through window.layout.
     api rows ver 1 {
         0 advance(request: Move) -> Position: READ;
     }
-    record Move { over: Rd, head: u64, at: u64, delta: i64, want: u64 }
+    record Move { over: Rd, head: u64, at: u64, delta: i64, want: [u64; 1] }
     record Position { cursor: u64, top: u64, want: u64 }
 }
 
@@ -296,4 +299,34 @@ declare! {
         name: utf8(64), meanings: [Entry; 256], captures: [Entry; 1024]
     }
     record Entry { name: utf8(128), style: u64 }
+}
+
+impl Default for view_options::Values {
+    fn default() -> Self {
+        let blank = |glyph: &str| view_options::Blank {
+            mode: 1,
+            glyph: glyph.into(),
+            style: reovim_sdk::sgr::WHITESPACE,
+        };
+        Self {
+            number: false,
+            relativenumber: false,
+            wrap: false,
+            break_words: false,
+            cursorline: false,
+            colorcolumn: alloc::vec::Vec::new(),
+            scrolloff: 0,
+            list: false,
+            listchars: view_options::Listchars {
+                space: blank("·"),
+                trail: view_options::Blank { mode: 0, ..blank("·") },
+                tab: blank(">-"),
+                lf: blank("$"),
+                crlf: blank("^M"),
+            },
+            signcolumn: "auto".into(),
+            foldlevel: 99,
+            foldcolumn: 0,
+        }
+    }
 }

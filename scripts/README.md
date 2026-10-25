@@ -27,6 +27,8 @@ build machine are hardcoded. Python's standard library and tmux are required.
 `syntax-perf.py --self-test` checks its fixture and percentile/ANSI helpers.
 `REOVIM_PERF_NUMBERS=1` enables number and relativenumber, verifies both
 option cells and captures the gutter before running the same workload.
+`REOVIM_PERF_WRAP=1` enables wrap, verifies the option cell and captures the
+wrapped view before measuring that unchanged 40 KiB workload.
 
 Set `REOVIM_PERF_FENCED=1` for the fixed 40 KiB Markdown Rust-fence
 workload: ten warm-up pairs, then 400 measured insert/backspace keys.

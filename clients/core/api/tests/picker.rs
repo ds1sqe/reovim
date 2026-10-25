@@ -120,6 +120,7 @@ fn option_values_keep_types_and_three_blank_presentations() {
         list: false,
         listchars: view_options::Listchars {
             space: blank(0, "·"),
+            trail: blank(0, "·"),
             tab: blank(1, ">-"),
             lf: blank(2, "$"),
             crlf: blank(1, "^M"),
@@ -144,8 +145,13 @@ fn option_values_keep_types_and_three_blank_presentations() {
 
 #[test]
 fn rows_keep_signed_motion_revision_and_source_byte_positions() {
-    let request =
-        rows::Move { over: Rd(41), head: 7, at: 0, delta: 1, want: u64::MAX };
+    let request = rows::Move {
+        over: Rd(41),
+        head: 7,
+        at: 0,
+        delta: 1,
+        want: vec![u64::MAX],
+    };
     round_trip(&request);
     round_trip(&rows::Move { delta: -1, ..request });
     round_trip(&rows::Position { cursor: 80, top: 0, want: 0 });

@@ -40,7 +40,7 @@ use core::cell::RefCell;
 
 mod chrome;
 
-use reovim_client_api::chrome::regions;
+use reovim_client_api::chrome::{regions, rows};
 use reovim_client_api::{NONE, keyboard, open, part, window};
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
@@ -165,6 +165,7 @@ enum Held {
     Regions,
     Attached(Rd, chrome::Part),
     Window,
+    Layout,
     Overlay,
     /// `input`, `windows`, `display` and `display/0`, which hold the
     /// rest.
@@ -299,6 +300,7 @@ pub struct Dev {
     buffers: Rc<Buffers>,
     jobs: Rc<crate::jobs::Jobs>,
     state: RefCell<State>,
+    layout: RefCell<Option<Handle>>,
 }
 
 /// `/self/dev` loaded at `host`, over the region `file` names: its rd.
@@ -382,6 +384,7 @@ impl Dev {
             focus: None,
         };
         Self {
+            layout: RefCell::new(None),
             env: Store::default(),
             host: Rc::downgrade(host),
             table,
@@ -770,6 +773,13 @@ impl Module for Dev {
             ),
             Held::Window,
         )?;
+        self.add(
+            ctx,
+            zero,
+            "layout",
+            (Flags::READ, &[rows::decl()]),
+            Held::Layout,
+        )?;
         self.add(ctx, zero, "overlay", read, Held::Overlay)?;
         self.add(ctx, zero, "ask", read, Held::Ask)?;
         self.add(ctx, zero, "size", rw, Held::Size)?;
@@ -848,6 +858,7 @@ impl Driver for Dev {
             Held::Open => open::dispatch(self, ctx, rd, method, input),
             Held::Env => env::dispatch(&self.env, ctx, rd, method, input),
             Held::Window => window::dispatch(self, ctx, rd, method, input),
+            Held::Layout => rows::dispatch(self, ctx, rd, method, input),
             Held::Regions => regions::dispatch(self, ctx, rd, method, input),
             Held::Attached(root, chrome::Part::View) => {
                 self.bar_deadline(ctx, root, api, method, input)
@@ -865,7 +876,36 @@ impl Driver for Dev {
     }
 }
 
+impl rows::Api for Dev {
+    fn advance(
+        &self,
+        mut ctx: &dyn Calls,
+        _: Rd,
+        request: rows::Move,
+    ) -> Result<rows::Position, Error> {
+        let h = self.layout.borrow().ok_or(Error::Unsupported)?;
+        rows::Call(&mut ctx, h).advance(request)
+    }
+}
+
 impl window::Api for Dev {
+    fn layout(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        provider: Rd,
+    ) -> Result<(), Error> {
+        if self.layout.borrow().is_some() {
+            return Err(Error::Busy);
+        }
+        if !ops::info(ctx, provider)?.apis.contains(&rows::decl().hash()) {
+            return Err(Error::Invalid);
+        }
+        let h = ctx.open(provider, Rights::READ)?;
+        *self.layout.borrow_mut() = Some(h);
+        Ok(())
+    }
+
     fn paint(
         &self,
         ctx: &dyn Calls,

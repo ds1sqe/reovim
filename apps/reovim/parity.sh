@@ -155,6 +155,10 @@ run_case() {
     IFS=: read -r line _ vcol <"$case/state"
     # The bufferline owns terminal row zero; source coordinates stay nvim's.
     expect="$line $((vcol - 1))"
+    if [[ -f "$case/screen" ]]; then
+        IFS=: read -r line vcol <"$case/screen"
+        expect="$line $((vcol - 1))"
+    fi
     at="$(cursor "$expect")"
     # The count the row shows, read before the quit takes it: nvim's
     # own `searchcount()`, recorded beside the case.

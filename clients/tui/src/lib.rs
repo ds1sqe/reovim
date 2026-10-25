@@ -17,6 +17,9 @@
 extern crate alloc;
 
 mod chrome;
+mod layout;
+mod presentation;
+mod rows;
 mod view_options;
 
 use alloc::format;
@@ -163,6 +166,7 @@ pub struct Tui {
     main_rows: u16,
     chrome: chrome::Chrome,
     options: view_options::Options,
+    layout: Rc<layout::Layout>,
     /// The size `display/0/info` was last told, `None` until it has
     /// been: the display's own facts, told on the first frame and
     /// whenever the terminal's size moves, not on `self.size`, which
@@ -225,6 +229,7 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn open(host: Rc<Host>, dev: Rd) -> Result<Self, Error> {
+        let layout = layout::Layout::install(&host, dev)?;
         let cells = Cells::of(&host.own(), dev)?;
         let chrome = chrome::Chrome::open(&host.own(), dev)?;
         let options = view_options::Options::open(&host.own(), dev)?;
@@ -250,6 +255,7 @@ impl Tui {
             main_rows: FIRST.1 - 1,
             chrome,
             options,
+            layout,
             told: None,
             moved: false,
             syntax_pending: Cell::new(false),
@@ -610,69 +616,6 @@ impl Tui {
         self.laid.as_ref().map_or("", |laid| laid.text.as_str())
     }
 
-    /// The View in cells: the lines from its top, the spans and the
-    /// cursor on them, and the status row.
-    fn laid_out(&self, cols: u16, rows: u16) -> Frame {
-        self.syntax_pending.set(false);
-        let columns = usize::from(cols.max(1));
-        let count = self.laid.as_ref().map_or(1, |laid| laid.line_count);
-        let gutter = self.options.width(count, columns);
-        let width = columns - gutter;
-        let height = usize::from(rows.saturating_sub(1).max(1));
-        let text = self.text();
-        let Some(view) = self.shown.as_ref() else {
-            return Frame {
-                status: self.status_row(cols, 0, ""),
-                ..Frame::default()
-            };
-        };
-        let cursor = boundary(text, at_of(view.cursor));
-        let mut frame = Frame {
-            status: self.status_row(cols, cursor, &view.status),
-            shape: view.shape,
-            ..Frame::default()
-        };
-        let at = start_of(text, boundary(text, at_of(view.top)));
-        let mut bytes = source_rows(text, at, height);
-        let mut virtuals = self.lines(&bytes);
-        let first = visible_top(&bytes, &virtuals, cursor, height);
-        if first > 0 {
-            bytes = source_rows(text, bytes[first].0, height);
-            virtuals = self.lines(&bytes);
-        }
-        let mut served = self.timed(Timed::Tokens, || self.tokens(&bytes));
-        served.extend(self.looks(&bytes).into_iter().map(|span| {
-            display::Run {
-                from: span.from,
-                to: span.to,
-                style: sgr::look(span.style),
-            }
-        }));
-        let mut next = 0;
-        let current =
-            if gutter > 0 { view_options::line_at(text, cursor) } else { 0 };
-        let first = bytes.first().map_or(0, |&(at, _)| at);
-        let line =
-            if gutter > 0 { view_options::line_at(text, first) } else { 0 };
-        while next < bytes.len() && frame.lines.len() < height {
-            let on = bytes[next];
-            next += 1;
-            let row = cell(frame.lines.len());
-            frame.lines.push(shown(&text[on.0..on.1], width));
-            self.on_row(&mut frame, view, row, on, (cursor, width), &served);
-            view_options::numbered(
-                &mut frame,
-                usize::from(row),
-                (line + next - 1, current, gutter),
-                &self.options,
-            );
-            let before = frame.lines.len();
-            virtual_rows(&mut frame, anchored(&virtuals, on), width, height);
-            view_options::empty_gutters(&mut frame, before, gutter);
-        }
-        frame
-    }
-
     /// Ask the Client cache only after the visible text has been refreshed.
     /// Captures live for this frame; generation checks belong to the cache.
     fn tokens(&self, bytes: &[(usize, usize)]) -> Vec<display::Run> {
@@ -802,46 +745,6 @@ impl Tui {
         let _ = ops::put(&ctx, log, said.into_bytes());
     }
 
-    /// What falls on the row `row`, the line of bytes `at..end`: the
-    /// resolved looks `served` and then the View's own spans, meaning resolved
-    /// to a look and cells to the bytes of `frame.lines[row]` (already
-    /// pushed), and the cursor when it is there.
-    ///
-    /// The row the cursor is on draws every hidden cell of itself; the
-    /// rest close up over theirs, so the row as it is drawn is what
-    /// `frame.lines[row]` then holds.
-    fn on_row(
-        &self,
-        frame: &mut Frame,
-        view: &window::View,
-        row: u16,
-        (at, end): (usize, usize),
-        (cursor, width): (usize, usize),
-        served: &[display::Run],
-    ) {
-        let line = &self.text()[at..end];
-        let cells = |(from, to, style): (u64, u64, u64)| {
-            span_on(line, (at, end), (from, to))
-                .map(|(from, to)| (style, cell(from), cell(to)))
-        };
-        let looks = served.iter().map(|it| (it.from, it.to, it.style));
-        let own =
-            view.spans.iter().map(|it| (it.from, it.to, sgr::look(it.style)));
-        let spans: Vec<(u64, u16, u16)> =
-            looks.chain(own).filter_map(cells).collect();
-        let held = (at..=end).contains(&cursor);
-        let row = usize::from(row);
-        let (drawn, resolved) = rowed(&frame.lines[row], &spans, !held);
-        frame.lines[row] = drawn;
-        frame.runs.push(resolved);
-        if held {
-            // The row the cursor is on hides nothing, so its cells are
-            // the line's own and the column is counted over them.
-            let on = cell_at(line, cursor - at, view.shape);
-            frame.cursor = (cell(row), cell(on.min(width - 1)));
-        }
-    }
-
     fn status_row(&self, cols: u16, cursor: usize, word: &str) -> String {
         if self.chrome.attached() {
             return self.chrome.line("statusline", cols);
@@ -866,21 +769,6 @@ impl Tui {
     }
 }
 
-fn source_rows(
-    text: &str,
-    mut at: usize,
-    height: usize,
-) -> Vec<(usize, usize)> {
-    let last = text.len() - usize::from(text.ends_with('\n'));
-    let mut bytes = Vec::new();
-    while bytes.len() < height && at <= last {
-        let end = end_of(text, at);
-        bytes.push((at, end));
-        at = end + 1;
-    }
-    bytes
-}
-
 fn virtual_rows(
     frame: &mut Frame,
     lines: &[looks::Virtual],
@@ -892,31 +780,27 @@ fn virtual_rows(
     }
 }
 
-fn anchored(
-    lines: &[looks::Virtual],
-    (at, end): (usize, usize),
-) -> &[looks::Virtual] {
-    let first = lines.partition_point(|line| at_of(line.at) < at);
-    let last = lines.partition_point(|line| at_of(line.at) <= end);
+fn anchored<'a>(
+    lines: &'a [looks::Virtual],
+    row: &rows::Row,
+) -> &'a [looks::Virtual] {
+    let first = lines.partition_point(|line| at_of(line.at) < row.at);
+    let last = lines.partition_point(|line| {
+        at_of(line.at) < row.end || row.last && at_of(line.at) == row.end
+    });
     &lines[first..last]
 }
 
 /// Drop source rows until output above the cursor fits beside it.
 fn visible_top(
-    bytes: &[(usize, usize)],
+    rows: &[rows::Row],
     lines: &[looks::Virtual],
     cursor: usize,
     height: usize,
 ) -> usize {
-    let Some(on) =
-        bytes.iter().position(|&(at, end)| (at..=end).contains(&cursor))
-    else {
-        return 0;
-    };
-    let costs: Vec<usize> = bytes[..on]
-        .iter()
-        .map(|&span| 1 + anchored(lines, span).len())
-        .collect();
+    let on = rows::containing(rows, cursor);
+    let costs: Vec<usize> =
+        rows[..on].iter().map(|row| 1 + anchored(lines, row).len()).collect();
     let mut row: usize = costs.iter().sum();
     let mut first = 0;
     while row >= height {
@@ -1038,122 +922,6 @@ fn boundary(text: &str, at: usize) -> usize {
         at -= 1;
     }
     at
-}
-
-/// Where the line holding byte `at` starts.
-fn start_of(text: &str, at: usize) -> usize {
-    text[..at].rfind('\n').map_or(0, |i| i + 1)
-}
-
-/// The newline ending the line that starts at `at`, or the text's end.
-fn end_of(text: &str, at: usize) -> usize {
-    text[at..].find('\n').map_or(text.len(), |i| at + i)
-}
-
-/// The cells `line` takes up to byte `n`, a tab reaching its stop and
-/// a wide char two cells.
-fn cells_upto(line: &str, n: usize) -> usize {
-    let mut cells = 0;
-    for (at, c) in line.char_indices() {
-        if at >= n {
-            break;
-        }
-        cells = next_cell(cells, c);
-    }
-    cells
-}
-
-/// The cell the cursor is drawn at when it is on byte `at`: where that
-/// char starts, but a block on a tab takes the tab's last cell, as
-/// nvim draws it. A bar stands before the char, so it keeps the first.
-fn cell_at(line: &str, at: usize, shape: u64) -> usize {
-    let cells = cells_upto(line, at);
-    match line[at.min(line.len())..].chars().next() {
-        Some('\t') if shape != BAR => next_cell(cells, '\t') - 1,
-        _ => cells,
-    }
-}
-
-/// `span` on the line of bytes `at..end`, in cells, `to` exclusive;
-/// `None` when it does not reach the line or holds no cell of it. A
-/// span that takes the line's newline takes the cell past its end,
-/// which is how a whole selected line shows.
-fn span_on(
-    line: &str,
-    (at, end): (usize, usize),
-    (from, to): (u64, u64),
-) -> Option<(usize, usize)> {
-    let (from, to) = (at_of(from), at_of(to));
-    if from > end || to <= at {
-        return None;
-    }
-    let cells = |byte: usize| cells_upto(line, byte.saturating_sub(at));
-    let past = usize::from(to > end);
-    let (from, to) = (cells(from), cells(to) + past);
-    (from < to).then_some((from, to))
-}
-
-/// `spans` (resolved look, cell-from, cell-to) on one row, projected
-/// to the bytes of `shown` — that row already truncated to its own
-/// width, as the terminal draws it: the row as it is drawn, and its
-/// runs in the bytes of that.
-///
-/// Paint order is syntax tokens, Plugin looks by rising priority, then
-/// the View's own spans: painted here into one
-/// look a cell, a later one over whatever an earlier one left, so a
-/// span is whole wherever it stands and nothing needs a clip to say
-/// so. A span the theme holds no look for paints nothing — it does not
-/// erase what is already there. Set fields override lower fields; unset
-/// fields show through. One cell past `shown`'s own is the
-/// newline a run may take, which is how a whole selected line shows;
-/// equal neighbours, that one included, then coalesce into runs.
-///
-/// `hide` leaves every cell whose look is hidden out of the row, which
-/// closes up over it: it is on for every row but the one the cursor is
-/// on.
-fn rowed(
-    shown: &str,
-    spans: &[(u64, u16, u16)],
-    hide: bool,
-) -> (String, Vec<display::Run>) {
-    let cells: usize = shown.chars().map(width).sum();
-    let mut looks = vec![0u64; cells + 1];
-    for &(style, from, to) in spans {
-        let look = style;
-        if look == 0 {
-            continue;
-        }
-        let from = usize::from(from).min(looks.len());
-        let to = usize::from(to).min(looks.len());
-        for lower in &mut looks[from..to] {
-            *lower = look::over(*lower, look);
-        }
-    }
-    let (text, kept) = closed(shown, &looks, hide);
-    let runs = coalesced(&text, &kept);
-    (text, runs)
-}
-
-/// `shown` with every hidden cell left out where `hide` says so, and
-/// the look of each cell that is left, the newline's own last.
-///
-/// The hidden bit is off every look here: it says what the drawer does
-/// and never what a cell that is drawn looks like.
-fn closed(shown: &str, looks: &[u64], hide: bool) -> (String, Vec<u64>) {
-    let mut text = String::new();
-    let mut kept: Vec<u64> = Vec::with_capacity(looks.len());
-    let mut at = 0;
-    for c in shown.chars() {
-        let (held, wide) = (looks[at], width(c));
-        at += wide;
-        if hide && held & look::HIDDEN != 0 {
-            continue;
-        }
-        text.push(c);
-        kept.extend(core::iter::repeat_n(held & !look::HIDDEN, wide));
-    }
-    kept.push(looks[at] & !look::HIDDEN);
-    (text, kept)
 }
 
 /// The runs of a row whose cells look like `kept`, the last of those

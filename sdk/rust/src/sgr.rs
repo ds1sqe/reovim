@@ -90,7 +90,7 @@ const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];
 /// each of the seven a Driver writes is the string this crate always
 /// drew it in, so the bytes of `ls`, `dmesg` and `watch` do not move
 /// with it.
-fn theme() -> [(u64, u64); 22] {
+fn theme() -> [(u64, u64); 27] {
     [
         (SELECTION, look::INVERSE),
         (MATCH, look::UNDERLINE),
@@ -110,6 +110,11 @@ fn theme() -> [(u64, u64); 22] {
         (LINK, look::UNDERLINE | look::fg(palette(4))),
         (FENCE, look::bg(palette(236))),
         (MARKER, look::HIDDEN),
+        (WHITESPACE, look::DIM | look::fg(palette(8))),
+        (NUMBER, look::fg(palette(8))),
+        (NUMBER_CURRENT, look::BOLD | look::fg(palette(3))),
+        (CURSORLINE, look::bg(palette(236))),
+        (COLORCOLUMN, look::bg(palette(238))),
         (DIAGNOSTIC_ERROR, look::UNDERLINE | look::fg(palette(1))),
         (DIAGNOSTIC_WARNING, look::UNDERLINE | look::fg(palette(3))),
         (DIAGNOSTIC_INFORMATION, look::UNDERLINE | look::fg(palette(4))),

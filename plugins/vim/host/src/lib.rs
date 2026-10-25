@@ -90,6 +90,7 @@ mod notebook;
 mod picking;
 mod prompts;
 mod repl;
+mod rows;
 mod view_options;
 
 use alloc::collections::{BTreeMap, VecDeque};
@@ -889,6 +890,9 @@ impl Editor {
             return Some(encode(&view));
         }
         let vim = self.vim.borrow();
+        if cells.options.get(&rd) == Some(&"listchars") {
+            return Some(encode(&vim.view_options().listchars));
+        }
         let read = if rd == cells.mode {
             format!("{}\n", Mode::of(vim.state().mode).name())
         } else if rd == cells.pending {
@@ -1150,6 +1154,10 @@ impl Editor {
             self.tail();
             return Ok(true);
         }
+        let row = self.vim.borrow().row_wants();
+        if let Some(want) = row {
+            return self.row_waited(ctx, &want);
+        }
         let tree = self.vim.borrow().tree_wants();
         if tree.is_some() && self.stay()?.tree_busy.get() {
             return Ok(false);
@@ -1370,8 +1378,9 @@ impl Editor {
 
     /// The rows the region has now, as `windows/0/size` says.
     fn sized(&self, ctx: &dyn Calls) -> Result<usize, Error> {
-        let rows = count(self.stay()?.surface.region()?.size(ctx)?.rows);
-        self.vim.borrow_mut().resized(rows);
+        let size = self.stay()?.surface.region()?.size(ctx)?;
+        let rows = count(size.rows);
+        self.vim.borrow_mut().resized(rows, count(size.cols));
         Ok(rows)
     }
 
@@ -1424,6 +1433,7 @@ impl Editor {
             Effect::Clipboard(continuation) => self.pasting(ctx, continuation),
             Effect::Search(want) => self.searching(ctx, want),
             Effect::Tree(want) => self.tree_read(ctx, &want),
+            Effect::Rows(want) => self.row_read(ctx, &want),
             Effect::Quit(how) => self.quit(ctx, how),
             Effect::Switch(to) => self.switched(ctx, to),
             Effect::Close(name, bang) => self.closed(ctx, &name, bang),
@@ -2763,24 +2773,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let marks = read(home, "marks", one)?;
     let jumps = read(home, "jumps", one)?;
     let recording = read(home, "recording", one)?;
-    let over = node(
-        home,
-        "options",
-        held,
-        &[reovim_client_api::chrome::view_options::decl()],
-    )?;
-    let mut options = BTreeMap::new();
-    for name in [
-        "ignorecase",
-        "smartcase",
-        "hlsearch",
-        "vi",
-        "leader",
-        "number",
-        "relativenumber",
-    ] {
-        options.insert(read(over, name, one)?, name);
-    }
+    let (over, options) = view_options::registered(ctx, home)?;
     let keymap = node(
         home,
         "keymap",

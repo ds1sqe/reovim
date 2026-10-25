@@ -1,0 +1,1 @@
+:set wrap list listchars=eol:$<CR>gj:q!<CR>

@@ -170,7 +170,13 @@ impl Vim {
 
     /// A motion moves the cursor end of the selection; `$` takes the
     /// line's end itself, newline included.
-    fn visual_motion(&mut self, motion: Motion, n: usize) -> Effect {
+    pub(crate) fn visual_motion(&mut self, motion: Motion, n: usize) -> Effect {
+        if let Some(effect) = self.row_wanting(motion, n) {
+            return effect;
+        }
+        if !matches!(motion, Motion::ScreenDown | Motion::ScreenUp) {
+            self.row_want = None;
+        }
         // The same door `motion` opens with: a search that cannot be
         // answered leaves before the selection moves at all.
         if let Some(effect) = self.wanting(motion, n) {

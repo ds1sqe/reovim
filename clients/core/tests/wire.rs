@@ -413,3 +413,18 @@ fn a_client_captures_another_clients_screen_and_types_into_it() {
     assert_eq!(taken, typed);
     ops::close(&mine, h).unwrap();
 }
+
+#[test]
+fn remote_clients_cannot_bind_a_windows_layout() {
+    use reovim_client_api::{NONE, window};
+    let rig = Rig::new("wire-layout-binding");
+    let _a = editor(&rig, "");
+    let b = rig.host();
+    let own = b.own();
+    let mut ctx: &dyn Calls = &own;
+    let rd = cell::resolve(ctx, ROOT, "/session/1/client/1/self/dev/windows/0")
+        .unwrap();
+    let h = ctx.open(rd, Rights::WRITE).unwrap();
+    assert_eq!(window::Call(&mut ctx, h).layout(NONE), Err(Error::Denied));
+    ops::close(ctx, h).unwrap();
+}

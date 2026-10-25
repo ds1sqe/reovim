@@ -8,7 +8,7 @@
 ##! Styles are sgr meanings, never resolved look bits. Exact defaults,
 ##! validation, scope and geometry are owned by `view-options.md`.
 ##! Values.break_words is the user-facing linebreak option cell.
-##! This declaration does not implement new options or change defaults.
+##! Defaults preserve the existing editing journey.
 ##! view_options api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.view_options>
@@ -43,6 +43,8 @@ pub type Values {
 pub type Listchars {
     ## The space field.
     pub space: Blank,
+    ## The trail field.
+    pub trail: Blank,
     ## The tab field.
     pub tab: Blank,
     ## The lf field.

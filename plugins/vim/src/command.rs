@@ -458,7 +458,11 @@ impl Vim {
     /// The arguments are the rest of the line, whitespace and all, so
     /// they are split here and not by the shell.
     pub fn set(&mut self, args: &str) -> Effect {
+        let before = self.view_options.clone();
         args.split_whitespace().all(|arg| self.set_one(arg));
+        if self.view_options != before {
+            self.reflowed();
+        }
         Effect::Moved
     }
 
@@ -508,6 +512,9 @@ impl Vim {
             self.refused(arg);
             return false;
         }
+        if let Some(accepted) = self.view_value(name, value) {
+            return self.view_accepted(arg, accepted);
+        }
         let bare = name.strip_prefix("no").unwrap_or(name);
         if matches!(bare, "is" | "incsearch") || self.option(bare).is_some() {
             self.refused(arg);
@@ -525,14 +532,17 @@ impl Vim {
     /// the `:set` spelling, which takes the short forms too.
     #[must_use]
     pub fn shown(&self, name: &str) -> Option<String> {
+        if let Some(value) = self.view_shown(name) {
+            return Some(value);
+        }
         let options = &self.search.options;
         let on = match name {
             "ignorecase" => options.ignorecase,
             "smartcase" => options.smartcase,
             "hlsearch" => options.hlsearch,
             "vi" => options.vi,
-            "number" => self.number,
-            "relativenumber" => self.relativenumber,
+            "number" => self.view_options.number,
+            "relativenumber" => self.view_options.relativenumber,
             "leader" => {
                 return Some(alloc::format!("{}\n", self.keymap.leader));
             }
@@ -548,8 +558,12 @@ impl Vim {
             "ic" | "ignorecase" => &mut options.ignorecase,
             "scs" | "smartcase" => &mut options.smartcase,
             "hls" | "hlsearch" => &mut options.hlsearch,
-            "nu" | "number" => &mut self.number,
-            "rnu" | "relativenumber" => &mut self.relativenumber,
+            "nu" | "number" => &mut self.view_options.number,
+            "rnu" | "relativenumber" => &mut self.view_options.relativenumber,
+            "wrap" => &mut self.view_options.wrap,
+            "lbr" | "linebreak" => &mut self.view_options.break_words,
+            "cul" | "cursorline" => &mut self.view_options.cursorline,
+            "list" => &mut self.view_options.list,
             // No short form, and no `compatible`: that is Vim's own
             // option with Vim's own meaning, which this is not.
             "vi" => &mut options.vi,
@@ -720,14 +734,26 @@ pub fn ex_parts(line: &str) -> (&str, &str, bool, &str) {
 /// by its short form. The short forms are not offered, a completion
 /// that left `hls` on the line having written nothing out, and neither
 /// is `incsearch`, which is taken and does nothing.
-const OPTIONS: &[&str] =
-    &["ignorecase", "smartcase", "hlsearch", "vi", "number", "relativenumber"];
+const OPTIONS: &[&str] = &[
+    "ignorecase",
+    "smartcase",
+    "hlsearch",
+    "vi",
+    "number",
+    "relativenumber",
+    "wrap",
+    "linebreak",
+    "cursorline",
+    "list",
+];
 
 /// The option names that begin as `word` does, the plain ones before
 /// the `no` forms that turn each off.
 pub fn options(word: &str) -> Vec<String> {
     let off = OPTIONS.iter().map(|name| alloc::format!("no{name}"));
-    let all = OPTIONS.iter().map(ToString::to_string).chain(off);
+    let values = ["colorcolumn", "scrolloff", "listchars"];
+    let all =
+        OPTIONS.iter().chain(values.iter()).map(ToString::to_string).chain(off);
     all.filter(|name| name.starts_with(word)).collect()
 }
 

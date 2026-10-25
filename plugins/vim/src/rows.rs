@@ -1,0 +1,144 @@
+//! Screen motion pauses before consuming its operator or selection.
+
+use crate::{Effect, Motion, Vim};
+use reovim_client_api::chrome::rows::Position;
+
+/// A screen-row request answered by the Client-owned layout service.
+///
+/// The host supplies the actual draft/revision and calls [`Vim::row_found`].
+///
+/// ```
+/// use reovim_plugin_vim::RowWant;
+/// let request = RowWant { epoch: 1, at: 0, delta: 1, want: None };
+/// assert_eq!(request.delta, 1);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowWant {
+    /// The engine continuation; only its matching reply may resume.
+    pub epoch: u64,
+    /// Current source byte, on a UTF-8 boundary.
+    pub at: usize,
+    /// Signed source-bearing display rows to advance.
+    pub delta: i64,
+    /// None infers the current screen column; MAX retains end intent.
+    pub want: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct Waiting {
+    pub request: RowWant,
+    motion: Motion,
+    n: usize,
+    fed: (bool, bool),
+}
+
+impl Vim {
+    pub(crate) const fn reflowed(&mut self) {
+        self.row_want = None;
+        let want = if self.want == usize::MAX { Some(u64::MAX) } else { None };
+        if let Some(waiting) = &mut self.row_wait {
+            waiting.request.want = want;
+        }
+    }
+
+    pub(crate) fn row_wanting(
+        &mut self,
+        motion: Motion,
+        n: usize,
+    ) -> Option<Effect> {
+        if !self.view_options.wrap
+            || self.row_answer.is_some()
+            || !matches!(motion, Motion::ScreenDown | Motion::ScreenUp)
+        {
+            return None;
+        }
+        let count = self
+            .pending
+            .operator
+            .map_or(1, |(_, n)| n.max(1))
+            .saturating_mul(n);
+        let count = i64::try_from(count).unwrap_or(i64::MAX);
+        let request = RowWant {
+            epoch: self.continuing(),
+            at: self.cursor,
+            delta: if motion == Motion::ScreenUp { -count } else { count },
+            want: self
+                .row_want
+                .or_else(|| (self.want == usize::MAX).then_some(u64::MAX)),
+        };
+        self.row_wait = Some(Waiting {
+            request: request.clone(),
+            motion,
+            n,
+            fed: (self.macros.fed, self.repeat.replaying),
+        });
+        Some(Effect::Rows(request))
+    }
+
+    /// The request retained unchanged while the provider reports Stale.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::Vim;
+    /// assert_eq!(Vim::default().row_wants(), None);
+    /// ```
+    #[must_use]
+    pub fn row_wants(&self) -> Option<RowWant> {
+        self.row_wait.as_ref().map(|waiting| waiting.request.clone())
+    }
+
+    /// Apply a reply only to its current request and UTF-8 source position.
+    /// The pending operator and Visual selection keep their normal policy.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Effect, Vim};
+    /// use reovim_client_api::chrome::rows::Position;
+    /// let mut vim = Vim::default();
+    /// let reply = Position { cursor: 0, top: 0, want: 0 };
+    /// assert_eq!(vim.row_found(1, reply), Effect::Nothing);
+    /// ```
+    pub fn row_found(&mut self, epoch: u64, position: Position) -> Effect {
+        let Some(waiting) = self.row_wait.take() else {
+            return Effect::Nothing;
+        };
+        if epoch != waiting.request.epoch {
+            self.row_wait = Some(waiting);
+            return Effect::Nothing;
+        }
+        let at = usize::try_from(position.cursor).unwrap_or(usize::MAX);
+        if self.cursor != waiting.request.at
+            || !self.text.is_char_boundary(at)
+            || !self.text.is_char_boundary(crate::counted(position.top))
+        {
+            self.interrupted();
+            return Effect::Nothing;
+        }
+        self.row_answer = Some(position);
+        let fed = core::mem::replace(&mut self.macros.fed, waiting.fed.0);
+        let replay =
+            core::mem::replace(&mut self.repeat.replaying, waiting.fed.1);
+        let before = self.position();
+        let effect = if matches!(self.mode, crate::Mode::Visual(_)) {
+            self.visual_motion(waiting.motion, waiting.n)
+        } else {
+            self.motion(waiting.motion, waiting.n)
+        };
+        self.row_answer = None;
+        let effect = self.around(before, false, effect);
+        self.macros.fed = fed;
+        self.repeat.replaying = replay;
+        effect
+    }
+
+    pub(crate) fn row_move(&mut self, down: bool, n: usize) -> Effect {
+        let Some(position) = self.row_answer.take() else {
+            return self.repeat(n, |vim| vim.vertical(down));
+        };
+        self.row_top = Some(crate::counted(position.top));
+        self.row_want = Some(position.want);
+        let effect = self.go_clamped(crate::counted(position.cursor));
+        self.want =
+            if position.want == u64::MAX { usize::MAX } else { self.wanted() };
+        self.keep_want = true;
+        effect
+    }
+}

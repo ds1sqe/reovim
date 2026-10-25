@@ -12,20 +12,18 @@ pub struct Options {
     h: Handle,
     source: Option<(Rd, Handle, Handle)>,
     started: bool,
-    pub number: bool,
-    pub relative: bool,
+    pub values: view_options::Values,
 }
 
 impl Options {
     pub fn width(&self, lines: usize, cols: usize) -> usize {
-        if !self.number && !self.relative {
-            return 0;
-        }
-        (lines.to_string().len() + 1).max(4).min(cols.saturating_sub(1))
+        gutter_width(&self.values, lines, cols)
     }
 
     pub fn label(&self, line: usize, current: usize, width: usize) -> String {
-        let number = if line == current && self.number || !self.relative {
+        let number = if line == current && self.values.number
+            || !self.values.relativenumber
+        {
             line
         } else {
             line.abs_diff(current)
@@ -43,8 +41,7 @@ impl Options {
             h: ctx.open(context, Rights::READ)?,
             source: None,
             started: false,
-            number: false,
-            relative: false,
+            values: view_options::Values::default(),
         })
     }
 
@@ -68,8 +65,7 @@ impl Options {
             return Ok(false);
         }
         let values = view_options::Call(&mut ctx, h).snapshot()?;
-        self.number = values.number;
-        self.relative = values.relativenumber;
+        self.values = values;
         Ok(true)
     }
 
@@ -80,8 +76,7 @@ impl Options {
         if let Some((_, h, watching)) = self.source.take() {
             ops::shut(ctx, &[h, watching]);
         }
-        self.number = false;
-        self.relative = false;
+        self.values = view_options::Values::default();
         if rd == NONE {
             return Ok(());
         }
@@ -141,7 +136,7 @@ fn gutter(frame: &mut super::Frame, row: usize, label: &str, held: bool) {
             style: reovim_sdk::sgr::look(meaning),
         },
     );
-    if held {
+    if held && usize::from(frame.cursor.0) == row {
         frame.cursor.1 += super::cell(label.len());
     }
 }
@@ -152,4 +147,15 @@ pub fn line_count(text: &str) -> usize {
 
 pub fn line_at(text: &str, at: usize) -> usize {
     1 + text[..at].bytes().filter(|&b| b == b'\n').count()
+}
+
+pub fn gutter_width(
+    values: &view_options::Values,
+    lines: usize,
+    cols: usize,
+) -> usize {
+    if !values.number && !values.relativenumber {
+        return 0;
+    }
+    (lines.to_string().len() + 1).max(4).min(cols.saturating_sub(1))
 }

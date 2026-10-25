@@ -17,7 +17,10 @@
 ##! use client.window
 ##! window.paint (window.at "/self/dev/windows/0") "hello"
 ##! ```
-##! window api, version 1.
+##! `layout` binds one READ rows provider during Client assembly.
+##! Only composition may invoke it; Plugins are Denied. A second
+##! binding is Busy; NONE and undeclared providers are Invalid.
+##! window api, version 2.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.window>
 ## The Size type.
@@ -55,3 +58,5 @@ pub type Span {
 pub paint: (h: Rd<client.window>) -> (text: String) -> ()
 ## Needs WRITE.
 pub clear: (h: Rd<client.window>) -> ()
+## Needs WRITE.
+pub layout: (h: Rd<client.window>) -> (provider: Rd<()>) -> ()

@@ -464,6 +464,7 @@ pub struct Host {
     /// being read and not drained, so a local Plugin's cursor means
     /// what it always meant.
     said: Cell<u64>,
+    window_api: Hash,
 }
 
 impl Host {
@@ -517,6 +518,7 @@ impl Host {
             presentation: RefCell::default(),
             mirror: Cell::new(None),
             said: Cell::new(0),
+            window_api: reovim_client_api::window::hash(),
         }
     }
 
@@ -572,13 +574,22 @@ impl Host {
         for (token, op) in &jobs {
             // `ModuleId(0)` is the Client's own, which no `unload`
             // reaches, so a remote's handle outlives every Plugin.
-            let outcome = self.run(ModuleId(0), op.clone());
+            let outcome = self.served_op(op);
             self.noted(op, &outcome);
             let done = Op::Done { token: *token, outcome };
             let _ = self.wire.borrow_mut().request(done);
         }
         self.announce();
         jobs.len()
+    }
+
+    fn served_op(&self, op: &Op) -> Answer {
+        if matches!(op, Op::Call { api, method: 2, .. }
+            if *api == self.window_api)
+        {
+            return Err(Error::Denied);
+        }
+        self.run(ModuleId(0), op.clone())
     }
 
     /// What a served op does to the rds this Client announces for: an
@@ -671,11 +682,16 @@ impl Host {
         Ok(id)
     }
 
-    /// The Module loaded under `name` is the Client's own: `unload`
-    /// refuses it, whoever asks, until [`Self::shed`] takes it out.
-    /// `/self/dev` is one, and so is the Plugin holding the region,
-    /// which `/self/dev` gives away and nobody else does.
-    pub(crate) fn keeps(&self, name: &str) {
+    /// Retain a Client-owned Module against explicit unload.
+    /// Composition pins its devices and layout providers; Plugins receive
+    /// Calls and cannot pin themselves. The Client may still retire an
+    /// active region internally when giving it away.
+    ///
+    /// ```no_run
+    /// use reovim_client::Host;
+    /// fn retain_layout(host: &Host) { host.keeps("tui-rows"); }
+    /// ```
+    pub fn keeps(&self, name: &str) {
         let mut s = self.state.borrow_mut();
         if !s.kept.iter().any(|kept| kept == name) {
             s.kept.push(name.to_string());
@@ -922,7 +938,7 @@ impl Host {
             Op::Read { h, at, len } => read(self, h, at, len),
             Op::Write { h, at, bytes } => write(self, h, at, bytes),
             Op::Call { h, api, method, input } => {
-                call(self, h, api, method, input)
+                call(self, module, h, api, method, input)
             }
             Op::Watch { h, on } => watch(self, module, h, on),
             Op::Close { h } => close(self, h),
@@ -1281,11 +1297,18 @@ fn write(host: &Host, h: Handle, at: u64, bytes: Vec<u8>) -> Answer {
 /// method, the handle holds its right, the input fits.
 fn call(
     host: &Host,
+    caller: ModuleId,
     h: Handle,
     api: Hash,
     method: u16,
     input: Vec<u8>,
 ) -> Answer {
+    if api == host.window_api
+        && method == 2
+        && (caller != ModuleId(0) || !local(h.0))
+    {
+        return Err(Error::Denied);
+    }
     if !local(h.0) {
         return host.sent(Op::Call { h, api, method, input });
     }

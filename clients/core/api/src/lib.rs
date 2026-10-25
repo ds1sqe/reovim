@@ -63,9 +63,13 @@ declare! {
     /// use client.window
     /// window.paint (window.at "/self/dev/windows/0") "hello"
     /// ```
-    api window ver 1 {
+    /// `layout` binds one READ rows provider during Client assembly.
+    /// Only composition may invoke it; Plugins are Denied. A second
+    /// binding is Busy; NONE and undeclared providers are Invalid.
+    api window ver 2 {
         0 paint(text: utf8(65536)) -> (): WRITE;
         1 clear() -> (): WRITE;
+        2 layout(provider: Rd) -> (): WRITE;
     }
     record Size { cols: u64, rows: u64 }
     record View { over: Rd, top: u64, cursor: u64, shape: u64,

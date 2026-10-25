@@ -297,7 +297,9 @@ impl Vim {
     /// yet, which is what a frame that takes no key is doing.
     #[must_use]
     pub const fn waiting(&self) -> bool {
-        self.found.waiting.is_some() || self.tree_wait.is_some()
+        self.found.waiting.is_some()
+            || self.tree_wait.is_some()
+            || self.row_wait.is_some()
     }
 
     /// `<C-c>`, or `<Esc>` as the next key, while a search waits: the
@@ -307,6 +309,7 @@ impl Vim {
     pub fn interrupted(&mut self) {
         self.found.waiting = None;
         self.tree_wait = None;
+        self.row_wait = None;
         self.pending = Pending::default();
         self.repeat.record.clear();
         self.repeat.first = false;

@@ -281,7 +281,7 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
 }
 
 #[test]
-fn option_cells_preserve_the_legacy_values_and_add_view_numbers() {
+fn option_cells_preserve_legacy_values_and_expose_view_options() {
     let (_rig, mut tui, host, _seen) = three("bind-options");
 
     assert_eq!(
@@ -317,7 +317,14 @@ fn option_cells_preserve_the_legacy_values_and_add_view_numbers() {
             "vi",
             "leader",
             "number",
-            "relativenumber"
+            "relativenumber",
+            "wrap",
+            "linebreak",
+            "cursorline",
+            "colorcolumn",
+            "scrolloff",
+            "list",
+            "listchars"
         ]
     );
 

@@ -419,7 +419,7 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
     );
     assert_eq!(
         it.names(it.at("windows/0")),
-        ["ask", "context", "current", "overlay", "size", "view"]
+        ["ask", "context", "current", "layout", "overlay", "size", "view"]
     );
     assert_eq!(it.names(it.at("display")), ["0"]);
     assert_eq!(it.names(it.at("display/0")), ["info", "text"]);
@@ -1081,4 +1081,25 @@ fn attached_regions_validate_roles_focus_and_follow_owner_lifetime() {
     assert!(!regions::Call(&mut ctx, h).route(routed).unwrap());
     assert!(ops::info(ctx, root).is_err());
     ops::shut(ctx, &[main, input, h]);
+}
+
+#[test]
+fn an_unbound_layout_reports_unsupported() {
+    use reovim_client_api::chrome::rows;
+    let rig = Rig::new("unbound-layout");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let own = it.calls();
+    let mut ctx: &dyn Calls = &own;
+    let h = ctx.open(it.at("windows/0/layout"), Rights::READ).unwrap();
+    assert_eq!(
+        rows::Call(&mut ctx, h).advance(rows::Move {
+            over: NONE,
+            head: 0,
+            at: 0,
+            delta: 1,
+            want: vec![],
+        }),
+        Err(Error::Unsupported)
+    );
+    ops::close(ctx, h).unwrap();
 }

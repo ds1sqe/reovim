@@ -27,8 +27,10 @@ mod marks;
 mod motion;
 mod object;
 mod operator;
+mod rows;
 mod search;
 mod tree;
+mod view_options;
 pub use tree::{TreeObject, TreeWant};
 mod visual;
 mod word;
@@ -42,6 +44,7 @@ pub use macros::BUDGET;
 pub use marks::Pos;
 pub use operator::Motion;
 pub use reovim_client_api::{Key, notation};
+pub use rows::RowWant;
 /// How far the search Module's fill got, which the host hands over
 /// beside the matches themselves: see [`Vim::matched`].
 pub use search::Filled;
@@ -288,6 +291,8 @@ pub enum Effect {
     Search(Want),
     /// Read the shared syntax view and resume with `tree_found`.
     Tree(TreeWant),
+    /// Resolve a wrapped screen-row motion, retaining pending policy.
+    Rows(RowWant),
     /// A file mark or a jump list entry whose source is not the
     /// loaded Buffer's: the source to show here instead, and the
     /// position and how it lands, for the Plugin to read into
@@ -571,6 +576,10 @@ pub struct Vim {
     /// What Vim has read of one view's `matches`, and the motion
     /// waiting on it.
     found: Found,
+    row_wait: Option<rows::Waiting>,
+    row_answer: Option<reovim_client_api::chrome::rows::Position>,
+    row_top: Option<usize>,
+    row_want: Option<u64>,
     tree_wait: Option<tree::Waiting>,
     tree_answer: tree::Answer,
     tree_selected: Option<(usize, usize)>,
@@ -627,8 +636,7 @@ pub struct Vim {
     /// The bindings and the leader, which no swap of the region
     /// touches: a binding an `init` made outlives every Buffer.
     keymap: Keymap,
-    number: bool,
-    relativenumber: bool,
+    view_options: reovim_client_api::chrome::view_options::Values,
     left: Option<Rd>,
     alt: Option<Rd>,
     /// The unnamed register, `None` until something fills it; an
@@ -651,6 +659,7 @@ pub struct Vim {
     want: usize,
     /// How many rows the region has: what `top` scrolls by.
     rows: usize,
+    columns: usize,
     /// `A`-`Z`, by source: not one Buffer's, and not moved by an edit
     /// in a Buffer that is not the one they name.
     files: BTreeMap<char, (Rd, Pos)>,
@@ -967,8 +976,11 @@ impl Vim {
         // back at every edit, and a record left would hold `d/b<CR>`
         // before the next change's own keys.
         self.tree_selected = None;
+        self.row_top = None;
+        self.row_want = None;
         if self.found.waiting.take().is_some()
             || self.tree_wait.take().is_some()
+            || self.row_wait.take().is_some()
         {
             self.pending = Pending::default();
             self.repeat.record.clear();
@@ -1315,6 +1327,12 @@ impl Vim {
     /// anything is taken: `pending` stands through the wait, so the
     /// operator is still the operator when the motion runs again.
     fn motion(&mut self, motion: Motion, n: usize) -> Effect {
+        if let Some(effect) = self.row_wanting(motion, n) {
+            return effect;
+        }
+        if !matches!(motion, Motion::ScreenDown | Motion::ScreenUp) {
+            self.row_want = None;
+        }
         if let Motion::Object { inner, kind } = motion
             && let Some(effect) = self.tree_wanting(inner, kind, n, false)
         {
@@ -1909,11 +1927,15 @@ impl Vim {
         core::mem::take(&mut self.message)
     }
 
-    /// How many rows the region has now, told at the head of a frame
-    /// so the keys it runs scroll by it; [`Vim::view`] tells it again
-    /// with the rows it draws.
-    pub const fn resized(&mut self, rows: usize) {
+    /// The region size at the head of a frame. Rows govern scrolling;
+    /// changed columns let screen motions infer their new column.
+    /// [`Vim::view`] supplies the rows again when drawing.
+    pub const fn resized(&mut self, rows: usize, columns: usize) {
         self.rows = rows;
+        if self.columns != columns {
+            self.columns = columns;
+            self.reflowed();
+        }
     }
 
     /// The draft this stay is over, `None` before the first
@@ -2534,6 +2556,9 @@ impl Vim {
         line: u64,
         arrive: Option<Goto>,
     ) {
+        self.row_wait = None;
+        self.row_top = None;
+        self.row_want = None;
         self.tree_wait = None;
         self.tree_selected = None;
         self.arrived(source);
@@ -2620,6 +2645,9 @@ impl Vim {
     /// no source at all are then dropped, nothing left to come back
     /// to a Buffer over nothing by.
     pub fn leave(&mut self) {
+        self.row_wait = None;
+        self.row_top = None;
+        self.row_want = None;
         self.tree_wait = None;
         self.tree_selected = None;
         let walked =
@@ -2727,6 +2755,9 @@ impl Vim {
     /// search's own list while a motion waits on it, else the put
     /// waiting for the clipboard, and 0 where nothing waits.
     const fn waited_on(&self) -> u64 {
+        if let Some(waiting) = &self.row_wait {
+            return waiting.request.epoch;
+        }
         if let Some(waiting) = &self.tree_wait {
             waiting.epoch()
         } else if self.waiting() {
@@ -2767,7 +2798,12 @@ impl Vim {
         spans.extend(selected.into_iter().map(span(SELECTION)));
         window::View {
             over: self.buffer.unwrap_or(NONE),
-            top: self.line_at(self.top).unwrap_or(0) as u64,
+            top: if self.view_options.wrap {
+                self.row_top
+                    .unwrap_or_else(|| self.line_at(self.top).unwrap_or(0))
+            } else {
+                self.line_at(self.top).unwrap_or(0)
+            } as u64,
             cursor: self.cursor as u64,
             // Insert puts the cursor between chars, as nvim draws it;
             // every other mode is on one.

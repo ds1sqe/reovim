@@ -6,6 +6,7 @@ REOVIM_PERF_BASELINE=1 omits cells for the unchanged-editor baseline.
 REOVIM_PERF_FENCED=1 measures typing in a 40 KiB Markdown Rust fence.
 REOVIM_PERF_PROBES=all|off|parse|query|present selects detailed probes.
 REOVIM_PERF_NUMBERS=1 enables absolute and relative source line numbers.
+REOVIM_PERF_WRAP=1 enables wrapping over the existing 40 KiB fixture.
 The workload measures inserts, scrolling, saves, minibuffer and incsearch.
 REOVIM_PERF_WORKLOAD=fipe measures 1k-line typing with analysis running.
 """
@@ -639,7 +640,7 @@ def workers(pid):
 
 
 def record_environment(binary, directory, original, baseline, counts,
-                       numbered):
+                       numbered, wrapped=False):
     clock_probes = []
     for _ in range(1000):
         start = time.perf_counter_ns()
@@ -650,7 +651,7 @@ def record_environment(binary, directory, original, baseline, counts,
         "clock": vars(time.get_clock_info("perf_counter")),
         "probe_mode": os.environ.get("REOVIM_PERF_PROBES", "all"),
         "frame_trace": os.environ.get("REOVIM_PERF_FRAME_TRACE") == "1",
-        "baseline": baseline, "numbers": numbered,
+        "baseline": baseline, "numbers": numbered, "wrap": wrapped,
         "clock_pairs_ns": clock_probes,
         "fixture_bytes": len(original), "terminal": "tmux, 80x24, child PTY",
         "endpoint": "before PTY write to complete cursor-show frame received",
@@ -768,6 +769,7 @@ def pane(binary, directory):
         return fipe_pane(binary, directory)
     baseline = os.environ.get("REOVIM_PERF_BASELINE") == "1"
     numbered = os.environ.get("REOVIM_PERF_NUMBERS") == "1"
+    wrapped = os.environ.get("REOVIM_PERF_WRAP") == "1"
     original = fixture()
     (directory / "fixture.rs").write_bytes(original)
     record_environment(binary, directory, original, baseline, {
@@ -775,12 +777,22 @@ def pane(binary, directory):
         "burst_pairs": 100, "idle_seconds": .25,
         "minibuffer_pairs": 0 if baseline else 200,
         "incsearch_pairs": 0 if baseline else 200,
-    }, numbered)
+    }, numbered, wrapped)
     editor = None
     result = {"success": False}
     try:
         editor = Editor(binary, directory, baseline)
         editor.start()
+        if wrapped:
+            for key in b":set wrap\r":
+                wrap_frame = editor.key(bytes([key]))
+            path = "/session/1/client/1/self/vim/options/wrap"
+            assert editor.command("cat", path) == b"1\n"
+            (directory / "wrap-on.ansi").write_bytes(wrap_frame)
+            capture = subprocess.check_output([
+                "tmux", "capture-pane", "-p", "-e", "-t",
+                os.environ["TMUX_PANE"]])
+            (directory / "wrap-on.tmux.ansi").write_bytes(capture)
         if numbered:
             for key in b":set number relativenumber\r":
                 numbered_frame = editor.key(bytes([key]))
