@@ -404,8 +404,16 @@ fn syntax_and_tokens_share_the_draft_generation_and_private_edit_path() {
         view::Call(&mut ctx, h).objects(view::Range { from: 0, to: 1 }),
         Err(Error::Unsupported)
     );
+    let folds =
+        view::Call(&mut ctx, h).folds(view::Range { from: 0, to: 9 }).unwrap();
+    assert_eq!(folds.generation, tokens.generation);
     assert_eq!(
-        view::Call(&mut ctx, h).folds(view::Range { from: 0, to: 1 }),
+        folds.items,
+        [view::Fold { at: 0, len: 5 }, view::Fold { at: 6, len: 3 },]
+    );
+    assert_eq!(
+        view::Call(&mut ctx, draft.tokens.unwrap())
+            .folds(view::Range { from: 0, to: 1 }),
         Err(Error::Unsupported)
     );
     assert_eq!(

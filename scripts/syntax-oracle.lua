@@ -3,6 +3,7 @@ local function main()
   -- nvim --headless -u NONE -l scripts/syntax-oracle.lua SITE
   -- Parser/query load failures abort; rerun only when pins or corpus change.
   local ts = vim.treesitter
+  local foldexpr = require('vim.treesitter._fold').foldexpr
   local version = vim.version()
   local site = assert(arg[1], 'expected installed site directory')
   local dir = 'kernel/abi/tests/syntax/corpus/'
@@ -73,6 +74,75 @@ local function main()
     end
     print(stem .. ': ' .. #found .. ' objects')
   end
+  local function fold_levels(text, lang, candidates, minimum, maximum)
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_set_current_buf(buf)
+    ts.language.register(lang, lang)
+    vim.bo.filetype = lang
+    local lines = vim.split(text, '\n', { plain = true })
+    if text:sub(-1) == '\n' then table.remove(lines) end
+    if #lines == 0 then lines = { '' } end
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.wo.foldminlines, vim.wo.foldnestmax = minimum, maximum
+    ts.get_parser(buf, lang):parse(true)
+    local needed = false
+    for _, candidate in ipairs(candidates) do
+      if candidate.last - candidate.first + 1 > minimum then needed = true end
+    end
+    foldexpr(1)
+    if needed then
+      assert(vim.wait(2000, function()
+        for row in ipairs(lines) do
+          if foldexpr(row) ~= '0' then return true end
+        end
+        return false
+      end, 1), 'foldexpr did not complete: ' .. lang)
+    end
+    local result = {}
+    for row in ipairs(lines) do result[#result + 1] = foldexpr(row) end
+    vim.api.nvim_buf_delete(buf, { force = true })
+    return result
+  end
+  local function folds(parser, text, stem, lang)
+    local found, available = {}, false
+    parser:for_each_tree(function(tree, owner)
+      local query = ts.query.get(owner:lang(), 'folds')
+      if not query then return end
+      available = true
+      for _, match, metadata in query:iter_matches(tree:root(), text, 0, -1) do
+        for id, nodes in pairs(match) do
+          if query.captures[id] == 'fold' then
+            local first = ts.get_range(nodes[1], text, metadata[id])
+            local last = ts.get_range(nodes[#nodes], text, metadata[id])
+            if first[3] < last[6] then
+              found[#found + 1] = { at = first[3], len = last[6] - first[3],
+                first = first[1], last = last[4] - (last[5] == 0 and 1 or 0) }
+            end
+          end
+        end
+      end
+    end)
+    table.sort(found, function(a, b)
+      if a.at ~= b.at then return a.at < b.at end
+      return a.len > b.len
+    end)
+    local raw = {}
+    for _, candidate in ipairs(found) do
+      raw[#raw + 1] = ('%d\t%d\n'):format(candidate.at, candidate.len)
+    end
+    write(dir .. stem .. '.folds.tsv', table.concat(raw))
+    write(dir .. stem .. '.fold-support.txt',
+      available and 'present\n' or 'absent\n')
+    local defaults = fold_levels(text, lang, found, 1, 20)
+    local shallow = fold_levels(text, lang, found, 0, 2)
+    local levels = {}
+    for row, value in ipairs(defaults) do
+      levels[#levels + 1] = ('%d\t%s\t%s\n'):format(
+        row - 1, value, shallow[row])
+    end
+    write(dir .. stem .. '.fold-levels.tsv', table.concat(levels))
+    print(stem .. ': fold candidates and every foldexpr line recorded')
+  end
   local fixtures = {}
   for lang, suffix in pairs(languages) do
     fixtures[#fixtures + 1] = { lang, lang, suffix }
@@ -139,12 +209,19 @@ local function main()
     end
     write(dir .. stem .. '.tsv', table.concat(lines))
     print(stem .. ': ' .. #captures .. ' captures')
-    if not fixture[4] then objects(parser, text, stem, lang) end
+    if not fixture[4] then
+      objects(parser, text, stem, lang)
+      folds(parser, text, stem, lang)
+    end
     if fixture[4] then
       ts.query.set(lang, 'injections', read(site .. '/queries/' .. lang .. '/injections.scm'))
       ts.query.set(lang, 'highlights', read(site .. '/queries/' .. lang .. '/highlights.scm'))
     end
   end
+  local fold_text = read(dir .. 'folds.md')
+  local fold_parser = ts.get_string_parser(fold_text, 'markdown')
+  fold_parser:parse(true)
+  folds(fold_parser, fold_text, 'folds', 'markdown')
   table.sort(inventory)
   table.sort(object_inventory)
   write(dir .. 'objects-predicates.tsv',

@@ -143,11 +143,19 @@ impl syntax::Api for Syntax {
 impl view::Api for Syntax {
     fn folds(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: view::Range,
+        ctx: &dyn Calls,
+        rd: Rd,
+        range: view::Range,
     ) -> Result<view::Folds, Error> {
-        Err(Error::Unsupported)
+        let tokens = self.tokens(ctx, rd, range)?;
+        Ok(view::Folds {
+            generation: tokens.generation,
+            items: tokens
+                .items
+                .into_iter()
+                .map(|capture| view::Fold { at: capture.at, len: capture.len })
+                .collect(),
+        })
     }
 
     fn indent(

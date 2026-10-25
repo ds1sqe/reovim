@@ -12,5 +12,6 @@ rv_reply grammar_load(const rv_calls *, const char *, int,
                       const struct grammar **);
 
 struct query *grammar_objects(const rv_calls *, const struct grammar *);
+struct query *grammar_folds(const rv_calls *, const struct grammar *);
 
 #endif

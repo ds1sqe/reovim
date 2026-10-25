@@ -34,6 +34,8 @@ rv_reply forest_continue(struct view *, const rv_calls *);
 void forest_cancel(struct forest_job *);
 void forest_note_edit(struct forest_job *, const TSInputEdit *);
 int forest_expired(uint64_t);
+uint64_t forest_window(struct view *);
+rv_reply forest_pause(struct view *);
 void forest_free(struct forest *);
 const struct parsed *forest_at(const struct view *, uint32_t);
 

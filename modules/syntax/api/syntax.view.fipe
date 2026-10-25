@@ -80,7 +80,15 @@
 ##! indent for any negative value; it is not a negative space count.
 ##! A present query with no advice gives 0. Arithmetic overflow is
 ##! `NoSpace`; an indent ancestor walk is bounded by `NODE_DEPTH`.
-##! These two projections are declared but not implemented yet.
+##! `folds` is implemented; `indent` remains `Unsupported`.
+##! Folds support the pinned bare `trim! @fold` directive; other trim
+##! forms and trimming repeated captures are `Unsupported`.
+##! Whole fold candidates are cached per generation. Computing them
+##! shares parsing's 4 ms / 8 ms cooperative window and returns `Busy`
+##! until complete, retaining query cursors and work across calls.
+##! Edits invalidate this cache; it is recomputed without incremental
+##! reuse. Capture and work bounds apply to the whole cached set;
+##! overflow is `NoSpace` even for a small requested range.
 ##!
 ##! `tokens` continues pending parsing with a cooperative 4 ms budget
 ##! shared by all reads, injection matching and child parses. A view

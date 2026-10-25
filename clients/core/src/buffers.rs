@@ -779,11 +779,14 @@ impl Buffers {
 impl view::Api for Buffers {
     fn folds(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: view::Range,
+        ctx: &dyn Calls,
+        rd: Rd,
+        range: view::Range,
     ) -> Result<view::Folds, Error> {
-        Err(Error::Unsupported)
+        self.exact(ctx, rd, |ctx, h| {
+            let answer = view::Call(ctx, h).folds(range)?;
+            Ok((answer.generation, answer))
+        })
     }
 
     fn indent(

@@ -126,10 +126,13 @@ invent a substitute capture; the consumer decides its fallback.
 ## Folds and indentation as query data
 
 `folds(range)` and `indent(IndentAt)` are declared READ projections over this
-same forest. They are not implemented: native dispatch, the Client provider
-and the rig fixture currently answer `Unsupported`. No new query loading or
-Client presentation behavior is implied by these declarations. The
-[view declaration](api/src/lib.rs) owns their records, coordinates and bounds.
+same forest. Folds evaluate the pinned `folds.scm` through the existing
+query evaluator and synchronized Client syntax child. Indentation remains
+unimplemented and answers `Unsupported`. The [view declaration](api/src/lib.rs)
+owns their records, coordinates and bounds. Fold queries load lazily on the
+existing compiler worker; readiness yields `Busy` without blocking a read.
+The pinned bare `trim! @fold` removes trailing blank lines. Other trim forms
+and trimming repeated captures are refused; no unsupported directive is skipped.
 
 Folds are whole adjusted `@fold` query candidates, with quantified captures
 grouped per match. Duplicates and single-line candidates remain. Chrome owns
@@ -139,6 +142,14 @@ fold corpus acceptance compares levels per line with Neovim's `foldexpr`:
 that level derivation runs in the test harness over the returned candidates,
 not in this Module. This preserves query facts without baking a window's
 options or foldexpr's lossy start encoding into the syntax contract.
+
+Each view caches the whole candidate set for its current generation.
+Computation shares parsing's cooperative 4 ms / 8 ms window, retaining the
+query cursor and work budget across reads; until complete, `Busy` returns
+no partial result. Ready reads only filter the cache by viewport. An edit
+invalidates it; recomputation currently uses no incremental reuse. Capture
+and work limits bound the whole cached set, so overflow returns `NoSpace`
+even for a small viewport. Close and forest replacement cancel progress.
 
 Indentation is the pinned indents query's ancestor/metadata calculation for
 one source line, with positive effective width and uniform tabstop supplied

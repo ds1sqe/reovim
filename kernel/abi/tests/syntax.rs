@@ -18,6 +18,8 @@ use reovim_module_text::open;
 use reovim_sdk::{decode, encode};
 use reovim_syntax_api::{syntax, view};
 
+#[path = "syntax/folds.rs"]
+mod folds;
 #[path = "syntax/injections.rs"]
 mod injections;
 #[path = "syntax/objects.rs"]
@@ -160,7 +162,14 @@ fn check_view(rig: &Rig, rd: Rd, language: &str) {
         let objects: view::Objects = decode(&objects.unwrap()).unwrap();
         assert_eq!(objects.items, [] as [view::Object; 0]);
     }
-    assert_eq!(rig.call(h, hash, 5, encode(&range)), Err(Error::Unsupported));
+    let folds = rig.exact(h, 5, &encode(&range));
+    if matches!(language, "fipe" | "markdown_inline" | "fixture9") {
+        assert_eq!(folds, Err(Error::Unsupported));
+    } else {
+        let folds: view::Folds = decode(&folds.unwrap()).unwrap();
+        assert_eq!(folds.generation, 1);
+        assert_eq!(folds.items, [] as [view::Fold; 0]);
+    }
     let indent = view::IndentAt { line: 0, width: 4, tabstop: 8 };
     assert_eq!(rig.call(h, hash, 6, encode(&indent)), Err(Error::Unsupported));
     assert_eq!(rig.call(h, hash, 2, encode(&edit)), Ok(encode(&1u64)));
@@ -228,6 +237,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
         check_view(rig, rd, language);
     }
     if selected.as_deref().is_none_or(|name| name == "rust") {
+        folds::journeys(rig, endpoint, source, selected.is_none());
         views::journeys(rig, endpoint, source);
         if selected.is_none() {
             pairs::journeys(rig, endpoint, source);
@@ -469,6 +479,15 @@ fn installation(dir: &Path, parser_dir: &Path) {
 
 const FIXTURE_NAMES: &[&str] = &[
     "fixture9",
+    "fold_many",
+    "fold_work",
+    "fold_limit",
+    "fold_unknown",
+    "fold_bad_trim",
+    "fold_group_trim",
+    "fold_trim",
+    "fold_raw",
+    "fold_combined",
     "query_unknown",
     "query_inherited",
     "query_offset",
@@ -512,6 +531,7 @@ fn fixture(parser_dir: &Path, dir: &Path) {
         let parser = if matches!(
             name,
             "query_many"
+                | "fold_combined"
                 | "inject_trees"
                 | "inject_ranges"
                 | "inject_depth"
@@ -571,6 +591,7 @@ fn fixture(parser_dir: &Path, dir: &Path) {
     priority_fixtures(parser_dir);
     query_fixtures(parser_dir);
     injections::fixtures(parser_dir);
+    folds::fixtures(parser_dir);
 }
 
 fn priority_fixtures(parser_dir: &Path) {

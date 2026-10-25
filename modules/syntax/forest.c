@@ -647,6 +647,7 @@ static rv_reply finished_snapshot(struct view *v) {
         v->changed_from = job->edit.start_byte;
         v->changed_to = job->edit.new_end_byte;
     }
+    query_folds_cancel(v);
     forest_free(v->forest);
     v->forest = forest;
     v->unsettled = !exact;
@@ -679,20 +680,32 @@ static rv_reply continue_until(struct view *v, const rv_calls *k,
     return (rv_reply){v->parse_error ? v->parse_error : RV_OK, 0};
 }
 
+uint64_t forest_window(struct view *v) {
+    uint64_t began = now();
+    if (began == UINT64_MAX) return UINT64_MAX;
+    return began < v->parse_after ? 0 : began + PARSE_BUDGET_NS;
+}
+
+rv_reply forest_pause(struct view *v) {
+    uint64_t end = now();
+    if (end == UINT64_MAX) return (rv_reply){RV_UNSUPPORTED, 0};
+    v->parse_after = end + PARSE_WINDOW_NS;
+    return (rv_reply){RV_OK, 0};
+}
+
 rv_reply forest_continue(struct view *v, const rv_calls *k) {
-    uint64_t began, end, measured;
+    uint64_t deadline, measured;
     rv_reply result;
     if (v->parse_error) return (rv_reply){v->parse_error, 0};
     if (!v->unsettled) return (rv_reply){RV_OK, 0};
-    began = now();
-    if (began == UINT64_MAX) return (rv_reply){RV_UNSUPPORTED, 0};
+    deadline = forest_window(v);
+    if (deadline == UINT64_MAX) return (rv_reply){RV_UNSUPPORTED, 0};
     /* Tokens and exact reads share one view's frame-length window. */
-    if (began < v->parse_after) return (rv_reply){RV_OK, 0};
+    if (!deadline) return (rv_reply){RV_OK, 0};
     measured = perf_begin(PERF_SLICE);
-    result = continue_until(v, k, began + PARSE_BUDGET_NS);
-    end = now();
-    if (end == UINT64_MAX) return (rv_reply){RV_UNSUPPORTED, 0};
-    v->parse_after = end + PARSE_WINDOW_NS;
+    result = continue_until(v, k, deadline);
+    rv_reply paused = forest_pause(v);
+    if (paused.status != RV_OK) return paused;
     perf_end(PERF_SLICE, measured, v, result.status != RV_OK);
     return result;
 }

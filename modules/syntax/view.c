@@ -241,6 +241,7 @@ static int equal(const uint8_t *a, uint32_t alen,
 }
 
 void view_free(struct view *v) {
+    query_folds_cancel(v);
     forest_cancel(v->pending);
     forest_free(v->forest);
     free(v->text);
@@ -315,6 +316,7 @@ static rv_reply install(struct view *v, uint8_t *text, uint32_t len, uint32_t at
     } else {
         v->changed_from = at; v->changed_to = new_end;
     }
+    query_folds_cancel(v);
     forest_free(v->forest);
     free(v->text);
     v->forest = forest;
@@ -616,6 +618,10 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
     if (method == 4)
         return in.len == 16
             ? query_objects(v, k, get64(in.ptr), get64(in.ptr + 8), out)
+            : (rv_reply){RV_INVALID, 0};
+    if (method == 5)
+        return in.len == 16
+            ? query_folds(v, k, get64(in.ptr), get64(in.ptr + 8), out)
             : (rv_reply){RV_INVALID, 0};
     if (!view_answer(v, method == 1 ? NODE_ANSWER_BYTES : 12 + KIND_BYTES))
         return (rv_reply){RV_NOSPACE, 0};
