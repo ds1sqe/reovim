@@ -180,6 +180,8 @@ enum Held {
 struct Slot {
     rd: Rd,
     at: u64,
+    /// First readable keyboard opened by the region during Module start.
+    primary_keyboard: bool,
     /// For a cell made at the read, what this handle read at 0, which
     /// every read past it is served from; empty for the rest.
     snap: Vec<u8>,
@@ -247,10 +249,12 @@ struct State {
     asked: Option<open::Ask>,
     /// Whether `back` was asked, likewise.
     back: bool,
-    /// Keys typed after the first pending request belong to its arrival.
+    /// Unread keys at the first pending request belong to its arrival.
     handoff: Option<u64>,
     /// Present only while the arriving Module opens its devices at start.
     opening: Option<u64>,
+    /// Last read position of the region's primary keyboard subscription.
+    keyboard_at: Option<u64>,
     /// What the region was opened with before the last swap, which
     /// `back` goes to: one step, not a stack.
     before: Option<open::Ask>,
@@ -377,6 +381,7 @@ impl Dev {
             back: false,
             handoff: None,
             opening: None,
+            keyboard_at: None,
             before: None,
             region: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
@@ -458,6 +463,10 @@ impl Dev {
     /// and `Busy` where there is none, the stream not being over.
     fn pressed(&self, h: u64, at: u64, len: usize) -> Result<Vec<u8>, Error> {
         let mut s = self.state.borrow_mut();
+        let primary = s.handles.get(&h).ok_or(Error::Invalid)?.primary_keyboard;
+        if primary && s.handoff.is_some() {
+            return Err(Error::Busy);
+        }
         let Some((at, press)) = s.keys.at(at) else { return Err(Error::Busy) };
         let bytes = encode(&press);
         // A press is taken whole or not at all: half a record is no
@@ -467,6 +476,9 @@ impl Dev {
         }
         if let Some(slot) = s.handles.get_mut(&h) {
             slot.at = at + 1;
+        }
+        if primary {
+            s.keyboard_at = Some(at + 1);
         }
         Ok(bytes)
     }
@@ -628,7 +640,11 @@ impl Dev {
             // holding it is unloaded here and by nothing else.
             host.shed(&old.name)?;
         }
-        self.state.borrow_mut().opening = Some(keys);
+        {
+            let mut s = self.state.borrow_mut();
+            s.opening = Some(keys);
+            s.keyboard_at = None;
+        }
         let loaded = host.load(&name, booted.module, booted.drivers);
         self.state.borrow_mut().opening = None;
         loaded?;
@@ -841,7 +857,7 @@ impl Module for Dev {
 }
 
 impl Driver for Dev {
-    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+    fn open(&self, _: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
         let mut s = self.state.borrow_mut();
         let h = s.next;
         s.next += 1;
@@ -853,7 +869,17 @@ impl Driver for Dev {
             _ => s.keys.end(),
         };
         let lease = s.retaining == Some(rd);
-        s.handles.insert(h, Slot { rd, at, snap: Vec::new(), lease });
+        let primary_keyboard = s.opening.is_some()
+            && s.keyboard_at.is_none()
+            && matches!(s.cells.get(&rd), Some(Held::Keyboard))
+            && rights.contains(Rights::READ);
+        if primary_keyboard {
+            s.keyboard_at = Some(at);
+        }
+        s.handles.insert(
+            h,
+            Slot { rd, at, primary_keyboard, snap: Vec::new(), lease },
+        );
         Reply::ok(h)
     }
 
@@ -961,16 +987,16 @@ impl window::Api for Dev {
 impl open::Api for Dev {
     fn open(&self, _: &dyn Calls, _: Rd, ask: open::Ask) -> Result<(), Error> {
         let mut s = self.state.borrow_mut();
-        let end = s.keys.end();
-        s.handoff.get_or_insert(end);
+        let unread = s.keyboard_at.unwrap_or_else(|| s.keys.end());
+        s.handoff.get_or_insert(unread);
         s.asked = Some(ask);
         Ok(())
     }
 
     fn back(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
         let mut s = self.state.borrow_mut();
-        let end = s.keys.end();
-        s.handoff.get_or_insert(end);
+        let unread = s.keyboard_at.unwrap_or_else(|| s.keys.end());
+        s.handoff.get_or_insert(unread);
         s.back = true;
         Ok(())
     }

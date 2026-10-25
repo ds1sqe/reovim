@@ -40,10 +40,15 @@ const CHUNK: u32 = 64 * 1024;
 /// with, where the Client stands, what has been typed, how big the
 /// region is, and the two cells that end this Plugin — `open`, which
 /// gives the region away, and `exit`, which ends the Client.
+///
+/// Its primary keyboard subscription is opened during Module start. A handoff
+/// freezes it at its last successful read: unread admitted presses pass to
+/// the arriving region in order, and consumed keys are not replayed.
+/// Independent observers do not move that boundary.
 #[derive(Debug)]
 pub struct Region {
-    /// The keyboard starts at the handoff request during Module start;
-    /// older keys from another Plugin are not replayed.
+    /// Starts at the old region's unread position captured by its handoff;
+    /// consumed keys are not replayed, unread admitted presses keep order.
     keyboard: Handle,
     cwd: Rd,
     ask: Rd,

@@ -711,6 +711,35 @@ fn pending_open_buffers_keys_for_the_arriving_region_only() {
 }
 
 #[test]
+fn pending_open_transfers_unread_keys_even_if_an_observer_read_them() {
+    let rig = Rig::new("dev-handoff-unread");
+    rig.file("note", b"first\n");
+    rig.file("other", b"second\n");
+    let (table, kept) = stubs("");
+    let it = Dev::boot(&rig, table, "", Some("note"), None);
+    it.frame();
+    it.typed(Key::Char('k'));
+    it.frame();
+    let first = kept.borrow()[0].clone();
+    let observer =
+        it.calls().open(it.at("input/keyboard"), Rights::READ).unwrap();
+    it.typed(Key::Char('x'));
+    let press = took(&it.calls(), observer).unwrap().unwrap();
+    assert_eq!(Key::of(press.key), Some(Key::Char('x')));
+    let target =
+        cell::resolve(&it.calls(), ROOT, "/module/fs/root/other").unwrap();
+    first.region().opens(&it.calls(), target, "").unwrap();
+    it.typed(Key::Char('l'));
+    assert_eq!(first.region().keys(&it.calls()).unwrap(), []);
+    it.frame();
+    assert_eq!(first.pressed(), [Key::Char('k')]);
+    assert_eq!(kept.borrow()[1].pressed(), [Key::Char('x'), Key::Char('l')]);
+    it.frame();
+    assert_eq!(kept.borrow()[1].pressed(), [Key::Char('x'), Key::Char('l')]);
+    ops::close(&it.calls(), observer).unwrap();
+}
+
+#[test]
 fn two_pending_opens_deliver_keys_only_to_the_last_arrival() {
     let rig = Rig::new("dev-handoff-two");
     rig.file("note", b"first\n");
@@ -743,10 +772,11 @@ fn pending_back_buffers_keys_for_the_returning_region() {
     it.frame();
     kept.borrow()[0].will(Act::Open(NONE, "cli".into()));
     it.frame();
+    it.typed(Key::Char('x'));
     kept.borrow()[1].region().backs(&it.calls()).unwrap();
     it.typed(Key::Char('l'));
     it.frame();
-    assert_eq!(kept.borrow()[2].pressed(), [Key::Char('l')]);
+    assert_eq!(kept.borrow()[2].pressed(), [Key::Char('x'), Key::Char('l')]);
 }
 
 #[test]
@@ -756,14 +786,15 @@ fn failed_pending_switch_restores_keys_to_the_prior_region() {
     let (table, kept) = stubs("");
     let it = Dev::boot(&rig, table, "", Some("note"), None);
     it.frame();
+    it.typed(Key::Char('x'));
     kept.borrow()[0].region().opens(&it.calls(), NONE, "bad").unwrap();
     it.typed(Key::Char('l'));
     it.frame();
     let restored = kept.borrow()[1].clone();
     assert_eq!(restored.started().0.plugin, "");
-    assert_eq!(restored.pressed(), [Key::Char('l')]);
+    assert_eq!(restored.pressed(), [Key::Char('x'), Key::Char('l')]);
     it.frame();
-    assert_eq!(restored.pressed(), [Key::Char('l')]);
+    assert_eq!(restored.pressed(), [Key::Char('x'), Key::Char('l')]);
 }
 
 #[test]
