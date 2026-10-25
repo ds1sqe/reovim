@@ -25,6 +25,8 @@ REOVIM_SYNTAX_MODULE and REOVIM_SYNTAX_PARSER_DIR to those artifacts when using
 an isolated installation. The output directory must be new. No paths on the
 build machine are hardcoded. Python's standard library and tmux are required.
 `syntax-perf.py --self-test` checks its fixture and percentile/ANSI helpers.
+`REOVIM_PERF_NUMBERS=1` enables number and relativenumber, verifies both
+option cells and captures the gutter before running the same workload.
 
 The generated 40 KiB Rust fixture repeats the committed native-test corpus.
 After ten warm-up pairs, it measures 400 insert/backspace keys, 200 scrolling

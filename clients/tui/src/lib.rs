@@ -17,6 +17,7 @@
 extern crate alloc;
 
 mod chrome;
+mod view_options;
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -118,6 +119,7 @@ struct Laid {
     h: Handle,
     source: Option<(Rd, Handle)>,
     text: String,
+    line_count: usize,
     head: u64,
     published: u64,
     history: bool,
@@ -143,6 +145,7 @@ pub struct Tui {
     size: (u16, u16),
     main_rows: u16,
     chrome: chrome::Chrome,
+    options: view_options::Options,
     /// The size `display/0/info` was last told, `None` until it has
     /// been: the display's own facts, told on the first frame and
     /// whenever the terminal's size moves, not on `self.size`, which
@@ -169,6 +172,7 @@ impl Tui {
     pub fn open(host: Rc<Host>, dev: Rd) -> Result<Self, Error> {
         let cells = Cells::of(&host.own(), dev)?;
         let chrome = chrome::Chrome::open(&host.own(), dev)?;
+        let options = view_options::Options::open(&host.own(), dev)?;
         // A Plugin's home coming under `/self` is a `looks` Driver a
         // later frame reads, so the tui watches its own root for as
         // long as it runs and never closes that watch.
@@ -190,6 +194,7 @@ impl Tui {
             size: FIRST,
             main_rows: FIRST.1 - 1,
             chrome,
+            options,
             told: None,
             moved: false,
             syntax_pending: Cell::new(false),
@@ -343,6 +348,7 @@ impl Tui {
         self.settled()?;
         let host = self.host.clone();
         self.moved |= self.chrome.update(&host.own(), &events)?;
+        self.moved |= self.options.update(&host.own(), &events)?;
         let moved =
             core::mem::take(&mut self.moved) || self.syntax_pending.get();
         Ok(if moved { Step::Changed } else { Step::Same })
@@ -433,6 +439,7 @@ impl Tui {
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if let Some(laid) = &mut self.laid {
             self.moved |= text != laid.text;
+            laid.line_count = view_options::line_count(&text);
             laid.text = text;
         }
         Ok(())
@@ -548,7 +555,10 @@ impl Tui {
     /// cursor on them, and the status row.
     fn laid_out(&self, cols: u16, rows: u16) -> Frame {
         self.syntax_pending.set(false);
-        let width = usize::from(cols.max(1));
+        let columns = usize::from(cols.max(1));
+        let count = self.laid.as_ref().map_or(1, |laid| laid.line_count);
+        let gutter = self.options.width(count, columns);
+        let width = columns - gutter;
         let height = usize::from(rows.saturating_sub(1).max(1));
         let text = self.text();
         let Some(view) = self.shown.as_ref() else {
@@ -580,13 +590,26 @@ impl Tui {
             }
         }));
         let mut next = 0;
+        let current =
+            if gutter > 0 { view_options::line_at(text, cursor) } else { 0 };
+        let first = bytes.first().map_or(0, |&(at, _)| at);
+        let line =
+            if gutter > 0 { view_options::line_at(text, first) } else { 0 };
         while next < bytes.len() && frame.lines.len() < height {
             let on = bytes[next];
             next += 1;
             let row = cell(frame.lines.len());
             frame.lines.push(shown(&text[on.0..on.1], width));
             self.on_row(&mut frame, view, row, on, (cursor, width), &served);
+            view_options::numbered(
+                &mut frame,
+                usize::from(row),
+                (line + next - 1, current, gutter),
+                &self.options,
+            );
+            let before = frame.lines.len();
             virtual_rows(&mut frame, anchored(&virtuals, on), width, height);
+            view_options::empty_gutters(&mut frame, before, gutter);
         }
         frame
     }
@@ -863,6 +886,7 @@ fn lay_on(ctx: &dyn Calls, rd: Rd) -> Result<Laid, Error> {
         rd,
         h,
         source: None,
+        line_count: view_options::line_count(&text),
         text,
         head: 0,
         published: 0,

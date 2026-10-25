@@ -240,5 +240,5 @@ Notification fades require their provider; input-to-frame claims require
 retained latency samples.
 
 [Picker/keymap](picker.md), [view options/rows](view-options.md) and
-[theme data](theme.md) declare further Experimental contracts. They do
-not install providers or extend the current four runtime roles.
+[theme data](theme.md) own the further Experimental contracts and their
+implementation boundaries.

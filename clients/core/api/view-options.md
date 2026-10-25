@@ -1,7 +1,8 @@
 # View options and source rows
 
-Status: Experimental declarations in [chrome.rs](src/chrome.rs). They add
-no option storage, row builder or runtime provider. [Chrome](chrome.md)
+Status: Experimental contracts in [chrome.rs](src/chrome.rs). Number and
+relativenumber have a Vim provider and TUI gutter; other options and the
+row service remain declarations. [Chrome](chrome.md)
 owns context/region lifecycle; [picker](picker.md) owns keymap bindings.
 
 ## Cells and mutation
@@ -45,6 +46,7 @@ Defaults preserve the existing parity journey. Number gutter width is
 max(4, decimal digits in the source line count), plus a separator; subtract
 it before wrapping. No numberwidth option is introduced. Relative numbers
 count logical source lines; wrap continuation rows do not repeat numbers.
+Narrow terminals clip the gutter to preserve at least one text column.
 Sign/fold settings do not claim implemented signs/folds from declarations.
 
 ## Blank cells

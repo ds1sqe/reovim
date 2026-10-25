@@ -273,7 +273,7 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
 }
 
 #[test]
-fn the_five_option_cells() {
+fn option_cells_preserve_the_legacy_values_and_add_view_numbers() {
     let (_rig, mut tui, host, _seen) = three("bind-options");
 
     assert_eq!(
@@ -302,7 +302,15 @@ fn the_five_option_cells() {
     );
     assert_eq!(
         listed(&host, "/self/vim/options"),
-        ["ignorecase", "smartcase", "hlsearch", "vi", "leader"]
+        [
+            "ignorecase",
+            "smartcase",
+            "hlsearch",
+            "vi",
+            "leader",
+            "number",
+            "relativenumber"
+        ]
     );
 
     assert_eq!(cat(&host, "options/ignorecase"), "0\n");

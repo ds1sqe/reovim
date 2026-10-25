@@ -452,8 +452,8 @@ impl Vim {
     }
 
     /// `:set` with its arguments, which `/self/vim/bin/set` runs: the
-    /// search options, `no` off, long or short names, `incsearch` taken
-    /// and left as nvim has it; E518 for the rest.
+    /// search and view options, `no` off, long or short names,
+    /// `incsearch` taken and left as nvim has it; E518 for the rest.
     ///
     /// The arguments are the rest of the line, whitespace and all, so
     /// they are split here and not by the shell.
@@ -517,7 +517,7 @@ impl Vim {
         false
     }
 
-    /// What `/self/vim/options/NAME` reads, one of the five: a switch
+    /// What `/self/vim/options/NAME` reads: a switch
     /// as `0` or `1`, the leader as `set leader` took it, and a
     /// newline. `None` for a name that is none of them.
     ///
@@ -531,6 +531,8 @@ impl Vim {
             "smartcase" => options.smartcase,
             "hlsearch" => options.hlsearch,
             "vi" => options.vi,
+            "number" => self.number,
+            "relativenumber" => self.relativenumber,
             "leader" => {
                 return Some(alloc::format!("{}\n", self.keymap.leader));
             }
@@ -546,6 +548,8 @@ impl Vim {
             "ic" | "ignorecase" => &mut options.ignorecase,
             "scs" | "smartcase" => &mut options.smartcase,
             "hls" | "hlsearch" => &mut options.hlsearch,
+            "nu" | "number" => &mut self.number,
+            "rnu" | "relativenumber" => &mut self.relativenumber,
             // No short form, and no `compatible`: that is Vim's own
             // option with Vim's own meaning, which this is not.
             "vi" => &mut options.vi,
@@ -716,7 +720,8 @@ pub fn ex_parts(line: &str) -> (&str, &str, bool, &str) {
 /// by its short form. The short forms are not offered, a completion
 /// that left `hls` on the line having written nothing out, and neither
 /// is `incsearch`, which is taken and does nothing.
-const OPTIONS: &[&str] = &["ignorecase", "smartcase", "hlsearch", "vi"];
+const OPTIONS: &[&str] =
+    &["ignorecase", "smartcase", "hlsearch", "vi", "number", "relativenumber"];
 
 /// The option names that begin as `word` does, the plain ones before
 /// the `no` forms that turn each off.

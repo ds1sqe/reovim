@@ -228,7 +228,7 @@ impl Editor {
         state.error.clear();
         drop(state);
         let stay = self.stay()?;
-        self.publish_fact(ctx, &stay, stay.cells.saving)
+        self.publish_fact(ctx, &stay, stay.cells.saving).map(|_| ())
     }
 
     fn save_finished(
@@ -250,7 +250,7 @@ impl Editor {
         state.error = error;
         drop(state);
         let stay = self.stay()?;
-        self.publish_fact(ctx, &stay, stay.cells.saving)
+        self.publish_fact(ctx, &stay, stay.cells.saving).map(|_| ())
     }
 
     fn save_refused(&self, ctx: &dyn Calls) -> Result<(), Error> {

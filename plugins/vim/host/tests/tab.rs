@@ -159,7 +159,10 @@ fn set_completes_the_options_and_their_no_forms() {
     assert_eq!(after(&mut tui, ":set i<Tab>"), ":set ignorecase ");
     assert_eq!(
         said_after(&mut tui, ":set no<Tab>"),
-        ":set noignorecase   [noignorecase]  nosmartcase  nohlsearch  novi"
+        concat!(
+            ":set noignorecase   [noignorecase]  nosmartcase  nohlsearch  novi",
+            "  nonumber  norelativenumber"
+        )
     );
     typed(&mut tui, "<Esc>");
     assert_eq!(after(&mut tui, ":set zz<Tab>"), ":set zz");

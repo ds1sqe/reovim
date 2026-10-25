@@ -89,6 +89,7 @@ mod notebook;
 mod picking;
 mod prompts;
 mod repl;
+mod view_options;
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
@@ -103,7 +104,7 @@ use reovim_client_api::keyboard;
 use reovim_client_api::origin::TYPED;
 use reovim_client_api::resolver::Input;
 use reovim_client_api::{
-    NONE, buffers, draft, open, origin, part, reply, resolver,
+    NONE, buffers, draft, open, origin, part, reply, resolver, saving,
 };
 use reovim_client_region::{Region, Surface, count, drafted};
 use reovim_client_sh::{self as sh, Shell};
@@ -427,6 +428,7 @@ struct Cells {
     /// One rd per option, by its name: a reading of the engine's own
     /// field, `set` being the one writer.
     options: BTreeMap<Rd, &'static str>,
+    options_root: Rd,
     /// `/self/vim/keymap`'s own rd.
     keymap: Rd,
     /// `/self/vim/point`'s own rd: `point` with no argument.
@@ -821,6 +823,16 @@ impl Driver for Editor {
             )
             .into();
         }
+        if api == reovim_client_api::chrome::view_options::hash() {
+            return reovim_client_api::chrome::view_options::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                number,
+                input,
+            )
+            .into();
+        }
         if api == reovim_client_api::chrome::pick_owner::hash() {
             return reovim_client_api::chrome::pick_owner::dispatch(
                 self,
@@ -994,6 +1006,7 @@ impl Editor {
 
     fn publish_facts(&self, ctx: &dyn Calls) -> Result<(), Error> {
         self.publish_hints(ctx)?;
+        self.publish_options(ctx)?;
         let stay = self.stay()?;
         let c = &stay.cells;
         for rd in
@@ -1009,17 +1022,18 @@ impl Editor {
         ctx: &dyn Calls,
         stay: &Stay,
         rd: Rd,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let bytes = self.held(ctx, stay, rd).ok_or(Error::Invalid)?;
         let mut facts = stay.facts.borrow_mut();
         let old = facts.iter().find(|(r, _)| *r == rd);
         if old.is_some_and(|(_, old)| *old == bytes) {
-            return Ok(());
+            return Ok(false);
         }
         facts.retain(|(r, _)| *r != rd);
         facts.push((rd, bytes));
         drop(facts);
-        ctx.changed(rd, reovim_kernel_interface::Kind::Modify)
+        ctx.changed(rd, reovim_kernel_interface::Kind::Modify)?;
+        Ok(true)
     }
 
     fn defaults(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -1640,6 +1654,7 @@ impl Editor {
             return Err(error);
         }
         self.publish_hints(ctx)?;
+        self.publish_options(ctx)?;
         Ok(self.vim.borrow_mut().saying())
     }
 
@@ -2728,8 +2743,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let held = one.union(Flags::CONTAINER);
     let mode = read(home, "mode", one)?;
     let pending = read(home, "pending", one)?;
-    let saving =
-        node(home, "saving", one, &[reovim_client_api::saving::decl()])?;
+    let saving = node(home, "saving", one, &[saving::decl()])?;
     let under = read(home, "registers", held)?;
     let mut registers = BTreeMap::new();
     for name in core::iter::once('"')
@@ -2742,9 +2756,22 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let marks = read(home, "marks", one)?;
     let jumps = read(home, "jumps", one)?;
     let recording = read(home, "recording", one)?;
-    let over = read(home, "options", held)?;
+    let over = node(
+        home,
+        "options",
+        held,
+        &[reovim_client_api::chrome::view_options::decl()],
+    )?;
     let mut options = BTreeMap::new();
-    for name in ["ignorecase", "smartcase", "hlsearch", "vi", "leader"] {
+    for name in [
+        "ignorecase",
+        "smartcase",
+        "hlsearch",
+        "vi",
+        "leader",
+        "number",
+        "relativenumber",
+    ] {
         options.insert(read(over, name, one)?, name);
     }
     let keymap = node(
@@ -2801,6 +2828,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
         jumps,
         recording,
         options,
+        options_root: over,
         keymap,
         point,
         search,

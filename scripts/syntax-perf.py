@@ -4,6 +4,7 @@
 Usage: scripts/syntax-perf.py BINARY ARTIFACT-DIR
 REOVIM_PERF_BASELINE=1 omits cells for the unchanged-editor baseline.
 REOVIM_PERF_PROBES=all|off|parse|query|present selects detailed probes.
+REOVIM_PERF_NUMBERS=1 enables absolute and relative source line numbers.
 The workload measures inserts, scrolling, saves, minibuffer and incsearch.
 """
 
@@ -47,6 +48,14 @@ def source_frame(frame):
 def save_written(frame):
     footer = ANSI.sub(b"", frame).rsplit(b"\r\n", 1)[-1].strip()
     return footer.endswith(b"written")
+
+
+def source_text(frame, numbered):
+    plain = ANSI.sub(b"", source_frame(frame))
+    if numbered:
+        assert re.match(rb"[ 0-9]{4} ", plain), plain[:120]
+        return plain[5:]
+    return plain
 
 
 def distribution(samples):
@@ -113,6 +122,7 @@ class Editor:
         self.reader_log = None
         self.reader_buffer = b""
         self.samples = []
+        self.numbered = False
         mode = os.environ.get("REOVIM_PERF_PROBES", "all")
         self.active = {
             "syntax.incremental_parse": mode in ("all", "parse"),
@@ -378,7 +388,7 @@ class Editor:
             attempt["endpoint_ns"] = self.received - started
             frame, settled_counters = self.settled_frames(
                 frame, attempt, started)
-            plain = ANSI.sub(b"", source_frame(frame))
+            plain = source_text(frame, self.numbered)
             if expected is not None:
                 assert plain.startswith(expected), (expected, plain[:120])
             if operation == "scroll":
@@ -483,7 +493,7 @@ class Editor:
             for expected in (b"fn\r\n", b"f\r\n"):
                 frame = self.changed_frame(started, attempt)
                 attempt["frames_ns"].append(self.received - started)
-                assert ANSI.sub(b"", source_frame(frame)).startswith(expected), frame[:160]
+                assert source_text(frame, self.numbered).startswith(expected), frame[:160]
             attempt["endpoint_ns"] = attempt["frames_ns"][-1]
             attempt["frame_arrivals_ns"] = attempt.pop("frames_ns")
             arrivals = attempt["frame_arrivals_ns"]
@@ -550,6 +560,7 @@ def minibuffer_workload(editor, directory):
 
 def pane(binary, directory):
     baseline = os.environ.get("REOVIM_PERF_BASELINE") == "1"
+    numbered = os.environ.get("REOVIM_PERF_NUMBERS") == "1"
     original = fixture()
     (directory / "fixture.rs").write_bytes(original)
     clock_probes = []
@@ -561,7 +572,8 @@ def pane(binary, directory):
         "python": sys.version,
         "clock": vars(time.get_clock_info("perf_counter")),
         "probe_mode": os.environ.get("REOVIM_PERF_PROBES", "all"),
-        "baseline": baseline, "clock_pairs_ns": clock_probes,
+        "baseline": baseline, "numbers": numbered,
+        "clock_pairs_ns": clock_probes,
         "fixture_bytes": len(original), "terminal": "tmux, 80x24, child PTY",
         "endpoint": "before PTY write to complete cursor-show frame received",
         "counts": {"insert_pairs": 200, "scroll": 200, "save": 100,
@@ -583,6 +595,19 @@ def pane(binary, directory):
     try:
         editor = Editor(binary, directory, baseline)
         editor.start()
+        if numbered:
+            for key in b":set number relativenumber\r":
+                numbered_frame = editor.key(bytes([key]))
+            editor.numbered = True
+            assert source_text(numbered_frame, True).startswith(b"f\r\n")
+            for name in ("number", "relativenumber"):
+                path = f"/session/1/client/1/self/vim/options/{name}"
+                assert editor.command("cat", path) == b"1\n"
+            (directory / "numbers-on.ansi").write_bytes(numbered_frame)
+            capture = subprocess.check_output([
+                "tmux", "capture-pane", "-p", "-e", "-t",
+                os.environ["TMUX_PANE"]])
+            (directory / "numbers-on.tmux.ansi").write_bytes(capture)
         idle = {"before": process_state(editor.pid)}
         time.sleep(.25)
         idle["after"] = process_state(editor.pid)
@@ -716,6 +741,8 @@ def main():
         assert fixture().startswith(b"f\n")
         assert source_frame(b"*fixture.rs\r\nfn") == b"fn"
         assert source_frame(b"fn\r\nstatus") == b"fn\r\nstatus"
+        assert source_text(b"\x1b[33m   1 \x1b[0mfn\r\n", True) == b"fn\r\n"
+        assert source_text(b"fn\r\n", False) == b"fn\r\n"
         assert ANSI.sub(b"", b"\x1b[H\x1b[35mfn\x1b[0m") == b"fn"
         assert stage_distributions([], "insert")["present.input"] == {
             "observed": 0, "percentiles": None}

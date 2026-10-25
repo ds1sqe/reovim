@@ -5,7 +5,7 @@ use super::{
     SELF, Stream, String, Vec, VecDeque, decode, encode, ops, part, regions,
     window,
 };
-use reovim_client_api::chrome::{keymap, notification, whichkey};
+use reovim_client_api::chrome::{keymap, notification, view_options, whichkey};
 use reovim_client_api::resolver::{self, Input};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -131,8 +131,8 @@ impl Dev {
             pending: at("pending")?,
             recording: at("recording")?,
             search: at("searching")?,
-            keymap: declared_keymap(ctx, home)?,
-            options: NONE,
+            keymap: declared(ctx, home, "keymap", keymap::hash())?,
+            options: declared(ctx, home, "options", view_options::hash())?,
         };
         let mut s = self.state.borrow_mut();
         if s.context == context {
@@ -404,9 +404,14 @@ fn deadline_declaration(
     Ok(Vec::new())
 }
 
-fn declared_keymap(ctx: &dyn Calls, home: Rd) -> Result<Rd, Error> {
-    let rd = optional(ctx, home, "keymap")?;
-    if rd == NONE || ops::info(ctx, rd)?.apis.contains(&keymap::hash()) {
+fn declared(
+    ctx: &dyn Calls,
+    home: Rd,
+    name: &str,
+    api: reovim_kernel_interface::Hash,
+) -> Result<Rd, Error> {
+    let rd = optional(ctx, home, name)?;
+    if rd == NONE || ops::info(ctx, rd)?.apis.contains(&api) {
         return Ok(rd);
     }
     Ok(NONE)

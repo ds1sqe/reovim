@@ -627,6 +627,8 @@ pub struct Vim {
     /// The bindings and the leader, which no swap of the region
     /// touches: a binding an `init` made outlives every Buffer.
     keymap: Keymap,
+    number: bool,
+    relativenumber: bool,
     left: Option<Rd>,
     alt: Option<Rd>,
     /// The unnamed register, `None` until something fills it; an

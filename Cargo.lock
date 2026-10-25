@@ -535,6 +535,7 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-module-coreutils",
  "reovim-module-search",
+ "reovim-plugin-explorer",
  "reovim-plugin-fipe",
  "reovim-plugin-markdown",
  "reovim-plugin-minibuffer",

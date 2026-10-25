@@ -24,6 +24,7 @@ reovim-syntax-api = { path = "../../../modules/syntax/api" }
 [dev-dependencies]
 reovim-plugin-markdown = { path = "../../markdown" }
 reovim-plugin-pairs = { path = "../../pairs" }
+reovim-plugin-explorer = { path = "../../explorer" }
 reovim-plugin-minibuffer = { path = "../../minibuffer" }
 reovim-plugin-notebook = { path = "../../notebook" }
 reovim-kernel-abi = { path = "../../../kernel/abi" }
