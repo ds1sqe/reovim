@@ -764,3 +764,38 @@ declare! {
         text: utf8(65536), cursor: u64
     }
 }
+
+declare! {
+    /// `/self/vim/saving`: the current save batch, independent of message
+    /// text. Raw READ and `state` return the same record and advance no job.
+    /// `phase` is exactly idle, running, done or failed. The first accepted
+    /// save attempt increments `sequence`; write-all/global continuation
+    /// jobs keep it. A queued save starts a new sequence after that batch.
+    /// Sequence overflow refuses a new batch with NoSpace before starting
+    /// work. Modify announces every change. The cell retires with its Vim
+    /// stay; sequence never wraps while the Editor instance lives.
+    /// Idle has no running batch. Done means all its jobs completed
+    /// durably; failed means the batch stopped on an error. `error` is empty
+    /// outside failed, otherwise failure text limited to 4096 UTF-8 bytes.
+    /// A failed save is a completed batch, not a helper timeout. Quit may
+    /// still refuse newer modified text after the saved snapshot succeeds.
+    ///
+    /// ```ignore
+    /// use client.saving
+    /// saving.state (saving.at /self/vim/saving)
+    /// ```
+    api saving ver 1 {
+        0 state() -> State: READ;
+    }
+    record State { sequence: u64, phase: utf8(7), error: utf8(4096) }
+}
+
+impl Default for saving::State {
+    fn default() -> Self {
+        Self {
+            sequence: 0,
+            phase: "idle".into(),
+            error: alloc::string::String::new(),
+        }
+    }
+}

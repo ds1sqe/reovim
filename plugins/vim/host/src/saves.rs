@@ -76,6 +76,7 @@ impl Editor {
         if self.writing.borrow().is_some() {
             return Err(Error::Busy);
         }
+        self.save_capacity()?;
         self.fixing(ctx)?;
         let mut call = publish::Call(&mut ctx, self.handle()?);
         let started = match target {
@@ -96,6 +97,7 @@ impl Editor {
         if self.writing.borrow().is_some() {
             return Err(Error::Busy);
         }
+        self.save_capacity()?;
         let h = ctx.open(target, Rights::WRITE)?;
         let started = store::Call(&mut ctx, h).start(bytes);
         let _ = ops::close(ctx, h);
@@ -107,6 +109,7 @@ impl Editor {
         ctx: &dyn Calls,
         draft: Rd,
     ) -> Result<bool, Error> {
+        self.save_capacity()?;
         let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
         let started = start_draft(ctx, h);
         let _ = ops::close(ctx, h);
@@ -120,11 +123,21 @@ impl Editor {
         target: Option<Rd>,
         content: Content,
     ) -> Result<bool, Error> {
+        self.save_started(ctx)?;
         let job = match started {
             Ok(job) => job,
-            Err(error) => return self.allowed(Err(error)),
+            Err(error) => {
+                self.save_finished(ctx, format!("{error:?}"))?;
+                return self.allowed(Err(error));
+            }
         };
-        let held = ops::watch(ctx, job)?;
+        let held = match ops::watch(ctx, job) {
+            Ok(held) => held,
+            Err(error) => {
+                self.save_finished(ctx, format!("{error:?}"))?;
+                return Err(error);
+            }
+        };
         self.writing.replace(Some(Writing {
             held,
             content,
@@ -160,6 +173,7 @@ impl Editor {
         if !status.error.is_empty() {
             self.vim.borrow_mut().unpicked();
             self.fails(&error);
+            self.save_finished(ctx, error)?;
             self.publish_message(ctx)?;
             return Ok(());
         }
@@ -169,6 +183,7 @@ impl Editor {
         self.says("written");
         self.publish_message(ctx)?;
         if !continue_all(self, ctx, write.remaining)? {
+            self.save_refused(ctx)?;
             self.vim.borrow_mut().unpicked();
             return Ok(());
         }
@@ -178,12 +193,69 @@ impl Editor {
             return Ok(());
         }
         if write.quit {
+            self.save_finished(ctx, String::new())?;
             return self.finish_quit(ctx);
         }
-        if write.global {
-            self.global_lines(ctx)?;
+        if write.global
+            && let Err(error) = self.global_lines(ctx)
+        {
+            self.save_finished(ctx, format!("{error:?}"))?;
+            return Err(error);
+        }
+        if self.writing.borrow().is_none()
+            && self.save_state.borrow().phase == "running"
+        {
+            self.save_finished(ctx, String::new())?;
         }
         Ok(())
+    }
+
+    fn save_capacity(&self) -> Result<(), Error> {
+        let state = self.save_state.borrow();
+        if state.phase != "running" && state.sequence == u64::MAX {
+            return Err(Error::NoSpace);
+        }
+        Ok(())
+    }
+
+    fn save_started(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let mut state = self.save_state.borrow_mut();
+        if state.phase == "running" {
+            return Ok(());
+        }
+        state.sequence = state.sequence.checked_add(1).ok_or(Error::NoSpace)?;
+        state.phase = "running".into();
+        state.error.clear();
+        drop(state);
+        let stay = self.stay()?;
+        self.publish_fact(ctx, &stay, stay.cells.saving)
+    }
+
+    fn save_finished(
+        &self,
+        ctx: &dyn Calls,
+        mut error: String,
+    ) -> Result<(), Error> {
+        let phase = if error.is_empty() { "done" } else { "failed" };
+        let mut end = error.len().min(4096);
+        while !error.is_char_boundary(end) {
+            end -= 1;
+        }
+        error.truncate(end);
+        let mut state = self.save_state.borrow_mut();
+        if state.phase == phase && state.error == error {
+            return Ok(());
+        }
+        state.phase = phase.into();
+        state.error = error;
+        drop(state);
+        let stay = self.stay()?;
+        self.publish_fact(ctx, &stay, stay.cells.saving)
+    }
+
+    fn save_refused(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let error = String::from(self.vim.borrow().notice().2);
+        self.save_finished(ctx, error)
     }
 
     fn finish_quit(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -237,4 +309,17 @@ pub fn continue_all(
         }
     }
     Ok(true)
+}
+
+impl reovim_client_api::saving::Api for Editor {
+    fn state(
+        &self,
+        _: &dyn Calls,
+        rd: Rd,
+    ) -> Result<reovim_client_api::saving::State, Error> {
+        if self.stay()?.cells.saving != rd {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.save_state.borrow().clone())
+    }
 }

@@ -30,6 +30,10 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
 #[test]
 fn committed_renderings_match() {
     assert_eq!(
+        include_str!("../client.saving.fipe"),
+        reovim_client_api::saving::text("client")
+    );
+    assert_eq!(
         include_str!("../client.pairs.fipe"),
         reovim_client_api::pairs::text("client")
     );

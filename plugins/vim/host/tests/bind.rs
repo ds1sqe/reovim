@@ -269,6 +269,7 @@ fn the_five_option_cells() {
             "view",
             "mode",
             "pending",
+            "saving",
             "registers",
             "marks",
             "jumps",

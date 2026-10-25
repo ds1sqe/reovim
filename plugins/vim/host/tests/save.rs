@@ -4,28 +4,38 @@ mod common;
 use std::rc::Rc;
 
 use reovim_client::Host;
-use reovim_client_api::open;
+use reovim_client_api::{open, saving};
 use reovim_client_region::Region;
 use reovim_client_tui::{Step, Tui};
 use reovim_kernel_interface::Error;
 use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, SaveSource, lines, opened, said, typed};
-use reovim_sdk::{cell, walk::ROOT};
+use reovim_rig::{Rig, SaveSource, lines, said, typed};
+use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
 fn fixture(name: &str) -> (Rig, Rc<SaveSource>, Rc<Host>, Tui) {
+    fixture_with_init(name, "")
+}
+
+fn fixture_with_init(
+    name: &str,
+    init: &str,
+) -> (Rig, Rc<SaveSource>, Rc<Host>, Tui) {
     let rig = Rig::new(name);
     let source = SaveSource::new(b"before\n");
     rig.load("controlled", source.booted()).unwrap();
     let host = rig.utilities();
-    let mut tui = opened(
+    let dev = reovim_client::dev::boot(
         &host,
-        common::one(Editor::new()),
+        common::one(Editor::with_init(init.into())),
         rig.clipping(),
         "",
         None,
         None,
+        "",
     )
     .unwrap();
+    let minibuffer = reovim_plugin_minibuffer::boot();
+    host.load("minibuffer", minibuffer.module, minibuffer.drivers).unwrap();
     let ctx = host.own();
     let target = cell::resolve(&ctx, ROOT, "/module/controlled/file").unwrap();
     Region::of(&ctx)
@@ -41,16 +51,64 @@ fn fixture(name: &str) -> (Rig, Rc<SaveSource>, Rc<Host>, Tui) {
             },
         )
         .unwrap();
+    let mut tui = Tui::open(host.clone(), dev).unwrap();
     tui.tick().unwrap();
     (rig, source, host, tui)
 }
 
+fn saving(host: &Host) -> saving::State {
+    let ctx = host.own();
+    let rd = cell::resolve(&ctx, ROOT, "/self/vim/saving").unwrap();
+    decode(&ops::bytes(&ctx, rd).unwrap()).unwrap()
+}
+
+#[test]
+fn save_state_reports_jobs_without_advancing_them() {
+    use reovim_kernel_interface::{Calls, Kind, Rights};
+    let (_rig, source, host, mut tui) = fixture("save-state");
+    assert_eq!(saving(&host), saving::State::default());
+    let ctx = host.own();
+    let rd = cell::resolve(&ctx, ROOT, "/self/vim/saving").unwrap();
+    assert_eq!(ctx.open(rd, Rights::WRITE), Err(Error::Denied));
+    let held = ops::watch(&ctx, rd).unwrap();
+    let cursor = ops::since(&ctx, 0).unwrap().1;
+    typed(&mut tui, "ix<Esc>:w<CR>");
+    let state = saving(&host);
+    assert_eq!(state.phase, "running");
+    assert_eq!(state.sequence, 1);
+    assert_eq!(state.error, "");
+    let mut calls: &dyn Calls = &ctx;
+    assert_eq!(saving::Call(&mut calls, held).state().unwrap(), state);
+    assert!(source.started(), "reading the state does not finish a job");
+    let (events, _) = ops::since(&ctx, cursor).unwrap();
+    assert!(
+        events.iter().any(|event| event.rd == rd && event.kind == Kind::Modify)
+    );
+    source.complete(Err(Error::Denied));
+    tui.tick().unwrap();
+    let failed = saving(&host);
+    assert_eq!(failed.phase, "failed");
+    assert_eq!(failed.sequence, 1);
+    assert!(failed.error.contains("E45"));
+    typed(&mut tui, ":w<CR>");
+    assert_eq!(saving(&host).sequence, 2);
+    assert_eq!(saving(&host).phase, "running");
+    source.complete(Ok(()));
+    tui.tick().unwrap();
+    let done = saving(&host);
+    assert_eq!(done.sequence, 2);
+    assert_eq!(done.phase, "done");
+    assert_eq!(done.error, "");
+    ops::close(&ctx, held).unwrap();
+}
+
 #[test]
 fn save_shows_started_and_queues_edits_and_a_second_save_in_order() {
-    let (_rig, source, _host, mut tui) = fixture("save-queued");
+    let (_rig, source, host, mut tui) = fixture("save-queued");
     typed(&mut tui, "ix<Esc>:w<CR>");
     assert_eq!(said(&mut tui), "writing");
     assert_eq!(source.bytes(), b"before\n");
+    let first = saving(&host).sequence;
     typed(&mut tui, "iy<Esc>:w<CR>");
     assert_eq!(lines(&mut tui), ["xbefore"]);
     assert_eq!(said(&mut tui), "writing");
@@ -58,6 +116,7 @@ fn save_shows_started_and_queues_edits_and_a_second_save_in_order() {
     tui.tick().unwrap();
     assert_eq!(lines(&mut tui), ["yxbefore"]);
     assert_eq!(said(&mut tui), "writing", "the second write started");
+    assert_eq!(saving(&host).sequence, first + 1);
     assert_eq!(source.bytes(), b"xbefore\n");
     source.complete(Ok(()));
     tui.tick().unwrap();
@@ -149,16 +208,21 @@ fn write_all_sequences_jobs_and_releases_queued_edits_after_the_last() {
     typed(&mut tui, "ix<Esc>:wall<CR>");
     assert!(source.started());
     assert!(!other.started());
+    let batch = saving(&host);
+    assert_eq!(batch.phase, "running");
     typed(&mut tui, "iz<Esc>");
     assert_eq!(lines(&mut tui), ["xbefore"]);
     source.complete(Ok(()));
     tui.tick().unwrap();
     assert!(other.started());
+    assert_eq!(saving(&host), batch);
     assert_eq!(lines(&mut tui), ["xbefore"]);
     assert_eq!(source.bytes(), b"xbefore\n");
     other.complete(Ok(()));
     tui.tick().unwrap();
     assert_eq!(other.bytes(), b"ysecond\n");
+    assert_eq!(saving(&host).sequence, batch.sequence);
+    assert_eq!(saving(&host).phase, "done");
     assert_eq!(lines(&mut tui), ["zxbefore"]);
     assert_ne!(typed(&mut tui, ":q<CR>"), Step::Quit(0));
 }
@@ -211,17 +275,22 @@ fn write_quit_all_does_not_quit_when_a_later_job_fails() {
 
 #[test]
 fn global_writes_resume_the_selected_lines_before_releasing_keys() {
-    let (_rig, source, _host, mut tui) = fixture("save-global");
+    let (_rig, source, host, mut tui) = fixture("save-global");
     typed(&mut tui, "A<CR>again<Esc>:g/./w<CR>");
+    let first = saving(&host);
+    assert_eq!(first.phase, "running");
     assert!(source.started());
     typed(&mut tui, "ix<Esc>");
     source.complete(Ok(()));
     tui.tick().unwrap();
     assert!(source.started(), "the second selected line starts its write");
+    assert_eq!(saving(&host), first);
     assert_eq!(lines(&mut tui), ["before", "again"]);
     source.complete(Ok(()));
     tui.tick().unwrap();
     assert_eq!(source.bytes(), b"before\nagain\n");
+    assert_eq!(saving(&host).phase, "done");
+    assert_eq!(saving(&host).sequence, first.sequence);
     assert_eq!(lines(&mut tui), ["before", "xagain"]);
     typed(&mut tui, ":g/./d<CR>");
     assert!(!said(&mut tui).starts_with("E147:"));

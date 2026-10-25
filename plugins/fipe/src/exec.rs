@@ -762,6 +762,7 @@ fn apis() -> Vec<Api> {
     add("client", client::draft::decl(), client::draft::text("client"));
     add("client", client::resolver::decl(), client::resolver::text("client"));
     add("client", client::pairs::decl(), client::pairs::text("client"));
+    add("client", client::saving::decl(), client::saving::text("client"));
     add("client", client::exec::decl(), client::exec::text("client"));
     add("client", client::notebook::decl(), client::notebook::text("client"));
     add(

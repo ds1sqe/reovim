@@ -299,6 +299,7 @@ pub struct Editor {
     vim: RefCell<Vim>,
     file_running: Cell<bool>,
     writing: RefCell<Option<saves::Writing>>,
+    save_state: RefCell<reovim_client_api::saving::State>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
     recorded: RefCell<Vec<u64>>,
@@ -408,6 +409,7 @@ struct Cells {
     regions: Rd,
     mode: Rd,
     pending: Rd,
+    saving: Rd,
     /// One rd per register that can exist, by its name.
     registers: BTreeMap<Rd, char>,
     /// A line a mark: `NAME LINE COLUMN`, a file mark's followed by
@@ -697,6 +699,10 @@ impl Module for Editor {
     /// itself goes.
     fn stop(&self) {
         self.writing.borrow_mut().take();
+        let mut state = self.save_state.borrow_mut();
+        state.phase = "idle".into();
+        state.error.clear();
+        drop(state);
         self.pair_pending.borrow_mut().take();
         self.pair_service.set(None);
         self.prompt_open.set(false);
@@ -777,6 +783,16 @@ impl Driver for Editor {
             )
             .into();
         }
+        if api == reovim_client_api::saving::hash() {
+            return reovim_client_api::saving::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                number,
+                input,
+            )
+            .into();
+        }
         if api == prompt::hash() {
             return prompt::dispatch(self, ctx, Rd(h), number, input).into();
         }
@@ -800,6 +816,9 @@ impl Editor {
     /// is no cell of the state's.
     fn held(&self, ctx: &dyn Calls, stay: &Stay, rd: Rd) -> Option<Vec<u8>> {
         let cells = &stay.cells;
+        if rd == cells.saving {
+            return Some(encode(&*self.save_state.borrow()));
+        }
         if rd == cells.searching {
             return Some(encode(&stay.searching.get()));
         }
@@ -926,7 +945,9 @@ impl Editor {
     fn publish_facts(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let stay = self.stay()?;
         let c = &stay.cells;
-        for rd in [c.mode, c.pending, c.recording, c.search, c.searching] {
+        for rd in
+            [c.mode, c.pending, c.recording, c.search, c.searching, c.saving]
+        {
             self.publish_fact(ctx, &stay, rd)?;
         }
         Ok(())
@@ -2647,6 +2668,8 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let held = one.union(Flags::CONTAINER);
     let mode = read(home, "mode", one)?;
     let pending = read(home, "pending", one)?;
+    let saving =
+        node(home, "saving", one, &[reovim_client_api::saving::decl()])?;
     let under = read(home, "registers", held)?;
     let mut registers = BTreeMap::new();
     for name in core::iter::once('"')
@@ -2697,6 +2720,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
         regions: cell::resolve(ctx, ROOT, "/self/dev/regions")?,
         mode,
         pending,
+        saving,
         registers,
         marks,
         jumps,

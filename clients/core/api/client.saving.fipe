@@ -1,0 +1,32 @@
+##! `/self/vim/saving`: the current save batch, independent of message
+##! text. Raw READ and `state` return the same record and advance no job.
+##! `phase` is exactly idle, running, done or failed. The first accepted
+##! save attempt increments `sequence`; write-all/global continuation
+##! jobs keep it. A queued save starts a new sequence after that batch.
+##! Sequence overflow refuses a new batch with NoSpace before starting
+##! work. Modify announces every change. The cell retires with its Vim
+##! stay; sequence never wraps while the Editor instance lives.
+##! Idle has no running batch. Done means all its jobs completed
+##! durably; failed means the batch stopped on an error. `error` is empty
+##! outside failed, otherwise failure text limited to 4096 UTF-8 bytes.
+##! A failed save is a completed batch, not a helper timeout. Quit may
+##! still refuse newer modified text after the saved snapshot succeeds.
+##!
+##! ```ignore
+##! use client.saving
+##! saving.state (saving.at /self/vim/saving)
+##! ```
+##! saving api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.saving>
+## The State type.
+pub type State {
+    ## The sequence field.
+    pub sequence: U64,
+    ## The phase field.
+    pub phase: String,
+    ## The error field.
+    pub error: String,
+}
+## Needs READ.
+pub state: (h: Rd<client.saving>) -> State
