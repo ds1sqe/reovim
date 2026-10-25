@@ -223,18 +223,21 @@ class Editor:
             raise RuntimeError("Fipe observation exceeded 128 phase events")
         events.append(entry)
 
-    def before_input(self, attempt):
+    def before_input(self, attempt, sample_counters=True):
         deadline = time.monotonic() + 5
         while True:
-            self.observe_phase(attempt, "before_input.counter.begin")
-            counters = self.counters() if not self.baseline else None
-            self.observe_phase(attempt, "before_input.counter.end",
-                               self.frame_sequence, counters)
+            counters = None
+            if sample_counters and not self.baseline:
+                self.observe_phase(attempt, "before_input.counter.begin")
+                counters = self.counters()
+                self.observe_phase(attempt, "before_input.counter.end",
+                                   self.frame_sequence, counters)
             recorded = (counters is not None
                         and self.active["present.frame"])
             emitted = (counters["present.frame.attempts"] if recorded
                        else self.frame_sequence)
-            ready = self.pending or select.select([self.fd], [], [], .040)[0]
+            quiet = .040 if sample_counters else 0
+            ready = self.pending or select.select([self.fd], [], [], quiet)[0]
             self.observe_phase(attempt, "before_input.ready",
                                self.frame_sequence, counters, ready)
             if self.frame_sequence == emitted and not ready:
@@ -257,9 +260,7 @@ class Editor:
                         frame_trace(counters, self.frame_sequence))
             attempt.setdefault("before_input_frames", []).append(prior)
 
-    def settled_frames(self, frame, attempt, started):
-        observed = not self.baseline and self.active["syntax.query"]
-        attempt["settlement_observed"] = observed
+    def frame_times(self, attempt, started):
         arrivals = attempt.setdefault("frame_arrivals_ns", [
             *sorted([*attempt.get("preceding_identical_frames_ns", []),
                      *attempt.get("preceding_background_frames_ns", [])]),
@@ -267,6 +268,12 @@ class Editor:
         durations = attempt.setdefault("frames_ns", [
             value - (arrivals[i - 1] if i else 0)
             for i, value in enumerate(arrivals)])
+        return arrivals, durations
+
+    def settled_frames(self, frame, attempt, started):
+        observed = not self.baseline and self.active["syntax.query"]
+        attempt["settlement_observed"] = observed
+        arrivals, durations = self.frame_times(attempt, started)
         last = self.received
         sequence = self.frame_sequence + len(arrivals)
         unseen = self.frame_sequence + 1
@@ -478,9 +485,11 @@ class Editor:
         attempt = {"operation": operation, "key_hex": key.hex(),
                    "measured": measured, "success": False}
         try:
-            baseline = self.before_input(attempt)
+            diagnostic = operation.startswith("diagnostic_")
+            baseline = self.before_input(attempt, not diagnostic)
             before = self.signature
-            observe = not self.baseline and operation != "setup"
+            observe = (not self.baseline and operation != "setup"
+                       and not diagnostic)
             self.previous = baseline if observe else None
             if self.filename == "fixture.fipe":
                 attempt["workers_before"] = workers(self.pid)
@@ -492,8 +501,15 @@ class Editor:
             attempt["endpoint_ns"] = self.received - started
             if self.filename == "fixture.fipe":
                 attempt["workers_after"] = workers(self.pid)
-            frame, settled_counters = self.settled_frames(
-                frame, attempt, started)
+            if diagnostic:
+                arrivals, _ = self.frame_times(attempt, started)
+                self.frame_sequence += len(arrivals)
+                attempt["drained_frames"] = len(arrivals)
+                attempt["settlement_observed"] = False
+                attempt["continuation_service_observed"] = False
+            else:
+                frame, settled_counters = self.settled_frames(
+                    frame, attempt, started)
             plain = source_text(frame, self.numbered)
             if expected is not None:
                 assert plain.startswith(expected), (expected, plain[:120])
@@ -945,6 +961,7 @@ def fipe_pane(binary, directory):
         editor = Editor(binary, directory, False, "fixture.fipe")
         editor.start()
         editor.key(b"A")
+        before = editor.counters()
         for index in range(pairs + warmup):
             if index % 5 == 0:
                 time.sleep(.18)
@@ -974,6 +991,16 @@ def fipe_pane(binary, directory):
             op: stage_distributions(measured, op)
             for op in result["operations"]}
         editor.key(b"\x1b")
+        after = editor.counters()
+        delta = {key: after[key] - before[key] for key in after
+                 if key.endswith(("attempts", "failures", "timed", "total_ns"))}
+        editor.counted(delta, "present.input", 2 * (pairs + warmup) + 1)
+        assert all(value == 0 for key, value in delta.items()
+                   if key.endswith("failures")), delta
+        assert after["syntax.clock_failures"] == 0
+        result["counter_sampling"] = "workload boundaries; includes exit key"
+        result["aggregate_counters"] = {
+            "before": before, "after": after, "delta": delta}
         buffer = "/session/1/client/1/self/dev/buffers/0"
         assert editor.command("cat", buffer) == original
         result["success"] = (
@@ -1156,6 +1183,25 @@ def main():
             assert ([f["sequence"] for f in queued["before_input_frames"]]
                     == [1, 2])
             assert queued["continuation_service_ns"] == [18, 30]
+            def forbidden_counter():
+                raise AssertionError("typing drain must not query counters")
+            observer.counters = forbidden_counter
+            observer.frame_sequence = 0
+            observer.pending, observer.frame_arrivals = b"", deque()
+            observer.frame = lambda: Editor.frame(observer)
+            observer.queue_output(b"\x1b[Hready\x1b[1;1H" + END, 500)
+            waits = []
+            def immediate_select(*args):
+                waits.append(args[-1])
+                return [], [], []
+            select.select = immediate_select
+            drained = {}
+            assert observer.before_input(drained, False) is None
+            assert observer.signature[0] == b"ready"
+            assert waits and all(wait == 0 for wait in waits)
+            assert not observer.pending and not observer.frame_arrivals
+            observer.counters = lambda: snapshot
+            select.select = lambda *_: ([], [], [])
             observer.active = {"syntax.query": False, "present.frame": False}
             observer.received = 100
             observer.frame_sequence = 0
