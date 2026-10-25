@@ -172,3 +172,17 @@ fn names_include_unstatable_entries_and_refuse_instead_of_trimming() {
         Err(fs::NamesError::NoSpace)
     ));
 }
+
+#[test]
+fn regular_metadata_omits_missing_paths_directories_and_symlinks() {
+    let dir = Dir::new("regular");
+    std::fs::write(dir.path("file"), b"one").unwrap();
+    let stat = fs::regular(&dir.path("file")).unwrap().unwrap();
+    assert_eq!(stat.kind, Kind::File);
+    assert_eq!(stat.len, 3);
+    assert_eq!(fs::regular(&dir.path("missing")), Ok(None));
+    assert_eq!(fs::regular(dir.0.to_str().unwrap()), Ok(None));
+    std::os::unix::fs::symlink(dir.path("file"), dir.path("link")).unwrap();
+    assert_eq!(fs::regular(&dir.path("link")), Ok(None));
+    assert_eq!(fs::metadata(&dir.path("link")), Ok(Some(stat)));
+}

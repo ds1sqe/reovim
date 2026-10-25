@@ -141,6 +141,15 @@ pub mod fs {
         backend::metadata(path)
     }
 
+    /// Metadata for an existing regular file, without following symlinks.
+    /// Missing paths and all other kinds are None.
+    ///
+    /// # Errors
+    /// Other native metadata failures.
+    pub fn regular(path: &str) -> Result<Option<Stat>, Error> {
+        backend::regular(path)
+    }
+
     /// Kind, length and modification time of `path`.
     ///
     /// # Errors

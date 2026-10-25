@@ -10,6 +10,10 @@
 
 extern crate alloc;
 
+mod ignore_glob;
+#[cfg(test)]
+mod ignore_tests;
+mod ignoring;
 mod scanning;
 
 use alloc::collections::BTreeMap;
@@ -49,6 +53,7 @@ pub struct Fs {
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
     by_path: RefCell<BTreeMap<String, Rd>>,
     listings: RefCell<scanning::Cache>,
+    ignores: RefCell<ignoring::Cache>,
 }
 
 /// `name` below `dir`, with one slash between even for a root of `/`.
@@ -94,6 +99,7 @@ impl Fs {
             saves: RefCell::default(),
             by_path: RefCell::new(BTreeMap::new()),
             listings: RefCell::new(scanning::Cache::default()),
+            ignores: RefCell::new(ignoring::Cache::default()),
         }
     }
 
@@ -138,6 +144,7 @@ impl Fs {
         self.nodes.borrow_mut().retain(|_, node| !below(&node.path, path));
         self.by_path.borrow_mut().retain(|name, _| !below(name, path));
         self.listings.borrow_mut().clear();
+        self.ignores.borrow_mut().clear();
         Error::Gone
     }
 

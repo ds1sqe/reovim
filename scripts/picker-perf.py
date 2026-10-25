@@ -130,18 +130,32 @@ def fixture(directory):
         for index in range(10000):
             (source / f"candidate{index:05}.txt").write_bytes(
                 f"file {index}\n".encode())
+        (source / ".gitignore").write_bytes(b".gitignore\nignored/\n")
+        ignored = source / "ignored"
+        ignored.mkdir()
+        for index in range(10000):
+            (ignored / f"ignored{index:05}.txt").write_bytes(b"ignored\n")
     actual = set()
     for index, entry in enumerate(source.iterdir()):
-        assert index < 10000, "fixture has unexpected entries"
+        assert index < 10002, "fixture has unexpected entries"
         actual.add(entry.name)
-    assert actual == expected, "fixture must contain the 10k candidate names"
+    controlled = actual == expected | {".gitignore", "ignored"}
+    assert actual == expected or controlled, "unexpected fixture paths"
+    if controlled:
+        with (source / ".gitignore").open("rb") as file:
+            assert file.read(64) == b".gitignore\nignored/\n"
+        ignored_names = set()
+        for index, entry in enumerate((source / "ignored").iterdir()):
+            assert index < 10000, "unexpected ignored fixture entries"
+            ignored_names.add(entry.name)
+        assert ignored_names == {f"ignored{i:05}.txt" for i in range(10000)}
     for index in (0, 9999):
         path = source / f"candidate{index:05}.txt"
         assert path.is_file(), path
         with path.open("rb") as file:
             assert file.read(16) == f"file {index}\n".encode(), path
     (directory / "fixture.rs").symlink_to(source / "candidate00000.txt")
-    return source
+    return source, 10000 if controlled else 0
 
 
 def loading(editor, result):
@@ -230,14 +244,15 @@ def visible_hints(editor, result):
 
 
 def pane(binary, directory):
-    source = fixture(directory)
+    source, ignored_files = fixture(directory)
     environment = dict(
         binary=binary, binary_sha256=hashlib.sha256(
             Path(binary).read_bytes()).hexdigest(),
         probes=os.environ.get("REOVIM_PERF_PROBES", "all"),
         source=str(source), loadavg=os.getloadavg(), cpus=os.cpu_count(),
         endpoint="before PTY write to complete requested cursor-show frame",
-        limit_ns=m.LIMIT, fixture_files=10000)
+        limit_ns=m.LIMIT, fixture_files=10000,
+        ignored_fixture_files=ignored_files)
     (directory / "environment.json").write_text(
         json.dumps(environment, indent=2))
     previous = Path.cwd()

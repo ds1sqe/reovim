@@ -9,6 +9,7 @@ use reovim_fs_api::scan::Page;
 use reovim_host::fs as host;
 use reovim_kernel_interface::Error;
 
+use super::ignoring::{self, Scope};
 use super::{Fs, join, map};
 
 const PAGE: usize = 256;
@@ -56,16 +57,28 @@ struct Position {
     visited: u64,
     files: u64,
     bytes: u64,
+    rules: usize,
+    rule_bytes: usize,
     after: String,
+    entered: bool,
 }
 
 struct Directory {
     prefix: String,
     names: Rc<Vec<String>>,
     next: usize,
+    scope: Scope,
 }
 
-type Stack = Vec<Directory>;
+struct Walk<'a> {
+    root: &'a str,
+    position: Position,
+    inherited: Vec<Scope>,
+    stack: Vec<Directory>,
+    paths: Vec<String>,
+    inspected: usize,
+    work: usize,
+}
 
 impl Fs {
     pub(super) fn scan_page(
@@ -73,7 +86,7 @@ impl Fs {
         root: &str,
         from: &str,
     ) -> Result<Page, Error> {
-        page(self, root, position(from)?)
+        page(self, Walk::new(self, root, position(from)?)?)
     }
 
     fn names(&self, path: &str) -> Result<Rc<Vec<String>>, Error> {
@@ -147,111 +160,200 @@ impl Fs {
         );
         Ok(names)
     }
+}
 
-    fn resumed(&self, root: &str, after: &str) -> Result<Stack, Error> {
-        let mut stack = Vec::new();
-        let mut directory = Directory {
-            prefix: String::new(),
-            names: self.names(root)?,
-            next: 0,
+impl<'a> Walk<'a> {
+    fn new(fs: &Fs, root: &'a str, position: Position) -> Result<Self, Error> {
+        let first = position.after.is_empty();
+        let mut walk = Self {
+            root,
+            position,
+            inherited: Vec::new(),
+            stack: Vec::new(),
+            paths: Vec::new(),
+            inspected: 0,
+            work: ignoring::MATCH_WORK,
         };
-        if after.is_empty() {
-            return Ok(alloc::vec![directory]);
+        if root.split('/').any(|part| part == ".git") {
+            return Ok(walk);
         }
-        let _ = host::stat(&join(root, after)).map_err(anchor_error)?;
+        walk.anchor()?;
+        walk.inherit(fs, first)?;
+        walk.resume(fs, first)?;
+        Ok(walk)
+    }
+
+    fn absolute(&self, relative: &str) -> String {
+        if relative.is_empty() {
+            self.root.into()
+        } else {
+            join(self.root, relative.trim_end_matches('/'))
+        }
+    }
+
+    fn anchor(&self) -> Result<(), Error> {
+        if self.position.after.is_empty() {
+            return Ok(());
+        }
+        let absolute = self.absolute(&self.position.after);
+        let stamp = host::metadata(&absolute).map_err(anchor_error)?;
+        if self.position.entered
+            && !stamp.is_some_and(|s| s.kind == reovim_host::Kind::Dir)
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    fn inherit(&mut self, fs: &Fs, first: bool) -> Result<(), Error> {
+        let base = fs.root.trim_end_matches('/');
+        let target = self.root.trim_end_matches('/');
+        if base == target {
+            return Ok(());
+        }
+        let prefix = format!("{base}/");
+        let relative = target.strip_prefix(&prefix).ok_or(Error::Invalid)?;
+        let mut directory = fs.root.clone();
+        for part in relative.split('/') {
+            let scope = fs.ignore_scope(&directory)?;
+            self.scope_weight(&scope, first)?;
+            self.inherited.push(scope);
+            directory = join(&directory, part);
+        }
+        Ok(())
+    }
+
+    fn scope_weight(
+        &mut self,
+        scope: &Scope,
+        charge: bool,
+    ) -> Result<(), Error> {
+        let (rules, bytes) = scope.weight();
+        if charge {
+            self.position.rules += rules;
+            self.position.rule_bytes += bytes;
+        }
+        if self.position.rules > ignoring::RULES
+            || self.position.rule_bytes > ignoring::RULE_BYTES
+        {
+            return Err(Error::NoSpace);
+        }
+        Ok(())
+    }
+
+    fn directory(
+        &mut self,
+        fs: &Fs,
+        prefix: String,
+        charge: bool,
+    ) -> Result<Directory, Error> {
+        let absolute = self.absolute(&prefix);
+        let names = fs.names(&absolute)?;
+        let scope = fs.ignore_scope(&absolute)?;
+        self.scope_weight(&scope, charge)?;
+        Ok(Directory { prefix, names, next: 0, scope })
+    }
+
+    fn resume(&mut self, fs: &Fs, first: bool) -> Result<(), Error> {
+        let mut directory = self.directory(fs, String::new(), first)?;
+        if first {
+            self.stack.push(directory);
+            return Ok(());
+        }
+        let after = self.position.after.clone();
         let mut parts = after.split('/').peekable();
-        while let Some(part) = parts.next() {
+        let mut rebuilding = true;
+        while let Some(part) = parts.next().filter(|_| rebuilding) {
             directory.next = directory
                 .names
                 .binary_search_by(|name| name.as_str().cmp(part))
                 .map_err(|_| Error::Stale)?
                 + 1;
-            directory = self.descended(
-                root,
-                directory,
-                part,
-                parts.peek().is_some(),
-                &mut stack,
-            )?;
+            let descend = parts.peek().is_some() || self.position.entered;
+            (directory, rebuilding) =
+                self.resumed_directory(fs, directory, part, descend)?;
         }
-        stack.push(directory);
-        Ok(stack)
+        self.stack.push(directory);
+        Ok(())
     }
 
-    fn descended(
-        &self,
-        root: &str,
+    fn resumed_directory(
+        &mut self,
+        fs: &Fs,
         directory: Directory,
         part: &str,
         descend: bool,
-        stack: &mut Stack,
-    ) -> Result<Directory, Error> {
+    ) -> Result<(Directory, bool), Error> {
         if !descend {
-            return Ok(directory);
+            return Ok((directory, true));
         }
         let prefix = format!("{}{part}/", directory.prefix);
-        stack.push(directory);
-        let names = self.names(&join(root, prefix.trim_end_matches('/')))?;
-        Ok(Directory { prefix, names, next: 0 })
+        self.stack.push(directory);
+        if self.ignored(&self.absolute(&prefix), true)? {
+            let parent = self.stack.pop().ok_or(Error::Invalid)?;
+            return Ok((parent, false));
+        }
+        Ok((self.directory(fs, prefix, false)?, true))
     }
 
     fn scanned(
-        &self,
-        root: &str,
+        &mut self,
+        fs: &Fs,
         prefix: &str,
         name: &str,
-        position: &mut Position,
-        stack: &mut Stack,
-        paths: &mut Vec<String>,
     ) -> Result<(), Error> {
-        position.visited += 1;
-        if position.visited > VISITED {
+        self.inspected += 1;
+        self.position.visited += 1;
+        if self.position.visited > VISITED {
             return Err(Error::NoSpace);
         }
         let path = format!("{prefix}{name}");
         if path.len() > 1024 {
             return Err(Error::NoSpace);
         }
-        let absolute = join(root, &path);
+        self.position.after.clone_from(&path);
+        self.position.entered = false;
+        if name == ".git" {
+            return Ok(());
+        }
+        let absolute = self.absolute(&path);
         let Some(stamp) = host::metadata(&absolute).map_err(map)? else {
             return Ok(());
         };
-        if stamp.kind == reovim_host::Kind::Dir {
-            let names = self.listing(&absolute, stamp)?;
-            stack.push(Directory {
-                prefix: format!("{path}/"),
-                names,
-                next: 0,
-            });
+        let directory = stamp.kind == reovim_host::Kind::Dir;
+        if self.ignored(&absolute, directory)? {
             return Ok(());
         }
-        account(position, &path)?;
-        paths.push(path);
+        if directory {
+            let directory = self.directory(fs, format!("{path}/"), true)?;
+            self.stack.push(directory);
+            self.position.entered = true;
+            return Ok(());
+        }
+        account(&mut self.position, &path)?;
+        self.paths.push(path);
         Ok(())
     }
-}
 
-fn page(fs: &Fs, root: &str, mut position: Position) -> Result<Page, Error> {
-    let mut stack = fs.resumed(root, &position.after)?;
-    let mut paths = Vec::new();
-    while paths.len() < PAGE {
-        let Some((prefix, name)) = next(&mut stack) else {
-            return Ok(Page { paths, next: String::new() });
-        };
-        fs.scanned(
-            root,
-            &prefix,
-            &name,
-            &mut position,
-            &mut stack,
-            &mut paths,
-        )?;
+    fn ignored(
+        &mut self,
+        absolute: &str,
+        directory: bool,
+    ) -> Result<bool, Error> {
+        let scopes =
+            self.inherited.iter().chain(self.stack.iter().map(|d| &d.scope));
+        let mut git = None;
+        let mut ignore = None;
+        for scope in scopes {
+            git = scope
+                .matched(absolute, directory, false, &mut self.work)?
+                .or(git);
+            ignore = scope
+                .matched(absolute, directory, true, &mut self.work)?
+                .or(ignore);
+        }
+        Ok(ignore.or(git).unwrap_or(false))
     }
-    let next = format!(
-        "{}\0{}\0{}\0{}",
-        position.visited, position.files, position.bytes, position.after
-    );
-    Ok(Page { paths, next })
 }
 
 fn position(from: &str) -> Result<Position, Error> {
@@ -260,13 +362,19 @@ fn position(from: &str) -> Result<Position, Error> {
             visited: 1,
             files: 0,
             bytes: 4,
+            rules: 0,
+            rule_bytes: 0,
             after: String::new(),
+            entered: false,
         });
     }
     if from.len() > 4096 {
         return Err(Error::Invalid);
     }
-    let mut parts = from.splitn(4, '\0');
+    let mut parts = from.splitn(8, '\0');
+    if parts.next() != Some("v2") {
+        return Err(Error::Invalid);
+    }
     let mut number = || {
         parts
             .next()
@@ -275,6 +383,13 @@ fn position(from: &str) -> Result<Position, Error> {
             .map_err(|_| Error::Invalid)
     };
     let (visited, files, bytes) = (number()?, number()?, number()?);
+    let rules = usize::try_from(number()?).map_err(|_| Error::Invalid)?;
+    let rule_bytes = usize::try_from(number()?).map_err(|_| Error::Invalid)?;
+    let entered = match number()? {
+        0 => false,
+        1 => true,
+        _ => return Err(Error::Invalid),
+    };
     let after = parts.next().ok_or(Error::Invalid)?;
     if visited > VISITED
         || files > FILES
@@ -282,10 +397,20 @@ fn position(from: &str) -> Result<Position, Error> {
         || files > visited
         || after.len() > 1024
         || !relative(after)
+        || rules > ignoring::RULES
+        || rule_bytes > ignoring::RULE_BYTES
     {
         return Err(Error::Invalid);
     }
-    Ok(Position { visited, files, bytes, after: after.into() })
+    Ok(Position {
+        visited,
+        files,
+        bytes,
+        rules,
+        rule_bytes,
+        after: after.into(),
+        entered,
+    })
 }
 
 fn relative(path: &str) -> bool {
@@ -295,7 +420,7 @@ fn relative(path: &str) -> bool {
         })
 }
 
-fn next(stack: &mut Stack) -> Option<(String, String)> {
+fn next(stack: &mut Vec<Directory>) -> Option<(String, String)> {
     loop {
         let directory = stack.last_mut()?;
         let Some(name) = directory.names.get(directory.next) else {
@@ -307,13 +432,12 @@ fn next(stack: &mut Stack) -> Option<(String, String)> {
     }
 }
 
-fn account(position: &mut Position, path: &str) -> Result<(), Error> {
+const fn account(position: &mut Position, path: &str) -> Result<(), Error> {
     position.files += 1;
     position.bytes += 16 + path.len() as u64;
     if position.files > FILES || position.bytes > BYTES {
         return Err(Error::NoSpace);
     }
-    position.after = path.into();
     Ok(())
 }
 
@@ -322,4 +446,25 @@ const fn anchor_error(error: reovim_host::Error) -> Error {
         reovim_host::Error::NotFound => Error::Stale,
         error => map(error),
     }
+}
+
+fn page(fs: &Fs, mut walk: Walk<'_>) -> Result<Page, Error> {
+    while walk.paths.len() < PAGE && walk.inspected < PAGE {
+        let Some((prefix, name)) = next(&mut walk.stack) else {
+            return Ok(Page { paths: walk.paths, next: String::new() });
+        };
+        walk.scanned(fs, &prefix, &name)?;
+    }
+    let p = walk.position;
+    let next = format!(
+        "v2\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+        p.visited,
+        p.files,
+        p.bytes,
+        p.rules,
+        p.rule_bytes,
+        u8::from(p.entered),
+        p.after
+    );
+    Ok(Page { paths: walk.paths, next })
 }

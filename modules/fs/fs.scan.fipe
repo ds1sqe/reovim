@@ -1,13 +1,41 @@
-##! Relative file paths, without registering a Resource per entry.
-##! Empty `from` begins a depth-first walk; return `next` unchanged to
-##! continue, until it is empty. The bounded token carries the last
-##! path and cumulative counters, with no retained server cursor.
-##! Missing continuation anchors are Stale. This is not an atomic
-##! filesystem snapshot. No ignore rules apply. Overflow refuses
-##! NoSpace: 65,536 visited entries including root, 16,384 files,
-##! 16 MiB candidate data,
-##! and 1,024 UTF-8 bytes per relative path. A page has at most 2,048
-##! paths. Only opening a selected path uses ordinary Resource lookup.
+##! Relative eligible file paths, without a Resource per entry.
+##! Empty `from` begins a sorted depth-first walk. Return `next`
+##! unchanged until empty; a page may have no paths and still continue.
+##! Tokens carry a path, directory boundary and cumulative counters;
+##! they remain valid after cache eviction, with no server cursor.
+##! Missing anchors are Stale; malformed tokens are Invalid. The
+##! supplied root must be the directory on which this method is called.
+##!
+##! The Fs owner applies nested `.gitignore` and `.ignore` files between
+##! its native root and the scanned paths. Deeper files and later rules
+##! win within each class; `.ignore` outranks `.gitignore`.
+##! An explicit root is admitted; inherited exclusions prune descendants.
+##! Patterns are case-sensitive Git byte globs with slash anchoring,
+##! directory-only
+##! rules, negation, escapes, `*`, `**`, `?` and bracket classes.
+##! Excluded directories are pruned; a descendant alone cannot restore
+##! one. Other hidden paths are included; `.git` metadata is omitted.
+##! Only regular ignore files are read, not symlinks. Git configuration,
+##! global excludes, `info/exclude`, `.rgignore` and index/tracked state
+##! are not consulted. There are no subprocess calls.
+##!
+##! Overflow refuses NoSpace: 65,536 inspected entries including root
+##! and reached ignored entries, 16,384 eligible files, 16 MiB encoded
+##! candidates and 1,024 UTF-8 bytes per relative path. Pruned descendants
+##! do not consume entry/file counts. Each page inspects at most 256
+##! entries and returns at most 256 files (the wire bound is 2,048).
+##! Newly entered rule scopes admit at most 1 MiB input and 4,096 rules
+##! cumulatively. Matching has an 8,388,608 token-position work budget
+##! per page and refuses explicitly when exhausted.
+##!
+##! Metadata-validated caches retain at most 65,536 directory names and
+##! 16 MiB name/key/vector data; ignore inputs retain at most 1 MiB and
+##! 4,096 rules/files. Pressure evicts unborrowed snapshots or refuses
+##! NoSpace. Rule files are revalidated by their own mtime and size.
+##! This is not an atomic filesystem snapshot: changes before the
+##! continuation may be missed; changed rules affect subsequent pages.
+##! Only selection uses ordinary Resource lookup. Capacity bounds alone
+##! do not establish an input-to-frame latency budget.
 ##! scan api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<fs.scan>

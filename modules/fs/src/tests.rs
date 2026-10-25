@@ -196,7 +196,8 @@ fn path_scan_refuses_invalid_tokens_and_cumulative_bounds() {
     for (visited, files, bytes) in
         [(65_536, 1, 20), (16_385, 16_384, 20), (2, 1, 16_777_216)]
     {
-        let from = format!("{visited}\0{files}\0{bytes}\0{anchor}");
+        let from =
+            format!("v2\0{visited}\0{files}\0{bytes}\00\00\00\0{anchor}");
         assert!(matches!(
             driver.scan_page(&dir.path(""), &from),
             Err(Error::NoSpace),

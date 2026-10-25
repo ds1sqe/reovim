@@ -167,3 +167,7 @@ pub fn names(
 pub fn metadata(_: &str) -> Result<Option<Stat>, Error> {
     Err(Error::Unsupported)
 }
+
+pub fn regular(_: &str) -> Result<Option<Stat>, Error> {
+    Err(Error::Unsupported)
+}

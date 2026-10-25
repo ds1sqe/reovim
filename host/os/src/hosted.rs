@@ -76,6 +76,22 @@ pub fn metadata(path: &str) -> Result<Option<Stat>, Error> {
     }))
 }
 
+pub fn regular(path: &str) -> Result<Option<Stat>, Error> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(Stat {
+        kind: Kind::File,
+        len: meta.len(),
+        mtime: meta.modified().map(nanos).unwrap_or_default(),
+    }))
+}
+
 /// One opened file, read to EOF without a separate pathname stat.
 pub fn read_all(path: &str) -> Result<Vec<u8>, Error> {
     std::fs::read(path).map_err(Error::from)

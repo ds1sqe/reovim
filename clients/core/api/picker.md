@@ -54,16 +54,11 @@ offers `pick_owner` and READ `pick_source.files(Files { root, from, first })`
 returning a Page of at most 2,048 Items and an opaque continuation.
 The owner uses the [filesystem scan](../../../modules/fs/api/src/lib.rs):
 server-side relative path pages with no Resource registration per file.
-The source refuses NoSpace beyond 65,536 visited entries including root,
-16,384 files or the candidate bounds below. There are no ignore rules or
-ripgrep calls. The walk is not an atomic filesystem snapshot; a missing
-continuation anchor is Stale. Selection uses ordinary path lookup only then.
-Sorted directory-name snapshots are cached by the Fs owner, validated with
-directory mtime and size. The cache retains at most 65,536 names and 16 MiB
-of directory keys, name buffers and vectors; pressure evicts unborrowed
-snapshots or refuses NoSpace. Tokens remain valid after cache eviction.
-Only entries reached by a page need metadata reads, and no open handles or
-per-client server cursors are retained.
+The server owns ignore policy, bounds and metadata-validated caches; see
+that contract for nested `.gitignore`/`.ignore`, hidden paths and exclusions.
+A page may be empty while its opaque continuation advances. No open handles
+or per-client server cursors are retained. Selection uses ordinary path
+lookup; the walk remains a non-atomic filesystem snapshot.
 `pick files`, `pick buffers` and `pick commands` open the three snapshots.
 With the provider present, defaults bind `<Leader>ff`, `<Leader>fb` and
 `M-x` respectively; user init runs afterwards and can override them.

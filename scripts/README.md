@@ -94,7 +94,8 @@ The artifact directory must be new. Run on a quiet machine with
 REOVIM_PERF_PROBES=off and all in separate directories; compare the raw
 results without subtracting calibration. `--self-test` checks the collector.
 
-The workload creates 10,000 files, opens the file picker, types while pages
+The workload creates 10,000 eligible files plus 10,000 files under an
+ignored directory, opens the file picker, types while pages
 arrive, then measures 400 query insert/backspace keys over the complete
 source after ten warm-up pairs. It also narrows/opens a file, switches a
 Buffer and chooses a command through M-x. REOVIM_PICKER_SOURCE may name an
@@ -116,3 +117,8 @@ trial waits for the real 500 ms hint delay, so a run takes about two
 minutes. The same 16 ms input bound applies; the intentional delay is
 outside the measured cancellation endpoint. `whichkey-visible.txt` and
 the raw terminal stream retain the displayed hints.
+
+New picker fixtures include a self-ignoring `.gitignore` and an excluded
+10,000-file subtree, exceeding the candidate cap before filtering. Reused
+legacy fixtures remain read-only; the environment records whether the
+ignored subtree was present.
