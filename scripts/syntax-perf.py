@@ -685,8 +685,10 @@ def workers(pid):
     for task in (Path("/proc") / str(pid) / "task").iterdir():
         try:
             name = (task / "comm").read_text().strip()
-        except FileNotFoundError:
-            continue
+        except OSError as error:
+            if error.errno in (errno.ENOENT, errno.ESRCH):
+                continue
+            raise
         if name == "reovim-job":
             observed[task.name] = name
     return observed
@@ -1040,6 +1042,23 @@ def publish_result(directory, result):
 
 def main():
     if sys.argv[1:] == ["--self-test"]:
+        from unittest.mock import patch
+        tasks = [Path("/proc/7/task") / str(i) for i in range(1, 5)]
+        vanished = [ProcessLookupError(errno.ESRCH, "task exited"),
+                    OSError(errno.ENOENT, "task vanished")]
+        with patch.object(Path, "iterdir", return_value=iter(tasks)):
+            with patch.object(Path, "read_text", side_effect=[
+                    *vanished, "reovim-job\n", "main\n"]):
+                assert workers(7) == {"3": "reovim-job"}
+        with patch.object(Path, "iterdir", return_value=iter(tasks)):
+            with patch.object(Path, "read_text", side_effect=PermissionError(
+                    errno.EACCES, "task is not readable")):
+                try:
+                    workers(7)
+                except PermissionError:
+                    pass
+                else:
+                    raise AssertionError("worker observation hid a real error")
         assert save_written(b"body\r\nwritten" + END)
         assert not save_written(b"written\r\nwriting" + END)
         assert distribution(range(1, 101)) == {
