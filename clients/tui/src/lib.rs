@@ -230,11 +230,44 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn open(host: Rc<Host>, dev: Rd) -> Result<Self, Error> {
-        let layout = layout::Layout::install(&host, dev)?;
-        let cells = Cells::of(&host.own(), dev)?;
-        let chrome = chrome::Chrome::open(&host.own(), dev)?;
-        let options = view_options::Options::open(&host.own(), dev)?;
-        let theme = theme::Theme::open(&host.own(), dev)?;
+        Self::open_observed(host, dev, None)
+    }
+
+    /// Open with bounded, non-I/O startup observations; see [`Self::open`].
+    ///
+    /// The callback receives phase enter/leave and must not call this TUI.
+    ///
+    /// ```no_run
+    /// # fn open(host: std::rc::Rc<reovim_client::Host>,
+    /// # dev: reovim_kernel_interface::Rd) {
+    /// let tui = reovim_client_tui::Tui::open_observed(
+    ///     host, dev, Some(|_phase, _enter| {}),
+    /// ).unwrap();
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub fn open_observed(
+        host: Rc<Host>,
+        dev: Rd,
+        observer: Option<fn(&str, bool)>,
+    ) -> Result<Self, Error> {
+        let layout = startup_observed(observer, "tui.layout", || {
+            layout::Layout::install(&host, dev)
+        })?;
+        let cells = startup_observed(observer, "tui.cells", || {
+            Cells::of(&host.own(), dev)
+        })?;
+        let chrome = startup_observed(observer, "tui.chrome", || {
+            chrome::Chrome::open(&host.own(), dev)
+        })?;
+        let options = startup_observed(observer, "tui.options", || {
+            view_options::Options::open(&host.own(), dev)
+        })?;
+        let theme = startup_observed(observer, "tui.theme", || {
+            theme::Theme::open(&host.own(), dev)
+        })?;
         // A Plugin's home coming under `/self` is a `looks` Driver a
         // later frame reads, so the tui watches its own root for as
         // long as it runs and never closes that watch.
@@ -267,7 +300,7 @@ impl Tui {
             timing_looks: None,
             cursor: 0,
         };
-        tui.stepped()?;
+        startup_observed(observer, "tui.first_view", || tui.stepped())?;
         // What the Plugin's own opening left on the watched rds is
         // already in the text read with them.
         tui.since()?;
@@ -1041,6 +1074,18 @@ fn timing_added(
     part[0] = part[0].checked_add(end[0].checked_sub(start[0])?)?;
     part[1] = part[1].checked_add(end[1].checked_sub(start[1])?)?;
     Some(timing)
+}
+
+fn startup_observed<T>(
+    observer: Option<fn(&str, bool)>,
+    phase: &str,
+    work: impl FnOnce() -> T,
+) -> T {
+    let Some(observer) = observer else { return work() };
+    observer(phase, true);
+    let result = work();
+    observer(phase, false);
+    result
 }
 
 #[cfg(test)]

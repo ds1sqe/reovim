@@ -325,6 +325,24 @@ pub mod clock {
         backend::monotonic()
     }
 
+    /// Host-wide monotonic nanoseconds, comparable across local processes.
+    ///
+    /// Linux uses `CLOCK_MONOTONIC`. Values from another machine or boot
+    /// are not comparable; this is not a wall-clock timestamp.
+    ///
+    /// ```no_run
+    /// let before = reovim_host::clock::monotonic_absolute()?;
+    /// let after = reovim_host::clock::monotonic_absolute()?;
+    /// assert!(after >= before);
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `Unsupported` outside Linux hosted builds; `Io` on clock failure.
+    pub fn monotonic_absolute() -> Result<u64, super::Error> {
+        backend::monotonic_absolute()
+    }
+
     /// CPU nanoseconds consumed by this thread, excluding descheduling.
     /// Available on the Linux hosted backend; never substitutes wall time.
     ///

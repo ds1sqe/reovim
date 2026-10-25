@@ -454,6 +454,7 @@ pub struct Host {
     state: RefCell<State>,
     depth: Cell<u8>,
     clock: fn() -> u64,
+    startup: Cell<Option<StartupObserver>>,
     presentation: RefCell<crate::present::Observations>,
     /// The server's row for this Client's own root, beside the client
     /// rd it hangs under: what [`Host::mirror`] learned and what says
@@ -515,11 +516,28 @@ impl Host {
             state: RefCell::new(state),
             depth,
             clock,
+            startup: Cell::new(None),
             presentation: RefCell::default(),
             mirror: Cell::new(None),
             said: Cell::new(0),
             window_api: reovim_client_api::window::hash(),
         }
+    }
+
+    /// Observe Module loads with a bounded, non-I/O composition callback.
+    ///
+    /// Disabled by default. The callback receives the Module name and
+    /// enter/leave; it must not call back into this Host. No clock is read
+    /// here. An error result still closes its observation.
+    ///
+    /// ```
+    /// # fn observe(host: &reovim_client::Host) {
+    /// host.observe_startup(Some(|_name, _enter| {}));
+    /// host.observe_startup(None);
+    /// # }
+    /// ```
+    pub fn observe_startup(&self, observer: Option<fn(&str, bool)>) {
+        self.startup.set(observer);
     }
 
     /// Bind the composition's owned-work backend once.
@@ -653,6 +671,23 @@ impl Host {
     /// registered before it failed goes out with its home, so the name
     /// is free and the load may be made again.
     pub fn load(
+        &self,
+        name: &str,
+        module: Rc<dyn Module>,
+        drivers: Vec<Rc<dyn Driver>>,
+    ) -> Result<ModuleId, Error> {
+        let observer = self.startup.get();
+        if let Some(observer) = observer {
+            observer(name, true);
+        }
+        let result = self.load_module(name, module, drivers);
+        if let Some(observer) = observer {
+            observer(name, false);
+        }
+        result
+    }
+
+    fn load_module(
         &self,
         name: &str,
         module: Rc<dyn Module>,
@@ -1434,3 +1469,5 @@ pub const fn refused(fault: &Fault) -> Error {
         Fault::Wire => Error::Invalid,
     }
 }
+
+type StartupObserver = fn(&str, bool);

@@ -328,6 +328,7 @@ pub struct Editor {
     /// Captured startup lines, taken once at the first Vim frame.
     init: RefCell<Option<String>>,
     initialized: Cell<bool>,
+    startup: Cell<Option<StartupObserver>>,
     repl: RefCell<Option<repl::Repl>>,
     notebooks: RefCell<Vec<notebook::Continuation>>,
     returning: Cell<Option<Rd>>,
@@ -449,6 +450,21 @@ struct Cells {
     /// a name in.
     bin: Rd,
     insert: Rd,
+}
+
+impl Editor {
+    /// Bind bounded startup observations without changing initialization.
+    ///
+    /// The callback must not perform I/O or call this Editor. It receives
+    /// default/user init enter and leave, including error returns.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// editor.observe_startup(Some(|_phase, _enter| {}));
+    /// ```
+    pub fn observe_startup(&self, observer: Option<fn(&str, bool)>) {
+        self.startup.set(observer);
+    }
 }
 
 impl Editor {
@@ -947,7 +963,7 @@ impl Editor {
         self.defaults(ctx)?;
         let init = self.init.borrow_mut().take();
         if let Some(text) = init {
-            self.began(ctx, &text)?;
+            self.observed_init(ctx, "vim.user_init", &text)?;
         }
         self.picked(ctx);
         self.ensure_prompt(ctx)?;
@@ -1069,12 +1085,25 @@ impl Editor {
             vim.bind_with_doc("<Leader>fb", "pick buffers", "Switch buffer");
             vim.bind_with_doc("<M-x>", "pick commands", "Run command");
         }
-        let result = self.began(ctx, include_str!("../init.fipe"));
+        let result = self.observed_init(
+            ctx,
+            "vim.defaults",
+            include_str!("../init.fipe"),
+        );
         self.initialized.set(matches!(result, Ok(true)));
         if !result? {
             return Err(Error::Invalid);
         }
         Ok(())
+    }
+
+    fn observed_init(
+        &self,
+        ctx: &dyn Calls,
+        phase: &str,
+        text: &str,
+    ) -> Result<bool, Error> {
+        startup_observed(self.startup.get(), phase, || self.began(ctx, text))
     }
 
     /// Check and run one captured unit, retaining the opening message.
@@ -3048,6 +3077,20 @@ fn logged(ctx: &dyn Calls, level: u8, text: &str) -> Result<(), Error> {
     let log = cell::resolve(ctx, ROOT, "/sys/log")?;
     ops::put(ctx, log, format!("<{level}>{text}").into_bytes()).map(|_| ())
 }
+
+fn startup_observed<T>(
+    observer: Option<fn(&str, bool)>,
+    phase: &str,
+    work: impl FnOnce() -> T,
+) -> T {
+    let Some(observer) = observer else { return work() };
+    observer(phase, true);
+    let result = work();
+    observer(phase, false);
+    result
+}
+
+type StartupObserver = fn(&str, bool);
 
 #[cfg(test)]
 mod macro_queue_tests {

@@ -35,24 +35,41 @@ pub struct Loaded {
 }
 
 pub fn loaded(client: Client) -> Result<Loaded, Fail> {
-    let host = Rc::new(Host::over(client, clock::monotonic));
+    let host = crate::startup::during("client.host", || {
+        Rc::new(Host::over(client, clock::monotonic))
+    });
+    crate::startup::during("observer.install", || {
+        crate::startup::install(&host)
+    })?;
+    host.observe_startup(
+        crate::startup::observer()
+            .map(|_| crate::startup::module as fn(&str, bool)),
+    );
     bin::boot(&host, Rvm::new(Box::new(reovim_kernel_abi::load)))?;
     for (name, boot) in MODULES.iter().filter(|(name, _)| MINE.contains(name)) {
         // The root is the server's disk, which these two never read:
         // what they read they reach through the tree.
-        let booted = boot("");
+        let booted =
+            crate::startup::named("client.construct/", name, || boot(""));
         host.load(name, booted.module, booted.drivers)?;
     }
     // Markdown decorates a `.md` draft wherever one is opened and holds
     // no region, so it is loaded here and not in the table; `unload
     // markdown` takes it away.
-    let markdown = reovim_plugin_markdown::boot();
+    let markdown = crate::startup::during(
+        "construct.markdown",
+        reovim_plugin_markdown::boot,
+    );
     host.load("markdown", markdown.module, markdown.drivers)?;
-    let notebook = reovim_plugin_notebook::Notebook::new();
+    let notebook = crate::startup::during(
+        "construct.notebook",
+        reovim_plugin_notebook::Notebook::new,
+    );
     let booted = notebook.booted();
     let notebook_module =
         host.load("notebook", booted.module, booted.drivers)?;
-    let pairs = reovim_plugin_pairs::boot();
+    let pairs =
+        crate::startup::during("construct.pairs", reovim_plugin_pairs::boot);
     host.load("pairs", pairs.module, pairs.drivers)?;
     Ok(Loaded { host, notebook, notebook_module })
 }

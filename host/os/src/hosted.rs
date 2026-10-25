@@ -23,8 +23,18 @@ use crate::term::{Event, Key};
 use crate::{Entry, Error, Kind, Stat};
 
 #[cfg(target_os = "linux")]
-#[allow(unsafe_code)]
 pub fn thread_cpu() -> Result<u64, Error> {
+    measured_clock(3)
+}
+
+#[cfg(target_os = "linux")]
+pub fn monotonic_absolute() -> Result<u64, Error> {
+    measured_clock(1)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn measured_clock(clock: core::ffi::c_int) -> Result<u64, Error> {
     #[repr(C)]
     struct Timespec {
         seconds: core::ffi::c_long,
@@ -34,8 +44,8 @@ pub fn thread_cpu() -> Result<u64, Error> {
         fn clock_gettime(clock: core::ffi::c_int, time: *mut Timespec) -> i32;
     }
     let mut time = Timespec { seconds: 0, nanos: 0 };
-    // Linux CLOCK_THREAD_CPUTIME_ID; the pointer is writable and aligned.
-    if unsafe { clock_gettime(3, &raw mut time) } != 0 {
+    // The supported Linux clock IDs use this writable, aligned timespec.
+    if unsafe { clock_gettime(clock, &raw mut time) } != 0 {
         return Err(Error::Io);
     }
     let seconds = u64::try_from(time.seconds).map_err(|_| Error::Io)?;
@@ -48,6 +58,11 @@ pub fn thread_cpu() -> Result<u64, Error> {
 
 #[cfg(not(target_os = "linux"))]
 pub const fn thread_cpu() -> Result<u64, Error> {
+    Err(Error::Unsupported)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub const fn monotonic_absolute() -> Result<u64, Error> {
     Err(Error::Unsupported)
 }
 

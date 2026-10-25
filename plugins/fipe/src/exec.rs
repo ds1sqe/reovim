@@ -43,6 +43,7 @@ pub struct Stepped {
 }
 
 pub struct Executor {
+    startup: Option<fn(&str, bool)>,
     pub session: Session,
     declarations: Declarations,
     pub commands: Vec<reovim_client_api::exec::Command>,
@@ -61,10 +62,26 @@ impl Executor {
         cells: alloc::rc::Rc<cell::Cells>,
         declarations: Declarations,
     ) -> Result<Self, Error> {
-        let apis = apis();
-        let commands = crate::commands::metadata(&declarations, surface);
-        let session = crate::commands::session(declarations.clone(), surface)?;
+        Self::new_observed(surface, cells, declarations, None)
+    }
+
+    pub fn new_observed(
+        surface: &str,
+        cells: alloc::rc::Rc<cell::Cells>,
+        declarations: Declarations,
+        startup: Option<fn(&str, bool)>,
+    ) -> Result<Self, Error> {
+        let apis = crate::startup_observed(startup, "fipe.catalog", apis);
+        let commands =
+            crate::startup_observed(startup, "fipe.metadata", || {
+                crate::commands::metadata(&declarations, surface)
+            });
+        let session =
+            crate::startup_observed(startup, "fipe.session_imports", || {
+                crate::commands::session(declarations.clone(), surface)
+            })?;
         Ok(Self {
+            startup,
             session,
             declarations,
             commands,
@@ -152,8 +169,19 @@ impl Executor {
     ) -> Result<(Report, LineResult), Error> {
         let mut run =
             self.prepare(ctx, path, text, provided, budget, located)?;
-        while !self.advance(ctx, &mut run)? {}
+        crate::startup_observed(self.startup, "fipe.vm", || {
+            self.advance_all(ctx, &mut run)
+        })?;
         self.finish(ctx, run)
+    }
+
+    fn advance_all(
+        &self,
+        ctx: &dyn Calls,
+        run: &mut Stepped,
+    ) -> Result<(), Error> {
+        while !self.advance(ctx, run)? {}
+        Ok(())
     }
 
     pub fn prepare(
@@ -165,7 +193,10 @@ impl Executor {
         budget: u64,
         located: bool,
     ) -> Result<Stepped, Error> {
-        let report = self.check(ctx, path, text, provided);
+        let report =
+            crate::startup_observed(self.startup, "fipe.check", || {
+                self.check(ctx, path, text, provided)
+            });
         let mut output = String::new();
         let mut spans = Vec::new();
         for diagnostic in &report.diagnostics {
@@ -183,7 +214,10 @@ impl Executor {
             tier: 2,
             stream: ROOT,
         };
-        let program = report.unit.as_ref().map(fipe::compile::compile);
+        let program =
+            crate::startup_observed(self.startup, "fipe.compile", || {
+                report.unit.as_ref().map(fipe::compile::compile)
+            });
         let resources = Resources::new(ctx, self.next_run()?).suspend();
         let mut machine =
             core::mem::replace(&mut self.machine, Machine::new(None));
@@ -847,12 +881,30 @@ pub fn owns_module(name: &str) -> bool {
 }
 
 pub fn declarations() -> Result<Declarations, Error> {
-    let mut declarations = Declarations::new();
-    crate::commands::declarations(&mut declarations)?;
-    for api in apis() {
-        let name = format!("{}.{}", api.home, api.decl.api);
-        declarations.module(&name, &api.text).map_err(|_| Error::Invalid)?;
-    }
+    declarations_observed(None)
+}
+
+pub fn declarations_observed(
+    observer: Option<fn(&str, bool)>,
+) -> Result<Declarations, Error> {
+    let mut declarations = crate::startup_observed(
+        observer,
+        "fipe.prelude_parse",
+        Declarations::new,
+    );
+    crate::startup_observed(observer, "fipe.command_decls", || {
+        crate::commands::declarations(&mut declarations)
+    })?;
+    let apis = crate::startup_observed(observer, "fipe.decl_catalog", apis);
+    crate::startup_observed(observer, "fipe.api_decls", || {
+        for api in apis {
+            let name = format!("{}.{}", api.home, api.decl.api);
+            declarations
+                .module(&name, &api.text)
+                .map_err(|_| Error::Invalid)?;
+        }
+        Ok::<(), Error>(())
+    })?;
     Ok(declarations)
 }
 

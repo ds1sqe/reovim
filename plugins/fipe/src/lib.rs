@@ -51,6 +51,7 @@ pub fn boot() -> Booted {
 /// ```
 #[derive(Default)]
 pub struct Fipe {
+    startup: Cell<Option<StartupObserver>>,
     budget_rd: OnceCell<Rd>,
     interfaces_rd: OnceCell<Rd>,
     interfaces: RefCell<String>,
@@ -156,8 +157,7 @@ impl Driver for Fipe {
             .into();
         }
         if api == execution::hash() {
-            return execution::dispatch(self, ctx, Rd(rd), method, input)
-                .into();
+            return self.observed_execution(ctx, Rd(rd), method, input).into();
         }
         self.function(ctx, Rd(rd), api, method, input).into()
     }
@@ -334,6 +334,30 @@ impl execution::Api for Fipe {
 }
 
 impl Fipe {
+    /// Bind bounded, non-I/O startup observations without changing execution.
+    ///
+    /// The callback receives phase enter/leave and must not call this service.
+    ///
+    /// ```
+    /// let service = reovim_plugin_fipe::Fipe::new();
+    /// service.observe_startup(Some(|_phase, _enter| {}));
+    /// ```
+    pub fn observe_startup(&self, observer: Option<fn(&str, bool)>) {
+        self.startup.set(observer);
+    }
+
+    fn observed_execution(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        method: u16,
+        input: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        startup_observed(self.startup.get(), "fipe.operation", || {
+            execution::dispatch(self, ctx, rd, method, input)
+        })
+    }
+
     fn set_interfaces(
         &self,
         ctx: &dyn Calls,
@@ -426,13 +450,14 @@ impl Fipe {
         if !executors.contains_key(surface) {
             let declarations = self
                 .declarations
-                .get_or_init(exec::declarations)
+                .get_or_init(|| exec::declarations_observed(self.startup.get()))
                 .as_ref()
                 .map_err(|error| *error)?;
-            let mut executor = exec::Executor::new(
+            let mut executor = new_executor(
                 &surface.path,
                 self.cells.clone(),
                 declarations.clone(),
+                self.startup.get(),
             )?;
             executor.scope = self.scope.clone();
             let epoch =
@@ -788,3 +813,33 @@ fn finish_files(
     }
     result
 }
+fn startup_observed<T>(
+    observer: Option<fn(&str, bool)>,
+    phase: &str,
+    work: impl FnOnce() -> T,
+) -> T {
+    let Some(observer) = observer else { return work() };
+    observer(phase, true);
+    let result = work();
+    observer(phase, false);
+    result
+}
+
+fn new_executor(
+    surface: &str,
+    cells: Rc<cell::Cells>,
+    declarations: fipe::decl::Declarations,
+    observer: Option<fn(&str, bool)>,
+) -> Result<exec::Executor, Error> {
+    match observer {
+        Some(observer) => exec::Executor::new_observed(
+            surface,
+            cells,
+            declarations,
+            Some(observer),
+        ),
+        None => exec::Executor::new(surface, cells, declarations),
+    }
+}
+
+type StartupObserver = fn(&str, bool);
