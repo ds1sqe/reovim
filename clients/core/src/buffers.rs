@@ -723,6 +723,25 @@ impl publish::Api for Buffers {
 }
 
 impl draft::Api for Buffers {
+    fn reserve(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        edits: u32,
+    ) -> Result<(), Error> {
+        let edits = usize::try_from(edits).map_err(|_| Error::Invalid)?;
+        if edits == 0 || edits > EDITS {
+            return Err(Error::Invalid);
+        }
+        if self.on(rd, |draft| draft.stale)? {
+            return Err(Error::Stale);
+        }
+        if self.on(rd, |draft| draft.pending.len() + edits > EDITS)? {
+            self.flushed(ctx, rd)?;
+        }
+        Ok(())
+    }
+
     fn sync(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         self.flushed(ctx, rd)
     }

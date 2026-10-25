@@ -1,0 +1,53 @@
+##! Optional Client insert pairing policy, served at `/self/pairs/resolve`.
+##! The host calls `before` before accepting a scalar, then `after` once
+##! the scalar is in its draft, including an owned step-over. The
+##! after read can withdraw an angle once a call's closing key proves
+##! a comparison. `Busy` retains that request across
+##! frames. It never syncs History. `clear` retires provenance on movement,
+##! unrelated commands, reload or cancellation. Decisions are UTF-8 byte
+##! edits over that exact draft; the host validates them before applying.
+##! `active` engages pairing's capacity checkpoint; false bypasses
+##! pairing, including reserve calls, preserving ordinary undo.
+##! A false `handled` leaves normal insertion unchanged. A handled reply
+##! optionally replaces one span and always sets the insertion cursor.
+##!
+##! ```ignore
+##! pairs.clear (pairs.at "/self/pairs/resolve") draft
+##! ```
+##! pairs api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.pairs>
+## The PairKey type.
+pub type PairKey {
+    ## The draft field.
+    pub draft: Rd<()>,
+    ## The at field.
+    pub at: U64,
+    ## The cursor field.
+    pub cursor: U64,
+    ## The scalar field.
+    pub scalar: U64,
+}
+## The PairDecision type.
+pub type PairDecision {
+    ## The active field.
+    pub active: Bool,
+    ## The handled field.
+    pub handled: Bool,
+    ## The edit field.
+    pub edit: Bool,
+    ## The at field.
+    pub at: U64,
+    ## The len field.
+    pub len: U64,
+    ## The text field.
+    pub text: String,
+    ## The cursor field.
+    pub cursor: U64,
+}
+## Needs READ.
+pub before: (h: Rd<client.pairs>) -> (draft: Rd<()>) -> (at: U64) -> (cursor: U64) -> (scalar: U64) -> PairDecision
+## Needs READ.
+pub after: (h: Rd<client.pairs>) -> (draft: Rd<()>) -> (at: U64) -> (cursor: U64) -> (scalar: U64) -> PairDecision
+## Needs READ.
+pub clear: (h: Rd<client.pairs>) -> (draft: Rd<()>) -> ()

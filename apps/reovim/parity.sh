@@ -20,6 +20,8 @@ TMUX=(tmux -L "reovim-parity-$$")
 export XDG_RUNTIME_DIR="$DIR/run"
 mkdir -p "$DIR/config"
 export XDG_CONFIG_HOME="$DIR/config"
+mkdir -p "$DIR/config/reovim"
+printf '"false" | put /self/pairs/pairs\n' > "$DIR/config/reovim/init"
 # The session of the case under way, one per case on one server.
 SESSION=""
 # tmux kills the pane's shell, not the editor under it, so an editor

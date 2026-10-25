@@ -26,7 +26,16 @@ fn view_handle(rig: &Rig, endpoint: Rd, source: Rd) -> Handle {
 }
 
 fn nodes(rig: &Rig, h: Handle, at: u64) -> Result<view::Nodes, Error> {
-    rig.exact(h, 1, &encode(&at)).map(|bytes| decode(&bytes).unwrap())
+    rig.exact(h, 1, &encode(&at)).map(|bytes| {
+        let mut answer: view::Nodes = decode(&bytes).unwrap();
+        for n in &mut answer.items {
+            n.missing = false;
+            n.children.clear();
+            n.before = view::Expected { available: false, symbols: Vec::new() };
+            n.after = view::Expected { available: false, symbols: Vec::new() };
+        }
+        answer
+    })
 }
 
 fn edit(
@@ -157,7 +166,15 @@ fn refresh_precedes_edits_and_errors_preserve_text(
 }
 
 fn node(at: u64, len: u64, kind: &str) -> view::Node {
-    view::Node { at, len, kind: kind.into() }
+    view::Node {
+        at,
+        len,
+        kind: kind.into(),
+        missing: false,
+        children: Vec::new(),
+        before: view::Expected { available: false, symbols: Vec::new() },
+        after: view::Expected { available: false, symbols: Vec::new() },
+    }
 }
 
 fn inspect(

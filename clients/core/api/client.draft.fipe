@@ -2,14 +2,19 @@
 ##! `history` and `publish` every Buffer offers.
 ##!
 ##! A `replace` on a draft joins the pending revision and `sync` is
-##! what makes it a state on the server, which is the one place a
-##! draft and a server Buffer differ: a caller that wants a
-##! revision boundary asks for one. Once the server refuses a
-##! flush because another Client's run landed in front of this
-##! one, the draft is stale from then on: `sync`, an undo or redo,
-##! a save and any further edit all answer `Stale` too, with no
-##! wire message, keeping what was typed and what was pending
-##! alike, until `reload` takes the server's head in their place.
+##! what makes it a state on the server. A caller that wants a
+##! revision boundary asks for one. Once a flush finds another
+##! Client's run landed first, the draft is stale: `sync`, Undo,
+##! Redo, save and further edits return `Stale` without a wire call,
+##! keeping accepted text until `reload` takes the server's head.
+##!
+##! Capacity flushes are undo boundaries today. `reserve` validates
+##! 1..=256 edits, returning `Invalid` outside that bound and `Stale`
+##! for a stale draft. It flushes the prior pending revision only
+##! when that many edits would not fit. This capacity checkpoint is
+##! no lease; unrelated edits may consume room. A pair host reserves
+##! two before its scalar so the scalar and its single suffix edit
+##! stay on the same side of a capacity boundary.
 ##! draft api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.draft>
@@ -17,3 +22,5 @@ pub at: (path: String) -> Rd<client.draft>
 pub sync: (h: Rd<client.draft>) -> ()
 ## Needs WRITE.
 pub reload: (h: Rd<client.draft>) -> ()
+## Needs WRITE.
+pub reserve: (h: Rd<client.draft>) -> (edits: U32) -> ()

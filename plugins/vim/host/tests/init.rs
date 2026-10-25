@@ -373,3 +373,18 @@ fn only_unknown_command_heads_receive_vim_words() {
         ]
     );
 }
+
+#[test]
+fn startup_can_disable_pairs_for_plain_insertions() {
+    let rig = rig("init-pairs-off");
+    let host = rig.utilities();
+    let pairs = reovim_plugin_pairs::boot();
+    host.load("pairs", pairs.module, pairs.drivers).unwrap();
+    let mut tui = editor(&host, "\"false\" | put /self/pairs/pairs\n", "a");
+    typed(&mut tui, "i(");
+    let ctx = host.own();
+    let option = cell::resolve(&ctx, ROOT, "/self/pairs/pairs").unwrap();
+    assert_eq!(ops::bytes(&ctx, option).unwrap(), b"false\n");
+    typed(&mut tui, "<Esc>:w<CR>");
+    assert_eq!(rig.disk("a"), b"(one\nTwo\n");
+}

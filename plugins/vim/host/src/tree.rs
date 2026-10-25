@@ -47,7 +47,7 @@ impl Editor {
         self.performed(ctx, effect)
     }
 
-    fn tree_current(&self, ctx: &dyn Calls) -> Result<(), Error> {
+    pub(super) fn tree_current(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let bytes = ops::whole(ctx, self.handle()?)?;
         if self.vim.borrow().text().as_bytes() == bytes {
             return Ok(());

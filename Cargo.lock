@@ -157,6 +157,7 @@ dependencies = [
  "reovim-plugin-minibuffer",
  "reovim-plugin-notebook",
  "reovim-plugin-notifications",
+ "reovim-plugin-pairs",
  "reovim-plugin-statusline",
  "reovim-plugin-vim-host",
  "reovim-sdk",
@@ -448,6 +449,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-plugin-pairs"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client-api",
+ "reovim-kernel-interface",
+ "reovim-sdk",
+ "reovim-syntax-api",
+]
+
+[[package]]
 name = "reovim-plugin-statusline"
 version = "0.16.0-dev"
 dependencies = [
@@ -494,6 +505,7 @@ dependencies = [
  "reovim-plugin-fipe",
  "reovim-plugin-minibuffer",
  "reovim-plugin-notebook",
+ "reovim-plugin-pairs",
  "reovim-plugin-vim",
  "reovim-rig",
  "reovim-sdk",

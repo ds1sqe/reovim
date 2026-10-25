@@ -183,6 +183,10 @@ impl Drafts {
         self.on(|ctx| text::Call(ctx, draft.h).replace(edit))
     }
 
+    fn reserve(&self, draft: Draft, edits: u32) -> Result<(), Error> {
+        self.on(|ctx| draft::Call(ctx, draft.h).reserve(edits))
+    }
+
     /// The flush.
     fn sync(&self, draft: Draft) -> Result<(), Error> {
         self.synced(draft)
@@ -344,6 +348,7 @@ fn a_flush_that_found_the_head_moved_is_refused_and_keeps_the_edits() {
     let insert = text::Edit { at: 0, len: 0, text: String::from("zero\n") };
     other.call_by_name(over, "replace", encode(&insert)).unwrap();
     assert_eq!(it.synced(draft), Err(Error::Stale));
+    assert_eq!(it.reserve(draft, 2), Err(Error::Stale));
 
     // The server holds only the other's run.
     let held = b"zero\none\ntwo\n";
@@ -626,4 +631,49 @@ fn save_writes_the_file_and_save_as_gives_a_draft_over_nothing_one() {
     assert_eq!(it.points(scratch, "source"), target);
     let tree = it.tree(scratch);
     assert_eq!(tree.head, tree.published, "it goes on as that file's");
+}
+
+#[test]
+fn capacity_checkpoints_keep_an_insert_pair_in_one_revision() {
+    let rig = Rig::new("buffers-reserve");
+    rig.file("note", b"");
+    let it = Drafts::over(&rig);
+    let mut other = rig.client();
+    let note = other.resolve("/module/fs/root/note").unwrap();
+    let draft = it.open(note);
+    let over = it.points(draft, "over");
+    assert_eq!(it.reserve(draft, 0), Err(Error::Invalid));
+    assert_eq!(it.reserve(draft, 257), Err(Error::Invalid));
+    for at in 0..255 {
+        it.edit(draft, at, 0, "x").unwrap();
+    }
+    it.reserve(draft, 1).unwrap();
+    assert_eq!(other.read_all(over).unwrap(), b"");
+    it.reserve(draft, 2).unwrap();
+    let prefix = "x".repeat(255);
+    assert_eq!(other.read_all(over).unwrap(), prefix.as_bytes());
+    it.edit(draft, 255, 0, "(").unwrap();
+    it.edit(draft, 256, 0, ")").unwrap();
+    it.sync(draft).unwrap();
+    assert_eq!(other.read_all(over).unwrap(), format!("{prefix}()").as_bytes());
+    it.walk(draft, true).unwrap();
+    assert_eq!(it.bytes(draft.rd), prefix.as_bytes());
+}
+
+#[test]
+fn refused_capacity_checkpoints_preserve_accepted_text() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    for at in 0..255 {
+        it.edit(draft, at, 0, "x").unwrap();
+    }
+    server.refuses(Some((text::hash(), 1)));
+    assert_eq!(it.reserve(draft, 2), Err(Error::Denied));
+    assert_eq!(it.bytes(draft.rd), "x".repeat(255).as_bytes());
+    server.refuses(None);
+    it.reserve(draft, 2).unwrap();
+    it.edit(draft, 255, 0, "()").unwrap();
+    it.sync(draft).unwrap();
+    assert!(it.bytes(draft.rd).ends_with(b"()"));
 }

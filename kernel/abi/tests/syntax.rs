@@ -22,6 +22,8 @@ use reovim_syntax_api::{syntax, view};
 mod injections;
 #[path = "syntax/objects.rs"]
 mod objects;
+#[path = "syntax/pairs.rs"]
+mod pairs;
 #[path = "syntax/perf.rs"]
 mod perf;
 #[path = "syntax/tokens.rs"]
@@ -224,6 +226,9 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
     }
     if selected.as_deref().is_none_or(|name| name == "rust") {
         views::journeys(rig, endpoint, source);
+        if selected.is_none() {
+            pairs::journeys(rig, endpoint, source);
+        }
         tokens::journeys(rig, endpoint, source, selected.is_none());
         objects::journeys(rig, endpoint, source, selected.is_none());
         perf::journey(rig, endpoint, source);

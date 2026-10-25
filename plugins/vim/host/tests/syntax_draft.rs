@@ -212,17 +212,8 @@ fn refusals() {
     assert_eq!(bridge.edit(overflow), Err(Error::Invalid));
     assert_eq!(bridge.tokens(0, 7).unwrap(), original);
     let nodes = bridge.nodes(4).unwrap();
-    assert_eq!(
-        nodes.items,
-        [
-            view::Node { at: 3, len: 3, kind: "word".into() },
-            view::Node { at: 0, len: 7, kind: "document".into() },
-        ]
-    );
-    assert_eq!(
-        bridge.nodes(7).unwrap().items,
-        [view::Node { at: 0, len: 7, kind: "document".into() },]
-    );
+    assert_eq!(nodes.items, [node(3, 3, "word"), node(0, 7, "document"),]);
+    assert_eq!(bridge.nodes(7).unwrap().items, [node(0, 7, "document"),]);
     assert_eq!(bridge.nodes(8), Err(Error::Invalid));
 
     typed(&mut tui, "A new");
@@ -249,10 +240,7 @@ fn refusals() {
         bridge.nodes(10).unwrap(),
         view::Nodes {
             generation,
-            items: vec![
-                view::Node { at: 7, len: 3, kind: "word".into() },
-                view::Node { at: 0, len: 10, kind: "document".into() },
-            ],
+            items: vec![node(7, 3, "word"), node(0, 10, "document"),],
         }
     );
 }
@@ -365,4 +353,16 @@ fn declared_tree_projections_refuse_without_changing_the_draft() {
     );
     assert_eq!(bridge.tokens(0, 8).unwrap(), before);
     assert_eq!(lines(&mut tui), ["one two"]);
+}
+
+fn node(at: u64, len: u64, kind: &str) -> view::Node {
+    view::Node {
+        at,
+        len,
+        kind: kind.into(),
+        missing: false,
+        children: Vec::new(),
+        before: view::Expected { available: false, symbols: Vec::new() },
+        after: view::Expected { available: false, symbols: Vec::new() },
+    }
 }

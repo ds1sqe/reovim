@@ -230,17 +230,23 @@ declare! {
     /// `history` and `publish` every Buffer offers.
     ///
     /// A `replace` on a draft joins the pending revision and `sync` is
-    /// what makes it a state on the server, which is the one place a
-    /// draft and a server Buffer differ: a caller that wants a
-    /// revision boundary asks for one. Once the server refuses a
-    /// flush because another Client's run landed in front of this
-    /// one, the draft is stale from then on: `sync`, an undo or redo,
-    /// a save and any further edit all answer `Stale` too, with no
-    /// wire message, keeping what was typed and what was pending
-    /// alike, until `reload` takes the server's head in their place.
+    /// what makes it a state on the server. A caller that wants a
+    /// revision boundary asks for one. Once a flush finds another
+    /// Client's run landed first, the draft is stale: `sync`, Undo,
+    /// Redo, save and further edits return `Stale` without a wire call,
+    /// keeping accepted text until `reload` takes the server's head.
+    ///
+    /// Capacity flushes are undo boundaries today. `reserve` validates
+    /// 1..=256 edits, returning `Invalid` outside that bound and `Stale`
+    /// for a stale draft. It flushes the prior pending revision only
+    /// when that many edits would not fit. This capacity checkpoint is
+    /// no lease; unrelated edits may consume room. A pair host reserves
+    /// two before its scalar so the scalar and its single suffix edit
+    /// stay on the same side of a capacity boundary.
     api draft ver 1 {
         0 sync() -> (): WRITE;
         1 reload() -> (): WRITE;
+        2 reserve(edits: u32) -> (): WRITE;
     }
 }
 
@@ -727,5 +733,34 @@ mod tests {
             status: String::new(),
         };
         assert_eq!(column(&screen), 1);
+    }
+}
+
+declare! {
+    /// Optional Client insert pairing policy, served at `/self/pairs/resolve`.
+    /// The host calls `before` before accepting a scalar, then `after` once
+    /// the scalar is in its draft, including an owned step-over. The
+    /// after read can withdraw an angle once a call's closing key proves
+    /// a comparison. `Busy` retains that request across
+    /// frames. It never syncs History. `clear` retires provenance on movement,
+    /// unrelated commands, reload or cancellation. Decisions are UTF-8 byte
+    /// edits over that exact draft; the host validates them before applying.
+    /// `active` engages pairing's capacity checkpoint; false bypasses
+    /// pairing, including reserve calls, preserving ordinary undo.
+    /// A false `handled` leaves normal insertion unchanged. A handled reply
+    /// optionally replaces one span and always sets the insertion cursor.
+    ///
+    /// ```ignore
+    /// pairs.clear (pairs.at "/self/pairs/resolve") draft
+    /// ```
+    api pairs ver 1 {
+        0 before(key: PairKey) -> PairDecision: READ;
+        1 after(key: PairKey) -> PairDecision: READ;
+        2 clear(draft: Rd) -> (): READ;
+    }
+    record PairKey { draft: Rd, at: u64, cursor: u64, scalar: u64 }
+    record PairDecision {
+        active: bool, handled: bool, edit: bool, at: u64, len: u64,
+        text: utf8(65536), cursor: u64
     }
 }

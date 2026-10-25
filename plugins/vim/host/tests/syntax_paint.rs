@@ -1,5 +1,8 @@
 //! Native syntax -> Client cache -> Vim -> TUI colour-screen journeys.
 
+#[path = "syntax_pairs/mod.rs"]
+mod pairs;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -220,7 +223,14 @@ fn install() -> PathBuf {
     SITE.get_or_init(|| {
         let dir = root().join("target/syntax-paint");
         let status = Command::new(root().join("scripts/syntax-install.sh"))
-            .args(["rust", "fipe", "markdown", "markdown_inline", "html"])
+            .args([
+                "rust",
+                "fipe",
+                "markdown",
+                "markdown_inline",
+                "html",
+                "python",
+            ])
             .env("REOVIM_SYNTAX_MODULE", dir.join("syntax.rvm"))
             .env("REOVIM_SYNTAX_PARSER_DIR", dir.join("site/parser"))
             .env(

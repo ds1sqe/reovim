@@ -678,10 +678,11 @@ static rv_reply tokens(struct view *v, const rv_calls *k,
         if (result.status != RV_OK) goto done;
     }
     qsort(captures, count, sizeof *captures, order);
-    free(v->answer);
-    v->answer = malloc(12 + (size_t)(count < NODE_DEPTH ? NODE_DEPTH : count)
-                           * (24 + KIND_BYTES));
-    if (!v->answer) { result.status = RV_NOSPACE; goto done; }
+    if (!view_answer(v, 12 + (size_t)(count < NODE_DEPTH ? NODE_DEPTH : count)
+                           * (24 + KIND_BYTES))) {
+        result.status = RV_NOSPACE;
+        goto done;
+    }
     put(v->answer, v->generation, 8); put(v->answer + 8, count, 4);
     for (i = 0; i < count; ++i) {
         struct capture c = captures[i];
@@ -824,10 +825,11 @@ static rv_reply objects(struct view *v, const rv_calls *k,
     }
     if (!available) { result.status = RV_UNSUPPORTED; goto done; }
     qsort(items, count, sizeof *items, order);
-    free(v->answer);
-    v->answer = malloc(12 + (size_t)(count < NODE_DEPTH ? NODE_DEPTH : count)
-                           * (20 + KIND_BYTES));
-    if (!v->answer) { result.status = RV_NOSPACE; goto done; }
+    if (!view_answer(v, 12 + (size_t)(count < NODE_DEPTH ? NODE_DEPTH : count)
+                           * (20 + KIND_BYTES))) {
+        result.status = RV_NOSPACE;
+        goto done;
+    }
     put(v->answer, v->generation, 8); put(v->answer + 8, count, 4);
     for (i = 0; i < count; ++i) {
         struct capture capture = items[i];

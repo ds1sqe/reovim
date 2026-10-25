@@ -446,11 +446,109 @@ static int encloses(TSNode n, uint32_t at, uint32_t eof) {
                           (start == at && end == at && ts_node_is_missing(n)));
 }
 
+int view_answer(struct view *v, size_t size) {
+    uint8_t *answer;
+    if (size <= v->answer_capacity) return 1;
+    answer = realloc(v->answer, size);
+    if (!answer) return 0;
+    v->answer = answer;
+    v->answer_capacity = size;
+    return 1;
+}
+
+enum { NODE_ANSWER_BYTES = 2 * 1024 * 1024, NODE_ENTRIES = 8192 };
+
+struct node_answer {
+    uint8_t *bytes;
+    size_t used;
+    uint32_t entries;
+};
+
+static int node_bytes(struct node_answer *a, const void *bytes, size_t len) {
+    if (len > NODE_ANSWER_BYTES - a->used) return 0;
+    memcpy(a->bytes + a->used, bytes, len);
+    a->used += len;
+    return 1;
+}
+
+static int node_span(struct node_answer *a, TSNode n) {
+    const char *kind = ts_node_type(n);
+    size_t len = strlen(kind);
+    uint8_t header[20], missing = ts_node_is_missing(n);
+    if (len > KIND_BYTES) return 0;
+    put64(header, ts_node_start_byte(n));
+    put64(header + 8, ts_node_end_byte(n) - ts_node_start_byte(n));
+    put32(header + 16, (uint32_t)len);
+    return node_bytes(a, header, sizeof header) && node_bytes(a, kind, len) &&
+           node_bytes(a, &missing, 1);
+}
+
+static int node_expected(struct node_answer *a, const TSLanguage *language,
+                         TSStateId state) {
+    const char *names[256];
+    uint32_t count = 0;
+    uint8_t header[5] = {0};
+    TSLookaheadIterator *it = NULL;
+    if (state != 0 && state != UINT16_MAX)
+        it = ts_lookahead_iterator_new(language, state);
+    if (it) {
+        header[0] = 1;
+        while (ts_lookahead_iterator_next(it)) {
+            const char *name = ts_lookahead_iterator_current_symbol_name(it);
+            uint32_t i;
+            for (i = 0; i < count && strcmp(names[i], name); ++i) {}
+            if (i < count) continue;
+            if (count == 256 || strlen(name) > KIND_BYTES) {
+                ts_lookahead_iterator_delete(it);
+                return 0;
+            }
+            names[count++] = name;
+        }
+        ts_lookahead_iterator_delete(it);
+    }
+    if (count > NODE_ENTRIES - a->entries) return 0;
+    a->entries += count;
+    put32(header + 1, count);
+    if (!node_bytes(a, header, sizeof header)) return 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint8_t size[4];
+        size_t len = strlen(names[i]);
+        put32(size, (uint32_t)len);
+        if (!node_bytes(a, size, 4) || !node_bytes(a, names[i], len)) return 0;
+    }
+    return 1;
+}
+
+static int node_facts(struct node_answer *a, TSNode n, TSNode selected,
+                      const TSLanguage *language) {
+    TSNode children[3];
+    uint32_t count = 0;
+    uint8_t size[4];
+    if (!ts_node_eq(n, selected)) {
+        TSNode child = ts_node_child_with_descendant(n, selected);
+        if (!ts_node_is_null(child)) {
+            TSNode before = ts_node_prev_sibling(child);
+            TSNode after = ts_node_next_sibling(child);
+            if (!ts_node_is_null(before)) children[count++] = before;
+            children[count++] = child;
+            if (!ts_node_is_null(after)) children[count++] = after;
+        }
+    }
+    if (count > NODE_ENTRIES - a->entries) return 0;
+    a->entries += count;
+    put32(size, count);
+    if (!node_span(a, n) || !node_bytes(a, size, 4)) return 0;
+    for (uint32_t i = 0; i < count; ++i)
+        if (!node_span(a, children[i])) return 0;
+    return node_expected(a, language, ts_node_parse_state(n)) &&
+           node_expected(a, language, ts_node_next_parse_state(n));
+}
+
 static rv_reply nodes(struct view *v, uint64_t at, rv_bytes *out) {
     TSNode chain[NODE_DEPTH], best = {0};
     TSTreeCursor cursor;
     uint32_t count = 0, i, best_depth = 0;
-    size_t used = 12;
+    struct node_answer answer = {v->answer, 12, 0};
     if (at > v->len)
         return (rv_reply){RV_INVALID, 0};
     cursor = ts_tree_cursor_new(ts_tree_root_node(forest_at(v, (uint32_t)at)->tree));
@@ -492,17 +590,11 @@ found:
     }
     put64(v->answer, v->generation);
     put32(v->answer + 8, count);
-    for (i = 0; i < count; ++i) {
-        const char *kind = ts_node_type(chain[i]);
-        uint32_t len = (uint32_t)strlen(kind);
-        uint32_t start = ts_node_start_byte(chain[i]);
-        put64(v->answer + used, start);
-        put64(v->answer + used + 8, ts_node_end_byte(chain[i]) - start);
-        put32(v->answer + used + 16, len);
-        memcpy(v->answer + used + 20, kind, len);
-        used += 20 + len;
-    }
-    *out = (rv_bytes){v->answer, used};
+    for (i = 0; i < count; ++i)
+        if (!node_facts(&answer, chain[i], chain[0], ts_tree_language(
+                forest_at(v, (uint32_t)at)->tree)))
+            return (rv_reply){RV_NOSPACE, 0};
+    *out = (rv_bytes){v->answer, answer.used};
     return (rv_reply){RV_OK, 0};
 }
 
@@ -525,11 +617,8 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
         return in.len == 16
             ? query_objects(v, k, get64(in.ptr), get64(in.ptr + 8), out)
             : (rv_reply){RV_INVALID, 0};
-    if (!v->answer) {
-        v->answer = malloc(12 + NODE_DEPTH * (20 + KIND_BYTES));
-        if (!v->answer)
-            return (rv_reply){RV_NOSPACE, 0};
-    }
+    if (!view_answer(v, method == 1 ? NODE_ANSWER_BYTES : 12 + KIND_BYTES))
+        return (rv_reply){RV_NOSPACE, 0};
     if (method == 1)
         return in.len == 8 ? nodes(v, get64(in.ptr), out)
                            : (rv_reply){RV_INVALID, 0};

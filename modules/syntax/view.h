@@ -21,12 +21,14 @@ struct view {
     int unsettled;
     uint32_t parse_error;
     uint8_t *answer;
+    size_t answer_capacity;
     struct view *next;
 };
 
 rv_reply view_new(const rv_calls *, rv_rd, const struct grammar *,
                   struct view *, struct view **);
 void view_free(struct view *);
+int view_answer(struct view *, size_t);
 void view_reset_cursor(void);
 rv_reply source_close(const rv_calls *, rv_handle);
 rv_reply view_watch(struct view *, const rv_calls *);

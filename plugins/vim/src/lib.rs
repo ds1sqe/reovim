@@ -201,6 +201,8 @@ pub enum Effect {
     /// Ask the host's declared insert resolver, then resume with
     /// [`Vim::resolved`]. No engine borrow crosses the external call.
     Resolve(Input),
+    /// Delegate an accepted insert scalar to the optional Client pair policy.
+    Pair(char),
     /// Finish recording the named macro from the host's input stream.
     Recorded(char),
     /// Keys for the host's queue, never keyboard writes: a macro's
@@ -547,6 +549,7 @@ pub struct Vim {
     mode: Mode,
     pending: Pending,
     scripted: bool,
+    pairing: bool,
     resolving: Option<Key>,
     /// The keys a binding may still be, and the keys a failed prefix
     /// let go for the host's queue to run again.
@@ -1420,9 +1423,98 @@ impl Vim {
         self.acted_by(key, Some(outcome))
     }
 
+    /// Enable the host's optional pairing provider for insert scalars.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.pairing(true);
+    /// ```
+    pub const fn pairing(&mut self, enabled: bool) {
+        self.pairing = enabled;
+    }
+
+    /// Current UTF-8 insertion offset for the host's pair request.
+    ///
+    /// ```
+    /// let vim = reovim_plugin_vim::Vim::default();
+    /// assert_eq!(vim.insertion_cursor(), 0);
+    /// ```
+    #[must_use]
+    pub const fn insertion_cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Accept a scalar after the pair provider declined step-over.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.insert_at(0);
+    /// vim.pair_scalar('(');
+    /// assert_eq!(vim.text(), "(");
+    /// ```
+    pub fn pair_scalar(&mut self, scalar: char) -> Effect {
+        let before = self.position_of(self.inside(self.cursor));
+        let effect = self.put(scalar);
+        self.around(before, true, effect)
+    }
+
+    /// Apply a checked pair suffix within the current insert revision.
+    /// Invalid spans or cursor positions leave the draft unchanged.
+    ///
+    /// # Errors
+    /// `Invalid` for a non-Insert mode, invalid span or insertion cursor.
+    ///
+    /// ```
+    /// use reovim_client_api::pairs::PairDecision;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.insert_at(0);
+    /// vim.pair_scalar('(');
+    /// let reply = PairDecision { active: true, handled: true, edit: true,
+    ///     at: 1, len: 0, text: ")".into(), cursor: 1 };
+    /// vim.pair_decision(reply).unwrap();
+    /// assert_eq!(vim.text(), "()");
+    /// ```
+    pub fn pair_decision(
+        &mut self,
+        reply: reovim_client_api::pairs::PairDecision,
+    ) -> Result<Effect, reovim_kernel_interface::Error> {
+        use reovim_kernel_interface::Error;
+        let at = usize::try_from(reply.at).map_err(|_| Error::Invalid)?;
+        let len = usize::try_from(reply.len).map_err(|_| Error::Invalid)?;
+        let cursor =
+            usize::try_from(reply.cursor).map_err(|_| Error::Invalid)?;
+        let end = at.checked_add(len).ok_or(Error::Invalid)?;
+        if self.mode != Mode::Insert
+            || !self.text.is_char_boundary(at)
+            || !self.text.is_char_boundary(end)
+        {
+            return Err(Error::Invalid);
+        }
+        let mut next = self.text.clone();
+        if reply.edit {
+            next.replace_range(at..end, &reply.text);
+        }
+        if !next.is_char_boundary(cursor) {
+            return Err(Error::Invalid);
+        }
+        let before = self.position_of(self.inside(self.cursor));
+        let effect = if reply.edit {
+            self.edit(at, len, reply.text)
+        } else {
+            Effect::Moved
+        };
+        self.cursor = cursor;
+        self.want = self.wanted();
+        Ok(self.around(before, true, effect))
+    }
+
     fn inserted(&mut self, outcome: Outcome) -> Effect {
         match outcome {
             Outcome::Nothing | Outcome::Release(_) => Effect::Nothing,
+            Outcome::Insert(scalar) if self.pairing => u32::try_from(scalar)
+                .ok()
+                .and_then(char::from_u32)
+                .map_or(Effect::Nothing, Effect::Pair),
             Outcome::Insert(scalar) => u32::try_from(scalar)
                 .ok()
                 .and_then(char::from_u32)
@@ -2248,6 +2340,9 @@ impl Vim {
                 effect
             }
         };
+        if matches!(effect, Effect::Pair(_)) {
+            return effect;
+        }
         self.around(before, typed, effect)
     }
 

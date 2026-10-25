@@ -196,12 +196,27 @@ impl view::Api for Syntax {
         });
         let mut items = Vec::new();
         if let Some((at, len)) = word {
-            items.push(view::Node { at, len, kind: "word".into() });
+            items.push(view::Node {
+                at,
+                len,
+                kind: "word".into(),
+                missing: false,
+                children: Vec::new(),
+                before: view::Expected {
+                    available: false,
+                    symbols: Vec::new(),
+                },
+                after: view::Expected { available: false, symbols: Vec::new() },
+            });
         }
         items.push(view::Node {
             at: 0,
             len: v.text.len() as u64,
             kind: "document".into(),
+            missing: false,
+            children: Vec::new(),
+            before: view::Expected { available: false, symbols: Vec::new() },
+            after: view::Expected { available: false, symbols: Vec::new() },
         });
         Ok(view::Nodes { generation: v.generation, items })
     }

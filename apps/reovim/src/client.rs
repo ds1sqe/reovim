@@ -40,5 +40,7 @@ pub fn over(client: Client) -> Result<Rc<Host>, Fail> {
     host.load("markdown", markdown.module, markdown.drivers)?;
     let notebook = reovim_plugin_notebook::boot();
     host.load("notebook", notebook.module, notebook.drivers)?;
+    let pairs = reovim_plugin_pairs::boot();
+    host.load("pairs", pairs.module, pairs.drivers)?;
     Ok(host)
 }

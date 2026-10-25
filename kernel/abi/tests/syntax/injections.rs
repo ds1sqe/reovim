@@ -11,7 +11,13 @@ fn language(rig: &Rig, h: Handle, at: usize) -> Result<view::Language, Error> {
 
 fn nodes(rig: &Rig, h: Handle, at: usize) -> view::Nodes {
     let bytes = rig.exact(h, 1, &encode(&(at as u64))).unwrap();
-    decode(&bytes).unwrap()
+    let mut answer: view::Nodes = decode(&bytes).unwrap();
+    // Incremental reuse may retain different valid parser states.
+    for n in &mut answer.items {
+        n.before = view::Expected { available: false, symbols: Vec::new() };
+        n.after = view::Expected { available: false, symbols: Vec::new() };
+    }
+    answer
 }
 
 fn edit(

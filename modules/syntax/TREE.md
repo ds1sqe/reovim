@@ -156,25 +156,34 @@ Client draft; a changed draft cancels the request and refreshes the mirror.
 Query refusal cancels the command while preserving accepted text and the
 editor. The draft owner retains authority for reopening and retrying syntax.
 
-## Pair ownership and unresolved data
+## Node facts and pair ownership
 
-Active Input currently inserts individual scalars; no automatic pair Plugin
-exists. Bracket text objects are scans, not automatic insertion. The planned
-Client pairs Plugin must first establish Input's `( [ { " '` fallback.
+`node` remains the structural read. Each ancestry node includes its MISSING
+flag and a child neighbourhood: the direct child on the selected-node path
+and its immediate previous/next siblings, in source order, at most three. The
+selected node has none. Each child carries its span, kind and MISSING flag.
+This defines a complete neighbourhood projection, not a truncated child list.
+Its `before` and
+`after` list deduplicated valid grammar symbols from tree-sitter's parse and
+next-parse states, including named nonterminals. State zero (recovery), invalid
+states and the unknown-state sentinel answer `available: false` with no
+symbols. These are parser facts, never promises of an owed delimiter.
+The [declaration](api/src/lib.rs) owns wire and combined answer bounds.
 
-`node(at)` currently supplies only `{at,len,kind}`. Missing flags, parse
-states and expected terminals are not exposed; recovery may yield ERROR
-without any missing closer. Dynamic markup closers need tag structure/text.
-There is no declared generic owed-text API or promise that these fields alone
-can synthesize all closers. Before adding a pair declaration, run a bounded
-real-grammar probe covering Rust `<` versus `a<10`, HTML `<p`, Python quotes
-and ERROR recovery. This prerequisite belongs to the pair implementation.
+Missing nodes alone are insufficient: incomplete Rust angles and Python
+strings can be ERROR without a missing closer; HTML `<p` can recover with
+MISSING `/>`. Scanner terminal names do not contain dynamic delimiter text.
+Read the typed scalar's start to select its left leaf at an insertion boundary,
+including within a fence; existing half-open `node(at)` semantics stay intact.
 
-Pair policy reads the current innermost tree after every accepted key. Owed
-suffix edits join the typed key's insert transaction through normal draft
-edits; they do not independently sync or create another undo step. Step over
-an existing closer. Retain provenance only for Plugin-inserted suffix ranges,
-update it on typing and clear it on unrelated edits, cursor departure, reload
-or staleness. Quote promotion must distinguish an owned closer from authored
-text. Without a tree, use only the five Input fallback pairs. Kernel, Runtime
-and the syntax Module own no input or pair-edit policy.
+The [Client pairs Plugin](../../plugins/pairs/README.md) owns fallback pairs,
+tentative angle policy, markup name synthesis and quote promotion. It uses the
+Client draft's READ syntax child and its normal insert transaction. Kernel,
+Runtime and this Module own neither key handling nor generated suffix edits.
+
+Current pair limitation: the owned tentative HTML end tag can hide implicit
+closure. `<br></br>` is parsed as an ordinary element; at the typed `>` and
+just after it, its valid-symbol facts match `<p></p>`. The pairs Plugin cannot
+infer void closure honestly from that current tree, and can retain `</br>`.
+No void-name table or hypothetical parse is used; generic void-tag handling
+is not supported by this pair implementation.

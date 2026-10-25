@@ -77,6 +77,7 @@
 
 extern crate alloc;
 
+mod pairs;
 mod resolve;
 mod saves;
 mod tree;
@@ -306,6 +307,9 @@ pub struct Editor {
     listing: Cell<Option<u64>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
+    pair_service: Cell<Option<Rd>>,
+    pair_pending: RefCell<Option<reovim_client_api::pairs::PairKey>>,
+    pair_busy: Cell<bool>,
     prepared: Cell<bool>,
     resolved_keys: Cell<u64>,
     closing: Cell<Option<(Rd, Option<Rd>)>>,
@@ -531,7 +535,7 @@ impl Editor {
     /// Whether a motion is waiting on the search's list.
     #[must_use]
     pub fn waiting(&self) -> bool {
-        self.vim.borrow().waiting()
+        self.vim.borrow().waiting() || self.pair_pending.borrow().is_some()
     }
 
     /// Which match the cursor is on, of how many, where the list is
@@ -693,6 +697,8 @@ impl Module for Editor {
     /// itself goes.
     fn stop(&self) {
         self.writing.borrow_mut().take();
+        self.pair_pending.borrow_mut().take();
+        self.pair_service.set(None);
         self.prompt_open.set(false);
         self.prompt_effect.borrow_mut().take();
         self.vim.borrow_mut().leave();
@@ -832,6 +838,10 @@ impl Editor {
         let rows = self.sized(ctx)?;
         self.stay()?.reads.set(0);
         self.stay()?.tree_busy.set(false);
+        self.pair_busy.set(false);
+        let pairs = cell::resolve(ctx, ROOT, "/self/pairs/resolve").ok();
+        self.pair_service.set(pairs);
+        self.vim.borrow_mut().pairing(pairs.is_some());
         if self.stay()?.asked.get() && self.vim.borrow().buffer().is_none() {
             return Ok(encode(&self.vim.borrow_mut().view(rows)));
         }
@@ -866,7 +876,11 @@ impl Editor {
         // typed just before it goes down at the landing.
         let state = self.vim.borrow().state();
         let insert = state.mode == Mode::Insert.code();
-        if !insert && !self.stay()?.stale.get() && state.waiting == 0 {
+        if !insert
+            && !self.stay()?.stale.get()
+            && state.waiting == 0
+            && self.pair_pending.borrow().is_none()
+        {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
         let mut view = self.vim.borrow_mut().view(rows);
@@ -987,6 +1001,9 @@ impl Editor {
         // While a search waits the queue stands: the frame cranks the
         // fill instead, and the keys behind it run in the frame the
         // landing happens in.
+        if self.pair_pending.borrow().is_some() {
+            return self.pair_waited(ctx);
+        }
         if self.vim.borrow().waiting() {
             return self.waited(ctx);
         }
@@ -994,6 +1011,11 @@ impl Editor {
             return Ok(false);
         };
         self.observed(&queued);
+        if self.vim.borrow().mode() != Mode::Insert
+            || !matches!(Key::of(queued.press.key), Some(Key::Char(_)))
+        {
+            self.pair_clear(ctx);
+        }
         let result = if self.routed(ctx, queued.clone())? {
             let effect = self.prompt_effect.borrow_mut().take();
             effect.map_or(Ok(()), |effect| self.performed(ctx, effect))
@@ -1236,6 +1258,7 @@ impl Editor {
     /// The draft read whole into the engine: what a flush that moved
     /// the bytes and a walk of the history both end with.
     fn reloaded(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.pair_clear(ctx);
         let bytes = ops::whole(ctx, self.handle()?)?;
         let edit = self.vim.borrow_mut().loaded_edit(&bytes);
         if let Some(edit) = edit {
@@ -1278,6 +1301,7 @@ impl Editor {
         self.stale(ctx, asked, |ctx| match effect {
             Effect::Nothing | Effect::Moved => Ok(()),
             Effect::Resolve(input) => self.resolving(ctx, &input),
+            Effect::Pair(scalar) => self.pair_key(ctx, scalar),
             Effect::Recorded(name) => {
                 let mut recorded = self.recorded.borrow_mut();
                 recorded.pop();

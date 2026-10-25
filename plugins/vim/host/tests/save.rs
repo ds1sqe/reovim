@@ -266,3 +266,22 @@ fn write_quit_rechecks_edits_that_arrived_after_its_snapshot() {
     assert_ne!(tree.head, tree.published);
     ops::close(&ctx, h).unwrap();
 }
+
+#[test]
+fn keys_released_after_a_save_still_pair_and_step_over() {
+    let (_rig, source, host, mut tui) = fixture("save-queued-pairs");
+    let pairs = reovim_plugin_pairs::boot();
+    host.load("pairs", pairs.module, pairs.drivers).unwrap();
+    typed(&mut tui, "ix<Esc>:w<CR>");
+    assert_eq!(said(&mut tui), "writing");
+    typed(&mut tui, "i(");
+    assert_eq!(lines(&mut tui), ["xbefore"]);
+    source.complete(Ok(()));
+    tui.tick().unwrap();
+    assert_eq!(source.bytes(), b"xbefore\n");
+    assert_eq!(lines(&mut tui), ["()xbefore"]);
+    typed(&mut tui, ")");
+    assert_eq!(lines(&mut tui), ["()xbefore"]);
+    typed(&mut tui, "<Esc>u");
+    assert_eq!(lines(&mut tui), ["xbefore"]);
+}

@@ -105,6 +105,19 @@ declare! {
     /// encloses `at` in its half-open span; at EOF include nodes ending
     /// there, and include a missing zero-length node exactly at `at`.
     /// `at` past EOF is `Invalid`. Syntax errors are data, not failures.
+    /// Each node includes MISSING and a child neighbourhood: the child on
+    /// the selected-node path and its immediate previous/next siblings,
+    /// in source order, at most three. The selected node has none. Before
+    /// and after expose deduplicated valid grammar symbols from that
+    /// node's parse and next-parse state. Recovery/invalid states report
+    /// `available: false`; symbols are empty, not guessed. Symbols include
+    /// named nonterminals and are parser facts, never owed-text policy.
+    /// Incremental reuse may retain different states than a fresh parse;
+    /// lookahead is not a canonical projection of source text.
+    /// Bounds: 3 children/node, 256 symbols/state, 8192 child/symbol
+    /// entries combined per answer, 2 MiB encoded. Overflow is `NoSpace`.
+    /// At an insertion boundary, consumers may read the typed scalar's
+    /// start to select the left leaf without changing half-open semantics.
     /// Capture names are semantic query names without `@`, never colours.
     ///
     /// `language(at)` returns the deepest parsed injected language;
@@ -192,7 +205,14 @@ declare! {
     record Tokens {
         generation: u64, items: [Capture; CAPTURES], settled: bool
     }
-    record Node { at: u64, len: u64, kind: utf8(KIND_BYTES) }
+    record Child {
+        at: u64, len: u64, kind: utf8(KIND_BYTES), missing: bool
+    }
+    record Expected { available: bool, symbols: [utf8(KIND_BYTES); 256] }
+    record Node {
+        at: u64, len: u64, kind: utf8(KIND_BYTES), missing: bool,
+        children: [Child; 3], before: Expected, after: Expected
+    }
     record Nodes { generation: u64, items: [Node; NODE_DEPTH] }
     record Language { generation: u64, name: utf8(LANGUAGE_BYTES) }
     record Object { at: u64, len: u64, kind: utf8(KIND_BYTES) }
