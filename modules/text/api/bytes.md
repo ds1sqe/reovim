@@ -2,8 +2,8 @@
 
 The `bytes/1` declaration in `src/lib.rs` is an Experimental Buffer
 capability. It names raw bytes independently of the UTF-8 editing API.
-This declaration does not advertise or implement the capability on the
-current text Module. History remains owned by the source Buffer.
+The text Module implements it over its current eager storage. History
+remains owned by the source Buffer; bounded residency is separate work.
 
 A snapshot is the atomic pair `(revision, length)`. Revision is the
 nonzero History head; length is the number of source bytes at that head.

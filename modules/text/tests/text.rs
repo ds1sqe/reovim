@@ -8,7 +8,7 @@ use reovim_kernel_interface::{
     Booted, Caller, Error, Handle, Kind, Op, Out, Rd, Reply, Rights,
 };
 use reovim_kernel_runtime::{Heap, Kernel, Limits, ROOT};
-use reovim_module_text::{Text, history, open, publish, text};
+use reovim_module_text::{Text, bytes, history, open, publish, text};
 use reovim_sdk::{decode, encode};
 
 mod common;
@@ -143,6 +143,7 @@ impl Rig {
             "open" => open::hash(),
             "text" => text::hash(),
             "history" => history::hash(),
+            "bytes" => bytes::hash(),
             _ => publish::hash(),
         };
         self.submit(Op::Call { h, api, method, input })
@@ -394,4 +395,108 @@ fn save_as_writes_a_copy_and_gives_a_scratch_buffer_its_source() {
     assert_eq!(rig.disk("note"), b"oh hi\n", "the file itself waits");
     let (nodes, head, published) = rig.tree(h);
     assert_eq!((head, published), (nodes.len() as u64, head - 1));
+}
+
+fn snapshot(rig: &Rig, h: Handle) -> bytes::Snapshot {
+    match rig.call(h, "bytes", 0, Vec::new()) {
+        Reply::Ready(Ok(Out::Bytes(answer))) => decode(&answer).unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn raw_replace(
+    rig: &Rig,
+    h: Handle,
+    expected: u64,
+    edits: Vec<bytes::Edit>,
+) -> Reply<Out> {
+    let request = bytes::Replace { expected, edits };
+    rig.call(h, "bytes", 2, encode(&request))
+}
+
+#[test]
+fn raw_edits_are_ordered_atomic_and_share_undo_and_publish() {
+    let rig = Rig::new("raw-history");
+    let file = rig.file("f", &[0, 255, 128, 65]);
+    let buffer = rig.buffer(file);
+    let (h, cursor) = rig.watch(buffer);
+    assert_eq!(snapshot(&rig, h), bytes::Snapshot { revision: 1, length: 4 });
+    let edits = vec![
+        bytes::Edit { at: 1, len: 1, bytes: vec![254, 253] },
+        bytes::Edit { at: 3, len: 1, bytes: vec![] },
+    ];
+    assert_eq!(
+        raw_replace(&rig, h, 1, edits),
+        Reply::ok(Out::Bytes(encode(&2_u64)))
+    );
+    assert_eq!(rig.read(buffer), [0, 254, 253, 65]);
+    let tree = rig.tree(h);
+    assert_eq!(tree.0, [node(1, 0, "open"), node(2, 1, "replace")]);
+    assert_eq!(rig.since(cursor).0, [(buffer, Kind::Modify)]);
+    assert_eq!(rig.history(h, 2, vec![]), DONE);
+    assert_eq!(rig.read(buffer), [0, 255, 128, 65]);
+    assert_eq!(rig.history(h, 3, vec![]), DONE);
+    assert_eq!(rig.read(buffer), [0, 254, 253, 65]);
+    assert_eq!(rig.save(h), DONE);
+    assert_eq!(rig.disk("f"), [0, 254, 253, 65]);
+    assert_eq!(rig.tree(h).2, 2);
+}
+
+#[test]
+fn raw_refusals_leave_bytes_history_and_events_unchanged() {
+    let rig = Rig::new("raw-invalid");
+    let buffer = rig.buffer(rig.file("f", &[0, 255, 128]));
+    let (h, cursor) = rig.watch(buffer);
+    let edit = |at, len, data| bytes::Edit { at, len, bytes: data };
+    for (expected, edits, error) in [
+        (0, vec![], Error::Invalid),
+        (2, vec![edit(0, 1, vec![1])], Error::Stale),
+        (1, vec![edit(0, 1, vec![1]), edit(3, 1, vec![2])], Error::Invalid),
+        (1, vec![edit(u64::MAX, 1, vec![])], Error::Invalid),
+        (
+            1,
+            vec![edit(0, 0, vec![1; 32_768]), edit(0, 0, vec![2; 32_769])],
+            Error::NoSpace,
+        ),
+    ] {
+        assert_eq!(raw_replace(&rig, h, expected, edits), Reply::err(error));
+        assert_eq!(rig.read(buffer), [0, 255, 128]);
+        assert_eq!(rig.tree(h).0, [node(1, 0, "open")]);
+        assert_eq!(rig.since(cursor).0, []);
+    }
+    let read_only = rig.open(buffer, Rights::READ);
+    assert_eq!(
+        raw_replace(&rig, read_only, 1, vec![]),
+        Reply::err(Error::Denied)
+    );
+}
+
+#[test]
+fn raw_reads_are_exact_guarded_and_bounded() {
+    let rig = Rig::new("raw-read");
+    let data: Vec<u8> = (0..=255).cycle().take(65_537).collect();
+    let buffer = rig.buffer(rig.file("f", &data));
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    let read = |expected, at, len| {
+        rig.call(h, "bytes", 1, encode(&bytes::Read { expected, at, len }))
+    };
+    assert_eq!(
+        read(1, 1, 65_536),
+        Reply::ok(Out::Bytes(encode(&data[1..].to_vec())))
+    );
+    assert_eq!(
+        read(1, 65_537, 0),
+        Reply::ok(Out::Bytes(encode(&Vec::<u8>::new())))
+    );
+    assert_eq!(read(0, 0, 1), Reply::err(Error::Invalid));
+    assert_eq!(read(2, 0, 1), Reply::err(Error::Stale));
+    assert_eq!(read(1, 65_537, 1), Reply::err(Error::Invalid));
+    assert_eq!(read(1, u64::MAX, 1), Reply::err(Error::Invalid));
+    assert_eq!(read(1, 0, 65_537), Reply::err(Error::NoSpace));
+    let edits = vec![bytes::Edit { at: 0, len: 65_536, bytes: vec![] }];
+    assert_eq!(
+        raw_replace(&rig, h, 1, edits),
+        Reply::ok(Out::Bytes(encode(&2_u64)))
+    );
+    assert_eq!(rig.read(buffer), data[65_536..]);
 }

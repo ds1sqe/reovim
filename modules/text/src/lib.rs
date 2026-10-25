@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod raw;
 mod saves;
 mod states;
 
@@ -22,7 +23,7 @@ use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
     Module, Op, Out, Rd, Reply, Rights, part, spliced,
 };
-pub use reovim_text_api::{history, open, publish, text};
+pub use reovim_text_api::{bytes, history, open, publish, text};
 
 use states::History;
 
@@ -62,9 +63,9 @@ struct State {
 /// and answers `NoSpace` past that, as 01-core-runtime.md leaves
 /// pressure to the Driver.
 pub struct Text {
-    /// `open`, then what a Buffer offers: `text`, `history`, `publish`.
-    decls: [Decl; 4],
-    hashes: [Hash; 4],
+    /// The factory, then the APIs each Buffer offers.
+    decls: [Decl; 5],
+    hashes: [Hash; 5],
     state: RefCell<State>,
     limit: usize,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
@@ -171,8 +172,13 @@ impl Text {
     /// A Driver holding at most `limit` bytes of states.
     #[must_use]
     pub fn with_limit(limit: usize) -> Self {
-        let decls =
-            [open::decl(), text::decl(), history::decl(), publish::decl()];
+        let decls = [
+            open::decl(),
+            text::decl(),
+            history::decl(),
+            publish::decl(),
+            bytes::decl(),
+        ];
         let hashes = decls.each_ref().map(Decl::hash);
         Self {
             decls,
@@ -355,7 +361,7 @@ impl Text {
         self.change(ctx, rd, ok)
     }
 
-    /// The api `api` on `rd`: each of the four dispatches its own.
+    /// Dispatch the declared API on `rd`.
     fn call(
         &self,
         ctx: &dyn Calls,
@@ -364,7 +370,7 @@ impl Text {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let [open, text, history, publish] = self.hashes;
+        let [open, text, history, publish, bytes] = self.hashes;
         match api {
             a if a == open => open::dispatch(self, ctx, rd, number, input),
             a if a == text => text::dispatch(self, ctx, rd, number, input),
@@ -374,6 +380,7 @@ impl Text {
             a if a == publish => {
                 publish::dispatch(self, ctx, rd, number, input)
             }
+            a if a == bytes => bytes::dispatch(self, ctx, rd, number, input),
             _ => Err(Error::Unsupported),
         }
     }
