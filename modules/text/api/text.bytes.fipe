@@ -1,0 +1,43 @@
+##! Guarded raw Buffer access. Bounds and atomicity are owned by
+##! `modules/text/api/bytes.md`; these declarations add no provider.
+##! bytes api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<text.bytes>
+## The Snapshot type.
+pub type Snapshot {
+    ## The revision field.
+    pub revision: U64,
+    ## The length field.
+    pub length: U64,
+}
+## The Read type.
+pub type Read {
+    ## The expected field.
+    pub expected: U64,
+    ## The at field.
+    pub at: U64,
+    ## The len field.
+    pub len: U32,
+}
+## The Replace type.
+pub type Replace {
+    ## The expected field.
+    pub expected: U64,
+    ## The edits field.
+    pub edits: Vec<Edit>,
+}
+## The Edit type.
+pub type Edit {
+    ## The at field.
+    pub at: U64,
+    ## The len field.
+    pub len: U64,
+    ## The bytes field.
+    pub bytes: Vec<U8>,
+}
+## Needs READ.
+pub snapshot: (h: Rd<text.bytes>) -> Snapshot
+## Needs READ.
+pub read: (h: Rd<text.bytes>) -> (expected: U64) -> (at: U64) -> (len: U32) -> Vec<U8>
+## Needs WRITE.
+pub replace: (h: Rd<text.bytes>) -> (expected: U64) -> (edits: Vec<Edit>) -> U64

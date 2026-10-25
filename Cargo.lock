@@ -234,10 +234,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-elf-api"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-sdk",
+ "reovim-text-api",
+]
+
+[[package]]
 name = "reovim-fs-api"
 version = "0.16.0-dev"
 dependencies = [
  "reovim-sdk",
+]
+
+[[package]]
+name = "reovim-hex-api"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-sdk",
+ "reovim-text-api",
 ]
 
 [[package]]

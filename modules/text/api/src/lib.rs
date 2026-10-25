@@ -63,3 +63,25 @@ declare! {
     record SaveAs { expected: u64, target: Rd }
     record Status { done: bool, error: utf8(16), revision: u64 }
 }
+
+declare! {
+    /// Guarded raw Buffer access. Bounds and atomicity are owned by
+    /// `modules/text/api/bytes.md`; these declarations add no provider.
+    api bytes ver 1 {
+        0 snapshot() -> Snapshot: READ;
+        1 read(request: Read) -> [u8; 65536]: READ;
+        2 replace(request: Replace) -> u64: WRITE;
+    }
+    record Snapshot { revision: u64, length: u64 }
+    record Read { expected: u64, at: u64, len: u32 }
+    record Replace { expected: u64, edits: [Edit; 256] }
+    record Edit { at: u64, len: u64, bytes: [u8; 65536] }
+}
+
+declare! {
+    /// `/module/NAME/open`: an independent derived view over a Buffer.
+    /// Lease and invalidation rules: `modules/text/api/source-view.md`.
+    api source_view ver 1 {
+        0 open(source: Rd) -> Rd: WRITE;
+    }
+}

@@ -1,0 +1,128 @@
+##! Integer fields are normalized across ELF32/ELF64 and both byte orders.
+##! Raw identity, names, types and flags remain lossless.
+##! elf api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<elf.elf>
+## The Header type.
+pub type Header {
+    ## The revision field.
+    pub revision: U64,
+    ## The source_length field.
+    pub source_length: U64,
+    ## The ident field.
+    pub ident: Vec<U8>,
+    ## The kind field.
+    pub kind: U32,
+    ## The machine field.
+    pub machine: U32,
+    ## The version field.
+    pub version: U32,
+    ## The entry field.
+    pub entry: U64,
+    ## The program_at field.
+    pub program_at: U64,
+    ## The sections_at field.
+    pub sections_at: U64,
+    ## The flags field.
+    pub flags: U32,
+    ## The header_size field.
+    pub header_size: U32,
+    ## The program_size field.
+    pub program_size: U32,
+    ## The program_count field.
+    pub program_count: U64,
+    ## The section_size field.
+    pub section_size: U32,
+    ## The section_count field.
+    pub section_count: U64,
+    ## The names_section field.
+    pub names_section: U64,
+}
+## The Page type.
+pub type Page {
+    ## The expected field.
+    pub expected: U64,
+    ## The first field.
+    pub first: U64,
+    ## The count field.
+    pub count: U32,
+}
+## The Sections type.
+pub type Sections {
+    ## The revision field.
+    pub revision: U64,
+    ## The total field.
+    pub total: U64,
+    ## The items field.
+    pub items: Vec<Section>,
+}
+## The Section type.
+pub type Section {
+    ## The index field.
+    pub index: U64,
+    ## The name field.
+    pub name: Vec<U8>,
+    ## The kind field.
+    pub kind: U32,
+    ## The flags field.
+    pub flags: U64,
+    ## The address field.
+    pub address: U64,
+    ## The at field.
+    pub at: U64,
+    ## The len field.
+    pub len: U64,
+    ## The link field.
+    pub link: U32,
+    ## The info field.
+    pub info: U32,
+    ## The alignment field.
+    pub alignment: U64,
+    ## The entry_size field.
+    pub entry_size: U64,
+}
+## The SymbolPage type.
+pub type SymbolPage {
+    ## The expected field.
+    pub expected: U64,
+    ## The table field.
+    pub table: U64,
+    ## The first field.
+    pub first: U64,
+    ## The count field.
+    pub count: U32,
+}
+## The Symbols type.
+pub type Symbols {
+    ## The revision field.
+    pub revision: U64,
+    ## The total field.
+    pub total: U64,
+    ## The items field.
+    pub items: Vec<Symbol>,
+}
+## The Symbol type.
+pub type Symbol {
+    ## The index field.
+    pub index: U64,
+    ## The name field.
+    pub name: Vec<U8>,
+    ## The value field.
+    pub value: U64,
+    ## The size field.
+    pub size: U64,
+    ## The info field.
+    pub info: U8,
+    ## The other field.
+    pub other: U8,
+    ## The raw_section field.
+    pub raw_section: U32,
+    ## The section field.
+    pub section: U64,
+}
+## Needs READ.
+pub header: (h: Rd<elf.elf>) -> Header
+## Needs READ.
+pub sections: (h: Rd<elf.elf>) -> (expected: U64) -> (first: U64) -> (count: U32) -> Sections
+## Needs READ.
+pub symbols: (h: Rd<elf.elf>) -> (expected: U64) -> (table: U64) -> (first: U64) -> (count: U32) -> Symbols

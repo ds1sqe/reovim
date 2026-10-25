@@ -1,0 +1,38 @@
+# Source view factory and lease
+
+A source view is a derived Resource whose data comes from a Buffer. The
+Experimental `source_view/1` declaration in `src/lib.rs` supplies
+`open(source: Rd) -> Rd` with WRITE authority at `/module/NAME/open`.
+Each provider owns its view contract; the shared factory carries no codec
+registry or concrete Runtime type. Sources provide [bytes](bytes.md) and
+History; an editable view which forwards saving also requires publish.
+
+Every open creates an independent derived root. The returned Rd identifies
+that root. The consumer opens and retains a READ handle on it as the root
+lease. First reader acquisition opens the source and establishes its watch
+before taking a coherent snapshot. The last root reader retires the root
+and its children and releases the watch/source handles. Child readers
+require a live root lease and do not extend it. Closing a view never closes
+or deletes the source Buffer itself. A `source` child, where declared, is a
+READ Rd pointer to that Buffer.
+
+Modify and Overflow invalidate cached projections. Gone propagates to the
+root and children. Reads and edits revalidate the source revision around
+work; stale work must not become a successful answer or source mutation.
+Retries are bounded; persistent churn returns `Busy`, not an unbounded
+loop. A guarded request for an older head returns `Stale`. Providers retain
+underlying source errors and Kernel authority checks.
+
+`:mount NAME` resolves `/module/NAME/open`, checks this declaration, calls
+it on the current Buffer and retains the returned root's READ handle.
+`:umount` restores the retained source context and closes that lease.
+Closing or replacing a mounted context also releases its lease. There is
+no separate close opcode and no list of hex/ELF names in Vim. Composition
+selects providers through the existing declared-call boundary.
+
+The factory and lease follow the existing syntax view lifecycle; this
+contract does not change syntax's separate `view/1` query API. Runtime
+providers, command routing and direct admission of a versioned view by the
+Client are separate implementation work. A Client must preserve original
+edit spans, refresh canonical text after accepted edits and use the source
+History instead of wrapping a view in another editable Buffer.

@@ -1,0 +1,7 @@
+##! `/module/NAME/open`: an independent derived view over a Buffer.
+##! Lease and invalidation rules: `modules/text/api/source-view.md`.
+##! source_view api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<text.source_view>
+## Needs WRITE.
+pub open: (h: Rd<text.source_view>) -> (source: Rd<()>) -> Rd<()>

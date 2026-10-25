@@ -1,0 +1,41 @@
+##! Bounded source rows, without synthesized text or EOF padding.
+##! `expected` is the nonzero source History revision, not a view counter.
+##! hex api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<hex.hex>
+## The State type.
+pub type State {
+    ## The revision field.
+    pub revision: U64,
+    ## The length field.
+    pub length: U64,
+}
+## The Page type.
+pub type Page {
+    ## The expected field.
+    pub expected: U64,
+    ## The first field.
+    pub first: U64,
+    ## The count field.
+    pub count: U32,
+}
+## The Rows type.
+pub type Rows {
+    ## The revision field.
+    pub revision: U64,
+    ## The length field.
+    pub length: U64,
+    ## The items field.
+    pub items: Vec<Row>,
+}
+## The Row type.
+pub type Row {
+    ## The at field.
+    pub at: U64,
+    ## The bytes field.
+    pub bytes: Vec<U8>,
+}
+## Needs READ.
+pub snapshot: (h: Rd<hex.hex>) -> State
+## Needs READ.
+pub rows: (h: Rd<hex.hex>) -> (expected: U64) -> (first: U64) -> (count: U32) -> Rows
