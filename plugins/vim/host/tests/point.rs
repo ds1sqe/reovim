@@ -177,6 +177,8 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
+            "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
         )
     );
 
@@ -189,6 +191,8 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
+            "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
         ),
     );
 

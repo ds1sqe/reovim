@@ -409,6 +409,7 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
             "display",
             "exit",
             "input",
+            "jobs",
             "link",
             "open",
             "present",

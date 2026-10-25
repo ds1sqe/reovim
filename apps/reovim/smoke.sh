@@ -1069,6 +1069,8 @@ wanted+=$'\nbind <Leader>y "point | { Ok t => Ok (t | put '
 wanted+=$'/self/dev/clipboard), Err e => Err e }" "Copy point to clipboard"'
 wanted+=$'\nbind <M-x> "pick commands" "Run command"'
 wanted+=$'\nbind <S-CR> "FipeRunNext" "Run next code block"'
+wanted+=$'\nbind [d "DiagnosticPrevious" "Previous diagnostic"'
+wanted+=$'\nbind ]d "DiagnosticNext" "Next diagnostic"'
 [[ "$keymap" == "$wanted" ]] \
     || fail "the keymap holds $(tr '\n' ' ' <<< "$keymap")"
 [[ "$("$BIN" cli cat "$vim/options/leader")" == '<Space>' ]] \

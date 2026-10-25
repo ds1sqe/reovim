@@ -147,6 +147,8 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
+            "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
         )
     );
     typed(&host, &mut tui, ":bind <lt>Nope> cli<CR>");
@@ -161,6 +163,8 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
+            "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
         ),
         "as it was"
     );
@@ -244,7 +248,9 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
+            "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
             "bind \\w quit\n",
+            "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
         )
     );
 
@@ -266,6 +272,8 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
+            "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
         )
     );
     typed(&host, &mut tui, ":bind \\w<CR>");
@@ -350,6 +358,8 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
             "y point to clipboard\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
+            "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
         ),
         "an unbound default is no line"
     );
@@ -377,6 +387,8 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
+            "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
         )
     );
 }
@@ -684,6 +696,8 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
+            "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
         ),
         "as it was"
     );
@@ -699,6 +713,8 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind <Space>b write\n",
+            "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
         )
     );
 }

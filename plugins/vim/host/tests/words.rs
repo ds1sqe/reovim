@@ -233,6 +233,8 @@ fn the_listing_is_every_full_name_and_every_abbreviation() {
         "FipeRunAll",
         "FipeRestart",
         "FipeRepl",
+        "DiagnosticNext",
+        "DiagnosticPrevious",
         "bind",
         "point",
         "goto",
