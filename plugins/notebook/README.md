@@ -43,7 +43,9 @@ summary reply. Re-running replaces that cell's stored result.
 
 `exec.restart(surface)` drops accepted names, exports and queued work,
 preserving environment and Buffer bytes. A running surface answers `Busy`.
-Notebook `restart()` also clears stored runs. The Buffer contains only
+Notebook `restart()` also clears stored runs. Replies retain the Session
+epoch that produced them; after restart they read as `Stale`, including
+through an already open handle, until the caller closes them. The Buffer contains only
 source text; runs and output are Plugin state and never saved to its file.
 
 The [Client looks contract] is served at `/self/notebook/N/looks`.

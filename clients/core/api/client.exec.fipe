@@ -33,6 +33,8 @@
 ##! by resolved rd identity on the next service call.
 ##! `restart` drops session names, exports and queued work, preserving
 ##! environment and Buffer bytes; a running surface returns `Busy`.
+##! Replies from the previous Session return `Stale`, including reads
+##! through a handle opened before restart. Close retires the reply.
 ##! `spans` carries submitted-text diagnostic byte ranges, half-open,
 ##! with severity 2 for errors. Imported-file diagnostics have no
 ##! submitted-text span and remain in `diagnostics` only. Diagnostic

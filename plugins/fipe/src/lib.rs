@@ -9,6 +9,7 @@ mod command;
 mod commands;
 mod exec;
 mod export;
+mod replies;
 mod scope;
 mod value;
 mod write;
@@ -18,7 +19,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{OnceCell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 use core::fmt::Write as _;
 
 use reovim_client_api::exec as execution;
@@ -51,7 +52,9 @@ struct Loaded {
     paths_rd: OnceCell<Rd>,
     paths: RefCell<String>,
     declarations: OnceCell<Result<fipe::decl::Declarations, Error>>,
-    executors: RefCell<BTreeMap<Surface, Option<exec::Executor>>>,
+    executors: RefCell<BTreeMap<Surface, Session>>,
+    epoch: Cell<u64>,
+    replies: RefCell<BTreeMap<Rd, (Surface, u64)>>,
     pending: RefCell<BTreeMap<Surface, VecDeque<Pending>>>,
     exports: RefCell<BTreeMap<Rd, export::Export>>,
     roots: RefCell<BTreeMap<Rd, Surface>>,
@@ -62,6 +65,11 @@ struct Loaded {
 struct Surface {
     rd: Rd,
     path: String,
+}
+
+struct Session {
+    epoch: u64,
+    executor: Option<exec::Executor>,
 }
 
 struct Pending {
@@ -149,7 +157,9 @@ impl Driver for Loaded {
         if self.paths_rd.get() == Some(&Rd(rd)) {
             return Reply::ok(part(self.paths.borrow().as_bytes(), at, len));
         }
-        self.cells.read(ctx, Rd(rd), at, len).into()
+        self.current_reply(Rd(rd))
+            .and_then(|()| self.cells.read(ctx, Rd(rd), at, len))
+            .into()
     }
 
     fn write(
@@ -181,6 +191,7 @@ impl Driver for Loaded {
     }
 
     fn close(&self, ctx: &dyn Calls, rd: u64) -> Reply<()> {
+        self.replies.borrow_mut().remove(&Rd(rd));
         self.cells.close(ctx, Rd(rd)).into()
     }
 }
@@ -217,7 +228,12 @@ impl execution::Api for Loaded {
         path: String,
     ) -> Result<(), Error> {
         let (_, surface) = surface_home(ctx, &path)?;
-        if self.executors.borrow().get(&surface).is_some_and(Option::is_none) {
+        if self
+            .executors
+            .borrow()
+            .get(&surface)
+            .is_some_and(|session| session.executor.is_none())
+        {
             return Err(Error::Busy);
         }
         let result = self.retire(ctx, &surface);
@@ -232,10 +248,10 @@ impl execution::Api for Loaded {
         surface: String,
     ) -> Result<Rd, Error> {
         let (_, surface) = surface_home(ctx, &surface)?;
-        let executor = self.take_executor(&surface)?;
+        let (executor, epoch) = self.take_executor(&surface)?;
         let metadata = execution::Metadata { commands: executor.metadata() };
-        self.executors.borrow_mut().insert(surface, Some(executor));
-        self.cells.open(ctx, DriverId(0), rd, encode(&metadata))
+        self.returned(&surface, epoch, executor)?;
+        self.reply(ctx, rd, &surface, epoch, encode(&metadata))
     }
 
     fn line(
@@ -247,12 +263,12 @@ impl execution::Api for Loaded {
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
         let (_, surface) = surface_home(ctx, &input.surface)?;
-        let mut executor = self.take_executor(&surface)?;
+        let (mut executor, epoch) = self.take_executor(&surface)?;
         self.pending.borrow_mut().insert(surface.clone(), VecDeque::new());
         let result = executor.line(ctx, &input.label, &input.text, budget);
         let result = self.finish_files(ctx, &surface, &mut executor, result);
-        self.executors.borrow_mut().insert(surface, Some(executor));
-        self.cells.open(ctx, DriverId(0), rd, encode(&result?))
+        self.returned(&surface, epoch, executor)?;
+        self.reply(ctx, rd, &surface, epoch, encode(&result?))
     }
 
     fn load(
@@ -344,7 +360,7 @@ impl Loaded {
     fn take_executor(
         &self,
         surface: &Surface,
-    ) -> Result<exec::Executor, Error> {
+    ) -> Result<(exec::Executor, u64), Error> {
         let mut executors = self.executors.borrow_mut();
         if !executors.contains_key(surface) {
             let declarations = self
@@ -358,12 +374,17 @@ impl Loaded {
                 declarations.clone(),
             )?;
             executor.scope = self.scope.clone();
-            executors.insert(surface.clone(), Some(executor));
+            let epoch =
+                self.epoch.get().checked_add(1).ok_or(Error::NoSpace)?;
+            self.epoch.set(epoch);
+            executors.insert(
+                surface.clone(),
+                Session { epoch, executor: Some(executor) },
+            );
         }
-        let mut executor = executors
-            .get_mut(surface)
-            .and_then(Option::take)
-            .ok_or(Error::Busy)?;
+        let session = executors.get_mut(surface).ok_or(Error::Stale)?;
+        let epoch = session.epoch;
+        let mut executor = session.executor.take().ok_or(Error::Busy)?;
         executor.loaded = self
             .exports
             .borrow()
@@ -371,7 +392,7 @@ impl Loaded {
             .filter(|export| export.surface == *surface)
             .map(export::Export::command)
             .collect();
-        Ok(executor)
+        Ok((executor, epoch))
     }
 
     fn execute(
@@ -398,19 +419,21 @@ impl Loaded {
             environment: self.scope.snapshot(),
         };
         let Some(pending) = self.queue_file(&surface, pending)? else {
-            return self.cells.open(
+            let epoch = self.session_epoch(&surface).ok_or(Error::Stale)?;
+            return self.reply(
                 ctx,
-                DriverId(0),
                 rd,
+                &surface,
+                epoch,
                 encode(&empty_result()),
             );
         };
-        let mut executor = self.take_executor(&surface)?;
+        let (mut executor, epoch) = self.take_executor(&surface)?;
         self.pending.borrow_mut().insert(surface.clone(), VecDeque::new());
         let result = self.file_result(ctx, &surface, &mut executor, &pending);
         let result = self.finish_files(ctx, &surface, &mut executor, result);
-        self.executors.borrow_mut().insert(surface, Some(executor));
-        self.cells.open(ctx, DriverId(0), rd, encode(&result?))
+        self.returned(&surface, epoch, executor)?;
+        self.reply(ctx, rd, &surface, epoch, encode(&result?))
     }
 
     fn queue_file(
@@ -548,9 +571,9 @@ impl Loaded {
         }
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
-        let executor = self.take_executor(&export.surface)?;
+        let (executor, epoch) = self.take_executor(&export.surface)?;
         let output = executor.invoke(ctx, &export, input, budget);
-        self.executors.borrow_mut().insert(export.surface, Some(executor));
+        self.returned(&export.surface, epoch, executor)?;
         output
     }
 }

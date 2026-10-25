@@ -44,7 +44,8 @@ struct Served {
     looks: Rd,
     source: Option<Source>,
     runs: BTreeMap<u64, Stored>,
-    replies: Vec<Rd>,
+    replies: Vec<(Rd, u64)>,
+    epoch: u64,
 }
 
 struct Stored {
@@ -100,12 +101,14 @@ impl Driver for Loaded {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
-        self.replies.read(ctx, Rd(h), at, len).into()
+        self.current_reply(Rd(h))
+            .and_then(|()| self.replies.read(ctx, Rd(h), at, len))
+            .into()
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
         for served in self.served.borrow_mut().iter_mut() {
-            served.replies.retain(|rd| *rd != Rd(h));
+            served.replies.retain(|(rd, _)| *rd != Rd(h));
         }
         self.replies.close(ctx, Rd(h)).into()
     }
@@ -171,6 +174,8 @@ impl notebook::Api for Loaded {
     }
 
     fn restart(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        let epoch = self.epoch(rd)?;
+        let next = epoch.checked_add(1).ok_or(Error::NoSpace)?;
         let surface = ops::where_is(ctx, self.draft(rd)?)?;
         let exec = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
         ops::call(
@@ -183,6 +188,10 @@ impl notebook::Api for Loaded {
         let mut served = self.served.borrow_mut();
         let held =
             served.iter_mut().find(|it| it.node == rd).ok_or(Error::Invalid)?;
+        if held.epoch != epoch {
+            return Err(Error::Stale);
+        }
+        held.epoch = next;
         held.runs.clear();
         held.source = None;
         drop(served);
@@ -209,6 +218,7 @@ impl Loaded {
             source: None,
             runs: BTreeMap::new(),
             replies: Vec::new(),
+            epoch: 0,
         });
         Ok(node)
     }
@@ -228,12 +238,35 @@ impl Loaded {
         rd: Rd,
         bytes: Vec<u8>,
     ) -> Result<Rd, Error> {
+        let epoch = self.epoch(rd)?;
         let out = self.replies.open(ctx, DriverId(0), rd, bytes)?;
+        if self.epoch(rd) != Ok(epoch) {
+            let _ = self.replies.close(ctx, out);
+            return Err(Error::Stale);
+        }
         let mut served = self.served.borrow_mut();
         let held =
             served.iter_mut().find(|it| it.node == rd).ok_or(Error::Invalid)?;
-        held.replies.push(out);
+        held.replies.push((out, epoch));
         Ok(out)
+    }
+
+    fn epoch(&self, rd: Rd) -> Result<u64, Error> {
+        self.served
+            .borrow()
+            .iter()
+            .find(|it| it.node == rd)
+            .map(|it| it.epoch)
+            .ok_or(Error::Invalid)
+    }
+
+    fn current_reply(&self, rd: Rd) -> Result<(), Error> {
+        let stale = self.served.borrow().iter().any(|held| {
+            held.replies
+                .iter()
+                .any(|(reply, epoch)| *reply == rd && *epoch != held.epoch)
+        });
+        if stale { Err(Error::Stale) } else { Ok(()) }
     }
 
     fn execute(
@@ -244,6 +277,7 @@ impl Loaded {
         source: &Source,
         cell: u64,
     ) -> Result<notebook::Run, Error> {
+        let epoch = self.epoch(rd)?;
         let index = usize::try_from(cell).map_err(|_| Error::Invalid)?;
         let range = source.cells.get(index).ok_or(Error::Invalid)?;
         self.admit(rd, cell)?;
@@ -272,6 +306,9 @@ impl Loaded {
         let mut served = self.served.borrow_mut();
         let held =
             served.iter_mut().find(|it| it.node == rd).ok_or(Error::Invalid)?;
+        if held.epoch != epoch {
+            return Err(Error::Stale);
+        }
         held.runs.insert(
             cell,
             Stored {
@@ -289,6 +326,9 @@ impl Loaded {
         }
         drop(served);
         self.changed(ctx, rd)?;
+        if self.epoch(rd) != Ok(epoch) {
+            return Err(Error::Stale);
+        }
         Ok(run)
     }
 
@@ -333,7 +373,7 @@ impl Loaded {
         };
         let held = served.remove(index);
         drop(served);
-        for reply in held.replies {
+        for (reply, _) in held.replies {
             let _ = self.replies.close(ctx, reply);
         }
         let _ = ctx.unregister(node);

@@ -567,6 +567,8 @@ declare! {
     /// by resolved rd identity on the next service call.
     /// `restart` drops session names, exports and queued work, preserving
     /// environment and Buffer bytes; a running surface returns `Busy`.
+    /// Replies from the previous Session return `Stale`, including reads
+    /// through a handle opened before restart. Close retires the reply.
     /// `spans` carries submitted-text diagnostic byte ranges, half-open,
     /// with severity 2 for errors. Imported-file diagnostics have no
     /// submitted-text span and remain in `diagnostics` only. Diagnostic
@@ -618,6 +620,8 @@ declare! {
     /// `result` refuses an unrun cell with `Invalid`. A changed snapshot
     /// returns `Stale`; generation is the draft's observed `Info.mtime`.
     /// Restart clears stored runs and restarts the draft's exec surface.
+    /// Replies retain their Session epoch: reads after restart are `Stale`,
+    /// including handles already open; close still retires those replies.
     /// `run_next(byte)` returns an encoded `Next`: the completed run and
     /// the next cell's first byte, or `byte` itself at the last cell.
     /// `run_all()` returns encoded `Cells` for this invocation, in source

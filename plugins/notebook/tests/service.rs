@@ -206,6 +206,8 @@ fn whole_empty_and_marker_only_drafts_run_and_busy_keeps_records() {
     }
     let held: notebook::Run =
         decode(ctx, notebook::Call(&mut ctx, h).result(0).unwrap());
+    let retained = notebook::Call(&mut ctx, h).result(0).unwrap();
+    let retained = ctx.open(retained, Rights::READ).unwrap();
     for call in [
         format!("notebook.run (notebook.at {path}) 0"),
         format!("notebook.restart (notebook.at {path})"),
@@ -218,6 +220,9 @@ fn whole_empty_and_marker_only_drafts_run_and_busy_keeps_records() {
             decode(ctx, notebook::Call(&mut ctx, h).result(0).unwrap());
         assert_eq!(latest, held);
     }
+    let retained_bytes = ops::read(ctx, retained, 0, 4096).unwrap();
+    assert_eq!(reovim_sdk::decode::<notebook::Run>(&retained_bytes), Ok(held));
+    ops::close(ctx, retained).unwrap();
     buffers::Call(&mut ctx, list).close(draft).unwrap();
     let home = cell::resolve(ctx, ROOT, "/self/notebook").unwrap();
     assert!(ops::lookup(ctx, home, "missing").is_err());
@@ -327,4 +332,55 @@ fn run_all_stops_after_a_shown_result_error() {
     );
     assert_eq!(notebook::Call(&mut ctx, h).result(1), Err(Error::Invalid));
     ops::shut(ctx, &[list, h]);
+}
+
+#[test]
+fn reset_refuses_old_notebook_and_executor_replies_as_stale() {
+    let rig = Rig::new("notebook-reset-replies");
+    rig.file("demo.fipe", b"kept = 40\n");
+    let host = rig.utilities();
+    load(&host);
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let (_, list) = open(ctx, "/self/dev/buffers");
+    let file = cell::resolve(ctx, ROOT, "/module/fs/root/demo.fipe").unwrap();
+    let draft = buffers::Call(&mut ctx, list).open(file).unwrap();
+    let surface = ops::where_is(ctx, draft).unwrap();
+    let (_, notebook) = open(ctx, "/self/notebook/0");
+    let executor = cell::resolve(ctx, ROOT, "/self/fipe/exec").unwrap();
+    let executor = ctx.open(executor, Rights::WRITE).unwrap();
+    let reply = notebook::Call(&mut ctx, notebook).run(0).unwrap();
+    let held = ctx.open(reply, Rights::READ).unwrap();
+    assert!(ops::read(ctx, held, 0, 8).is_ok());
+    let old = exec::Call(&mut ctx, executor)
+        .line(exec::Line {
+            surface: surface.clone(),
+            label: "old-session".into(),
+            text: "kept + 2".into(),
+        })
+        .unwrap();
+    let old = ctx.open(old, Rights::READ).unwrap();
+    notebook::Call(&mut ctx, notebook).restart().unwrap();
+    assert_eq!(ops::read(ctx, held, 0, 8), Err(Error::Stale));
+    assert_eq!(ops::read(ctx, held, 8, 8), Err(Error::Stale));
+    assert_eq!(ops::read(ctx, old, 0, 8), Err(Error::Stale));
+    assert_eq!(
+        notebook::Call(&mut ctx, notebook).result(0),
+        Err(Error::Invalid)
+    );
+    let fresh = exec::Call(&mut ctx, executor)
+        .line(exec::Line {
+            surface,
+            label: "fresh-session".into(),
+            text: "kept + 2".into(),
+        })
+        .unwrap();
+    let fresh: exec::LineResult = decode(ctx, fresh);
+    assert!(fresh.diagnostics.contains("unknown name"), "{fresh:?}");
+    let run: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, notebook).run(0).unwrap());
+    assert_eq!(run.result.tier, 0);
+    assert_eq!(ops::read(ctx, held, 0, 8), Err(Error::Stale));
+    assert_eq!(ops::read(ctx, old, 0, 8), Err(Error::Stale));
+    ops::shut(ctx, &[held, old, executor, notebook, list]);
 }
