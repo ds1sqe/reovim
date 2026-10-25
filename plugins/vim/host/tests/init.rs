@@ -217,7 +217,7 @@ fn source_checks_and_runs_the_same_surface_unit() {
         said(&mut tui)
     );
     typed(&mut tui, "/two<CR>x w");
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(rig.disk("a"), b"one\nwo\n");
 }
 
@@ -353,7 +353,7 @@ fn changing_directory_affects_later_vim_commands_in_the_unit() {
     let host = rig.utilities();
     let mut tui = editor(&host, "cd child\nwrite saved\n", "a");
     tui.tick().unwrap();
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(rig.disk("child/saved"), b"one\nTwo\n");
     typed(&mut tui, ":pwd<CR>");
     assert!(said(&mut tui).ends_with("/child"));
@@ -386,5 +386,6 @@ fn startup_can_disable_pairs_for_plain_insertions() {
     let option = cell::resolve(&ctx, ROOT, "/self/pairs/pairs").unwrap();
     assert_eq!(ops::bytes(&ctx, option).unwrap(), b"false\n");
     typed(&mut tui, "<Esc>:w<CR>");
+    common::settled(&host, &mut tui);
     assert_eq!(rig.disk("a"), b"(one\nTwo\n");
 }

@@ -65,8 +65,8 @@ fn hosted(rig: &Rig, seen: &Seen) -> (Rc<Host>, Editor) {
 }
 
 /// An editor over `d/note`, started in `d`.
-fn over(rig: &Rig, seen: &Seen) -> Editor {
-    hosted(rig, seen).1
+fn over(rig: &Rig, seen: &Seen) -> (Rc<Host>, Editor) {
+    hosted(rig, seen)
 }
 
 /// What `text` did to an editor of its own, in one line: the step it
@@ -77,7 +77,7 @@ fn done(name: &str, keys: &str) -> String {
     let rig = work(name);
     let seen = Seen::default();
     let (host, mut tui) = hosted(&rig, &seen);
-    let step = typed(&mut tui, keys);
+    let step = typed(&host, &mut tui, keys);
     let frame = tui.frame(80, 24).unwrap();
     let disk = String::from_utf8(rig.disk("d/note")).unwrap();
     // The editor that quit never showed itself again, so its status
@@ -303,7 +303,7 @@ fn the_listing_is_every_full_name_and_every_abbreviation() {
 fn a_line_of_the_shells_runs_where_the_buffer_is() {
     let rig = work("words-cli");
     let seen = Seen::default();
-    let mut tui = over(&rig, &seen);
+    let (host, mut tui) = over(&rig, &seen);
     let said = |tui: &mut Editor| {
         let status = tui.frame(80, 24).unwrap().status;
         status.split_once("r1   ").map(|(_, said)| said.to_string()).unwrap()
@@ -311,25 +311,25 @@ fn a_line_of_the_shells_runs_where_the_buffer_is() {
 
     // `:ls` lists the directory the file is in, and only its first
     // line is said: the rest waits for the cli buffer.
-    assert_eq!(typed(&mut tui, ":ls<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":ls<CR>"), Step::Changed);
     assert_eq!(said(&mut tui), "alpha");
-    assert_eq!(typed(&mut tui, ":pwd<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":pwd<CR>"), Step::Changed);
     assert_eq!(said(&mut tui), "/module/fs/root/d");
 
     // `:cd` moves that line and nothing else.
-    assert_eq!(typed(&mut tui, ":cd sub<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":cd sub<CR>"), Step::Changed);
     assert_eq!(said(&mut tui), "");
-    assert_eq!(typed(&mut tui, ":pwd<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":pwd<CR>"), Step::Changed);
     assert_eq!(said(&mut tui), "/module/fs/root/d/sub");
-    assert_eq!(typed(&mut tui, ":cd \"-\"<CR>:pwd<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":cd \"-\"<CR>:pwd<CR>"), Step::Changed);
     assert_eq!(said(&mut tui), "/module/fs/root/d");
 
     // A line that did not run says why as the shell says it, and a
     // first token under no directory of PATH is E492, as it always
     // was.
-    assert_eq!(typed(&mut tui, ":ls /nothere<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":ls /nothere<CR>"), Step::Changed);
     assert!(said(&mut tui).contains("coreutils.ls: Invalid"));
-    assert_eq!(typed(&mut tui, ":zz<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":zz<CR>"), Step::Changed);
     assert_eq!(said(&mut tui), "E492: Not an editor command: zz");
 
     // The text is the Buffer's throughout: a line of the shell's reads
@@ -342,11 +342,11 @@ fn a_line_of_the_shells_runs_where_the_buffer_is() {
 fn a_following_line_is_read_once_and_its_cell_closed() {
     let rig = work("words-follow");
     let seen = Seen::default();
-    let mut tui = over(&rig, &seen);
+    let (host, mut tui) = over(&rig, &seen);
     // `-f` follows: the status row says what the cell held at the one
     // read, a Plugin having no tick to read it again, and the cell is
     // closed after it, which ends the follow.
-    assert_eq!(typed(&mut tui, ":follow note<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":follow note<CR>"), Step::Changed);
     let status = tui.frame(80, 24).unwrap().status;
     assert_eq!(status.split_once("r1   ").map(|(_, said)| said), Some("one"));
     let mut other = rig.client();
@@ -358,13 +358,13 @@ fn a_following_line_is_read_once_and_its_cell_closed() {
 fn a_missing_file_opens_a_named_draft_without_creating_it() {
     let rig = work("words-e345");
     let seen = Seen::default();
-    let mut tui = over(&rig, &seen);
-    assert_eq!(typed(&mut tui, ":edit nothere<CR>"), Step::Changed);
+    let (host, mut tui) = over(&rig, &seen);
+    assert_eq!(typed(&host, &mut tui, ":edit nothere<CR>"), Step::Changed);
     let frame = tui.frame(80, 24).unwrap();
     assert!(frame.status.starts_with("nothere  "));
     assert_eq!(frame.lines, [""]);
     assert!(!rig.dir().join("d/nothere").exists());
-    typed(&mut tui, "ix<Esc>:w<CR>");
+    typed(&host, &mut tui, "ix<Esc>:w<CR>");
     assert_eq!(rig.disk("d/nothere"), b"x\n");
 }
 
@@ -372,19 +372,19 @@ fn a_missing_file_opens_a_named_draft_without_creating_it() {
 fn a_line_that_is_only_a_range_is_that_line() {
     let rig = work("words-range");
     let seen = Seen::default();
-    let mut tui = over(&rig, &seen);
+    let (host, mut tui) = over(&rig, &seen);
     let at = |tui: &mut Editor| {
         let status = tui.frame(80, 24).unwrap().status;
         status.split_whitespace().nth(1).unwrap().to_string()
     };
-    assert_eq!(typed(&mut tui, ":2<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":2<CR>"), Step::Changed);
     assert_eq!(at(&mut tui), "2:1");
-    assert_eq!(typed(&mut tui, ":1<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":1<CR>"), Step::Changed);
     assert_eq!(at(&mut tui), "1:1");
-    assert_eq!(typed(&mut tui, ":$<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":$<CR>"), Step::Changed);
     assert_eq!(at(&mut tui), "2:1");
     // A line with nothing on it at all is nothing.
-    assert_eq!(typed(&mut tui, ":<CR>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, ":<CR>"), Step::Changed);
     assert_eq!(at(&mut tui), "2:1");
 }
 

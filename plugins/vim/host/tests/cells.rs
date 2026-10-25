@@ -161,7 +161,7 @@ fn a_cell_read_from_inside_vims_own_frame_finds_the_state_free() {
     // run comes back into this Plugin's `call` slot from inside the
     // same frame, and takes the state as that frame left it.
     typed(&mut tui, "ix<Esc>:w<CR>");
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(said(&mut tui), "written");
     assert_eq!(rig.disk("note"), b"xone\ntwo\n");
 }

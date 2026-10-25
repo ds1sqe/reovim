@@ -75,17 +75,12 @@ fn a_recursive_run_stops_and_the_next_typed_key_works() {
 fn nested_replay_writes_changed_bytes_to_disk() {
     let rig = Rig::new("macro-nested-save");
     rig.file("file", b":w\n@c\n@b\nold\n");
-    let mut tui = opened(
-        &rig.utilities(),
-        one(Editor::new()),
-        Clip::none(),
-        "",
-        Some("file"),
-        None,
-    )
-    .unwrap();
+    let host = rig.utilities();
+    let mut tui =
+        opened(&host, one(Editor::new()), Clip::none(), "", Some("file"), None)
+            .unwrap();
     typed(&mut tui, "\"cyyj\"byyj\"ayyjA!<Esc>@a");
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(rig.disk("file"), b":w\n@c\n@b\nold!\n");
 }
 

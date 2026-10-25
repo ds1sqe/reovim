@@ -222,7 +222,7 @@ fn a_save_writes_the_bytes_unchanged() {
     let mut s = Scene::new("md-save", "README.md", text);
     s.lines();
     s.go(":w<CR>");
-    reovim_rig::finish_write(&mut s.tui);
+    reovim_rig::finish_write(&s.host, &mut s.tui);
     assert_eq!(s.rig.disk("README.md"), text.as_bytes(), "a look edits none");
 }
 

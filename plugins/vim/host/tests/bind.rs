@@ -52,23 +52,23 @@ fn three(test: &str) -> (Rig, Tui, Rc<Host>, Seen) {
 
 #[test]
 fn a_bound_key_runs_its_line() {
-    let (rig, mut tui, _host, _seen) = three("bind-runs");
-    assert_eq!(typed(&mut tui, ":bind gw write<CR>"), Step::Changed);
+    let (rig, mut tui, host, _seen) = three("bind-runs");
+    assert_eq!(typed(&host, &mut tui, ":bind gw write<CR>"), Step::Changed);
     assert_eq!(said(&mut tui), "");
-    typed(&mut tui, "x");
+    typed(&host, &mut tui, "x");
     assert_eq!(rig.disk("note"), b"one\ntwo\nthree\n", "nothing written yet");
-    typed(&mut tui, "gw");
+    typed(&host, &mut tui, "gw");
     assert_eq!(rig.disk("note"), b"ne\ntwo\nthree\n");
 
     // The line went through the `:` door and not over the `:` line:
     // the history holds what was typed and nothing of the binding.
-    typed(&mut tui, ":<Up>");
+    typed(&host, &mut tui, ":<Up>");
     assert_eq!(said(&mut tui), ":bind gw write");
-    typed(&mut tui, "<Esc>");
+    typed(&host, &mut tui, "<Esc>");
 
     // Nor is it `@:`'s, which is still the last line a person typed:
     // `@:` runs the `bind` again and writes nothing.
-    typed(&mut tui, "x@:");
+    typed(&host, &mut tui, "x@:");
     assert_eq!(said(&mut tui), "");
     assert_eq!(rig.disk("note"), b"ne\ntwo\nthree\n", "`@:` is not write");
 }
@@ -83,54 +83,54 @@ fn a_bound_key_runs_its_line() {
 #[test]
 fn a_bound_key_shadows_the_built_in() {
     let (rig, mut tui, host, _seen) = three("bind-shadows");
-    typed(&mut tui, ":bind <lt>C-r> 3<CR>");
+    typed(&host, &mut tui, ":bind <lt>C-r> 3<CR>");
     assert_eq!(said(&mut tui), "");
-    typed(&mut tui, "xu");
+    typed(&host, &mut tui, "xu");
     assert_eq!(lines(&mut tui)[..1], ["one"], "the `x` undone");
 
     // Redo is the host's, over the revisions it keeps; the binding is
     // asked first, so the text stands where undo left it.
-    typed(&mut tui, "<C-r>");
+    typed(&host, &mut tui, "<C-r>");
     assert_eq!(lines(&mut tui)[..1], ["one"], "the binding, not redo");
     assert!(status(&mut tui).starts_with("note  3:1"), "{}", status(&mut tui));
 
     // `u` likewise: bound, it is its line and not undo.
-    typed(&mut tui, ":bind u write<CR>gg");
-    typed(&mut tui, "xu");
+    typed(&host, &mut tui, ":bind u write<CR>gg");
+    typed(&host, &mut tui, "xu");
     assert_eq!(lines(&mut tui)[..1], ["ne"], "the binding, not undo");
     assert_eq!(rig.disk("note"), b"ne\ntwo\nthree\n", "its line wrote");
 
     // Visual is the other mode the map answers in: a bound `d` is its
     // line there too, and leaves visual as a typed `:` does.
-    typed(&mut tui, ":bind d nohlsearch<CR>vld");
+    typed(&host, &mut tui, ":bind d nohlsearch<CR>vld");
     assert_eq!(lines(&mut tui)[..1], ["ne"], "the binding, not delete");
     assert_eq!(cat(&host, "mode"), "normal\n");
 }
 
 #[test]
 fn bind_fills_two_fields_and_w_is_unchanged() {
-    let (rig, mut tui, _host, _seen) = three("bind-two-fields");
-    typed(&mut tui, ":bind <lt>Leader>w write my file<CR>");
+    let (rig, mut tui, host, _seen) = three("bind-two-fields");
+    typed(&host, &mut tui, ":bind <lt>Leader>w write my file<CR>");
     assert_eq!(said(&mut tui), "");
-    typed(&mut tui, "x\\w");
+    typed(&host, &mut tui, "x\\w");
     assert_eq!(rig.disk("my file"), b"ne\ntwo\nthree\n");
 
     // A name with one positional still takes the rest of the line
     // whole, spaces and all.
-    typed(&mut tui, ":w other file<CR>");
+    typed(&host, &mut tui, ":w other file<CR>");
     assert_eq!(rig.disk("other file"), b"ne\ntwo\nthree\n");
 }
 
 #[test]
 fn bind_with_no_line_unbinds() {
-    let (rig, mut tui, _host, _seen) = three("bind-unbind");
-    typed(&mut tui, ":bind gw write<CR>");
-    typed(&mut tui, "x");
-    typed(&mut tui, ":bind gw<CR>");
+    let (rig, mut tui, host, _seen) = three("bind-unbind");
+    typed(&host, &mut tui, ":bind gw write<CR>");
+    typed(&host, &mut tui, "x");
+    typed(&host, &mut tui, ":bind gw<CR>");
     assert_eq!(said(&mut tui), "");
-    typed(&mut tui, "gw");
+    typed(&host, &mut tui, "gw");
     assert_eq!(rig.disk("note"), b"one\ntwo\nthree\n", "no binding ran");
-    typed(&mut tui, ":bind gw<CR>");
+    typed(&host, &mut tui, ":bind gw<CR>");
     assert_eq!(said(&mut tui), "E31: No such mapping");
 }
 
@@ -146,7 +146,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind <S-CR> FipeRunNext\n"
         )
     );
-    typed(&mut tui, ":bind <lt>Nope> cli<CR>");
+    typed(&host, &mut tui, ":bind <lt>Nope> cli<CR>");
     assert_eq!(said(&mut tui), "E474: Invalid argument: <Nope>");
     assert_eq!(
         cat(&host, "keymap"),
@@ -163,7 +163,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
 #[test]
 fn help_bind_says_its_form() {
     let (_rig, mut tui, host, _seen) = three("bind-help");
-    typed(&mut tui, ":help \"bind\"<CR>");
+    typed(&host, &mut tui, ":help \"bind\"<CR>");
     let help = said(&mut tui);
     assert!(help.starts_with("bind [keys] [line]"), "{help}");
     assert!(help.contains("Bind keys to a command line"), "{help}");
@@ -181,7 +181,7 @@ fn help_bind_says_its_form() {
 
     // `b` is one of `buffer`'s own abbreviations, an exact name under
     // `bin` and not a prefix resolved at the call.
-    typed(&mut tui, ":e other<CR>:b 0<CR>");
+    typed(&host, &mut tui, ":e other<CR>:b 0<CR>");
     assert_eq!(said(&mut tui), "");
     assert_eq!(lines(&mut tui)[..3], ["one", "two", "three"]);
 }
@@ -189,17 +189,17 @@ fn help_bind_says_its_form() {
 #[test]
 fn leader_before_and_after_a_set() {
     let (rig, mut tui, host, _seen) = three("bind-leader");
-    typed(&mut tui, ":bind <lt>Leader>w write my file<CR>");
-    typed(&mut tui, ":set leader=<lt>Space><CR>");
+    typed(&host, &mut tui, ":bind <lt>Leader>w write my file<CR>");
+    typed(&host, &mut tui, ":set leader=<lt>Space><CR>");
     assert_eq!(said(&mut tui), "");
     assert_eq!(cat(&host, "options/leader"), "<Space>\n");
 
     // The binding was made under `\` and answers the leader as it is
     // now: the leader is read at the key.
-    typed(&mut tui, "x w");
+    typed(&host, &mut tui, "x w");
     assert_eq!(rig.disk("my file"), b"ne\ntwo\nthree\n");
 
-    typed(&mut tui, ":set leader=<lt>Nope><CR>");
+    typed(&host, &mut tui, ":set leader=<lt>Nope><CR>");
     assert_eq!(said(&mut tui), "E474: Invalid argument: leader=<Nope>");
     assert_eq!(cat(&host, "options/leader"), "<Space>\n", "still the space");
 
@@ -214,7 +214,7 @@ fn leader_before_and_after_a_set() {
         ("noic=1", "E474: Invalid argument: noic=1"),
         ("nosuch=1", "E518: Unknown option: nosuch=1"),
     ] {
-        typed(&mut tui, &format!(":set {arg}<CR>"));
+        typed(&host, &mut tui, &format!(":set {arg}<CR>"));
         assert_eq!(said(&mut tui), message, "{arg}");
     }
     assert_eq!(cat(&host, "options/leader"), "<Space>\n", "still the space");
@@ -223,10 +223,10 @@ fn leader_before_and_after_a_set() {
 #[test]
 fn two_keys_that_read_the_same_answer_in_the_maps_order() {
     let (rig, mut tui, host, _seen) = three("bind-leader-order");
-    typed(&mut tui, ":bind <lt>Leader>w write<CR>");
-    typed(&mut tui, ":set leader=,<CR>");
-    typed(&mut tui, ":bind \\w quit<CR>");
-    typed(&mut tui, ":set leader=\\<CR>");
+    typed(&host, &mut tui, ":bind <lt>Leader>w write<CR>");
+    typed(&host, &mut tui, ":set leader=,<CR>");
+    typed(&host, &mut tui, ":bind \\w quit<CR>");
+    typed(&host, &mut tui, ":set leader=\\<CR>");
     assert_eq!(
         cat(&host, "keymap"),
         concat!(
@@ -239,11 +239,11 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
 
     // Both read `\w` now; the first in the map's order answers, so
     // the file is written and the editor is still here.
-    typed(&mut tui, "x\\w");
+    typed(&host, &mut tui, "x\\w");
     assert_eq!(rig.disk("note"), b"ne\ntwo\nthree\n");
 
     // One unbind takes both, and there is nothing left to take.
-    typed(&mut tui, ":bind \\w<CR>");
+    typed(&host, &mut tui, ":bind \\w<CR>");
     assert_eq!(said(&mut tui), "");
     assert_eq!(
         cat(&host, "keymap"),
@@ -254,7 +254,7 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
             "bind <S-CR> FipeRunNext\n"
         )
     );
-    typed(&mut tui, ":bind \\w<CR>");
+    typed(&host, &mut tui, ":bind \\w<CR>");
     assert_eq!(said(&mut tui), "E31: No such mapping");
 }
 
@@ -291,22 +291,22 @@ fn the_five_option_cells() {
     );
 
     assert_eq!(cat(&host, "options/ignorecase"), "0\n");
-    typed(&mut tui, ":set ic<CR>");
+    typed(&host, &mut tui, ":set ic<CR>");
     assert_eq!(cat(&host, "options/ignorecase"), "1\n");
     assert_eq!(cat(&host, "options/smartcase"), "0\n");
     // `hlsearch` is off until it is asked for, which is the engine's
     // own default and what the cell is a reading of.
     assert_eq!(cat(&host, "options/hlsearch"), "0\n");
-    typed(&mut tui, ":set hls<CR>");
+    typed(&host, &mut tui, ":set hls<CR>");
     assert_eq!(cat(&host, "options/hlsearch"), "1\n");
     assert_eq!(cat(&host, "options/vi"), "0\n");
     assert_eq!(cat(&host, "options/leader"), "\\\n");
-    typed(&mut tui, ":set leader=<lt>Space><CR>");
+    typed(&host, &mut tui, ":set leader=<lt>Space><CR>");
     assert_eq!(cat(&host, "options/leader"), "<Space>\n");
 
     // No cell is a writer: `set` is, and a redirect into one is
     // refused by the tree with the option left where it stood.
-    typed(&mut tui, ":cat note | put /self/vim/options/ignorecase<CR>");
+    typed(&host, &mut tui, ":cat note | put /self/vim/options/ignorecase<CR>");
     assert_ne!(said(&mut tui), "", "the redirect was refused");
     assert_eq!(cat(&host, "options/ignorecase"), "1\n");
 }
@@ -314,8 +314,8 @@ fn the_five_option_cells() {
 #[test]
 fn the_keymap_cell_is_a_script_that_makes_it() {
     let (_rig, mut tui, host, _seen) = three("bind-keymap-cell");
-    typed(&mut tui, ":bind <lt>Leader>w write<CR>");
-    typed(&mut tui, ":bind <lt>M-x><CR>");
+    typed(&host, &mut tui, ":bind <lt>Leader>w write<CR>");
+    typed(&host, &mut tui, ":bind <lt>M-x><CR>");
     let script = cat(&host, "keymap");
     assert_eq!(
         script,
@@ -338,7 +338,7 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
         Box::new(move |_| Some((String::from("vim"), vim.booted())));
     let mut tui =
         opened(&host, table, Clip::none(), "", Some("note"), None).unwrap();
-    typed(&mut tui, "x\\w");
+    typed(&host, &mut tui, "x\\w");
     assert_eq!(second.disk("note"), b"ne\ntwo\nthree\n");
     assert_eq!(
         cat(&host, "keymap"),
@@ -354,9 +354,9 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
 #[test]
 fn a_bound_alt_in_visual_runs_its_line_and_leaves_visual() {
     let (rig, mut tui, host, _seen) = three("bind-alt-visual");
-    typed(&mut tui, ":bind <lt>M-w> write<CR>");
-    typed(&mut tui, "x");
-    typed(&mut tui, "v<M-w>");
+    typed(&host, &mut tui, ":bind <lt>M-w> write<CR>");
+    typed(&host, &mut tui, "x");
+    typed(&host, &mut tui, "v<M-w>");
     // The line ran with the selection's own `'<,'>` on it, which is
     // what nvim's `vnoremap <M-w> :write<CR>` runs: `:'<,'>write`, a
     // partial buffer over the draft's own file, E140 without a bang.
@@ -371,14 +371,14 @@ fn a_bound_alt_in_visual_runs_its_line_and_leaves_visual() {
 #[test]
 fn a_bound_line_in_visual_finds_no_selection() {
     let (_rig, mut tui, host, _seen) = over("bind-visual-edit", b"abcdef\n");
-    typed(&mut tui, ":bind gs %s/bcdef//<CR>");
-    typed(&mut tui, "$vgs");
+    typed(&host, &mut tui, ":bind gs %s/bcdef//<CR>");
+    typed(&host, &mut tui, "$vgs");
     assert_eq!(lines(&mut tui)[..1], ["a"]);
     assert_eq!(cat(&host, "mode"), "normal\n");
 
     // The selection is gone with visual, so nothing slices past the
     // end of a line the line itself edited.
-    typed(&mut tui, "d");
+    typed(&host, &mut tui, "d");
     assert_eq!(lines(&mut tui)[..1], ["a"]);
     assert_eq!(cat(&host, "mode"), "normal\n");
 }
@@ -386,31 +386,31 @@ fn a_bound_line_in_visual_finds_no_selection() {
 #[test]
 fn a_bound_line_from_visual_carries_the_range() {
     let (_rig, mut tui, host, _seen) = three("bind-visual-range");
-    typed(&mut tui, ":bind gd delete<CR>");
+    typed(&host, &mut tui, ":bind gd delete<CR>");
 
     // A line of its own address keeps it, as `:'<,'>%s` does in nvim.
-    typed(&mut tui, ":bind gp %point<CR>");
-    typed(&mut tui, "Vjgp");
+    typed(&host, &mut tui, ":bind gp %point<CR>");
+    typed(&host, &mut tui, "Vjgp");
     assert_eq!(said(&mut tui), "/note:1-3", "the line's own `%` won");
 
     // nvim runs a `:` line from visual over `'<,'>`, typed or mapped:
     // the binding leaves visual and the line it runs sees the marks.
-    typed(&mut tui, "ggVjgd");
+    typed(&host, &mut tui, "ggVjgd");
     assert_eq!(lines(&mut tui)[..1], ["three"], "two lines went");
     assert_eq!(cat(&host, "mode"), "normal\n");
 }
 
 #[test]
 fn alt_x_opens_the_cli_buffer() {
-    let (_rig, mut tui, _host, seen) = three("bind-alt-x");
-    assert_eq!(typed(&mut tui, "<M-x>"), Step::Changed);
+    let (_rig, mut tui, host, seen) = three("bind-alt-x");
+    assert_eq!(typed(&host, &mut tui, "<M-x>"), Step::Changed);
     assert_eq!(said(&mut tui), "$ ", "the cli was asked for");
     assert_eq!(seen.borrow().len(), 1);
 
     // The map is read in normal and visual alone, so an insert's
     // `<M-x>` is the Esc that ends it and then the char.
-    typed(&mut tui, " ");
-    typed(&mut tui, "i<M-x>");
+    typed(&host, &mut tui, " ");
+    typed(&host, &mut tui, "i<M-x>");
     assert_eq!(lines(&mut tui)[..1], ["ne"]);
     assert_eq!(seen.borrow().len(), 1, "no second ask");
 }
@@ -420,22 +420,22 @@ fn a_bound_alt_behind_a_count_or_a_register_runs_alone() {
     let (_rig, mut tui, host, seen) = three("bind-alt-count");
 
     // A count before it is dropped and no part of the line.
-    assert_eq!(typed(&mut tui, "3<M-x>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, "3<M-x>"), Step::Changed);
     assert_eq!(said(&mut tui), "$ ");
-    typed(&mut tui, " ");
+    typed(&host, &mut tui, " ");
     assert_eq!(cat(&host, "pending"), "");
     assert_eq!(lines(&mut tui)[..3], ["one", "two", "three"], "text whole");
 
     // A register before it, the same.
-    assert_eq!(typed(&mut tui, "\"a<M-x>"), Step::Changed);
+    assert_eq!(typed(&host, &mut tui, "\"a<M-x>"), Step::Changed);
     assert_eq!(said(&mut tui), "$ ");
-    typed(&mut tui, " ");
+    typed(&host, &mut tui, " ");
     assert_eq!(cat(&host, "pending"), "");
     assert_eq!(seen.borrow().len(), 2);
 
     // An operator waiting is not a count: the Alt is `<Esc>` then the
     // char, which drops the operator and takes one char.
-    typed(&mut tui, "d<M-x>");
+    typed(&host, &mut tui, "d<M-x>");
     assert_eq!(lines(&mut tui)[..1], ["ne"]);
     assert_eq!(seen.borrow().len(), 2, "no third ask");
 }
@@ -443,140 +443,140 @@ fn a_bound_alt_behind_a_count_or_a_register_runs_alone() {
 #[test]
 fn a_count_or_a_register_before_a_bound_key_is_not_the_bindings() {
     let (rig, mut tui, host, _seen) = three("bind-counted");
-    typed(&mut tui, ":bind \\w write<CR>");
-    typed(&mut tui, "x");
+    typed(&host, &mut tui, ":bind \\w write<CR>");
+    typed(&host, &mut tui, "x");
 
     // nvim hands its count to the right side and runs the mapping
     // under the register; here neither key is the binding's, so the
     // keys are themselves and the file is not written.
-    typed(&mut tui, "3\\w");
+    typed(&host, &mut tui, "3\\w");
     assert_eq!(rig.disk("note"), b"one\ntwo\nthree\n", "`3\\w` is not `\\w`");
-    typed(&mut tui, "\"a\\w");
+    typed(&host, &mut tui, "\"a\\w");
     assert_eq!(rig.disk("note"), b"one\ntwo\nthree\n", "`\"a\\w` is not `\\w`");
 
     // A bound Alt is the one exception, and what stood before it is
     // dropped: the `3` does not reach the `x` after it, and the `"a`
     // does not take the yank.
-    typed(&mut tui, ":bind <lt>M-n> nohlsearch<CR>");
-    typed(&mut tui, "gg3<M-n>x");
+    typed(&host, &mut tui, ":bind <lt>M-n> nohlsearch<CR>");
+    typed(&host, &mut tui, "gg3<M-n>x");
     assert_eq!(lines(&mut tui)[..1], ["e"], "one char, not three");
     assert_eq!(cat(&host, "pending"), "");
-    typed(&mut tui, "\"b<M-n>yy");
+    typed(&host, &mut tui, "\"b<M-n>yy");
     assert_eq!(cat(&host, "registers/b"), "", "the register was dropped");
     assert_eq!(cat(&host, "registers/\""), "e\n");
 }
 
 #[test]
 fn a_bound_alt_a_prefix_let_go_runs_alone() {
-    let (_rig, mut tui, _host, seen) = three("bind-alt-past");
-    typed(&mut tui, ":bind ,w write<CR>");
-    assert_eq!(typed(&mut tui, ",<M-x>"), Step::Changed);
+    let (_rig, mut tui, host, seen) = three("bind-alt-past");
+    typed(&host, &mut tui, ":bind ,w write<CR>");
+    assert_eq!(typed(&host, &mut tui, ",<M-x>"), Step::Changed);
     assert_eq!(said(&mut tui), "$ ");
-    typed(&mut tui, " ");
+    typed(&host, &mut tui, " ");
     assert_eq!(seen.borrow().len(), 1);
     assert_eq!(lines(&mut tui)[..3], ["one", "two", "three"], "text whole");
 }
 
 #[test]
 fn a_released_alt_is_drained_to_its_end() {
-    let (_rig, mut tui, _host, _seen) =
+    let (_rig, mut tui, host, _seen) =
         over("bind-alt-drain", b"abc\ndef\nghi\n");
-    typed(&mut tui, ":bind \\w write<CR>");
-    typed(&mut tui, "\\<M-j>x");
+    typed(&host, &mut tui, ":bind \\w write<CR>");
+    typed(&host, &mut tui, "\\<M-j>x");
     assert_eq!(lines(&mut tui)[..3], ["abc", "ef", "ghi"]);
 }
 
 #[test]
 fn a_macro_runs_a_binding() {
-    let (rig, mut tui, _host, _seen) = three("bind-macro");
-    typed(&mut tui, ":bind \\w write<CR>");
-    typed(&mut tui, "xqa\\wq");
+    let (rig, mut tui, host, _seen) = three("bind-macro");
+    typed(&host, &mut tui, ":bind \\w write<CR>");
+    typed(&host, &mut tui, "xqa\\wq");
     assert_eq!(rig.disk("note"), b"ne\ntwo\nthree\n");
-    typed(&mut tui, "x@a");
+    typed(&host, &mut tui, "x@a");
     assert_eq!(rig.disk("note"), b"e\ntwo\nthree\n");
 }
 
 #[test]
 fn a_macro_over_a_bound_prefix_is_one_run() {
-    let (_rig, mut tui, _host, _seen) =
+    let (_rig, mut tui, host, _seen) =
         over("bind-macro-prefix", b"1\n2\n3\n4\n5\n6\n7\n8\n");
-    typed(&mut tui, ":bind dx write<CR>");
-    typed(&mut tui, "qaddjddq");
+    typed(&host, &mut tui, ":bind dx write<CR>");
+    typed(&host, &mut tui, "qaddjddq");
     assert_eq!(lines(&mut tui)[..6], ["2", "4", "5", "6", "7", "8"]);
-    typed(&mut tui, "@a");
+    typed(&host, &mut tui, "@a");
     assert_eq!(lines(&mut tui)[..4], ["2", "5", "7", "8"]);
 
     // One `u` restores the whole run: every edit of it joined the one
     // revision, the keys a failed prefix let go among them.
-    typed(&mut tui, "u");
+    typed(&host, &mut tui, "u");
     assert_eq!(lines(&mut tui)[..6], ["2", "4", "5", "6", "7", "8"]);
 }
 
 #[test]
 fn a_recursive_macro_over_a_bound_prefix_ends_at_the_budget() {
-    let (_rig, mut tui, _host, _seen) = over("bind-macro-budget", b"\n");
-    typed(&mut tui, ":bind dx write<CR>");
-    typed(&mut tui, "qaq");
-    typed(&mut tui, "qadl@aq");
-    typed(&mut tui, "@a");
+    let (_rig, mut tui, host, _seen) = over("bind-macro-budget", b"\n");
+    typed(&host, &mut tui, ":bind dx write<CR>");
+    typed(&host, &mut tui, "qaq");
+    typed(&host, &mut tui, "qadl@aq");
+    typed(&host, &mut tui, "@a");
     assert_eq!(said(&mut tui), "@: stopped after 100000 keys");
 }
 
 #[test]
 fn exact_with_longer_in_a_macro_waits_for_a_typed_key() {
-    let (rig, mut tui, _host, _seen) = three("bind-macro-longer");
-    typed(&mut tui, ":bind \\w write<CR>");
-    typed(&mut tui, "qa\\wq");
+    let (rig, mut tui, host, _seen) = three("bind-macro-longer");
+    typed(&host, &mut tui, ":bind \\w write<CR>");
+    typed(&host, &mut tui, "qa\\wq");
     assert_eq!(rig.disk("note"), b"one\ntwo\nthree\n");
-    typed(&mut tui, ":bind \\wz quit<CR>");
-    typed(&mut tui, "x");
+    typed(&host, &mut tui, ":bind \\wz quit<CR>");
+    typed(&host, &mut tui, "x");
 
     // The fed keys end at a Longer, and nothing settles them: no
     // timeout reaches a Plugin.
-    typed(&mut tui, "@a");
+    typed(&host, &mut tui, "@a");
     assert_eq!(rig.disk("note"), b"one\ntwo\nthree\n", "held, not run");
 
     // The next typed key settles it, and is let go after the line.
-    typed(&mut tui, "j");
+    typed(&host, &mut tui, "j");
     assert_eq!(rig.disk("note"), b"ne\ntwo\nthree\n");
 }
 
 #[test]
 fn a_bell_drops_released_macro_keys_but_keeps_typed_keys() {
-    let (_rig, mut tui, _host, _seen) = over("bind-bell", b"abc\nh\n");
-    typed(&mut tui, ":bind hz nohlsearch<CR>");
+    let (_rig, mut tui, host, _seen) = over("bind-bell", b"abc\nh\n");
+    typed(&host, &mut tui, ":bind hz nohlsearch<CR>");
 
     // `hx` typed at column 0: `h` rings, and the typed `x` it let go
     // is kept and takes its char.
-    typed(&mut tui, "qahxq");
+    typed(&host, &mut tui, "qahxq");
     assert_eq!(lines(&mut tui)[..1], ["bc"]);
-    typed(&mut tui, "u");
+    typed(&host, &mut tui, "u");
     assert_eq!(lines(&mut tui)[..1], ["abc"]);
 
     // Fed, the same two keys are the macro's: the bell the `h` rang
     // drops the `x` with the rest of that run.
-    typed(&mut tui, "@a");
+    typed(&host, &mut tui, "@a");
     assert_eq!(lines(&mut tui)[..1], ["abc"]);
 
     // A key typed after a cancelled run is not dropped with it.
-    typed(&mut tui, "@ax");
+    typed(&host, &mut tui, "@ax");
     assert_eq!(lines(&mut tui)[..1], ["bc"]);
-    typed(&mut tui, "u");
+    typed(&host, &mut tui, "u");
 
     // A prefix a macro left half held, finished by a typed key: each
     // goes back in the origin it was taken with, so the fed `h` rings
     // and the typed `x` after it still stands.
-    typed(&mut tui, "j\"bylgg@bx");
+    typed(&host, &mut tui, "j\"bylgg@bx");
     assert_eq!(lines(&mut tui)[..1], ["bc"]);
 }
 
 #[test]
 fn an_exact_prefix_with_longer_runs_on_mismatch() {
     let (rig, mut tui, host, _seen) = three("bind-longer-mismatch");
-    typed(&mut tui, ":bind ,w write<CR>");
-    typed(&mut tui, ":bind ,wab quit<CR>");
-    typed(&mut tui, "x");
-    typed(&mut tui, ",wax");
+    typed(&host, &mut tui, ":bind ,w write<CR>");
+    typed(&host, &mut tui, ":bind ,wab quit<CR>");
+    typed(&host, &mut tui, "x");
+    typed(&host, &mut tui, ",wax");
     assert_eq!(rig.disk("note"), b"ne\ntwo\nthree\n", "`,w` ran");
     assert_eq!(cat(&host, "mode"), "insert\n");
     assert_eq!(lines(&mut tui)[..1], ["nxe"], "`a` then `x`, in order");
@@ -587,36 +587,36 @@ fn an_exact_prefix_with_longer_runs_on_mismatch() {
 /// `<C-r>l` ends where it ends with nothing mapped at all.
 #[test]
 fn a_failed_prefix_releases_to_the_built_in() {
-    let (_rig, mut tui, _host, _seen) = three("bind-releases");
-    typed(&mut tui, ":bind <lt>C-r>x nohlsearch<CR>");
+    let (_rig, mut tui, host, _seen) = three("bind-releases");
+    typed(&host, &mut tui, ":bind <lt>C-r>x nohlsearch<CR>");
     assert_eq!(said(&mut tui), "");
-    typed(&mut tui, "xu");
+    typed(&host, &mut tui, "xu");
     assert_eq!(lines(&mut tui)[..1], ["one"], "the `x` undone");
 
     // `<C-r>` is a prefix and no binding of its own: the `l` settles
     // that none was typed, and both keys go to the built-ins in the
     // order they were held.
-    typed(&mut tui, "<C-r>l");
+    typed(&host, &mut tui, "<C-r>l");
     assert_eq!(lines(&mut tui)[..1], ["ne"], "the key let go redid");
     assert!(status(&mut tui).starts_with("note  1:2"), "{}", status(&mut tui));
 }
 
 #[test]
 fn a_budget_ending_at_a_prefix_is_not_finished_by_a_typed_key() {
-    let (_rig, mut tui, _host, _seen) =
+    let (_rig, mut tui, host, _seen) =
         over("bind-budget-prefix", b"alpha beta gamma\n");
-    typed(&mut tui, ":bind ,w nohlsearch<CR>");
+    typed(&host, &mut tui, ":bind ,w nohlsearch<CR>");
 
     // Nine fed keys a turn, and 100000 is one past a whole number of
     // them, so the run is cut with the `,` held and the `w` it wants
     // never fed.
-    typed(&mut tui, "qa,w<Esc><Esc><Esc><Esc><Esc>@aq");
-    typed(&mut tui, "@a");
+    typed(&host, &mut tui, "qa,w<Esc><Esc><Esc><Esc><Esc>@aq");
+    typed(&host, &mut tui, "@a");
     assert_eq!(said(&mut tui), "@: stopped after 100000 keys");
 
     // The typed key after it is itself: a macro that ended inside a
     // prefix cannot be finished by a person's next key.
-    typed(&mut tui, "wx");
+    typed(&host, &mut tui, "wx");
     assert_eq!(lines(&mut tui)[..1], ["alpha eta gamma"]);
 }
 
@@ -677,7 +677,7 @@ fn a_bind_line_of_init_works() {
         Box::new(move |_| Some((String::from("vim"), vim.booted())));
     let mut tui =
         opened(&host, table, Clip::none(), "", Some("note"), None).unwrap();
-    typed(&mut tui, "x w");
+    typed(&host, &mut tui, "x w");
     assert_eq!(rig.disk("note"), b"ne\ntwo\nthree\n");
 }
 
@@ -688,7 +688,7 @@ fn a_bind_line_of_init_works() {
 #[test]
 fn a_bound_line_may_hold_a_flag() {
     let (_rig, mut tui, host, _seen) = three("bind-flag");
-    typed(&mut tui, ":bind <lt>C-r> search --backward<CR>");
+    typed(&host, &mut tui, ":bind <lt>C-r> search --backward<CR>");
     assert_eq!(said(&mut tui), "");
     assert!(
         cat(&host, "keymap").contains("bind <C-r> search --backward\n"),
@@ -704,17 +704,17 @@ fn a_bound_line_may_hold_a_flag() {
 /// read.
 #[test]
 fn a_bound_name_with_no_address_is_e481_from_visual() {
-    let (_rig, mut tui, _host, _seen) = three("bind-visual-no-address");
-    typed(&mut tui, ":bind <lt>C-s> search<CR>");
+    let (_rig, mut tui, host, _seen) = three("bind-visual-no-address");
+    typed(&host, &mut tui, ":bind <lt>C-s> search<CR>");
     assert_eq!(said(&mut tui), "");
 
     // From normal the line stands alone and opens the prompt.
-    typed(&mut tui, "<C-s>");
+    typed(&host, &mut tui, "<C-s>");
     assert_eq!(said(&mut tui), "/");
-    typed(&mut tui, "<Esc>");
+    typed(&host, &mut tui, "<Esc>");
 
     // From visual it carries `'<,'>`, which `search` declares nothing
     // for.
-    typed(&mut tui, "v<C-s>");
+    typed(&host, &mut tui, "v<C-s>");
     assert_eq!(said(&mut tui), "E481: No range allowed");
 }

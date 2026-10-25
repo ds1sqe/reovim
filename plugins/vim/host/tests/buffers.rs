@@ -78,7 +78,7 @@ impl Scene {
     }
 
     fn go(&mut self, keys: &str) -> Step {
-        typed(&mut self.tui, keys)
+        typed(&self.host, &mut self.tui, keys)
     }
 
     fn rd(&self, path: &str) -> Rd {
@@ -335,8 +335,9 @@ fn bd_bang_of_a_stale_draft_closes_it() {
     let mut s = Scene::new("buffers-close-stale", Some("a"));
     let a = s.draft("0");
     s.go("A!");
+    let peer_host = s.rig.utilities();
     let mut peer = opened(
-        &s.rig.utilities(),
+        &peer_host,
         common::one(Editor::new()),
         Clip::none(),
         "",
@@ -344,7 +345,7 @@ fn bd_bang_of_a_stale_draft_closes_it() {
         None,
     )
     .unwrap();
-    typed(&mut peer, "Oremote<Esc>");
+    typed(&peer_host, &mut peer, "Oremote<Esc>");
     assert_eq!(lines(&mut peer), ["remote", "abc", "def"]);
     assert_eq!(s.server("a"), b"remote\nabc\ndef\n");
     s.go("<Esc>");
@@ -497,8 +498,9 @@ fn write_all_stops_at_its_own_stale_draft() {
     let b = s.preload("b");
     s.modified(b, b"saved");
     s.go("A!");
+    let peer_host = s.rig.utilities();
     let mut peer = opened(
-        &s.rig.utilities(),
+        &peer_host,
         common::one(Editor::new()),
         Clip::none(),
         "",
@@ -506,7 +508,7 @@ fn write_all_stops_at_its_own_stale_draft() {
         None,
     )
     .unwrap();
-    typed(&mut peer, "Oremote<Esc>");
+    typed(&peer_host, &mut peer, "Oremote<Esc>");
     assert_eq!(lines(&mut peer), ["remote", "abc", "def"]);
     assert_eq!(s.server("a"), b"remote\nabc\ndef\n");
     s.go("<Esc>");
@@ -525,8 +527,9 @@ fn write_all_stops_at_another_stale_draft() {
     let c = s.preload("c");
     s.modified(b, b"pending");
     s.modified(c, b"saved");
+    let peer_host = s.rig.utilities();
     let mut peer = opened(
-        &s.rig.utilities(),
+        &peer_host,
         common::one(Editor::new()),
         Clip::none(),
         "",
@@ -534,7 +537,7 @@ fn write_all_stops_at_another_stale_draft() {
         None,
     )
     .unwrap();
-    typed(&mut peer, "A!<Esc>");
+    typed(&peer_host, &mut peer, "A!<Esc>");
     assert_eq!(lines(&mut peer), ["ghi!", "jkl"]);
     assert_eq!(s.server("b"), b"ghi!\njkl\n");
     assert_eq!(ops::bytes(&s.host.own(), b).unwrap(), b"pending");
@@ -553,8 +556,9 @@ fn write_all_stops_at_another_stale_draft() {
 fn fixture_scratch_and_stale_drafts_have_the_required_lifecycle() {
     let mut s = Scene::new("buffers-fixture-proof", Some("a"));
     s.go("A!");
+    let peer_host = s.rig.utilities();
     let mut peer = opened(
-        &s.rig.utilities(),
+        &peer_host,
         common::one(Editor::new()),
         Clip::none(),
         "",
@@ -562,7 +566,7 @@ fn fixture_scratch_and_stale_drafts_have_the_required_lifecycle() {
         None,
     )
     .unwrap();
-    typed(&mut peer, "Oremote<Esc>");
+    typed(&peer_host, &mut peer, "Oremote<Esc>");
     assert_eq!(lines(&mut peer), ["remote", "abc", "def"]);
     assert_eq!(s.server("a"), b"remote\nabc\ndef\n");
     s.go("<Esc>");

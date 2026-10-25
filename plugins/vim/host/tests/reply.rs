@@ -190,7 +190,7 @@ fn a_stays_first_list_is_numbered_like_every_other_wait() {
 /// server. The reply is the one way the wait ends.
 #[test]
 fn a_refused_clipboard_read_answers_the_put() {
-    let (rig, mut tui, _host, editor) =
+    let (rig, mut tui, host, editor) =
         over("reply-clip-denied", b"one\ntwo\n", denied());
     reovim_rig::typed(&mut tui, "\"+p");
 
@@ -201,7 +201,7 @@ fn a_refused_clipboard_read_answers_the_put() {
     // The stay goes on: the key after it edits, and the edit goes
     // down, which is what the skipped sync would have held back.
     reovim_rig::typed(&mut tui, "x:w<CR>");
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(lines(&mut tui), ["ne", "two"]);
     assert_eq!(rig.disk("note"), b"ne\ntwo\n", "the edit reached the file");
 }
@@ -213,13 +213,13 @@ fn a_refused_clipboard_read_answers_the_put() {
 /// this one.
 #[test]
 fn a_stay_swap_keeps_the_numbering() {
-    let (_rig, mut tui, _host, editor) =
+    let (_rig, mut tui, host, editor) =
         over("reply-stay-swap", b"one\ntwo\n", Clip::none());
 
     // The first stay's own waits: the list it opened with, and the
     // number the edit after it drew.
     reovim_rig::typed(&mut tui, "x:w<CR>");
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     let first = editor.epoch();
     assert!(first > 1, "the first stay numbered more than its opening");
 

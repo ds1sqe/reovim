@@ -185,6 +185,7 @@ pub use reovim_rig::finish_write as settled;
 
 /// Finish a key's deferred save without changing an existing quit result.
 pub fn completed_step(
+    host: &reovim_client::Host,
     tui: &mut reovim_client_tui::Tui,
     step: reovim_client_tui::Step,
 ) -> reovim_client_tui::Step {
@@ -192,7 +193,7 @@ pub fn completed_step(
     if matches!(step, Step::Quit(_)) {
         return step;
     }
-    match settled(tui) {
+    match settled(host, tui) {
         Step::Same => step,
         completed => completed,
     }
@@ -200,9 +201,10 @@ pub fn completed_step(
 
 /// Replay a fixture to completion, including a save's later frames.
 pub fn completed(
+    host: &reovim_client::Host,
     tui: &mut reovim_client_tui::Tui,
     keys: &str,
 ) -> reovim_client_tui::Step {
     let step = reovim_rig::typed(tui, keys);
-    completed_step(tui, step)
+    completed_step(host, tui, step)
 }

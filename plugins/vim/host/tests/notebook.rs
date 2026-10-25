@@ -73,7 +73,7 @@ fn cell_output_stales_saves_and_retires_through_the_editor() {
     assert_eq!(shown.lines[1], "2");
     assert_eq!(shown.runs[1][0].style, sgr::look(sgr::DIM));
     typed(&mut tui, ":w<CR>");
-    reovim_rig::finish_write(&mut tui);
+    reovim_rig::finish_write(&host, &mut tui);
     assert_eq!(rig.disk("note.fipe"), SOURCE.replacen('1', "9", 1).as_bytes());
     run(&mut tui, 2);
     let shown = frame(&mut tui);

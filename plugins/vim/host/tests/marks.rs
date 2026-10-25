@@ -47,7 +47,7 @@ fn marks_are_kept_per_buffer_across_e() {
 
 #[test]
 fn a_file_mark_in_another_buffer_is_not_moved_by_edits_here() {
-    let (_rig, _host, mut tui) = over(
+    let (_rig, host, mut tui) = over(
         "marks-file-elsewhere",
         &[("a", b"one\ntwo\nthree\n"), ("b", b"x\ny\n")],
     );
@@ -59,7 +59,7 @@ fn a_file_mark_in_another_buffer_is_not_moved_by_edits_here() {
     // so leaving is not E37's to refuse.
     typed(&mut tui, "Onew<Esc>Onew<Esc>");
     assert_eq!(typed(&mut tui, ":w<CR>"), Step::Changed);
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(typed(&mut tui, "'A"), Step::Changed, "back to a");
     typed(&mut tui, "x");
     assert_eq!(
@@ -138,7 +138,7 @@ fn a_file_mark_refused_by_e37_leaves_the_cursor_kept() {
     // A6: `arrive` must not be set until `shown` says the ask went
     // out; E37 refuses it, so the next `:e` of the same Buffer must
     // land on the cursor `gg` kept, not hijacked onto A's own line.
-    let (_rig, _host, mut tui) = over(
+    let (_rig, host, mut tui) = over(
         "marks-e37-kept",
         &[("a", b"one\ntwo\nthree\n"), ("b", b"x\ny\n")],
     );
@@ -151,7 +151,7 @@ fn a_file_mark_refused_by_e37_leaves_the_cursor_kept() {
         "E37: No write since last change (add ! to override)"
     );
     assert_eq!(typed(&mut tui, ":w<CR>"), Step::Changed);
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(typed(&mut tui, ":e a<CR>"), Step::Changed);
     typed(&mut tui, "x");
     assert_eq!(
@@ -166,13 +166,13 @@ fn arriving_at_a_buffer_with_a_place_keeps_its_local_marks_and_undo() {
     // A6: `opened` restores the `Place` before it takes `arrive`, so
     // a file mark's swap back lands on a Buffer whose own undo list
     // and local marks are the ones it left with, not empty ones.
-    let (_rig, _host, mut tui) = over(
+    let (_rig, host, mut tui) = over(
         "marks-place-kept",
         &[("a", b"one\ntwo\nthree\n"), ("b", b"x\ny\n")],
     );
     typed(&mut tui, "xmb");
     assert_eq!(typed(&mut tui, ":w<CR>"), Step::Changed);
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     typed(&mut tui, "mA");
     assert_eq!(typed(&mut tui, ":e b<CR>"), Step::Changed);
     assert_eq!(typed(&mut tui, "'A"), Step::Changed, "arrives back at a");

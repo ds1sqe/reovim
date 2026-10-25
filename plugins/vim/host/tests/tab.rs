@@ -23,7 +23,7 @@ use std::rc::Rc;
 type Editor = (Rc<Host>, Tui);
 
 fn typed(editor: &mut Editor, text: &str) -> Step {
-    common::completed(&mut editor.1, text)
+    common::completed(&editor.0, &mut editor.1, text)
 }
 
 /// The complete Plugin line; the terminal may clip a long usage form.

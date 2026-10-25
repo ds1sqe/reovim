@@ -61,7 +61,7 @@ fn success(host: &Host, text: &str) -> String {
 fn command(editor: &Editor, host: &Host, tui: &mut Tui, text: &str) -> Step {
     editor.line(&host.own(), text).unwrap();
     let step = tui.tick().unwrap();
-    common::completed_step(tui, step)
+    common::completed_step(host, tui, step)
 }
 
 fn set(host: &Host, key: &str, value: &str) {
@@ -76,7 +76,7 @@ fn line_service_runs_every_argument_shape_at_the_vim_surface() {
     assert_eq!(success(&host, "nohlsearch"), "");
     assert_eq!(success(&host, "write \"my file\""), "writing\n");
     tui.tick().unwrap();
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(rig.disk("my file"), b"a b\ntwo\na b\n");
     success(&host, "set \"ic hls\"");
     assert_eq!(common::cat(&host, "options/ignorecase"), "1\n");
@@ -161,7 +161,7 @@ fn globals_track_edits_and_keep_one_undo_group() {
     let (_rig, host, editor, mut tui) = over("vim-colon-global");
     command(&editor, &host, &mut tui, "g/a/d");
     assert_eq!(editor.text(), "two\n");
-    typed(&mut tui, "u");
+    typed(&host, &mut tui, "u");
     assert_eq!(editor.text(), "a b\ntwo\na b\n");
     command(&editor, &host, &mut tui, "g/a/g/a/d");
     assert_eq!(said(&mut tui), "E147: Cannot do :global recursive");
@@ -175,7 +175,7 @@ fn colon_keeps_existing_shell_commands_until_the_parser_cutover() {
     let (_rig, host, _editor, mut tui) = over("vim-colon-shell");
     let coreutils = reovim_module_coreutils::boot("");
     host.load("coreutils", coreutils.module, coreutils.drivers).unwrap();
-    typed(&mut tui, "ma:cat /self/vim/marks<CR>");
+    typed(&host, &mut tui, "ma:cat /self/vim/marks<CR>");
     assert_eq!(said(&mut tui), "a 1 0");
 }
 

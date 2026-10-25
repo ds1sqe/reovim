@@ -136,7 +136,7 @@ fn replay(case: &Path) -> Result<u64, String> {
         if vim.waiting() {
             return Err(format!("{name}: a frame ended waiting"));
         }
-        step = common::completed_step(&mut tui, step);
+        step = common::completed_step(&host, &mut tui, step);
         if let Step::Quit(code) = step {
             quit = Some(code);
             break;

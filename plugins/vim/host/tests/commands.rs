@@ -97,7 +97,7 @@ fn file_substitution_options_and_binding_keep_their_text() {
         ok(text("writing"))
     );
     tui.tick().unwrap();
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(rig.disk("my file"), b"a b\ntwo\na b\n");
     assert_eq!(
         value(&host, "substitute", &[("spec", text("/a b/c d/"))]),

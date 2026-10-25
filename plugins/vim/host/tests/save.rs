@@ -354,3 +354,19 @@ fn keys_released_after_a_save_still_pair_and_step_over() {
     typed(&mut tui, "<Esc>u");
     assert_eq!(lines(&mut tui), ["xbefore"]);
 }
+
+#[test]
+fn startup_saves_remain_running_after_the_message_is_restored() {
+    let (_rig, source, host, mut tui) =
+        fixture_with_init("save-init-state", "write\n");
+    assert!(source.started());
+    assert_ne!(said(&mut tui), "writing");
+    let running = saving(&host);
+    assert_eq!(running.phase, "running");
+    source.complete(Ok(()));
+    reovim_rig::finish_write(&host, &mut tui);
+    let done = saving(&host);
+    assert_eq!(done.sequence, running.sequence);
+    assert_eq!(done.phase, "done");
+    assert_eq!(source.bytes(), b"before\n");
+}

@@ -83,7 +83,7 @@ fn a_buffer_over_nothing_keeps_its_jumps_at_its_first_write() {
     typed(&mut tui, "gg");
     assert_eq!(typed(&mut tui, "G"), Step::Changed, "the jump, gg's line kept");
     assert_eq!(typed(&mut tui, ":w<CR>"), Step::Changed, "sourced now");
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(typed(&mut tui, "<C-o>"), Step::Changed, "still tracked");
     assert_eq!(typed(&mut tui, "x"), Step::Changed);
     assert_eq!(lines(&mut tui)[..1], ["on"], "landed back on gg's own line");
@@ -179,7 +179,7 @@ fn a_crossing_refused_by_e37_leaves_the_next_door_still_a_jump() {
     // `arrive` is set to `Land::Walked` only once the ask has gone
     // out, never by the refused crossing below, so `leave`'s own
     // `matches!` on it sees no walk here and still pushes.
-    let (_rig, _host, mut tui) = over(
+    let (_rig, host, mut tui) = over(
         "jumps-crossing-e37",
         &[("a", b"one\ntwo\nthree\n"), ("b", b"x\ny\nz\n")],
     );
@@ -194,7 +194,7 @@ fn a_crossing_refused_by_e37_leaves_the_next_door_still_a_jump() {
         "source-less draft unsaved, the crossing refused"
     );
     assert_eq!(typed(&mut tui, ":w<CR>"), Step::Changed);
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     typed(&mut tui, "G");
 
     // A normal door out of the newly saved draft, not a walk of the

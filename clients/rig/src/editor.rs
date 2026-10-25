@@ -72,48 +72,58 @@ pub fn typed(tui: &mut Tui, text: &str) -> Step {
     step
 }
 
-/// Drive a Vim save to its completion frame, retaining queued-key order.
+/// Drive Vim save batches to completion through their declared state cell.
 ///
-/// The first frame must already reflect a started write. Returns a later
-/// change or quit; an editor with no write running returns `Step::Same`.
+/// `host` owns the editor's Client. Reads do not advance a job; ticks pump
+/// running batches and queued saves, then collect their deferred exit.
+/// A failed batch is terminal too, so callers can assert its error. No Vim
+/// save cell or an idle cell returns `Step::Same` without stepping.
 ///
 /// ```no_run
-/// fn finish(tui: &mut reovim_client_tui::Tui) {
-///     let _step = reovim_rig::finish_write(tui);
+/// fn finish(host: &reovim_client::Host, tui: &mut reovim_client_tui::Tui) {
+///     let _step = reovim_rig::finish_write(host, tui);
 /// }
 /// ```
 ///
 /// # Panics
-/// When the Client refuses a step or a write has not finished in five seconds.
-pub fn finish_write(
-    tui: &mut reovim_client_tui::Tui,
-) -> reovim_client_tui::Step {
-    use reovim_client_tui::Step;
+/// On malformed/refused state, a refused step, or a batch unfinished in
+/// five seconds. A displayed message is never a completion condition.
+pub fn finish_write(host: &Host, tui: &mut Tui) -> Step {
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut step = Step::Same;
-    while writing(tui) {
-        assert!(std::time::Instant::now() < deadline, "save did not complete");
+    let mut collected = None;
+    while let Some(state) = save_state(host) {
+        match state.phase.as_str() {
+            "running" => {}
+            "done" | "failed" if collected != Some(state.sequence) => {
+                collected = Some(state.sequence);
+            }
+            "idle" | "done" | "failed" => return step,
+            phase => panic!("invalid save phase: {phase}"),
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "save batch {} did not complete",
+            state.sequence
+        );
         step = tui.tick().unwrap();
         if matches!(step, Step::Quit(_)) {
             return step;
         }
         std::thread::yield_now();
     }
-    // Layout may step while sizing; collect an exit it already observed.
-    let status = status(tui);
-    if status == "written" || status.ends_with("   written") {
-        return match tui.tick().unwrap() {
-            Step::Same => step,
-            completed => completed,
-        };
-    }
     step
 }
 
-fn writing(tui: &mut reovim_client_tui::Tui) -> bool {
-    let status = status(tui);
-    status == "writing" || status.ends_with("   writing")
+fn save_state(host: &Host) -> Option<reovim_client_api::saving::State> {
+    let ctx = host.own();
+    let rd = match cell::resolve(&ctx, ROOT, "/self/vim/saving") {
+        Ok(rd) => rd,
+        Err(Error::Invalid | Error::Gone | Error::Closed) => return None,
+        Err(error) => panic!("save state lookup failed: {error:?}"),
+    };
+    Some(reovim_sdk::decode(&ops::bytes(&ctx, rd).unwrap()).unwrap())
 }
 
 /// Those keys, in order, and what the last one did.

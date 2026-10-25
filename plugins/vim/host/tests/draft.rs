@@ -116,7 +116,8 @@ fn a_key_in_insert_costs_no_message_and_the_esc_sends_them_all() {
 fn three_deletes_are_three_revisions_and_undo_walks_back_through_them() {
     let rig = Rig::new("draft-normal");
     rig.file("note", b"abcd\n");
-    let mut tui = editor(&rig.utilities(), "note");
+    let host = rig.utilities();
+    let mut tui = editor(&host, "note");
     let mut other = rig.client();
     let buffer = buffer(&mut other, "note");
 
@@ -139,7 +140,7 @@ fn three_deletes_are_three_revisions_and_undo_walks_back_through_them() {
     let save = cost(&rig, &mut tui, ":w<CR>");
     assert_eq!(save[..2], [idle, idle]);
     assert!(save[2] > idle, "starting the job crosses the wire");
-    common::settled(&mut tui);
+    common::settled(&host, &mut tui);
     assert_eq!(rig.disk("note"), b"xcd\n");
     assert_eq!(status(&mut tui), "note  1:1  r5   written");
 }
@@ -148,7 +149,8 @@ fn three_deletes_are_three_revisions_and_undo_walks_back_through_them() {
 fn the_second_flush_says_w12_and_keeps_the_typing() {
     let rig = Rig::new("draft-stale");
     rig.file("note", b"one\n");
-    let mut first = editor(&rig.utilities(), "note");
+    let first_host = rig.utilities();
+    let mut first = editor(&first_host, "note");
     let mut second = editor(&rig.utilities(), "note");
     let mut other = rig.client();
     let buffer = buffer(&mut other, "note");
@@ -186,7 +188,7 @@ fn the_second_flush_says_w12_and_keeps_the_typing() {
     typed(&mut first, "yy:e!<CR>p");
     assert_eq!(lines(&mut first), ["zero", "one!", "one"]);
     assert_eq!(typed(&mut first, ":w<CR>"), Step::Changed);
-    common::settled(&mut first);
+    common::settled(&first_host, &mut first);
     assert_eq!(rig.disk("note"), b"zero\none!\none\n");
 }
 
@@ -224,7 +226,8 @@ fn an_edit_is_not_sent_after_a_flush_that_was_refused() {
 fn e_takes_what_another_client_did() {
     let rig = Rig::new("draft-e");
     rig.file("note", b"one\n");
-    let mut tui = editor(&rig.utilities(), "note");
+    let host = rig.utilities();
+    let mut tui = editor(&host, "note");
     let mut other = rig.client();
     let buffer = buffer(&mut other, "note");
 
