@@ -1,0 +1,169 @@
+//! Experimental window-manager declarations, without runtime providers.
+//!
+//! Ownership, validation and lifecycle live in `../windows.md`.
+//! Existing window, region and rows declarations remain unchanged.
+//!
+//! ```
+//! use reovim_client_api::{NONE, windows::windows::Current};
+//! let current = Current { revision: 0, tab: NONE, window: NONE };
+//! assert_eq!(current.window, NONE);
+//! ```
+
+use reovim_sdk::declare;
+
+declare! {
+    use crate::open::Ask;
+    /// `/self/dev/windows`: Client-owned window identities and intent.
+    ///
+    /// Window/tab/tree identities are Rds, never indices. Splits reuse a
+    /// Buffer; they do not clone its text or History. Axis 1 is columns,
+    /// 2 rows; before places the new window before its sibling. NONE in
+    /// Split.ask.target inherits the source window's Buffer and Plugin.
+    /// Show replaces one window's binding using the existing open Ask.
+    /// Focus direction is empty for the named window, or left/right/up/
+    /// down/next/previous/first/last/recent. NONE means current. Recent
+    /// selects the tab's last accessed window; previous is tree traversal.
+    /// Resize changes allocated cells, not Buffer state; equalize and
+    /// zoom are layout intents. Zoom toggles and preserves the split tree.
+    /// Float.anchor NONE anchors to the tab's editing area; otherwise it
+    /// is a same-tab window. At 0 is its region, 1 its semantic cursor.
+    /// Corner 0/1/2/3 is NW/NE/SW/SE.
+    /// Float offsets/sizes are requested cells, never screen coordinates.
+    /// Separate focusable/mouse flags control keyboard and pointer entry.
+    /// Current, inspect and node are coherent individually; compare their
+    /// revision fields and retry on a changed layout. See windows.md.
+    api windows ver 1 {
+        0 split(request: Split) -> Rd: WRITE;
+        1 show(request: Show) -> (): WRITE;
+        2 close(window: Rd) -> (): WRITE;
+        3 focus(request: Focus) -> Rd: WRITE;
+        4 resize(request: Resize) -> (): WRITE;
+        5 equalize(tab: Rd) -> (): WRITE;
+        6 zoom(window: Rd) -> (): WRITE;
+        7 floating(request: Float) -> (): WRITE;
+        8 tile(window: Rd) -> (): WRITE;
+        9 current() -> Current: READ;
+        10 inspect(window: Rd) -> Window: READ;
+        11 node(node: Rd) -> Node: READ;
+    }
+    record Split { window: Rd, ask: Ask, axis: u8, before: bool }
+    record Show { window: Rd, ask: Ask }
+    record Focus { window: Rd, direction: utf8(8) }
+    record Resize { window: Rd, cols: i64, rows: i64 }
+    record Float {
+        window: Rd, anchor: Rd, at: u8, corner: u8,
+        row: i64, col: i64, width: u64, height: u64,
+        z: u64, focusable: bool, mouse: bool
+    }
+    record Current { revision: u64, tab: Rd, window: Rd }
+    record Window {
+        revision: u64, tab: Rd, over: Rd, view: Rd, context: Rd,
+        layout: Rd, kind: u8, floating: bool
+    }
+    record Node {
+        revision: u64, axis: u8, window: Rd,
+        first: Rd, second: Rd, share: u64, total: u64
+    }
+}
+
+declare! {
+    use crate::open::Ask;
+    /// `/self/dev/tabs`: ordered tab Resources, each with its own layout.
+    ///
+    /// Children enumerate stable tab Rds in tabline order. Create appends
+    /// and selects a tab with one window over Ask, returning its tab rd.
+    /// Select restores that tab's focused window; close releases its
+    /// windows without closing shared Buffers. The final tab is Busy.
+    /// Snapshots share windows.current's revision; root names a tree node.
+    /// Zoomed is NONE when the normal tree is visible. Floats are window
+    /// Resources in that tab, discoverable under dev/windows, outside root.
+    api tabs ver 1 {
+        0 create(ask: Ask) -> Rd: WRITE;
+        1 select(tab: Rd) -> (): WRITE;
+        2 close(tab: Rd) -> (): WRITE;
+        3 inspect(tab: Rd) -> Tab: READ;
+    }
+    record Tab { revision: u64, root: Rd, focused: Rd, zoomed: Rd }
+}
+
+declare! {
+    /// `/self/dev/input/pointer`: ordered Client-stamped event stream.
+    ///
+    /// Each read returns whole Event records from that handle's cursor;
+    /// independent readers never consume each other's events. Seq grows
+    /// monotonically; a retention gap is visible in the first returned seq.
+    /// When/source use the keyboard Press clock and stamping authority.
+    /// Window is the hit-tested target, or NONE outside eligible regions.
+    /// Row/col are signed region-local cells, retained outside during drag.
+    /// Action 0/1/2/3 is move/press/release/wheel; button 0/1/2/3 is
+    /// none/left/middle/right. Modifiers bits 1/2/4 are shift/control/alt.
+    /// Dy/dx are signed cell scroll deltas, positive down/right; only wheel
+    /// uses them. Host_momentum prevents a second kinetic animation.
+    /// Mapping is the target's projection generation, not a Buffer byte.
+    api pointer ver 1 {}
+    record Event {
+        seq: u64, when: u64, source: Rd, window: Rd, mapping: u64,
+        row: i64, col: i64, action: u8, button: u8, modifiers: u8,
+        dy: i64, dx: i64, host_momentum: bool
+    }
+}
+
+declare! {
+    use crate::chrome::rows::Position;
+    /// Companion declaration on each Client rows provider; rows v1 stays.
+    ///
+    /// Hit maps region-local cells to a source byte, including gutters,
+    /// conceal, wrapping and virtual rows. Outside/source-less hits are
+    /// Invalid; they never guess a byte. Scroll changes top by display rows,
+    /// retaining the source cursor unless visibility requires adjustment.
+    /// Seek moves the viewport to a logical source row (zero-based).
+    /// Requests carry the Buffer/revision and mapping generation returned
+    /// by metrics; mismatches are Stale, with no fallback. Values are READ
+    /// calculations; the editing owner applies Position to its local View.
+    /// Metrics top/visible/total count logical source rows, not bytes or
+    /// virtual/wrapped rows; visible counts distinct intersecting source
+    /// rows. Empty text has one logical row. Mapping changes with text,
+    /// viewport, width, options, conceal or virtual-row projection.
+    api pointer_rows ver 1 {
+        0 hit(request: Hit) -> Position: READ;
+        1 scroll(request: Scroll) -> Position: READ;
+        2 seek(request: Seek) -> Position: READ;
+        3 metrics() -> Metrics: READ;
+    }
+    record Stamp { over: Rd, head: u64, mapping: u64 }
+    record Hit { stamp: Stamp, row: i64, col: i64 }
+    record Scroll { stamp: Stamp, delta: i64 }
+    record Seek { stamp: Stamp, row: u64 }
+    record Metrics {
+        stamp: Stamp, top: u64, visible: u64, total: u64
+    }
+}
+
+declare! {
+    /// Companion declaration on a window: non-text presentation binding.
+    ///
+    /// Source is a Plugin-owned READ cell offering display v1, encoded as
+    /// display::Screen. The TUI paints its existing rows/runs as cells;
+    /// looks are resolved look bits, not theme meanings. No drawing command
+    /// language or pixel backend is introduced. NONE restores the grid View.
+    /// Only the window's owning Plugin may bind; composition may also bind.
+    /// Bind validates before replacing the source; source removal restores
+    /// the grid and emits Modify. Current returns NONE for a grid window.
+    api canvas ver 1 {
+        0 bind(source: Rd) -> (): WRITE;
+        1 current() -> Rd: READ;
+    }
+}
+
+declare! {
+    /// `/self/dev/scrolling`: Client presentation policy, not Vim options.
+    ///
+    /// Kinetic defaults false. Enable requires explicit user configuration.
+    /// A key cancels animation; host momentum bypasses it. Coalesce wheel
+    /// updates per frame while retaining the recorded pointer event order.
+    /// Accepted changes emit Modify; invalid requests preserve the setting.
+    api scrolling ver 1 {
+        0 configure(kinetic: bool) -> (): WRITE;
+        1 kinetic() -> bool: READ;
+    }
+}

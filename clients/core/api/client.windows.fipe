@@ -1,0 +1,151 @@
+##! `/self/dev/windows`: Client-owned window identities and intent.
+##!
+##! Window/tab/tree identities are Rds, never indices. Splits reuse a
+##! Buffer; they do not clone its text or History. Axis 1 is columns,
+##! 2 rows; before places the new window before its sibling. NONE in
+##! Split.ask.target inherits the source window's Buffer and Plugin.
+##! Show replaces one window's binding using the existing open Ask.
+##! Focus direction is empty for the named window, or left/right/up/
+##! down/next/previous/first/last/recent. NONE means current. Recent
+##! selects the tab's last accessed window; previous is tree traversal.
+##! Resize changes allocated cells, not Buffer state; equalize and
+##! zoom are layout intents. Zoom toggles and preserves the split tree.
+##! Float.anchor NONE anchors to the tab's editing area; otherwise it
+##! is a same-tab window. At 0 is its region, 1 its semantic cursor.
+##! Corner 0/1/2/3 is NW/NE/SW/SE.
+##! Float offsets/sizes are requested cells, never screen coordinates.
+##! Separate focusable/mouse flags control keyboard and pointer entry.
+##! Current, inspect and node are coherent individually; compare their
+##! revision fields and retry on a changed layout. See windows.md.
+##! windows api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.windows>
+use client.open
+## The Split type.
+pub type Split {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The ask field.
+    pub ask: client.open.Ask,
+    ## The axis field.
+    pub axis: U8,
+    ## The before field.
+    pub before: Bool,
+}
+## The Show type.
+pub type Show {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The ask field.
+    pub ask: client.open.Ask,
+}
+## The Focus type.
+pub type Focus {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The direction field.
+    pub direction: String,
+}
+## The Resize type.
+pub type Resize {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The cols field.
+    pub cols: I64,
+    ## The rows field.
+    pub rows: I64,
+}
+## The Float type.
+pub type Float {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The anchor field.
+    pub anchor: Rd<()>,
+    ## The at field.
+    pub at: U8,
+    ## The corner field.
+    pub corner: U8,
+    ## The row field.
+    pub row: I64,
+    ## The col field.
+    pub col: I64,
+    ## The width field.
+    pub width: U64,
+    ## The height field.
+    pub height: U64,
+    ## The z field.
+    pub z: U64,
+    ## The focusable field.
+    pub focusable: Bool,
+    ## The mouse field.
+    pub mouse: Bool,
+}
+## The Current type.
+pub type Current {
+    ## The revision field.
+    pub revision: U64,
+    ## The tab field.
+    pub tab: Rd<()>,
+    ## The window field.
+    pub window: Rd<()>,
+}
+## The Window type.
+pub type Window {
+    ## The revision field.
+    pub revision: U64,
+    ## The tab field.
+    pub tab: Rd<()>,
+    ## The over field.
+    pub over: Rd<()>,
+    ## The view field.
+    pub view: Rd<()>,
+    ## The context field.
+    pub context: Rd<()>,
+    ## The layout field.
+    pub layout: Rd<()>,
+    ## The kind field.
+    pub kind: U8,
+    ## The floating field.
+    pub floating: Bool,
+}
+## The Node type.
+pub type Node {
+    ## The revision field.
+    pub revision: U64,
+    ## The axis field.
+    pub axis: U8,
+    ## The window field.
+    pub window: Rd<()>,
+    ## The first field.
+    pub first: Rd<()>,
+    ## The second field.
+    pub second: Rd<()>,
+    ## The share field.
+    pub share: U64,
+    ## The total field.
+    pub total: U64,
+}
+## Needs WRITE.
+pub split: (h: Rd<client.windows>) -> (window: Rd<()>) -> (ask: client.open.Ask) -> (axis: U8) -> (before: Bool) -> Rd<()>
+## Needs WRITE.
+pub show: (h: Rd<client.windows>) -> (window: Rd<()>) -> (ask: client.open.Ask) -> ()
+## Needs WRITE.
+pub close: (h: Rd<client.windows>) -> (window: Rd<()>) -> ()
+## Needs WRITE.
+pub focus: (h: Rd<client.windows>) -> (window: Rd<()>) -> (direction: String) -> Rd<()>
+## Needs WRITE.
+pub resize: (h: Rd<client.windows>) -> (window: Rd<()>) -> (cols: I64) -> (rows: I64) -> ()
+## Needs WRITE.
+pub equalize: (h: Rd<client.windows>) -> (tab: Rd<()>) -> ()
+## Needs WRITE.
+pub zoom: (h: Rd<client.windows>) -> (window: Rd<()>) -> ()
+## Needs WRITE.
+pub floating: (h: Rd<client.windows>) -> (window: Rd<()>) -> (anchor: Rd<()>) -> (at: U8) -> (corner: U8) -> (row: I64) -> (col: I64) -> (width: U64) -> (height: U64) -> (z: U64) -> (focusable: Bool) -> (mouse: Bool) -> ()
+## Needs WRITE.
+pub tile: (h: Rd<client.windows>) -> (window: Rd<()>) -> ()
+## Needs READ.
+pub current: (h: Rd<client.windows>) -> Current
+## Needs READ.
+pub inspect: (h: Rd<client.windows>) -> (window: Rd<()>) -> Window
+## Needs READ.
+pub node: (h: Rd<client.windows>) -> (node: Rd<()>) -> Node

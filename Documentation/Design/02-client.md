@@ -115,7 +115,8 @@ and input dispatch, and the tui owns layout and painting. Declarations
 alone do not establish runtime providers. Further declarations cover
 [picker/keymap](../../clients/core/api/picker.md),
 [view options/rows](../../clients/core/api/view-options.md) and
-[theme data](../../clients/core/api/theme.md).
+[theme data](../../clients/core/api/theme.md) and
+[windows/tabs/pointer/canvas](../../clients/core/api/windows.md).
 
 ## Wire
 

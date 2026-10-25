@@ -11,7 +11,8 @@ The editing Plugin owns `/self/vim/options` today. Its existing five cells
 retain their read-only text encoding and existing writers: set/init owns
 options, bind owns bindings. New view options use that same owner rule.
 Values have one editor scope retained across Buffer stays. Window-local
-copies/override precedence require an explicit window contract.
+copies/override precedence are declared by the
+[window contract](windows.md); runtime still has the single editor scope.
 
 Context.options points to a source offering `view_options.snapshot()` READ.
 It returns coherent Values. Actual accepted changes emit Modify on both

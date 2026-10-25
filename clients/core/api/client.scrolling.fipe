@@ -1,0 +1,13 @@
+##! `/self/dev/scrolling`: Client presentation policy, not Vim options.
+##!
+##! Kinetic defaults false. Enable requires explicit user configuration.
+##! A key cancels animation; host momentum bypasses it. Coalesce wheel
+##! updates per frame while retaining the recorded pointer event order.
+##! Accepted changes emit Modify; invalid requests preserve the setting.
+##! scrolling api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.scrolling>
+## Needs WRITE.
+pub configure: (h: Rd<client.scrolling>) -> (kinetic: Bool) -> ()
+## Needs READ.
+pub kinetic: (h: Rd<client.scrolling>) -> Bool

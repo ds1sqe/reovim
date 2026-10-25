@@ -15,6 +15,7 @@ extern crate alloc;
 pub mod chrome;
 pub mod notation;
 mod outcome;
+pub mod windows;
 
 use reovim_kernel_interface::Rd;
 use reovim_sdk::declare;

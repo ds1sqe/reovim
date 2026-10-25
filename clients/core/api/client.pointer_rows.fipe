@@ -1,0 +1,69 @@
+##! Companion declaration on each Client rows provider; rows v1 stays.
+##!
+##! Hit maps region-local cells to a source byte, including gutters,
+##! conceal, wrapping and virtual rows. Outside/source-less hits are
+##! Invalid; they never guess a byte. Scroll changes top by display rows,
+##! retaining the source cursor unless visibility requires adjustment.
+##! Seek moves the viewport to a logical source row (zero-based).
+##! Requests carry the Buffer/revision and mapping generation returned
+##! by metrics; mismatches are Stale, with no fallback. Values are READ
+##! calculations; the editing owner applies Position to its local View.
+##! Metrics top/visible/total count logical source rows, not bytes or
+##! virtual/wrapped rows; visible counts distinct intersecting source
+##! rows. Empty text has one logical row. Mapping changes with text,
+##! viewport, width, options, conceal or virtual-row projection.
+##! pointer_rows api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.pointer_rows>
+use client.rows
+## The Stamp type.
+pub type Stamp {
+    ## The over field.
+    pub over: Rd<()>,
+    ## The head field.
+    pub head: U64,
+    ## The mapping field.
+    pub mapping: U64,
+}
+## The Hit type.
+pub type Hit {
+    ## The stamp field.
+    pub stamp: Stamp,
+    ## The row field.
+    pub row: I64,
+    ## The col field.
+    pub col: I64,
+}
+## The Scroll type.
+pub type Scroll {
+    ## The stamp field.
+    pub stamp: Stamp,
+    ## The delta field.
+    pub delta: I64,
+}
+## The Seek type.
+pub type Seek {
+    ## The stamp field.
+    pub stamp: Stamp,
+    ## The row field.
+    pub row: U64,
+}
+## The Metrics type.
+pub type Metrics {
+    ## The stamp field.
+    pub stamp: Stamp,
+    ## The top field.
+    pub top: U64,
+    ## The visible field.
+    pub visible: U64,
+    ## The total field.
+    pub total: U64,
+}
+## Needs READ.
+pub hit: (h: Rd<client.pointer_rows>) -> (stamp: Stamp) -> (row: I64) -> (col: I64) -> client.rows.Position
+## Needs READ.
+pub scroll: (h: Rd<client.pointer_rows>) -> (stamp: Stamp) -> (delta: I64) -> client.rows.Position
+## Needs READ.
+pub seek: (h: Rd<client.pointer_rows>) -> (stamp: Stamp) -> (row: U64) -> client.rows.Position
+## Needs READ.
+pub metrics: (h: Rd<client.pointer_rows>) -> Metrics

@@ -1,0 +1,45 @@
+##! `/self/dev/input/pointer`: ordered Client-stamped event stream.
+##!
+##! Each read returns whole Event records from that handle's cursor;
+##! independent readers never consume each other's events. Seq grows
+##! monotonically; a retention gap is visible in the first returned seq.
+##! When/source use the keyboard Press clock and stamping authority.
+##! Window is the hit-tested target, or NONE outside eligible regions.
+##! Row/col are signed region-local cells, retained outside during drag.
+##! Action 0/1/2/3 is move/press/release/wheel; button 0/1/2/3 is
+##! none/left/middle/right. Modifiers bits 1/2/4 are shift/control/alt.
+##! Dy/dx are signed cell scroll deltas, positive down/right; only wheel
+##! uses them. Host_momentum prevents a second kinetic animation.
+##! Mapping is the target's projection generation, not a Buffer byte.
+##! pointer api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.pointer>
+## The Event type.
+pub type Event {
+    ## The seq field.
+    pub seq: U64,
+    ## The when field.
+    pub when: U64,
+    ## The source field.
+    pub source: Rd<()>,
+    ## The window field.
+    pub window: Rd<()>,
+    ## The mapping field.
+    pub mapping: U64,
+    ## The row field.
+    pub row: I64,
+    ## The col field.
+    pub col: I64,
+    ## The action field.
+    pub action: U8,
+    ## The button field.
+    pub button: U8,
+    ## The modifiers field.
+    pub modifiers: U8,
+    ## The dy field.
+    pub dy: I64,
+    ## The dx field.
+    pub dx: I64,
+    ## The host_momentum field.
+    pub host_momentum: Bool,
+}

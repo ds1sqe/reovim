@@ -1,0 +1,160 @@
+# Windows, tabs and floating regions
+
+Status: Experimental declarations in [windows.rs](src/windows.rs), without
+runtime providers. Existing [chrome](chrome.md), [view options](view-options.md)
+and window v2 remain supported by their existing providers. These declarations
+establish the target for multiple windows, not implemented split support.
+
+## Subjects and ownership
+
+A window is a Client-owned region Resource over a Buffer rd, never another
+Buffer. Its Plugin produces a grid View or a canvas display source. A tab is
+an ordered Resource containing a tiled layout and floating windows. A layout
+node is a Resource: a leaf refers to a window; a branch divides two children.
+Identity is Rd; a tabline position or child name is not identity.
+
+TUI owns layout, focus, hit-testing and painting. Plugins express semantic
+intent, never compute screen rectangles. Kernel sees Resources and declared
+operations, never text positions, tabs, viewports or input policy.
+
+Target Vim ownership, before implementing splits:
+
+- Window: cursor, top, desired column, local viewport options, remembered
+  per-Buffer view, alternate Buffer, jumplist, closed folds and Visual state.
+- Buffer: text, History, local marks, changelist and last Visual marks.
+- Session: registers, macros, keymap, search/find/dot-repeat and defaults.
+
+There is one modal input transaction handed between focus contexts. A focus
+change ends a pending operator and Visual mode. Undo restores the cursor in
+the window that invokes undo. No Kernel text coordinates are introduced.
+Current Vim's per-Buffer Place and Editor-wide options require migration;
+these declarations do not move their storage or choose an engine mechanism.
+
+A window binds existing `window::View`, `window::Size`, `regions::Context`,
+view_options and rows facts. Options resolve window/Buffer-local state against
+session defaults; remembered window/Buffer values do not become global.
+Composition binds the Plugin context to that window. A Buffer has one watch;
+changes fan out to every bound context. Closing a window/tab never discards
+Buffer edits, source bytes or History. Explicit Buffer close remains separate.
+
+## Manager and layout
+
+`/self/dev/windows` offers windows v1 and enumerates live window Resources.
+Each retains window v2 and ask/size/view/current/context/layout/keyboard
+bindings; `Window.layout` is its row provider, not the split-tree node.
+`Window.view` and context are source Rds, NONE if absent. `Window.over` is
+the shown Buffer or NONE if unbound; kind 0 is grid, 1 canvas. Canvas.current
+names the presentation source. Windows retain identity across focus changes.
+
+`/self/dev/tabs` offers tabs v1 and enumerates tab Resources in tabline order.
+Create appends and selects; selection restores the saved focused window.
+Tab.root names the tiled tree, focused the active window, zoomed the temporary
+zoom target or NONE. Floats belong to a tab but are outside its tiled root.
+
+`windows.node(rd)` reads a tree node. Axis 0 is a leaf: window is live and
+first/second are NONE, share/total zero. Axis 1 divides columns; axis 2 rows.
+Branches have window NONE, distinct live children, and 0 < share < total;
+share/total is the first child's requested fraction. Trees are acyclic and
+each tiled window appears exactly once. TUI resolves fractions and minima
+into actual cells. Resources retire with Gone, and are never reused within
+the Client lifetime. No arbitrary array bound limits the number of windows.
+
+Every layout/focus mutation advances the Client-wide revision and emits
+Modify on affected window/tab/manager facts. Enumeration changes emit
+Create/Gone. Each READ snapshot is coherent; readers compare revision with
+windows.current before and after a multi-call traversal, retrying if it moved.
+
+Split copies the source window's local view/options into a new context; its
+Buffer remains shared. NONE Ask.target inherits that Buffer and Plugin;
+otherwise the existing open Ask rules apply. Show changes only one window's
+binding. Focus with an empty direction names a window; directional requests
+are resolved by TUI geometry. Previous means previous in traversal order;
+last means the final leaf. Recent selects the last accessed window in that
+tab (`<C-w>p`); previous selects the traversal predecessor (`<C-w>W`).
+Traversal follows tree order. Recent falls back to current if its target
+retired; selecting current leaves recent unchanged.
+Resize requests signed cell deltas; minima/neighbor choice are TUI policy.
+Equalize restores equal fractions. Zoom changes visible allocation while
+preserving tree/weights; closing its target clears zoom. Tile inserts a float
+beside the focused tiled window using the default split policy.
+
+Invalid axis/direction, cross-tab references, source ownership or sizes are
+Invalid before mutation; removed handles are Gone. Busy means a valid request
+cannot fit, focus is captured, or closing would remove the final tiled window
+of a tab / final tab. Plugin/open errors leave the old binding/layout/focus
+intact. Tab close releases its owned windows atomically; Buffer close/refusal
+and last-window quit remain explicit caller policy. Never silently discard.
+
+## Focus and input
+
+The Client records keyboard input once before dispatch. Focus selects one
+window's Plugin context; temporary minibuffer/picker focus retains the
+originating window identity under regions v2. NONE restores that origin.
+A closed origin restores a live focusable window in its tab, or the active
+tab if that tab closed. Restoring focus never resurrects a retired Resource.
+Focus changes neither reopen a Plugin nor duplicate session state. Queued
+inputs retain ordering across binding/open transitions and are delivered
+once to their arrival context. Stream observers have independent cursors.
+
+Pointer v1 is an ordered stream of whole Events, not a mutation API. Client
+stamps time/source and an increasing sequence. A read too small for a whole
+record is Invalid without advancing; empty means caught up. Bounded retention
+may evict old records; seq exposes the gap. Pointer targets are independent
+of keyboard focus. TUI hit-tests topmost eligible windows; a pointer-ineligible
+float passes through. A drag retains its captured target until release or
+Gone; after Gone it cancels, never retargets. Unknown action/button/modifier
+bits are Invalid. Move/release may have button zero; wheel requires zero.
+Only wheel carries deltas/momentum; other events carry zero/false there.
+
+Coordinates are signed region-local cells; they are never Buffer bytes.
+TUI owns separators and scrollbar hit zones; these do not become text hits.
+The companion pointer_rows v1 is on the same row provider as rows v1:
+hit/scroll/seek return the existing Position, without applying it. The Plugin
+retains selection/operator semantics and applies accepted positions. Stamp
+names Buffer, revision and projection generation; mismatch is Stale. Pointer
+mapping plus metrics Stamp prevents reinterpreting a click after a projection
+change. Re-read metrics and refuse an older event, never apply it to new text.
+Gutters, conceal and virtual rows are mapped by the same row builder used to
+paint; a source-less/outside hit is Invalid. Scroll is vertical display-row
+intent; seek is logical-row scrollbar intent, clamped to the valid range.
+Horizontal wheel events are retained; no horizontal viewport door is declared
+until the View contract gains horizontal state. No byte arithmetic fallback.
+
+## Floating and canvas regions
+
+Floating moves a window from its tiled tree to its tab's floating collection;
+it cannot remove the final tiled window. Anchor NONE means tab editing area;
+otherwise a live same-tab window. At 0 anchors to its region, 1 its semantic
+cursor (requires a grid source); corners are NW/NE/SW/SE. Cyclic/self anchors
+are Invalid. Width/height are positive requested cells; Client clips to the
+available area. Signed offsets are relative to the anchor, never absolute
+screen placement. Higher z paints/hit-tests last; ties use Resource creation
+order. Focusable and mouse are independent; explicit keyboard focus on a
+nonfocusable float is Invalid. Reconfiguring one to nonfocusable restores
+editing focus. Anchor removal closes dependent floats and restores focus.
+Tab switches hide its floats. No native external-window requirement exists.
+
+Canvas v1 binds a READ Plugin-owned source carrying existing display::Screen
+bytes: rows of text with resolved look runs, clipped to the allocated region.
+Its source offers display v1; source and binding changes emit Modify. Bind
+validates declaration/readability/ownership and a decodable Screen before
+replacing anything. Display's text/run/cursor rules and bounds apply, including
+UTF-8 byte run positions. TUI projects these rows into cells; region Size is
+still the allocation authority. Canvas is not a Buffer clone or text editor;
+its owner interprets input. NONE or source removal restores the grid source.
+No draw-command framework or pixel payload is declared here.
+
+## Scrollbar and kinetic policy
+
+Pointer_rows.metrics gives coherent logical-source-row top/visible/total and
+Stamp for that window. Empty text has one source row; wrapped/virtual rows
+never inflate total. Visible counts distinct source rows intersecting the
+viewport; top is its first source row. TUI derives track/handle from these
+metrics and allocation; search/diagnostic marks remain separate producers.
+Dragging requests seek, whose returned top/cursor is applied by the owner.
+
+Scrolling v1 at `/self/dev/scrolling` holds a Client setting, kinetic=false
+by default. Explicit user configuration may enable it. Host-provided momentum
+bypasses kinetic generation; any key cancels animation. Wheel intent coalesces
+per frame without changing recorded event order. No Buffer, History or Vim
+option mutation, hardcoded physics curve, or latency qualification is implied.
