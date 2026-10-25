@@ -290,7 +290,7 @@ declare! {
     /// Duplicate names/invalid bits are Invalid and preserve the old theme.
     /// MARKER keeps HIDDEN; theme changes cannot alter source row geometry.
     /// Accepted replacement emits Modify and redraws every Client region.
-    /// This declaration installs no setter or runtime palette.
+    /// The Client installs its provider; sgr resolves one Client palette.
     api theme ver 1 {
         0 set(value: Theme) -> (): WRITE;
         1 current() -> Theme: READ;

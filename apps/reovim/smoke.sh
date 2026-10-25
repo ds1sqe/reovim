@@ -412,7 +412,8 @@ counted "$watchers"
 screen=/session/1/client/1/self/dev/display/0
 board=/session/1/client/1/self/dev/input/keyboard
 captured() {
-    "$BIN" cli capture "$screen/text" | head -n -1
+    # tmux omits trailing blank cells, including painted region padding.
+    "$BIN" cli capture "$screen/text" | head -n -1 | sed 's/ *$//'
 }
 # `info/rows` is the whole terminal, not the region: the pane's own
 # height, as tmux counts it.
@@ -480,15 +481,15 @@ painted() {
     "$BIN" cli --color capture "$screen/text" | head -n -1
 }
 keys new v i w
-[[ "$(painted)" == *$'\x1b[7mfresh\x1b[0m'* ]] \
-    || fail "a selection is not inverse: $(painted)"
+[[ "$(painted)" == *$'\x1b[48;2;79;82;88mfresh\x1b[0m'* ]] \
+    || fail "a selection lacks its captured background: $(painted)"
 [[ "$(captured)" == "$("${TMUX[@]}" capture-pane -p -t new)" ]] \
     || fail "a selection changes the plain capture: $(captured)"
 keys new Escape
 keys new : s e t " " h l s Enter
 keys new / f r e s h Enter
-[[ "$(painted)" == *$'\x1b[4mfresh\x1b[0m'* ]] \
-    || fail "a search match is not underlined: $(painted)"
+[[ "$(painted)" == *$'\x1b[38;2;238;241;248;48;2;107;83;0mfresh\x1b[0m'* ]] \
+    || fail "a search match lacks its captured colours: $(painted)"
 [[ "$(captured)" == "$("${TMUX[@]}" capture-pane -p -t new)" ]] \
     || fail "a search match changes the plain capture: $(captured)"
 
@@ -521,11 +522,11 @@ keys new '$'
 was="$(at)"
 [[ "$was" != 0,0 ]] || fail "the cursor is at the match before the line"
 keys new / f r
-[[ "$(painted)" == *$'\x1b[4mfr\x1b[0m'* ]] \
-    || fail "the typed pattern is not underlined: $(painted)"
+[[ "$(painted)" == *$'\x1b[38;2;238;241;248;48;2;107;83;0mfr\x1b[0m'* ]] \
+    || fail "the typed pattern lacks its captured colours: $(painted)"
 keys new e s h
-[[ "$(painted)" == *$'\x1b[4mfresh\x1b[0m'* ]] \
-    || fail "the pattern typed on is not underlined: $(painted)"
+[[ "$(painted)" == *$'\x1b[38;2;238;241;248;48;2;107;83;0mfresh\x1b[0m'* ]] \
+    || fail "the extended pattern lacks its captured colours: $(painted)"
 preview="$("$BIN" cli cat /session/1/client/1/self/dev/windows/0/view \
     | od -An -j16 -N8 -tu8 | tr -d ' \n')"
 [[ "$preview" == 0 ]] || fail "the preview cursor is not on the match: $preview"
@@ -533,7 +534,7 @@ preview="$("$BIN" cli cat /session/1/client/1/self/dev/windows/0/view \
 shown new '^/fresh$' bottom
 keys new Escape
 [[ "$(at)" == "$was" ]] || fail "the cursor did not come back: $(at)"
-[[ "$(painted)" != *$'\x1b[4m'* ]] || fail "a mark outlived the line"
+[[ "$(painted)" != *$'48;2;107;83;0m'* ]] || fail "a mark outlived the line"
 
 # --- 08.2: `reovim view`, the reader that knows it shows a display ---
 # `screen` still names `new`'s own display, at 80x24 with "fresh" its
@@ -775,7 +776,7 @@ colored="$("$BIN" cli --socket "$DIR/colors.sock" --color capture \
 [[ "$colored" == *$'\x1b[1;34m../\x1b[0m'* ]] \
     || fail "../ is not bold blue: $colored"
 plain="$("$BIN" cli --socket "$DIR/colors.sock" capture \
-    /session/1/client/1/self/dev/display/0/text | head -n -1)"
+    /session/1/client/1/self/dev/display/0/text | head -n -1 | sed 's/ *$//')"
 [[ "$plain" == "$("${TMUX[@]}" capture-pane -p -t colors)" ]] \
     || fail "the plain capture of a coloured name is not the pane: $plain"
 keys colors : q Enter
@@ -1279,13 +1280,13 @@ language_capture() {
 }
 
 language_colours() {
-    local name="$1" background="$2" i file="$DIR/language/$1-colours.ansi"
+    local name="$1" i file="$DIR/language/$1-colours.ansi"
     for ((i = 0; i < 200; i++)); do
         "$BIN" cli --socket "$DIR/$name.sock" --color=always capture \
             /session/1/client/1/self/dev/display/0/text > "$file"
-        if grep -qF $'\033[35'"${background}mfn" "$file" \
-            && grep -qF $'\033[32'"${background}m\"syntax words\"" "$file" \
-            && grep -qF $'\033[3;90'"${background}m// grammar comment" "$file"
+        if grep -qF $'\033[1;39mfn' "$file" \
+            && grep -qF $'\033[38;2;179;246;192m"syntax words"' "$file" \
+            && grep -qF $'\033[38;2;155;158;164m// grammar comment' "$file"
         then
             language_capture "$name" painted
             return
@@ -1308,7 +1309,7 @@ language_role() {
     start lang-rust "$DIR/language" \
         "$command --socket $DIR/lang-rust.sock role.rs"
     editing lang-rust role.rs
-    language_colours lang-rust ''
+    language_colours lang-rust
     keys lang-rust g g d i f
     keys lang-rust : w Enter
     shown lang-rust '^type Alias = Vec;$'
@@ -1353,8 +1354,8 @@ language_role() {
     start lang-md "$DIR/language" \
         "$command --socket $DIR/lang-md.sock README.md"
     editing lang-md README.md
-    # The same Rust foregrounds/attributes, plus the fence background.
-    language_colours lang-md ';48;5;236'
+    # The same Rust foregrounds/attributes over the raw-block colour.
+    language_colours lang-md
     echo 'smoke.sh: fence retains standalone Rust token colours'
     shown lang-md '^bold$'
     shown lang-md '^rust$'
@@ -1362,7 +1363,7 @@ language_role() {
     local self=/session/1/client/1/self
     "$BIN" cli --socket "$DIR/lang-md.sock" --color=always capture \
         "$self/dev/display/0/text" > "$screen"
-    grep -qF $'\033[1;34m# Language role' "$screen" \
+    grep -qF $'\033[1;39m# Language role' "$screen" \
         || fail 'the role heading lacks its colour'
     grep -qF $'\033[1mbold' "$screen" || fail 'the role text is not bold'
     keys lang-md 1 1 G
@@ -1454,9 +1455,10 @@ sgr() {
 shown md '^# Heading$'
 shown md '^a bold word$'
 shown md '^rust$'
-coloured | grep -qF "$(sgr '1;34' Heading)" || fail 'the heading is plain'
+coloured | grep -qF "$(sgr '1;39' Heading)" || fail 'the heading is plain'
 coloured | grep -qF "$(sgr 1 bold)" || fail 'bold is not bold'
-coloured | grep -qF "$(sgr '48;5;236' 'let x = 1;')" || fail 'no fence tint'
+coloured | grep -qF "$(sgr '38;2;140;248;247' 'let x = 1;')" \
+    || fail 'no raw-block colour'
 # Down onto the bold line: its markers come back and the heading's go.
 keys md j j
 shown md '^a \*\*bold\*\* word$'

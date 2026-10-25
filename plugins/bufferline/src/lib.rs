@@ -8,7 +8,6 @@
 
 extern crate alloc;
 
-use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -40,6 +39,7 @@ struct Bufferline {
     buffer: OnceCell<(Rd, Handle)>,
     cells: OnceCell<Cells>,
     text: RefCell<String>,
+    spans: RefCell<Vec<window::Span>>,
 }
 
 struct Cells {
@@ -91,11 +91,15 @@ impl Bufferline {
         let word = if !self.surface.changed(ctx)? {
             self.text.borrow().clone()
         } else if bytes.is_empty() {
+            self.spans.borrow_mut().clear();
             String::new()
         } else {
             let view: window::View = decode(&bytes)?;
             let ask: open::Ask = decode(&ops::bytes(ctx, cells.ask)?)?;
-            row(ctx, &self.surface, cells.drafts, &view, &ask)?
+            let (word, spans) =
+                row(ctx, &self.surface, cells.drafts, &view, &ask)?;
+            *self.spans.borrow_mut() = spans;
+            word
         };
         let &(buffer, h) = self.buffer.get().ok_or(Error::Closed)?;
         if *self.text.borrow() != word {
@@ -112,7 +116,7 @@ impl Bufferline {
             top: 0,
             cursor: 0,
             shape: BLOCK,
-            spans: Vec::new(),
+            spans: self.spans.borrow().clone(),
             status: String::new(),
         }))
     }
@@ -124,8 +128,9 @@ fn row(
     drafts: Rd,
     view: &window::View,
     ask: &open::Ask,
-) -> Result<String, Error> {
-    let mut labels = Vec::new();
+) -> Result<(String, Vec<window::Span>), Error> {
+    let mut labels = String::new();
+    let mut spans = Vec::new();
     for draft in ops::children(ctx, drafts)? {
         surface.watch(ctx, draft)?;
         match ops::lookup(ctx, draft, "owner") {
@@ -139,7 +144,19 @@ fn row(
         let active = draft == view.over;
         let name = entry.name;
         let mark = if active { "*" } else { "" };
-        labels.push(format!("{mark}{name}"));
+        if !labels.is_empty() {
+            labels.push_str("  ");
+        }
+        let from = labels.len() as u64;
+        labels.push_str(mark);
+        labels.push_str(&name);
+        if active {
+            spans.push(window::Span {
+                from,
+                to: labels.len() as u64,
+                style: reovim_sdk::sgr::BUFFERLINE_CURRENT,
+            });
+        }
     }
-    Ok(labels.join("  "))
+    Ok((labels, spans))
 }

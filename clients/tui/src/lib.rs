@@ -20,6 +20,7 @@ mod chrome;
 mod layout;
 mod presentation;
 mod rows;
+mod theme;
 mod view_options;
 
 use alloc::format;
@@ -56,11 +57,10 @@ pub enum Step {
 
 /// What to draw, in screen cells.
 ///
-/// `rows - 1` text rows as the terminal shows them (a tab already the
-/// spaces to its stop, a wide char two cells), the cursor as (row,
-/// cell) on them, `runs` a line the same shape `display::Line`'s own
-/// are (already resolved to a look and to the bytes of that line), and
-/// the status row.
+/// Visible rows, including chrome and the styled status row, with tabs
+/// expanded to their stops and wide characters taking two cells. The
+/// cursor is (row, cell); `runs` uses each line's byte offsets and resolved
+/// looks, as `display::Line` does. `status` retains the plain status text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
     pub lines: Vec<String>,
@@ -166,6 +166,7 @@ pub struct Tui {
     main_rows: u16,
     chrome: chrome::Chrome,
     options: view_options::Options,
+    theme: theme::Theme,
     layout: Rc<layout::Layout>,
     /// The size `display/0/info` was last told, `None` until it has
     /// been: the display's own facts, told on the first frame and
@@ -233,6 +234,7 @@ impl Tui {
         let cells = Cells::of(&host.own(), dev)?;
         let chrome = chrome::Chrome::open(&host.own(), dev)?;
         let options = view_options::Options::open(&host.own(), dev)?;
+        let theme = theme::Theme::open(&host.own(), dev)?;
         // A Plugin's home coming under `/self` is a `looks` Driver a
         // later frame reads, so the tui watches its own root for as
         // long as it runs and never closes that watch.
@@ -255,6 +257,7 @@ impl Tui {
             main_rows: FIRST.1 - 1,
             chrome,
             options,
+            theme,
             layout,
             told: None,
             moved: false,
@@ -351,11 +354,13 @@ impl Tui {
             frame.status.clear();
         }
         if self.chrome.top(rows) > 0 {
-            frame.lines.insert(0, self.chrome.line("bufferline", cols));
-            frame.runs.insert(0, Vec::new());
+            let line =
+                self.chrome.drawn("bufferline", cols, &self.theme.values);
+            frame.lines.insert(0, line.text);
+            frame.runs.insert(0, line.runs);
             frame.cursor.0 += 1;
         }
-        self.chrome.compose(&mut frame, cols, rows);
+        self.chrome.compose(&mut frame, cols, rows, &self.theme.values);
         self.drew(&frame, rows)?;
         Ok(frame)
     }
@@ -414,6 +419,7 @@ impl Tui {
         let host = self.host.clone();
         self.moved |= self.chrome.update(&host.own(), &events)?;
         self.moved |= self.options.update(&host.own(), &events)?;
+        self.moved |= self.theme.update(&host.own(), &events)?;
         let moved =
             core::mem::take(&mut self.moved) || self.syntax_pending.get();
         Ok(if moved { Step::Changed } else { Step::Same })
@@ -618,7 +624,7 @@ impl Tui {
 
     /// Ask the Client cache only after the visible text has been refreshed.
     /// Captures live for this frame; generation checks belong to the cache.
-    fn tokens(&self, bytes: &[(usize, usize)]) -> Vec<display::Run> {
+    fn tokens(&self, bytes: &[(usize, usize)]) -> Vec<(u64, display::Run)> {
         let Some(laid) = &self.laid else { return Vec::new() };
         let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
             return Vec::new();
@@ -632,10 +638,13 @@ impl Tui {
         let mut calls: &dyn Calls = &ctx;
         let answer = syntax::Call(&mut calls, h).tokens(range);
         let _ = ops::close(&ctx, h);
-        let Ok(mut tokens) = answer else { return Vec::new() };
+        let Ok(tokens) = answer else { return Vec::new() };
         self.syntax_pending.set(self.syntax_pending.get() || !tokens.settled);
-        tokens.items.sort_by_key(|capture| capture.priority);
-        tokens.items.iter().filter_map(token).collect()
+        tokens
+            .items
+            .iter()
+            .filter_map(|capture| token(capture, &self.theme.values))
+            .collect()
     }
 
     /// The looks every Plugin serves over the laid rd for the bytes the
@@ -785,9 +794,10 @@ fn virtual_rows(
     lines: &[looks::Virtual],
     width: usize,
     height: usize,
+    theme: &sgr::Theme,
 ) {
     for line in lines.iter().take(height - frame.lines.len()) {
-        virtual_row(frame, line, width);
+        virtual_row(frame, line, width, theme);
     }
 }
 
@@ -821,9 +831,14 @@ fn visible_top(
     first
 }
 
-fn virtual_row(frame: &mut Frame, line: &looks::Virtual, width: usize) {
+fn virtual_row(
+    frame: &mut Frame,
+    line: &looks::Virtual,
+    width: usize,
+    theme: &sgr::Theme,
+) {
     let text = shown(&line.text, width);
-    let style = sgr::look(line.style);
+    let style = look::over(crate::theme::normal(theme), theme.look(line.style));
     let runs = if style == 0 || text.is_empty() {
         Vec::new()
     } else {
@@ -834,10 +849,16 @@ fn virtual_row(frame: &mut Frame, line: &looks::Virtual, width: usize) {
 }
 
 /// Theme metadata and unknown names never erase an overlapping capture.
-fn token(capture: &syntax::Capture) -> Option<display::Run> {
-    let style = sgr::capture(&capture.kind);
+fn token(
+    capture: &syntax::Capture,
+    theme: &sgr::Theme,
+) -> Option<(u64, display::Run)> {
+    let style = theme.capture(&capture.kind);
     let to = capture.at.checked_add(capture.len)?;
-    (style != 0).then_some(display::Run { from: capture.at, to, style })
+    (style != 0).then_some((
+        u64::from(capture.priority),
+        display::Run { from: capture.at, to, style },
+    ))
 }
 
 /// `rd` as the tui lays a View out over it: opened READ, watched, and

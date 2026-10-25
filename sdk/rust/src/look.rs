@@ -4,8 +4,9 @@
 //!
 //! One `u64`. Bits 0-11 are the attrs, one bit apiece, the rest 0.
 //! Bits 12-37 are the foreground: the low 24 its value, the top 2 its
-//! kind — 0 default (no run holds one), 1 a palette index 0-255, 2 an
-//! rgb triple packed `r<<16 | g<<8 | b`. Bits 38-63 are the
+//! kind — 0 unset, 1 a palette index 0-255, 2 an
+//! rgb triple packed `r<<16 | g<<8 | b`, 3 explicit terminal default
+//! (value zero). Bits 38-63 are the
 //! background, the same shape, 26 higher. 0 is no look at all, and no
 //! run ever holds it.
 
@@ -57,6 +58,14 @@ const VALUE: u64 = (1 << 24) - 1;
 const PALETTE: u64 = 1;
 const RGB: u64 = 2;
 
+/// Explicit terminal default, distinct from an unset colour field.
+///
+/// ```
+/// use reovim_sdk::look;
+/// assert_eq!(look::params(look::fg(look::DEFAULT)), "39");
+/// ```
+pub const DEFAULT: u32 = 3 << 24;
+
 /// A palette color 0-255, packed for [`fg`] or [`bg`].
 #[must_use]
 pub fn palette(n: u8) -> u32 {
@@ -69,7 +78,7 @@ pub fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (2 << 24) | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
 }
 
-/// `color` (from [`palette`] or [`rgb`]) as a look's foreground.
+/// `color` (from [`palette`], [`rgb`] or [`DEFAULT`]) as a foreground.
 #[must_use]
 pub fn fg(color: u32) -> u64 {
     (u64::from(color) & COLOR) << FG
@@ -79,6 +88,31 @@ pub fn fg(color: u32) -> u64 {
 #[must_use]
 pub fn bg(color: u32) -> u64 {
     (u64::from(color) & COLOR) << BG
+}
+
+/// Whether a packed look contains only supported attributes and colours.
+///
+/// ```
+/// use reovim_sdk::look;
+/// assert!(look::valid(look::BOLD | look::fg(look::DEFAULT)));
+/// assert!(!look::valid(1 << 11));
+/// ```
+#[must_use]
+pub fn valid(style: u64) -> bool {
+    let attrs = BOLD | DIM | ITALIC | UNDERLINE | INVERSE | STRIKE | HIDDEN;
+    if style & ((1 << FG) - 1) & !attrs != 0 {
+        return false;
+    }
+    [FG, BG].into_iter().all(|shift| {
+        let color = style >> shift & COLOR;
+        let value = color & VALUE;
+        match color >> 24 {
+            0 | 3 => value == 0,
+            PALETTE => value <= 255,
+            RGB => true,
+            _ => false,
+        }
+    })
 }
 
 /// Layer `top` over `base`, retaining fields that `top` does not set.
@@ -108,7 +142,7 @@ pub fn over(base: u64, top: u64) -> u64 {
 /// One color of `look`, at bit `shift`, as the SGR parameter a
 /// terminal draws it in: `base` a palette 0-7 takes, `base + 60` a
 /// palette 8-15, and `wide` the escape a palette past 15 or an rgb
-/// one takes. `None` for the default, which draws in nothing.
+/// one takes. Unset draws nothing; explicit default draws 39 or 49.
 fn part(look: u64, shift: u32, base: u64, wide: u64) -> Option<String> {
     let packed = (look >> shift) & COLOR;
     let value = packed & VALUE;
@@ -116,6 +150,7 @@ fn part(look: u64, shift: u32, base: u64, wide: u64) -> Option<String> {
         PALETTE if value < 8 => Some(format!("{}", base + value)),
         PALETTE if value < 16 => Some(format!("{}", base + 60 + (value - 8))),
         PALETTE => Some(format!("{wide};5;{value}")),
+        3 if value == 0 => Some(format!("{}", base + 9)),
         RGB => {
             let r = value >> 16 & 0xFF;
             let g = value >> 8 & 0xFF;
@@ -202,6 +237,18 @@ mod tests {
             over(base, UNDERLINE | bg(rgb(200, 100, 50))),
             ITALIC | UNDERLINE | fg(rgb(12, 34, 56)) | bg(rgb(200, 100, 50))
         );
+    }
+
+    #[test]
+    fn explicit_default_replaces_colour_and_keeps_other_fields() {
+        let base = ITALIC | fg(rgb(12, 34, 56)) | bg(palette(3));
+        let reset = fg(super::DEFAULT);
+        assert_eq!(over(base, reset), ITALIC | reset | bg(palette(3)));
+        assert_eq!(params(over(base, reset)), "3;39;43");
+        assert_eq!(params(bg(super::DEFAULT)), "49");
+        assert_eq!(over(base, 0), base);
+        assert!(!super::valid(fg(super::DEFAULT | 1)));
+        assert!(!super::valid(fg((1 << 24) | 256)));
     }
 
     #[test]

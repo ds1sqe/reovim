@@ -51,7 +51,7 @@ fn minibuffer_only_preserves_the_legacy_row_and_returns_focus() {
     assert_eq!(frame(&mut tui).status, "one  1:1  r1   ");
     typed(&mut tui, ":");
     let opened = frame(&mut tui);
-    assert_eq!(opened.lines[22], "one  1:1  r1   ");
+    assert_eq!(opened.lines[22].trim_end(), "one  1:1  r1");
     assert_eq!(opened.lines[23], ":");
     assert_eq!(opened.cursor, (23, 1));
     typed(&mut tui, "e two<CR>iX<Esc>");

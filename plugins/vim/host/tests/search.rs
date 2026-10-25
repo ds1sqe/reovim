@@ -190,7 +190,7 @@ fn a_client_without_search_says_so_and_no_key_breaks() {
     assert_eq!(said(&mut tui), "E486: this Client has no /self/search: b");
     assert_eq!(vim.position(), (0, 0), "nothing moved");
     typed(&mut tui, "x");
-    assert_eq!(lines(&mut tui), ["b"], "and the key after it runs");
+    assert_eq!(lines(&mut tui)[..1], ["b"], "and the key after it runs");
 }
 
 #[test]

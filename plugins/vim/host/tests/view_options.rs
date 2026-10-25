@@ -62,20 +62,26 @@ fn linebreak_prefers_whitespace_and_resizes() {
     let (_rig, _host, _editor, mut tui) =
         scene("linebreak", b"one two three four\n");
     typed(&mut tui, ":set wrap linebreak<CR>");
-    assert_eq!(tui.frame(10, 6).unwrap().lines, ["one two ", "three four"]);
+    assert_eq!(
+        tui.frame(10, 6).unwrap().lines[..2],
+        ["one two ", "three four"]
+    );
     typed(&mut tui, ":set nolinebreak<CR>");
-    assert_eq!(tui.frame(10, 6).unwrap().lines, ["one two th", "ree four"]);
+    assert_eq!(
+        tui.frame(10, 6).unwrap().lines[..2],
+        ["one two th", "ree four"]
+    );
 }
 
 #[test]
 fn blanks_toggle_without_changing_source_and_trail_wins() {
     let (_rig, host, _editor, mut tui) = scene("blank-glyphs", b"a b  \n\tx\n");
     typed(&mut tui, ":set list listchars=space:.,trail:!,tab:>-,eol:$<CR>");
-    assert_eq!(frame(&mut tui).lines, ["a.b!!$", ">-------x$"]);
+    assert_eq!(frame(&mut tui).lines[..2], ["a.b!!$", ">-------x$"]);
     let values = snapshot(&host);
     assert_eq!(values.listchars.trail.glyph, "!");
     typed(&mut tui, ":set nolist<CR>");
-    assert_eq!(frame(&mut tui).lines, ["a b  ", "        x"]);
+    assert_eq!(frame(&mut tui).lines[..2], ["a b  ", "        x"]);
     typed(&mut tui, ":set list listchars=space:color,trail:none,eol:none<CR>");
     assert!(frame(&mut tui).lines[0].starts_with("a b  "));
     typed(&mut tui, ":set listchars=tab:界<CR>");
@@ -133,7 +139,7 @@ fn cursorline_colorcolumn_and_scrolloff_toggle() {
             == reovim_sdk::sgr::look(reovim_sdk::sgr::COLORCOLUMN))
     );
     typed(&mut tui, ":set nocursorline colorcolumn= scrolloff=0<CR>");
-    assert!(tui.frame(20, 7).unwrap().runs.iter().all(Vec::is_empty));
+    assert!(tui.frame(20, 7).unwrap().runs[..6].iter().all(Vec::is_empty));
 }
 
 #[test]

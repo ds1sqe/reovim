@@ -515,7 +515,10 @@ mod tests {
     #[test]
     fn a_run_past_the_text_shows_that_byte_as_a_space() {
         let runs = vec![run(0, 4, sgr::SELECTION)];
-        assert_eq!(look::painted("abc", &tupled(&runs)), "\x1b[7mabc \x1b[0m");
+        assert_eq!(
+            look::painted("abc", &tupled(&runs)),
+            "\x1b[48;2;79;82;88mabc \x1b[0m"
+        );
     }
 
     use reovim_client::dev;

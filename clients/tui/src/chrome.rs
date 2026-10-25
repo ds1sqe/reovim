@@ -193,7 +193,58 @@ impl Chrome {
         Ok(maximum.min(left))
     }
 
-    pub(super) fn compose(&self, frame: &mut Frame, cols: u16, rows: u16) {
+    pub(super) fn drawn(
+        &self,
+        role: &str,
+        cols: u16,
+        theme: &super::sgr::Theme,
+    ) -> super::display::Line {
+        let line = self.line(role, cols);
+        self.bars.iter().find(|bar| bar.role == role).map_or_else(
+            || {
+                painted_line(
+                    &line,
+                    &[],
+                    super::theme::region(theme, role),
+                    cols,
+                )
+            },
+            |bar| bar.drawn_line(&line, bar.shown.top, cols, theme),
+        )
+    }
+
+    pub(super) fn status_line(
+        &self,
+        text: &str,
+        cols: u16,
+        theme: &super::sgr::Theme,
+    ) -> super::display::Line {
+        let role = if self
+            .bars
+            .iter()
+            .any(|bar| bar.role == "notification" && bar.shown.over != NONE)
+        {
+            "notification"
+        } else {
+            "statusline"
+        };
+        let runs = self
+            .bars
+            .iter()
+            .find(|bar| bar.role == role)
+            .map_or_else(Vec::new, |bar| {
+                bar_runs(&bar.shown, text, bar.shown.top, cols, theme)
+            });
+        painted_line(text, &runs, super::theme::region(theme, role), cols)
+    }
+
+    pub(super) fn compose(
+        &self,
+        frame: &mut Frame,
+        cols: u16,
+        rows: u16,
+        theme: &super::sgr::Theme,
+    ) {
         if self.status(rows)
             && self
                 .bars
@@ -202,34 +253,22 @@ impl Chrome {
         {
             frame.status = self.line("notification", cols);
         }
-        let Some(bar) = self.panel_bar() else { return };
-        if self.panel(rows) == 0 {
-            return;
-        }
-        let cursor = (frame.cursor, frame.shape);
-        if rows <= 1 {
-            frame.lines.clear();
-            frame.runs.clear();
-        } else {
-            let text_rows = usize::from(self.height(rows) + self.top(rows));
-            frame.lines.resize(text_rows, String::new());
-            frame.runs.resize(text_rows, Vec::new());
-        }
+        let text_rows = usize::from(self.height(rows) + self.top(rows));
+        let blank = painted_line("", &[], super::theme::normal(theme), cols);
+        frame.lines.resize(text_rows, blank.text);
+        frame.runs.resize(text_rows, blank.runs);
         if self.status(rows) {
-            let status =
-                shown(&core::mem::take(&mut frame.status), usize::from(cols));
-            let run = super::display::Run {
-                from: 0,
-                to: status.len() as u64,
-                style: super::look::INVERSE,
-            };
-            frame.runs.push(
-                (!status.is_empty()).then_some(run).into_iter().collect(),
-            );
-            frame.lines.push(status);
+            let line = self.status_line(&frame.status, cols, theme);
+            frame.lines.push(line.text);
+            frame.runs.push(line.runs);
         }
+        let Some(bar) = self.panel_bar().filter(|_| self.panel(rows) > 0)
+        else {
+            return;
+        };
+        let cursor = (frame.cursor, frame.shape);
         frame.status.clear();
-        bar.compose(frame, cols, self.panel(rows));
+        bar.compose(frame, cols, self.panel(rows), theme);
         if bar.role == "whichkey" {
             (frame.cursor, frame.shape) = cursor;
         }
@@ -348,13 +387,21 @@ impl Bar {
         Ok(())
     }
 
-    fn compose(&self, frame: &mut Frame, cols: u16, rows: u16) {
+    fn compose(
+        &self,
+        frame: &mut Frame,
+        cols: u16,
+        rows: u16,
+        theme: &super::sgr::Theme,
+    ) {
         let first = frame.lines.len();
         let mut at = self.shown.top;
         for line in self.text.split('\n').take(usize::from(rows)) {
-            frame.lines.push(shown(line, usize::from(cols)));
-            frame.runs.push(bar_runs(&self.shown, line, at, usize::from(cols)));
-            at += line.len() as u64 + 1;
+            let next = at + line.len() as u64 + 1;
+            let line = self.drawn_line(line, at, cols, theme);
+            frame.lines.push(line.text);
+            frame.runs.push(line.runs);
+            at = next;
         }
         let cursor = self.shown.cursor.saturating_sub(self.shown.top);
         let cursor = super::boundary(&self.text, super::at_of(cursor));
@@ -373,6 +420,17 @@ impl Bar {
         frame.shape = self.shown.shape;
     }
 
+    fn drawn_line(
+        &self,
+        line: &str,
+        at: u64,
+        cols: u16,
+        theme: &super::sgr::Theme,
+    ) -> super::display::Line {
+        let runs = bar_runs(&self.shown, line, at, cols, theme);
+        painted_line(line, &runs, super::theme::region(theme, &self.role), cols)
+    }
+
     fn close(self, ctx: &dyn Calls) {
         ops::shut(ctx, &[self.view, self.size]);
         if let Some((_, h)) = self.source {
@@ -385,13 +443,15 @@ fn bar_runs(
     view: &window::View,
     line: &str,
     at: u64,
-    cols: usize,
+    cols: u16,
+    theme: &super::sgr::Theme,
 ) -> Vec<super::display::Run> {
-    let end = at.saturating_add(line.len() as u64);
+    let width = usize::from(cols);
     view.spans
         .iter()
         .filter_map(|span| {
-            let style = super::sgr::look(span.style);
+            let style = theme.look(span.style);
+            let end = at.saturating_add(line.len() as u64);
             if span.from >= end || span.to <= at || style == 0 {
                 return None;
             }
@@ -401,11 +461,38 @@ fn bar_runs(
             );
             let to =
                 super::boundary(line, super::at_of(span.to.saturating_sub(at)));
-            let from = shown(&line[..from], cols).len() as u64;
-            let to = shown(&line[..to], cols).len() as u64;
+            let from = shown(&line[..from], width).len() as u64;
+            let to = shown(&line[..to], width).len() as u64;
             (from < to).then_some(super::display::Run { from, to, style })
         })
         .collect()
+}
+
+pub fn painted_line(
+    text: &str,
+    runs: &[super::display::Run],
+    base: u64,
+    cols: u16,
+) -> super::display::Line {
+    let mut text = shown(text, usize::from(cols));
+    let width = text.chars().fold(0, super::next_cell);
+    if super::theme::colored_background(base) {
+        text.push_str(&" ".repeat(usize::from(cols).saturating_sub(width)));
+    }
+    let mut styles = Vec::new();
+    for (byte, c) in text.char_indices() {
+        let mut style = base;
+        for run in runs
+            .iter()
+            .filter(|r| r.from <= byte as u64 && (byte as u64) < r.to)
+        {
+            style = super::look::over(style, run.style);
+        }
+        styles.extend(core::iter::repeat_n(style, super::width(c)));
+    }
+    styles.push(0);
+    let runs = super::coalesced(&text, &styles);
+    super::display::Line { text, runs }
 }
 
 fn deadline_api(role: &str) -> reovim_kernel_interface::Hash {

@@ -135,11 +135,11 @@ impl Scene {
 fn b_takes_a_buffer_by_its_name_in_the_tree() {
     let mut s = Scene::new("buffers-names", Some("a"));
     s.go(":e b<CR>:b 0<CR>");
-    assert_eq!(lines(&mut s.tui), ["abc", "def"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["abc", "def"]);
     s.go(":b 7<CR>");
     assert_eq!(said(&mut s.tui), "E86: Buffer 7 does not exist");
     s.go(":b #<CR>");
-    assert_eq!(lines(&mut s.tui), ["ghi", "jkl"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["ghi", "jkl"]);
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn ctrl_6_is_ctrl_caret() {
     let mut s = Scene::new("buffers-control", Some("a"));
     s.go("jl:e b<CR>");
     s.tui.key(Key::Ctrl('6')).unwrap();
-    assert_eq!(lines(&mut s.tui), ["abc", "def"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["abc", "def"]);
     assert_eq!(s.editor.position(), (1, 1));
 }
 
@@ -157,20 +157,20 @@ fn a_stay_left_for_the_cli_keeps_the_alternate() {
     s.go(":e b<CR>:cli<CR>");
     assert_eq!(said(&mut s.tui), "other plugin");
     s.go(" ");
-    assert_eq!(lines(&mut s.tui), ["ghi", "jkl"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["ghi", "jkl"]);
     s.go("<C-^>");
-    assert_eq!(lines(&mut s.tui), ["abc", "def"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["abc", "def"]);
 }
 
 #[test]
 fn an_unsaved_buffer_is_left_and_found_as_it_was() {
     let mut s = Scene::new("buffers-hidden", Some("a"));
     s.go("x:e b<CR>");
-    assert_eq!(lines(&mut s.tui), ["ghi", "jkl"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["ghi", "jkl"]);
     s.go(":e a<CR>");
-    assert_eq!(lines(&mut s.tui), ["bc", "def"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["bc", "def"]);
     s.go("u");
-    assert_eq!(lines(&mut s.tui), ["abc", "def"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["abc", "def"]);
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn an_unsaved_buffer_over_nothing_keeps_e37() {
     let mut s = Scene::new("buffers-scratch-guard", None);
     s.go("ix<Esc>:e b<CR>");
     assert_eq!(said(&mut s.tui), E37);
-    assert_eq!(lines(&mut s.tui), ["x"]);
+    assert_eq!(lines(&mut s.tui)[..1], ["x"]);
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn explore_is_refused_while_any_buffer_is_unsaved() {
         said(&mut s.tui),
         "E162: No write since last change for buffer \"b\""
     );
-    assert_eq!(lines(&mut s.tui), ["bc", "def"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["bc", "def"]);
     s.go(":explore!<CR>");
     assert_eq!(said(&mut s.tui), "other plugin");
 }
@@ -201,9 +201,9 @@ fn a_buffer_over_nothing_is_never_the_alternate() {
     let mut s = Scene::new("buffers-scratch-alt", Some("a"));
     s.go(":e b<CR>:e nofile<CR>");
     assert!(!s.rig.dir().join("nofile").exists());
-    assert_eq!(lines(&mut s.tui), [""]);
+    assert_eq!(lines(&mut s.tui)[..1], [""]);
     s.go("<C-^>");
-    assert_eq!(lines(&mut s.tui), ["ghi", "jkl"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["ghi", "jkl"]);
     s.go("<C-^>");
     assert_eq!(said(&mut s.tui), "E23: No alternate file");
 }
@@ -225,11 +225,11 @@ fn q_with_another_buffer_unsaved_says_e162_and_goes_there() {
     for quit in [":q", ":q!", ":x", ":wq", "ZZ"] {
         let mut s = Scene::new(&format!("buffers-quit-{quit}"), Some("a"));
         s.go("x:e b<CR>");
-        assert_eq!(lines(&mut s.tui), ["ghi", "jkl"]);
+        assert_eq!(lines(&mut s.tui)[..2], ["ghi", "jkl"]);
         let keys =
             if quit == "ZZ" { quit.to_string() } else { format!("{quit}<CR>") };
         assert_ne!(s.go(&keys), Step::Quit(0));
-        assert_eq!(lines(&mut s.tui), ["bc", "def"]);
+        assert_eq!(lines(&mut s.tui)[..2], ["bc", "def"]);
         assert_eq!(
             said(&mut s.tui),
             "E162: No write since last change for buffer \"a\""
@@ -260,7 +260,7 @@ fn bd_closes_the_rd_and_the_list_is_one_shorter() {
     s.tui.tick().unwrap();
     assert_eq!(ops::info(&s.host.own(), a), Err(Error::Invalid));
     assert!(ops::info(&s.host.own(), b).is_ok());
-    assert_eq!(lines(&mut s.tui), ["ghi", "jkl"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["ghi", "jkl"]);
 }
 
 #[test]
@@ -281,12 +281,12 @@ fn bd_of_an_unsaved_buffer_is_e89_and_bang_closes_it() {
     );
     s.go(":bd! 0<CR>");
     assert_eq!(ops::info(&s.host.own(), a), Err(Error::Invalid));
-    assert_eq!(lines(&mut s.tui), ["ghi", "jkl"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["ghi", "jkl"]);
     let b = s.draft("1");
     s.go("x:bd!<CR>");
     s.tui.tick().unwrap();
     assert_eq!(ops::info(&s.host.own(), b), Err(Error::Invalid));
-    assert_eq!(lines(&mut s.tui), [""]);
+    assert_eq!(lines(&mut s.tui)[..1], [""]);
 }
 
 #[test]
@@ -296,10 +296,10 @@ fn bd_of_the_last_buffer_leaves_a_vim_over_nothing() {
     s.go(":bd<CR>");
     s.tui.tick().unwrap();
     assert_eq!(ops::info(&s.host.own(), a), Err(Error::Invalid));
-    assert_eq!(lines(&mut s.tui), [""]);
+    assert_eq!(lines(&mut s.tui)[..1], [""]);
     assert!(status(&mut s.tui).starts_with("[No Name]"));
     s.go("ix<Esc>");
-    assert_eq!(lines(&mut s.tui), ["x"]);
+    assert_eq!(lines(&mut s.tui)[..1], ["x"]);
 }
 
 #[test]
@@ -315,17 +315,17 @@ fn bd_drops_the_place_and_the_jumps_of_what_it_closed() {
     assert_eq!(ops::info(&s.host.own(), b), Err(Error::Invalid));
     assert!(!cat(&s.host, "jumps").lines().any(|row| row.ends_with("/b")));
     s.go("<C-^>");
-    assert_eq!(lines(&mut s.tui), ["ghi", "jkl"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["ghi", "jkl"]);
     assert_eq!(s.editor.position(), (0, 0));
     assert!(!cat(&s.host, "marks").lines().any(|row| row.starts_with("a ")));
     s.go("jlma");
     assert!(cat(&s.host, "marks").lines().any(|row| row == "a 2 1"));
     s.go(":bd<CR>");
     s.tui.tick().unwrap();
-    assert_eq!(lines(&mut s.tui), ["mno", "pqr"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["mno", "pqr"]);
     assert!(!cat(&s.host, "jumps").lines().any(|row| row.ends_with("/b")));
     s.go("<C-^>");
-    assert_eq!(lines(&mut s.tui), ["ghi", "jkl"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["ghi", "jkl"]);
     assert_eq!(s.editor.position(), (0, 0));
     assert!(!cat(&s.host, "marks").lines().any(|row| row.starts_with("a ")));
 }
@@ -346,11 +346,11 @@ fn bd_bang_of_a_stale_draft_closes_it() {
     )
     .unwrap();
     typed(&peer_host, &mut peer, "Oremote<Esc>");
-    assert_eq!(lines(&mut peer), ["remote", "abc", "def"]);
+    assert_eq!(lines(&mut peer)[..3], ["remote", "abc", "def"]);
     assert_eq!(s.server("a"), b"remote\nabc\ndef\n");
     s.go("<Esc>");
     assert_eq!(said(&mut s.tui), W12);
-    assert_eq!(lines(&mut s.tui), ["abc!", "def"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["abc!", "def"]);
     s.go(":bd<CR>");
     assert_eq!(
         said(&mut s.tui),
@@ -360,8 +360,8 @@ fn bd_bang_of_a_stale_draft_closes_it() {
     s.go(":bd!<CR>");
     s.tui.tick().unwrap();
     assert_eq!(ops::info(&s.host.own(), a), Err(Error::Invalid));
-    assert_eq!(lines(&mut s.tui), [""]);
-    assert_eq!(lines(&mut peer), ["remote", "abc", "def"]);
+    assert_eq!(lines(&mut s.tui)[..1], [""]);
+    assert_eq!(lines(&mut peer)[..3], ["remote", "abc", "def"]);
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn buffers_lists_a_line_a_buffer_and_the_row_joins_them() {
 fn missing_edit_anchors_its_name_before_a_later_cd() {
     let mut s = Scene::new("buffers-missing-cwd", Some("a"));
     s.go(":cd sub<CR>:e draft<CR>");
-    assert_eq!(lines(&mut s.tui), [""]);
+    assert_eq!(lines(&mut s.tui)[..1], [""]);
     assert!(!s.rig.dir().join("sub/draft").exists());
     s.go("ix<Esc>:cd ../elsewhere<CR>:w<CR>");
     assert_eq!(s.rig.disk("sub/draft"), b"x\n");
@@ -393,7 +393,7 @@ fn missing_edit_normalizes_absolute_dot_and_missing_parent_paths() {
     ] {
         let mut s = Scene::new("buffers-missing-normalized", Some("a"));
         s.go(&format!(":e {path}<CR>"));
-        assert_eq!(lines(&mut s.tui), [""]);
+        assert_eq!(lines(&mut s.tui)[..1], [""]);
         assert!(!s.rig.dir().join(target).exists());
         assert!(!s.rig.dir().join("sub/missing").exists());
         s.go("ix<Esc>:w<CR>");
@@ -406,7 +406,7 @@ fn missing_edit_refuses_mirror_escape_alias_and_file_as_parent() {
     let mut s = Scene::new("buffers-invalid-missing", Some("a"));
     for path in ["../escape", "/../escape", "a/new", "rd:999999999/new"] {
         s.go(&format!(":e {path}<CR>"));
-        assert_eq!(lines(&mut s.tui), ["abc", "def"]);
+        assert_eq!(lines(&mut s.tui)[..2], ["abc", "def"]);
         assert!(status(&mut s.tui).starts_with("a  "));
         assert_ne!(said(&mut s.tui), "");
         assert!(!s.rig.dir().join("escape").exists());
@@ -432,13 +432,13 @@ fn bd_closes_current_unnamed_and_named_missing_drafts() {
         s.go(":bd!<CR>");
         s.tui.tick().unwrap();
         assert_eq!(ops::info(&s.host.own(), draft), Err(Error::Invalid));
-        assert_eq!(lines(&mut s.tui), [""]);
+        assert_eq!(lines(&mut s.tui)[..1], [""]);
         assert!(!s.rig.dir().join("missing").exists());
         let new = s.draft("1");
         s.go(":bd<CR>");
         s.tui.tick().unwrap();
         assert_eq!(ops::info(&s.host.own(), new), Err(Error::Invalid));
-        assert_eq!(lines(&mut s.tui), [""]);
+        assert_eq!(lines(&mut s.tui)[..1], [""]);
     }
 }
 
@@ -474,7 +474,7 @@ fn write_all_stops_at_unnamed_failure_in_either_draft_order() {
         let expected: &[u8] =
             if named_first { b"saved\n" } else { b"abc\ndef\n" };
         assert_eq!(s.rig.disk("a"), expected);
-        assert_eq!(lines(&mut s.tui), ["x"]);
+        assert_eq!(lines(&mut s.tui)[..1], ["x"]);
     }
 }
 
@@ -509,11 +509,11 @@ fn write_all_stops_at_its_own_stale_draft() {
     )
     .unwrap();
     typed(&peer_host, &mut peer, "Oremote<Esc>");
-    assert_eq!(lines(&mut peer), ["remote", "abc", "def"]);
+    assert_eq!(lines(&mut peer)[..3], ["remote", "abc", "def"]);
     assert_eq!(s.server("a"), b"remote\nabc\ndef\n");
     s.go("<Esc>");
     assert_eq!(said(&mut s.tui), W12);
-    assert_eq!(lines(&mut s.tui), ["abc!", "def"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["abc!", "def"]);
     assert_ne!(s.go(":wqa<CR>"), Step::Quit(0));
     assert!(said(&mut s.tui).starts_with("W12:"));
     assert_eq!(s.rig.disk("b"), b"ghi\njkl\n");
@@ -538,7 +538,7 @@ fn write_all_stops_at_another_stale_draft() {
     )
     .unwrap();
     typed(&peer_host, &mut peer, "A!<Esc>");
-    assert_eq!(lines(&mut peer), ["ghi!", "jkl"]);
+    assert_eq!(lines(&mut peer)[..2], ["ghi!", "jkl"]);
     assert_eq!(s.server("b"), b"ghi!\njkl\n");
     assert_eq!(ops::bytes(&s.host.own(), b).unwrap(), b"pending");
     s.go("x");
@@ -567,11 +567,11 @@ fn fixture_scratch_and_stale_drafts_have_the_required_lifecycle() {
     )
     .unwrap();
     typed(&peer_host, &mut peer, "Oremote<Esc>");
-    assert_eq!(lines(&mut peer), ["remote", "abc", "def"]);
+    assert_eq!(lines(&mut peer)[..3], ["remote", "abc", "def"]);
     assert_eq!(s.server("a"), b"remote\nabc\ndef\n");
     s.go("<Esc>");
     assert_eq!(said(&mut s.tui), W12);
-    assert_eq!(lines(&mut s.tui), ["abc!", "def"]);
+    assert_eq!(lines(&mut s.tui)[..2], ["abc!", "def"]);
     let mut observer = s.rig.client();
     let source = observer.resolve("/module/fs/root/a").unwrap();
     let buffer =
@@ -583,9 +583,9 @@ fn fixture_scratch_and_stale_drafts_have_the_required_lifecycle() {
         ops::lookup(&s.host.own(), scratch, "source"),
         Err(Error::Gone | Error::Invalid)
     ));
-    assert_eq!(lines(&mut s.tui), [""]);
+    assert_eq!(lines(&mut s.tui)[..1], [""]);
     s.go("ix<Esc>");
-    assert_eq!(lines(&mut s.tui), ["x"]);
+    assert_eq!(lines(&mut s.tui)[..1], ["x"]);
     assert_eq!(observer.read_all(buffer).unwrap(), b"remote\nabc\ndef\n");
 }
 
@@ -608,7 +608,7 @@ fn full_ask_fixture_matches_the_existing_declared_api() {
     assert_eq!(delivered.target, NONE);
     assert_eq!(delivered.name, "sub/new");
     assert_eq!(delivered.line, 2);
-    assert_eq!(lines(&mut s.tui), [""]);
+    assert_eq!(lines(&mut s.tui)[..1], [""]);
     assert!(!s.rig.dir().join("sub/new").exists());
 }
 
@@ -633,7 +633,7 @@ fn a_source_less_insert_keeps_its_bytes_without_implicit_newline() {
 fn repeated_leading_slashes_still_mean_the_mirror_root() {
     let mut s = Scene::new("buffers-repeated-root", Some("a"));
     s.go(":e //absolute<CR>");
-    assert_eq!(lines(&mut s.tui), [""]);
+    assert_eq!(lines(&mut s.tui)[..1], [""]);
     assert!(!s.rig.dir().join("absolute").exists());
     s.go("ix<Esc>:w<CR>");
     assert_eq!(s.rig.disk("absolute"), b"x\n");

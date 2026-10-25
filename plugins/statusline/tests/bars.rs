@@ -45,7 +45,7 @@ fn at(ctx: &dyn Calls, path: &str) -> Rd {
 fn plugins_own_the_row_and_current_buffer_mark() {
     let (_rig, host, _editor, mut tui) = scene("chrome-bars", b"first\n");
     let first = frame(&mut tui);
-    assert_eq!(first.lines[0], "*one");
+    assert_eq!(first.lines[0].trim_end(), "*one");
     assert_eq!(first.lines[1], "first");
     assert_eq!(first.cursor, (1, 0));
     assert_eq!(first.status, "one  1:1  r1   ");
@@ -57,9 +57,9 @@ fn plugins_own_the_row_and_current_buffer_mark() {
     typed(&mut tui, "qA");
     assert!(frame(&mut tui).status.contains("recording @a"));
     typed(&mut tui, "q:e! two<CR>");
-    assert_eq!(frame(&mut tui).lines[0], "one  *two");
+    assert_eq!(frame(&mut tui).lines[0].trim_end(), "one  *two");
     typed(&mut tui, ":bn<CR>");
-    assert_eq!(frame(&mut tui).lines[0], "*one  two");
+    assert_eq!(frame(&mut tui).lines[0].trim_end(), "*one  two");
     let ctx = host.own();
     let bar = at(&ctx, "/self/dev/regions/statusline/view");
     let view: window::View = decode(&ops::bytes(&ctx, bar).unwrap()).unwrap();
@@ -89,7 +89,10 @@ fn tiny_heights_keep_the_editing_row_before_passive_bars() {
     assert_eq!(two.lines[0], "first");
     assert!(two.status.starts_with("one  1:1"));
     let three = tui.frame(20, 3).unwrap();
-    assert_eq!(three.lines, ["*one", "first"]);
+    let body: Vec<_> =
+        three.lines[..2].iter().map(|line| line.trim_end()).collect();
+    assert_eq!(body, ["*one", "first"]);
+    assert!(three.lines[2].trim_end().starts_with("one  1:1"));
     assert_eq!(three.cursor, (1, 0));
 }
 
@@ -143,20 +146,20 @@ fn ownership_is_write_once_and_owner_unload_closes_the_scratch() {
     host.unload("owner").unwrap();
     assert!(ops::info(&ctx, draft).is_err(), "owned draft retired");
     tui.tick().unwrap();
-    assert_eq!(frame(&mut tui).lines[0], "*one");
+    assert_eq!(frame(&mut tui).lines[0].trim_end(), "*one");
 }
 
 #[test]
 fn cli_and_repl_transcripts_never_join_the_bufferline() {
     let (_rig, _host, _editor, mut tui) = scene("chrome-transcripts", b"abc\n");
     typed(&mut tui, ":cli<CR>");
-    assert_eq!(frame(&mut tui).lines[0], "one");
+    assert_eq!(frame(&mut tui).lines[0].trim_end(), "one");
     typed(&mut tui, "<C-d>");
-    assert_eq!(frame(&mut tui).lines[0], "*one");
+    assert_eq!(frame(&mut tui).lines[0].trim_end(), "*one");
     typed(&mut tui, ":FipeRepl<CR>");
-    assert_eq!(frame(&mut tui).lines[0], "one");
+    assert_eq!(frame(&mut tui).lines[0].trim_end(), "one");
     typed(&mut tui, "<Esc>:e one<CR>");
-    assert_eq!(frame(&mut tui).lines[0], "*one");
+    assert_eq!(frame(&mut tui).lines[0].trim_end(), "*one");
 }
 
 #[test]
@@ -175,7 +178,7 @@ fn an_unloaded_bar_releases_its_attachment_and_draft() {
     );
     ops::shut(&ctx, &[watching]);
     tui.tick().unwrap();
-    assert_eq!(frame(&mut tui).lines[0], "abc");
+    assert_eq!(frame(&mut tui).lines[0].trim_end(), "abc");
 }
 
 #[test]
@@ -243,7 +246,7 @@ fn fallback_runs_only_after_passive_bars_are_detached() {
     host.unload("statusline").unwrap();
     tui.tick().unwrap();
     let without_status = frame(&mut tui);
-    assert_eq!(without_status.lines[0], "*one");
+    assert_eq!(without_status.lines[0].trim_end(), "*one");
     assert_eq!(without_status.status, "", "remaining chrome owns presentation");
     host.unload("bufferline").unwrap();
     tui.tick().unwrap();

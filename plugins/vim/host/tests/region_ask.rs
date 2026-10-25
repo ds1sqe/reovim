@@ -63,7 +63,7 @@ fn a_region_delivers_every_field_of_the_declared_ask() {
     let ask = region.ask(&ctx).unwrap();
     assert_eq!(ask.target, NONE);
     assert_eq!(ask.name, "sub/new");
-    assert_eq!(lines(&mut tui), [""]);
+    assert_eq!(lines(&mut tui)[..1], [""]);
     assert!(status(&mut tui).contains("new"));
     assert!(!rig.dir().join("sub/new").exists());
 }

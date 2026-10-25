@@ -87,9 +87,11 @@ fn done(name: &str, keys: &str) -> String {
         Step::Quit(_) => String::from("quit"),
         _ => frame.status.clone(),
     };
-    let shown = match step {
-        Step::Quit(_) => resource_lines(&host),
-        _ => frame.lines.clone(),
+    let shown = if matches!(step, Step::Quit(_)) {
+        resource_lines(&host)
+    } else {
+        let rows = resource_lines(&host).len().max(1);
+        frame.lines[..rows].to_vec()
     };
     let marks = frame
         .runs
@@ -337,7 +339,7 @@ fn a_line_of_the_shells_runs_where_the_buffer_is() {
 
     // The text is the Buffer's throughout: a line of the shell's reads
     // the tree, it does not write the file.
-    assert_eq!(tui.frame(80, 24).unwrap().lines, ["one", "two"]);
+    assert_eq!(tui.frame(80, 24).unwrap().lines[..2], ["one", "two"]);
     assert_eq!(rig.disk("d/note"), b"one\ntwo\n");
 }
 
@@ -365,7 +367,7 @@ fn a_missing_file_opens_a_named_draft_without_creating_it() {
     assert_eq!(typed(&host, &mut tui, ":edit nothere<CR>"), Step::Changed);
     let frame = tui.frame(80, 24).unwrap();
     assert!(frame.status.starts_with("nothere  "));
-    assert_eq!(frame.lines, [""]);
+    assert_eq!(frame.lines[..1], [""]);
     assert!(!rig.dir().join("d/nothere").exists());
     typed(&host, &mut tui, "ix<Esc>:w<CR>");
     assert_eq!(rig.disk("d/nothere"), b"x\n");

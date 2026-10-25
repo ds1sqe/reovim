@@ -206,12 +206,12 @@ Eight viewport ranges are retained by the Client cache and invalidated together
 on edits and relevant polled events. View generations are checked by that cache;
 no captures are retained by the TUI between frames.
 
-The SDK theme resolves capture names with dotted parent fallback; unknown names
-and spell/conceal metadata draw nothing. Increasing capture priority paints
-later, with capture order breaking ties. Plugin looks paint above tokens and
-View spans (selection/search) above those. Syntax failures leave editing usable.
-An Invalid/Unsupported parser open is remembered until the draft reloads or
-closes, giving one missing-parser warning per draft rather than per frame.
+The SDK theme resolves capture names through dotted parents; unknown names
+and spell/conceal metadata draw nothing. Plugin looks and tokens compose by
+increasing priority, with Plugin looks first on ties and lexical capture
+order retained. View spans paint above both; conceal attributes accumulate.
+Syntax failures leave editing usable. Invalid/Unsupported parser opens are
+remembered until draft reload/close: one missing-parser warning per draft.
 
 ## Live timing cells
 

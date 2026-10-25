@@ -113,13 +113,15 @@ fn first_changed_frame_keeps_fence_presentation() {
 }
 
 fn assert_fence_presentation(frame: &super::Frame) {
-    use reovim_sdk::{look, sgr};
+    use reovim_sdk::look;
     assert_eq!(frame.lines[0], "rust", "opening marker stays concealed");
-    let background = look::over(0, sgr::look(sgr::FENCE));
-    // Retained syntax may vary while parsing; the fence owns its background.
+    // Both f and fn use explicit Normal ink over the raw-block foreground.
     for row in 0..=1 {
         let paint = super::style(frame, row, 0);
-        assert_eq!(look::over(paint, background), paint, "fence background");
-        assert_ne!(paint, 0);
+        assert_eq!(
+            paint & look::fg(u32::MAX),
+            look::fg(look::DEFAULT),
+            "caption and retained syntax clear the raw-block ink",
+        );
     }
 }

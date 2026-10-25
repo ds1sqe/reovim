@@ -220,7 +220,7 @@ fn clip(text: &str, cells: usize) -> (&str, usize) {
 }
 
 /// `text`'s own `runs` fit into `usable` cells and padded to it with
-/// spaces, and whether they did not fit whole: past `usable` itself,
+/// spaces, and whether nonblank content did not fit: past `usable`,
 /// or a run's own pad past `text` (for a newline it takes) landing
 /// where there was no more room for it. `look::painted` of an empty
 /// run list is `text` alone, so `color` false asks for nothing more
@@ -250,7 +250,8 @@ fn cells(
     let pad = usable
         .saturating_sub(used + usize::from(color && wants_pad && has_room));
     shown.extend(std::iter::repeat_n(' ', pad));
-    (shown, truncated || (color && wants_pad && !has_room))
+    let cut = !text[slice.len()..].trim_end_matches(' ').is_empty();
+    (shown, cut || (color && wants_pad && !has_room))
 }
 
 /// `text` in the look a marker draws in: dim, and only when `color`
@@ -390,6 +391,19 @@ mod tests {
         let src = screen(2, 0, 0, lines, "");
         let (rows, _) = painted(&src, 10, (6, 2), false);
         assert_eq!(rows[0], "ab    ", "no > on a row nothing was cut from");
+    }
+
+    #[test]
+    fn painted_padding_does_not_mark_a_short_row_as_cut() {
+        let background = look::bg(look::rgb(44, 46, 51));
+        let lines = vec![line(
+            "ab        ",
+            vec![display::Run { from: 0, to: 10, style: background }],
+        )];
+        let src = screen(2, 0, 0, lines, "");
+        let (rows, _) = painted(&src, 10, (6, 2), true);
+        let expected = look::painted("ab   ", &[(0, 5, background)]) + " ";
+        assert_eq!(rows[0], expected);
     }
 
     /// A viewer shorter than the source's rows loses the rest of them

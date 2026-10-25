@@ -256,7 +256,7 @@ impl Session {
         selected.then_some(window::Span {
             from: start as u64,
             to: text.len() as u64,
-            style: sgr::SELECTION,
+            style: sgr::PICKER_SELECTION,
         })
     }
 }

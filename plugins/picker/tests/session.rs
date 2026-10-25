@@ -352,19 +352,18 @@ fn drawer_clips_eight_rows_and_keeps_the_selected_row_visible() {
         .unwrap();
     tui.tick().unwrap();
     let shown = tui.frame(80, 24).unwrap();
-    assert_eq!(shown.lines[15], "Find> ");
-    assert_eq!(shown.lines[16], "> item0");
-    assert_eq!(shown.lines[23], "  item7");
+    assert_eq!(shown.lines[15].trim_end(), "Find>");
+    assert_eq!(shown.lines[16].trim_end(), "> item0");
+    assert_eq!(shown.lines[23].trim_end(), "  item7");
     assert_eq!(shown.cursor, (15, 6));
     reovim_rig::typed(
         &mut tui,
         "<C-n><C-n><C-n><C-n><C-n><C-n><C-n><C-n><C-n>",
     );
     let shown = tui.frame(80, 24).unwrap();
-    assert_eq!(shown.lines[23], "> item9");
-    assert!(
-        shown.runs[23].iter().any(|run| run.style == reovim_sdk::look::INVERSE)
-    );
+    assert_eq!(shown.lines[23].trim_end(), "> item9");
+    assert!(shown.runs[23].iter().any(|run| run.style
+        == reovim_sdk::sgr::look(reovim_sdk::sgr::PICKER_SELECTION)));
     assert_eq!(editor.position(), before);
     assert_eq!(editor.text(), "first line\nsecond line\n");
     reovim_rig::typed(&mut tui, "<Esc>");

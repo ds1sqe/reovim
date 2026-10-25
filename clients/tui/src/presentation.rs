@@ -42,7 +42,7 @@ impl Tui {
             text,
             width,
             &self.options.values,
-            &rows::hidden(&decorations),
+            &rows::hidden(decorations.iter().map(|(_, run)| run)),
             cursor,
             range,
         );
@@ -74,12 +74,15 @@ impl Tui {
         if shift > 0 && !self.options.values.wrap {
             decorations = decorated(self, &bytes);
         }
-        let mut served = self.timed(Timed::Tokens, || self.tokens(&bytes));
-        served.extend(decorations);
+        let mut layers = decorations;
+        layers.extend(self.timed(Timed::Tokens, || self.tokens(&bytes)));
+        layers.sort_by_key(|(priority, _)| *priority);
+        let mut served: Vec<_> =
+            layers.into_iter().map(|(_, run)| run).collect();
         served.extend(view.spans.iter().map(|span| display::Run {
             from: span.from,
             to: span.to,
-            style: sgr::look(span.style),
+            style: self.theme.values.look(span.style),
         }));
         let mut frame = Frame {
             status: self.status_row(cols, cursor, &view.status),
@@ -100,15 +103,21 @@ impl Tui {
 }
 
 fn paint_row(
-    values: &reovim_client_api::chrome::view_options::Values,
+    tui: &Tui,
     frame: &mut Frame,
     row: &rows::Row,
     width: usize,
     served: &[display::Run],
     current: usize,
 ) {
+    let values = &tui.options.values;
+    let theme = &tui.theme.values;
     let cursorline = values.cursorline && row.line == current;
-    let background = if cursorline { sgr::look(sgr::CURSORLINE) } else { 0 };
+    let normal = crate::theme::normal(theme);
+    let background = look::over(
+        normal,
+        if cursorline { theme.look(sgr::CURSORLINE) } else { 0 },
+    );
     let mut text = String::new();
     let mut styles = Vec::new();
     let mut column = 0;
@@ -116,12 +125,13 @@ fn paint_row(
         if column + glyph.width > width {
             break;
         }
-        let style = resolved(glyph.at, glyph.style, served);
+        let style =
+            resolved(glyph.at, theme.look(glyph.meaning) | glyph.attrs, served);
         if row.line != current && style & look::HIDDEN != 0 {
             continue;
         }
         let base = if values.colorcolumn.contains(&as64(glyph.column + 1)) {
-            sgr::look(sgr::COLORCOLUMN)
+            look::over(background, theme.look(sgr::COLORCOLUMN))
         } else {
             background
         };
@@ -132,7 +142,10 @@ fn paint_row(
         ));
         column += glyph.width;
     }
-    if cursorline || !values.colorcolumn.is_empty() {
+    if cursorline
+        || !values.colorcolumn.is_empty()
+        || crate::theme::colored_background(normal)
+    {
         let start = row.glyphs.first().map_or(0, |glyph| glyph.column);
         pad(
             &mut text,
@@ -140,9 +153,15 @@ fn paint_row(
             (width, start),
             background,
             &values.colorcolumn,
+            theme,
         );
     }
-    styles.push(resolved(row.end, background, served));
+    let ending = if styles.len() < width {
+        resolved(row.end, background, served)
+    } else {
+        0
+    };
+    styles.push(ending);
     frame.runs.push(crate::coalesced(&text, &styles));
     frame.lines.push(text);
 }
@@ -161,10 +180,11 @@ fn pad(
     (width, start): (usize, usize),
     background: u64,
     columns: &[u64],
+    theme: &sgr::Theme,
 ) {
     while styles.len() < width {
         let style = if columns.contains(&as64(start + styles.len() + 1)) {
-            sgr::look(sgr::COLORCOLUMN)
+            look::over(background, theme.look(sgr::COLORCOLUMN))
         } else {
             background
         };
@@ -190,7 +210,7 @@ fn draw_rows(
             break;
         }
         let on = frame.lines.len();
-        paint_row(&tui.options.values, frame, row, width, served, current);
+        paint_row(tui, frame, row, width, served, current);
         if rows::containing(rows, cursor) == first + index {
             let tab =
                 view.shape != BAR && tui.text()[cursor..].starts_with('\t');
@@ -204,8 +224,9 @@ fn draw_rows(
             crate::anchored(virtuals, row),
             width,
             height,
+            &tui.theme.values,
         );
-        view_options::empty_gutters(frame, before, gutter);
+        view_options::empty_gutters(frame, before, gutter, &tui.theme.values);
     }
 }
 
@@ -223,10 +244,11 @@ fn number(
             on,
             (row.line, current, gutter),
             &tui.options,
+            &tui.theme.values,
         );
         return;
     }
-    view_options::empty_gutters(frame, on, gutter);
+    view_options::empty_gutters(frame, on, gutter, &tui.theme.values);
     if usize::from(frame.cursor.0) == on {
         frame.cursor.1 += cell(gutter);
     }
@@ -248,13 +270,18 @@ fn source_range(
     rows::surrounding(text, cursor, height + margin - 1, height + margin - 1)
 }
 
-fn decorated(tui: &Tui, bytes: &[(usize, usize)]) -> Vec<display::Run> {
+fn decorated(tui: &Tui, bytes: &[(usize, usize)]) -> Vec<(u64, display::Run)> {
     tui.looks(bytes)
         .into_iter()
-        .map(|span| display::Run {
-            from: span.from,
-            to: span.to,
-            style: sgr::look(span.style),
+        .map(|span| {
+            (
+                span.priority,
+                display::Run {
+                    from: span.from,
+                    to: span.to,
+                    style: tui.theme.values.look(span.style),
+                },
+            )
         })
         .collect()
 }

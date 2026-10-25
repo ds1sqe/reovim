@@ -212,5 +212,5 @@ fn conceal(
             });
         }
     }
-    Ok(super::rows::hidden(&runs))
+    Ok(super::rows::hidden(runs.iter()))
 }

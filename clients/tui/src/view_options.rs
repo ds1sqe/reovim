@@ -98,25 +98,37 @@ pub fn numbered(
     row: usize,
     (line, current, width): (usize, usize, usize),
     options: &Options,
+    theme: &reovim_sdk::sgr::Theme,
 ) {
     if width == 0 {
         return;
     }
     let label = options.label(line, current, width);
-    gutter(frame, row, &label, line == current);
+    gutter(frame, row, &label, line == current, theme);
 }
 
-pub fn empty_gutters(frame: &mut super::Frame, first: usize, width: usize) {
+pub fn empty_gutters(
+    frame: &mut super::Frame,
+    first: usize,
+    width: usize,
+    theme: &reovim_sdk::sgr::Theme,
+) {
     if width == 0 {
         return;
     }
     let label = " ".repeat(width);
     for row in first..frame.lines.len() {
-        gutter(frame, row, &label, false);
+        gutter(frame, row, &label, false, theme);
     }
 }
 
-fn gutter(frame: &mut super::Frame, row: usize, label: &str, held: bool) {
+fn gutter(
+    frame: &mut super::Frame,
+    row: usize,
+    label: &str,
+    held: bool,
+    theme: &reovim_sdk::sgr::Theme,
+) {
     let width = super::as64(label.len());
     frame.lines[row].insert_str(0, label);
     for run in &mut frame.runs[row] {
@@ -133,7 +145,10 @@ fn gutter(frame: &mut super::Frame, row: usize, label: &str, held: bool) {
         reovim_client_api::display::Run {
             from: 0,
             to: width,
-            style: reovim_sdk::sgr::look(meaning),
+            style: reovim_sdk::look::over(
+                crate::theme::normal(theme),
+                theme.look(meaning),
+            ),
         },
     );
     if held && usize::from(frame.cursor.0) == row {

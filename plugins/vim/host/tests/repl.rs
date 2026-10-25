@@ -55,9 +55,9 @@ fn shared_names_failures_history_and_restart_use_the_notebook_session() {
         scene("repl-shared", "note.fipe", b"x = 2\n# %%\nx * 3\n");
     typed(&mut tui, ":FipeRun<CR>:FipeRepl<CR>");
     assert!(status(&mut tui).starts_with("[Fipe REPL 1]"));
-    assert_eq!(lines(&mut tui), ["fipe> "]);
+    assert_eq!(lines(&mut tui)[..1], ["fipe> "]);
     enter(&mut tui, "x * 3");
-    assert_eq!(lines(&mut tui), ["fipe> x * 3", "6", "fipe> "]);
+    assert_eq!(lines(&mut tui)[..3], ["fipe> x * 3", "6", "fipe> "]);
     enter(&mut tui, "missing");
     assert!(lines(&mut tui).iter().any(|line| line.contains("unknown name")));
     let shown = frame(&mut tui);
@@ -103,7 +103,7 @@ fn standalone_repl_keeps_names_refuses_writes_and_disposes_on_leave() {
     }
     assert!(!rig.dir().join("copy").exists());
     typed(&mut tui, ":e plain<CR>");
-    assert_eq!(lines(&mut tui), ["source"]);
+    assert_eq!(lines(&mut tui)[..1], ["source"]);
     assert!(ops::info(&ctx, draft).is_err());
     assert_eq!(rig.disk("plain"), b"source\n");
 }
@@ -279,9 +279,9 @@ fn refusing_the_repl_view_leaves_the_old_buffer_usable() {
         opened(&host, table, Clip::none(), "", Some("plain"), None).unwrap();
     typed(&mut tui, ":FipeRepl<CR>");
     assert!(said(&mut tui).contains("region switch was refused"));
-    assert_eq!(lines(&mut tui), ["abc"]);
+    assert_eq!(lines(&mut tui)[..1], ["abc"]);
     typed(&mut tui, "x");
-    assert_eq!(lines(&mut tui), ["bc"]);
+    assert_eq!(lines(&mut tui)[..1], ["bc"]);
     assert!(cell::resolve(&host.own(), ROOT, "/self/dev/buffers/1").is_err());
 }
 

@@ -161,7 +161,7 @@ fn rust_and_live_insert() {
     let server: Rd = decode(&ops::bytes(&ctx, over).unwrap()).unwrap();
     assert!(ops::bytes(&ctx, server).unwrap().ends_with(b"\nf\n"));
     typed(&mut tui, "<Esc>u");
-    assert_eq!(frame(&mut tui).lines, original.lines);
+    assert_eq!(frame(&mut tui).lines[..2], original.lines[..2]);
     typed(&mut tui, "<C-r>");
     assert_eq!(frame(&mut tui).lines[1], "fn named() {}");
     typed(&mut tui, "gg0vl");
@@ -195,10 +195,16 @@ fn native_markdown_fence_preserves_syntax_looks() {
         [("fn", "keyword"), ("words", "string"), ("comment", "comment")]
     {
         let at = screen.lines[1].find(word).unwrap();
-        assert_eq!(style(&screen, 1, at), sgr::capture(capture) | fence);
+        assert_eq!(
+            style(&screen, 1, at),
+            reovim_sdk::look::over(fence, sgr::capture(capture))
+        );
     }
     let at = screen.lines[1].find("let").unwrap();
-    assert_eq!(style(&screen, 1, at), sgr::capture("keyword") | fence);
+    assert_eq!(
+        style(&screen, 1, at),
+        reovim_sdk::look::over(fence, sgr::capture("keyword"))
+    );
 }
 
 fn fipe_screen() {

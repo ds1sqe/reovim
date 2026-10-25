@@ -1,0 +1,613 @@
+{
+  "version": {
+    "minor": 12,
+    "patch": 6,
+    "api_prerelease": false,
+    "api_level": 14,
+    "build": "v0.12.6",
+    "api_compatible": 0,
+    "major": 0
+  },
+  "normal": {
+    "fg": 14738154,
+    "bg": 1316379
+  },
+  "background": "dark",
+  "groups": {
+    "normal": {
+      "name": "Normal",
+      "style": {
+        "fg": 14738154,
+        "bg": 1316379
+      }
+    },
+    "statusline": {
+      "name": "StatusLine",
+      "style": {
+        "bg": 5198424,
+        "fg": 14738154,
+        "cterm": {
+          "reverse": true
+        }
+      }
+    },
+    "bufferline": {
+      "name": "TabLine",
+      "style": {
+        "bg": 2895411,
+        "fg": 12895949,
+        "cterm": {
+          "underline": true,
+          "bold": true
+        }
+      }
+    },
+    "bufferline.current": {
+      "name": "TabLineSel",
+      "style": {
+        "bold": true
+      }
+    },
+    "minibuffer": {
+      "name": "MsgArea",
+      "style": {}
+    },
+    "picker": {
+      "name": "Pmenu",
+      "style": {
+        "bg": 2895411,
+        "cterm": {
+          "reverse": true
+        }
+      }
+    },
+    "notification": {
+      "name": "NormalFloat",
+      "style": {
+        "bg": 460813
+      }
+    },
+    "whichkey": {
+      "name": "NormalFloat",
+      "style": {
+        "bg": 460813
+      }
+    },
+    "emphasis": {
+      "name": "@markup.italic",
+      "style": {
+        "cterm": {
+          "italic": true
+        },
+        "italic": true
+      }
+    },
+    "@markup.italic": {
+      "name": "@markup.italic",
+      "style": {
+        "cterm": {
+          "italic": true
+        },
+        "italic": true
+      }
+    },
+    "strong": {
+      "name": "@markup.strong",
+      "style": {
+        "cterm": {
+          "bold": true
+        },
+        "bold": true
+      }
+    },
+    "@markup.strong": {
+      "name": "@markup.strong",
+      "style": {
+        "cterm": {
+          "bold": true
+        },
+        "bold": true
+      }
+    },
+    "diagnostic.error": {
+      "name": "DiagnosticUnderlineError",
+      "style": {
+        "underline": true,
+        "sp": 16761017,
+        "cterm": {
+          "underline": true
+        }
+      }
+    },
+    "diagnostic.warning": {
+      "name": "DiagnosticUnderlineWarn",
+      "style": {
+        "underline": true,
+        "sp": 16572564,
+        "cterm": {
+          "underline": true
+        }
+      }
+    },
+    "diagnostic.information": {
+      "name": "DiagnosticUnderlineInfo",
+      "style": {
+        "underline": true,
+        "sp": 9238775,
+        "cterm": {
+          "underline": true
+        }
+      }
+    },
+    "diagnostic.hint": {
+      "name": "DiagnosticUnderlineHint",
+      "style": {
+        "underline": true,
+        "sp": 10935295,
+        "cterm": {
+          "underline": true
+        }
+      }
+    },
+    "link": {
+      "name": "@markup.link",
+      "style": {
+        "underline": true,
+        "cterm": {
+          "underline": true
+        }
+      }
+    },
+    "@attribute": {
+      "name": "@attribute",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@attribute.builtin": {
+      "name": "@attribute.builtin",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@boolean": {
+      "name": "@boolean",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@character": {
+      "name": "@character",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@character.special": {
+      "name": "@character.special",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@comment": {
+      "name": "@comment",
+      "style": {
+        "fg": 10198692
+      }
+    },
+    "@comment.error": {
+      "name": "@comment.error",
+      "style": {
+        "fg": 16761017,
+        "ctermfg": 9
+      }
+    },
+    "@comment.note": {
+      "name": "@comment.note",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@comment.todo": {
+      "name": "@comment.todo",
+      "style": {
+        "cterm": {
+          "bold": true
+        },
+        "fg": 14738154,
+        "bold": true
+      }
+    },
+    "@comment.warning": {
+      "name": "@comment.warning",
+      "style": {
+        "fg": 16572564,
+        "ctermfg": 11
+      }
+    },
+    "@conceal": {
+      "name": "@conceal",
+      "style": {}
+    },
+    "@constant": {
+      "name": "@constant",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "match": {
+      "name": "Search",
+      "style": {
+        "bg": 7033600,
+        "ctermfg": 0,
+        "fg": 15659512,
+        "ctermbg": 11
+      }
+    },
+    "@constructor": {
+      "name": "@constructor",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@function": {
+      "name": "@function",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@function.builtin": {
+      "name": "@function.builtin",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@keyword": {
+      "name": "@keyword",
+      "style": {
+        "cterm": {
+          "bold": true
+        },
+        "fg": 14738154,
+        "bold": true
+      }
+    },
+    "@label": {
+      "name": "@label",
+      "style": {
+        "cterm": {
+          "bold": true
+        },
+        "fg": 14738154,
+        "bold": true
+      }
+    },
+    "@markup.heading": {
+      "name": "@markup.heading",
+      "style": {
+        "cterm": {
+          "bold": true
+        },
+        "fg": 14738154,
+        "bold": true
+      }
+    },
+    "@markup.link": {
+      "name": "@markup.link",
+      "style": {
+        "underline": true,
+        "cterm": {
+          "underline": true
+        }
+      }
+    },
+    "@markup.list": {
+      "name": "@markup.list",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@markup.quote": {
+      "name": "@markup.quote",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@markup.raw": {
+      "name": "@markup.raw",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@markup.raw.block": {
+      "name": "@markup.raw.block",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@markup.strikethrough": {
+      "name": "@markup.strikethrough",
+      "style": {
+        "strikethrough": true,
+        "cterm": {
+          "strikethrough": true
+        }
+      }
+    },
+    "@module": {
+      "name": "@module",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@module.builtin": {
+      "name": "@module.builtin",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@none": {
+      "name": "@none",
+      "style": {}
+    },
+    "@nospell": {
+      "name": "@nospell",
+      "style": {}
+    },
+    "@number": {
+      "name": "@number",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@operator": {
+      "name": "@operator",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@property": {
+      "name": "@property",
+      "style": {
+        "fg": 10935295,
+        "ctermfg": 12
+      }
+    },
+    "@punctuation": {
+      "name": "@punctuation",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@punctuation.bracket": {
+      "name": "@punctuation.bracket",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@punctuation.delimiter": {
+      "name": "@punctuation.delimiter",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@punctuation.special": {
+      "name": "@punctuation.special",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@spell": {
+      "name": "@spell",
+      "style": {}
+    },
+    "@string": {
+      "name": "@string",
+      "style": {
+        "fg": 11794112,
+        "ctermfg": 10
+      }
+    },
+    "@string.escape": {
+      "name": "@string.escape",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@string.regexp": {
+      "name": "@string.regexp",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@string.special": {
+      "name": "@string.special",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@string.special.url": {
+      "name": "@string.special.url",
+      "style": {
+        "underline": true,
+        "cterm": {
+          "underline": true
+        }
+      }
+    },
+    "@tag": {
+      "name": "@tag",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@tag.builtin": {
+      "name": "@tag.builtin",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@type": {
+      "name": "@type",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@type.builtin": {
+      "name": "@type.builtin",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@variable": {
+      "name": "@variable",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@variable.builtin": {
+      "name": "@variable.builtin",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@variable.member": {
+      "name": "@variable.member",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@variable.parameter": {
+      "name": "@variable.parameter",
+      "style": {
+        "fg": 14738154
+      }
+    },
+    "@variable.parameter.builtin": {
+      "name": "@variable.parameter.builtin",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "selection": {
+      "name": "Visual",
+      "style": {
+        "bg": 5198424,
+        "ctermfg": 0,
+        "ctermbg": 15
+      }
+    },
+    "heading": {
+      "name": "Title",
+      "style": {
+        "cterm": {
+          "bold": true
+        },
+        "fg": 14738154,
+        "bold": true
+      }
+    },
+    "quote": {
+      "name": "@markup.quote",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "rule": {
+      "name": "@markup.environment",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "fence": {
+      "name": "@markup.raw.block",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "whitespace": {
+      "name": "Whitespace",
+      "style": {
+        "fg": 5198424
+      }
+    },
+    "number.current": {
+      "name": "CursorLineNr",
+      "style": {
+        "cterm": {
+          "bold": true
+        },
+        "bold": true
+      }
+    },
+    "cursorline": {
+      "name": "CursorLine",
+      "style": {
+        "bg": 2895411
+      }
+    },
+    "colorcolumn": {
+      "name": "ColorColumn",
+      "style": {
+        "bg": 5198424,
+        "cterm": {
+          "reverse": true
+        }
+      }
+    },
+    "picker.selection": {
+      "name": "PmenuSel",
+      "style": {
+        "blend": 0,
+        "reverse": true,
+        "cterm": {
+          "reverse": true,
+          "underline": true
+        }
+      }
+    },
+    "code": {
+      "name": "@markup.raw",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "@constant.builtin": {
+      "name": "@constant.builtin",
+      "style": {
+        "fg": 9238775,
+        "ctermfg": 14
+      }
+    },
+    "number": {
+      "name": "LineNr",
+      "style": {
+        "fg": 5198424
+      }
+    }
+  },
+  "termguicolors": true
+}

@@ -118,7 +118,8 @@ fn idle_runs_notify_and_content_restoration_clears_stale_style() {
     );
     notebook::Call(&mut ctx, h).restart().unwrap();
     assert_eq!(tui.tick(), Ok(Step::Changed));
-    assert_eq!(frame(&mut tui).lines, SOURCE.lines().collect::<Vec<_>>());
+    let expected: Vec<_> = SOURCE.lines().collect();
+    assert_eq!(frame(&mut tui).lines[..expected.len()], expected);
     ops::shut(ctx, &[h, lh]);
 }
 

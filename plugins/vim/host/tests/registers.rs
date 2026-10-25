@@ -63,7 +63,7 @@ fn a_delete_by_search_or_star_writes_both() {
         typed(&mut tui, keys);
         assert_eq!(cat(&host, "registers/1"), "one two ", "{keys}");
         assert_eq!(cat(&host, "registers/-"), "one two ", "{keys}");
-        assert_eq!(lines(&mut tui), ["one three", "last"], "{keys}");
+        assert_eq!(lines(&mut tui)[..2], ["one three", "last"], "{keys}");
     }
 }
 

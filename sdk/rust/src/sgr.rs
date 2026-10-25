@@ -1,19 +1,19 @@
-//! The meanings a run may carry, and the one theme that resolves each
-//! to a [`crate::look`].
+//! Semantic meanings and their default or per-Client [`Theme`] resolution.
 //!
-//! `SELECTION` and `MATCH` are a Plugin's own, and no Driver ever
-//! writes them; the next seven are the colors a Driver under `/bin`
-//! may print in, one table pairing each with the look it always drew
-//! in, so a color cannot mean one thing at the Driver and another at
-//! the terminal. The nine after those are what a decoration means, the
-//! `style` of a look a Plugin serves over a Buffer.
+//! `SELECTION` and `MATCH` belong to Plugins. The next seven meanings
+//! preserve the ANSI colours a Driver under `/bin` may print. Later
+//! meanings describe Buffer decorations and Client regions.
 //!
-//! [`paint`] wraps text in a meaning's escape and [`style`] takes one
-//! back apart; [`look()`] is the theme itself, one meaning to one look,
-//! for whoever resolves meanings to looks in the first place.
+//! [`paint`] wraps text in a meaning's escape and [`style`] decodes it.
+//! [`look()`] resolves the default theme; [`Theme`] resolves validated
+//! overrides without changing Driver ANSI meanings.
 //!
-//! [`csi`] and [`plain`] know no meaning at all: they are what a
-//! reader with no colour takes an escape sequence back out with.
+//! [`csi`] and [`plain`] remove escapes without interpreting meanings.
+
+mod default;
+mod theme;
+
+pub use theme::Theme;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -83,6 +83,63 @@ pub const DIAGNOSTIC_INFORMATION: u64 = 27;
 /// A hint diagnostic, underlined in the default theme.
 pub const DIAGNOSTIC_HINT: u64 = 28;
 
+/// The editing surface's default foreground and background.
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// let _style = sgr::look(sgr::NORMAL);
+/// ```
+pub const NORMAL: u64 = 29;
+/// The active status row (nvim `StatusLine`).
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// let _style = sgr::look(sgr::STATUSLINE);
+/// ```
+pub const STATUSLINE: u64 = 30;
+/// The buffer tab row (nvim `TabLine`).
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// let _style = sgr::look(sgr::BUFFERLINE);
+/// ```
+pub const BUFFERLINE: u64 = 31;
+/// The current buffer tab (nvim `TabLineSel`).
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// let _style = sgr::look(sgr::BUFFERLINE_CURRENT);
+/// ```
+pub const BUFFERLINE_CURRENT: u64 = 32;
+/// The command row (nvim `MsgArea`).
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// let _style = sgr::look(sgr::MINIBUFFER);
+/// ```
+pub const MINIBUFFER: u64 = 33;
+/// A notification surface (nvim `NormalFloat`).
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// let _style = sgr::look(sgr::NOTIFICATION);
+/// ```
+pub const NOTIFICATION: u64 = 34;
+/// The picker surface (nvim `Pmenu`).
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// let _style = sgr::look(sgr::PICKER);
+/// ```
+pub const PICKER: u64 = 35;
+/// The key-hint surface (nvim `NormalFloat`).
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// let _style = sgr::look(sgr::WHICHKEY);
+/// ```
+pub const WHICHKEY: u64 = 36;
+
 /// The seven a Driver may write, in [`style`]'s search order.
 const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];
 
@@ -90,10 +147,8 @@ const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];
 /// each of the seven a Driver writes is the string this crate always
 /// drew it in, so the bytes of `ls`, `dmesg` and `watch` do not move
 /// with it.
-fn theme() -> [(u64, u64); 27] {
+fn driven() -> [(u64, u64); 7] {
     [
-        (SELECTION, look::INVERSE),
-        (MATCH, look::UNDERLINE),
         (BLUE, look::BOLD | look::fg(palette(4))),
         (GREEN, look::fg(palette(2))),
         (RED, look::fg(palette(1))),
@@ -101,24 +156,6 @@ fn theme() -> [(u64, u64); 27] {
         (BOLD, look::BOLD),
         (YELLOW, look::fg(palette(3))),
         (DIM, look::DIM),
-        (HEADING, look::BOLD | look::fg(palette(4))),
-        (EMPHASIS, look::ITALIC),
-        (STRONG, look::BOLD),
-        (CODE, look::fg(palette(6))),
-        (QUOTE, look::ITALIC | look::fg(palette(8))),
-        (RULE, look::DIM),
-        (LINK, look::UNDERLINE | look::fg(palette(4))),
-        (FENCE, look::bg(palette(236))),
-        (MARKER, look::HIDDEN),
-        (WHITESPACE, look::DIM | look::fg(palette(8))),
-        (NUMBER, look::fg(palette(8))),
-        (NUMBER_CURRENT, look::BOLD | look::fg(palette(3))),
-        (CURSORLINE, look::bg(palette(236))),
-        (COLORCOLUMN, look::bg(palette(238))),
-        (DIAGNOSTIC_ERROR, look::UNDERLINE | look::fg(palette(1))),
-        (DIAGNOSTIC_WARNING, look::UNDERLINE | look::fg(palette(3))),
-        (DIAGNOSTIC_INFORMATION, look::UNDERLINE | look::fg(palette(4))),
-        (DIAGNOSTIC_HINT, look::UNDERLINE | look::fg(palette(8))),
     ]
 }
 
@@ -126,7 +163,9 @@ fn theme() -> [(u64, u64); 27] {
 /// which is no look and no run holds it.
 #[must_use]
 pub fn look(meaning: u64) -> u64 {
-    theme().iter().find(|&&(m, _)| m == meaning).map_or(0, |&(_, l)| l)
+    default::meaning(meaning).unwrap_or_else(|| {
+        driven().iter().find(|&&(m, _)| m == meaning).map_or(0, |&(_, l)| l)
+    })
 }
 
 /// Resolve a tree-sitter capture name (without `@`) in the default theme.
@@ -150,46 +189,8 @@ pub fn capture(mut name: &str) -> u64 {
     }
 }
 
-// Neovim's standard capture links, grouped by their default highlight family.
 fn capture_group(name: &str) -> Option<u64> {
-    let resolved = match name {
-        "variable" | "variable.parameter" | "punctuation" | "none"
-        | "spell" | "nospell" | "conceal" => 0,
-        "comment" => look::ITALIC | look::fg(palette(8)),
-        "keyword" | "operator" => look::fg(palette(5)),
-        "string" | "character" => look::fg(palette(2)),
-        "constant" | "number" | "boolean" => look::fg(palette(3)),
-        "function" => look::fg(palette(4)),
-        "type" | "attribute" | "module" | "label" | "property"
-        | "markup.list" => look::fg(palette(6)),
-        "variable.builtin"
-        | "variable.parameter.builtin"
-        | "constant.builtin"
-        | "constructor"
-        | "type.builtin"
-        | "module.builtin"
-        | "attribute.builtin"
-        | "tag.builtin"
-        | "string.special"
-        | "function.builtin"
-        | "string.escape"
-        | "string.regexp"
-        | "character.special"
-        | "punctuation.special"
-        | "tag" => look::fg(palette(1)),
-        "string.special.url" | "markup.link" => look(LINK),
-        "markup.heading" => look(HEADING),
-        "markup.strong" => look(STRONG),
-        "markup.italic" => look(EMPHASIS),
-        "markup.strikethrough" => look::STRIKE,
-        "markup.raw" => look(CODE),
-        "markup.quote" => look(QUOTE),
-        "comment.error" => look(RED_BOLD),
-        "comment.warning" | "comment.todo" => look(YELLOW),
-        "comment.note" => look(BLUE),
-        _ => return None,
-    };
-    Some(resolved)
+    default::capture(name)
 }
 
 /// The meaning an SGR parameter stands for, `None` for one none of
@@ -282,20 +283,14 @@ pub fn plain(bytes: &[u8]) -> Vec<u8> {
 mod tests {
     use super::{
         BLUE, BOLD, CODE, DIM, EMPHASIS, FENCE, GREEN, HEADING, LINK, MARKER,
-        MATCH, QUOTE, RED, RED_BOLD, RULE, SELECTION, STRONG, YELLOW, look,
-        paint, plain, style,
+        QUOTE, RED, RED_BOLD, RULE, STRONG, YELLOW, look, paint, plain, style,
     };
     use crate::look::{HIDDEN, params};
 
-    /// The nine rows a run of a terminal's own colors rests on, and
-    /// the string this crate always drew each of them in: the seven a
-    /// Driver writes, and the Plugin's own two, which the app
-    /// hardcoded as `"7"` and `"4"`.
+    /// Driver ANSI identities remain independent of mutable UI palettes.
     #[test]
-    fn every_row_of_the_theme_prints_the_string_it_always_drew() {
+    fn driver_meanings_keep_their_original_ansi_encoding() {
         let rows = [
-            (SELECTION, "7"),
-            (MATCH, "4"),
             (BLUE, "1;34"),
             (GREEN, "32"),
             (RED, "31"),

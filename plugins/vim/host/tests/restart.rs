@@ -226,5 +226,5 @@ fn a_stay_ended_by_another_door_leaves_nothing_pending() {
 
     assert_eq!(cat(&host, "pending"), "", "the half-typed d is gone");
     assert_eq!(typed(&mut tui, "w"), Step::Changed, "a motion, not d's");
-    assert_eq!(lines(&mut tui), ["three"], "w moved; nothing was deleted");
+    assert_eq!(lines(&mut tui)[0], "three", "w moved; nothing was deleted");
 }

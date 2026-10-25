@@ -12,6 +12,8 @@ pub cquit: Result<(), String>
 pub substitute: (spec: String = "") -> Result<String, String>
 ## Read or change Vim options.
 pub set: (options: String = "") -> Result<String, String>
+## Select a named Client theme, or report the current name.
+pub colorscheme: (name: String = "") -> Result<String, String>
 ## Stop highlighting the last search.
 pub nohlsearch: Result<(), String>
 ## Open a file in the current editor.

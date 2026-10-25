@@ -212,7 +212,8 @@ fn notification_uses_no_idle_row_and_tiny_heights_preserve_editing() {
     s.emit(6, "notice");
     s.tui.tick().unwrap();
     let visible = s.tui.frame(20, 3).unwrap();
-    assert_eq!(visible.lines, original.lines);
+    assert_eq!(visible.lines[..2], original.lines[..2]);
+    assert_eq!(visible.lines[2].trim_end(), "notice");
     assert_eq!(visible.cursor, original.cursor);
     assert_eq!(visible.status, "notice");
     let one = s.tui.frame(20, 1).unwrap();

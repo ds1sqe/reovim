@@ -10,7 +10,7 @@
 use reovim_client::dev::{Clip, Table, Want};
 use reovim_client_api::{BLUE, GREEN, Key, display};
 use reovim_client_region::Region;
-use reovim_client_tui::{Step, Tui};
+use reovim_client_tui::{Frame, Step, Tui};
 use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_rig::{Rig, Seen, Stub, frame, opened, pressed};
 use reovim_sdk::{ops, sgr};
@@ -74,6 +74,19 @@ fn line(tui: &mut Tui, text: &str) -> Step {
     pressed(tui, &typed)
 }
 
+/// The transcript region within the complete grid, excluding its footer
+/// and unused rows. The status and cursor remain available to assertions.
+fn transcript(tui: &mut Tui) -> Frame {
+    let mut shown = frame(tui);
+    shown.lines.pop();
+    shown.runs.pop();
+    while shown.lines.last().is_some_and(String::is_empty) {
+        shown.lines.pop();
+        shown.runs.pop();
+    }
+    shown
+}
+
 /// The prompt the line stands after, which is where the Shell stands:
 /// the mirror of the directory `under` names, as the shell writes it.
 fn prompt(under: &str) -> String {
@@ -85,7 +98,7 @@ fn the_first_frame_is_the_prompt_where_the_region_was_opened() {
     let rig = work("prompt");
     let seen = Seen::default();
     let mut tui = buffer(&rig, &seen);
-    let frame = frame(&mut tui);
+    let frame = transcript(&mut tui);
     // The Shell stands where the region was opened, and the path is
     // the one the shell itself finds from the rd.
     assert_eq!(frame.lines, [prompt("work")]);
@@ -104,7 +117,11 @@ fn a_line_is_run_and_answered_above_the_next_prompt() {
     assert_eq!(line(&mut tui, "ls"), Step::Changed);
     let at = prompt("work");
     let shown = [format!("{at}ls"), "a  b  sub".into(), at.clone()];
-    assert_eq!(frame(&mut tui).lines, shown, "the names above a new prompt");
+    assert_eq!(
+        transcript(&mut tui).lines,
+        shown,
+        "the names above a new prompt"
+    );
 
     // `pwd` is where the line stands, which is the mirror of the
     // directory the region was opened on.
@@ -117,11 +134,11 @@ fn a_line_is_run_and_answered_above_the_next_prompt() {
         said,
         at.clone(),
     ];
-    assert_eq!(frame(&mut tui).lines, shown);
+    assert_eq!(transcript(&mut tui).lines, shown);
 
     // An empty line is a new prompt and nothing else.
     line(&mut tui, "");
-    let lines = frame(&mut tui).lines;
+    let lines = transcript(&mut tui).lines;
     assert_eq!(&lines[4..], [at.clone(), at], "the empty line, then one more");
 }
 
@@ -133,10 +150,10 @@ fn cd_moves_the_prompt_and_what_a_name_is_read_from() {
     line(&mut tui, "cd sub");
     let (was, now) = (prompt("work"), prompt("work/sub"));
     let shown = [format!("{was}cd sub"), now.clone()];
-    assert_eq!(frame(&mut tui).lines, shown, "the line stands there now");
+    assert_eq!(transcript(&mut tui).lines, shown, "the line stands there now");
     line(&mut tui, "ls");
     let shown = [format!("{was}cd sub"), format!("{now}ls"), now];
-    assert_eq!(frame(&mut tui).lines, shown, "an empty directory");
+    assert_eq!(transcript(&mut tui).lines, shown, "an empty directory");
 }
 
 #[test]
@@ -146,7 +163,7 @@ fn a_line_that_does_not_run_prints_the_miss_the_shell_prints() {
     let mut tui = buffer(&rig, &seen);
     line(&mut tui, "ls /x");
     let at = prompt("work");
-    let shown = frame(&mut tui).lines;
+    let shown = transcript(&mut tui).lines;
     assert_eq!(shown.first(), Some(&format!("{at}ls /x")));
     assert!(shown[1].starts_with("/self/cli ["), "{shown:?}");
     assert!(shown[1].contains("coreutils.ls: Invalid"));
@@ -163,14 +180,14 @@ fn a_following_line_goes_on_printing_with_no_key_pressed() {
     assert_eq!(line(&mut tui, "follow a"), Step::Changed);
     let at = prompt("work");
     let shown = [format!("{at}follow a"), "first".into(), at.clone()];
-    assert_eq!(frame(&mut tui).lines, shown, "what the cell held");
+    assert_eq!(transcript(&mut tui).lines, shown, "what the cell held");
     let mut other = rig.client();
 
     let a = other.resolve("/module/fs/root/work/a").unwrap();
     other.write_all(a, b"first\nsecond\n".to_vec()).unwrap();
     assert_eq!(tui.tick(), Ok(Step::Changed), "no key was pressed");
     let shown = [format!("{at}follow a"), "first".into(), "second".into(), at];
-    assert_eq!(frame(&mut tui).lines, shown, "what the target holds now");
+    assert_eq!(transcript(&mut tui).lines, shown, "what the target holds now");
 }
 
 #[test]
@@ -184,7 +201,11 @@ fn an_escape_a_batch_ends_inside_waits_for_the_batch_after_it() {
     assert_eq!(line(&mut tui, "follow esc"), Step::Changed);
     let at = prompt("work");
     let shown = [format!("{at}follow esc"), "one".into(), at];
-    assert_eq!(frame(&mut tui).lines, shown, "no half of an escape is text");
+    assert_eq!(
+        transcript(&mut tui).lines,
+        shown,
+        "no half of an escape is text"
+    );
 
     // The batch after it begins with what was held back, so the escape
     // is read whole and what it paints is a span.
@@ -192,7 +213,7 @@ fn an_escape_a_batch_ends_inside_waits_for_the_batch_after_it() {
     let esc = other.resolve("/module/fs/root/work/esc").unwrap();
     other.write_all(esc, b"one\x1b[32mtwo\x1b[0m\n".to_vec()).unwrap();
     assert_eq!(tui.tick(), Ok(Step::Changed), "no key was pressed");
-    let frame = frame(&mut tui);
+    let frame = transcript(&mut tui);
     assert_eq!(frame.lines[2], "two", "the escapes are out of the text");
     let run = display::Run { from: 0, to: 3, style: sgr::look(GREEN) };
     assert_eq!(frame.runs[2], [run], "where the run stood");
@@ -204,7 +225,7 @@ fn a_listing_leaves_no_escape_in_the_text_and_a_span_per_name() {
     let seen = Seen::default();
     let mut tui = buffer(&rig, &seen);
     line(&mut tui, "ls");
-    let listed = frame(&mut tui);
+    let listed = transcript(&mut tui);
     assert_eq!(listed.lines[1], "a  b  sub", "the text the Buffer holds");
     // `sub` is a Container; files offer durable store and are green.
     let at = u64::try_from("a  b  ".len()).unwrap();
@@ -219,7 +240,7 @@ fn a_listing_leaves_no_escape_in_the_text_and_a_span_per_name() {
     // Every name of the tree's own root is a Container: each is a run
     // of its own on the one row.
     line(&mut tui, "ls /");
-    let root = frame(&mut tui);
+    let root = transcript(&mut tui);
     assert_eq!(root.lines[3], "bin  module  self  session  sys  var");
     let names = ["bin", "module", "self", "session", "sys", "var"];
     let mut runs = files.to_vec();
@@ -244,9 +265,9 @@ fn tab_completes_a_name_from_where_the_line_stands() {
     let at = prompt("work");
     // A Container keeps the `/` and takes no space, so the next Tab
     // would go on under it.
-    assert_eq!(frame(&mut tui).lines, [format!("{at}cd sub/")]);
+    assert_eq!(transcript(&mut tui).lines, [format!("{at}cd sub/")]);
     pressed(&mut tui, &[Key::Enter]);
-    assert_eq!(frame(&mut tui).lines[1], prompt("work/sub"));
+    assert_eq!(transcript(&mut tui).lines[1], prompt("work/sub"));
 }
 
 #[test]
@@ -294,7 +315,7 @@ fn tab_lists_several_under_the_line() {
     let mut shown = vec![at.clone()];
     shown.extend(all.iter().map(|name| String::from(*name)));
     shown.push(at.clone());
-    let lines = frame(&mut tui).lines;
+    let lines = transcript(&mut tui).lines;
     assert_eq!(lines, shown[shown.len() - lines.len()..]);
 
     // `c` then Tab: the names that begin with it, each its own row in
@@ -306,14 +327,14 @@ fn tab_lists_several_under_the_line() {
     let mut tail = vec![format!("{at}c")];
     tail.extend(cs.iter().map(|name| String::from(*name)));
     tail.push(format!("{at}c"));
-    let lines = frame(&mut tui).lines;
+    let lines = transcript(&mut tui).lines;
     assert_eq!(lines[lines.len() - tail.len()..], tail);
 
     // `d` then Tab: `cd` is the one candidate, which completes outright
     // and lists nothing, the row before it unchanged.
     pressed(&mut tui, &[Key::Char('d'), Key::Tab]);
     *tail.last_mut().unwrap() = format!("{at}cd ");
-    let lines = frame(&mut tui).lines;
+    let lines = transcript(&mut tui).lines;
     assert_eq!(lines[lines.len() - tail.len()..], tail);
 }
 
@@ -326,7 +347,11 @@ fn ctrl_l_empties_what_was_run_and_keeps_the_line() {
     pressed(&mut tui, &[Key::Char('p'), Key::Char('w')]);
     assert_eq!(pressed(&mut tui, &[Key::Ctrl('l')]), Step::Changed);
     let at = prompt("work");
-    assert_eq!(frame(&mut tui).lines, [format!("{at}pw")], "the line stands");
+    assert_eq!(
+        transcript(&mut tui).lines,
+        [format!("{at}pw")],
+        "the line stands"
+    );
 }
 
 #[test]
@@ -340,7 +365,7 @@ fn ctrl_d_gives_the_region_back_to_what_it_came_from() {
     let step = pressed(&mut tui, &[Key::Ctrl('d')]);
     assert_eq!(step, Step::Changed, "the file is shown again");
     assert_eq!(*seen.borrow(), [Some(a), Some(a)], "over the same rd");
-    let frame = frame(&mut tui);
+    let frame = transcript(&mut tui);
     assert_eq!(frame.lines, ["first"], "what that file holds");
     assert_eq!(frame.status, "a  1:1  r1   -- STUB --");
 }
@@ -353,7 +378,7 @@ fn a_cli_buffer_that_was_the_first_thing_shown_leaves_with_nothing() {
     let table: Table =
         Box::new(|_| Some((String::from("cli"), reovim_plugin_cli::boot())));
     let mut tui = editor(&rig, table, Some("work"));
-    assert_eq!(frame(&mut tui).lines, [prompt("work")]);
+    assert_eq!(transcript(&mut tui).lines, [prompt("work")]);
     assert_eq!(pressed(&mut tui, &[Key::Ctrl('d')]), Step::Quit(0));
 }
 
@@ -365,10 +390,10 @@ fn a_region_over_a_cell_leaves_the_line_at_the_root() {
     let table: Table =
         Box::new(|_| Some((String::from("cli"), reovim_plugin_cli::boot())));
     let mut tui = editor(&rig, table, Some("work/a"));
-    assert_eq!(frame(&mut tui).lines, ["/ > "]);
+    assert_eq!(transcript(&mut tui).lines, ["/ > "]);
     line(&mut tui, "ls");
     let shown = ["/ > ls", "bin  module  self  session  sys  var", "/ > "];
-    assert_eq!(frame(&mut tui).lines, shown, "the tree's own root");
+    assert_eq!(transcript(&mut tui).lines, shown, "the tree's own root");
 }
 
 #[test]
@@ -380,7 +405,7 @@ fn a_transcript_longer_than_the_region_keeps_the_prompt_in_it() {
     for _ in 0..30 {
         line(&mut tui, "pwd");
     }
-    let frame = frame(&mut tui);
+    let frame = transcript(&mut tui);
     assert_eq!(frame.lines.len(), 23, "the rows the region has");
     assert_eq!(frame.lines[22], prompt("work"), "the prompt is the last");
     assert_eq!(frame.cursor.0, 22, "and the cursor is on it");
@@ -400,7 +425,7 @@ fn source_calls_a_declared_api_and_prints_each_value() {
     );
     let mut tui = buffer(&rig, &Seen::default());
     line(&mut tui, "source \"new.fipe\"");
-    let shown = frame(&mut tui).lines.join("\n");
+    let shown = transcript(&mut tui).lines.join("\n");
     assert!(shown.contains("finished"), "{shown}");
     assert!(!shown.contains("invalid"), "{shown}");
 }
@@ -430,7 +455,7 @@ fn a_fipe_type_error_runs_nothing() {
     .unwrap();
     tui.key(Key::Char('x')).unwrap();
     line(&mut tui, "source \"bad.fipe\"");
-    let shown = frame(&mut tui).lines.join("\n");
+    let shown = transcript(&mut tui).lines.join("\n");
     assert!(shown.contains("bad.fipe:3:"), "{shown}");
     let ctx = host.own();
     let value = reovim_sdk::env::get(
@@ -460,7 +485,7 @@ fn a_loaded_public_function_is_a_shell_command() {
     line(&mut tui, "hello.greet -name reovim");
     line(&mut tui, "hello.greet positional");
     line(&mut tui, "hello.pick left right");
-    let shown = frame(&mut tui).lines.join("\n");
+    let shown = transcript(&mut tui).lines.join("\n");
     assert!(shown.contains("hello.greet [name]"), "{shown}");
     assert!(shown.lines().any(|s| s == "reovim"), "{shown}");
     assert!(shown.lines().any(|s| s == "positional"), "{shown}");
@@ -473,7 +498,7 @@ fn load_refuses_a_polymorphic_public_function() {
     rig.file("work/unlabeled.fipe", b"pub greet = name => name\n");
     let mut tui = buffer(&rig, &Seen::default());
     line(&mut tui, "load -l \"unlabeled.fipe\"");
-    let shown = frame(&mut tui).lines.join("\n");
+    let shown = transcript(&mut tui).lines.join("\n");
     assert!(shown.contains("unmappable"), "{shown}");
 }
 
@@ -493,7 +518,7 @@ fn a_fipe_budget_fault_is_logged_and_the_next_line_runs() {
     let mut tui = buffer(&rig, &Seen::default());
     line(&mut tui, "source \"loop.fipe\"");
     line(&mut tui, "pwd");
-    let shown = frame(&mut tui).lines.join("\n");
+    let shown = transcript(&mut tui).lines.join("\n");
     assert!(shown.contains("budget is exhausted"), "{shown}");
     assert!(shown.lines().any(|s| s == "/module/fs/root/work"), "{shown}");
     let mut client = rig.client();
@@ -518,7 +543,7 @@ fn a_defaulted_parameter_is_exposed_by_its_definition_name() {
     let mut tui = buffer(&rig, &Seen::default());
     line(&mut tui, "load -l \"defaults.fipe\"");
     line(&mut tui, "defaults.depth -depth 7");
-    let shown = frame(&mut tui).lines.join("\n");
+    let shown = transcript(&mut tui).lines.join("\n");
     assert!(shown.lines().any(|s| s == "7"), "{shown}");
 }
 
@@ -532,7 +557,7 @@ fn an_exported_fault_is_printed_and_budget_is_read_for_each_run() {
     line(&mut tui, "cat budget | put /self/fipe/budget");
     line(&mut tui, "spin.spin -n 0");
     line(&mut tui, "pwd");
-    let shown = frame(&mut tui).lines.join("\n");
+    let shown = transcript(&mut tui).lines.join("\n");
     assert!(shown.contains("budget is exhausted"), "{shown}");
     assert!(shown.lines().any(|s| s == "/module/fs/root/work"), "{shown}");
 }
@@ -554,7 +579,7 @@ fn streamed_source_is_followed_and_cancellation_releases_its_resource() {
     .unwrap();
     assert_eq!(tui.key(Key::Char('x')), Ok(Step::Changed));
     line(&mut tui, "source \"stream.fipe\"");
-    let shown = frame(&mut tui).lines.join("\n");
+    let shown = transcript(&mut tui).lines.join("\n");
     assert!(shown.lines().any(|line| line == "initial"), "{shown}");
     pressed(&mut tui, &[Key::Ctrl('c')]);
     tui.tick().unwrap();

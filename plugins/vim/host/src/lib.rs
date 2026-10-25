@@ -3288,16 +3288,16 @@ mod macro_queue_tests {
     #[test]
     fn an_edit_the_buffer_refuses_is_a_word_and_the_editor_stands() {
         let (_rig, editor, _host, mut tui) = refusing("refused-edit");
-        assert_eq!(reovim_rig::lines(&mut tui), ["abc"]);
+        assert_eq!(reovim_rig::lines(&mut tui)[0], "abc");
         let step = reovim_rig::typed(&mut tui, "x");
         assert_eq!(step, reovim_client_tui::Step::Changed);
         assert_eq!(reovim_rig::said(&mut tui), "E: edit refused: no space");
-        assert_eq!(reovim_rig::lines(&mut tui), ["abc"], "the text stands");
+        assert_eq!(reovim_rig::lines(&mut tui)[0], "abc", "the text stands");
         assert!(editor.queue.borrow().is_empty(), "the queue stood");
         // The editor is still here: the next key runs, and says its
         // own word over the refusal's.
         reovim_rig::typed(&mut tui, ":nohlsearch<CR>");
-        assert_eq!(reovim_rig::lines(&mut tui), ["abc"]);
+        assert_eq!(reovim_rig::lines(&mut tui)[0], "abc");
         assert_ne!(reovim_rig::said(&mut tui), "E: edit refused: no space");
     }
 
@@ -3350,7 +3350,7 @@ mod macro_queue_tests {
         );
         assert!(!editor.stay().unwrap().leaving.get());
         tui.tick().unwrap();
-        assert_eq!(reovim_rig::lines(&mut tui), ["abc"]);
+        assert_eq!(reovim_rig::lines(&mut tui)[0], "abc");
     }
 
     #[test]
@@ -3414,7 +3414,7 @@ mod macro_queue_tests {
         };
         assert_eq!(editor.edited(&refused, "missing", false), Err(error));
         tui.tick().unwrap();
-        assert_eq!(reovim_rig::lines(&mut tui), ["abc"]);
+        assert_eq!(reovim_rig::lines(&mut tui)[0], "abc");
     }
 
     #[test]

@@ -69,7 +69,7 @@ fn reference_colours(rust: &Frame, markdown: &Frame, row: usize, text: &str) {
     let block = sgr::capture("markup.raw.block");
     for (column, character) in text.char_indices() {
         let ink = style(rust, row, column);
-        let expected = look::over(look::over(block, ink), tint);
+        let expected = look::over(look::over(tint, block), ink);
         if ink != 0 || character.is_whitespace() {
             assert_eq!(
                 style(markdown, row + 1, column),
@@ -81,11 +81,11 @@ fn reference_colours(rust: &Frame, markdown: &Frame, row: usize, text: &str) {
 }
 
 #[test]
-fn native_fence_default_ink_divergence_for_variables_and_punctuation() {
+fn native_fence_default_ink_matches_nvim_for_variables_and_punctuation() {
     if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
         subprocess(
             concat!(
-                "fences::native_fence_default_ink_divergence_",
+                "fences::native_fence_default_ink_matches_nvim_",
                 "for_variables_and_punctuation"
             ),
             &install(),
@@ -95,9 +95,7 @@ fn native_fence_default_ink_divergence_for_variables_and_punctuation() {
     let (rust, captures) = snapshot("default-ink.rs", CODE);
     let source = format!("{OPEN}{CODE}```\n");
     let (markdown, _) = snapshot("default-ink.md", &source);
-    // Known divergence: explicit default foreground is not encoded yet.
-    // Theme owner: clients/core/api/theme.md.
-    let current = sgr::capture("markup.raw.block") | sgr::look(sgr::FENCE);
+    let expected = look::fg(look::DEFAULT);
     for (word, kind) in [("message", "variable"), ("(", "punctuation.bracket")]
     {
         let capture = captures
@@ -110,8 +108,8 @@ fn native_fence_default_ink_divergence_for_variables_and_punctuation() {
         let row = prefix.bytes().filter(|&b| b == b'\n').count();
         let column =
             prefix.rsplit_once('\n').map_or(prefix.len(), |p| p.1.len());
-        assert_eq!(style(&rust, row, column), 0, "{kind}");
-        assert_eq!(style(&markdown, row + 1, column), current, "{kind}");
+        assert_eq!(style(&rust, row, column), expected, "{kind}");
+        assert_eq!(style(&markdown, row + 1, column), expected, "{kind}");
     }
 }
 
@@ -151,7 +149,7 @@ fn native_markdown_tokens_stay_inside_the_visible_viewport() {
     typed(&mut tui, "9j");
     let screen = small_frame(&mut tui);
     let from = source.find(&screen.lines[0]).unwrap();
-    let last = screen.lines.last().unwrap();
+    let last = &screen.lines[4];
     let to = source.find(last).unwrap() + last.len();
     let wanted = view::Range { from: from as u64, to: to as u64 };
     assert!(!queries.borrow().is_empty());
@@ -169,4 +167,93 @@ fn small_frame(tui: &mut Tui) -> Frame {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     panic!("small Markdown frame did not settle");
+}
+
+struct Foreground(std::rc::Rc<dyn reovim_kernel_interface::Driver>);
+
+impl reovim_kernel_interface::Driver for Foreground {
+    fn lookup(
+        &self,
+        ctx: &dyn Calls,
+        rd: reovim_kernel_interface::Rd,
+        name: &str,
+    ) -> reovim_kernel_interface::Reply<reovim_kernel_interface::Rd> {
+        self.0.lookup(ctx, rd, name)
+    }
+
+    fn open(
+        &self,
+        ctx: &dyn Calls,
+        rd: reovim_kernel_interface::Rd,
+        rights: Rights,
+    ) -> reovim_kernel_interface::Reply<u64> {
+        self.0.open(ctx, rd, rights)
+    }
+
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        api: reovim_kernel_interface::Hash,
+        method: u16,
+        input: &[u8],
+    ) -> reovim_kernel_interface::Reply<Vec<u8>> {
+        use reovim_kernel_interface::Reply;
+        match self.0.call(ctx, h, api, method, input) {
+            Reply::Ready(Ok(bytes))
+                if api == reovim_client_api::looks::hash() && method == 0 =>
+            {
+                Reply::ok(promoted(&bytes))
+            }
+            reply => reply,
+        }
+    }
+}
+
+fn promoted(bytes: &[u8]) -> Vec<u8> {
+    let mut spans: reovim_client_api::looks::Runs =
+        reovim_sdk::decode(bytes).unwrap();
+    for span in spans.items.iter_mut().filter(|span| span.style == sgr::FENCE) {
+        span.priority = 200;
+        span.style = sgr::RED;
+    }
+    reovim_sdk::encode(&spans)
+}
+
+#[test]
+fn native_high_priority_plugin_ink_wins_and_markers_stay_concealed() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess(
+            concat!(
+                "fences::native_high_priority_plugin_ink_wins_",
+                "and_markers_stay_concealed",
+            ),
+            &install(),
+        );
+        return;
+    }
+    let rig = Rig::new("fence-layer-priority");
+    let source = b"```rust\nfn main() {}\n```\n";
+    rig.file("layers.md", source);
+    native(&rig);
+    let (host, mut tui, _) = editor(&rig, "layers.md");
+    let mut markdown = reovim_plugin_markdown::boot();
+    markdown.drivers = markdown
+        .drivers
+        .into_iter()
+        .map(|driver| {
+            std::rc::Rc::new(Foreground(driver))
+                as std::rc::Rc<dyn reovim_kernel_interface::Driver>
+        })
+        .collect();
+    host.load("markdown", markdown.module, markdown.drivers).unwrap();
+    tui.tick().unwrap();
+    let first = frame(&mut tui);
+    let screen = settle(&mut tui, first);
+    assert_eq!(
+        style(&screen, 1, 0),
+        look::over(sgr::capture("keyword"), sgr::look(sgr::RED)),
+    );
+    assert_eq!(screen.lines[2], "");
+    assert_eq!(rig.disk("layers.md"), source);
 }

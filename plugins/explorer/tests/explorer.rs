@@ -9,10 +9,22 @@
 use reovim_client::Client;
 use reovim_client::dev::{Clip, Table, Want};
 use reovim_client_api::Key;
-use reovim_client_tui::{Step, Tui};
+use reovim_client_tui::{Frame, Step, Tui};
 use reovim_kernel_interface::{Error, Rd};
 use reovim_rig::{Limits, Rig, Seen, Stub, frame, opened, pressed};
 use reovim_sdk::encode;
+
+/// The listing region without the complete grid's footer and unused rows.
+fn listing_frame(tui: &mut Tui) -> Frame {
+    let mut shown = frame(tui);
+    shown.lines.pop();
+    shown.runs.pop();
+    while shown.lines.last().is_some_and(String::is_empty) {
+        shown.lines.pop();
+        shown.runs.pop();
+    }
+    shown
+}
 
 fn creation_scene(name: &str) -> (Rig, std::rc::Rc<reovim_client::Host>, Tui) {
     let rig = work(name);
@@ -32,12 +44,12 @@ fn creation_scene(name: &str) -> (Rig, std::rc::Rc<reovim_client::Host>, Tui) {
     let plugin = reovim_plugin_notifications::boot();
     host.load("notifications", plugin.module, plugin.drivers).unwrap();
     let mut tui = Tui::open(host.clone(), dev).unwrap();
-    frame(&mut tui);
+    listing_frame(&mut tui);
     (rig, host, tui)
 }
 
 fn selected(tui: &mut Tui) -> String {
-    let frame = frame(tui);
+    let frame = listing_frame(tui);
     frame.lines[usize::from(frame.cursor.0)].clone()
 }
 
@@ -53,7 +65,7 @@ fn create_uses_minibuffer_and_selects_the_file_and_directory() {
     assert!(rig.dir().join("work/empty").is_dir());
     assert_eq!(selected(&mut tui), "empty/");
     press(&mut tui, Key::Enter);
-    assert_eq!(frame(&mut tui).lines, ["../"]);
+    assert_eq!(listing_frame(&mut tui).lines, ["../"]);
 }
 
 #[test]
@@ -187,7 +199,7 @@ fn press(tui: &mut Tui, key: Key) -> Step {
 
 /// The row the cursor is on, which is the entry selected.
 fn row(tui: &mut Tui) -> u16 {
-    frame(tui).cursor.0
+    listing_frame(tui).cursor.0
 }
 
 #[test]
@@ -195,7 +207,7 @@ fn the_listing_is_the_parent_then_the_containers_then_the_cells() {
     let rig = work("listing");
     let seen = Seen::default();
     let mut tui = over(&rig, &seen);
-    let frame = frame(&mut tui);
+    let frame = listing_frame(&mut tui);
     assert_eq!(frame.lines, ["../", "sub/", "a", "b"], "each group sorted");
     assert_eq!(frame.cursor, (0, 0), "the selection starts on `../`");
     // The region is named after the directory it is over, and the
@@ -238,7 +250,7 @@ fn enter_on_a_cell_gives_the_region_to_the_cell_s_plugin() {
     let down = [Key::Char('j'), Key::Char('j'), Key::Enter];
     pressed(&mut tui, &down);
     assert_eq!(*seen.borrow(), [Some(a)], "started over the file");
-    let frame = frame(&mut tui);
+    let frame = listing_frame(&mut tui);
     assert_eq!(frame.lines, ["first"], "what that file holds");
     assert_eq!(frame.status, "a  1:1  r1   -- STUB --", "the region is it");
 }
@@ -249,12 +261,12 @@ fn enter_on_a_container_lists_it_and_minus_lists_the_parent() {
     let seen = Seen::default();
     let mut tui = over(&rig, &seen);
     pressed(&mut tui, &[Key::Char('j'), Key::Enter]);
-    let below = frame(&mut tui);
+    let below = listing_frame(&mut tui);
     assert_eq!(below.lines, ["../"], "an empty directory holds its parent");
     assert_eq!(below.status, "sub  1:1  r2[+]   ");
 
     press(&mut tui, Key::Char('-'));
-    let back = frame(&mut tui);
+    let back = listing_frame(&mut tui);
     assert_eq!(back.lines, ["../", "sub/", "a", "b"], "where it came from");
     assert_eq!(back.status, "work  1:1  r2[+]   ");
     assert!(seen.borrow().is_empty(), "no cell Plugin on the way");
@@ -268,21 +280,21 @@ fn minus_walks_the_tree_up_to_the_root_and_stops_there() {
     // The explorer names no Module: what is above a directory is
     // whatever the tree has above it.
     press(&mut tui, Key::Char('-'));
-    assert_eq!(frame(&mut tui).lines, ["../", "work/"], "the fs root");
+    assert_eq!(listing_frame(&mut tui).lines, ["../", "work/"], "the fs root");
     press(&mut tui, Key::Char('-'));
-    assert_eq!(frame(&mut tui).lines, ["../", "root/"], "/module/fs");
+    assert_eq!(listing_frame(&mut tui).lines, ["../", "root/"], "/module/fs");
     press(&mut tui, Key::Char('-'));
     let modules = ["../", "coreutils/", "fs/", "sysutils/", "text/"];
-    assert_eq!(frame(&mut tui).lines, modules, "/module");
+    assert_eq!(listing_frame(&mut tui).lines, modules, "/module");
     press(&mut tui, Key::Char('-'));
     // The root the Client sees is the server's with one name more,
     // its own tree, which the listing shows like any other child.
     let root = ["bin/", "module/", "self/", "session/", "sys/", "var/"];
-    assert_eq!(frame(&mut tui).lines, root, "the root has no `../`");
+    assert_eq!(listing_frame(&mut tui).lines, root, "the root has no `../`");
     let listing = tui.over();
     press(&mut tui, Key::Char('-'));
     assert_eq!(tui.over(), listing, "nothing above it, so no swap");
-    assert_eq!(frame(&mut tui).lines, root);
+    assert_eq!(listing_frame(&mut tui).lines, root);
 }
 
 #[test]
@@ -295,7 +307,7 @@ fn a_child_made_under_the_container_shows_at_the_next_tick() {
     let dir = other.resolve("/module/fs/root/work").unwrap();
     made(&mut other, dir, "c");
     assert_eq!(tui.tick(), Ok(Step::Changed), "the watch said so");
-    let frame = frame(&mut tui);
+    let frame = listing_frame(&mut tui);
     assert_eq!(frame.lines, ["../", "sub/", "a", "b", "c"]);
     assert_eq!(frame.cursor, (3, 0), "the selection stays on `b`");
     assert_eq!(tui.tick(), Ok(Step::Same), "and nothing more happened");
@@ -317,7 +329,7 @@ fn a_listing_behind_a_full_ring_is_read_again() {
     }
     assert_eq!(tui.tick(), Ok(Step::Changed), "the ring overflowed");
     let whole = ["../", "sub/", "a", "b", "c", "d", "e"];
-    assert_eq!(frame(&mut tui).lines, whole, "every child, read again");
+    assert_eq!(listing_frame(&mut tui).lines, whole, "every child, read again");
 }
 
 #[test]
@@ -326,17 +338,25 @@ fn the_prompt_is_the_status_and_esc_drops_it() {
     let seen = Seen::default();
     let mut tui = over(&rig, &seen);
     press(&mut tui, Key::Char(':'));
-    assert_eq!(frame(&mut tui).status, "work  1:1  r2[+]   :");
+    assert_eq!(listing_frame(&mut tui).status, "work  1:1  r2[+]   :");
     pressed(&mut tui, &[Key::Char('q'), Key::Char('!')]);
-    assert_eq!(frame(&mut tui).status, "work  1:1  r2[+]   :q!");
+    assert_eq!(listing_frame(&mut tui).status, "work  1:1  r2[+]   :q!");
     press(&mut tui, Key::Backspace);
-    assert_eq!(frame(&mut tui).status, "work  1:1  r2[+]   :q");
+    assert_eq!(listing_frame(&mut tui).status, "work  1:1  r2[+]   :q");
     press(&mut tui, Key::Esc);
-    assert_eq!(frame(&mut tui).status, "work  1:1  r2[+]   ", "dropped");
+    assert_eq!(
+        listing_frame(&mut tui).status,
+        "work  1:1  r2[+]   ",
+        "dropped"
+    );
     // The line was dropped and not run: Enter is the listing's own
     // key again, and the `q` under it never reached the prompt.
     assert_eq!(press(&mut tui, Key::Enter), Step::Changed);
-    assert_eq!(frame(&mut tui).lines, ["../", "work/"], "into the parent");
+    assert_eq!(
+        listing_frame(&mut tui).lines,
+        ["../", "work/"],
+        "into the parent"
+    );
 }
 
 #[test]
@@ -347,9 +367,13 @@ fn a_line_the_explorer_has_not_got_is_the_message_nvim_gives() {
     let typed = [Key::Char(':'), Key::Char('x'), Key::Enter];
     assert_eq!(pressed(&mut tui, &typed), Step::Changed);
     let said = "work  1:1  r2[+]   E492: Not an editor command: x";
-    assert_eq!(frame(&mut tui).status, said);
+    assert_eq!(listing_frame(&mut tui).status, said);
     press(&mut tui, Key::Char('j'));
-    assert_eq!(frame(&mut tui).status, "work  2:1  r2[+]   ", "until a key");
+    assert_eq!(
+        listing_frame(&mut tui).status,
+        "work  2:1  r2[+]   ",
+        "until a key"
+    );
 }
 
 #[test]

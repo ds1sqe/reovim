@@ -69,7 +69,7 @@ fn explore_shows_the_directory_the_file_is_in() {
     let rig = work("explore-here");
     let seen = Seen::default();
     let mut tui = over(&rig, &seen);
-    assert_eq!(frame(&mut tui).lines, ["one", "two"], "the file first");
+    assert_eq!(frame(&mut tui).lines[..2], ["one", "two"], "the file first");
 
     assert_eq!(typed(&mut tui, ":explore<CR>"), Step::Changed);
     assert_eq!(*seen.borrow(), [Some(rd(&rig, "d"))], "`d`, not the root");
@@ -104,7 +104,7 @@ fn a_cell_goes_to_the_table_the_same_way_and_keeps_its_place() {
     assert_eq!(typed(&mut tui, ":explore f<CR>"), Step::Changed);
     assert!(seen.borrow().is_empty(), "a cell is no Container");
     assert_eq!(status(&mut tui), "f  2:1  r1   ", "the place was kept");
-    assert_eq!(frame(&mut tui).lines, ["one", "two"]);
+    assert_eq!(frame(&mut tui).lines[..2], ["one", "two"]);
 }
 
 #[test]
@@ -116,7 +116,11 @@ fn a_name_that_is_not_there_is_e344_and_the_region_stays() {
     let said = "E344: Can't find directory \"nothere\" in cdpath";
     assert_eq!(status(&mut tui), format!("f  1:1  r1   {said}"));
     assert!(seen.borrow().is_empty(), "nothing was asked for");
-    assert_eq!(frame(&mut tui).lines, ["one", "two"], "the file is still it");
+    assert_eq!(
+        frame(&mut tui).lines[..2],
+        ["one", "two"],
+        "the file is still it"
+    );
 }
 
 #[test]
@@ -129,7 +133,11 @@ fn a_draft_holds_the_region_until_the_bang() {
     assert_eq!(typed(&mut tui, ":explore<CR>"), Step::Changed);
     assert_eq!(status(&mut tui), format!("f  1:1  r2[+]   {E37}"));
     assert!(seen.borrow().is_empty(), "the draft would have gone with it");
-    assert_eq!(frame(&mut tui).lines, ["xone", "two"], "and it is still here");
+    assert_eq!(
+        frame(&mut tui).lines[..2],
+        ["xone", "two"],
+        "and it is still here"
+    );
 
     assert_eq!(typed(&mut tui, ":explore!<CR>"), Step::Changed);
     assert_eq!(*seen.borrow(), [Some(rd(&rig, "d"))], "the bang goes");

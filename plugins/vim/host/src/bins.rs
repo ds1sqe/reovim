@@ -9,7 +9,7 @@ use core::cell::RefCell;
 use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_plugin_vim::bins::{
     bang, bound, canonical, each, file, lines, located, numbered, opened,
-    option, picked, plain, point, sought, subst,
+    option, picked, plain, point, scheme, sought, subst,
 };
 use reovim_plugin_vim::{Effect, Quit, Switch, Vim, asked};
 
@@ -41,6 +41,7 @@ pub fn dispatch(
         "edit" | "explore" => vim.opened(ctx, rd, reovim_sdk::decode(input)?),
         "substitute" => vim.subst(ctx, rd, reovim_sdk::decode(input)?),
         "set" => vim.option(ctx, rd, reovim_sdk::decode(input)?),
+        "colorscheme" => vim.colorscheme(ctx, &reovim_sdk::decode(input)?),
         "delete" => vim.lines(ctx, rd, reovim_sdk::decode(input)?),
         "buffer" | "bdelete" => {
             vim.numbered(ctx, rd, reovim_sdk::decode(input)?)
@@ -373,6 +374,7 @@ pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
         "edit" | "explore" => opened::Args::ty(),
         "substitute" => subst::Args::ty(),
         "set" => option::Args::ty(),
+        "colorscheme" => scheme::Args::ty(),
         "global" | "vglobal" => each::Args::ty(),
         "delete" => lines::Args::ty(),
         "buffer" | "bdelete" => numbered::Args::ty(),
@@ -383,5 +385,38 @@ pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
         "pick" => picked::Args::ty(),
         "quit" | "cli" | "qall" => bang::Args::ty(),
         _ => plain::Args::ty(),
+    }
+}
+
+impl Editor {
+    fn colorscheme(
+        &self,
+        mut ctx: &dyn Calls,
+        args: &scheme::Args,
+    ) -> Result<String, Error> {
+        use reovim_client_api::chrome::theme;
+        use reovim_kernel_interface::Rights;
+        use reovim_sdk::{cell, decode, ops, walk::ROOT};
+
+        let rd = cell::resolve(ctx, ROOT, "/self/dev/theme")?;
+        let h = ctx.open(rd, Rights::READ.union(Rights::WRITE))?;
+        if args.name.is_empty() {
+            let result = theme::Call(&mut ctx, h).current();
+            ops::close(ctx, h)?;
+            return Ok(result?.name);
+        }
+        let result = ops::lookup(ctx, rd, &args.name)
+            .and_then(|preset| ops::bytes(ctx, preset))
+            .and_then(|bytes| decode::<theme::Theme>(&bytes))
+            .and_then(|value| theme::Call(&mut ctx, h).set(value));
+        ops::close(ctx, h)?;
+        if result.is_err() {
+            self.fails(&alloc::format!(
+                "E185: Cannot find color scheme '{}'",
+                args.name.escape_debug(),
+            ));
+            return Ok(self.message());
+        }
+        Ok(String::new())
     }
 }

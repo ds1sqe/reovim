@@ -285,6 +285,13 @@ fn buffer_of(client: &mut Client, tui: &Tui) -> Rd {
     buffer
 }
 
+fn assert_lines(frame: &Frame, expected: &[&str]) {
+    let end = frame.lines.len() - usize::from(!frame.status.is_empty());
+    let body: Vec<_> = frame.lines[..end].iter().map(String::as_str).collect();
+    assert_eq!(&body[..expected.len()], expected);
+    assert!(body[expected.len()..].iter().all(|line| line.is_empty()));
+}
+
 /// The rds the `handle` lines of `/sys/core` name: every handle the
 /// Kernel holds, whoever holds it.
 fn handled(client: &mut Client) -> Vec<u64> {
@@ -351,7 +358,7 @@ fn a_view_is_laid_out_over_the_tui_s_own_text() {
     shown.spans = vec![span(4, 10, SELECTION), span(10, 11, MATCH)];
     assert_eq!(press(&mut tui, &stub, Act::Show(shown)), Ok(Step::Changed));
     let frame = frame(&mut tui);
-    assert_eq!(frame.lines, ["a       b", "한글x", "last"], "tab to its stop");
+    assert_lines(&frame, &["a       b", "한글x", "last"]);
     assert_eq!(frame.cursor, (0, 8), "the cell after the tab");
     let runs = [
         display::Run { from: 0, to: 6, style: sgr::look(SELECTION) },
@@ -365,7 +372,7 @@ fn a_view_is_laid_out_over_the_tui_s_own_text() {
     shown.top = 5;
     assert_eq!(press(&mut tui, &stub, Act::Show(shown)), Ok(Step::Changed));
     let frame = tui.frame(4, 3).unwrap();
-    assert_eq!(frame.lines, ["한글", "last"], "a wide char is kept whole");
+    assert_lines(&frame, &["한글", "last"]);
     assert_eq!(frame.cursor, (1, 0));
 }
 
@@ -399,7 +406,7 @@ fn a_view_over_another_buffer_is_laid_out_over_that_one() {
         Ok(Step::Changed)
     );
     let own = tui.over().unwrap();
-    assert_eq!(frame(&mut tui).lines, ["first"]);
+    assert_lines(&frame(&mut tui), &["first"]);
 
     // A Buffer of the Plugin's own, over nothing: the View names it,
     // and the tui lays out over that instead.
@@ -410,7 +417,7 @@ fn a_view_over_another_buffer_is_laid_out_over_that_one() {
     let laid = tui.over().unwrap();
     assert_ne!(laid, own, "another rd than the one it started over");
     let frame = frame(&mut tui);
-    assert_eq!(frame.lines, ["listing", "here"], "that Buffer's text");
+    assert_lines(&frame, &["listing", "here"]);
     // A Buffer over nothing adds no name: the region is the rd it was
     // opened on, and the revisions are the laid Buffer's.
     assert_eq!(frame.status, "note  2:1  r2[+]   -- LIST --");
@@ -469,7 +476,7 @@ fn a_plugin_that_never_shows_draws_an_empty_frame() {
     rig.file("note", b"first\n");
     let (mut tui, _) = over(&rig, Some("note"));
     let frame = frame(&mut tui);
-    assert_eq!(frame.lines, Vec::<String>::new(), "nothing to draw");
+    assert_lines(&frame, &[]);
     assert_eq!(frame.cursor, (0, 0));
     assert_eq!(frame.status, "note  1:1  r0   ", "the status row is the tui's");
     assert_eq!(tui.key(Key::Char('x')), Ok(Step::Same));
@@ -508,7 +515,7 @@ fn keys_change_the_draft_and_save_reaches_disk() {
         press(&mut tui, &stub, Act::Show(view(1, ""))),
         Ok(Step::Changed)
     );
-    assert_eq!(frame(&mut tui).lines, ["xfirst"], "the tui read it again");
+    assert_lines(&frame(&mut tui), &["xfirst"]);
     assert_eq!(tui.tick(), Ok(Step::Same), "its own edits change nothing");
     assert_eq!(press(&mut tui, &stub, Act::Save), Ok(Step::Changed));
     assert_eq!(rig.disk("note"), b"xfirst\n");
@@ -526,11 +533,11 @@ fn undo_and_redo_walk_the_revisions() {
         press(&mut tui, &stub, Act::Show(view(0, ""))),
         Ok(Step::Changed)
     );
-    assert_eq!(frame(&mut tui).lines, ["xfirst"]);
+    assert_lines(&frame(&mut tui), &["xfirst"]);
     let undo = Act::Undo(view(0, ""));
     assert_eq!(press(&mut tui, &stub, undo), Ok(Step::Changed));
     let frame = frame(&mut tui);
-    assert_eq!(frame.lines, ["first"], "the earlier text, read again");
+    assert_lines(&frame, &["first"]);
     assert_eq!(frame.status, "note  1:1  r1   ", "and the revision with it");
 }
 
@@ -551,7 +558,7 @@ fn a_write_from_another_client_reaches_the_tui_s_own_copy() {
     assert_eq!(tui.tick(), Ok(Step::Changed), "the tui read it again");
     assert_eq!(tui.tick(), Ok(Step::Same));
     let frame = frame(&mut tui);
-    assert_eq!(frame.lines, ["other", "lines"]);
+    assert_lines(&frame, &["other", "lines"]);
     assert!(frame.status.contains("[+]"), "{}", frame.status);
 }
 
@@ -571,7 +578,7 @@ fn a_tui_behind_a_full_ring_reads_everything_again() {
         other.write_all(buffer, text.to_vec()).unwrap();
     }
     assert_eq!(tui.tick(), Ok(Step::Changed));
-    assert_eq!(frame(&mut tui).lines, ["three"]);
+    assert_lines(&frame(&mut tui), &["three"]);
     assert!(frame(&mut tui).status.contains("r4[+]"));
 }
 
@@ -587,7 +594,7 @@ fn a_missing_file_is_a_region_over_nothing_that_keeps_its_name() {
         press(&mut tui, &stub, Act::Show(view(0, ""))),
         Ok(Step::Changed)
     );
-    assert_eq!(frame(&mut tui).lines, [""], "one empty line");
+    assert_lines(&frame(&mut tui), &[""]);
     assert!(!rig.dir().join("none").exists(), "nothing on disk yet");
 
     let edit = Act::Edit(0, 0, "x\n".into());
@@ -759,7 +766,8 @@ fn overlap(
 fn a_selection_keeps_an_underlying_match_attribute() {
     let spans = vec![span(0, 3, MATCH), span(1, 7, SELECTION)];
     let runs = overlap("overlap-begins", "bin  ls", spans);
-    let combined = sgr::look(MATCH) | sgr::look(SELECTION);
+    let combined =
+        reovim_sdk::look::over(sgr::look(MATCH), sgr::look(SELECTION));
     let expected = [
         display::Run { from: 0, to: 1, style: sgr::look(MATCH) },
         display::Run { from: 1, to: 3, style: combined },
@@ -772,7 +780,8 @@ fn a_selection_keeps_an_underlying_match_attribute() {
 fn a_selection_keeps_an_inside_match_attribute() {
     let spans = vec![span(3, 5, MATCH), span(0, 10, SELECTION)];
     let runs = overlap("overlap-inside", "0123456789", spans);
-    let combined = sgr::look(MATCH) | sgr::look(SELECTION);
+    let combined =
+        reovim_sdk::look::over(sgr::look(MATCH), sgr::look(SELECTION));
     let expected = [
         display::Run { from: 0, to: 3, style: sgr::look(SELECTION) },
         display::Run { from: 3, to: 5, style: combined },
@@ -785,7 +794,8 @@ fn a_selection_keeps_an_inside_match_attribute() {
 fn partial_overlap_combines_only_the_intersection() {
     let spans = vec![span(0, 6, MATCH), span(4, 10, SELECTION)];
     let runs = overlap("overlap-partial", "0123456789", spans);
-    let combined = sgr::look(MATCH) | sgr::look(SELECTION);
+    let combined =
+        reovim_sdk::look::over(sgr::look(MATCH), sgr::look(SELECTION));
     let expected = [
         display::Run { from: 0, to: 4, style: sgr::look(MATCH) },
         display::Run { from: 4, to: 6, style: combined },
@@ -825,7 +835,7 @@ fn retiring_drafts(name: &str) -> (Rig, Tui, Stub, Rc<Host>, Rd, Rd) {
         Ok(Step::Changed)
     );
     assert_eq!(tui.over(), Some(old));
-    assert_eq!(frame(&mut tui).lines, ["old"]);
+    assert_lines(&frame(&mut tui), &["old"]);
     let list = cell::resolve(&ctx, ROOT, "/self/dev/buffers").unwrap();
     ops::call_by_name(&ctx, list, "close", encode(&old)).unwrap();
     assert_eq!(ops::info(&ctx, old), Err(Error::Invalid));
@@ -843,7 +853,7 @@ fn a_new_view_replaces_a_closed_laid_draft() {
         Ok(Step::Changed)
     );
     assert_eq!(tui.over(), Some(new));
-    assert_eq!(frame(&mut tui).lines, ["new"]);
+    assert_lines(&frame(&mut tui), &["new"]);
 }
 
 #[test]
@@ -874,6 +884,7 @@ struct Served {
     line_queries: Vec<(u64, u64)>,
     asked: Vec<(u64, u64)>,
     refuses: VecDeque<Error>,
+    unsettled: bool,
 }
 
 /// A second Plugin over the Buffer the region's own shows, serving
@@ -959,9 +970,10 @@ impl looks::Api for Looks {
         served.asked.push((args.from, args.to));
         match served.refuses.pop_front() {
             Some(error) => Err(error),
-            None => {
-                Ok(looks::Runs { items: served.looks.clone(), settled: true })
-            }
+            None => Ok(looks::Runs {
+                items: served.looks.clone(),
+                settled: !served.unsettled,
+            }),
         }
     }
 }
@@ -1023,8 +1035,26 @@ fn a_plugins_look_reaches_the_frame() {
         Ok(Step::Changed)
     );
     let frame = frame(&mut tui);
-    assert_eq!(frame.lines, ["a bold word"], "the text is nobody's to move");
+    assert_lines(&frame, &["a bold word"]);
     assert_eq!(frame.runs[0], [drawn(2, 6, sgr::STRONG)]);
+}
+
+#[test]
+fn an_unsettled_look_retries_until_its_answer_settles() {
+    let rig = Rig::new("looks-settlement");
+    rig.file("note", b"kept\n");
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    let looks = looking(&host, stub.buffer());
+    looks.serves(vec![looked(0, 4, sgr::STRONG, 0)]);
+    looks.served.borrow_mut().unsettled = true;
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    let provisional = frame(&mut tui);
+    assert_eq!(tui.tick(), Ok(Step::Changed));
+    looks.served.borrow_mut().unsettled = false;
+    let settled = frame(&mut tui);
+    assert_eq!(settled.lines, provisional.lines);
+    assert_eq!(settled.runs, provisional.runs);
+    assert_eq!(tui.tick(), Ok(Step::Same));
 }
 
 #[test]
@@ -1086,7 +1116,7 @@ fn a_hidden_cell_is_not_drawn_off_the_cursors_row() {
     // markers, and the look that is left is in the bytes drawn.
     press(&mut tui, &stub, Act::Show(view(9, ""))).unwrap();
     let off = frame(&mut tui);
-    assert_eq!(off.lines, ["bold", "plain"]);
+    assert_lines(&off, &["bold", "plain"]);
     assert_eq!(off.runs[0], [drawn(0, 4, sgr::STRONG)]);
     assert_eq!(off.cursor, (1, 0), "column 0 of the row it is on");
 
@@ -1094,7 +1124,7 @@ fn a_hidden_cell_is_not_drawn_off_the_cursors_row() {
     // `concealcursor` default does; a marker then draws in nothing.
     press(&mut tui, &stub, Act::Show(view(2, ""))).unwrap();
     let on = frame(&mut tui);
-    assert_eq!(on.lines, ["**bold**", "plain"]);
+    assert_lines(&on, &["**bold**", "plain"]);
     assert_eq!(on.runs[0], [drawn(2, 6, sgr::STRONG)]);
     assert_eq!(on.cursor, (0, 2), "over the `b` it stands on");
 }
@@ -1186,7 +1216,7 @@ fn a_script_overlay_draws_and_restores_the_buffer() {
     tui.key(Key::Char('h')).unwrap();
     assert_eq!(frame(&mut tui).lines[0], "next");
     assert_eq!(stub.pressed().last(), Some(&Key::Char('h')));
-    assert_eq!(tui.frame(3, 2).unwrap().lines, ["nex"]);
+    assert_lines(&tui.frame(3, 2).unwrap(), &["nex"]);
     call(1, Vec::new());
     tui.tick().unwrap();
     assert_eq!(tui.over(), buffer);
@@ -1214,12 +1244,12 @@ fn virtual_rows_clip_and_keep_source_cursor_visible() {
         .extend((0..8).map(|_| virtual_line(3, "clipped", sgr::GREEN)));
     press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
     let frame = tui.frame(6, 4).unwrap();
-    assert_eq!(frame.lines, ["one", "answer", "second"]);
+    assert_lines(&frame, &["one", "answer", "second"]);
     assert_eq!(frame.cursor, (0, 0));
     assert_eq!(frame.runs[1], [drawn(0, 6, sgr::GREEN)]);
     press(&mut tui, &stub, Act::Show(view(4, ""))).unwrap();
     let frame = tui.frame(6, 4).unwrap();
-    assert_eq!(frame.lines, ["two", "three", "four"]);
+    assert_lines(&frame, &["two", "three", "four"]);
     assert_eq!(frame.cursor, (0, 0));
     assert_eq!(
         ops::bytes(&host.own(), stub.buffer()).unwrap(),
@@ -1250,11 +1280,11 @@ fn virtual_rows_order_owners_validate_text_and_include_eof() {
     debugged(&host);
     press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
     let frame = tui.frame(12, 6).unwrap();
-    assert_eq!(frame.lines, ["한", "first", "second", "later"]);
+    assert_lines(&frame, &["한", "first", "second", "later"]);
     assert_eq!(first.served.borrow().line_queries, [(0, 4)]);
     assert_eq!(grumbles(&host).len(), 1);
     host.unload("looks-stub").unwrap();
-    assert_eq!(tui.frame(12, 6).unwrap().lines, ["한", "second"]);
+    assert_lines(&tui.frame(12, 6).unwrap(), &["한", "second"]);
 }
 
 #[test]
@@ -1269,4 +1299,129 @@ fn unloading_a_looks_plugin_requests_redraw() {
     host.unload("looks-stub").unwrap();
     assert_eq!(tui.tick(), Ok(Step::Changed));
     assert_eq!(frame(&mut tui).runs[0], []);
+}
+
+struct ThemeBar {
+    role: &'static str,
+    surface: Surface,
+    draft: std::cell::OnceCell<Rd>,
+}
+
+impl Module for ThemeBar {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.surface.attach(ctx, home, self.role, &[])?;
+        let draft = reovim_client_region::drafted(ctx, None)?;
+        let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
+        let mut caller = ctx;
+        let result = text::Call(&mut caller, h).replace(text::Edit {
+            at: 0,
+            len: 0,
+            text: "panel".into(),
+        });
+        ops::close(ctx, h)?;
+        result?;
+        self.draft.set(draft).map_err(|_| Error::Busy)
+    }
+}
+
+impl Driver for ThemeBar {
+    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        Reply::ok(rd.0)
+    }
+
+    fn read(
+        &self,
+        _: &dyn Calls,
+        _: u64,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        self.surface.read(at, len, || {
+            Ok(encode(&window::View {
+                over: *self.draft.get().ok_or(Error::Closed)?,
+                top: 0,
+                cursor: 0,
+                shape: BLOCK,
+                spans: Vec::new(),
+                status: String::new(),
+            }))
+        })
+    }
+}
+
+fn recoloured_region(role: &'static str) {
+    use reovim_client_api::chrome::theme;
+    use reovim_sdk::look;
+
+    let rig = Rig::new(role);
+    rig.file("note", b"source\n");
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    if role != "normal" {
+        let bar = Rc::new(ThemeBar {
+            role,
+            surface: Surface::default(),
+            draft: std::cell::OnceCell::new(),
+        });
+        host.load(role, bar.clone(), vec![bar]).unwrap();
+        tui.tick().unwrap();
+    }
+    let before = frame(&mut tui);
+    let ctx = host.own();
+    let at = cell::resolve(&ctx, ROOT, "/self/dev/theme").unwrap();
+    let h = ctx.open(at, Rights::WRITE).unwrap();
+    let mut caller: &dyn Calls = &ctx;
+    let style = look::fg(look::palette(1)) | look::bg(look::palette(2));
+    theme::Call(&mut caller, h)
+        .set(theme::Theme {
+            name: "region".into(),
+            meanings: vec![theme::Entry { name: role.into(), style }],
+            captures: Vec::new(),
+        })
+        .unwrap();
+    ops::close(&ctx, h).unwrap();
+    assert_eq!(tui.tick().unwrap(), Step::Changed, "{role}");
+    let after = frame(&mut tui);
+    assert_eq!(after.cursor, before.cursor, "{role}");
+    assert_eq!(after.shape, before.shape, "{role}");
+    let text = |f: &Frame| -> Vec<String> {
+        f.lines.iter().map(|line| line.trim_end().into()).collect()
+    };
+    assert_eq!(text(&after), text(&before), "{role}");
+    let word = if role == "normal" { "source" } else { "panel" };
+    let row =
+        after.lines.iter().position(|line| line.trim_end() == word).unwrap();
+    assert!(
+        after.runs[row].iter().any(|run| run.from == 0 && run.style == style),
+        "{role}"
+    );
+    assert_ne!(after.runs[row], before.runs[row], "{role}");
+    let tuples: Vec<_> = after.runs[row]
+        .iter()
+        .map(|run| (run.from, run.to, run.style))
+        .collect();
+    let rendered = look::painted(&after.lines[row], &tuples);
+    assert_eq!(
+        sgr::plain(rendered.as_bytes()),
+        after.lines[row].as_bytes(),
+        "{role}"
+    );
+
+    assert_eq!(ops::bytes(&ctx, stub.buffer()).unwrap(), b"source\n");
+    assert_eq!(tui.tick().unwrap(), Step::Same, "{role}");
+}
+
+#[test]
+fn theme_changes_recolour_every_visible_region_in_one_frame() {
+    for role in [
+        "normal",
+        "bufferline",
+        "statusline",
+        "minibuffer",
+        "notification",
+        "picker",
+        "whichkey",
+    ] {
+        recoloured_region(role);
+    }
 }

@@ -153,11 +153,11 @@ fn save_shows_started_and_queues_edits_and_a_second_save_in_order() {
     assert_eq!(source.bytes(), b"before\n");
     let first = saving(&host).sequence;
     typed(&mut tui, "iy<Esc>:w<CR>");
-    assert_eq!(lines(&mut tui), ["xbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["xbefore"]);
     assert_eq!(said(&mut tui), "writing");
     source.complete(Ok(()));
     tui.tick().unwrap();
-    assert_eq!(lines(&mut tui), ["yxbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["yxbefore"]);
     assert_eq!(said(&mut tui), "writing", "the second write started");
     assert_eq!(saving(&host).sequence, first + 1);
     assert_eq!(source.bytes(), b"xbefore\n");
@@ -190,7 +190,7 @@ fn failed_write_quit_reports_the_error_and_keeps_the_modified_buffer() {
     source.complete(Err(Error::Denied));
     assert_ne!(tui.tick().unwrap(), Step::Quit(0));
     assert!(said(&mut tui).starts_with("E45:"));
-    assert_eq!(lines(&mut tui), ["xbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["xbefore"]);
     assert_eq!(source.bytes(), b"before\n");
     assert_ne!(typed(&mut tui, ":q<CR>"), Step::Quit(0));
     assert!(said(&mut tui).starts_with("E37:"));
@@ -223,11 +223,11 @@ fn a_range_write_queues_edits_and_never_publishes_the_buffer() {
     typed(&mut tui, "ix<Esc>:1w!<CR>");
     assert_eq!(said(&mut tui), "writing");
     typed(&mut tui, "iy<Esc>");
-    assert_eq!(lines(&mut tui), ["xbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["xbefore"]);
     source.complete(Ok(()));
     tui.tick().unwrap();
     assert_eq!(source.bytes(), b"xbefore\n");
-    assert_eq!(lines(&mut tui), ["yxbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["yxbefore"]);
     assert_ne!(typed(&mut tui, ":q<CR>"), Step::Quit(0));
     assert!(said(&mut tui).starts_with("E37:"));
 }
@@ -254,19 +254,19 @@ fn write_all_sequences_jobs_and_releases_queued_edits_after_the_last() {
     let batch = saving(&host);
     assert_eq!(batch.phase, "running");
     typed(&mut tui, "iz<Esc>");
-    assert_eq!(lines(&mut tui), ["xbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["xbefore"]);
     source.complete(Ok(()));
     tui.tick().unwrap();
     assert!(other.started());
     assert_eq!(saving(&host), batch);
-    assert_eq!(lines(&mut tui), ["xbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["xbefore"]);
     assert_eq!(source.bytes(), b"xbefore\n");
     other.complete(Ok(()));
     tui.tick().unwrap();
     assert_eq!(other.bytes(), b"ysecond\n");
     assert_eq!(saving(&host).sequence, batch.sequence);
     assert_eq!(saving(&host).phase, "done");
-    assert_eq!(lines(&mut tui), ["zxbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["zxbefore"]);
     assert_ne!(typed(&mut tui, ":q<CR>"), Step::Quit(0));
 }
 
@@ -290,7 +290,7 @@ fn write_quit_all_requires_every_job_to_complete_durably() {
     let other = second(&rig, &host);
     assert_eq!(typed(&mut tui, "ix<Esc>:wqa<CR>"), Step::Changed);
     typed(&mut tui, "iz<Esc>");
-    assert_eq!(lines(&mut tui), ["xbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["xbefore"]);
     source.complete(Ok(()));
     assert_ne!(tui.tick().unwrap(), Step::Quit(0));
     assert!(other.started());
@@ -328,13 +328,13 @@ fn global_writes_resume_the_selected_lines_before_releasing_keys() {
     tui.tick().unwrap();
     assert!(source.started(), "the second selected line starts its write");
     assert_eq!(saving(&host), first);
-    assert_eq!(lines(&mut tui), ["before", "again"]);
+    assert_eq!(lines(&mut tui)[..2], ["before", "again"]);
     source.complete(Ok(()));
     tui.tick().unwrap();
     assert_eq!(source.bytes(), b"before\nagain\n");
     assert_eq!(saving(&host).phase, "done");
     assert_eq!(saving(&host).sequence, first.sequence);
-    assert_eq!(lines(&mut tui), ["before", "xagain"]);
+    assert_eq!(lines(&mut tui)[..2], ["before", "xagain"]);
     typed(&mut tui, ":g/./d<CR>");
     assert!(!said(&mut tui).starts_with("E147:"));
 }
@@ -347,10 +347,10 @@ fn a_failed_global_write_retires_the_selection_and_keeps_edits() {
     tui.tick().unwrap();
     assert!(said(&mut tui).starts_with("E45:"));
     assert_eq!(source.bytes(), b"before\n");
-    assert_eq!(lines(&mut tui), ["before", "again"]);
+    assert_eq!(lines(&mut tui)[..2], ["before", "again"]);
     typed(&mut tui, ":g/./d<CR>");
     assert!(!said(&mut tui).starts_with("E147:"));
-    assert_eq!(lines(&mut tui), [""]);
+    assert_eq!(lines(&mut tui)[..1], [""]);
 }
 
 #[test]
@@ -387,15 +387,15 @@ fn keys_released_after_a_save_still_pair_and_step_over() {
     typed(&mut tui, "ix<Esc>:w<CR>");
     assert_eq!(said(&mut tui), "writing");
     typed(&mut tui, "i(");
-    assert_eq!(lines(&mut tui), ["xbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["xbefore"]);
     source.complete(Ok(()));
     tui.tick().unwrap();
     assert_eq!(source.bytes(), b"xbefore\n");
-    assert_eq!(lines(&mut tui), ["()xbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["()xbefore"]);
     typed(&mut tui, ")");
-    assert_eq!(lines(&mut tui), ["()xbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["()xbefore"]);
     typed(&mut tui, "<Esc>u");
-    assert_eq!(lines(&mut tui), ["xbefore"]);
+    assert_eq!(lines(&mut tui)[..1], ["xbefore"]);
 }
 
 #[test]

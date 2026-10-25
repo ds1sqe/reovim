@@ -2,14 +2,15 @@
 
 use alloc::vec::Vec;
 use reovim_client_api::chrome::view_options::{Blank, Values};
-use reovim_sdk::{look, sgr};
+use reovim_sdk::look;
 
 #[derive(Clone, Debug)]
 pub struct Glyph {
     pub at: usize,
     pub c: char,
     pub width: usize,
-    pub style: u64,
+    pub meaning: u64,
+    pub attrs: u64,
     pub blank: bool,
     pub column: usize,
     pub ending: bool,
@@ -158,7 +159,8 @@ fn expanded(source: &str, at: usize, options: &Values) -> Vec<Glyph> {
                 at: at + byte,
                 c,
                 width: cells,
-                style: 0,
+                meaning: 0,
+                attrs: 0,
                 blank: c.is_whitespace(),
                 column,
                 ending: false,
@@ -191,18 +193,19 @@ fn blanks(
     let mut glyphs = blank.glyph.chars();
     let first = glyphs.next().unwrap_or(' ');
     let more = glyphs.next().unwrap_or(first);
-    let style = if blank.mode == 0 {
-        0
-    } else {
-        sgr::look(blank.style)
-            | if blank.mode == 1 { look::DIM } else { look::INVERSE }
+    let meaning = if blank.mode == 0 { 0 } else { blank.style };
+    let attrs = match blank.mode {
+        0 => 0,
+        1 => look::DIM,
+        _ => look::INVERSE,
     };
     if blank.mode == 1 && !tab {
         out.extend(blank.glyph.chars().map(|c| Glyph {
             at,
             c,
             width: super::width(c),
-            style,
+            meaning,
+            attrs,
             blank: true,
             column,
             ending,
@@ -215,7 +218,8 @@ fn blanks(
             at,
             c,
             width: 1,
-            style,
+            meaning,
+            attrs,
             blank: true,
             column: column + i,
             ending,
@@ -286,9 +290,10 @@ pub fn top(
     }
 }
 
-pub fn hidden(runs: &[reovim_client_api::display::Run]) -> Vec<(usize, usize)> {
-    runs.iter()
-        .filter(|run| run.style & look::HIDDEN != 0)
+pub fn hidden<'a>(
+    runs: impl Iterator<Item = &'a reovim_client_api::display::Run>,
+) -> Vec<(usize, usize)> {
+    runs.filter(|run| run.style & look::HIDDEN != 0)
         .map(|run| (super::at_of(run.from), super::at_of(run.to)))
         .collect()
 }

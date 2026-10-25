@@ -44,7 +44,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def source_frame(frame):
     first, separator, rest = frame.partition(b"\r\n")
-    if separator and ANSI.sub(b"", first) in (
+    if separator and ANSI.sub(b"", first).rstrip() in (
             b"*fixture.rs", b"*fixture.md", b"*fixture.fipe"):
         return rest
     return frame
@@ -510,9 +510,9 @@ class Editor:
             else:
                 self.previous = None
             if expected == b"fn":
-                assert b"\x1b[35mfn\x1b[0m" in source_frame(frame).split(b"\r\n", 1)[0]
+                assert b"\x1b[1;39mfn\x1b[0m" in source_frame(frame).split(b"\r\n", 1)[0]
             if expected == b"f\r\n":
-                assert b"\x1b[35m" not in source_frame(frame).split(b"\r\n", 1)[0]
+                assert b"\x1b[1;39m" not in source_frame(frame).split(b"\r\n", 1)[0]
             attempt["success"] = True
         except BaseException as error:
             attempt["error"] = repr(error)
@@ -569,7 +569,7 @@ class Editor:
             attempt["frames_ns"] = [arrivals[0], arrivals[1] - arrivals[0]]
             self.previous = None
             frame, after = self.settled_frames(frame, attempt, started)
-            assert b"\x1b[35m" not in source_frame(frame).split(b"\r\n", 1)[0]
+            assert b"\x1b[1;39m" not in source_frame(frame).split(b"\r\n", 1)[0]
             if before is not None:
                 delta = {k: after[k] - before[k] for k in after
                          if k.endswith(("attempts", "failures", "timed",
@@ -698,7 +698,7 @@ def fenced_line(frame):
 
 
 def fence_keyword(line):
-    return re.search(rb"\x1b\[(?:[1-9];)*35(?:;\d+)*mfn", line) is not None
+    return re.search(rb"\x1b\[(?:[1-9];)*1;39(?:;\d+)*mfn", line) is not None
 
 
 def fenced_pane(binary, directory):
@@ -981,13 +981,14 @@ def main():
         assert len(fenced_fixture()) == 40 * 1024
         assert fenced_fixture().startswith(b"```rust\nf\n")
         assert fenced_fixture().endswith(b"\n```\n")
-        assert fence_keyword(b"\x1b[35;48;5;236mfn\x1b[0m")
+        assert fence_keyword(b"\x1b[1;39;48;5;236mfn\x1b[0m")
+        assert source_frame(b"*fixture.rs   \r\nbody") == b"body"
         assert not fence_keyword(b"\x1b[36;48;5;35mf\x1b[0m")
         assert source_frame(b"*fixture.fipe\r\nvalue") == b"value"
         assert source_frame(b"fn\r\nstatus") == b"fn\r\nstatus"
         assert source_text(b"\x1b[33m   1 \x1b[0mfn\r\n", True) == b"fn\r\n"
         assert source_text(b"fn\r\n", False) == b"fn\r\n"
-        assert ANSI.sub(b"", b"\x1b[H\x1b[35mfn\x1b[0m") == b"fn"
+        assert ANSI.sub(b"", b"\x1b[H\x1b[1;39mfn\x1b[0m") == b"fn"
         assert stage_distributions([], "insert")["present.input"] == {
             "observed": 0, "percentiles": None}
         queued = Editor.__new__(Editor)

@@ -39,8 +39,9 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 mod chrome;
+mod palette;
 
-use reovim_client_api::chrome::{regions, rows};
+use reovim_client_api::chrome::{regions, rows, theme};
 use reovim_client_api::{NONE, keyboard, open, part, window};
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
@@ -166,6 +167,8 @@ enum Held {
     Attached(Rd, chrome::Part),
     Window,
     Layout,
+    Theme,
+    Preset(bool),
     Overlay,
     /// `input`, `windows`, `display` and `display/0`, which hold the
     /// rest.
@@ -258,6 +261,7 @@ struct State {
     bars: BTreeMap<Rd, chrome::Bar>,
     retaining: Option<Rd>,
     focus: Option<Rd>,
+    theme: theme::Theme,
 }
 
 impl State {
@@ -388,6 +392,7 @@ impl Dev {
             bars: BTreeMap::new(),
             retaining: None,
             focus: None,
+            theme: palette::preset(false),
         };
         Self {
             layout: RefCell::new(None),
@@ -439,6 +444,8 @@ impl Dev {
             Held::Size => encode(&s.size),
             Held::Current => s.current.clone(),
             Held::Context => encode(&s.context),
+            Held::Theme => encode(&s.theme),
+            Held::Preset(alternate) => encode(&palette::preset(alternate)),
             Held::Overlay => {
                 clipped(s.overlay.as_deref().unwrap_or_default(), &s.size)
                     .into_bytes()
@@ -759,6 +766,18 @@ impl Module for Dev {
         let info = self.add(ctx, screen, "info", dir, Held::Dir)?;
         self.add(ctx, info, "rows", rw, Held::Display(Part::Rows))?;
         self.add(ctx, info, "cols", rw, Held::Display(Part::Cols))?;
+        let theme = self.add(
+            ctx,
+            home,
+            "theme",
+            (
+                Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
+                &[theme::decl()],
+            ),
+            Held::Theme,
+        )?;
+        self.add(ctx, theme, "default", read, Held::Preset(false))?;
+        self.add(ctx, theme, "alternate", read, Held::Preset(true))?;
         self.add(ctx, home, "exit", rw, Held::Exit)?;
         let input = self.add(ctx, home, "input", dir, Held::Dir)?;
         self.add(ctx, input, "keyboard", rw, Held::Keyboard)?;
@@ -874,6 +893,7 @@ impl Driver for Dev {
             Held::Env => env::dispatch(&self.env, ctx, rd, method, input),
             Held::Window => window::dispatch(self, ctx, rd, method, input),
             Held::Layout => rows::dispatch(self, ctx, rd, method, input),
+            Held::Theme => theme::dispatch(self, ctx, rd, method, input),
             Held::Regions => regions::dispatch(self, ctx, rd, method, input),
             Held::Attached(root, chrome::Part::View) => {
                 self.bar_deadline(ctx, root, api, method, input)

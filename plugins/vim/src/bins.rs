@@ -63,6 +63,12 @@ reovim_sdk::declare! {
 }
 
 reovim_sdk::declare! {
+    /// Select a named Client theme, or report the current name.
+    api scheme ver 1 {}
+    record Args { name: utf8(64) }
+}
+
+reovim_sdk::declare! {
     /// A global selection and the command to run on every marked line.
     api each ver 1 {
     }
@@ -153,7 +159,7 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 35] {
+pub fn declared() -> [(&'static str, Decl); 36] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
@@ -163,6 +169,7 @@ pub fn declared() -> [(&'static str, Decl); 35] {
         ("cquit", plain.clone()),
         ("substitute", subst::decl()),
         ("set", option::decl()),
+        ("colorscheme", scheme::decl()),
         ("nohlsearch", plain.clone()),
         ("edit", opened.clone()),
         ("explore", opened),
@@ -203,6 +210,7 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         "edit" | "explore" => <opened::Args as reovim_sdk::Typed>::ty(),
         "substitute" => <subst::Args as reovim_sdk::Typed>::ty(),
         "set" => <option::Args as reovim_sdk::Typed>::ty(),
+        "colorscheme" => <scheme::Args as reovim_sdk::Typed>::ty(),
         "global" | "vglobal" => <each::Args as reovim_sdk::Typed>::ty(),
         "delete" => <lines::Args as reovim_sdk::Typed>::ty(),
         "buffer" | "bdelete" => <numbered::Args as reovim_sdk::Typed>::ty(),
@@ -236,6 +244,7 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
             | "write"
             | "substitute"
             | "set"
+            | "colorscheme"
             | "edit"
             | "explore"
             | "buffer"
@@ -287,6 +296,7 @@ static ABBREVIATED: &[(&str, usize)] = &[
     ("cquit", 2),
     ("substitute", 1),
     ("set", 2),
+    ("colorscheme", 4),
     ("nohlsearch", 3),
     ("messages", 3),
     ("edit", 1),

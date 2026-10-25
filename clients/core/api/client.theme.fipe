@@ -5,7 +5,7 @@
 ##! Duplicate names/invalid bits are Invalid and preserve the old theme.
 ##! MARKER keeps HIDDEN; theme changes cannot alter source row geometry.
 ##! Accepted replacement emits Modify and redraws every Client region.
-##! This declaration installs no setter or runtime palette.
+##! The Client installs its provider; sgr resolves one Client palette.
 ##! theme api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.theme>
