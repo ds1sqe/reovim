@@ -30,7 +30,6 @@ impl Diagnostics {
         let source =
             decode(&ops::bytes(ctx, ops::lookup(ctx, draft, "source")?)?)?;
         let path = ops::where_is(ctx, source)?;
-        // shortcut: one producer per Buffer, merge when Code adds a second.
         let producer = self.producers.iter().find(|p| path.ends_with(p.suffix));
         let producer = *producer.ok_or(Error::Unsupported)?;
         let home = *self.home.get().ok_or(Error::Gone)?;
@@ -78,6 +77,8 @@ impl Diagnostics {
             pending: true,
             active: None,
             installed: None,
+            published: None,
+            unpublished: false,
             failure: None,
             files: BTreeMap::new(),
             previous: String::new(),
@@ -87,7 +88,16 @@ impl Diagnostics {
     }
 
     fn current(&self, ctx: &dyn Calls, node: Rd) -> Result<(), Error> {
-        let (draft, expected, options, version, dependencies, options_current) = {
+        let (
+            draft,
+            expected,
+            options,
+            version,
+            dependencies,
+            options_current,
+            inputs,
+            unpublished,
+        ) = {
             let served = self.served.borrow();
             let held = served
                 .iter()
@@ -108,6 +118,11 @@ impl Diagnostics {
                 held.options_version,
                 dependencies,
                 options_current,
+                held.published
+                    .as_ref()
+                    .filter(|_| held.failure.is_none())
+                    .map_or_else(Vec::new, |p| p.inputs.clone()),
+                held.unpublished && held.failure.is_none(),
             )
         };
         if generation(ctx, draft)? != expected {
@@ -117,7 +132,13 @@ impl Diagnostics {
         if ops::info(ctx, config)?.mtime != version {
             return Err(Error::Busy);
         }
-        if !options_current {
+        if !options_current || unpublished {
+            return Err(Error::Busy);
+        }
+        let sources_current = inputs.iter().all(|(rd, stamp)| {
+            ops::info(ctx, *rd).is_ok_and(|info| info.mtime == *stamp)
+        });
+        if !sources_current {
             return Err(Error::Busy);
         }
         if let Some((paths, expected)) = dependencies
@@ -148,14 +169,14 @@ impl diagnostics::Api for Diagnostics {
         self.current(ctx, rd)?;
         let held = self.served.borrow();
         let held = held.iter().find(|s| s.node == rd).ok_or(Error::Gone)?;
-        if let Some((error, _)) = held.failure {
-            return Err(error);
+        if let Some(failure) = &held.failure {
+            return Err(failure.error);
         }
-        let installed = held.installed.as_ref().ok_or(Error::Busy)?;
-        if installed.snapshot.version != held.generation {
+        let published = held.published.as_ref().ok_or(Error::Busy)?;
+        if published.snapshot.version != held.generation {
             return Err(Error::Busy);
         }
-        Ok(installed.snapshot.clone())
+        Ok(published.snapshot.clone())
     }
 }
 
@@ -213,14 +234,14 @@ impl Diagnostics {
         self.current(ctx, rd)?;
         let held = self.served.borrow();
         let held = held.iter().find(|s| s.node == rd).ok_or(Error::Gone)?;
-        if let Some((_, report)) = &held.failure {
-            return Ok(part(report.as_bytes(), at, len));
+        if let Some(failure) = &held.failure {
+            return Ok(part(failure.report.as_bytes(), at, len));
         }
-        let installed = held.installed.as_ref().ok_or(Error::Busy)?;
-        if installed.snapshot.version != held.generation {
+        let published = held.published.as_ref().ok_or(Error::Busy)?;
+        if published.snapshot.version != held.generation {
             return Err(Error::Busy);
         }
-        Ok(part(installed.rendered.as_bytes(), at, len))
+        Ok(part(published.rendered.as_bytes(), at, len))
     }
 }
 
@@ -254,7 +275,13 @@ impl looks::Api for Diagnostics {
         if installed.snapshot.version != held.generation {
             return Ok(looks::Runs { items: Vec::new(), settled: true });
         }
-        let items = installed
+        let Some(published) = &held.published else {
+            return Ok(looks::Runs { items: Vec::new(), settled: true });
+        };
+        if published.snapshot.version != held.generation {
+            return Ok(looks::Runs { items: Vec::new(), settled: true });
+        }
+        let items = published
             .snapshot
             .records
             .iter()

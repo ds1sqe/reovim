@@ -59,6 +59,7 @@ impl Test {
             name: "test",
             suffix: ".fipe",
             options: "/module/fs/root/options",
+            snapshots: &[],
         }]);
         let boot = service.booted();
         let module =

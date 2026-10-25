@@ -47,12 +47,16 @@ impl looks::Api for Loaded {
 }
 
 impl Loaded {
-    fn refresh_output(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+    pub(crate) fn refresh_output(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
         let (draft, generation, empty) = {
             let served = self.served.borrow();
             let held = served
                 .iter()
-                .find(|it| it.looks == rd)
+                .find(|it| it.looks == rd || it.diagnostics == rd)
                 .ok_or(Error::Invalid)?;
             (
                 held.draft,
@@ -70,10 +74,11 @@ impl Loaded {
         let mut served = self.served.borrow_mut();
         let held = served
             .iter_mut()
-            .find(|it| it.looks == rd)
+            .find(|it| it.looks == rd || it.diagnostics == rd)
             .ok_or(Error::Invalid)?;
         for stored in held.runs.values_mut() {
             stored.stale = outdated(&source, stored);
+            stored.runtime_current &= !stored.stale;
         }
         held.source = Some(source);
         Ok(())
@@ -147,9 +152,6 @@ fn diagnostics(
         {
             diagnostic(runs, args, from, to);
         }
-    }
-    if !run.result.fault.is_empty() {
-        diagnostic(runs, args, run.from, run.to);
     }
 }
 

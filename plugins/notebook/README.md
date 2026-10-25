@@ -69,8 +69,9 @@ makes its output dim; unrelated generation changes do not. Restoring the
 same range and bytes makes the output current again. Removed cell indices
 have no output anchor. `runs` maps exec diagnostic spans to Buffer bytes for
 current cells; stale diagnostics keep their text but no longer paint source.
-A runtime fault without coordinates marks the whole current cell. Run and
-restart emit Modify on the looks node so idle displays redraw.
+Runtime Faults never paint the whole cell as a coordinate substitute. Run
+and restart emit Modify on the looks and diagnostics nodes so idle displays
+redraw.
 
 In Normal and Insert mode, `<S-CR>` runs the cell under the cursor and
 moves to the first byte of the next cell's first source line. At the final
@@ -183,3 +184,20 @@ In the release `1 + 1` probe, `Session::line` checking/lowering costs about
 0.2 ms per expression, scaling linearly; the first 25-line call takes about
 18 ms. Larger cells exceed 16 ms; short-cell keyboard measurements do not
 qualify long-cell latency.
+
+## Runtime diagnostics
+
+`/self/notebook/N/diagnostics` offers the shared read-only
+`client.diagnostics.snapshot()` operation for composition. It supplies only
+current, locatable runtime Faults; `/self/diagnostics/N` owns the combined
+compiler-line Read, looks and navigation. Exec v4's `LineResult.runtime`
+contains zero or one shared Diagnostic, local to the submitted source.
+Notebook maps it to Buffer coordinates and the current content generation.
+It does not parse the rendered fault string to recover positions.
+
+The Fault reason remains visible below its cell. A clean rerun or restart
+clears its diagnostic. Moving or changing the cell retires it; restoring
+old bytes does not revive it. Unchanged cell ranges survive unrelated edits.
+Foreign or earlier-submission Faults remain named output without fabricated
+caller spans. Faults contain no owned VM frame trace. Synchronous runs and
+reentrant Busy behavior remain; cooperative execution is separate work.

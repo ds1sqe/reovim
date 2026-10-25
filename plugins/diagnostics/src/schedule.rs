@@ -5,7 +5,8 @@ use reovim_kernel_interface::{Calls, Error, Kind, Rd, Rights};
 use reovim_sdk::{Typed, cell, decode, encode, ops, walk::ROOT};
 
 use crate::{
-    Active, Diagnostics, Installed, Served, resource::generation, text,
+    Active, Diagnostics, Failure, FailureKind, Installed, Served,
+    resource::generation, text,
 };
 
 const DEBOUNCE: u64 = 150_000_000;
@@ -74,6 +75,7 @@ fn step(ctx: &dyn Calls, held: &mut Served, now: u64) -> bool {
     if held.active.is_none() && held.pending && now >= held.due {
         begin(ctx, held);
     }
+    crate::publication::publish(ctx, held);
     true
 }
 
@@ -263,7 +265,6 @@ fn completed(
         return continued(ctx, held, active, output.needed);
     }
     installed(held, active, output)?;
-    changed(ctx, held);
     Ok(())
 }
 
@@ -335,13 +336,8 @@ fn installed(
             "invalid diagnostic source, span or severity".into(),
         ));
     }
-    let mut records = output.records;
-    records.sort_by(|a, b| {
-        (a.from, a.to, a.severity, &a.source, &a.code, &a.message)
-            .cmp(&(b.from, b.to, b.severity, &b.source, &b.code, &b.message))
-    });
-    let snapshot = Snapshot { version: active.generation, records };
-    let rendered = text::rendered(&held.path, &active.input.text, &snapshot);
+    let snapshot =
+        Snapshot { version: active.generation, records: output.records };
     let used: Vec<_> = active
         .input
         .files
@@ -354,11 +350,11 @@ fn installed(
         snapshot,
         options_version: active.options_version,
         text: active.input.text.clone(),
-        rendered,
         paths,
         keys,
     });
     held.failure = None;
+    held.unpublished = true;
     held.files.retain(|path, _| output.used.contains(path));
     held.observed =
         held.files.values().map(|f| Some((f.source, f.version))).collect();
@@ -375,7 +371,7 @@ fn installed(
     Ok(())
 }
 
-fn valid(
+pub fn valid(
     record: &reovim_client_api::diagnostics::Diagnostic,
     text: &str,
     producer: &str,
@@ -390,23 +386,34 @@ fn valid(
 
 fn failed(ctx: &dyn Calls, held: &mut Served, error: Error, message: &str) {
     held.pending = false;
+    failure(ctx, held, FailureKind::Check, error, message);
+}
+
+pub fn failure(
+    ctx: &dyn Calls,
+    held: &mut Served,
+    kind: FailureKind,
+    error: Error,
+    message: &str,
+) {
     let mut report = format!(
         "version: {}\nerror: {} ({error:?})\n",
         held.generation,
         text::escaped(message)
     );
-    if let Some(previous) = &held.installed {
+    if let Some(previous) = &held.published {
         report.push_str("previous snapshot:\n");
         report.push_str(&previous.rendered);
     }
-    if held.failure.as_ref() == Some(&(error, report.clone())) {
+    let failure = Failure { kind, error, report };
+    if held.failure.as_ref() == Some(&failure) {
         return;
     }
-    held.failure = Some((error, report));
+    held.failure = Some(failure);
     changed(ctx, held);
 }
 
-fn changed(ctx: &dyn Calls, held: &Served) {
+pub fn changed(ctx: &dyn Calls, held: &Served) {
     let _ = ctx.changed(held.node, Kind::Modify);
     let _ = ctx.changed(held.looks, Kind::Modify);
 }

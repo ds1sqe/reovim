@@ -28,6 +28,7 @@ pub const fn producer() -> reovim_plugin_diagnostics::Producer {
         name: "fipe",
         suffix: ".fipe",
         options: "/self/fipe/interfaces",
+        snapshots: &[],
     }
 }
 

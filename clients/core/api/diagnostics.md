@@ -14,10 +14,11 @@ mtime. A **snapshot** is all diagnostics checked against one such generation.
 
 `/self/diagnostics/N` is a read-only rd for that draft. The Client diagnostics
 provider owns one installed `Snapshot { version, records }`; adapters supply
-Fipe analysis now and Code's language-server diagnostics later. Current
-support selects one composition-provided producer per Buffer. Merging
-multiple producers waits for Code's second actual producer; the record's
-source field already identifies the producer.
+Fipe analysis now and Code's language-server diagnostics later. Composition
+selects one checker and additional read-only Snapshot sources for each
+Buffer. The hosted assembly selects `fipe` checks and `fipe.run` cell Faults
+from `/self/notebook/N/diagnostics`. Generic diagnostics merges them off
+drawing, with no Fipe or notebook implementation dependency.
 A record contains a producer `source`, `from`, `to`, optional `code`,
 `severity`, `message` and `related`. The rd identifies the Buffer; source is a producer
 label, not a filename. Imported-file diagnostics belong to their own Buffer,
@@ -48,7 +49,7 @@ applied edits. Recheck their source before navigation. This bounded shape
 keeps even the largest Snapshot below one MiB of encoded data.
 These are protocol bounds. Invalid spans/severities/encoding and exceeded
 bounds return Invalid, not silent truncation or a clean snapshot. No partial analysis is
-published as complete. A successful snapshot with no records means clean.
+published as complete. A successful snapshot with no records means no current Buffer diagnostics.
 
 ## Scheduling and lifecycle
 
@@ -133,6 +134,32 @@ line message without a fabricated byte span. `]d`/`[d` navigate current
 records by byte start. Messages and decorations use only current generations.
 Signs and diagnostic virtual text wait for Chrome 4; no new layout mechanism
 or Buffer text is introduced. Notebook output rows keep their existing owner.
+
+## Runtime Faults and reset
+
+Notebook owns retained cell Faults. A current Fault contributes producer
+`fipe.run`, Error severity, its exact reason and a half-open byte span.
+Exec v4 normalizes only the submitted namespace and valid submitted bytes;
+notebook maps them to the cell's Buffer range. Foreign and earlier-cell
+Faults stay named in run output and add no Buffer diagnostic. Faults carry
+no VM stack trace. The checker adapter still emits no stable Fipe codes.
+
+The runtime contribution lives while its run output is current. A clean
+rerun or reset removes it; a moved or changed cell retires it permanently
+until rerun. An unrelated edit that leaves the cell range and bytes intact
+retains it under the new Buffer generation. Restoring old text can restore
+historical output presentation, but does not revive a retired runtime fault.
+A later check result does not erase a retained runtime contribution. The
+combined Snapshot retains the same 64-record limit; overflow is an error,
+never a truncated or false-clean publication.
+
+Reset starts a fresh Session and clears its stored runs. Executor and
+notebook reply resources retain the producing Session epoch: reads through
+old rds or already-open handles return Stale after reset. Old completions
+cannot install output. Synchronous active runs refuse reentrant run/reset
+with Busy and preserve existing replies. This slice keeps synchronous
+execution; responsive stepped runs are separate work. There is no claim
+that ordinary input gets a frame during a long synchronous VM run.
 
 ## Owned checks and selected interfaces
 

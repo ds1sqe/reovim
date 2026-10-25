@@ -138,9 +138,13 @@ fn run(
         }
         crate::jobs::start(reovim_plugin_fipe::analysis::check, input)
     }))?;
-    let diagnostics = reovim_plugin_diagnostics::Diagnostics::new(vec![
-        reovim_plugin_fipe::analysis::producer(),
-    ]);
+    let mut producer = reovim_plugin_fipe::analysis::producer();
+    producer.snapshots = &[reovim_plugin_diagnostics::SnapshotSource {
+        name: "fipe.run",
+        root: "/self/notebook",
+    }];
+    let diagnostics =
+        reovim_plugin_diagnostics::Diagnostics::new(vec![producer]);
     let service = diagnostics.booted();
     let diagnostic_module =
         host.load("diagnostics", service.module, service.drivers)?;

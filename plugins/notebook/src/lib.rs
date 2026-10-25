@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod output;
+mod runtime;
 mod source;
 
 use alloc::collections::BTreeMap;
@@ -17,12 +18,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use reovim_client_api::{exec, looks, notebook};
+use reovim_client_api::{diagnostics, exec, looks, notebook};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Flags, Hash, Kind, Module, Rd,
     Reply, Rights,
 };
-use reovim_sdk::{cell, decode, encode, ops, walk::ROOT};
+use reovim_sdk::{Typed, cell, decode, encode, ops, walk::ROOT};
 
 use source::Source;
 
@@ -42,6 +43,7 @@ struct Served {
     node: Rd,
     draft: Rd,
     looks: Rd,
+    diagnostics: Rd,
     source: Option<Source>,
     runs: BTreeMap<u64, Stored>,
     replies: Vec<(Rd, u64)>,
@@ -52,6 +54,7 @@ struct Stored {
     run: notebook::Run,
     text: String,
     stale: bool,
+    runtime_current: bool,
 }
 
 #[derive(Default)]
@@ -87,6 +90,10 @@ impl Driver for Loaded {
         self.reap(ctx);
         if api == looks::hash() {
             return looks::dispatch(self, ctx, Rd(h), method, input).into();
+        }
+        if api == diagnostics::hash() {
+            return diagnostics::dispatch(self, ctx, Rd(h), method, input)
+                .into();
         }
         if api != notebook::hash() {
             return Reply::err(Error::Unsupported);
@@ -211,10 +218,14 @@ impl Loaded {
         )?;
         let looks = ctx.register(DriverId(0), node, Some("looks"))?;
         ctx.report(looks, Flags::READ, &[looks::decl()])?;
+        let diagnostics =
+            ctx.register(DriverId(0), node, Some("diagnostics"))?;
+        ctx.report(diagnostics, Flags::READ, &[diagnostics::decl()])?;
         self.served.borrow_mut().push(Served {
             node,
             draft,
             looks,
+            diagnostics,
             source: None,
             runs: BTreeMap::new(),
             replies: Vec::new(),
@@ -294,7 +305,17 @@ impl Loaded {
                 text: source.text[range.clone()].into(),
             }),
         )?;
-        let result = decode(&ops::bytes(ctx, decode(&out)?)?)?;
+        let bytes = ops::bytes(ctx, decode(&out)?)?;
+        if !reovim_kernel_interface::value::fits(
+            &bytes,
+            &exec::LineResult::ty(),
+        ) {
+            return Err(Error::Invalid);
+        }
+        let result = decode(&bytes)?;
+        if source::generation(ctx, draft)? != source.generation {
+            return Err(Error::Stale);
+        }
         let run = notebook::Run {
             cell,
             from: range.start as u64,
@@ -315,6 +336,7 @@ impl Loaded {
                 run: run.clone(),
                 text: source.text[range.clone()].into(),
                 stale: false,
+                runtime_current: true,
             },
         );
         if held
@@ -333,13 +355,14 @@ impl Loaded {
     }
 
     fn changed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        let looks = self
+        let (looks, diagnostics) = self
             .served
             .borrow()
             .iter()
             .find(|it| it.node == rd)
-            .ok_or(Error::Invalid)?
-            .looks;
+            .map(|held| (held.looks, held.diagnostics))
+            .ok_or(Error::Invalid)?;
+        ctx.changed(diagnostics, Kind::Modify)?;
         ctx.changed(looks, Kind::Modify)
     }
 

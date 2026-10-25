@@ -48,6 +48,7 @@ fn diagnostic_commands_wrap_without_borrowing_the_editor_twice() {
         name: "test",
         suffix: ".fipe",
         options: "/self/fipe/interfaces",
+        snapshots: &[],
     }]);
     let boot = service.booted();
     let module = host.load("diagnostics", boot.module, boot.drivers).unwrap();

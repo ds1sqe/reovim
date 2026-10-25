@@ -1,7 +1,7 @@
 //! Resolve the declared service through the same tree as a cli caller.
 
 use reovim_client::dev::{self, Clip};
-use reovim_client_api::{buffers, draft, exec, notebook};
+use reovim_client_api::{buffers, diagnostics, draft, exec, notebook};
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_rig::{Rig, bins};
 use reovim_sdk::{cell, ops, walk::ROOT};
@@ -20,6 +20,14 @@ fn open(
     let rd = cell::resolve(ctx, ROOT, path).unwrap();
     let h = ctx.open(rd, Rights::READ.union(Rights::WRITE)).unwrap();
     (rd, h)
+}
+
+fn runtime_snapshot(mut ctx: &dyn Calls) -> diagnostics::Snapshot {
+    let rd = cell::resolve(ctx, ROOT, "/self/notebook/0/diagnostics").unwrap();
+    let h = ctx.open(rd, Rights::READ).unwrap();
+    let snapshot = diagnostics::Call(&mut ctx, h).snapshot().unwrap();
+    ops::close(ctx, h).unwrap();
+    snapshot
 }
 
 fn generation(mut ctx: &dyn Calls, rd: Rd) -> u64 {
@@ -390,4 +398,116 @@ fn reset_refuses_old_notebook_and_executor_replies_as_stale() {
     assert_eq!(ops::read(ctx, held, 0, 8), Err(Error::Stale));
     assert_eq!(ops::read(ctx, old, 0, 8), Err(Error::Stale));
     ops::shut(ctx, &[held, old, executor, notebook, list]);
+}
+
+#[test]
+fn runtime_snapshot_uses_exact_fault_bytes_and_clears_on_clean_rerun_or_reset()
+{
+    let rig = Rig::new("notebook-runtime-snapshot");
+    let text = "40\n# %%\ncat /module/fs/root/target\n";
+    rig.file("demo.fipe", text.as_bytes());
+    let host = rig.utilities();
+    load(&host);
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let (_, list) = open(ctx, "/self/dev/buffers");
+    let file = cell::resolve(ctx, ROOT, "/module/fs/root/demo.fipe").unwrap();
+    let draft = buffers::Call(&mut ctx, list).open(file).unwrap();
+    let (_, h) = open(ctx, "/self/notebook/0");
+    let _: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(0).unwrap());
+    let failed: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(1).unwrap());
+    assert_eq!(failed.result.tier, 2, "{failed:?}");
+    let snapshot = runtime_snapshot(ctx);
+    assert_eq!(snapshot.version, generation(ctx, draft));
+    let [record] = snapshot.records.as_slice() else {
+        panic!("expected the runtime fault: {snapshot:?}");
+    };
+    assert_eq!(record.source, "fipe.run");
+    assert_eq!(record.severity, 1);
+    assert_eq!(record.message, "host: coreutils.cat: Gone");
+    let from = usize::try_from(record.from).unwrap();
+    let to = usize::try_from(record.to).unwrap();
+    assert_eq!(&text[from..to], "cat /module/fs/root/target");
+    rig.file("target", b"loaded\n");
+    let clean: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(1).unwrap());
+    assert_eq!(clean.result.tier, 0, "{clean:?}");
+    assert_eq!(runtime_snapshot(ctx).records, []);
+    assert_eq!(generation(ctx, draft), snapshot.version);
+    notebook::Call(&mut ctx, h).restart().unwrap();
+    assert_eq!(runtime_snapshot(ctx).records, []);
+    ops::shut(ctx, &[h, list]);
+}
+
+#[test]
+fn runtime_faults_retire_when_the_cell_moves_and_do_not_return_on_restore() {
+    let rig = Rig::new("notebook-runtime-stale");
+    let text = "40\n# %%\ncat /module/fs/root/target\n";
+    rig.file("demo.fipe", text.as_bytes());
+    let host = rig.utilities();
+    load(&host);
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let (_, list) = open(ctx, "/self/dev/buffers");
+    let file = cell::resolve(ctx, ROOT, "/module/fs/root/demo.fipe").unwrap();
+    let draft = buffers::Call(&mut ctx, list).open(file).unwrap();
+    let dh = ctx.open(draft, Rights::WRITE).unwrap();
+    let (_, h) = open(ctx, "/self/notebook/0");
+    let _: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(1).unwrap());
+    let old = runtime_snapshot(ctx);
+    assert!(old.records.iter().any(|r| r.source == "fipe.run"));
+    reovim_text_api::text::Call(&mut ctx, dh)
+        .replace(reovim_text_api::text::Edit {
+            at: 0,
+            len: 2,
+            text: "41".into(),
+        })
+        .unwrap();
+    let kept = runtime_snapshot(ctx);
+    assert_ne!(kept.version, old.version);
+    assert_eq!(kept.records, old.records);
+    reovim_text_api::text::Call(&mut ctx, dh)
+        .replace(reovim_text_api::text::Edit {
+            at: 0,
+            len: 0,
+            text: "0\n".into(),
+        })
+        .unwrap();
+    assert_eq!(runtime_snapshot(ctx).records, []);
+    reovim_text_api::text::Call(&mut ctx, dh)
+        .replace(reovim_text_api::text::Edit {
+            at: 0,
+            len: text.len() as u64 + 2,
+            text: text.into(),
+        })
+        .unwrap();
+    assert_eq!(runtime_snapshot(ctx).records, []);
+    let _: notebook::Run =
+        decode(ctx, notebook::Call(&mut ctx, h).run(1).unwrap());
+    assert_eq!(runtime_snapshot(ctx).records, old.records);
+    notebook::Call(&mut ctx, h).restart().unwrap();
+    assert_eq!(runtime_snapshot(ctx).records, []);
+    ops::shut(ctx, &[h, dh, list]);
+}
+
+#[test]
+fn a_cell_that_edits_its_captured_buffer_cannot_publish_the_old_result() {
+    let rig = Rig::new("notebook-edit-in-run");
+    rig.file("demo.fipe", b"\"42\" | put /self/dev/buffers/0\n");
+    let host = rig.utilities();
+    load(&host);
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let (_, list) = open(ctx, "/self/dev/buffers");
+    let file = cell::resolve(ctx, ROOT, "/module/fs/root/demo.fipe").unwrap();
+    let draft = buffers::Call(&mut ctx, list).open(file).unwrap();
+    let (_, h) = open(ctx, "/self/notebook/0");
+    assert_eq!(notebook::Call(&mut ctx, h).run(0), Err(Error::Stale));
+    assert_eq!(ops::bytes(ctx, draft).unwrap(), b"42");
+    assert_eq!(notebook::Call(&mut ctx, h).result(0), Err(Error::Invalid));
+    assert_eq!(runtime_snapshot(ctx).records, []);
+    ops::shut(ctx, &[h, list]);
 }
