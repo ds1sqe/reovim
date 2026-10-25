@@ -252,3 +252,14 @@ fn fallback_runs_only_after_passive_bars_are_detached() {
     tui.tick().unwrap();
     assert_eq!(frame(&mut tui).status, "one  1:1  r1   ");
 }
+
+#[test]
+fn replace_mode_is_presented_by_its_own_name() {
+    let (_rig, _host, editor, mut tui) = scene("chrome-replace", b"first\n");
+    frame(&mut tui);
+    typed(&mut tui, "RX");
+    assert!(frame(&mut tui).status.contains("-- REPLACE --"));
+    assert_eq!(editor.text(), "Xirst\n");
+    typed(&mut tui, "<Esc>");
+    assert!(!frame(&mut tui).status.contains("-- REPLACE --"));
+}

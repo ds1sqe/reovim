@@ -521,7 +521,8 @@ impl Vim {
         let fed = core::mem::replace(&mut self.macros.fed, waiting.fed.0);
         let was = core::mem::replace(&mut self.repeat.replaying, waiting.fed.1);
         let before = self.position();
-        let typed = self.mode == crate::Mode::Insert;
+        let typed =
+            matches!(self.mode, crate::Mode::Insert | crate::Mode::Replace);
         let effect = self.motion(waiting.motion, waiting.n);
         let effect = self.around(before, typed, effect);
         self.repeat.replaying = was;

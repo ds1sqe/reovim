@@ -126,7 +126,9 @@ impl Vim {
         let cells = self.cells(start, self.cursor);
         let here = self.text[self.cursor..].chars().next();
         match here {
-            Some('\t') if self.mode != Mode::Insert => {
+            Some('\t')
+                if !matches!(self.mode, Mode::Insert | Mode::Replace) =>
+            {
                 next_cell(cells, '\t') - 1
             }
             _ => cells,
@@ -176,7 +178,8 @@ impl Vim {
     /// Right by one char; in normal mode not onto the line's end,
     /// unless an operator is asking.
     pub(crate) fn right(&mut self) -> Effect {
-        let past = self.mode == Mode::Insert || self.pending.running;
+        let past = matches!(self.mode, Mode::Insert | Mode::Replace)
+            || self.pending.running;
         let limit = if past {
             self.line_end(self.cursor)
         } else {
@@ -202,7 +205,7 @@ impl Vim {
         let Some(start) = self.line_at(target) else { return Effect::Nothing };
         let to = self.at_screen_column(start, self.want);
         match self.mode {
-            Mode::Insert | Mode::Visual(_) => self.go(to),
+            Mode::Insert | Mode::Replace | Mode::Visual(_) => self.go(to),
             Mode::Normal | Mode::Command => self.go_clamped(to),
         }
     }

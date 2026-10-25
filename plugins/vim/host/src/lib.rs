@@ -961,7 +961,8 @@ impl Editor {
         // that waits at a search is one revision still, and the edit
         // typed just before it goes down at the landing.
         let state = self.vim.borrow().state();
-        let insert = state.mode == Mode::Insert.code();
+        let insert =
+            matches!(Mode::of(state.mode), Mode::Insert | Mode::Replace);
         if !insert
             && !self.stay()?.stale.get()
             && state.waiting == 0

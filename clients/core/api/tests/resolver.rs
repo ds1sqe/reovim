@@ -18,13 +18,14 @@ use reovim_sdk::{Decode, Encode, decode, encode};
 const ORIGINS: [u64; 3] = [origin::TYPED, origin::FED, origin::REPEAT];
 
 /// Every mode a `State` may be in, in the order the numbers stand.
-const MODES: [u64; 6] = [
+const MODES: [u64; 7] = [
     mode::NORMAL,
     mode::INSERT,
     mode::COMMAND,
     mode::VISUAL,
     mode::VISUAL_LINE,
     mode::VISUAL_BLOCK,
+    mode::REPLACE,
 ];
 
 /// The value's bytes read back as the value.
@@ -174,7 +175,7 @@ fn a_mode_is_the_apis_number() {
     // numbers are the api's, here, and not a resolver's own, so a
     // reader that is not Rust has them from the declaration and a
     // resolver spells its own enum out of them.
-    assert_eq!(MODES, [0, 1, 2, 3, 4, 5], "the numbering a State spells");
+    assert_eq!(MODES, [0, 1, 2, 3, 4, 5, 6], "the numbering a State spells");
     assert_eq!(distinct(&MODES), MODES.len(), "one number each");
     assert_eq!(blank_state().mode, mode::NORMAL, "the mode one opens in");
     for mode in MODES {

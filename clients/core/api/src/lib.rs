@@ -362,6 +362,12 @@ pub mod mode {
     pub const VISUAL_LINE: u64 = 4;
     /// A block of columns is selected.
     pub const VISUAL_BLOCK: u64 = 5;
+    /// Keys overwrite existing scalars, extending at the line end.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::mode::REPLACE, 6);
+    /// ```
+    pub const REPLACE: u64 = 6;
 }
 
 /// The nine a span may mean, the sdk's own theme: [`SELECTION`] and

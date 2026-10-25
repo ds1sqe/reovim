@@ -1392,3 +1392,22 @@ fn an_external_insert_decision_is_applied_once_and_keeps_release_origin() {
     }
     assert_eq!(vim.released(), expected);
 }
+
+#[test]
+fn replace_mode_has_its_own_code_and_skips_insert_pairs_and_bindings() {
+    let mut vim = Vim::default();
+    vim.loaded(b"abcdef\n");
+    vim.pairing(true);
+    let _ = vim.bind("x", "write");
+    typed(&mut vim, "R(");
+    assert_eq!(vim.mode(), Mode::Replace);
+    assert_eq!(vim.state().mode, mode::REPLACE);
+    assert_eq!(Mode::of(mode::REPLACE).name(), "replace");
+    assert_eq!(vim.text(), "(bcdef\n");
+    typed(&mut vim, "x");
+    assert_eq!(vim.text(), "(xcdef\n");
+    assert_eq!(vim.binding_hints(0).bindings, []);
+    assert_eq!(vim.status(), "-- REPLACE --");
+    typed(&mut vim, "<Esc>");
+    assert_eq!(vim.mode(), Mode::Normal);
+}

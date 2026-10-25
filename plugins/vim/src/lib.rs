@@ -27,6 +27,7 @@ mod marks;
 mod motion;
 mod object;
 mod operator;
+mod replace;
 mod rows;
 mod search;
 mod tree;
@@ -358,6 +359,13 @@ pub enum Mode {
     #[default]
     Normal,
     Insert,
+    /// Type over existing scalars until Esc.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::Mode;
+    /// assert_eq!(Mode::Replace.name(), "replace");
+    /// ```
+    Replace,
     Command,
     Visual(Visual),
 }
@@ -372,6 +380,7 @@ impl Mode {
         match self {
             Self::Normal => mode::NORMAL,
             Self::Insert => mode::INSERT,
+            Self::Replace => mode::REPLACE,
             Self::Command => mode::COMMAND,
             Self::Visual(Visual::Char) => mode::VISUAL,
             Self::Visual(Visual::Line) => mode::VISUAL_LINE,
@@ -385,6 +394,7 @@ impl Mode {
     pub const fn of(code: u64) -> Self {
         match code {
             mode::INSERT => Self::Insert,
+            mode::REPLACE => Self::Replace,
             mode::COMMAND => Self::Command,
             mode::VISUAL => Self::Visual(Visual::Char),
             mode::VISUAL_LINE => Self::Visual(Visual::Line),
@@ -401,6 +411,7 @@ impl Mode {
         match self {
             Self::Normal => "normal",
             Self::Insert => "insert",
+            Self::Replace => "replace",
             Self::Command => "command",
             Self::Visual(Visual::Char) => "visual",
             Self::Visual(Visual::Line) => "visual line",
@@ -552,6 +563,7 @@ pub struct Vim {
     // One stay.
     global: global::Global,
     mode: Mode,
+    replacing: replace::Replacing,
     pending: Pending,
     scripted: bool,
     pairing: bool,
@@ -1092,6 +1104,7 @@ impl Vim {
             Key::Char('V') => self.enter_visual(Visual::Line),
             Key::Ctrl('v') => self.enter_visual(Visual::Block),
             Key::Char('i') => self.enter_insert(),
+            Key::Char('R') => self.enter_replace(n),
             Key::Char('a') => {
                 self.cursor = self.append_at();
                 self.enter_insert()
@@ -1367,7 +1380,10 @@ impl Vim {
     /// else is forgotten. An insert goes on recording until Esc.
     fn settle(&mut self, effect: &Effect) {
         if self.repeat.replaying
-            || matches!(self.mode, Mode::Insert | Mode::Visual(_))
+            || matches!(
+                self.mode,
+                Mode::Insert | Mode::Replace | Mode::Visual(_)
+            )
         {
             return;
         }
@@ -1531,15 +1547,22 @@ impl Vim {
     fn inserted(&mut self, outcome: Outcome) -> Effect {
         match outcome {
             Outcome::Nothing | Outcome::Release(_) => Effect::Nothing,
-            Outcome::Insert(scalar) if self.pairing => u32::try_from(scalar)
-                .ok()
-                .and_then(char::from_u32)
-                .map_or(Effect::Nothing, Effect::Pair),
+            Outcome::Insert(scalar)
+                if self.pairing && self.mode == Mode::Insert =>
+            {
+                u32::try_from(scalar)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map_or(Effect::Nothing, Effect::Pair)
+            }
             Outcome::Insert(scalar) => u32::try_from(scalar)
                 .ok()
                 .and_then(char::from_u32)
-                .map_or(Effect::Nothing, |c| self.put(c)),
+                .map_or(Effect::Nothing, |c| self.typing(c)),
             Outcome::Newline => self.open_line(&self.indent_of(self.cursor)),
+            Outcome::Backspace if self.mode == Mode::Replace => {
+                self.replace_backspace()
+            }
             Outcome::Backspace => self.backspace(),
             Outcome::Left => self.arrow(Self::left),
             Outcome::Right => self.arrow(Self::right),
@@ -1547,6 +1570,9 @@ impl Vim {
             Outcome::Down => self.arrow(|v| v.vertical(true)),
             Outcome::Home => self.arrow(|v| v.go(v.line_start(v.cursor))),
             Outcome::End => self.arrow(|v| v.go(v.line_end(v.cursor))),
+            Outcome::Leave if self.mode == Mode::Replace => {
+                self.leave_replace()
+            }
             Outcome::Leave => self.leave_insert(),
             Outcome::Replay(fed) => Effect::Fed(fed),
             Outcome::Run(command) => Effect::Command(command),
@@ -1616,7 +1642,13 @@ impl Vim {
     fn arrow(&mut self, motion: impl FnOnce(&mut Self) -> Effect) -> Effect {
         self.joining = false;
         self.indent = 0;
-        motion(self)
+        let effect = motion(self);
+        self.replace_moved();
+        effect
+    }
+
+    fn typing(&mut self, c: char) -> Effect {
+        if self.mode == Mode::Replace { self.overtyped(c) } else { self.put(c) }
     }
 
     /// `c` at the cursor.
@@ -2058,7 +2090,7 @@ impl Vim {
     fn bound_key(&mut self, key: Key, past: bool) -> Option<Effect> {
         if self.repeat.replaying
             || !(matches!(self.mode, Mode::Normal | Mode::Visual(_))
-                || self.mode == Mode::Insert
+                || matches!(self.mode, Mode::Insert | Mode::Replace)
                     && matches!(key, Key::ShiftEnter | Key::CtrlEnter))
             || self.pending.key.is_some()
             || self.pending.operator.is_some()
@@ -2331,7 +2363,7 @@ impl Vim {
     /// in every mode — insert, visual, the `:` line, and normal, of
     /// which its help says nothing.
     fn acted(&mut self, key: Key) -> Effect {
-        if self.scripted && self.mode == Mode::Insert {
+        if self.scripted && matches!(self.mode, Mode::Insert | Mode::Replace) {
             self.resolving = Some(key);
             return self.taken.clone().map_or(Effect::Nothing, Effect::Resolve);
         }
@@ -2366,10 +2398,10 @@ impl Vim {
         // Esc is still Insert here, so `finish_block`'s own edits, on
         // the way out, still read as typed; a `c` that enters Insert
         // is still Normal here, so its own delete does not.
-        let typed = self.mode == Mode::Insert;
+        let typed = matches!(self.mode, Mode::Insert | Mode::Replace);
         let effect = match self.mode {
             Mode::Normal => self.normal(key),
-            Mode::Insert => match decision {
+            Mode::Insert | Mode::Replace => match decision {
                 Some(outcome) => self.inserted(outcome),
                 None => self.insert(key),
             },
@@ -2671,6 +2703,7 @@ impl Vim {
         }
         self.jumps.forget_unnamed();
         self.mode = Mode::default();
+        self.replacing = replace::Replacing::default();
         self.pending = Pending::default();
         self.resolving = None;
         self.joining = false;
@@ -2835,6 +2868,7 @@ impl Vim {
             _ if self.waiting() || self.found.shown.is_some() => self.row(),
             Mode::Normal => String::new(),
             Mode::Insert => String::from("-- INSERT --"),
+            Mode::Replace => String::from("-- REPLACE --"),
             Mode::Visual(Visual::Char) => String::from("-- VISUAL --"),
             Mode::Visual(Visual::Line) => String::from("-- VISUAL LINE --"),
             Mode::Visual(Visual::Block) => String::from("-- VISUAL BLOCK --"),
