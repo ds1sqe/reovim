@@ -72,6 +72,20 @@ pub const fn interrupted() -> bool {
 pub struct Listener;
 pub struct Link;
 
+#[derive(Clone)]
+pub struct WakeSender;
+pub struct WakeReceiver;
+
+pub fn wake_pair() -> Result<(WakeSender, WakeReceiver), Error> {
+    Err(Error::Unsupported)
+}
+
+impl WakeSender {
+    pub fn notify(&self) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+}
+
 pub fn listen(_: &str) -> Result<Listener, Error> {
     Err(Error::Unsupported)
 }
@@ -141,6 +155,10 @@ pub const fn stopped() -> bool {
 }
 
 pub fn poll(_: u64) -> Result<Option<Event>, Error> {
+    Err(Error::Unsupported)
+}
+
+pub fn poll_woken(_: u64, _: &WakeReceiver) -> Result<Option<Event>, Error> {
     Err(Error::Unsupported)
 }
 

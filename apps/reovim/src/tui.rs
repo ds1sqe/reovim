@@ -14,7 +14,8 @@ use reovim_client::{Calls, Clip, Error, Fault, Host};
 use reovim_client_api::{BAR, Key, display};
 use reovim_client_region::drafted;
 use reovim_client_tui::{Frame, Step, Tui};
-use reovim_host::{clipboard, term};
+use reovim_host::{clipboard, term, wake};
+use reovim_kernel_runtime::Kernel;
 use reovim_plugin_vim_host::Editor;
 use reovim_sdk::look;
 use reovim_sdk::path::{split, under};
@@ -29,7 +30,7 @@ use crate::server::{Links, boot};
 
 /// What runs between keys: nothing over the link, the server's step in
 /// the bare form.
-type Serve<'a> = &'a mut dyn FnMut() -> Result<(), Fail>;
+type Serve<'a> = &'a mut dyn FnMut() -> Result<Option<term::Event>, Fail>;
 
 /// Which Plugin the binary makes for what a region is asked to show,
 /// and the name it is loaded under at `/self`: Vim by name and for a
@@ -89,7 +90,7 @@ pub fn remote(
     }
     let credential = format!("tui:{}", std::process::id()).into_bytes();
     let client = Remote::client(socket, credential)?;
-    run(crate::client::over(client)?, line, ("", files), &mut || Ok(()))
+    run(crate::client::over(client)?, line, ("", files), None, &mut || Ok(None))
 }
 
 /// Bare `reovim`: the server on this thread over `/`, listening at
@@ -107,7 +108,9 @@ pub fn bare(
     // this one, so a panic gives the terminal back, then says where
     // the core went.
     crate::dump::watch(&kernel);
-    let links = Rc::new(RefCell::new(Links::listen(socket)?));
+    let (notifier, waiting) = wake::pair()?;
+    let links =
+        Rc::new(RefCell::new(Links::listen(socket, Some(notifier.clone()))?));
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
     let dir = under("", &reovim_host::dirs::work()?);
     let files: Vec<String> =
@@ -118,10 +121,30 @@ pub fn bare(
     // log the `server` form prints on stderr.
     let entry = cell::resolve(&host.own(), ROOT, "/sys/log")?;
     ops::put(&host.own(), entry, format!("listen {socket}").into_bytes())?;
-    run(host, line, (&dir, &files), &mut || {
-        links.borrow_mut().drain(&kernel);
-        sink.as_mut().map_or(Ok(()), Sink::step)
+    run(host, line, (&dir, &files), Some(&waiting), &mut || {
+        serve_bare(&links, &kernel, &notifier, &mut sink)
     })
+}
+
+fn serve_bare(
+    links: &RefCell<Links>,
+    kernel: &Kernel,
+    notifier: &wake::Sender,
+    sink: &mut Option<Sink>,
+) -> Result<Option<term::Event>, Fail> {
+    for _ in 0..crate::server::REMOTE_BATCH {
+        if !links.borrow_mut().has_message() {
+            sink.as_mut().map_or(Ok(()), Sink::step)?;
+            return Ok(None);
+        }
+        if let Some(input) = term::poll(0)? {
+            return Ok(Some(input));
+        }
+        links.borrow_mut().step(kernel, Some(Duration::ZERO));
+    }
+    notifier.notify()?;
+    sink.as_mut().map_or(Ok(()), Sink::step)?;
+    Ok(None)
 }
 
 /// The loop in the host's terminal mode, left on every exit, a fault
@@ -130,6 +153,7 @@ fn run(
     host: Rc<Host>,
     line: Option<usize>,
     (dir, files): (&str, &[String]),
+    waiting: Option<&wake::Receiver>,
     serve: Serve,
 ) -> Result<u8, Fail> {
     host.bind_jobs(Box::new(|name, input| {
@@ -190,6 +214,7 @@ fn run(
         &served,
         &editor,
         (&diagnostics, diagnostic_module),
+        waiting,
     );
     let _ = term::leave();
     result
@@ -286,6 +311,7 @@ fn drive(
         &reovim_plugin_diagnostics::Diagnostics,
         reovim_kernel_interface::ModuleId,
     ),
+    waiting: Option<&wake::Receiver>,
 ) -> Result<u8, Fail> {
     // The shape the terminal was last told of: it is told again only
     // when the Plugin has changed it.
@@ -297,13 +323,21 @@ fn drive(
     let mut idle = Instant::now();
     let mut diagnostic_error = None;
     loop {
-        serve()?;
-        checks(
-            diagnostics.0,
-            &host.calls(diagnostics.1),
-            &mut diagnostic_error,
-        )?;
-        let event = term::poll(tui.wait_ms(20)?)?;
+        let event = serve()?;
+        let event = if event.is_some() {
+            event
+        } else {
+            checks(
+                diagnostics.0,
+                &host.calls(diagnostics.1),
+                &mut diagnostic_error,
+            )?;
+            let wait = tui.wait_ms(20)?;
+            match waiting {
+                Some(wake) => term::poll_woken(wait, wake)?,
+                None => term::poll(wait)?,
+            }
+        };
         let key = matches!(event, Some(term::Event::Key(_)));
         let admitted = (key && probes).then(Instant::now);
         let quiet = event.is_none();

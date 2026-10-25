@@ -10,3 +10,9 @@ The host: the one place that touches the real machine.
 config directory creates nothing. `os::fs::read_all` reads one opened file
 to EOF, retaining that file across atomic pathname replacement. Concurrent
 in-place writers do not provide an immutable filesystem snapshot.
+
+`os::wake::pair` latches a coalesced notification without running work or
+waiting on the sender. The owner uses `os::term::poll_woken` to wait on
+terminal input or that notification, services its work, then waits again.
+Ready input takes priority; waking does not transfer a Kernel or Client
+context. The empty backend reports `Unsupported`.

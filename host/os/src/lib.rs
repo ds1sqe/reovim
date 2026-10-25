@@ -21,6 +21,49 @@ mod backend;
 
 pub mod job;
 
+/// Coalesced notifications that interrupt a host wait.
+pub mod wake {
+    use super::{Error, backend};
+
+    /// A cloneable, nonblocking notifier. Notifications are not counted.
+    #[derive(Clone)]
+    pub struct Sender(backend::WakeSender);
+
+    /// The receiving side for [`super::term::poll_woken`].
+    pub struct Receiver(pub(super) backend::WakeReceiver);
+
+    /// Create a latched notification pair.
+    ///
+    /// ```no_run
+    /// let (sender, receiver) = reovim_host::wake::pair()?;
+    /// sender.notify()?;
+    /// let _ = reovim_host::term::poll_woken(20, &receiver)?;
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `Io` if creation fails; `Unsupported` on the empty backend.
+    pub fn pair() -> Result<(Sender, Receiver), Error> {
+        backend::wake_pair().map(|(send, recv)| (Sender(send), Receiver(recv)))
+    }
+
+    #[cfg(all(test, not(feature = "std")))]
+    #[test]
+    fn no_host_has_no_notification_pair() {
+        assert!(matches!(pair(), Err(Error::Unsupported)));
+    }
+
+    impl Sender {
+        /// Wake the receiver, coalescing with an unconsumed notification.
+        ///
+        /// # Errors
+        /// `Io` if the receiver is gone; `Unsupported` without a backend.
+        pub fn notify(&self) -> Result<(), Error> {
+            self.0.notify()
+        }
+    }
+}
+
 #[cfg(feature = "std")]
 mod counting;
 
@@ -461,6 +504,19 @@ pub mod term {
     /// As [`enter`].
     pub fn poll(ms: u64) -> Result<Option<Event>, Error> {
         backend::poll(ms)
+    }
+
+    /// As [`poll`], also returning early for a latched notification.
+    /// Input has priority when both are ready. After a wake, the owner
+    /// services its work before waiting again.
+    ///
+    /// # Errors
+    /// As [`poll`], or `Io` if the notification channel has closed.
+    pub fn poll_woken(
+        ms: u64,
+        wake: &super::wake::Receiver,
+    ) -> Result<Option<Event>, Error> {
+        backend::poll_woken(ms, &wake.0)
     }
 
     /// Columns and rows.

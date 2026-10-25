@@ -7,13 +7,16 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
-use reovim_host::{clock, fs, link, mem};
+use reovim_host::{clock, fs, link, mem, wake};
 use reovim_kernel_interface::{Booted, Error, Op, Out, Reply, Rights};
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, Loader, ROOT};
 
 use crate::Fail;
 use crate::link::MODULES;
 use crate::log::Sink;
+
+/// Maximum messages before the terminal loop can handle input again.
+pub const REMOTE_BATCH: usize = 16;
 
 /// One message from a link, with where its answer goes. `bytes` is
 /// `None` when the link ended.
@@ -122,6 +125,7 @@ impl Loader for Files {
 /// thread one `Connection` per link.
 pub struct Links {
     inbound: Receiver<Inbound>,
+    queued: Option<Inbound>,
     connections: BTreeMap<u64, Connection>,
     files: Files,
     socket: String,
@@ -139,21 +143,38 @@ impl Drop for Links {
 impl Links {
     /// Listen at `socket`, replacing a socket file left by an earlier
     /// run.
-    pub fn listen(socket: &str) -> Result<Self, Fail> {
+    pub fn listen(
+        socket: &str,
+        wake: Option<wake::Sender>,
+    ) -> Result<Self, Fail> {
         let listener = link::listen(socket)?;
         let (sender, inbound) = channel();
-        thread::spawn(move || accept_loop(&listener, &sender));
+        thread::spawn(move || accept_loop(&listener, &sender, wake.as_ref()));
         let socket = socket.to_string();
-        Ok(Self { inbound, connections: BTreeMap::new(), files: Files, socket })
+        Ok(Self {
+            inbound,
+            queued: None,
+            connections: BTreeMap::new(),
+            files: Files,
+            socket,
+        })
+    }
+
+    /// Observe readiness without consuming the next message.
+    pub fn has_message(&mut self) -> bool {
+        if self.queued.is_none() {
+            self.queued = self.inbound.try_recv().ok();
+        }
+        self.queued.is_some()
     }
 
     /// Serve one message if one arrives within `wait`, forever with
     /// `None`. True when something was served.
     pub fn step(&mut self, kernel: &Kernel, wait: Option<Duration>) -> bool {
-        let item = match wait {
+        let item = self.queued.take().or_else(|| match wait {
             None => self.inbound.recv().ok(),
             Some(wait) => self.inbound.recv_timeout(wait).ok(),
-        };
+        });
         let Some(item) = item else { return false };
         let Some(bytes) = item.bytes else {
             self.ended(kernel, item.link);
@@ -164,9 +185,12 @@ impl Links {
         true
     }
 
-    /// Serve every message already waiting, then return.
+    /// Serve one bounded batch without waiting.
     pub fn drain(&mut self, kernel: &Kernel) {
-        while self.step(kernel, Some(Duration::ZERO)) {}
+        let mut remaining = REMOTE_BATCH;
+        while remaining != 0 && self.step(kernel, Some(Duration::ZERO)) {
+            remaining -= 1;
+        }
     }
 }
 
@@ -189,7 +213,7 @@ pub fn run(
 ) -> Result<(), Fail> {
     let (kernel, _modules) = boot(root, sys)?;
     crate::dump::watch(&kernel);
-    let mut links = Links::listen(socket)?;
+    let mut links = Links::listen(socket, None)?;
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
     eprintln!("reovim server: {socket} root {root}");
     loop {
@@ -200,23 +224,36 @@ pub fn run(
     }
 }
 
-fn accept_loop(listener: &link::Listener, inbound: &Sender<Inbound>) {
+fn accept_loop(
+    listener: &link::Listener,
+    inbound: &Sender<Inbound>,
+    wake: Option<&wake::Sender>,
+) {
     let mut next = 1;
     while let Ok(end) = link::accept(listener) {
         let id = next;
         next += 1;
         let inbound = inbound.clone();
-        thread::spawn(move || io_loop(id, &end, &inbound));
+        let wake = wake.cloned();
+        thread::spawn(move || io_loop(id, &end, &inbound, wake.as_ref()));
     }
 }
 
 /// Move messages in and answers out until the link or the server ends.
-fn io_loop(id: u64, end: &link::Link, inbound: &Sender<Inbound>) {
+fn io_loop(
+    id: u64,
+    end: &link::Link,
+    inbound: &Sender<Inbound>,
+    wake: Option<&wake::Sender>,
+) {
     let (answer, answers) = channel();
     while let Ok(bytes) = link::recv(end) {
         let item =
             Inbound { link: id, bytes: Some(bytes), answer: answer.clone() };
         if inbound.send(item).is_err() {
+            return;
+        }
+        if wake.is_some_and(|wake| wake.notify().is_err()) {
             return;
         }
         match answers.recv() {
@@ -226,4 +263,58 @@ fn io_loop(id: u64, end: &link::Link, inbound: &Sender<Inbound>) {
         }
     }
     let _ = inbound.send(Inbound { link: id, bytes: None, answer });
+    if let Some(wake) = wake {
+        let _ = wake.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reovim_kernel_interface::wire::{self, Message};
+
+    #[test]
+    fn observing_readiness_preserves_message_order_until_service() {
+        let kernel = Kernel::new(clock::now, heap, Limits::default());
+        let (inbound, receiver) = channel();
+        // An empty path cannot name a socket for this queue-only fixture.
+        let mut links = Links {
+            inbound: receiver,
+            queued: None,
+            connections: BTreeMap::new(),
+            files: Files,
+            socket: String::new(),
+        };
+        assert!(!links.has_message());
+        let (answer, answers) = channel();
+        let messages = [
+            Message::Connect { credential: Vec::new(), session: None },
+            Message::Request(Op::Lookup { rd: ROOT, name: "sys".into() }),
+        ];
+        for (seq, message) in (1..).zip(&messages) {
+            inbound
+                .send(Inbound {
+                    link: 1,
+                    bytes: Some(wire::encode(seq, message)),
+                    answer: answer.clone(),
+                })
+                .unwrap();
+        }
+        assert!(links.has_message());
+        assert!(links.has_message());
+        assert!(links.step(&kernel, Some(Duration::ZERO)));
+        let reply = answers.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            wire::decode(&reply.unwrap()),
+            Some((1, Message::Reply(Reply::Ready(Ok(Out::Rds(_))))))
+        ));
+        assert!(links.has_message());
+        assert!(links.step(&kernel, Some(Duration::ZERO)));
+        let reply = answers.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            wire::decode(&reply.unwrap()),
+            Some((2, Message::Reply(Reply::Ready(Ok(Out::Rd(_))))))
+        ));
+        assert!(!links.has_message());
+    }
 }

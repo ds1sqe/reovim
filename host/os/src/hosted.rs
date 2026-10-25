@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 #[cfg(test)]
 use std::sync::mpsc;
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -336,6 +336,67 @@ fn monotonic_at(origin: Instant, at: Instant) -> u64 {
 
 pub struct Listener(UnixListener);
 pub struct Link(UnixStream);
+
+#[derive(Clone)]
+pub struct WakeSender {
+    stream: Arc<UnixStream>,
+    state: Arc<WakeState>,
+}
+
+pub struct WakeReceiver {
+    stream: UnixStream,
+    state: Arc<WakeState>,
+}
+
+struct WakeState {
+    pending: AtomicBool,
+    closed: AtomicBool,
+}
+
+pub fn wake_pair() -> Result<(WakeSender, WakeReceiver), Error> {
+    let (send, recv) = UnixStream::pair()?;
+    send.set_nonblocking(true)?;
+    recv.set_nonblocking(true)?;
+    let state = Arc::new(WakeState {
+        pending: AtomicBool::new(false),
+        closed: AtomicBool::new(false),
+    });
+    Ok((
+        WakeSender { stream: Arc::new(send), state: state.clone() },
+        WakeReceiver { stream: recv, state },
+    ))
+}
+
+impl WakeSender {
+    pub fn notify(&self) -> Result<(), Error> {
+        if self.state.closed.load(Ordering::Acquire) {
+            return Err(Error::Io);
+        }
+        if self.state.pending.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        if let Err(error) = (&*self.stream).write_all(&[1]) {
+            self.state.pending.store(false, Ordering::Release);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+}
+
+impl WakeReceiver {
+    fn received(&self) -> Result<(), Error> {
+        let mut byte = [0];
+        let read = (&self.stream).read(&mut byte)?;
+        self.state.pending.store(false, Ordering::Release);
+        if read == 0 { Err(Error::Io) } else { Ok(()) }
+    }
+}
+
+impl Drop for WakeReceiver {
+    fn drop(&mut self) {
+        self.state.closed.store(true, Ordering::Release);
+    }
+}
 
 pub fn listen(name: &str) -> Result<Listener, Error> {
     if Path::new(name).exists() {
@@ -665,6 +726,17 @@ mod sig {
 #[allow(unsafe_code)]
 mod tty {
     use core::ffi::{c_int, c_short, c_ulong};
+    use std::os::fd::AsRawFd;
+
+    use super::WakeReceiver;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Ready {
+        Idle,
+        Input,
+        Gone,
+        Wake,
+    }
 
     const POLLIN: c_short = 0x001;
     /// What the kernel sets whether or not it was asked for: `POLLERR`,
@@ -685,12 +757,35 @@ mod tty {
     /// Up to `ms` for stdin to have something; true when what it has
     /// is a hangup.
     pub fn hungup(ms: u64) -> bool {
-        let mut fds = Pollfd { fd: 0, events: POLLIN, revents: 0 };
+        ready(0, ms, None) == Ready::Gone
+    }
+
+    pub(super) fn ready(
+        input: c_int,
+        ms: u64,
+        wake: Option<&WakeReceiver>,
+    ) -> Ready {
+        let wake_fd = wake.map_or(-1, |wake| wake.stream.as_raw_fd());
+        let mut fds = [
+            Pollfd { fd: input, events: POLLIN, revents: 0 },
+            Pollfd { fd: wake_fd, events: POLLIN, revents: 0 },
+        ];
         let ms = c_int::try_from(ms).unwrap_or(c_int::MAX);
-        // SAFETY: one initialised `Pollfd` is passed as the one entry,
-        // and `poll` writes nothing of it but `revents`.
-        let ready = unsafe { poll(&raw mut fds, 1, ms) };
-        ready > 0 && fds.revents & GONE != 0
+        // SAFETY: both entries are initialized; poll writes only revents.
+        let count = unsafe { poll(fds.as_mut_ptr(), 2, ms) };
+        if count <= 0 {
+            return Ready::Idle;
+        }
+        if fds[0].revents & GONE != 0 {
+            return Ready::Gone;
+        }
+        if fds[0].revents & POLLIN != 0 {
+            return Ready::Input;
+        }
+        if fds[1].revents & (POLLIN | GONE) != 0 {
+            return Ready::Wake;
+        }
+        Ready::Idle
     }
 }
 
@@ -701,6 +796,20 @@ mod tty {
 /// caught first, with no wait, before crossterm ever sees the fd. A
 /// hangup stops the editor the way SIGHUP does.
 pub fn poll(ms: u64) -> Result<Option<Event>, Error> {
+    poll_with(ms, None)
+}
+
+pub fn poll_woken(
+    ms: u64,
+    wake: &WakeReceiver,
+) -> Result<Option<Event>, Error> {
+    poll_with(ms, Some(wake))
+}
+
+fn poll_with(
+    ms: u64,
+    wake: Option<&WakeReceiver>,
+) -> Result<Option<Event>, Error> {
     if stopped() {
         return Ok(None);
     }
@@ -718,8 +827,10 @@ pub fn poll(ms: u64) -> Result<Option<Event>, Error> {
         return Ok(Some(Event::Key(key)));
     }
     if !event::poll(Duration::ZERO)? {
-        if tty::hungup(ms) {
-            STOP.store(true, Ordering::Relaxed);
+        match tty::ready(0, ms, wake) {
+            tty::Ready::Gone => STOP.store(true, Ordering::Relaxed),
+            tty::Ready::Wake => wake.ok_or(Error::Io)?.received()?,
+            tty::Ready::Idle | tty::Ready::Input => {}
         }
         return Ok(None);
     }
@@ -797,6 +908,10 @@ pub fn names(
     }
     Ok(names)
 }
+
+#[cfg(test)]
+#[path = "wake_tests.rs"]
+mod wake_tests;
 
 #[cfg(test)]
 mod tests {
