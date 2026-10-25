@@ -29,6 +29,14 @@ pub struct Writing {
 }
 
 impl Editor {
+    pub(super) fn reset_finished_save(&self) {
+        let mut state = self.save_state.borrow_mut();
+        if state.phase != "running" {
+            state.phase = "idle".into();
+            state.error.clear();
+        }
+    }
+
     pub(super) fn start_write(
         &self,
         ctx: &dyn Calls,
@@ -317,7 +325,7 @@ impl reovim_client_api::saving::Api for Editor {
         _: &dyn Calls,
         rd: Rd,
     ) -> Result<reovim_client_api::saving::State, Error> {
-        if self.stay()?.cells.saving != rd {
+        if self.read_context(rd)?.1.saving != rd {
             return Err(Error::Unsupported);
         }
         Ok(self.save_state.borrow().clone())

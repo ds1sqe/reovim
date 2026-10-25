@@ -1,0 +1,787 @@
+//! Window resources and logical manager operations; geometry is supplied.
+
+use super::{
+    Calls, Dev, DriverId, Error, Flags, Handle, Held, Kind, NONE, Pane,
+    PanePart, Rd, RefCell, Rights, State, String, Vec, decode, format, open,
+    ops, rows, window,
+};
+use reovim_client_api::windows::{geometry, window_owner, windows};
+
+impl Dev {
+    pub(super) fn window_cells(
+        &self,
+        ctx: &dyn Calls,
+        parent: Rd,
+        name: &str,
+        ask: open::Ask,
+    ) -> Result<Rd, Error> {
+        let flags = Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER);
+        let root = self.add(
+            ctx,
+            parent,
+            name,
+            (flags, &[window::decl()]),
+            Held::Within(NONE, PanePart::Window),
+        )?;
+        self.state.borrow_mut().panes.insert(root, Pane::new(ask));
+        self.state
+            .borrow_mut()
+            .cells
+            .insert(root, Held::Within(root, PanePart::Window));
+        if let Err(error) = self.window_children(ctx, root) {
+            self.remove_window_cells(ctx, root)?;
+            return Err(error);
+        }
+        Ok(root)
+    }
+
+    fn window_children(&self, ctx: &dyn Calls, root: Rd) -> Result<(), Error> {
+        let one = Flags::READ;
+        for (name, part) in [
+            ("ask", PanePart::Ask),
+            ("size", PanePart::Size),
+            ("view", PanePart::View),
+            ("current", PanePart::Current),
+            ("context", PanePart::Context),
+            ("overlay", PanePart::Overlay),
+        ] {
+            let flags = part_flags(part);
+            self.add(ctx, root, name, (flags, &[]), Held::Within(root, part))?;
+        }
+        self.add(
+            ctx,
+            root,
+            "layout",
+            (one, &[rows::decl()]),
+            Held::Within(root, PanePart::Layout),
+        )?;
+        let input = self.add(
+            ctx,
+            root,
+            "input",
+            (Flags::CONTAINER, &[]),
+            Held::Within(root, PanePart::Dir),
+        )?;
+        self.add(
+            ctx,
+            input,
+            "keyboard",
+            (one, &[]),
+            Held::Within(root, PanePart::Keyboard),
+        )?;
+        Ok(())
+    }
+
+    fn remove_window_cells(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+    ) -> Result<(), Error> {
+        ctx.unregister(window)?;
+        let mut s = self.state.borrow_mut();
+        s.cells.retain(
+            |_, held| !matches!(held, Held::Within(rd, _) if *rd == window),
+        );
+        s.panes.remove(&window);
+        Ok(())
+    }
+
+    pub(super) fn install_model(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+        windows: Rd,
+        zero: Rd,
+    ) -> Result<(), Error> {
+        let dir = (Flags::CONTAINER.union(Flags::READ), &[][..]);
+        let nodes = self.add(ctx, home, "layout", dir, Held::Dir)?;
+        let tabs = self.add(ctx, home, "tabs", dir, Held::Dir)?;
+        let tab = self.add(ctx, tabs, "0", (Flags::READ, &[]), Held::Tab)?;
+        {
+            let mut s = self.state.borrow_mut();
+            s.model.windows = windows;
+            s.model.nodes_home = nodes;
+            s.model.tabs_home = tabs;
+            s.model.tab = tab;
+            s.model.focused = zero;
+            s.model.recent = zero;
+        }
+        let root = self.tree_node(ctx, leaf(zero))?;
+        self.state.borrow_mut().model.root = root;
+        Ok(())
+    }
+
+    fn tree_node(
+        &self,
+        ctx: &dyn Calls,
+        node: windows::Node,
+    ) -> Result<Rd, Error> {
+        let parent = self.state.borrow().model.nodes_home;
+        let rd = ctx.register(DriverId(0), parent, None)?;
+        ctx.name(rd, Some(&format!("{}", rd.0)))?;
+        ctx.report(rd, Flags::READ, &[])?;
+        let mut s = self.state.borrow_mut();
+        s.cells.insert(rd, Held::TreeNode(rd));
+        s.model.nodes.insert(rd, node);
+        Ok(rd)
+    }
+
+    fn window_id(&self, window: Rd) -> Result<Rd, Error> {
+        let s = self.state.borrow();
+        let window = if window == NONE { s.model.focused } else { window };
+        s.pane(window)?;
+        Ok(window)
+    }
+
+    fn geometry_tree(
+        &self,
+        mut ctx: &dyn Calls,
+    ) -> Result<(Handle, geometry::Tree), Error> {
+        let h = self.state.borrow().model.geometry.ok_or(Error::Unsupported)?;
+        let size = geometry::Call(&mut ctx, h).bounds()?;
+        let s = self.state.borrow();
+        Ok((
+            h,
+            geometry::Tree {
+                root: s.model.root,
+                revision: s.model.revision,
+                zoom: s.model.zoomed,
+                size,
+            },
+        ))
+    }
+
+    fn notify_windows(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let s = self.state.borrow();
+        let mut changed = alloc::vec![s.model.windows, s.model.tab];
+        changed.extend(s.model.nodes.keys().copied());
+        changed.extend(s.panes.keys().copied());
+        drop(s);
+        for rd in changed {
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn owner_call(
+        &self,
+        owner: Rd,
+        run: impl FnOnce(
+            &mut window_owner::Call<'_, &dyn Calls>,
+        ) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        let own = host.own();
+        let h = own.open(owner, Rights::WRITE)?;
+        let mut ctx: &dyn Calls = &own;
+        let result = run(&mut window_owner::Call(&mut ctx, h));
+        ops::close(&own, h)?;
+        result
+    }
+
+    fn focus_window(&self, ctx: &dyn Calls, window: Rd) -> Result<Rd, Error> {
+        let s = self.state.borrow();
+        let old = s.model.focused;
+        if old == window {
+            return Ok(window);
+        }
+        if s.focus.is_some() {
+            return Err(Error::Busy);
+        }
+        let old_owner = s.pane(old)?.region.as_ref().and_then(|r| r.owner);
+        let owner = s.pane(window)?.region.as_ref().and_then(|r| r.owner);
+        drop(s);
+        if let Some(owner) = owner {
+            self.owner_call(owner, |call| call.activate(window))?;
+        } else if let Some(owner) = old_owner {
+            self.owner_call(owner, |call| call.activate(old))?;
+        }
+        self.state.borrow_mut().model.focus(window);
+        self.notify_windows(ctx)?;
+        Ok(window)
+    }
+}
+
+impl windows::Api for Dev {
+    fn geometry(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        provider: Rd,
+    ) -> Result<(), Error> {
+        self.model_change(|| self.bind_geometry(ctx, provider))
+    }
+
+    fn current(&self, _: &dyn Calls, _: Rd) -> Result<windows::Current, Error> {
+        Ok(self.state.borrow().model.current())
+    }
+
+    fn inspect(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        window: Rd,
+    ) -> Result<windows::Window, Error> {
+        let window = self.window_id(window)?;
+        let s = self.state.borrow();
+        let pane = s.pane(window)?;
+        let view = decode::<window::View>(&pane.current).ok();
+        Ok(windows::Window {
+            revision: s.model.revision,
+            tab: s.model.tab,
+            over: pane
+                .region
+                .as_ref()
+                .filter(|region| region.over != NONE)
+                .map_or_else(
+                    || view.map_or(NONE, |view| view.over),
+                    |region| region.over,
+                ),
+            view: pane.region.as_ref().map_or(NONE, |region| region.rd),
+            context: pane_cell(&s, window, PanePart::Context)?,
+            layout: pane_cell(&s, window, PanePart::Layout)?,
+            kind: 0,
+            floating: false,
+        })
+    }
+
+    fn node(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        node: Rd,
+    ) -> Result<windows::Node, Error> {
+        self.state.borrow().model.node(node)
+    }
+
+    fn show(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: windows::Show,
+    ) -> Result<(), Error> {
+        self.model_change(|| self.show_window(ctx, &request))
+    }
+
+    fn focus(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: windows::Focus,
+    ) -> Result<Rd, Error> {
+        self.model_change(|| self.focus_request(ctx, request))
+    }
+
+    fn resize(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: windows::Resize,
+    ) -> Result<(), Error> {
+        self.model_change(|| self.resize_window(ctx, &request))
+    }
+
+    fn fit(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: windows::Fit,
+    ) -> Result<(), Error> {
+        self.model_change(|| self.fit_window(ctx, &request))
+    }
+
+    fn equalize(&self, ctx: &dyn Calls, _: Rd, tab: Rd) -> Result<(), Error> {
+        self.model_change(|| self.equalize_tab(ctx, tab))
+    }
+
+    fn zoom(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<(), Error> {
+        self.model_change(|| self.zoom_window(ctx, window))
+    }
+
+    fn split(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: windows::Split,
+    ) -> Result<Rd, Error> {
+        self.model_change(|| self.split_window(ctx, &request))
+    }
+
+    fn close(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<(), Error> {
+        self.model_change(|| self.close_window(ctx, window))
+    }
+
+    fn only(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<(), Error> {
+        self.model_change(|| self.only_window(ctx, window))
+    }
+
+    fn floating(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: windows::Float,
+    ) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    fn tile(&self, _: &dyn Calls, _: Rd, _: Rd) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+}
+
+fn part_flags(part: PanePart) -> Flags {
+    if part == PanePart::Size {
+        return Flags::READ.union(Flags::WRITE);
+    }
+    Flags::READ
+}
+
+const fn leaf(window: Rd) -> windows::Node {
+    windows::Node {
+        revision: 0,
+        axis: 0,
+        window,
+        first: NONE,
+        second: NONE,
+        share: 0,
+        total: 0,
+    }
+}
+
+fn pane_cell(state: &State, window: Rd, part: PanePart) -> Result<Rd, Error> {
+    state
+        .cells
+        .iter()
+        .find_map(|(rd, held)| {
+            (*held == Held::Within(window, part)).then_some(*rd)
+        })
+        .ok_or(Error::Gone)
+}
+
+struct ModelChange<'a>(&'a RefCell<State>);
+
+impl Drop for ModelChange<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().model.changing = false;
+    }
+}
+
+impl Dev {
+    fn model_change<T>(
+        &self,
+        run: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut s = self.state.borrow_mut();
+        if s.model.changing {
+            return Err(Error::Busy);
+        }
+        s.model.changing = true;
+        drop(s);
+        let _change = ModelChange(&self.state);
+        run()
+    }
+
+    fn split_window(
+        &self,
+        mut ctx: &dyn Calls,
+        request: &windows::Split,
+    ) -> Result<Rd, Error> {
+        let origin = self.window_id(request.window)?;
+        if !matches!(request.axis, 1 | 2) {
+            return Err(Error::Invalid);
+        }
+        let (owner, name, ask, parent, number, size) =
+            self.split_origin(origin, &request.ask)?;
+        let (h, tree) = self.geometry_tree(ctx)?;
+        geometry::Call(&mut ctx, h).split(geometry::Split {
+            tree,
+            window: origin,
+            axis: request.axis,
+        })?;
+        let root = self.window_cells(ctx, parent, &format!("{number}"), ask)?;
+        self.state.borrow_mut().pane_mut(root)?.size = size;
+        self.state.borrow_mut().model.next += 1;
+        if let Err(error) = self.split_binding(ctx, root, origin, owner, &name)
+        {
+            self.retire_window(ctx, root)?;
+            return Err(error);
+        }
+        if let Err(error) =
+            self.split_tree(ctx, origin, root, request.axis, request.before)
+        {
+            self.retire_window(ctx, root)?;
+            return Err(error);
+        }
+        self.notify_windows(ctx)?;
+        Ok(root)
+    }
+
+    fn split_origin(
+        &self,
+        origin: Rd,
+        request: &open::Ask,
+    ) -> Result<(Rd, String, open::Ask, Rd, u64, window::Size), Error> {
+        let s = self.state.borrow();
+        if s.focus.is_some() {
+            return Err(Error::Busy);
+        }
+        let pane = s.pane(origin)?;
+        let region = pane.region.as_ref().ok_or(Error::Closed)?;
+        let owner = region.owner.ok_or(Error::Unsupported)?;
+        if !request.plugin.is_empty() && request.plugin != region.name {
+            return Err(Error::Unsupported);
+        }
+        let mut ask = if request.target == NONE {
+            pane.ask.clone()
+        } else {
+            request.clone()
+        };
+        ask.plugin.clone_from(&region.name);
+        ask.line = request.line;
+        ask.locator.clone_from(&request.locator);
+        Ok((
+            owner,
+            region.name.clone(),
+            ask,
+            s.model.windows,
+            s.model.next,
+            pane.size.clone(),
+        ))
+    }
+
+    fn split_binding(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        origin: Rd,
+        owner: Rd,
+        name: &str,
+    ) -> Result<(), Error> {
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        let own = host.own();
+        let h = own.open(owner, Rights::WRITE)?;
+        let mut calls: &dyn Calls = &own;
+        let keys = self.state.borrow().input_start(window)?;
+        let view = self.opening(window, keys, || {
+            window_owner::Call(&mut calls, h)
+                .attach(window_owner::Attach { window, origin })
+        });
+        ops::close(&own, h)?;
+        let binding = Self::binding(ctx, name, Some(owner), view?)?;
+        self.state.borrow_mut().pane_mut(window)?.region = Some(binding);
+        self.bind_context(ctx, window)
+    }
+
+    fn split_tree(
+        &self,
+        ctx: &dyn Calls,
+        origin: Rd,
+        window: Rd,
+        axis: u8,
+        before: bool,
+    ) -> Result<(), Error> {
+        let at = self.state.borrow().model.leaf(origin)?;
+        let old = self.state.borrow().model.node(at)?;
+        let original = self.tree_node(ctx, old)?;
+        let added = match self.tree_node(ctx, leaf(window)) {
+            Ok(added) => added,
+            Err(error) => {
+                self.retire_nodes(ctx, &[original])?;
+                return Err(error);
+            }
+        };
+        let (first, second) =
+            if before { (added, original) } else { (original, added) };
+        let owner = self
+            .state
+            .borrow()
+            .pane(window)?
+            .region
+            .as_ref()
+            .and_then(|region| region.owner)
+            .ok_or(Error::Closed)?;
+        if let Err(error) = self.owner_call(owner, |call| call.activate(window))
+        {
+            self.retire_nodes(ctx, &[original, added])?;
+            return Err(error);
+        }
+        let mut s = self.state.borrow_mut();
+        s.model.nodes.insert(
+            at,
+            windows::Node {
+                revision: 0,
+                axis,
+                window: NONE,
+                first,
+                second,
+                share: 1,
+                total: 2,
+            },
+        );
+        s.model.zoomed = NONE;
+        s.model.focus(window);
+        Ok(())
+    }
+
+    fn close_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
+        let window = self.window_id(window)?;
+        let s = self.state.borrow();
+        let leaf = s.model.leaf(window)?;
+        let parent = s.model.parent(leaf).ok_or(Error::Busy)?;
+        let node = s.model.node(parent)?;
+        let sibling = if node.first == leaf { node.second } else { node.first };
+        let target = if s.model.focused == window {
+            s.model.traversal(window, "previous")?
+        } else {
+            s.model.focused
+        };
+        drop(s);
+        self.focus_window(ctx, target)?;
+        let survivor = self.state.borrow().model.node(sibling)?;
+        let mut s = self.state.borrow_mut();
+        s.model.nodes.insert(parent, survivor);
+        s.model.nodes.remove(&leaf);
+        s.model.nodes.remove(&sibling);
+        s.model.revision += 1;
+        if s.model.zoomed == window {
+            s.model.zoomed = NONE;
+        }
+        drop(s);
+        let retired = self.retire_window(ctx, window);
+        let nodes = self.retire_nodes(ctx, &[leaf, sibling]);
+        let changed = self.notify_windows(ctx);
+        retired.and(nodes).and(changed)
+    }
+
+    fn only_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
+        let window = self.window_id(window)?;
+        let (others, nodes, root) = {
+            let s = self.state.borrow();
+            let others: Vec<_> =
+                s.panes.keys().copied().filter(|rd| *rd != window).collect();
+            let nodes: Vec<_> = s
+                .model
+                .nodes
+                .keys()
+                .copied()
+                .filter(|rd| *rd != s.model.root)
+                .collect();
+            (others, nodes, s.model.root)
+        };
+        if others.is_empty() {
+            return Ok(());
+        }
+        self.focus_window(ctx, window)?;
+        {
+            let mut s = self.state.borrow_mut();
+            s.model.nodes.clear();
+            s.model.nodes.insert(root, leaf(window));
+            s.model.zoomed = NONE;
+            s.model.revision += 1;
+        }
+        let mut result = Ok(());
+        for other in others {
+            let retired = self.retire_window(ctx, other);
+            result = result.and(retired);
+        }
+        let retired = self.retire_nodes(ctx, &nodes);
+        let changed = self.notify_windows(ctx);
+        result.and(retired).and(changed)
+    }
+
+    fn retire_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
+        let pane = self.state.borrow_mut().panes.remove(&window);
+        let Some(pane) = pane else { return Ok(()) };
+        let mut result = Ok(());
+        for region in pane.parked.values().chain(pane.region.as_ref()) {
+            let closed = ops::close(ctx, region.view);
+            let detached = self.retire_context(ctx, window, region);
+            result = result.and(closed).and(detached);
+        }
+        let retired = ctx.unregister(window);
+        self.state.borrow_mut().cells.retain(
+            |_, held| !matches!(held, Held::Within(rd, _) if *rd == window),
+        );
+        result.and(retired)
+    }
+
+    fn retire_context(
+        &self,
+        _: &dyn Calls,
+        window: Rd,
+        region: &super::Region,
+    ) -> Result<(), Error> {
+        if let Some(owner) = region.owner {
+            self.owner_call(owner, |call| call.detach(window))?;
+        }
+        let s = self.state.borrow();
+        let used = s.panes.values().any(|pane| {
+            pane.region
+                .iter()
+                .chain(pane.parked.values())
+                .any(|bound| bound.name == region.name)
+        });
+        drop(s);
+        if !used {
+            self.host.upgrade().ok_or(Error::Gone)?.shed(&region.name)?;
+        }
+        Ok(())
+    }
+
+    fn retire_nodes(&self, ctx: &dyn Calls, nodes: &[Rd]) -> Result<(), Error> {
+        let mut result = Ok(());
+        for rd in nodes {
+            let retired = ctx.unregister(*rd);
+            result = result.and(retired);
+            let mut s = self.state.borrow_mut();
+            s.cells.remove(rd);
+            s.model.nodes.remove(rd);
+        }
+        result
+    }
+}
+
+impl Dev {
+    fn bind_geometry(
+        &self,
+        ctx: &dyn Calls,
+        provider: Rd,
+    ) -> Result<(), Error> {
+        if self.state.borrow().model.geometry.is_some() {
+            return Err(Error::Busy);
+        }
+        let info = ops::info(ctx, provider)?;
+        if !info.flags.contains(Flags::READ)
+            || !info.apis.contains(&geometry::hash())
+        {
+            return Err(Error::Invalid);
+        }
+        let h = ctx.open(provider, Rights::READ)?;
+        self.state.borrow_mut().model.geometry = Some(h);
+        Ok(())
+    }
+    fn show_window(
+        &self,
+        ctx: &dyn Calls,
+        request: &windows::Show,
+    ) -> Result<(), Error> {
+        let window = self.window_id(request.window)?;
+        let keys = self.state.borrow().input_start(window)?;
+        self.given(ctx, window, &request.ask, true, keys)?;
+        self.notify_windows(ctx)
+    }
+    fn focus_request(
+        &self,
+        mut ctx: &dyn Calls,
+        request: windows::Focus,
+    ) -> Result<Rd, Error> {
+        let window = self.window_id(request.window)?;
+        let target = if matches!(
+            request.direction.as_str(),
+            "left" | "right" | "up" | "down"
+        ) {
+            let (h, tree) = self.geometry_tree(ctx)?;
+            geometry::Call(&mut ctx, h).neighbour(geometry::Neighbour {
+                tree,
+                window,
+                direction: request.direction,
+            })?
+        } else {
+            self.state.borrow().model.traversal(window, &request.direction)?
+        };
+        self.window_id(target)?;
+        self.focus_window(ctx, target)
+    }
+    fn resize_window(
+        &self,
+        mut ctx: &dyn Calls,
+        request: &windows::Resize,
+    ) -> Result<(), Error> {
+        let window = self.window_id(request.window)?;
+        let (h, tree) = self.geometry_tree(ctx)?;
+        let weights = geometry_weights(|after| {
+            geometry::Call(&mut ctx, h).resize(geometry::Resize {
+                tree: tree.clone(),
+                window,
+                cols: request.cols,
+                rows: request.rows,
+                after,
+            })
+        })?;
+        self.state.borrow_mut().model.weights(&weights)?;
+        self.notify_windows(ctx)
+    }
+    fn fit_window(
+        &self,
+        mut ctx: &dyn Calls,
+        request: &windows::Fit,
+    ) -> Result<(), Error> {
+        let window = self.window_id(request.window)?;
+        if !matches!(request.axis, 1 | 2) {
+            return Err(Error::Invalid);
+        }
+        let (h, tree) = self.geometry_tree(ctx)?;
+        let weights = geometry_weights(|after| {
+            geometry::Call(&mut ctx, h).fit(geometry::Fit {
+                tree: tree.clone(),
+                window,
+                axis: request.axis,
+                size: request.size,
+                after,
+            })
+        })?;
+        self.state.borrow_mut().model.weights(&weights)?;
+        self.notify_windows(ctx)
+    }
+    fn equalize_tab(&self, mut ctx: &dyn Calls, tab: Rd) -> Result<(), Error> {
+        if tab != NONE && tab != self.state.borrow().model.tab {
+            return Err(Error::Gone);
+        }
+        let (h, tree) = self.geometry_tree(ctx)?;
+        let weights = geometry_weights(|after| {
+            geometry::Call(&mut ctx, h)
+                .equalize(geometry::Equalize { tree: tree.clone(), after })
+        })?;
+        self.state.borrow_mut().model.weights(&weights)?;
+        self.notify_windows(ctx)
+    }
+    fn zoom_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
+        let window = self.window_id(window)?;
+        let mut s = self.state.borrow_mut();
+        s.model.zoomed = if s.model.zoomed == window { NONE } else { window };
+        s.model.revision += 1;
+        drop(s);
+        self.notify_windows(ctx)
+    }
+}
+
+fn geometry_weights(
+    mut read: impl FnMut(Rd) -> Result<geometry::Weights, Error>,
+) -> Result<Vec<geometry::Weight>, Error> {
+    let mut result = Vec::new();
+    let mut seen = alloc::collections::BTreeSet::new();
+    let mut after = NONE;
+    loop {
+        let page = read(after)?;
+        validate_page(&page, &mut seen)?;
+        result.extend(page.items);
+        if page.next == NONE {
+            return Ok(result);
+        }
+        after = page.next;
+    }
+}
+
+fn validate_page(
+    page: &geometry::Weights,
+    seen: &mut alloc::collections::BTreeSet<Rd>,
+) -> Result<(), Error> {
+    if page.next != NONE
+        && page.items.last().is_none_or(|weight| weight.node != page.next)
+    {
+        return Err(Error::Invalid);
+    }
+    if page.items.iter().any(|weight| !seen.insert(weight.node)) {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}

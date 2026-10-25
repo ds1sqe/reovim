@@ -55,6 +55,15 @@ pub type Resize {
     ## The rows field.
     pub rows: I64,
 }
+## The Fit type.
+pub type Fit {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The axis field.
+    pub axis: U8,
+    ## The size field.
+    pub size: U64,
+}
 ## The Float type.
 pub type Float {
     ## The window field.
@@ -149,3 +158,9 @@ pub current: (h: Rd<client.windows>) -> Current
 pub inspect: (h: Rd<client.windows>) -> (window: Rd<()>) -> Window
 ## Needs READ.
 pub node: (h: Rd<client.windows>) -> (node: Rd<()>) -> Node
+## Needs WRITE.
+pub fit: (h: Rd<client.windows>) -> (window: Rd<()>) -> (axis: U8) -> (size: U64) -> ()
+## Needs WRITE.
+pub only: (h: Rd<client.windows>) -> (window: Rd<()>) -> ()
+## Needs WRITE.
+pub geometry: (h: Rd<client.windows>) -> (provider: Rd<()>) -> ()

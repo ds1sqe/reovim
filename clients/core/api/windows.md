@@ -1,9 +1,9 @@
 # Windows, tabs and floating regions
 
-Status: Experimental declarations in [windows.rs](src/windows.rs), without
-runtime providers. Existing [chrome](chrome.md), [view options](view-options.md)
-and window v2 remain supported by their existing providers. These declarations
-establish the target for multiple windows, not implemented split support.
+Status: Experimental contracts in [windows.rs](src/windows.rs). Core provides
+one tab's logical split tree and manager. Vim provides explicit window
+contexts. Geometry and painting belong to Client composition; tabs, floats,
+pointer input, canvas and kinetic scrolling remain declarations only.
 
 ## Subjects and ownership
 
@@ -13,11 +13,13 @@ an ordered Resource containing a tiled layout and floating windows. A layout
 node is a Resource: a leaf refers to a window; a branch divides two children.
 Identity is Rd; a tabline position or child name is not identity.
 
-TUI owns layout, focus, hit-testing and painting. Plugins express semantic
+Core owns the logical split tree, fractions, focus/recent/zoom and identities.
+TUI owns cell allocation, minima, directional neighbours, hit-testing and
+painting through a composition-bound geometry provider. Plugins express semantic
 intent, never compute screen rectangles. Kernel sees Resources and declared
 operations, never text positions, tabs, viewports or input policy.
 
-Target Vim ownership, before implementing splits:
+Vim state ownership:
 
 - Window: cursor, top, desired column, local viewport options, remembered
   per-Buffer view, alternate Buffer, jumplist, closed folds and Visual state.
@@ -27,8 +29,6 @@ Target Vim ownership, before implementing splits:
 There is one modal input transaction handed between focus contexts. A focus
 change ends a pending operator and Visual mode. Undo restores the cursor in
 the window that invokes undo. No Kernel text coordinates are introduced.
-Current Vim's per-Buffer Place and Editor-wide options require migration;
-these declarations do not move their storage or choose an engine mechanism.
 
 A window binds existing `window::View`, `window::Size`, `regions::Context`,
 view_options and rows facts. Options resolve window/Buffer-local state against
@@ -46,7 +46,8 @@ bindings; `Window.layout` is its row provider, not the split-tree node.
 the shown Buffer or NONE if unbound; kind 0 is grid, 1 canvas. Canvas.current
 names the presentation source. Windows retain identity across focus changes.
 
-`/self/dev/tabs` offers tabs v1 and enumerates tab Resources in tabline order.
+The target `/self/dev/tabs` offers tabs v1 and enumerates tab Resources in
+tabline order. The current manager publishes only the initial tab's facts.
 Create appends and selects; selection restores the saved focused window.
 Tab.root names the tiled tree, focused the active window, zoomed the temporary
 zoom target or NONE. Floats belong to a tab but are outside its tiled root.
@@ -74,7 +75,8 @@ tab (`<C-w>p`); previous selects the traversal predecessor (`<C-w>W`).
 Traversal follows tree order. Recent falls back to current if its target
 retired; selecting current leaves recent unchanged.
 Resize requests signed cell deltas; minima/neighbor choice are TUI policy.
-Equalize restores equal fractions. Zoom changes visible allocation while
+Equalize asks geometry for equal leaf sizes, including separators and
+cell remainders. Zoom changes visible allocation while
 preserving tree/weights; closing its target clears zoom. Tile inserts a float
 beside the focused tiled window using the default split policy.
 
@@ -85,6 +87,33 @@ of a tab / final tab. Plugin/open errors leave the old binding/layout/focus
 intact. Tab close releases its owned windows atomically; Buffer close/refusal
 and last-window quit remain explicit caller policy. Never silently discard.
 
+## Composition and geometry
+
+`window_owner` v1 on a Plugin's `windows` resource is composition-only.
+Attach prepares a View for the explicit window, optionally copying an origin.
+Activate hands over the single modal transaction. Detach retires that context.
+Show prepares a replacement from that window's Ask, returning its new View;
+preparation failure preserves the old View, input handoff and Ask. Its parent
+publishes the existing context facts and a READ `over` cell containing the
+Buffer Rd. Root Plugin facts remain aliases for the active session context.
+Legacy Plugins without this companion retain single-window support; a second
+attachment is refused before changing that Plugin's state.
+
+Composition alone binds `windows.geometry` once. The READ geometry provider
+resolves a revisioned tree and editing-area bounds into rectangles, neighbours,
+hits and requested weight changes. Allocate returns pages of at most 256
+rectangles; continuation is the returned `next` window Rd, NONE at the end.
+This transport bound is not a cap on windows. Core validates returned weights
+before changing its tree. Resize/fit return paged Weights with the same
+256-item transport bound; after NONE starts, after=next continues, NONE ends.
+Next names the last returned branch. Core gathers every page before validating
+and committing any fractions, so a later-page failure leaves the tree intact.
+Split checks capacity before attaching any context.
+Resize and fit use TUI minima; fit size zero requests the maximum. Only keeps
+one window and retires the others as one manager operation. Geometry never
+owns the logical tree or mutates Plugin state. Plugins cannot bind geometry
+or call the owner companion; Host enforces this for local and remote calls.
+
 ## Focus and input
 
 The Client records keyboard input once before dispatch. Focus selects one
@@ -92,7 +121,9 @@ window's Plugin context; temporary minibuffer/picker focus retains the
 originating window identity under regions v2. NONE restores that origin.
 A closed origin restores a live focusable window in its tab, or the active
 tab if that tab closed. Restoring focus never resurrects a retired Resource.
-Focus changes neither reopen a Plugin nor duplicate session state. Queued
+Focus changes neither reopen a Plugin nor duplicate session state. A pending
+save retains its input transaction; focus/rebind/detach of its context returns
+Busy until completion, as input remains queued behind the write. Queued
 inputs retain ordering across binding/open transitions and are delivered
 once to their arrival context. Stream observers have independent cursors.
 

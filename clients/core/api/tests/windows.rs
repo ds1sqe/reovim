@@ -122,6 +122,11 @@ fn canvas_and_kinetic_have_explicit_read_and_mutation_doors() {
 fn committed_window_declarations_render() {
     for (committed, rendered) in [
         (include_str!("../client.windows.fipe"), windows::text("client")),
+        (
+            include_str!("../client.window_owner.fipe"),
+            window_owner::text("client"),
+        ),
+        (include_str!("../client.geometry.fipe"), geometry::text("client")),
         (include_str!("../client.tabs.fipe"), tabs::text("client")),
         (include_str!("../client.pointer.fipe"), pointer::text("client")),
         (
@@ -133,4 +138,22 @@ fn committed_window_declarations_render() {
     ] {
         assert_eq!(committed, rendered);
     }
+}
+
+#[test]
+fn composition_and_geometry_have_distinct_mutation_rights() {
+    let owner = window_owner::decl();
+    for method in &owner.methods {
+        assert_eq!(method.right, Rights::WRITE);
+    }
+    assert_eq!(owner.methods[0].input, window_owner::Attach::ty());
+    assert_eq!(owner.methods[0].output, Ty::Rd);
+    assert_eq!(owner.methods[3].name, "show");
+    for method in &geometry::decl().methods {
+        assert_eq!(method.right, Rights::READ);
+    }
+    let manager = windows::decl();
+    assert_eq!(manager.methods[12].name, "fit");
+    assert_eq!(manager.methods[13].name, "only");
+    assert_eq!(manager.methods[14].name, "geometry");
 }

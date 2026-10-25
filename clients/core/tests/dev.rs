@@ -410,17 +410,22 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
             "exit",
             "input",
             "jobs",
+            "layout",
             "link",
             "open",
             "present",
             "regions",
+            "tabs",
             "theme",
             "windows"
         ]
     );
     assert_eq!(
         it.names(it.at("windows/0")),
-        ["ask", "context", "current", "layout", "overlay", "size", "view"]
+        [
+            "ask", "context", "current", "input", "layout", "overlay", "size",
+            "view"
+        ]
     );
     assert_eq!(it.names(it.at("display")), ["0"]);
     assert_eq!(it.names(it.at("display/0")), ["info", "text"]);
@@ -790,7 +795,7 @@ fn failed_pending_switch_restores_keys_to_the_prior_region() {
     kept.borrow()[0].region().opens(&it.calls(), NONE, "bad").unwrap();
     it.typed(Key::Char('l'));
     it.frame();
-    let restored = kept.borrow()[1].clone();
+    let restored = kept.borrow()[0].clone();
     assert_eq!(restored.started().0.plugin, "");
     assert_eq!(restored.pressed(), [Key::Char('x'), Key::Char('l')]);
     it.frame();
@@ -992,10 +997,10 @@ fn a_swap_to_a_plugin_that_will_not_start_leaves_the_region_shown() {
     // is free and the Client is not wedged: what the table serves is
     // served, and the ask that failed fails the same way as before.
     assert_eq!(it.names(SELF), ["bin", "dev", "env", "stub"]);
-    kept.borrow()[1].will(Act::Open(note, String::from("bad")));
+    kept.borrow()[0].will(Act::Open(note, String::from("bad")));
     it.frame();
     assert_eq!(it.names(SELF), ["bin", "dev", "env", "stub"], "and again");
-    kept.borrow()[2].will(Act::Open(note, String::from("cli")));
+    kept.borrow()[0].will(Act::Open(note, String::from("cli")));
     it.frame();
     assert_eq!(
         it.names(SELF),

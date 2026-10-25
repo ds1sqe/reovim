@@ -428,3 +428,18 @@ fn remote_clients_cannot_bind_a_windows_layout() {
     assert_eq!(window::Call(&mut ctx, h).layout(NONE), Err(Error::Denied));
     ops::close(ctx, h).unwrap();
 }
+
+#[test]
+fn remote_clients_cannot_replace_window_geometry() {
+    use reovim_client_api::{NONE, windows::windows};
+    let rig = Rig::new("wire-geometry-binding");
+    let _a = editor(&rig, "");
+    let b = rig.host();
+    let own = b.own();
+    let mut ctx: &dyn Calls = &own;
+    let rd = cell::resolve(ctx, ROOT, "/session/1/client/1/self/dev/windows")
+        .unwrap();
+    let h = ctx.open(rd, Rights::WRITE).unwrap();
+    assert_eq!(windows::Call(&mut ctx, h).geometry(NONE), Err(Error::Denied));
+    ops::close(ctx, h).unwrap();
+}

@@ -1,0 +1,356 @@
+//! Composition-owned window attachment and input handover.
+
+use super::{
+    Calls, Cells, DRIVER, Editor, Error, Flags, Mode, NONE, PreparedStay, ROOT,
+    Rc, Rd, Rights, Stay, cell, decode, format, ops, regions, registered,
+};
+use reovim_client_api::windows::window_owner;
+use reovim_kernel_interface::Kind;
+
+impl Editor {
+    pub(super) fn start_windows(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+    ) -> Result<(), Error> {
+        let env = ctx.register(DRIVER, home, Some("env"))?;
+        ctx.report(
+            env,
+            Flags::READ.union(Flags::WRITE),
+            &[reovim_sdk::env::env::decl()],
+        )?;
+        let windows = ctx.register(DRIVER, home, Some("windows"))?;
+        ctx.report(
+            windows,
+            Flags::WRITE.union(Flags::CONTAINER),
+            &[window_owner::decl()],
+        )?;
+        let view = ctx.register(DRIVER, home, Some("view"))?;
+        ctx.report(view, Flags::READ, &[])?;
+        self.legacy.replace(Some(Rc::new(registered(ctx, home, view)?)));
+        self.messages.borrow().start(ctx, home)?;
+        self.home.set(Some(home));
+        self.window_owner.set(Some(windows));
+        Ok(())
+    }
+
+    pub(super) fn publish_legacy(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let Some(cells) = self.legacy.borrow().clone() else { return Ok(()) };
+        let stay = self.stay()?;
+        let ids = [
+            cells.mode,
+            cells.pending,
+            cells.recording,
+            cells.search,
+            cells.searching,
+            cells.saving,
+            cells.keymap,
+        ];
+        let mut options_changed = false;
+        for rd in ids.into_iter().chain(cells.options.keys().copied()) {
+            options_changed |= self.legacy_fact(ctx, &stay, &cells, rd)?
+                && cells.options.contains_key(&rd);
+        }
+        if options_changed {
+            ctx.changed(cells.options_root, Kind::Modify)?;
+        }
+        Ok(())
+    }
+
+    fn legacy_fact(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        cells: &Cells,
+        rd: Rd,
+    ) -> Result<bool, Error> {
+        let Some(bytes) = self.held_cells(ctx, stay, cells, rd) else {
+            return Ok(false);
+        };
+        let mut facts = self.legacy_facts.borrow_mut();
+        if facts.get(&rd) == Some(&bytes) {
+            return Ok(false);
+        }
+        facts.insert(rd, bytes);
+        drop(facts);
+        ctx.changed(rd, Kind::Modify)?;
+        Ok(true)
+    }
+
+    fn context_home(&self, ctx: &dyn Calls) -> Result<Rd, Error> {
+        let owner = self.window_owner.get().ok_or(Error::Closed)?;
+        let home = ctx.register(DRIVER, owner, None)?;
+        ctx.name(home, Some(&format!("{}", home.0)))?;
+        ctx.report(home, Flags::CONTAINER, &[])?;
+        Ok(home)
+    }
+
+    pub(super) fn active_context(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+    ) -> Result<bool, Error> {
+        use reovim_client_api::windows::windows;
+        if self.stay()?.window != stay.window {
+            return Ok(false);
+        }
+        let manager = cell::resolve(ctx, ROOT, "/self/dev/windows")?;
+        let h = ctx.open(manager, Rights::READ)?;
+        let mut calls = ctx;
+        let current = windows::Call(&mut calls, h).current();
+        ops::close(ctx, h)?;
+        if current?.window != stay.window {
+            return Ok(false);
+        }
+        let context = cell::resolve(ctx, stay.window, "context")?;
+        let context: regions::Context = decode(&ops::bytes(ctx, context)?)?;
+        Ok(context.mode == stay.cells.mode)
+    }
+
+    pub(super) fn read_context(
+        &self,
+        rd: Rd,
+    ) -> Result<(Rc<Stay>, Rc<Cells>), Error> {
+        let stays = self.stays.borrow();
+        if let Some(stay) = stays.values().find(|stay| stay.cells.owns(rd)) {
+            return Ok((stay.clone(), stay.cells.clone()));
+        }
+        drop(stays);
+        let stay = self.stay()?;
+        let cells = self.legacy.borrow().clone().ok_or(Error::Closed)?;
+        Ok((stay, cells))
+    }
+}
+
+impl window_owner::Api for Editor {
+    fn attach(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: window_owner::Attach,
+    ) -> Result<Rd, Error> {
+        if self.stays.borrow().contains_key(&request.window) {
+            return Err(Error::Busy);
+        }
+        let home = self.context_home(ctx)?;
+        let result = self.attach_prepared(ctx, home, &request);
+        if result.is_err() {
+            ctx.unregister(home)?;
+        }
+        result
+    }
+
+    fn detach(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<(), Error> {
+        self.check_window_job(window)?;
+        let stay =
+            self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
+        let next = self
+            .stays
+            .borrow()
+            .values()
+            .find(|stay| stay.window != window)
+            .cloned();
+        if self.stay().is_ok_and(|active| active.window == window) {
+            self.detach_active(ctx, next)?;
+        }
+        self.vim.borrow_mut().close_window(window)?;
+        self.stays.borrow_mut().remove(&window);
+        let discarded = Self::discard_stay(ctx, &stay);
+        let transcript = self.repl_unshown(ctx);
+        discarded.and(transcript)
+    }
+
+    fn activate(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        window: Rd,
+    ) -> Result<(), Error> {
+        let target =
+            self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
+        if self.vim.borrow().mode() == Mode::Command
+            || self.writing.borrow().is_some()
+        {
+            return Err(Error::Busy);
+        }
+        let old = self.stay()?;
+        self.pair_clear(ctx);
+        let effect = self.vim.borrow_mut().finish_window();
+        self.act(ctx, effect)?;
+        self.sync(ctx)?;
+        self.vim.borrow_mut().activate_window(window)?;
+        self.stay.replace(Some(target));
+        self.publish_fact(ctx, &old, old.cells.mode)?;
+        self.publish_fact(ctx, &old, old.cells.pending)?;
+        self.publish_facts(ctx)?;
+        self.resolver.replace(None);
+        self.prepared.set(false);
+        Ok(())
+    }
+
+    fn show(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<Rd, Error> {
+        self.check_window_job(window)?;
+        let old =
+            self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
+        let home = self.context_home(ctx)?;
+        let prepared = match self.prepare_stay(ctx, home, window, None) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                old.asked.set(false);
+                old.leaving.set(false);
+                ctx.unregister(home)?;
+                return Err(error);
+            }
+        };
+        let stay = prepared.stay.clone();
+        let view = stay.cells.view;
+        let active = self.stay()?.window == window;
+        let result = if active {
+            self.rebind_active(ctx, prepared, &old)
+        } else {
+            self.rebind_passive(&prepared)
+        };
+        if let Err(error) = result {
+            old.asked.set(false);
+            old.leaving.set(false);
+            Self::discard_stay(ctx, &stay)?;
+            return Err(error);
+        }
+        self.stays.borrow_mut().insert(window, stay);
+        self.retire_stay(ctx, &old);
+        self.repl_unshown(ctx)?;
+        Ok(view)
+    }
+}
+
+impl Editor {
+    fn check_window_job(&self, window: Rd) -> Result<(), Error> {
+        if self.stay().is_ok_and(|stay| stay.window == window)
+            && self.writing.borrow().is_some()
+        {
+            return Err(Error::Busy);
+        }
+        Ok(())
+    }
+
+    fn attach_prepared(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+        request: &window_owner::Attach,
+    ) -> Result<Rd, Error> {
+        if self.stays.borrow().is_empty() {
+            self.starting(ctx, home, request.window)?;
+            let stay = self.stay()?;
+            let view = stay.cells.view;
+            self.stays.borrow_mut().insert(request.window, stay);
+            return Ok(view);
+        }
+        let origin = (request.origin != NONE).then_some(request.origin);
+        let prepared = self.prepare_stay(ctx, home, request.window, origin)?;
+        let stay = prepared.stay.clone();
+        let view = stay.cells.view;
+        let start = passive_start(&prepared, origin);
+        let prepared = self.vim.borrow_mut().prepare_window(start);
+        if let Err(error) = prepared {
+            Self::discard_stay(ctx, &stay)?;
+            return Err(error);
+        }
+        self.stays.borrow_mut().insert(request.window, stay);
+        Ok(view)
+    }
+
+    fn rebind_active(
+        &self,
+        ctx: &dyn Calls,
+        prepared: PreparedStay,
+        old: &Rc<Stay>,
+    ) -> Result<(), Error> {
+        let saved = self.vim.borrow().checkpoint_window();
+        self.vim.borrow_mut().leave();
+        if let Err(error) = self.install_stay(ctx, prepared) {
+            self.vim.borrow_mut().restore_window(saved)?;
+            self.stay.replace(Some(old.clone()));
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn rebind_passive(&self, prepared: &PreparedStay) -> Result<(), Error> {
+        self.vim.borrow_mut().rebind_window(passive_start(prepared, None))
+    }
+
+    fn detach_active(
+        &self,
+        ctx: &dyn Calls,
+        next: Option<Rc<Stay>>,
+    ) -> Result<(), Error> {
+        if let Some(next) = next {
+            return window_owner::Api::activate(self, ctx, NONE, next.window);
+        }
+        let effect = self.vim.borrow_mut().finish_window();
+        self.act(ctx, effect)?;
+        self.sync(ctx)?;
+        self.stay.borrow_mut().take();
+        Ok(())
+    }
+
+    fn discard_stay(ctx: &dyn Calls, stay: &Stay) -> Result<(), Error> {
+        let mut result = stay.surface.close(ctx);
+        if let Some(sought) = stay.sought.borrow_mut().take() {
+            let matches = ops::close(ctx, sought.matches);
+            let held = ops::close(ctx, sought.held);
+            result = result.and(matches).and(held);
+        }
+        let closed = ops::close(ctx, stay.h);
+        let removed = ctx.unregister(stay.home);
+        result.and(closed).and(removed)
+    }
+
+    fn retire_stay(&self, ctx: &dyn Calls, stay: &Stay) {
+        if let Err(error) = Self::discard_stay(ctx, stay) {
+            self.fails(&format!("window context close: {error:?}"));
+        }
+    }
+}
+
+fn passive_start(
+    prepared: &PreparedStay,
+    origin: Option<Rd>,
+) -> reovim_plugin_vim::windows::WindowStart<'_> {
+    reovim_plugin_vim::windows::WindowStart {
+        window: prepared.stay.window,
+        origin,
+        buffer: prepared.stay.draft,
+        source: prepared.source,
+        bytes: &prepared.bytes,
+        rows: prepared.rows,
+        line: prepared.ask.line,
+    }
+}
+
+impl Cells {
+    fn owns(&self, rd: Rd) -> bool {
+        [
+            self.view,
+            self.over,
+            self.mode,
+            self.pending,
+            self.saving,
+            self.marks,
+            self.jumps,
+            self.recording,
+            self.options_root,
+            self.keymap,
+            self.point,
+            self.search,
+            self.searching,
+            self.insert,
+            self.prompt,
+            self.pick,
+        ]
+        .contains(&rd)
+            || self.options.contains_key(&rd)
+            || self.registers.contains_key(&rd)
+    }
+}

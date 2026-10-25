@@ -16,7 +16,347 @@ use crate::{
     BLOCK, Effect, Error, Found, Held, Mode, NONE, Pending, Rd, Vim, window,
 };
 
+/// Inputs for a new passive window context. The Buffer is shared by rd.
+///
+/// ```
+/// use reovim_kernel_interface::Rd;
+/// use reovim_plugin_vim::windows::WindowStart;
+/// let start = WindowStart {
+///     window: Rd(1), origin: None, buffer: Rd(20), source: None,
+///     bytes: b"hello\n", rows: 10, line: 0,
+/// };
+/// assert_eq!(start.buffer, Rd(20));
+/// ```
+#[derive(Clone, Copy)]
+pub struct WindowStart<'a> {
+    /// The new Client window identity.
+    pub window: Rd,
+    /// A window whose local view/options are copied, or defaults.
+    pub origin: Option<Rd>,
+    /// The shared Client draft identity.
+    pub buffer: Rd,
+    /// The draft's source identity, absent for an unnamed Buffer.
+    pub source: Option<Rd>,
+    /// The draft bytes at attachment time; never another authority.
+    pub bytes: &'a [u8],
+    /// The allocated row count.
+    pub rows: usize,
+    /// A one-based opening line, or zero for remembered/default position.
+    pub line: u64,
+}
+
+/// An opaque active-window checkpoint for a prepared host rebind.
+/// Buffer contents remain in the shared cache; this saves local view state.
+/// See [`Vim::checkpoint_window`] for its use.
+pub struct WindowCheckpoint {
+    id: Option<Rd>,
+    state: crate::WindowState,
+    mode: Mode,
+}
+
+/// Positions and optional foreign source identities in jump order.
+pub type JumpPlaces = alloc::vec::Vec<(crate::Pos, Option<Rd>)>;
+
 impl Vim {
+    /// Window-local presentation values without activating that window.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// assert!(!vim.window_options(Rd(1)).unwrap().wrap);
+    /// ```
+    ///
+    /// # Errors
+    /// Gone for a context the session does not retain.
+    pub fn window_options(
+        &self,
+        window: Rd,
+    ) -> Result<&reovim_client_api::chrome::view_options::Values, Error> {
+        if self.window_id == Some(window) {
+            return Ok(&self.window.view_options);
+        }
+        self.windows
+            .get(&window)
+            .map(|state| &state.view_options)
+            .ok_or(Error::Gone)
+    }
+
+    /// Text option facts for the same context as `window_options`.
+    /// Unknown option names return None; see its binding example.
+    ///
+    /// # Errors
+    /// Gone for an unknown window context.
+    pub fn window_shown(
+        &self,
+        window: Rd,
+        name: &str,
+    ) -> Result<Option<alloc::string::String>, Error> {
+        Ok(crate::view_options::shown_values(
+            self.window_options(window)?,
+            name,
+        ))
+    }
+
+    /// The window's source, shared independently of the focused context.
+    /// See `window_options` for binding an identity.
+    ///
+    /// # Errors
+    /// Gone for an unknown context.
+    pub fn window_source(&self, window: Rd) -> Result<Option<Rd>, Error> {
+        Ok(self.retained_window(window)?.source)
+    }
+
+    /// Logical line and character column for a passive context, zero-based.
+    /// See `window_options` for binding an identity.
+    ///
+    /// # Errors
+    /// Gone for an unknown context or retired Buffer.
+    pub fn window_position(&self, window: Rd) -> Result<(usize, usize), Error> {
+        let state = self.retained_window(window)?;
+        let buffer = self.retained_buffer(state)?;
+        let byte = if self.window_id == Some(window) {
+            state.cursor
+        } else {
+            byte_in_text(&buffer.text, state.position)
+        };
+        let text = &buffer.text[..byte];
+        Ok((
+            text.matches('\n').count(),
+            text.rsplit('\n').next().unwrap_or("").chars().count(),
+        ))
+    }
+
+    /// Buffer-local and session file marks as seen from a retained window.
+    /// See `window_options` for binding an identity.
+    ///
+    /// # Errors
+    /// Gone for an unknown context or retired Buffer.
+    pub fn window_marks(
+        &self,
+        window: Rd,
+    ) -> Result<alloc::vec::Vec<(char, crate::Pos, Option<Rd>)>, Error> {
+        let buffer = self.retained_buffer(self.retained_window(window)?)?;
+        let order = ('a'..='z').chain(['\'', '.', '[', ']', '<', '>']);
+        let mut result: alloc::vec::Vec<_> = order
+            .filter_map(|name| {
+                buffer.marks.local.get(&name).map(|&pos| (name, pos, None))
+            })
+            .collect();
+        result.extend(
+            self.files
+                .iter()
+                .map(|(&name, &(source, pos))| (name, pos, Some(source))),
+        );
+        Ok(result)
+    }
+
+    /// Window-local jump traversal, without selecting it.
+    /// See `window_options` for binding an identity.
+    ///
+    /// # Errors
+    /// Gone for an unknown context.
+    pub fn window_jumps(
+        &self,
+        window: Rd,
+    ) -> Result<(usize, JumpPlaces), Error> {
+        let state = self.retained_window(window)?;
+        let list = state
+            .jumps
+            .list
+            .iter()
+            .map(|jump| {
+                (
+                    jump.pos,
+                    jump.source.filter(|source| Some(*source) != state.source),
+                )
+            })
+            .collect();
+        Ok((state.jumps.at, list))
+    }
+
+    fn retained_window(
+        &self,
+        window: Rd,
+    ) -> Result<&crate::WindowState, Error> {
+        if self.window_id == Some(window) {
+            return Ok(&self.window);
+        }
+        self.windows.get(&window).ok_or(Error::Gone)
+    }
+
+    fn retained_buffer(
+        &self,
+        window: &crate::WindowState,
+    ) -> Result<&crate::BufferState, Error> {
+        if window.buffer == self.window.buffer {
+            return Ok(&self.buffer_state);
+        }
+        self.buffers.get(&window.buffer.ok_or(Error::Gone)?).ok_or(Error::Gone)
+    }
+
+    /// Save the active view before a host operation that may fail.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// let checkpoint = vim.checkpoint_window();
+    /// vim.restore_window(checkpoint).unwrap();
+    /// ```
+    #[must_use]
+    pub fn checkpoint_window(&self) -> WindowCheckpoint {
+        WindowCheckpoint {
+            id: self.window_id,
+            state: self.window.clone(),
+            mode: self.mode,
+        }
+    }
+
+    /// Restore the same window after a refused prepared rebind.
+    /// See [`Self::checkpoint_window`].
+    ///
+    /// # Errors
+    /// Stale if another window was activated since the checkpoint.
+    pub fn restore_window(
+        &mut self,
+        saved: WindowCheckpoint,
+    ) -> Result<(), Error> {
+        if self.window_id != saved.id {
+            return Err(Error::Stale);
+        }
+        let old = core::mem::replace(&mut self.window, saved.state);
+        if old.buffer != self.window.buffer {
+            self.switch_buffer(old.buffer);
+        }
+        self.mode = saved.mode;
+        Ok(())
+    }
+
+    /// Prepare a passive context without changing focus or modal state.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// use reovim_plugin_vim::{Vim, windows::WindowStart};
+    /// let mut vim = Vim::default();
+    /// vim.prepare_window(WindowStart {
+    ///     window: Rd(2), origin: None, buffer: Rd(20), source: None,
+    ///     bytes: b"text\n", rows: 10, line: 0,
+    /// }).unwrap();
+    /// vim.activate_window(Rd(2)).unwrap();
+    /// assert_eq!(vim.text(), "text\n");
+    /// ```
+    ///
+    /// # Errors
+    /// Busy for an occupied window, Gone for an unknown origin, Stale if
+    /// the active Buffer needs its normal reload before attachment.
+    pub fn prepare_window(
+        &mut self,
+        start: WindowStart<'_>,
+    ) -> Result<(), Error> {
+        self.prepared_window(start, false)
+    }
+
+    /// Replace a passive context after all host preparation succeeds.
+    /// Uses [`WindowStart`] as `prepare_window` does.
+    ///
+    /// # Errors
+    /// Busy for the active context; Gone for a missing window.
+    pub fn rebind_window(
+        &mut self,
+        start: WindowStart<'_>,
+    ) -> Result<(), Error> {
+        if self.window_id == Some(start.window) {
+            return Err(Error::Busy);
+        }
+        if !self.windows.contains_key(&start.window) {
+            return Err(Error::Gone);
+        }
+        self.prepared_window(start, true)
+    }
+
+    fn prepared_window(
+        &mut self,
+        start: WindowStart<'_>,
+        replace: bool,
+    ) -> Result<(), Error> {
+        if start.window == NONE {
+            return Err(Error::Invalid);
+        }
+        if !replace
+            && (self.window_id == Some(start.window)
+                || self.windows.contains_key(&start.window))
+        {
+            return Err(Error::Busy);
+        }
+        let origin = if replace { Some(start.window) } else { start.origin };
+        let mut state = self.copy_origin(origin)?;
+        self.prepare_buffer(start.buffer, start.source, start.bytes)?;
+        if state.buffer != Some(start.buffer) || start.line > 0 {
+            let text = &self.retained_buffer_for(start.buffer)?.text;
+            state.position = opening_position(&state, &start, text);
+            state.top = state.position.line;
+            state.want = 0;
+            state.alt =
+                state.source.filter(|source| Some(*source) != start.source);
+        }
+        state.buffer = Some(start.buffer);
+        state.source = start.source;
+        state.rows = start.rows;
+        state.anchor = 0;
+        state.to_end = false;
+        state.block = None;
+        self.windows.insert(start.window, state);
+        Ok(())
+    }
+
+    fn retained_buffer_for(
+        &self,
+        buffer: Rd,
+    ) -> Result<&crate::BufferState, Error> {
+        if self.window.buffer == Some(buffer) {
+            return Ok(&self.buffer_state);
+        }
+        self.buffers.get(&buffer).ok_or(Error::Gone)
+    }
+
+    fn copy_origin(
+        &self,
+        origin: Option<Rd>,
+    ) -> Result<crate::WindowState, Error> {
+        let Some(origin) = origin else {
+            return Ok(crate::WindowState {
+                view_options: self.view_defaults.clone(),
+                ..crate::WindowState::default()
+            });
+        };
+        if self.window_id == Some(origin) {
+            let mut state = self.window.clone();
+            state.position = self.pos_at(state.cursor);
+            return Ok(state);
+        }
+        self.windows.get(&origin).cloned().ok_or(Error::Gone)
+    }
+
+    fn prepare_buffer(
+        &mut self,
+        buffer: Rd,
+        source: Option<Rd>,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let text = alloc::string::String::from_utf8_lossy(bytes);
+        if self.window.buffer == Some(buffer) {
+            return (text == self.buffer_state.text)
+                .then_some(())
+                .ok_or(Error::Stale);
+        }
+        let mut state = self.buffers.remove(&buffer).unwrap_or_default();
+        state.lossy = matches!(text, alloc::borrow::Cow::Owned(_));
+        if text != state.text {
+            refresh_buffer(self, buffer, source, &mut state, &text);
+        }
+        self.buffers.insert(buffer, state);
+        Ok(())
+    }
+
     /// Bind the initial active context; see the module's split example.
     ///
     /// # Errors
@@ -68,12 +408,21 @@ impl Vim {
     /// assert_eq!(vim.finish_window(), reovim_plugin_vim::Effect::Moved);
     /// ```
     pub fn finish_window(&mut self) -> Effect {
-        self.ran(|vim| match vim.mode {
+        if self.mode == Mode::Command {
+            return Effect::Nothing;
+        }
+        if self.mode == Mode::Normal {
+            self.focus_seam();
+            return Effect::Moved;
+        }
+        let effect = self.ran(|vim| match vim.mode {
             Mode::Insert => vim.leave_insert(),
             Mode::Replace => vim.leave_replace(),
             Mode::Visual(_) => vim.leave_visual(),
             Mode::Command | Mode::Normal => Effect::Moved,
-        })
+        });
+        self.focus_seam();
+        effect
     }
 
     /// Select a retained context without reopening a Buffer or Plugin.
@@ -151,10 +500,17 @@ impl Vim {
     /// Release an inactive context; the module example closes the origin.
     ///
     /// # Errors
-    /// Active windows are Busy; unknown identities are Gone.
+    /// Active windows with another context are Busy; unknown identities
+    /// are Gone. The final active context may be released.
     pub fn close_window(&mut self, window: Rd) -> Result<(), Error> {
-        if self.window_id == Some(window) {
+        if self.window_id == Some(window) && !self.windows.is_empty() {
             return Err(Error::Busy);
+        }
+        if self.window_id == Some(window) {
+            self.leave();
+            self.window_id = None;
+            self.window = crate::WindowState::default();
+            return Ok(());
         }
         self.windows.remove(&window).ok_or(Error::Gone)?;
         Ok(())
@@ -265,4 +621,44 @@ impl crate::WindowState {
             self.jumps.forget(source);
         }
     }
+}
+
+fn opening_position(
+    state: &crate::WindowState,
+    start: &WindowStart<'_>,
+    text: &str,
+) -> crate::Pos {
+    if start.line == 0 {
+        return state
+            .remembered
+            .get(&start.buffer)
+            .map_or_else(crate::Pos::default, |place| place.cursor);
+    }
+    let last = text.matches('\n').count() - usize::from(text.ends_with('\n'));
+    crate::Pos {
+        line: crate::counted(start.line.saturating_sub(1)).min(last),
+        column: 0,
+    }
+}
+
+fn refresh_buffer(
+    vim: &mut Vim,
+    buffer: Rd,
+    source: Option<Rd>,
+    state: &mut crate::BufferState,
+    text: &str,
+) {
+    let edit = crate::minimal_edit(0, &state.text, text, false);
+    for window in vim.windows.values_mut() {
+        moved_window(window, &state.marks, Some(buffer), source, &edit);
+    }
+    moved_window(&mut vim.window, &state.marks, Some(buffer), source, &edit);
+    state.marks.moved(
+        &edit,
+        &mut vim.files,
+        &mut [],
+        source,
+        &mut alloc::collections::VecDeque::new(),
+    );
+    state.text = text.into();
 }

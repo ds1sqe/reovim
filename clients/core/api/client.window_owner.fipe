@@ -1,0 +1,30 @@
+##! `/self/<plugin>/windows`: composition-only window contexts.
+##!
+##! The Module starts once. Attach binds the named window's existing
+##! ask/size/input children and returns its Plugin View rd. Origin NONE
+##! creates the initial context; otherwise copy that window's local
+##! view/options while sharing Buffer and session services. Attach is
+##! atomic: failure leaves existing contexts unchanged. Detach releases
+##! one context, never its shared Buffer. Activate finishes the previous
+##! input block before changing context; passive View reads run no input.
+##! Only Client composition may call these operations; Plugins and
+##! remote callers are Denied. An unknown origin/window is Gone, an
+##! occupied attachment Busy. See windows.md for the lifecycle.
+##! window_owner api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.window_owner>
+## The Attach type.
+pub type Attach {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The origin field.
+    pub origin: Rd<()>,
+}
+## Needs WRITE.
+pub attach: (h: Rd<client.window_owner>) -> (window: Rd<()>) -> (origin: Rd<()>) -> Rd<()>
+## Needs WRITE.
+pub detach: (h: Rd<client.window_owner>) -> (window: Rd<()>) -> ()
+## Needs WRITE.
+pub activate: (h: Rd<client.window_owner>) -> (window: Rd<()>) -> ()
+## Needs WRITE.
+pub show: (h: Rd<client.window_owner>) -> (window: Rd<()>) -> Rd<()>

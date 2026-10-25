@@ -1,4 +1,4 @@
-//! Experimental window-manager declarations, without runtime providers.
+//! Experimental Client window-manager and composition contracts.
 //!
 //! Ownership, validation and lifecycle live in `../windows.md`.
 //! Existing window, region and rows declarations remain unchanged.
@@ -45,11 +45,15 @@ declare! {
         9 current() -> Current: READ;
         10 inspect(window: Rd) -> Window: READ;
         11 node(node: Rd) -> Node: READ;
+        12 fit(request: Fit) -> (): WRITE;
+        13 only(window: Rd) -> (): WRITE;
+        14 geometry(provider: Rd) -> (): WRITE;
     }
     record Split { window: Rd, ask: Ask, axis: u8, before: bool }
     record Show { window: Rd, ask: Ask }
     record Focus { window: Rd, direction: utf8(8) }
     record Resize { window: Rd, cols: i64, rows: i64 }
+    record Fit { window: Rd, axis: u8, size: u64 }
     record Float {
         window: Rd, anchor: Rd, at: u8, corner: u8,
         row: i64, col: i64, width: u64, height: u64,
@@ -166,4 +170,71 @@ declare! {
         0 configure(kinetic: bool) -> (): WRITE;
         1 kinetic() -> bool: READ;
     }
+}
+
+declare! {
+    /// `/self/<plugin>/windows`: composition-only window contexts.
+    ///
+    /// The Module starts once. Attach binds the named window's existing
+    /// ask/size/input children and returns its Plugin View rd. Origin NONE
+    /// creates the initial context; otherwise copy that window's local
+    /// view/options while sharing Buffer and session services. Attach is
+    /// atomic: failure leaves existing contexts unchanged. Detach releases
+    /// one context, never its shared Buffer. Activate finishes the previous
+    /// input block before changing context; passive View reads run no input.
+    /// Only Client composition may call these operations; Plugins and
+    /// remote callers are Denied. An unknown origin/window is Gone, an
+    /// occupied attachment Busy. See windows.md for the lifecycle.
+    api window_owner ver 1 {
+        0 attach(request: Attach) -> Rd: WRITE;
+        1 detach(window: Rd) -> (): WRITE;
+        2 activate(window: Rd) -> (): WRITE;
+        3 show(window: Rd) -> Rd: WRITE;
+    }
+    record Attach { window: Rd, origin: Rd }
+}
+
+declare! {
+    use crate::window::Size;
+    /// Composition-bound Client geometry, supplied by the TUI for cells.
+    ///
+    /// Dev owns tree/focus intent; this provider owns cell allocation,
+    /// minima, neighbours, hit-testing and resize/fit clamping. Every method
+    /// is a READ calculation with no layout/model mutation. Tree.revision
+    /// must match the manager snapshot or return Stale. Zoom NONE uses the
+    /// full tree. Allocate returns at most 256 rectangles per transport
+    /// page, never a window-count cap: after NONE starts traversal, next
+    /// NONE ends it. Continue with after=next and the identical Tree.
+    /// Neighbour returns the original window when no neighbour exists;
+    /// hit returns NONE over separators/outside. Split refuses Busy before
+    /// any attachment if the source allocation cannot fit both children.
+    /// Resize/fit return all changed ancestor fractions in paged Weights.
+    /// After NONE starts; continue after=next with the identical request.
+    /// Next is the last returned branch, NONE ends. Empty means no change.
+    /// Core collects and validates all pages before committing any weights.
+    /// Fit size 0 means maximum. Invalid
+    /// axes/directions/trees are Invalid; unsupported sizes are Busy.
+    /// Bind once through windows.geometry using Client composition alone.
+    api geometry ver 1 {
+        0 allocate(request: Page) -> Rects: READ;
+        1 neighbour(request: Neighbour) -> Rd: READ;
+        2 hit(request: Hit) -> Rd: READ;
+        3 resize(request: Resize) -> Weights: READ;
+        4 fit(request: Fit) -> Weights: READ;
+        5 split(request: Split) -> (): READ;
+        6 bounds() -> Size: READ;
+        7 equalize(request: Equalize) -> Weights: READ;
+    }
+    record Tree { root: Rd, revision: u64, zoom: Rd, size: Size }
+    record Page { tree: Tree, after: Rd }
+    record Rect { window: Rd, row: u64, col: u64, rows: u64, cols: u64 }
+    record Rects { items: [Rect; 256], next: Rd }
+    record Neighbour { tree: Tree, window: Rd, direction: utf8(8) }
+    record Hit { tree: Tree, row: u64, col: u64 }
+    record Resize { tree: Tree, window: Rd, cols: i64, rows: i64, after: Rd }
+    record Fit { tree: Tree, window: Rd, axis: u8, size: u64, after: Rd }
+    record Split { tree: Tree, window: Rd, axis: u8 }
+    record Weight { node: Rd, share: u64, total: u64 }
+    record Weights { items: [Weight; 256], next: Rd }
+    record Equalize { tree: Tree, after: Rd }
 }

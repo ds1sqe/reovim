@@ -64,16 +64,74 @@ impl Region {
     /// What the Client says; `Invalid` where there is no `/self/dev`,
     /// which is a Client this Plugin is not for.
     pub fn of(ctx: &dyn Calls) -> Result<Self, Error> {
-        let at = |path: &str| cell::resolve(ctx, ROOT, path);
+        use reovim_client_api::windows::windows;
+        let manager = cell::resolve(ctx, ROOT, "/self/dev/windows")?;
+        let root = if ops::info(ctx, manager)?.apis.contains(&windows::hash()) {
+            let h = ctx.open(manager, Rights::READ)?;
+            let mut calls = ctx;
+            let current = windows::Call(&mut calls, h).current();
+            ops::close(ctx, h)?;
+            current?.window
+        } else {
+            ops::lookup(ctx, manager, "0")?
+        };
+        Self::at(ctx, root)
+    }
+
+    /// Bind an explicit window handle, without choosing layout or focus.
+    ///
+    /// ```no_run
+    /// # use reovim_client_region::Region;
+    /// # use reovim_kernel_interface::{Calls, Error, Rd};
+    /// fn bind(ctx: &dyn Calls, window: Rd) -> Result<Region, Error> {
+    ///     Region::at(ctx, window)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// The window's missing cells, closed identity or open failure.
+    pub fn at(ctx: &dyn Calls, root: Rd) -> Result<Self, Error> {
+        let at = |name| cell::resolve(ctx, root, name);
+        let keyboard = match at("input/keyboard") {
+            Ok(rd) => rd,
+            Err(Error::Invalid) => {
+                cell::resolve(ctx, ROOT, "/self/dev/input/keyboard")?
+            }
+            Err(error) => return Err(error),
+        };
+        let cwd = cell::resolve(ctx, ROOT, "/self/dev/cwd")?;
+        let ask = at("ask")?;
+        let size = at("size")?;
+        let open = cell::resolve(ctx, ROOT, "/self/dev/open")?;
+        let exit = cell::resolve(ctx, ROOT, "/self/dev/exit")?;
         Ok(Self {
-            keyboard: ctx
-                .open(at("/self/dev/input/keyboard")?, Rights::READ)?,
-            cwd: at("/self/dev/cwd")?,
-            ask: at("/self/dev/windows/0/ask")?,
-            size: at("/self/dev/windows/0/size")?,
-            open: at("/self/dev/open")?,
-            exit: at("/self/dev/exit")?,
+            keyboard: ctx.open(keyboard, Rights::READ)?,
+            cwd,
+            ask,
+            size,
+            open,
+            exit,
         })
+    }
+
+    /// The bound region identity, as opposed to its Buffer identity.
+    ///
+    /// ```no_run
+    /// # use reovim_client_region::Region;
+    /// # use reovim_kernel_interface::{Calls, Error, Rd};
+    /// fn bound(region: &Region, ctx: &dyn Calls) -> Result<Rd, Error> {
+    ///     region.root(ctx)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// A retired region or failure reading its parent.
+    pub fn root(&self, ctx: &dyn Calls) -> Result<Rd, Error> {
+        ops::parent(ctx, self.ask)
+    }
+
+    fn close(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        ops::close(ctx, self.keyboard)
     }
 
     /// What the region was opened with.
@@ -269,10 +327,73 @@ impl Surface {
     /// What the Client says; `Invalid` where there is no `/self/dev`,
     /// which is a Client this Plugin is not for.
     pub fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<Rd, Error> {
-        let view = ctx.register(DriverId(0), home, Some("view"))?;
-        ctx.report(view, Flags::READ, &[])?;
-        let _ = self.region.set(Region::of(ctx)?);
+        self.started(ctx, home, Region::of(ctx)?)
+    }
+
+    /// Publish a View bound to an explicit window; no focus change.
+    ///
+    /// ```no_run
+    /// # use reovim_client_region::Surface;
+    /// # use reovim_kernel_interface::{Calls, Error, Rd};
+    /// fn start(ctx: &dyn Calls, home: Rd, window: Rd) -> Result<Rd, Error> {
+    ///     Surface::default().start_at(ctx, home, window)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// A failed binding or View registration; Busy if already bound.
+    pub fn start_at(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+        window: Rd,
+    ) -> Result<Rd, Error> {
+        self.started(ctx, home, Region::at(ctx, window)?)
+    }
+
+    fn started(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+        region: Region,
+    ) -> Result<Rd, Error> {
+        if self.region.get().is_some() {
+            let _ = region.close(ctx);
+            return Err(Error::Busy);
+        }
+        let view = match new_view(ctx, home) {
+            Ok(view) => view,
+            Err(error) => {
+                let _ = region.close(ctx);
+                return Err(error);
+            }
+        };
+        self.region.set(region).map_err(|_| Error::Busy)?;
         Ok(view)
+    }
+
+    /// Release the handles of a detached window without unloading its
+    /// Module. The View Resource is removed by its owning context.
+    ///
+    /// ```no_run
+    /// # use reovim_client_region::Surface;
+    /// # use reovim_kernel_interface::{Calls, Error};
+    /// fn close(surface: &Surface, ctx: &dyn Calls) -> Result<(), Error> {
+    ///     surface.close(ctx)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// The first handle close failure; all retained watches are attempted.
+    pub fn close(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let watches = core::mem::take(&mut *self.watches.borrow_mut());
+        let mut result = Ok(());
+        for h in watches.into_values() {
+            let closed = ops::close(ctx, h);
+            result = result.and(closed);
+        }
+        let closed = self.region()?.close(ctx);
+        result.and(closed)
     }
 
     /// Watch a dependency once; unload closes the retained handle.
@@ -388,4 +509,13 @@ pub fn drafted(mut ctx: &dyn Calls, source: Option<Rd>) -> Result<Rd, Error> {
 #[must_use]
 pub fn count(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+fn new_view(ctx: &dyn Calls, home: Rd) -> Result<Rd, Error> {
+    let view = ctx.register(DriverId(0), home, Some("view"))?;
+    if let Err(error) = ctx.report(view, Flags::READ, &[]) {
+        let _ = ctx.unregister(view);
+        return Err(error);
+    }
+    Ok(view)
 }

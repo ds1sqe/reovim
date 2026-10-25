@@ -278,6 +278,15 @@ impl Editor {
         }
     }
 
+    pub(super) fn repl_unshown(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let draft = self.repl.borrow().as_ref().map(|repl| repl.draft);
+        let Some(draft) = draft else { return Ok(()) };
+        if self.stays.borrow().values().any(|stay| stay.draft == draft) {
+            return Ok(());
+        }
+        self.repl_dispose(ctx)
+    }
+
     pub(super) fn repl_finished(&self, ctx: &dyn Calls) -> Result<(), Error> {
         if self.repl.borrow().as_ref().is_some_and(|it| it.ending) {
             self.repl_dispose(ctx)?;

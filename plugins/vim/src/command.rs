@@ -461,11 +461,19 @@ impl Vim {
     /// they are split here and not by the shell.
     pub fn set(&mut self, args: &str) -> Effect {
         let before = self.window.view_options.clone();
-        args.split_whitespace().all(|arg| self.set_one(arg));
+        args.split_whitespace().all(|arg| self.set_default(arg));
         if self.window.view_options != before {
             self.reflowed();
         }
         Effect::Moved
+    }
+
+    fn set_default(&mut self, arg: &str) -> bool {
+        let accepted = self.set_one(arg);
+        if accepted {
+            self.default_option(arg);
+        }
+        accepted
     }
 
     /// `:nohlsearch`, which `/self/vim/bin/nohlsearch` runs: the marks

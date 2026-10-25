@@ -8,6 +8,31 @@ use reovim_client_api::width;
 use crate::Vim;
 
 impl Vim {
+    pub(super) fn default_option(&mut self, arg: &str) {
+        let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+        let name = name.strip_prefix("no").unwrap_or(name);
+        let source = &self.window.view_options;
+        let target = &mut self.view_defaults;
+        match name {
+            "nu" | "number" => target.number = source.number,
+            "rnu" | "relativenumber" => {
+                target.relativenumber = source.relativenumber;
+            }
+            "wrap" => target.wrap = source.wrap,
+            "lbr" | "linebreak" => target.break_words = source.break_words,
+            "cul" | "cursorline" => target.cursorline = source.cursorline,
+            "list" => target.list = source.list,
+            "so" | "scrolloff" => target.scrolloff = source.scrolloff,
+            "cc" | "colorcolumn" => {
+                target.colorcolumn.clone_from(&source.colorcolumn);
+            }
+            "lcs" | "listchars" => {
+                target.listchars.clone_from(&source.listchars);
+            }
+            _ => (),
+        }
+    }
+
     /// The coherent presentation values retained across Buffer stays.
     ///
     /// ```
@@ -23,26 +48,7 @@ impl Vim {
     }
 
     pub(crate) fn view_shown(&self, name: &str) -> Option<String> {
-        let values = &self.window.view_options;
-        let on = match name {
-            "wrap" => values.wrap,
-            "linebreak" => values.break_words,
-            "cursorline" => values.cursorline,
-            "list" => values.list,
-            "scrolloff" => {
-                return Some(alloc::format!("{}\n", values.scrolloff));
-            }
-            "colorcolumn" => {
-                let columns: Vec<_> = values
-                    .colorcolumn
-                    .iter()
-                    .map(alloc::string::ToString::to_string)
-                    .collect();
-                return Some(alloc::format!("{}\n", columns.join(",")));
-            }
-            _ => return None,
-        };
-        Some(alloc::format!("{}\n", u8::from(on)))
+        shown_values(&self.window.view_options, name)
     }
 
     pub(crate) fn view_accepted(&mut self, arg: &str, accepted: bool) -> bool {
@@ -133,4 +139,28 @@ fn columns(value: &str) -> Option<Vec<u64>> {
         columns.push(column);
     }
     Some(columns)
+}
+
+pub fn shown_values(values: &Values, name: &str) -> Option<String> {
+    let on = match name {
+        "number" => values.number,
+        "relativenumber" => values.relativenumber,
+        "wrap" => values.wrap,
+        "linebreak" => values.break_words,
+        "cursorline" => values.cursorline,
+        "list" => values.list,
+        "scrolloff" => {
+            return Some(alloc::format!("{}\n", values.scrolloff));
+        }
+        "colorcolumn" => {
+            let columns: Vec<_> = values
+                .colorcolumn
+                .iter()
+                .map(alloc::string::ToString::to_string)
+                .collect();
+            return Some(alloc::format!("{}\n", columns.join(",")));
+        }
+        _ => return None,
+    };
+    Some(alloc::format!("{}\n", u8::from(on)))
 }

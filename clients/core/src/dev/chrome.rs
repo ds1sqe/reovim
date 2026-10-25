@@ -1,8 +1,8 @@
 //! Region bindings and completed editing-window facts.
 
 use super::{
-    Calls, Dev, DriverId, Error, Flags, Handle, Held, Kind, NONE, Rd, Rights,
-    SELF, Stream, String, Vec, VecDeque, decode, encode, ops, part, regions,
+    Calls, Dev, DriverId, Error, Flags, Handle, Held, Kind, NONE, PanePart, Rd,
+    Rights, Stream, String, Vec, VecDeque, decode, encode, ops, part, regions,
     window,
 };
 use reovim_client_api::chrome::{keymap, notification, view_options, whichkey};
@@ -101,30 +101,35 @@ impl Dev {
     pub(super) fn snapshot(
         &self,
         ctx: &dyn Calls,
+        window: Rd,
         bytes: &[u8],
     ) -> Result<(), Error> {
         let mut s = self.state.borrow_mut();
-        if s.current == bytes {
+        if s.pane(window)?.current == bytes {
             return Ok(());
         }
-        s.current = bytes.to_vec();
-        let changed = s
-            .cells
-            .iter()
-            .find_map(|(rd, held)| (*held == Held::Current).then_some(*rd));
+        s.pane_mut(window)?.current = bytes.to_vec();
+        let changed = s.cells.iter().find_map(|(rd, held)| {
+            (*held == Held::Within(window, PanePart::Current)).then_some(*rd)
+        });
         drop(s);
         changed.map_or(Ok(()), |rd| ctx.changed(rd, Kind::Modify))
     }
 
-    pub(super) fn bind_context(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let name = self
+    pub(super) fn bind_context(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+    ) -> Result<(), Error> {
+        let view = self
             .state
             .borrow()
+            .pane(window)?
             .region
             .as_ref()
-            .map(|region| region.name.clone())
+            .map(|region| region.rd)
             .ok_or(Error::Closed)?;
-        let home = ops::lookup(ctx, SELF, &name)?;
+        let home = ops::parent(ctx, view)?;
         let at = |name| optional(ctx, home, name);
         let context = regions::Context {
             mode: at("mode")?,
@@ -135,14 +140,13 @@ impl Dev {
             options: declared(ctx, home, "options", view_options::hash())?,
         };
         let mut s = self.state.borrow_mut();
-        if s.context == context {
+        if s.pane(window)?.context == context {
             return Ok(());
         }
-        s.context = context;
-        let changed = s
-            .cells
-            .iter()
-            .find_map(|(rd, held)| (*held == Held::Context).then_some(*rd));
+        s.pane_mut(window)?.context = context;
+        let changed = s.cells.iter().find_map(|(rd, held)| {
+            (*held == Held::Within(window, PanePart::Context)).then_some(*rd)
+        });
         drop(s);
         changed.map_or(Ok(()), |rd| ctx.changed(rd, Kind::Modify))
     }
@@ -291,7 +295,7 @@ impl Dev {
         let bar = s.bars.get(&root).ok_or(Error::Gone)?;
         let bytes = match kind {
             Part::Size => encode(&bar.size),
-            Part::Ask => encode(&s.ask),
+            Part::Ask => encode(&s.pane(s.model.focused)?.ask),
             Part::View => {
                 let held = bar.held;
                 drop(s);

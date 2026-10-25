@@ -288,7 +288,9 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
         listed(&host, "/self/vim"),
         [
             "env",
+            "windows",
             "view",
+            "over",
             "mode",
             "pending",
             "saving",

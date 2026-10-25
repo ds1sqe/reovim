@@ -167,7 +167,7 @@ fn metadata_fallback_and_tiny_geometry_keep_the_editing_row() {
 }
 
 #[test]
-fn leaving_the_keymap_owner_hides_and_releases_the_source_watch() {
+fn changing_owner_hides_hints_until_the_editor_returns() {
     let mut s = Scene::new("whichkey-owner-gone");
     typed(&mut s.tui, "\\");
     NOW.set(s.deadline());
@@ -176,12 +176,18 @@ fn leaving_the_keymap_owner_hides_and_releases_the_source_watch() {
     for key in reovim_client_api::notation::keys(":cli<CR>").unwrap() {
         assert!(s.tui.key(key).is_ok(), "failed key {key:?}");
     }
-    assert_eq!(
-        s.host.unload("vim"),
-        Err(reovim_kernel_interface::Error::Invalid)
-    );
     assert_eq!(s.shown(), "");
     assert_eq!(s.deadline(), 0);
+    reovim_client_region::Region::of(&s.host.own())
+        .unwrap()
+        .backs(&s.host.own())
+        .unwrap();
+    s.tui.tick().unwrap();
+    assert_eq!(s.shown(), "");
+    typed(&mut s.tui, "\\");
+    NOW.set(s.deadline());
+    s.tui.tick().unwrap();
+    assert!(s.shown().contains("Clear search"));
 }
 
 #[test]

@@ -466,6 +466,8 @@ pub struct Host {
     /// what it always meant.
     said: Cell<u64>,
     window_api: Hash,
+    windows_api: Hash,
+    window_owner_api: Hash,
 }
 
 impl Host {
@@ -521,6 +523,8 @@ impl Host {
             mirror: Cell::new(None),
             said: Cell::new(0),
             window_api: reovim_client_api::window::hash(),
+            windows_api: reovim_client_api::windows::windows::hash(),
+            window_owner_api: reovim_client_api::windows::window_owner::hash(),
         }
     }
 
@@ -601,9 +605,15 @@ impl Host {
         jobs.len()
     }
 
+    fn composition_call(&self, api: Hash, method: u16) -> bool {
+        api == self.window_api && method == 2
+            || api == self.windows_api && method == 14
+            || api == self.window_owner_api
+    }
+
     fn served_op(&self, op: &Op) -> Answer {
-        if matches!(op, Op::Call { api, method: 2, .. }
-            if *api == self.window_api)
+        if matches!(op, Op::Call { api, method, .. }
+            if self.composition_call(*api, *method))
         {
             return Err(Error::Denied);
         }
@@ -1338,8 +1348,7 @@ fn call(
     method: u16,
     input: Vec<u8>,
 ) -> Answer {
-    if api == host.window_api
-        && method == 2
+    if host.composition_call(api, method)
         && (caller != ModuleId(0) || !local(h.0))
     {
         return Err(Error::Denied);

@@ -1,0 +1,153 @@
+##! Composition-bound Client geometry, supplied by the TUI for cells.
+##!
+##! Dev owns tree/focus intent; this provider owns cell allocation,
+##! minima, neighbours, hit-testing and resize/fit clamping. Every method
+##! is a READ calculation with no layout/model mutation. Tree.revision
+##! must match the manager snapshot or return Stale. Zoom NONE uses the
+##! full tree. Allocate returns at most 256 rectangles per transport
+##! page, never a window-count cap: after NONE starts traversal, next
+##! NONE ends it. Continue with after=next and the identical Tree.
+##! Neighbour returns the original window when no neighbour exists;
+##! hit returns NONE over separators/outside. Split refuses Busy before
+##! any attachment if the source allocation cannot fit both children.
+##! Resize/fit return all changed ancestor fractions in paged Weights.
+##! After NONE starts; continue after=next with the identical request.
+##! Next is the last returned branch, NONE ends. Empty means no change.
+##! Core collects and validates all pages before committing any weights.
+##! Fit size 0 means maximum. Invalid
+##! axes/directions/trees are Invalid; unsupported sizes are Busy.
+##! Bind once through windows.geometry using Client composition alone.
+##! geometry api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.geometry>
+use client.window
+## The Tree type.
+pub type Tree {
+    ## The root field.
+    pub root: Rd<()>,
+    ## The revision field.
+    pub revision: U64,
+    ## The zoom field.
+    pub zoom: Rd<()>,
+    ## The size field.
+    pub size: client.window.Size,
+}
+## The Page type.
+pub type Page {
+    ## The tree field.
+    pub tree: Tree,
+    ## The after field.
+    pub after: Rd<()>,
+}
+## The Rect type.
+pub type Rect {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The row field.
+    pub row: U64,
+    ## The col field.
+    pub col: U64,
+    ## The rows field.
+    pub rows: U64,
+    ## The cols field.
+    pub cols: U64,
+}
+## The Rects type.
+pub type Rects {
+    ## The items field.
+    pub items: Vec<Rect>,
+    ## The next field.
+    pub next: Rd<()>,
+}
+## The Neighbour type.
+pub type Neighbour {
+    ## The tree field.
+    pub tree: Tree,
+    ## The window field.
+    pub window: Rd<()>,
+    ## The direction field.
+    pub direction: String,
+}
+## The Hit type.
+pub type Hit {
+    ## The tree field.
+    pub tree: Tree,
+    ## The row field.
+    pub row: U64,
+    ## The col field.
+    pub col: U64,
+}
+## The Resize type.
+pub type Resize {
+    ## The tree field.
+    pub tree: Tree,
+    ## The window field.
+    pub window: Rd<()>,
+    ## The cols field.
+    pub cols: I64,
+    ## The rows field.
+    pub rows: I64,
+    ## The after field.
+    pub after: Rd<()>,
+}
+## The Fit type.
+pub type Fit {
+    ## The tree field.
+    pub tree: Tree,
+    ## The window field.
+    pub window: Rd<()>,
+    ## The axis field.
+    pub axis: U8,
+    ## The size field.
+    pub size: U64,
+    ## The after field.
+    pub after: Rd<()>,
+}
+## The Split type.
+pub type Split {
+    ## The tree field.
+    pub tree: Tree,
+    ## The window field.
+    pub window: Rd<()>,
+    ## The axis field.
+    pub axis: U8,
+}
+## The Weight type.
+pub type Weight {
+    ## The node field.
+    pub node: Rd<()>,
+    ## The share field.
+    pub share: U64,
+    ## The total field.
+    pub total: U64,
+}
+## The Weights type.
+pub type Weights {
+    ## The items field.
+    pub items: Vec<Weight>,
+    ## The next field.
+    pub next: Rd<()>,
+}
+## The Equalize type.
+pub type Equalize {
+    ## The tree field.
+    pub tree: Tree,
+    ## The after field.
+    pub after: Rd<()>,
+}
+## Needs READ.
+pub allocate: (h: Rd<client.geometry>) -> (tree: Tree) -> (after: Rd<()>) -> Rects
+## Needs READ.
+pub neighbour: (h: Rd<client.geometry>) -> (tree: Tree) -> (window: Rd<()>) -> (direction: String) -> Rd<()>
+## Needs READ.
+pub hit: (h: Rd<client.geometry>) -> (tree: Tree) -> (row: U64) -> (col: U64) -> Rd<()>
+## Needs READ.
+pub resize: (h: Rd<client.geometry>) -> (tree: Tree) -> (window: Rd<()>) -> (cols: I64) -> (rows: I64) -> (after: Rd<()>) -> Weights
+## Needs READ.
+pub fit: (h: Rd<client.geometry>) -> (tree: Tree) -> (window: Rd<()>) -> (axis: U8) -> (size: U64) -> (after: Rd<()>) -> Weights
+## Needs READ.
+pub split: (h: Rd<client.geometry>) -> (tree: Tree) -> (window: Rd<()>) -> (axis: U8) -> ()
+## Needs READ.
+pub bounds: (h: Rd<client.geometry>) -> client.window.Size
+## Needs READ.
+pub equalize: (h: Rd<client.geometry>) -> (tree: Tree) -> (after: Rd<()>) -> Weights

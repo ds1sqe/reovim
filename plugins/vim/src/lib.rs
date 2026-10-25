@@ -671,6 +671,7 @@ pub struct Vim {
     /// a jump, so `jump_to` sets neither `'` nor a list entry for it.
     arrive: Option<Goto>,
     window: WindowState,
+    view_defaults: reovim_client_api::chrome::view_options::Values,
     buffer_state: BufferState,
     window_id: Option<Rd>,
     windows: BTreeMap<Rd, WindowState>,
