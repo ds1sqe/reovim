@@ -1,8 +1,9 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
+use reovim_client_api::draft;
 use reovim_kernel_interface::{Calls, Error, Rd};
-use reovim_sdk::ops;
+use reovim_sdk::{decode, encode, ops};
 
 pub struct Source {
     pub text: alloc::string::String,
@@ -13,9 +14,9 @@ pub struct Source {
 
 impl Source {
     pub fn read(ctx: &dyn Calls, draft: Rd) -> Result<Self, Error> {
-        let generation = ops::info(ctx, draft)?.mtime;
+        let generation = generation(ctx, draft)?;
         let bytes = ops::bytes(ctx, draft)?;
-        if ops::info(ctx, draft)?.mtime != generation {
+        if self::generation(ctx, draft)? != generation {
             return Err(Error::Stale);
         }
         let text = alloc::string::String::from_utf8(bytes)
@@ -31,6 +32,16 @@ impl Source {
         }
         Ok(self.markers.partition_point(|&start| start <= byte))
     }
+}
+
+pub fn generation(ctx: &dyn Calls, rd: Rd) -> Result<u64, Error> {
+    decode(&ops::call(
+        ctx,
+        rd,
+        draft::hash(),
+        &draft::decl().methods[3],
+        encode(&()),
+    )?)
 }
 
 fn split(text: &str) -> (Vec<Range<usize>>, Vec<usize>) {

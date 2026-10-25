@@ -20,6 +20,8 @@ use reovim_sdk::{cell, ops};
 
 use crate::value::{CallError, Mapping, Resources};
 
+mod fault;
+
 struct Api {
     pub home: &'static str,
     pub decl: Decl,
@@ -143,6 +145,7 @@ impl Executor {
             output.push_str(&message);
         }
         let mut line = LineResult {
+            runtime: Vec::new(),
             spans,
             values: Vec::new(),
             output: Vec::new(),
@@ -182,8 +185,19 @@ impl Executor {
             Ok(stream) => line.stream = stream,
             Err(fault) => result = Err(fault),
         }
+        let runtime = result.as_ref().err().map_or(Ok(None), |fault| {
+            fault::diagnostic(unit, report.offset, text, fault)
+        });
+        let local = runtime.as_ref().is_ok_and(Option::is_some);
         let fault_message = result.as_ref().err().map(|fault| {
-            reported_fault(path, text, report.offset, fault, &tables, located)
+            reported_fault(
+                path,
+                text,
+                report.offset,
+                fault,
+                &tables,
+                located && local,
+            )
         });
         drop(tables);
         if fault_message.is_some()
@@ -200,6 +214,7 @@ impl Executor {
             ops::put(ctx, log, format!("fipe: {message}").into_bytes())?;
             report.unit = None;
         }
+        line.runtime = runtime?.into_iter().collect();
         Ok((report, line))
     }
 
@@ -775,15 +790,15 @@ fn apis() -> Vec<Api> {
     add("client", client::resolver::decl(), client::resolver::text("client"));
     add("client", client::pairs::decl(), client::pairs::text("client"));
     add("client", client::saving::decl(), client::saving::text("client"));
-    add("client", client::exec::decl(), client::exec::text("client"));
-    add("client", client::notebook::decl(), client::notebook::text("client"));
-    add("client", client::jobs::decl(), client::jobs::text("client"));
-    add("client", client::job::decl(), client::job::text("client"));
     add(
         "client",
         client::diagnostics::decl(),
         client::diagnostics::text("client"),
     );
+    add("client", client::exec::decl(), client::exec::text("client"));
+    add("client", client::notebook::decl(), client::notebook::text("client"));
+    add("client", client::jobs::decl(), client::jobs::text("client"));
+    add("client", client::job::decl(), client::job::text("client"));
     add(
         "sdk",
         reovim_sdk::progress::progress::decl(),

@@ -234,6 +234,7 @@ fn restart(ctx: &dyn Calls, binding: &Binding) -> Result<(), Error> {
 
 const fn empty() -> exec::LineResult {
     exec::LineResult {
+        runtime: Vec::new(),
         spans: Vec::new(),
         values: Vec::new(),
         output: Vec::new(),

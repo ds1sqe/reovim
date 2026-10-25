@@ -1,8 +1,8 @@
 //! Resolve the declared service through the same tree as a cli caller.
 
 use reovim_client::dev::{self, Clip};
-use reovim_client_api::{buffers, exec, notebook};
-use reovim_kernel_interface::{Calls, Error, Rights};
+use reovim_client_api::{buffers, draft, exec, notebook};
+use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_rig::{Rig, bins};
 use reovim_sdk::{cell, ops, walk::ROOT};
 
@@ -20,6 +20,13 @@ fn open(
     let rd = cell::resolve(ctx, ROOT, path).unwrap();
     let h = ctx.open(rd, Rights::READ.union(Rights::WRITE)).unwrap();
     (rd, h)
+}
+
+fn generation(mut ctx: &dyn Calls, rd: Rd) -> u64 {
+    let h = ctx.open(rd, Rights::READ).unwrap();
+    let version = draft::Call(&mut ctx, h).generation().unwrap();
+    ops::close(ctx, h).unwrap();
+    version
 }
 
 fn decode<T: reovim_sdk::Decode>(
@@ -60,7 +67,7 @@ fn cells_share_a_real_draft_session_and_keep_latest_located_results() {
     let first: notebook::Run =
         decode(ctx, notebook::Call(&mut ctx, h).run(1).unwrap());
     assert_eq!((first.cell, first.from, first.to), (1, 22, 28));
-    assert_eq!(first.generation, ops::info(ctx, draft).unwrap().mtime);
+    assert_eq!(first.generation, generation(ctx, draft));
     assert_eq!(first.result.tier, 0, "{first:?}");
     let second: notebook::Run =
         decode(ctx, notebook::Call(&mut ctx, h).run_at(28).unwrap());
@@ -142,7 +149,7 @@ fn cells_share_a_real_draft_session_and_keep_latest_located_results() {
 }
 
 #[test]
-fn exec_version_three_resolves_and_runs_restart() {
+fn exec_version_four_resolves_and_runs_restart() {
     let rig = Rig::new("notebook-restart-contract");
     let host = rig.scripted();
     let own = host.own();
@@ -152,7 +159,7 @@ fn exec_version_three_resolves_and_runs_restart() {
     assert_eq!(hash, exec::hash());
     assert_eq!(method.name, "restart");
     let declaration = ops::decl(ctx, hash).unwrap();
-    assert_eq!(declaration.ver, 3);
+    assert_eq!(declaration.ver, 4);
     let h = ctx.open(rd, Rights::WRITE).unwrap();
     assert_eq!(exec::Call(&mut ctx, h).restart("/self/term".into()), Ok(()));
     ops::close(ctx, h).unwrap();

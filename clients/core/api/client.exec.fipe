@@ -40,11 +40,14 @@
 ##! submitted-text span and remain in `diagnostics` only. Diagnostic
 ##! text is clipped to 4096 UTF-8 bytes; rendered diagnostics remain
 ##! unchanged. Queued-file diagnostics never borrow the caller's
-##! source coordinates. A runtime Fault may have no span.
-##! Version 3 replaces Experimental version 2; callers rebuild.
-##! exec api, version 3.
+##! source coordinates. `runtime` carries at most one Error diagnostic
+##! from the submitted namespace, with submission-local UTF-8 byte spans
+##! and producer `fipe.run`. Foreign Faults remain in `fault` only.
+##! Version 4 replaces Experimental version 3; callers rebuild.
+##! exec api, version 4.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.exec>
+use client.diagnostics
 ## The Metadata type.
 pub type Metadata {
     ## The commands field.
@@ -99,6 +102,8 @@ pub type Diagnostic {
 }
 ## The LineResult type.
 pub type LineResult {
+    ## The runtime field.
+    pub runtime: Vec<client.diagnostics.Diagnostic>,
     ## The spans field.
     pub spans: Vec<Diagnostic>,
     ## The values field.

@@ -4,7 +4,8 @@ use core::cell::Cell;
 
 use super::{Source, split};
 use reovim_kernel_interface::{
-    Calls, Driver, DriverId, Error, Flags, Kind, Module, Rd, Reply, Rights,
+    Calls, Driver, DriverId, Error, Flags, Hash, Kind, Module, Rd, Reply,
+    Rights,
 };
 
 #[test]
@@ -45,11 +46,27 @@ struct Changing(Cell<bool>);
 impl Module for Changing {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
         let rd = ctx.register(DriverId(0), home, Some("draft"))?;
-        ctx.report(rd, Flags::READ, &[])
+        ctx.report(rd, Flags::READ, &[reovim_client_api::draft::decl()])
     }
 }
 
 impl Driver for Changing {
+    fn call(
+        &self,
+        _: &dyn Calls,
+        _: u64,
+        api: Hash,
+        method: u16,
+        _: &[u8],
+    ) -> Reply<alloc::vec::Vec<u8>> {
+        if api == reovim_client_api::draft::hash() && method == 3 {
+            return Reply::ok(reovim_sdk::encode(
+                &(1 + u64::from(!self.0.get())),
+            ));
+        }
+        Reply::err(Error::Unsupported)
+    }
+
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
         Reply::ok(rd.0)
     }
@@ -87,8 +104,5 @@ fn a_change_during_the_public_read_refuses_the_snapshot() {
     assert!(matches!(Source::read(&ctx, rd), Err(Error::Stale)));
     let current = Source::read(&ctx, rd).unwrap();
     assert_eq!(current.text, "42");
-    assert_eq!(
-        current.generation,
-        reovim_sdk::ops::info(&ctx, rd).unwrap().mtime
-    );
+    assert_eq!(current.generation, super::generation(&ctx, rd).unwrap());
 }

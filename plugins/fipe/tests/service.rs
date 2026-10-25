@@ -134,8 +134,19 @@ fn refused_lines_run_nothing_and_faults_have_a_separate_tier() {
     );
     assert_eq!(err.tier, 1, "{}", err.diagnostics);
     assert_eq!(decoded(&err.output), "failed\n");
-    let fault =
-        line(&ctx, "/self/term", "use text.open\ntext.open.at /missing");
+    let text = "use text.open\ntext.open.at /missing";
+    let fault = line(&ctx, "/self/term", text);
+    let [diagnostic] = fault.runtime.as_slice() else {
+        panic!("missing submitted runtime diagnostic: {fault:?}");
+    };
+    assert_eq!(diagnostic.source, "fipe.run");
+    assert_eq!(diagnostic.severity, 1);
+    assert_eq!(diagnostic.code, Vec::<String>::new());
+    assert_eq!(diagnostic.related, []);
+    assert_eq!(diagnostic.message, "host: text.open.at: Invalid");
+    let from = usize::try_from(diagnostic.from).unwrap();
+    let to = usize::try_from(diagnostic.to).unwrap();
+    assert_eq!(&text[from..to], "text.open.at /missing");
     assert_eq!(fault.tier, 2);
     assert_ne!(fault.fault, "");
     assert_eq!(fault.diagnostics, "");
@@ -702,4 +713,22 @@ fn chrome_declarations_import_without_runtime_providers() {
     );
     assert_eq!(result.tier, 0, "{result:?}");
     assert_eq!(result.output, b"1\n");
+}
+
+#[test]
+fn a_fault_in_an_earlier_submission_has_no_callers_coordinates() {
+    let rig = Rig::new("fipe-foreign-runtime");
+    let host = rig.scripted();
+    let ctx = host.own();
+    let accepted =
+        line(&ctx, "/self/term", "use text.open\nbad = p => text.open.at p");
+    assert_eq!(accepted.tier, 0, "{accepted:?}");
+    let failed = line(&ctx, "/self/term", "bad /missing");
+    assert_eq!(failed.tier, 2, "{failed:?}");
+    assert_eq!(failed.runtime, []);
+    assert!(failed.fault.contains("Invalid"), "{failed:?}");
+    assert!(failed.fault.contains('['), "{failed:?}");
+    let clean = line(&ctx, "/self/term", "42");
+    assert_eq!(clean.tier, 0);
+    assert_eq!(clean.runtime, []);
 }

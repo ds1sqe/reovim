@@ -19,6 +19,8 @@ mod outcome;
 use reovim_kernel_interface::Rd;
 use reovim_sdk::declare;
 
+use diagnostics::Diagnostic as RuntimeDiagnostic;
+
 /// The rd of nothing: what [`open::Ask`]'s `target` and
 /// [`window::View`]'s `over` hold where there is no rd — a region over
 /// a file that is not on disk, a Plugin that has shown nothing yet.
@@ -532,6 +534,8 @@ impl Key {
 pub use reovim_kernel_interface::part;
 
 declare! {
+    use crate::RuntimeDiagnostic;
+
     /// Execute Fipe at this Client's `/self/fipe/exec`.
     /// Each call returns its own output cell; closing retires it.
     /// `load`, `source`, and `line` return encoded `LineResult` cells.
@@ -574,9 +578,11 @@ declare! {
     /// submitted-text span and remain in `diagnostics` only. Diagnostic
     /// text is clipped to 4096 UTF-8 bytes; rendered diagnostics remain
     /// unchanged. Queued-file diagnostics never borrow the caller's
-    /// source coordinates. A runtime Fault may have no span.
-    /// Version 3 replaces Experimental version 2; callers rebuild.
-    api exec ver 3 {
+    /// source coordinates. `runtime` carries at most one Error diagnostic
+    /// from the submitted namespace, with submission-local UTF-8 byte spans
+    /// and producer `fipe.run`. Foreign Faults remain in `fault` only.
+    /// Version 4 replaces Experimental version 3; callers rebuild.
+    api exec ver 4 {
         0 load(input: File) -> Rd: WRITE;
         1 source(input: File) -> Rd: WRITE;
         2 line(input: Line) -> Rd: WRITE;
@@ -597,6 +603,7 @@ declare! {
         from: u64, to: u64, severity: u8, text: utf8(4096)
     }
     record LineResult {
+        runtime: [RuntimeDiagnostic; 1],
         spans: [Diagnostic; 4096],
         values: [Located; 4096],
         output: [u8; 1_048_576],
@@ -618,7 +625,7 @@ declare! {
     /// `Run`; `cells` returns one encoding `Cells`, ordered by cell index.
     /// Summaries cover only executed cells; re-running replaces a record.
     /// `result` refuses an unrun cell with `Invalid`. A changed snapshot
-    /// returns `Stale`; generation is the draft's observed `Info.mtime`.
+    /// returns `Stale`; generation is the Buffer-owned content generation.
     /// Restart clears stored runs and restarts the draft's exec surface.
     /// Replies retain their Session epoch: reads after restart are `Stale`,
     /// including handles already open; close still retires those replies.
@@ -631,7 +638,7 @@ declare! {
     /// use client.notebook
     /// notebook.cells (notebook.at /self/notebook/0)
     /// ```
-    api notebook ver 2 {
+    api notebook ver 3 {
         0 run(cell: u64) -> Rd: WRITE;
         1 run_at(byte: u64) -> Rd: WRITE;
         2 cells() -> Rd: READ;

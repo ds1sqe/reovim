@@ -11,7 +11,8 @@ one Client draft, not the server Buffer or its file. A granted cli,
 notebook or REPL caller can use that same surface with `/self/fipe/exec`.
 Path knowledge grants no authority. Sessions use the existing Fipe Executor;
 there is no second interpreter. The [declaration versioning rule] requires
-exec version 3 for typed diagnostic spans; Experimental older callers rebuild.
+exec version 4 for typed check and runtime diagnostics; Experimental older
+callers rebuild.
 
 When a draft closes, its path stops resolving. Fipe reaps its session,
 queued work and exports on the next service call, checking the resolved rd
@@ -28,7 +29,8 @@ or byte offset beyond the draft is `Invalid`.
 
 `run(cell)` and `run_at(byte)` return a cell encoding `notebook.Run`: the
 cell index, byte range, observed Buffer generation and `exec.LineResult`.
-Generation is the draft's public `Info.mtime`, checked before and after
+Generation is the draft's public content generation, checked before and
+after
 reading bytes; a changed snapshot returns `Stale`. Located result lines
 are relative to the submitted cell. Presentation maps them to Buffer lines.
 A refused or failed evaluation does not accept names; its result remains
@@ -45,7 +47,8 @@ summary reply. Re-running replaces that cell's stored result.
 preserving environment and Buffer bytes. A running surface answers `Busy`.
 Notebook `restart()` also clears stored runs. Replies retain the Session
 epoch that produced them; after restart they read as `Stale`, including
-through an already open handle, until the caller closes them. The Buffer contains only
+through an already open handle, until the caller closes them. The Buffer
+contains only
 source text; runs and output are Plugin state and never saved to its file.
 
 The [Client looks contract] is served at `/self/notebook/N/looks`.
@@ -58,7 +61,8 @@ rows to the window, scrolls them with source, and keeps its source cursor
 visible. Rows take no cursor position and never become saved source.
 
 Unrun drafts require no source read. For drafts with runs, the parsed cell
-ranges and each run's stale flag are cached by the public `Info.mtime`.
+ranges and each run's stale flag are cached by the Buffer-owned content
+generation.
 `lines` and `runs` share that snapshot; an edit refreshes it once.
 Runs retain their source cell bytes. A changed current cell range or content
 makes its output dim; unrelated generation changes do not. Restoring the

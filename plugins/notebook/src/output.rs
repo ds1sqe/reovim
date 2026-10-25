@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use reovim_client_api::looks;
 use reovim_kernel_interface::{Calls, Error, Rd};
-use reovim_sdk::{ops, sgr};
+use reovim_sdk::sgr;
 
 use crate::{Loaded, Stored, source::Source};
 
@@ -63,7 +63,7 @@ impl Loaded {
         if empty {
             return Ok(());
         }
-        if generation == Some(ops::info(ctx, draft)?.mtime) {
+        if generation == Some(crate::source::generation(ctx, draft)?) {
             return Ok(());
         }
         let source = Source::read(ctx, draft)?;

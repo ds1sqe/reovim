@@ -6,7 +6,7 @@
 ##! `Run`; `cells` returns one encoding `Cells`, ordered by cell index.
 ##! Summaries cover only executed cells; re-running replaces a record.
 ##! `result` refuses an unrun cell with `Invalid`. A changed snapshot
-##! returns `Stale`; generation is the draft's observed `Info.mtime`.
+##! returns `Stale`; generation is the Buffer-owned content generation.
 ##! Restart clears stored runs and restarts the draft's exec surface.
 ##! Replies retain their Session epoch: reads after restart are `Stale`,
 ##! including handles already open; close still retires those replies.
@@ -19,9 +19,10 @@
 ##! use client.notebook
 ##! notebook.cells (notebook.at /self/notebook/0)
 ##! ```
-##! notebook api, version 2.
+##! notebook api, version 3.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.notebook>
+use client.diagnostics
 use client.exec
 ## The Run type.
 pub type Run {
