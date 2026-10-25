@@ -9,6 +9,7 @@ REOVIM_PERF_NUMBERS=1 enables absolute and relative source line numbers.
 REOVIM_PERF_WRAP=1 enables wrapping over the existing 40 KiB fixture.
 The workload measures inserts, scrolling, saves, minibuffer and incsearch.
 REOVIM_PERF_WORKLOAD=fipe measures 1k-line typing with analysis running.
+REOVIM_PERF_FIPE_OBSERVE=1 traces eight pairs (not qualification; 90 s cap).
 """
 
 import errno
@@ -134,6 +135,7 @@ class Editor:
         self.binary, self.directory = binary, directory
         self.filename = filename
         self.baseline = baseline
+        self.observe_fipe = os.environ.get("REOVIM_PERF_FIPE_OBSERVE") == "1"
         self.trace = os.environ.get("REOVIM_PERF_FRAME_TRACE") == "1"
         self.pending = b""
         self.frame_arrivals = deque()
@@ -204,15 +206,37 @@ class Editor:
             (self.directory / "cold-settlement.json").write_text(
                 json.dumps(attempt))
 
+    def observe_phase(self, attempt, phase, sequence=None, counters=None,
+                      ready=None):
+        if not self.observe_fipe:
+            return
+        started = time.perf_counter_ns()
+        entry = {"phase": phase, "at_ns": started,
+                 "sequence": sequence, "pending_bytes": len(self.pending),
+                 "ready": bool(ready), "workers": workers(self.pid)}
+        if counters is not None:
+            entry["emitted"] = counters["present.frame.attempts"]
+            entry["syntax_settled"] = counters["syntax.token.settled"]
+        entry["observer_ns"] = time.perf_counter_ns() - started
+        events = attempt.setdefault("phase_trace", [])
+        if len(events) == 128:
+            raise RuntimeError("Fipe observation exceeded 128 phase events")
+        events.append(entry)
+
     def before_input(self, attempt):
         deadline = time.monotonic() + 5
         while True:
+            self.observe_phase(attempt, "before_input.counter.begin")
             counters = self.counters() if not self.baseline else None
+            self.observe_phase(attempt, "before_input.counter.end",
+                               self.frame_sequence, counters)
             recorded = (counters is not None
                         and self.active["present.frame"])
             emitted = (counters["present.frame.attempts"] if recorded
                        else self.frame_sequence)
             ready = self.pending or select.select([self.fd], [], [], .040)[0]
+            self.observe_phase(attempt, "before_input.ready",
+                               self.frame_sequence, counters, ready)
             if self.frame_sequence == emitted and not ready:
                 return counters
             if time.monotonic() >= deadline:
@@ -252,7 +276,10 @@ class Editor:
         while True:
             if saving and save_written(frame):
                 attempt.setdefault("written_wall_ns", self.received - started)
+            self.observe_phase(attempt, "settlement.counter.begin", sequence)
             counters = self.counters() if not self.baseline else None
+            self.observe_phase(attempt, "settlement.counter.end",
+                               sequence, counters)
             if counters is not None:
                 attempt.setdefault("frame_snapshots", []).append(counters)
             if (counters is not None and self.active["present.frame"]
@@ -275,6 +302,8 @@ class Editor:
                        if counters is not None and self.active["present.frame"]
                        else sequence)
             written = not saving or "written_wall_ns" in attempt
+            self.observe_phase(attempt, "settlement.ready",
+                               sequence, counters, ready)
             if settled and written and not ready and sequence == emitted:
                 break
             if time.monotonic() >= deadline:
@@ -897,8 +926,10 @@ def fipe_pane(binary, directory):
     original = b"# typing\n" + b"".join(
         f"value{i} = {i} + 1\n".encode() for i in range(999))
     (directory / "fixture.fipe").write_bytes(original)
+    observing = os.environ.get("REOVIM_PERF_FIPE_OBSERVE") == "1"
+    pairs, warmup = (8, 0) if observing else (100, 10)
     record_environment(binary, directory, original, False, {
-        "typing_pairs": 100, "warmup_pairs": 10,
+        "typing_pairs": pairs, "warmup_pairs": warmup,
         "lines": 1000, "burst_pause_seconds": .18}, False)
     result = {"success": False}
     editor = None
@@ -906,21 +937,22 @@ def fipe_pane(binary, directory):
         editor = Editor(binary, directory, False, "fixture.fipe")
         editor.start()
         editor.key(b"A")
-        for index in range(110):
+        for index in range(pairs + warmup):
             if index % 5 == 0:
                 time.sleep(.18)
             frame = editor.key(b"x", "diagnostic_insert", b"# typingx",
-                               measured=index >= 10)
-            if index == 10:
+                               measured=index >= warmup)
+            if index == warmup:
                 (directory / "typing.ansi").write_bytes(frame)
             editor.key(b"\x7f", "diagnostic_backspace", b"# typing\r\n",
-                       measured=index >= 10)
+                       measured=index >= warmup)
         measured = [sample for sample in editor.samples if sample["measured"]]
         overlap = [sample for sample in measured if
                    set(sample.get("workers_before", {})) &
                    set(sample.get("workers_after", {}))]
         result["endpoint_ns"] = distribution([
             sample["endpoint_ns"] for sample in measured])
+        result["qualification"] = not observing
         result["worker_overlap_samples"] = len(overlap)
         result["worker_overlap_endpoint_ns"] = distribution([
             sample["endpoint_ns"] for sample in overlap]) if overlap else None
@@ -941,6 +973,9 @@ def fipe_pane(binary, directory):
             and result["worker_overlap_endpoint_ns"]["p99"] < LIMIT
             and all(values["p99"] < LIMIT
                     for values in result["operations"].values()))
+        if observing:
+            # Completing this bounded observation is not qualification.
+            result["success"] = True
     except BaseException:
         result["error"] = traceback.format_exc()
     finally:
@@ -1031,6 +1066,14 @@ def main():
             raise AssertionError("missing trace must fail attribution")
         observer = Editor.__new__(Editor)
         observer.baseline = False
+        observer.observe_fipe = True
+        observer.pid = os.getpid()
+        observer.pending = b""
+        phase = {}
+        observer.observe_phase(phase, "test")
+        assert phase["phase_trace"][0]["phase"] == "test"
+        assert phase["phase_trace"][0]["observer_ns"] >= 0
+        observer.observe_fipe = False
         observer.trace = False
         observer.active = {"syntax.query": True, "present.frame": True}
         observer.frame_sequence = 0
@@ -1133,10 +1176,12 @@ def main():
         subprocess.run(tmux + ["set-window-option", "-t", "evidence",
                                "remain-on-exit", "on"], check=True,
                        capture_output=True)
-        deadline = time.monotonic() + 1800
+        observing = os.environ.get("REOVIM_PERF_FIPE_OBSERVE") == "1"
+        limit = 90 if observing else 1800
+        deadline = time.monotonic() + limit
         while not (directory / "result.json").exists():
             if time.monotonic() > deadline:
-                raise TimeoutError("collector did not finish in 30 minutes")
+                raise TimeoutError("collector exceeded its run deadline")
             alive = subprocess.run(
                 tmux + ["display-message", "-p", "-t", "evidence",
                         "#{pane_dead}"],
