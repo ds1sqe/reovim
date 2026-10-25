@@ -42,8 +42,8 @@ const CHUNK: u32 = 64 * 1024;
 /// gives the region away, and `exit`, which ends the Client.
 #[derive(Debug)]
 pub struct Region {
-    /// The keyboard, opened at the end of the stream: keys typed at
-    /// another Plugin are not replayed.
+    /// The keyboard starts at the handoff request during Module start;
+    /// older keys from another Plugin are not replayed.
     keyboard: Handle,
     cwd: Rd,
     ask: Rd,

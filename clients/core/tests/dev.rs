@@ -684,6 +684,88 @@ fn open_swaps_the_region_to_the_plugin_the_table_gives_the_shape() {
 }
 
 #[test]
+fn pending_open_buffers_keys_for_the_arriving_region_only() {
+    let rig = Rig::new("dev-handoff-open");
+    rig.file("note", b"first\n");
+    rig.file("other", b"second\n");
+    let (table, kept) = stubs("");
+    let it = Dev::boot(&rig, table, "", Some("note"), None);
+    it.frame();
+    it.typed(Key::Char('k'));
+    it.frame();
+    let first = kept.borrow()[0].clone();
+    let target =
+        cell::resolve(&it.calls(), ROOT, "/module/fs/root/other").unwrap();
+    first.region().opens(&it.calls(), target, "").unwrap();
+    it.typed(Key::Char('l'));
+    let observer =
+        it.calls().open(it.at("input/keyboard"), Rights::READ).unwrap();
+    assert_eq!(took(&it.calls(), observer).unwrap(), None);
+    it.frame();
+    assert_eq!(first.pressed(), [Key::Char('k')]);
+    assert_eq!(kept.borrow()[1].pressed(), [Key::Char('l')]);
+    it.frame();
+    assert_eq!(kept.borrow()[1].pressed(), [Key::Char('l')]);
+    ops::close(&it.calls(), observer).unwrap();
+}
+
+#[test]
+fn two_pending_opens_deliver_keys_only_to_the_last_arrival() {
+    let rig = Rig::new("dev-handoff-two");
+    rig.file("note", b"first\n");
+    rig.file("other", b"second\n");
+    let (table, kept) = stubs("");
+    let it = Dev::boot(&rig, table, "", Some("note"), None);
+    it.frame();
+    let first = kept.borrow()[0].clone();
+    let target =
+        cell::resolve(&it.calls(), ROOT, "/module/fs/root/other").unwrap();
+    first.region().opens(&it.calls(), target, "").unwrap();
+    it.typed(Key::Char('x'));
+    first.region().opens(&it.calls(), NONE, "cli").unwrap();
+    it.typed(Key::Char('l'));
+    it.frame();
+    let arrived = kept.borrow()[1].clone();
+    assert_eq!(arrived.started().0.plugin, "cli");
+    assert_eq!(first.pressed(), []);
+    assert_eq!(arrived.pressed(), [Key::Char('x'), Key::Char('l')]);
+    it.frame();
+    assert_eq!(arrived.pressed(), [Key::Char('x'), Key::Char('l')]);
+}
+
+#[test]
+fn pending_back_buffers_keys_for_the_returning_region() {
+    let rig = Rig::new("dev-handoff-back");
+    rig.file("note", b"first\n");
+    let (table, kept) = stubs("");
+    let it = Dev::boot(&rig, table, "", Some("note"), None);
+    it.frame();
+    kept.borrow()[0].will(Act::Open(NONE, "cli".into()));
+    it.frame();
+    kept.borrow()[1].region().backs(&it.calls()).unwrap();
+    it.typed(Key::Char('l'));
+    it.frame();
+    assert_eq!(kept.borrow()[2].pressed(), [Key::Char('l')]);
+}
+
+#[test]
+fn failed_pending_switch_restores_keys_to_the_prior_region() {
+    let rig = Rig::new("dev-handoff-failed");
+    rig.file("note", b"first\n");
+    let (table, kept) = stubs("");
+    let it = Dev::boot(&rig, table, "", Some("note"), None);
+    it.frame();
+    kept.borrow()[0].region().opens(&it.calls(), NONE, "bad").unwrap();
+    it.typed(Key::Char('l'));
+    it.frame();
+    let restored = kept.borrow()[1].clone();
+    assert_eq!(restored.started().0.plugin, "");
+    assert_eq!(restored.pressed(), [Key::Char('l')]);
+    it.frame();
+    assert_eq!(restored.pressed(), [Key::Char('l')]);
+}
+
+#[test]
 fn open_by_name_swaps_to_the_plugin_the_table_knows() {
     let rig = Rig::new("dev-open-named");
     rig.file("note", b"first\n");

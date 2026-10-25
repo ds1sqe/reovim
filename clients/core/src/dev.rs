@@ -190,8 +190,8 @@ struct Stream {
 }
 
 impl Stream {
-    /// The place a handle opened now starts at, which is the end: keys
-    /// typed at another Plugin are not replayed.
+    /// The current end for an independent reader. A region start may
+    /// inherit an earlier handoff boundary.
     fn end(&self) -> u64 {
         self.first + self.held.len() as u64
     }
@@ -244,6 +244,10 @@ struct State {
     asked: Option<open::Ask>,
     /// Whether `back` was asked, likewise.
     back: bool,
+    /// Keys typed after the first pending request belong to its arrival.
+    handoff: Option<u64>,
+    /// Present only while the arriving Module opens its devices at start.
+    opening: Option<u64>,
     /// What the region was opened with before the last swap, which
     /// `back` goes to: one step, not a stack.
     before: Option<open::Ask>,
@@ -367,6 +371,8 @@ impl Dev {
             exit: None,
             asked: None,
             back: false,
+            handoff: None,
+            opening: None,
             before: None,
             region: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
@@ -525,28 +531,29 @@ impl Dev {
     /// What `open` or `back` left, acted on: one ask per step, and the
     /// last one stands.
     fn swapped(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let (asked, back) = {
+        let (asked, back, keys) = {
             let mut s = self.state.borrow_mut();
-            (s.asked.take(), core::mem::replace(&mut s.back, false))
+            let keys = s.handoff.take().unwrap_or_else(|| s.keys.end());
+            (s.asked.take(), core::mem::replace(&mut s.back, false), keys)
         };
         if back {
-            return self.stepped_back(ctx);
+            return self.stepped_back(ctx, keys);
         }
         let Some(ask) = asked else { return Ok(()) };
-        self.shows(ctx, &ask, true)
+        self.shows(ctx, &ask, true, keys)
     }
 
     /// `back`: what the region was opened with before the last swap,
     /// shown again. Nowhere to go is the Plugin that asked having been
     /// the first thing shown, and the Client leaves as an exit of 0
     /// would end it.
-    fn stepped_back(&self, ctx: &dyn Calls) -> Result<(), Error> {
+    fn stepped_back(&self, ctx: &dyn Calls, keys: u64) -> Result<(), Error> {
         let before = self.state.borrow_mut().before.take();
         let Some(ask) = before else {
             self.state.borrow_mut().exit = Some(0);
             return Ok(());
         };
-        self.shows(ctx, &ask, false)
+        self.shows(ctx, &ask, false, keys)
     }
 
     /// The region given to the Plugin `ask` asks for, and what stands
@@ -567,18 +574,21 @@ impl Dev {
         ctx: &dyn Calls,
         ask: &open::Ask,
         step: bool,
+        keys: u64,
     ) -> Result<(), Error> {
         let stood = {
             let s = self.state.borrow();
             (s.ask.clone(), s.before.clone())
         };
-        let Err(error) = self.given(ctx, ask, step) else { return Ok(()) };
+        let Err(error) = self.given(ctx, ask, step, keys) else {
+            return Ok(());
+        };
         if self.state.borrow().region.is_some() {
             return Err(error);
         }
         // The region comes back before anything else is done about it,
         // and the step `back` would have taken with it.
-        let _ = self.given(ctx, &stood.0, false);
+        let _ = self.given(ctx, &stood.0, false, keys);
         self.state.borrow_mut().before = stood.1;
         warned(ctx, ask, error)?;
         if self.state.borrow().region.is_none() {
@@ -599,6 +609,7 @@ impl Dev {
         ctx: &dyn Calls,
         ask: &open::Ask,
         step: bool,
+        keys: u64,
     ) -> Result<(), Error> {
         let Some((name, booted)) = self.served(ctx, ask)? else {
             return unserved(ctx, ask);
@@ -610,7 +621,10 @@ impl Dev {
             // holding it is unloaded here and by nothing else.
             host.shed(&old.name)?;
         }
-        host.load(&name, booted.module, booted.drivers)?;
+        self.state.borrow_mut().opening = Some(keys);
+        let loaded = host.load(&name, booted.module, booted.drivers);
+        self.state.borrow_mut().opening = None;
+        loaded?;
         let view = match opened(ctx, &name) {
             Ok(view) => view,
             Err(error) => {
@@ -802,6 +816,7 @@ impl Module for Dev {
         s.ask.name = if target.is_some() { String::new() } else { name };
         s.ask.target = target.unwrap_or(NONE);
         s.asked = Some(s.ask.clone());
+        s.handoff = Some(s.keys.end());
         Ok(())
     }
 }
@@ -811,8 +826,8 @@ impl Driver for Dev {
         let mut s = self.state.borrow_mut();
         let h = s.next;
         s.next += 1;
-        // A handle on the keyboard starts at the end of the stream.
         let at = match s.cells.get(&rd) {
+            Some(Held::Keyboard) => s.opening.unwrap_or_else(|| s.keys.end()),
             Some(Held::Attached(root, chrome::Part::Keyboard)) => {
                 s.bars.get(root).map_or(0, |bar| bar.keys.end())
             }
@@ -925,12 +940,18 @@ impl window::Api for Dev {
 
 impl open::Api for Dev {
     fn open(&self, _: &dyn Calls, _: Rd, ask: open::Ask) -> Result<(), Error> {
-        self.state.borrow_mut().asked = Some(ask);
+        let mut s = self.state.borrow_mut();
+        let end = s.keys.end();
+        s.handoff.get_or_insert(end);
+        s.asked = Some(ask);
         Ok(())
     }
 
     fn back(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
-        self.state.borrow_mut().back = true;
+        let mut s = self.state.borrow_mut();
+        let end = s.keys.end();
+        s.handoff.get_or_insert(end);
+        s.back = true;
         Ok(())
     }
 }

@@ -115,6 +115,12 @@ are refused without changing focus. The host retains that window's
 identity throughout, dispatches keyboard input only to the focused
 region, and restores focus when the session or its owner disappears.
 
+An editing-window open/back request begins an input handoff. Keys typed
+before it completes belong to the arriving Plugin, including a chain of
+queued switches. Only handles opened during its start inherit the request
+boundary; independent observers open at the current end. A failed switch
+restores those keys to the prior window.
+
 The main keyboard stream remains the typed ingress while a minibuffer
 is focused. Its host queues and records each complete resolver::Input
 before calling regions.route; routing is per input, not selected when
