@@ -4,6 +4,10 @@ local function main()
   -- Parser/query load failures abort; rerun only when pins or corpus change.
   local ts = vim.treesitter
   local foldexpr = require('vim.treesitter._fold').foldexpr
+  local pin = 'target/syntax/sources/nvim-treesitter--nvim-treesitter-'
+    .. '29212d826054bb2948fa9d3a99eca9bf6a050eb2'
+  dofile(pin .. '/plugin/query_predicates.lua')
+  local indent = assert(loadfile(pin .. '/lua/nvim-treesitter/indent.lua'))()
   local version = vim.version()
   local site = assert(arg[1], 'expected installed site directory')
   local dir = 'kernel/abi/tests/syntax/corpus/'
@@ -143,6 +147,46 @@ local function main()
     write(dir .. stem .. '.fold-levels.tsv', table.concat(levels))
     print(stem .. ': fold candidates and every foldexpr line recorded')
   end
+  local function indents(text, stem, lang)
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_set_current_buf(buf)
+    ts.language.register(lang, lang)
+    vim.bo.filetype = lang
+    local lines = vim.split(text, '\n', { plain = true })
+    if text:sub(-1) == '\n' then table.remove(lines) end
+    if #lines == 0 then lines = { '' } end
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    local parser = ts.get_parser(buf, lang)
+    parser:parse(true)
+    local found = {}
+    for _, options in ipairs({ { 4, 8 }, { 2, 4 } }) do
+      vim.bo.shiftwidth, vim.bo.tabstop = unpack(options)
+      local columns = {}
+      for row in ipairs(lines) do columns[row] = indent.get_indent(row) end
+      found[#found + 1] = columns
+    end
+    local records = {}
+    for row in ipairs(lines) do
+      local selected, length = lang, math.huge
+      parser:for_each_tree(function(tree, owner)
+        local root = tree:root()
+        if not indent.comment_parsers[owner:lang()]
+          and ts.is_in_node_range(root, row - 1, 0)
+          and root:byte_length() <= length then
+          selected, length = owner:lang(), root:byte_length()
+        end
+      end)
+      local support = ts.query.get(selected, 'indents') and 'present' or 'absent'
+      records[#records + 1] = ('%d\t%d\t%d\t%s\t%s\n'):format(
+        row - 1, found[1][row], found[2][row], support, selected)
+    end
+    write(dir .. stem .. '.indents.tsv', table.concat(records))
+    local available = ts.query.get(lang, 'indents') ~= nil
+    write(dir .. stem .. '.indent-support.txt',
+      available and 'present\n' or 'absent\n')
+    vim.api.nvim_buf_delete(buf, { force = true })
+    print(stem .. ': every indentexpr line recorded')
+  end
   local fixtures = {}
   for lang, suffix in pairs(languages) do
     fixtures[#fixtures + 1] = { lang, lang, suffix }
@@ -212,6 +256,7 @@ local function main()
     if not fixture[4] then
       objects(parser, text, stem, lang)
       folds(parser, text, stem, lang)
+      indents(text, stem, lang)
     end
     if fixture[4] then
       ts.query.set(lang, 'injections', read(site .. '/queries/' .. lang .. '/injections.scm'))
@@ -222,6 +267,16 @@ local function main()
   local fold_parser = ts.get_string_parser(fold_text, 'markdown')
   fold_parser:parse(true)
   folds(fold_parser, fold_text, 'folds', 'markdown')
+  for _, fixture in ipairs({
+    { 'folds', 'markdown', 'md' },
+    { 'indent-negative', 'python', 'py' },
+    { 'indent-auto', 'rust', 'rs' },
+    { 'indent-crlf', 'rust', 'txt' },
+    { 'indent-align', 'c', 'c' },
+  }) do
+    local stem, lang, suffix = unpack(fixture)
+    indents(read(dir .. stem .. '.' .. suffix), stem, lang)
+  end
   table.sort(inventory)
   table.sort(object_inventory)
   write(dir .. 'objects-predicates.tsv',

@@ -20,6 +20,8 @@ use reovim_syntax_api::{syntax, view};
 
 #[path = "syntax/folds.rs"]
 mod folds;
+#[path = "syntax/indent.rs"]
+mod indent;
 #[path = "syntax/injections.rs"]
 mod injections;
 #[path = "syntax/objects.rs"]
@@ -171,7 +173,13 @@ fn check_view(rig: &Rig, rd: Rd, language: &str) {
         assert_eq!(folds.items, [] as [view::Fold; 0]);
     }
     let indent = view::IndentAt { line: 0, width: 4, tabstop: 8 };
-    assert_eq!(rig.call(h, hash, 6, encode(&indent)), Err(Error::Unsupported));
+    let advice = rig.exact(h, 6, &encode(&indent));
+    if matches!(language, "fipe" | "markdown_inline" | "fixture9") {
+        assert_eq!(advice, Err(Error::Unsupported));
+    } else {
+        let advice: view::Indent = decode(&advice.unwrap()).unwrap();
+        assert_eq!(advice, view::Indent { generation: 1, columns: 0 });
+    }
     assert_eq!(rig.call(h, hash, 2, encode(&edit)), Ok(encode(&1u64)));
     assert_eq!(
         rig.submit(Op::Read { h, at: 0, len: 1 }),
@@ -237,6 +245,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
         check_view(rig, rd, language);
     }
     if selected.as_deref().is_none_or(|name| name == "rust") {
+        indent::journeys(rig, endpoint, source, selected.is_none());
         folds::journeys(rig, endpoint, source, selected.is_none());
         views::journeys(rig, endpoint, source);
         if selected.is_none() {
@@ -479,6 +488,21 @@ fn installation(dir: &Path, parser_dir: &Path) {
 
 const FIXTURE_NAMES: &[&str] = &[
     "fixture9",
+    "indent_empty",
+    "indent_kind_no",
+    "indent_kind_yes",
+    "indent_flags",
+    "indent_increment",
+    "indent_unknown",
+    "indent_setting",
+    "indent_bad_increment",
+    "indent_work",
+    "indent_limit",
+    "indent_gap",
+    "indent_comments",
+    "indent_missing",
+    "indent_child",
+    "jsdoc",
     "fold_many",
     "fold_work",
     "fold_limit",
@@ -532,6 +556,9 @@ fn fixture(parser_dir: &Path, dir: &Path) {
             name,
             "query_many"
                 | "fold_combined"
+                | "indent_gap"
+                | "indent_comments"
+                | "indent_missing"
                 | "inject_trees"
                 | "inject_ranges"
                 | "inject_depth"
@@ -592,6 +619,7 @@ fn fixture(parser_dir: &Path, dir: &Path) {
     query_fixtures(parser_dir);
     injections::fixtures(parser_dir);
     folds::fixtures(parser_dir);
+    indent::fixtures(parser_dir);
 }
 
 fn priority_fixtures(parser_dir: &Path) {

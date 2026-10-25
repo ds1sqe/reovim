@@ -127,8 +127,8 @@ invent a substitute capture; the consumer decides its fallback.
 
 `folds(range)` and `indent(IndentAt)` are declared READ projections over this
 same forest. Folds evaluate the pinned `folds.scm` through the existing
-query evaluator and synchronized Client syntax child. Indentation remains
-unimplemented and answers `Unsupported`. The [view declaration](api/src/lib.rs)
+query evaluator and synchronized Client syntax child. Indentation evaluates
+the pinned `indents.scm`. The [view declaration](api/src/lib.rs)
 owns their records, coordinates and bounds. Fold queries load lazily on the
 existing compiler worker; readiness yields `Busy` without blocking a read.
 The pinned bare `trim! @fold` removes trailing blank lines. Other trim forms
@@ -161,6 +161,13 @@ is explicit `Unsupported`, distinct from a present query's zero advice;
 never invent or substitute a query. The selected non-comment tree must
 actually include the line start, so a combined child does not advise a gap
 merely because its root span crosses it.
+
+Indent gathers query facts for the current/previous starting node's bounded
+ancestor chains and error-alignment children. The pinned rooted patterns
+need no whole-file capture map or cache. Per-kind metadata follows query
+order, preserving node identity and the eight donor capture families.
+It forwards `kind-eq?` predicates and match-wide indent settings; unknown
+captures/settings are errors. Advice is recomputed for the supplied options.
 
 Both reads follow the existing exact-read generation/Busy/slice rule above,
 including query readiness and sticky parse failures. Existing forest, closure,

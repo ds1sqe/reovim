@@ -160,11 +160,26 @@ impl view::Api for Syntax {
 
     fn indent(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: view::IndentAt,
+        ctx: &dyn Calls,
+        rd: Rd,
+        args: view::IndentAt,
     ) -> Result<view::Indent, Error> {
-        Err(Error::Unsupported)
+        if args.width == 0 || args.tabstop == 0 {
+            return Err(Error::Invalid);
+        }
+        self.refresh(ctx, rd)?;
+        let state = self.0.borrow();
+        let v = state.views.get(&rd).ok_or(Error::Gone)?;
+        let row = usize::try_from(args.line).map_err(|_| Error::Invalid)?;
+        let line = if v.text.is_empty() && row == 0 {
+            ""
+        } else {
+            v.text.lines().nth(row).ok_or(Error::Invalid)?
+        };
+        Ok(view::Indent {
+            generation: v.generation,
+            columns: indentation(line, args.tabstop)?,
+        })
     }
 
     fn language(
@@ -277,6 +292,19 @@ impl view::Api for Syntax {
         v.install(String::from_utf8(next).map_err(|_| Error::Invalid)?)?;
         Ok(v.generation)
     }
+}
+
+fn indentation(line: &str, tabstop: u32) -> Result<i64, Error> {
+    let mut columns = 0i64;
+    for c in line.bytes() {
+        let extra = match c {
+            b' ' => 1,
+            b'\t' => i64::from(tabstop) - columns % i64::from(tabstop),
+            _ => break,
+        };
+        columns = columns.checked_add(extra).ok_or(Error::NoSpace)?;
+    }
+    Ok(columns)
 }
 
 fn words(text: &str) -> Vec<(u64, u64)> {

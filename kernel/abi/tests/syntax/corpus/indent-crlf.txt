@@ -1,0 +1,7 @@
+fn f() {
+	work();
+
+	let raw = r#"start
+	inside
+end"#;
+}

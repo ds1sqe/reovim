@@ -9,6 +9,7 @@
 #include "perf.h"
 #include "grammar.h"
 #include "forest.h"
+#include "indent.h"
 
 enum { EDIT_BYTES = 65536, NODE_DEPTH = 256, KIND_BYTES = 128 };
 
@@ -622,6 +623,11 @@ rv_reply view_apply(struct view *v, struct view *views, const rv_calls *k,
     if (method == 5)
         return in.len == 16
             ? query_folds(v, k, get64(in.ptr), get64(in.ptr + 8), out)
+            : (rv_reply){RV_INVALID, 0};
+    if (method == 6)
+        return in.len == 16
+            ? indent_read(v, k, get64(in.ptr), get32(in.ptr + 8),
+                             get32(in.ptr + 12), out)
             : (rv_reply){RV_INVALID, 0};
     if (!view_answer(v, method == 1 ? NODE_ANSWER_BYTES : 12 + KIND_BYTES))
         return (rv_reply){RV_NOSPACE, 0};

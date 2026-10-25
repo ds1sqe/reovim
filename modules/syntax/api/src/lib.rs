@@ -169,7 +169,7 @@ declare! {
     /// indent for any negative value; it is not a negative space count.
     /// A present query with no advice gives 0. Arithmetic overflow is
     /// `NoSpace`; an indent ancestor walk is bounded by `NODE_DEPTH`.
-    /// `folds` is implemented; `indent` remains `Unsupported`.
+    /// Both projections are implemented through their installed queries.
     /// Folds support the pinned bare `trim! @fold` directive; other trim
     /// forms and trimming repeated captures are `Unsupported`.
     /// Whole fold candidates are cached per generation. Computing them

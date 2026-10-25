@@ -12,7 +12,7 @@ cc -O2 -pthread -fPIC -std=c11 -D_DEFAULT_SOURCE \
     -I "$root/modules/syntax/vendor/tree-sitter/include" \
     -c "$root/modules/syntax/vendor/tree-sitter/src/lib.c" \
     -o "$build_dir/runtime.o"
-for source in syntax view forest query pattern perf; do
+for source in syntax view forest query indent pattern perf; do
     cc -O2 -pthread -fPIC -std=c11 -D_POSIX_C_SOURCE=200809L \
         -Wall -Wextra -Werror \
         -I "$root/kernel/abi/include" \

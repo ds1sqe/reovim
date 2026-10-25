@@ -2,6 +2,8 @@
 
 #[path = "syntax_folds/mod.rs"]
 mod folds;
+#[path = "syntax_indent/mod.rs"]
+mod indent;
 #[path = "syntax_pairs/mod.rs"]
 mod pairs;
 

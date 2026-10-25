@@ -791,11 +791,14 @@ impl view::Api for Buffers {
 
     fn indent(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: view::IndentAt,
+        ctx: &dyn Calls,
+        rd: Rd,
+        args: view::IndentAt,
     ) -> Result<view::Indent, Error> {
-        Err(Error::Unsupported)
+        self.exact(ctx, rd, |ctx, h| {
+            let answer = view::Call(ctx, h).indent(args)?;
+            Ok((answer.generation, answer))
+        })
     }
 
     fn language(

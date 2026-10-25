@@ -422,6 +422,14 @@ fn syntax_and_tokens_share_the_draft_generation_and_private_edit_path() {
             width: 4,
             tabstop: 8
         }),
+        Ok(view::Indent { generation: tokens.generation, columns: 0 })
+    );
+    assert_eq!(
+        view::Call(&mut ctx, draft.tokens.unwrap()).indent(view::IndentAt {
+            line: 0,
+            width: 4,
+            tabstop: 8
+        }),
         Err(Error::Unsupported)
     );
     assert_eq!(

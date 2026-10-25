@@ -15,12 +15,13 @@
 #include "perf.h"
 #include "forest.h"
 #include "grammar.h"
+#include "indent.h"
 
 enum { QUERY_BYTES = 1048576, QUERY_FILES = 32, CAPTURES = 4096,
        NODE_DEPTH = 256, KIND_BYTES = 128, MATCH_LIMIT = 256, WORK = 1000000 };
-enum query_kind { HIGHLIGHTS, INJECTIONS, OBJECTS, FOLDS };
+enum query_kind { HIGHLIGHTS, INJECTIONS, OBJECTS, FOLDS, INDENTS };
 enum operation { EQ, ANY_OF, CONTAINS, LUA_MATCH, VIM_MATCH, PARENT, ANCESTOR,
-                 SET, PRIORITY, OFFSET, MIME, TRIM };
+                 SET, PRIORITY, OFFSET, MIME, TRIM, KIND_EQ };
 struct predicate {
     enum operation op;
     int negate;
@@ -58,7 +59,11 @@ struct capture {
 };
 static struct query *queries;
 static const char *kinds[] = {
-    "highlights", "injections", "textobjects", "folds"
+    "highlights", "injections", "textobjects", "folds", "indents"
+};
+static const char *indent_kinds[] = {
+    "indent.auto", "indent.begin", "indent.end", "indent.dedent",
+    "indent.branch", "indent.ignore", "indent.align", "indent.zero"
 };
 static pthread_mutex_t work_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t work_ready = PTHREAD_COND_INITIALIZER;
@@ -193,6 +198,7 @@ static int validate(struct query *q, struct predicate *p, const char **error) {
     else if (!strcmp(base, "match?")) p->op = VIM_MATCH;
     else if (!strcmp(base, "has-parent?")) p->op = PARENT;
     else if (!strcmp(base, "has-ancestor?")) p->op = ANCESTOR;
+    else if (q->kind == INDENTS && !strcmp(base, "kind-eq?")) p->op = KIND_EQ;
     else if (!strcmp(name, "set!")) p->op = SET;
     else if (!strcmp(name, "offset!")) p->op = OFFSET;
     else if (q->kind == FOLDS && !strcmp(name, "trim!")) p->op = TRIM;
@@ -229,6 +235,21 @@ static int validate(struct query *q, struct predicate *p, const char **error) {
                 (!strcmp(key, "injection.self") ||
                  !strcmp(key, "injection.combined") ||
                  !strcmp(key, "injection.include-children"));
+        }
+        if (q->kind == INDENTS) {
+            const char *key = string(q, p->args[at]);
+            if (at != 1) return 0;
+            if (!strcmp(key, "indent.immediate") ||
+                !strcmp(key, "indent.start_at_same_line") ||
+                !strcmp(key, "indent.avoid_last_matching_next"))
+                return p->count == 2 ||
+                    p->args[2].type == TSQueryPredicateStepTypeString;
+            if (!strcmp(key, "indent.increment"))
+                return p->count == 3 && integer(q, p->args[2], &value);
+            return p->count == 3 &&
+                p->args[2].type == TSQueryPredicateStepTypeString &&
+                (!strcmp(key, "indent.open_delimiter") ||
+                 !strcmp(key, "indent.close_delimiter"));
         }
         /* shortcut: conceal/URL is omitted, add with Markdown contracts. */
         if (strcmp(string(q, p->args[at]), "priority")) return 1;
@@ -293,6 +314,17 @@ static int compile(struct query *q, const TSLanguage *language,
     q->data = ts_query_new(language, f->text, (uint32_t)f->len, &at, &kind);
     *error = "tree-sitter rejected query";
     if (!q->data) return 0;
+    if (q->kind == INDENTS) {
+        for (i = 0; i < ts_query_capture_count(q->data); ++i) {
+            uint32_t len, kind;
+            const char *name = ts_query_capture_name_for_id(q->data, i, &len);
+            if (*name == '_') continue;
+            for (kind = 0; kind < IND_KINDS; ++kind)
+                if (!strcmp(name, indent_kinds[kind])) break;
+            *error = "unknown indent capture";
+            if (kind == IND_KINDS) return 0;
+        }
+    }
     *error = "embedded NUL in query string";
     for (i = 0; i < ts_query_string_count(q->data); ++i) {
         uint32_t len;
@@ -435,6 +467,11 @@ struct query *query_fold_load(const rv_calls *k, const char *dir,
     return load(k, dir, name, language, FOLDS);
 }
 
+struct query *query_indent_load(const rv_calls *k, const char *dir,
+                                const char *name, const TSLanguage *language) {
+    return load(k, dir, name, language, INDENTS);
+}
+
 void query_stop(void) {
     pthread_mutex_lock(&work_lock);
     stopping = 1;
@@ -478,6 +515,15 @@ static int contains(struct view *v, TSNode n, const char *s,
 static int node_test(struct query *q, struct view *v, struct predicate *p,
                      TSNode node, const TSQueryMatch *m, unsigned *budget) {
     uint32_t j;
+    if (p->op == KIND_EQ) {
+        const char *type = ts_node_type(node);
+        for (j = 2; j < p->count; ++j) {
+            const char *wanted = string(q, p->args[j]);
+            if (!spend(budget, strlen(type) + strlen(wanted) + 1)) return 0;
+            if (!strcmp(type, wanted)) return 1;
+        }
+        return 0;
+    }
     if (p->op == LUA_MATCH || p->op == VIM_MATCH) {
         uint32_t at = ts_node_start_byte(node);
         return pattern_find(p->pattern, v->text + at,
@@ -1089,6 +1135,130 @@ rv_reply query_folds(struct view *v, const rv_calls *k,
     uint64_t start = perf_begin(PERF_QUERY);
     rv_reply result = folds(v, k, from, to, out);
     perf_end(PERF_QUERY, start, v, result.status != RV_OK);
+    return result;
+}
+
+static struct indent_metadata indent_metadata(struct query *q,
+                                                uint16_t pattern,
+                                                unsigned *budget) {
+    struct indent_metadata out = {.increment = 1};
+    struct predicate *p;
+    for (p = q->patterns[pattern]; p; p = p->next) {
+        const char *key;
+        if (!spend(budget, 1)) break;
+        if (p->op != SET) continue;
+        key = string(q, p->args[1]);
+        if (!strcmp(key, "indent.immediate")) out.flags |= IND_IMMEDIATE;
+        else if (!strcmp(key, "indent.start_at_same_line"))
+            out.flags |= IND_SAME_LINE;
+        else if (!strcmp(key, "indent.avoid_last_matching_next"))
+            out.flags |= IND_AVOID_LAST;
+        else if (!strcmp(key, "indent.open_delimiter"))
+            out.open = string(q, p->args[2]);
+        else if (!strcmp(key, "indent.close_delimiter"))
+            out.close = string(q, p->args[2]);
+        else if (!strcmp(key, "indent.increment"))
+            integer(q, p->args[2], &out.increment);
+    }
+    return out;
+}
+
+static int indent_child_before(TSNode parent, TSNode a, TSNode b,
+                                  unsigned *budget) {
+    uint32_t i;
+    if (ts_node_is_null(b)) return 1;
+    if (ts_node_start_byte(a) != ts_node_start_byte(b))
+        return ts_node_start_byte(a) < ts_node_start_byte(b);
+    for (i = 0; i < ts_node_child_count(parent); ++i) {
+        TSNode child = ts_node_child(parent, i);
+        if (!spend(budget, 1)) return 0;
+        if (ts_node_eq(child, a)) return 1;
+        if (ts_node_eq(child, b)) return 0;
+    }
+    return 0;
+}
+
+static void indent_fact(struct indent_node *out, unsigned kind,
+                           uint16_t pattern, struct indent_metadata metadata) {
+    unsigned flag = 1u << kind;
+    if ((out->kinds & flag) && out->patterns[kind] > pattern) return;
+    out->kinds |= flag; out->patterns[kind] = pattern;
+    if (kind == IND_BEGIN) out->begin = metadata.flags;
+    if (kind == IND_ALIGN) out->align = metadata;
+}
+
+static int indent_match(struct query *q, const TSQueryMatch *match,
+                           struct indent_node *nodes, unsigned count,
+                           unsigned *budget) {
+    uint32_t i;
+    struct indent_metadata metadata = indent_metadata(q,
+        match->pattern_index, budget);
+    for (i = 0; i < match->capture_count; ++i) {
+        unsigned kind, j;
+        uint32_t len;
+        TSNode node = match->captures[i].node;
+        TSNode parent = ts_node_parent(node);
+        const char *name = ts_query_capture_name_for_id(q->data,
+            match->captures[i].index, &len);
+        if (!spend(budget, 1)) return 0;
+        if (*name == '_') continue;
+        for (kind = 0; kind < IND_KINDS; ++kind)
+            if (!strcmp(name, indent_kinds[kind])) break;
+        for (j = 0; j < count; ++j) {
+            struct indent_node *out = &nodes[j];
+            if (!spend(budget, 1)) return 0;
+            if (ts_node_eq(out->node, node))
+                indent_fact(out, kind, match->pattern_index, metadata);
+            if (kind != IND_ALIGN || !ts_node_eq(out->node, parent)) continue;
+            if (ts_node_eq(out->child, node) &&
+                out->child_pattern > match->pattern_index) continue;
+            if (!ts_node_eq(out->child, node) &&
+                !indent_child_before(parent, node, out->child, budget))
+                continue;
+            out->child = node;
+            out->child_align = metadata;
+            out->child_pattern = match->pattern_index;
+        }
+    }
+    return *budget != 0;
+}
+
+rv_reply query_indent_nodes(struct view *v, const rv_calls *k,
+                              const struct parsed *tree,
+                              struct indent_node *nodes, unsigned count,
+                              unsigned *budget) {
+    struct query *q = grammar_indents(k, tree->grammar);
+    TSQueryCursor *cursor;
+    TSQueryCursorOptions options = {budget, progress};
+    rv_reply result = {query_status(q, k), 0};
+    unsigned i;
+    if (result.status == RV_PENDING) result.status = RV_BUSY;
+    if (result.status != RV_OK) return result;
+    if (q->missing) return (rv_reply){RV_UNSUPPORTED, 0};
+    if (!ts_query_pattern_count(q->data)) return result;
+    cursor = ts_query_cursor_new();
+    if (!cursor) return (rv_reply){RV_NOSPACE, 0};
+    ts_query_cursor_set_match_limit(cursor, MATCH_LIMIT);
+    /* Rooted query starts need only the chosen ancestors and, for error
+       recovery, their immediate children. Keep capture identity, not ranges. */
+    for (i = 0; i < (q->rooted ? count : 1); ++i) {
+        TSQueryMatch match;
+        TSNode root = q->rooted ? nodes[i].node : ts_tree_root_node(tree->tree);
+        TSNode parent = ts_node_parent(root);
+        uint32_t depth = !ts_node_is_null(parent) && ts_node_has_error(parent);
+        ts_query_cursor_set_max_start_depth(cursor,
+            q->rooted ? depth : UINT32_MAX);
+        ts_query_cursor_exec_with_options(cursor, q->data, root, &options);
+        while (ts_query_cursor_next_match(cursor, &match)) {
+            if (!spend(budget, 1)) break;
+            if (!accepted(q, v, &match, budget)) continue;
+            if (!indent_match(q, &match, nodes, count, budget)) break;
+        }
+        if (!*budget || ts_query_cursor_did_exceed_match_limit(cursor)) {
+            result.status = RV_NOSPACE; break;
+        }
+    }
+    ts_query_cursor_delete(cursor);
     return result;
 }
 
