@@ -86,6 +86,7 @@ struct Draft {
     source: Option<Rd>,
     /// The draft; what the View is laid out on.
     bytes: Vec<u8>,
+    generation: u64,
     /// The server's history as of the last flush. Its head is the
     /// revision the pending edits are taken against.
     tree: history::Tree,
@@ -97,6 +98,15 @@ struct Draft {
 }
 
 impl Draft {
+    fn content(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
+        if self.bytes != bytes {
+            self.generation =
+                self.generation.checked_add(1).ok_or(Error::NoSpace)?;
+            self.bytes = bytes;
+        }
+        Ok(())
+    }
+
     /// The revision a reader sees: the last flushed one, or the one
     /// the flush will make while edits are pending.
     ///
@@ -249,6 +259,7 @@ impl Buffers {
             h,
             source,
             bytes,
+            generation: 1,
             tree,
             pending,
             stale: false,
@@ -382,7 +393,7 @@ impl Buffers {
         for edit in edits {
             next = spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
         }
-        draft.bytes = next;
+        draft.content(next)?;
         draft.pending.extend_from_slice(edits);
         // The borrow is gone before the Modify: what a watcher does
         // with it re-enters this Host.
@@ -466,11 +477,12 @@ impl Buffers {
         let bytes = ops::whole(ctx, h)?;
         let tree = history::Call(&mut ctx, h).tree()?;
         self.on(rd, |draft| {
-            draft.bytes = bytes;
+            draft.content(bytes)?;
             draft.tree = tree;
             draft.pending.clear();
             draft.stale = false;
-        })?;
+            Ok(())
+        })??;
         self.syntax(rd, |syntax| syntax.retire(ctx))?;
         ctx.changed(rd, Kind::Modify)
     }
@@ -723,6 +735,10 @@ impl publish::Api for Buffers {
 }
 
 impl draft::Api for Buffers {
+    fn generation(&self, _: &dyn Calls, rd: Rd) -> Result<u64, Error> {
+        self.on(rd, |draft| draft.generation)
+    }
+
     fn reserve(
         &self,
         ctx: &dyn Calls,

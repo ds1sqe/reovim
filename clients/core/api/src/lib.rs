@@ -244,10 +244,17 @@ declare! {
     /// no lease; unrelated edits may consume room. A pair host reserves
     /// two before its scalar so the scalar and its single suffix edit
     /// stay on the same side of a capacity boundary.
-    api draft ver 1 {
+    /// `generation` counts atomic visible content changes, including
+    /// pending edits, undo, redo and reload. Reads and sync preserve it.
+    /// It is Buffer-owned and independent of syntax view generations.
+    /// Capture it before and after reading source to reject stale text;
+    /// fence close/reopen additionally by the resolved draft rd.
+    /// Version 2 replaces Experimental version 1; callers rebuild.
+    api draft ver 2 {
         0 sync() -> (): WRITE;
         1 reload() -> (): WRITE;
         2 reserve(edits: u32) -> (): WRITE;
+        3 generation() -> u64: READ;
     }
 }
 

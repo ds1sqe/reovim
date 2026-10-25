@@ -677,3 +677,35 @@ fn refused_capacity_checkpoints_preserve_accepted_text() {
     it.sync(draft).unwrap();
     assert!(it.bytes(draft.rd).ends_with(b"()"));
 }
+
+#[test]
+fn content_generation_tracks_visible_edits_independently_of_history() {
+    let rig = Rig::new("buffers-generation");
+    let drafts = Drafts::over(&rig);
+    let draft = drafts.scratch();
+    let generation =
+        || drafts.on(|ctx| draft::Call(ctx, draft.h).generation()).unwrap();
+    let opened = generation();
+    drafts.edit(draft, 0, 0, "one").unwrap();
+    let first = generation();
+    let history = drafts.tree(draft).head;
+    drafts.edit(draft, 3, 0, " two").unwrap();
+    let second = generation();
+    assert!(opened < first && first < second);
+    assert_eq!(drafts.tree(draft).head, history);
+    drafts.edit(draft, 0, 3, "one").unwrap();
+    assert_eq!(generation(), second, "unchanged content keeps its identity");
+    assert_eq!(drafts.edit(draft, 99, 0, "bad"), Err(Error::Invalid));
+    assert_eq!(generation(), second);
+    drafts.sync(draft).unwrap();
+    assert_eq!(generation(), second);
+    drafts.walk(draft, true).unwrap();
+    let undone = generation();
+    assert!(undone > second);
+    drafts.walk(draft, false).unwrap();
+    assert!(generation() > undone);
+    drafts.edit(draft, 0, 0, "pending ").unwrap();
+    let pending = generation();
+    drafts.reload(draft).unwrap();
+    assert!(generation() > pending);
+}
