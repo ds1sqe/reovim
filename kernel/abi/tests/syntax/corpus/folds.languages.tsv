@@ -1,0 +1,11 @@
+0	2	markdown
+2	7	markdown_inline
+7	17	markdown
+17	74	rust
+74	82	markdown
+82	88	markdown_inline
+88	98	markdown
+98	145	html
+145	150	markdown
+150	155	markdown_inline
+155	159	markdown

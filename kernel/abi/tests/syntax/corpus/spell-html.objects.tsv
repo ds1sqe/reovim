@@ -1,0 +1,8 @@
+0	53	comment.outer
+54	75	function.outer
+57	22	attribute.outer
+64	14	attribute.inner
+80	31	attribute.outer
+86	24	attribute.inner
+112	13	function.inner
+112	13	function.inner

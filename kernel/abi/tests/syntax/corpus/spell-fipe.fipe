@@ -1,0 +1,3 @@
+# ordinarycomment https://comment.example/path
+## documentationwords
+value = "ordinarystring https://string.example/path"

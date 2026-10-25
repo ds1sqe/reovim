@@ -62,7 +62,7 @@ fn corpus(
     replace(rig, source, &text, "");
 }
 
-fn check_line(rig: &Rig, h: Handle, stem: &str, line: &str) {
+pub fn check_line(rig: &Rig, h: Handle, stem: &str, line: &str) {
     let fields: Vec<_> = line.split('\t').collect();
     let row = fields[0].parse().unwrap();
     for (column, width, tabstop) in [(1, 4, 8), (2, 2, 4)] {

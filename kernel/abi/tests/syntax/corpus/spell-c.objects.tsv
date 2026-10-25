@@ -1,0 +1,6 @@
+0	50	comment.outer
+51	61	assignment.outer
+62	49	assignment.inner
+62	49	assignment.inner
+62	2	assignment.lhs
+67	44	assignment.rhs

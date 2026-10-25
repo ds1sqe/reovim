@@ -180,8 +180,10 @@ key (including digits) needs no module change or additional grammar download.
 Full checks install the milestone languages into
 `target/syntax/site/`, caching their sources under `target/syntax/sources/`.
 
-The native token tests compare semantic captures against committed Neovim
-fixtures for every milestone language. To regenerate them using the installed
+The native corpus tests compare every query projection against committed
+Neovim facts for every installed language. The linked corpus documentation
+also gives the single command that checks fresh Neovim facts and native
+results together. To regenerate them using the installed
 pinned parsers and queries (no default runtime queries):
 
 ```sh

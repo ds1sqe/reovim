@@ -18,6 +18,8 @@ use reovim_module_text::open;
 use reovim_sdk::{decode, encode};
 use reovim_syntax_api::{syntax, view};
 
+#[path = "syntax/corpus.rs"]
+mod corpus;
 #[path = "syntax/folds.rs"]
 mod folds;
 #[path = "syntax/indent.rs"]
@@ -214,6 +216,12 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
         assert!(weak.upgrade().is_none());
         return;
     }
+    if std::env::var_os("REOVIM_SYNTAX_CORPUS_CHECK").is_some() {
+        corpus::journey(rig, endpoint, source);
+        assert_eq!(rig.kernel.unload("syntax"), Ok(()));
+        assert!(weak.upgrade().is_none());
+        return;
+    }
     let selected = std::env::var("REOVIM_SYNTAX_TEST_LANGUAGE").ok();
     let names = selected.as_deref().map_or_else(
         || {
@@ -245,6 +253,9 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
         check_view(rig, rd, language);
     }
     if selected.as_deref().is_none_or(|name| name == "rust") {
+        if selected.is_none() {
+            corpus::journey(rig, endpoint, source);
+        }
         indent::journeys(rig, endpoint, source, selected.is_none());
         folds::journeys(rig, endpoint, source, selected.is_none());
         views::journeys(rig, endpoint, source);
@@ -620,6 +631,16 @@ fn fixture(parser_dir: &Path, dir: &Path) {
     injections::fixtures(parser_dir);
     folds::fixtures(parser_dir);
     indent::fixtures(parser_dir);
+    for language in ["inject_ranges", "inject_siblings"] {
+        for kind in ["textobjects", "folds", "indents"] {
+            let queries = parser_dir.parent().unwrap().join("queries");
+            std::fs::copy(
+                queries.join(format!("json/{kind}.scm")),
+                queries.join(format!("{language}/{kind}.scm")),
+            )
+            .unwrap();
+        }
+    }
 }
 
 fn priority_fixtures(parser_dir: &Path) {
@@ -761,6 +782,19 @@ fn syntax_loads_languages_retires_views_and_reloads() {
     run_child(&path, &parser_dir, true, false);
     installation(&dir, &parser_dir);
     fixture(&parser_dir, &dir);
+    if std::env::var_os("REOVIM_SYNTAX_CORPUS_CHECK").is_some() {
+        assert!(
+            Command::new("nvim")
+                .current_dir(root())
+                .args(["--headless", "-u", "NONE", "-l"])
+                .arg("scripts/syntax-oracle.lua")
+                .arg(parser_dir.parent().unwrap())
+                .arg("--check")
+                .status()
+                .expect("nvim corpus oracle")
+                .success()
+        );
+    }
     run_child(&path, &parser_dir, false, false);
     std::fs::remove_dir_all(dir).unwrap();
 }

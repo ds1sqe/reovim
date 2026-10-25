@@ -11,11 +11,6 @@ local function main()
   local version = vim.version()
   local site = assert(arg[1], 'expected installed site directory')
   local dir = 'kernel/abi/tests/syntax/corpus/'
-  local languages = {
-    rust = 'rs', c = 'c', markdown = 'md', markdown_inline = 'md',
-    python = 'py', lua = 'lua', toml = 'toml', json = 'json', fipe = 'fipe',
-    html = 'html',
-  }
   vim.opt.runtimepath = { site }
   local inventory = {}
   local function read(path)
@@ -25,16 +20,21 @@ local function main()
     return text
   end
   local function write(path, text)
+    if arg[2] == '--check' then
+      assert(read(path) == text, 'oracle drift: ' .. path)
+      return
+    end
     local f = assert(io.open(path, 'wb'))
     f:write(text)
     f:close()
   end
   local object_inventory = {}
   local function objects(parser, text, stem, lang)
-    local found, predicates = {}, {}
+    local found, predicates, available = {}, {}, false
     parser:for_each_tree(function(tree, owner)
       local query = ts.query.get(owner:lang(), 'textobjects')
       if not query then return end
+      available = true
       for _, pattern in pairs(query.info.patterns) do
         for _, predicate in ipairs(pattern) do
           predicates[predicate[1]] = true
@@ -70,6 +70,8 @@ local function main()
         object.at, object.len, object.kind)
     end
     write(dir .. stem .. '.objects.tsv', table.concat(lines))
+    write(dir .. stem .. '.object-support.txt',
+      available and 'present\n' or 'absent\n')
     if stem == lang then
       local names = vim.tbl_keys(predicates)
       table.sort(names)
@@ -187,25 +189,26 @@ local function main()
     vim.api.nvim_buf_delete(buf, { force = true })
     print(stem .. ': every indentexpr line recorded')
   end
-  local fixtures = {}
-  for lang, suffix in pairs(languages) do
-    fixtures[#fixtures + 1] = { lang, lang, suffix }
-  end
-  fixtures[#fixtures + 1] = { 'injections', 'markdown', 'md' }
-  fixtures[#fixtures + 1] = { 'combined', 'json', 'json', 'combined.scm' }
-  fixtures[#fixtures + 1] = {
-    'combined_siblings', 'json', 'json', 'combined-siblings.scm', 'combined.json',
-  }
-  for _, fixture in ipairs(fixtures) do
-    local stem, lang, suffix = unpack(fixture)
-    ts.language.add(lang, { path = site .. '/parser/' .. lang .. '.so' })
-    if fixture[4] then
-      ts.query.set(lang, 'injections', read(dir .. fixture[4]))
+  for record in read(dir .. 'fixtures.tsv'):gmatch('[^\n]+') do
+    local fixture = vim.split(record, '\t', { plain = true })
+    local stem, lang, grammar, source, injection = unpack(fixture)
+    ts.language.add(lang, { path = site .. '/parser/' .. grammar .. '.so',
+      symbol_name = grammar })
+    if injection ~= '-' then
+      for _, kind in ipairs({ 'textobjects', 'folds', 'indents' }) do
+        ts.query.set(lang, kind,
+          read(site .. '/queries/' .. grammar .. '/' .. kind .. '.scm'))
+      end
+      ts.query.set(lang, 'injections', read(dir .. injection))
       ts.query.set(lang, 'highlights', '(number) @number')
     end
-    local text = read(dir .. (fixture[5] or stem .. '.' .. suffix))
+    local text = read(dir .. source)
     local parser = ts.get_string_parser(text, lang)
     parser:parse(true)
+    if stem:match('^spell%-') then
+      assert(not parser:parse(true)[1]:root():has_error(),
+        'invalid spell fixture: ' .. stem)
+    end
     local query = assert(ts.query.get(lang, 'highlights'))
     local predicates = {}
     for _, pattern in pairs(query.info.patterns) do
@@ -253,29 +256,55 @@ local function main()
     end
     write(dir .. stem .. '.tsv', table.concat(lines))
     print(stem .. ': ' .. #captures .. ' captures')
-    if not fixture[4] then
-      objects(parser, text, stem, lang)
-      folds(parser, text, stem, lang)
-      indents(text, stem, lang)
+    local words, comment, literal = {}, false, false
+    for first, word, last in text:gmatch('()([%a_][%w_]*)()') do
+      local flags = {}
+      for _, capture in ipairs(captures) do
+        if (capture.kind == 'spell' or capture.kind == 'nospell')
+          and capture.at <= first - 1
+          and capture.at + capture.len >= last - 1 then
+          flags[capture.kind] = true
+        end
+      end
+      if word == 'ordinarycomment' then comment = flags.spell == true end
+      if word == 'ordinarystring' then literal = true end
+      words[#words + 1] = ('%d\t%d\t%s\t%d\t%d\n'):format(
+        first - 1, #word, word, flags.spell and 1 or 0,
+        flags.nospell and 1 or 0)
     end
-    if fixture[4] then
-      ts.query.set(lang, 'injections', read(site .. '/queries/' .. lang .. '/injections.scm'))
-      ts.query.set(lang, 'highlights', read(site .. '/queries/' .. lang .. '/highlights.scm'))
+    if stem:match('^spell%-') then
+      assert(comment and literal and text:find('https://', 1, true),
+        'spell fixture needs a spell comment, literal and URL: ' .. stem)
     end
-  end
-  local fold_text = read(dir .. 'folds.md')
-  local fold_parser = ts.get_string_parser(fold_text, 'markdown')
-  fold_parser:parse(true)
-  folds(fold_parser, fold_text, 'folds', 'markdown')
-  for _, fixture in ipairs({
-    { 'folds', 'markdown', 'md' },
-    { 'indent-negative', 'python', 'py' },
-    { 'indent-auto', 'rust', 'rs' },
-    { 'indent-crlf', 'rust', 'txt' },
-    { 'indent-align', 'c', 'c' },
-  }) do
-    local stem, lang, suffix = unpack(fixture)
-    indents(read(dir .. stem .. '.' .. suffix), stem, lang)
+    write(dir .. stem .. '.spell.tsv', table.concat(words))
+    local selected, start, previous = {}, 0, nil
+    local row, column = 0, 0
+    for byte = 0, #text do
+      local next_row, next_column = row, column
+      if byte < #text then
+        if text:byte(byte + 1) == 10 then
+          next_row, next_column = row + 1, 0
+        else
+          next_column = column + 1
+        end
+      end
+      local name = parser:language_for_range({
+        row, column, next_row, next_column,
+      }):lang()
+      row, column = next_row, next_column
+      if previous and previous ~= name then
+        selected[#selected + 1] = ('%d\t%d\t%s\n'):format(
+          start, byte, previous)
+        start = byte
+      end
+      previous = name
+    end
+    selected[#selected + 1] = ('%d\t%d\t%s\n'):format(
+      start, #text + 1, previous)
+    write(dir .. stem .. '.languages.tsv', table.concat(selected))
+    objects(parser, text, stem, lang)
+    folds(parser, text, stem, lang)
+    indents(text, stem, lang)
   end
   table.sort(inventory)
   table.sort(object_inventory)

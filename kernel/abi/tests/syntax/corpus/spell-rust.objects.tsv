@@ -1,0 +1,12 @@
+0	47	comment.outer
+48	23	comment.outer
+71	67	function.outer
+81	57	block.outer
+83	53	assignment.outer
+83	53	block.inner
+83	53	function.inner
+83	53	statement.outer
+87	1	assignment.inner
+87	1	assignment.lhs
+91	44	assignment.inner
+91	44	assignment.rhs

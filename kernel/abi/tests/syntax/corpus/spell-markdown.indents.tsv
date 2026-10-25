@@ -1,0 +1,9 @@
+0	0	0	present	html
+1	0	0	present	markdown
+2	0	0	absent	markdown_inline
+3	0	0	absent	markdown_inline
+4	0	0	absent	markdown_inline
+5	0	0	present	markdown
+6	0	0	present	markdown
+7	0	0	present	rust
+8	0	0	present	markdown

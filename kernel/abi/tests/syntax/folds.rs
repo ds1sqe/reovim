@@ -164,7 +164,7 @@ fn derived(
         .collect()
 }
 
-fn levels(text: &str, items: &[view::Fold], oracle: &str) {
+pub fn levels(text: &str, items: &[view::Fold], oracle: &str) {
     let expected: Vec<Vec<_>> =
         oracle.lines().map(|line| line.split('\t').collect()).collect();
     for (column, minimum, maximum) in [(1, 1, 20), (2, 0, 2)] {

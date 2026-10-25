@@ -10,6 +10,12 @@ Status: injections and `language` are implemented over the view forest;
 The draft syntax child, Vim requests and pairs below are being connected to
 these read projections.
 
+`tokens` preserves `spell` and `nospell` together where they overlap.
+The installed queries own word coverage; clients own spell-check policy.
+A URL is not automatically `nospell`: most language queries only mark
+comments `spell`. Inline Markdown gets comment spelling through HTML
+injection; its code spans, links and entities carry pinned `nospell`.
+
 ## Injections and reads
 
 `injections.scm` selects child-language content. Captured language names and

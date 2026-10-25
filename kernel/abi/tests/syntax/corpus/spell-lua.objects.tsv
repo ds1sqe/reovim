@@ -1,0 +1,8 @@
+0	47	comment.outer
+2	45	comment.inner
+48	54	statement.outer
+54	48	assignment.outer
+54	1	assignment.inner
+54	1	assignment.lhs
+58	44	assignment.inner
+58	44	assignment.rhs
