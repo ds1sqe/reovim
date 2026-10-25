@@ -6,8 +6,8 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use reovim_kernel_interface::{
-    Caller, Decl, Error, Handle, Hash, ModuleId, Out, Outcome, Rd, Token,
-    check_reply,
+    Caller, Decl, Error, Handle, Hash, ModuleId, Out, Outcome, Rd, Reply,
+    Token, check_reply,
 };
 
 pub enum State {
@@ -164,21 +164,26 @@ impl Pending {
         Ok(wait.handle)
     }
 
-    /// `Busy` while waiting; the outcome once, then the token is gone.
+    /// Pending with the same token while waiting; the terminal outcome
+    /// once, including Busy, then the token is gone.
     /// `Denied` to any caller but the one the answer is owed to, whose
     /// bytes these are.
-    pub fn ask(&mut self, caller: Caller, token: Token) -> Outcome {
+    pub fn ask(
+        &mut self,
+        caller: Caller,
+        token: Token,
+    ) -> Result<Reply<Out>, Error> {
         let wait = self.by_token.get(&token).ok_or(Error::Invalid)?;
         if wait.caller != caller {
             return Err(Error::Denied);
         }
         let outcome = match &wait.state {
-            State::Waiting => return Err(Error::Busy),
+            State::Waiting => return Ok(Reply::Pending(token)),
             State::Done(outcome) => outcome.clone(),
             State::Cancelled => Err(Error::Cancelled),
         };
         self.by_token.remove(&token);
-        outcome
+        Ok(Reply::Ready(outcome))
     }
 
     /// Every outstanding token with its wait; the core writes them.
@@ -215,7 +220,7 @@ impl Pending {
     }
 
     /// A Module is gone: nothing will finish its waits, so a caller's
-    /// `Ask` answers `Cancelled` and not `Busy` for ever. A token
+    /// `Ask` answers `Cancelled` instead of remaining Pending. A token
     /// already done keeps its outcome.
     pub fn ended(&mut self, module: ModuleId) {
         let of_it = |(m, _): &&(ModuleId, u64)| *m == module;

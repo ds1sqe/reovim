@@ -136,7 +136,7 @@ fn child(rig: &Rig, dir: Rd, name: &str) -> Rd {
 fn a_lookup_that_waits_is_asked_out_as_the_child() {
     let (rig, slow) = fresh();
     let token = rig.waits(Op::Lookup { rd: slow.dir(), name: "a".into() });
-    assert_eq!(rig.err(Op::Ask { token }), Error::Busy);
+    assert_eq!(rig.submit(Op::Ask { token }), Reply::Pending(token));
     let a = child(&rig, slow.dir(), "a");
     rig.done(Ok(Out::Rd(a)));
     assert_eq!(rig.ok(Op::Ask { token }), Out::Rd(a));
@@ -147,7 +147,7 @@ fn a_lookup_that_waits_is_asked_out_as_the_child() {
 fn a_listing_that_waits_is_asked_out_as_the_children() {
     let (rig, slow) = fresh();
     let token = rig.waits(Op::Children { rd: slow.dir() });
-    assert_eq!(rig.err(Op::Ask { token }), Error::Busy);
+    assert_eq!(rig.submit(Op::Ask { token }), Reply::Pending(token));
     let (a, b) = (child(&rig, slow.dir(), "a"), child(&rig, slow.dir(), "b"));
     // The listing is the Driver's own answer and not the table's: the
     // table was not full yet when the op returned.
@@ -317,4 +317,14 @@ fn the_cap_counts_the_open_and_then_the_ops_on_its_handle() {
     rig.waits(Op::Read { h, at: 0, len: 4 });
     assert_eq!(rig.err(Op::Read { h, at: 0, len: 4 }), Error::Busy);
     assert_eq!(slow.reads.borrow().len(), 1, "the second never ran");
+}
+
+#[test]
+fn busy_is_a_completed_error_and_its_token_is_consumed_once() {
+    let (rig, slow) = fresh();
+    let token = rig.waits(Op::Lookup { rd: slow.dir(), name: "a".into() });
+    assert_eq!(rig.submit(Op::Ask { token }), Reply::Pending(token));
+    rig.done(Err(Error::Busy));
+    assert_eq!(rig.submit(Op::Ask { token }), Reply::err(Error::Busy));
+    assert_eq!(rig.submit(Op::Ask { token }), Reply::err(Error::Invalid));
 }

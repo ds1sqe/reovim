@@ -390,18 +390,14 @@ fn waited_on(
     side: &mut Side,
     token: Token,
 ) -> Outcome {
-    let mut asked = Err(Error::Busy);
-    let mut turns = 0;
-    while asked == Err(Error::Busy) && turns < 8 {
-        turns += 1;
+    for _ in 0..8 {
         client.turn(kernel);
-        // One `Ask`, which is Ready here or nothing a case wants.
-        asked = match side.request(kernel, Op::Ask { token }) {
-            Reply::Ready(outcome) => outcome,
-            other @ Reply::Pending(_) => panic!("not an answer: {other:?}"),
-        };
+        match side.request(kernel, Op::Ask { token }) {
+            Reply::Ready(outcome) => return outcome,
+            Reply::Pending(again) => assert_eq!(again, token),
+        }
     }
-    asked
+    panic!("Client did not complete its operation")
 }
 
 #[test]

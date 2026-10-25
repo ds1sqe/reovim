@@ -273,7 +273,7 @@ fn a_module_that_leaves_takes_its_waits_with_it() {
     assert_eq!(
         rig.submit(Op::Ask { token }),
         Reply::err(Error::Cancelled),
-        "not Busy for ever"
+        "not Pending for ever"
     );
     let core = rig.resolve("/sys/core").unwrap();
     let h = rig.opened(core, Rights::READ).unwrap();

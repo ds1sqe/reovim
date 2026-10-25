@@ -621,7 +621,7 @@ fn pending_is_finished_by_done_and_asked_once() {
     else {
         panic!("expected Pending");
     };
-    assert_eq!(rig.err(Op::Ask { token }), Error::Busy);
+    assert_eq!(rig.submit(Op::Ask { token }), Reply::Pending(token));
     assert_eq!(rig.calls().done(Token(9), Ok(Out::Unit)), Err(Error::Invalid));
     rig.calls().done(Token(1), Ok(Out::Bytes(blob(b"late")))).unwrap();
     assert_eq!(rig.calls().done(Token(1), Ok(Out::Unit)), Err(Error::Invalid));

@@ -86,7 +86,7 @@ impl Driver for Slow {
     }
 }
 
-/// The Carrier: one `Connection` on a shared Kernel. On a Busy `Ask` it
+/// The Carrier: one `Connection` on a shared Kernel. On a Pending `Ask` it
 /// finishes the slow read from a second caller, as a Driver would in
 /// its own time.
 struct Local {
@@ -114,14 +114,14 @@ impl Carrier for Local {
             decode(bytes),
             Some((_, Message::Request(Op::Ask { .. })))
         );
-        let busy = matches!(
+        let pending = matches!(
             decode(&answer),
-            Some((_, Message::Reply(Reply::Ready(Err(Error::Busy)))))
+            Some((_, Message::Reply(Reply::Pending(_))))
         );
         if asking {
             self.asks.set(self.asks.get() + 1);
         }
-        if asking && busy {
+        if asking && pending {
             let late = self.slow.late.get().unwrap();
             let poke = Op::Lookup { rd: late, name: "finish".to_string() };
             self.kernel.submit(self.kernel.caller_new(), 1, poke);
@@ -382,4 +382,75 @@ fn a_named_client_goes_on_after_its_link_is_cut() {
     assert_eq!(unnamed.read(h, 0, 16), Err(Fault::Carrier));
     let mut other = rig.client();
     assert_eq!(other.info(gone), Err(Fault::Kernel(Error::Invalid)));
+}
+
+/// Scripted replies distinguish a pending token from a completed Busy.
+struct Script {
+    replies: std::collections::VecDeque<Reply<Out>>,
+    asked: Rc<std::cell::RefCell<Vec<Op>>>,
+}
+
+impl Carrier for Script {
+    fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        let (seq, message) = decode(bytes).unwrap();
+        if let Message::Request(op) = message {
+            self.asked.borrow_mut().push(op);
+        }
+        let reply =
+            self.replies.pop_front().expect("request after terminal reply");
+        Ok(reovim_kernel_interface::wire::encode(seq, &Message::Reply(reply)))
+    }
+}
+
+#[test]
+fn a_completed_busy_error_is_terminal_after_pending() {
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let carrier = Script {
+        replies: [
+            Reply::ok(Out::Rds(vec![Rd(1), Rd(2)])),
+            Reply::Pending(Token(7)),
+            Reply::Pending(Token(7)),
+            Reply::err(Error::Busy),
+        ]
+        .into(),
+        asked: asked.clone(),
+    };
+    let mut client =
+        Client::connect(Box::new(carrier), vec![], clock::now).unwrap();
+    let h = reovim_kernel_interface::Handle(3);
+    assert!(matches!(client.read(h, 0, 1), Err(Fault::Kernel(Error::Busy))));
+    assert_eq!(
+        *asked.borrow(),
+        [
+            Op::Read { h, at: 0, len: 1 },
+            Op::Ask { token: Token(7) },
+            Op::Ask { token: Token(7) },
+        ]
+    );
+}
+
+#[test]
+fn repeated_pending_replies_use_an_iterative_wait() {
+    let mut replies =
+        std::collections::VecDeque::from([Reply::ok(Out::Rds(vec![
+            Rd(1),
+            Rd(2),
+        ]))]);
+    replies.extend(std::iter::repeat_n(Reply::Pending(Token(7)), 10_000));
+    replies.push_back(Reply::ok(Out::Bytes(vec![42])));
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let carrier = Script { replies, asked: asked.clone() };
+    let mut client =
+        Client::connect(Box::new(carrier), vec![], clock::now).unwrap();
+    assert_eq!(
+        client.read(reovim_kernel_interface::Handle(3), 0, 1).unwrap(),
+        [42]
+    );
+    assert!(
+        asked
+            .borrow()
+            .iter()
+            .skip(1)
+            .all(|op| *op == Op::Ask { token: Token(7) })
+    );
 }

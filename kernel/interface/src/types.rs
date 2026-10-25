@@ -83,9 +83,10 @@ pub enum Error {
 /// How every operation answers, in the same call.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Reply<T> {
-    /// Finished now.
+    /// Finished now. Every error, including Busy, is terminal.
     Ready(Result<T, Error>),
     /// Finishes later; the Driver calls `done(token, outcome)`.
+    /// Asking an unfinished reply returns Pending with this same token.
     Pending(Token),
 }
 

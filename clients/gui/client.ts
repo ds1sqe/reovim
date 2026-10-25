@@ -6,7 +6,7 @@
 import { Writer } from '../../sdk/typescript/codec.js';
 import {
   type Cause, Endpoint, type Event, type Handle, type Hash, type Info,
-  type Message, type Op, type Out, type Rd, READ, WRITE,
+  type Message, type Op, type Out, type Rd, type Reply, READ, WRITE,
 } from '../../sdk/typescript/wire.js';
 import { type Decl, type Method, parseDecl } from '../../sdk/typescript/value.js';
 
@@ -52,6 +52,17 @@ export class Client {
   }
 
   private async exchange(message: Message): Promise<Out> {
+    let reply = await this.exchanged(message);
+    while (reply.kind === 'pending') {
+      reply = await this.exchanged({
+        kind: 'request', op: { kind: 'ask', token: reply.token },
+      });
+    }
+    if (reply.kind === 'err') throw new Fault('kernel', reply.cause);
+    return reply.out;
+  }
+
+  private async exchanged(message: Message): Promise<Reply> {
     const [seq, bytes] = this.endpoint.send(message);
     let answer: Uint8Array;
     try {
@@ -62,12 +73,7 @@ export class Client {
     }
     const received = this.endpoint.receive(answer);
     if (received === undefined || received[1].kind !== 'reply') throw new Fault('wire');
-    const reply = received[1].reply;
-    switch (reply.kind) {
-      case 'ok': return reply.out;
-      case 'err': throw new Fault('kernel', reply.cause);
-      case 'pending': return this.wait(reply.token);
-    }
+    return received[1].reply;
   }
 
   /** The link is gone: a fresh one, Connect again, everything unanswered
@@ -91,16 +97,6 @@ export class Client {
     }
     if (ours === undefined) throw new Fault('carrier');
     return ours;
-  }
-
-  private async wait(token: bigint): Promise<Out> {
-    for (;;) {
-      try {
-        return await this.exchange({ kind: 'request', op: { kind: 'ask', token } });
-      } catch (error) {
-        if (!(error instanceof Fault) || error.cause !== 'busy') throw error;
-      }
-    }
   }
 
   private request(op: Op): Promise<Out> {

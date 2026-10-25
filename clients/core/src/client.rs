@@ -236,9 +236,28 @@ impl Tree {
         self.link.worst_us = self.link.worst_us.max(spent);
     }
 
-    /// One message out, the reply to it back; a Pending reply is asked
-    /// until it is not Busy.
+    /// Pending asks retain their token; every Ready error is terminal.
+    /// Never serves Client operations while its wire is borrowed.
     fn exchange(&mut self, message: &Message) -> Result<Out, Fault> {
+        let mut reply = self.exchanged(message)?;
+        while let Reply::Pending(token) = reply {
+            reply = self.exchanged(&Message::Request(Op::Ask { token }))?;
+            self.pause_pending(&reply);
+        }
+        match reply {
+            Reply::Ready(result) => result.map_err(Fault::Kernel),
+            Reply::Pending(_) => Err(Fault::Wire),
+        }
+    }
+
+    fn pause_pending(&mut self, reply: &Reply<Out>) {
+        if matches!(reply, Reply::Pending(_)) {
+            self.carrier.pause();
+        }
+    }
+
+    /// One wire exchange without following a pending token recursively.
+    fn exchanged(&mut self, message: &Message) -> Result<Reply<Out>, Fault> {
         let (seq, bytes) = self.endpoint.send(message);
         let at = (self.clock)();
         let answer = match self.carrier.exchange(&bytes) {
@@ -253,11 +272,7 @@ impl Tree {
         else {
             return Err(Fault::Wire);
         };
-        match reply {
-            Reply::Ready(Ok(out)) => Ok(out),
-            Reply::Ready(Err(error)) => Err(Fault::Kernel(error)),
-            Reply::Pending(token) => self.wait(token),
-        }
+        Ok(reply)
     }
 
     /// The link is gone: a fresh one, `Connect` again with the same
@@ -278,19 +293,6 @@ impl Tree {
             _ => return Err(Fault::Carrier),
         }
         resend(&mut self.endpoint, self.carrier.as_mut(), seq)
-    }
-
-    /// A token asked until it is not Busy. It never serves: an op of
-    /// this Client's own may not run while the wire is in use, so a
-    /// Client must never wait on an answer that needs itself.
-    fn wait(&mut self, token: Token) -> Result<Out, Fault> {
-        let ask = Message::Request(Op::Ask { token });
-        let mut answer = self.exchange(&ask);
-        while answer == Err(Fault::Kernel(Error::Busy)) {
-            self.carrier.pause();
-            answer = self.exchange(&ask);
-        }
-        answer
     }
 
     pub(crate) fn request(&mut self, op: Op) -> Result<Out, Fault> {

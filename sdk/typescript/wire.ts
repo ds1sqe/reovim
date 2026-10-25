@@ -90,6 +90,7 @@ export type Cause = (typeof CAUSES)[number];
 /** A reply that finished, which is what `done` carries. */
 export type Outcome = { kind: 'ok'; out: Out } | { kind: 'err'; cause: Cause };
 
+/** Pending Ask retains its token; every completed error is terminal. */
 export type Reply = Outcome | { kind: 'pending'; token: Token };
 
 export type Message =

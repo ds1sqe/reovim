@@ -227,7 +227,7 @@ fn rename_across_five_buffers_reports_the_stale_one() {
     // The user types into the third Buffer while the server thinks.
     let typed = rig.open(buffers[2], Rights::WRITE);
     rig.ok(Op::Write { h: typed, at: 0, bytes: b"typed".to_vec() });
-    assert_eq!(rig.submit(Op::Ask { token }), Reply::err(Error::Busy));
+    assert_eq!(rig.submit(Op::Ask { token }), Reply::Pending(token));
     let go = Op::Lookup { rd: rename, name: "go".to_string() };
     assert_eq!(rig.submit(go), Reply::err(Error::Invalid));
 

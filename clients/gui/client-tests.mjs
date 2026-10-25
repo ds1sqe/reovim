@@ -13,6 +13,7 @@ import {
   Client, Fault, READ, WRITE, edit, rdInput, rdOutput,
 } from '../../target/browser/clients/gui/client.js';
 import { Socket } from './socket.mjs';
+import { decode, encode } from '../../target/browser/sdk/typescript/wire.js';
 
 const root = new URL('../../', import.meta.url).pathname;
 const bin = join(root, 'target/debug/reovim');
@@ -86,4 +87,52 @@ test('walkthrough 1 from Node through a real server', async () => {
   } finally {
     s.stop();
   }
+});
+
+test('completed Busy is terminal after Pending', async () => {
+  const replies = [
+    { kind: 'ok', out: { kind: 'rds', rds: [1n, 2n] } },
+    { kind: 'pending', token: 7n },
+    { kind: 'pending', token: 7n },
+    { kind: 'err', cause: 'busy' },
+  ];
+  const asked = [];
+  const carrier = {
+    async exchange(bytes) {
+      const [seq, message] = decode(bytes);
+      if (message.kind === 'request') asked.push(message.op);
+      const reply = replies.shift();
+      assert.notEqual(reply, undefined, 'request after terminal reply');
+      return encode(seq, { kind: 'reply', reply });
+    },
+    async reconnect() { throw new Error('unexpected reconnect'); },
+  };
+  const client = await Client.connect(carrier);
+  await assert.rejects(client.read(3n, 0n, 1),
+    (error) => error instanceof Fault && error.cause === 'busy');
+  assert.deepEqual(asked, [
+    { kind: 'read', h: 3n, at: 0n, len: 1 },
+    { kind: 'ask', token: 7n }, { kind: 'ask', token: 7n },
+  ]);
+});
+
+test('repeated Pending asks finish without recursive polling', async () => {
+  let remaining = 10000;
+  const carrier = {
+    async exchange(bytes) {
+      const [seq, message] = decode(bytes);
+      let reply;
+      if (message.kind === 'connect') {
+        reply = { kind: 'ok', out: { kind: 'rds', rds: [1n, 2n] } };
+      } else if (message.op.kind === 'read' || remaining-- > 0) {
+        reply = { kind: 'pending', token: 7n };
+      } else {
+        reply = { kind: 'ok', out: { kind: 'bytes', bytes: new Uint8Array([42]) } };
+      }
+      return encode(seq, { kind: 'reply', reply });
+    },
+    async reconnect() { throw new Error('unexpected reconnect'); },
+  };
+  const client = await Client.connect(carrier);
+  assert.deepEqual(await client.read(3n, 0n, 1), new Uint8Array([42]));
 });

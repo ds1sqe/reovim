@@ -297,7 +297,7 @@ fn a_descriptor_serves_through_the_kernel() {
     let Reply::Pending(token) = rig.submit(call(h, 0)) else {
         panic!("pending")
     };
-    assert_eq!(rig.submit(Op::Ask { token }), Reply::err(Error::Busy));
+    assert_eq!(rig.submit(Op::Ask { token }), Reply::Pending(token));
     rig.ok(Op::Write { h, at: 0, bytes: b"6".to_vec() });
     assert_eq!(Rig::bytes(rig.submit(Op::Ask { token })), blob(b"later"));
     assert_eq!(Rig::bytes(rig.submit(call(h, 1))), blob(b"ok"));

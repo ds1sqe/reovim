@@ -43,7 +43,7 @@ impl Kernel {
             Op::Close { h } => close(self, caller, h),
             Op::Ask { token } => {
                 let mut s = self.state.borrow_mut();
-                s.pending.ask(caller, token).map(Reply::ok)
+                s.pending.ask(caller, token)
             }
             Op::Cancel { token } => cancel(self, caller, token),
             Op::Since { cursor } => since(self, caller, cursor),

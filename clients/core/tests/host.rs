@@ -55,7 +55,7 @@ impl Driver for Slow {
     }
 }
 
-/// The Carrier: one `Connection` on a shared Kernel. On a Busy `Ask` it
+/// The Carrier: one `Connection` on a shared Kernel. On a Pending `Ask` it
 /// finishes the slow read from a second caller, as a Driver would in
 /// its own time.
 struct Local {
@@ -79,14 +79,14 @@ impl Carrier for Local {
             decode(bytes),
             Some((_, Message::Request(Op::Ask { .. })))
         );
-        let busy = matches!(
+        let pending = matches!(
             decode(&answer),
-            Some((_, Message::Reply(Reply::Ready(Err(Error::Busy)))))
+            Some((_, Message::Reply(Reply::Pending(_))))
         );
         if asking {
             self.asks.set(self.asks.get() + 1);
         }
-        if asking && busy {
+        if asking && pending {
             let late = self.slow.late.get().unwrap();
             let poke = Op::Lookup { rd: late, name: "finish".to_string() };
             self.kernel.submit(self.kernel.caller_new(), 1, poke);

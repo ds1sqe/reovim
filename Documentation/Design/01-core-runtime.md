@@ -43,7 +43,10 @@ The Kernel holds one table, token to outcome, with three operations:
 Driver `done(token, outcome)`, caller `ask(token)`, caller `cancel(token)`
 forwarded to the Driver. The table survives a caller's disconnect, so a
 reconnected caller asks and gets the answer. No `done` ever is Unknown,
-and Unknown never authorizes a retry.
+and Unknown never authorizes a retry. An unanswered `ask(token)` returns
+`Pending(token)` without consuming it. A finished ask returns `Ready(outcome)`
+and consumes the token, including when that outcome is `Err(Busy)`. Clients
+poll Pending iteratively; no Ready error means "keep waiting".
 
 `Err` carries one of nine causes, closed: Denied, Unsupported, Invalid,
 Stale, Busy, NoSpace, Closed, Gone, Cancelled.
