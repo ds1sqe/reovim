@@ -158,6 +158,7 @@ dependencies = [
  "reovim-plugin-notebook",
  "reovim-plugin-notifications",
  "reovim-plugin-pairs",
+ "reovim-plugin-picker",
  "reovim-plugin-statusline",
  "reovim-plugin-vim-host",
  "reovim-sdk",
@@ -201,6 +202,7 @@ dependencies = [
  "reovim-client-api",
  "reovim-kernel-interface",
  "reovim-sdk",
+ "reovim-text-api",
 ]
 
 [[package]]
@@ -227,6 +229,13 @@ dependencies = [
  "reovim-sdk",
  "reovim-syntax-api",
  "reovim-text-api",
+]
+
+[[package]]
+name = "reovim-fs-api"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-sdk",
 ]
 
 [[package]]
@@ -278,6 +287,7 @@ dependencies = [
 name = "reovim-module-fs"
 version = "0.16.0-dev"
 dependencies = [
+ "reovim-fs-api",
  "reovim-host",
  "reovim-kernel-interface",
  "reovim-kernel-runtime",
@@ -459,6 +469,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-plugin-picker"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-region",
+ "reovim-client-sh",
+ "reovim-client-tui",
+ "reovim-kernel-interface",
+ "reovim-plugin-bufferline",
+ "reovim-plugin-minibuffer",
+ "reovim-plugin-statusline",
+ "reovim-plugin-vim-host",
+ "reovim-rig",
+ "reovim-sdk",
+]
+
+[[package]]
 name = "reovim-plugin-statusline"
 version = "0.16.0-dev"
 dependencies = [
@@ -498,6 +526,7 @@ dependencies = [
  "reovim-client-region",
  "reovim-client-sh",
  "reovim-client-tui",
+ "reovim-fs-api",
  "reovim-kernel-abi",
  "reovim-kernel-interface",
  "reovim-module-coreutils",

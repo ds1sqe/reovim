@@ -154,3 +154,21 @@ fn read_all_reads_to_eof_and_reports_absence() {
     assert_eq!(fs::read_all(&file).unwrap(), [0xff]);
     assert_eq!(fs::read_all(&dir.path("")), Err(Error::Io));
 }
+
+#[test]
+fn names_include_unstatable_entries_and_refuse_instead_of_trimming() {
+    let dir = Dir::new("names");
+    std::fs::write(dir.path("file"), b"").unwrap();
+    std::os::unix::fs::symlink("absent", dir.path("broken")).unwrap();
+    let mut names = fs::names(&dir.path(""), 16, 1024).unwrap();
+    names.sort();
+    assert_eq!(names, ["broken", "file"]);
+    assert!(matches!(
+        fs::names(&dir.path(""), 1, 1024),
+        Err(fs::NamesError::NoSpace)
+    ));
+    assert!(matches!(
+        fs::names(&dir.path(""), 16, 1),
+        Err(fs::NamesError::NoSpace)
+    ));
+}

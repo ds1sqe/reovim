@@ -126,6 +126,24 @@ reovim_sdk::declare! {
     record Args { backward: bool, pattern: rest(1024) }
 }
 
+reovim_sdk::declare! {
+    /// Open one of Vim's declared picker sources.
+    api picked ver 1 {}
+    record Args { source: utf8(16) }
+}
+
+reovim_sdk::declare! {
+    use reovim_client_api::chrome::picker::Item;
+    /// One normalized page from the filesystem's declared path scan.
+    /// `from` is opaque; `first` assigns stable opaque ids across pages.
+    /// Overflow refuses NoSpace, with no silent trimming or ignore rules.
+    api pick_source ver 1 {
+        0 files(args: Files) -> Page: READ;
+    }
+    record Files { root: Rd, from: utf8(4096), first: u64 }
+    record Page { items: [Item; 2048], next: utf8(4096) }
+}
+
 /// The full names, each with the declaration of the shape it takes.
 ///
 /// [`abbreviated`] is every shorter name nvim also takes for one of
@@ -133,7 +151,7 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 32] {
+pub fn declared() -> [(&'static str, Decl); 33] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
@@ -169,6 +187,7 @@ pub fn declared() -> [(&'static str, Decl); 32] {
         ("point", point::decl()),
         ("goto", located::decl()),
         ("search", sought::decl()),
+        ("pick", picked::decl()),
     ]
     .map(|(name, decl)| (name, command_decl(name, decl)))
 }
@@ -187,6 +206,7 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         "point" => <point::Args as reovim_sdk::Typed>::ty(),
         "goto" => <located::Args as reovim_sdk::Typed>::ty(),
         "search" => <sought::Args as reovim_sdk::Typed>::ty(),
+        "pick" => <picked::Args as reovim_sdk::Typed>::ty(),
         "quit" | "cli" | "qall" => <bang::Args as reovim_sdk::Typed>::ty(),
         _ => <plain::Args as reovim_sdk::Typed>::ty(),
     };

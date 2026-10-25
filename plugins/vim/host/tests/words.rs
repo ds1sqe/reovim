@@ -237,6 +237,7 @@ fn the_listing_is_every_full_name_and_every_abbreviation() {
         "point",
         "goto",
         "search",
+        "pick",
     ];
     // Full names, in `declared`'s own order, and their
     // abbreviations beside them: nvim's own minimum for a name it

@@ -1045,9 +1045,8 @@ ended rc-empty
 # --- a leader bound by init, one bound live, and M-x ------------------
 # The keymap is data: `init` sets the leader and makes a binding, the
 # `:` line makes another while the editor runs, and the keymap cell is
-# a script of both. `M-x` is the one default binding, and it is the
-# terminal that must give ALT and the char in one read, which `cli
-# keys` cannot.
+# a script of both. The terminal must give ALT and the char in one read
+# for `M-x`, which `cli keys` cannot.
 mkdir -p "$DIR/bound" "$DIR/bound-home/reovim"
 printf 'one\n' > "$DIR/bound/f"
 printf 'set leader=<Space>\nbind <Leader>w write\n' \
@@ -1062,19 +1061,30 @@ holds "$DIR/bound/f" 'ne'
 keys bound : b i n d Space '<' L e a d e r '>' q Space q u i t Enter
 vim=/session/1/client/1/self/vim
 keymap="$("$BIN" cli cat "$vim/keymap")"
-wanted=$'bind <C-CR> FipeRun\nbind <Leader>q quit'
+wanted=$'bind <C-CR> FipeRun\nbind <Leader>fb pick buffers'
+wanted+=$'\nbind <Leader>ff pick files\nbind <Leader>q quit'
 wanted+=$'\nbind <Leader>w write'
 wanted+=$'\nbind <Leader>y point | { Ok t => Ok (t | put '
-wanted+=$'/self/dev/clipboard), Err e => Err e }\nbind <M-x> cli'
+wanted+=$'/self/dev/clipboard), Err e => Err e }\nbind <M-x> pick commands'
 wanted+=$'\nbind <S-CR> FipeRunNext'
 [[ "$keymap" == "$wanted" ]] \
     || fail "the keymap holds $(tr '\n' ' ' <<< "$keymap")"
 [[ "$("$BIN" cli cat "$vim/options/leader")" == '<Space>' ]] \
     || fail "the leader is $("$BIN" cli cat "$vim/options/leader")"
 
-# `M-x` opens the cli buffer, and Tab on its empty line lists declared
-# names, which is the milestone's own acceptance.
+# Default pickers follow the configured leader. M-x chooses a declared
+# command; the explicit cli command retains command-buffer completion.
+keys bound Space f f
+shown bound '^Files>'
+keys bound Escape
+keys bound Space f b
+shown bound '^Buffers>'
+keys bound Escape
 keys bound M-x
+shown bound '^Commands>'
+keys bound n o h l s e a r c h Enter
+editing bound f
+keys bound : c l i Enter
 shown bound "^/module/fs/root$DIR/bound >$"
 keys bound Tab
 shown bound 'cat'

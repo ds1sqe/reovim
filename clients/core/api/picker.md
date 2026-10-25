@@ -1,11 +1,11 @@
 # Picker and keymap contracts
 
-Status: Experimental declarations. Picker and which-key providers are not
-installed by these declarations. Fipe production registration arrives with
-each provider; the committed modules are parser/import tested now. The currently implemented attachment/focus
-behavior is in [chrome](chrome.md). Wire shapes are in
-[chrome.rs](src/chrome.rs); existing execution metadata is in
-[lib.rs](src/lib.rs). Kernel, window and display records are unchanged.
+Status: Experimental. `plugins/picker` provides the picker; which-key
+remains a declaration. Rust owners use the picker declarations directly;
+Fipe registration awaits a Fipe-level consumer (render/import tests remain).
+Attachment/focus behavior is in
+[chrome](chrome.md). Wire shapes are in [chrome.rs](src/chrome.rs);
+execution metadata is in [lib.rs](src/lib.rs).
 
 ## Terms and ownership
 
@@ -15,8 +15,8 @@ snapshot. The owner retains the operation and the association between an
 id and its original value. The picker owns query editing, matching and
 selection. The Client owns focus and the drawer owns geometry.
 
-The declared `picker` role is focusable; `whichkey` is passive. They add to
-the four roles in chrome.md when their providers land. Picker uses
+The `picker` role is focusable; `whichkey` remains a declared passive role.
+Picker uses
 `sh::Line`, with its own query, rather than replacing the existing
 minibuffer's owner or adding selection keys to every prompt callback.
 Context.keymap and Context.options are optional source Rds; NONE means no
@@ -33,11 +33,43 @@ Context is part of regions version 2; all consumers rebuild together.
   snapshot from any declared method's Sequence output. The owner invokes
   that method with its actual rights/input and validates its type first.
 
+Picker version 2 adds `start(Start { owner, prompt })`,
+`append(Batch { owner, items, done })` and `cancel(owner)`. Start opens an
+empty loading session immediately; append keeps the query and selected id,
+shows a loaded count and ends loading when done. A batch is at most 2,048
+Items. Identity/aggregate refusal discards the whole stream, restores focus
+and reports it; owners also cancel after transport/type refusals or source
+errors. Snapshot bounds still validate before focus. No completed source
+is silently truncated, and choosing an arrived entry ends loading.
+
+Vim appends one file page after queued inputs per main frame, with a 20 ms
+minimum delay between batches so geometry rereads cannot stack work.
+Cancellation, choice and owner loss drop the job; no server cursor remains.
+
 Items also accepts normalized owned output cells such as exec.metadata.
 The owner closes those cells after decoding. Picker never accepts arbitrary
 method names, interprets a doc as code, or reruns a source per character.
-Recursive file traversal belongs to the file source owner using existing
-children/info operations. Buffer sources use chrome.md's eligibility rule.
+Buffer sources use chrome.md's eligibility rule. Vim's `/self/vim/pick`
+offers `pick_owner` and READ `pick_source.files(Files { root, from, first })`
+returning a Page of at most 2,048 Items and an opaque continuation.
+The owner uses the [filesystem scan](../../../modules/fs/api/src/lib.rs):
+server-side relative path pages with no Resource registration per file.
+The source refuses NoSpace beyond 65,536 visited entries including root,
+16,384 files or the candidate bounds below. There are no ignore rules or
+ripgrep calls. The walk is not an atomic filesystem snapshot; a missing
+continuation anchor is Stale. Selection uses ordinary path lookup only then.
+Sorted directory-name snapshots are cached by the Fs owner, validated with
+directory mtime and size. The cache retains at most 65,536 names and 16 MiB
+of directory keys, name buffers and vectors; pressure evicts unborrowed
+snapshots or refuses NoSpace. Tokens remain valid after cache eviction.
+Only entries reached by a page need metadata reads, and no open handles or
+per-client server cursors are retained.
+`pick files`, `pick buffers` and `pick commands` open the three snapshots.
+With the provider present, defaults bind `<Leader>ff`, `<Leader>fb` and
+`M-x` respectively; user init runs afterwards and can override them.
+Hosts without it retain the CLI binding. Buffer choices retain the exact
+draft identity, including a modified source-less draft and intended name.
+
 Children sources watch membership/names/removal; Overflow rebuilds the
 snapshot. The owner revalidates a chosen identity before opening it.
 Identical labels may have different ids; duplicate ids are Invalid.
@@ -65,7 +97,8 @@ callbacks preserve their error through the ordinary messages path.
 ## Matching
 
 Picker uses a greedy leftmost scalar subsequence, ASCII case-insensitive,
-with non-ASCII scalars matching exactly. There is no normalization or locale dependency.
+with non-ASCII scalars matching exactly. There is no normalization or locale
+dependency.
 Skipped scalars are between the first and last match, excluding matches.
 Rank by fewer skipped scalars, earlier match start, shorter label, then
 original source order. An empty query retains source order. Cache source
@@ -109,8 +142,9 @@ Vim/static/exported declarations, cwd/PATH/import scope. Map name/doc/form
 to candidates and retain ids locally. Required-argument commands open the
 existing minibuffer with name plus a space; no-argument commands enqueue
 the name through the normal Command path. Ex abbreviations remain Vim's
-policy. The default M-x changes from cli to picker when implemented; cli
-remains an explicit command. No new command discovery service is needed.
+policy. The default M-x opens the picker when its provider is present;
+cli remains
+an explicit command. No new command discovery service is needed.
 
 Explorer `a` asks the shared minibuffer for one name. Submit calls the
 current directory's declared fs.create under WRITE; a trailing slash uses

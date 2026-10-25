@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod bufferlist;
 pub mod messages;
 
 use alloc::collections::BTreeMap;

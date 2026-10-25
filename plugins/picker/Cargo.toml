@@ -1,0 +1,28 @@
+[package]
+name = "reovim-plugin-picker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+reovim-client-api = { path = "../../clients/core/api" }
+reovim-client-region = { path = "../../clients/core/region" }
+reovim-client-sh = { path = "../../clients/sh" }
+reovim-kernel-interface = { path = "../../kernel/interface" }
+reovim-sdk = { path = "../../sdk/rust" }
+
+[dev-dependencies]
+reovim-client = { path = "../../clients/core" }
+reovim-rig = { path = "../../clients/rig" }
+reovim-client-tui = { path = "../../clients/tui" }
+reovim-plugin-vim-host = { path = "../vim/host" }
+reovim-plugin-minibuffer = { path = "../minibuffer" }
+reovim-plugin-bufferline = { path = "../bufferline" }
+reovim-plugin-statusline = { path = "../statusline" }
+
+[lints]
+workspace = true

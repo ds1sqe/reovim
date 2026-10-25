@@ -85,6 +85,7 @@ mod tree;
 mod bins;
 mod commands;
 mod notebook;
+mod picking;
 mod prompts;
 mod repl;
 
@@ -306,6 +307,8 @@ pub struct Editor {
     prompt_open: Cell<bool>,
     prompt_effect: RefCell<Option<Effect>>,
     listing: Cell<Option<u64>>,
+    picking: RefCell<picking::Picking>,
+    draft_names: RefCell<BTreeMap<Rd, String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
     pair_service: Cell<Option<Rd>>,
@@ -406,6 +409,7 @@ struct Sought {
 struct Cells {
     view: Rd,
     prompt: Rd,
+    pick: Rd,
     regions: Rd,
     mode: Rd,
     pending: Rd,
@@ -612,6 +616,7 @@ impl Editor {
         let greeting = self.greeting.borrow_mut().take();
         let arrive = self.vim.borrow_mut().arrival();
         if let Some((draft, source)) = closing {
+            self.draft_names.borrow_mut().remove(&draft);
             let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
             let h = ctx.open(list, Rights::WRITE)?;
             let mut calls = ctx;
@@ -626,9 +631,19 @@ impl Editor {
         let region = surface.region()?;
         let ask = region.ask(ctx)?;
         let held = self.returning.take().or_else(|| self.repl_draft(&ask.name));
-        let source =
+        let mut source =
             (held.is_none() && ask.target != NONE).then_some(ask.target);
         let buffer = held.map_or_else(|| drafted(ctx, source), Ok)?;
+        if held.is_some() {
+            source = match ops::lookup(ctx, buffer, "source") {
+                Ok(rd) => Some(decode(&ops::bytes(ctx, rd)?)?),
+                Err(Error::Invalid) => None,
+                Err(error) => return Err(error),
+            };
+        }
+        if !ask.name.is_empty() {
+            self.draft_names.borrow_mut().insert(buffer, ask.name.clone());
+        }
         let rights = Rights::READ.union(Rights::WRITE);
         let h = ctx.open(buffer, rights)?;
         let fresh = self.root.get().is_none();
@@ -707,6 +722,7 @@ impl Module for Editor {
         self.pair_service.set(None);
         self.prompt_open.set(false);
         self.prompt_effect.borrow_mut().take();
+        *self.picking.borrow_mut() = picking::Picking::default();
         self.vim.borrow_mut().leave();
         let leaving = self
             .stay
@@ -793,6 +809,26 @@ impl Driver for Editor {
             )
             .into();
         }
+        if api == reovim_client_api::chrome::pick_owner::hash() {
+            return reovim_client_api::chrome::pick_owner::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                number,
+                input,
+            )
+            .into();
+        }
+        if api == reovim_plugin_vim::bins::pick_source::hash() {
+            return reovim_plugin_vim::bins::pick_source::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                number,
+                input,
+            )
+            .into();
+        }
         if api == prompt::hash() {
             return prompt::dispatch(self, ctx, Rd(h), number, input).into();
         }
@@ -871,6 +907,7 @@ impl Editor {
         if let Some(text) = init {
             self.began(ctx, &text)?;
         }
+        self.picked(ctx);
         self.ensure_prompt(ctx)?;
         if !self.stay()?.asked.get() {
             let keys = self.stay()?.surface.region()?.keys(ctx)?;
@@ -883,6 +920,7 @@ impl Editor {
             );
         }
         while self.step(ctx)? {}
+        self.fill_picker(ctx);
         self.ensure_prompt(ctx)?;
         self.wanted(ctx)?;
         // The second of the two flushes: an insert session ends at its
@@ -978,6 +1016,12 @@ impl Editor {
             return Ok(());
         }
         self.initialized.set(true);
+        if cell::resolve(ctx, ROOT, "/self/picker/open").is_ok() {
+            let mut vim = self.vim.borrow_mut();
+            vim.bind("<Leader>ff", "pick files");
+            vim.bind("<Leader>fb", "pick buffers");
+            vim.bind("<M-x>", "pick commands");
+        }
         let result = self.began(ctx, include_str!("../init.fipe"));
         self.initialized.set(matches!(result, Ok(true)));
         if !result? {
@@ -1049,6 +1093,7 @@ impl Editor {
         };
         self.vim.borrow_mut().unfed();
         result?;
+        self.picked(ctx);
         self.ensure_prompt(ctx)?;
         self.publish_message(ctx)?;
         self.tail();
@@ -2693,6 +2738,15 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let searching = read(home, "searching", one)?;
     let prompt =
         node(home, "prompt", one.union(Flags::WRITE), &[prompt::decl()])?;
+    let pick = node(
+        home,
+        "pick",
+        one.union(Flags::WRITE),
+        &[
+            reovim_client_api::chrome::pick_owner::decl(),
+            reovim_plugin_vim::bins::pick_source::decl(),
+        ],
+    )?;
     let bin = read(home, "bin", held)?;
     let full = declared();
     for (name, decl) in &full {
@@ -2717,6 +2771,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     Ok(Cells {
         view,
         prompt,
+        pick,
         regions: cell::resolve(ctx, ROOT, "/self/dev/regions")?,
         mode,
         pending,

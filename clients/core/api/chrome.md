@@ -1,7 +1,8 @@
 # Chrome contracts
 
 Status: Experimental. The Client provides attached regions and context;
-statusline, bufferline, minibuffer and notification Plugins use them. The owning wire types are
+statusline, bufferline, minibuffer, notification and picker Plugins use them.
+The owning wire types are
 in [chrome.rs](src/chrome.rs); existing window, display, resolver and
 Buffer declarations remain in [lib.rs](src/lib.rs).
 
@@ -91,21 +92,23 @@ owns timestamps; progress carries no presentation fields.
 `/self/dev/regions` offers `regions`. `attach(Attachment { role, view })`
 returns `/self/dev/regions/<role>`, whose `ask`, `size`, `view` and
 `input/keyboard` are bound by the host. The supplied View is a normal `window::View`,
-with text served by its `over` rd. The four closed roles are
-`bufferline`, `statusline`, `minibuffer` and `notification`. Invalid
+with text served by its `over` rd. The closed roles are `bufferline`,
+`statusline`, `minibuffer`, `notification` and `picker`. Invalid
 roles/views fail Invalid; an occupied role fails Busy. Reattaching the
 same View updates its role. Plugin unload removes its attachments.
 Attach validates before changing any binding.
 
-Order: bufferline, editing window, statusline, then an open minibuffer;
-notifications occupy the bottom auxiliary area. In tiny displays,
-preserve an editing row and the focused minibuffer before passive bars.
+Order: bufferline, editing window, statusline, then an open minibuffer or
+picker; notifications occupy the bottom auxiliary area. The picker has a
+query and at most eight candidate rows. In tiny displays, preserve an
+editing row and the focused query before passive bars.
 The tui sizes and clips all rows and tells each region its own size.
 An inactive minibuffer/notification consumes no rows. No Plugin holds
 terminal coordinates or assumes the editing window's old size.
 
-`focus(view)` requests the attached minibuffer while its session is
-open; NONE returns to its originating editing window. Invalid targets
+`focus(view)` requests an attached minibuffer or picker while its session
+is open. Another focused session refuses Busy; NONE returns to its
+originating editing window. Invalid targets
 are refused without changing focus. The host retains that window's
 identity throughout, dispatches keyboard input only to the focused
 region, and restores focus when the session or its owner disappears.

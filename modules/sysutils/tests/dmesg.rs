@@ -84,7 +84,12 @@ fn trace_pairs_name_resources_apis_and_methods() {
     );
     assert!(bytes.starts_with(['+', '-']));
     assert!(pair.next().is_none());
-    let (hash, declaration) = client.decls(root).unwrap().pop().unwrap();
+    let (hash, declaration) = client
+        .decls(root)
+        .unwrap()
+        .into_iter()
+        .find(|(_, declaration)| declaration.api == "fs")
+        .expect("the filesystem declares its creation API");
     let method =
         declaration.methods.iter().find(|m| m.name == "create").unwrap();
     let raw = text(ctx, "dmesg -r -l debug");

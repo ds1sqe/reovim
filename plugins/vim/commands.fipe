@@ -52,3 +52,5 @@ pub point: (col: Bool = False) -> (relative: Bool = False) -> Result<String, Str
 pub goto: (locator: String = "") -> Result<(), String>
 ## Find a pattern, or open the search prompt with no pattern.
 pub search: (backward: Bool = False) -> (pattern: String = "") -> Result<(), String>
+## Open the files, buffers or commands picker.
+pub pick: (source: String = "files") -> Result<(), String>

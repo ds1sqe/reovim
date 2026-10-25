@@ -54,7 +54,7 @@ impl Editor {
     fn refused_line(&self, error: Error) {
         let message = self.vim.borrow_mut().saying();
         if message.is_empty() {
-            self.fails(&format!("E: minibuffer refused: {error:?}"));
+            self.fails(&format!("E: input refused: {error:?}"));
             return;
         }
         self.fails(&message);

@@ -9,7 +9,7 @@ use core::cell::RefCell;
 use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_plugin_vim::bins::{
     bang, bound, canonical, each, file, lines, located, numbered, opened,
-    option, plain, point, sought, subst,
+    option, picked, plain, point, sought, subst,
 };
 use reovim_plugin_vim::{Effect, Quit, Switch, Vim, asked};
 
@@ -49,6 +49,7 @@ pub fn dispatch(
         "point" => vim.point(ctx, rd, reovim_sdk::decode(input)?),
         "goto" => vim.goto_command(ctx, rd, reovim_sdk::decode(input)?),
         "search" => vim.search_command(ctx, rd, reovim_sdk::decode(input)?),
+        "pick" => vim.pick_command(ctx, reovim_sdk::decode(input)?),
         _ => Err(Error::Unsupported),
     }
 }
@@ -379,6 +380,7 @@ pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
         "point" => point::Args::ty(),
         "goto" => located::Args::ty(),
         "search" => sought::Args::ty(),
+        "pick" => picked::Args::ty(),
         "quit" | "cli" | "qall" => bang::Args::ty(),
         _ => plain::Args::ty(),
     }

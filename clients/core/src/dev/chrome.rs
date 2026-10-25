@@ -57,7 +57,11 @@ impl regions::Api for Dev {
     ) -> Result<Rd, Error> {
         if !matches!(
             args.role.as_str(),
-            "bufferline" | "statusline" | "minibuffer" | "notification"
+            "bufferline"
+                | "statusline"
+                | "minibuffer"
+                | "notification"
+                | "picker"
         ) || !ops::info(ctx, args.view)?.flags.contains(Flags::READ)
         {
             return Err(Error::Invalid);
@@ -79,9 +83,14 @@ impl regions::Api for Dev {
             .bars
             .iter()
             .find_map(|(root, bar)| {
-                (bar.view == view && bar.role == "minibuffer").then_some(*root)
+                (bar.view == view
+                    && matches!(bar.role.as_str(), "minibuffer" | "picker"))
+                .then_some(*root)
             })
             .ok_or(Error::Invalid)?;
+        if s.focus.is_some_and(|focused| focused != root) {
+            return Err(Error::Busy);
+        }
         s.focus = Some(root);
         Ok(())
     }

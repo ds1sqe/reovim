@@ -110,6 +110,37 @@ pub mod fs {
         backend::list(dir)
     }
 
+    /// A bounded names-only listing refusal.
+    #[derive(Debug)]
+    pub enum NamesError {
+        /// The host refused an operation.
+        Host(Error),
+        /// The entry or UTF-8 name byte bound was exceeded.
+        NoSpace,
+    }
+
+    /// UTF-8 names without reading metadata for every entry.
+    /// Non-UTF-8 names are omitted, as in [`list`]. Entry and name-byte
+    /// bounds refuse the whole listing rather than silently trimming it.
+    ///
+    /// # Errors
+    /// Host failures or exceeded bounds.
+    pub fn names(
+        dir: &str,
+        entries: usize,
+        bytes: usize,
+    ) -> Result<Vec<alloc::string::String>, NamesError> {
+        backend::names(dir, entries, bytes)
+    }
+
+    /// Metadata for a regular file or directory; other kinds are None.
+    ///
+    /// # Errors
+    /// Native metadata failures, including a missing path.
+    pub fn metadata(path: &str) -> Result<Option<Stat>, Error> {
+        backend::metadata(path)
+    }
+
     /// Kind, length and modification time of `path`.
     ///
     /// # Errors

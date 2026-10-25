@@ -64,10 +64,16 @@ pub fn list(dir: &str) -> Result<Vec<Entry>, Error> {
 }
 
 pub fn stat(path: &str) -> Result<Stat, Error> {
+    metadata(path)?.ok_or(Error::Io)
+}
+
+pub fn metadata(path: &str) -> Result<Option<Stat>, Error> {
     let meta = std::fs::metadata(path)?;
-    let kind = kind(&meta).ok_or(Error::Io)?;
-    let mtime = meta.modified().map(nanos).unwrap_or_default();
-    Ok(Stat { kind, len: meta.len(), mtime })
+    Ok(kind(&meta).map(|kind| Stat {
+        kind,
+        len: meta.len(),
+        mtime: meta.modified().map(nanos).unwrap_or_default(),
+    }))
 }
 
 /// One opened file, read to EOF without a separate pathname stat.
@@ -708,6 +714,33 @@ fn decode(key: KeyEvent) -> Option<Key> {
         return Some(Key::Esc);
     }
     Some(decoded)
+}
+
+pub fn names(
+    dir: &str,
+    entries: usize,
+    bytes: usize,
+) -> Result<Vec<String>, crate::fs::NamesError> {
+    use crate::fs::NamesError;
+    let mut names = Vec::new();
+    let mut seen = 0;
+    let mut held = 0;
+    for entry in
+        std::fs::read_dir(dir).map_err(|e| NamesError::Host(e.into()))?
+    {
+        let entry = entry.map_err(|e| NamesError::Host(e.into()))?;
+        seen += 1;
+        if seen > entries {
+            return Err(NamesError::NoSpace);
+        }
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        held += name.len();
+        if held > bytes {
+            return Err(NamesError::NoSpace);
+        }
+        names.push(name);
+    }
+    Ok(names)
 }
 
 #[cfg(test)]

@@ -50,6 +50,13 @@ impl Vim {
         Effect::Moved
     }
 
+    /// Open the ordinary command prompt with an owner's initial text.
+    pub fn command_prompt(&mut self, text: String) -> Effect {
+        let effect = self.prompt(':', 1);
+        self.prompt.text = text;
+        effect
+    }
+
     /// The open prompt's label and current preview text. The line editor
     /// belongs to the minibuffer; Vim retains only the operation state.
     #[must_use]

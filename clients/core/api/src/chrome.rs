@@ -169,17 +169,26 @@ declare! {
     /// A children source snapshots immediate children in listing order;
     /// item ids there are child Rds. Sequence-producing owners normalize
     /// their output to Items and retain the id-to-value association.
-    /// Duplicate ids are Invalid. Validate before focus; a second session
-    /// is Busy. At most 16384 entries and 16 MiB encoded candidate bytes;
-    /// overflow is NoSpace, never silent truncation. Query is 256 bytes.
+    /// Duplicate ids are Invalid. Snapshots validate before focus; a
+    /// second session is Busy. At most 16384 entries and 16 MiB encoded
+    /// candidate bytes; overflow is NoSpace, never silent truncation.
+    /// `start` opens a loading session. `append` preserves the query and
+    /// selected id; `done` ends loading. Batch identity/aggregate refusal
+    /// discards the stream and restores focus. Owners also call `cancel`
+    /// after any transport/type refusal or source error. Query is 256 bytes.
     /// The Plugin reuses sh::Line and owns subsequence ranking; see
     /// `picker.md`. Choosing/cancelling calls the owner once after routing.
     /// Owner/source disappearance cancels and restores editing focus.
     /// These declarations do not install a picker provider.
-    api picker ver 1 {
+    api picker ver 2 {
         0 children(args: Open) -> (): WRITE;
         1 items(args: Items) -> (): WRITE;
+        2 start(args: Start) -> (): WRITE;
+        3 append(args: Batch) -> (): WRITE;
+        4 cancel(owner: Rd) -> (): WRITE;
     }
+    record Start { owner: Rd, prompt: utf8(64) }
+    record Batch { owner: Rd, items: [Item; 2048], done: bool }
     record Open { owner: Rd, source: Rd, prompt: utf8(64) }
     record Items { owner: Rd, prompt: utf8(64), items: [Item; 16384] }
     record Item { id: u64, text: utf8(1024), doc: utf8(4096) }

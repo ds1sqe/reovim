@@ -86,9 +86,7 @@ impl Chrome {
     }
 
     pub(super) fn top(&self, rows: u16) -> u16 {
-        u16::from(
-            rows >= 3 + u16::from(self.focused()) && self.has("bufferline"),
-        )
+        u16::from(rows >= 3 + self.panel(rows) && self.has("bufferline"))
     }
 
     pub(super) fn attached(&self) -> bool {
@@ -101,15 +99,33 @@ impl Chrome {
             .any(|bar| bar.role == "minibuffer" && bar.shown.over != NONE)
     }
 
+    fn picker(&self) -> Option<&Bar> {
+        self.bars
+            .iter()
+            .find(|bar| bar.role == "picker" && bar.shown.over != NONE)
+    }
+
+    fn panel(&self, rows: u16) -> u16 {
+        self.picker().map_or_else(
+            || u16::from(self.focused()),
+            |bar| {
+                let wanted =
+                    u16::try_from(bar.text.lines().count().clamp(1, 9))
+                        .unwrap_or(9);
+                wanted.min(rows.saturating_sub(1).max(1))
+            },
+        )
+    }
+
     fn status(&self, rows: u16) -> bool {
-        rows >= 2 + u16::from(self.focused())
+        rows >= 2 + self.panel(rows)
     }
 
     pub(super) fn height(&self, rows: u16) -> u16 {
         rows.max(1)
             .saturating_sub(self.top(rows))
             .saturating_sub(u16::from(self.status(rows)))
-            .saturating_sub(u16::from(self.focused()))
+            .saturating_sub(self.panel(rows))
     }
 
     pub(super) fn has(&self, role: &str) -> bool {
@@ -124,19 +140,20 @@ impl Chrome {
     ) -> Result<(), Error> {
         let top = self.top(rows);
         let focused = self.focused();
+        let panel = self.panel(rows);
         let status = self.status(rows);
         for bar in &mut self.bars {
-            let visible = match bar.role.as_str() {
-                "bufferline" => top > 0,
-                "statusline" => status,
-                "minibuffer" => focused,
-                "notification" => status && bar.shown.over != NONE,
-                _ => false,
+            let active = bar.shown.over != NONE;
+            let height = match bar.role.as_str() {
+                "picker" if active => panel,
+                "bufferline" => u16::from(top > 0),
+                "statusline" => u16::from(status),
+                "minibuffer" => u16::from(focused && active),
+                "notification" => u16::from(status && active),
+                _ => 0,
             };
-            let size = window::Size {
-                cols: u64::from(cols),
-                rows: u64::from(visible),
-            };
+            let size =
+                window::Size { cols: u64::from(cols), rows: u64::from(height) };
             bar.size(ctx, size)?;
         }
         Ok(())
@@ -175,13 +192,12 @@ impl Chrome {
         {
             frame.status = self.line("notification", cols);
         }
-        let Some(bar) = self
-            .bars
-            .iter()
-            .find(|bar| bar.role == "minibuffer" && bar.shown.over != NONE)
-        else {
-            return;
-        };
+        let bar = self.picker().or_else(|| {
+            self.bars
+                .iter()
+                .find(|bar| bar.role == "minibuffer" && bar.shown.over != NONE)
+        });
+        let Some(bar) = bar else { return };
         if rows <= 1 {
             frame.lines.clear();
             frame.runs.clear();
@@ -204,16 +220,7 @@ impl Chrome {
             frame.lines.push(status);
         }
         frame.status.clear();
-        let cursor = bar.shown.cursor.saturating_sub(bar.shown.top);
-        let cursor = super::boundary(&bar.text, super::at_of(cursor));
-        let column = bar.text[..cursor].chars().fold(0, super::next_cell);
-        frame.cursor = (
-            super::cell(frame.lines.len()),
-            super::cell(column.min(usize::from(cols.saturating_sub(1)))),
-        );
-        frame.shape = bar.shown.shape;
-        frame.lines.push(shown(&bar.text, usize::from(cols)));
-        frame.runs.push(Vec::new());
+        bar.compose(frame, cols, self.panel(rows));
     }
 }
 
@@ -284,12 +291,18 @@ impl Bar {
             .deadline()?;
         }
         self.source(ctx, view.over)?;
+        // Eight escaped label/doc rows and a query fit this read bound.
+        let limit = if self.role == "picker" { 256 * 1024 } else { CHUNK };
         let bytes = self.source.map_or_else(
             || Ok(Vec::new()),
-            |(_, h)| ops::read(ctx, h, view.top, CHUNK),
+            |(_, h)| ops::read(ctx, h, view.top, limit),
         )?;
         let text = String::from_utf8_lossy(&bytes);
-        let text = text.lines().next().unwrap_or("").into();
+        let text = if self.role == "picker" {
+            text.into_owned()
+        } else {
+            text.lines().next().unwrap_or("").into()
+        };
         let moved = text != self.text || view != self.shown;
         self.text = text;
         self.shown = view;
@@ -321,10 +334,62 @@ impl Bar {
         Ok(())
     }
 
+    fn compose(&self, frame: &mut Frame, cols: u16, rows: u16) {
+        let first = frame.lines.len();
+        let mut at = self.shown.top;
+        for line in self.text.split('\n').take(usize::from(rows)) {
+            frame.lines.push(shown(line, usize::from(cols)));
+            frame.runs.push(bar_runs(&self.shown, line, at, usize::from(cols)));
+            at += line.len() as u64 + 1;
+        }
+        let cursor = self.shown.cursor.saturating_sub(self.shown.top);
+        let cursor = super::boundary(&self.text, super::at_of(cursor));
+        let before = &self.text[..cursor];
+        let row = before.bytes().filter(|&c| c == b'\n').count();
+        let column = before
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .chars()
+            .fold(0, super::next_cell);
+        frame.cursor = (
+            super::cell(first + row.min(usize::from(rows.saturating_sub(1)))),
+            super::cell(column.min(usize::from(cols.saturating_sub(1)))),
+        );
+        frame.shape = self.shown.shape;
+    }
+
     fn close(self, ctx: &dyn Calls) {
         ops::shut(ctx, &[self.view, self.size]);
         if let Some((_, h)) = self.source {
             ops::shut(ctx, &[h]);
         }
     }
+}
+
+fn bar_runs(
+    view: &window::View,
+    line: &str,
+    at: u64,
+    cols: usize,
+) -> Vec<super::display::Run> {
+    let end = at.saturating_add(line.len() as u64);
+    view.spans
+        .iter()
+        .filter_map(|span| {
+            let style = super::sgr::look(span.style);
+            if span.from >= end || span.to <= at || style == 0 {
+                return None;
+            }
+            let from = super::boundary(
+                line,
+                super::at_of(span.from.saturating_sub(at)),
+            );
+            let to =
+                super::boundary(line, super::at_of(span.to.saturating_sub(at)));
+            let from = shown(&line[..from], cols).len() as u64;
+            let to = shown(&line[..to], cols).len() as u64;
+            (from < to).then_some(super::display::Run { from, to, style })
+        })
+        .collect()
 }

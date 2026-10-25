@@ -14,14 +14,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 
-use reovim_client_api::{BLOCK, NONE, open, window};
-use reovim_client_region::{Surface, drafted};
+use reovim_client_api::{BLOCK, open, window};
+use reovim_client_region::{Surface, bufferlist, drafted};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, Error, Handle, Module, Rd, Reply, Rights,
 };
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, decode, encode, ops};
-use reovim_text_api::{history, text};
+use reovim_text_api::text;
 
 /// A bufferline Plugin over the Client's declared chrome region.
 ///
@@ -119,7 +119,7 @@ impl Bufferline {
 }
 
 fn row(
-    mut ctx: &dyn Calls,
+    ctx: &dyn Calls,
     surface: &Surface,
     drafts: Rd,
     view: &window::View,
@@ -127,42 +127,19 @@ fn row(
 ) -> Result<String, Error> {
     let mut labels = Vec::new();
     for draft in ops::children(ctx, drafts)? {
-        if owned(ctx, surface, draft)? {
-            continue;
-        }
         surface.watch(ctx, draft)?;
-        let source = match ops::lookup(ctx, draft, "source") {
-            Ok(rd) => Some(decode::<Rd>(&ops::bytes(ctx, rd)?)?),
-            Err(Error::Invalid) => None,
+        match ops::lookup(ctx, draft, "owner") {
+            Ok(rd) => surface.watch(ctx, rd)?,
+            Err(Error::Invalid) => (),
             Err(error) => return Err(error),
-        };
-        let h = ctx.open(draft, Rights::READ)?;
-        let tree = history::Call(&mut ctx, h).tree();
-        ops::close(ctx, h)?;
-        let tree = tree?;
-        let active = draft == view.over;
-        if source.is_none() && !active && tree.head == tree.published {
-            continue;
         }
-        let name = if let Some(source) = source {
-            ops::info(ctx, source)?.name.unwrap_or_default()
-        } else if active && !ask.name.is_empty() {
-            ask.name.rsplit('/').next().unwrap_or("[No Name]").into()
-        } else {
-            "[No Name]".into()
+        let Some(entry) = bufferlist::entry(ctx, draft, view.over, ask)? else {
+            continue;
         };
+        let active = draft == view.over;
+        let name = entry.name;
         let mark = if active { "*" } else { "" };
         labels.push(format!("{mark}{name}"));
     }
     Ok(labels.join("  "))
-}
-
-fn owned(ctx: &dyn Calls, surface: &Surface, draft: Rd) -> Result<bool, Error> {
-    let rd = match ops::lookup(ctx, draft, "owner") {
-        Ok(rd) => rd,
-        Err(Error::Invalid) => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    surface.watch(ctx, rd)?;
-    Ok(decode::<Rd>(&ops::bytes(ctx, rd)?)? != NONE)
 }

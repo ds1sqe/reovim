@@ -155,3 +155,15 @@ impl Replacement {
 pub fn start_replace(_: &str, _: Vec<u8>) -> Result<Replacement, Error> {
     Err(Error::Unsupported)
 }
+
+pub fn names(
+    _: &str,
+    _: usize,
+    _: usize,
+) -> Result<Vec<String>, crate::fs::NamesError> {
+    Err(crate::fs::NamesError::Host(Error::Unsupported))
+}
+
+pub fn metadata(_: &str) -> Result<Option<Stat>, Error> {
+    Err(Error::Unsupported)
+}

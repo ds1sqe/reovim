@@ -25,6 +25,7 @@ reovim-plugin-pairs = { path = "../../plugins/pairs" }
 reovim-plugin-notifications = { path = "../../plugins/notifications" }
 reovim-plugin-statusline = { path = "../../plugins/statusline" }
 reovim-plugin-bufferline = { path = "../../plugins/bufferline" }
+reovim-plugin-picker = { path = "../../plugins/picker" }
 reovim-plugin-minibuffer = { path = "../../plugins/minibuffer" }
 reovim-plugin-fipe = { path = "../../plugins/fipe" }
 reovim-client = { path = "../../clients/core" }

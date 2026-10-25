@@ -1,0 +1,208 @@
+//! User journeys through Vim's declared command and picker doors.
+
+use reovim_client::{
+    Host,
+    dev::{self, Clip},
+};
+use reovim_client_api::{NONE, window};
+use reovim_client_tui::Tui;
+use reovim_plugin_vim_host::Editor;
+use reovim_rig::{Rig, frame, typed};
+use reovim_sdk::{cell, decode, ops, walk::ROOT};
+use std::rc::Rc;
+
+struct Scene {
+    rig: Rig,
+    host: Rc<Host>,
+    editor: Rc<Editor>,
+    tui: Tui,
+}
+
+impl Scene {
+    fn new(name: &str, init: &str) -> Self {
+        let rig = Rig::new(name);
+        rig.file("alpha", b"alpha file\n");
+        rig.file("beta", b"beta file\n");
+        let host = rig.scripted();
+        let editor = Editor::with_init(init.into());
+        let vim = editor.clone();
+        let dev = dev::boot(
+            &host,
+            Box::new(move |_| Some(("vim".into(), vim.booted()))),
+            Clip::none(),
+            "",
+            Some("alpha"),
+            None,
+            "",
+        )
+        .unwrap();
+        for (name, plugin) in [
+            ("picker", reovim_plugin_picker::boot()),
+            ("minibuffer", reovim_plugin_minibuffer::boot()),
+        ] {
+            host.load(name, plugin.module, plugin.drivers).unwrap();
+        }
+        let mut tui = Tui::open(host.clone(), dev).unwrap();
+        frame(&mut tui);
+        Self { rig, host, editor, tui }
+    }
+
+    fn command(&mut self, command: &str) {
+        self.editor.line(&self.host.own(), command).unwrap();
+        self.tui.tick().unwrap();
+        reovim_rig::finish_write(&self.host, &mut self.tui);
+        frame(&mut self.tui);
+    }
+
+    fn picker(&self) -> String {
+        let ctx = self.host.own();
+        let at = |path| cell::resolve(&ctx, ROOT, path).unwrap();
+        let view: window::View =
+            decode(&ops::bytes(&ctx, at("/self/picker/view")).unwrap())
+                .unwrap();
+        if view.over == NONE {
+            return String::new();
+        }
+        String::from_utf8(ops::bytes(&ctx, view.over).unwrap()).unwrap()
+    }
+
+    fn loaded(&mut self) {
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while self.picker().contains("[loading ") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "source did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.tui.tick().unwrap();
+            frame(&mut self.tui);
+        }
+    }
+
+    fn draft(&self) -> reovim_kernel_interface::Rd {
+        let ctx = self.host.own();
+        let at =
+            cell::resolve(&ctx, ROOT, "/self/dev/windows/0/current").unwrap();
+        decode::<window::View>(&ops::bytes(&ctx, at).unwrap()).unwrap().over
+    }
+}
+
+#[test]
+fn files_binding_narrows_and_opens_through_the_owner_method() {
+    let mut s = Scene::new("picker-vim-files", "");
+    typed(&mut s.tui, "\\ff");
+    assert!(s.picker().contains("[loading "));
+    s.loaded();
+    assert!(s.picker().contains("alpha"), "{}", s.editor.message());
+    assert!(s.picker().contains("beta"));
+    typed(&mut s.tui, "bet");
+    assert!(!s.picker().contains("alpha"));
+    typed(&mut s.tui, "<CR>");
+    frame(&mut s.tui);
+    assert_eq!(s.editor.text(), "beta file\n");
+    assert_eq!(s.picker(), "");
+}
+
+#[test]
+fn buffer_picker_returns_to_the_exact_modified_scratch_draft() {
+    let mut s = Scene::new("picker-vim-buffers", "");
+    s.command("edit new-file");
+    typed(&mut s.tui, "ikept scratch<Esc>");
+    let scratch = s.draft();
+    s.command("edit! beta");
+    typed(&mut s.tui, "\\fb");
+    assert!(s.picker().contains("[No Name]"));
+    typed(&mut s.tui, "No Name<CR>");
+    frame(&mut s.tui);
+    assert_eq!(s.draft(), scratch);
+    assert_eq!(s.editor.text(), "kept scratch");
+    s.command("write");
+    assert_eq!(s.rig.disk("new-file"), b"kept scratch\n");
+}
+
+#[test]
+fn command_picker_uses_metadata_then_the_originating_command_path() {
+    let mut s = Scene::new("picker-vim-commands", "");
+    typed(&mut s.tui, "<M-x>");
+    assert!(s.picker().starts_with("Commands> "), "{}", s.editor.message());
+    typed(&mut s.tui, "nohlsearch<CR>");
+    assert_eq!(s.picker(), "");
+    assert_eq!(s.editor.message(), "");
+    assert_eq!(s.editor.text(), "alpha file\n");
+}
+
+#[test]
+fn required_arguments_open_the_shared_prompt_and_user_init_overrides() {
+    let mut s = Scene::new("picker-vim-required", "");
+    typed(&mut s.tui, "<M-x>");
+    typed(&mut s.tui, "grep<CR>");
+    let shown = frame(&mut s.tui);
+    assert!(shown.lines.iter().any(|line| line == ":grep "));
+    typed(&mut s.tui, "<Esc>");
+    let mut s = Scene::new("picker-vim-override", "bind <M-x> set ic\n");
+    typed(&mut s.tui, "<M-x>");
+    assert_eq!(s.picker(), "");
+    assert_eq!(s.editor.text(), "alpha file\n");
+}
+
+#[test]
+fn cancellation_and_source_failure_stop_the_pending_file_job() {
+    let mut s = Scene::new("picker-vim-cancel-loading", "");
+    typed(&mut s.tui, "\\ff<Esc>");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    s.tui.tick().unwrap();
+    frame(&mut s.tui);
+    assert_eq!(s.picker(), "");
+    typed(&mut s.tui, "iX<Esc>");
+    assert_eq!(s.editor.text(), "Xalpha file\n");
+
+    let mut s = Scene::new("picker-vim-source-failure", "");
+    typed(&mut s.tui, "\\ff");
+    std::fs::remove_dir_all(s.rig.dir()).unwrap();
+    s.loaded();
+    assert_eq!(s.picker(), "");
+    assert!(s.editor.message().contains("picker source refused"));
+    typed(&mut s.tui, "iY<Esc>");
+    assert_eq!(s.editor.text(), "Yalpha file\n");
+}
+
+#[test]
+fn a_file_that_became_a_directory_is_refused_at_choice() {
+    let mut s = Scene::new("picker-vim-file-revalidation", "");
+    typed(&mut s.tui, "\\ff");
+    s.loaded();
+    typed(&mut s.tui, "bet");
+    std::fs::remove_file(s.rig.dir().join("beta")).unwrap();
+    std::fs::create_dir(s.rig.dir().join("beta")).unwrap();
+    typed(&mut s.tui, "<CR>");
+    frame(&mut s.tui);
+    assert_eq!(s.picker(), "");
+    assert_eq!(s.editor.text(), "alpha file\n");
+    assert!(s.editor.message().contains("picker choice refused"));
+}
+
+#[test]
+fn reloading_the_picker_does_not_leave_the_owner_busy() {
+    let mut s = Scene::new("picker-vim-reload", "");
+    typed(&mut s.tui, "<M-x>");
+    s.host.unload("picker").unwrap();
+    s.tui.tick().unwrap();
+    let plugin = reovim_plugin_picker::boot();
+    s.host.load("picker", plugin.module, plugin.drivers).unwrap();
+    s.tui.tick().unwrap();
+    typed(&mut s.tui, "<M-x>");
+    assert!(s.picker().starts_with("Commands> "));
+}
+
+#[test]
+fn query_byte_limit_refuses_without_editing_the_buffer_or_losing_focus() {
+    let mut s = Scene::new("picker-vim-query-limit", "");
+    typed(&mut s.tui, "<M-x>");
+    typed(&mut s.tui, &"z".repeat(257));
+    assert!(s.picker().contains(&"z".repeat(256)));
+    assert!(s.editor.message().contains("input refused: NoSpace"));
+    assert_eq!(s.editor.text(), "alpha file\n");
+    typed(&mut s.tui, "<Esc>");
+    assert_eq!(s.picker(), "");
+}

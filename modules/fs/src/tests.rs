@@ -100,3 +100,126 @@ fn path_index_follows_create_rename_remove_and_subtree_loss() {
     assert_eq!(fs.known(&join(&fs.root, "tree-neighbour")), Some(neighbour));
     agrees(&fs);
 }
+
+#[test]
+fn a_path_scan_registers_only_a_later_selected_path() {
+    let dir = Directory(
+        std::env::temp_dir()
+            .join(alloc::format!("reovim-fs-scan-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(dir.0.join("nested")).unwrap();
+    std::fs::write(dir.0.join("nested/file"), b"data").unwrap();
+    let fs = Fs::new(dir.0.to_str().unwrap().into());
+    let ctx = CallsForTest::default();
+    fs.start(&ctx, Rd(0)).unwrap();
+    let root = fs.known(&fs.root).unwrap();
+    let page = scan::Api::scan(
+        &fs,
+        &ctx,
+        root,
+        scan::Scan { root, from: String::new() },
+    )
+    .unwrap();
+    assert_eq!(page.paths, ["nested/file"]);
+    assert_eq!(page.next, "");
+    assert_eq!(fs.known(&join(&fs.root, "nested")), None);
+    assert_eq!(fs.known(&join(&fs.root, "nested/file")), None);
+    let nested = fs.child(&ctx, root, "nested").unwrap();
+    let file = fs.child(&ctx, nested, "file").unwrap();
+    assert_eq!(fs.path(file).unwrap().0, join(&fs.root, "nested/file"));
+    agrees(&fs);
+}
+
+impl Directory {
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().into()
+    }
+}
+
+fn scan_dir(name: &str) -> Directory {
+    let path = std::env::temp_dir()
+        .join(alloc::format!("reovim-fs-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    Directory(path)
+}
+
+#[test]
+fn path_scan_resumes_nested_pages_and_refuses_missing_anchors() {
+    let dir = scan_dir("scan-pages");
+    std::fs::create_dir_all(dir.path("outer/inner")).unwrap();
+    let expected: std::collections::BTreeSet<_> =
+        (0..2050).map(|n| format!("outer/inner/file-{n}")).collect();
+    for path in &expected {
+        std::fs::write(dir.path(path), b"").unwrap();
+    }
+    std::fs::write(dir.path(".hidden"), b"").unwrap();
+    let driver = Fs::new(dir.path(""));
+    let first = driver.scan_page(&dir.path(""), "").unwrap();
+    let anchor = first.paths.last().unwrap().clone();
+    assert_ne!(first.next, "");
+    driver.listings.borrow_mut().clear();
+    let mut actual: std::collections::BTreeSet<_> =
+        first.paths.iter().cloned().collect();
+    let mut from = first.next.clone();
+    while !from.is_empty() {
+        let page = driver.scan_page(&dir.path(""), &from).unwrap();
+        for path in page.paths {
+            assert!(actual.insert(path), "a path appeared on two pages");
+        }
+        from = page.next;
+    }
+    let mut expected = expected;
+    expected.insert(".hidden".into());
+    assert_eq!(actual, expected);
+    std::fs::remove_file(dir.path(&anchor)).unwrap();
+    assert!(matches!(
+        driver.scan_page(&dir.path(""), &first.next),
+        Err(Error::Stale),
+    ));
+}
+
+#[test]
+fn path_scan_refuses_invalid_tokens_and_cumulative_bounds() {
+    let dir = scan_dir("scan-bounds");
+    std::fs::write(dir.path("one"), b"").unwrap();
+    std::fs::write(dir.path("two"), b"").unwrap();
+    let driver = Fs::new(dir.path(""));
+    for from in ["broken", "1\0x\0bad\0one", "1\0bad\0bad\0../one"] {
+        assert!(matches!(
+            driver.scan_page(&dir.path(""), from),
+            Err(Error::Invalid),
+        ));
+    }
+    let mut names = host::names(&dir.path(""), 16, 1024).unwrap();
+    names.sort();
+    let anchor = names[0].clone();
+    for (visited, files, bytes) in
+        [(65_536, 1, 20), (16_385, 16_384, 20), (2, 1, 16_777_216)]
+    {
+        let from = format!("{visited}\0{files}\0{bytes}\0{anchor}");
+        assert!(matches!(
+            driver.scan_page(&dir.path(""), &from),
+            Err(Error::NoSpace),
+        ));
+    }
+}
+
+#[test]
+fn changed_directory_names_are_rebuilt_without_rewinding_the_token() {
+    let dir = scan_dir("scan-changed");
+    for index in 0..257 {
+        std::fs::write(dir.path(&alloc::format!("file{index:04}")), b"")
+            .unwrap();
+    }
+    let driver = Fs::new(dir.path(""));
+    let first = driver.scan_page(&dir.path(""), "").unwrap();
+    assert_eq!(first.paths.last().unwrap(), "file0255");
+    std::fs::write(dir.path("file0255-extra"), b"").unwrap();
+    std::fs::write(dir.path("before"), b"").unwrap();
+    let root = std::fs::File::open(&dir.0).unwrap();
+    let time = std::time::SystemTime::now() + std::time::Duration::from_secs(1);
+    root.set_modified(time).unwrap();
+    let next = driver.scan_page(&dir.path(""), &first.next).unwrap();
+    assert_eq!(next.paths, ["file0255-extra", "file0256"]);
+    assert_eq!(next.next, "");
+}

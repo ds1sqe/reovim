@@ -87,3 +87,25 @@ It avoids creating a new Client per sample and the resulting server metadata
 churn. Source positions and query deltas check that each measured `j` advances
 one source line and requests one new viewport; the initial thirty motions
 place the cursor below the first viewport before timing scrolling.
+
+`picker-perf.py BINARY ARTIFACT-DIR` runs a release editor in a child PTY
+inside tmux, using Python's standard library and `picker-collector.py`.
+The artifact directory must be new. Run on a quiet machine with
+REOVIM_PERF_PROBES=off and all in separate directories; compare the raw
+results without subtracting calibration. `--self-test` checks the collector.
+
+The workload creates 10,000 files, opens the file picker, types while pages
+arrive, then measures 400 query insert/backspace keys over the complete
+source after ten warm-up pairs. It also narrows/opens a file, switches a
+Buffer and chooses a command through M-x. REOVIM_PICKER_SOURCE may name an
+existing fixture containing candidate00000.txt through candidate09999.txt.
+
+Samples run from the PTY key write to receipt of the complete requested
+frame, ending at cursor-show bytes. Unrelated frames remain in the raw
+stream and attempt record; the timer is never restarted. The result keeps
+open latency, loading input times, progress timestamps, completion time,
+pages/second and full-source query p50/p95/p99/max. Presentation intervals
+include idle wait and are not frame service times. The 16 ms gate applies
+to opening and every measured input frame during loading and after
+completion; query p99 is reported separately. Every failed
+attempt, raw terminal stream and capture stays in the artifact directory.

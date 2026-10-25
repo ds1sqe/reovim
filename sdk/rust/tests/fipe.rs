@@ -39,6 +39,7 @@ fn declarations() -> Declarations {
             include_str!("../../../modules/search/api/search.search.fipe"),
         ),
         ("fs.fs", include_str!("../../../modules/fs/fs.fs.fipe")),
+        ("fs.scan", include_str!("../../../modules/fs/fs.scan.fipe")),
         (
             "client.keyboard",
             include_str!("../../../clients/core/api/client.keyboard.fipe"),

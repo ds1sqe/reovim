@@ -1,0 +1,29 @@
+##! Relative file paths, without registering a Resource per entry.
+##! Empty `from` begins a depth-first walk; return `next` unchanged to
+##! continue, until it is empty. The bounded token carries the last
+##! path and cumulative counters, with no retained server cursor.
+##! Missing continuation anchors are Stale. This is not an atomic
+##! filesystem snapshot. No ignore rules apply. Overflow refuses
+##! NoSpace: 65,536 visited entries including root, 16,384 files,
+##! 16 MiB candidate data,
+##! and 1,024 UTF-8 bytes per relative path. A page has at most 2,048
+##! paths. Only opening a selected path uses ordinary Resource lookup.
+##! scan api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<fs.scan>
+## The Scan type.
+pub type Scan {
+    ## The root field.
+    pub root: Rd<()>,
+    ## The from field.
+    pub from: String,
+}
+## The Page type.
+pub type Page {
+    ## The paths field.
+    pub paths: Vec<String>,
+    ## The next field.
+    pub next: String,
+}
+## Needs READ.
+pub scan: (h: Rd<fs.scan>) -> (root: Rd<()>) -> (from: String) -> Page

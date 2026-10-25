@@ -87,6 +87,7 @@ fn one_editor_started_twice_serves_every_cell() {
             "search",
             "searching",
             "prompt",
+            "pick",
             "bin",
             "resolve",
             "messages"

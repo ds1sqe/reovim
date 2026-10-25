@@ -10,6 +10,8 @@
 
 extern crate alloc;
 
+mod scanning;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
@@ -17,24 +19,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+pub use reovim_fs_api::{fs, scan};
 use reovim_host::fs as host;
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Hash, Kind, Module,
     Rd, Reply, Rights,
 };
-use reovim_sdk::{declare, store};
+use reovim_sdk::store;
 
 mod saves;
-
-declare! {
-    /// Every directory: a new empty file or a new directory below it.
-    /// A name already on disk is `Stale`, one the mirror does not
-    /// accept is `Invalid`.
-    api fs ver 1 {
-        0 create(name: utf8(255)) -> Rd: WRITE;
-        1 mkdir(name: utf8(255)) -> Rd: WRITE;
-    }
-}
 
 /// A directory: Container, WRITE for `create` and `mkdir`.
 const DIR: Flags = Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER);
@@ -51,10 +44,11 @@ struct Node {
 /// The Driver and its Module in one; pass it twice at `load`.
 pub struct Fs {
     root: String,
-    decl: Decl,
+    decls: [Decl; 2],
     nodes: RefCell<BTreeMap<Rd, Node>>,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
     by_path: RefCell<BTreeMap<String, Rd>>,
+    listings: RefCell<scanning::Cache>,
 }
 
 /// `name` below `dir`, with one slash between even for a root of `/`.
@@ -95,10 +89,11 @@ impl Fs {
     pub fn new(root: String) -> Self {
         Self {
             root,
-            decl: fs::decl(),
+            decls: [fs::decl(), scan::decl()],
             nodes: RefCell::new(BTreeMap::new()),
             saves: RefCell::default(),
             by_path: RefCell::new(BTreeMap::new()),
+            listings: RefCell::new(scanning::Cache::default()),
         }
     }
 
@@ -127,7 +122,7 @@ impl Fs {
         let rd = ctx.register(DriverId(0), parent, Some(name))?;
         let store = store::decl();
         let (flags, apis): (Flags, &[Decl]) = if dir {
-            (DIR, core::slice::from_ref(&self.decl))
+            (DIR, &self.decls)
         } else {
             (FILE, core::slice::from_ref(&store))
         };
@@ -142,6 +137,7 @@ impl Fs {
         let _ = ctx.unregister(rd);
         self.nodes.borrow_mut().retain(|_, node| !below(&node.path, path));
         self.by_path.borrow_mut().retain(|name, _| !below(name, path));
+        self.listings.borrow_mut().clear();
         Error::Gone
     }
 
@@ -305,6 +301,9 @@ impl Driver for Fs {
         if api == store::hash() {
             return store::dispatch(self, ctx, Rd(h), number, input).into();
         }
+        if api == scan::hash() {
+            return scan::dispatch(self, ctx, Rd(h), number, input).into();
+        }
         fs::dispatch(self, ctx, Rd(h), number, input).into()
     }
 }
@@ -336,3 +335,21 @@ fn below(path: &str, parent: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+impl scan::Api for Fs {
+    fn scan(
+        &self,
+        _: &dyn Calls,
+        rd: Rd,
+        args: scan::Scan,
+    ) -> Result<scan::Page, Error> {
+        if rd != args.root {
+            return Err(Error::Invalid);
+        }
+        let (path, directory) = self.path(rd)?;
+        if !directory {
+            return Err(Error::Invalid);
+        }
+        self.scan_page(&path, &args.from)
+    }
+}

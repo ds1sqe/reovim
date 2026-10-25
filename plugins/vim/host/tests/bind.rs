@@ -280,6 +280,7 @@ fn the_five_option_cells() {
             "search",
             "searching",
             "prompt",
+            "pick",
             "bin",
             "resolve",
             "messages"
