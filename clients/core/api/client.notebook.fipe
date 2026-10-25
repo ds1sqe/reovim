@@ -14,12 +14,15 @@
 ##! the next cell's first byte, or `byte` itself at the last cell.
 ##! `run_all()` returns encoded `Cells` for this invocation, in source
 ##! order, stopping after and including the first nonzero result tier.
+##! `start*` returns retained client.execution observations with the
+##! corresponding Run, Next or Cells payload. Polls never advance a VM.
+##! Version 4 replaces Experimental version 3; callers rebuild.
 ##!
 ##! ```ignore
 ##! use client.notebook
 ##! notebook.cells (notebook.at /self/notebook/0)
 ##! ```
-##! notebook api, version 3.
+##! notebook api, version 4.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.notebook>
 use client.diagnostics
@@ -76,3 +79,11 @@ pub restart: (h: Rd<client.notebook>) -> ()
 pub run_next: (h: Rd<client.notebook>) -> (byte: U64) -> Rd<()>
 ## Needs WRITE.
 pub run_all: (h: Rd<client.notebook>) -> Rd<()>
+## Needs WRITE.
+pub start: (h: Rd<client.notebook>) -> (cell: U64) -> Rd<()>
+## Needs WRITE.
+pub start_at: (h: Rd<client.notebook>) -> (byte: U64) -> Rd<()>
+## Needs WRITE.
+pub start_next: (h: Rd<client.notebook>) -> (byte: U64) -> Rd<()>
+## Needs WRITE.
+pub start_all: (h: Rd<client.notebook>) -> Rd<()>

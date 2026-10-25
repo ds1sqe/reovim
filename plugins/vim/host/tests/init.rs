@@ -1,6 +1,8 @@
 //! Captured startup lines use the same command path as typed lines.
 
 mod common;
+#[path = "common/stepped.rs"]
+mod stepped;
 
 use std::rc::Rc;
 
@@ -58,10 +60,9 @@ fn startup_key(key: Key, insert: bool) {
     let rig = rig("init-first-frame-key");
     rig.file("note.fipe", b"1 + 1\n");
     let host = rig.utilities();
-    let notebook = reovim_plugin_notebook::boot();
-    host.load("notebook", notebook.module, notebook.drivers).unwrap();
     let vim = Editor::new();
-    let mut tui = opened(
+    let owner = stepped::Owner::new(host.clone(), vim.clone());
+    let tui = opened(
         &host,
         one(vim.clone()),
         Clip::none(),
@@ -70,11 +71,17 @@ fn startup_key(key: Key, insert: bool) {
         None,
     )
     .unwrap();
+    let mut tui = owner.with(tui);
     tui.frame(80, 24).unwrap();
     if insert {
         tui.key(Key::Char('i')).unwrap();
     }
-    tui.key(key).unwrap();
+    let notation = match key {
+        Key::ShiftEnter => "<S-CR>",
+        Key::CtrlEnter => "<C-CR>",
+        _ => unreachable!(),
+    };
+    stepped::typed(&mut tui, notation);
     assert_eq!(lines(&mut tui)[..2], ["1 + 1", "2"]);
     assert_eq!(vim.text(), "1 + 1\n");
 }
@@ -272,11 +279,10 @@ fn directory_first_vim_frame_is_ready_for_default_bindings() {
     let rig = rig("init-directory-defaults");
     rig.file("note.fipe", b"1 + 1\n");
     let host = rig.utilities();
-    let notebook = reovim_plugin_notebook::boot();
-    host.load("notebook", notebook.module, notebook.drivers).unwrap();
     let a =
         cell::resolve(&host.own(), ROOT, "/module/fs/root/note.fipe").unwrap();
     let vim = Editor::new();
+    let owner = stepped::Owner::new(host.clone(), vim.clone());
     let seen = Seen::default();
     let table: Table = Box::new(move |want| match want {
         Want::Container => Some((
@@ -295,7 +301,8 @@ fn directory_first_vim_frame_is_ready_for_default_bindings() {
     tui.frame(80, 24).unwrap();
     typed(&mut tui, "l");
     assert_eq!(lines(&mut tui)[..1], ["1 + 1"]);
-    tui.key(Key::ShiftEnter).unwrap();
+    let mut tui = owner.with(tui);
+    stepped::typed(&mut tui, "<S-CR>");
     assert_eq!(lines(&mut tui)[..2], ["1 + 1", "2"]);
 }
 

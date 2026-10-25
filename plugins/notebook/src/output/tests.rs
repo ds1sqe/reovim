@@ -39,7 +39,7 @@ use reovim_kernel_interface::{
 use reovim_rig::Rig;
 use reovim_sdk::{cell, ops, walk::ROOT};
 
-use crate::Loaded;
+use crate::Notebook;
 
 struct Count<'a> {
     inner: &'a dyn Calls,
@@ -129,7 +129,7 @@ fn unchanged_frames_share_one_read_and_an_edit_refreshes_once() {
             text: "42\n".into(),
         })
         .unwrap();
-    let loaded = Loaded::default();
+    let loaded = Notebook::default();
     let name = ops::info(ctx, draft).unwrap().name.unwrap();
     let node = loaded.came(ctx, SELF, &name).unwrap();
     notebook::Api::run(&loaded, ctx, node, 0).unwrap();

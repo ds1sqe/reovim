@@ -44,7 +44,8 @@ absent. Each `Ran` summary holds its index, range, generation and tier.
 summary reply. Re-running replaces that cell's stored result.
 
 `exec.restart(surface)` drops accepted names, exports and queued work,
-preserving environment and Buffer bytes. A running surface answers `Busy`.
+preserving environment and Buffer bytes. A synchronous call answers `Busy`;
+a cooperative run is interrupted before reset.
 Notebook `restart()` also clears stored runs. Replies retain the Session
 epoch that produced them; after restart they read as `Stale`, including
 through an already open handle, until the caller closes them. The Buffer
@@ -95,14 +96,13 @@ there was no existing Insert binding for either key.
 The app applies defaults, then any user init, before drawing the first frame.
 The first visible editor frame is ready for input, including notebook keys.
 
-Notebook API v2 replaces Experimental v1. `run_next(byte)` returns a cell
+Notebook API v4 replaces Experimental v3. `run_next(byte)` returns a cell
 encoding `Next { run, at }`: the completed `Run` and the next cell's first
 byte, or the original byte at the last cell. `run_all()` returns a cell
 encoding `Cells` with this invocation's summaries, including its first
 failure. Both calls use one source snapshot and the existing draft session.
-Running remains synchronous: no stepped execution API is declared until
-Fipe supports resumable checking and whole-cell cancellation without
-accepting names.
+The synchronous calls and REPL use the same prepare/resume/finalize engine
+as stepped execution. A surface admits one execution at a time.
 
 [Client looks contract]: ../../clients/core/api/src/lib.rs
 
@@ -190,7 +190,7 @@ qualify long-cell latency.
 `/self/notebook/N/diagnostics` offers the shared read-only
 `client.diagnostics.snapshot()` operation for composition. It supplies only
 current, locatable runtime Faults; `/self/diagnostics/N` owns the combined
-compiler-line Read, looks and navigation. Exec v4's `LineResult.runtime`
+compiler-line Read, looks and navigation. Exec v5's `LineResult.runtime`
 contains zero or one shared Diagnostic, local to the submitted source.
 Notebook maps it to Buffer coordinates and the current content generation.
 It does not parse the rendered fault string to recover positions.
@@ -199,5 +199,41 @@ The Fault reason remains visible below its cell. A clean rerun or restart
 clears its diagnostic. Moving or changing the cell retires it; restoring
 old bytes does not revive it. Unchanged cell ranges survive unrelated edits.
 Foreign or earlier-submission Faults remain named output without fabricated
-caller spans. Faults contain no owned VM frame trace. Synchronous runs and
-reentrant Busy behavior remain; cooperative execution is separate work.
+caller spans. Faults contain no owned VM frame trace.
+
+## Stepped execution
+
+`start(cell)`, `start_at(byte)`, `start_next(byte)` and `start_all()` return
+an execution at `/self/notebook/N/execution`. Its `client.execution.state`
+returns phase and actual VM stop count; `result()` returns `Busy` until
+completion, then a reply encoding `Run`, `Next` or `Cells`, respectively.
+Neither observation advances the VM. Closing an observer never cancels it;
+the latest observation remains discoverable until the next start or draft
+closure. Exec v5 also exposes `start(Line)` at the draft's exec surface;
+its observation lives at `/self/fipe/executions/N` and returns `LineResult`.
+Here `N` is the unique Session epoch, stable across starts until reset.
+
+Composition owns checked programs, Machines and resource handles. It ticks
+at most 128 moves globally, round-robin between surfaces, checking input and
+its 2 ms elapsed allowance between moves. The tick is outside frame building.
+Host requests use the owner's Calls; no Calls is retained across ticks.
+An active cell shows `[running]`. Typed `<C-c>` interrupts the focused draft
+before ordinary Vim/search handling; macro-fed keys retain their meaning.
+Interrupt withdraws this submission's accepted definitions and closes its
+handles. Earlier accepted names remain usable; completed host effects remain.
+The stopped Machine keeps private frames quiescent until next begin/reset.
+
+Reset changes the Session epoch and refuses old observations and payloads
+as `Stale`, including reset from a host callback. Async publication also
+requires the same draft identity and unchanged executed cell range/bytes.
+Edits in a later cell can proceed. Run-next moves only if the originating
+view, draft, cursor and generation still match. Run-all stops on failure or
+interruption. No run writes output into Buffer text.
+
+**UNQUALIFIED phases:** checking, compilation/joining, one native stop,
+owner host Calls, formatting and cleanup do not yield. The cooperative
+allowance and 16 ms pure-loop qualification do not bound these phases.
+Interrupt is handled only after such work returns. A host Call on a FIFO
+can block the owner indefinitely. Fipe resumable checking/compilation and
+abort of an open stepped unit, and owner blocking-I/O policy, require their
+separate followups; this implementation claims no timer preemption.

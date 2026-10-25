@@ -577,7 +577,8 @@ declare! {
     /// Closing the draft invalidates the surface. Session state is reaped
     /// by resolved rd identity on the next service call.
     /// `restart` drops session names, exports and queued work, preserving
-    /// environment and Buffer bytes; a running surface returns `Busy`.
+    /// environment and Buffer bytes; synchronous calls return `Busy`,
+    /// cooperative work is interrupted.
     /// Replies from the previous Session return `Stale`, including reads
     /// through a handle opened before restart. Close retires the reply.
     /// `spans` carries submitted-text diagnostic byte ranges, half-open,
@@ -588,13 +589,15 @@ declare! {
     /// source coordinates. `runtime` carries at most one Error diagnostic
     /// from the submitted namespace, with submission-local UTF-8 byte spans
     /// and producer `fipe.run`. Foreign Faults remain in `fault` only.
-    /// Version 4 replaces Experimental version 3; callers rebuild.
-    api exec ver 4 {
+    /// `start` returns a retained client.execution with LineResult payload.
+    /// Version 5 replaces Experimental version 4; callers rebuild.
+    api exec ver 5 {
         0 load(input: File) -> Rd: WRITE;
         1 source(input: File) -> Rd: WRITE;
         2 line(input: Line) -> Rd: WRITE;
         3 metadata(surface: utf8(256)) -> Rd: WRITE;
         4 restart(surface: utf8(256)) -> (): WRITE;
+        5 start(input: Line) -> Rd: WRITE;
     }
     record Metadata { commands: [Command; 4096] }
     record Command {
@@ -622,6 +625,27 @@ declare! {
 }
 
 declare! {
+    /// Retained execution observed independently of its observer handles.
+    /// State never advances work. Result is Busy before completion and
+    /// returns an owner's encoded payload cell when terminal. Interrupt
+    /// stops a cooperative run without undoing completed host effects.
+    /// Phases are queued, preparing, running, done, interrupted, stale,
+    /// failed. Steps counts actual VM stops. NONE is never a run handle.
+    /// Reset fences old observations and payload reads as Stale.
+    ///
+    /// ```ignore
+    /// use client.execution
+    /// execution.state (execution.at /self/notebook/0/execution)
+    /// ```
+    api execution ver 1 {
+        0 state() -> State: READ;
+        1 result() -> Rd: READ;
+        2 interrupt() -> (): WRITE;
+    }
+    record State { phase: utf8(11), steps: u64 }
+}
+
+declare! {
     use crate::exec::LineResult;
 
     /// `/self/notebook/N`: cell runs over `/self/dev/buffers/N`.
@@ -640,12 +664,15 @@ declare! {
     /// the next cell's first byte, or `byte` itself at the last cell.
     /// `run_all()` returns encoded `Cells` for this invocation, in source
     /// order, stopping after and including the first nonzero result tier.
+    /// `start*` returns retained client.execution observations with the
+    /// corresponding Run, Next or Cells payload. Polls never advance a VM.
+    /// Version 4 replaces Experimental version 3; callers rebuild.
     ///
     /// ```ignore
     /// use client.notebook
     /// notebook.cells (notebook.at /self/notebook/0)
     /// ```
-    api notebook ver 3 {
+    api notebook ver 4 {
         0 run(cell: u64) -> Rd: WRITE;
         1 run_at(byte: u64) -> Rd: WRITE;
         2 cells() -> Rd: READ;
@@ -653,6 +680,10 @@ declare! {
         4 restart() -> (): WRITE;
         5 run_next(byte: u64) -> Rd: WRITE;
         6 run_all() -> Rd: WRITE;
+        7 start(cell: u64) -> Rd: WRITE;
+        8 start_at(byte: u64) -> Rd: WRITE;
+        9 start_next(byte: u64) -> Rd: WRITE;
+        10 start_all() -> Rd: WRITE;
     }
     record Run {
         cell: u64, from: u64, to: u64, generation: u64,

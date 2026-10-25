@@ -4,9 +4,9 @@ use reovim_client_api::looks;
 use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_sdk::sgr;
 
-use crate::{Loaded, Stored, source::Source};
+use crate::{Notebook, Stored, source::Source};
 
-impl looks::Api for Loaded {
+impl looks::Api for Notebook {
     fn lines(
         &self,
         ctx: &dyn Calls,
@@ -17,11 +17,17 @@ impl looks::Api for Loaded {
         let served = self.served.borrow();
         let held =
             served.iter().find(|it| it.looks == rd).ok_or(Error::Invalid)?;
-        let Some(source) = &held.source else { return Ok(Vec::new()) };
+        let pending = crate::running::pending(self, held.node);
+        let source = held
+            .source
+            .as_ref()
+            .or_else(|| pending.as_ref().map(|(_, s)| s.as_ref()));
+        let Some(source) = source else { return Ok(Vec::new()) };
         let mut lines = Vec::new();
         for stored in held.runs.values() {
             append(&mut lines, source, stored, &args);
         }
+        running(&mut lines, pending, &args);
         Ok(lines)
     }
 
@@ -46,7 +52,7 @@ impl looks::Api for Loaded {
     }
 }
 
-impl Loaded {
+impl Notebook {
     pub(crate) fn refresh_output(
         &self,
         ctx: &dyn Calls,
@@ -206,3 +212,19 @@ fn rows(lines: &mut Vec<looks::Virtual>, at: u64, text: &str, style: u64) {
 
 #[cfg(test)]
 mod tests;
+
+fn running(
+    lines: &mut Vec<looks::Virtual>,
+    pending: Option<(usize, alloc::rc::Rc<Source>)>,
+    args: &looks::Range,
+) {
+    let Some((cell, source)) = pending else { return };
+    let Some(range) = source.cells.get(cell) else { return };
+    let at = source.text[..range.end]
+        .char_indices()
+        .next_back()
+        .map_or(0, |(at, _)| at) as u64;
+    if (args.from..=args.to).contains(&at) {
+        rows(lines, at, "[running]", sgr::DIM);
+    }
+}

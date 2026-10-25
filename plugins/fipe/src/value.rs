@@ -42,6 +42,12 @@ pub struct Resources<'a> {
     run: u32,
 }
 
+/// Run-owned handles without a borrowed Client context.
+pub struct OwnedResources {
+    handles: Vec<Resource>,
+    run: u32,
+}
+
 enum Resource {
     Opened(Rd, Handle),
     Stream(Rd),
@@ -51,6 +57,17 @@ enum Resource {
 impl<'a> Resources<'a> {
     pub fn new(ctx: &'a dyn Calls, run: u32) -> Self {
         Self { ctx, handles: Vec::new(), run }
+    }
+
+    pub fn restore(ctx: &'a dyn Calls, owned: OwnedResources) -> Self {
+        Self { ctx, handles: owned.handles, run: owned.run }
+    }
+
+    pub fn suspend(mut self) -> OwnedResources {
+        OwnedResources {
+            handles: core::mem::take(&mut self.handles),
+            run: self.run,
+        }
     }
 
     fn value(&self, index: usize) -> Result<Value, Error> {

@@ -1,0 +1,28 @@
+##! Retained execution observed independently of its observer handles.
+##! State never advances work. Result is Busy before completion and
+##! returns an owner's encoded payload cell when terminal. Interrupt
+##! stops a cooperative run without undoing completed host effects.
+##! Phases are queued, preparing, running, done, interrupted, stale,
+##! failed. Steps counts actual VM stops. NONE is never a run handle.
+##! Reset fences old observations and payload reads as Stale.
+##!
+##! ```ignore
+##! use client.execution
+##! execution.state (execution.at /self/notebook/0/execution)
+##! ```
+##! execution api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.execution>
+## The State type.
+pub type State {
+    ## The phase field.
+    pub phase: String,
+    ## The steps field.
+    pub steps: U64,
+}
+## Needs READ.
+pub state: (h: Rd<client.execution>) -> State
+## Needs READ.
+pub result: (h: Rd<client.execution>) -> Rd<()>
+## Needs WRITE.
+pub interrupt: (h: Rd<client.execution>) -> ()

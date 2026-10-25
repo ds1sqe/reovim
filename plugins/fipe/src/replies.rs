@@ -4,9 +4,9 @@ use alloc::vec::Vec;
 
 use reovim_kernel_interface::{Calls, DriverId, Error, Rd};
 
-use crate::{Loaded, Surface, exec};
+use crate::{Fipe, Surface, exec};
 
-impl Loaded {
+impl Fipe {
     pub(super) fn session_epoch(&self, surface: &Surface) -> Option<u64> {
         self.executors.borrow().get(surface).map(|session| session.epoch)
     }

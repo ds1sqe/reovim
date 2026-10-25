@@ -570,3 +570,40 @@ fn unknown_names_include_their_spelling_in_units_and_imports() {
     assert!(result.diagnostics.contains("missing.fipe:1:"), "{result:?}");
     assert!(result.diagnostics.contains("unknown name: absent"), "{result:?}");
 }
+
+#[test]
+fn interrupt_closes_live_host_handles_and_keeps_the_machine_reusable() {
+    let rig = reovim_rig::Rig::new("fipe-interrupt-handles");
+    let host = rig.host();
+    let ctx = host.own();
+    let tracked = Tracked { ctx: &ctx, open: RefCell::new(Vec::new()) };
+    let mut executor = Executor::new(
+        "/self/test",
+        alloc::rc::Rc::default(),
+        declarations().unwrap(),
+    )
+    .unwrap();
+    let mut run = executor
+        .prepare(
+            &tracked,
+            "/self/test",
+            concat!(
+                "use text.open\n",
+                "handle = text.open.at /module/text/open\n",
+                "loop: I64 -> I64 = n => loop (n + 1)\nloop 0",
+            ),
+            None,
+            1_000_000,
+            false,
+        )
+        .unwrap();
+    for _ in 0..100 {
+        assert!(!executor.advance(&tracked, &mut run).unwrap());
+    }
+    assert!(!tracked.open.borrow().is_empty());
+    executor.interrupt(&tracked, run);
+    assert!(tracked.open.borrow().is_empty());
+    let next = executor.line(&tracked, "", "6 * 7", 1_000_000).unwrap();
+    assert_eq!(next.output, b"42\n");
+    assert!(tracked.open.borrow().is_empty());
+}

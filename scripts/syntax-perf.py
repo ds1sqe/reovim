@@ -9,6 +9,7 @@ REOVIM_PERF_NUMBERS=1 enables absolute and relative source line numbers.
 REOVIM_PERF_WRAP=1 enables wrapping over the existing 40 KiB fixture.
 The workload measures inserts, scrolling, saves, minibuffer and incsearch.
 REOVIM_PERF_WORKLOAD=fipe measures 1k-line typing with analysis running.
+REOVIM_PERF_WORKLOAD=runtime measures typing during a stepped pure loop.
 REOVIM_PERF_FIPE_OBSERVE=1 traces eight pairs (not qualification; 90 s cap).
 """
 
@@ -485,21 +486,23 @@ class Editor:
         attempt = {"operation": operation, "key_hex": key.hex(),
                    "measured": measured, "success": False}
         try:
-            diagnostic = operation.startswith("diagnostic_")
+            runtime = operation.startswith("runtime_")
+            diagnostic = runtime or operation.startswith("diagnostic_")
             baseline = self.before_input(attempt, not diagnostic)
             before = self.signature
             observe = (not self.baseline and operation != "setup"
                        and not diagnostic)
             self.previous = baseline if observe else None
-            if self.filename == "fixture.fipe":
+            if self.filename == "fixture.fipe" and not runtime:
                 attempt["workers_before"] = workers(self.pid)
             started = time.perf_counter_ns()
+            attempt["started_ns"] = started
             if os.write(self.fd, key) != len(key):
                 raise RuntimeError("partial input write")
             oracle = expected if self.filename == "fixture.fipe" else None
             frame = self.changed_frame(started, attempt, oracle)
             attempt["endpoint_ns"] = self.received - started
-            if self.filename == "fixture.fipe":
+            if self.filename == "fixture.fipe" and not runtime:
                 attempt["workers_after"] = workers(self.pid)
             if diagnostic:
                 arrivals, _ = self.frame_times(attempt, started)
@@ -820,6 +823,8 @@ def fenced_pane(binary, directory):
 
 
 def pane(binary, directory):
+    if os.environ.get("REOVIM_PERF_WORKLOAD") == "runtime":
+        return runtime_pane(binary, directory)
     if os.environ.get("REOVIM_PERF_WORKLOAD") == "fipe":
         return fipe_pane(binary, directory)
     baseline = os.environ.get("REOVIM_PERF_BASELINE") == "1"
@@ -1020,6 +1025,123 @@ def fipe_pane(binary, directory):
     return 0 if result["success"] else 1
 
 
+def execution_state(answer):
+    record = re.fullmatch(rb'State "([a-z]+)" ([0-9]+)\s*', answer)
+    assert record, answer
+    return {"phase": record[1].decode(), "steps": int(record[2])}
+
+
+def runtime_pane(binary, directory):
+    original = (b"loop: I64 -> I64 = n => loop (n + 1)\nloop 0\n# %%\n"
+                b"# typing\n# %%\n6 * 7\n# %%\nuse text.open\n"
+                b"text.open.new (text.open.at /module/text/open)\n"
+                b'"host complete"\n')
+    (directory / "fixture.fipe").write_bytes(original)
+    record_environment(binary, directory, original, False, {
+        "typing_pairs": 100, "warmup_pairs": 10,
+        "workload": "stepped_pure_loop", "burst_pause_seconds": .005}, False)
+    result = {"success": False, "workload": "stepped_pure_loop"}
+    editor = None
+    node = "/session/1/client/1/self/notebook/0"
+    observer = node + "/execution"
+    prefix = f"use client.notebook\nn = notebook.at {node}\n"
+
+    def cli(label, source):
+        (directory / (label + ".fipe")).write_text(source)
+        answer = editor.command("-c", source)
+        (directory / (label + ".out")).write_bytes(answer)
+        return answer
+
+    def state(label):
+        answer = cli(label, "use client.execution\nexecution.state "
+                     f"(execution.at {observer})")
+        observed = execution_state(answer)
+        observed["at_ns"] = time.perf_counter_ns()
+        return observed
+
+    try:
+        editor = Editor(binary, directory, False, "fixture.fipe")
+        editor.start()
+        cli("budget", '"1000000000000" | put '
+            '/session/1/client/1/self/fipe/budget')
+        cli("start", prefix + "notebook.start n 0")
+        before = state("before")
+        assert before["phase"] == "running", before
+        identity = editor.command("stat", observer)
+        (directory / "execution-before.stat").write_bytes(identity)
+        editor.key(b"3j$")
+        editor.key(b"A")
+        stem = original.split(b"# typing")[0].replace(
+            b"\n# %%\n", b"\n[running]\n# %%\n").replace(b"\n", b"\r\n")
+        for index in range(110):
+            if index % 5 == 0:
+                time.sleep(.005)
+            frame = editor.key(b"x", "runtime_insert", stem + b"# typingx",
+                               measured=index >= 10)
+            if index == 10:
+                (directory / "running-typing.ansi").write_bytes(frame)
+            editor.key(b"\x7f", "runtime_backspace", stem + b"# typing\r\n",
+                       measured=index >= 10)
+        after = state("after")
+        final_identity = editor.command("stat", observer)
+        (directory / "execution-after.stat").write_bytes(final_identity)
+        assert identity == final_identity
+        assert before["phase"] == after["phase"] == "running"
+        assert after["steps"] > before["steps"] > 0
+        measured = [s for s in editor.samples if s["measured"]]
+        assert len(measured) == 200
+        assert all(before["at_ns"] < s["started_ns"] < after["at_ns"]
+                   for s in measured)
+        result["vm_activity"] = {"before": before, "after": after,
+            "same_execution": True, "covered_samples": len(measured),
+            "policy": "same retained Running execution brackets all input; "
+                      "strictly advancing VM stops across the interval"}
+        result["endpoint_ns"] = distribution([
+            s["endpoint_ns"] for s in measured])
+        result["operations"] = {op: distribution([
+            s["endpoint_ns"] for s in measured if s["operation"] == op])
+            for op in ("runtime_insert", "runtime_backspace")}
+        interrupted = editor.key(b"\x03")
+        (directory / "interrupted.ansi").write_bytes(interrupted)
+        deadline = time.monotonic() + 5
+        while state("interrupt")["phase"] != "interrupted":
+            assert time.monotonic() < deadline
+        editor.key(b"\x1b")
+        cli("next", prefix + "notebook.start n 2")
+        deadline = time.monotonic() + 5
+        while state("next-state")["phase"] != "done":
+            assert time.monotonic() < deadline
+        lines = cli("next-output", "use client.looks\nlooks.lines "
+                    f"(looks.at {node}/looks) -from 0 -to 1000")
+        assert b'"42"' in lines, lines
+        cli("host", prefix + "notebook.start n 3")
+        deadline = time.monotonic() + 5
+        while state("host-state")["phase"] != "done":
+            assert time.monotonic() < deadline
+        host_output = cli("host-output", "use client.looks\nlooks.lines "
+                          f"(looks.at {node}/looks) -from 0 -to 1000")
+        assert re.search(rb'Virtual [0-9]+ 0 "[^\n]*host complete[^\n]*" 4',
+                         host_output), host_output
+        cli("cli-cancel-start", prefix + "notebook.start n 0")
+        cli("cli-cancel", "use client.execution\nexecution.interrupt "
+            f"(execution.at {observer})")
+        deadline = time.monotonic() + 5
+        while state("cli-cancel-state")["phase"] != "interrupted":
+            assert time.monotonic() < deadline
+        result["journey"] = {"typed_interrupt": True, "next_cell": 42,
+                             "host_requests": True,
+                             "cli_start_poll_interrupt": True}
+        buffer = "/session/1/client/1/self/dev/buffers/0"
+        assert editor.command("cat", buffer) == original
+        result["success"] = (result["endpoint_ns"]["p99"] < LIMIT
+            and all(v["p99"] < LIMIT for v in result["operations"].values()))
+    except BaseException:
+        result["error"] = traceback.format_exc()
+    finally:
+        finish_editor(editor, directory, result)
+    return 0 if result["success"] else 1
+
+
 def stage_distributions(samples, operation):
     result = {}
     for stage in ["syntax.incremental_parse", "syntax.query",
@@ -1042,6 +1164,14 @@ def publish_result(directory, result):
 
 def main():
     if sys.argv[1:] == ["--self-test"]:
+        assert execution_state(b'State "running" 123\n') == {
+            "phase": "running", "steps": 123}
+        try:
+            execution_state(b'State "running" -1\n')
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("invalid execution state accepted")
         from unittest.mock import patch
         tasks = [Path("/proc/7/task") / str(i) for i in range(1, 5)]
         vanished = [ProcessLookupError(errno.ESRCH, "task exited"),

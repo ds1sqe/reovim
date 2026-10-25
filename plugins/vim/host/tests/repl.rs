@@ -1,29 +1,30 @@
 //! REPL entries share only their chosen surface and remain transcript text.
 
 mod common;
+#[path = "common/stepped.rs"]
+mod stepped;
+use stepped::{Owner, Stepped, typed};
 
 use std::rc::Rc;
 
 use reovim_client::Host;
 use reovim_client::dev::Clip;
 use reovim_client_api::{Key, looks, notebook};
-use reovim_client_tui::Tui;
 use reovim_kernel_interface::{Calls, Rights};
 use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, frame, lines, opened, said, status, typed};
+use reovim_rig::{Rig, frame, lines, opened, said, status};
 use reovim_sdk::{cell, decode, ops, sgr, walk::ROOT};
 
 fn scene(
     name: &str,
     file: &str,
     source: &[u8],
-) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
+) -> (Rig, Rc<Host>, Rc<Editor>, Stepped) {
     let rig = Rig::new(name);
     rig.file(file, source);
     let host = rig.utilities();
-    let notebook = reovim_plugin_notebook::boot();
-    host.load("notebook", notebook.module, notebook.drivers).unwrap();
     let editor = Editor::new();
+    let owner = Owner::new(host.clone(), editor.clone());
     let tui = opened(
         &host,
         common::one(editor.clone()),
@@ -33,10 +34,10 @@ fn scene(
         None,
     )
     .unwrap();
-    (rig, host, editor, tui)
+    (rig, host, editor, owner.with(tui))
 }
 
-fn enter(tui: &mut Tui, text: &str) {
+fn enter(tui: &mut Stepped, text: &str) {
     typed(tui, text);
     tui.key(Key::Enter).unwrap();
 }
@@ -277,10 +278,10 @@ fn refusing_the_repl_view_leaves_the_old_buffer_usable() {
     });
     let mut tui =
         opened(&host, table, Clip::none(), "", Some("plain"), None).unwrap();
-    typed(&mut tui, ":FipeRepl<CR>");
+    reovim_rig::typed(&mut tui, ":FipeRepl<CR>");
     assert!(said(&mut tui).contains("region switch was refused"));
     assert_eq!(lines(&mut tui)[..1], ["abc"]);
-    typed(&mut tui, "x");
+    reovim_rig::typed(&mut tui, "x");
     assert_eq!(lines(&mut tui)[..1], ["bc"]);
     assert!(cell::resolve(&host.own(), ROOT, "/self/dev/buffers/1").is_err());
 }

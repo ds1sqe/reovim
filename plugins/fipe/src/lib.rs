@@ -10,6 +10,7 @@ mod commands;
 mod exec;
 mod export;
 mod replies;
+mod running;
 mod scope;
 mod value;
 mod write;
@@ -38,12 +39,18 @@ use reovim_sdk::{cell, encode, ops};
 /// ```
 #[must_use]
 pub fn boot() -> Booted {
-    let service = Rc::new(Loaded::default());
-    Booted { module: service.clone(), drivers: alloc::vec![service] }
+    Fipe::new().booted()
 }
 
+/// A Client-owned Fipe service, retained by composition to tick executions.
+///
+/// ```
+/// let service = reovim_plugin_fipe::Fipe::new();
+/// let module = service.booted();
+/// assert!(!module.drivers.is_empty());
+/// ```
 #[derive(Default)]
-struct Loaded {
+pub struct Fipe {
     budget_rd: OnceCell<Rd>,
     interfaces_rd: OnceCell<Rd>,
     interfaces: RefCell<String>,
@@ -59,6 +66,9 @@ struct Loaded {
     exports: RefCell<BTreeMap<Rd, export::Export>>,
     roots: RefCell<BTreeMap<Rd, Surface>>,
     cells: Rc<cell::Cells>,
+    running: RefCell<BTreeMap<Rd, running::Run>>,
+    runs_home: OnceCell<Rd>,
+    next_running: Cell<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -83,7 +93,13 @@ struct Pending {
 const MAX_PENDING_FILES: usize = 64;
 const MAX_PENDING_BYTES: usize = 8 * 1024 * 1024;
 
-impl Module for Loaded {
+impl Module for Fipe {
+    fn stop(&self) {
+        self.running.borrow_mut().clear();
+        self.executors.borrow_mut().clear();
+        self.pending.borrow_mut().clear();
+    }
+
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
         let interfaces = ctx.register(DriverId(0), home, Some("interfaces"))?;
         ctx.report(interfaces, Flags::READ.union(Flags::WRITE), &[])?;
@@ -94,6 +110,9 @@ impl Module for Loaded {
             Flags::WRITE.union(Flags::CONTAINER),
             &[execution::decl()],
         )?;
+        let runs = ctx.register(DriverId(0), home, Some("executions"))?;
+        ctx.report(runs, Flags::READ.union(Flags::CONTAINER), &[])?;
+        self.runs_home.set(runs).map_err(|_| Error::Invalid)?;
         let scope = ctx.register(DriverId(0), home, Some("scope"))?;
         ctx.report(scope, Flags::READ, &[reovim_sdk::env::env::decl()])?;
         let budget = ctx.register(DriverId(0), home, Some("budget"))?;
@@ -106,7 +125,7 @@ impl Module for Loaded {
     }
 }
 
-impl Driver for Loaded {
+impl Driver for Fipe {
     fn call(
         &self,
         ctx: &dyn Calls,
@@ -118,6 +137,16 @@ impl Driver for Loaded {
         self.reap(ctx);
         if api == reovim_sdk::env::env::hash() {
             return reovim_sdk::env::env::dispatch(
+                self,
+                ctx,
+                Rd(rd),
+                method,
+                input,
+            )
+            .into();
+        }
+        if api == reovim_client_api::execution::hash() {
+            return reovim_client_api::execution::dispatch(
                 self,
                 ctx,
                 Rd(rd),
@@ -191,12 +220,15 @@ impl Driver for Loaded {
     }
 
     fn close(&self, ctx: &dyn Calls, rd: u64) -> Reply<()> {
+        if self.running.borrow().contains_key(&Rd(rd)) {
+            return Reply::ok(());
+        }
         self.replies.borrow_mut().remove(&Rd(rd));
         self.cells.close(ctx, Rd(rd)).into()
     }
 }
 
-impl reovim_sdk::env::env::Api for Loaded {
+impl reovim_sdk::env::env::Api for Fipe {
     fn get(
         &self,
         _: &dyn Calls,
@@ -220,7 +252,16 @@ impl reovim_sdk::env::env::Api for Loaded {
     }
 }
 
-impl execution::Api for Loaded {
+impl execution::Api for Fipe {
+    fn start(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        input: execution::Line,
+    ) -> Result<Rd, Error> {
+        running::start(self, ctx, input)
+    }
+
     fn restart(
         &self,
         ctx: &dyn Calls,
@@ -233,6 +274,7 @@ impl execution::Api for Loaded {
             .borrow()
             .get(&surface)
             .is_some_and(|session| session.executor.is_none())
+            && !self.running.borrow().values().any(|run| run.active(&surface))
         {
             return Err(Error::Busy);
         }
@@ -266,7 +308,8 @@ impl execution::Api for Loaded {
         let (mut executor, epoch) = self.take_executor(&surface)?;
         self.pending.borrow_mut().insert(surface.clone(), VecDeque::new());
         let result = executor.line(ctx, &input.label, &input.text, budget);
-        let result = self.finish_files(ctx, &surface, &mut executor, result);
+        let result =
+            self.finish_files(ctx, &surface, epoch, &mut executor, result);
         self.returned(&surface, epoch, executor)?;
         self.reply(ctx, rd, &surface, epoch, encode(&result?))
     }
@@ -290,7 +333,7 @@ impl execution::Api for Loaded {
     }
 }
 
-impl Loaded {
+impl Fipe {
     fn set_interfaces(
         &self,
         ctx: &dyn Calls,
@@ -329,6 +372,7 @@ impl Loaded {
         // Cleanup failure must not block calls on unrelated surfaces.
         for surface in stale {
             let _ = self.retire(ctx, &surface);
+            running::forget(self, ctx, &surface);
         }
         self.refresh_paths(ctx);
     }
@@ -347,6 +391,7 @@ impl Loaded {
         }
         self.exports.borrow_mut().retain(|_, e| e.surface != *surface);
         self.pending.borrow_mut().remove(surface);
+        running::retire(self, ctx, surface);
         self.executors.borrow_mut().remove(surface);
         Ok(())
     }
@@ -364,6 +409,16 @@ impl Loaded {
     }
 
     fn take_executor(
+        &self,
+        surface: &Surface,
+    ) -> Result<(exec::Executor, u64), Error> {
+        if self.running.borrow().values().any(|run| run.active(surface)) {
+            return Err(Error::Busy);
+        }
+        self.take_session(surface)
+    }
+
+    fn take_session(
         &self,
         surface: &Surface,
     ) -> Result<(exec::Executor, u64), Error> {
@@ -436,8 +491,10 @@ impl Loaded {
         };
         let (mut executor, epoch) = self.take_executor(&surface)?;
         self.pending.borrow_mut().insert(surface.clone(), VecDeque::new());
-        let result = self.file_result(ctx, &surface, &mut executor, &pending);
-        let result = self.finish_files(ctx, &surface, &mut executor, result);
+        let result =
+            self.file_result(ctx, &surface, epoch, &mut executor, &pending);
+        let result =
+            self.finish_files(ctx, &surface, epoch, &mut executor, result);
         self.returned(&surface, epoch, executor)?;
         self.reply(ctx, rd, &surface, epoch, encode(&result?))
     }
@@ -465,6 +522,7 @@ impl Loaded {
         &self,
         ctx: &dyn Calls,
         surface: &Surface,
+        epoch: u64,
         executor: &mut exec::Executor,
         file: &Pending,
     ) -> Result<execution::LineResult, Error> {
@@ -474,6 +532,10 @@ impl Loaded {
         } else {
             executor.run(ctx, &file.path, &file.text, file.budget)?
         };
+        if self.session_epoch(surface) != Some(epoch) {
+            retire_stream(ctx, result.stream);
+            return Err(Error::Stale);
+        }
         if file.load && report.unit.is_some() {
             let installed = self.install(
                 ctx,
@@ -491,16 +553,11 @@ impl Loaded {
         &self,
         ctx: &dyn Calls,
         surface: &Surface,
+        epoch: u64,
         executor: &mut exec::Executor,
         result: Result<execution::LineResult, Error>,
     ) -> Result<execution::LineResult, Error> {
-        let result = result.map(|mut result| {
-            drain_files(self, ctx, surface, executor, &mut result);
-            cancel_failed_stream(ctx, &mut result);
-            result
-        });
-        self.pending.borrow_mut().remove(surface);
-        result
+        finish_files(self, ctx, surface, epoch, executor, result)
     }
 
     fn install(
@@ -585,13 +642,17 @@ impl Loaded {
 }
 
 fn drain_files(
-    service: &Loaded,
+    service: &Fipe,
     ctx: &dyn Calls,
     surface: &Surface,
+    epoch: u64,
     executor: &mut exec::Executor,
     result: &mut execution::LineResult,
 ) {
     for _ in 0..MAX_PENDING_FILES {
+        if service.session_epoch(surface) != Some(epoch) {
+            return;
+        }
         let next = service
             .pending
             .borrow_mut()
@@ -599,7 +660,7 @@ fn drain_files(
             .and_then(VecDeque::pop_front);
         let Some(file) = next else { return };
         let next = service
-            .file_result(ctx, surface, executor, &file)
+            .file_result(ctx, surface, epoch, executor, &file)
             .unwrap_or_else(file_fault);
         if !merge_result(ctx, result, next) {
             return;
@@ -682,6 +743,9 @@ fn cancel_failed_stream(ctx: &dyn Calls, result: &mut execution::LineResult) {
 }
 
 fn retire_stream(ctx: &dyn Calls, rd: Rd) {
+    if rd == ROOT {
+        return;
+    }
     if let Ok(handle) = ctx.open(rd, Rights::READ) {
         ops::shut(ctx, &[handle]);
     }
@@ -700,4 +764,27 @@ fn unregister_root(ctx: &dyn Calls, root: Rd) -> Result<(), Error> {
         Err(Error::Gone) => Ok(()),
         result => result,
     }
+}
+
+fn finish_files(
+    service: &Fipe,
+    ctx: &dyn Calls,
+    surface: &Surface,
+    epoch: u64,
+    executor: &mut exec::Executor,
+    result: Result<execution::LineResult, Error>,
+) -> Result<execution::LineResult, Error> {
+    let result = result.and_then(|mut result| {
+        if service.session_epoch(surface) != Some(epoch) {
+            retire_stream(ctx, result.stream);
+            return Err(Error::Stale);
+        }
+        drain_files(service, ctx, surface, epoch, executor, &mut result);
+        cancel_failed_stream(ctx, &mut result);
+        Ok(result)
+    });
+    if service.session_epoch(surface) == Some(epoch) {
+        service.pending.borrow_mut().remove(surface);
+    }
+    result
 }

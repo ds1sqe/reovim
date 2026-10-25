@@ -90,7 +90,9 @@ pub fn remote(
     }
     let credential = format!("tui:{}", std::process::id()).into_bytes();
     let client = Remote::client(socket, credential)?;
-    run(crate::client::over(client)?, line, ("", files), None, &mut || Ok(None))
+    run(crate::client::loaded(client)?, line, ("", files), None, &mut || {
+        Ok(None)
+    })
 }
 
 /// Bare `reovim`: the server on this thread over `/`, listening at
@@ -116,12 +118,13 @@ pub fn bare(
     let files: Vec<String> =
         files.iter().map(|file| under(&dir, file)).collect();
     let client = Local::client(&kernel, Some(&links))?;
-    let host = crate::client::over(client)?;
+    let loaded = crate::client::loaded(client)?;
+    let host = &loaded.host;
     // The terminal is the editor's, so where it listens is said in the
     // log the `server` form prints on stderr.
     let entry = cell::resolve(&host.own(), ROOT, "/sys/log")?;
     ops::put(&host.own(), entry, format!("listen {socket}").into_bytes())?;
-    run(host, line, (&dir, &files), Some(&waiting), &mut || {
+    run(loaded, line, (&dir, &files), Some(&waiting), &mut || {
         serve_bare(&links, &kernel, &notifier, &mut sink)
     })
 }
@@ -150,12 +153,13 @@ fn serve_bare(
 /// The loop in the host's terminal mode, left on every exit, a fault
 /// printed after; the exit code the tui asked for.
 fn run(
-    host: Rc<Host>,
+    loaded: crate::client::Loaded,
     line: Option<usize>,
     (dir, files): (&str, &[String]),
     waiting: Option<&wake::Receiver>,
     serve: Serve,
 ) -> Result<u8, Fail> {
+    let host = loaded.host;
     host.bind_jobs(Box::new(|name, input| {
         if name != "fipe" {
             return Err(Error::Unsupported);
@@ -172,8 +176,9 @@ fn run(
     let service = diagnostics.booted();
     let diagnostic_module =
         host.load("diagnostics", service.module, service.drivers)?;
-    let fipe = reovim_plugin_fipe::boot();
-    host.load("fipe", fipe.module, fipe.drivers)?;
+    let fipe = reovim_plugin_fipe::Fipe::new();
+    let booted = fipe.booted();
+    let fipe_module = host.load("fipe", booted.module, booted.drivers)?;
     let init = captured_config(&host.own())?;
     let editor = init.map_or_else(Editor::new, Editor::with_init);
     let line = line.map(|line| u64::try_from(line).unwrap_or(u64::MAX));
@@ -213,7 +218,14 @@ fn run(
         serve,
         &served,
         &editor,
-        (&diagnostics, diagnostic_module),
+        &Services {
+            diagnostics,
+            diagnostic_module,
+            fipe,
+            fipe_module,
+            notebook: loaded.notebook,
+            notebook_module: loaded.notebook_module,
+        },
         waiting,
     );
     let _ = term::leave();
@@ -302,15 +314,21 @@ fn warned(ctx: &dyn Calls, text: &str) -> Result<(), Error> {
     ops::put(ctx, entry, format!("<4>{text}").into_bytes()).map(|_| ())
 }
 
+struct Services {
+    diagnostics: Rc<reovim_plugin_diagnostics::Diagnostics>,
+    diagnostic_module: reovim_kernel_interface::ModuleId,
+    fipe: Rc<reovim_plugin_fipe::Fipe>,
+    fipe_module: reovim_kernel_interface::ModuleId,
+    notebook: Rc<reovim_plugin_notebook::Notebook>,
+    notebook_module: reovim_kernel_interface::ModuleId,
+}
+
 fn drive(
     tui: &mut Tui,
     serve: Serve,
     host: &Host,
     editor: &Editor,
-    diagnostics: (
-        &reovim_plugin_diagnostics::Diagnostics,
-        reovim_kernel_interface::ModuleId,
-    ),
+    services: &Services,
     waiting: Option<&wake::Receiver>,
 ) -> Result<u8, Fail> {
     // The shape the terminal was last told of: it is told again only
@@ -328,15 +346,11 @@ fn drive(
             event
         } else {
             checks(
-                diagnostics.0,
-                &host.calls(diagnostics.1),
+                &services.diagnostics,
+                &host.calls(services.diagnostic_module),
                 &mut diagnostic_error,
             )?;
-            let wait = tui.wait_ms(20)?;
-            match waiting {
-                Some(wake) => term::poll_woken(wait, wake)?,
-                None => term::poll(wait)?,
-            }
+            execution_event(tui, host, editor, services, waiting)?
         };
         let key = matches!(event, Some(term::Event::Key(_)));
         let admitted = (key && probes).then(Instant::now);
@@ -527,6 +541,48 @@ const fn map(key: term::Key) -> Key {
         term::Key::Ctrl(c) => Key::Ctrl(c),
         term::Key::Esc => Key::Esc,
         term::Key::Alt(c) => Key::Alt(c),
+    }
+}
+
+fn execution_event(
+    tui: &Tui,
+    host: &Host,
+    editor: &Editor,
+    services: &Services,
+    waiting: Option<&wake::Receiver>,
+) -> Result<Option<term::Event>, Fail> {
+    let mut input = term::poll(0)?;
+    let started = Instant::now();
+    let mut poll_error = None;
+    let active =
+        services.fipe.tick(&host.calls(services.fipe_module), || {
+            if input.is_some()
+                || poll_error.is_some()
+                || started.elapsed() >= Duration::from_millis(2)
+            {
+                return false;
+            }
+            match term::poll(0) {
+                Ok(event) => input = event,
+                Err(error) => poll_error = Some(error),
+            }
+            input.is_none() && poll_error.is_none()
+        })?;
+    if let Some(error) = poll_error {
+        return Err(error.into());
+    }
+    if input.is_none() {
+        services.notebook.tick(&host.calls(services.notebook_module));
+        editor.notebook_completed(&host.own());
+    }
+    let wait = tui.wait_ms(if active { 1 } else { 20 })?;
+    if input.is_some() {
+        Ok(input)
+    } else {
+        match waiting {
+            Some(wake) => Ok(term::poll_woken(wait, wake)?),
+            None => Ok(term::poll(wait)?),
+        }
     }
 }
 

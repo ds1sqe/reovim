@@ -14,6 +14,7 @@ reovim-kernel-interface = { path = "../../kernel/interface" }
 reovim-sdk = { path = "../../sdk/rust" }
 
 [dev-dependencies]
+reovim-plugin-fipe = { path = "../fipe" }
 reovim-client = { path = "../../clients/core" }
 reovim-rig = { path = "../../clients/rig" }
 reovim-text-api = { path = "../../modules/text/api" }

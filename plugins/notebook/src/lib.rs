@@ -8,12 +8,12 @@
 extern crate alloc;
 
 mod output;
+mod running;
 mod runtime;
 mod source;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -35,8 +35,7 @@ use source::Source;
 /// ```
 #[must_use]
 pub fn boot() -> Booted {
-    let service = Rc::new(Loaded::default());
-    Booted { module: service.clone(), drivers: alloc::vec![service] }
+    Notebook::new().booted()
 }
 
 struct Served {
@@ -58,18 +57,25 @@ struct Stored {
 }
 
 #[derive(Default)]
-struct Loaded {
+/// Cell execution service retained by its Client composition.
+pub struct Notebook {
     served: RefCell<Vec<Served>>,
     replies: cell::Cells,
+    running: RefCell<BTreeMap<Rd, running::Run>>,
 }
 
-impl Module for Loaded {
+impl Module for Notebook {
+    fn stop(&self) {
+        self.running.borrow_mut().clear();
+        self.served.borrow_mut().clear();
+    }
+
     fn start(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
         Ok(())
     }
 }
 
-impl Driver for Loaded {
+impl Driver for Notebook {
     fn lookup(&self, ctx: &dyn Calls, home: Rd, name: &str) -> Reply<Rd> {
         self.reap(ctx);
         self.came(ctx, home, name).into()
@@ -88,6 +94,16 @@ impl Driver for Loaded {
         input: &[u8],
     ) -> Reply<Vec<u8>> {
         self.reap(ctx);
+        if api == reovim_client_api::execution::hash() {
+            return reovim_client_api::execution::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                method,
+                input,
+            )
+            .into();
+        }
         if api == looks::hash() {
             return looks::dispatch(self, ctx, Rd(h), method, input).into();
         }
@@ -114,6 +130,9 @@ impl Driver for Loaded {
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        if self.running.borrow().contains_key(&Rd(h)) {
+            return Reply::ok(());
+        }
         for served in self.served.borrow_mut().iter_mut() {
             served.replies.retain(|(rd, _)| *rd != Rd(h));
         }
@@ -121,7 +140,28 @@ impl Driver for Loaded {
     }
 }
 
-impl notebook::Api for Loaded {
+impl notebook::Api for Notebook {
+    fn start(&self, ctx: &dyn Calls, rd: Rd, cell: u64) -> Result<Rd, Error> {
+        running::start(self, ctx, rd, running::Mode::One(cell))
+    }
+
+    fn start_at(&self, ctx: &dyn Calls, rd: Rd, at: u64) -> Result<Rd, Error> {
+        running::start(self, ctx, rd, running::Mode::At(at))
+    }
+
+    fn start_next(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        at: u64,
+    ) -> Result<Rd, Error> {
+        running::start(self, ctx, rd, running::Mode::Next(at))
+    }
+
+    fn start_all(&self, ctx: &dyn Calls, rd: Rd) -> Result<Rd, Error> {
+        running::start(self, ctx, rd, running::Mode::All)
+    }
+
     fn run(&self, ctx: &dyn Calls, rd: Rd, cell: u64) -> Result<Rd, Error> {
         let draft = self.draft(rd)?;
         let source = Source::read(ctx, draft)?;
@@ -206,7 +246,7 @@ impl notebook::Api for Loaded {
     }
 }
 
-impl Loaded {
+impl Notebook {
     fn came(&self, ctx: &dyn Calls, home: Rd, name: &str) -> Result<Rd, Error> {
         let drafts = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
         let draft = ops::lookup(ctx, drafts, name)?;
@@ -288,6 +328,7 @@ impl Loaded {
         source: &Source,
         cell: u64,
     ) -> Result<notebook::Run, Error> {
+        running::idle(self, rd)?;
         let epoch = self.epoch(rd)?;
         let index = usize::try_from(cell).map_err(|_| Error::Invalid)?;
         let range = source.cells.get(index).ok_or(Error::Invalid)?;
@@ -396,6 +437,7 @@ impl Loaded {
         };
         let held = served.remove(index);
         drop(served);
+        running::retire(self, ctx, node);
         for (reply, _) in held.replies {
             let _ = self.replies.close(ctx, reply);
         }
@@ -414,7 +456,7 @@ const fn summary(run: &notebook::Run) -> notebook::Ran {
 }
 
 fn execute_all(
-    loaded: &Loaded,
+    loaded: &Notebook,
     ctx: &dyn Calls,
     rd: Rd,
 ) -> Result<notebook::Cells, Error> {

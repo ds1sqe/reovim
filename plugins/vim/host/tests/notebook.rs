@@ -5,11 +5,15 @@ use std::rc::Rc;
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table};
 use reovim_client_api::{looks, notebook};
-use reovim_client_tui::{Step, Tui};
+use reovim_client_tui::Step;
 use reovim_kernel_interface::{Calls, Rights};
 use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, frame, opened, typed};
+use reovim_rig::{Rig, frame, opened};
+
+#[path = "common/stepped.rs"]
+mod stepped;
 use reovim_sdk::{cell, ops, sgr, walk::ROOT};
+use stepped::{Owner, Stepped, typed};
 
 const SOURCE: &str = concat!(
     "1 + 1\n# %%\n",
@@ -17,19 +21,18 @@ const SOURCE: &str = concat!(
     "# %%\nmissing\n",
 );
 
-fn editor(rig: &Rig) -> (Rc<Host>, Tui) {
+fn editor(rig: &Rig) -> (Rc<Host>, Stepped) {
     let host = rig.utilities();
-    let booted = reovim_plugin_notebook::boot();
-    host.load("notebook", booted.module, booted.drivers).unwrap();
     let vim = Editor::new();
+    let owner = Owner::new(host.clone(), vim.clone());
     let table: Table =
         Box::new(move |_| Some((String::from("vim"), vim.booted())));
     let tui = opened(&host, table, Clip::none(), "", Some("note.fipe"), None)
         .unwrap();
-    (host, tui)
+    (host, owner.with(tui))
 }
 
-fn run(tui: &mut Tui, cell: u64) {
+fn run(tui: &mut Stepped, cell: u64) {
     typed(tui, ":use client.notebook<CR>");
     typed(
         tui,
@@ -246,7 +249,7 @@ fn user_init_can_override_the_default_modified_enter_binding() {
     let mut tui =
         opened(&host, table, Clip::none(), "", Some("note.fipe"), None)
             .unwrap();
-    typed(&mut tui, "<C-CR>");
+    reovim_rig::typed(&mut tui, "<C-CR>");
     let ctx = host.own();
     let option =
         cell::resolve(&ctx, ROOT, "/self/vim/options/ignorecase").unwrap();
@@ -269,4 +272,34 @@ fn a_nested_runtime_fault_does_not_retire_the_buffer_session() {
     typed(&mut tui, ":5<CR>:FipeRun<CR>");
     let kept = frame(&mut tui);
     assert!(kept.lines.iter().any(|line| line == "42"), "{kept:?}");
+}
+
+#[test]
+fn typed_interrupt_keeps_the_session_and_a_moved_cursor() {
+    let rig = Rig::new("notebook-interrupt-key");
+    rig.file(
+        "note.fipe",
+        concat!(
+            "loop: I64 -> I64 = n => loop (n + 1)\nloop 0\n",
+            "# %%\n6 * 7\n",
+        )
+        .as_bytes(),
+    );
+    let (host, mut tui) = editor(&rig);
+    typed(&mut tui, ":FipeRunNext<CR>");
+    assert!(frame(&mut tui).lines.iter().any(|line| line == "[running]"));
+    typed(&mut tui, "j<C-c>");
+    let shown = frame(&mut tui);
+    assert!(shown.lines.iter().any(|line| line == "interrupted"));
+    assert_eq!(shown.cursor.0, 1);
+    typed(&mut tui, ":4<CR>:FipeRun<CR>");
+    assert!(frame(&mut tui).lines.iter().any(|line| line == "42"));
+    assert_eq!(
+        ops::bytes(
+            &host.own(),
+            cell::resolve(&host.own(), ROOT, "/self/dev/buffers/0",).unwrap()
+        )
+        .unwrap(),
+        rig.disk("note.fipe")
+    );
 }

@@ -328,6 +328,7 @@ pub struct Editor {
     init: RefCell<Option<String>>,
     initialized: Cell<bool>,
     repl: RefCell<Option<repl::Repl>>,
+    notebooks: RefCell<Vec<notebook::Continuation>>,
     returning: Cell<Option<Rd>>,
     mounted: RefCell<Option<mount::Mounted>>,
     mount_retaining: Cell<Option<Rd>>,
@@ -949,13 +950,8 @@ impl Editor {
         self.ensure_prompt(ctx)?;
         if !self.stay()?.asked.get() {
             let keys = self.stay()?.surface.region()?.keys(ctx)?;
-            self.queue.borrow_mut().extend(
-                keys.into_iter().map(|press| Input {
-                    press,
-                    origin: TYPED,
-                    released: false,
-                }),
-            );
+            keys.into_iter()
+                .try_for_each(|press| self.notebook_input(ctx, press))?;
         }
         while self.step(ctx)? {}
         self.fill_picker(ctx);
@@ -1111,6 +1107,9 @@ impl Editor {
         if self.stay()?.asked.get() || self.writing.borrow().is_some() {
             return Ok(false);
         }
+        if self.notebook_cut(ctx, 0)? {
+            return Ok(true);
+        }
         // While a search waits the queue stands: the frame cranks the
         // fill instead, and the keys behind it run in the frame the
         // landing happens in.
@@ -1155,14 +1154,7 @@ impl Editor {
     /// next one.
     fn waited(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         if let Some(cut) = self.interrupting() {
-            // Drained through the key: the typed keys that stood
-            // behind the search go with it, and what was typed after
-            // it runs.
-            self.interrupted_inputs(cut);
-            self.vim.borrow_mut().interrupted();
-            self.stay()?.searching.set(NONE);
-            self.tail();
-            return Ok(true);
+            return self.cut_wait(ctx, cut);
         }
         let row = self.vim.borrow().row_wants();
         if let Some(want) = row {
@@ -1184,6 +1176,18 @@ impl Editor {
         let Some(want) = wanted else { return Ok(false) };
         let effect = self.sought(ctx, &want)?;
         self.performed(ctx, effect)?;
+        self.tail();
+        Ok(true)
+    }
+
+    fn cut_wait(&self, ctx: &dyn Calls, cut: usize) -> Result<bool, Error> {
+        if self.notebook_cut(ctx, cut)? {
+            return Ok(true);
+        }
+        // Search cancellation drains through its key, preserving later input.
+        self.interrupted_inputs(cut);
+        self.vim.borrow_mut().interrupted();
+        self.stay()?.searching.set(NONE);
         self.tail();
         Ok(true)
     }
@@ -3062,6 +3066,49 @@ mod macro_queue_tests {
         assert_eq!(editor.interrupting(), None);
         editor.queue.borrow_mut().push_back(tapped(Key::Ctrl('c'), TYPED));
         assert_eq!(editor.interrupting(), Some(1));
+    }
+
+    #[test]
+    fn a_typed_interrupt_reaches_the_run_ahead_of_queued_macro_keys() {
+        queued_interrupt(true);
+        queued_interrupt(false);
+    }
+
+    fn queued_interrupt(admission: bool) {
+        use reovim_client_api::{execution, notebook as api};
+        let (_rig, editor, host, _tui) = scene("run-queued-interrupt");
+        let service = reovim_plugin_notebook::Notebook::new();
+        let booted = service.booted();
+        let module =
+            host.load("notebook", booted.module, booted.drivers).unwrap();
+        let own = host.own();
+        let mut ctx: &dyn Calls = &own;
+        let node = cell::resolve(ctx, ROOT, "/self/notebook/0").unwrap();
+        let handle = ctx.open(node, Rights::WRITE).unwrap();
+        let run = api::Call(&mut ctx, handle).start(0).unwrap();
+        ops::close(ctx, handle).unwrap();
+        let fed = alloc::vec![
+            tapped(Key::Char('x'), origin::FED),
+            tapped(Key::Ctrl('c'), origin::FED),
+        ];
+        editor.queue.borrow_mut().extend(fed.clone());
+        if admission {
+            editor
+                .notebook_input(ctx, tapped(Key::Ctrl('c'), TYPED).press)
+                .unwrap();
+        } else {
+            editor.queue.borrow_mut().push_back(tapped(Key::Ctrl('c'), TYPED));
+            assert!(editor.waited(ctx).unwrap());
+        }
+        assert_eq!(*editor.queue.borrow(), VecDeque::from(fed));
+        service.tick(&host.calls(module));
+        let handle = ctx.open(run, Rights::READ).unwrap();
+        assert_eq!(
+            execution::Call(&mut ctx, handle).state().unwrap().phase,
+            "interrupted"
+        );
+        ops::close(ctx, handle).unwrap();
+        editor.queue.borrow_mut().clear();
     }
 
     /// The hand-off is the whole batch at once, in the order the keys

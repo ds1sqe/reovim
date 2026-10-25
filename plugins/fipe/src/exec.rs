@@ -11,14 +11,14 @@ use fipe::ir::Tables;
 use fipe::session::{Diagnostic, Report, Session};
 use fipe::token::Source;
 use fipe::value::{Prelude, Value};
-use fipe::vm::Machine;
+use fipe::vm::{Machine, Stop};
 use reovim_client_api::exec::LineResult;
 use reovim_kernel_interface::{Calls, Decl, Error, Op, Out, Ty};
 use reovim_sdk::dynamic::{self, Value as Wire};
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, ops};
 
-use crate::value::{CallError, Mapping, Resources};
+use crate::value::{CallError, Mapping, OwnedResources, Resources};
 
 mod fault;
 
@@ -26,6 +26,20 @@ struct Api {
     pub home: &'static str,
     pub decl: Decl,
     text: String,
+}
+
+pub struct Stepped {
+    report: Report,
+    path: String,
+    text: String,
+    located: bool,
+    line: LineResult,
+    program: Option<fipe::mir::Program>,
+    machine: Machine,
+    resources: Option<OwnedResources>,
+    request: Option<Request>,
+    result: Option<Result<Value, fipe::vm::Fault>>,
+    pub steps: u64,
 }
 
 pub struct Executor {
@@ -136,7 +150,22 @@ impl Executor {
         budget: u64,
         located: bool,
     ) -> Result<(Report, LineResult), Error> {
-        let mut report = self.check(ctx, path, text, provided);
+        let mut run =
+            self.prepare(ctx, path, text, provided, budget, located)?;
+        while !self.advance(ctx, &mut run)? {}
+        self.finish(ctx, run)
+    }
+
+    pub fn prepare(
+        &mut self,
+        ctx: &dyn Calls,
+        path: &str,
+        text: &str,
+        provided: Option<(&str, &str)>,
+        budget: u64,
+        located: bool,
+    ) -> Result<Stepped, Error> {
+        let report = self.check(ctx, path, text, provided);
         let mut output = String::new();
         let mut spans = Vec::new();
         for diagnostic in &report.diagnostics {
@@ -154,17 +183,82 @@ impl Executor {
             tier: 2,
             stream: ROOT,
         };
-        let Some(unit) = &report.unit else { return Ok((report, line)) };
-        line.tier = 0;
-        let program = fipe::compile::compile(unit);
-        let run = self.next_run()?;
+        let program = report.unit.as_ref().map(fipe::compile::compile);
+        let resources = Resources::new(ctx, self.next_run()?).suspend();
         let mut machine =
             core::mem::replace(&mut self.machine, Machine::new(None));
         machine.set_budget(Some(budget));
-        let mut resources = Resources::new(ctx, run);
-        let outcome = machine.run(&program);
-        let mut result =
-            self.drive(&program, &mut machine, &mut resources, outcome);
+        if let Some(program) = &program {
+            line.tier = 0;
+            machine.begin(program);
+        }
+        Ok(Stepped {
+            report,
+            path: path.into(),
+            text: text.into(),
+            located,
+            line,
+            program,
+            machine,
+            resources: Some(resources),
+            request: None,
+            result: None,
+            steps: 0,
+        })
+    }
+
+    pub fn advance(
+        &self,
+        ctx: &dyn Calls,
+        run: &mut Stepped,
+    ) -> Result<bool, Error> {
+        if run.program.is_none() || run.result.is_some() {
+            return Ok(true);
+        }
+        let owned = run.resources.take().ok_or(Error::Invalid)?;
+        let mut resources = Resources::restore(ctx, owned);
+        let done = advance_one(self, run, &mut resources);
+        run.resources = Some(resources.suspend());
+        Ok(done)
+    }
+
+    pub fn interrupt(&mut self, ctx: &dyn Calls, mut run: Stepped) {
+        if let Some(withdrawn) =
+            run.report.accepted.and_then(|line| self.session.withdraw(line))
+        {
+            run.machine.withdraw(&withdrawn);
+        }
+        if let Some(resources) = run.resources.take() {
+            drop(Resources::restore(ctx, resources));
+        }
+        self.machine = run.machine;
+    }
+
+    pub fn finish(
+        &mut self,
+        ctx: &dyn Calls,
+        run: Stepped,
+    ) -> Result<(Report, LineResult), Error> {
+        let Stepped {
+            mut report,
+            path,
+            text,
+            located,
+            mut line,
+            program,
+            mut machine,
+            resources,
+            result,
+            ..
+        } = run;
+        let mut resources =
+            Resources::restore(ctx, resources.ok_or(Error::Invalid)?);
+        let Some(program) = program else {
+            self.machine = machine;
+            return Ok((report, line));
+        };
+        let mut result = result.ok_or(Error::Invalid)?;
+        let unit = report.unit.as_ref().ok_or(Error::Invalid)?;
         let tables = program.tables.borrow();
         let result_type = Prelude::new(&tables).result;
         line.tier = u8::from(machine.lines().iter().any(|(_, value)| {
@@ -174,7 +268,7 @@ impl Executor {
         }));
         let follow = result.is_ok() && line.tier == 0;
         match output_lines(
-            (&report, text),
+            (&report, &text),
             &tables,
             self,
             machine.lines(),
@@ -186,13 +280,13 @@ impl Executor {
             Err(fault) => result = Err(fault),
         }
         let runtime = result.as_ref().err().map_or(Ok(None), |fault| {
-            fault::diagnostic(unit, report.offset, text, fault)
+            fault::diagnostic(unit, report.offset, &text, fault)
         });
         let local = runtime.as_ref().is_ok_and(Option::is_some);
         let fault_message = result.as_ref().err().map(|fault| {
             reported_fault(
-                path,
-                text,
+                &path,
+                &text,
                 report.offset,
                 fault,
                 &tables,
@@ -454,6 +548,32 @@ impl Executor {
 
 pub const MAX_LOCATED_VALUES: usize = 4096;
 pub const MAX_OUTPUT_BYTES: usize = 1_048_576;
+
+fn advance_one(
+    executor: &Executor,
+    run: &mut Stepped,
+    resources: &mut Resources<'_>,
+) -> bool {
+    if let Some(request) = run.request.take() {
+        let program = run.program.as_ref().expect("prepared program");
+        let reply =
+            executor.answer(&program.tables.borrow(), request, resources);
+        run.machine.answer(reply);
+        return false;
+    }
+    run.steps = run.steps.saturating_add(1);
+    match run.machine.next_stop() {
+        Stop::Before(_) | Stop::After(_, _) => false,
+        Stop::Request(request) => {
+            run.request = Some(request);
+            false
+        }
+        Stop::Done(result) => {
+            run.result = Some(result);
+            true
+        }
+    }
+}
 
 fn output_lines(
     (report, text): (&Report, &str),
@@ -796,6 +916,7 @@ fn apis() -> Vec<Api> {
         client::diagnostics::text("client"),
     );
     add("client", client::exec::decl(), client::exec::text("client"));
+    add("client", client::execution::decl(), client::execution::text("client"));
     add("client", client::notebook::decl(), client::notebook::text("client"));
     add("client", client::jobs::decl(), client::jobs::text("client"));
     add("client", client::job::decl(), client::job::text("client"));

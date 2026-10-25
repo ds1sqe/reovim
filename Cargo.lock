@@ -480,6 +480,7 @@ dependencies = [
  "reovim-client",
  "reovim-client-api",
  "reovim-kernel-interface",
+ "reovim-plugin-fipe",
  "reovim-rig",
  "reovim-sdk",
  "reovim-text-api",

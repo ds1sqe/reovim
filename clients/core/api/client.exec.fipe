@@ -32,7 +32,8 @@
 ##! Closing the draft invalidates the surface. Session state is reaped
 ##! by resolved rd identity on the next service call.
 ##! `restart` drops session names, exports and queued work, preserving
-##! environment and Buffer bytes; a running surface returns `Busy`.
+##! environment and Buffer bytes; synchronous calls return `Busy`,
+##! cooperative work is interrupted.
 ##! Replies from the previous Session return `Stale`, including reads
 ##! through a handle opened before restart. Close retires the reply.
 ##! `spans` carries submitted-text diagnostic byte ranges, half-open,
@@ -43,8 +44,9 @@
 ##! source coordinates. `runtime` carries at most one Error diagnostic
 ##! from the submitted namespace, with submission-local UTF-8 byte spans
 ##! and producer `fipe.run`. Foreign Faults remain in `fault` only.
-##! Version 4 replaces Experimental version 3; callers rebuild.
-##! exec api, version 4.
+##! `start` returns a retained client.execution with LineResult payload.
+##! Version 5 replaces Experimental version 4; callers rebuild.
+##! exec api, version 5.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.exec>
 use client.diagnostics
@@ -129,3 +131,5 @@ pub line: (h: Rd<client.exec>) -> (surface: String) -> (label: String) -> (text:
 pub metadata: (h: Rd<client.exec>) -> (surface: String) -> Rd<()>
 ## Needs WRITE.
 pub restart: (h: Rd<client.exec>) -> (surface: String) -> ()
+## Needs WRITE.
+pub start: (h: Rd<client.exec>) -> (surface: String) -> (label: String) -> (text: String) -> Rd<()>

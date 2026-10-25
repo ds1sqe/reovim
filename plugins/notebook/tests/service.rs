@@ -157,7 +157,7 @@ fn cells_share_a_real_draft_session_and_keep_latest_located_results() {
 }
 
 #[test]
-fn exec_version_four_resolves_and_runs_restart() {
+fn exec_version_five_resolves_and_runs_restart() {
     let rig = Rig::new("notebook-restart-contract");
     let host = rig.scripted();
     let own = host.own();
@@ -167,7 +167,7 @@ fn exec_version_four_resolves_and_runs_restart() {
     assert_eq!(hash, exec::hash());
     assert_eq!(method.name, "restart");
     let declaration = ops::decl(ctx, hash).unwrap();
-    assert_eq!(declaration.ver, 4);
+    assert_eq!(declaration.ver, 5);
     let h = ctx.open(rd, Rights::WRITE).unwrap();
     assert_eq!(exec::Call(&mut ctx, h).restart("/self/term".into()), Ok(()));
     ops::close(ctx, h).unwrap();

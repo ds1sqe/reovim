@@ -5,9 +5,9 @@ use alloc::vec::Vec;
 use reovim_client_api::diagnostics::{self, Diagnostic, Snapshot};
 use reovim_kernel_interface::{Calls, Error, Rd};
 
-use crate::{Loaded, Served, Stored, source};
+use crate::{Notebook, Served, Stored, source};
 
-impl diagnostics::Api for Loaded {
+impl diagnostics::Api for Notebook {
     fn snapshot(&self, ctx: &dyn Calls, rd: Rd) -> Result<Snapshot, Error> {
         self.refresh_output(ctx, rd)?;
         let (draft, version, records) = {

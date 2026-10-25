@@ -25,6 +25,16 @@ const MINE: [&str; 3] = ["coreutils", "search", "sysutils"];
 /// Plugins that serve no region of their own, and `/self/bin`'s `load`
 /// and `unload` over the `.rvm` files of this machine.
 pub fn over(client: Client) -> Result<Rc<Host>, Fail> {
+    loaded(client).map(|loaded| loaded.host)
+}
+
+pub struct Loaded {
+    pub host: Rc<Host>,
+    pub notebook: Rc<reovim_plugin_notebook::Notebook>,
+    pub notebook_module: reovim_kernel_interface::ModuleId,
+}
+
+pub fn loaded(client: Client) -> Result<Loaded, Fail> {
     let host = Rc::new(Host::over(client, clock::monotonic));
     bin::boot(&host, Rvm::new(Box::new(reovim_kernel_abi::load)))?;
     for (name, boot) in MODULES.iter().filter(|(name, _)| MINE.contains(name)) {
@@ -38,9 +48,11 @@ pub fn over(client: Client) -> Result<Rc<Host>, Fail> {
     // markdown` takes it away.
     let markdown = reovim_plugin_markdown::boot();
     host.load("markdown", markdown.module, markdown.drivers)?;
-    let notebook = reovim_plugin_notebook::boot();
-    host.load("notebook", notebook.module, notebook.drivers)?;
+    let notebook = reovim_plugin_notebook::Notebook::new();
+    let booted = notebook.booted();
+    let notebook_module =
+        host.load("notebook", booted.module, booted.drivers)?;
     let pairs = reovim_plugin_pairs::boot();
     host.load("pairs", pairs.module, pairs.drivers)?;
-    Ok(host)
+    Ok(Loaded { host, notebook, notebook_module })
 }
