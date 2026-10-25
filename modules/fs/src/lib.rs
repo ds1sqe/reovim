@@ -32,6 +32,7 @@ use reovim_kernel_interface::{
 use reovim_sdk::store;
 
 mod saves;
+mod sources;
 
 /// A directory: Container, WRITE for `create` and `mkdir`.
 const DIR: Flags = Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER);
@@ -54,6 +55,7 @@ pub struct Fs {
     by_path: RefCell<BTreeMap<String, Rd>>,
     listings: RefCell<scanning::Cache>,
     ignores: RefCell<ignoring::Cache>,
+    sources: RefCell<sources::Sources>,
 }
 
 /// `name` below `dir`, with one slash between even for a root of `/`.
@@ -100,6 +102,7 @@ impl Fs {
             by_path: RefCell::new(BTreeMap::new()),
             listings: RefCell::new(scanning::Cache::default()),
             ignores: RefCell::new(ignoring::Cache::default()),
+            sources: RefCell::default(),
         }
     }
 
@@ -126,12 +129,9 @@ impl Fs {
             return Ok(rd);
         }
         let rd = ctx.register(DriverId(0), parent, Some(name))?;
-        let store = store::decl();
-        let (flags, apis): (Flags, &[Decl]) = if dir {
-            (DIR, &self.decls)
-        } else {
-            (FILE, core::slice::from_ref(&store))
-        };
+        let file_apis = [store::decl(), reovim_sdk::source::decl()];
+        let (flags, apis): (Flags, &[Decl]) =
+            if dir { (DIR, &self.decls) } else { (FILE, &file_apis) };
         ctx.report(rd, flags, apis)?;
         self.by_path.borrow_mut().insert(path.clone(), rd);
         self.nodes.borrow_mut().insert(rd, Node { path, dir, seen: None });
@@ -251,6 +251,7 @@ impl Fs {
 
 impl Module for Fs {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.sources.borrow_mut().home = Some(home);
         self.add(ctx, home, "root", self.root.clone(), true).map(|_| ())
     }
 }
@@ -260,8 +261,8 @@ impl Driver for Fs {
         self.child(ctx, rd, name).into()
     }
 
-    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
-        Reply::ok(rd.0)
+    fn open(&self, _: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
+        self.sources.borrow_mut().open(rd, rights).into()
     }
 
     fn read(
@@ -271,11 +272,18 @@ impl Driver for Fs {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
-        if self.saves.borrow().contains_key(&Rd(h)) {
-            return self.saved(ctx, Rd(h), at, len).into();
+        let rd = match self.sources.borrow().rd(h) {
+            Ok(rd) => rd,
+            Err(error) => return Reply::err(error),
+        };
+        if let Some(result) = self.sources.borrow_mut().read(rd, at, len) {
+            return result.into();
+        }
+        if self.saves.borrow().contains_key(&rd) {
+            return self.saved(ctx, rd, at, len).into();
         }
         let bytes = self
-            .check(ctx, Rd(h))
+            .check(ctx, rd)
             .and_then(|path| host::read(&path, at, len).map_err(map));
         bytes.into()
     }
@@ -287,12 +295,20 @@ impl Driver for Fs {
         at: u64,
         buf: &[u8],
     ) -> Reply<usize> {
-        self.write(ctx, Rd(h), at, buf).into()
+        self.sources
+            .borrow()
+            .rd(h)
+            .and_then(|rd| self.write(ctx, rd, at, buf))
+            .into()
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
-        if self.saves.borrow_mut().remove(&Rd(h)).is_some() {
-            return ctx.unregister(Rd(h)).into();
+        let (rd, retire) = match self.sources.borrow_mut().close(h) {
+            Ok(closed) => closed,
+            Err(error) => return Reply::err(error),
+        };
+        if retire || self.saves.borrow_mut().remove(&rd).is_some() {
+            return ctx.unregister(rd).into();
         }
         Reply::ok(())
     }
@@ -305,13 +321,21 @@ impl Driver for Fs {
         number: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        let rd = match self.sources.borrow().rd(h) {
+            Ok(rd) => rd,
+            Err(error) => return Reply::err(error),
+        };
+        if api == reovim_sdk::source::hash() {
+            return reovim_sdk::source::dispatch(self, ctx, rd, number, input)
+                .into();
+        }
         if api == store::hash() {
-            return store::dispatch(self, ctx, Rd(h), number, input).into();
+            return store::dispatch(self, ctx, rd, number, input).into();
         }
         if api == scan::hash() {
-            return scan::dispatch(self, ctx, Rd(h), number, input).into();
+            return scan::dispatch(self, ctx, rd, number, input).into();
         }
-        fs::dispatch(self, ctx, Rd(h), number, input).into()
+        fs::dispatch(self, ctx, rd, number, input).into()
     }
 }
 

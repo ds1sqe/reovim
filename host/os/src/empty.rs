@@ -193,3 +193,23 @@ pub fn metadata(_: &str) -> Result<Option<Stat>, Error> {
 pub fn regular(_: &str) -> Result<Option<Stat>, Error> {
     Err(Error::Unsupported)
 }
+
+pub struct Source;
+
+impl Source {
+    pub fn open(_: &str) -> Result<Self, crate::fs::SourceError> {
+        Err(crate::fs::SourceError::Host(Error::Unsupported))
+    }
+
+    pub const fn len(&self) -> u64 {
+        0
+    }
+
+    pub fn read(
+        &mut self,
+        _: u64,
+        _: usize,
+    ) -> Result<Vec<u8>, crate::fs::SourceError> {
+        Err(crate::fs::SourceError::Host(Error::Unsupported))
+    }
+}

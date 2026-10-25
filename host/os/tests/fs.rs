@@ -186,3 +186,17 @@ fn regular_metadata_omits_missing_paths_directories_and_symlinks() {
     assert_eq!(fs::regular(&dir.path("link")), Ok(None));
     assert_eq!(fs::metadata(&dir.path("link")), Ok(Some(stat)));
 }
+
+#[test]
+fn a_renamed_source_keeps_its_bytes_and_detects_later_mutation() {
+    let dir = Dir::new("source-rename");
+    let path = dir.path("original");
+    let moved = dir.path("moved");
+    std::fs::write(&path, b"before").unwrap();
+    let mut source = fs::Source::open(&path).unwrap();
+    std::fs::rename(&path, &moved).unwrap();
+    assert_eq!(source.read(0, 6).unwrap(), b"before");
+    std::fs::write(&moved, b"changed").unwrap();
+    assert_eq!(source.read(0, 6), Err(fs::SourceError::Stale));
+    assert_eq!(source.read(0, 0), Err(fs::SourceError::Stale));
+}

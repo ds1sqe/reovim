@@ -106,6 +106,66 @@ pub struct Entry {
 pub mod fs {
     use super::{Entry, Error, Stat, Vec, backend};
 
+    /// A failed guarded source read.
+    ///
+    /// ```
+    /// use reovim_host::fs::SourceError;
+    /// assert!(matches!(SourceError::Stale, SourceError::Stale));
+    /// ```
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum SourceError {
+        /// The opened source changed in place.
+        Stale,
+        /// A native operation failed.
+        Host(Error),
+    }
+
+    /// An opened source identity, independent of later path replacement.
+    ///
+    /// ```no_run
+    /// let mut source = reovim_host::fs::Source::open("file")?;
+    /// let bytes = source.read(0, 16)?;
+    /// # Ok::<(), reovim_host::fs::SourceError>(())
+    /// ```
+    pub struct Source(backend::Source);
+
+    impl Source {
+        /// Open one regular file and capture its length without reading it.
+        ///
+        /// # Errors
+        /// Host errors, or Unsupported without a hosted backend.
+        /// See [`Source`] for an example.
+        pub fn open(path: &str) -> Result<Self, SourceError> {
+            backend::Source::open(path).map(Self)
+        }
+
+        /// The captured length; see [`Source`] for an example.
+        #[must_use]
+        pub fn len(&self) -> u64 {
+            self.0.len()
+        }
+
+        /// Whether the captured source is empty; see [`Source`].
+        #[must_use]
+        pub fn is_empty(&self) -> bool {
+            self.len() == 0
+        }
+
+        /// Read at most 65,536 bytes, fenced by descriptor metadata.
+        /// A changed source remains Stale on subsequent reads.
+        ///
+        /// # Errors
+        /// Stale on detected mutation, Host for native failures or an
+        /// oversized read. See [`Source`] for an example.
+        pub fn read(
+            &mut self,
+            at: u64,
+            len: usize,
+        ) -> Result<Vec<u8>, SourceError> {
+            self.0.read(at, len)
+        }
+    }
+
     /// An owned background replacement; dropping it never waits.
     ///
     /// ```no_run

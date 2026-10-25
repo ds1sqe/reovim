@@ -1011,3 +1011,7 @@ mod tests {
         );
     }
 }
+
+#[path = "source.rs"]
+mod source;
+pub use source::Source;

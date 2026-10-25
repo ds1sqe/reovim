@@ -340,3 +340,113 @@ fn a_background_replacement_reports_bytes_and_completion_then_releases() {
     rig.ok(Op::Close { h: held });
     assert_eq!(rig.err(Op::Info { rd: job }), Error::Invalid);
 }
+
+#[test]
+fn leased_source_pins_identity_bounds_reads_and_retires_last_reader() {
+    use reovim_sdk::source;
+
+    let rig = Rig::new("source-lease");
+    let path = rig.dir.path("source");
+    std::fs::write(&path, b"original bytes").unwrap();
+    let file = rig.lookup(rig.root, "source");
+    let h = rig.open(file, Rights::READ);
+    let Out::Bytes(wire) =
+        rig.ok(Op::Call { h, api: source::hash(), method: 0, input: vec![] })
+    else {
+        panic!("lease reply")
+    };
+    let lease: source::Lease = decode(&wire).unwrap();
+    assert_eq!(lease.length, b"original bytes".len() as u64);
+    let first = rig.open(lease.over, Rights::READ);
+    let second = rig.open(lease.over, Rights::READ);
+    assert_eq!(
+        rig.err(Op::Open { rd: lease.over, rights: Rights::empty() }),
+        Error::Denied
+    );
+    assert_eq!(rig.read(first), b"original bytes");
+    assert_eq!(
+        rig.err(Op::Read { h: first, at: 0, len: 65_537 }),
+        Error::NoSpace
+    );
+    assert_eq!(
+        rig.ok(Op::Read { h: first, at: u64::MAX, len: 1 }),
+        Out::Bytes(vec![])
+    );
+    let replacement = rig.dir.path("new");
+    std::fs::write(&replacement, b"replacement").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    assert_eq!(rig.read(first), b"original bytes");
+    rig.ok(Op::Close { h: first });
+    assert_eq!(rig.read(second), b"original bytes");
+    assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(rig.err(Op::Read { h, at: 0, len: 1 }), Error::Gone);
+    assert_eq!(rig.read(second), b"original bytes");
+    rig.ok(Op::Close { h: second });
+    assert_eq!(
+        rig.err(Op::Open { rd: lease.over, rights: Rights::READ }),
+        Error::Invalid
+    );
+}
+
+#[test]
+fn leased_source_detects_in_place_change_even_with_restored_mtime() {
+    use reovim_sdk::source;
+
+    let rig = Rig::new("source-stale");
+    let path = rig.dir.path("source");
+    std::fs::write(&path, b"before").unwrap();
+    let file = rig.lookup(rig.root, "source");
+    let h = rig.open(file, Rights::READ);
+    let Out::Bytes(wire) =
+        rig.ok(Op::Call { h, api: source::hash(), method: 0, input: vec![] })
+    else {
+        panic!("lease reply")
+    };
+    let lease: source::Lease = decode(&wire).unwrap();
+    let held = rig.open(lease.over, Rights::READ);
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::write(&path, b"after!").unwrap();
+    let native = std::fs::File::options().write(true).open(&path).unwrap();
+    native.set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+    assert_eq!(rig.err(Op::Read { h: held, at: 0, len: 6 }), Error::Stale);
+    assert_eq!(rig.err(Op::Read { h: held, at: 0, len: 0 }), Error::Stale);
+    rig.ok(Op::Close { h: held });
+}
+
+#[test]
+fn leased_large_source_reads_only_requested_positions() {
+    use reovim_sdk::source;
+    use std::io::{Seek, SeekFrom, Write};
+
+    let rig = Rig::new("source-large");
+    let path = rig.dir.path("large");
+    let mut native = std::fs::File::create(&path).unwrap();
+    native.set_len(100_000_000).unwrap();
+    native.write_all(b"start").unwrap();
+    native.seek(SeekFrom::Start(99_999_997)).unwrap();
+    native.write_all(b"end").unwrap();
+    let file = rig.lookup(rig.root, "large");
+    let h = rig.open(file, Rights::READ);
+    let Out::Bytes(wire) =
+        rig.ok(Op::Call { h, api: source::hash(), method: 0, input: vec![] })
+    else {
+        panic!("lease reply")
+    };
+    let lease: source::Lease = decode(&wire).unwrap();
+    let held = rig.open(lease.over, Rights::READ);
+    assert_eq!(lease.length, 100_000_000, "fixture extent");
+    assert_eq!(
+        rig.ok(Op::Read { h: held, at: 0, len: 5 }),
+        Out::Bytes(b"start".to_vec())
+    );
+    assert_eq!(
+        rig.ok(Op::Read { h: held, at: 50_000_000, len: 4 }),
+        Out::Bytes(vec![0; 4])
+    );
+    assert_eq!(
+        rig.ok(Op::Read { h: held, at: 99_999_997, len: 10 }),
+        Out::Bytes(b"end".to_vec())
+    );
+    rig.ok(Op::Close { h: held });
+}
