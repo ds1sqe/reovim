@@ -39,8 +39,14 @@ resetting the timer or resending input. Tree counter deltas verify work after
 the endpoint; their reads are outside the timed interval. Queued frames are
 drained before each input clock and retained with their service attribution.
 Source settlement also drains every frame already emitted by the adapter.
-Esc/undo and saved bytes have functional checks. Missing frames/counters or semantic mismatch
-fail the run; successful operations report nearest-rank p50/p95/p99/maximum.
+Saves time the key through the first "writing" frame. The workload then
+waits for the later "written" frame, with the same bounded collector, before
+asserting disk bytes and issuing another save. `save_written_ns` reports
+key-to-written p50/p95/p99/maximum separately, without a durability latency
+gate; each save attempt retains `written_wall_ns`. The invocation is unchanged.
+Esc/undo and saved bytes have functional checks. Missing frames/counters or
+semantic mismatch fail the run; successful operations report nearest-rank
+p50/p95/p99/maximum.
 Every key-to-first-frame wall sample must be at most 16 ms. Each continuation
 frame's service time (present.frame plus handoff) has the same gate. Frame
 sequences select individual observations from the cell's 64-frame history;

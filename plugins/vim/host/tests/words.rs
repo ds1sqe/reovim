@@ -9,13 +9,16 @@
 //! text, the file on disk, the search marks, and what a listing was
 //! started over.
 
+mod common;
+use common::completed as typed;
+
 use std::rc::Rc;
 
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
 use reovim_client_api::{MATCH, window};
 use reovim_client_tui::{Step, Tui};
-use reovim_rig::{Rig, Seen, Stub, listed, opened, typed};
+use reovim_rig::{Rig, Seen, Stub, listed, opened};
 use reovim_sdk::sgr;
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
@@ -126,7 +129,7 @@ fn every_name_runs_by_its_full_spelling_and_by_its_abbreviation() {
         Case {
             full: "ix<Esc>:write<CR>",
             short: "ix<Esc>:w<CR>",
-            done: "Changed [note  1:1  r2   ] [\"xone\", \"two\"] \
+            done: "Changed [note  1:1  r2   written] [\"xone\", \"two\"] \
                    disk=\"xone\\ntwo\\n\" marks=0 listed=0",
         },
         Case {
@@ -384,8 +387,6 @@ fn a_line_that_is_only_a_range_is_that_line() {
     assert_eq!(typed(&mut tui, ":<CR>"), Step::Changed);
     assert_eq!(at(&mut tui), "2:1");
 }
-
-mod common;
 
 #[test]
 fn big_folds_punctuation_into_the_word() {

@@ -180,3 +180,29 @@ pub fn command(
         value => panic!("unexpected command result: {value:?}"),
     }
 }
+
+pub use reovim_rig::finish_write as settled;
+
+/// Finish a key's deferred save without changing an existing quit result.
+pub fn completed_step(
+    tui: &mut reovim_client_tui::Tui,
+    step: reovim_client_tui::Step,
+) -> reovim_client_tui::Step {
+    use reovim_client_tui::Step;
+    if matches!(step, Step::Quit(_)) {
+        return step;
+    }
+    match settled(tui) {
+        Step::Same => step,
+        completed => completed,
+    }
+}
+
+/// Replay a fixture to completion, including a save's later frames.
+pub fn completed(
+    tui: &mut reovim_client_tui::Tui,
+    keys: &str,
+) -> reovim_client_tui::Step {
+    let step = reovim_rig::typed(tui, keys);
+    completed_step(tui, step)
+}

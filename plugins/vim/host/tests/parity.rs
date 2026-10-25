@@ -5,6 +5,8 @@
 //! that holds a `count` asks one thing more: the row's two numbers,
 //! which are nvim's `searchcount()` at exit.
 
+mod common;
+
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -121,7 +123,7 @@ fn replay(case: &Path) -> Result<u64, String> {
     vim.prepare(&host.own());
     let mut quit = None;
     for key in keys {
-        let step =
+        let mut step =
             tui.key(key).map_err(|fault| format!("{name}: {fault:?}"))?;
         if step == Step::Changed {
             tui.frame(80, 24).map_err(|e| format!("{name}: {e:?}"))?;
@@ -134,12 +136,15 @@ fn replay(case: &Path) -> Result<u64, String> {
         if vim.waiting() {
             return Err(format!("{name}: a frame ended waiting"));
         }
+        step = common::completed_step(&mut tui, step);
         if let Step::Quit(code) = step {
             quit = Some(code);
             break;
         }
     }
-    let code = quit.ok_or_else(|| format!("{name}: the keys did not quit"))?;
+    let code = quit.ok_or_else(|| {
+        format!("{name}: keys did not quit: {}", vim.message())
+    })?;
     let file = rig.disk("file");
     let ours = state_of(&vim);
     let ours_count = count.as_ref().map(|_| count_of(&vim));
@@ -211,7 +216,6 @@ fn every_case_ends_as_nvim_ended() {
         covered.len(),
         covered.join("\n")
     );
-    assert!(covered.iter().any(|name| name == "alt-insert"));
     assert!(
         failed.is_empty(),
         "{} of {} cases differ from nvim:\n\n{}",
@@ -219,5 +223,6 @@ fn every_case_ends_as_nvim_ended() {
         cases.len(),
         failed.join("\n")
     );
+    assert!(covered.iter().any(|name| name == "alt-insert"));
     assert!(cases.len() >= 10, "the corpus has {} cases", cases.len());
 }

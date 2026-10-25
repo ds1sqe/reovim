@@ -61,6 +61,46 @@ pub struct Entry {
 pub mod fs {
     use super::{Entry, Error, Stat, Vec, backend};
 
+    /// An owned background replacement; dropping it never waits.
+    ///
+    /// ```no_run
+    /// use reovim_host::fs;
+    /// let mut write = fs::start_replace("file", b"saved".to_vec())?;
+    /// let _completion = write.poll();
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    pub struct Replacement(backend::Replacement);
+
+    impl Replacement {
+        /// Collect completion without waiting; `None` means still running.
+        /// Repeated polls retain the same outcome.
+        ///
+        /// See [`start_replace`] for an example.
+        pub fn poll(&mut self) -> Option<Result<(), Error>> {
+            self.0.poll()
+        }
+    }
+
+    /// Start a durable replacement using owned bytes on a host worker.
+    ///
+    /// One replacement per canonical path may run at once, including
+    /// synchronous replacements. No Kernel or Client context is moved.
+    /// The hosted backend retains at most 64 workers and 64 MiB of write
+    /// payload, including jobs whose observers have closed.
+    ///
+    /// See [`Replacement`] for an example.
+    ///
+    /// # Errors
+    /// `Io` if the path or writer budget is busy, or a worker cannot
+    /// start; otherwise as
+    /// [`replace`]. `Unsupported` without a hosted backend.
+    pub fn start_replace(
+        path: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Replacement, Error> {
+        backend::start_replace(path, bytes).map(Replacement)
+    }
+
     /// The children of `dir`. Names that are not UTF-8 are skipped.
     ///
     /// # Errors
@@ -111,8 +151,17 @@ pub mod fs {
         backend::write(path, at, bytes)
     }
 
-    /// The whole of `path` becomes `bytes`, or nothing changes; made
-    /// when there is none. A symlink stays a symlink.
+    /// Replace a whole file durably: sync a sibling temporary before
+    /// rename.
+    ///
+    /// Linked files and unavailable temporaries write in place,
+    /// then sync; failures there can leave partial bytes. Links and file
+    /// modes survive. Parent directories are not synced.
+    ///
+    /// ```no_run
+    /// reovim_host::fs::replace("file", b"saved")?;
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
     ///
     /// # Errors
     /// As [`list`].

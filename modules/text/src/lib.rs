@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod saves;
 mod states;
 
 use alloc::collections::BTreeMap;
@@ -66,6 +67,7 @@ pub struct Text {
     hashes: [Hash; 4],
     state: RefCell<State>,
     limit: usize,
+    saves: RefCell<BTreeMap<Rd, saves::Save>>,
 }
 
 /// A `Reply` the Driver needs now: `Pending` is `Busy`, it cannot wait.
@@ -172,7 +174,13 @@ impl Text {
         let decls =
             [open::decl(), text::decl(), history::decl(), publish::decl()];
         let hashes = decls.each_ref().map(Decl::hash);
-        Self { decls, hashes, state: RefCell::new(State::default()), limit }
+        Self {
+            decls,
+            hashes,
+            state: RefCell::new(State::default()),
+            limit,
+            saves: RefCell::default(),
+        }
     }
 
     /// Register `name` under `parent` and record what it is.
@@ -282,6 +290,7 @@ impl Text {
     /// The head stored to the source, then published; a Buffer over
     /// nothing has nowhere to store it.
     fn store_head(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.saving_idle(ctx, rd)?;
         let state = self.state.borrow();
         let Some(Node::Buffer { source, history }) = state.nodes.get(&rd)
         else {
@@ -308,6 +317,7 @@ impl Text {
         rd: Rd,
         target: Rd,
     ) -> Result<(), Error> {
+        self.saving_idle(ctx, rd)?;
         let state = self.state.borrow();
         let Some(Node::Buffer { source, history }) = state.nodes.get(&rd)
         else {
@@ -425,6 +435,24 @@ impl history::Api for Text {
 }
 
 impl publish::Api for Text {
+    fn start_save(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<Rd, Error> {
+        self.start_saving(ctx, rd, expected, None)
+    }
+
+    fn start_save_as(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: publish::SaveAs,
+    ) -> Result<Rd, Error> {
+        self.start_saving(ctx, rd, request.expected, Some(request.target))
+    }
+
     fn save(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         self.store_head(ctx, rd)
     }
@@ -454,11 +482,14 @@ impl Driver for Text {
 
     fn read(
         &self,
-        _: &dyn Calls,
+        ctx: &dyn Calls,
         h: u64,
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if self.saves.borrow().contains_key(&Rd(h)) {
+            return self.saved(ctx, Rd(h), at, len).into();
+        }
         self.read(Rd(h), at, len).into()
     }
 
@@ -470,6 +501,15 @@ impl Driver for Text {
         buf: &[u8],
     ) -> Reply<usize> {
         self.write(ctx, Rd(h), at, buf).into()
+    }
+
+    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        let save = self.saves.borrow_mut().remove(&Rd(h));
+        if let Some(save) = save {
+            let _ = reovim_sdk::ops::close(ctx, save.held);
+            return ctx.unregister(Rd(h)).into();
+        }
+        Reply::ok(())
     }
 
     fn call(

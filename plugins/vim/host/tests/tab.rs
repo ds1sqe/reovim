@@ -8,6 +8,8 @@
 //! a walk through the history put back on the line. What a completed
 //! path ends as is nvim's own, and the corpus judges that.
 
+mod common;
+
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
 use reovim_client_api::{NONE, window};
@@ -21,7 +23,7 @@ use std::rc::Rc;
 type Editor = (Rc<Host>, Tui);
 
 fn typed(editor: &mut Editor, text: &str) -> Step {
-    reovim_rig::typed(&mut editor.1, text)
+    common::completed(&mut editor.1, text)
 }
 
 /// The complete Plugin line; the terminal may clip a long usage form.

@@ -310,8 +310,9 @@ pub enum Quit {
     /// `:qall[!]`: check all drafts unless forced. A true argument
     /// permits exit without writing any of their modifications.
     All(bool),
-    /// `:wqall`: attempt every required write and leave only if all succeed.
-    /// Unchanged unnamed and missing-file drafts require no write.
+    /// `:wqall`: save drafts in order, stopping at the first failure;
+    /// leave only after every required write is durable. Unchanged
+    /// unnamed and missing-file drafts require no write.
     WriteAll,
 }
 

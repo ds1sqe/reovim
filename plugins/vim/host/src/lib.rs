@@ -78,6 +78,7 @@
 extern crate alloc;
 
 mod resolve;
+mod saves;
 mod tree;
 
 mod bins;
@@ -296,6 +297,7 @@ pub struct Editor {
     env: reovim_sdk::env::Store,
     vim: RefCell<Vim>,
     file_running: Cell<bool>,
+    writing: RefCell<Option<saves::Writing>>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
     recorded: RefCell<Vec<u64>>,
@@ -690,6 +692,7 @@ impl Module for Editor {
     /// the Buffer just left is kept for its return, and the stay
     /// itself goes.
     fn stop(&self) {
+        self.writing.borrow_mut().take();
         self.prompt_open.set(false);
         self.prompt_effect.borrow_mut().take();
         self.vim.borrow_mut().leave();
@@ -832,6 +835,7 @@ impl Editor {
         if self.stay()?.asked.get() && self.vim.borrow().buffer().is_none() {
             return Ok(encode(&self.vim.borrow_mut().view(rows)));
         }
+        self.poll_save(ctx)?;
         self.repl_resumed(ctx)?;
         self.defaults(ctx)?;
         let init = self.init.borrow_mut().take();
@@ -977,7 +981,7 @@ impl Editor {
 
     /// Run a key without holding a queue borrow across Driver calls.
     fn step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
-        if self.stay()?.asked.get() {
+        if self.stay()?.asked.get() || self.writing.borrow().is_some() {
             return Ok(false);
         }
         // While a search waits the queue stands: the frame cranks the
@@ -1288,9 +1292,9 @@ impl Editor {
             Effect::Edits(edits) => self.send_each(ctx, edits),
             Effect::Undo => self.walk(ctx, true),
             Effect::Redo => self.walk(ctx, false),
-            Effect::Save(bang) => self.save(ctx, bang).map(|_| ()),
+            Effect::Save(bang) => self.start_write(ctx, bang).map(|_| ()),
             Effect::SaveAs(name, bang) => {
-                self.save_as(ctx, &name, bang).map(|_| ())
+                self.start_write_as(ctx, &name, bang).map(|_| ())
             }
             Effect::Clipboard(continuation) => self.pasting(ctx, continuation),
             Effect::Search(want) => self.searching(ctx, want),
@@ -1575,11 +1579,17 @@ impl Editor {
         Ok(Some(from_dir(&under(cwd)?, &path)))
     }
 
-    /// Always retire the selection, including a failed call's exit.
+    /// Retire a completed selection; a save job retains its remaining lines.
     fn global_lines(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let mut result = self.global_step(ctx);
-        while result == Ok(true) {
+        while result == Ok(true) && self.writing.borrow().is_none() {
             result = self.global_step(ctx);
+        }
+        if result == Ok(true)
+            && let Some(write) = self.writing.borrow_mut().as_mut()
+        {
+            write.global = true;
+            return Ok(());
         }
         let result = result.map(|_| ());
         self.vim.borrow_mut().unpicked();
@@ -1694,54 +1704,6 @@ impl Editor {
         Ok(())
     }
 
-    /// The head published to its source; a Buffer over nothing writes
-    /// the file it was opened for, and has no file name without one.
-    /// False when it said why it did not write.
-    fn save(&self, mut ctx: &dyn Calls, bang: bool) -> Result<bool, Error> {
-        let source = self.vim.borrow().source();
-        let name = self.stay()?.name.clone();
-        if source.is_some() {
-            self.fixing(ctx)?;
-            let wrote = publish::Call(&mut ctx, self.handle()?).save();
-            return self.allowed(wrote);
-        }
-        let Some(name) = name else {
-            self.fails(E32);
-            return Ok(false);
-        };
-        self.written_to(ctx, &rooted(&name), bang)
-    }
-
-    /// `:w NAME`: the head written to that file, `NAME` resolved
-    /// where the editor stands. Its own name is a save,
-    /// and a name that is not on disk is made first. A Buffer over
-    /// nothing goes on as that file's, its history starting there.
-    fn save_as(
-        &self,
-        ctx: &dyn Calls,
-        name: &str,
-        bang: bool,
-    ) -> Result<bool, Error> {
-        let Some(target) = self.at(ctx, name)? else {
-            return self.written_to(ctx, name, bang);
-        };
-        if Some(target) == self.vim.borrow().source() {
-            return self.save(ctx, bang);
-        }
-        self.published_to(ctx, target)
-    }
-
-    /// The file `path` names made under the root and the head written
-    /// to it.
-    fn written_to(
-        &self,
-        ctx: &dyn Calls,
-        path: &str,
-        bang: bool,
-    ) -> Result<bool, Error> {
-        self.onto(ctx, path, bang, |target| self.published_to(ctx, target))
-    }
-
     /// The file `path` names made under the root — every missing
     /// directory on the way by `mkdir`, then `create` — and `write`
     /// run over it. A file that appeared since is E13 unless `bang`
@@ -1783,7 +1745,7 @@ impl Editor {
         text: String,
     ) -> Result<(), Error> {
         self.onto(ctx, path, bang, |target| {
-            self.allowed(ops::put(ctx, target, text.into_bytes()).map(drop))
+            self.start_bytes(ctx, target, text.into_bytes())
         })
         .map(drop)
     }
@@ -1792,7 +1754,7 @@ impl Editor {
     /// own file, which is where nvim puts them and which only the
     /// bang allows (E140 otherwise, said by the run). A Buffer over
     /// nothing writes the file it was opened for and has no file name
-    /// without one, as [`Self::save`] has it.
+    /// without one, as [`Self::start_write`] has it.
     pub(crate) fn lines_over(
         &self,
         ctx: &dyn Calls,
@@ -1801,8 +1763,7 @@ impl Editor {
     ) -> Result<(), Error> {
         let source = self.vim.borrow().source();
         if let Some(source) = source {
-            let wrote = ops::put(ctx, source, text.into_bytes()).map(drop);
-            return self.allowed(wrote).map(drop);
+            return self.start_bytes(ctx, source, text.into_bytes()).map(drop);
         }
         let Some(name) = self.stay()?.name.clone() else {
             self.fails(E32);
@@ -1822,22 +1783,6 @@ impl Editor {
     ) -> Result<bool, Error> {
         let source = self.vim.borrow().source();
         Ok(source.is_some() && self.at(ctx, path)? == source)
-    }
-
-    /// The head written to `target`, which a Buffer over nothing goes
-    /// on as, watched by its Client from then on.
-    fn published_to(
-        &self,
-        mut ctx: &dyn Calls,
-        target: Rd,
-    ) -> Result<bool, Error> {
-        self.fixing(ctx)?;
-        let wrote = publish::Call(&mut ctx, self.handle()?).save_as(target);
-        if !self.allowed(wrote)? {
-            return Ok(false);
-        }
-        self.vim.borrow_mut().sourced(target);
-        Ok(true)
     }
 
     /// A write the tree refused, worded. `Denied` is what a source no
@@ -1926,7 +1871,7 @@ impl Editor {
 
     /// Check this draft, then other source-backed drafts before exit.
     /// A forced quit skips this draft; only forced quit-all skips all.
-    /// Write-all visits every modified candidate before deciding to exit.
+    /// Write-all saves candidates in order and stops at the first failure.
     fn quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         match how {
             Quit::Abort => return self.ended(ctx, 1),
@@ -1942,6 +1887,10 @@ impl Editor {
         if how == Quit::Write && self.written(ctx, unsaved)?.is_none() {
             return Ok(());
         }
+        if let Some(writing) = self.writing.borrow_mut().as_mut() {
+            writing.quit = true;
+            return Ok(());
+        }
         if self.guard_others(ctx, true)? {
             return Ok(());
         }
@@ -1949,10 +1898,14 @@ impl Editor {
     }
 
     fn quit_written_all(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        if self.save_all(ctx)? {
-            self.ended(ctx, 0)?;
+        if !self.save_all(ctx)? {
+            return Ok(());
         }
-        Ok(())
+        if let Some(writing) = self.writing.borrow_mut().as_mut() {
+            writing.quit = true;
+            return Ok(());
+        }
+        self.ended(ctx, 0)
     }
 
     /// The way out taken: the region ended, and this stay asked, so
@@ -2141,26 +2094,7 @@ impl Editor {
                 *draft == current
                     || listed.iter().any(|item| item.draft == *draft)
             });
-        let mut failure = None;
-        for draft in candidates {
-            let result = self.write_candidate(ctx, draft, current);
-            let success = match result {
-                Ok(success) => success,
-                Err(error) => self.write_failed(ctx, draft, current, error)?,
-            };
-            self.keep_failure(success, &mut failure);
-        }
-        if let Some(message) = failure {
-            self.fails(&message);
-            return Ok(false);
-        }
-        Ok(true)
-    }
-
-    fn keep_failure(&self, success: bool, failure: &mut Option<String>) {
-        if !success && failure.is_none() {
-            *failure = Some(String::from(self.vim.borrow().said()));
-        }
+        saves::continue_all(self, ctx, candidates.collect())
     }
 
     fn write_candidate(
@@ -2173,7 +2107,7 @@ impl Editor {
             return Ok(true);
         }
         if draft != current {
-            return Self::wrote(ctx, draft).map(|()| true);
+            return self.start_other(ctx, draft);
         }
         let unnamed =
             self.vim.borrow().source().is_none() && self.stay()?.name.is_none();
@@ -2184,12 +2118,12 @@ impl Editor {
             ));
             return Ok(false);
         }
-        self.save(ctx, false)
+        self.start_write(ctx, false)
     }
 
     /// A write that answered `Stale`: W12 said of that draft, its own
-    /// marked stale as any refused flush marks it. Any other error is
-    /// the frame's.
+    /// marked stale as any refused flush marks it. Other failures are
+    /// reported without running the rest of a write-all sequence.
     fn write_failed(
         &self,
         ctx: &dyn Calls,
@@ -2198,7 +2132,8 @@ impl Editor {
         error: Error,
     ) -> Result<bool, Error> {
         if error != Error::Stale {
-            return Err(error);
+            self.fails(&format!("{E212}: {error:?}"));
+            return Ok(false);
         }
         if draft == current {
             self.stale(ctx, None, |_| Err(Error::Stale))?;
@@ -2208,14 +2143,6 @@ impl Editor {
             named(ctx, draft)?
         ));
         Ok(false)
-    }
-
-    /// A hidden draft gets its own handle, closed on every save outcome.
-    fn wrote(ctx: &dyn Calls, draft: Rd) -> Result<(), Error> {
-        let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
-        let result = save_draft(ctx, h);
-        let closed = ops::close(ctx, h);
-        result.and(closed)
     }
 
     /// What `:wq`, `:x` and `ZZ` write before they leave: the source
@@ -2235,7 +2162,7 @@ impl Editor {
         if self.vim.borrow().source().is_none() && !unsaved {
             return Ok(Some(0));
         }
-        Ok(self.save(ctx, false)?.then_some(0))
+        Ok(self.start_write(ctx, false)?.then_some(0))
     }
 
     /// `:exp[lore][!] [NAME]`: the Client asked to show an rd in this
@@ -2627,7 +2554,7 @@ fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
     Ok(tree.head != tree.published)
 }
 
-fn save_draft(mut ctx: &dyn Calls, h: Handle) -> Result<(), Error> {
+fn start_draft(mut ctx: &dyn Calls, h: Handle) -> Result<Rd, Error> {
     let bytes = ops::whole(ctx, h)?;
     if !bytes.is_empty() && !bytes.ends_with(b"\n") {
         text::Call(&mut ctx, h).replace(text::Edit {
@@ -2636,7 +2563,7 @@ fn save_draft(mut ctx: &dyn Calls, h: Handle) -> Result<(), Error> {
             text: String::from("\n"),
         })?;
     }
-    publish::Call(&mut ctx, h).save()
+    publish::Call(&mut ctx, h).start_save(0)
 }
 
 /// The file as the person named it: `name`, a path under the root,

@@ -307,3 +307,36 @@ fn a_whole_write_through_a_symlink_keeps_the_link() {
     );
     assert_eq!(std::fs::read(&target).unwrap(), b"new");
 }
+
+#[test]
+fn a_background_replacement_reports_bytes_and_completion_then_releases() {
+    let rig = Rig::new("background");
+    std::fs::write(rig.dir.path("f"), b"before").unwrap();
+    let source = rig.lookup(rig.root, "f");
+    let h = rig.open(source, Rights::WRITE);
+    let output = rig.ok(Op::Call {
+        h,
+        api: reovim_sdk::store::hash(),
+        method: 0,
+        input: encode(&b"durable".to_vec()),
+    });
+    let Out::Bytes(output) = output else { panic!("job rd") };
+    let job: Rd = decode(&output).unwrap();
+    let held = rig.open(job, Rights::READ);
+    rig.ok(Op::Watch { h: held, on: true });
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let status: reovim_sdk::store::Status =
+            decode(&rig.read(held)).unwrap();
+        if status.done {
+            assert_eq!(status.error, "");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "writer did not finish");
+        std::thread::yield_now();
+    }
+    assert_eq!(std::fs::read(rig.dir.path("f")).unwrap(), b"durable");
+    rig.ok(Op::Close { h: held });
+    assert_eq!(rig.err(Op::Info { rd: job }), Error::Invalid);
+}

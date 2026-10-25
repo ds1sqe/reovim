@@ -40,6 +40,7 @@
 //! the wire from inside a slot the Host called.
 
 mod ownership;
+mod saves;
 mod syntax;
 
 use alloc::boxed::Box;
@@ -134,6 +135,7 @@ enum Node {
     /// `/self/dev/buffers` itself.
     List,
     Draft(Draft),
+    Save(saves::Save),
     /// An `over` or a `source` child: a read gives the rd it names.
     Pointer(Rd),
     Tokens(Rd),
@@ -313,7 +315,8 @@ impl Buffers {
             | Node::Pointer(_)
             | Node::Syntax(_)
             | Node::Tokens(_)
-            | Node::Owner { .. } => None,
+            | Node::Owner { .. }
+            | Node::Save(_) => None,
         };
         self.state.borrow().nodes.iter().find_map(same)
     }
@@ -500,6 +503,7 @@ impl Buffers {
         ctx: &dyn Calls,
         rd: Rd,
         target: Rd,
+        revision: u64,
     ) -> Result<(), Error> {
         let over =
             self.on(rd, |draft| draft.source.is_none().then_some(draft.over))?;
@@ -508,7 +512,8 @@ impl Buffers {
             return Ok(());
         }
         self.on(rd, |draft| draft.source = Some(target))?;
-        self.published(ctx, rd)?;
+        self.on(rd, |draft| draft.tree.published = revision)?;
+        ctx.changed(rd, Kind::Modify)?;
         let pointer = Node::Pointer(target);
         self.add(ctx, rd, "source", Flags::READ, &[], pointer)?;
         self.sourced(ctx, rd)?;
@@ -623,12 +628,13 @@ impl buffers::Api for Buffers {
     fn close(&self, ctx: &dyn Calls, _: Rd, draft: Rd) -> Result<(), Error> {
         let h = self.handle(draft)?;
         let sent = self.flushed(ctx, draft);
+        let saves = self.close_saves(ctx, draft);
         self.syntax(draft, |syntax| syntax.retire(ctx))?;
         let below = ops::children(ctx, draft);
         self.forgotten(draft, below.as_deref().unwrap_or(&[]));
         let gone = ctx.unregister(draft);
         let closed = ops::close(ctx, h);
-        sent.and(below).and(gone).and(closed)
+        sent.and(saves).and(below).and(gone).and(closed)
     }
 }
 
@@ -673,7 +679,26 @@ impl history::Api for Buffers {
 }
 
 impl publish::Api for Buffers {
+    fn start_save(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<Rd, Error> {
+        self.start_saving(ctx, rd, expected, None)
+    }
+
+    fn start_save_as(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: publish::SaveAs,
+    ) -> Result<Rd, Error> {
+        self.start_saving(ctx, rd, request.expected, Some(request.target))
+    }
+
     fn save(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.saving_idle(ctx, rd)?;
         self.flushed(ctx, rd)?;
         let h = self.handle(rd)?;
         publish::Call(&mut ctx, h).save()?;
@@ -689,10 +714,11 @@ impl publish::Api for Buffers {
         if self.disposable(ctx, rd) {
             return Err(Error::Unsupported);
         }
+        self.saving_idle(ctx, rd)?;
         self.flushed(ctx, rd)?;
         let h = self.handle(rd)?;
         publish::Call(&mut ctx, h).save_as(target)?;
-        self.adopted(ctx, rd, target)
+        self.adopted(ctx, rd, target, self.on(rd, |draft| draft.tree.head)?)
     }
 }
 
@@ -801,11 +827,15 @@ impl Driver for Buffers {
 
     fn read(
         &self,
-        _: &dyn Calls,
+        ctx: &dyn Calls,
         h: u64,
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if matches!(self.state.borrow().nodes.get(&Rd(h)), Some(Node::Save(_)))
+        {
+            return self.saved(ctx, Rd(h), at, len).into();
+        }
         self.reading(Rd(h), at, len).into()
     }
 
@@ -820,6 +850,10 @@ impl Driver for Buffers {
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        if matches!(self.state.borrow().nodes.get(&Rd(h)), Some(Node::Save(_)))
+        {
+            return self.close_save(ctx, Rd(h)).into();
+        }
         let owned = self.state.borrow_mut().leases.remove(&h);
         owned
             .map_or(Ok(()), |draft| {

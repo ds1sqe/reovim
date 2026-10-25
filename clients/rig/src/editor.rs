@@ -72,6 +72,50 @@ pub fn typed(tui: &mut Tui, text: &str) -> Step {
     step
 }
 
+/// Drive a Vim save to its completion frame, retaining queued-key order.
+///
+/// The first frame must already reflect a started write. Returns a later
+/// change or quit; an editor with no write running returns `Step::Same`.
+///
+/// ```no_run
+/// fn finish(tui: &mut reovim_client_tui::Tui) {
+///     let _step = reovim_rig::finish_write(tui);
+/// }
+/// ```
+///
+/// # Panics
+/// When the Client refuses a step or a write has not finished in five seconds.
+pub fn finish_write(
+    tui: &mut reovim_client_tui::Tui,
+) -> reovim_client_tui::Step {
+    use reovim_client_tui::Step;
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut step = Step::Same;
+    while writing(tui) {
+        assert!(std::time::Instant::now() < deadline, "save did not complete");
+        step = tui.tick().unwrap();
+        if matches!(step, Step::Quit(_)) {
+            return step;
+        }
+        std::thread::yield_now();
+    }
+    // Layout may step while sizing; collect an exit it already observed.
+    let status = status(tui);
+    if status == "written" || status.ends_with("   written") {
+        return match tui.tick().unwrap() {
+            Step::Same => step,
+            completed => completed,
+        };
+    }
+    step
+}
+
+fn writing(tui: &mut reovim_client_tui::Tui) -> bool {
+    let status = status(tui);
+    status == "writing" || status.ends_with("   writing")
+}
+
 /// Those keys, in order, and what the last one did.
 ///
 /// # Panics

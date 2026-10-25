@@ -7,6 +7,7 @@
 //! the unbound Alt alone, which nvim and we type alike.
 
 mod common;
+use common::completed as typed;
 
 use std::rc::Rc;
 
@@ -15,7 +16,7 @@ use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
 use reovim_client_tui::{Step, Tui};
 use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, Seen, Stub, lines, listed, opened, said, status, typed};
+use reovim_rig::{Rig, Seen, Stub, lines, listed, opened, said, status};
 
 /// An editor over `note`, whose text is `text`, with one stub for
 /// every region Vim hands on — the cli among them — and the Host its

@@ -55,6 +55,18 @@ impl History {
         self.published = self.head;
     }
 
+    /// The exact revision whose snapshot completed a durable save.
+    pub fn publish(
+        &mut self,
+        revision: u64,
+    ) -> Result<(), reovim_kernel_interface::Error> {
+        if self.state(revision).is_none() {
+            return Err(reovim_kernel_interface::Error::Stale);
+        }
+        self.published = revision;
+        Ok(())
+    }
+
     /// Head to its parent; false at the first state.
     pub fn undo(&mut self) -> bool {
         match self.state(self.head).map(|s| s.parent) {

@@ -1,6 +1,7 @@
 //! The colon surface preserves Ex words across the declared line service.
 
 mod common;
+use common::completed as typed;
 
 use std::rc::Rc;
 
@@ -10,7 +11,7 @@ use reovim_client_api::exec;
 use reovim_client_tui::{Step, Tui};
 use reovim_kernel_interface::{Calls, Rights};
 use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, opened, said, typed};
+use reovim_rig::{Rig, opened, said};
 use reovim_sdk::{cell, decode, env, ops, walk::ROOT};
 
 fn over(name: &str) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
@@ -59,7 +60,8 @@ fn success(host: &Host, text: &str) -> String {
 
 fn command(editor: &Editor, host: &Host, tui: &mut Tui, text: &str) -> Step {
     editor.line(&host.own(), text).unwrap();
-    tui.tick().unwrap()
+    let step = tui.tick().unwrap();
+    common::completed_step(tui, step)
 }
 
 fn set(host: &Host, key: &str, value: &str) {
@@ -72,7 +74,9 @@ fn set(host: &Host, key: &str, value: &str) {
 fn line_service_runs_every_argument_shape_at_the_vim_surface() {
     let (rig, host, editor, mut tui) = over("vim-line-shapes");
     assert_eq!(success(&host, "nohlsearch"), "");
-    assert_eq!(success(&host, "write \"my file\""), "");
+    assert_eq!(success(&host, "write \"my file\""), "writing\n");
+    tui.tick().unwrap();
+    common::settled(&mut tui);
     assert_eq!(rig.disk("my file"), b"a b\ntwo\na b\n");
     success(&host, "set \"ic hls\"");
     assert_eq!(common::cat(&host, "options/ignorecase"), "1\n");

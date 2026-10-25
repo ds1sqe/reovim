@@ -44,6 +44,11 @@ def source_frame(frame):
     return frame
 
 
+def save_written(frame):
+    footer = ANSI.sub(b"", frame).rsplit(b"\r\n", 1)[-1].strip()
+    return footer.endswith(b"written")
+
+
 def distribution(samples):
     values = sorted(samples)
     assert values, "no successful observations"
@@ -201,7 +206,10 @@ class Editor:
         first = unseen
         services = attempt.setdefault("continuation_service_ns", [])
         deadline = time.monotonic() + 5
+        saving = attempt["operation"] == "save" and not self.baseline
         while True:
+            if saving and save_written(frame):
+                attempt.setdefault("written_wall_ns", self.received - started)
             counters = self.counters() if not self.baseline else None
             if counters is not None:
                 attempt.setdefault("frame_snapshots", []).append(counters)
@@ -221,10 +229,11 @@ class Editor:
             emitted = (counters["present.frame.attempts"]
                        if counters is not None and self.active["present.frame"]
                        else sequence)
-            if settled and not ready and sequence == emitted:
+            written = not saving or "written_wall_ns" in attempt
+            if settled and written and not ready and sequence == emitted:
                 break
             if time.monotonic() >= deadline:
-                raise TimeoutError("syntax did not settle within 5 seconds")
+                raise TimeoutError("syntax/save did not settle within 5 seconds")
             frame = self.frame()
             self.signature = self.semantic(frame)
             arrivals.append(self.received - started)
@@ -616,6 +625,10 @@ def pane(binary, directory):
             op: distribution([s["endpoint_ns"] for s in measured
                               if s["operation"] == op])
             for op in operations}
+        result["save_written_ns"] = distribution([
+            sample["written_wall_ns"] for sample in measured
+            if sample["operation"] == "save" and "written_wall_ns" in sample
+        ]) if not baseline else None
         result["attempts"] = len(measured)
         result["stage_work_ns"] = {}
         for op in operations:
@@ -695,6 +708,8 @@ def publish_result(directory, result):
 
 def main():
     if sys.argv[1:] == ["--self-test"]:
+        assert save_written(b"body\r\nwritten" + END)
+        assert not save_written(b"written\r\nwriting" + END)
         assert distribution(range(1, 101)) == {
             "p50": 50, "p95": 95, "p99": 99, "max": 100}
         assert len(fixture()) == 40 * 1024
@@ -749,6 +764,17 @@ def main():
             assert ([f["sequence"] for f in queued["before_input_frames"]]
                     == [1, 2])
             assert queued["continuation_service_ns"] == [18, 30]
+            observer.active = {"syntax.query": False, "present.frame": False}
+            observer.received = 100
+            observer.frame_sequence = 0
+            def written_frame():
+                observer.received = 200
+                return b"written\x1b[1;1H" + END
+            observer.frame = written_frame
+            save = {"operation": "save", "endpoint_ns": 100}
+            observer.settled_frames(b"writing", save, 0)
+            assert save["endpoint_ns"] == 100
+            assert save["written_wall_ns"] == 200
         finally:
             select.select = original_select
         assert len(calibration()) == 1000

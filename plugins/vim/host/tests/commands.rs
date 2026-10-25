@@ -91,11 +91,13 @@ fn declarations_expose_arguments_without_the_ex_environment() {
 
 #[test]
 fn file_substitution_options_and_binding_keep_their_text() {
-    let (rig, host, editor, _tui) = over("commands-text");
+    let (rig, host, editor, mut tui) = over("commands-text");
     assert_eq!(
         value(&host, "write", &[("path", text("my file"))]),
-        ok(text(""))
+        ok(text("writing"))
     );
+    tui.tick().unwrap();
+    common::settled(&mut tui);
     assert_eq!(rig.disk("my file"), b"a b\ntwo\na b\n");
     assert_eq!(
         value(&host, "substitute", &[("spec", text("/a b/c d/"))]),

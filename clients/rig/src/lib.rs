@@ -14,13 +14,18 @@ mod editor;
 #[cfg(feature = "std")]
 mod rig;
 #[cfg(feature = "std")]
+mod save;
+#[cfg(feature = "std")]
 mod stub;
+#[cfg(feature = "std")]
+pub use save::SaveSource;
 #[cfg(feature = "std")]
 pub mod syntax;
 
 #[cfg(feature = "std")]
 pub use editor::{
-    frame, lines, listed, opened, pressed, said, screen, status, typed,
+    finish_write, frame, lines, listed, opened, pressed, said, screen, status,
+    typed,
 };
 pub use reovim_kernel_runtime::Limits;
 #[cfg(feature = "std")]

@@ -1,5 +1,6 @@
 //! Buffer navigation, saving and closure through the Client's drafts.
 mod common;
+use common::completed as typed;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -12,7 +13,7 @@ use reovim_client_region::{Region, drafted};
 use reovim_client_tui::{Step, Tui};
 use reovim_kernel_interface::{Error, Rd};
 use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, Seen, Stub, lines, opened, said, status, typed};
+use reovim_rig::{Rig, Seen, Stub, lines, opened, said, status};
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, ops};
 use reovim_text_api::history;
@@ -453,7 +454,7 @@ fn write_all_skips_unchanged_unnamed_and_missing_targets() {
 }
 
 #[test]
-fn write_all_continues_after_unnamed_failure_in_either_draft_order() {
+fn write_all_stops_at_unnamed_failure_in_either_draft_order() {
     for named_first in [false, true] {
         let file = named_first.then_some("a");
         let mut s = Scene::new("buffers-write-mixed", file);
@@ -469,7 +470,9 @@ fn write_all_continues_after_unnamed_failure_in_either_draft_order() {
             said(&mut s.tui),
             format!("E141: No file name for buffer {bad}")
         );
-        assert_eq!(s.rig.disk("a"), b"saved\n");
+        let expected: &[u8] =
+            if named_first { b"saved\n" } else { b"abc\ndef\n" };
+        assert_eq!(s.rig.disk("a"), expected);
         assert_eq!(lines(&mut s.tui), ["x"]);
     }
 }
@@ -483,13 +486,13 @@ fn write_all_does_not_sweep_departed_scratch_drafts() {
     let good = s.preload("b");
     s.modified(good, b"saved");
     s.go(":wall<CR>");
-    assert_eq!(said(&mut s.tui), "");
+    assert_eq!(said(&mut s.tui), "written");
     assert_eq!(s.rig.disk("b"), b"saved\n");
     assert_eq!(ops::bytes(&s.host.own(), hidden).unwrap(), b"x");
 }
 
 #[test]
-fn write_all_continues_after_its_own_stale_draft() {
+fn write_all_stops_at_its_own_stale_draft() {
     let mut s = Scene::new("buffers-write-own-stale", Some("a"));
     let b = s.preload("b");
     s.modified(b, b"saved");
@@ -511,12 +514,12 @@ fn write_all_continues_after_its_own_stale_draft() {
     assert_eq!(lines(&mut s.tui), ["abc!", "def"]);
     assert_ne!(s.go(":wqa<CR>"), Step::Quit(0));
     assert!(said(&mut s.tui).starts_with("W12:"));
-    assert_eq!(s.rig.disk("b"), b"saved\n");
+    assert_eq!(s.rig.disk("b"), b"ghi\njkl\n");
     assert_eq!(s.rig.disk("a"), b"abc\ndef\n");
 }
 
 #[test]
-fn write_all_continues_past_another_stale_draft() {
+fn write_all_stops_at_another_stale_draft() {
     let mut s = Scene::new("buffers-write-other-stale", Some("a"));
     let b = s.preload("b");
     let c = s.preload("c");
@@ -542,7 +545,7 @@ fn write_all_continues_past_another_stale_draft() {
         "W12: buffer 1 changed in another Client and here"
     );
     assert_eq!(s.rig.disk("a"), b"bc\ndef\n");
-    assert_eq!(s.rig.disk("c"), b"saved\n");
+    assert_eq!(s.rig.disk("c"), b"mno\npqr\n");
     assert_eq!(s.rig.disk("b"), b"ghi\njkl\n");
 }
 

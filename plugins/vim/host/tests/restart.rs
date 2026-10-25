@@ -100,6 +100,7 @@ fn one_editor_started_twice_serves_every_cell() {
     // What was yanked in `a` puts into `b`, and the write lands there.
     assert_eq!(typed(&mut tui, "\"ap"), Step::Changed);
     assert_eq!(typed(&mut tui, ":w<CR>"), Step::Changed);
+    common::settled(&mut tui);
     assert_eq!(rig.disk("b"), b"three\none\n");
 }
 

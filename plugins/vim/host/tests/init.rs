@@ -217,6 +217,7 @@ fn source_checks_and_runs_the_same_surface_unit() {
         said(&mut tui)
     );
     typed(&mut tui, "/two<CR>x w");
+    common::settled(&mut tui);
     assert_eq!(rig.disk("a"), b"one\nwo\n");
 }
 
@@ -351,6 +352,8 @@ fn changing_directory_affects_later_vim_commands_in_the_unit() {
     std::fs::create_dir(rig.dir().join("child")).unwrap();
     let host = rig.utilities();
     let mut tui = editor(&host, "cd child\nwrite saved\n", "a");
+    tui.tick().unwrap();
+    common::settled(&mut tui);
     assert_eq!(rig.disk("child/saved"), b"one\nTwo\n");
     typed(&mut tui, ":pwd<CR>");
     assert!(said(&mut tui).ends_with("/child"));

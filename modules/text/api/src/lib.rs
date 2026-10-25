@@ -47,8 +47,19 @@ declare! {
     /// writes it to another rd instead; a Buffer over nothing takes
     /// that rd as its source and goes on as its Buffer, which is what
     /// `:w NAME` on a scratch Buffer asks for.
+    /// `start_save` and `start_save_as` capture `expected` (0 accepts
+    /// the current head) and return a READ job cell immediately. Reading
+    /// the job pumps completion without waiting; Modify announces its
+    /// terminal Status. Only durable success publishes the captured
+    /// revision. Keep a reader open; closing releases the job without
+    /// undoing a started write. `error` is empty on success, otherwise
+    /// one Kernel Error name. Synchronous methods retain their meaning.
     api publish ver 1 {
         0 save() -> (): WRITE;
         1 save_as(target: Rd) -> (): WRITE;
+        2 start_save(expected: u64) -> Rd: WRITE;
+        3 start_save_as(request: SaveAs) -> Rd: WRITE;
     }
+    record SaveAs { expected: u64, target: Rd }
+    record Status { done: bool, error: utf8(16), revision: u64 }
 }

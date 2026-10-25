@@ -206,12 +206,15 @@ fn a_listing_leaves_no_escape_in_the_text_and_a_span_per_name() {
     line(&mut tui, "ls");
     let listed = frame(&mut tui);
     assert_eq!(listed.lines[1], "a  b  sub", "the text the Buffer holds");
-    // `sub` is the one Container; `a` and `b` offer no api and were
-    // written plain.
+    // `sub` is a Container; files offer durable store and are green.
     let at = u64::try_from("a  b  ".len()).unwrap();
     let run = display::Run { from: at, to: at + 3, style: sgr::look(BLUE) };
-    let one = core::slice::from_ref(&run);
-    assert_eq!(listed.runs[1].as_slice(), one, "where it stood");
+    let files = [
+        display::Run { from: 0, to: 1, style: sgr::look(GREEN) },
+        display::Run { from: 3, to: 4, style: sgr::look(GREEN) },
+        run,
+    ];
+    assert_eq!(listed.runs[1].as_slice(), files, "where it stood");
 
     // Every name of the tree's own root is a Container: each is a run
     // of its own on the one row.
@@ -219,7 +222,7 @@ fn a_listing_leaves_no_escape_in_the_text_and_a_span_per_name() {
     let root = frame(&mut tui);
     assert_eq!(root.lines[3], "bin  module  self  session  sys  var");
     let names = ["bin", "module", "self", "session", "sys", "var"];
-    let mut runs = vec![run];
+    let mut runs = files.to_vec();
     let mut from = 0u64;
     for name in names {
         let wide = u64::try_from(name.len()).unwrap();
@@ -228,7 +231,7 @@ fn a_listing_leaves_no_escape_in_the_text_and_a_span_per_name() {
         from += wide + 2;
     }
     let flat: Vec<display::Run> = root.runs.iter().flatten().cloned().collect();
-    assert_eq!(flat, runs, "five runs on the one row, one on the other");
+    assert_eq!(flat, runs, "the root names follow the file listing");
 }
 
 #[test]

@@ -5,12 +5,15 @@
 //! records no message, a case's file is always there, and a case
 //! always begins at the first line.
 
+mod common;
+use common::completed as typed;
+
 use std::rc::Rc;
 
 use reovim_client::dev::{Clip, Table};
 use reovim_client_tui::{Step, Tui};
 use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, frame, opened, status, typed};
+use reovim_rig::{Rig, frame, opened, status};
 
 /// What a write says when the file it would make is there already.
 const E13: &str = "E13: File exists (add ! to override)";
@@ -53,7 +56,7 @@ fn a_new_file_is_announced_and_made_by_its_first_write() {
     let mut tui = open(&rig, "memo.md");
     assert_eq!(typed(&mut tui, ":w<CR>"), Step::Changed);
     assert_eq!(rig.disk("memo.md"), b"", "an empty file");
-    assert_eq!(status(&mut tui), "memo.md  1:1  r1   ");
+    assert_eq!(status(&mut tui), "memo.md  1:1  r1   written");
     assert_eq!(typed(&mut tui, ":q<CR>"), Step::Quit(0));
 
     // And a file already there is opened, not announced.
@@ -93,7 +96,11 @@ fn a_missing_directory_is_made_on_the_way_to_the_file() {
     assert_eq!(typed(&mut tui, "iy<Esc>:w<CR>"), Step::Changed);
     assert!(rig.dir().join("a/b").is_dir(), "the directories on the way");
     assert_eq!(rig.disk("a/b/x"), b"y\n");
-    assert_eq!(status(&mut tui), "x  1:1  r3   ", "the Buffer is that file");
+    assert_eq!(
+        status(&mut tui),
+        "x  1:1  r3   written",
+        "the Buffer is that file"
+    );
 }
 
 #[test]
@@ -110,7 +117,7 @@ fn a_file_that_appeared_meanwhile_is_e13_until_the_bang() {
 
     assert_eq!(typed(&mut tui, ":w!<CR>"), Step::Changed);
     assert_eq!(rig.disk("memo.md"), b"hi\n", "the bang writes over it");
-    assert_eq!(status(&mut tui), "memo.md  1:2  r3   ");
+    assert_eq!(status(&mut tui), "memo.md  1:2  r3   written");
 }
 
 #[test]
@@ -166,7 +173,7 @@ fn a_buffer_with_no_name_at_all_still_has_no_file_to_write() {
     // `:w NAME` makes it, as it always did, and names the Buffer.
     assert_eq!(typed(&mut tui, ":w note<CR>"), Step::Changed);
     assert_eq!(rig.disk("note"), b"hi\n");
-    assert_eq!(status(&mut tui), "note  1:2  r3   ");
+    assert_eq!(status(&mut tui), "note  1:2  r3   written");
 }
 
 #[test]

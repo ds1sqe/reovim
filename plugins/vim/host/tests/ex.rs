@@ -9,6 +9,7 @@
 //! from inside one is tests/cells.rs's, beside the read it re-enters.
 
 mod common;
+use common::completed as typed;
 
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -17,7 +18,7 @@ use common::cat;
 use reovim_client::Host;
 use reovim_client::dev::{Clip, Table, Want};
 use reovim_client_tui::{Step, Tui};
-use reovim_rig::{Rig, lines, opened, said, typed};
+use reovim_rig::{Rig, lines, opened, said};
 
 /// Vim for a cell; nothing else is opened here. One `Editor` across
 /// every swap, as the app's own table gives one (01.0).
@@ -63,7 +64,7 @@ fn the_rest_of_the_line_is_one_argument_and_may_hold_a_space() {
     // A name with a space in it is one name: the shell splits a line
     // it was given whole, and this line was not.
     assert_eq!(typed(&mut tui, ":w my file<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "");
+    assert_eq!(said(&mut tui), "written");
     assert_eq!(rig.disk("d/my file"), b"one a\ntwo a\nthree a\n");
 
     // A spec with a space in it reaches Vim's own parser whole, which
@@ -187,7 +188,7 @@ fn a_ranged_write_writes_its_lines_and_leaves_the_draft_alone() {
     let (rig, mut tui, _host) = over("ex-range-write");
 
     assert_eq!(typed(&mut tui, ":2,3w out<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "", "a write of its own says nothing");
+    assert_eq!(said(&mut tui), "written");
     assert_eq!(rig.disk("d/out"), b"two a\nthree a\n");
     assert_eq!(rig.disk("d/note"), b"one a\ntwo a\nthree a\n");
     assert_eq!(lines(&mut tui), ["one a", "two a", "three a"]);
@@ -198,7 +199,7 @@ fn a_ranged_write_writes_its_lines_and_leaves_the_draft_alone() {
     assert_eq!(said(&mut tui), "E13: File exists (add ! to override)");
     assert_eq!(rig.disk("d/out"), b"two a\nthree a\n");
     assert_eq!(typed(&mut tui, ":1w! out<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "");
+    assert_eq!(said(&mut tui), "written");
     assert_eq!(rig.disk("d/out"), b"one a\n");
 
     // The modified flag is the draft's own: an insert this write
@@ -233,7 +234,7 @@ fn a_range_with_no_file_is_e140_and_a_range_on_edit_is_e481() {
     // The bang writes the range over the draft's own file, which is
     // what nvim's `:{range}w!` leaves on disk; the draft is untouched.
     assert_eq!(typed(&mut tui, ":2,3w!<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "");
+    assert_eq!(said(&mut tui), "written");
     assert_eq!(rig.disk("d/note"), b"two a\nthree a\n");
     assert_eq!(lines(&mut tui), ["xone a", "two a", "three a"]);
 
@@ -246,7 +247,7 @@ fn a_range_with_no_file_is_e140_and_a_range_on_edit_is_e481() {
 
     // The bang takes the draft's own file by name too.
     assert_eq!(typed(&mut tui, ":1w! note<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "");
+    assert_eq!(said(&mut tui), "written");
     assert_eq!(rig.disk("d/note"), b"xone a\n");
 }
 
@@ -368,7 +369,7 @@ fn a_selection_writes_the_lines_it_covers() {
     let (rig, mut tui, _host) = over("ex-visual-write");
 
     assert_eq!(typed(&mut tui, "Vj:w sel<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "");
+    assert_eq!(said(&mut tui), "written");
     assert_eq!(rig.disk("d/sel"), b"one a\ntwo a\n");
     assert_eq!(rig.disk("d/note"), b"one a\ntwo a\nthree a\n");
 }
@@ -388,9 +389,11 @@ fn a_name_of_vims_own_runs_from_outside_every_frame_of_its_own() {
             "write",
             vec![("path", reovim_sdk::dynamic::Value::Utf8(String::new())),]
         ),
-        "",
-        "it said nothing"
+        "writing",
+        "the command returns once the job starts"
     );
+    tui.tick().unwrap();
+    common::settled(&mut tui);
     assert_eq!(rig.disk("d/note"), b"xone a\ntwo a\nthree a\n");
 }
 
@@ -491,10 +494,10 @@ fn a_quote_in_an_argument_is_text() {
     // A path with an apostrophe in it, and one with a quote char and
     // a blank, each one name.
     assert_eq!(typed(&mut tui, ":w it's.txt<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "");
+    assert_eq!(said(&mut tui), "written");
     assert_eq!(rig.disk("d/it's.txt"), b"X\ntwo a\nthree a\n");
     assert_eq!(typed(&mut tui, ":w \"a b\"<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "");
+    assert_eq!(said(&mut tui), "written");
     assert_eq!(rig.disk("d/\"a b\""), b"X\ntwo a\nthree a\n");
 
     // `|` in the rest of the line is the line's own and cuts no

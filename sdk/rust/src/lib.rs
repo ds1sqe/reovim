@@ -28,6 +28,7 @@ pub mod ops;
 pub mod path;
 pub mod progress;
 pub mod sgr;
+pub mod store;
 mod typed;
 pub mod walk;
 

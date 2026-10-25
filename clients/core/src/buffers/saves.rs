@@ -1,0 +1,243 @@
+//! Client save jobs reconcile the captured server revision into the draft.
+
+use super::{
+    Buffers, Calls, Error, Flags, Handle, Kind, ME, Node, Rd, Rights, String,
+    Vec, encode, ops, part, publish,
+};
+use reovim_sdk::decode;
+
+const MAX_SAVES: usize = 64;
+
+pub struct Save {
+    draft: Rd,
+    target: Option<Rd>,
+    held: Handle,
+    status: publish::Status,
+}
+
+impl Buffers {
+    pub(super) fn saving_idle(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<(), Error> {
+        let jobs: Vec<_> = self
+            .state
+            .borrow()
+            .nodes
+            .iter()
+            .filter_map(|(rd, node)| match node {
+                Node::Save(save)
+                    if save.draft == draft && !save.status.done =>
+                {
+                    Some(*rd)
+                }
+                _ => None,
+            })
+            .collect();
+        for job in jobs {
+            self.saved(ctx, job, 0, 0)?;
+        }
+        let running =
+            self.state.borrow().nodes.values().any(|node| match node {
+                Node::Save(save) => save.draft == draft && !save.status.done,
+                _ => false,
+            });
+        if running {
+            return Err(Error::Busy);
+        }
+        Ok(())
+    }
+
+    pub(super) fn start_saving(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+        target: Option<Rd>,
+    ) -> Result<Rd, Error> {
+        if self.disposable(ctx, rd) {
+            return Err(Error::Unsupported);
+        }
+        self.saving_idle(ctx, rd)?;
+        let revision = self.on(rd, |draft| draft.revision())?;
+        if expected != 0 && expected != revision {
+            return Err(Error::Stale);
+        }
+        let count = self
+            .state
+            .borrow()
+            .nodes
+            .values()
+            .filter(|node| matches!(node, Node::Save(_)))
+            .count();
+        if count >= MAX_SAVES {
+            return Err(Error::NoSpace);
+        }
+        self.flushed(ctx, rd)?;
+        let job = ctx.register(ME, rd, None)?;
+        let started = self.begin_save(ctx, job, rd, revision, target);
+        let held = match started {
+            Ok(held) => held,
+            Err(error) => {
+                let _ = ctx.unregister(job);
+                return Err(error);
+            }
+        };
+        let status =
+            publish::Status { done: false, error: String::new(), revision };
+        self.state
+            .borrow_mut()
+            .nodes
+            .insert(job, Node::Save(Save { draft: rd, target, held, status }));
+        Ok(job)
+    }
+
+    fn begin_save(
+        &self,
+        mut ctx: &dyn Calls,
+        job: Rd,
+        rd: Rd,
+        revision: u64,
+        target: Option<Rd>,
+    ) -> Result<Handle, Error> {
+        ctx.report(job, Flags::READ, &[])?;
+        let h = self.handle(rd)?;
+        let mut call = publish::Call(&mut ctx, h);
+        let remote = match target {
+            None => call.start_save(revision)?,
+            Some(target) => call.start_save_as(publish::SaveAs {
+                expected: revision,
+                target,
+            })?,
+        };
+        ctx.open(remote, Rights::READ)
+    }
+
+    pub(super) fn saved(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        at: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let (held, done) = match self.state.borrow().nodes.get(&rd) {
+            Some(Node::Save(save)) => (save.held, save.status.done),
+            _ => return Err(Error::Gone),
+        };
+        if !done {
+            let status: publish::Status =
+                decode(&ops::read(ctx, held, 0, 128)?)?;
+            self.finish_if_done(ctx, rd, status)?;
+        }
+        match self.state.borrow().nodes.get(&rd) {
+            Some(Node::Save(save)) => Ok(part(&encode(&save.status), at, len)),
+            _ => Err(Error::Gone),
+        }
+    }
+
+    fn finish_if_done(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        status: publish::Status,
+    ) -> Result<(), Error> {
+        if status.done {
+            self.finish_save(ctx, rd, status)?;
+        }
+        Ok(())
+    }
+
+    fn finish_save(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        mut status: publish::Status,
+    ) -> Result<(), Error> {
+        let (draft, target, revision) = match self.state.borrow().nodes.get(&rd)
+        {
+            Some(Node::Save(save)) => {
+                (save.draft, save.target, save.status.revision)
+            }
+            _ => return Err(Error::Gone),
+        };
+        if status.revision != revision {
+            return Err(Error::Invalid);
+        }
+        if status.error.is_empty()
+            && let Err(error) = self.install_save(ctx, draft, target, revision)
+        {
+            status.error = alloc::format!("{error:?}");
+        }
+        if let Some(Node::Save(save)) =
+            self.state.borrow_mut().nodes.get_mut(&rd)
+        {
+            save.status = status;
+        }
+        ctx.changed(rd, Kind::Modify)
+    }
+
+    fn install_save(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        target: Option<Rd>,
+        revision: u64,
+    ) -> Result<(), Error> {
+        if let Some(target) = target {
+            return self.install_as(ctx, rd, target, revision);
+        }
+        self.on(rd, |draft| draft.tree.published = revision)?;
+        ctx.changed(rd, Kind::Modify)
+    }
+
+    fn install_as(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        target: Rd,
+        revision: u64,
+    ) -> Result<(), Error> {
+        if self.on(rd, |draft| draft.source.is_none())? {
+            return self.adopted(ctx, rd, target, revision);
+        }
+        if self.on(rd, |draft| draft.source == Some(target))? {
+            self.on(rd, |draft| draft.tree.published = revision)?;
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn close_saves(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<(), Error> {
+        let jobs: Vec<_> = self
+            .state
+            .borrow()
+            .nodes
+            .iter()
+            .filter_map(|(rd, node)| match node {
+                Node::Save(save) if save.draft == draft => Some(*rd),
+                _ => None,
+            })
+            .collect();
+        for job in jobs {
+            self.close_save(ctx, job)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn close_save(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        let save = self.state.borrow_mut().nodes.remove(&rd);
+        if let Some(Node::Save(save)) = save {
+            let _ = ops::close(ctx, save.held);
+        }
+        ctx.unregister(rd)
+    }
+}

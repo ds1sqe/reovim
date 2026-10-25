@@ -143,3 +143,15 @@ pub fn poll(_: u64) -> Result<Option<Event>, Error> {
 pub fn size() -> Result<(u16, u16), Error> {
     Err(Error::Unsupported)
 }
+
+pub struct Replacement;
+
+impl Replacement {
+    pub const fn poll(&mut self) -> Option<Result<(), Error>> {
+        Some(Err(Error::Unsupported))
+    }
+}
+
+pub fn start_replace(_: &str, _: Vec<u8>) -> Result<Replacement, Error> {
+    Err(Error::Unsupported)
+}

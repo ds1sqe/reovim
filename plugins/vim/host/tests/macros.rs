@@ -85,6 +85,7 @@ fn nested_replay_writes_changed_bytes_to_disk() {
     )
     .unwrap();
     typed(&mut tui, "\"cyyj\"byyj\"ayyjA!<Esc>@a");
+    common::settled(&mut tui);
     assert_eq!(rig.disk("file"), b":w\n@c\n@b\nold!\n");
 }
 

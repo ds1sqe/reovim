@@ -11,7 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Once, OnceLock};
+use std::sync::{Mutex, Once, OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -99,6 +99,22 @@ pub fn write(path: &str, at: u64, bytes: &[u8]) -> Result<usize, Error> {
 /// a file with more than one link, or a directory that refuses the
 /// temporary gets the bytes in place, as Vim's `backupcopy=auto` does.
 pub fn replace(path: &str, bytes: &[u8]) -> Result<(), Error> {
+    let _reservation = reserved(path, 0)?;
+    replace_inner(path, bytes, |_| Ok(()))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplaceStep {
+    Written,
+    Synced,
+    Installed,
+}
+
+fn replace_inner(
+    path: &str,
+    bytes: &[u8],
+    mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
+) -> Result<(), Error> {
     let old = std::fs::symlink_metadata(path).ok();
     let linked = old
         .as_ref()
@@ -110,22 +126,125 @@ pub fn replace(path: &str, bytes: &[u8]) -> Result<(), Error> {
         OpenOptions::new().write(true).create_new(true).open(&temporary).ok()
     };
     let Some(mut file) = fresh else {
-        return write(path, 0, bytes).map(|_| ());
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        file.write_all(bytes)?;
+        file.set_len(bytes.len() as u64)?;
+        observe(ReplaceStep::Written)?;
+        file.sync_all()?;
+        observe(ReplaceStep::Synced)?;
+        return Ok(());
     };
     let done = file
         .write_all(bytes)
+        .and_then(|()| observe(ReplaceStep::Written))
         .and_then(|()| file.sync_all())
+        .and_then(|()| observe(ReplaceStep::Synced))
         .and_then(|()| {
             old.map_or(Ok(()), |meta| {
                 std::fs::set_permissions(&temporary, meta.permissions())
             })
         })
-        .and_then(|()| std::fs::rename(&temporary, path));
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .and_then(|()| observe(ReplaceStep::Installed));
     if done.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
     Ok(done?)
 }
+
+const MAX_REPLACEMENTS: usize = 64;
+const MAX_REPLACEMENT_BYTES: usize = 64 << 20;
+
+static REPLACING: Mutex<
+    alloc::collections::BTreeMap<std::path::PathBuf, usize>,
+> = Mutex::new(alloc::collections::BTreeMap::new());
+
+struct Reservation(std::path::PathBuf);
+
+fn reserved(path: &str, bytes: usize) -> Result<Reservation, Error> {
+    let path = std::fs::canonicalize(path).or_else(|_| {
+        let path = Path::new(path);
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        Ok::<_, io::Error>(
+            std::fs::canonicalize(parent)?.join(
+                path.file_name()
+                    .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?,
+            ),
+        )
+    })?;
+    let mut paths = REPLACING.lock().map_err(|_| Error::Io)?;
+    let held: usize = paths.values().sum();
+    if paths.len() >= MAX_REPLACEMENTS
+        || bytes > MAX_REPLACEMENT_BYTES.saturating_sub(held)
+        || paths.contains_key(&path)
+    {
+        return Err(Error::Io);
+    }
+    paths.insert(path.clone(), bytes);
+    drop(paths);
+    Ok(Reservation(path))
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Ok(mut paths) = REPLACING.lock() {
+            paths.remove(&self.0);
+        }
+    }
+}
+
+pub struct Replacement {
+    receiver: mpsc::Receiver<Result<(), Error>>,
+    result: Option<Result<(), Error>>,
+}
+
+impl Replacement {
+    pub fn poll(&mut self) -> Option<Result<(), Error>> {
+        if self.result.is_none() {
+            self.result = match self.receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(Error::Io)),
+            };
+        }
+        self.result
+    }
+}
+
+pub fn start_replace(path: &str, bytes: Vec<u8>) -> Result<Replacement, Error> {
+    let owned = path.to_string();
+    background_replace(path, bytes.len(), move || {
+        replace_inner(&owned, &bytes, |_| Ok(()))
+    })
+}
+
+fn background_replace(
+    path: &str,
+    bytes: usize,
+    write: impl FnOnce() -> Result<(), Error> + Send + 'static,
+) -> Result<Replacement, Error> {
+    let reservation = reserved(path, bytes)?;
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::Builder::new().name("reovim-save".into()).spawn(
+        move || {
+            let result = write();
+            drop(reservation);
+            let _ = sender.send(result);
+        },
+    )?;
+    Ok(Replacement { receiver, result: None })
+}
+
+#[cfg(test)]
+#[path = "replace_tests.rs"]
+mod replace_tests;
 
 pub fn create(path: &str) -> Result<(), Error> {
     OpenOptions::new().write(true).create_new(true).open(path)?;

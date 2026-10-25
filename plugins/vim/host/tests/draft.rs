@@ -5,6 +5,8 @@
 //! runs it, and counts what this Client sent with `Rig::sent()`,
 //! against the one message a frame of its own spends.
 
+mod common;
+
 use std::rc::Rc;
 
 use reovim_client::dev::{Clip, Table};
@@ -132,13 +134,14 @@ fn three_deletes_are_three_revisions_and_undo_walks_back_through_them() {
     assert_eq!(lines(&mut tui), ["cd"]);
     assert_eq!(status(&mut tui), "note  1:1  r3[+]   ");
 
-    // A write flushes what is pending before it publishes the head;
-    // default init has already warmed the shell lookup cache, so
-    // the only extra message is the save itself.
+    // A write flushes its revision before starting the durable job.
     assert_eq!(typed(&mut tui, "ix<Esc>"), Step::Changed);
-    assert_eq!(cost(&rig, &mut tui, ":w<CR>"), [idle, idle, idle + 1]);
+    let save = cost(&rig, &mut tui, ":w<CR>");
+    assert_eq!(save[..2], [idle, idle]);
+    assert!(save[2] > idle, "starting the job crosses the wire");
+    common::settled(&mut tui);
     assert_eq!(rig.disk("note"), b"xcd\n");
-    assert_eq!(status(&mut tui), "note  1:1  r5   ");
+    assert_eq!(status(&mut tui), "note  1:1  r5   written");
 }
 
 #[test]
@@ -183,6 +186,7 @@ fn the_second_flush_says_w12_and_keeps_the_typing() {
     typed(&mut first, "yy:e!<CR>p");
     assert_eq!(lines(&mut first), ["zero", "one!", "one"]);
     assert_eq!(typed(&mut first, ":w<CR>"), Step::Changed);
+    common::settled(&mut first);
     assert_eq!(rig.disk("note"), b"zero\none!\none\n");
 }
 

@@ -1,0 +1,240 @@
+//! Every Vim write starts a job; completion is pumped on later frames.
+//! Input stays queued through a batch, which stops on its first failure.
+//! Range jobs replace bytes without changing a Buffer's published revision.
+
+use alloc::collections::VecDeque;
+use alloc::string::String;
+use alloc::vec::Vec;
+use reovim_kernel_interface::Rights;
+use reovim_sdk::store;
+
+use super::{
+    Calls, E32, E37, E45, E212, Editor, Error, Handle, Rd, decode, format, ops,
+    publish, rooted, start_draft,
+};
+
+#[derive(Clone, Copy)]
+enum Content {
+    Buffer,
+    Bytes,
+}
+
+pub struct Writing {
+    held: Handle,
+    content: Content,
+    remaining: VecDeque<Rd>,
+    target: Option<Rd>,
+    pub(super) quit: bool,
+    pub(super) global: bool,
+}
+
+impl Editor {
+    pub(super) fn start_write(
+        &self,
+        ctx: &dyn Calls,
+        bang: bool,
+    ) -> Result<bool, Error> {
+        if self.vim.borrow().source().is_some() {
+            return self.start_job(ctx, None);
+        }
+        let Some(name) = self.stay()?.name.clone() else {
+            self.fails(E32);
+            return Ok(false);
+        };
+        self.start_onto(ctx, &rooted(&name), bang)
+    }
+
+    pub(super) fn start_write_as(
+        &self,
+        ctx: &dyn Calls,
+        name: &str,
+        bang: bool,
+    ) -> Result<bool, Error> {
+        let Some(target) = self.at(ctx, name)? else {
+            return self.start_onto(ctx, name, bang);
+        };
+        if Some(target) == self.vim.borrow().source() {
+            return self.start_write(ctx, bang);
+        }
+        self.start_job(ctx, Some(target))
+    }
+
+    fn start_onto(
+        &self,
+        ctx: &dyn Calls,
+        name: &str,
+        bang: bool,
+    ) -> Result<bool, Error> {
+        self.onto(ctx, name, bang, |target| self.start_job(ctx, Some(target)))
+    }
+
+    fn start_job(
+        &self,
+        mut ctx: &dyn Calls,
+        target: Option<Rd>,
+    ) -> Result<bool, Error> {
+        if self.writing.borrow().is_some() {
+            return Err(Error::Busy);
+        }
+        self.fixing(ctx)?;
+        let mut call = publish::Call(&mut ctx, self.handle()?);
+        let started = match target {
+            None => call.start_save(0),
+            Some(target) => {
+                call.start_save_as(publish::SaveAs { expected: 0, target })
+            }
+        };
+        self.watch_job(ctx, started, target, Content::Buffer)
+    }
+
+    pub(super) fn start_bytes(
+        &self,
+        mut ctx: &dyn Calls,
+        target: Rd,
+        bytes: Vec<u8>,
+    ) -> Result<bool, Error> {
+        if self.writing.borrow().is_some() {
+            return Err(Error::Busy);
+        }
+        let h = ctx.open(target, Rights::WRITE)?;
+        let started = store::Call(&mut ctx, h).start(bytes);
+        let _ = ops::close(ctx, h);
+        self.watch_job(ctx, started, None, Content::Bytes)
+    }
+
+    pub(super) fn start_other(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<bool, Error> {
+        let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
+        let started = start_draft(ctx, h);
+        let _ = ops::close(ctx, h);
+        self.watch_job(ctx, started, None, Content::Buffer)
+    }
+
+    fn watch_job(
+        &self,
+        ctx: &dyn Calls,
+        started: Result<Rd, Error>,
+        target: Option<Rd>,
+        content: Content,
+    ) -> Result<bool, Error> {
+        let job = match started {
+            Ok(job) => job,
+            Err(error) => return self.allowed(Err(error)),
+        };
+        let held = ops::watch(ctx, job)?;
+        self.writing.replace(Some(Writing {
+            held,
+            content,
+            target,
+            remaining: VecDeque::new(),
+            quit: false,
+            global: false,
+        }));
+        self.says("writing");
+        Ok(true)
+    }
+
+    pub(super) fn poll_save(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let job = self
+            .writing
+            .borrow()
+            .as_ref()
+            .map(|write| (write.held, write.content));
+        let Some((held, content)) = job else { return Ok(()) };
+        let status = match status(ctx, held, content) {
+            Ok(status) if !status.done => return Ok(()),
+            Ok(status) => status,
+            Err(error) => {
+                store::Status { done: true, error: format!("{error:?}") }
+            }
+        };
+        let write = self.writing.borrow_mut().take().ok_or(Error::Closed)?;
+        let _ = ops::close(ctx, write.held);
+        let error = match status.error.as_str() {
+            "Denied" => String::from(E45),
+            error => format!("{E212}: {error}"),
+        };
+        if !status.error.is_empty() {
+            self.vim.borrow_mut().unpicked();
+            self.fails(&error);
+            self.publish_message(ctx)?;
+            return Ok(());
+        }
+        if let Some(target) = write.target {
+            self.vim.borrow_mut().sourced(target);
+        }
+        self.says("written");
+        self.publish_message(ctx)?;
+        if !continue_all(self, ctx, write.remaining)? {
+            self.vim.borrow_mut().unpicked();
+            return Ok(());
+        }
+        if let Some(next) = self.writing.borrow_mut().as_mut() {
+            next.quit = write.quit;
+            next.global = write.global;
+            return Ok(());
+        }
+        if write.quit {
+            return self.finish_quit(ctx);
+        }
+        if write.global {
+            self.global_lines(ctx)?;
+        }
+        Ok(())
+    }
+
+    fn finish_quit(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.vim.borrow_mut().unpicked();
+        if self.unsaved(ctx)? {
+            self.fails(E37);
+            self.publish_message(ctx)?;
+            return Ok(());
+        }
+        if !self.guard_others(ctx, true)? {
+            self.ended(ctx, 0)?;
+        }
+        Ok(())
+    }
+}
+
+fn status(
+    ctx: &dyn Calls,
+    held: Handle,
+    content: Content,
+) -> Result<store::Status, Error> {
+    let bytes = ops::read(ctx, held, 0, 128)?;
+    match content {
+        Content::Bytes => decode(&bytes),
+        Content::Buffer => {
+            let status: publish::Status = decode(&bytes)?;
+            Ok(store::Status { done: status.done, error: status.error })
+        }
+    }
+}
+
+/// Start the next modified Buffer, retaining the rest on its one job.
+pub fn continue_all(
+    editor: &Editor,
+    ctx: &dyn Calls,
+    mut remaining: VecDeque<Rd>,
+) -> Result<bool, Error> {
+    let current = editor.vim.borrow().buffer().ok_or(Error::Closed)?;
+    while let Some(draft) = remaining.pop_front() {
+        let success = match editor.write_candidate(ctx, draft, current) {
+            Ok(success) => success,
+            Err(error) => editor.write_failed(ctx, draft, current, error)?,
+        };
+        if !success {
+            editor.publish_message(ctx)?;
+            return Ok(false);
+        }
+        if let Some(write) = editor.writing.borrow_mut().as_mut() {
+            write.remaining = remaining;
+            return Ok(true);
+        }
+    }
+    Ok(true)
+}

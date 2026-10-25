@@ -59,6 +59,7 @@ fn a_file_mark_in_another_buffer_is_not_moved_by_edits_here() {
     // so leaving is not E37's to refuse.
     typed(&mut tui, "Onew<Esc>Onew<Esc>");
     assert_eq!(typed(&mut tui, ":w<CR>"), Step::Changed);
+    common::settled(&mut tui);
     assert_eq!(typed(&mut tui, "'A"), Step::Changed, "back to a");
     typed(&mut tui, "x");
     assert_eq!(
@@ -150,6 +151,7 @@ fn a_file_mark_refused_by_e37_leaves_the_cursor_kept() {
         "E37: No write since last change (add ! to override)"
     );
     assert_eq!(typed(&mut tui, ":w<CR>"), Step::Changed);
+    common::settled(&mut tui);
     assert_eq!(typed(&mut tui, ":e a<CR>"), Step::Changed);
     typed(&mut tui, "x");
     assert_eq!(
@@ -170,6 +172,7 @@ fn arriving_at_a_buffer_with_a_place_keeps_its_local_marks_and_undo() {
     );
     typed(&mut tui, "xmb");
     assert_eq!(typed(&mut tui, ":w<CR>"), Step::Changed);
+    common::settled(&mut tui);
     typed(&mut tui, "mA");
     assert_eq!(typed(&mut tui, ":e b<CR>"), Step::Changed);
     assert_eq!(typed(&mut tui, "'A"), Step::Changed, "arrives back at a");

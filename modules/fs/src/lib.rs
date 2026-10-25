@@ -22,7 +22,9 @@ use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Hash, Kind, Module,
     Rd, Reply, Rights,
 };
-use reovim_sdk::declare;
+use reovim_sdk::{declare, store};
+
+mod saves;
 
 declare! {
     /// Every directory: a new empty file or a new directory below it.
@@ -51,6 +53,7 @@ pub struct Fs {
     root: String,
     decl: Decl,
     nodes: RefCell<BTreeMap<Rd, Node>>,
+    saves: RefCell<BTreeMap<Rd, saves::Save>>,
 }
 
 /// `name` below `dir`, with one slash between even for a root of `/`.
@@ -89,7 +92,12 @@ impl Fs {
     /// Mirror the directory at `root`.
     #[must_use]
     pub fn new(root: String) -> Self {
-        Self { root, decl: fs::decl(), nodes: RefCell::new(BTreeMap::new()) }
+        Self {
+            root,
+            decl: fs::decl(),
+            nodes: RefCell::new(BTreeMap::new()),
+            saves: RefCell::default(),
+        }
     }
 
     fn path(&self, rd: Rd) -> Result<(String, bool), Error> {
@@ -116,10 +124,11 @@ impl Fs {
             return Ok(rd);
         }
         let rd = ctx.register(DriverId(0), parent, Some(name))?;
+        let store = store::decl();
         let (flags, apis): (Flags, &[Decl]) = if dir {
             (DIR, core::slice::from_ref(&self.decl))
         } else {
-            (FILE, &[])
+            (FILE, core::slice::from_ref(&store))
         };
         ctx.report(rd, flags, apis)?;
         self.nodes.borrow_mut().insert(rd, Node { path, dir, seen: None });
@@ -202,6 +211,7 @@ impl Fs {
         bytes: &[u8],
     ) -> Result<usize, Error> {
         let path = self.check(ctx, rd)?;
+        self.idle(ctx, &path)?;
         // The whole file is replaced or left alone; a tail is written.
         let count = if at == 0 {
             host::replace(&path, bytes).map(|()| bytes.len())
@@ -258,6 +268,9 @@ impl Driver for Fs {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if self.saves.borrow().contains_key(&Rd(h)) {
+            return self.saved(ctx, Rd(h), at, len).into();
+        }
         let bytes = self
             .check(ctx, Rd(h))
             .and_then(|path| host::read(&path, at, len).map_err(map));
@@ -274,14 +287,24 @@ impl Driver for Fs {
         self.write(ctx, Rd(h), at, buf).into()
     }
 
+    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        if self.saves.borrow_mut().remove(&Rd(h)).is_some() {
+            return ctx.unregister(Rd(h)).into();
+        }
+        Reply::ok(())
+    }
+
     fn call(
         &self,
         ctx: &dyn Calls,
         h: u64,
-        _: Hash,
+        api: Hash,
         number: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        if api == store::hash() {
+            return store::dispatch(self, ctx, Rd(h), number, input).into();
+        }
         fs::dispatch(self, ctx, Rd(h), number, input).into()
     }
 }

@@ -157,6 +157,9 @@ fn each_edit_shape_and_a_reload_drop_the_list() {
     let mut seen = vec![held(&host)];
     for keys in ["x", ":s/a/z/<CR>", "u", ".", ":w<CR>"] {
         typed(&mut tui, keys);
+        if keys == ":w<CR>" {
+            common::settled(&mut tui);
+        }
         let now = held(&host);
         assert!(!seen.contains(&now), "{keys} left the list standing");
         seen.push(now);
