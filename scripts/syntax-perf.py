@@ -7,6 +7,7 @@ REOVIM_PERF_FENCED=1 measures typing in a 40 KiB Markdown Rust fence.
 REOVIM_PERF_PROBES=all|off|parse|query|present selects detailed probes.
 REOVIM_PERF_NUMBERS=1 enables absolute and relative source line numbers.
 The workload measures inserts, scrolling, saves, minibuffer and incsearch.
+REOVIM_PERF_WORKLOAD=fipe measures 1k-line typing with analysis running.
 """
 
 import errno
@@ -42,7 +43,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def source_frame(frame):
     first, separator, rest = frame.partition(b"\r\n")
-    if separator and ANSI.sub(b"", first) in (b"*fixture.rs", b"*fixture.md"):
+    if separator and ANSI.sub(b"", first) in (
+            b"*fixture.rs", b"*fixture.md", b"*fixture.fipe"):
         return rest
     return frame
 
@@ -173,7 +175,7 @@ class Editor:
         self.signature = self.semantic(frame)
         (self.directory / "chrome.json").write_text(json.dumps({
             "bufferline": source_frame(frame) != frame,
-            "statusline": (self.filename.encode() + b"  1:1  r"
+            "statusline": ((self.filename.encode() + b"  1:1  r")
                            in ANSI.sub(b"", frame)),
         }))
         (self.directory / "open.ansi").write_bytes(frame)
@@ -443,11 +445,15 @@ class Editor:
             before = self.signature
             observe = not self.baseline and operation != "setup"
             self.previous = baseline if observe else None
+            if self.filename == "fixture.fipe":
+                attempt["workers_before"] = workers(self.pid)
             started = time.perf_counter_ns()
             if os.write(self.fd, key) != len(key):
                 raise RuntimeError("partial input write")
             frame = self.changed_frame(started, attempt)
             attempt["endpoint_ns"] = self.received - started
+            if self.filename == "fixture.fipe":
+                attempt["workers_after"] = workers(self.pid)
             frame, settled_counters = self.settled_frames(
                 frame, attempt, started)
             plain = source_text(frame, self.numbered)
@@ -620,7 +626,20 @@ def minibuffer_workload(editor, directory):
     assert after == before, "minibuffer typing changed Buffer text"
 
 
-def record_environment(binary, directory, original, baseline, counts, numbered):
+def workers(pid):
+    observed = {}
+    for task in (Path("/proc") / str(pid) / "task").iterdir():
+        try:
+            name = (task / "comm").read_text().strip()
+        except FileNotFoundError:
+            continue
+        if name == "reovim-job":
+            observed[task.name] = name
+    return observed
+
+
+def record_environment(binary, directory, original, baseline, counts,
+                       numbered):
     clock_probes = []
     for _ in range(1000):
         start = time.perf_counter_ns()
@@ -745,6 +764,8 @@ def fenced_pane(binary, directory):
 
 
 def pane(binary, directory):
+    if os.environ.get("REOVIM_PERF_WORKLOAD") == "fipe":
+        return fipe_pane(binary, directory)
     baseline = os.environ.get("REOVIM_PERF_BASELINE") == "1"
     numbered = os.environ.get("REOVIM_PERF_NUMBERS") == "1"
     original = fixture()
@@ -860,6 +881,61 @@ def pane(binary, directory):
     return 0 if result["success"] else 1
 
 
+def fipe_pane(binary, directory):
+    original = b"# typing\n" + b"".join(
+        f"value{i} = {i} + 1\n".encode() for i in range(999))
+    (directory / "fixture.fipe").write_bytes(original)
+    record_environment(binary, directory, original, False, {
+        "typing_pairs": 100, "warmup_pairs": 10,
+        "lines": 1000, "burst_pause_seconds": .18}, False)
+    result = {"success": False}
+    editor = None
+    try:
+        editor = Editor(binary, directory, False, "fixture.fipe")
+        editor.start()
+        editor.key(b"A")
+        for index in range(110):
+            if index % 5 == 0:
+                time.sleep(.18)
+            frame = editor.key(b"x", "diagnostic_insert", b"# typingx",
+                               measured=index >= 10)
+            if index == 10:
+                (directory / "typing.ansi").write_bytes(frame)
+            editor.key(b"\x7f", "diagnostic_backspace", b"# typing\r\n",
+                       measured=index >= 10)
+        measured = [sample for sample in editor.samples if sample["measured"]]
+        overlap = [sample for sample in measured if
+                   set(sample.get("workers_before", {})) &
+                   set(sample.get("workers_after", {}))]
+        result["endpoint_ns"] = distribution([
+            sample["endpoint_ns"] for sample in measured])
+        result["worker_overlap_samples"] = len(overlap)
+        result["worker_overlap_endpoint_ns"] = distribution([
+            sample["endpoint_ns"] for sample in overlap]) if overlap else None
+        result["operations"] = {
+            op: distribution([sample["endpoint_ns"] for sample in measured
+                              if sample["operation"] == op])
+            for op in ("diagnostic_insert", "diagnostic_backspace")}
+        result["over_limit"] = [sample for sample in measured
+                                if sample["endpoint_ns"] > LIMIT]
+        result["stage_work_ns"] = {
+            op: stage_distributions(measured, op)
+            for op in result["operations"]}
+        editor.key(b"\x1b")
+        buffer = "/session/1/client/1/self/dev/buffers/0"
+        assert editor.command("cat", buffer) == original
+        result["success"] = (
+            len(overlap) >= 100 and result["endpoint_ns"]["p99"] < LIMIT
+            and result["worker_overlap_endpoint_ns"]["p99"] < LIMIT
+            and all(values["p99"] < LIMIT
+                    for values in result["operations"].values()))
+    except BaseException:
+        result["error"] = traceback.format_exc()
+    finally:
+        finish_editor(editor, directory, result)
+    return 0 if result["success"] else 1
+
+
 def stage_distributions(samples, operation):
     result = {}
     for stage in ["syntax.incremental_parse", "syntax.query",
@@ -895,6 +971,7 @@ def main():
         assert fenced_fixture().endswith(b"\n```\n")
         assert fence_keyword(b"\x1b[35;48;5;236mfn\x1b[0m")
         assert not fence_keyword(b"\x1b[36;48;5;35mf\x1b[0m")
+        assert source_frame(b"*fixture.fipe\r\nvalue") == b"value"
         assert source_frame(b"fn\r\nstatus") == b"fn\r\nstatus"
         assert source_text(b"\x1b[33m   1 \x1b[0mfn\r\n", True) == b"fn\r\n"
         assert source_text(b"fn\r\n", False) == b"fn\r\n"
