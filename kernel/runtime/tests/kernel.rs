@@ -472,6 +472,47 @@ fn register_follows_the_parent_owner() {
 }
 
 #[test]
+fn name_index_follows_calls_and_preserves_listing_order() {
+    let (rig, _) = fresh();
+    let var = rig.lookup(ROOT, "var");
+    let calls = rig.calls();
+    let a = calls.register(DriverId(0), var, Some("a")).unwrap();
+    let b = calls.register(DriverId(0), var, Some("b")).unwrap();
+    assert_eq!(
+        calls.register(DriverId(0), var, Some("a")),
+        Err(Error::Invalid)
+    );
+    assert_eq!(calls.name(b, Some("a")), Err(Error::Invalid));
+    assert_eq!(rig.lookup(var, "a"), a);
+    assert_eq!(rig.lookup(var, "b"), b);
+
+    calls.name(a, Some("c")).unwrap();
+    assert_eq!(rig.lookup(var, "c"), a);
+    let missing = |name: &str| {
+        assert_eq!(
+            rig.err(Op::Lookup { rd: var, name: name.into() }),
+            Error::Invalid
+        );
+    };
+    missing("a");
+    assert_eq!(rig.ok(Op::Children { rd: var }), Out::Rds(vec![a, b]));
+    calls.name(a, None).unwrap();
+    missing("c");
+    calls.name(a, Some("a")).unwrap();
+    assert_eq!(rig.lookup(var, "a"), a);
+
+    calls.report(a, Flags::CONTAINER, &[]).unwrap();
+    let leaf = calls.register(DriverId(0), a, Some("leaf")).unwrap();
+    calls.unregister(a).unwrap();
+    missing("a");
+    assert_eq!(rig.err(Op::Info { rd: leaf }), Error::Invalid);
+    assert_eq!(rig.ok(Op::Children { rd: var }), Out::Rds(vec![b]));
+    let reused = calls.register(DriverId(0), var, Some("a")).unwrap();
+    assert_eq!(rig.lookup(var, "a"), reused);
+    assert_eq!(rig.ok(Op::Children { rd: var }), Out::Rds(vec![b, reused]));
+}
+
+#[test]
 fn declarations_are_stored_once_and_served() {
     let (rig, test) = fresh();
     let decls = rig.lookup(SYS, "decls");

@@ -189,6 +189,7 @@ pub struct Entry {
     pub atime: u64,
     pub apis: Vec<Hash>,
     pub children: Vec<Rd>,
+    named: BTreeMap<String, Rd>,
     /// `lookup("")` was asked once.
     pub listed: bool,
 }
@@ -211,6 +212,7 @@ impl Entry {
             atime: now,
             apis: Vec::new(),
             children: Vec::new(),
+            named: BTreeMap::new(),
             listed: false,
         }
     }
@@ -255,8 +257,10 @@ impl Table {
         let rd = Rd(self.next);
         self.next += 1;
         self.rds.insert(rd, Entry::new(owner, Some(parent), name, flags, now));
-        if let Some(parent) = self.rds.get_mut(&parent) {
-            parent.children.push(rd);
+        let Some(parent) = self.rds.get_mut(&parent) else { return rd };
+        parent.children.push(rd);
+        if let Some(name) = name {
+            parent.named.insert(name.to_string(), rd);
         }
         rd
     }
@@ -280,8 +284,7 @@ impl Table {
 
     /// The child of `parent` named `name`, from the cache.
     pub fn child(&self, parent: Rd, name: &str) -> Option<Rd> {
-        let named = |rd: &Rd| self.rds[rd].name.as_deref() == Some(name);
-        self.rds.get(&parent)?.children.iter().copied().find(named)
+        self.rds.get(&parent)?.named.get(name).copied()
     }
 
     /// `Invalid` when the name is malformed or taken under `parent`.
@@ -295,6 +298,24 @@ impl Table {
         if malformed || self.child(parent, name).is_some() {
             return Err(Error::Invalid);
         }
+        Ok(())
+    }
+
+    /// Change a name and its parent index together, after validation.
+    pub fn rename(&mut self, rd: Rd, name: Option<&str>) -> Result<(), Error> {
+        let entry = self.get(rd)?;
+        let parent = entry.parent.ok_or(Error::Denied)?;
+        let previous = entry.name.clone();
+        self.check_name(parent, name)?;
+        let name = name.map(ToString::to_string);
+        let parent = self.rds.get_mut(&parent).ok_or(Error::Invalid)?;
+        if let Some(name) = name.as_ref() {
+            parent.named.insert(name.clone(), rd);
+        }
+        if let Some(previous) = previous {
+            parent.named.remove(&previous);
+        }
+        self.rds.get_mut(&rd).expect("validated row").name = name;
         Ok(())
     }
 
@@ -313,8 +334,13 @@ impl Table {
     /// Remove one rd and detach it from its parent.
     pub fn remove(&mut self, rd: Rd) -> Option<Entry> {
         let entry = self.rds.remove(&rd)?;
-        if let Some(parent) = entry.parent.and_then(|p| self.rds.get_mut(&p)) {
-            parent.children.retain(|c| *c != rd);
+        let Some(parent) = entry.parent.and_then(|p| self.rds.get_mut(&p))
+        else {
+            return Some(entry);
+        };
+        parent.children.retain(|c| *c != rd);
+        if let Some(name) = entry.name.as_deref() {
+            parent.named.remove(name);
         }
         Some(entry)
     }
@@ -331,3 +357,6 @@ impl Table {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

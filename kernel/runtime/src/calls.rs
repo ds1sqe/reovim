@@ -47,9 +47,7 @@ impl Calls for ModuleCalls<'_> {
     fn name(&self, rd: Rd, name: Option<&str>) -> Result<(), Error> {
         let mut s = self.kernel.state.borrow_mut();
         let parent = owned(&s, rd, self.module)?.parent.ok_or(Error::Denied)?;
-        s.table.check_name(parent, name)?;
-        s.table.get_mut(rd)?.name =
-            name.map(alloc::string::ToString::to_string);
+        s.table.rename(rd, name)?;
         s.emit(parent, Kind::Move, Some(rd));
         Ok(())
     }
