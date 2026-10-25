@@ -81,6 +81,30 @@ pub fn bg(color: u32) -> u64 {
     (u64::from(color) & COLOR) << BG
 }
 
+/// Layer `top` over `base`, retaining fields that `top` does not set.
+///
+/// Foreground and background replace their respective fields; attributes
+/// accumulate because a look has no attribute-clear representation.
+///
+/// ```
+/// use reovim_sdk::look::{self, BOLD, ITALIC, bg, fg, palette};
+/// let ink = ITALIC | fg(palette(2));
+/// let paper = BOLD | bg(palette(236));
+/// assert_eq!(look::over(ink, paper), ink | paper);
+/// assert_eq!(look::over(ink, fg(palette(4))), ITALIC | fg(palette(4)));
+/// ```
+#[must_use]
+pub fn over(base: u64, top: u64) -> u64 {
+    let mut combined = base | top;
+    for shift in [FG, BG] {
+        let mask = COLOR << shift;
+        if top & mask != 0 {
+            combined = (combined & !mask) | (top & mask);
+        }
+    }
+    combined
+}
+
 /// One color of `look`, at bit `shift`, as the SGR parameter a
 /// terminal draws it in: `base` a palette 0-7 takes, `base + 60` a
 /// palette 8-15, and `wide` the escape a palette past 15 or an rgb
@@ -160,9 +184,25 @@ pub fn painted(text: &str, runs: &[(u64, u64, u64)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        BOLD, DIM, INVERSE, ITALIC, STRIKE, UNDERLINE, bg, fg, painted,
+        BOLD, DIM, INVERSE, ITALIC, STRIKE, UNDERLINE, bg, fg, over, painted,
         palette, params, rgb,
     };
+
+    #[test]
+    fn layers_keep_unset_fields_and_override_explicit_colours() {
+        let base = ITALIC | fg(rgb(12, 34, 56)) | bg(palette(3));
+        assert_eq!(over(base, 0), base);
+        assert_eq!(over(0, base), base);
+        assert_eq!(over(base, BOLD), base | BOLD);
+        assert_eq!(
+            over(base, fg(palette(0))),
+            ITALIC | fg(palette(0)) | bg(palette(3))
+        );
+        assert_eq!(
+            over(base, UNDERLINE | bg(rgb(200, 100, 50))),
+            ITALIC | UNDERLINE | fg(rgb(12, 34, 56)) | bg(rgb(200, 100, 50))
+        );
+    }
 
     #[test]
     fn each_attr_prints_its_own_sgr_number() {

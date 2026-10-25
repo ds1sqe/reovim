@@ -503,6 +503,7 @@ dependencies = [
  "reovim-module-coreutils",
  "reovim-module-search",
  "reovim-plugin-fipe",
+ "reovim-plugin-markdown",
  "reovim-plugin-minibuffer",
  "reovim-plugin-notebook",
  "reovim-plugin-pairs",

@@ -1009,7 +1009,8 @@ fn span_on(
 /// look a cell, a later one over whatever an earlier one left, so a
 /// span is whole wherever it stands and nothing needs a clip to say
 /// so. A span the theme holds no look for paints nothing — it does not
-/// erase what is already there. One cell past `shown`'s own is the
+/// erase what is already there. Set fields override lower fields; unset
+/// fields show through. One cell past `shown`'s own is the
 /// newline a run may take, which is how a whole selected line shows;
 /// equal neighbours, that one included, then coalesce into runs.
 ///
@@ -1030,7 +1031,9 @@ fn rowed(
         }
         let from = usize::from(from).min(looks.len());
         let to = usize::from(to).min(looks.len());
-        looks[from..to].fill(look);
+        for lower in &mut looks[from..to] {
+            *lower = look::over(*lower, look);
+        }
     }
     let (text, kept) = closed(shown, &looks, hide);
     let runs = coalesced(&text, &kept);

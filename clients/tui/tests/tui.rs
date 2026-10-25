@@ -756,40 +756,58 @@ fn overlap(
 }
 
 #[test]
-fn a_selection_beginning_inside_a_match_is_whole() {
-    // A match on `bin` and a selection that begins inside it and runs
-    // on: the selection is on top of the whole of what it covers, the
-    // match standing only where the selection does not reach.
+fn a_selection_keeps_an_underlying_match_attribute() {
     let spans = vec![span(0, 3, MATCH), span(1, 7, SELECTION)];
     let runs = overlap("overlap-begins", "bin  ls", spans);
+    let combined = sgr::look(MATCH) | sgr::look(SELECTION);
     let expected = [
         display::Run { from: 0, to: 1, style: sgr::look(MATCH) },
-        display::Run { from: 1, to: 7, style: sgr::look(SELECTION) },
+        display::Run { from: 1, to: 3, style: combined },
+        display::Run { from: 3, to: 7, style: sgr::look(SELECTION) },
     ];
-    assert_eq!(runs, expected, "the selection stands whole");
+    assert_eq!(runs, expected);
 }
 
 #[test]
-fn a_selection_over_a_match_inside_it_is_one_run() {
-    // Vim gives its matches before its selection: a match entirely
-    // inside a later selection must vanish under it whole, not clip
-    // the selection down to where the match happens to start.
+fn a_selection_keeps_an_inside_match_attribute() {
     let spans = vec![span(3, 5, MATCH), span(0, 10, SELECTION)];
     let runs = overlap("overlap-inside", "0123456789", spans);
-    let expected =
-        [display::Run { from: 0, to: 10, style: sgr::look(SELECTION) }];
-    assert_eq!(runs, expected, "one run, the selection whole");
+    let combined = sgr::look(MATCH) | sgr::look(SELECTION);
+    let expected = [
+        display::Run { from: 0, to: 3, style: sgr::look(SELECTION) },
+        display::Run { from: 3, to: 5, style: combined },
+        display::Run { from: 5, to: 10, style: sgr::look(SELECTION) },
+    ];
+    assert_eq!(runs, expected);
 }
 
 #[test]
-fn a_match_partly_under_a_selection_is_its_head_then_the_selection() {
+fn partial_overlap_combines_only_the_intersection() {
     let spans = vec![span(0, 6, MATCH), span(4, 10, SELECTION)];
     let runs = overlap("overlap-partial", "0123456789", spans);
+    let combined = sgr::look(MATCH) | sgr::look(SELECTION);
     let expected = [
         display::Run { from: 0, to: 4, style: sgr::look(MATCH) },
-        display::Run { from: 4, to: 10, style: sgr::look(SELECTION) },
+        display::Run { from: 4, to: 6, style: combined },
+        display::Run { from: 6, to: 10, style: sgr::look(SELECTION) },
     ];
-    assert_eq!(runs, expected, "the match's head, then the selection");
+    assert_eq!(runs, expected);
+}
+
+#[test]
+fn a_later_foreground_wins_and_unset_attributes_show_through() {
+    let spans = vec![span(0, 3, BLUE), span(1, 2, GREEN)];
+    let runs = overlap("overlap-foreground", "abc", spans);
+    let expected = [
+        display::Run { from: 0, to: 1, style: sgr::look(BLUE) },
+        display::Run {
+            from: 1,
+            to: 2,
+            style: reovim_sdk::look::BOLD | sgr::look(GREEN),
+        },
+        display::Run { from: 2, to: 3, style: sgr::look(BLUE) },
+    ];
+    assert_eq!(runs, expected);
 }
 
 fn retiring_drafts(name: &str) -> (Rig, Tui, Stub, Rc<Host>, Rd, Rd) {
@@ -1008,22 +1026,23 @@ fn a_plugins_look_reaches_the_frame() {
 }
 
 #[test]
-fn two_looks_compose_by_priority() {
+fn looks_priority_selects_foreground_and_retains_lower_attributes() {
     let rig = Rig::new("compose");
     rig.file("note", b"abcdef\n");
     let (mut tui, stub, host) = hosted(&rig, Some("note"));
     let looks = looking(&host, stub.buffer());
     // The higher priority stands second in the answer and first on the
     // overlap: what is painted is the order of `priority`.
-    looks.serves(vec![
-        looked(2, 4, sgr::STRONG, 1),
-        looked(0, 6, sgr::EMPHASIS, 0),
-    ]);
+    looks.serves(vec![looked(2, 4, GREEN, 1), looked(0, 6, BLUE, 0)]);
     press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
     let runs = [
-        drawn(0, 2, sgr::EMPHASIS),
-        drawn(2, 4, sgr::STRONG),
-        drawn(4, 6, sgr::EMPHASIS),
+        drawn(0, 2, BLUE),
+        display::Run {
+            from: 2,
+            to: 4,
+            style: reovim_sdk::look::BOLD | sgr::look(GREEN),
+        },
+        drawn(4, 6, BLUE),
     ];
     assert_eq!(frame(&mut tui).runs[0], runs);
 }
@@ -1040,7 +1059,11 @@ fn the_regions_own_spans_stay_on_top() {
     press(&mut tui, &stub, Act::Show(shown)).unwrap();
     let runs = [
         drawn(0, 2, sgr::STRONG),
-        drawn(2, 4, SELECTION),
+        display::Run {
+            from: 2,
+            to: 4,
+            style: sgr::look(sgr::STRONG) | sgr::look(SELECTION),
+        },
         drawn(4, 6, sgr::STRONG),
     ];
     assert_eq!(frame(&mut tui).runs[0], runs, "however high the priority");

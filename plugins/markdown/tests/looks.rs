@@ -163,9 +163,8 @@ fn a_fence_is_tinted_and_nothing_inside_is_parsed() {
     assert_eq!(s.runs(3), Vec::new(), "the closing line is its marker");
     s.go("j");
     assert_eq!(s.lines()[1], "```rust");
-    // The marker stands over the tint, so the row the cursor is on
-    // shows the backticks in no look at all, as the drawer has it.
-    assert_eq!(s.runs(1), [drawn(3, 7, sgr::FENCE)]);
+    // Revealing a hidden marker retains the lower fence background.
+    assert_eq!(s.runs(1), [drawn(0, 7, sgr::FENCE)]);
 }
 
 #[test]

@@ -138,7 +138,39 @@ fn rust_and_live_insert() {
     assert_eq!(frame(&mut tui).lines[1], "fn named() {}");
     typed(&mut tui, "gg0vl");
     let selected = frame(&mut tui);
-    assert_eq!(style(&selected, 0, 0), sgr::look(sgr::SELECTION));
+    assert_eq!(
+        style(&selected, 0, 0),
+        sgr::capture("keyword") | sgr::look(sgr::SELECTION)
+    );
+}
+
+#[test]
+fn native_markdown_fence_preserves_syntax_looks() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess("native_markdown_fence_preserves_syntax_looks", &install());
+        return;
+    }
+    let rig = Rig::new("markdown-syntax-layers");
+    rig.file(
+        "note.md",
+        b"```rust\nfn f() { let s = \"words\"; } // comment\n```\n",
+    );
+    native(&rig);
+    let (host, mut tui, _) = editor(&rig, "note.md");
+    let markdown = reovim_plugin_markdown::boot();
+    host.load("markdown", markdown.module, markdown.drivers).unwrap();
+    tui.tick().unwrap();
+    let first = frame(&mut tui);
+    let screen = settle(&mut tui, first);
+    let fence = sgr::look(sgr::FENCE);
+    for (word, capture) in
+        [("fn", "keyword"), ("words", "string"), ("comment", "comment")]
+    {
+        let at = screen.lines[1].find(word).unwrap();
+        assert_eq!(style(&screen, 1, at), sgr::capture(capture) | fence);
+    }
+    let at = screen.lines[1].find("let").unwrap();
+    assert_eq!(style(&screen, 1, at), sgr::capture("keyword") | fence);
 }
 
 fn fipe_screen() {

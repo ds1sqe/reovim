@@ -11,7 +11,8 @@
 ##! `Look` is in the bytes of the Buffer, as a [`window::Span`] is:
 ##! `style` is a meaning of the theme ([`reovim_sdk::sgr`]) and
 ##! never a colour, and `priority` orders the painting, the higher
-##! over the lower and the region's own spans over both. The Plugin
+##! over the lower and the region's own spans over both. Resolved looks
+##! compose by [field](reovim_sdk::look::over). The Plugin
 ##! is called and never ticked: it parses what the range holds when
 ##! it is asked. Queries must not advance background execution.
 ##!
