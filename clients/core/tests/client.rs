@@ -166,6 +166,15 @@ impl Rig {
 
     /// A Client as `credential` whose link is cut after `cut` exchanges.
     fn named(&self, credential: Vec<u8>, cut: Option<u32>) -> Client {
+        self.selected(credential, None, cut)
+    }
+
+    fn selected(
+        &self,
+        credential: Vec<u8>,
+        session: Option<Rd>,
+        cut: Option<u32>,
+    ) -> Client {
         let carrier = Local {
             kernel: self.kernel.clone(),
             connection: Connection::new(),
@@ -173,7 +182,8 @@ impl Rig {
             asks: self.asks.clone(),
             cut,
         };
-        Client::connect(Box::new(carrier), credential, clock::now).unwrap()
+        Client::connect(Box::new(carrier), credential, session, clock::now)
+            .unwrap()
     }
 
     fn file(&self, name: &str, content: &[u8]) {
@@ -183,6 +193,22 @@ impl Rig {
     fn disk(&self, name: &str) -> Vec<u8> {
         std::fs::read(self.dir.0.join(name)).unwrap()
     }
+}
+
+#[test]
+fn initial_session_selection_joins_and_recovers_independent_clients() {
+    let rig = Rig::new("selected-session");
+    rig.file("note", b"shared");
+    let first = rig.named(b"first".to_vec(), None);
+    let mut second =
+        rig.selected(b"second".to_vec(), Some(first.session()), Some(7));
+    assert_eq!(second.session(), first.session());
+    assert_ne!(second.cid(), first.cid());
+    let cid = second.cid();
+    let note = second.resolve("/module/fs/root/note").unwrap();
+    let h = second.open(note, Rights::READ).unwrap();
+    assert_eq!(second.read(h, 0, 16).unwrap(), b"shared");
+    assert_eq!((second.session(), second.cid()), (first.session(), cid));
 }
 
 #[test]
@@ -416,7 +442,7 @@ fn a_completed_busy_error_is_terminal_after_pending() {
         asked: asked.clone(),
     };
     let mut client =
-        Client::connect(Box::new(carrier), vec![], clock::now).unwrap();
+        Client::connect(Box::new(carrier), vec![], None, clock::now).unwrap();
     let h = reovim_kernel_interface::Handle(3);
     assert!(matches!(client.read(h, 0, 1), Err(Fault::Kernel(Error::Busy))));
     assert_eq!(
@@ -441,7 +467,7 @@ fn repeated_pending_replies_use_an_iterative_wait() {
     let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
     let carrier = Script { replies, asked: asked.clone() };
     let mut client =
-        Client::connect(Box::new(carrier), vec![], clock::now).unwrap();
+        Client::connect(Box::new(carrier), vec![], None, clock::now).unwrap();
     assert_eq!(
         client.read(reovim_kernel_interface::Handle(3), 0, 1).unwrap(),
         [42]
@@ -453,4 +479,84 @@ fn repeated_pending_replies_use_an_iterative_wait() {
             .skip(1)
             .all(|op| *op == Op::Ask { token: Token(7) })
     );
+}
+
+#[test]
+fn one_request_leaves_pending_observation_and_cancel_with_its_caller() {
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let carrier = Script {
+        replies: [
+            Reply::ok(Out::Rds(vec![Rd(1), Rd(2)])),
+            Reply::Pending(Token(7)),
+            Reply::Pending(Token(7)),
+            Reply::ok(Out::Unit),
+        ]
+        .into(),
+        asked: asked.clone(),
+    };
+    let mut client =
+        Client::connect(Box::new(carrier), vec![], None, clock::now).unwrap();
+    let h = reovim_kernel_interface::Handle(3);
+    let read = Op::Read { h, at: 0, len: 1 };
+    assert_eq!(client.request_once(read.clone()), Ok(Reply::Pending(Token(7))));
+    assert_eq!(asked.borrow().as_slice(), std::slice::from_ref(&read));
+    let ask = Op::Ask { token: Token(7) };
+    assert_eq!(client.request_once(ask.clone()), Ok(Reply::Pending(Token(7))));
+    let cancel = Op::Cancel { token: Token(7) };
+    assert_eq!(client.request_once(cancel.clone()), Ok(Reply::ok(Out::Unit)));
+    assert_eq!(*asked.borrow(), [read, ask, cancel]);
+}
+
+#[test]
+fn a_locally_oversized_call_sends_nothing_and_preserves_the_next_request() {
+    use reovim_kernel_interface::wire::MAX_FRAME_BYTES;
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let carrier = Script {
+        replies: [
+            Reply::ok(Out::Rds(vec![Rd(1), Rd(2)])),
+            Reply::ok(Out::Rd(Rd(42))),
+        ]
+        .into(),
+        asked: asked.clone(),
+    };
+    let mut client =
+        Client::connect(Box::new(carrier), vec![], None, clock::now).unwrap();
+    let h = reovim_kernel_interface::Handle(3);
+    assert_eq!(
+        client.call(h, Hash(7), 0, vec![0; MAX_FRAME_BYTES]),
+        Err(Fault::Kernel(Error::Invalid))
+    );
+    assert!(asked.borrow().is_empty());
+    assert_eq!(client.lookup(ROOT, "sys"), Ok(Rd(42)));
+    assert_eq!(*asked.borrow(), [Op::Lookup { rd: ROOT, name: "sys".into() }]);
+}
+
+#[test]
+fn a_pending_open_transfers_its_handle_when_observed_and_close_retires_it() {
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let h = reovim_kernel_interface::Handle(3);
+    let carrier = Script {
+        replies: [
+            Reply::ok(Out::Rds(vec![Rd(1), Rd(2)])),
+            Reply::Pending(Token(7)),
+            Reply::ok(Out::Handle(h)),
+            Reply::ok(Out::Unit),
+        ]
+        .into(),
+        asked,
+    };
+    let mut client =
+        Client::connect(Box::new(carrier), vec![], None, clock::now).unwrap();
+    assert_eq!(
+        client.request_once(Op::Open { rd: Rd(40), rights: Rights::READ }),
+        Ok(Reply::Pending(Token(7)))
+    );
+    assert_eq!(client.handles(), []);
+    assert_eq!(
+        client.request_once(Op::Ask { token: Token(7) }),
+        Ok(Reply::ok(Out::Handle(h)))
+    );
+    assert_eq!(client.handles(), [h]);
+    assert_eq!(client.request_once(Op::Close { h }), Ok(Reply::ok(Out::Unit)));
+    assert_eq!(client.handles(), []);
 }

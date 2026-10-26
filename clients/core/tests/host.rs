@@ -131,7 +131,8 @@ impl Rig {
             sent: self.sent.clone(),
             moved: self.moved.clone(),
         };
-        Client::connect(Box::new(carrier), Vec::new(), clock::now).unwrap()
+        Client::connect(Box::new(carrier), Vec::new(), None, clock::now)
+            .unwrap()
     }
 }
 

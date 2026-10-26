@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::Server;
 use reovim_host::link;
-use reovim_kernel_interface::wire::{Endpoint, Message};
+use reovim_kernel_interface::wire::{Endpoint, MAX_FRAME_BYTES, Message};
 use reovim_kernel_interface::{Op, Out, Rd, Reply};
 
 #[test]
@@ -18,8 +18,10 @@ fn the_server_answers_a_raw_endpoint() {
     let mut endpoint = Endpoint::default();
     let mut ask = |message: &Message| {
         let (_, bytes) = endpoint.send(message);
-        link::send(&end, &bytes).unwrap();
-        let (_, reply) = endpoint.receive(&link::recv(&end).unwrap()).unwrap();
+        link::send(&end, &bytes, MAX_FRAME_BYTES).unwrap();
+        let (_, reply) = endpoint
+            .receive(&link::recv(&end, MAX_FRAME_BYTES).unwrap())
+            .unwrap();
         reply
     };
     let connect = Message::Connect { credential: Vec::new(), session: None };

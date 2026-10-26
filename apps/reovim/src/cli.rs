@@ -236,7 +236,7 @@ fn follow(
 /// that never opened says so with the path, which only the app knows.
 /// The viewer connects the same way.
 pub fn linked(socket: &str) -> Result<Rc<Host>, Fail> {
-    match Remote::client(socket, Vec::new()) {
+    match Remote::client(socket, Vec::new(), None) {
         Err(Fail::Host(_) | Fail::Client(Fault::Carrier)) => {
             Err(Fail::Cli(format!("no server at {socket}")))
         }

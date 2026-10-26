@@ -5,7 +5,7 @@ mod common;
 
 use common::Server;
 use reovim_host::link;
-use reovim_kernel_interface::wire::{Endpoint, Message};
+use reovim_kernel_interface::wire::{Endpoint, MAX_FRAME_BYTES, Message};
 use reovim_kernel_interface::{Op, Out, Rd, Reply, Rights};
 
 #[test]
@@ -34,8 +34,10 @@ fn hello_loads_and_unloads_through_the_cli() {
     let mut endpoint = Endpoint::default();
     let mut ask = |message: &Message| {
         let (_, bytes) = endpoint.send(message);
-        link::send(&end, &bytes).unwrap();
-        let (_, reply) = endpoint.receive(&link::recv(&end).unwrap()).unwrap();
+        link::send(&end, &bytes, MAX_FRAME_BYTES).unwrap();
+        let (_, reply) = endpoint
+            .receive(&link::recv(&end, MAX_FRAME_BYTES).unwrap())
+            .unwrap();
         reply
     };
     ask(&Message::Connect { credential: Vec::new(), session: None });

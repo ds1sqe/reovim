@@ -89,7 +89,7 @@ pub fn remote(
         return Err(Fail::Cli("frame trace requires the bare editor".into()));
     }
     let credential = format!("tui:{}", std::process::id()).into_bytes();
-    let client = Remote::client(socket, credential)?;
+    let client = Remote::client(socket, credential, None)?;
     run(crate::client::loaded(client)?, line, ("", files), None, &mut || {
         Ok(None)
     })
@@ -135,18 +135,37 @@ fn serve_bare(
     notifier: &wake::Sender,
     sink: &mut Option<Sink>,
 ) -> Result<Option<term::Event>, Fail> {
+    let input = serve_bare_to(
+        links,
+        kernel,
+        Instant::now() + crate::server::REMOTE_BUDGET,
+        || term::poll(0),
+    )?;
+    if links.borrow_mut().has_message() {
+        notifier.notify()?;
+    }
+    sink.as_mut().map_or(Ok(()), Sink::step)?;
+    Ok(input)
+}
+
+fn serve_bare_to(
+    links: &RefCell<Links>,
+    kernel: &Kernel,
+    deadline: Instant,
+    mut input: impl FnMut() -> Result<Option<term::Event>, reovim_host::Error>,
+) -> Result<Option<term::Event>, Fail> {
     for _ in 0..crate::server::REMOTE_BATCH {
         if !links.borrow_mut().has_message() {
-            sink.as_mut().map_or(Ok(()), Sink::step)?;
             return Ok(None);
         }
-        if let Some(input) = term::poll(0)? {
+        if let Some(input) = input()? {
             return Ok(Some(input));
+        }
+        if Instant::now() >= deadline {
+            break;
         }
         links.borrow_mut().step(kernel, Some(Duration::ZERO));
     }
-    notifier.notify()?;
-    sink.as_mut().map_or(Ok(()), Sink::step)?;
     Ok(None)
 }
 
@@ -592,6 +611,57 @@ mod tests {
     use reovim_sdk::{look, sgr};
 
     use super::tupled;
+
+    #[test]
+    fn bare_input_is_polled_after_budget_with_a_request_still_queued() {
+        use crate::server::Links;
+        use reovim_host::{clock, link, term};
+        use reovim_kernel_interface::wire::{self, MAX_FRAME_BYTES, Message};
+        use reovim_kernel_interface::{Out, Reply};
+        use reovim_kernel_runtime::{Heap, Kernel, Limits};
+        use std::cell::{Cell, RefCell};
+        use std::time::{Duration, Instant};
+        let path = std::env::temp_dir()
+            .join(format!("reovim-bare-budget-{}.sock", std::process::id()));
+        let links = RefCell::new(
+            Links::listen(path.to_str().unwrap(), None)
+                .unwrap_or_else(|error| panic!("{error}")),
+        );
+        let peer = link::open(path.to_str().unwrap()).unwrap();
+        let connect =
+            Message::Connect { credential: Vec::new(), session: None };
+        link::send(&peer, &wire::encode(1, &connect), MAX_FRAME_BYTES).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while !links.borrow_mut().has_message() {
+            assert!(Instant::now() < end, "request did not arrive");
+            std::thread::yield_now();
+        }
+        let kernel = Kernel::new(clock::now, Heap::default, Limits::default());
+        let polled = Cell::new(false);
+        let result =
+            super::serve_bare_to(&links, &kernel, Instant::now(), || {
+                polled.set(true);
+                Ok(None)
+            })
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(result.is_none());
+        assert!(polled.get());
+        assert!(links.borrow_mut().has_message());
+        let input = term::Event::Key(term::Key::Char('x'));
+        let result =
+            super::serve_bare_to(&links, &kernel, Instant::now(), || {
+                Ok(Some(input))
+            })
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(result, Some(input));
+        assert!(links.borrow_mut().has_message());
+        links.borrow_mut().step(&kernel, Some(Duration::ZERO));
+        let bytes = link::recv(&peer, MAX_FRAME_BYTES).unwrap();
+        assert!(matches!(
+            wire::decode(&bytes),
+            Some((1, Message::Reply(Reply::Ready(Ok(Out::Rds(_))))))
+        ));
+    }
 
     /// A row's runs, already resolved to looks as `on_row` leaves
     /// them: what the app paints from, and no more.

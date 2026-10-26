@@ -32,7 +32,7 @@ impl Local {
         let links = links.cloned();
         let local =
             Self { kernel, connection: Connection::new(), files: Files, links };
-        Client::connect(Box::new(local), Vec::new(), clock::now)
+        Client::connect(Box::new(local), Vec::new(), None, clock::now)
     }
 }
 

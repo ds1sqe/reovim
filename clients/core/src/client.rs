@@ -94,7 +94,8 @@ pub struct Client {
 }
 
 impl Client {
-    /// The `Connect` exchange: a new Session, a client rd under it.
+    /// Connect to `session`, or create a Session with `None`.
+    /// Each new credential gets its own client rd in that Session.
     /// `clock` is the host's monotonic tick, which times what the link
     /// carries and is the one the Host is given.
     ///
@@ -104,6 +105,7 @@ impl Client {
     pub fn connect(
         carrier: Box<dyn Carrier>,
         credential: Vec<u8>,
+        session: Option<Rd>,
         clock: fn() -> u64,
     ) -> Result<Self, Fault> {
         let tree = Tree {
@@ -119,7 +121,7 @@ impl Client {
         let mut client = Self { tree, cursor: 0, served: Vec::new() };
         let connect = Message::Connect {
             credential: client.tree.credential.clone(),
-            session: None,
+            session,
         };
         let out = client.tree.exchange(&connect)?;
         client.tree.connected(&out)?;
@@ -129,6 +131,42 @@ impl Client {
     /// The tree itself, for whoever makes calls on it.
     pub const fn tree(&mut self) -> &mut Tree {
         &mut self.tree
+    }
+
+    /// Exchange one request, leaving a Pending token with the caller.
+    /// The Carrier may wait for its reply; this never follows Pending.
+    /// Opened handles and returned serving work retain normal ownership.
+    ///
+    /// ```no_run
+    /// use reovim_client::{Client, ROOT};
+    /// use reovim_kernel_interface::Op;
+    /// fn turn(client: &mut Client) -> Result<(), reovim_client::Fault> {
+    ///     let reply = client.request_once(Op::Info { rd: ROOT })?;
+    ///     if let reovim_kernel_interface::Reply::Pending(token) = reply {
+    ///         // A later turn may send Op::Ask { token } or Op::Cancel.
+    ///         let _ = token;
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// `Kernel(Invalid)` refuses an over-bound frame without sending it.
+    /// Otherwise as [`Tree::lookup`]; Ready errors remain in the reply.
+    pub fn request_once(&mut self, op: Op) -> Result<Reply<Out>, Fault> {
+        if let Op::Close { h } = &op {
+            self.tree.handles.retain(|open| open != h);
+        }
+        let mut reply = self.tree.exchanged(&Message::Request(op))?;
+        if let Reply::Ready(Ok(Out::Handle(h))) = &reply {
+            self.tree.handles.push(*h);
+        }
+        if let Reply::Ready(Ok(Out::Events { cursor, serve, .. })) = &mut reply
+        {
+            self.cursor = *cursor;
+            self.served.extend(core::mem::take(serve));
+        }
+        Ok(reply)
     }
 
     /// Events on the watched rds since the last call; the cursor moves
@@ -258,7 +296,7 @@ impl Tree {
 
     /// One wire exchange without following a pending token recursively.
     fn exchanged(&mut self, message: &Message) -> Result<Reply<Out>, Fault> {
-        let (seq, bytes) = self.endpoint.send(message);
+        let (seq, bytes) = self.endpoint.send_bounded(message)?;
         let at = (self.clock)();
         let answer = match self.carrier.exchange(&bytes) {
             Ok(answer) => {
@@ -284,7 +322,7 @@ impl Tree {
             credential: self.credential.clone(),
             session: Some(self.session),
         };
-        let (_, bytes) = self.endpoint.send(&connect);
+        let (_, bytes) = self.endpoint.send_bounded(&connect)?;
         let answer = self.carrier.exchange(&bytes)?;
         match self.endpoint.receive(&answer) {
             Some((_, Message::Reply(Reply::Ready(Ok(out))))) => {

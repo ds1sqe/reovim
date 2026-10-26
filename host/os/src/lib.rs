@@ -345,6 +345,27 @@ pub mod link {
 
     use super::{Error, backend};
 
+    /// A rejected frame or a failure of its transport.
+    ///
+    /// ```
+    /// use reovim_host::link::FrameError;
+    /// let io = FrameError::Host(reovim_host::Error::Io);
+    /// assert_ne!(FrameError::Invalid, io);
+    /// ```
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum FrameError {
+        /// A message exceeds the caller's frame bound.
+        Invalid,
+        /// A host operation failed.
+        Host(Error),
+    }
+
+    impl From<Error> for FrameError {
+        fn from(error: Error) -> Self {
+            Self::Host(error)
+        }
+    }
+
     /// One listening end.
     pub struct Listener(backend::Listener);
 
@@ -378,18 +399,23 @@ pub mod link {
     /// One whole message.
     ///
     /// # Errors
-    /// `Io` when the other end is gone.
-    pub fn send(link: &Link, bytes: &[u8]) -> Result<(), Error> {
-        backend::send(&link.0, bytes)
+    /// `Invalid` above `limit`, without sending or closing the link;
+    /// `Host(Io)` when the other end is gone.
+    pub fn send(
+        link: &Link,
+        bytes: &[u8],
+        limit: usize,
+    ) -> Result<(), FrameError> {
+        backend::send(&link.0, bytes, limit)
     }
 
     /// The next whole message, blocking.
     ///
     /// # Errors
-    /// `Io` when the other end is gone or sent something that is not a
-    /// message.
-    pub fn recv(link: &Link) -> Result<Vec<u8>, Error> {
-        backend::recv(&link.0)
+    /// `Invalid` closes an over-bound link before allocating its payload;
+    /// `Host(Io)` when the other end is gone or a message is torn.
+    pub fn recv(link: &Link, limit: usize) -> Result<Vec<u8>, FrameError> {
+        backend::recv(&link.0, limit)
     }
 
     /// End the link; the other end sees `Io`.

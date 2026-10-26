@@ -63,7 +63,7 @@ impl Server {
             connection: Connection::new(),
             refuse: self.refuse.clone(),
         };
-        Client::connect(Box::new(link), Vec::new(), clock::now).unwrap()
+        Client::connect(Box::new(link), Vec::new(), None, clock::now).unwrap()
     }
 
     /// A Client of its own behind the one door, as the rig makes one.

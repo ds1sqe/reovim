@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 
+use crate::link::FrameError;
 use crate::term::{Event, Key};
 use crate::{Entry, Error, Kind, Stat};
 
@@ -414,22 +416,29 @@ pub fn open(name: &str) -> Result<Link, Error> {
 }
 
 /// `u32` little-endian length, then the bytes.
-pub fn send(link: &Link, bytes: &[u8]) -> Result<(), Error> {
-    let len = u32::try_from(bytes.len()).map_err(|_| Error::Io)?;
+pub fn send(link: &Link, bytes: &[u8], limit: usize) -> Result<(), FrameError> {
+    if bytes.len() > limit {
+        return Err(FrameError::Invalid);
+    }
+    let len = u32::try_from(bytes.len()).map_err(|_| FrameError::Invalid)?;
     let mut stream = &link.0;
-    stream.write_all(&len.to_le_bytes())?;
-    stream.write_all(bytes)?;
+    stream.write_all(&len.to_le_bytes()).map_err(Error::from)?;
+    stream.write_all(bytes).map_err(Error::from)?;
     Ok(())
 }
 
-pub fn recv(link: &Link) -> Result<Vec<u8>, Error> {
+pub fn recv(link: &Link, limit: usize) -> Result<Vec<u8>, FrameError> {
     let mut stream = &link.0;
     let mut head = [0; 4];
-    stream.read_exact(&mut head)?;
-    let len =
-        usize::try_from(u32::from_le_bytes(head)).map_err(|_| Error::Io)?;
+    stream.read_exact(&mut head).map_err(Error::from)?;
+    let len = usize::try_from(u32::from_le_bytes(head))
+        .map_err(|_| FrameError::Invalid)?;
+    if len > limit {
+        let _ = stream.shutdown(Shutdown::Both);
+        return Err(FrameError::Invalid);
+    }
     let mut bytes = alloc::vec![0; len];
-    stream.read_exact(&mut bytes)?;
+    stream.read_exact(&mut bytes).map_err(Error::from)?;
     Ok(bytes)
 }
 

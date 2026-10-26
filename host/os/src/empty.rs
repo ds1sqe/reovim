@@ -98,12 +98,16 @@ pub fn open(_: &str) -> Result<Link, Error> {
     Err(Error::Unsupported)
 }
 
-pub fn send(_: &Link, _: &[u8]) -> Result<(), Error> {
-    Err(Error::Unsupported)
+pub fn send(
+    _: &Link,
+    _: &[u8],
+    _: usize,
+) -> Result<(), crate::link::FrameError> {
+    Err(Error::Unsupported.into())
 }
 
-pub fn recv(_: &Link) -> Result<Vec<u8>, Error> {
-    Err(Error::Unsupported)
+pub fn recv(_: &Link, _: usize) -> Result<Vec<u8>, crate::link::FrameError> {
+    Err(Error::Unsupported.into())
 }
 
 pub const fn close(_: Link) {}
