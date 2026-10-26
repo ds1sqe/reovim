@@ -24,12 +24,13 @@
 
 use std::fmt::Write as _;
 
-use reovim_client::{Calls, Fault};
+mod reader;
+
+use reader::Reader;
+use reovim_client::Host;
 use reovim_client_api::{column, display, width};
 use reovim_host::term;
-use reovim_kernel_interface::{Error, Event, Kind, Rd};
-use reovim_sdk::walk::ROOT;
-use reovim_sdk::{cell, decode, look, ops};
+use reovim_sdk::look;
 
 use crate::Fail;
 use crate::tui::{out, tupled};
@@ -49,72 +50,63 @@ const DOT: char = '·';
 /// `info/cols`; otherwise as [`crate::cli::linked`] and `term::enter`.
 pub fn run(socket: &str, target: &str, color: bool) -> Result<(), Fail> {
     let host = crate::cli::linked(socket)?;
-    let ctx = host.own();
-    let shown = cell::resolve(&ctx, ROOT, target).map_err(Fault::from)?;
-    let text = cell::resolve(&ctx, shown, "text").map_err(Fault::from)?;
-    let cols = cell::resolve(&ctx, shown, "info/cols").map_err(Fault::from)?;
     term::enter()?;
-    let result = drive(&ctx, text, cols, color);
+    let mut reader = Reader::new(target);
+    let result = redraws(&host, &mut reader, color);
+    reader.close(&mut host.wire());
     let _ = term::leave();
     result
 }
 
-/// Watched before the first draw, so nothing written between the two
-/// is missed; closed again whatever ends the loop.
-fn drive(ctx: &dyn Calls, text: Rd, cols: Rd, color: bool) -> Result<(), Fail> {
-    let h = ops::watch(ctx, text).map_err(Fault::from)?;
-    let cursor = ops::since(ctx, 0).map_err(Fault::from)?.1;
-    let result = redraws(ctx, text, cols, color, cursor);
-    ops::shut(ctx, &[h]);
-    result
-}
-
-/// The first frame, then one drawn again on a resize of this terminal
-/// or a `Modify` of `text`; `q` and Ctrl-C are the only keys read.
-fn redraws(
-    ctx: &dyn Calls,
-    text: Rd,
-    cols: Rd,
-    color: bool,
-    mut cursor: u64,
-) -> Result<(), Fail> {
-    draw(ctx, text, cols, color)?;
+fn redraws(host: &Host, reader: &mut Reader, color: bool) -> Result<(), Fail> {
     loop {
-        if term::stopped() {
-            return Err(Fail::Signal);
+        let wait = if reader.waiting() { TICK } else { 0 };
+        if !terminal(reader, color, wait)? {
+            return Ok(());
         }
-        match term::poll(TICK)? {
-            Some(term::Event::Key(
-                term::Key::Char('q') | term::Key::Ctrl('c'),
-            )) => {
-                return Ok(());
-            }
-            Some(term::Event::Resize) => draw(ctx, text, cols, color)?,
-            _ => {}
-        }
-        let (events, next) = ops::since(ctx, cursor).map_err(Fault::from)?;
-        cursor = next;
-        let redrawn =
-            |event: &Event| event.kind == Kind::Modify && event.rd == text;
-        if events.iter().any(redrawn) {
-            draw(ctx, text, cols, color)?;
+        if !turn(host, reader, color)? {
+            return Ok(());
         }
     }
 }
 
-/// One whole frame of `text`, painted at this terminal's own size, the
-/// cursor placed or left hidden.
-fn draw(ctx: &dyn Calls, text: Rd, cols: Rd, color: bool) -> Result<(), Fail> {
-    let screen: display::Screen =
-        decode(&ops::bytes(ctx, text).map_err(Fault::from)?)
-            .map_err(Fault::from)?;
-    let cols_bytes = ops::bytes(ctx, cols).map_err(Fault::from)?;
-    let source_cols: u64 = String::from_utf8_lossy(&cols_bytes)
-        .trim()
-        .parse()
-        .map_err(|_| Fault::from(Error::Invalid))?;
+fn turn(host: &Host, reader: &mut Reader, color: bool) -> Result<bool, Fail> {
+    let began = std::time::Instant::now();
+    for _ in 0..crate::server::REMOTE_BATCH {
+        if reader.step(&mut host.wire())? {
+            draw(reader, color)?;
+        }
+        host.serve();
+        if reader.ended() {
+            return Ok(false);
+        }
+        if reader.waiting() || began.elapsed() >= crate::server::REMOTE_BUDGET {
+            break;
+        }
+    }
+    Ok(true)
+}
+
+fn terminal(reader: &Reader, color: bool, wait: u64) -> Result<bool, Fail> {
+    if term::stopped() {
+        return Err(Fail::Signal);
+    }
+    match term::poll(wait)? {
+        Some(term::Event::Key(term::Key::Char('q') | term::Key::Ctrl('c'))) => {
+            Ok(false)
+        }
+        Some(term::Event::Resize) => {
+            draw(reader, color)?;
+            Ok(true)
+        }
+        _ => Ok(true),
+    }
+}
+
+fn draw(reader: &Reader, color: bool) -> Result<(), Fail> {
+    let Some((screen, source_cols)) = reader.screen() else { return Ok(()) };
     let view = term::size()?;
-    let (rows, cursor) = painted(&screen, source_cols, view, color);
+    let (rows, cursor) = painted(screen, source_cols, view, color);
     let mut shown = String::from("\x1b[?25l\x1b[H");
     shown.push_str(&rows.join("\r\n"));
     if let Some((row, col)) = cursor {
