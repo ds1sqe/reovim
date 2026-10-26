@@ -24,7 +24,20 @@ fn worker_permit(kernel: &Kernel, link: &Link, id: u64) -> Reply<Out> {
         || link.status.get() == Status::Ready;
     let valid = control(&entry.invocation.work)
         || (enabled
-            && permit_valid(kernel, &entry.context)
+            && permit_valid(
+                kernel,
+                &Context {
+                    handle: if matches!(
+                        entry.invocation.work,
+                        ProviderWork::Slot { op: Op::Open { .. }, .. }
+                    ) {
+                        None
+                    } else {
+                        entry.context.handle
+                    },
+                    ..entry.context
+                },
+            )
             && opening_live(
                 kernel,
                 link.module.get(),
@@ -381,10 +394,10 @@ fn worker_outcome(
     link: &Link,
     module: ModuleId,
     entry: Entry,
-    mut outcome: Outcome,
+    outcome: Outcome,
 ) {
     let id = entry.invocation.id;
-    let ProviderWork::Slot { driver, op } = entry.invocation.work else {
+    let ProviderWork::Slot { driver, op } = &entry.invocation.work else {
         return;
     };
     if matches!(op, Op::Read { .. }) && outcome.is_ok() {
@@ -408,8 +421,20 @@ fn worker_outcome(
             link.handles.set(link.handles.get().saturating_sub(1));
         }
         if !live && let Ok(Out::Handle(cookie)) = &outcome {
-            let _ = link.slot(driver, Op::Close { h: *cookie });
-            outcome = Err(Error::Gone);
+            // Reuse the Open's record and reserved Close cell, with its
+            // original handle scope, even after caller_end removed metadata.
+            let cookie = *cookie;
+            let driver = *driver;
+            let _ = kernel.calls(module).done(Token(id), Err(Error::Gone));
+            let mut closing = entry;
+            closing.invocation.work =
+                ProviderWork::Slot { driver, op: Op::Close { h: cookie } };
+            closing.waiting = None;
+            closing.submitted = false;
+            closing.entered = false;
+            closing.waits_on = None;
+            link.entries.borrow_mut().insert(id, closing);
+            return;
         }
     }
     if matches!(op, Op::Close { .. }) {

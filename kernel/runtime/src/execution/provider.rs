@@ -171,14 +171,29 @@ impl Link {
         {
             return Err(Error::Busy);
         }
-        if self.entries.borrow().len() >= MAX_RECORDS {
-            return Err(Error::Busy);
-        }
         let opening =
             matches!(*work, ProviderWork::Slot { op: Op::Open { .. }, .. });
         if opening && self.handles.get() >= MAX_HANDLES {
             return Err(Error::NoSpace);
         }
+        let closing =
+            matches!(work, ProviderWork::Slot { op: Op::Close { .. }, .. });
+        let entries = self.entries.borrow();
+        let closing_records = entries
+            .values()
+            .filter(|e| {
+                matches!(
+                    e.invocation.work,
+                    ProviderWork::Slot { op: Op::Close { .. }, .. }
+                )
+            })
+            .count();
+        // Each admitted Open owns a Close cell until cleanup acknowledges it.
+        let used = entries.len() + self.handles.get() - closing_records;
+        if !closing && used + 1 + usize::from(opening) > MAX_RECORDS {
+            return Err(Error::Busy);
+        }
+
         Ok(())
     }
 
@@ -194,12 +209,16 @@ impl Link {
             .map(|(id, entry)| (*id, entry.invocation.clone()));
         drop(entries);
         let (id, invocation) = next?;
+        let retiring = cleanup(&invocation.work);
         match self.endpoint.try_submit(invocation) {
             Ok(true) => {
                 self.entries.borrow_mut().get_mut(&id)?.submitted = true;
             }
             Ok(false) => {}
-            Err(error) => return Some((id, error)),
+            Err(error) if !retiring => {
+                return Some((id, error));
+            }
+            Err(_) => {}
         }
         None
     }
@@ -265,7 +284,7 @@ fn eligible_close(entries: &BTreeMap<u64, Entry>, entry: &Entry) -> bool {
     }
     let earlier_watch = entries.values().any(|other| {
         other.invocation.id < entry.invocation.id
-            && other.context.rd == entry.context.rd
+            && other.context.handle == entry.context.handle
             && matches!(
                 other.invocation.work,
                 ProviderWork::Slot { op: Op::Watch { .. }, .. }

@@ -133,7 +133,7 @@ pub fn provider(
 }
 
 pub struct Client {
-    caller: Caller,
+    pub caller: Caller,
     seq: u64,
 }
 impl Client {

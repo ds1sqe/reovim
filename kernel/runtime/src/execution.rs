@@ -192,6 +192,22 @@ impl Kernel {
             .then_some(ServiceFault::ExecutionLost)
     }
 
+    pub(crate) fn worker_open_handle(
+        &self,
+        module: ModuleId,
+        id: u64,
+        handle: Handle,
+    ) {
+        let links = self.workers.links.borrow();
+        let Some(link) = links.iter().find(|l| l.module.get() == Some(module))
+        else {
+            return;
+        };
+        if let Some(entry) = link.entries.borrow_mut().get_mut(&id) {
+            entry.context.handle = Some(handle);
+        }
+    }
+
     pub(crate) fn is_worker(&self, module: ModuleId) -> bool {
         self.workers
             .links

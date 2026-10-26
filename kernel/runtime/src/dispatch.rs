@@ -323,6 +323,10 @@ fn open(k: &Kernel, caller: Caller, rd: Rd, rights: Rights) -> Answer {
     };
     s.handles.insert(h, slot);
     if let Some(token) = token {
+        drop(s);
+        if let (Some((module, _)), Some(own)) = (served, own) {
+            k.worker_open_handle(module, own, h);
+        }
         return Ok(Reply::Pending(token));
     }
     Ok(Reply::ok(Out::Handle(h)))
