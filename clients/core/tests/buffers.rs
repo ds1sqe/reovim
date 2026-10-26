@@ -709,3 +709,5 @@ fn content_generation_tracks_visible_edits_independently_of_history() {
     drafts.reload(draft).unwrap();
     assert!(generation() > pending);
 }
+
+mod refresh;

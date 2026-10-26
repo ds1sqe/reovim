@@ -42,6 +42,7 @@
 mod canonical;
 mod ownership;
 mod paging;
+mod refreshes;
 mod saves;
 mod syntax;
 
@@ -83,6 +84,12 @@ const EDITS: usize = 256;
 /// it.
 const NODE: Flags = Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Conflict {
+    Concurrent,
+    External,
+}
+
 /// One draft: the Buffer it is over, and what has not gone down yet.
 struct Draft {
     /// The server Buffer, and the handle this Driver holds on it.
@@ -100,7 +107,7 @@ struct Draft {
     pending: Vec<text::Edit>,
     /// Set once a flush the server answered `Stale` was not sent
     /// again: cleared only by `reload`, with `pending`.
-    stale: bool,
+    stale: Option<Conflict>,
     readback: bool,
     corrections: Option<(u64, readback::Changed)>,
     syntax: Option<Box<Syntax>>,
@@ -192,6 +199,7 @@ enum Node {
     List,
     Draft(Draft),
     Save(saves::Save),
+    Refresh(refreshes::Refresh),
     /// An `over` or a `source` child: a read gives the rd it names.
     Pointer(Rd),
     Tokens(Rd),
@@ -332,7 +340,7 @@ impl Buffers {
             paging,
             tree,
             pending,
-            stale: false,
+            stale: None,
             readback,
             corrections: None,
             syntax,
@@ -402,7 +410,8 @@ impl Buffers {
             | Node::Syntax(_)
             | Node::Tokens(_)
             | Node::Owner { .. }
-            | Node::Save(_) => None,
+            | Node::Save(_)
+            | Node::Refresh(_) => None,
         };
         self.state.borrow().nodes.iter().find_map(same)
     }
@@ -456,7 +465,7 @@ impl Buffers {
         expected: u64,
         edits: &[text::Edit],
     ) -> Result<(), Error> {
-        if self.on(rd, |draft| draft.stale)? {
+        if self.on(rd, |draft| draft.stale.is_some())? {
             return Err(Error::Stale);
         }
         if self.on(rd, |draft| draft.byte_source)? {
@@ -497,7 +506,7 @@ impl Buffers {
     /// Empty syncs leave syntax and cached viewports alone: no source write
     /// needs acknowledgement. Every real flush refreshes before more edits.
     fn flushed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        if self.on(rd, |draft| draft.stale)? {
+        if self.on(rd, |draft| draft.stale.is_some())? {
             return Err(Error::Stale);
         }
         // Nothing of the borrow outlives the call: it goes down the
@@ -516,7 +525,7 @@ impl Buffers {
             // same way with no wire message, until `reload` takes the
             // server's head in their place.
             Err(Error::Stale) => {
-                self.on(rd, |draft| draft.stale = true)?;
+                self.on(rd, |draft| draft.stale = Some(Conflict::Concurrent))?;
                 self.syntax(rd, |syntax| syntax.retire(ctx))?;
                 Err(Error::Stale)
             }
@@ -586,7 +595,7 @@ impl Buffers {
             draft.refreshed(bytes, paging)?;
             draft.tree = tree;
             draft.pending.clear();
-            draft.stale = false;
+            draft.stale = None;
             Ok(())
         })??;
         self.syntax(rd, |syntax| syntax.retire(ctx))?;
@@ -764,12 +773,13 @@ impl buffers::Api for Buffers {
         let h = self.handle(draft)?;
         let sent = self.flushed(ctx, draft);
         let saves = self.close_saves(ctx, draft);
+        let refreshes = self.close_refreshes(ctx, draft);
         self.syntax(draft, |syntax| syntax.retire(ctx))?;
         let below = ops::children(ctx, draft);
         self.forgotten(draft, below.as_deref().unwrap_or(&[]));
         let gone = ctx.unregister(draft);
         let closed = ops::close(ctx, h);
-        sent.and(saves).and(below).and(gone).and(closed)
+        sent.and(saves).and(refreshes).and(below).and(gone).and(closed)
     }
 }
 
@@ -861,6 +871,15 @@ impl publish::Api for Buffers {
 }
 
 impl draft::Api for Buffers {
+    fn refresh(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<Rd, Error> {
+        self.start_refresh(ctx, rd, expected)
+    }
+
     fn generation(&self, _: &dyn Calls, rd: Rd) -> Result<u64, Error> {
         self.on(rd, |draft| draft.generation)
     }
@@ -875,7 +894,7 @@ impl draft::Api for Buffers {
         if edits == 0 || edits > EDITS {
             return Err(Error::Invalid);
         }
-        if self.on(rd, |draft| draft.stale)? {
+        if self.on(rd, |draft| draft.stale.is_some())? {
             return Err(Error::Stale);
         }
         if self.on(rd, |draft| draft.pending.len() + edits > EDITS)? {
@@ -1029,6 +1048,12 @@ impl Driver for Buffers {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if matches!(
+            self.state.borrow().nodes.get(&Rd(h)),
+            Some(Node::Refresh(_))
+        ) {
+            return self.source_refreshed(ctx, Rd(h), at, len).into();
+        }
         if matches!(self.state.borrow().nodes.get(&Rd(h)), Some(Node::Save(_)))
         {
             return self.saved(ctx, Rd(h), at, len).into();
@@ -1047,6 +1072,12 @@ impl Driver for Buffers {
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        if matches!(
+            self.state.borrow().nodes.get(&Rd(h)),
+            Some(Node::Refresh(_))
+        ) {
+            return self.close_refresh(ctx, Rd(h)).into();
+        }
         if matches!(self.state.borrow().nodes.get(&Rd(h)), Some(Node::Save(_)))
         {
             return self.close_save(ctx, Rd(h)).into();

@@ -5,6 +5,10 @@ use super::{Buffers, Calls, Error, Kind, NONE, Node, Rd, ops};
 impl Buffers {
     pub(super) fn opened(&self, rd: Rd) -> Result<u64, Error> {
         let mut s = self.state.borrow_mut();
+        if let Some(Node::Refresh(job)) = s.nodes.get_mut(&rd) {
+            job.readers += 1;
+            return Ok(rd.0);
+        }
         if s.retaining != Some(rd) {
             return Ok(rd.0);
         }

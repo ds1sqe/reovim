@@ -27,7 +27,7 @@ fn draft() -> Draft {
         paging: None,
         tree: Some(tree(1)),
         pending: vec![text::Edit { at: 0, len: 1, text: "a".into() }],
-        stale: false,
+        stale: None,
         readback: true,
         corrections: None,
         syntax: None,

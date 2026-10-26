@@ -272,12 +272,18 @@ declare! {
     /// It is Buffer-owned and independent of syntax view generations.
     /// Capture it before and after reading source to reject stale text;
     /// fence close/reopen additionally by the resolved draft rd.
+    /// Explicit source refresh and its leased status are owned by
+    /// `clients/core/api/refresh.md`; it never flushes pending edits.
     /// Version 2 replaces Experimental version 1; callers rebuild.
     api draft ver 2 {
         0 sync() -> (): WRITE;
         1 reload() -> (): WRITE;
         2 reserve(edits: u32) -> (): WRITE;
         3 generation() -> u64: READ;
+        4 refresh(expected: u64) -> Rd: WRITE;
+    }
+    record Refresh {
+        done: bool, error: utf8(16), generation: u64, external: bool
     }
 }
 

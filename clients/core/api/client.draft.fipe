@@ -24,10 +24,23 @@
 ##! It is Buffer-owned and independent of syntax view generations.
 ##! Capture it before and after reading source to reject stale text;
 ##! fence close/reopen additionally by the resolved draft rd.
+##! Explicit source refresh and its leased status are owned by
+##! `clients/core/api/refresh.md`; it never flushes pending edits.
 ##! Version 2 replaces Experimental version 1; callers rebuild.
 ##! draft api, version 2.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.draft>
+## The Refresh type.
+pub type Refresh {
+    ## The done field.
+    pub done: Bool,
+    ## The error field.
+    pub error: String,
+    ## The generation field.
+    pub generation: U64,
+    ## The external field.
+    pub external: Bool,
+}
 ## Needs WRITE.
 pub sync: (h: Rd<client.draft>) -> ()
 ## Needs WRITE.
@@ -36,3 +49,5 @@ pub reload: (h: Rd<client.draft>) -> ()
 pub reserve: (h: Rd<client.draft>) -> (edits: U32) -> ()
 ## Needs READ.
 pub generation: (h: Rd<client.draft>) -> U64
+## Needs WRITE.
+pub refresh: (h: Rd<client.draft>) -> (expected: U64) -> Rd<()>

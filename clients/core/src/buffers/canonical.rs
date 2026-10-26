@@ -6,7 +6,7 @@ use core::ops::Range;
 use reovim_kernel_interface::Error;
 use reovim_text_api::{history, pages, readback, text};
 
-use super::{Buffers, Calls, Draft, Rd};
+use super::{Buffers, Calls, Conflict, Draft, Rd};
 
 fn index(at: u64) -> Result<usize, Error> {
     usize::try_from(at).map_err(|_| Error::Invalid)
@@ -135,7 +135,8 @@ impl Buffers {
         rd: Rd,
     ) -> Result<(), Error> {
         let changed = self.corrections(ctx, rd).inspect_err(|_| {
-            let _ = self.on(rd, |draft| draft.stale = true);
+            let _ =
+                self.on(rd, |draft| draft.stale = Some(Conflict::Concurrent));
         })?;
         if changed {
             ctx.changed(rd, reovim_kernel_interface::Kind::Modify)?;
