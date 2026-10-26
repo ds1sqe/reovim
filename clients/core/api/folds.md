@@ -41,6 +41,15 @@ window's state, including children hidden by a closed parent. Candidates are
 prepared outside reads. They provide the fold-column presentation facts;
 the Client never rediscovers source-specific markers.
 
+During cooperative preparation revision remains a bootstrap fence, while
+candidates may return Busy. Old fences remain Stale. Closed may return an
+empty set only when the owner proves every row open; otherwise it is Busy.
+The Client may paint those proven open rows immediately, keeping the reserved
+fold column blank until candidates settle. With unknown/closed geometry it
+retains the previously painted screen and retries normal owner turns, or
+shows loading before any screen exists. Completion advances generation and
+emits Modify. Neither READ requests nor a timed look expiry advance discovery.
+
 ## Window and edit ownership
 
 The editing owner retains closed state per window. Copying a window copies

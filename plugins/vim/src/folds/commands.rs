@@ -12,6 +12,12 @@ impl State {
         if let Some(error) = self.fault {
             return Err(error);
         }
+        if self.pending() {
+            self.closed.clear();
+            self.candidates.clear();
+            self.bump();
+            return Ok(());
+        }
         self.closed = self
             .candidates
             .iter()
@@ -49,6 +55,9 @@ impl Vim {
         if self.buffer_state.lossy {
             return self.error("E: this text is not UTF-8 and is not folded");
         }
+        if self.window.folds.pending() {
+            return self.fold_refused(Error::Busy);
+        }
         if matches!(key, 'j' | 'k') {
             return self.fold_boundary(key == 'j', count);
         }
@@ -74,8 +83,8 @@ impl Vim {
         } else {
             0
         };
-        if self.window.folds.level(level).is_err() {
-            return self.error("E: marker fold limit exceeded");
+        if let Err(error) = self.window.folds.level(level) {
+            return self.fold_refused(error);
         }
         self.window.view_options.foldlevel = level;
         self.window.row_top = None;
@@ -87,7 +96,7 @@ impl Vim {
         let at = self.window.cursor as u64;
         let state = &mut self.window.folds;
         if state.generation == u64::MAX || state.fault.is_some() {
-            return self.error("E: marker fold limit exceeded");
+            return self.fold_refused(Error::NoSpace);
         }
         state.closed.retain(|v| !(v.range.from <= at && at < v.range.to));
         state.bump();
@@ -99,7 +108,7 @@ impl Vim {
     fn fold_boundary(&mut self, next: bool, count: usize) -> Effect {
         let state = &self.window.folds;
         if state.fault.is_some() {
-            return self.error("E: marker fold limit exceeded");
+            return self.fold_refused(Error::NoSpace);
         }
         let line = self.pos_at(self.window.cursor).line as u64;
         let mut lines: alloc::vec::Vec<_> = state
@@ -150,6 +159,9 @@ impl Vim {
     ) -> Result<alloc::vec::Vec<Fold>, Error> {
         self.closed_folds(window, from, to)?;
         let state = &self.retained_window(window)?.folds;
+        if state.pending() {
+            return Err(Error::Busy);
+        }
         Ok(state
             .candidates
             .iter()

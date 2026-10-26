@@ -98,7 +98,8 @@ impl folds::Api for Editor {
         if content != stay.fold_content.get() {
             return Err(Error::Stale);
         }
-        let (generation, _) = self.vim.borrow().window_folds(stay.window)?;
+        let generation =
+            self.vim.borrow().window_fold_generation(stay.window)?;
         let head = if stay.modifiable {
             history::Call(&mut &*ctx, stay.h).tree()?.head
         } else {
@@ -122,4 +123,72 @@ impl folds::Api for Editor {
         let stay = self.fold_stay(rd)?;
         self.vim.borrow().closed_folds(stay.window, query.from, query.to)
     }
+}
+
+impl Editor {
+    pub(super) fn advance_fold_frame(&self, window: Rd) -> Result<(), Error> {
+        if self.stay()?.asked.get() && self.vim.borrow().buffer().is_none() {
+            return Ok(());
+        }
+        let pending = self.vim.borrow().folds_pending(window)?;
+        if pending {
+            self.vim.borrow_mut().advance_folds(window)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn fold_input_waits(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<bool, Error> {
+        let stay = self.stay()?;
+        let vim = self.vim.borrow();
+        if !vim.folds_pending(stay.window)?
+            || vim.mode() == crate::Mode::Command
+        {
+            return Ok(false);
+        }
+        let open = vim.folds_proven_open(stay.window)?;
+        let prefix = vim.showcmd().ends_with('z');
+        drop(vim);
+        if let Some(cut) = self.fold_interrupting() {
+            self.interrupted_inputs(ctx, cut)?;
+            self.vim.borrow_mut().interrupted();
+            self.vim.borrow_mut().cancel_folds(stay.window)?;
+            return Ok(true);
+        }
+        let key = self
+            .queue
+            .borrow()
+            .front()
+            .and_then(|p| reovim_client_api::Key::of(p.press.key));
+        if key == Some(reovim_client_api::Key::Char(':')) {
+            return Ok(false);
+        }
+        Ok(!open || prefix || key == Some(reovim_client_api::Key::Char('z')))
+    }
+
+    fn fold_interrupting(&self) -> Option<usize> {
+        self.queue.borrow().iter().position(|input| {
+            input.origin == reovim_client_api::origin::TYPED
+                && matches!(
+                    reovim_client_api::Key::of(input.press.key),
+                    Some(
+                        reovim_client_api::Key::Esc
+                            | reovim_client_api::Key::Ctrl('c')
+                    )
+                )
+        })
+    }
+}
+
+pub fn pending_word(
+    vim: &reovim_plugin_vim::Vim,
+    window: Rd,
+) -> Option<Vec<u8>> {
+    let mut pending = vim.state().showcmd;
+    if vim.folds_pending(window).ok()? {
+        pending.push_str(" folds");
+    }
+    Some(pending.trim_start().as_bytes().to_vec())
 }

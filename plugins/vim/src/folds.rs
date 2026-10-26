@@ -7,6 +7,9 @@ use reovim_kernel_interface::{Error, Rd};
 use crate::{Edit, Effect, Vim, counted};
 
 mod commands;
+mod indent;
+mod progress;
+pub use progress::FoldStep;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FOLDS: usize = 4096;
@@ -25,6 +28,10 @@ pub struct State {
     candidates: Vec<Candidate>,
     prepared: bool,
     fault: Option<Error>,
+    index: Option<indent::Index>,
+    work: Option<indent::Work>,
+    resume: progress::Resume,
+    reported: bool,
 }
 
 impl State {
@@ -39,16 +46,25 @@ impl State {
             .map(|v| &v.range)
     }
 
-    pub(super) fn prepare(&mut self, text: &str, level: u64) {
+    pub(super) fn prepare(
+        &mut self,
+        text: &str,
+        options: &reovim_client_api::chrome::view_options::Values,
+    ) {
         if self.prepared {
             return;
         }
         self.prepared = true;
+        if options.foldmethod == "indent" {
+            self.start_indent(text, options, None);
+            self.bump();
+            return;
+        }
         match markers(text) {
             Ok(candidates) => {
                 self.closed = candidates
                     .iter()
-                    .filter(|v| v.depth as u64 > level)
+                    .filter(|v| v.depth as u64 > options.foldlevel)
                     .cloned()
                     .collect();
                 self.candidates = candidates;
@@ -73,11 +89,26 @@ impl State {
         self.candidates = state.candidates;
         self.prepared = state.prepared;
         self.fault = state.fault;
+        self.index = state.index;
+        self.work = state.work;
+        self.resume = state.resume;
+        self.reported = state.reported;
         self.bump();
     }
 
-    pub fn edited(&mut self, text: &str, edit: &Edit, level: u64) {
+    pub fn edited(
+        &mut self,
+        text: &str,
+        edit: &Edit,
+        options: &reovim_client_api::chrome::view_options::Values,
+    ) {
         if !self.bump() {
+            return;
+        }
+        if options.foldmethod == "indent" {
+            self.start_indent(text, options, Some(edit));
+            self.closed.retain_mut(|v| carry_anchor(v, edit));
+            self.candidates.retain_mut(|v| carry_anchor(v, edit));
             return;
         }
         let candidates = match markers(text) {
@@ -90,7 +121,7 @@ impl State {
         };
         self.closed = candidates
             .iter()
-            .filter(|new| self.retained(new, edit, level))
+            .filter(|new| self.retained(new, edit, options.foldlevel))
             .cloned()
             .collect();
         self.candidates = candidates;
@@ -106,7 +137,6 @@ impl State {
 
     fn change(
         &mut self,
-        text: &str,
         at: usize,
         close: bool,
         count: usize,
@@ -114,7 +144,9 @@ impl State {
         if self.generation == u64::MAX {
             return Err(Error::NoSpace);
         }
-        self.prepare(text, 99);
+        if self.pending() {
+            return Err(Error::Busy);
+        }
         if let Some(error) = self.fault {
             return Err(error);
         }
@@ -209,32 +241,58 @@ impl Vim {
         if let Some(error) = state.folds.fault {
             return Err(error);
         }
+        if state.folds.pending()
+            && !state.folds.proven_open(state.view_options.foldlevel)
+        {
+            return Err(Error::Busy);
+        }
         Ok((
             state.folds.generation,
             state.folds.closed.iter().map(|v| v.range.clone()).collect(),
         ))
     }
 
+    pub(super) fn fold_refused(&mut self, error: Error) -> Effect {
+        let message = match error {
+            Error::Busy => "E: fold source is preparing",
+            Error::NoSpace
+                if self.window.view_options.foldmethod == "indent" =>
+            {
+                "E: indent fold limit exceeded"
+            }
+            Error::NoSpace => "E: marker fold limit exceeded",
+            _ => "E: fold source failed",
+        };
+        self.error(message)
+    }
+
     pub(crate) fn fold_command(&mut self, close: bool, count: usize) -> Effect {
         if self.buffer_state.lossy {
             return self.error("E: this text is not UTF-8 and is not folded");
         }
-        match self.window.folds.change(
-            &self.buffer_state.text,
-            self.window.cursor,
-            close,
-            count,
-        ) {
+        self.window
+            .folds
+            .prepare(&self.buffer_state.text, &self.window.view_options);
+        match self.window.folds.change(self.window.cursor, close, count) {
             Ok(true) => {
                 self.window.row_top = None;
                 self.row_want = None;
                 Effect::Moved
             }
             Ok(false) => self.error("E490: No fold found"),
-            Err(Error::NoSpace) => self.error("E: marker fold limit exceeded"),
-            Err(_) => self.error("E: marker fold failed"),
+            Err(error) => self.fold_refused(error),
         }
     }
+}
+
+fn carry_anchor(value: &mut Candidate, edit: &Edit) -> bool {
+    let Some(marker) = shifted(value.marker, edit) else { return false };
+    value.marker = marker;
+    let end = counted(value.range.to);
+    if value.range.to != u64::MAX && end > counted(edit.at) {
+        value.range.to = shifted(end, edit).map_or(u64::MAX, |v| v as u64);
+    }
+    true
 }
 
 fn follows(old: &Candidate, new: &Candidate, edit: &Edit) -> bool {
@@ -403,12 +461,13 @@ mod tests {
     #[test]
     fn an_exhausted_generation_never_republishes_a_changed_snapshot() {
         let mut state = State { generation: u64::MAX, ..State::default() };
-        state.edited("x", &crate::edited(0, 0, "x".into(), false), 99);
-        assert_eq!(state.fault, Some(Error::NoSpace));
-        assert_eq!(
-            state.change("head {{{\nend }}}\n", 0, true, 1),
-            Err(Error::NoSpace)
+        state.edited(
+            "x",
+            &crate::edited(0, 0, "x".into(), false),
+            &reovim_client_api::chrome::view_options::Values::default(),
         );
+        assert_eq!(state.fault, Some(Error::NoSpace));
+        assert_eq!(state.change(0, true, 1), Err(Error::NoSpace));
         assert_eq!(state.generation, u64::MAX);
         assert_eq!(state.fault, Some(Error::NoSpace));
     }

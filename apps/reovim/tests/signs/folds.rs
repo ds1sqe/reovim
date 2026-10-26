@@ -106,3 +106,34 @@ fn fold_controls_column_click_and_wheel_keep_native_splits_independent() {
     assert_eq!(std::fs::read_to_string(root.join("note")).unwrap(), source);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn native_indent_change_refolds_and_undo_saves_the_original_bytes() {
+    let root = std::env::temp_dir()
+        .join(format!("reovim-indent-folds-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let source =
+        concat!("root\n  head\n    inner\n    body\n", "  tail\nend\n");
+    std::fs::write(root.join("note"), source).unwrap();
+    let session = start(&root, "indent");
+    session.wait("head");
+    session.keys(":set sw=2 ts=4 fdm=indent fdc=2\r");
+    session.wait("│-    inner");
+    session.capture("indent-open");
+    session.keys("zM");
+    session.wait("+--4 lines:");
+    session.capture("indent-closed");
+    session.keys("zR2G0>>");
+    session.wait("--    head");
+    session.capture("indent-edited-level");
+    session.keys("u");
+    session.wait("-   head");
+    session.capture("indent-undo-open");
+    session.keys("zM");
+    session.wait("+--4 lines:");
+    session.capture("indent-undo-refolded");
+    session.keys(":w\r:qa\r");
+    assert_eq!(exit_code(&root), "0");
+    assert_eq!(std::fs::read_to_string(root.join("note")).unwrap(), source);
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -11,6 +11,7 @@ pub struct Snapshot {
     pub revision: folds::Revision,
     pub items: Vec<folds::Closed>,
     pub candidates: Vec<folds::Fold>,
+    pub pending: bool,
 }
 
 impl Snapshot {
@@ -40,6 +41,7 @@ pub fn read(
         revision: folds::Revision { over, head, generation: 0 },
         items: Vec::new(),
         candidates: Vec::new(),
+        pending: false,
     };
     let Some(text) = text else { return Ok(snapshot) };
     let context: regions::Context =
@@ -72,13 +74,25 @@ fn query(
     {
         return Err(Error::Stale);
     }
-    let candidates = call.candidates(folds::Query {
+    let request = folds::Query {
         over: revision.over,
         head: revision.head,
         generation: revision.generation,
         from: 0,
         to: text.len() as u64,
-    })?;
+    };
+    let candidates = match call.candidates(request.clone()) {
+        Ok(candidates) => candidates,
+        Err(Error::Busy) => {
+            let closed = call.closed(request)?;
+            if !closed.is_empty() {
+                return Err(Error::Busy);
+            }
+            snapshot.pending = true;
+            Vec::new()
+        }
+        Err(error) => return Err(error),
+    };
     let ranges: Vec<_> = candidates.iter().map(|v| v.range.clone()).collect();
     validate(text, &ranges)?;
     if candidates.iter().any(|v| v.level == 0 || v.level > 4096) {
@@ -234,6 +248,27 @@ pub fn paint_column(
             theme,
         );
     }
+}
+
+pub fn preparing(ctx: &dyn Calls, window: Rd) -> Result<bool, Error> {
+    let context: regions::Context =
+        decode(&ops::bytes(ctx, cell::resolve(ctx, window, "context")?)?)?;
+    if context.folds == NONE {
+        return Ok(false);
+    }
+    let h = ctx.open(context.folds, Rights::READ)?;
+    let mut call = folds::Call(&mut &*ctx, h);
+    let result = call.revision().and_then(|revision| {
+        call.candidates(folds::Query {
+            over: revision.over,
+            head: revision.head,
+            generation: revision.generation,
+            from: 0,
+            to: 0,
+        })
+    });
+    ops::close(ctx, h)?;
+    Ok(matches!(result, Err(Error::Busy | Error::Stale)))
 }
 
 #[cfg(test)]

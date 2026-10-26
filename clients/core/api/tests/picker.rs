@@ -130,6 +130,8 @@ fn option_values_keep_types_and_three_blank_presentations() {
         foldcolumn: 0,
         tabstop: 4,
         shiftwidth: 2,
+        foldmethod: "indent".into(),
+        foldignore: "#".into(),
     };
     round_trip(&value);
     assert_eq!(value.listchars.space.mode, 0);

@@ -38,7 +38,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use reovim_client::{Host, HostCalls, LOCAL_BASE, ROOT, SELF};
 use reovim_client_api::{BAR, Key, NONE, display, looks, open, window};
@@ -220,6 +220,7 @@ pub struct Tui {
     moved: bool,
     expiring: bool,
     syntax_pending: Cell<bool>,
+    last_screen: RefCell<Option<display::Screen>>,
     timing_clock: Option<fn() -> Option<[u64; 2]>>,
     timing: Cell<Option<FrameTiming>>,
     timing_looks: Option<Rd>,
@@ -342,6 +343,7 @@ impl Tui {
             moved: false,
             expiring: false,
             syntax_pending: Cell::new(false),
+            last_screen: RefCell::new(None),
             timing_clock: None,
             timing: Cell::new(None),
             timing_looks: None,
@@ -423,6 +425,11 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn frame(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
+        self.frame_now(cols, rows)
+            .or_else(|error| self.fold_pending_frame(error, cols, rows))
+    }
+
+    fn frame_now(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
         self.timing.set(self.timing_clock.map(|_| FrameTiming::default()));
         if !self.expiring {
             self.syntax_pending.set(false);
@@ -504,6 +511,7 @@ impl Tui {
             status: frame.status.clone(),
         };
         ops::write(&self.ctx(), self.cells.display, 0, encode(&screen))?;
+        self.last_screen.replace(Some(screen));
         Ok(())
     }
 

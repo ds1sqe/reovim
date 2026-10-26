@@ -43,6 +43,8 @@ No periodic source polling or Kernel settings mechanism is added.
 | foldcolumn | u64 | 0 | 0..9 fixed cells left of signs/numbers |
 | tabstop | u64 | 8 | 1..256 source display cells per tab stop |
 | shiftwidth | u64 | 8 | 0..256 shift cells; 0 uses tabstop |
+| foldmethod | utf8(8) | marker | marker or indent |
+| foldignore | utf8(256) | # | no control characters; indent source only |
 
 Defaults preserve the existing parity journey. Number gutter width is
 max(4, digits + 1), including the separator, where digits is the decimal
@@ -84,6 +86,12 @@ Line/visual/block shifts use shiftwidth and generate noexpandtab whitespace
 at tabstop boundaries. Copied windows then change independently. Client-owned
 chrome labels keep their independent eight-cell formatting. Autoindent copies
 source whitespace; no equal/indent operator is introduced here.
+
+Foldmethod and foldignore have fdm/fdi aliases, query and default reset.
+Changing the source drops its work incarnation; options and source edits
+retarget normal preparation. Marker remains the default. The
+[Vim fold owner](../../../plugins/vim/folds.md) defines indentation levels,
+ignored lines and work bounds; clients consume its retained snapshot.
 
 ## Blank cells
 

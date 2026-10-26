@@ -139,13 +139,15 @@ impl Tui {
         let laid = self.laid.as_ref().ok_or(Error::Gone)?;
         let head =
             if laid.history { laid.head } else { laid.generation.unwrap_or(0) };
-        crate::folds::read(
+        let snapshot = crate::folds::read(
             &self.ctx(),
             self.pane.window,
             laid.rd,
             head,
             laid.utf8.then_some(laid.text.as_str()),
-        )
+        )?;
+        self.syntax_pending.set(self.syntax_pending.get() || snapshot.pending);
+        Ok(snapshot)
     }
 
     pub(super) fn folds_changed(&self, events: &[Event]) -> bool {
@@ -247,4 +249,79 @@ fn fold_event(pane: &Pane, events: &[Event]) -> bool {
         held.take();
     }
     changed
+}
+
+impl Tui {
+    pub(super) fn fold_pending_frame(
+        &self,
+        error: Error,
+        cols: u16,
+        rows: u16,
+    ) -> Result<crate::Frame, Error> {
+        if !matches!(error, Error::Busy | Error::Stale)
+            || !self.fold_preparing()?
+        {
+            return Err(error);
+        }
+        self.syntax_pending.set(true);
+        let mut frame = self.last_screen.borrow().as_ref().map_or_else(
+            || crate::Frame {
+                status: "Loading".into(),
+                ..crate::Frame::default()
+            },
+            held_frame,
+        );
+        clip_frame(&mut frame, cols, rows);
+        self.chrome.compose(&mut frame, cols, rows, &self.theme.values);
+        self.drew(&frame, rows)?;
+        Ok(frame)
+    }
+
+    fn fold_preparing(&self) -> Result<bool, Error> {
+        let windows = core::iter::once(self.pane.window)
+            .chain(self.panes.values().map(|pane| pane.window));
+        preparing_windows(&self.ctx(), windows)
+    }
+}
+
+fn clip_frame(frame: &mut crate::Frame, cols: u16, rows: u16) {
+    let height = usize::from(rows.max(1));
+    frame.lines.truncate(height);
+    frame.runs.truncate(height);
+    for (text, runs) in frame.lines.iter_mut().zip(&mut frame.runs) {
+        *text = crate::shown(text, usize::from(cols));
+        let end = text.len() as u64;
+        runs.retain_mut(|run| {
+            run.to = run.to.min(end);
+            run.from < run.to
+        });
+    }
+    frame.status = crate::shown(&frame.status, usize::from(cols));
+    frame.cursor.0 = frame.cursor.0.min(rows.saturating_sub(1));
+    frame.cursor.1 = frame.cursor.1.min(cols.saturating_sub(1));
+}
+
+fn held_frame(screen: &display::Screen) -> crate::Frame {
+    crate::Frame {
+        lines: screen.lines.iter().map(|line| line.text.clone()).collect(),
+        runs: screen.lines.iter().map(|line| line.runs.clone()).collect(),
+        status: screen.status.clone(),
+        shape: screen.shape,
+        cursor: (
+            crate::cell(crate::at_of(screen.row)),
+            crate::cell(reovim_client_api::column(screen)),
+        ),
+    }
+}
+
+fn preparing_windows(
+    ctx: &dyn Calls,
+    windows: impl Iterator<Item = Rd>,
+) -> Result<bool, Error> {
+    for window in windows {
+        if crate::folds::preparing(ctx, window)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

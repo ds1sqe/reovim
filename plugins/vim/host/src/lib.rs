@@ -639,7 +639,11 @@ impl Editor {
     /// Whether a motion is waiting on the search's list.
     #[must_use]
     pub fn waiting(&self) -> bool {
-        self.vim.borrow().waiting() || self.pair_pending.borrow().is_some()
+        self.vim.borrow().waiting()
+            || self.pair_pending.borrow().is_some()
+            || self.stay().is_ok_and(|stay| {
+                self.vim.borrow().folds_pending(stay.window).unwrap_or(false)
+            })
     }
 
     /// Which match the cursor is on, of how many, where the list is
@@ -1102,6 +1106,7 @@ impl Editor {
             return self.framed(ctx);
         }
         self.prepare_fold_frame(ctx, stay)?;
+        self.advance_fold_frame(stay.window)?;
         self.pointer_input(ctx)?;
         self.vim.borrow().window_view(stay.window).map(|view| encode(&view))
     }
@@ -1138,7 +1143,7 @@ impl Editor {
             return Some(Vec::new());
         }
         if rd == cells.pending {
-            return Some(vim.state().showcmd.into_bytes());
+            return crate::folds::pending_word(&vim, stay.window);
         }
         let read = if rd == cells.mode {
             format!(
@@ -1218,6 +1223,7 @@ impl Editor {
         {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
+        self.advance_fold_frame(self.stay()?.window)?;
         let same_window = self.stay()?.window == origin_window;
         let mut view = if same_window {
             self.vim.borrow_mut().view(rows)
@@ -1395,6 +1401,9 @@ impl Editor {
             return Ok(false);
         }
         self.notebook_cut(ctx, 0)?;
+        if self.fold_input_waits(ctx)? {
+            return Ok(false);
+        }
         // While a search waits the queue stands: the frame cranks the
         // fill instead, and the keys behind it run in the frame the
         // landing happens in.

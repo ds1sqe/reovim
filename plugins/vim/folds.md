@@ -1,9 +1,11 @@
-# Marker folds
+# Window folds
 
 Vim owns candidates and closed state per window. The Client renders the
 [fold snapshot](../../clients/core/api/folds.md) through the Context binding;
 fold reads never parse or change text. Candidates deeper than the window
 foldlevel start closed; the default 99 preserves ordinary open markers.
+
+## Marker source
 
 The marker source recognizes `{{{` and `}}}`, with optional decimal levels.
 An unnumbered opener increases nesting; an unnumbered closer decreases it.
@@ -47,3 +49,39 @@ validated column click toggles the exact displayed candidate and places the
 cursor on its header, including an inactive window, without changing another
 window's folds. [View options](../../clients/core/api/view-options.md) owns
 option validation and column geometry.
+
+## Indent source
+
+Foldmethod=indent derives levels from actual leading spaces and tabs, with
+window tabstop and effective shiftwidth. Levels are floor(columns/shiftwidth),
+clamped at nvim's default foldnestmax 20. Blank lines and lines whose first
+nonblank character occurs in foldignore inherit the lower surrounding level;
+a missing neighbour contributes zero. Foldignore defaults to #. Whole-line
+normalization and the same controls/projection apply to either source.
+
+Closed overrides follow the surviving header and mapped range end before
+matching depth, which may change when indentation levels shift.
+
+A retained line-length/minimum-level index owns byte/line conversion and
+nearest lower-level boundaries. One-line edits classify only replaced source
+lines and neighbouring ignored runs, then update their index paths and
+intersecting candidate regions. Unchanged source whitespace is not re-walked.
+Line insertions/removals resize retained metadata in cooperative slices.
+Source/indent-option changes rebuild the source index, also in slices.
+
+A normal owner turn performs at most 4096 classification/index work steps,
+64 KiB of source bytes and 128 bounded index queries. The source accepts
+16 MiB, 262144 indexed lines and 4096 normalized candidates. Candidate/source
+exhaustion returns NoSpace, never a truncated answer. Exceeding the line bound
+instead reports "file too large for indent folds" once and explicitly serves
+no folds for that state. Buffer bytes and History remain intact.
+
+Read operations never advance work. Pending candidates are Busy; closed rows
+are Busy unless the owner proves them all open. Default foldlevel=99 permits
+immediate open geometry, except where retained explicit closed overrides make
+that proof false. The Client keeps the last painted screen for unknown closed
+geometry and schedules normal turns. Typed fold commands stay queued in order.
+Esc consumes the queued fold-dependent chain, discards its work incarnation
+and starts current-head preparation on the next owner turn. Source switch and
+window retirement drop obsolete work. The existing pending cell shows folds;
+ordinary source text input can proceed while geometry is provably open.

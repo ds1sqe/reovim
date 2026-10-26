@@ -31,6 +31,12 @@ impl Vim {
             "fdc" | "foldcolumn" => target.foldcolumn = source.foldcolumn,
             "ts" | "tabstop" => target.tabstop = source.tabstop,
             "sw" | "shiftwidth" => target.shiftwidth = source.shiftwidth,
+            "fdm" | "foldmethod" => {
+                target.foldmethod.clone_from(&source.foldmethod);
+            }
+            "fdi" | "foldignore" => {
+                target.foldignore.clone_from(&source.foldignore);
+            }
             "cc" | "colorcolumn" => {
                 target.colorcolumn.clone_from(&source.colorcolumn);
             }
@@ -68,6 +74,24 @@ impl Vim {
 
     pub(crate) fn signcolumn_word(&mut self, word: &str) -> bool {
         match word {
+            "fdm?" | "foldmethod?" => {
+                self.say(alloc::format!(
+                    "  foldmethod={}",
+                    self.window.view_options.foldmethod
+                ));
+            }
+            "fdi?" | "foldignore?" => {
+                self.say(alloc::format!(
+                    "  foldignore={}",
+                    self.window.view_options.foldignore
+                ));
+            }
+            "fdm&" | "foldmethod&" => {
+                self.set_foldmethod("marker");
+            }
+            "fdi&" | "foldignore&" => {
+                self.set_foldignore("#");
+            }
             "ts?" | "tabstop?" => {
                 self.say(alloc::format!(
                     "  tabstop={}",
@@ -131,10 +155,38 @@ impl Vim {
             "fdc" | "foldcolumn" => Some(self.set_foldcolumn(value)),
             "ts" | "tabstop" => Some(self.set_tabstop(value)),
             "sw" | "shiftwidth" => Some(self.set_shiftwidth(value)),
+            "fdm" | "foldmethod" => Some(self.set_foldmethod(value)),
+            "fdi" | "foldignore" => Some(self.set_foldignore(value)),
             "cc" | "colorcolumn" => Some(self.set_columns(value)),
             "lcs" | "listchars" => Some(self.set_blanks(value)),
             "scl" | "signcolumn" => Some(self.set_signcolumn(value)),
             _ => None,
+        }
+    }
+
+    fn set_foldmethod(&mut self, value: &str) -> bool {
+        if !matches!(value, "marker" | "indent") {
+            return false;
+        }
+        if self.window.view_options.foldmethod != value {
+            self.window.view_options.foldmethod = value.into();
+            self.fold_settings_changed(true);
+        }
+        true
+    }
+
+    fn set_foldignore(&mut self, value: &str) -> bool {
+        if value.len() > 256 || value.chars().any(char::is_control) {
+            return false;
+        }
+        self.window.view_options.foldignore = value.into();
+        self.refresh_indent_settings();
+        true
+    }
+
+    fn refresh_indent_settings(&mut self) {
+        if self.window.view_options.foldmethod == "indent" {
+            self.fold_settings_changed(false);
         }
     }
 
@@ -147,6 +199,7 @@ impl Vim {
         self.window.want = self.wanted();
         self.window.row_top = None;
         self.reflowed();
+        self.refresh_indent_settings();
         true
     }
 
@@ -156,6 +209,7 @@ impl Vim {
             return false;
         }
         self.window.view_options.shiftwidth = u64::from(value);
+        self.refresh_indent_settings();
         true
     }
 
@@ -268,6 +322,8 @@ pub fn shown_values(values: &Values, name: &str) -> Option<String> {
         "linebreak" => values.break_words,
         "cursorline" => values.cursorline,
         "list" => values.list,
+        "foldmethod" => return Some(alloc::format!("{}\n", values.foldmethod)),
+        "foldignore" => return Some(alloc::format!("{}\n", values.foldignore)),
         "tabstop" => return Some(alloc::format!("{}\n", values.tabstop)),
         "shiftwidth" => return Some(alloc::format!("{}\n", values.shiftwidth)),
         "foldlevel" => return Some(alloc::format!("{}\n", values.foldlevel)),

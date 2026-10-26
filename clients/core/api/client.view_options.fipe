@@ -42,6 +42,10 @@ pub type Values {
     pub tabstop: U64,
     ## The shiftwidth field.
     pub shiftwidth: U64,
+    ## The foldmethod field.
+    pub foldmethod: String,
+    ## The foldignore field.
+    pub foldignore: String,
 }
 ## The Listchars type.
 pub type Listchars {

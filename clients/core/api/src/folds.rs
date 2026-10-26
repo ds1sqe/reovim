@@ -22,6 +22,11 @@ declare! {
     /// without History. Fold generation advances on closed-state changes
     /// and text reconciliation, including undo that reuses a History head.
     /// Reads perform no parsing, edits, I/O or background execution.
+    /// Revision remains available during cooperative preparation. Against
+    /// its current fence candidates may be Busy; old fences are Stale.
+    /// Closed may answer empty before candidates settle only when the
+    /// owner can prove every row open. Otherwise closed is Busy too;
+    /// partial or previous-head intervals are never substituted.
     ///
     /// `closed` requires all three revision fields to match, otherwise
     /// Stale. From/to are a half-open UTF-8 Buffer byte viewport; reversed,

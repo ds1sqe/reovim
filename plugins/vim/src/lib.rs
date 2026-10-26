@@ -47,6 +47,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub use command::{ex_parts, options};
+pub use folds::FoldStep;
 pub use macros::BUDGET;
 pub use marks::Pos;
 pub use operator::Motion;
@@ -1016,7 +1017,7 @@ impl Vim {
         self.window.folds.edited(
             &self.buffer_state.text,
             edit,
-            self.window.view_options.foldlevel,
+            &self.window.view_options,
         );
         let source = self.window.source;
         self.buffer_state.marks.moved(
@@ -2711,10 +2712,9 @@ impl Vim {
             self.window.folds.restore(folds::State::default());
             self.begin(self.beginning(line));
         }
-        self.window.folds.prepare(
-            &self.buffer_state.text,
-            self.window.view_options.foldlevel,
-        );
+        self.window
+            .folds
+            .prepare(&self.buffer_state.text, &self.window.view_options);
         if self.window.jumps.list.is_empty() {
             let source = self.window.source;
             self.window.jumps.push(Jump { source, pos: Pos::default() });
@@ -2803,6 +2803,7 @@ impl Vim {
             self.window.jumps.push(Jump { source: self.window.source, pos });
         }
         if let Some(buffer) = self.window.buffer.take() {
+            self.window.folds.pause();
             self.window.left = self.window.source;
             self.window.remembered.insert(
                 buffer,

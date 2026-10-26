@@ -11,6 +11,9 @@ use reovim_rig::{Rig, frame, opened, typed};
 use reovim_sdk::{cell, decode, ops, sgr, walk::ROOT};
 use std::rc::Rc;
 
+#[path = "folds/indent.rs"]
+mod indent;
+
 const SOURCE: &str = "head {{{\ninside\nend }}}\ntail\nlast\n";
 
 fn scene(name: &str) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {

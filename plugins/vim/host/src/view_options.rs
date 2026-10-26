@@ -64,6 +64,8 @@ pub fn registered(
         "foldcolumn",
         "tabstop",
         "shiftwidth",
+        "foldmethod",
+        "foldignore",
     ] {
         let rd = ctx.register(DRIVER, root, Some(name))?;
         ctx.report(rd, Flags::READ, &[])?;

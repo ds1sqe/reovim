@@ -474,7 +474,7 @@ impl Vim {
         }
         state.folds.prepare(
             &self.retained_buffer_for(start.buffer)?.text,
-            state.view_options.foldlevel,
+            &state.view_options,
         );
         state.buffer = Some(start.buffer);
         state.source = start.source;
@@ -878,6 +878,7 @@ fn refresh_buffer(
 
 impl crate::WindowState {
     fn fold_buffer(&mut self, buffer: Rd) {
+        self.folds.pause();
         if let Some(old) = self.buffer {
             self.remembered.insert(
                 old,
@@ -889,11 +890,12 @@ impl crate::WindowState {
                 },
             );
         }
-        let folds = self
-            .remembered
-            .get(&buffer)
-            .map(|place| place.folds.clone())
-            .unwrap_or_default();
+        let folds = if let Some(place) = self.remembered.get(&buffer) {
+            self.view_options.clone_from(&place.options);
+            place.folds.clone()
+        } else {
+            crate::folds::State::default()
+        };
         self.folds.restore(folds);
     }
 
@@ -904,11 +906,11 @@ impl crate::WindowState {
         edit: &crate::Edit,
     ) {
         if self.buffer == buffer {
-            self.folds.edited(text, edit, self.view_options.foldlevel);
+            self.folds.edited(text, edit, &self.view_options);
         }
         if let Some(place) = buffer.and_then(|rd| self.remembered.get_mut(&rd))
         {
-            place.folds.edited(text, edit, place.options.foldlevel);
+            place.folds.edited(text, edit, &place.options);
         }
     }
 }

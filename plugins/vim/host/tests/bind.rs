@@ -334,7 +334,9 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "foldlevel",
             "foldcolumn",
             "tabstop",
-            "shiftwidth"
+            "shiftwidth",
+            "foldmethod",
+            "foldignore"
         ]
     );
 
