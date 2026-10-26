@@ -38,6 +38,7 @@ pub struct Row {
     pub first: bool,
     pub last: bool,
     pub glyphs: Vec<Glyph>,
+    pub painted: Option<Vec<Glyph>>,
     pub placement: Option<u8>,
     pub addressable: bool,
     pub folded: usize,
@@ -99,6 +100,7 @@ pub fn build(
         );
         let start = rows.len();
         line_rows(&mut rows, &glyphs, (at, end, line), width, options);
+        virtuals::overlay(&mut rows[start..], &items, text, width);
         virtuals::decorate(
             &mut rows,
             start,
@@ -128,6 +130,7 @@ pub fn build(
         );
         let start = rows.len();
         line_rows(&mut rows, &glyphs, (from, from, first), width, options);
+        virtuals::overlay(&mut rows[start..], &items, text, width);
         virtuals::decorate(
             &mut rows,
             start,
@@ -163,6 +166,7 @@ fn line_rows(
             rest.get(take).map_or(end, |glyph| glyph.at)
         };
         rows.push(Row {
+            painted: None,
             at: start,
             end: stop.max(start),
             line,
@@ -201,6 +205,7 @@ fn caret_row(rows: &mut Vec<Row>, width: usize, options: &Values) {
     row.addressable =
         row.glyphs.iter().any(|g| g.origin == Origin::Source && !g.ending);
     rows.push(Row {
+        painted: None,
         at,
         end: at,
         line,
@@ -597,6 +602,7 @@ fn summary(
         cells += 1;
     }
     Row {
+        painted: None,
         at,
         end: crate::at_of(fold.to),
         line: crate::at_of(fold.line) + 1,

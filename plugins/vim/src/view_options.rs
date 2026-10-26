@@ -23,6 +23,7 @@ impl Vim {
             "lbr" | "linebreak" => target.break_words = source.break_words,
             "cul" | "cursorline" => target.cursorline = source.cursorline,
             "list" => target.list = source.list,
+            "indentguides" => target.indentguides = source.indentguides,
             "scl" | "signcolumn" => {
                 target.signcolumn.clone_from(&source.signcolumn);
             }
@@ -322,6 +323,7 @@ pub fn shown_values(values: &Values, name: &str) -> Option<String> {
         "linebreak" => values.break_words,
         "cursorline" => values.cursorline,
         "list" => values.list,
+        "indentguides" => values.indentguides,
         "foldmethod" => return Some(alloc::format!("{}\n", values.foldmethod)),
         "foldignore" => return Some(alloc::format!("{}\n", values.foldignore)),
         "tabstop" => return Some(alloc::format!("{}\n", values.tabstop)),

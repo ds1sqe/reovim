@@ -579,6 +579,7 @@ impl Vim {
             "lbr" | "linebreak" => &mut self.window.view_options.break_words,
             "cul" | "cursorline" => &mut self.window.view_options.cursorline,
             "list" => &mut self.window.view_options.list,
+            "indentguides" => &mut self.window.view_options.indentguides,
             // No short form, and no `compatible`: that is Vim's own
             // option with Vim's own meaning, which this is not.
             "vi" => &mut options.vi,
@@ -760,6 +761,7 @@ const OPTIONS: &[&str] = &[
     "linebreak",
     "cursorline",
     "list",
+    "indentguides",
     "scrollbar",
     "kinetic",
 ];

@@ -78,6 +78,7 @@ impl Snapshot {
 impl Tui {
     pub(super) fn presentation(
         &self,
+        cols: u16,
         size: (usize, usize),
         range: (usize, usize),
         signs: (usize, usize),
@@ -99,19 +100,22 @@ impl Tui {
             && let Some(snapshot) = self.pane.presentation.borrow().as_ref()
             && snapshot.key.same(&key)
         {
+            self.concealed_facts(cols, size, range, &folds, &snapshot.runs);
             return Ok(snapshot.clone());
         }
         let bytes = [range];
+        let runs = self.looks(&[(
+            signs.0,
+            signs.1
+                - usize::from(
+                    signs.1 > signs.0
+                        && self.text().as_bytes()[signs.1 - 1] == b'\n',
+                ),
+        )]);
+        self.concealed_facts(cols, size, range, &folds, &runs);
         let mut snapshot = Snapshot {
             key,
-            runs: self.looks(&[(
-                signs.0,
-                signs.1
-                    - usize::from(
-                        signs.1 > signs.0
-                            && self.text().as_bytes()[signs.1 - 1] == b'\n',
-                    ),
-            )]),
+            runs,
             lines: self.lines(&bytes),
             signs: self.signs(signs),
             tokens: Vec::new(),
@@ -126,6 +130,27 @@ impl Tui {
         }
         self.pane.presentation.replace(Some(snapshot.clone()));
         Ok(snapshot)
+    }
+
+    fn concealed_facts(
+        &self,
+        cols: u16,
+        size: (usize, usize),
+        range: (usize, usize),
+        folds: &crate::folds::Snapshot,
+        runs: &[looks::Look],
+    ) {
+        let hidden: Vec<_> = runs
+            .iter()
+            .filter(|run| {
+                self.theme.values.look(run.style) & reovim_sdk::look::HIDDEN
+                    != 0
+            })
+            .map(|run| (crate::at_of(run.from), crate::at_of(run.to)))
+            .collect();
+        if !hidden.is_empty() {
+            self.prepare_facts(cols, size.0, size.1, range, folds, &hidden);
+        }
     }
 
     pub(super) fn fold_snapshot(

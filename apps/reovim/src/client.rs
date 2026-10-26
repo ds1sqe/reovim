@@ -61,6 +61,9 @@ pub fn loaded(client: Client) -> Result<Loaded, Fail> {
         reovim_plugin_markdown::boot,
     );
     host.load("markdown", markdown.module, markdown.drivers)?;
+    let indent =
+        crate::startup::during("construct.indent", reovim_plugin_indent::boot);
+    host.load("indent", indent.module, indent.drivers)?;
     let notebook = crate::startup::during(
         "construct.notebook",
         reovim_plugin_notebook::Notebook::new,

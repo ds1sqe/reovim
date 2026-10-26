@@ -156,6 +156,7 @@ dependencies = [
  "reovim-plugin-diagnostics",
  "reovim-plugin-explorer",
  "reovim-plugin-fipe",
+ "reovim-plugin-indent",
  "reovim-plugin-markdown",
  "reovim-plugin-minibuffer",
  "reovim-plugin-notebook",
@@ -452,6 +453,22 @@ dependencies = [
  "reovim-sdk",
  "reovim-search-api",
  "reovim-text-api",
+]
+
+[[package]]
+name = "reovim-plugin-indent"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-tui",
+ "reovim-kernel-abi",
+ "reovim-kernel-interface",
+ "reovim-plugin-markdown",
+ "reovim-plugin-vim-host",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-syntax-api",
 ]
 
 [[package]]

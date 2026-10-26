@@ -173,7 +173,7 @@ declare! {
     /// `lines` answers virtual items anchored at UTF-8 source bytes.
     /// Both query endpoints include anchors; EOF is legal. A newline
     /// belongs to its preceding source line; final EOF uses that line.
-    /// Placement is Below=0, Col=1, Eol=2 or Above=3. Invalid tags,
+    /// Placement is Below=0, Col=1, Eol=2, Above=3 or Overlay=4. Invalid tags,
     /// anchors or controls other than tabs are omitted with a diagnostic.
     /// `style` is a semantic theme meaning. Within one anchor/placement,
     /// priority orders items lower first; ties preserve discovery order.
@@ -204,7 +204,13 @@ declare! {
     /// emit Modify on the node to request redraw. Rows never enter
     /// Buffer text, editing operations or saved bytes.
     ///
-    /// Version 6 replaces Experimental version 5; callers rebuild.
+    /// Overlay uses a source line-start `at` and zero-based unwrapped
+    /// display `column`, including tab expansion. Other placements require
+    /// column=0. Overlay paints width-one scalars on blank space/tab cells
+    /// only, including blank end padding. It never covers text or changes
+    /// wrapping, source geometry or pointer hits. Folds clip it away.
+    ///
+    /// Version 7 replaces Experimental version 6; callers rebuild.
     /// Providers without display-only rows or signs return Unsupported.
     /// `signs` selects gutter marks for the byte viewport. Sign.line is
     /// the zero-based absolute source line; glyph is one width-one scalar
@@ -218,7 +224,7 @@ declare! {
     /// window = resource /self/dev/windows/0
     /// looks.lines (looks.at /self/notebook/0/looks) 0 100 window
     /// ```
-    api looks ver 6 {
+    api looks ver 7 {
         0 runs(args: Range) -> Runs: READ;
         1 lines(args: Range) -> [Virtual; 4096]: READ;
         2 signs(args: Range) -> [Sign; 4096]: READ;
@@ -227,7 +233,7 @@ declare! {
     record Runs { items: [Look; 4096], settled: bool }
     record Look { from: u64, to: u64, style: u64, priority: u64,
                   until: u64 }
-    record Virtual { at: u64, placement: u8, priority: u64,
+    record Virtual { at: u64, placement: u8, column: u64, priority: u64,
                      text: utf8(4096), style: u64, until: u64 }
     record Sign { line: u64, glyph: utf8(4), look: u64, priority: u64,
                   until: u64 }
@@ -258,6 +264,12 @@ impl looks::Virtual {
     /// assert_eq!(reovim_client_api::looks::Virtual::ABOVE, 3);
     /// ```
     pub const ABOVE: u8 = 3;
+    /// Blank-cell decoration without source or pointer geometry changes.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::looks::Virtual::OVERLAY, 4);
+    /// ```
+    pub const OVERLAY: u8 = 4;
 }
 
 declare! {

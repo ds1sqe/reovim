@@ -18,7 +18,7 @@ pub(super) fn line_items(
         .iter()
         .filter(|v| {
             let anchor = crate::at_of(v.at);
-            v.placement <= Virtual::ABOVE
+            v.placement <= Virtual::OVERLAY
                 && anchor >= at
                 && (anchor <= end || last && anchor == eof)
         })
@@ -140,6 +140,7 @@ fn whole(
     tabstop: usize,
 ) -> Row {
     Row {
+        painted: None,
         at,
         end: at,
         line,
@@ -210,6 +211,7 @@ fn below(
 }
 
 fn eol(row: &mut Row, items: &[&Virtual], width: usize, tabstop: usize) {
+    let source = row.glyphs.len();
     let mut column: usize = row.glyphs.iter().map(|g| g.width).sum();
     for item in items.iter().filter(|v| v.placement == Virtual::EOL) {
         if column >= width {
@@ -225,6 +227,12 @@ fn eol(row: &mut Row, items: &[&Virtual], width: usize, tabstop: usize) {
             left,
             tabstop,
         ));
+    }
+    if row.glyphs.len() > source
+        && let Some(painted) = &mut row.painted
+    {
+        painted.truncate(source);
+        painted.extend_from_slice(&row.glyphs[source..]);
     }
 }
 
@@ -280,5 +288,89 @@ fn collect(
         }
         Err(Error::Unsupported) => (),
         Err(error) => crate::grumbled(ctx, rd, error),
+    }
+}
+
+pub(super) fn overlay(
+    rows: &mut [Row],
+    items: &[&Virtual],
+    text: &str,
+    width: usize,
+) {
+    for item in items.iter().filter(|v| v.placement == Virtual::OVERLAY) {
+        let mut column = 0;
+        for row in rows.iter_mut() {
+            overlay_row(row, item, text, width, column);
+            column += row.glyphs.iter().map(|g| g.width).sum::<usize>();
+        }
+    }
+}
+
+fn overlay_row(
+    row: &mut Row,
+    item: &Virtual,
+    text: &str,
+    width: usize,
+    start: usize,
+) {
+    let mut glyphs = row.painted.take().unwrap_or_else(|| row.glyphs.clone());
+    for (index, c) in item.text.chars().enumerate() {
+        let column = crate::at_of(item.column).saturating_add(index);
+        if column < start || column - start >= width || crate::width(c) != 1 {
+            continue;
+        }
+        let column = column - start;
+        let Some(index) = blank_index(row, column, text) else { continue };
+        blank_padding(&mut glyphs, row, column, width, start);
+        let Some(glyph) = glyphs.get_mut(index) else { continue };
+        glyph.c = c;
+        glyph.meaning = item.style;
+    }
+    row.painted = Some(glyphs);
+}
+
+fn blank_index(row: &Row, column: usize, text: &str) -> Option<usize> {
+    let mut end = 0;
+    let index = row.glyphs.iter().position(|g| {
+        let start = end;
+        end += g.width;
+        start == column
+    });
+    let Some(index) = index else {
+        return (row.last && column >= end)
+            .then(|| row.glyphs.len() + column - end);
+    };
+    let glyph = &row.glyphs[index];
+    (glyph.origin == Origin::Source
+        && glyph.c == ' '
+        && glyph.width == 1
+        && matches!(text.as_bytes().get(glyph.at), Some(b' ' | b'\t')))
+    .then_some(index)
+}
+
+fn blank_padding(
+    glyphs: &mut Vec<Glyph>,
+    row: &Row,
+    column: usize,
+    width: usize,
+    start: usize,
+) {
+    if !row.last {
+        return;
+    }
+    let mut end = glyphs.iter().map(|g| g.width).sum::<usize>();
+    while end <= column && end < width {
+        glyphs.push(Glyph {
+            at: row.end,
+            c: ' ',
+            width: 1,
+            meaning: 0,
+            attrs: 0,
+            blank: true,
+            column: start + end,
+            ending: true,
+            origin: Origin::Source,
+        });
+        end += 1;
     }
 }

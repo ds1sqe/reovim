@@ -69,6 +69,7 @@ fn load_signs(host: &reovim_client::Host) {
 fn load_virtuals(host: &reovim_client::Host) {
     use reovim_client_api::looks::Virtual as V;
     let item = |at, placement, text: &str| V {
+        column: 0,
         until: 0,
         at,
         placement,

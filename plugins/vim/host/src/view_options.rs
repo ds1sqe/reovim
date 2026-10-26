@@ -55,6 +55,7 @@ pub fn registered(
         "wrap",
         "linebreak",
         "cursorline",
+        "indentguides",
         "colorcolumn",
         "scrolloff",
         "list",

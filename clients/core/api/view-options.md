@@ -33,6 +33,7 @@ No periodic source polling or Kernel settings mechanism is added.
 | relativenumber | bool | false | current absolute if number, else 0 |
 | wrap | bool | false | wrap at usable editing width |
 | linebreak | bool | false | whitespace breaks when wrap is on |
+| indentguides | bool | true | blank-cell indent guides, per window |
 | cursorline | bool | false | cursor source line background |
 | colorcolumn | [u64;64] | [] | unique 1-based columns <=u32::MAX |
 | scrolloff | u64 | 0 | <=u32::MAX; effective min(value,rows/2) |

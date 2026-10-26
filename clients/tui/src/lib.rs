@@ -883,6 +883,7 @@ impl Tui {
         let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
             let answer = self.virtuals(rd, h, range.clone());
+            self.pending_lines(&answer);
             match answer {
                 Ok(lines) => self.valid_lines(rd, &range, lines, &mut found),
                 Err(Error::Unsupported) => (),
@@ -891,6 +892,12 @@ impl Tui {
         }
         found.sort_by_key(|line| (line.at, line.placement, line.priority));
         found
+    }
+
+    fn pending_lines(&self, answer: &Result<Vec<looks::Virtual>, Error>) {
+        if matches!(answer, Err(Error::Busy | Error::Stale)) {
+            self.syntax_pending.set(true);
+        }
     }
 
     fn virtuals(
@@ -987,10 +994,20 @@ fn valid_virtual(
     line: &looks::Virtual,
 ) -> bool {
     let at = at_of(line.at);
-    line.placement <= looks::Virtual::ABOVE
+    line.placement <= looks::Virtual::OVERLAY
+        && valid_column(text, line)
         && (range.from..=range.to).contains(&line.at)
         && text.is_char_boundary(at)
         && !line.text.chars().any(|c| c.is_control() && c != '\t')
+}
+
+fn valid_column(text: &str, item: &looks::Virtual) -> bool {
+    if item.placement != looks::Virtual::OVERLAY {
+        return item.column == 0;
+    }
+    let at = at_of(item.at);
+    (at == 0 || text.as_bytes().get(at.wrapping_sub(1)) == Some(&b'\n'))
+        && item.text.chars().all(|c| !c.is_control() && width(c) == 1)
 }
 
 /// Theme metadata and unknown names never erase an overlapping capture.

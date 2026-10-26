@@ -44,7 +44,7 @@ impl Projection {
             && self.folds == other.folds
     }
 
-    fn validate(
+    pub(super) fn validate(
         &self,
         ctx: &dyn Calls,
         window: Rd,
@@ -223,6 +223,7 @@ impl Layout {
         let Some(mut projection) = projection else {
             self.drawn_cursor.set(None);
             self.projection.borrow_mut().take();
+            self.facts.borrow_mut().take();
             return Ok(());
         };
         let same = self
@@ -260,10 +261,13 @@ impl Layout {
 impl pointer_rows::Api for Layout {
     fn facts(
         &self,
-        _: &dyn Calls,
+        ctx: &dyn Calls,
         _: Rd,
     ) -> Result<reovim_client_api::windows::windows::Facts, Error> {
-        Err(Error::Unsupported)
+        let facts = self.facts.borrow();
+        let projection = facts.as_ref().ok_or(Error::Busy)?;
+        projection.validate(ctx, self.window, self.editing.get())?;
+        projection.facts()
     }
 
     fn fold(

@@ -37,6 +37,7 @@ reovim-client-sh = { path = "../../clients/sh" }
 reovim-client-tui = { path = "../../clients/tui" }
 reovim-plugin-cli = { path = "../../plugins/cli" }
 reovim-plugin-explorer = { path = "../../plugins/explorer" }
+reovim-plugin-indent = { path = "../../plugins/indent" }
 reovim-plugin-markdown = { path = "../../plugins/markdown" }
 reovim-plugin-notebook = { path = "../../plugins/notebook" }
 reovim-plugin-vim-host = { path = "../../plugins/vim/host" }

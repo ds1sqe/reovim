@@ -139,10 +139,10 @@ impl scrolling::Api for Dev {
 impl pointer_rows::Api for Dev {
     fn facts(
         &self,
-        _: &dyn Calls,
-        _: Rd,
+        mut ctx: &dyn Calls,
+        rd: Rd,
     ) -> Result<reovim_client_api::windows::windows::Facts, Error> {
-        Err(Error::Unsupported)
+        pointer_rows::Call(&mut ctx, self.layout_provider(rd)?).facts()
     }
 
     fn fold(

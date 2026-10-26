@@ -222,6 +222,7 @@ fn rows(lines: &mut Vec<looks::Virtual>, at: u64, text: &str, style: u64) {
             })
             .collect();
         lines.push(looks::Virtual {
+            column: 0,
             until: 0,
             placement: looks::Virtual::BELOW,
             at,

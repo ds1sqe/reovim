@@ -1264,6 +1264,7 @@ fn a_script_overlay_draws_and_restores_the_buffer() {
 
 fn virtual_line(at: u64, text: &str, style: u64) -> looks::Virtual {
     looks::Virtual {
+        column: 0,
         until: 0,
         placement: looks::Virtual::BELOW,
         at,
@@ -1530,6 +1531,7 @@ fn gutter_signs_compose_by_priority_without_touching_source() {
 
 fn virtual_item(at: u64, placement: u8, text: &str) -> looks::Virtual {
     looks::Virtual {
+        column: 0,
         until: 0,
         at,
         placement,

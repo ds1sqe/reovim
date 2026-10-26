@@ -277,11 +277,21 @@ impl Dev {
 impl windows::Api for Dev {
     fn facts(
         &self,
-        _: &dyn Calls,
+        mut ctx: &dyn Calls,
         _: Rd,
-        _: Rd,
+        window: Rd,
     ) -> Result<windows::Facts, Error> {
-        Err(Error::Unsupported)
+        let state = self.state.borrow();
+        let window =
+            if window == NONE { state.model.active.focused } else { window };
+        let provider = state.pane(window)?.layout.ok_or(Error::Busy)?;
+        let focused = state.model.active.focused == window;
+        drop(state);
+        let mut facts =
+            reovim_client_api::windows::pointer_rows::Call(&mut ctx, provider)
+                .facts()?;
+        facts.focused = focused;
+        Ok(facts)
     }
 
     fn geometry(

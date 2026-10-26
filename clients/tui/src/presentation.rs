@@ -51,8 +51,9 @@ impl Tui {
             margin,
             &folds.items,
         );
+        self.prepare_facts(cols, width, height, range, &folds, &[]);
         let snapshot =
-            self.presentation((width, height), range, look_range, folds)?;
+            self.presentation(cols, (width, height), range, look_range, folds)?;
         let signs = crate::signs::selected(snapshot.signs);
         if !self.expiring {
             snapshot.folds.validate(&self.ctx())?;
@@ -146,27 +147,56 @@ impl Tui {
         self.timed(Timed::Tokens, || self.tokens(&bytes))
     }
 
-    fn finish_rows(
+    pub(super) fn prepare_facts(
         &self,
-        frame: &mut Frame,
+        cols: u16,
+        width: usize,
+        height: usize,
+        range: (usize, usize),
+        folds: &crate::folds::Snapshot,
+        hidden: &[(usize, usize)],
+    ) {
+        let Some(view) = self.pane.shown.as_ref() else { return };
+        let gutter = self.gutter(width, self.pane.layout.signs.get());
+        let rows = rows::build(
+            self.text(),
+            width - gutter,
+            &self.pane.options.values,
+            hidden,
+            at_of(view.cursor),
+            range,
+            (&[], &folds.items),
+        );
+        let first = rows::top(
+            &rows,
+            at_of(view.cursor),
+            self.pane.layout.initial(view),
+            height,
+            at_of(self.pane.options.values.scrolloff),
+        );
+        let top = rows::top_byte(self.text(), &rows[first]);
+        let mapping =
+            rows.into_iter().skip(first).take(height).map(Some).collect();
+        if let Some(projection) =
+            self.projection(mapping, (cols, height), gutter, top, folds.clone())
+        {
+            self.pane.layout.prepare(projection);
+        }
+    }
+
+    fn projection(
+        &self,
         rows: Vec<Option<rows::Row>>,
         (cols, height): (u16, usize),
         gutter: usize,
         top: usize,
         folds: crate::folds::Snapshot,
-    ) -> Result<(), Error> {
+    ) -> Option<crate::layout::Projection> {
         let view = self.pane.shown.as_ref().expect("draw follows a View");
-        let Some(laid) = self.laid.as_ref().filter(|laid| laid.rd == view.over)
-        else {
-            return self.pane.layout.record(None);
-        };
+        let laid = self.laid.as_ref().filter(|laid| laid.rd == view.over)?;
         let head =
             if laid.history { laid.head } else { laid.generation.unwrap_or(0) };
-        self.pane
-            .layout
-            .drawn_cursor
-            .set(Some((u64::from(frame.cursor.0), u64::from(frame.cursor.1))));
-        self.pane.layout.record(Some(crate::layout::Projection {
+        Some(crate::layout::Projection {
             stamp: reovim_client_api::windows::pointer_rows::Stamp {
                 over: view.over,
                 head,
@@ -191,7 +221,25 @@ impl Tui {
             top,
             rows,
             folds,
-        }))?;
+        })
+    }
+
+    fn finish_rows(
+        &self,
+        frame: &mut Frame,
+        rows: Vec<Option<rows::Row>>,
+        (cols, height): (u16, usize),
+        gutter: usize,
+        top: usize,
+        folds: crate::folds::Snapshot,
+    ) -> Result<(), Error> {
+        self.pane
+            .layout
+            .drawn_cursor
+            .set(Some((u64::from(frame.cursor.0), u64::from(frame.cursor.1))));
+        let projection =
+            self.projection(rows, (cols, height), gutter, top, folds);
+        self.pane.layout.record(projection)?;
         if self.pane.options.scrollbar && self.pane.layout.editing.get() {
             crate::scrollbar::paint(
                 frame,
@@ -241,7 +289,7 @@ fn paint_row(
     let mut styles = Vec::new();
     let mut column = 0;
     let mut virtuals = false;
-    for glyph in &row.glyphs {
+    for glyph in row.painted.as_deref().unwrap_or(&row.glyphs) {
         if column + glyph.width > width {
             break;
         }

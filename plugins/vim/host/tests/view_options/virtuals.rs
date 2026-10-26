@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 
 fn item(at: u64, placement: u8, text: &str) -> Virtual {
     Virtual {
+        column: 0,
         until: 0,
         at,
         placement,

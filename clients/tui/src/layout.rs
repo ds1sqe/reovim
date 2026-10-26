@@ -1,5 +1,6 @@
 //! The drawer's row provider, installed by composition once per window.
 
+mod facts;
 mod pointer;
 pub use pointer::Projection;
 
@@ -31,6 +32,7 @@ pub struct Layout {
     pub signs: Cell<bool>,
     hint: Cell<(Rd, u64)>,
     projection: RefCell<Option<Projection>>,
+    facts: RefCell<Option<Projection>>,
     mapping: Cell<u64>,
 }
 
@@ -102,6 +104,7 @@ impl Layouts {
             signs: Cell::new(false),
             hint: Cell::new((NONE, u64::MAX)),
             projection: RefCell::new(None),
+            facts: RefCell::new(None),
             mapping: Cell::new(0),
         });
         if let Err(error) = bind_layout(host, window, rd) {

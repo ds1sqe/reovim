@@ -8,6 +8,7 @@ use reovim_sdk::{Typed, decode, encode};
 fn virtual_rows_keep_anchor_order_text_and_meaning() {
     let rows = vec![
         Virtual {
+            column: 0,
             until: 0,
             placement: Virtual::BELOW,
             at: 8,
@@ -16,6 +17,7 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
             style: 4,
         },
         Virtual {
+            column: 0,
             until: 0,
             placement: Virtual::BELOW,
             at: 8,
@@ -30,6 +32,7 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
         [Virtual::BELOW, Virtual::COL, Virtual::EOL, Virtual::ABOVE]
     {
         let item = Virtual {
+            column: 0,
             until: 0,
             at: 8,
             placement,
@@ -41,7 +44,7 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
     }
 
     let decl = looks::decl();
-    assert_eq!(decl.ver, 6);
+    assert_eq!(decl.ver, 7);
     let runs = &decl.methods[0];
     assert_eq!(runs.number, 0);
     assert_eq!(runs.name, "runs");
@@ -210,6 +213,7 @@ fn timed_looks_keep_deadlines_and_requesting_window_identity() {
     };
     assert_eq!(decode::<looks::Sign>(&encode(&sign)), Ok(sign));
     let line = Virtual {
+        column: 0,
         at: 1,
         placement: Virtual::COL,
         priority: 10,
