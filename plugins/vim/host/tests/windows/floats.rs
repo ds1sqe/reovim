@@ -273,6 +273,8 @@ fn cursor_anchor_uses_the_current_projected_cell_and_can_cover_tabline() {
     tui.tick().unwrap();
     let frame = tui.frame(80, 23).unwrap();
     assert!(frame.lines[2][3..].starts_with("other"));
+    super::common::completed(&it.host, &mut tui, "j");
+    assert!(tui.frame(80, 23).unwrap().lines[3][3..].starts_with("other"));
     let bufferline = reovim_plugin_bufferline::boot();
     it.host.load("bufferline", bufferline.module, bufferline.drivers).unwrap();
     let mut request = placement(added, NONE, false);
@@ -426,4 +428,52 @@ fn tile_inserts_beside_the_focused_tiled_window() {
     assert_eq!(second.axis, 2);
     assert_eq!(it.api(|call| call.node(second.first)).unwrap().window, target);
     assert_eq!(it.api(|call| call.node(second.second)).unwrap().window, added);
+}
+
+#[test]
+fn geometry_refuses_an_old_tree_after_a_warm_allocation() {
+    use reovim_client_api::windows::geometry;
+    use reovim_kernel_interface::{Calls, Rights};
+    use reovim_sdk::{cell, ops, walk::ROOT};
+    let (it, mut tui) = Windows::with_tui("float-geometry-revision");
+    let ctx = it.host.own();
+    let provider =
+        cell::resolve(&ctx, ROOT, "/self/tui-geometry/geometry").unwrap();
+    let h = ctx.open(provider, Rights::READ).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let mut call = geometry::Call(&mut calls, h);
+    let current = it.api(read_current).unwrap();
+    let tab = it.tabs(|call| call.inspect(current.tab)).unwrap();
+    let old = geometry::Tree {
+        root: tab.root,
+        revision: current.revision,
+        zoom: NONE,
+        size: call.bounds().unwrap(),
+    };
+    let areas = call
+        .allocate(geometry::Page { tree: old.clone(), after: NONE })
+        .unwrap();
+    assert!(areas.items.iter().any(|area| area.window == it.first));
+    let added = it.split();
+    assert_eq!(
+        call.allocate(geometry::Page { tree: old, after: NONE }),
+        Err(Error::Stale)
+    );
+    tui.tick().unwrap();
+    let current = it.api(read_current).unwrap();
+    let tab = it.tabs(|call| call.inspect(current.tab)).unwrap();
+    let size = call.bounds().unwrap();
+    let areas = call
+        .allocate(geometry::Page {
+            tree: geometry::Tree {
+                root: tab.root,
+                revision: current.revision,
+                zoom: NONE,
+                size,
+            },
+            after: NONE,
+        })
+        .unwrap();
+    assert!(areas.items.iter().any(|area| area.window == added));
+    ops::close(&ctx, h).unwrap();
 }

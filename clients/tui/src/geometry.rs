@@ -7,7 +7,7 @@ mod tree;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use reovim_client::Host;
 use reovim_client_api::windows::{geometry, tabs, windows};
 use reovim_client_api::{NONE, window};
@@ -21,6 +21,7 @@ pub struct Geometry {
     manager: Rd,
     size: Cell<(u64, u64)>,
     layouts: Rc<crate::layout::Layouts>,
+    cached: RefCell<Option<(geometry::Tree, Vec<geometry::Rect>)>>,
 }
 
 impl Geometry {
@@ -36,6 +37,7 @@ impl Geometry {
             manager,
             size: Cell::new((80, 23)),
             layouts,
+            cached: RefCell::new(None),
         });
         host.load(
             "tui-geometry",
@@ -86,18 +88,29 @@ impl Geometry {
         ctx: &dyn Calls,
         request: &geometry::Tree,
     ) -> Result<Vec<geometry::Rect>, Error> {
-        let tree = self.tree(ctx, request)?;
-        if request.zoom == NONE {
-            return Ok(tree.allocate(&request.size)?.windows);
+        if self.current(ctx)? != *request {
+            return Err(Error::Stale);
         }
-        tree.leaf(request.zoom)?;
-        Ok(alloc::vec![geometry::Rect {
-            window: request.zoom,
-            row: 0,
-            col: 0,
-            rows: request.size.rows,
-            cols: request.size.cols,
-        }])
+        if let Some((_, areas)) =
+            self.cached.borrow().as_ref().filter(|(key, _)| key == request)
+        {
+            return Ok(areas.clone());
+        }
+        let tree = self.tree(ctx, request)?;
+        let areas = if request.zoom == NONE {
+            tree.allocate(&request.size)?.windows
+        } else {
+            tree.leaf(request.zoom)?;
+            alloc::vec![geometry::Rect {
+                window: request.zoom,
+                row: 0,
+                col: 0,
+                rows: request.size.rows,
+                cols: request.size.cols,
+            }]
+        };
+        self.cached.replace(Some((request.clone(), areas.clone())));
+        Ok(areas)
     }
 
     pub fn floating_rectangles(
