@@ -2,6 +2,8 @@
 mod common;
 #[path = "windows/floats.rs"]
 mod floats;
+#[path = "windows/scroll.rs"]
+mod scroll;
 #[path = "windows/tabs_reference.rs"]
 mod tabs_reference;
 
@@ -955,7 +957,11 @@ fn queued(it: &Windows, text: &str) {
 fn queued_screen_motion_uses_the_new_split_width() {
     let (it, mut tui) = Windows::with_tui("window-queued-screen-row");
     it.rig.file("long", format!("{}\n", "x".repeat(120)).as_bytes());
-    common::completed(&it.host, &mut tui, ":edit long<CR>:set wrap<CR>");
+    common::completed(
+        &it.host,
+        &mut tui,
+        ":edit long<CR>:set wrap noscrollbar<CR>",
+    );
     tui.frame(80, 23).unwrap();
     queued(&it, "<C-w>vgj");
     tui.tick().unwrap();

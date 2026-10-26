@@ -1,10 +1,11 @@
 //! Ordered pointer observations and explicit scrolling policy.
 
 use super::{
-    Calls, Dev, Error, Flags, Held, Kind, NONE, Rd, Vec, VecDeque, decode,
-    encode,
+    Calls, Dev, Error, Flags, Handle, Held, Kind, NONE, PanePart, Rd, Vec,
+    VecDeque, decode, encode,
 };
-use reovim_client_api::windows::{pointer, scrolling};
+use reovim_client_api::chrome::rows;
+use reovim_client_api::windows::{pointer, pointer_rows, scrolling};
 
 pub(super) struct Stream {
     held: VecDeque<pointer::Event>,
@@ -22,6 +23,15 @@ impl Stream {
 }
 
 impl Dev {
+    pub(super) fn layout_provider(&self, rd: Rd) -> Result<Handle, Error> {
+        let state = self.state.borrow();
+        let Some(Held::Within(window, PanePart::Layout)) = state.cells.get(&rd)
+        else {
+            return Err(Error::Invalid);
+        };
+        state.pane(*window)?.layout.ok_or(Error::Unsupported)
+    }
+
     pub(super) fn pointer_cells(
         &self,
         ctx: &dyn Calls,
@@ -121,5 +131,42 @@ impl scrolling::Api for Dev {
 
     fn kinetic(&self, _: &dyn Calls, _: Rd) -> Result<bool, Error> {
         Ok(self.state.borrow().kinetic)
+    }
+}
+
+impl pointer_rows::Api for Dev {
+    fn hit(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        request: pointer_rows::Hit,
+    ) -> Result<rows::Position, Error> {
+        pointer_rows::Call(&mut ctx, self.layout_provider(rd)?).hit(request)
+    }
+
+    fn scroll(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        request: pointer_rows::Scroll,
+    ) -> Result<rows::Position, Error> {
+        pointer_rows::Call(&mut ctx, self.layout_provider(rd)?).scroll(request)
+    }
+
+    fn seek(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        request: pointer_rows::Seek,
+    ) -> Result<rows::Position, Error> {
+        pointer_rows::Call(&mut ctx, self.layout_provider(rd)?).seek(request)
+    }
+
+    fn metrics(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<pointer_rows::Metrics, Error> {
+        pointer_rows::Call(&mut ctx, self.layout_provider(rd)?).metrics()
     }
 }

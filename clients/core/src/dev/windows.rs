@@ -64,7 +64,13 @@ impl Dev {
             ctx,
             root,
             "layout",
-            (one, &[rows::decl()]),
+            (
+                one,
+                &[
+                    rows::decl(),
+                    reovim_client_api::windows::pointer_rows::decl(),
+                ],
+            ),
             Held::Within(root, PanePart::Layout),
         )?;
         let input = self.add(

@@ -23,7 +23,7 @@ impl Tui {
         if areas.len() == 1 {
             self.select(areas[0].window)?;
             self.lay()?;
-            return Ok(self.laid_out(cols, height.saturating_add(1)));
+            return self.laid_out(cols, height.saturating_add(1));
         }
         let current = self.geometry.focused(&self.ctx())?.window;
         let focused = areas
@@ -39,7 +39,7 @@ impl Tui {
             let frame = self.laid_out(
                 cell(crate::at_of(area.cols)),
                 cell(crate::at_of(area.rows)).saturating_add(1),
-            );
+            )?;
             pieces.push(Piece { area, frame });
         }
         self.select(focused)?;

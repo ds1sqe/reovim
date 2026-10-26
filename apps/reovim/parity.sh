@@ -22,6 +22,8 @@ mkdir -p "$DIR/config"
 export XDG_CONFIG_HOME="$DIR/config"
 mkdir -p "$DIR/config/reovim"
 printf '"false" | put /self/pairs/pairs\n' > "$DIR/config/reovim/init"
+printf '"0" | put /self/dev/display/0/options/scrollbar\n' \
+    >> "$DIR/config/reovim/init"
 # The session of the case under way, one per case on one server.
 SESSION=""
 # tmux kills the pane's shell, not the editor under it, so an editor

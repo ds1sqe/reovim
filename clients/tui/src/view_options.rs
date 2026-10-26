@@ -10,9 +10,12 @@ use reovim_sdk::{cell, decode, ops};
 pub struct Options {
     context: Rd,
     h: Handle,
-    source: Option<(Rd, Handle)>,
+    pub source: Option<(Rd, Handle)>,
     started: bool,
     pub values: view_options::Values,
+    pub scrollbar: bool,
+    pub scrollbar_rd: Rd,
+    scrollbar_h: Handle,
 }
 
 impl Options {
@@ -35,12 +38,28 @@ impl Options {
 
     pub fn open(ctx: &dyn Calls, window: Rd) -> Result<Self, Error> {
         let context = cell::resolve(ctx, window, "context")?;
+        let scrollbar = cell::resolve(
+            ctx,
+            reovim_client::SELF,
+            "dev/display/0/options/scrollbar",
+        )?;
+        let h = ops::watch(ctx, context)?;
+        let scrollbar_h = match ops::watch(ctx, scrollbar) {
+            Ok(h) => h,
+            Err(error) => {
+                ops::shut(ctx, &[h]);
+                return Err(error);
+            }
+        };
         Ok(Self {
             context,
-            h: ops::watch(ctx, context)?,
+            h,
             source: None,
             started: false,
             values: view_options::Values::default(),
+            scrollbar: true,
+            scrollbar_rd: scrollbar,
+            scrollbar_h,
         })
     }
 
@@ -53,15 +72,20 @@ impl Options {
         let changed =
             |rd| events.iter().any(|e| e.rd == rd || e.kind == Kind::Overflow);
         let context_changed = first || changed(self.context);
+        let scrollbar_changed = first || changed(self.scrollbar_rd);
+        if scrollbar_changed {
+            self.scrollbar =
+                scrollbar_value(&ops::whole(ctx, self.scrollbar_h)?)?;
+        }
         if context_changed {
             let context: regions::Context = decode(&ops::whole(ctx, self.h)?)?;
             self.bind(ctx, context.options)?;
         }
         let Some((rd, h)) = self.source else {
-            return Ok(context_changed);
+            return Ok(context_changed || scrollbar_changed);
         };
         if !context_changed && !changed(rd) {
-            return Ok(false);
+            return Ok(scrollbar_changed);
         }
         let values = view_options::Call(&mut ctx, h).snapshot()?;
         self.values = values;
@@ -69,7 +93,7 @@ impl Options {
     }
 
     pub fn close(self, ctx: &dyn Calls) {
-        let mut handles = alloc::vec![self.h];
+        let mut handles = alloc::vec![self.h, self.scrollbar_h];
         handles.extend(self.source.map(|(_, h)| h));
         ops::shut(ctx, &handles);
     }
@@ -89,6 +113,27 @@ impl Options {
         self.source = Some((rd, h));
         Ok(())
     }
+}
+
+pub const fn scrollbar_value(bytes: &[u8]) -> Result<bool, Error> {
+    match bytes.trim_ascii() {
+        b"0" => Ok(false),
+        b"1" => Ok(true),
+        _ => Err(Error::Invalid),
+    }
+}
+
+pub fn scrollbar(ctx: &dyn Calls) -> Result<bool, Error> {
+    let rd = cell::resolve(
+        ctx,
+        reovim_client::SELF,
+        "dev/display/0/options/scrollbar",
+    )?;
+    scrollbar_value(&ops::bytes(ctx, rd)?)
+}
+
+pub const fn content_columns(cols: usize, scrollbar: bool) -> usize {
+    if scrollbar && cols > 1 { cols - 1 } else { cols }
 }
 
 pub fn numbered(

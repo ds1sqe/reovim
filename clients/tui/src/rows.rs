@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use reovim_client_api::chrome::view_options::{Blank, Values};
 use reovim_sdk::look;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Glyph {
     pub at: usize,
     pub c: char,
@@ -16,7 +16,7 @@ pub struct Glyph {
     pub ending: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub at: usize,
     pub end: usize,

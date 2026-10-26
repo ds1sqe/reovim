@@ -23,7 +23,10 @@ pub(super) fn project(
     let context: regions::Context =
         decode(&ops::bytes(ctx, cell::resolve(ctx, window, "context")?)?)?;
     let values = crate::layout::values(ctx, context.options)?;
-    let columns = crate::at_of(area.cols).max(1);
+    let columns = crate::view_options::content_columns(
+        crate::at_of(area.cols).max(1),
+        crate::view_options::scrollbar(ctx)?,
+    );
     let gutter = crate::view_options::gutter_width(
         &values,
         crate::view_options::line_count(&text),

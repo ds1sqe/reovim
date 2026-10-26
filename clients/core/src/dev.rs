@@ -166,6 +166,7 @@ enum Held {
     Display(Part),
     Exit,
     Showtabline,
+    Scrollbar,
     Keyboard,
     Pointer,
     Scrolling,
@@ -234,6 +235,7 @@ struct State {
     display: [Vec<u8>; 3],
     exit: Option<u8>,
     showtabline: u8,
+    scrollbar: bool,
     /// Present only while the arriving Module opens its devices at start.
     opening: Option<input::Opening>,
     keys: Stream,
@@ -352,6 +354,7 @@ impl Dev {
             display: [Vec::new(), Vec::new(), Vec::new()],
             exit: None,
             showtabline: 1,
+            scrollbar: true,
             opening: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
             pointer: pointer::Stream::new(),
@@ -406,6 +409,9 @@ impl Dev {
                 encode(&self.host.upgrade().ok_or(Error::Gone)?.now())
             }
             Held::Showtabline => format!("{}\n", s.showtabline).into_bytes(),
+            Held::Scrollbar => {
+                format!("{}\n", u8::from(s.scrollbar)).into_bytes()
+            }
             Held::Exit => s
                 .exit
                 .map_or_else(Vec::new, |code| format!("{code}").into_bytes()),
@@ -940,6 +946,7 @@ impl Module for Dev {
         self.add(ctx, screen, "text", rw, Held::Display(Part::Text))?;
         let options = self.add(ctx, screen, "options", dir, Held::Dir)?;
         self.add(ctx, options, "showtabline", rw, Held::Showtabline)?;
+        self.add(ctx, options, "scrollbar", rw, Held::Scrollbar)?;
         let info = self.add(ctx, screen, "info", dir, Held::Dir)?;
         self.add(ctx, info, "rows", rw, Held::Display(Part::Rows))?;
         self.add(ctx, info, "cols", rw, Held::Display(Part::Cols))?;
@@ -1103,6 +1110,13 @@ impl Driver for Dev {
                     input,
                 )
             }
+            Held::Within(_, PanePart::Layout)
+                if api == reovim_client_api::windows::pointer_rows::hash() =>
+            {
+                reovim_client_api::windows::pointer_rows::dispatch(
+                    self, ctx, rd, method, input,
+                )
+            }
             Held::Within(_, PanePart::Layout) => {
                 rows::dispatch(self, ctx, rd, method, input)
             }
@@ -1131,13 +1145,7 @@ impl rows::Api for Dev {
         rd: Rd,
         request: rows::Move,
     ) -> Result<rows::Position, Error> {
-        let s = self.state.borrow();
-        let Some(Held::Within(window, PanePart::Layout)) = s.cells.get(&rd)
-        else {
-            return Err(Error::Invalid);
-        };
-        let h = s.pane(*window)?.layout.ok_or(Error::Unsupported)?;
-        drop(s);
+        let h = self.layout_provider(rd)?;
         rows::Call(&mut ctx, h).advance(request)
     }
 }
@@ -1267,6 +1275,25 @@ impl Dev {
         Ok(bytes.len())
     }
 
+    fn scrollbar_option(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        bytes: &[u8],
+    ) -> Result<usize, Error> {
+        let value = match bytes.trim_ascii() {
+            b"0" => false,
+            b"1" => true,
+            _ => return Err(Error::Invalid),
+        };
+        let previous =
+            core::mem::replace(&mut self.state.borrow_mut().scrollbar, value);
+        if previous != value {
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        Ok(bytes.len())
+    }
+
     fn writing(
         &self,
         ctx: &dyn Calls,
@@ -1283,6 +1310,7 @@ impl Dev {
             Held::Pointer if at == 0 => self.pointer_write(ctx, rd, buf),
             Held::Exit => self.ending(buf),
             Held::Showtabline if at == 0 => self.tabline_option(ctx, rd, buf),
+            Held::Scrollbar if at == 0 => self.scrollbar_option(ctx, rd, buf),
             // The size the region is drawn for, which the tui writes
             // and a Plugin following the cell is told of, as it is
             // told of a frame.
@@ -1307,9 +1335,10 @@ impl Dev {
             Held::Clipboard if at == 0 => {
                 (self.clip.write)(buf).map(|()| buf.len())
             }
-            Held::Pointer | Held::Clipboard | Held::Display(_) => {
-                Err(Error::Invalid)
-            }
+            Held::Pointer
+            | Held::Clipboard
+            | Held::Scrollbar
+            | Held::Display(_) => Err(Error::Invalid),
             _ => Err(Error::Unsupported),
         }
     }

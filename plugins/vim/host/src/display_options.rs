@@ -39,6 +39,9 @@ impl Editor {
         ctx: &dyn Calls,
         word: &str,
     ) -> Result<bool, Error> {
+        if self.scrollbar_option(ctx, word)? {
+            return Ok(true);
+        }
         let (name, value) =
             word.split_once('=').map_or((word, None), |(n, v)| (n, Some(v)));
         let reset = matches!(name, "showtabline&" | "stal&");
@@ -64,6 +67,29 @@ impl Editor {
         let value = String::from_utf8(ops::bytes(ctx, rd)?)
             .map_err(|_| Error::Invalid)?;
         self.says(&alloc::format!("  showtabline={}", value.trim()));
+        Ok(true)
+    }
+
+    fn scrollbar_option(
+        &self,
+        ctx: &dyn Calls,
+        word: &str,
+    ) -> Result<bool, Error> {
+        let value = match word {
+            "scrollbar" | "scrollbar&" => Some("1"),
+            "noscrollbar" => Some("0"),
+            "scrollbar?" => None,
+            _ => return Ok(false),
+        };
+        let rd =
+            cell::resolve(ctx, ROOT, "/self/dev/display/0/options/scrollbar")?;
+        if let Some(value) = value {
+            ops::put(ctx, rd, value.as_bytes().to_vec())?;
+            return Ok(true);
+        }
+        let value = ops::bytes(ctx, rd)?;
+        let off = if value.trim_ascii() == b"0" { "no" } else { "" };
+        self.says(&alloc::format!("  {off}scrollbar"));
         Ok(true)
     }
 

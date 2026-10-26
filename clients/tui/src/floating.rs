@@ -185,7 +185,7 @@ impl crate::Tui {
             let source = self.laid_out(
                 crate::cell(crate::at_of(area.cols)),
                 crate::cell(crate::at_of(area.rows)).saturating_add(1),
-            );
+            )?;
             let base = self.chrome.float_base(area.window, &self.theme.values);
             let (area, source) =
                 decorate(&self.ctx(), area, source, cols, rows, base)?;

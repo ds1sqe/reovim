@@ -1370,6 +1370,26 @@ fn showtabline_is_one_validated_shared_display_cell() {
 }
 
 #[test]
+fn scrollbar_is_a_validated_shared_boolean_cell() {
+    let rig = Rig::new("dev-scrollbar");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let ctx = it.calls();
+    let option = it.at("display/0/options/scrollbar");
+    assert_eq!(it.bytes(option), b"1\n");
+    it.put(option, b"0\n".to_vec());
+    assert_eq!(it.bytes(option), b"0\n");
+    for invalid in [b"2".as_slice(), b"true", b"", b"-1", &[255]] {
+        assert_eq!(
+            ops::put(&ctx, option, invalid.to_vec()),
+            Err(Error::Invalid)
+        );
+        assert_eq!(it.bytes(option), b"0\n");
+    }
+    it.put(option, b"1".to_vec());
+    assert_eq!(it.bytes(option), b"1\n");
+}
+
+#[test]
 fn changing_a_popup_attachment_to_a_bar_retires_its_float() {
     use reovim_client_api::chrome::regions::{self, Attachment};
     use reovim_client_api::windows::windows;

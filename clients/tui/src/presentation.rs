@@ -6,17 +6,26 @@ use crate::{
 use alloc::string::String;
 use alloc::vec::Vec;
 use reovim_client_api::{BAR, display};
+use reovim_kernel_interface::Error;
 use reovim_sdk::{look, sgr};
 
 impl Tui {
-    pub(super) fn laid_out(&self, cols: u16, height: u16) -> Frame {
+    pub(super) fn laid_out(
+        &self,
+        cols: u16,
+        height: u16,
+    ) -> Result<Frame, Error> {
         let Some(view) = self.pane.shown.as_ref() else {
-            return Frame {
+            self.pane.layout.record(None)?;
+            return Ok(Frame {
                 status: self.status_row(cols, 0, ""),
                 ..Frame::default()
-            };
+            });
         };
-        let width = usize::from(cols.max(1));
+        let width = view_options::content_columns(
+            usize::from(cols.max(1)),
+            self.pane.options.scrollbar,
+        );
         let lines = self.laid.as_ref().map_or(1, |laid| laid.line_count);
         let gutter = self.pane.options.width(lines, width);
         let width = width - gutter;
@@ -88,7 +97,7 @@ impl Tui {
             shape: view.shape,
             ..Frame::default()
         };
-        draw_rows(
+        let mapping = draw_rows(
             self,
             &mut frame,
             &rows,
@@ -97,7 +106,65 @@ impl Tui {
             &served,
             &virtuals,
         );
-        frame
+        self.finish_rows(
+            &mut frame,
+            mapping,
+            (cols, height),
+            gutter,
+            rows[first].at,
+        )?;
+        Ok(frame)
+    }
+
+    fn finish_rows(
+        &self,
+        frame: &mut Frame,
+        rows: Vec<Option<rows::Row>>,
+        (cols, height): (u16, usize),
+        gutter: usize,
+        top: usize,
+    ) -> Result<(), Error> {
+        let view = self.pane.shown.as_ref().expect("draw follows a View");
+        let Some(laid) = self.laid.as_ref().filter(|laid| laid.rd == view.over)
+        else {
+            return self.pane.layout.record(None);
+        };
+        let head =
+            if laid.history { laid.head } else { laid.generation.unwrap_or(0) };
+        self.pane.layout.record(Some(crate::layout::Projection {
+            stamp: reovim_client_api::windows::pointer_rows::Stamp {
+                over: view.over,
+                head,
+                mapping: 0,
+            },
+            view: view.clone(),
+            size: reovim_client_api::window::Size {
+                cols: u64::from(cols),
+                rows: as64(height),
+            },
+            options: self.pane.options.source.map_or(crate::NONE, |(rd, _)| rd),
+            values: self.pane.options.values.clone(),
+            scrollbar: self.pane.options.scrollbar,
+            scrollbar_rd: self.pane.options.scrollbar_rd,
+            text: laid.text.clone(),
+            generation: laid.generation,
+            tracked: laid.tracked,
+            utf8: laid.utf8,
+            total: laid.line_count,
+            gutter,
+            top,
+            rows,
+        }))?;
+        if self.pane.options.scrollbar {
+            crate::scrollbar::paint(
+                frame,
+                cols,
+                cell(height),
+                self.pane.layout.painted_metrics(),
+                &self.theme.values,
+            );
+        }
+        Ok(())
     }
 }
 
@@ -200,7 +267,8 @@ fn draw_rows(
     (width, height, gutter): (usize, usize, usize),
     served: &[display::Run],
     virtuals: &[reovim_client_api::looks::Virtual],
-) {
+) -> Vec<Option<rows::Row>> {
+    let mut mapping = Vec::new();
     let view = tui.pane.shown.as_ref().expect("draw follows a View");
     let cursor = boundary(tui.text(), at_of(view.cursor));
     let current = view_options::line_at(tui.text(), cursor);
@@ -210,6 +278,7 @@ fn draw_rows(
         }
         let on = frame.lines.len();
         paint_row(tui, frame, row, width, served, current);
+        mapping.push(Some(row.clone()));
         if rows::containing(rows, cursor) == first + index {
             let tab =
                 view.shape != BAR && tui.text()[cursor..].starts_with('\t');
@@ -226,7 +295,9 @@ fn draw_rows(
             &tui.theme.values,
         );
         view_options::empty_gutters(frame, before, gutter, &tui.theme.values);
+        mapping.resize_with(frame.lines.len(), || None);
     }
+    mapping
 }
 
 fn number(

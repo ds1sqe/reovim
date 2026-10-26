@@ -257,6 +257,10 @@ fn hosted(rig: &Rig, file: Option<&str>) -> (Tui, Stub, Rc<Host>) {
     let host = rig.host();
     let dev =
         dev::boot(&host, table, Clip::none(), "", file, None, "").unwrap();
+    // Source projection fixtures retain nvim's full text width.
+    let option =
+        cell::resolve(&host.own(), dev, "display/0/options/scrollbar").unwrap();
+    ops::put(&host.own(), option, b"0\n".to_vec()).unwrap();
     (Tui::open(host.clone(), dev).unwrap(), stub, host)
 }
 
@@ -1119,6 +1123,23 @@ fn a_hidden_cell_is_not_drawn_off_the_cursors_row() {
     assert_lines(&off, &["bold", "plain"]);
     assert_eq!(off.runs[0], [drawn(0, 4, sgr::STRONG)]);
     assert_eq!(off.cursor, (1, 0), "column 0 of the row it is on");
+    let ctx = host.own();
+    let layout =
+        cell::resolve(&ctx, ROOT, "/self/dev/windows/0/layout").unwrap();
+    let h = ctx.open(layout, Rights::READ).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let mut call =
+        reovim_client_api::windows::pointer_rows::Call(&mut calls, h);
+    let stamp = call.metrics().unwrap().stamp;
+    let at = call
+        .hit(reovim_client_api::windows::pointer_rows::Hit {
+            stamp,
+            row: 0,
+            col: 0,
+        })
+        .unwrap();
+    assert_eq!(at.cursor, 2, "the concealed marker has no screen cell");
+    ops::close(&ctx, h).unwrap();
 
     // The cursor on that row shows every hidden cell of it, as nvim's
     // `concealcursor` default does; a marker then draws in nothing.
@@ -1247,6 +1268,25 @@ fn virtual_rows_clip_and_keep_source_cursor_visible() {
     assert_lines(&frame, &["one", "answer", "second"]);
     assert_eq!(frame.cursor, (0, 0));
     assert_eq!(frame.runs[1], [drawn(0, 6, sgr::GREEN)]);
+    let ctx = host.own();
+    let layout =
+        cell::resolve(&ctx, ROOT, "/self/dev/windows/0/layout").unwrap();
+    let h = ctx.open(layout, Rights::READ).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let mut call =
+        reovim_client_api::windows::pointer_rows::Call(&mut calls, h);
+    let metrics = call.metrics().unwrap();
+    assert_eq!((metrics.top, metrics.visible, metrics.total), (0, 1, 4));
+    assert_eq!(
+        call.hit(reovim_client_api::windows::pointer_rows::Hit {
+            stamp: metrics.stamp,
+            row: 1,
+            col: 0,
+        }),
+        Err(Error::Invalid),
+        "a virtual row has no source byte"
+    );
+    ops::close(&ctx, h).unwrap();
     press(&mut tui, &stub, Act::Show(view(4, ""))).unwrap();
     let frame = tui.frame(6, 4).unwrap();
     assert_lines(&frame, &["two", "three", "four"]);

@@ -3,8 +3,9 @@
 Status: Experimental contracts in [windows.rs](src/windows.rs). Core provides
 ordered tabs, logical split trees and floating ownership. Vim provides explicit
 window contexts. TUI supplies tiled and floating presentation. Core supplies
-the ordered pointer stream and default-off kinetic setting; terminal pointer
-routing, pointer row mapping, animation and canvas remain declarations only.
+the ordered pointer stream and default-off kinetic setting. TUI retains the
+painted pointer row mapping; terminal routing, animation and canvas remain
+declarations only.
 
 ## Subjects and ownership
 
@@ -224,6 +225,12 @@ its owner interprets input. NONE or source removal restores the grid source.
 No draw-command framework or pixel payload is declared here.
 
 ## Scrollbar and kinetic policy
+
+The Client-owned bool cell `/self/dev/display/0/options/scrollbar` defaults
+to `1`. It reserves the rightmost column of each editing window even when the
+track is hidden; one-column windows retain their editing cell. `:set`
+scrollbar/noscrollbar/query/reset use this same global cell. Reference parity
+disables it for nvim's geometry; no window-local override is defined.
 
 Pointer_rows.metrics gives coherent logical-source-row top/visible/total and
 Stamp for that window. Empty text has one source row; wrapped/virtual rows

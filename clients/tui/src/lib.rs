@@ -23,6 +23,7 @@ mod layout;
 mod panes;
 mod presentation;
 mod rows;
+mod scrollbar;
 mod tabline;
 mod theme;
 mod view_options;
@@ -140,7 +141,10 @@ struct Laid {
     rd: Rd,
     h: Handle,
     source: Option<(Rd, Handle)>,
-    text: String,
+    text: Rc<String>,
+    generation: Option<u64>,
+    tracked: bool,
+    utf8: bool,
     line_count: usize,
     head: u64,
     published: u64,
@@ -579,15 +583,26 @@ impl Tui {
     }
 
     fn read_text(&mut self) -> Result<(), Error> {
-        let Some(h) = self.laid.as_ref().map(|laid| laid.h) else {
+        let Some((rd, h, tracked)) =
+            self.laid.as_ref().map(|laid| (laid.rd, laid.h, laid.tracked))
+        else {
             return Ok(());
         };
+        let generation = content_generation(&self.ctx(), h, tracked)?;
         let bytes = ops::whole(&self.ctx(), h)?;
+        let after = content_generation(&self.ctx(), h, tracked)?;
+        let generation = (generation == after).then_some(generation).flatten();
         let text = String::from_utf8_lossy(&bytes).into_owned();
+        if tracked && generation.is_none() {
+            self.dirty.insert(rd);
+            self.moved = true;
+        }
         if let Some(laid) = &mut self.laid {
-            self.moved |= text != laid.text;
+            self.moved |= text != *laid.text;
             laid.line_count = view_options::line_count(&text);
-            laid.text = text;
+            laid.text = Rc::new(text);
+            laid.generation = generation;
+            laid.utf8 = core::str::from_utf8(&bytes).is_ok();
         }
         Ok(())
     }
@@ -634,6 +649,13 @@ impl Tui {
         };
         if let Some(before) = self.laid.replace(laid) {
             self.park_text(before)?;
+        }
+        if self
+            .laid
+            .as_ref()
+            .is_some_and(|laid| laid.tracked && laid.generation.is_none())
+        {
+            self.dirty.insert(rd);
         }
         self.refresh_dirty(rd)?;
         // Selecting a cached Buffer is not a presentation change.
@@ -982,21 +1004,45 @@ fn token(
 /// `rd` as the tui lays a View out over it: opened READ, watched, and
 /// read whole.
 fn lay_on(ctx: &dyn Calls, rd: Rd) -> Result<Laid, Error> {
-    let history = ops::info(ctx, rd)?.apis.contains(&history::decl().hash());
+    let apis = ops::info(ctx, rd)?.apis;
+    let history = apis.contains(&history::decl().hash());
     let h = ops::watch(ctx, rd)?;
-    let text = String::from_utf8_lossy(&ops::whole(ctx, h)?).into_owned();
-    let looks = looks_of(ctx, rd)?;
-    Ok(Laid {
-        rd,
-        h,
-        source: None,
-        line_count: view_options::line_count(&text),
-        text,
-        head: 0,
-        published: 0,
-        history,
-        looks,
-    })
+    let tracked = apis.contains(&reovim_client_api::draft::hash());
+    let result = (|| {
+        let generation = content_generation(ctx, h, tracked)?;
+        let bytes = ops::whole(ctx, h)?;
+        let after = content_generation(ctx, h, tracked)?;
+        let generation = (generation == after).then_some(generation).flatten();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        Ok(Laid {
+            rd,
+            h,
+            source: None,
+            line_count: view_options::line_count(&text),
+            text: Rc::new(text),
+            generation,
+            tracked,
+            utf8: core::str::from_utf8(&bytes).is_ok(),
+            head: 0,
+            published: 0,
+            history,
+            looks: looks_of(ctx, rd)?,
+        })
+    })();
+    if result.is_err() {
+        ops::close(ctx, h)?;
+    }
+    result
+}
+
+fn content_generation(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    tracked: bool,
+) -> Result<Option<u64>, Error> {
+    tracked
+        .then(|| reovim_client_api::draft::Call(&mut ctx, h).generation())
+        .transpose()
 }
 
 /// Every `looks` Driver over `rd`, each opened READ: the child named

@@ -1,5 +1,8 @@
 //! The drawer's row provider, installed by composition once per window.
 
+mod pointer;
+pub use pointer::Projection;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
@@ -23,6 +26,8 @@ pub struct Layout {
     window: Rd,
     pub top: Cell<usize>,
     hint: Cell<(Rd, u64)>,
+    projection: RefCell<Option<Projection>>,
+    mapping: Cell<u64>,
 }
 
 impl Layout {
@@ -78,7 +83,9 @@ impl Layouts {
             self.home.get(),
             Some(&format!("{}", window.0)),
         )?;
-        if let Err(error) = ctx.report(rd, Flags::READ, &[rows::decl()]) {
+        let apis =
+            [rows::decl(), reovim_client_api::windows::pointer_rows::decl()];
+        if let Err(error) = ctx.report(rd, Flags::READ, &apis) {
             ctx.unregister(rd)?;
             return Err(error);
         }
@@ -86,6 +93,8 @@ impl Layouts {
             window,
             top: Cell::new(0),
             hint: Cell::new((NONE, u64::MAX)),
+            projection: RefCell::new(None),
+            mapping: Cell::new(0),
         });
         if let Err(error) = bind_layout(host, window, rd) {
             ctx.unregister(rd)?;
@@ -131,7 +140,7 @@ impl Driver for Layouts {
         &self,
         ctx: &dyn Calls,
         h: u64,
-        _: Hash,
+        api: Hash,
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
@@ -142,6 +151,16 @@ impl Driver for Layouts {
             .find(|entry| entry.rd == Rd(h))
             .map(|entry| entry.layout.clone());
         let Some(layout) = layout else { return Reply::err(Error::Gone) };
+        if api == reovim_client_api::windows::pointer_rows::hash() {
+            return reovim_client_api::windows::pointer_rows::dispatch(
+                &*layout,
+                ctx,
+                Rd(h),
+                method,
+                input,
+            )
+            .into();
+        }
         rows::dispatch(&*layout, ctx, Rd(h), method, input).into()
     }
 }
@@ -190,7 +209,10 @@ impl Layout {
         if !text.is_char_boundary(at) {
             return Err(Error::Invalid);
         }
-        let columns = super::at_of(size.cols).max(1);
+        let columns = super::view_options::content_columns(
+            super::at_of(size.cols).max(1),
+            super::view_options::scrollbar(*ctx)?,
+        );
         let gutter = super::view_options::gutter_width(
             &values,
             super::view_options::line_count(&text),
