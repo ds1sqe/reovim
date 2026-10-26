@@ -171,6 +171,7 @@ fn rust_and_live_insert() {
     assert_eq!(frame(&mut tui).lines[1], "fn named() {}");
     typed(&mut tui, "gg0vl");
     let selected = frame(&mut tui);
+    let selected = settle(&mut tui, selected);
     assert_eq!(
         style(&selected, 0, 0),
         sgr::capture("keyword") | sgr::look(sgr::SELECTION)

@@ -163,11 +163,6 @@ static void stop(void *ctx) {
     work_stop();
 }
 
-/* Dropping an assembly can dlclose its library without an explicit stop. */
-static void __attribute__((destructor)) unloaded(void) {
-    stop(NULL);
-}
-
 static rv_reply open_(void *ctx, const rv_calls *k, rv_rd rd,
                       uint32_t rights) {
     (void)ctx; (void)k; (void)rights;

@@ -28,6 +28,8 @@ mod folds;
 mod indent;
 #[path = "syntax/injections.rs"]
 mod injections;
+#[path = "syntax/lifetime.rs"]
+mod lifetime;
 #[path = "syntax/objects.rs"]
 mod objects;
 #[path = "syntax/pairs.rs"]
@@ -835,6 +837,7 @@ fn syntax_loads_languages_retires_views_and_reloads() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("syntax.rvm");
     build(&path);
+    lifetime::process_exit(&path);
     let parser_dir = dir.join("xdg/reovim/site/parser");
     run_child(&path, &parser_dir, true, true);
     std::fs::create_dir_all(&parser_dir).unwrap();
