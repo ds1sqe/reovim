@@ -614,12 +614,15 @@ static CATCHING: Once = Once::new();
 std::thread_local! {
     static PENDING_KEY: core::cell::Cell<Option<Key>> =
         const { core::cell::Cell::new(None) };
+    static EMPTY_POLL: core::cell::Cell<Option<(u16, u16)>> =
+        const { core::cell::Cell::new(None) };
 }
 
 /// Raw mode on the alternate screen. The first call installs the
 /// panic hook and the signal handlers.
 pub fn enter() -> Result<(), Error> {
     PENDING_KEY.with(|pending| pending.set(None));
+    EMPTY_POLL.with(|empty| empty.set(None));
     INSTALLED.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -839,11 +842,12 @@ fn poll_with(
     if let Some(key) = PENDING_KEY.with(core::cell::Cell::take) {
         return Ok(Some(Event::Key(key)));
     }
-    if !event::poll(Duration::ZERO)? {
+    if !input_ready()? {
         match tty::ready(0, ms, wake) {
             tty::Ready::Gone => STOP.store(true, Ordering::Relaxed),
             tty::Ready::Wake => wake.ok_or(Error::Io)?.received()?,
-            tty::Ready::Idle | tty::Ready::Input => {}
+            tty::Ready::Input => EMPTY_POLL.with(|empty| empty.set(None)),
+            tty::Ready::Idle => {}
         }
         return Ok(None);
     }
@@ -854,6 +858,18 @@ fn poll_with(
         event::Event::Resize(..) => Ok(Some(Event::Resize)),
         _ => Ok(None),
     }
+}
+
+fn input_ready() -> Result<bool, Error> {
+    let empty = EMPTY_POLL.with(core::cell::Cell::get);
+    if empty.is_some_and(|size| terminal::size().ok() == Some(size)) {
+        return Ok(false);
+    }
+    // ZERO skips the parser; cache empty probes to avoid spinning each turn.
+    let ready = event::poll(Duration::from_millis(1))?;
+    let size = if ready { None } else { terminal::size().ok() };
+    EMPTY_POLL.with(|empty| empty.set(size));
+    Ok(ready)
 }
 
 pub fn size() -> Result<(u16, u16), Error> {

@@ -164,11 +164,13 @@ fn serve_bare_to(
         return Ok(Some(input));
     }
     kernel.poll_workers(1);
-    for _ in 0..crate::server::REMOTE_BATCH {
+    for served in 0..crate::server::REMOTE_BATCH {
         if !links.borrow_mut().has_message() {
             return Ok(None);
         }
-        if let Some(input) = input()? {
+        if served != 0
+            && let Some(input) = input()?
+        {
             return Ok(Some(input));
         }
         if Instant::now() >= deadline {
@@ -698,7 +700,19 @@ mod tests {
             .unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(result, Some(input));
         assert!(links.borrow_mut().has_message());
-        links.borrow_mut().step(&kernel, Some(Duration::ZERO));
+        polled.set(false);
+        let result = super::serve_bare_to(
+            &links,
+            &kernel,
+            Instant::now() + Duration::from_secs(5),
+            || {
+                assert!(!polled.replace(true), "duplicate pre-service poll");
+                Ok(None)
+            },
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert!(result.is_none());
+        assert!(polled.get());
         let bytes = link::recv(&peer, MAX_FRAME_BYTES).unwrap();
         assert!(matches!(
             wire::decode(&bytes),
