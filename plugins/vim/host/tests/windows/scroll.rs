@@ -178,6 +178,53 @@ fn scrollbar_seek_and_drag_apply_through_the_ordered_stream() {
 }
 
 #[test]
+fn kinetic_scrolling_is_opt_in_bounded_and_cancelled_by_a_key() {
+    let (it, mut tui) = Windows::with_tui("pointer-kinetic-policy");
+    it.rig.file("long", long_text().as_bytes());
+    common::completed(&it.host, &mut tui, ":edit long<CR>:set kinetic?<CR>");
+    assert!(tui.frame(80, 23).unwrap().status.contains("nokinetic"));
+    tui.pointer(packet(1, 2, 3, 8)).unwrap();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    assert_eq!(tui.wait_ms(100).unwrap(), 100);
+    common::completed(&it.host, &mut tui, ":set kinetic<CR>");
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(1, 2, 3, 8)).unwrap();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    let initial = it.view(it.first).top;
+    assert!(tui.wait_ms(100).unwrap() <= 16);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    let decayed = it.view(it.first).top;
+    assert_eq!(decayed - initial, 4 * 9);
+    common::completed(&it.host, &mut tui, "<Esc>");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    assert_eq!(it.view(it.first).top, decayed);
+    assert_eq!(tui.wait_ms(100).unwrap(), 100);
+    common::completed(&it.host, &mut tui, ":set kinetic& kinetic?<CR>");
+    assert!(tui.frame(80, 23).unwrap().status.contains("nokinetic"));
+}
+
+#[test]
+fn host_momentum_does_not_start_a_second_animation() {
+    let (it, mut tui) = Windows::with_tui("pointer-host-momentum");
+    it.rig.file("long", long_text().as_bytes());
+    common::completed(&it.host, &mut tui, ":edit long<CR>:set kinetic<CR>");
+    tui.frame(80, 23).unwrap();
+    let mut event = packet(1, 2, 3, 8);
+    event.host_momentum = true;
+    tui.pointer(event).unwrap();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    assert_eq!(it.view(it.first).top, 8 * 9);
+    assert_eq!(tui.wait_ms(100).unwrap(), 100);
+}
+
+#[test]
 fn stale_pointer_and_closed_capture_do_not_retarget_the_current_window() {
     let (it, mut tui) = Windows::with_tui("pointer-stale-and-gone");
     it.typed("j");

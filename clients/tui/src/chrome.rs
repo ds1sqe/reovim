@@ -260,6 +260,10 @@ impl Chrome {
         Ok(maximum.min(left))
     }
 
+    pub(super) fn now(&self, ctx: &dyn Calls) -> Result<u64, Error> {
+        decode(&ops::bytes(ctx, self.clock)?)
+    }
+
     pub(super) fn drawn(
         &self,
         role: &str,

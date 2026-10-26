@@ -85,6 +85,9 @@ impl Tui {
     /// Invalid raw packets, or an unexpected Client service failure.
     pub fn pointer(&mut self, mut event: wire::Event) -> Result<(), Error> {
         raw(&event)?;
+        if event.action == 1 {
+            self.kinetic.clear();
+        }
         if self.pointer_edge(&event)? {
             return Ok(());
         }
@@ -168,14 +171,28 @@ impl Tui {
         self.pointing.capture = Some(Capture { area: area.clone(), seek });
     }
 
-    fn pointer_post(&self, event: &wire::Event) -> Result<(), Error> {
+    pub(super) fn pointer_post(
+        &mut self,
+        event: &wire::Event,
+    ) -> Result<(), Error> {
         ops::write(
             &self.ctx(),
             self.cells.pointer,
             0,
             reovim_sdk::encode(event),
-        )
-        .map(|_| ())
+        )?;
+        self.kinetic_event(event)
+    }
+
+    pub(super) fn pointer_metrics(
+        &self,
+        window: reovim_kernel_interface::Rd,
+    ) -> Option<pointer_rows::Metrics> {
+        self.pointing
+            .areas
+            .iter()
+            .find(|area| area.rect.window == window)
+            .map(|area| area.metrics.clone())
     }
 
     pub(super) fn pointer_areas(&mut self) -> Result<(), Error> {

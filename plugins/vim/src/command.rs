@@ -758,6 +758,7 @@ const OPTIONS: &[&str] = &[
     "cursorline",
     "list",
     "scrollbar",
+    "kinetic",
 ];
 
 /// The option names that begin as `word` does, the plain ones before

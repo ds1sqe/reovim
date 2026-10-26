@@ -19,6 +19,7 @@ mod chrome;
 mod composition;
 mod floating;
 mod geometry;
+mod kinetic;
 mod layout;
 mod panes;
 mod pointer;
@@ -94,6 +95,7 @@ struct Cells {
     keyboard: Handle,
     pointer: Handle,
     windows: Handle,
+    scrolling: Handle,
     exit: Handle,
     display: Handle,
     /// `display/0/info/rows` and `.../cols`: the terminal's own size,
@@ -117,6 +119,7 @@ impl Cells {
                 keyboard: open("input/keyboard", Rights::WRITE)?,
                 pointer: open("input/pointer", Rights::WRITE)?,
                 windows: open("windows", Rights::READ.union(Rights::WRITE))?,
+                scrolling: open("scrolling", Rights::READ)?,
                 exit: open("exit", Rights::READ)?,
                 display: open("display/0/text", Rights::WRITE)?,
                 rows: open("display/0/info/rows", Rights::WRITE)?,
@@ -204,6 +207,7 @@ pub struct Tui {
     geometry: Rc<geometry::Geometry>,
     layouts: Rc<layout::Layouts>,
     pointing: pointer::Pointer,
+    kinetic: kinetic::Kinetic,
     /// The size `display/0/info` was last told, `None` until it has
     /// been: the display's own facts, told on the first frame and
     /// whenever the terminal's size moves, not on `self.size`, which
@@ -329,6 +333,7 @@ impl Tui {
             geometry,
             layouts,
             pointing: pointer::Pointer::default(),
+            kinetic: kinetic::Kinetic::default(),
             told: None,
             moved: false,
             syntax_pending: Cell::new(false),
@@ -364,6 +369,7 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn key(&mut self, key: Key) -> Result<Step, Error> {
+        self.kinetic.clear();
         let code = key.code().to_le_bytes().to_vec();
         ops::write(&self.ctx(), self.cells.keyboard, 0, code)?;
         self.stepped()
@@ -375,7 +381,10 @@ impl Tui {
     /// `Gone` once what is laid out is gone; otherwise what the Client
     /// says.
     pub fn tick(&mut self) -> Result<Step, Error> {
-        self.stepped()
+        self.kinetic_tick()?;
+        let step = self.stepped()?;
+        self.kinetic.settled(matches!(step, Step::Same));
+        Ok(step)
     }
 
     /// Milliseconds until the next chrome expiry, capped by the host's
@@ -390,7 +399,8 @@ impl Tui {
     /// # Errors
     /// Failure to read the local Host clock.
     pub fn wait_ms(&self, maximum: u64) -> Result<u64, Error> {
-        self.chrome.wait_ms(&self.ctx(), maximum)
+        let wait = self.chrome.wait_ms(&self.ctx(), maximum)?;
+        self.kinetic_wait(wait)
     }
 
     /// What to draw for `cols` by `rows`: the View laid out over the
@@ -440,6 +450,7 @@ impl Tui {
         self.compose_floats(&mut frame, cols, rows)?;
         self.pointer_areas()?;
         self.drew(&frame, rows)?;
+        self.kinetic_drawn()?;
         Ok(frame)
     }
 

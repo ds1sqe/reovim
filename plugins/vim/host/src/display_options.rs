@@ -39,7 +39,9 @@ impl Editor {
         ctx: &dyn Calls,
         word: &str,
     ) -> Result<bool, Error> {
-        if self.scrollbar_option(ctx, word)? {
+        if self.scrollbar_option(ctx, word)?
+            || self.kinetic_option(ctx, word)?
+        {
             return Ok(true);
         }
         let (name, value) =
@@ -90,6 +92,37 @@ impl Editor {
         let value = ops::bytes(ctx, rd)?;
         let off = if value.trim_ascii() == b"0" { "no" } else { "" };
         self.says(&alloc::format!("  {off}scrollbar"));
+        Ok(true)
+    }
+
+    fn kinetic_option(
+        &self,
+        ctx: &dyn Calls,
+        word: &str,
+    ) -> Result<bool, Error> {
+        use reovim_client_api::windows::scrolling;
+        use reovim_kernel_interface::Rights;
+        let value = match word {
+            "kinetic" => Some(true),
+            "nokinetic" | "kinetic&" => Some(false),
+            "kinetic?" => None,
+            _ => return Ok(false),
+        };
+        let rd = cell::resolve(ctx, ROOT, "/self/dev/scrolling")?;
+        let h = ctx.open(rd, Rights::READ.union(Rights::WRITE))?;
+        let mut calls = ctx;
+        let mut call = scrolling::Call(&mut calls, h);
+        let result = match value {
+            Some(value) => call.configure(value).map(|()| value),
+            None => call.kinetic(),
+        };
+        let closed = ops::close(ctx, h);
+        let enabled = result?;
+        closed?;
+        let shown = if enabled { "  kinetic" } else { "  nokinetic" };
+        if value.is_none() {
+            self.says(shown);
+        }
         Ok(true)
     }
 

@@ -2,7 +2,7 @@
 
 Status: Experimental [contracts](src/windows.rs). Core owns logical layout
 and pointer admission; Plugins own window contexts. TUI owns presentation
-and native pointer routing. Kinetics and canvas are pending.
+and native pointer routing, including opt-in kinetics. Canvas is pending.
 
 ## Subjects and ownership
 
