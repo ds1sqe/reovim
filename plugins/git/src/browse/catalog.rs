@@ -33,7 +33,13 @@ impl Browse {
         }
         *done = *first == total;
         picker_call(ctx, |call| {
-            call.append(picker::Batch { owner: self.owner, items, done: *done })
+            call.append(picker::Batch {
+                owner: self.owner,
+                epoch: self.epoch,
+                items,
+                done: *done,
+                status: String::new(),
+            })
         })?;
         Ok(true)
     }

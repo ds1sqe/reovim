@@ -50,7 +50,7 @@ fn picker_keeps_source_and_item_identities_out_of_labels() {
         "children",
         0,
         &picker::Open::ty(),
-        &Ty::Unit,
+        &Ty::U64,
         Rights::WRITE,
     );
     method(
@@ -58,14 +58,14 @@ fn picker_keeps_source_and_item_identities_out_of_labels() {
         "items",
         1,
         &picker::Items::ty(),
-        &Ty::Unit,
+        &Ty::U64,
         Rights::WRITE,
     );
     method(
         &pick_owner::decl(),
         "choose",
         0,
-        &Ty::U64,
+        &pick_owner::Choice::ty(),
         &Ty::Unit,
         Rights::WRITE,
     );
@@ -73,10 +73,75 @@ fn picker_keeps_source_and_item_identities_out_of_labels() {
         &pick_owner::decl(),
         "cancel",
         1,
-        &Ty::Unit,
+        &Ty::U64,
         &Ty::Unit,
         Rights::WRITE,
     );
+}
+
+#[test]
+fn live_picker_keeps_epochs_on_every_callback_and_publication() {
+    round_trip(&picker::Start {
+        owner: Rd(40),
+        prompt: "Grep> ".into(),
+        live: true,
+    });
+    round_trip(&picker::Replacement {
+        owner: Rd(40),
+        epoch: 9,
+        items: vec![],
+        done: true,
+        valid: false,
+        status: "Incomplete pattern".into(),
+    });
+    round_trip(&picker::Batch {
+        owner: Rd(40),
+        epoch: 9,
+        items: vec![],
+        done: false,
+        status: "Searching".into(),
+    });
+    round_trip(&picker::Cancel { owner: Rd(40), epoch: 9 });
+    round_trip(&pick_owner::Query { epoch: 9, text: "한글".into() });
+    round_trip(&pick_owner::Choice { epoch: 9, id: 7 });
+    let preview = picker::Preview {
+        owner: Rd(40),
+        epoch: 9,
+        id: 7,
+        text: "x".repeat(4096),
+    };
+    round_trip(&preview);
+    assert!(reovim_kernel_interface::value::fits(
+        &encode(&preview),
+        &picker::Preview::ty(),
+    ));
+    assert!(!reovim_kernel_interface::value::fits(
+        &encode(&picker::Preview { text: "x".repeat(4097), ..preview }),
+        &picker::Preview::ty(),
+    ));
+    for (name, number, input) in [
+        ("start", 2, picker::Start::ty()),
+        ("append", 3, picker::Batch::ty()),
+        ("cancel", 4, picker::Cancel::ty()),
+        ("replace", 5, picker::Replacement::ty()),
+        ("preview", 6, picker::Preview::ty()),
+    ] {
+        let output = if name == "start" { Ty::U64 } else { Ty::Unit };
+        method(&picker::decl(), name, number, &input, &output, Rights::WRITE);
+    }
+    for (name, number, input) in [
+        ("query", 2, pick_owner::Query::ty()),
+        ("preview", 3, pick_owner::Choice::ty()),
+    ] {
+        method(
+            &pick_owner::decl(),
+            name,
+            number,
+            &input,
+            &Ty::Unit,
+            Rights::WRITE,
+        );
+    }
 }
 
 #[test]

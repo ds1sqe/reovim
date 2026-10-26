@@ -18,6 +18,7 @@ use std::{
 
 #[derive(Default)]
 struct Picker {
+    epoch: Cell<u64>,
     owner: Cell<Option<Rd>>,
     items: RefCell<Vec<picker::Item>>,
     done: Cell<bool>,
@@ -56,7 +57,7 @@ impl picker::Api for Picker {
         _: &dyn Calls,
         _: Rd,
         _: picker::Open,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         Err(Error::Unsupported)
     }
     fn items(
@@ -64,7 +65,7 @@ impl picker::Api for Picker {
         _: &dyn Calls,
         _: Rd,
         _: picker::Items,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         Err(Error::Unsupported)
     }
     fn start(
@@ -72,9 +73,10 @@ impl picker::Api for Picker {
         _: &dyn Calls,
         _: Rd,
         start: picker::Start,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         self.owner.set(Some(start.owner));
-        Ok(())
+        self.epoch.set(self.epoch.get() + 1);
+        Ok(self.epoch.get())
     }
     fn append(
         &self,
@@ -87,7 +89,28 @@ impl picker::Api for Picker {
         self.done.set(batch.done);
         Ok(())
     }
-    fn cancel(&self, _: &dyn Calls, _: Rd, _: Rd) -> Result<(), Error> {
+    fn replace(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: picker::Replacement,
+    ) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    fn preview(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: picker::Preview,
+    ) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    fn cancel(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: picker::Cancel,
+    ) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -156,7 +179,9 @@ fn app_pin_keeps_checkout_and_refresh_after_origin_close() {
         .unwrap()
         .id;
     let owner = ctx.open(picker.owner.get().unwrap(), Rights::WRITE).unwrap();
-    pick_owner::Call(&mut &*ctx, owner).choose(id).unwrap();
+    pick_owner::Call(&mut &*ctx, owner)
+        .choose(pick_owner::Choice { epoch: picker.epoch.get(), id })
+        .unwrap();
     ops::close(ctx, owner).unwrap();
     while !fixture.root.join(".checkout-started").exists() {
         tick(&service, &host, module, &mut now, deadline);

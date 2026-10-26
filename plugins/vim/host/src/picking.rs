@@ -20,10 +20,12 @@ pub struct Picking {
     pending: Option<Choice>,
     opening: Option<String>,
     active: bool,
+    epoch: u64,
     job: Option<FileJob>,
 }
 
 struct FileJob {
+    epoch: u64,
     root: Rd,
     clock: Rd,
     from: String,
@@ -87,10 +89,10 @@ impl Editor {
             items: entries,
         });
         ops::close(ctx, h)?;
-        if let Err(error) = result {
+        let epoch = result.inspect_err(|_| {
             self.picking.borrow_mut().choices.clear();
-            return Err(error);
-        }
+        })?;
+        self.picking.borrow_mut().epoch = epoch;
         self.picking.borrow_mut().active = true;
         Ok(())
     }
@@ -107,12 +109,15 @@ impl Editor {
         let result = picker::Call(&mut ctx, h).start(picker::Start {
             owner: self.stay()?.cells.pick,
             prompt: "Files> ".into(),
+            live: false,
         });
         ops::close(ctx, h)?;
-        result?;
+        let epoch = result?;
         let mut picking = self.picking.borrow_mut();
         picking.active = true;
+        picking.epoch = epoch;
         picking.job = Some(FileJob {
+            epoch,
             root,
             clock,
             from: String::new(),
@@ -127,12 +132,20 @@ impl Editor {
         let job = self.picking.borrow_mut().job.take();
         let Some(mut job) = job else { return };
         let result = self.fill_page(ctx, &mut job);
-        if matches!(result, Ok(false)) && self.picking.borrow().active {
+        let current = self.file_job_current(job.epoch);
+        if matches!(result, Ok(false)) && current {
             self.picking.borrow_mut().job = Some(job);
         }
-        if let Err(error) = result {
+        if let Err(error) = result
+            && current
+        {
             self.abort_picker(ctx, error);
         }
+    }
+
+    fn file_job_current(&self, epoch: u64) -> bool {
+        let picking = self.picking.borrow();
+        picking.active && picking.epoch == epoch
     }
 
     fn fill_page(
@@ -157,6 +170,9 @@ impl Editor {
         });
         ops::close(ctx, h)?;
         let page = result?;
+        if !self.file_job_current(job.epoch) {
+            return Ok(true);
+        }
         let done = page.next.is_empty();
         let choices = page.items.iter().map(|item| {
             (item.id, Choice::File { root: job.root, path: item.text.clone() })
@@ -168,8 +184,10 @@ impl Editor {
         let h = ctx.open(door, Rights::WRITE)?;
         let result = picker::Call(&mut ctx, h).append(picker::Batch {
             owner,
+            epoch: job.epoch,
             items: page.items,
             done,
+            status: String::new(),
         });
         ops::close(ctx, h)?;
         result?;
@@ -178,11 +196,14 @@ impl Editor {
     }
 
     fn abort_picker(&self, mut ctx: &dyn Calls, error: Error) {
+        let epoch = self.picking.borrow().epoch;
         let mut result = || {
             let door = cell::resolve(ctx, ROOT, "/self/picker/open")?;
             let h = ctx.open(door, Rights::WRITE)?;
-            let result =
-                picker::Call(&mut ctx, h).cancel(self.stay()?.cells.pick);
+            let result = picker::Call(&mut ctx, h).cancel(picker::Cancel {
+                owner: self.stay()?.cells.pick,
+                epoch,
+            });
             ops::close(ctx, h)?;
             result
         };
@@ -275,9 +296,18 @@ impl Editor {
 type Source = (&'static str, Vec<picker::Item>, BTreeMap<u64, Choice>);
 
 impl pick_owner::Api for Editor {
-    fn choose(&self, _: &dyn Calls, _: Rd, id: u64) -> Result<(), Error> {
+    fn choose(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        choice: pick_owner::Choice,
+    ) -> Result<(), Error> {
         let mut picking = self.picking.borrow_mut();
-        let action = picking.choices.remove(&id).ok_or(Error::Invalid)?;
+        if choice.epoch != picking.epoch {
+            return Ok(());
+        }
+        let action =
+            picking.choices.remove(&choice.id).ok_or(Error::Invalid)?;
         picking.choices.clear();
         picking.active = false;
         picking.job = None;
@@ -285,8 +315,27 @@ impl pick_owner::Api for Editor {
         Ok(())
     }
 
-    fn cancel(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
+    fn cancel(&self, _: &dyn Calls, _: Rd, epoch: u64) -> Result<(), Error> {
+        if epoch != self.picking.borrow().epoch {
+            return Ok(());
+        }
         *self.picking.borrow_mut() = Picking::default();
+        Ok(())
+    }
+    fn query(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: pick_owner::Query,
+    ) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    fn preview(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: pick_owner::Choice,
+    ) -> Result<(), Error> {
         Ok(())
     }
 }

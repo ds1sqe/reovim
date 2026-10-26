@@ -11,7 +11,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
-use reovim_client_api::chrome::{picker, regions};
+use reovim_client_api::chrome::{pick_owner, picker, regions};
 use reovim_client_api::{BAR, NONE, part, resolver, window};
 use reovim_client_region::{Surface, messages::Stream};
 use reovim_client_sh::Act;
@@ -49,6 +49,7 @@ struct State {
     active: Option<Session>,
     busy: bool,
     text: String,
+    epoch: u64,
 }
 
 impl Module for Picker {
@@ -129,7 +130,7 @@ impl picker::Api for Picker {
         ctx: &dyn Calls,
         _: Rd,
         args: picker::Open,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         self.opened(
             ctx,
             args.owner,
@@ -145,7 +146,7 @@ impl picker::Api for Picker {
         ctx: &dyn Calls,
         _: Rd,
         args: picker::Items,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         self.opened(ctx, args.owner, &args.prompt, None, false, || {
             Ok(args.items)
         })
@@ -155,15 +156,21 @@ impl picker::Api for Picker {
         ctx: &dyn Calls,
         _: Rd,
         args: picker::Start,
-    ) -> Result<(), Error> {
-        self.opened(
-            ctx,
-            args.owner,
-            &args.prompt,
-            None,
-            true,
-            || Ok(Vec::new()),
-        )
+    ) -> Result<u64, Error> {
+        let epoch =
+            self.opened(ctx, args.owner, &args.prompt, None, true, || {
+                Ok(Vec::new())
+            })?;
+        if args.live {
+            let mut state = self.state.borrow_mut();
+            let session = state.active.as_mut().ok_or(Error::Closed)?;
+            session.live = true;
+            let query = session.query(epoch);
+            let owner = session.handle();
+            drop(state);
+            self.notify_query(ctx, owner, query)?;
+        }
+        Ok(epoch)
     }
 
     fn append(
@@ -172,24 +179,45 @@ impl picker::Api for Picker {
         _: Rd,
         args: picker::Batch,
     ) -> Result<(), Error> {
-        let view = self.cells.get().ok_or(Error::Closed)?.view;
-        let mut session = self.owned(args.owner, true)?;
-        let result = match session.append(args.items, args.done) {
-            Ok(()) => {
-                self.state.borrow_mut().active = Some(session);
-                ctx.changed(view, Kind::Modify)
-            }
-            Err(error) => self.rejected(ctx, session, error),
+        self.updated(ctx, args.owner, args.epoch, true, |session| {
+            session.append(args.items, args.done, args.status).map(|()| true)
+        })
+    }
+
+    fn cancel(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        args: picker::Cancel,
+    ) -> Result<(), Error> {
+        let Some(session) = self.owned(args.owner, args.epoch, false)? else {
+            return Ok(());
         };
+        let result = self.ended(ctx, session, None, true);
         self.state.borrow_mut().busy = false;
         result
     }
 
-    fn cancel(&self, ctx: &dyn Calls, _: Rd, owner: Rd) -> Result<(), Error> {
-        let session = self.owned(owner, false)?;
-        let result = self.ended(ctx, session, None, true);
-        self.state.borrow_mut().busy = false;
-        result
+    fn replace(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        args: picker::Replacement,
+    ) -> Result<(), Error> {
+        self.updated(ctx, args.owner, args.epoch, false, |session| {
+            session.replace(args).map(|()| true)
+        })
+    }
+
+    fn preview(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        args: picker::Preview,
+    ) -> Result<(), Error> {
+        self.updated(ctx, args.owner, args.epoch, false, |session| {
+            Ok(session.preview(args.id, args.text))
+        })
     }
 }
 
@@ -214,17 +242,20 @@ impl Picker {
         source: Option<Rd>,
         loading: bool,
         items: impl FnOnce() -> Result<Vec<picker::Item>, Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         let mut state = self.state.borrow_mut();
         if state.busy || state.active.is_some() {
             return Err(Error::Busy);
         }
+        state.epoch = state.epoch.checked_add(1).ok_or(Error::NoSpace)?;
+        let epoch = state.epoch;
         state.busy = true;
         drop(state);
         let result = Session::prepare(ctx, owner, prompt, source, items)
             .and_then(|mut session| {
                 session.loading = loading;
-                self.install(ctx, session)
+                session.epoch = epoch;
+                self.install(ctx, session).map(|()| epoch)
             });
         self.state.borrow_mut().busy = false;
         result
@@ -257,17 +288,120 @@ impl Picker {
         Ok(state.active.take())
     }
 
-    fn owned(&self, owner: Rd, loading: bool) -> Result<Session, Error> {
+    fn owned(
+        &self,
+        owner: Rd,
+        epoch: u64,
+        loading: bool,
+    ) -> Result<Option<Session>, Error> {
         let mut state = self.state.borrow_mut();
         if state.busy {
             return Err(Error::Busy);
         }
-        let session = state.active.as_ref().ok_or(Error::Invalid)?;
+        if epoch < state.epoch {
+            return Ok(None);
+        }
+        if epoch > state.epoch {
+            return Err(Error::Invalid);
+        }
+        let Some(session) = state.active.as_ref() else {
+            return Ok(None);
+        };
         if session.owner != owner || (loading && !session.loading) {
             return Err(Error::Invalid);
         }
         state.busy = true;
-        state.active.take().ok_or(Error::Invalid)
+        Ok(state.active.take())
+    }
+
+    fn next_epoch(&self) -> Result<u64, Error> {
+        let mut state = self.state.borrow_mut();
+        state.epoch = state.epoch.checked_add(1).ok_or(Error::NoSpace)?;
+        Ok(state.epoch)
+    }
+
+    fn updated(
+        &self,
+        ctx: &dyn Calls,
+        owner: Rd,
+        epoch: u64,
+        loading: bool,
+        update: impl FnOnce(&mut Session) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
+        let Some(mut session) = self.owned(owner, epoch, loading)? else {
+            return Ok(());
+        };
+        let chosen = session.preview_choice();
+        let changed = match update(&mut session) {
+            Ok(changed) => changed,
+            Err(error) => {
+                let result = self.rejected(ctx, session, error);
+                self.state.borrow_mut().busy = false;
+                return result;
+            }
+        };
+        let preview = session
+            .preview_choice()
+            .filter(|next| Some(next) != chosen.as_ref());
+        let handle = session.handle();
+        self.state.borrow_mut().active = Some(session);
+        self.state.borrow_mut().busy = false;
+        if changed {
+            ctx.changed(
+                self.cells.get().ok_or(Error::Closed)?.view,
+                Kind::Modify,
+            )?;
+        }
+        if let Some(choice) = preview {
+            self.notify_preview(ctx, handle, choice)?;
+        }
+        Ok(())
+    }
+
+    fn notify_query(
+        &self,
+        mut ctx: &dyn Calls,
+        owner: reovim_kernel_interface::Handle,
+        query: pick_owner::Query,
+    ) -> Result<(), Error> {
+        let epoch = query.epoch;
+        let result = pick_owner::Call(&mut ctx, owner).query(query);
+        self.callback_result(ctx, epoch, result)
+    }
+
+    fn notify_preview(
+        &self,
+        mut ctx: &dyn Calls,
+        owner: reovim_kernel_interface::Handle,
+        choice: pick_owner::Choice,
+    ) -> Result<(), Error> {
+        let epoch = choice.epoch;
+        let result = pick_owner::Call(&mut ctx, owner).preview(choice);
+        self.callback_result(ctx, epoch, result)
+    }
+
+    fn callback_result(
+        &self,
+        ctx: &dyn Calls,
+        epoch: u64,
+        result: Result<(), Error>,
+    ) -> Result<(), Error> {
+        let Err(error) = result else {
+            return Ok(());
+        };
+        if self.state.borrow().epoch != epoch {
+            return Ok(());
+        }
+        let session = self.take()?;
+        let result = session
+            .map_or(Ok(()), |session| self.ended(ctx, session, None, true));
+        self.state.borrow_mut().busy = false;
+        result?;
+        self.messages.push(
+            ctx,
+            3,
+            &alloc::format!("picker: callback: {error:?}"),
+        )
     }
 
     fn rejected(
@@ -294,7 +428,24 @@ impl Picker {
             self.state.borrow_mut().busy = false;
             return Err(Error::Invalid);
         };
+        let before = String::from(session.text());
+        let chosen = session.preview_choice();
         let result = session.input(input);
+        let query = match self.query_change(&mut session, &before) {
+            Ok(query) => query,
+            Err(error) => {
+                let result = self.rejected(ctx, session, error);
+                self.state.borrow_mut().busy = false;
+                return result;
+            }
+        };
+        let preview = session
+            .preview_choice()
+            .filter(|next| Some(next) != chosen.as_ref());
+        if let Some(choice) = &preview {
+            session.preview(choice.id, String::new());
+        }
+        let handle = session.handle();
         let outcome = match result {
             Ok(Act::Quit) => self.ended(ctx, session, None, true),
             Ok(Act::Submit(_)) if session.chosen().is_some() => {
@@ -307,7 +458,25 @@ impl Picker {
             }
         };
         self.state.borrow_mut().busy = false;
-        outcome
+        outcome?;
+        if let Some(query) = query {
+            self.notify_query(ctx, handle, query)?;
+        }
+        if let Some(choice) = preview {
+            self.notify_preview(ctx, handle, choice)?;
+        }
+        Ok(())
+    }
+
+    fn query_change(
+        &self,
+        session: &mut Session,
+        before: &str,
+    ) -> Result<Option<pick_owner::Query>, Error> {
+        if !session.live || session.text() == before {
+            return Ok(None);
+        }
+        Ok(Some(session.query(self.next_epoch()?)))
     }
 
     fn ended(

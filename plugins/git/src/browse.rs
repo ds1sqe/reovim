@@ -40,6 +40,7 @@ enum Choice {
 
 pub struct Browse {
     owner: Rd,
+    epoch: u64,
     repo: Handle,
     query: Option<Handle>,
     branches: bool,
@@ -105,14 +106,18 @@ impl Git {
         let query = ctx.open(rd, Rights::READ)?;
         let prompt = if branches { "Git branches" } else { "Git log" };
         let started = picker_call(ctx, |call| {
-            call.start(picker::Start { owner, prompt: prompt.into() })
+            call.start(picker::Start {
+                owner,
+                prompt: prompt.into(),
+                live: false,
+            })
         });
-        if let Err(error) = started {
+        let epoch = started.inspect_err(|_| {
             let _ = ops::close(ctx, query);
-            return Err(error);
-        }
+        })?;
         *self.browse.borrow_mut() = Some(Browse {
             owner,
+            epoch,
             repo,
             query: Some(query),
             branches,
@@ -161,26 +166,52 @@ impl Browse {
 
     fn close(&mut self, ctx: &dyn Calls) {
         self.close_query(ctx);
-        let _ = picker_call(ctx, |call| call.cancel(self.owner));
+        let _ = picker_call(ctx, |call| {
+            call.cancel(picker::Cancel { owner: self.owner, epoch: self.epoch })
+        });
         let _ = ctx.unregister(self.owner);
         let _ = ops::close(ctx, self.repo);
     }
 }
 
 impl pick_owner::Api for Git {
-    fn choose(&self, _: &dyn Calls, rd: Rd, id: u64) -> Result<(), Error> {
-        self.choice(rd, Choice::Select(id))
+    fn choose(
+        &self,
+        _: &dyn Calls,
+        rd: Rd,
+        choice: pick_owner::Choice,
+    ) -> Result<(), Error> {
+        self.choice(rd, choice.epoch, Choice::Select(choice.id))
     }
 
-    fn cancel(&self, _: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        self.choice(rd, Choice::Cancel)
+    fn cancel(&self, _: &dyn Calls, rd: Rd, epoch: u64) -> Result<(), Error> {
+        self.choice(rd, epoch, Choice::Cancel)
+    }
+    fn query(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: pick_owner::Query,
+    ) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    fn preview(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: pick_owner::Choice,
+    ) -> Result<(), Error> {
+        Ok(())
     }
 }
 
 impl Git {
-    fn choice(&self, rd: Rd, id: Choice) -> Result<(), Error> {
+    fn choice(&self, rd: Rd, epoch: u64, id: Choice) -> Result<(), Error> {
         let mut browse = self.browse.borrow_mut();
         let browse = browse.as_mut().ok_or(Error::Gone)?;
+        if browse.epoch != epoch {
+            return Ok(());
+        }
         if browse.owner != rd || !matches!(browse.phase, Phase::Menu { .. }) {
             return Err(Error::Gone);
         }
