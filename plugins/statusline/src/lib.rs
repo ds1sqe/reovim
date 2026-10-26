@@ -17,7 +17,7 @@ use core::fmt::Write as _;
 
 use reovim_client_api::chrome::regions::Context;
 use reovim_client_api::{BLOCK, NONE, open, window};
-use reovim_client_region::{Surface, drafted};
+use reovim_client_region::{Region, Surface, drafted};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, Error, Flags, Handle, Module, Rd, Reply, Rights,
 };
@@ -45,9 +45,7 @@ struct Statusline {
 }
 
 struct Cells {
-    current: Rd,
-    context: Rd,
-    ask: Rd,
+    manager: Rd,
 }
 
 impl Module for Statusline {
@@ -58,14 +56,8 @@ impl Module for Statusline {
         let h = ctx.open(buffer, Rights::READ.union(Rights::WRITE))?;
         self.buffer.set((buffer, h)).map_err(|_| Error::Busy)?;
         let at = |name| cell::resolve(ctx, ROOT, name);
-        let cells = Cells {
-            current: at("/self/dev/windows/0/current")?,
-            context: at("/self/dev/windows/0/context")?,
-            ask: at("/self/dev/windows/0/ask")?,
-        };
-        self.surface.watch(ctx, cells.current)?;
-        self.surface.watch(ctx, cells.ask)?;
-        self.surface.watch(ctx, cells.context)?;
+        let cells = Cells { manager: at("/self/dev/windows")? };
+        self.surface.watch(ctx, cells.manager)?;
         self.cells.set(cells).map_err(|_| Error::Busy)
     }
 }
@@ -88,16 +80,23 @@ impl Driver for Statusline {
 
 impl Statusline {
     fn framed(&self, mut ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
-        let cells = self.cells.get().ok_or(Error::Closed)?;
-        let bytes = ops::bytes(ctx, cells.current)?;
+        let _cells = self.cells.get().ok_or(Error::Closed)?;
+        let window = Region::focused(ctx)?;
+        let current = cell::resolve(ctx, window, "current")?;
+        let ask = cell::resolve(ctx, window, "ask")?;
+        let context = cell::resolve(ctx, window, "context")?;
+        for rd in [current, ask, context] {
+            self.surface.watch(ctx, rd)?;
+        }
+        let bytes = ops::bytes(ctx, current)?;
         let word = if !self.surface.changed(ctx)? {
             self.text.borrow().clone()
         } else if bytes.is_empty() {
             String::new()
         } else {
             let view: window::View = decode(&bytes)?;
-            let ask: open::Ask = decode(&ops::bytes(ctx, cells.ask)?)?;
-            let context: Context = decode(&ops::bytes(ctx, cells.context)?)?;
+            let ask: open::Ask = decode(&ops::bytes(ctx, ask)?)?;
+            let context: Context = decode(&ops::bytes(ctx, context)?)?;
             row(ctx, &self.surface, &view, &ask, &context)?
         };
         let &(buffer, h) = self.buffer.get().ok_or(Error::Closed)?;
@@ -213,7 +212,11 @@ fn name(ctx: &dyn Calls, draft: Rd, ask: &open::Ask) -> Result<String, Error> {
             Err(error) => return Err(error),
         }
     }
-    if ask.target != NONE {
+    if ask.target != NONE
+        && !ops::info(ctx, ask.target)?
+            .apis
+            .contains(&reovim_client_api::draft::hash())
+    {
         return Ok(ops::info(ctx, ask.target)?.name.unwrap_or_default());
     }
     Ok(ask

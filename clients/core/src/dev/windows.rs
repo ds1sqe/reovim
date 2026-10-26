@@ -545,7 +545,7 @@ impl Dev {
         let node = s.model.node(parent)?;
         let sibling = if node.first == leaf { node.second } else { node.first };
         let target = if s.model.focused == window {
-            s.model.traversal(window, "previous")?
+            s.model.first_window(sibling)?
         } else {
             s.model.focused
         };

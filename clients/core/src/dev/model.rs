@@ -77,6 +77,14 @@ impl Model {
         result
     }
 
+    pub(super) fn first_window(&self, rd: Rd) -> Result<Rd, Error> {
+        let mut node = self.node(rd)?;
+        while node.axis != 0 {
+            node = self.node(node.first)?;
+        }
+        Ok(node.window)
+    }
+
     pub(super) fn leaf(&self, window: Rd) -> Result<Rd, Error> {
         self.nodes
             .iter()

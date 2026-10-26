@@ -1,13 +1,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
-//! The tui: one region of a terminal, laid out from `/self/dev`.
+//! The tui: Client-owned window geometry and presentation over `/self/dev`.
 //!
-//! It knows no Plugin, no table and no name. A key is one write of
-//! `/self/dev/input/keyboard`; a frame is one read of
-//! `/self/dev/windows/0/view`, which the Client's own Driver routes to
-//! whichever Plugin holds the region; a size it has not written goes to
-//! `/self/dev/windows/0/size` before that read; and the code it leaves
-//! with is what `/self/dev/exit` holds.
+//! It knows no Plugin or table. A key writes `/self/dev/input/keyboard`;
+//! the window manager selects the focused view and owns the split tree.
+//! The tui binds each window's allocated Size and row provider before
+//! reading its View, then composes the panes and shared chrome. Exit
+//! status comes from `/self/dev/exit`.
 //!
 //! What it does with the View is the whole of its work: the View names
 //! the rd it is in the bytes of, and the tui keeps its own copy of
@@ -628,7 +627,7 @@ impl Tui {
             self.read_text()?;
             self.refresh_looks(rd)?;
         }
-        self.moved = true;
+        // Selecting a cached Buffer is not a presentation change.
         // The name first: it is what takes the source, which the
         // revisions after it then see.
         self.pane.name = self.named()?;
@@ -666,7 +665,11 @@ impl Tui {
         if let Some(source) = self.source()? {
             return name_of(&self.ctx(), source);
         }
-        if self.pane.ask.target != NONE {
+        if self.pane.ask.target != NONE
+            && !ops::info(&self.ctx(), self.pane.ask.target)?
+                .apis
+                .contains(&reovim_client_api::draft::hash())
+        {
             return name_of(&self.ctx(), self.pane.ask.target);
         }
         let opened = (!self.pane.ask.name.is_empty())

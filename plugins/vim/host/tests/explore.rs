@@ -200,14 +200,14 @@ fn cd_moves_what_cli_opens_over() {
 }
 
 #[test]
-fn cl_is_cli_and_a_draft_holds_the_region_until_the_bang() {
+fn a_draft_holds_the_region_until_cli_has_a_bang() {
     let rig = work("cli-e37");
     let seen = Seen::default();
     let mut tui = over(&rig, &seen);
     assert_eq!(typed(&mut tui, "ix<Esc>"), Step::Changed);
 
-    // `:c` is `cquit`, which would leave with 1; `:cl` is the buffer.
-    assert_eq!(typed(&mut tui, ":cl<CR>"), Step::Changed);
+    // Only the full spelling invokes the Client shell.
+    assert_eq!(typed(&mut tui, ":cli<CR>"), Step::Changed);
     assert_eq!(status(&mut tui), format!("f  1:1  r2[+]   {E37}"));
     assert!(seen.borrow().is_empty(), "the draft would have gone with it");
 
@@ -215,4 +215,17 @@ fn cl_is_cli_and_a_draft_holds_the_region_until_the_bang() {
     assert_eq!(*seen.borrow(), [Some(rd(&rig, "d"))], "the bang goes");
     assert_eq!(status(&mut tui), "d  1:1  r1   -- LISTING --");
     assert_eq!(rig.disk("d/f"), b"one\ntwo\n", "the draft was never written");
+}
+
+#[test]
+fn cl_stays_reserved_and_clo_is_close() {
+    let rig = work("cli-reserved-cl");
+    let seen = Seen::default();
+    let mut tui = over(&rig, &seen);
+    typed(&mut tui, ":cl<CR>");
+    assert!(status(&mut tui).contains("E492"));
+    assert!(seen.borrow().is_empty());
+    typed(&mut tui, ":clo<CR>");
+    assert!(status(&mut tui).contains("E444"));
+    assert!(seen.borrow().is_empty());
 }

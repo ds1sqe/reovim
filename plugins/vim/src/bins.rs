@@ -28,7 +28,8 @@ reovim_sdk::declare! {
     /// `write`: a bang, a range and a path. `address` is the range's
     /// own text — `:{range}w PATH` writes the lines it names apart.
     /// The path is the rest of the line, as nvim's is: `:w my file`
-    /// names one file.
+    /// names one file. Split/new commands reuse this shape with `address`
+    /// naming their new extent in cells.
     api file ver 1 {
     }
     record Args { bang: bool, address: utf8(256), path: rest(512) }
@@ -43,6 +44,12 @@ reovim_sdk::declare! {
     api opened ver 1 {
     }
     record Args { bang: bool, path: rest(512) }
+}
+
+reovim_sdk::declare! {
+    /// A window index and optional force: `close` and `only`.
+    api counted ver 1 {}
+    record Args { bang: bool, address: utf8(256) }
 }
 
 reovim_sdk::declare! {
@@ -165,7 +172,7 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 38] {
+pub fn declared() -> [(&'static str, Decl); 44] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
@@ -177,6 +184,12 @@ pub fn declared() -> [(&'static str, Decl); 38] {
         ("set", option::decl()),
         ("colorscheme", scheme::decl()),
         ("nohlsearch", plain.clone()),
+        ("split", file::decl()),
+        ("vsplit", file::decl()),
+        ("new", file::decl()),
+        ("vnew", file::decl()),
+        ("close", counted::decl()),
+        ("only", counted::decl()),
         ("edit", opened.clone()),
         ("explore", opened),
         ("cli", bang.clone()),
@@ -214,7 +227,10 @@ pub fn declared() -> [(&'static str, Decl); 38] {
 fn command_decl(name: &str, mut decl: Decl) -> Decl {
     use reovim_kernel_interface::{Field, Method, Rights, Ty};
     let input = match name {
-        "write" => <file::Args as reovim_sdk::Typed>::ty(),
+        "write" | "split" | "vsplit" | "new" | "vnew" => {
+            <file::Args as reovim_sdk::Typed>::ty()
+        }
+        "close" | "only" => <counted::Args as reovim_sdk::Typed>::ty(),
         "edit" | "explore" => <opened::Args as reovim_sdk::Typed>::ty(),
         "substitute" => <subst::Args as reovim_sdk::Typed>::ty(),
         "set" => <option::Args as reovim_sdk::Typed>::ty(),
@@ -292,12 +308,10 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
 /// own minimum for every name it has, `cq[uit]` included — `c` is
 /// nvim's `:change`, which reovim has not, and a name nvim never
 /// spells this way is better E492 than something else. `explore` and
-/// `cli` are reovim's own, which nvim names no abbreviation for at
-/// all, and take one each short of what they would collide with:
-/// `edit` standing first takes `e`/`ed`/`edi`, so `explore` is
-/// `ex`/`exp`/`expl`/`explo`/`explor`, and `cli` is `cl` alone. `wq`,
-/// `buffers`, `bind`, `point`, `goto` and `search` take no shorter
-/// form at all.
+/// `cli` are reovim's own. `edit` takes `e`/`ed`/`edi`, so `explore`
+/// starts at `ex`. `cli` has no abbreviation: `cl` belongs to nvim's
+/// quickfix list, and `clo` starts `close`. `wq`, `buffers`, `bind`,
+/// `point`, `goto` and `search` take no shorter form either.
 static ABBREVIATED: &[(&str, usize)] = &[
     ("write", 1),
     ("quit", 1),
@@ -310,7 +324,12 @@ static ABBREVIATED: &[(&str, usize)] = &[
     ("messages", 3),
     ("edit", 1),
     ("explore", 2),
-    ("cli", 2),
+    ("cli", 3),
+    ("split", 2),
+    ("vsplit", 2),
+    ("close", 3),
+    ("only", 2),
+    ("vnew", 3),
     ("global", 1),
     ("vglobal", 1),
     ("delete", 1),
@@ -351,8 +370,7 @@ pub fn abbreviated() -> Vec<(&'static str, &'static str)> {
 /// Read straight off the table [`abbreviated`] expands, as the tree
 /// holds it: `name` stands for `full` exactly where it is a prefix of
 /// it no shorter than that name's minimum and shorter than the whole
-/// spelling, so the eighty pairs are never built here. A `:` line
-/// asks this twice and a Tab candidate once.
+/// spelling, so the expanded abbreviation table is never built here.
 #[must_use]
 pub fn canonical(name: &str) -> &str {
     let stands_for = |(full, min): &&(&'static str, usize)| {
@@ -377,7 +395,8 @@ mod tests {
         assert!(short.contains(&("ex", "explore")), "e/ed/edi are edit's");
         assert!(short.contains(&("cq", "cquit")), "c is nvim's :change");
         assert!(!short.iter().any(|(s, _)| *s == "c"), "c names nothing");
-        assert!(short.contains(&("cl", "cli")));
+        assert!(!short.iter().any(|(short, _)| *short == "cl"));
+        assert!(short.contains(&("clo", "close")));
         // The rest of reovim's own take no shorter form at all.
         for name in ["wq", "buffers", "bind", "point", "goto", "search"] {
             assert!(

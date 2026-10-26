@@ -4,7 +4,7 @@ use crate::Editor;
 use reovim_client_api::{chrome::rows, draft};
 use reovim_kernel_interface::{Calls, Error, Rights};
 use reovim_plugin_vim::RowWant;
-use reovim_sdk::{cell, ops, walk::ROOT};
+use reovim_sdk::{cell, ops};
 use reovim_text_api::history;
 
 impl Editor {
@@ -61,7 +61,8 @@ impl Editor {
         } else {
             draft::Call(&mut ctx, h).generation()?
         };
-        let layout = cell::resolve(ctx, ROOT, "/self/dev/windows/0/layout")?;
+        let window = self.stay()?.window;
+        let layout = cell::resolve(ctx, window, "layout")?;
         let h = ctx.open(layout, Rights::READ)?;
         let request = rows::Move {
             over,

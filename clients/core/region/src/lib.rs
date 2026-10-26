@@ -64,18 +64,25 @@ impl Region {
     /// What the Client says; `Invalid` where there is no `/self/dev`,
     /// which is a Client this Plugin is not for.
     pub fn of(ctx: &dyn Calls) -> Result<Self, Error> {
+        Self::at(ctx, Self::focused(ctx)?)
+    }
+
+    /// The focused window identity, without opening its keyboard.
+    ///
+    /// # Errors
+    /// Missing manager, refused query, or a retired focused window.
+    pub fn focused(ctx: &dyn Calls) -> Result<Rd, Error> {
         use reovim_client_api::windows::windows;
         let manager = cell::resolve(ctx, ROOT, "/self/dev/windows")?;
-        let root = if ops::info(ctx, manager)?.apis.contains(&windows::hash()) {
+        if ops::info(ctx, manager)?.apis.contains(&windows::hash()) {
             let h = ctx.open(manager, Rights::READ)?;
             let mut calls = ctx;
             let current = windows::Call(&mut calls, h).current();
             ops::close(ctx, h)?;
-            current?.window
+            Ok(current?.window)
         } else {
-            ops::lookup(ctx, manager, "0")?
-        };
-        Self::at(ctx, root)
+            ops::lookup(ctx, manager, "0")
+        }
     }
 
     /// Bind an explicit window handle, without choosing layout or focus.

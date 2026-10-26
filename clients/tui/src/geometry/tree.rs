@@ -233,10 +233,11 @@ impl Tree {
 
     fn split_component(&self, at: Slot, axis: u8) -> BTreeSet<Slot> {
         let mut root = at;
-        while let Some(parent) =
-            self.parent(root).filter(|parent| self.nodes[parent].axis == axis)
-        {
-            root = parent;
+        let mut node = at;
+        while let Some(parent) = self.parent(node) {
+            let matching = (self.nodes[&parent].axis == axis).then_some(parent);
+            root = matching.unwrap_or(root);
+            node = parent;
         }
         let mut result = BTreeSet::new();
         let mut pending = alloc::vec![root];

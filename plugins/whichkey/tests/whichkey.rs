@@ -250,3 +250,24 @@ fn a_prefix_completed_and_restarted_in_one_frame_gets_a_new_delay() {
     s.tui.tick().unwrap();
     assert_eq!(s.shown(), "");
 }
+
+#[test]
+fn hints_follow_a_split_context_and_return_after_it_closes() {
+    let mut s = Scene::new("whichkey-window-focus");
+    typed(&mut s.tui, "<C-w>v");
+    s.tui.frame(80, 24).unwrap();
+    typed(&mut s.tui, "\\");
+    let due = s.deadline();
+    assert!(due > NOW.get());
+    NOW.set(due);
+    s.tui.tick().unwrap();
+    assert!(s.shown().contains("Clear search"));
+    typed(&mut s.tui, "<Esc><C-w>W<C-w>c");
+    s.tui.frame(80, 24).unwrap();
+    typed(&mut s.tui, "\\");
+    let due = s.deadline();
+    assert!(due > NOW.get());
+    NOW.set(due);
+    s.tui.tick().unwrap();
+    assert!(s.shown().contains("Clear search"));
+}

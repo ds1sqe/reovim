@@ -9,8 +9,8 @@ use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
 
 use super::{
-    Calls, E32, E37, E45, E212, Editor, Error, Handle, Rd, decode, format, ops,
-    publish, rooted, start_draft,
+    Calls, E32, E37, E45, E212, Editor, Error, Handle, Quit, Rd, decode,
+    format, ops, publish, rooted, start_draft,
 };
 
 #[derive(Clone, Copy)]
@@ -24,7 +24,7 @@ pub struct Writing {
     content: Content,
     remaining: VecDeque<Rd>,
     target: Option<Rd>,
-    pub(super) quit: bool,
+    pub(super) quit: Option<Quit>,
     pub(super) global: bool,
 }
 
@@ -151,7 +151,7 @@ impl Editor {
             content,
             target,
             remaining: VecDeque::new(),
-            quit: false,
+            quit: None,
             global: false,
         }));
         self.says("writing");
@@ -200,9 +200,9 @@ impl Editor {
             next.global = write.global;
             return Ok(());
         }
-        if write.quit {
+        if let Some(how) = write.quit {
             self.save_finished(ctx, String::new())?;
-            return self.finish_quit(ctx);
+            return self.finish_quit(ctx, how);
         }
         if write.global
             && let Err(error) = self.global_lines(ctx)
@@ -266,11 +266,14 @@ impl Editor {
         self.save_finished(ctx, error)
     }
 
-    fn finish_quit(&self, ctx: &dyn Calls) -> Result<(), Error> {
+    fn finish_quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         self.vim.borrow_mut().unpicked();
         if self.unsaved(ctx)? {
             self.fails(E37);
             self.publish_message(ctx)?;
+            return Ok(());
+        }
+        if how == Quit::Write && self.close_split(ctx)? {
             return Ok(());
         }
         if !self.guard_others(ctx, true)? {

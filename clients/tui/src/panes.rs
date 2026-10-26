@@ -100,7 +100,8 @@ impl Tui {
         self.select(before.window)?;
         let result = self.viewed();
         let after = self.geometry.focused(&self.ctx())?;
-        if before.window == after.window {
+        let same = before.window == after.window;
+        if same && (before.revision == after.revision || !self.size_panes()?) {
             result?;
             return Ok(true);
         }
@@ -132,8 +133,9 @@ fn changed_view(
 ) -> Result<(), Error> {
     match result {
         Ok(()) => Ok(()),
+        // Local info reports Invalid once the Resource has retired.
         Err(Error::Gone | Error::Closed) => match ops::info(ctx, window) {
-            Err(Error::Gone | Error::Closed) => Ok(()),
+            Err(Error::Gone | Error::Closed | Error::Invalid) => Ok(()),
             _ => result,
         },
         _ => result,

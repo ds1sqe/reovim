@@ -263,7 +263,7 @@ fn the_listing_is_every_full_name_and_every_abbreviation() {
         ("noh", "nohlsearch"),
         ("e", "edit"),
         ("ex", "explore"),
-        ("cl", "cli"),
+        ("clo", "close"),
         ("g", "global"),
         ("v", "vglobal"),
         ("d", "delete"),

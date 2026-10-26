@@ -94,6 +94,7 @@ mod prompts;
 mod repl;
 mod rows;
 mod view_options;
+mod window_commands;
 mod windows;
 
 use alloc::collections::{BTreeMap, VecDeque};
@@ -318,6 +319,7 @@ pub struct Editor {
     messages: RefCell<reovim_client_region::messages::Stream>,
     message_seq: Cell<u64>,
     queue: RefCell<VecDeque<Input>>,
+    window_changed: Cell<bool>,
     recorded: RefCell<Vec<u64>>,
     prompt_open: Cell<bool>,
     prompt_effect: RefCell<Option<Effect>>,
@@ -1229,7 +1231,7 @@ impl Editor {
             keys.into_iter()
                 .try_for_each(|press| self.notebook_input(ctx, press))?;
         }
-        while self.step(ctx)? {}
+        while !self.window_changed.replace(false) && self.step(ctx)? {}
         Ok(())
     }
 
@@ -1652,7 +1654,7 @@ impl Editor {
         Ok(())
     }
 
-    /// The rows the region has now, as `windows/0/size` says.
+    /// The rows the bound window's Size declares.
     fn sized(&self, ctx: &dyn Calls) -> Result<usize, Error> {
         let size = self.stay()?.surface.region()?.size(ctx)?;
         let rows = count(size.rows);
@@ -1693,6 +1695,7 @@ impl Editor {
             return Ok(());
         }
         self.stale(ctx, asked, |ctx| match effect {
+            Effect::Window(command) => self.window_command(ctx, &command),
             Effect::Nothing | Effect::Moved => Ok(()),
             Effect::Resolve(input) => self.resolving(ctx, &input),
             Effect::Pair(scalar) => self.pair_key(ctx, scalar),
@@ -2292,6 +2295,9 @@ impl Editor {
             Quit::WriteAll => return self.quit_written_all(ctx),
             _ => {}
         }
+        if matches!(how, Quit::Ask | Quit::Force) && self.close_split(ctx)? {
+            return Ok(());
+        }
         let unsaved = self.unsaved(ctx)?;
         if matches!(how, Quit::Ask | Quit::All(false)) && unsaved {
             self.fails(E37);
@@ -2301,7 +2307,10 @@ impl Editor {
             return Ok(());
         }
         if let Some(writing) = self.writing.borrow_mut().as_mut() {
-            writing.quit = true;
+            writing.quit = Some(how);
+            return Ok(());
+        }
+        if how == Quit::Write && self.close_split(ctx)? {
             return Ok(());
         }
         if self.guard_others(ctx, true)? {
@@ -2315,7 +2324,7 @@ impl Editor {
             return Ok(());
         }
         if let Some(writing) = self.writing.borrow_mut().as_mut() {
-            writing.quit = true;
+            writing.quit = Some(Quit::WriteAll);
             return Ok(());
         }
         self.ended(ctx, 0)

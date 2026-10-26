@@ -33,6 +33,7 @@ mod rows;
 mod search;
 mod tree;
 mod view_options;
+pub mod window_command;
 pub mod windows;
 pub use tree::{TreeObject, TreeWant};
 mod visual;
@@ -204,6 +205,8 @@ pub const fn asked(path: String, bang: bool) -> Open {
 /// keys in, a line for the shell, a mode, a reply to a wait.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    /// A semantic window operation; the Client owns geometry.
+    Window(window_command::WindowCommand),
     /// Ask the host's declared insert resolver, then resume with
     /// [`Vim::resolved`]. No engine borrow crosses the external call.
     Resolve(Input),
@@ -442,6 +445,8 @@ pub enum Kind {
 /// What a normal-mode command has typed so far.
 #[derive(Debug, Default)]
 struct Pending {
+    /// Digits before C-w, multiplied by digits after it.
+    window_count: usize,
     /// Digits typed before a command; 0 is none.
     count: usize,
     /// A `g`, `d`, `Z`, `f` or the like waiting for its second key.
@@ -1049,7 +1054,7 @@ impl Vim {
     /// A digit onto the count: `0` only after another, being a motion
     /// else.
     const fn digit(&mut self, key: Key) -> bool {
-        if self.pending.key.is_some() {
+        if matches!(self.pending.key, Some(key) if key != '\u{17}') {
             return false;
         }
         let Key::Char(digit @ '0'..='9') = key else { return false };
@@ -1085,6 +1090,9 @@ impl Vim {
             return self.wait(first, count);
         }
         let effect = match key {
+            Key::Ctrl('w') if self.pending.operator.is_none() => {
+                return self.window_prefix(count);
+            }
             Key::Char('d') => return self.operator(Operator::Delete, count),
             Key::Char('c') => return self.operator(Operator::Change, count),
             Key::Char('y') => return self.operator(Operator::Yank, count),
@@ -1177,6 +1185,9 @@ impl Vim {
 
     /// The second key of a pair: `gg`, `dd`, `ZZ`, `fx` and the like.
     fn second(&mut self, first: char, key: Key, count: usize) -> Effect {
+        if first == '\u{17}' {
+            return self.window_second(key, count);
+        }
         let n = count.max(1);
         if let Some(motion) = self.pair(first, key, count) {
             return self.motion(motion, n);

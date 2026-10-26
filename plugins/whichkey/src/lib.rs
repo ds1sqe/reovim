@@ -11,7 +11,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 use core::fmt::Write as _;
 use reovim_client_api::chrome::{keymap, regions, whichkey};
 use reovim_client_api::{BLOCK, NONE, part, window};
-use reovim_client_region::Surface;
+use reovim_client_region::{Region, Surface};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Flags, Handle, Hash, Kind, Module,
     Rd, Reply, Rights,
@@ -36,7 +36,7 @@ struct Whichkey {
 struct Cells {
     view: Rd,
     text: Rd,
-    context: Rd,
+    manager: Rd,
     clock: Rd,
 }
 
@@ -55,13 +55,13 @@ impl Module for Whichkey {
             self.surface.attach(ctx, home, "whichkey", &[whichkey::decl()])?;
         let text = ctx.register(DriverId(0), home, Some("text"))?;
         ctx.report(text, Flags::READ, &[])?;
-        let context = cell::resolve(ctx, ROOT, "/self/dev/windows/0/context")?;
-        self.surface.watch(ctx, context)?;
+        let manager = cell::resolve(ctx, ROOT, "/self/dev/windows")?;
+        self.surface.watch(ctx, manager)?;
         self.cells
             .set(Cells {
                 view,
                 text,
-                context,
+                manager,
                 clock: cell::resolve(ctx, ROOT, "/self/dev/clock")?,
             })
             .map_err(|_| Error::Busy)
@@ -142,11 +142,16 @@ impl Whichkey {
         let (events, cursor) = ops::since(ctx, s.cursor.unwrap_or(0))?;
         s.cursor = Some(cursor);
         let gap = events.iter().any(|e| e.kind == Kind::Overflow);
-        let context =
-            first || gap || events.iter().any(|e| e.rd == cells.context);
-        let rebound = if context {
-            let context: regions::Context =
-                decode(&ops::bytes(ctx, cells.context)?)?;
+        let window = Region::focused(ctx)?;
+        let context = cell::resolve(ctx, window, "context")?;
+        self.surface.watch(ctx, context)?;
+        let changed = first
+            || gap
+            || events
+                .iter()
+                .any(|event| event.rd == cells.manager || event.rd == context);
+        let rebound = if changed {
+            let context: regions::Context = decode(&ops::bytes(ctx, context)?)?;
             s.bind(ctx, context.keymap)?
         } else {
             false

@@ -122,6 +122,7 @@ impl Vim {
             return self.visual_motion(motion, n);
         }
         match key {
+            Key::Ctrl('w') => self.window_prefix(count),
             Key::Char(
                 first @ ('g' | 'f' | 't' | 'F' | 'T' | 'i' | 'a' | 'r' | '"'
                 | '\'' | '`'),
@@ -161,6 +162,9 @@ impl Vim {
     }
 
     fn visual_second(&mut self, first: char, key: Key, count: usize) -> Effect {
+        if first == '\u{17}' {
+            return self.window_second(key, count);
+        }
         let n = count.max(1);
         match (first, key) {
             ('r', Key::Char(c)) => return self.visual_replace(c),

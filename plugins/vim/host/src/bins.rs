@@ -8,8 +8,8 @@ use core::cell::RefCell;
 
 use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_plugin_vim::bins::{
-    bang, bound, canonical, each, file, lines, located, numbered, opened,
-    option, picked, plain, point, scheme, sought, subst,
+    bang, bound, canonical, counted, each, file, lines, located, numbered,
+    opened, option, picked, plain, point, scheme, sought, subst,
 };
 use reovim_plugin_vim::{Effect, Quit, Switch, Vim, asked};
 
@@ -38,6 +38,12 @@ pub fn dispatch(
             vim.bang(ctx, rd, &reovim_sdk::decode(input)?)
         }
         "write" => vim.file(ctx, rd, reovim_sdk::decode(input)?),
+        "split" | "vsplit" | "new" | "vnew" => {
+            vim.split_command(ctx, rd, reovim_sdk::decode(input)?)
+        }
+        "close" | "only" => {
+            vim.close_command(ctx, rd, &reovim_sdk::decode(input)?)
+        }
         "edit" | "explore" => vim.opened(ctx, rd, reovim_sdk::decode(input)?),
         "substitute" => vim.subst(ctx, rd, reovim_sdk::decode(input)?),
         "set" => vim.option(ctx, rd, reovim_sdk::decode(input)?),
@@ -376,7 +382,8 @@ impl Editor {
 pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
     use reovim_sdk::Typed;
     match name {
-        "write" => file::Args::ty(),
+        "write" | "split" | "vsplit" | "new" | "vnew" => file::Args::ty(),
+        "close" | "only" => counted::Args::ty(),
         "edit" | "explore" => opened::Args::ty(),
         "substitute" => subst::Args::ty(),
         "set" => option::Args::ty(),
@@ -425,5 +432,58 @@ impl Editor {
             return Ok(self.message());
         }
         Ok(String::new())
+    }
+}
+
+impl Editor {
+    pub(super) fn split_command(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        args: file::Args,
+    ) -> Result<String, Error> {
+        use reovim_plugin_vim::window_command::WindowCommand;
+        let Some(size) = self.window_count(&args.address) else {
+            return Ok(self.message());
+        };
+        let name = named(ctx, rd)?;
+        let name = canonical(&name);
+        let axis = if matches!(name, "vsplit" | "vnew") { 1 } else { 2 };
+        let command =
+            if args.path.is_empty() && matches!(name, "split" | "vsplit") {
+                WindowCommand::Split { axis, size }
+            } else {
+                WindowCommand::Open { axis, size, path: args.path }
+            };
+        self.did(ctx, |_| Effect::Window(command))
+    }
+
+    pub(super) fn close_command(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        args: &counted::Args,
+    ) -> Result<String, Error> {
+        use reovim_plugin_vim::window_command::WindowCommand;
+        let Some(index) = self.window_count(&args.address) else {
+            return Ok(self.message());
+        };
+        let command = if canonical(&named(ctx, rd)?) == "only" {
+            WindowCommand::Only(index)
+        } else {
+            WindowCommand::Close { index, quit: false }
+        };
+        self.did(ctx, |_| Effect::Window(command))
+    }
+
+    fn window_count(&self, address: &str) -> Option<usize> {
+        if address.is_empty() {
+            return Some(0);
+        }
+        if let Ok(count) = address.parse() {
+            return Some(count);
+        }
+        self.fails("E16: Invalid range");
+        None
     }
 }

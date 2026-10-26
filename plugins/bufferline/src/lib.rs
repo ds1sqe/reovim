@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 
 use reovim_client_api::{BLOCK, open, window};
-use reovim_client_region::{Surface, bufferlist, drafted};
+use reovim_client_region::{Region, Surface, bufferlist, drafted};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, Error, Handle, Module, Rd, Reply, Rights,
 };
@@ -43,9 +43,8 @@ struct Bufferline {
 }
 
 struct Cells {
-    current: Rd,
+    manager: Rd,
     drafts: Rd,
-    ask: Rd,
 }
 
 impl Module for Bufferline {
@@ -57,12 +56,10 @@ impl Module for Bufferline {
         self.buffer.set((buffer, h)).map_err(|_| Error::Busy)?;
         let at = |name| cell::resolve(ctx, ROOT, name);
         let cells = Cells {
-            current: at("/self/dev/windows/0/current")?,
+            manager: at("/self/dev/windows")?,
             drafts: at("/self/dev/buffers")?,
-            ask: at("/self/dev/windows/0/ask")?,
         };
-        self.surface.watch(ctx, cells.current)?;
-        self.surface.watch(ctx, cells.ask)?;
+        self.surface.watch(ctx, cells.manager)?;
         self.surface.watch(ctx, cells.drafts)?;
         self.cells.set(cells).map_err(|_| Error::Busy)
     }
@@ -87,7 +84,12 @@ impl Driver for Bufferline {
 impl Bufferline {
     fn framed(&self, mut ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
         let cells = self.cells.get().ok_or(Error::Closed)?;
-        let bytes = ops::bytes(ctx, cells.current)?;
+        let window = Region::focused(ctx)?;
+        let current = cell::resolve(ctx, window, "current")?;
+        let ask = cell::resolve(ctx, window, "ask")?;
+        self.surface.watch(ctx, current)?;
+        self.surface.watch(ctx, ask)?;
+        let bytes = ops::bytes(ctx, current)?;
         let word = if !self.surface.changed(ctx)? {
             self.text.borrow().clone()
         } else if bytes.is_empty() {
@@ -95,7 +97,7 @@ impl Bufferline {
             String::new()
         } else {
             let view: window::View = decode(&bytes)?;
-            let ask: open::Ask = decode(&ops::bytes(ctx, cells.ask)?)?;
+            let ask: open::Ask = decode(&ops::bytes(ctx, ask)?)?;
             let (word, spans) =
                 row(ctx, &self.surface, cells.drafts, &view, &ask)?;
             *self.spans.borrow_mut() = spans;

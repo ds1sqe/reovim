@@ -1,4 +1,5 @@
 //! Window context ownership through the public Client manager.
+mod common;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -853,4 +854,179 @@ fn failed_split_weight_pages_preserve_the_live_input_transaction() {
         ops::bytes(&it.host.own(), it.view(before.window).over).unwrap(),
         b"beta\ngamma\ndelta\n"
     );
+}
+
+#[test]
+fn quit_closes_one_window_and_write_quit_waits_for_its_save() {
+    let (it, mut tui) = Windows::with_tui("window-quit-save");
+    common::completed(&it.host, &mut tui, "ix<Esc><C-w>v:q<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(
+        ops::bytes(&it.host.own(), it.view(it.first).over).unwrap(),
+        b"xalpha\nbeta\ngamma\ndelta\n"
+    );
+    common::completed(&it.host, &mut tui, "<C-w>v:wq<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.rig.disk("a"), b"xalpha\nbeta\ngamma\ndelta\n");
+    assert!(matches!(
+        tui.tick().unwrap(),
+        reovim_client_tui::Step::Same | reovim_client_tui::Step::Changed
+    ));
+}
+
+#[test]
+fn split_paths_use_shared_buffers_locators_and_named_scratch_drafts() {
+    let (it, mut tui) = Windows::with_tui("window-command-paths");
+    let original = it.view(it.first).over;
+    common::completed(&it.host, &mut tui, ":vsplit b:1<CR>");
+    let second = it.api(read_current).unwrap().window;
+    let view = it.view(second);
+    assert_ne!(view.over, original);
+    assert_eq!(ops::bytes(&it.host.own(), view.over).unwrap(), b"other\n");
+    assert_eq!(view.cursor, 0);
+    common::completed(&it.host, &mut tui, ":split #<CR>");
+    let shared = it.api(read_current).unwrap().window;
+    assert_eq!(it.view(shared).over, original);
+    common::completed(&it.host, &mut tui, ":new new file<CR>");
+    let fresh = it.api(read_current).unwrap().window;
+    assert_ne!(it.view(fresh).over, original);
+    assert_eq!(ops::bytes(&it.host.own(), it.view(fresh).over).unwrap(), b"");
+    assert!(!it.rig.dir().join("new file").exists());
+    assert!(tui.frame(80, 23).unwrap().status.starts_with("new file  1:1"));
+}
+
+#[test]
+fn refused_new_window_removes_only_its_fresh_scratch() {
+    let (it, mut tui) = Windows::with_tui("window-new-refused");
+    common::completed(&it.host, &mut tui, "ix<Esc>");
+    tui.frame(2, 23).unwrap();
+    let ctx = it.host.own();
+    let list = cell::resolve(&ctx, ROOT, "/self/dev/buffers").unwrap();
+    let before = ops::children(&ctx, list).unwrap();
+    common::completed(&it.host, &mut tui, ":vnew<CR>");
+    assert_eq!(ops::children(&ctx, list).unwrap(), before);
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(
+        ops::bytes(&ctx, it.view(it.first).over).unwrap(),
+        b"xalpha\nbeta\ngamma\ndelta\n"
+    );
+    assert!(tui.frame(2, 23).unwrap().status.contains("E36"));
+}
+
+fn queued(it: &Windows, text: &str) {
+    let ctx = it.host.own();
+    let rd = cell::resolve(&ctx, ROOT, "/self/dev/input/keyboard").unwrap();
+    let bytes = keys(text)
+        .unwrap()
+        .iter()
+        .flat_map(|key| key.code().to_le_bytes())
+        .collect();
+    ops::put(&ctx, rd, bytes).unwrap();
+}
+
+#[test]
+fn queued_screen_motion_uses_the_new_split_width() {
+    let (it, mut tui) = Windows::with_tui("window-queued-screen-row");
+    it.rig.file("long", format!("{}\n", "x".repeat(120)).as_bytes());
+    common::completed(&it.host, &mut tui, ":edit long<CR>:set wrap<CR>");
+    tui.frame(80, 23).unwrap();
+    queued(&it, "<C-w>vgj");
+    tui.tick().unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    let active = it.api(read_current).unwrap().window;
+    let ctx = it.host.own();
+    let size: window::Size = decode(
+        &ops::bytes(&ctx, cell::resolve(&ctx, active, "size").unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        it.view(active).cursor,
+        size.cols,
+        "size={size:?} cursor={:?}",
+        frame.cursor
+    );
+    assert_eq!(frame.cursor, (1, 0));
+    common::completed(&it.host, &mut tui, "gg0");
+    queued(&it, "20<C-w>|gj");
+    tui.tick().unwrap();
+    assert_eq!(it.view(active).cursor, 20);
+    assert_eq!(tui.frame(80, 23).unwrap().cursor, (1, 0));
+}
+
+#[test]
+fn queued_input_follows_focus_into_a_different_plugin_once() {
+    let (it, mut tui) = Windows::with_tui("window-queued-plugin-focus");
+    common::completed(&it.host, &mut tui, "<C-w>v:cli!<CR>");
+    it.focus(it.first);
+    tui.tick().unwrap();
+    queued(&it, "<C-w>wabc");
+    tui.tick().unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(
+        frame.lines.iter().any(|line| line.starts_with("$ abc")),
+        "{:?}",
+        frame.lines
+    );
+    it.focus(it.first);
+    tui.tick().unwrap();
+    assert_eq!(
+        ops::bytes(&it.host.own(), it.view(it.first).over).unwrap(),
+        b"alpha\nbeta\ngamma\ndelta\n"
+    );
+}
+
+#[test]
+fn window_keys_end_visual_and_undo_moves_only_the_invoking_cursor() {
+    let (it, mut tui) = Windows::with_tui("window-key-focus-undo");
+    common::completed(&it.host, &mut tui, "<C-w>viX<Esc>jlll");
+    let edited = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, "<C-w>wjjlu");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.view(it.first).cursor, 0);
+    assert_eq!(it.view(edited).cursor, 9);
+    assert_eq!(
+        ops::bytes(&it.host.own(), it.view(edited).over).unwrap(),
+        b"alpha\nbeta\ngamma\ndelta\n"
+    );
+    common::completed(&it.host, &mut tui, "vll<C-w>w");
+    assert_eq!(it.api(read_current).unwrap().window, edited);
+    assert_eq!(it.view(it.first).cursor, 2);
+    let ctx = it.host.own();
+    let current: reovim_client_api::chrome::regions::Context = decode(
+        &ops::bytes(&ctx, cell::resolve(&ctx, edited, "context").unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ops::bytes(&ctx, current.mode).unwrap(), b"normal\n");
+}
+
+#[test]
+fn invalid_split_targets_preserve_focus_and_source() {
+    let (it, mut tui) = Windows::with_tui("window-key-refusals");
+    common::completed(&it.host, &mut tui, ":split #<CR>");
+    assert!(tui.frame(80, 23).unwrap().status.contains("E23"));
+    common::completed(&it.host, &mut tui, ":vsplit dir<CR>");
+    assert!(tui.frame(80, 23).unwrap().status.contains("E17"));
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(
+        ops::bytes(&it.host.own(), it.view(it.first).over).unwrap(),
+        b"alpha\nbeta\ngamma\ndelta\n"
+    );
+}
+
+#[test]
+fn distinct_buffers_settle_after_composition_and_new_window_close() {
+    use reovim_client_tui::Step;
+    let (it, mut tui) = Windows::with_tui("window-distinct-idle");
+    common::completed(&it.host, &mut tui, ":vnew<CR>");
+    let frame = tui.frame(80, 23).unwrap();
+    let (left, right) = frame.lines[0].split_once('│').unwrap();
+    assert_eq!(left.trim_end(), "");
+    assert_eq!(right.trim_end(), "alpha");
+    assert_eq!(tui.tick().unwrap(), Step::Same);
+    common::completed(&it.host, &mut tui, ":close<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(tui.frame(80, 23).unwrap().lines[0], "alpha");
+    assert_eq!(tui.tick().unwrap(), Step::Same);
 }
