@@ -57,7 +57,7 @@ fn workload(name: &str, old: &[u8], new: &[u8], expected: usize) {
         assert!(Instant::now() < end, "Git work did not finish");
         std::thread::sleep(Duration::from_millis(1));
     }
-    let Answer::File { hunks, patch } = job.finish() else {
+    let Answer::File { hunks, patch, .. } = job.finish() else {
         panic!("expected file work");
     };
     assert_eq!(hunks.len(), expected, "generated hunk workload");

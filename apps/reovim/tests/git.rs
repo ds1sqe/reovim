@@ -111,3 +111,131 @@ fn cli_reads_status_and_hunks_over_an_unsaved_buffer() {
         ops::close(ctx, h).unwrap();
     }
 }
+
+#[test]
+fn stage_and_reset_select_only_one_hunk_and_fence_stale_buffers() {
+    let server = Server::start("git-actions");
+    let git = |args: &[&str]| git_output(&server, args);
+    git(&["init", "--initial-branch=main"]);
+    server.file("file", b"one\nkeep\nthree\n");
+    git(&["add", "file"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-m",
+        "base",
+    ]);
+    let carrier = Socket(link::open(&server.socket).unwrap());
+    let client =
+        Client::connect(Box::new(carrier), Vec::new(), clock::now).unwrap();
+    let host = Host::over(client, clock::now);
+    let mut ctx = &host.own() as &dyn Calls;
+    let root = cell::resolve(ctx, ROOT, "/module/fs/root").unwrap();
+    let opener = cell::resolve(ctx, ROOT, "/module/git/open").unwrap();
+    let oh = ctx.open(opener, Rights::WRITE).unwrap();
+    let repo = git_open::Call(&mut ctx, oh).open(root).unwrap();
+    let rh = ctx.open(repo, Rights::READ.union(Rights::WRITE)).unwrap();
+    let source = cell::resolve(ctx, ROOT, "/module/fs/root/file").unwrap();
+    let opener = cell::resolve(ctx, ROOT, "/module/text/open").unwrap();
+    let th = ctx.open(opener, Rights::WRITE).unwrap();
+    let buffer = open::Call(&mut ctx, th).open(source).unwrap();
+    let bh = ctx.open(buffer, Rights::READ.union(Rights::WRITE)).unwrap();
+    let expected = bytes::Call(&mut ctx, bh).snapshot().unwrap().revision;
+    let expected = bytes::Call(&mut ctx, bh)
+        .replace(bytes::Replace {
+            expected,
+            edits: vec![bytes::Edit {
+                at: 0,
+                len: 15,
+                bytes: b"ONE\nkeep\nTHREE\n".to_vec(),
+            }],
+        })
+        .unwrap();
+    let work = repository::Call(&mut ctx, rh)
+        .hunks(repository::File { path: b"file".to_vec(), buffer, expected })
+        .unwrap();
+    let hh = ctx.open(work, Rights::READ).unwrap();
+    ready(ctx, hh);
+    let hunks = result::Call(&mut ctx, hh)
+        .hunks(result::Page { first: 0, count: 256 })
+        .unwrap()
+        .items;
+    assert_eq!(hunks.iter().map(|h| h.buffer_line).collect::<Vec<_>>(), [0, 2]);
+    let action = repository::Call(&mut ctx, rh)
+        .stage(repository::Hunk { result: work, id: hunks[0].id })
+        .unwrap();
+    let ah = ctx.open(action, Rights::READ).unwrap();
+    ready(ctx, ah);
+    assert_eq!(git(&["show", ":file"]), b"ONE\nkeep\nthree\n");
+    assert_single_staged_hunk(&git(&[
+        "diff",
+        "--cached",
+        "--no-ext-diff",
+        "-U0",
+    ]));
+    assert_eq!(server.disk("file"), b"one\nkeep\nthree\n");
+    let work = repository::Call(&mut ctx, rh)
+        .hunks(repository::File { path: b"file".to_vec(), buffer, expected })
+        .unwrap();
+    let next = ctx.open(work, Rights::READ).unwrap();
+    ready(ctx, next);
+    let hunk = result::Call(&mut ctx, next)
+        .hunks(result::Page { first: 0, count: 1 })
+        .unwrap()
+        .items
+        .remove(0);
+    let reset = repository::Call(&mut ctx, rh)
+        .reset(repository::Hunk { result: work, id: hunk.id })
+        .unwrap();
+    let reset = ctx.open(reset, Rights::READ).unwrap();
+    ready(ctx, reset);
+    let snapshot = bytes::Call(&mut ctx, bh).snapshot().unwrap();
+    assert_ne!(snapshot.revision, expected);
+    let text = bytes::Call(&mut ctx, bh)
+        .read(bytes::Read { expected: snapshot.revision, at: 0, len: 15 })
+        .unwrap();
+    assert_eq!(text, b"ONE\nkeep\nthree\n");
+    assert_eq!(git(&["show", ":file"]), text);
+    let stale = repository::Call(&mut ctx, rh)
+        .stage(repository::Hunk { result: work, id: hunk.id })
+        .unwrap();
+    let stale = ctx.open(stale, Rights::READ).unwrap();
+    assert_stale(ctx, stale);
+    for handle in [stale, reset, next, ah, hh, bh, th, rh, oh] {
+        ops::close(ctx, handle).unwrap();
+    }
+}
+
+fn assert_stale(mut ctx: &dyn Calls, handle: reovim_kernel_interface::Handle) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let outcome = result::Call(&mut ctx, handle).state().unwrap();
+        if outcome.ready {
+            assert_eq!(outcome.error, "Stale");
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn assert_single_staged_hunk(bytes: &[u8]) {
+    let patch = core::str::from_utf8(bytes).unwrap();
+    assert!(patch.contains("@@ -1 +1 @@\n-one\n+ONE\n"), "{patch}");
+    assert!(!patch.contains("THREE"));
+}
+
+fn git_output(server: &Server, args: &[&str]) -> Vec<u8> {
+    let out = std::process::Command::new("/usr/bin/git")
+        .current_dir(&server.dir)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    out.stdout
+}

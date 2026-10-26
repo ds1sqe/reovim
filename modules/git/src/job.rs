@@ -14,7 +14,9 @@ use crate::{
     run::{Failure, Run},
 };
 
+mod action;
 mod file;
+pub use action::Action;
 mod status;
 
 const INPUT: usize = 8 << 20;
@@ -41,6 +43,37 @@ enum Phase {
     Done,
 }
 
+pub struct Snapshot {
+    pub index: Vec<parse::Index>,
+    pub old: Vec<u8>,
+    pub new: Vec<u8>,
+}
+
+pub enum Work {
+    Query(Job),
+    Action(Action),
+}
+
+impl Work {
+    pub fn step(
+        &mut self,
+        ctx: &dyn Calls,
+        held: &mut Held,
+    ) -> Result<bool, Failure> {
+        match self {
+            Self::Query(job) => job.step(ctx, held),
+            Self::Action(action) => action.step(ctx, held),
+        }
+    }
+
+    pub fn finish(self) -> Answer {
+        match self {
+            Self::Query(job) => job.finish(),
+            Self::Action(action) => action.finish(),
+        }
+    }
+}
+
 pub enum Answer {
     Status {
         head: result::Head,
@@ -48,19 +81,35 @@ pub enum Answer {
         text: Vec<u8>,
         retained: usize,
     },
+    Mutation {
+        revision: u64,
+    },
     File {
+        snapshot: Rc<Snapshot>,
         hunks: Vec<result::Hunk>,
         patch: Vec<u8>,
     },
 }
 
 impl Answer {
-    pub(super) const fn retained(&self) -> usize {
+    pub(super) const fn revision(&self, current: u64) -> u64 {
+        match self {
+            Self::Mutation { revision } => *revision,
+            _ => current,
+        }
+    }
+
+    pub(super) fn retained(&self) -> usize {
         match self {
             Self::Status { retained, .. } => *retained,
-            Self::File { hunks, patch } => {
+            Self::Mutation { .. } => 0,
+            Self::File { snapshot, hunks, patch } => {
                 hunks.capacity() * core::mem::size_of::<result::Hunk>()
                     + patch.capacity()
+                    + snapshot.old.capacity()
+                    + snapshot.new.capacity()
+                    + snapshot.index.capacity()
+                        * core::mem::size_of::<parse::Index>()
             }
         }
     }
@@ -69,6 +118,7 @@ impl Answer {
         match self {
             Self::Status { text, .. } => text,
             Self::File { patch, .. } => patch,
+            Self::Mutation { .. } => b"",
         }
     }
 }
@@ -315,7 +365,15 @@ impl Job {
     pub(super) fn finish(self) -> Answer {
         let retained = self.status_retained();
         if self.file.is_some() {
-            Answer::File { hunks: self.patch.hunks, patch: self.patch.bytes }
+            Answer::File {
+                snapshot: Rc::new(Snapshot {
+                    index: self.index,
+                    old: self.old,
+                    new: self.new,
+                }),
+                hunks: self.patch.hunks,
+                patch: self.patch.bytes,
+            }
         } else {
             Answer::Status {
                 head: self.status.head,

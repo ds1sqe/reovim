@@ -1,5 +1,7 @@
 //! Git's program grant is separate from Client clipboard authority.
 
+mod transaction;
+
 use std::os::unix::ffi::OsStrExt;
 use std::rc::Rc;
 
@@ -35,6 +37,11 @@ pub fn boot(
         capture_stderr: true,
         deadline_ms: 30000,
     };
+    let index = Rc::new(transaction::Index {
+        root: root.as_bytes().to_vec(),
+        program: program.clone(),
+        wake: wake.clone(),
+    });
     let process = Rc::new(Service::new("module.git", vec![program], wake));
-    reovim_module_git::bound(process, directory)
+    reovim_module_git::writable(process, directory, index)
 }

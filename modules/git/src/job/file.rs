@@ -113,7 +113,10 @@ impl Job {
     }
 }
 
-fn entries(bytes: &[u8], path: &[u8]) -> Result<Vec<parse::Index>, Error> {
+pub(super) fn entries(
+    bytes: &[u8],
+    path: &[u8],
+) -> Result<Vec<parse::Index>, Error> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }

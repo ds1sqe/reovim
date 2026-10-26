@@ -47,7 +47,9 @@ struct Observed {
     state: result::State,
     progress: Progress,
     held: Option<memory::Held>,
-    job: Option<job::Job>,
+    job: Option<job::Work>,
+    selected: Option<job::Action>,
+    input: Option<Handle>,
     answer: Option<job::Answer>,
 }
 
@@ -66,6 +68,7 @@ struct Git {
     decls: [Decl; 3],
     state: RefCell<State>,
     process: Rc<dyn Processes>,
+    index: Rc<dyn reovim_git_api::index::Transactions>,
     directory: reovim_fs_api::Directory,
     memory: Rc<Cell<usize>>,
 }
@@ -99,10 +102,24 @@ pub fn bound(
     process: Rc<dyn Processes>,
     directory: reovim_fs_api::Directory,
 ) -> Booted {
+    writable(process, directory, Rc::new(reovim_git_api::index::Unsupported))
+}
+
+/// Assemble the same provider with separately granted index transactions.
+///
+/// See [`bound`] for read-only assembly. The adapter performs native work
+/// away from the owner and preserves the index lock/publication contract.
+#[must_use]
+pub fn writable(
+    process: Rc<dyn Processes>,
+    directory: reovim_fs_api::Directory,
+    index: Rc<dyn reovim_git_api::index::Transactions>,
+) -> Booted {
     let git = Rc::new(Git {
         decls: [git_open::decl(), repository::decl(), result::decl()],
         state: RefCell::default(),
         process,
+        index,
         directory,
         memory: Rc::new(Cell::new(1 << 20)),
     });

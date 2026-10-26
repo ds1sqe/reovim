@@ -77,19 +77,19 @@ impl repository::Api for Git {
     }
     fn stage(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: repository::Hunk,
+        ctx: &dyn Calls,
+        rd: Rd,
+        hunk: repository::Hunk,
     ) -> Result<Rd, Error> {
-        Err(Error::Unsupported)
+        self.action(ctx, rd, &hunk, false)
     }
     fn reset(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: repository::Hunk,
+        ctx: &dyn Calls,
+        rd: Rd,
+        hunk: repository::Hunk,
     ) -> Result<Rd, Error> {
-        Err(Error::Unsupported)
+        self.action(ctx, rd, &hunk, true)
     }
     fn checkout(&self, _: &dyn Calls, _: Rd, _: Vec<u8>) -> Result<Rd, Error> {
         Err(Error::Unsupported)

@@ -9,6 +9,7 @@ use reovim_sdk::encode;
 
 use crate::{Git, Part, git_open, patch, repository, result};
 
+mod actions;
 mod leases;
 mod pages;
 
@@ -42,6 +43,7 @@ impl Git {
             }
             Ok(true) => {
                 let answer = job.finish();
+                result.state.revision = answer.revision(result.state.revision);
                 held.retain(answer.retained());
                 result.answer = Some(answer);
                 result.state.ready = true;
@@ -71,7 +73,7 @@ impl Git {
     fn take_work(
         &self,
         root: Rd,
-    ) -> Result<Option<(crate::job::Job, crate::memory::Held)>, Error> {
+    ) -> Result<Option<(crate::job::Work, crate::memory::Held)>, Error> {
         let mut state = self.state.borrow_mut();
         let result = state.results.get_mut(&root).ok_or(Error::Gone)?;
         if result.state.ready {
@@ -205,6 +207,8 @@ fn text(
         let name = match result.state.kind {
             1 => "status",
             2 => "diff",
+            7 => "stage",
+            8 => "reset",
             _ => "hunks",
         };
         format!("{name} ready\n").into_bytes()

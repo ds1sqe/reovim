@@ -7,6 +7,8 @@ extern crate alloc;
 
 use reovim_sdk::declare;
 
+pub mod index;
+
 declare! {
     /// `/module/git/open`: lease a repository rooted at a directory Rd.
     api git_open ver 1 {

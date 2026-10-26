@@ -80,8 +80,14 @@ impl Git {
         let result = state.results.get_mut(&rd).ok_or(Error::Gone)?;
         result.readers += 1;
         if first {
-            result.job =
-                Some(Job::new(self.process.clone(), cwd, result.file.clone()));
+            let query = crate::job::Work::Query(Job::new(
+                self.process.clone(),
+                cwd,
+                result.file.clone(),
+            ));
+            result.job = Some(
+                result.selected.take().map_or(query, crate::job::Work::Action),
+            );
         }
         drop(state);
         if first {
@@ -195,7 +201,7 @@ impl Git {
         registered
     }
 
-    fn register_result(
+    pub(super) fn register_result(
         &self,
         ctx: &dyn Calls,
         repo: Rd,
@@ -226,6 +232,8 @@ impl Git {
                         file,
                         held: Some(held),
                         job: None,
+                        selected: None,
+                        input: None,
                         answer: None,
                     },
                 );
@@ -304,10 +312,12 @@ fn bind(
 
 fn retire(ctx: &dyn Calls, rd: Rd, result: Observed) -> Result<(), Error> {
     let file = result.file.as_ref().map(|(_, handle)| *handle);
+    let input = result.input;
     drop(result);
     if let Some(handle) = file {
         let _ = ops::close(ctx, handle);
     }
+    close_lease(ctx, input);
     ctx.unregister(rd)
 }
 

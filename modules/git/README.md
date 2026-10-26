@@ -1,8 +1,8 @@
 # Git Module contract
 
 The Experimental [declarations](api/src/lib.rs) have a `no_std + alloc`
-provider for status, diff and hunks. Other declared queries and mutations
-return `Unsupported`. Git runs only through the separately granted Interface
+provider for status, diff, hunks, stage and reset. Other declared queries
+and mutations return `Unsupported`. Git runs only through the separately granted Interface
 Process table; this package introduces no native subprocess or repository
 reader.
 Plugins depend on these declarations and Resource paths, never a concrete
@@ -220,7 +220,7 @@ Terminal or Code also needs directory identity.
 
 A result advances only when its root, state, progress or page is read. Each
 poll drains at most 64 KiB from one process stream, captures at most 64 KiB
-from the Buffer, or spends at most 16,384 comparison/scan operations. Process
+from the Buffer (currently 16 KiB), or spends 16,384 scan operations. Process
 output/completion wakes composition's existing notifier. There is no autonomous
 Module servicing. These bounds support measurement; they are not a timing
 qualification for every machine.
@@ -237,3 +237,12 @@ bytes. Each snapshot admits at most 87,381 line records, edit trace state at
 most 8 MiB, and a result at most 16,384 hunks. Diffing refuses `NoSpace` after
 16,777,216 elementary operations; it never substitutes an approximate diff.
 Index identity changes retry preparation twice, then fail `Busy`.
+
+Index mutation uses composition's [transaction table](api/src/index.rs).
+The hosted adapter admits four workers, binds the configured worktree,
+validates linked-worktree back-references and discovers its gitdir afresh.
+Only index/index.lock and the Git-owned index.lock.lock candidate sidecar
+are writable native paths. Under the lock it checks the captured mode/blob,
+uses granted Git jobs to construct a candidate, then awaits the provider's
+Buffer fence and commit cut. Cancellation kills/reaps its child before
+cleaning owned locks; publication is one atomic rename plus durability fence.
