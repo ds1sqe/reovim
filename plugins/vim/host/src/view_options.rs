@@ -51,6 +51,7 @@ pub fn registered(
         "scrolloff",
         "list",
         "listchars",
+        "signcolumn",
     ] {
         let rd = ctx.register(DRIVER, root, Some(name))?;
         ctx.report(rd, Flags::READ, &[])?;

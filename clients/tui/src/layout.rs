@@ -19,6 +19,7 @@ use reovim_text_api::{history, pages};
 pub struct Layout {
     rd: Cell<Rd>,
     pub top: Cell<usize>,
+    pub signs: Cell<bool>,
     hint: Cell<(Rd, u64)>,
 }
 
@@ -36,6 +37,7 @@ impl Layout {
         let layout = Rc::new(Self {
             rd: Cell::new(NONE),
             top: Cell::new(0),
+            signs: Cell::new(false),
             hint: Cell::new((NONE, u64::MAX)),
         });
         host.load("tui-rows", layout.clone(), alloc::vec![layout.clone()])?;
@@ -152,6 +154,7 @@ impl Layout {
                 |page| page.total,
             ),
             columns,
+            self.signs.get(),
         );
         let width = columns - gutter;
         let range = super::rows::surrounding(&text, at, count, count);

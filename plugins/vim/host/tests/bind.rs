@@ -316,7 +316,8 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "colorcolumn",
             "scrolloff",
             "list",
-            "listchars"
+            "listchars",
+            "signcolumn"
         ]
     );
 

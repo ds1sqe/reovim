@@ -13,7 +13,7 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
     assert_eq!(decode::<Vec<Virtual>>(&encode(&rows)), Ok(rows));
 
     let decl = looks::decl();
-    assert_eq!(decl.ver, 3);
+    assert_eq!(decl.ver, 4);
     let runs = &decl.methods[0];
     assert_eq!(runs.number, 0);
     assert_eq!(runs.name, "runs");
@@ -142,4 +142,13 @@ fn diagnostics_preserve_optional_codes_and_snapshot_version() {
         include_str!("../client.diagnostics.fipe"),
         diagnostics::text("client"),
     );
+}
+
+#[test]
+fn signs_keep_source_line_glyph_meaning_and_priority() {
+    let sign = looks::Sign { line: 0, glyph: "_".into(), look: 7, priority: 9 };
+    assert_eq!(decode::<looks::Sign>(&encode(&sign)), Ok(sign));
+    let method = &looks::decl().methods[2];
+    assert_eq!(method.name, "signs");
+    assert_eq!(method.right, Rights::READ);
 }

@@ -32,6 +32,9 @@ impl Vim {
             "scrolloff" => {
                 return Some(alloc::format!("{}\n", values.scrolloff));
             }
+            "signcolumn" => {
+                return Some(alloc::format!("{}\n", values.signcolumn));
+            }
             "colorcolumn" => {
                 let columns: Vec<_> = values
                     .colorcolumn
@@ -61,8 +64,17 @@ impl Vim {
             "so" | "scrolloff" => Some(self.set_scrolloff(value)),
             "cc" | "colorcolumn" => Some(self.set_columns(value)),
             "lcs" | "listchars" => Some(self.set_blanks(value)),
+            "scl" | "signcolumn" => Some(self.set_signcolumn(value)),
             _ => None,
         }
+    }
+
+    fn set_signcolumn(&mut self, value: &str) -> bool {
+        if !matches!(value, "yes" | "auto" | "no") {
+            return false;
+        }
+        self.view_options.signcolumn = value.into();
+        true
     }
 
     fn set_scrolloff(&mut self, value: &str) -> bool {

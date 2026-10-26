@@ -38,7 +38,7 @@ No periodic source polling or Kernel settings mechanism is added.
 | scrolloff | u64 | 0 | <=u32::MAX; effective min(value,rows/2) |
 | list | bool | false | enable configured blank rendering |
 | listchars | Listchars | below | three modes for each blank kind |
-| signcolumn | utf8(8) | auto | auto, yes, no, number |
+| signcolumn | utf8(8) | auto | auto, yes, no; number is later Chrome work |
 | foldlevel | u64 | 99 | <=u32::MAX; later fold provider |
 | foldcolumn | u64 | 0 | 0..9; later fold rendering |
 
@@ -49,7 +49,14 @@ nvim’s default numberwidth: width grows from four to five at 1000 lines.
 No numberwidth option is introduced. Relative numbers count logical source
 lines; wrap continuation rows do not repeat numbers.
 Narrow terminals clip the gutter to preserve at least one text column.
-Sign/fold settings do not claim implemented signs/folds from declarations.
+Signs reserve one cell before the number gutter: yes always, auto when a
+provider returns a mark for the prospective source viewport, no never.
+The highest priority valid Sign wins per source line; ties preserve provider
+discovery order. Only the first wrapped row has its mark. Virtual and wrap
+continuation rows retain blank columns. Row motion uses the last drawn sign
+geometry. Glyphs are one non-control width-one scalar and look is a theme
+meaning. Sign records never enter Buffer bytes. Chrome 4 extends this Sign
+slice with number mode and folds; fold settings do not claim rendering.
 
 ## Blank cells
 

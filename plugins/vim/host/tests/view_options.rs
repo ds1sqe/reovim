@@ -224,3 +224,31 @@ fn resize_and_gutter_changes_infer_the_new_screen_column() {
     typed(&mut tui, "gg0gj:set nu<CR>gj");
     assert_eq!(editor.position(), (0, 176));
 }
+
+#[test]
+fn signcolumn_has_owned_values_and_reserves_space_without_marks() {
+    let (_rig, host, _editor, mut tui) = scene("signcolumn", b"one\ntwo\n");
+    typed(&mut tui, ":set signcolumn=yes<CR>");
+    assert_eq!(snapshot(&host).signcolumn, "yes");
+    assert_eq!(tui.frame(12, 6).unwrap().lines[..2], [" one", " two"]);
+    typed(&mut tui, ":set nu<CR>");
+    assert_eq!(tui.frame(12, 6).unwrap().lines[0], "   1 one");
+    typed(&mut tui, ":set signcolumn=no<CR>");
+    assert_eq!(tui.frame(12, 6).unwrap().lines[0], "  1 one");
+    typed(&mut tui, ":set signcolumn=invalid<CR>");
+    assert_eq!(snapshot(&host).signcolumn, "no");
+    typed(&mut tui, ":set nonu signcolumn=auto<CR>");
+    assert_eq!(tui.frame(12, 6).unwrap().lines[0], "one");
+}
+
+#[test]
+fn wrapped_screen_motion_uses_the_drawn_sign_column() {
+    let text = format!("{}\nsecond\n", "a".repeat(300));
+    let (_rig, _host, editor, mut tui) = scene("sign-wrap", text.as_bytes());
+    typed(&mut tui, ":set wrap signcolumn=yes<CR>");
+    let first = tui.frame(80, 24).unwrap();
+    assert_eq!(first.lines[0], format!(" {}", "a".repeat(79)));
+    typed(&mut tui, "gj");
+    assert_eq!(editor.position(), (0, 79));
+    assert_eq!(frame(&mut tui).cursor, (1, 1));
+}

@@ -21,6 +21,7 @@ mod layout;
 mod paging;
 mod presentation;
 mod rows;
+mod signs;
 mod theme;
 mod view_options;
 

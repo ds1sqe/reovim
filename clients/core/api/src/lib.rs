@@ -167,21 +167,29 @@ declare! {
     /// emit Modify on the node to request redraw. Rows never enter
     /// Buffer text, editing operations or saved bytes.
     ///
-    /// Version 3 replaces Experimental version 2; callers rebuild.
-    /// Providers without display-only rows may return Unsupported.
+    /// Version 4 replaces Experimental version 3; callers rebuild.
+    /// Providers without display-only rows or signs return Unsupported.
+    /// `signs` selects gutter marks for the byte viewport. Sign.line is
+    /// the zero-based absolute source line; glyph is one width-one scalar
+    /// without controls. Look is a semantic theme meaning. Highest priority
+    /// wins per line; equal priority preserves provider discovery order.
+    /// Signs render only on the first wrapped row and never change bytes.
+    /// Queries only read retained presentation; work runs off drawing.
     ///
     /// ```ignore
     /// use client.looks
     /// looks.lines (looks.at /self/notebook/0/looks) 0 100
     /// ```
-    api looks ver 3 {
+    api looks ver 4 {
         0 runs(args: Range) -> Runs: READ;
         1 lines(args: Range) -> [Virtual; 4096]: READ;
+        2 signs(args: Range) -> [Sign; 4096]: READ;
     }
     record Range { from: u64, to: u64 }
     record Runs { items: [Look; 4096], settled: bool }
     record Look { from: u64, to: u64, style: u64, priority: u64 }
     record Virtual { at: u64, priority: u64, text: utf8(4096), style: u64 }
+    record Sign { line: u64, glyph: utf8(4), look: u64, priority: u64 }
 }
 
 declare! {
