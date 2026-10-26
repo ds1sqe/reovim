@@ -371,6 +371,15 @@ impl windows::Api for Dev {
         self.model_change(|| self.fit_window(ctx, &request))
     }
 
+    fn share(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: windows::Share,
+    ) -> Result<(), Error> {
+        self.model_change(|| self.share_node(ctx, &request))
+    }
+
     fn equalize(&self, ctx: &dyn Calls, _: Rd, tab: Rd) -> Result<(), Error> {
         self.model_change(|| self.equalize_tab(ctx, tab))
     }
@@ -826,6 +835,28 @@ impl Dev {
         self.focusable(target)?;
         self.focus_window(ctx, target)
     }
+    fn share_node(
+        &self,
+        ctx: &dyn Calls,
+        request: &windows::Share,
+    ) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        if state.model.revision != request.revision {
+            return Err(Error::Stale);
+        }
+        let weights = state.model.prepare_weights(
+            alloc::vec![geometry::Weight {
+                node: request.node,
+                share: request.share,
+                total: request.total,
+            }],
+            None,
+        )?;
+        state.model.install_weights(weights);
+        drop(state);
+        self.notify_windows(ctx)
+    }
+
     fn resize_window(
         &self,
         mut ctx: &dyn Calls,

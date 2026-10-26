@@ -38,6 +38,9 @@ declare! {
     /// window otherwise; current always retains actual layout/focus facts.
     /// Placement returns revision and Float intent; tiled windows are Invalid.
     /// Screen clipping belongs to TUI; geometry v1 remains tiled geometry.
+    /// Share changes one live split in the current tab, never descendants.
+    /// Revision must match current(); require 0 < share < total. TUI owns
+    /// cell/minimum calculations and supplies its current content-cell total.
     /// See windows.md.
     api windows ver 1 {
         0 split(request: Split) -> Rd: WRITE;
@@ -57,11 +60,13 @@ declare! {
         14 geometry(provider: Rd) -> (): WRITE;
         15 attachment() -> Rd: READ;
         16 placement(window: Rd) -> Placement: READ;
+        17 share(request: Share) -> (): WRITE;
     }
     record Split { window: Rd, ask: Ask, axis: u8, before: bool, size: u64 }
     record Show { window: Rd, ask: Ask }
     record Focus { window: Rd, direction: utf8(8) }
     record Resize { window: Rd, cols: i64, rows: i64 }
+    record Share { revision: u64, node: Rd, share: u64, total: u64 }
     record Fit { window: Rd, axis: u8, size: u64 }
     record Float {
         window: Rd, anchor: Rd, at: u8, corner: u8,

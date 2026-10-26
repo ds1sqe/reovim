@@ -1,9 +1,8 @@
 # Windows, tabs and floating regions
 
-Status: Experimental [contracts](src/windows.rs). Core owns logical windows,
-tabs, floats, the pointer stream and kinetic setting. Vim supplies window
-contexts. TUI supplies tiled/floating presentation, scrollbars and painted
-pointer mapping. Terminal routing, animation and canvas remain declarations.
+Status: Experimental [contracts](src/windows.rs). Core owns logical layout
+and pointer admission; Plugins own window contexts. TUI owns presentation
+and painted pointer mappings. Native routing, kinetics and canvas are pending.
 
 ## Subjects and ownership
 
@@ -69,6 +68,9 @@ share/total is the first child's requested fraction. Trees are acyclic and
 each tiled window appears exactly once. TUI resolves fractions and minima
 into actual cells. Resources retire with Gone, and are never reused within
 the Client lifetime. No arbitrary array bound limits the number of windows.
+`windows.share` revalidates a current-tab split and revision, then installs
+one strict-interior share/total, preserving descendants. TUI supplies cell
+geometry/minima; total can change for one-cell resolution after resize.
 
 Every layout/focus mutation advances the Client-wide revision and emits
 Modify on affected window/tab/manager facts. Enumeration changes emit
@@ -162,11 +164,10 @@ bits are Invalid. Actions 0/1/2/3/4 are move/press/release/wheel/seek.
 Move/release may have button zero; wheel and seek require zero.
 Only wheel carries deltas/momentum; other events carry zero/false there.
 
-Coordinates are signed region-local cells except for seek: its row is a
-nonnegative logical source row, col zero, with a live window and its mapping.
-TUI emits seek during a scrollbar press/drag; the Plugin calls
-pointer_rows.seek and applies Position. Stale drops the event without fallback.
-Coordinates are never Buffer bytes.
+Seek row is a nonnegative logical source row, col zero, with live window and
+mapping. TUI emits it during scrollbar press/drag; Plugins call pointer_rows.seek
+and apply Position; Stale drops without fallback. Other coordinates are signed
+region-local cells, never Buffer bytes.
 TUI owns separators and scrollbar hit zones; these do not become text hits.
 The companion pointer_rows v1 is on the same row provider as rows v1:
 hit/scroll/seek return the existing Position, without applying it. The Plugin

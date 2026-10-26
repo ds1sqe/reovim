@@ -29,6 +29,19 @@ fn split_keeps_buffer_identity_separate_from_window_identity() {
 }
 
 #[test]
+fn stamped_branch_share_is_an_appended_write_operation() {
+    let request =
+        windows::Share { revision: 7, node: Rd(10), share: 37, total: 79 };
+    assert_eq!(decode::<windows::Share>(&encode(&request)), Ok(request));
+    let declaration = windows::decl();
+    let method = &declaration.methods[17];
+    assert_eq!(method.number, 17);
+    assert_eq!(method.name, "share");
+    assert_eq!(method.right, Rights::WRITE);
+    assert_eq!(method.input, windows::Share::ty());
+}
+
+#[test]
 fn floating_keyboard_and_pointer_eligibility_are_independent() {
     let floating = windows::Float {
         window: Rd(10),

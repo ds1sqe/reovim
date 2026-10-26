@@ -23,6 +23,9 @@
 ##! window otherwise; current always retains actual layout/focus facts.
 ##! Placement returns revision and Float intent; tiled windows are Invalid.
 ##! Screen clipping belongs to TUI; geometry v1 remains tiled geometry.
+##! Share changes one live split in the current tab, never descendants.
+##! Revision must match current(); require 0 < share < total. TUI owns
+##! cell/minimum calculations and supplies its current content-cell total.
 ##! See windows.md.
 ##! windows api, version 1.
 ## The resource at `path` that offers this api.
@@ -63,6 +66,17 @@ pub type Resize {
     pub cols: I64,
     ## The rows field.
     pub rows: I64,
+}
+## The Share type.
+pub type Share {
+    ## The revision field.
+    pub revision: U64,
+    ## The node field.
+    pub node: Rd<()>,
+    ## The share field.
+    pub share: U64,
+    ## The total field.
+    pub total: U64,
 }
 ## The Fit type.
 pub type Fit {
@@ -184,3 +198,5 @@ pub geometry: (h: Rd<client.windows>) -> (provider: Rd<()>) -> ()
 pub attachment: (h: Rd<client.windows>) -> Rd<()>
 ## Needs READ.
 pub placement: (h: Rd<client.windows>) -> (window: Rd<()>) -> Placement
+## Needs WRITE.
+pub share: (h: Rd<client.windows>) -> (revision: U64) -> (node: Rd<()>) -> (share: U64) -> (total: U64) -> ()
