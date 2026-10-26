@@ -214,6 +214,7 @@ fn worker_call(
             unregister(&ctx, kernel.workers.context.get().rd, rd)
         }
         CallsRequest::Changed(rd, kind) => ctx.changed(rd, kind),
+        CallsRequest::Retire(rd) => record_retirement(link, id, &ctx, rd),
         CallsRequest::Reserve(token) => reserve_token(link, id, token),
         CallsRequest::Done(token, outcome) => {
             worker_done(kernel, link, token, outcome)
@@ -232,6 +233,29 @@ fn unregister(
         return Err(Error::Busy);
     }
     ctx.unregister(rd)
+}
+
+fn record_retirement(
+    link: &Link,
+    id: u64,
+    ctx: &dyn Calls,
+    rd: Rd,
+) -> Result<(), Error> {
+    let mut entries = link.entries.borrow_mut();
+    let entry = entries.get_mut(&id).ok_or(Error::Invalid)?;
+    if !entry.entered
+        || entry.waiting.is_some()
+        || !matches!(entry.invocation.work, ProviderWork::Slot { .. })
+        || entry.context.rd != Some(rd)
+    {
+        return Err(Error::Denied);
+    }
+    if entry.retirement == Some(rd) {
+        return Ok(());
+    }
+    ctx.retire(rd)?;
+    entry.retirement = Some(rd);
+    Ok(())
 }
 
 fn reserve_token(link: &Link, id: u64, token: Token) -> Result<(), Error> {
@@ -317,6 +341,14 @@ pub(super) fn worker_finished(
     id: u64,
     result: Result<Reply<Out>, ServiceFault>,
 ) {
+    let retirement = link
+        .entries
+        .borrow_mut()
+        .get_mut(&id)
+        .and_then(|entry| entry.retirement.take());
+    if let (Some(module), Some(rd)) = (link.module.get(), retirement) {
+        kernel.retire_returned(module, rd);
+    }
     release_dependency(link, id);
     let credit = link
         .entries

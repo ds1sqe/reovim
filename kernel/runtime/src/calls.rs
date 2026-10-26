@@ -95,6 +95,20 @@ impl Calls for ModuleCalls<'_> {
         Ok(())
     }
 
+    fn retire(&self, rd: Rd) -> Result<(), Error> {
+        let mut context = self.kernel.workers.context.get();
+        if context.depth == 0 || context.rd != Some(rd) {
+            return Err(Error::Denied);
+        }
+        if context.retirement == Some((self.module, rd)) {
+            return Ok(());
+        }
+        owned(&self.kernel.state.borrow(), rd, self.module)?;
+        context.retirement = Some((self.module, rd));
+        self.kernel.workers.context.set(context);
+        Ok(())
+    }
+
     fn done(&self, token: Token, outcome: Outcome) -> Result<(), Error> {
         self.kernel.refresh();
         let mut s = self.kernel.state.borrow_mut();

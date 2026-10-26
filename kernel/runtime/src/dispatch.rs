@@ -46,6 +46,7 @@ impl Kernel {
             },
             handle: operation_handle(&op),
             rd: operation_resource(self, &op),
+            retirement: None,
         });
         let trace = tracing(self, caller, &op);
         let answer = match op {
@@ -78,6 +79,9 @@ impl Kernel {
             // takes both before dispatch ever sees them.
             Op::Done { .. } | Op::Changed { .. } => Err(Error::Unsupported),
         };
+        if let Some((module, rd)) = self.workers.context.get().retirement {
+            self.retire_returned(module, rd);
+        }
         if let Some((words, at, before)) = trace {
             let took = self.now().saturating_sub(at);
             let end = outcome(&answer);

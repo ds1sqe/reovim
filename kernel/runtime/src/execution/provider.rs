@@ -39,6 +39,7 @@ pub(super) struct Entry {
     pub(super) entered: bool,
     pub(super) context: Context,
     pub(super) parked: Option<Parked>,
+    pub(super) retirement: Option<Rd>,
 }
 
 pub(super) struct Reservation {
@@ -75,7 +76,7 @@ impl Link {
         else {
             return Reply::err(Error::NoSpace);
         };
-        let context = self.context.get();
+        let context = Context { retirement: None, ..self.context.get() };
         if matches!(
             work,
             ProviderWork::Slot { op: Op::Watch { on: true, .. }, .. }
@@ -147,6 +148,7 @@ impl Link {
             entered: false,
             context,
             parked: None,
+            retirement: None,
         };
         self.entries.borrow_mut().insert(id, entry);
         Reply::Pending(Token(id))

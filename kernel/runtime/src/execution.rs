@@ -34,6 +34,7 @@ pub struct Context {
     pub root_caller: Option<Caller>,
     pub handle: Option<Handle>,
     pub rd: Option<Rd>,
+    pub retirement: Option<(ModuleId, Rd)>,
 }
 
 pub struct Workers {

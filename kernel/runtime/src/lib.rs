@@ -18,6 +18,7 @@ mod kernel;
 mod log;
 mod pending;
 mod proxy;
+mod retirement;
 mod table;
 mod watch;
 

@@ -247,6 +247,21 @@ pub trait Calls {
     /// kind.
     fn changed(&self, rd: Rd, kind: Kind) -> Result<(), Error>;
 
+    /// Retire the served Resource after this slot returns, before its reply.
+    ///
+    /// This records one deferred unregister in the slot's reserved cell;
+    /// repeating the same rd is idempotent. Gone/Delete events precede reply
+    /// installation, including Pending binding and reported execution loss.
+    /// The provider's outcome is preserved subject to ordinary validation.
+    /// For example, a vanished file records `ctx.retire(rd)?` then returns
+    /// `Err(Error::Gone)`. Local Runtime Calls also defer until slot return.
+    /// # Errors
+    /// Denied outside this slot's served rd; Unsupported without a Runtime
+    /// invocation; normal ownership errors before the request is recorded.
+    fn retire(&self, _rd: Rd) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+
     /// Reserve this slot's token before a possible early completion.
     ///
     /// Worker-scoped Calls reserve at most one unpublished token per slot,

@@ -104,6 +104,8 @@ pub enum CallsRequest {
     Unregister(Rd),
     /// `Calls::changed`.
     Changed(Rd, Kind),
+    /// `Calls::retire`; use the served Resource's admission-reserved cell.
+    Retire(Rd),
     /// `Calls::reserve`; one unpublished token owned by this invocation.
     Reserve(Token),
     /// `Calls::done`; the invocation retains its scope through completion.
