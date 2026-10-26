@@ -960,6 +960,11 @@ fn apis() -> Vec<Api> {
     );
     add(
         "client",
+        client::windows::windows::decl(),
+        client::windows::windows::text("client"),
+    );
+    add(
+        "client",
         client::windows::tabs::decl(),
         client::windows::tabs::text("client"),
     );

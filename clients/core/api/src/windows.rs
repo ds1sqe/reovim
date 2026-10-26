@@ -31,7 +31,10 @@ declare! {
     /// Float offsets/sizes are requested cells, never screen coordinates.
     /// Separate focusable/mouse flags control keyboard and pointer entry.
     /// Current, inspect and node are coherent individually; compare their
-    /// revision fields and retry on a changed layout. See windows.md.
+    /// revision fields and retry on a changed layout. Attachment names the
+    /// registered window Core is preparing during attachment, or the focused
+    /// window otherwise; current always retains actual layout/focus facts.
+    /// See windows.md.
     api windows ver 1 {
         0 split(request: Split) -> Rd: WRITE;
         1 show(request: Show) -> (): WRITE;
@@ -48,6 +51,7 @@ declare! {
         12 fit(request: Fit) -> (): WRITE;
         13 only(window: Rd) -> (): WRITE;
         14 geometry(provider: Rd) -> (): WRITE;
+        15 attachment() -> Rd: READ;
     }
     record Split { window: Rd, ask: Ask, axis: u8, before: bool, size: u64 }
     record Show { window: Rd, ask: Ask }

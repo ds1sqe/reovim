@@ -16,7 +16,10 @@
 ##! Float offsets/sizes are requested cells, never screen coordinates.
 ##! Separate focusable/mouse flags control keyboard and pointer entry.
 ##! Current, inspect and node are coherent individually; compare their
-##! revision fields and retry on a changed layout. See windows.md.
+##! revision fields and retry on a changed layout. Attachment names the
+##! registered window Core is preparing during attachment, or the focused
+##! window otherwise; current always retains actual layout/focus facts.
+##! See windows.md.
 ##! windows api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.windows>
@@ -166,3 +169,5 @@ pub fit: (h: Rd<client.windows>) -> (window: Rd<()>) -> (axis: U8) -> (size: U64
 pub only: (h: Rd<client.windows>) -> (window: Rd<()>) -> ()
 ## Needs WRITE.
 pub geometry: (h: Rd<client.windows>) -> (provider: Rd<()>) -> ()
+## Needs READ.
+pub attachment: (h: Rd<client.windows>) -> Rd<()>

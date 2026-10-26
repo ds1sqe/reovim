@@ -48,6 +48,9 @@ Buffer edits, source bytes or History. Explicit Buffer close remains separate.
 `/self/dev/windows` offers windows v1 and enumerates live window Resources.
 Each retains window v2 and ask/size/view/current/context/layout/keyboard
 bindings; `Window.layout` is its row provider, not the split-tree node.
+Attachment returns the registered window Core is preparing while an attachment
+runs, otherwise the focused window. Region::of uses this target; explicit
+Region::at stays explicit and current always reports actual focus/layout.
 `Window.view` and context are source Rds, NONE if absent. `Window.over` is
 the shown Buffer or NONE if unbound; kind 0 is grid, 1 canvas. Canvas.current
 names the presentation source. Windows retain identity across focus changes.

@@ -264,6 +264,14 @@ impl windows::Api for Dev {
         self.model_change(|| self.bind_geometry(ctx, provider))
     }
 
+    fn attachment(&self, _: &dyn Calls, _: Rd) -> Result<Rd, Error> {
+        let state = self.state.borrow();
+        Ok(state
+            .opening
+            .as_ref()
+            .map_or(state.model.active.focused, |opening| opening.window))
+    }
+
     fn current(&self, _: &dyn Calls, _: Rd) -> Result<windows::Current, Error> {
         Ok(self.state.borrow().model.current())
     }

@@ -167,3 +167,14 @@ fn composition_and_geometry_have_distinct_mutation_rights() {
     assert_eq!(manager.methods[13].name, "only");
     assert_eq!(manager.methods[14].name, "geometry");
 }
+
+#[test]
+fn attachment_query_is_read_only_and_keeps_current_slot() {
+    let declaration = windows::decl();
+    assert_eq!(declaration.methods[9].name, "current");
+    assert_eq!(declaration.methods[9].number, 9);
+    assert_eq!(declaration.methods[15].name, "attachment");
+    assert_eq!(declaration.methods[15].number, 15);
+    assert_eq!(declaration.methods[15].right, Rights::READ);
+    assert_eq!(declaration.methods[15].output, Ty::Rd);
+}

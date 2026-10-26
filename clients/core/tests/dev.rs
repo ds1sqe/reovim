@@ -52,6 +52,7 @@ struct Script {
     /// Every key it took, in order, and how many frames it ran.
     keys: Vec<Key>,
     frames: u32,
+    attachment: Option<(Rd, Rd)>,
     acts: VecDeque<Act>,
     /// What its View says, which a test reads back through `dev`.
     word: String,
@@ -150,10 +151,12 @@ impl Module for Stub {
         let region = self.region();
         let (ask, dir) = (region.ask(ctx)?, region.cwd(ctx)?);
         let size = region.size(ctx)?;
+        let attachment = (region.root(ctx)?, Region::focused(ctx)?);
         let script = &mut *self.0.script.borrow_mut();
         script.view = Some(view);
         (script.ask, script.dir) = (Some(ask), dir);
         script.size = Some(size);
+        script.attachment = Some(attachment);
         Ok(())
     }
 }
@@ -1283,4 +1286,41 @@ fn primary_acknowledgement_moves_the_pending_handoff_boundary() {
     assert_eq!(kept.borrow()[1].pressed(), [Key::Char('y')]);
     it.frame();
     assert_eq!(kept.borrow()[1].pressed(), [Key::Char('y')]);
+}
+
+#[test]
+fn preparing_a_tab_binds_its_actual_window_without_changing_current() {
+    use reovim_client_api::windows::{tabs, windows};
+    let rig = Rig::new("dev-tab-attachment");
+    rig.file("a", b"before\n");
+    let (table, kept) = stubs("attachment");
+    let it = Dev::boot(&rig, table, "", Some("a"), None);
+    it.frame();
+    let ctx = it.calls();
+    let mut caller: &dyn Calls = &ctx;
+    let manager = ctx.open(it.at("windows"), Rights::READ).unwrap();
+    let mut windows = windows::Call(&mut caller, manager);
+    let before = windows.current().unwrap();
+    let tabs = ctx.open(it.at("tabs"), Rights::WRITE).unwrap();
+    let mut caller: &dyn Calls = &ctx;
+    let added = tabs::Call(&mut caller, tabs)
+        .create(open::Ask {
+            target: NONE,
+            plugin: "cli".into(),
+            name: String::new(),
+            line: 0,
+            locator: String::new(),
+        })
+        .unwrap();
+    let after = windows.current().unwrap();
+    let stub = kept.borrow().last().unwrap().clone();
+    assert_eq!(after.tab, added);
+    assert_ne!(after.window, before.window);
+    assert_eq!(
+        stub.0.script.borrow().attachment,
+        Some((after.window, before.window))
+    );
+    assert_eq!(windows.attachment().unwrap(), after.window);
+    ops::close(&ctx, tabs).unwrap();
+    ops::close(&ctx, manager).unwrap();
 }

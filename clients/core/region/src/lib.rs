@@ -59,13 +59,23 @@ pub struct Region {
 }
 
 impl Region {
-    /// Every cell of `/self/dev`, resolved, and the keyboard opened.
+    /// The attachment window during preparation, otherwise the focused one;
+    /// every cell of `/self/dev` resolved and its primary keyboard opened.
     ///
     /// # Errors
     /// What the Client says; `Invalid` where there is no `/self/dev`,
     /// which is a Client this Plugin is not for.
     pub fn of(ctx: &dyn Calls) -> Result<Self, Error> {
-        Self::at(ctx, Self::focused(ctx)?)
+        use reovim_client_api::windows::windows;
+        let manager = cell::resolve(ctx, ROOT, "/self/dev/windows")?;
+        if !ops::info(ctx, manager)?.apis.contains(&windows::hash()) {
+            return Self::at(ctx, Self::focused(ctx)?);
+        }
+        let h = ctx.open(manager, Rights::READ)?;
+        let mut calls = ctx;
+        let target = windows::Call(&mut calls, h).attachment();
+        ops::close(ctx, h)?;
+        Self::at(ctx, target?)
     }
 
     /// The focused window identity, without opening its keyboard.
