@@ -72,3 +72,18 @@ fn scroll_continuation_keeps_its_epoch_and_remembers_the_half_page_count() {
     let repeated = request(&mut vim, "<C-d>");
     assert_eq!(repeated.delta, 2);
 }
+
+#[test]
+fn visual_scroll_keeps_the_anchor_until_yank() {
+    let text = "abcdefghij\n".repeat(100);
+    let mut vim = on(&text);
+    vim.resized(22, 80);
+    let want = request(&mut vim, "v2<C-d>");
+    vim.row_found(want.epoch, Position { cursor: 22, top: 22, want: 0 });
+    assert_eq!(
+        vim.mode(),
+        reovim_plugin_vim::Mode::Visual(reovim_plugin_vim::Visual::Char)
+    );
+    vim.key(tapped(reovim_plugin_vim::Key::Char('y')));
+    assert_eq!(vim.stored('"'), text[..23]);
+}

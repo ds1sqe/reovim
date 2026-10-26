@@ -122,10 +122,13 @@ impl Vim {
             return self.visual_motion(motion, n);
         }
         match key {
+            Key::Ctrl(c @ ('f' | 'b' | 'd' | 'u' | 'e' | 'y')) => {
+                self.scroll_command(c, count)
+            }
             Key::Ctrl('w') => self.window_prefix(count),
             Key::Char(
                 first @ ('g' | 'f' | 't' | 'F' | 'T' | 'i' | 'a' | 'r' | '"'
-                | '\'' | '`'),
+                | '\'' | '`' | 'z'),
             ) => self.wait(first, count),
             Key::Esc => self.leave_visual(),
             Key::Char('v') => self.enter_visual(Visual::Char),
@@ -167,6 +170,9 @@ impl Vim {
         }
         let n = count.max(1);
         match (first, key) {
+            ('z', Key::Char(c @ ('t' | 'z' | 'b'))) => {
+                return self.align_command(c, count);
+            }
             ('r', Key::Char(c)) => return self.visual_replace(c),
             ('"', Key::Char(name)) => return self.named(name, count),
             ('i' | 'a', Key::Char(kind)) => {
