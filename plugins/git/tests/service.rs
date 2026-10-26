@@ -147,6 +147,28 @@ impl Scene {
         reply.settled
     }
 
+    fn wait_request(&mut self, path: &[u8], repository: &str) {
+        let root = if repository.is_empty() {
+            self.rig.dir().to_path_buf()
+        } else {
+            self.rig.dir().join(repository)
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        self.tick();
+        while !self.requested(path, &root) {
+            assert!(Instant::now() < deadline, "{:?}", frame(&mut self.tui));
+            std::thread::sleep(Duration::from_millis(1));
+            self.tick();
+        }
+    }
+
+    fn requested(&self, path: &[u8], root: &std::path::Path) -> bool {
+        self.requests.borrow().iter().any(|request| {
+            request.path == path
+                && request.cwd == root.as_os_str().as_encoded_bytes()
+        })
+    }
+
     fn signs(&self) -> Vec<(u64, String)> {
         let own = self.host.own();
         let mut ctx: &dyn Calls = &own;
@@ -247,10 +269,7 @@ fn marks_follow_esc_and_navigation_counts_wrap_without_writing_disk() {
     typed(&mut scene.tui, "<Esc>");
     scene.settle();
     typed(&mut scene.tui, "\\ghs");
-    for _ in 0..100 {
-        scene.tick();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    scene.wait_request(b"file", "");
     assert_eq!(scene.requests.borrow()[0].bytes, b"XONE\nkeep\nthree\n");
     assert_eq!(scene.rig.disk("file"), b"ONE\nkeep\nTHREE\n");
 }
@@ -385,35 +404,23 @@ fn each_file_selects_its_enclosing_repository_and_nonrepositories_are_quiet() {
     let mut scene = Scene::over(rig, "one/nested/file");
     scene.settle();
     typed(&mut scene.tui, "\\ghs");
-    for _ in 0..100 {
-        scene.tick();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    scene.wait_request(b"nested/file", "one");
     assert_eq!(scene.requests.borrow()[0].path, b"nested/file");
     assert_eq!(
         scene.requests.borrow()[0].cwd,
         scene.rig.dir().join("one").as_os_str().as_encoded_bytes()
     );
     typed(&mut scene.tui, ":e two/file<CR>");
-    for _ in 0..100 {
-        scene.tick();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    scene.settle();
     typed(&mut scene.tui, "\\ghs");
-    for _ in 0..100 {
-        scene.tick();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    scene.wait_request(b"file", "two");
     assert_eq!(scene.requests.borrow()[1].path, b"file");
     assert_eq!(
         scene.requests.borrow()[1].cwd,
         scene.rig.dir().join("two").as_os_str().as_encoded_bytes()
     );
     typed(&mut scene.tui, ":e outside<CR>");
-    for _ in 0..100 {
-        scene.tick();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    scene.settle();
     let own = scene.host.own();
     let messages = cell::resolve(&own, ROOT, "/self/git/messages").unwrap();
     let h = own.open(messages, Rights::READ).unwrap();
