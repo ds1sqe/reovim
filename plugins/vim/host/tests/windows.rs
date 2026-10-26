@@ -4,6 +4,8 @@ mod common;
 mod floats;
 #[path = "windows/scroll.rs"]
 mod scroll;
+#[path = "windows/scroll_reference.rs"]
+mod scroll_reference;
 #[path = "windows/share.rs"]
 mod share;
 #[path = "windows/tabs_reference.rs"]

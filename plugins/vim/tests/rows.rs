@@ -55,3 +55,20 @@ fn only_boolean_options_offer_a_no_form() {
         assert_eq!(options(name), Vec::<String>::new());
     }
 }
+
+#[test]
+fn scroll_continuation_keeps_its_epoch_and_remembers_the_half_page_count() {
+    let mut vim = on(&"abcdefghij\n".repeat(100));
+    vim.resized(22, 80);
+    let want = request(&mut vim, "2<C-d>");
+    assert_eq!(want.delta, 2);
+    assert_eq!(want.scroll, Some(reovim_plugin_vim::Scroll::Half));
+    let position = Position { cursor: 22, top: 22, want: 0 };
+    vim.row_found(want.epoch + 1, position.clone());
+    assert_eq!(vim.row_wants(), Some(want.clone()));
+    vim.row_found(want.epoch, position);
+    assert_eq!(vim.position(), (2, 0));
+    assert_eq!(vim.view(22).top, 22);
+    let repeated = request(&mut vim, "<C-d>");
+    assert_eq!(repeated.delta, 2);
+}

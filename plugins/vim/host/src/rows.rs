@@ -1,9 +1,10 @@
 //! Only the layout service owns wrapped source-to-screen geometry.
 
 use crate::Editor;
+use reovim_client_api::windows::pointer_rows;
 use reovim_client_api::{chrome::rows, draft};
 use reovim_kernel_interface::{Calls, Error, Rights};
-use reovim_plugin_vim::RowWant;
+use reovim_plugin_vim::{RowWant, Scroll};
 use reovim_sdk::{cell, ops};
 use reovim_text_api::history;
 
@@ -71,8 +72,104 @@ impl Editor {
             delta: want.delta,
             want: want.want.into_iter().collect(),
         };
-        let result = rows::Call(&mut ctx, h).advance(request);
+        let result = match want.scroll {
+            Some(kind) => scroll_position(ctx, h, request, kind),
+            None => rows::Call(&mut ctx, h).advance(request),
+        };
         let _ = ops::close(ctx, h);
         result
     }
+}
+
+fn scroll_position(
+    mut ctx: &dyn Calls,
+    h: reovim_kernel_interface::Handle,
+    mut request: rows::Move,
+    kind: Scroll,
+) -> Result<rows::Position, Error> {
+    if matches!(kind, Scroll::Align | Scroll::Bottom(_)) {
+        let cursor = request.at;
+        request.want = alloc::vec![0];
+        if let Scroll::Bottom(margin) = kind {
+            let delta = request.delta;
+            request.delta =
+                i64::try_from(margin).map_err(|_| Error::Invalid)?;
+            request.at =
+                rows::Call(&mut ctx, h).advance(request.clone())?.cursor;
+            request.delta = delta;
+        }
+        let mut position = rows::Call(&mut ctx, h).advance(request)?;
+        position.top = position.cursor;
+        position.cursor = cursor;
+        return Ok(position);
+    }
+    let metrics = pointer_rows::Call(&mut ctx, h).metrics()?;
+    let landed = if kind == Scroll::Half {
+        let mut call = rows::Call(&mut ctx, h);
+        let landed = call.advance(request.clone())?;
+        request.delta = half_distance(&mut call, &request, landed.cursor)?;
+        Some(landed)
+    } else {
+        None
+    };
+    let mut position =
+        pointer_rows::Call(&mut ctx, h).scroll(pointer_rows::Scroll {
+            stamp: metrics.stamp,
+            delta: request.delta,
+        })?;
+    if kind == Scroll::Page && request.delta > 0 {
+        page_end(&mut rows::Call(&mut ctx, h), &request, &mut position)?;
+    }
+    if let Some(landed) = landed {
+        position.cursor = if request.delta < 0 {
+            position.cursor.min(landed.cursor)
+        } else {
+            position.cursor.max(landed.cursor)
+        };
+    }
+    Ok(position)
+}
+
+fn half_distance(
+    call: &mut rows::Call<'_, &dyn Calls>,
+    request: &rows::Move,
+    landed: u64,
+) -> Result<i64, Error> {
+    if landed == request.at {
+        return Ok(0);
+    }
+    let sign = request.delta.signum();
+    let mut step = request.clone();
+    let mut low = 0;
+    let mut high = request.delta.unsigned_abs();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        step.delta =
+            sign * i64::try_from(middle).map_err(|_| Error::Invalid)?;
+        if call.advance(step.clone())?.cursor == landed {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    Ok(sign * i64::try_from(low).map_err(|_| Error::Invalid)?)
+}
+
+fn page_end(
+    call: &mut rows::Call<'_, &dyn Calls>,
+    request: &rows::Move,
+    position: &mut rows::Position,
+) -> Result<(), Error> {
+    let mut step = request.clone();
+    step.at = position.top;
+    step.want = alloc::vec![0];
+    step.delta = 1;
+    let next = call.advance(step.clone())?.cursor;
+    step.delta = 2;
+    let end = call.advance(step)?.cursor;
+    if next == end {
+        position.top = end;
+        position.cursor = position.cursor.max(end);
+    }
+    Ok(())
 }

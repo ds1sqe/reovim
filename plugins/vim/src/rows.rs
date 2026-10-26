@@ -9,7 +9,9 @@ use reovim_client_api::chrome::rows::Position;
 ///
 /// ```
 /// use reovim_plugin_vim::RowWant;
-/// let request = RowWant { epoch: 1, at: 0, delta: 1, want: None };
+/// let request = RowWant {
+///     epoch: 1, at: 0, delta: 1, want: None, scroll: None,
+/// };
 /// assert_eq!(request.delta, 1);
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,14 +24,44 @@ pub struct RowWant {
     pub delta: i64,
     /// None infers the current screen column; MAX retains end intent.
     pub want: Option<u64>,
+    /// Window-top policy, absent for a cursor screen-row motion.
+    pub scroll: Option<Scroll>,
+}
+
+/// A window-top move resolved by the same display-row provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    /// Scroll display rows, moving the cursor only to keep it visible.
+    Rows,
+    /// A full page, retaining Vim's two-row overlap at the final page.
+    Page,
+    /// Move the cursor and viewport together by half a page.
+    Half,
+    /// Place the cursor at the top, center or bottom of the window.
+    Align,
+    /// Align the bottom with scrolloff limited by the end of the Buffer.
+    Bottom(u64),
 }
 
 #[derive(Debug)]
 pub struct Waiting {
     pub request: RowWant,
+    origin: usize,
     motion: Motion,
     n: usize,
     fed: (bool, bool),
+}
+
+impl Waiting {
+    pub const fn scroll(request: RowWant, origin: usize) -> Self {
+        Self {
+            request,
+            origin,
+            motion: Motion::ScreenDown,
+            n: 1,
+            fed: (false, false),
+        }
+    }
 }
 
 impl Vim {
@@ -63,11 +95,13 @@ impl Vim {
             epoch: self.continuing(),
             at: self.window.cursor,
             delta: if motion == Motion::ScreenUp { -count } else { count },
+            scroll: None,
             want: self.row_want.or_else(|| {
                 (self.window.want == usize::MAX).then_some(u64::MAX)
             }),
         };
         self.row_wait = Some(Waiting {
+            origin: self.window.cursor,
             request: request.clone(),
             motion,
             n,
@@ -106,7 +140,7 @@ impl Vim {
             return Effect::Nothing;
         }
         let at = usize::try_from(position.cursor).unwrap_or(usize::MAX);
-        if self.window.cursor != waiting.request.at
+        if self.window.cursor != waiting.origin
             || !self.buffer_state.text.is_char_boundary(at)
             || !self
                 .buffer_state
@@ -115,6 +149,11 @@ impl Vim {
         {
             self.interrupted();
             return Effect::Nothing;
+        }
+        if waiting.request.scroll.is_some() {
+            self.pending = crate::Pending::default();
+            self.repeat.record.clear();
+            return self.row_apply(&position);
         }
         self.row_answer = Some(position);
         let fed = core::mem::replace(&mut self.macros.fed, waiting.fed.0);
@@ -137,6 +176,14 @@ impl Vim {
         let Some(position) = self.row_answer.take() else {
             return self.repeat(n, |vim| vim.vertical(down));
         };
+        self.row_apply(&position)
+    }
+
+    fn row_apply(&mut self, position: &Position) -> Effect {
+        self.window.top = self.buffer_state.text
+            [..crate::counted(position.top)]
+            .matches('\n')
+            .count();
         self.window.row_top = Some(crate::counted(position.top));
         self.row_want = Some(position.want);
         let effect = self.go_clamped(crate::counted(position.cursor));

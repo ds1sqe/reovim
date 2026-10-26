@@ -281,10 +281,13 @@ pub fn top(
     let margin = scrolloff.min(height / 2);
     let on = containing(rows, cursor);
     let first = containing(rows, top);
+    if first + height > rows.len() && on >= first {
+        return first;
+    }
     if on < first + margin {
         on.saturating_sub(margin)
-    } else if on + margin >= first + height {
-        (on + margin + 1).saturating_sub(height)
+    } else if (on + margin).min(rows.len() - 1) >= first + height {
+        ((on + margin).min(rows.len() - 1) + 1).saturating_sub(height)
     } else {
         first
     }

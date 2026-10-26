@@ -168,10 +168,15 @@ impl Projection {
             range,
         );
         let first = crate::rows::advanced(&rows, top, delta);
-        let first = first.min(rows.len().saturating_sub(1 + margin));
+        let first = first.min(rows.len() - 1);
         let last = first.saturating_add(height - 1).min(rows.len() - 1);
-        let low = first.saturating_add(margin).min(last);
-        let high = last.saturating_sub(margin).max(low);
+        let low =
+            if first == 0 { 0 } else { first.saturating_add(margin).min(last) };
+        let high = if last == rows.len() - 1 {
+            last
+        } else {
+            last.saturating_sub(margin).max(low)
+        };
         let cursor = crate::at_of(self.view.cursor);
         let on = crate::rows::containing(&rows, cursor);
         let target = on.clamp(low, high);

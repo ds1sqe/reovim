@@ -30,6 +30,7 @@ mod operator;
 mod readback;
 mod replace;
 mod rows;
+mod scrolling;
 mod search;
 pub mod tab_command;
 mod tree;
@@ -49,7 +50,7 @@ pub use macros::BUDGET;
 pub use marks::Pos;
 pub use operator::Motion;
 pub use reovim_client_api::{Key, notation};
-pub use rows::RowWant;
+pub use rows::{RowWant, Scroll};
 /// How far the search Module's fill got, which the host hands over
 /// beside the matches themselves: see [`Vim::matched`].
 pub use search::Filled;
@@ -560,6 +561,7 @@ struct WindowState {
     cursor: usize,
     top: usize,
     row_top: Option<usize>,
+    scroll: usize,
     view_options: reovim_client_api::chrome::view_options::Values,
     left: Option<Rd>,
     alt: Option<Rd>,
@@ -1111,6 +1113,9 @@ impl Vim {
                 return self.recorded();
             }
             Key::Char(first @ ('q' | '@')) => return self.wait(first, count),
+            Key::Ctrl(c @ ('f' | 'b' | 'd' | 'u' | 'e' | 'y')) => {
+                return self.scroll_command(c, count);
+            }
             Key::Ctrl('o') => return self.jumped(true, n),
             Key::Tab => return self.jumped(false, n),
             Key::Char('~') => self.tilde(n),
@@ -1181,7 +1186,7 @@ impl Vim {
         match c {
             'g' | 'f' | 't' | 'F' | 'T' | '"' | '\'' | '`' | 'm' => Some(c),
             'i' | 'a' if operator => Some(c),
-            'Z' | 'r' if !operator => Some(c),
+            'Z' | 'r' | 'z' if !operator => Some(c),
             _ => None,
         }
     }
@@ -1196,6 +1201,9 @@ impl Vim {
             return self.motion(motion, n);
         }
         match (first, key) {
+            ('z', Key::Char(c @ ('t' | 'z' | 'b'))) => {
+                self.align_command(c, count)
+            }
             ('g', Key::Char('u')) => self.operator(Operator::Lower, count),
             ('g', Key::Char('U')) => self.operator(Operator::Upper, count),
             ('g', Key::Char('~')) => self.operator(Operator::Toggle, count),
