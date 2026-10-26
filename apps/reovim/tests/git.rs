@@ -65,7 +65,7 @@ fn cli_reads_status_and_hunks_over_an_unsaved_buffer() {
     let status = repository::Call(&mut ctx, rh).status().unwrap();
     let sh = ctx.open(status, Rights::READ).unwrap();
     ready(ctx, sh);
-    let shown = server.line(&["-c", &format!("cat \"rd:{}\"", status.0)]);
+    let shown = server.line(&["cat", &format!("rd:{}", status.0)]);
     assert!(
         shown.starts_with("status ready\nHEAD refs/heads/main \n"),
         "{shown}"
@@ -94,7 +94,7 @@ fn cli_reads_status_and_hunks_over_an_unsaved_buffer() {
     let hh = ctx.open(work, Rights::READ).unwrap();
     ready(ctx, hh);
     assert_eq!(server.disk("file"), b"old\n");
-    let shown = server.out(&["-c", &format!("cat \"rd:{}\"", work.0)]);
+    let shown = server.out(&["cat", &format!("rd:{}", work.0)]);
     let patch = shown.strip_prefix("hunks ready\n").unwrap();
     assert_eq!(
         patch,

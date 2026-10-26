@@ -381,6 +381,17 @@ fn argv_boundaries_and_the_last_piped_line_own_the_exit_tier() {
     ] {
         assert_eq!(server.cli(&["cat", path], b"").unwrap(), expected);
     }
+    for name in [":", "=", "$", "a|b", "back\\slash", "tab\tname", "line\nname"]
+    {
+        server.file(name, name.as_bytes());
+        let path = format!("/module/fs/root/{name}");
+        assert_eq!(server.cli(&["cat", &path], b"").unwrap(), name.as_bytes());
+    }
+    server.file("piped", b"");
+    let source = "/module/fs/root/a|b";
+    let target = "/module/fs/root/piped";
+    server.cli(&["cat", source, "|", "put", target], b"").unwrap();
+    assert_eq!(server.disk("piped"), b"a|b");
     assert_eq!(server.cli(&["'quoted'"], b"").unwrap(), b"'quoted'\n");
     for (script, tier, stdout) in [
         ("missing\n40 + 2\n", 0, &b"42\n"[..]),

@@ -186,19 +186,17 @@ fn once(
     })
 }
 
-/// Preserve argv words that contain whitespace or literal string bytes.
+/// Join argv as Fipe; a standalone `|` keeps its pipeline meaning.
+/// Quote words outside ASCII alphanumerics and `_./-`.
 fn argv(words: &[String]) -> String {
     words
         .iter()
         .map(|word| {
-            if word.is_empty()
-                || word.chars().any(char::is_whitespace)
-                || word.contains(['"', '\'', '\\'])
-            {
-                format!("{word:?}")
-            } else {
-                word.clone()
-            }
+            let bare = !word.is_empty()
+                && word.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || b"_./-".contains(&byte)
+                });
+            if word == "|" || bare { word.clone() } else { format!("{word:?}") }
         })
         .collect::<Vec<_>>()
         .join(" ")
