@@ -41,6 +41,7 @@
 
 mod canonical;
 mod ownership;
+mod paging;
 mod saves;
 mod syntax;
 
@@ -58,10 +59,13 @@ use reovim_kernel_interface::{
 };
 use reovim_sdk::{cell, encode, ops};
 use reovim_syntax_api::view;
-use reovim_text_api::{history, open as text_open, publish, readback, text};
+use reovim_text_api::{
+    bytes, history, open as text_open, pages, publish, readback, text,
+};
 
 use crate::Host;
 use crate::client::ROOT;
+use paging::presentation;
 use syntax::Syntax;
 
 /// This Driver's number in the `dev` Module.
@@ -88,6 +92,8 @@ struct Draft {
     /// The draft; what the View is laid out on.
     bytes: Vec<u8>,
     generation: u64,
+    byte_source: bool,
+    paging: Option<paging::Paging>,
     /// The server's history as of the last flush. Its head is the
     /// revision the pending edits are taken against.
     tree: Option<history::Tree>,
@@ -101,6 +107,16 @@ struct Draft {
 }
 
 impl Draft {
+    fn origin(&self) -> u64 {
+        self.paging.as_ref().map_or(0, paging::Paging::origin)
+    }
+
+    fn length(&self) -> u64 {
+        self.paging
+            .as_ref()
+            .map_or(self.bytes.len() as u64, |page| page.shape.length)
+    }
+
     fn published(&mut self, revision: u64) -> Result<(), Error> {
         self.tree.as_mut().ok_or(Error::Denied)?.published = revision;
         Ok(())
@@ -113,6 +129,26 @@ impl Draft {
             self.bytes = bytes;
             self.corrections = None;
         }
+        Ok(())
+    }
+
+    fn refreshed(
+        &mut self,
+        bytes: Vec<u8>,
+        paging: Option<paging::Paging>,
+    ) -> Result<(), Error> {
+        let moved = self
+            .paging
+            .as_ref()
+            .zip(paging.as_ref())
+            .is_some_and(|(before, after)| before.shape != after.shape);
+        if moved && self.bytes == bytes {
+            self.generation =
+                self.generation.checked_add(1).ok_or(Error::NoSpace)?;
+            self.corrections = None;
+        }
+        self.content(bytes)?;
+        self.paging = paging;
         Ok(())
     }
 
@@ -181,8 +217,8 @@ struct State {
 /// The drafts, and the list that makes them.
 pub struct Buffers {
     /// The list, the draft's apis, then the tokens child's declaration.
-    decls: [Decl; 7],
-    hashes: [Hash; 7],
+    decls: [Decl; 8],
+    hashes: [Hash; 8],
     host: Weak<Host>,
     state: RefCell<State>,
 }
@@ -197,6 +233,7 @@ impl Buffers {
             draft::decl(),
             readback::decl(),
             view::decl(),
+            pages::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
         Self { decls, hashes, host, state: RefCell::new(State::default()) }
@@ -261,8 +298,12 @@ impl Buffers {
         h: Handle,
     ) -> Result<Rd, Error> {
         let list = self.state.borrow().list.ok_or(Error::Invalid)?;
-        let bytes = ops::whole(ctx, h)?;
-        let versioned = ops::info(ctx, over)?.apis.contains(&history::hash());
+        let info = ops::info(ctx, over)?;
+        let byte_source = info.apis.contains(&bytes::hash())
+            && !info.apis.contains(&text::hash());
+        let paging = paging::admit(ctx, h, &info.apis)?;
+        let bytes = presentation(ctx, h, byte_source, paging.as_ref())?;
+        let versioned = info.apis.contains(&history::hash());
         let tree =
             versioned.then(|| history::Call(&mut ctx, h).tree()).transpose()?;
         let readback = ops::info(ctx, over)?.apis.contains(&readback::hash());
@@ -274,7 +315,7 @@ impl Buffers {
             s.made += 1;
             (s.made - 1).to_string()
         };
-        let syntax = if tree.is_some() {
+        let syntax = if tree.is_some() && !byte_source && paging.is_none() {
             Syntax::for_source(ctx, source, over, h)?.map(Box::new)
         } else {
             None
@@ -287,6 +328,8 @@ impl Buffers {
             source,
             bytes,
             generation: 1,
+            byte_source,
+            paging,
             tree,
             pending,
             stale: false,
@@ -298,6 +341,12 @@ impl Buffers {
         if !versioned {
             apis.retain(|d| d.hash() != history::hash());
         }
+        if byte_source {
+            apis.retain(|d| d.hash() != text::hash());
+        }
+        if self::paging::present(&draft) {
+            apis.push(self.decls[7].clone());
+        }
         let rd = self.add(ctx, list, &name, NODE, &apis, Node::Draft(draft))?;
         if has_syntax {
             self.add(
@@ -305,7 +354,7 @@ impl Buffers {
                 rd,
                 "tokens",
                 Flags::READ,
-                &self.decls[6..],
+                &self.decls[6..7],
                 Node::Tokens(rd),
             )?;
             self.add(
@@ -313,7 +362,7 @@ impl Buffers {
                 rd,
                 "syntax",
                 Flags::READ,
-                &self.decls[6..],
+                &self.decls[6..7],
                 Node::Syntax(rd),
             )?;
         }
@@ -410,7 +459,11 @@ impl Buffers {
         if self.on(rd, |draft| draft.stale)? {
             return Err(Error::Stale);
         }
+        if self.on(rd, |draft| draft.byte_source)? {
+            return Err(Error::Denied);
+        }
         self.on(rd, |draft| draft.revision())??;
+        self.paged_edits(ctx, rd, edits)?;
         let more = edits.len();
         if self.on(rd, |draft| draft.pending.len() + more > EDITS)? {
             self.flushed(ctx, rd)?;
@@ -424,9 +477,11 @@ impl Buffers {
         // as modules/text lands one `replace_many`.
         let mut next = draft.bytes.clone();
         for edit in edits {
-            canonical::edit_boundary(&next, edit, draft.readback)?;
+            let edit = paging::local(draft, edit)?;
+            canonical::edit_boundary(&next, &edit, draft.readback)?;
             next = spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
         }
+        paging::validate_body(draft.paging.as_ref(), &next)?;
         draft.content(next)?;
         draft.pending.extend_from_slice(edits);
         // The borrow is gone before the Modify: what a watcher does
@@ -519,12 +574,16 @@ impl Buffers {
         rd: Rd,
         h: Handle,
     ) -> Result<(), Error> {
-        let bytes = ops::whole(ctx, h)?;
+        let (byte_source, page) = self.on(rd, |draft| {
+            (draft.byte_source, draft.paging.as_ref().map(|page| page.first))
+        })?;
+        let paging = paging::reload(ctx, h, page)?;
+        let bytes = presentation(ctx, h, byte_source, paging.as_ref())?;
         let versioned = self.on(rd, |draft| draft.tree.is_some())?;
         let tree =
             versioned.then(|| history::Call(&mut ctx, h).tree()).transpose()?;
         self.on(rd, |draft| {
-            draft.content(bytes)?;
+            draft.refreshed(bytes, paging)?;
             draft.tree = tree;
             draft.pending.clear();
             draft.stale = false;
@@ -586,7 +645,7 @@ impl Buffers {
                 rd,
                 "tokens",
                 Flags::READ,
-                &self.decls[6..],
+                &self.decls[6..7],
                 Node::Tokens(rd),
             )?;
             self.add(
@@ -594,7 +653,7 @@ impl Buffers {
                 rd,
                 "syntax",
                 Flags::READ,
-                &self.decls[6..],
+                &self.decls[6..7],
                 Node::Syntax(rd),
             )?;
         }
@@ -602,7 +661,18 @@ impl Buffers {
     }
 
     /// The draft's bytes, or the rd an `over` or a `source` names.
-    fn reading(&self, rd: Rd, at: u64, len: usize) -> Result<Vec<u8>, Error> {
+    fn reading(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        at: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let paged =
+            self.on(rd, |draft| draft.paging.is_some()).unwrap_or(false);
+        if paged {
+            return self.paged_bytes(ctx, rd, at, len);
+        }
         let s = self.state.borrow();
         match s.nodes.get(&rd) {
             Some(Node::Draft(draft)) => Ok(part(&draft.bytes, at, len)),
@@ -647,7 +717,8 @@ impl Buffers {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let [list, text, history, publish, draft, readback, view] = self.hashes;
+        let [list, text, history, publish, draft, readback, view, pages] =
+            self.hashes;
         match api {
             a if a == list => buffers::dispatch(self, ctx, rd, number, input),
             a if a == text => text::dispatch(self, ctx, rd, number, input),
@@ -662,6 +733,7 @@ impl Buffers {
                 readback::dispatch(self, ctx, rd, number, input)
             }
             a if a == view => view::dispatch(self, ctx, rd, number, input),
+            a if a == pages => pages::dispatch(self, ctx, rd, number, input),
             _ => Err(Error::Unsupported),
         }
     }
@@ -961,7 +1033,7 @@ impl Driver for Buffers {
         {
             return self.saved(ctx, Rd(h), at, len).into();
         }
-        self.reading(Rd(h), at, len).into()
+        self.reading(ctx, Rd(h), at, len).into()
     }
 
     fn write(
@@ -1019,9 +1091,10 @@ fn buffer(mut ctx: &dyn Calls, source: Option<Rd>) -> Result<Rd, Error> {
             return Ok(source);
         }
         let apis = info.apis;
-        if [text::hash(), history::hash(), publish::hash()]
+        if [history::hash(), publish::hash()]
             .iter()
             .all(|api| apis.contains(api))
+            && (apis.contains(&text::hash()) || apis.contains(&bytes::hash()))
         {
             return Ok(source);
         }

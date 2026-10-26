@@ -286,3 +286,49 @@ fn a_source_module_stays_live_until_the_projection_releases_it() {
     rig.unload("text").unwrap();
     assert!(ops::info(ctx, source).is_err());
 }
+
+#[test]
+fn fixed_row_pages_match_canonical_text_and_refuse_stale_requests() {
+    use reovim_text_api::pages;
+    let rig = Rig::new("hex-fixed-pages");
+    rig.load("hex", reovim_module_hex::boot("")).unwrap();
+    rig.file("f", &(0..33).collect::<Vec<u8>>());
+    let host = rig.host();
+    let mut ctx = &host.own() as &dyn Calls;
+    let source = buffer(ctx, "f");
+    let (_, h) = mounted(ctx, source);
+    let shape = pages::Call(&mut ctx, h).snapshot().unwrap();
+    assert_eq!((shape.rows, shape.stride, shape.length), (3, 68, 204));
+    let whole = String::from_utf8(ops::whole(ctx, h).unwrap()).unwrap();
+    let page = pages::Call(&mut ctx, h)
+        .read(pages::Page { expected: shape.generation, first: 1, count: 1 })
+        .unwrap();
+    assert_eq!(page.text, whole[68..136]);
+    let last = pages::Call(&mut ctx, h)
+        .read(pages::Page { expected: shape.generation, first: 2, count: 256 })
+        .unwrap();
+    assert_eq!(last.text, whole[136..]);
+    for (first, count, expected, error) in [
+        (0, 1, 0, Error::Invalid),
+        (4, 1, shape.generation, Error::Invalid),
+        (0, 257, shape.generation, Error::NoSpace),
+    ] {
+        assert_eq!(
+            pages::Call(&mut ctx, h).read(pages::Page {
+                expected,
+                first,
+                count,
+            }),
+            Err(error)
+        );
+    }
+    replace(ctx, h, 10, 1, "a").unwrap();
+    assert_eq!(
+        pages::Call(&mut ctx, h).read(pages::Page {
+            expected: shape.generation,
+            first: 0,
+            count: 1,
+        }),
+        Err(Error::Stale)
+    );
+}

@@ -27,6 +27,8 @@ mod marks;
 mod motion;
 mod object;
 mod operator;
+mod paging;
+pub use paging::{PageWant, Paging};
 mod readback;
 mod replace;
 mod rows;
@@ -295,6 +297,8 @@ pub enum Effect {
     Tree(TreeWant),
     /// Resolve a wrapped screen-row motion, retaining pending policy.
     Rows(RowWant),
+    /// Read a fixed-row window before completing a logical motion.
+    Page(PageWant),
     /// A file mark or a jump list entry whose source is not the
     /// loaded Buffer's: the source to show here instead, and the
     /// position and how it lands, for the Plugin to read into
@@ -589,6 +593,7 @@ pub struct Vim {
     /// What Vim has read of one view's `matches`, and the motion
     /// waiting on it.
     found: Found,
+    paging: Option<Paging>,
     row_wait: Option<rows::Waiting>,
     row_answer: Option<reovim_client_api::chrome::rows::Position>,
     row_top: Option<usize>,
@@ -1020,7 +1025,10 @@ impl Vim {
     /// `at` as a [`Pos`]: the line it is on, and its column, in
     /// bytes from that line's own start, as nvim's `col` reads.
     pub(crate) fn pos_at(&self, at: usize) -> Pos {
-        let line = self.text[..at].matches('\n').count();
+        let line = self.paging.map_or_else(
+            || self.text[..at].matches('\n').count(),
+            |page| page.first + at / page.stride,
+        );
         Pos { line, column: at - self.line_start(at) }
     }
 
@@ -1836,7 +1844,11 @@ impl Vim {
     pub fn key(&mut self, input: Input) -> Effect {
         let past = input.released;
         let Some(key) = self.took(input) else { return Effect::Nothing };
-        self.processed(key, past)
+        if let Some(effect) = self.paged_key(key) {
+            return effect;
+        }
+        let effect = self.processed(key, past);
+        self.absolute_effect(effect)
     }
 
     /// Retain a host-handled key without its ordinary editing action.
@@ -2589,6 +2601,7 @@ impl Vim {
         line: u64,
         arrive: Option<Goto>,
     ) {
+        self.paging = None;
         self.row_wait = None;
         self.row_top = None;
         self.row_want = None;
@@ -2719,6 +2732,7 @@ impl Vim {
                 },
             );
         }
+        self.paging = None;
         self.jumps.forget_unnamed();
         self.mode = Mode::default();
         self.replacing = replace::Replacing::default();
@@ -2785,7 +2799,7 @@ impl Vim {
         let before = self.position();
         let mut effect = made(self);
         self.changing(before, &mut effect, false);
-        effect
+        self.absolute_effect(effect)
     }
 
     /// The one record a frame reads of the resolver: the mode, what a
@@ -2854,8 +2868,9 @@ impl Vim {
                     .unwrap_or_else(|| self.line_at(self.top).unwrap_or(0))
             } else {
                 self.line_at(self.top).unwrap_or(0)
-            } as u64,
-            cursor: self.cursor as u64,
+            }
+            .saturating_add(self.origin()) as u64,
+            cursor: (self.cursor + self.origin()) as u64,
             // Insert puts the cursor between chars, as nvim draws it;
             // every other mode is on one.
             shape: if self.mode == Mode::Insert { BAR } else { BLOCK },

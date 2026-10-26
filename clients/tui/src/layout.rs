@@ -14,7 +14,7 @@ use reovim_kernel_interface::{
     Calls, Driver, DriverId, Error, Flags, Hash, Module, Rd, Reply, Rights,
 };
 use reovim_sdk::{cell, decode, ops};
-use reovim_text_api::history;
+use reovim_text_api::{history, pages};
 
 pub struct Layout {
     rd: Cell<Rd>,
@@ -118,23 +118,44 @@ impl Layout {
         if current != request.head {
             return Err(Error::Stale);
         }
-        let text = String::from_utf8(ops::whole(*ctx, draft)?)
-            .map_err(|_| Error::Invalid)?;
-        let at = super::at_of(request.at);
+        let count = super::at_of(request.delta.unsigned_abs())
+            .saturating_add(super::at_of(size.rows));
+        let paged =
+            ops::info(*ctx, request.over)?.apis.contains(&pages::hash());
+        let (text, page) = if paged {
+            let view = window::View {
+                over: request.over,
+                top: self.top.get() as u64,
+                cursor: request.at,
+                shape: 0,
+                spans: Vec::new(),
+                status: String::new(),
+            };
+            let (page, text) = super::paging::read(*ctx, draft, &view, count)?;
+            (text, Some(page))
+        } else {
+            let text = String::from_utf8(ops::whole(*ctx, draft)?)
+                .map_err(|_| Error::Invalid)?;
+            (text, None)
+        };
+        let origin = page.as_ref().map_or(0, |page| page.origin);
+        let at =
+            super::at_of(request.at).checked_sub(origin).ok_or(Error::Stale)?;
         if !text.is_char_boundary(at) {
             return Err(Error::Invalid);
         }
         let columns = super::at_of(size.cols).max(1);
         let gutter = super::view_options::gutter_width(
             &values,
-            super::view_options::line_count(&text),
+            page.as_ref().map_or_else(
+                || super::view_options::line_count(&text),
+                |page| page.total,
+            ),
             columns,
         );
         let width = columns - gutter;
-        let count = super::at_of(request.delta.unsigned_abs())
-            .saturating_add(super::at_of(size.rows));
         let range = super::rows::surrounding(&text, at, count, count);
-        let hidden = conceal(*ctx, request.over, range)?;
+        let hidden = conceal(*ctx, request.over, range, origin)?;
         let rows =
             super::rows::build(&text, width, &values, &hidden, at, range);
         let on = super::rows::containing(&rows, at);
@@ -150,7 +171,7 @@ impl Layout {
         let first = super::rows::top(
             &rows,
             cursor,
-            self.top.get(),
+            self.top.get().saturating_sub(origin),
             super::at_of(size.rows).max(1),
             super::at_of(values.scrolloff),
         );
@@ -167,8 +188,8 @@ impl Layout {
             return Err(Error::Stale);
         }
         Ok(rows::Position {
-            cursor: super::as64(cursor),
-            top: super::as64(rows[first].at),
+            cursor: super::as64(cursor + origin),
+            top: super::as64(rows[first].at + origin),
             want: request
                 .want
                 .first()
@@ -192,6 +213,7 @@ fn conceal(
     ctx: &dyn Calls,
     draft: Rd,
     range: (usize, usize),
+    origin: usize,
 ) -> Result<Vec<(usize, usize)>, Error> {
     use reovim_client_api::looks;
     let name = ops::info(ctx, draft)?.name.ok_or(Error::Invalid)?;
@@ -200,14 +222,14 @@ fn conceal(
         let Some(node) = super::serving(ctx, home, &name) else { continue };
         let h = ctx.open(node, Rights::READ)?;
         let result = looks::Call(&mut &*ctx, h).runs(looks::Range {
-            from: super::as64(range.0),
-            to: super::as64(range.1),
+            from: super::as64(range.0 + origin),
+            to: super::as64(range.1 + origin),
         });
         let _ = ops::close(ctx, h);
         for span in result?.items {
             runs.push(reovim_client_api::display::Run {
-                from: span.from,
-                to: span.to,
+                from: span.from.saturating_sub(origin as u64),
+                to: span.to.saturating_sub(origin as u64),
                 style: reovim_sdk::sgr::look(span.style),
             });
         }

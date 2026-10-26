@@ -10,6 +10,7 @@
 extern crate alloc;
 
 mod cache;
+mod pages;
 mod projection;
 mod source;
 
@@ -25,7 +26,9 @@ use reovim_kernel_interface::{
     Rd, Reply, Rights,
 };
 use reovim_sdk::ops;
-use reovim_text_api::{bytes, history, publish, readback, text};
+use reovim_text_api::{
+    bytes, history, pages as paged, publish, readback, text,
+};
 
 const OPEN: Flags = Flags::READ.union(Flags::WRITE);
 
@@ -59,7 +62,7 @@ fn released(state: &mut State, cookie: u64) -> Option<Rd> {
 }
 
 struct Hex {
-    decls: [Decl; 6],
+    decls: [Decl; 7],
     state: RefCell<State>,
 }
 
@@ -79,6 +82,7 @@ pub fn boot(_: &str) -> Booted {
             history::decl(),
             publish::decl(),
             readback::decl(),
+            paged::decl(),
         ],
         state: RefCell::default(),
     });
@@ -186,6 +190,9 @@ impl Hex {
         }
         if api == text::hash() {
             return text::dispatch(self, ctx, rd, number, input);
+        }
+        if api == paged::hash() {
+            return paged::dispatch(self, ctx, rd, number, input);
         }
         if api == readback::hash() {
             return readback::dispatch(self, ctx, rd, number, input);

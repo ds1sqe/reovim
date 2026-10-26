@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 
 use reovim_kernel_interface::Error;
-use reovim_text_api::{history, readback, text};
+use reovim_text_api::{history, pages, readback, text};
 
 use super::{Buffers, Calls, Draft, Rd};
 
@@ -33,10 +33,11 @@ pub(super) fn edit_boundary(
 }
 
 fn validate(
-    bytes: &[u8],
+    draft: &Draft,
     change: &readback::Changed,
 ) -> Result<Vec<Range<usize>>, Error> {
-    if change.length != bytes.len() as u64 || change.revision == 0 {
+    let bytes = &draft.bytes;
+    if change.length != draft.length() || change.revision == 0 {
         return Err(Error::Invalid);
     }
     if change.edits.len() > 256 {
@@ -45,11 +46,14 @@ fn validate(
     let (mut previous, mut total) = (0, 0_usize);
     let mut ranges = Vec::new();
     for patch in &change.edits {
-        let from = index(patch.at)?;
+        let local =
+            patch.at.checked_sub(draft.origin()).ok_or(Error::Invalid)?;
+        let from = index(local)?;
         let to = from.checked_add(patch.text.len()).ok_or(Error::Invalid)?;
         if from < previous || !boundary(bytes, from) || !boundary(bytes, to) {
             return Err(Error::Invalid);
         }
+        fixed_patch(draft, patch)?;
         total = total.checked_add(patch.text.len()).ok_or(Error::NoSpace)?;
         if total > 65_536 {
             return Err(Error::NoSpace);
@@ -58,6 +62,18 @@ fn validate(
         ranges.push(from..to);
     }
     Ok(ranges)
+}
+
+fn fixed_patch(draft: &Draft, patch: &readback::Patch) -> Result<(), Error> {
+    let Some(page) = &draft.paging else { return Ok(()) };
+    let stride = u64::from(page.shape.stride);
+    if !patch.text.bytes().enumerate().all(|(index, byte)| {
+        let last = (patch.at + index as u64) % stride == stride - 1;
+        (byte == b'\n') == last
+    }) {
+        return Err(Error::Invalid);
+    }
+    Ok(())
 }
 
 fn corrected(
@@ -69,7 +85,7 @@ fn corrected(
     if draft.generation != before || tree.head != change.revision {
         return Err(Error::Stale);
     }
-    let ranges = validate(&draft.bytes, &change)?;
+    let ranges = validate(draft, &change)?;
     let changed = different(&draft.bytes, &change, &ranges);
     let generation =
         before.checked_add(u64::from(changed)).ok_or(Error::NoSpace)?;
@@ -105,8 +121,12 @@ impl Buffers {
                 .ok_or(Error::Denied)
         })??;
         let change = readback::Call(&mut ctx, h).changed(expected)?;
-        let tree = history::Call(&mut ctx, h).tree()?;
-        self.on(rd, |draft| corrected(draft, before, tree, change))?
+        let mut tree = history::Call(&mut ctx, h).tree()?;
+        let paging = self.on(rd, |draft| draft.paging.is_some())?;
+        let shape = shape_after(&mut ctx, h, paging, &mut tree)?;
+        self.on(rd, |draft| {
+            corrected_shape(draft, before, tree, change, shape)
+        })?
     }
 
     pub(super) fn canonical(
@@ -122,6 +142,39 @@ impl Buffers {
         }
         Ok(())
     }
+}
+
+fn shape_after(
+    ctx: &mut &dyn Calls,
+    h: reovim_kernel_interface::Handle,
+    enabled: bool,
+    tree: &mut history::Tree,
+) -> Result<Option<pages::Shape>, Error> {
+    if !enabled {
+        return Ok(None);
+    }
+    let shape = pages::Call(ctx, h).snapshot()?;
+    let fenced = history::Call(ctx, h).tree()?;
+    if fenced.head != tree.head {
+        return Err(Error::Stale);
+    }
+    *tree = fenced;
+    Ok(Some(shape))
+}
+
+fn corrected_shape(
+    draft: &mut Draft,
+    before: u64,
+    tree: history::Tree,
+    change: readback::Changed,
+    shape: Option<pages::Shape>,
+) -> Result<bool, Error> {
+    super::paging::same_shape(draft, shape.as_ref())?;
+    let changed = corrected(draft, before, tree, change)?;
+    if let (Some(page), Some(shape)) = (&mut draft.paging, shape) {
+        page.shape = shape;
+    }
+    Ok(changed)
 }
 
 fn pending_corrections(

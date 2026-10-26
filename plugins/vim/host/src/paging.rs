@@ -1,0 +1,135 @@
+//! Generic fixed-row presentation windows; no codec-specific coordinates.
+
+use alloc::vec::Vec;
+use reovim_kernel_interface::{Calls, Error, Handle, Rd};
+use reovim_plugin_vim::{PageWant, Paging};
+use reovim_sdk::ops;
+use reovim_text_api::pages;
+
+use crate::Editor;
+
+const WINDOW_BYTES: u64 = 8 << 20;
+
+struct Loaded {
+    geometry: Paging,
+    bytes: Vec<u8>,
+    want: PageWant,
+}
+
+fn read(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    height: usize,
+    want: &PageWant,
+) -> Result<Loaded, Error> {
+    let shape = pages::Call(&mut ctx, h).snapshot()?;
+    if shape.stride == 0 {
+        return Err(Error::Invalid);
+    }
+    let total = usize::try_from(shape.rows).map_err(|_| Error::NoSpace)?;
+    let line = want.line.min(total.saturating_sub(1));
+    let top = want.top.min(line);
+    let stride = usize::try_from(shape.stride).map_err(|_| Error::NoSpace)?;
+    let maximum = usize::try_from(WINDOW_BYTES / u64::from(shape.stride))
+        .map_err(|_| Error::NoSpace)?;
+    if height.min(total) > maximum {
+        return Err(Error::NoSpace);
+    }
+    let count = height.saturating_add(128).max(256).min(maximum).min(total);
+    let first = top.saturating_sub(64).min(total.saturating_sub(count));
+    let mut bytes = Vec::new();
+    let mut next = first;
+    while next < first + count {
+        let count = (first + count - next).min(256).min(65_536 / stride);
+        if count == 0 {
+            return Err(Error::NoSpace);
+        }
+        let page = pages::Page {
+            expected: shape.generation,
+            first: next as u64,
+            count: u32::try_from(count).map_err(|_| Error::NoSpace)?,
+        };
+        let window = pages::Call(&mut ctx, h).read(page)?;
+        if window.first != next as u64
+            || window.generation != shape.generation
+            || window.text.len() != count * stride
+        {
+            return Err(Error::Stale);
+        }
+        bytes.extend_from_slice(window.text.as_bytes());
+        next += count;
+    }
+    if pages::Call(&mut ctx, h).snapshot()? != shape {
+        return Err(Error::Stale);
+    }
+    Ok(Loaded {
+        geometry: Paging { first, rows: total, stride },
+        bytes,
+        want: PageWant { line, want: want.want, top },
+    })
+}
+
+pub fn initial(
+    ctx: &dyn Calls,
+    rd: Rd,
+    h: Handle,
+    height: usize,
+) -> Result<Vec<u8>, Error> {
+    if !ops::info(ctx, rd)?.apis.contains(&pages::hash()) {
+        return ops::whole(ctx, h);
+    }
+    read(ctx, h, height, &PageWant { line: 0, want: 0, top: 0 })
+        .map(|loaded| loaded.bytes)
+}
+
+impl Editor {
+    pub(super) fn page_read(
+        &self,
+        ctx: &dyn Calls,
+        want: &PageWant,
+    ) -> Result<(), Error> {
+        self.sync(ctx)?;
+        let height = self.stay()?.surface.region()?.size(ctx)?.rows;
+        let loaded = read(ctx, self.handle()?, crate::count(height), want)?;
+        self.vim.borrow_mut().loaded_page(
+            loaded.geometry,
+            &loaded.bytes,
+            &loaded.want,
+        )
+    }
+
+    pub(super) fn page_start(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        if !ops::info(ctx, rd)?.apis.contains(&pages::hash()) {
+            return Ok(());
+        }
+        let want = PageWant { line: 0, want: 0, top: 0 };
+        self.page_read(ctx, &want)
+    }
+
+    pub(super) fn page_reload(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        if !self.vim.borrow().is_paged() {
+            return Ok(false);
+        }
+        let want = self.vim.borrow().page_wanted();
+        let height = self.stay()?.surface.region()?.size(ctx)?.rows;
+        let loaded = read(ctx, self.handle()?, crate::count(height), &want)?;
+        self.vim.borrow_mut().loaded_page(
+            loaded.geometry,
+            &loaded.bytes,
+            &loaded.want,
+        )?;
+        Ok(true)
+    }
+
+    pub(super) fn page_resize(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let want = self.vim.borrow().page_needed();
+        if let Some(want) = want {
+            self.page_read(ctx, &want)?;
+        }
+        Ok(())
+    }
+}

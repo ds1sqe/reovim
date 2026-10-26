@@ -179,3 +179,90 @@ fn canonical_corrections_use_client_generation_tokens() {
         Err(reovim_kernel_interface::Error::Stale)
     );
 }
+
+impl Scene {
+    fn large(name: &str) -> Self {
+        let rig = Rig::new(name);
+        rig.load("hex", reovim_module_hex::boot("")).unwrap();
+        std::fs::File::create(rig.dir().join("f"))
+            .unwrap()
+            .set_len(100_000_000)
+            .unwrap();
+        let host = rig.utilities();
+        let editor = Editor::new();
+        let mut tui = opened(
+            &host,
+            one(editor.clone()),
+            rig.clipping(),
+            "",
+            Some("f"),
+            None,
+        )
+        .unwrap();
+        tui.frame(80, 24).unwrap();
+        Self { rig, host, editor, tui }
+    }
+
+    fn source_byte(&self, at: u64) -> u8 {
+        use reovim_text_api::bytes;
+        let ctx = self.host.own();
+        let mut calls: &dyn Calls = &ctx;
+        let original = self.rd("/self/dev/buffers/0");
+        let over = ops::lookup(&ctx, original, "over").unwrap();
+        let source: Rd = decode(&ops::bytes(&ctx, over).unwrap()).unwrap();
+        let h = ctx.open(source, Rights::READ).unwrap();
+        let shape = bytes::Call(&mut calls, h).snapshot().unwrap();
+        let data = bytes::Call(&mut calls, h)
+            .read(bytes::Read { expected: shape.revision, at, len: 1 })
+            .unwrap();
+        ops::close(&ctx, h).unwrap();
+        data[0]
+    }
+}
+
+#[test]
+fn large_fixed_rows_keep_global_motions_edits_history_and_viewport() {
+    let mut scene = Scene::large("vim-large-hex");
+    assert_eq!(
+        scene.editor.text(),
+        "100000000 bytes; mount a view to inspect\n"
+    );
+    let original = scene.tui.over().unwrap();
+    scene.go(":mount hex<CR>");
+    assert!(scene.editor.text().starts_with("00000000: 0000"));
+    scene.go("3125001G10lrA");
+    assert!(
+        scene.editor.text().contains("02faf080: a000 0000"),
+        "text={:?}, message={:?}",
+        scene.editor.text(),
+        scene.editor.message()
+    );
+    assert_eq!(scene.source_byte(50_000_000), 160);
+    let frame = scene.tui.frame(80, 24).unwrap();
+    assert!(frame.status.contains("3125001:11"), "{}", frame.status);
+    scene.go("G0r0");
+    assert!(scene.editor.message().contains("refused"));
+    scene.go("10lrB");
+    assert_eq!(scene.source_byte(99_999_984), 176);
+    scene.go("u");
+    assert_eq!(scene.source_byte(99_999_984), 0);
+    scene.go("<C-r>");
+    assert_eq!(scene.source_byte(99_999_984), 176);
+    scene.go("gg");
+    assert!(scene.tui.frame(80, 24).unwrap().lines[0].contains("00000000:"));
+    scene.go("300j");
+    assert!(scene.tui.frame(80, 24).unwrap().status.contains("301:11"));
+    scene.go(":set number<CR>");
+    let frame = scene.tui.frame(100, 40).unwrap();
+    assert!(frame.lines.iter().any(|line| line.contains("301 ")));
+    scene.go("/");
+    assert!(scene.editor.message().contains("Unsupported"));
+    scene.go(":%s/0/1/g<CR>");
+    assert!(scene.editor.message().contains("Unsupported"));
+    scene.go(":umount<CR>");
+    assert_eq!(scene.tui.over(), Some(original));
+    assert_eq!(
+        scene.editor.text(),
+        "100000000 bytes; mount a view to inspect\n"
+    );
+}

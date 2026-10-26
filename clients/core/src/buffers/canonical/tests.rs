@@ -23,6 +23,8 @@ fn draft() -> Draft {
         source: None,
         bytes: "aλz\n".as_bytes().to_vec(),
         generation: 7,
+        byte_source: false,
+        paging: None,
         tree: Some(tree(1)),
         pending: vec![text::Edit { at: 0, len: 1, text: "a".into() }],
         stale: false,
@@ -78,4 +80,62 @@ fn moved_tokens_and_aggregate_pressure_keep_the_candidate() {
     assert_eq!(corrected(&mut draft, 7, tree(2), change), Err(Error::NoSpace));
     assert_eq!(draft.bytes, vec![b'a'; 65_537]);
     assert_eq!(draft.generation, 7);
+}
+
+#[test]
+fn paged_corrections_keep_global_offsets_and_refuse_row_damage() {
+    use super::super::paging::Paging;
+    use reovim_text_api::pages;
+    let mut draft = draft();
+    draft.bytes = b"aaa\nbbb\n".to_vec();
+    draft.paging = Some(Paging {
+        shape: pages::Shape {
+            generation: 41,
+            length: 400,
+            rows: 100,
+            stride: 4,
+        },
+        first: 50,
+    });
+    let change = readback::Changed {
+        revision: 2,
+        length: 400,
+        edits: vec![readback::Patch { at: 204, text: "XYZ\n".into() }],
+    };
+    assert_eq!(corrected(&mut draft, 7, tree(2), change), Ok(true));
+    assert_eq!(draft.bytes, b"aaa\nXYZ\n");
+    assert_eq!(draft.corrections.as_ref().unwrap().1.edits[0].at, 204);
+    let before = draft.bytes.clone();
+    let damage = readback::Changed {
+        revision: 3,
+        length: 400,
+        edits: vec![readback::Patch { at: 203, text: "!".into() }],
+    };
+    assert_eq!(corrected(&mut draft, 8, tree(3), damage), Err(Error::Invalid));
+    assert_eq!(draft.bytes, before);
+    assert_eq!(draft.tree.as_ref().unwrap().head, 2);
+}
+
+#[test]
+fn refresh_invalidates_pages_when_only_distant_content_changed() {
+    use super::super::paging::Paging;
+    use reovim_text_api::pages;
+    let mut draft = draft();
+    let held = Paging {
+        shape: pages::Shape {
+            generation: 41,
+            length: 400,
+            rows: 100,
+            stride: 4,
+        },
+        first: 50,
+    };
+    draft.paging = Some(held.clone());
+    let mut changed = held;
+    changed.shape.generation = 80;
+    let unchanged_window = draft.bytes.clone();
+    draft.refreshed(unchanged_window.clone(), Some(changed.clone())).unwrap();
+    assert_eq!(draft.generation, 8);
+    draft.refreshed(unchanged_window, Some(changed)).unwrap();
+    assert_eq!(draft.generation, 8);
 }

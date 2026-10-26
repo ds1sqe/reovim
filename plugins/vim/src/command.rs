@@ -187,6 +187,9 @@ impl Vim {
     /// The host chooses the command service and owns its word cut. Address
     /// resolution still belongs to the one resolver, [`Vim::lines_of`].
     pub(crate) fn ex(&mut self, line: &str) -> Effect {
+        if let Some(effect) = self.paged_ex(line) {
+            return effect;
+        }
         let line = line.trim();
         let (address, rest) = address_span(line);
         let rest = rest.trim();
@@ -215,7 +218,11 @@ impl Vim {
         // nvim's `do_one_cmd` clamps a bare address to the last line
         // where a name past the same address is `E16` instead.
         let last = self.line_count().saturating_sub(1);
-        let at = self.line_at(range.1.min(last)).unwrap_or(self.cursor);
+        let line = range.1.min(last);
+        if let Some(effect) = self.paged_target(line) {
+            return effect;
+        }
+        let at = self.line_at(line).unwrap_or(self.cursor);
         self.go_clamped(self.at_screen_column(at, self.want))
     }
 

@@ -23,8 +23,9 @@ impl Tui {
         let width = width - gutter;
         let height = usize::from(height.saturating_sub(1).max(1));
         let text = self.text();
-        let cursor = boundary(text, at_of(view.cursor));
-        let requested_top = self.layout.initial(view);
+        let cursor = boundary(text, self.local_at(view.cursor));
+        let requested_top =
+            self.layout.initial(view).saturating_sub(self.origin());
         let margin = at_of(self.options.values.scrolloff).min(height / 2);
         let look_height =
             if self.options.values.wrap { height * 2 } else { height };
@@ -62,7 +63,7 @@ impl Tui {
         let shown = &rows[first..rows.len().min(first + height)];
         let shift = crate::visible_top(shown, &virtuals, cursor, height);
         let first = first + shift;
-        self.layout.top.set(rows[first].at);
+        self.layout.top.set(rows[first].at + self.origin());
         let bytes: Vec<_> = rows[first..]
             .iter()
             .take(height)
@@ -80,8 +81,8 @@ impl Tui {
         let mut served: Vec<_> =
             layers.into_iter().map(|(_, run)| run).collect();
         served.extend(view.spans.iter().map(|span| display::Run {
-            from: span.from,
-            to: span.to,
+            from: span.from.saturating_sub(self.origin() as u64),
+            to: span.to.saturating_sub(self.origin() as u64),
             style: self.theme.values.look(span.style),
         }));
         let mut frame = Frame {
@@ -203,7 +204,7 @@ fn draw_rows(
     virtuals: &[reovim_client_api::looks::Virtual],
 ) {
     let view = tui.shown.as_ref().expect("draw follows a View");
-    let cursor = boundary(tui.text(), at_of(view.cursor));
+    let cursor = boundary(tui.text(), tui.local_at(view.cursor));
     let current = view_options::line_at(tui.text(), cursor);
     for (index, row) in rows[first..].iter().enumerate().take(height) {
         if frame.lines.len() >= height {
@@ -242,7 +243,7 @@ fn number(
         view_options::numbered(
             frame,
             on,
-            (row.line, current, gutter),
+            (row.line + tui.first_line(), current + tui.first_line(), gutter),
             &tui.options,
             &tui.theme.values,
         );

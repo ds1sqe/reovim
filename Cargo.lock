@@ -555,6 +555,7 @@ dependencies = [
  "reovim-client-region",
  "reovim-client-tui",
  "reovim-kernel-interface",
+ "reovim-module-hex",
  "reovim-plugin-bufferline",
  "reovim-plugin-cli",
  "reovim-plugin-minibuffer",

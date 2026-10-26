@@ -269,8 +269,8 @@ impl Vim {
         let effect = match motion {
             Motion::Left => self.repeat(n, Self::left),
             Motion::Right => self.repeat(n, Self::right),
-            Motion::Up => self.repeat(n, |v| v.vertical(false)),
-            Motion::Down => self.repeat(n, |v| v.vertical(true)),
+            Motion::Up => self.verticals(false, n),
+            Motion::Down => self.verticals(true, n),
             Motion::LineStart => self.go(self.line_start(self.cursor)),
             Motion::FirstNonBlank => self.go(self.first_non_blank(self.cursor)),
             Motion::LineEnd => self.line_end_motion(n),
@@ -345,6 +345,9 @@ impl Vim {
             return Effect::Nothing;
         }
         self.set_previous();
+        if let Some(effect) = self.paged_target(line) {
+            return effect;
+        }
         let start = self.line_at(line).unwrap_or(0);
         self.go_clamped(self.at_screen_column(start, self.want))
     }

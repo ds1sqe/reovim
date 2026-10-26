@@ -111,7 +111,7 @@ impl Editor {
     ) -> Result<bool, Error> {
         self.save_capacity()?;
         let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
-        let started = start_draft(ctx, h);
+        let started = start_draft(ctx, h, draft);
         let _ = ops::close(ctx, h);
         self.watch_job(ctx, started, None, Content::Buffer)
     }

@@ -23,7 +23,7 @@ use reovim_kernel_interface::{
 };
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, decode, encode, ops, progress};
-use reovim_text_api::{history, text};
+use reovim_text_api::{history, pages, text};
 
 /// A statusline Plugin over the Client's declared chrome region.
 ///
@@ -144,7 +144,7 @@ fn row(
         (1, 1, 0, 0)
     } else {
         let h = ctx.open(view.over, Rights::READ)?;
-        let position = position(ctx, h, view.cursor);
+        let position = position(ctx, view.over, h, view.cursor);
         let tree = if versioned {
             history::Call(&mut ctx, h).tree().map(Some)
         } else {
@@ -227,9 +227,13 @@ fn name(ctx: &dyn Calls, draft: Rd, ask: &open::Ask) -> Result<String, Error> {
 
 fn position(
     ctx: &dyn Calls,
+    over: Rd,
     h: Handle,
     cursor: u64,
 ) -> Result<(u64, u64), Error> {
+    if ops::info(ctx, over)?.apis.contains(&pages::hash()) {
+        return paged_position(ctx, h, cursor);
+    }
     let (mut at, mut line, mut col) = (0, 1, 1);
     while at < cursor {
         let len = u32::try_from((cursor - at).min(64 * 1024))
@@ -242,6 +246,43 @@ fn position(
         at += bytes.len() as u64;
     }
     Ok((line, col))
+}
+
+fn paged_position(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    cursor: u64,
+) -> Result<(u64, u64), Error> {
+    let shape = pages::Call(&mut ctx, h).snapshot()?;
+    if shape.generation == 0
+        || shape.stride == 0
+        || shape.rows.checked_mul(u64::from(shape.stride)) != Some(shape.length)
+        || cursor > shape.length
+    {
+        return Err(Error::Invalid);
+    }
+    let stride = u64::from(shape.stride);
+    let line = cursor / stride;
+    if cursor == shape.length {
+        return Ok((line + 1, 1));
+    }
+    let window = pages::Call(&mut ctx, h).read(pages::Page {
+        expected: shape.generation,
+        first: line,
+        count: 1,
+    })?;
+    if window.generation != shape.generation
+        || window.first != line
+        || window.text.len() as u64 != stride
+        || pages::Call(&mut ctx, h).snapshot()? != shape
+    {
+        return Err(Error::Stale);
+    }
+    let prefix = window
+        .text
+        .get(..usize::try_from(cursor % stride).map_err(|_| Error::NoSpace)?)
+        .ok_or(Error::Invalid)?;
+    Ok((line + 1, prefix.chars().count() as u64 + 1))
 }
 
 fn progress_word(

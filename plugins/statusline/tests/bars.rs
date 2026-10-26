@@ -263,3 +263,22 @@ fn replace_mode_is_presented_by_its_own_name() {
     typed(&mut tui, "<Esc>");
     assert!(!frame(&mut tui).status.contains("-- REPLACE --"));
 }
+
+#[test]
+fn fixed_row_status_uses_global_positions_with_chrome_and_resize() {
+    let (rig, _host, _editor, mut tui) = scene("chrome-paged", b"small\n");
+    rig.load("hex", reovim_module_hex::boot("")).unwrap();
+    std::fs::File::create(rig.dir().join("large"))
+        .unwrap()
+        .set_len(100_000_000)
+        .unwrap();
+    typed(&mut tui, ":e large<CR>:mount hex<CR>3125001G10l");
+    let middle = frame(&mut tui);
+    assert!(middle.status.contains("3125001:11"), "{}", middle.status);
+    typed(&mut tui, "G");
+    let last = tui.frame(100, 40).unwrap();
+    assert!(last.status.contains("6250000:11"), "{}", last.status);
+    typed(&mut tui, ":set number<CR>gg");
+    let first = frame(&mut tui);
+    assert!(first.lines.iter().any(|line| line.contains("00000000:")));
+}

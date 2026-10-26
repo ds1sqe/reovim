@@ -89,6 +89,7 @@ mod commands;
 mod diagnostics;
 mod hints;
 mod notebook;
+mod paging;
 mod picking;
 mod prompts;
 mod repl;
@@ -365,6 +366,7 @@ struct Listed {
 /// answered, and dropped at `stop`.
 struct Stay {
     modifiable: bool,
+    editable: bool,
     surface: Surface,
     /// The draft this stay is over, READ and WRITE: every read and
     /// write of the Buffer goes through it, and its close is the
@@ -662,11 +664,12 @@ impl Editor {
         let fresh = self.root.get().is_none();
         let kept = fresh.then(|| kept_of(ctx, region)).transpose()?;
         let rows = count(region.size(ctx)?.rows);
-        let bytes = ops::whole(ctx, h)?;
+        let bytes = paging::initial(ctx, buffer, h, rows)?;
         let messages = reovim_client_region::messages::Stream::default();
         messages.start(ctx, home)?;
         let stay = Stay {
             modifiable: ops::info(ctx, buffer)?.apis.contains(&history::hash()),
+            editable: ops::info(ctx, buffer)?.apis.contains(&text::hash()),
             surface,
             h,
             name: (!ask.name.is_empty()).then(|| ask.name.clone()),
@@ -690,6 +693,7 @@ impl Editor {
             vim.goto(&ask.locator);
         }
         drop(vim);
+        self.page_start(ctx, buffer)?;
         if let Some(kept) = kept {
             self.dir.replace(kept.dir);
             self.root.set(Some(kept.root));
@@ -1407,6 +1411,9 @@ impl Editor {
     /// the bytes and a walk of the history both end with.
     fn reloaded(&self, ctx: &dyn Calls) -> Result<(), Error> {
         self.pair_clear(ctx);
+        if self.page_reload(ctx)? {
+            return Ok(());
+        }
         let bytes = ops::whole(ctx, self.handle()?)?;
         let edit = self.vim.borrow_mut().loaded_edit(&bytes);
         if let Some(edit) = edit {
@@ -1420,6 +1427,7 @@ impl Editor {
         let size = self.stay()?.surface.region()?.size(ctx)?;
         let rows = count(size.rows);
         self.vim.borrow_mut().resized(rows, count(size.cols));
+        self.page_resize(ctx)?;
         Ok(rows)
     }
 
@@ -1447,8 +1455,9 @@ impl Editor {
             return Ok(());
         }
         let asked = asked(&effect);
-        if !self.stay()?.modifiable
-            && matches!(asked, Some(EDIT | "undo" | "redo" | "write"))
+        if (!self.stay()?.modifiable
+            && matches!(asked, Some(EDIT | "undo" | "redo" | "write")))
+            || (!self.stay()?.editable && asked == Some(EDIT))
         {
             self.reloaded(ctx)?;
             self.fails(E21);
@@ -1481,6 +1490,7 @@ impl Editor {
             Effect::Search(want) => self.searching(ctx, want),
             Effect::Tree(want) => self.tree_read(ctx, &want),
             Effect::Rows(want) => self.row_read(ctx, &want),
+            Effect::Page(want) => self.page_read(ctx, &want),
             Effect::Quit(how) => self.quit(ctx, how),
             Effect::Switch(to) => self.switched(ctx, to),
             Effect::Close(name, bang) => self.closed(ctx, &name, bang),
@@ -2746,7 +2756,13 @@ fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
     Ok(tree.head != tree.published)
 }
 
-fn start_draft(mut ctx: &dyn Calls, h: Handle) -> Result<Rd, Error> {
+fn start_draft(mut ctx: &dyn Calls, h: Handle, rd: Rd) -> Result<Rd, Error> {
+    let apis = ops::info(ctx, rd)?.apis;
+    if apis.contains(&reovim_text_api::pages::hash())
+        || !apis.contains(&text::hash())
+    {
+        return publish::Call(&mut ctx, h).start_save(0);
+    }
     let bytes = ops::whole(ctx, h)?;
     if !bytes.is_empty() && !bytes.ends_with(b"\n") {
         text::Call(&mut ctx, h).replace(text::Edit {

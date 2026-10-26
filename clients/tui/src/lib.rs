@@ -18,6 +18,7 @@ extern crate alloc;
 
 mod chrome;
 mod layout;
+mod paging;
 mod presentation;
 mod rows;
 mod theme;
@@ -35,7 +36,7 @@ use reovim_client_api::{BAR, Key, NONE, display, looks, open, window};
 use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Rd, Rights};
 use reovim_sdk::{cell, decode, encode, look, ops, sgr};
 use reovim_syntax_api::view as syntax;
-use reovim_text_api::history;
+use reovim_text_api::{history, pages};
 
 /// The cells a char takes: the declarations', drawn on here and by the
 /// app above.
@@ -123,6 +124,7 @@ struct Laid {
     source: Option<(Rd, Handle)>,
     text: String,
     line_count: usize,
+    paging: Option<paging::Window>,
     head: u64,
     published: u64,
     history: bool,
@@ -349,6 +351,7 @@ impl Tui {
             ops::write(&self.ctx(), self.cells.rows, 0, line(rows))?;
             ops::write(&self.ctx(), self.cells.cols, 0, line(cols))?;
         }
+        self.page_refresh()?;
         let mut frame = self.laid_out(cols, height.saturating_add(1));
         if rows == 1 {
             frame.status.clear();
@@ -509,6 +512,9 @@ impl Tui {
         if !overflow && !on(rd, Kind::Modify) && !over {
             return Ok(());
         }
+        if laid.paging.is_some() {
+            return self.page_refresh();
+        }
         let bytes = ops::whole(&self.ctx(), h)?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if let Some(laid) = &mut self.laid {
@@ -548,7 +554,8 @@ impl Tui {
         if rd == NONE || self.over() == Some(rd) {
             return Ok(());
         }
-        let laid = lay_on(&self.ctx(), rd)?;
+        let view = self.shown.as_ref().ok_or(Error::Invalid)?;
+        let laid = lay_on(&self.ctx(), rd, view, usize::from(self.main_rows))?;
         if let Some(before) = self.laid.replace(laid) {
             unlay(&self.ctx(), &before)?;
         }
@@ -621,6 +628,46 @@ impl Tui {
 
     /// The bytes the View is in, as the tui last read them; nothing
     /// before the first View.
+    fn origin(&self) -> usize {
+        self.laid
+            .as_ref()
+            .and_then(|laid| laid.paging.as_ref())
+            .map_or(0, |page| page.origin)
+    }
+
+    fn first_line(&self) -> usize {
+        self.laid
+            .as_ref()
+            .and_then(|laid| laid.paging.as_ref())
+            .map_or(0, |page| page.first)
+    }
+
+    fn local_at(&self, at: u64) -> usize {
+        at_of(at).saturating_sub(self.origin())
+    }
+
+    fn page_refresh(&mut self) -> Result<(), Error> {
+        let Some(laid) = &self.laid else { return Ok(()) };
+        let Some(held) = &laid.paging else { return Ok(()) };
+        let Some(view) = &self.shown else { return Ok(()) };
+        let host = self.host.clone();
+        let own = host.own();
+        let mut ctx: &dyn Calls = &own;
+        let height = usize::from(self.main_rows).max(1);
+        let shape = pages::Call(&mut ctx, laid.h).snapshot()?;
+        if !paging::needed(held, &shape, view, height) {
+            return Ok(());
+        }
+        let (page, text) = paging::read(ctx, laid.h, view, height)?;
+        if let Some(laid) = &mut self.laid {
+            laid.line_count = page.total.max(1);
+            laid.text = text;
+            laid.paging = Some(page);
+        }
+        self.moved = true;
+        Ok(())
+    }
+
     fn text(&self) -> &str {
         self.laid.as_ref().map_or("", |laid| laid.text.as_str())
     }
@@ -637,7 +684,10 @@ impl Tui {
             return Vec::new();
         };
         let Ok(h) = ctx.open(rd, Rights::READ) else { return Vec::new() };
-        let range = syntax::Range { from: as64(first.0), to: as64(last.1) };
+        let range = syntax::Range {
+            from: as64(first.0 + self.origin()),
+            to: as64(last.1 + self.origin()),
+        };
         let mut calls: &dyn Calls = &ctx;
         let answer = syntax::Call(&mut calls, h).tokens(range);
         let _ = ops::close(&ctx, h);
@@ -647,6 +697,11 @@ impl Tui {
             .items
             .iter()
             .filter_map(|capture| token(capture, &self.theme.values))
+            .filter_map(|(priority, mut run)| {
+                run.from = run.from.checked_sub(self.origin() as u64)?;
+                run.to = run.to.checked_sub(self.origin() as u64)?;
+                Some((priority, run))
+            })
             .collect()
     }
 
@@ -662,12 +717,15 @@ impl Tui {
         let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
             return Vec::new();
         };
-        let range = looks::Range { from: as64(first.0), to: as64(last.1) };
+        let range = looks::Range {
+            from: as64(first.0 + self.origin()),
+            to: as64(last.1 + self.origin()),
+        };
         let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
             let answer = self.timed_looks(rd, || self.runs(h, range.clone()));
             match answer {
-                Ok(runs) => found.extend(runs),
+                Ok(runs) => found.extend(local_looks(runs, self.origin())),
                 Err(error) => self.grumbled(rd, error),
             }
         }
@@ -686,7 +744,10 @@ impl Tui {
         } else {
             last.1
         };
-        let range = looks::Range { from: as64(first.0), to: as64(to) };
+        let range = looks::Range {
+            from: as64(first.0 + self.origin()),
+            to: as64(to + self.origin()),
+        };
         let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
             let answer = self.virtuals(rd, h, range.clone());
@@ -719,13 +780,14 @@ impl Tui {
         found: &mut Vec<looks::Virtual>,
     ) {
         let valid = |line: &looks::Virtual| {
-            let at = at_of(line.at);
+            let at = self.local_at(line.at);
             (range.from..=range.to).contains(&line.at)
                 && self.text().is_char_boundary(at)
                 && !line.text.chars().any(|c| c.is_control() && c != '\t')
         };
         let invalid = lines.iter().any(|line| !valid(line));
         found.extend(lines.into_iter().filter(valid).map(|mut line| {
+            line.at = line.at.saturating_sub(self.origin() as u64);
             line.at -= u64::from(
                 line.at == as64(self.text().len())
                     && self.text().ends_with('\n'),
@@ -781,7 +843,7 @@ impl Tui {
     fn status(&self, cursor: usize, word: &str) -> String {
         let text = self.text();
         let before = &text[..boundary(text, cursor)];
-        let line = before.matches('\n').count() + 1;
+        let line = self.first_line() + before.matches('\n').count() + 1;
         let column = before.rsplit('\n').next().unwrap_or("").chars().count();
         let (head, published) = self
             .laid
@@ -871,16 +933,31 @@ fn token(
 
 /// `rd` as the tui lays a View out over it: opened READ, watched, and
 /// read whole.
-fn lay_on(ctx: &dyn Calls, rd: Rd) -> Result<Laid, Error> {
-    let history = ops::info(ctx, rd)?.apis.contains(&history::decl().hash());
+fn lay_on(
+    ctx: &dyn Calls,
+    rd: Rd,
+    view: &window::View,
+    height: usize,
+) -> Result<Laid, Error> {
+    let apis = ops::info(ctx, rd)?.apis;
+    let history = apis.contains(&history::decl().hash());
     let h = ops::watch(ctx, rd)?;
-    let text = String::from_utf8_lossy(&ops::whole(ctx, h)?).into_owned();
+    let (paging, text) = if apis.contains(&pages::hash()) {
+        let (paging, text) = paging::read(ctx, h, view, height.max(1))?;
+        (Some(paging), text)
+    } else {
+        (None, String::from_utf8_lossy(&ops::whole(ctx, h)?).into_owned())
+    };
     let looks = looks_of(ctx, rd)?;
     Ok(Laid {
         rd,
         h,
         source: None,
-        line_count: view_options::line_count(&text),
+        line_count: paging.as_ref().map_or_else(
+            || view_options::line_count(&text),
+            |page| page.total.max(1),
+        ),
+        paging,
         text,
         head: 0,
         published: 0,
@@ -1041,6 +1118,16 @@ fn timing_added(
     part[0] = part[0].checked_add(end[0].checked_sub(start[0])?)?;
     part[1] = part[1].checked_add(end[1].checked_sub(start[1])?)?;
     Some(timing)
+}
+
+fn local_looks(runs: Vec<looks::Look>, origin: usize) -> Vec<looks::Look> {
+    runs.into_iter()
+        .filter_map(|mut run| {
+            run.from = run.from.checked_sub(origin as u64)?;
+            run.to = run.to.checked_sub(origin as u64)?;
+            Some(run)
+        })
+        .collect()
 }
 
 #[cfg(test)]

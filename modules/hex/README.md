@@ -4,11 +4,12 @@ The Experimental declarations live in [api/src/lib.rs](api/src/lib.rs).
 A hex view is a text-compatible derived Buffer over a byte Buffer. It uses
 [source_view.open](../text/api/source-view.md) at `/module/hex/open`;
 that owner defines leases, invalidation, mounting and closing. The portable
-Module implements the projection over the current eager Buffer storage.
+Module implements the projection over guarded byte access, including lazy
+large-source storage.
 
 The root has READ and WRITE rights for its declared calls. It supplies
 ordinary READ text, `hex/1`, `text/1`, [readback](../text/api/readback.md),
-History and publish.
+[fixed-row pages](../text/api/pages.md), History and publish.
 History and publish forward to the source; the view owns no undo states.
 All revisions below are source History heads. Undo/redo on either context
 therefore changes the same bytes, and saving writes source bytes.
@@ -27,8 +28,8 @@ synthesized in the record. A zero-count request is valid in range.
 
 A viewport needs only snapshot and its requested page; it never needs a
 whole-file dump. Each source read uses the guarded [bytes API](../text/api/bytes.md).
-This declaration enables bounded projection; large-source residency and
-Client paging require their own implementation and measurements.
+The optional generic pages declaration exposes the same canonical rows;
+Client, Vim and TUI can retain bounded windows with global positions.
 
 ## Canonical text
 
@@ -90,6 +91,6 @@ Modify or Overflow clears the prefix. Retirement frees it.
 rows, keyed by its before/after source History heads. Source movement or
 an unknown baseline is `Stale`. Clients validate the bounded corrections
 and update their draft and Vim text by spans; there is no whole-view
-readback after an accepted edit. Opening and history traversal still use
-the Client's existing whole-draft representation; source residency and
-viewport admission need their own implementation and measurements.
+readback after an accepted edit. Large presentations use generic fixed-row
+pages during opening and history traversal, retaining global coordinates
+without a resident prefix. Small presentations keep whole drafts.
