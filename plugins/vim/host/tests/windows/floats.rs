@@ -275,12 +275,16 @@ fn cursor_anchor_uses_the_current_projected_cell_and_can_cover_tabline() {
     assert!(frame.lines[2][3..].starts_with("other"));
     super::common::completed(&it.host, &mut tui, "j");
     assert!(tui.frame(80, 23).unwrap().lines[3][3..].starts_with("other"));
-    let bufferline = reovim_plugin_bufferline::boot();
-    it.host.load("bufferline", bufferline.module, bufferline.drivers).unwrap();
+    super::common::completed(&it.host, &mut tui, ":set showtabline=2<CR>");
+    assert!(tui.frame(80, 23).unwrap().lines[0].starts_with(" a "));
     let mut request = placement(added, NONE, false);
     request.row = -1;
     request.col = 0;
     it.api(|call| call.floating(request)).unwrap();
+    tui.tick().unwrap();
+    assert!(tui.frame(80, 23).unwrap().lines[0].starts_with("other"));
+    let bufferline = reovim_plugin_bufferline::boot();
+    it.host.load("bufferline", bufferline.module, bufferline.drivers).unwrap();
     tui.tick().unwrap();
     assert!(tui.frame(80, 23).unwrap().lines[0].starts_with("other"));
 }
