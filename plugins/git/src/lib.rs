@@ -8,6 +8,8 @@
 
 extern crate alloc;
 
+mod blame;
+mod browse;
 mod marks;
 mod preview;
 mod resource;
@@ -51,6 +53,7 @@ struct Served {
     installed: Option<Query>,
     action: Option<Action>,
     preview: Option<preview::Preview>,
+    blame: Option<blame::Blame>,
     failure: Option<String>,
     reason: Option<String>,
     not_repository: bool,
@@ -62,6 +65,8 @@ pub struct Git {
     served: RefCell<Vec<Served>>,
     turn: Cell<usize>,
     messages: Stream,
+    browse: RefCell<Option<browse::Browse>>,
+    displays: RefCell<Vec<browse::Display>>,
 }
 
 impl Git {
@@ -73,6 +78,8 @@ impl Git {
             served: RefCell::new(Vec::new()),
             turn: Cell::new(0),
             messages: Stream::default(),
+            browse: RefCell::new(None),
+            displays: RefCell::new(Vec::new()),
         })
     }
 

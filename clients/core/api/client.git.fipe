@@ -1,4 +1,4 @@
-##! `/self/git/N`: retained committed-revision hunk presentation.
+##! `/self/git/N`: committed-revision Git presentation.
 ##! Navigation never advances analysis. Pending queries return Busy;
 ##! empty completed snapshots return Invalid. Lines are zero-based.
 ##! Actions refuse Stale for pending draft edits or moved snapshots.
@@ -40,3 +40,9 @@ pub stage: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
 pub reset: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
 ## Needs WRITE.
 pub preview: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
+## Needs WRITE.
+pub blame: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
+## Needs WRITE.
+pub branches: (h: Rd<client.git>) -> ()
+## Needs WRITE.
+pub log: (h: Rd<client.git>) -> ()

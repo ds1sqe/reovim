@@ -110,6 +110,8 @@ impl Scene {
             Box::new(move |_| Some(("vim".into(), vim.booted())));
         let mut tui =
             opened(&host, table, Clip::none(), "", Some(file), None).unwrap();
+        let picker = reovim_plugin_picker::boot();
+        host.load("picker", picker.module, picker.drivers).unwrap();
         frame(&mut tui);
         Self { rig, host, editor, tui, service, module, requests, now: 0 }
     }
@@ -433,4 +435,198 @@ fn each_file_selects_its_enclosing_repository_and_nonrepositories_are_quiet() {
     );
     ops::close(&own, h).unwrap();
     assert!(!frame(&mut scene.tui).status.contains("NotRepository"));
+}
+
+impl Scene {
+    fn picker(&self) -> String {
+        use reovim_client_api::{NONE, window};
+        let ctx = self.host.own();
+        let rd = cell::resolve(&ctx, ROOT, "/self/picker/view").unwrap();
+        let view: window::View =
+            reovim_sdk::decode(&ops::bytes(&ctx, rd).unwrap()).unwrap();
+        if view.over == NONE {
+            return String::new();
+        }
+        String::from_utf8(ops::bytes(&ctx, view.over).unwrap()).unwrap()
+    }
+
+    fn notices(&self) -> Vec<String> {
+        let ctx = self.host.own();
+        let rd = cell::resolve(&ctx, ROOT, "/self/git/messages").unwrap();
+        let h = ctx.open(rd, Rights::READ).unwrap();
+        let bytes = ops::read(&ctx, h, 1, 65536).unwrap();
+        ops::close(&ctx, h).unwrap();
+        let notices: Vec<reovim_client_api::chrome::messages::Message> =
+            reovim_client_region::messages::parse(&bytes).unwrap();
+        notices.into_iter().map(|notice| notice.text).collect()
+    }
+
+    fn until(&mut self, description: &str, condition: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !condition(self) {
+            assert!(
+                Instant::now() < deadline,
+                "{description}: {:?}",
+                self.notices()
+            );
+            self.tick();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn command(&mut self, command: &str) {
+        self.editor.line(&self.host.own(), command).unwrap();
+        self.tui.tick().unwrap();
+    }
+}
+
+fn commit(rig: &Rig, message: &str) {
+    git(rig, &["add", "file"]);
+    git(
+        rig,
+        &[
+            "-c",
+            "user.name=Native Author",
+            "-c",
+            "user.email=native@example.test",
+            "commit",
+            "--quiet",
+            "-m",
+            message,
+        ],
+    );
+}
+
+#[test]
+fn blame_binding_reports_native_metadata_and_uncommitted_lines() {
+    let rig = Rig::new("git-blame-message");
+    git(&rig, &["init", "--initial-branch=main"]);
+    rig.file("file", b"first\nlast\n");
+    commit(&rig, "native summary");
+    let id = String::from_utf8(git(&rig, &["rev-parse", "HEAD"])).unwrap();
+    rig.file("file", b"first\nchanged\n");
+    let mut scene = Scene::over(rig, "file");
+    typed(&mut scene.tui, "\\ghb");
+    scene.until("blame first", |s| {
+        s.notices().iter().any(|text| {
+            text.contains("Native Author") && text.contains("native summary")
+        })
+    });
+    let notices = scene.notices();
+    let first =
+        notices.iter().find(|text| text.contains("Native Author")).unwrap();
+    assert!(first.contains(&id[..8]), "{first}");
+    assert!(first.contains("ago"), "{first}");
+    assert!(first.starts_with("file:1:"), "{first}");
+    typed(&mut scene.tui, "G\\ghb");
+    scene.until("blame uncommitted", |s| {
+        s.notices().iter().any(|text| text == "file:2: Not committed yet")
+    });
+    assert_eq!(scene.rig.disk("file"), b"first\nchanged\n");
+}
+
+#[test]
+fn log_pages_filter_and_open_a_readonly_commit_through_public_chrome() {
+    let rig = Rig::new("git-log-picker");
+    git(&rig, &["init", "--initial-branch=main"]);
+    for n in 0..70 {
+        rig.file("file", format!("entry {n}\n").as_bytes());
+        commit(&rig, &format!("entry-{n:03}"));
+    }
+    let mut scene = Scene::over(rig, "file");
+    typed(&mut scene.tui, "\\gl");
+    assert!(
+        scene.picker().contains("[loading "),
+        "{} {:?}",
+        scene.editor.message(),
+        scene.notices()
+    );
+    typed(&mut scene.tui, "entry-000");
+    scene.until("log late page", |s| !s.picker().contains("[loading "));
+    assert!(scene.picker().contains("entry-000"), "{}", scene.picker());
+    assert!(!scene.picker().contains("entry-069"));
+    typed(&mut scene.tui, "<CR>");
+    scene.until("read-only commit view", |s| {
+        s.editor.text().contains("diff --git")
+    });
+    let text = scene.editor.text();
+    assert!(text.contains("entry-000"), "{text}");
+    assert!(text.contains("file | 1 +"), "{text}");
+    assert!(text.contains("+entry 0"), "{text}");
+    typed(&mut scene.tui, "x");
+    assert_eq!(scene.editor.text(), text);
+    assert_eq!(scene.rig.disk("file"), b"entry 69\n");
+    scene.command("write");
+    assert_eq!(scene.rig.disk("file"), b"entry 69\n");
+}
+
+#[test]
+fn branch_picker_marks_current_and_cancel_preserves_the_draft() {
+    let rig = Rig::new("git-branch-picker");
+    git(&rig, &["init", "--initial-branch=main"]);
+    rig.file("file", b"original\n");
+    commit(&rig, "initial");
+    git(&rig, &["branch", "other"]);
+    let mut scene = Scene::over(rig, "file");
+    typed(&mut scene.tui, "iKept <Esc>\\gb");
+    scene.until("branches", |s| !s.picker().contains("[loading "));
+    assert!(
+        scene.picker().contains("* heads/main"),
+        "{} {} {:?}",
+        scene.picker(),
+        scene.editor.message(),
+        scene.notices()
+    );
+    assert!(scene.picker().contains("heads/other"));
+    typed(&mut scene.tui, "<Esc>");
+    scene.tick();
+    assert_eq!(scene.picker(), "");
+    assert_eq!(scene.editor.text(), "Kept original\n");
+    assert_eq!(scene.rig.disk("file"), b"original\n");
+    assert_eq!(
+        git(&scene.rig, &["symbolic-ref", "HEAD"]),
+        b"refs/heads/main\n"
+    );
+}
+
+#[test]
+fn moved_draft_discards_pending_blame_and_owner_unload_closes_menu() {
+    let rig = Rig::new("git-blame-stale");
+    git(&rig, &["init", "--initial-branch=main"]);
+    rig.file("file", b"first\n");
+    commit(&rig, "must not be attributed to later text");
+    let mut scene = Scene::over(rig, "file");
+    scene.command("GitBlameLine");
+    let own = scene.host.own();
+    let root = cell::resolve(&own, ROOT, "/module/git").unwrap();
+    let repo = ops::children(&own, root)
+        .unwrap()
+        .into_iter()
+        .find(|rd| {
+            ops::info(&own, *rd).unwrap().name.as_deref() != Some("open")
+        })
+        .unwrap();
+    let pending = ops::children(&own, repo)
+        .unwrap()
+        .into_iter()
+        .find(|rd| {
+            ops::info(&own, *rd)
+                .unwrap()
+                .apis
+                .contains(&reovim_git_api::result::hash())
+        })
+        .unwrap();
+    typed(&mut scene.tui, "ityped ");
+    scene.until("stale blame retired", |s| {
+        ops::info(&s.host.own(), pending).is_err()
+    });
+    assert!(!scene.notices().iter().any(|text| text.contains("Native Author")));
+    assert_eq!(scene.editor.text(), "typed first\n");
+    typed(&mut scene.tui, "<Esc>\\gl");
+    assert!(scene.picker().contains("[loading "));
+    scene.host.unload("git").unwrap();
+    scene.tui.tick().unwrap();
+    frame(&mut scene.tui);
+    assert_eq!(scene.picker(), "");
+    assert_eq!(scene.rig.disk("file"), b"first\n");
 }

@@ -25,7 +25,7 @@ const OWNERS: &[(&str, &str, &str, &str)] = &[
         "/self/vim",
         include_str!("../../diagnostics/commands.fipe"),
     ),
-    ("git.hunks", "", "/self/vim", include_str!("../../git/commands.fipe")),
+    ("git", "", "/self/vim", include_str!("../../git/commands.fipe")),
     ("cli", "", "", include_str!("../../cli/commands.fipe")),
     ("cli.env", "env.", "", include_str!("../../cli/env.fipe")),
     (

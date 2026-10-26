@@ -18,6 +18,8 @@ impl Module for Git {
 
     fn stop(&self) {
         self.served.borrow_mut().clear();
+        self.browse.borrow_mut().take();
+        self.displays.borrow_mut().clear();
     }
 }
 
@@ -30,7 +32,12 @@ impl Driver for Git {
     }
 
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        self.open_display(rd);
         Reply::ok(rd.0)
+    }
+
+    fn close(&self, ctx: &dyn Calls, cookie: u64) -> Reply<()> {
+        self.close_display(ctx, Rd(cookie)).into()
     }
 
     fn read(
@@ -43,7 +50,10 @@ impl Driver for Git {
         if let Some(answer) = self.messages.read(Rd(cookie), at, len) {
             return answer.into();
         }
-        Reply::ok(reovim_kernel_interface::part(b"Git hunks\n", at, len))
+        if let Some(bytes) = self.read_display(Rd(cookie), at, len) {
+            return Reply::ok(bytes);
+        }
+        Reply::ok(reovim_kernel_interface::part(b"Git\n", at, len))
     }
 
     fn call(
@@ -54,6 +64,16 @@ impl Driver for Git {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        if hash == reovim_client_api::chrome::pick_owner::hash() {
+            return reovim_client_api::chrome::pick_owner::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                method,
+                input,
+            )
+            .into();
+        }
         if hash == looks::hash() {
             return looks::dispatch(self, ctx, Rd(h), method, input).into();
         }
@@ -145,6 +165,7 @@ impl Git {
             installed: None,
             action: None,
             preview: None,
+            blame: None,
             failure: None,
             reason: None,
             not_repository: false,
@@ -229,6 +250,23 @@ impl Git {
 }
 
 impl api::Api for Git {
+    fn blame(
+        &self,
+        ctx: &dyn Calls,
+        node: Rd,
+        request: api::Selected,
+    ) -> Result<(), Error> {
+        self.start_blame(ctx, self.index(node)?, &request)
+    }
+
+    fn branches(&self, ctx: &dyn Calls, node: Rd) -> Result<(), Error> {
+        self.start_browse(ctx, self.index(node)?, true)
+    }
+
+    fn log(&self, ctx: &dyn Calls, node: Rd) -> Result<(), Error> {
+        self.start_browse(ctx, self.index(node)?, false)
+    }
+
     fn navigate(
         &self,
         ctx: &dyn Calls,

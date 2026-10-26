@@ -53,3 +53,38 @@ only the selected hunk to the existing Plugin message surface, with a
 are sliced outside drawing and never change source bytes. Floats remain
 owned by the Chrome stack. Unflushed Insert analysis needs a separately
 agreed view contract; the lead tracks that follow-up explicitly.
+
+GitBlameLine (Leader ghb) captures the current committed Buffer head and
+zero-based source line without requiring a completed hunk query. Completion
+checks draft generation and server head; a moved draft drops the stale result.
+The message identifies file/line, author, relative author date, summary and
+short hash, or `Not committed yet`. Relative dates use the public Kernel
+wall clock; scheduling uses the composition's monotonic clock. No Eol
+placement is available on this base.
+
+GitBranches (Leader gb) and GitLog (Leader gl) stream 32-record pages into
+Chrome picker/2. The log retains at most 4096 commits in pinned native
+topological order. Labels visibly truncate to Chrome's limits; raw branch
+references and full commit identities remain private selection values.
+The current branch is marked `*`. Picker callbacks only queue an opaque id;
+the next service turn starts the selected public operation. Cancellation
+closes analysis and restores editing focus. One picker journey is admitted
+at a time, independently of per-draft blame work.
+
+Checkout never flushes or saves. Its observer belongs to the service, so
+closing the originating draft does not cancel an accepted switch. The app
+composition must retain the service while driving it. Terminal completion
+reports Git's outcome and requeries actual HEAD, including after an
+Indeterminate outcome. It then refreshes remaining Client drafts through
+public draft.refresh, one leased job at a time. Changed clean sources reload;
+dirty drafts retain their bytes and report external conflicts. There is no
+watcher or automatic retry of a failed checkout. The Module owns exact raw
+stderr; Client messages escape terminal controls and are bounded to 4096.
+
+A selected log entry requests repository.show and reads at most 16 KiB per
+turn. The complete stat-plus-patch presentation admits at most 64 KiB raw
+bytes, otherwise NoSpace; no patch is silently clipped. UTF-8 display escaping
+is bounded to 256 KiB. At most eight immutable displays are retained. Each is
+a READ-only Plugin source opened through client.open, with no writable Text
+History, save, or edit path. Its final reader retires it. Plugin unload still
+retires all resources in standalone compositions.

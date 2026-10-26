@@ -83,6 +83,9 @@ fn execute(
             | "GitStageHunk"
             | "GitResetHunk"
             | "GitPreviewHunk"
+            | "GitBlameLine"
+            | "GitBranches"
+            | "GitLog"
     ) {
         let count = match args.field("count") {
             Some(Value::U64(count)) => *count,

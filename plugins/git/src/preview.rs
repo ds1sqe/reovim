@@ -34,7 +34,7 @@ impl Preview {
         self.offset += bytes.len() as u64;
         let done = self.consume(&bytes)? || bytes.is_empty();
         if done {
-            return display(&self.text).map(Some);
+            return display(&self.text, 4096).map(Some);
         }
         Ok(None)
     }
@@ -104,15 +104,15 @@ fn consume(preview: &mut Preview, bytes: &[u8]) -> Result<bool, Error> {
     Ok(false)
 }
 
-fn display(mut bytes: &[u8]) -> Result<String, Error> {
+pub fn display(mut bytes: &[u8], limit: usize) -> Result<String, Error> {
     let mut out = String::new();
     while !bytes.is_empty() {
         match core::str::from_utf8(bytes) {
             Ok(text) => {
-                shown(&mut out, text)?;
+                shown(&mut out, text, limit)?;
                 break;
             }
-            Err(error) => bytes = invalid(&mut out, bytes, error)?,
+            Err(error) => bytes = invalid(&mut out, bytes, error, limit)?,
         }
     }
     Ok(out)
@@ -122,23 +122,24 @@ fn invalid<'a>(
     out: &mut String,
     bytes: &'a [u8],
     error: core::str::Utf8Error,
+    limit: usize,
 ) -> Result<&'a [u8], Error> {
     use core::fmt::Write as _;
     let at = error.valid_up_to();
     let text =
         core::str::from_utf8(&bytes[..at]).map_err(|_| Error::Invalid)?;
-    shown(out, text)?;
+    shown(out, text, limit)?;
     let end = at + error.error_len().unwrap_or(bytes.len() - at);
     for byte in &bytes[at..end] {
         write!(out, "\\x{byte:02x}").map_err(|_| Error::NoSpace)?;
     }
-    if out.len() > 4096 {
+    if out.len() > limit {
         return Err(Error::NoSpace);
     }
     Ok(&bytes[end..])
 }
 
-fn shown(out: &mut String, text: &str) -> Result<(), Error> {
+fn shown(out: &mut String, text: &str, limit: usize) -> Result<(), Error> {
     use core::fmt::Write as _;
     for ch in text.chars() {
         if ch == '\r' {
@@ -149,7 +150,7 @@ fn shown(out: &mut String, text: &str) -> Result<(), Error> {
         } else {
             out.push(ch);
         }
-        if out.len() > 4096 {
+        if out.len() > limit {
             return Err(Error::NoSpace);
         }
     }
@@ -162,9 +163,12 @@ mod tests {
 
     #[test]
     fn preview_escapes_controls_and_invalid_bytes_without_losing_unicode() {
-        assert_eq!(display("é\r\n\x1b".as_bytes()).unwrap(), "é\\r\n\\u{1b}");
-        assert_eq!(display(b"bad\xff").unwrap(), "bad\\xff");
-        assert_eq!(display(&[b'\r'; 4096]), Err(Error::NoSpace));
+        assert_eq!(
+            display("é\r\n\x1b".as_bytes(), 4096).unwrap(),
+            "é\\r\n\\u{1b}"
+        );
+        assert_eq!(display(b"bad\xff", 4096).unwrap(), "bad\\xff");
+        assert_eq!(display(&[b'\r'; 4096], 4096), Err(Error::NoSpace));
     }
 
     #[test]

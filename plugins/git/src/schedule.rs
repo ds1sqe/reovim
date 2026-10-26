@@ -27,8 +27,10 @@ impl Git {
             let at = self.turn.get() % served.len();
             self.turn.set(at + 1);
             self.advance(ctx, &mut served[at], now);
+            self.blame_step(ctx, &mut served[at]);
         }
         self.served.borrow_mut().extend(served);
+        self.browse_step(ctx);
         Ok(())
     }
 
@@ -333,6 +335,9 @@ fn reap(ctx: &dyn Calls, served: &mut Vec<Served>) {
         }
         if let Some(preview) = served.preview.take() {
             let _ = ops::close(ctx, preview.handle);
+        }
+        if let Some(blame) = served.blame.take() {
+            let _ = ops::close(ctx, blame.handle);
         }
         let _ = ops::close(ctx, served.repo.1);
         let _ = ctx.unregister(served.node);

@@ -73,6 +73,9 @@ impl Editor {
             "GitStageHunk" => call.stage(selected)?,
             "GitResetHunk" => call.reset(selected)?,
             "GitPreviewHunk" => call.preview(selected)?,
+            "GitBlameLine" => call.blame(selected)?,
+            "GitBranches" => call.branches()?,
+            "GitLog" => call.log()?,
             _ => return Err(Error::Unsupported),
         }
         Ok(String::new())
@@ -81,8 +84,8 @@ impl Editor {
 
 fn failure(error: Error) -> String {
     match error {
-        Error::Busy => String::from("Git: hunks pending"),
-        Error::Stale => String::from("Git: stale hunks or unflushed edits"),
+        Error::Busy => String::from("Git: work pending"),
+        Error::Stale => String::from("Git: stale snapshot or unflushed edits"),
         Error::Invalid => String::from("Git: no hunk at cursor"),
         _ => format!("Git: {error:?}"),
     }

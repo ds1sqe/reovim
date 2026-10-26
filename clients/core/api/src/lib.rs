@@ -1007,7 +1007,7 @@ declare! {
 }
 
 declare! {
-    /// `/self/git/N`: retained committed-revision hunk presentation.
+    /// `/self/git/N`: committed-revision Git presentation.
     /// Navigation never advances analysis. Pending queries return Busy;
     /// empty completed snapshots return Invalid. Lines are zero-based.
     /// Actions refuse Stale for pending draft edits or moved snapshots.
@@ -1018,6 +1018,9 @@ declare! {
         1 stage(request: Selected) -> (): WRITE;
         2 reset(request: Selected) -> (): WRITE;
         3 preview(request: Selected) -> (): WRITE;
+        4 blame(request: Selected) -> (): WRITE;
+        5 branches() -> (): WRITE;
+        6 log() -> (): WRITE;
     }
     record Move { revision: u64, line: u64, count: u64, backward: bool }
     record Destination { line: u64, message: utf8(128) }

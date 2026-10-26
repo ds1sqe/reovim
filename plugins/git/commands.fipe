@@ -8,3 +8,9 @@ pub GitStageHunk: Result<(), String>
 pub GitResetHunk: Result<(), String>
 ## Preview the current hunk on the existing message surface.
 pub GitPreviewHunk: Result<(), String>
+## Show the captured line's author, relative date, summary and short hash.
+pub GitBlameLine: Result<(), String>
+## Pick a local or remote branch; checkout never forces dirty files.
+pub GitBranches: Result<(), String>
+## Pick a commit and open its bounded read-only stat and patch.
+pub GitLog: Result<(), String>
