@@ -15,6 +15,8 @@
 //!   display/0/text   read/write: the Screen the Client last drew
 //!   exit             read/write: the code in decimal; empty for none
 //!   input/keyboard   read/write: the stream of presses
+//!   input/pointer    read/write: Client-stamped pointer observations
+//!   scrolling        call: the explicit kinetic setting, default off
 //!   link             read: what the wire has carried, labelled text
 //!   open             call: open(Ask), back()
 //!   present          read: adapter timing and unsuccessful observations
@@ -45,6 +47,7 @@ mod input;
 mod model;
 mod palette;
 mod pane;
+mod pointer;
 mod tabs;
 mod windows;
 
@@ -164,6 +167,8 @@ enum Held {
     Exit,
     Showtabline,
     Keyboard,
+    Pointer,
+    Scrolling,
     Link,
     Present,
     Open,
@@ -232,6 +237,8 @@ struct State {
     /// Present only while the arriving Module opens its devices at start.
     opening: Option<input::Opening>,
     keys: Stream,
+    pointer: pointer::Stream,
+    kinetic: bool,
     bars: BTreeMap<Rd, chrome::Bar>,
     retaining: Option<Rd>,
     focus: Option<Rd>,
@@ -347,6 +354,8 @@ impl Dev {
             showtabline: 1,
             opening: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
+            pointer: pointer::Stream::new(),
+            kinetic: false,
             panes: BTreeMap::from([(NONE, Pane::new(ask))]),
             model: model::Model::default(),
             bars: BTreeMap::new(),
@@ -955,6 +964,7 @@ impl Module for Dev {
             (rw.0, &[reovim_client_api::keyboard_consumer::decl()]),
             Held::Keyboard,
         )?;
+        self.pointer_cells(ctx, home, input)?;
         self.add(ctx, home, "clock", read, Held::Clock)?;
         self.add(ctx, home, "link", read, Held::Link)?;
         self.add(ctx, home, "present", read, Held::Present)?;
@@ -1076,6 +1086,9 @@ impl Driver for Dev {
             Held::Tabs => reovim_client_api::windows::tabs::dispatch(
                 self, ctx, rd, method, input,
             ),
+            Held::Scrolling => reovim_client_api::windows::scrolling::dispatch(
+                self, ctx, rd, method, input,
+            ),
             Held::Open => open::dispatch(self, ctx, rd, method, input),
             Held::Env => env::dispatch(&self.env, ctx, rd, method, input),
             Held::Within(_, PanePart::Window) => {
@@ -1195,6 +1208,7 @@ impl Dev {
     ) -> Result<Vec<u8>, Error> {
         let (held, _, _) = self.slot(h)?;
         match held {
+            Held::Pointer => self.pointer_read(h, len),
             Held::Keyboard | Held::Within(_, PanePart::Keyboard) => {
                 self.pressed(h, len)
             }
@@ -1266,6 +1280,7 @@ impl Dev {
                 self.bar_write(ctx, root, part, rd, at, buf)
             }
             Held::Keyboard => self.typed(buf),
+            Held::Pointer if at == 0 => self.pointer_write(ctx, rd, buf),
             Held::Exit => self.ending(buf),
             Held::Showtabline if at == 0 => self.tabline_option(ctx, rd, buf),
             // The size the region is drawn for, which the tui writes
@@ -1292,7 +1307,9 @@ impl Dev {
             Held::Clipboard if at == 0 => {
                 (self.clip.write)(buf).map(|()| buf.len())
             }
-            Held::Clipboard | Held::Display(_) => Err(Error::Invalid),
+            Held::Pointer | Held::Clipboard | Held::Display(_) => {
+                Err(Error::Invalid)
+            }
             _ => Err(Error::Unsupported),
         }
     }

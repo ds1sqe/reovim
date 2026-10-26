@@ -26,6 +26,9 @@ use reovim_kernel_interface::{
 use reovim_rig::{Rig, screen, shown};
 use reovim_sdk::{cell, decode, encode, ops};
 
+#[path = "dev/pointer.rs"]
+mod pointer;
+
 /// Bytes asked for per read of a cell of `dev`.
 const CHUNK: u32 = 4096;
 
@@ -418,6 +421,7 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
             "open",
             "present",
             "regions",
+            "scrolling",
             "tabs",
             "theme",
             "windows"

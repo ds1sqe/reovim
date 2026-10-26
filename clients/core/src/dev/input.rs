@@ -87,6 +87,7 @@ impl State {
 
     pub(super) fn opened_at(&self, rd: Rd) -> u64 {
         match self.cells.get(&rd) {
+            Some(Held::Pointer) => self.pointer.next(),
             Some(Held::Keyboard) => self
                 .opening
                 .as_ref()

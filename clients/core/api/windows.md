@@ -2,8 +2,9 @@
 
 Status: Experimental contracts in [windows.rs](src/windows.rs). Core provides
 ordered tabs, logical split trees and floating ownership. Vim provides explicit
-window contexts. TUI supplies tiled and floating presentation; pointer input,
-canvas and kinetic scrolling remain declarations only.
+window contexts. TUI supplies tiled and floating presentation. Core supplies
+the ordered pointer stream and default-off kinetic setting; terminal pointer
+routing, pointer row mapping, animation and canvas remain declarations only.
 
 ## Subjects and ownership
 
