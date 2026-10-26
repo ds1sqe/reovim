@@ -17,6 +17,7 @@
 extern crate alloc;
 
 pub mod cell;
+pub mod command_stream;
 pub mod date;
 mod declare;
 mod drivers;
