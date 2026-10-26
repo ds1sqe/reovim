@@ -224,9 +224,7 @@ fn owner_dependency(link: &Link, chain: u64) -> Result<Option<u64>, Error> {
         .entries
         .borrow()
         .values()
-        .find(|e| {
-            e.entered && e.waiting.is_none() && !cleanup(&e.invocation.work)
-        })
+        .find(|e| e.waiting.is_none() && !cleanup(&e.invocation.work))
         .map(|e| e.invocation.chain)
         .filter(|other| *other != chain);
     let Some(blocker) = blocker else { return Ok(None) };
