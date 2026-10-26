@@ -46,3 +46,23 @@ fn indexed_window_keys_keep_zero_distinct_from_one() {
         assert_eq!(typed(&mut vim, keys), Effect::Window(expected), "{keys}");
     }
 }
+
+#[test]
+fn tab_keys_keep_absolute_forward_and_relative_backward_counts() {
+    use reovim_plugin_vim::tab_command::TabCommand;
+    for (keys, backward, count) in [
+        ("gt", false, 0),
+        ("1gt", false, 1),
+        ("8gt", false, 8),
+        ("gT", true, 0),
+        ("1gT", true, 1),
+        ("8gT", true, 8),
+    ] {
+        let mut vim = Vim::default();
+        assert_eq!(
+            typed(&mut vim, keys),
+            Effect::Tab(TabCommand::Cycle { backward, count }),
+            "{keys}"
+        );
+    }
+}

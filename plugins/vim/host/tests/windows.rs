@@ -1,5 +1,7 @@
 //! Window context ownership through the public Client manager.
 mod common;
+#[path = "windows/tabs_reference.rs"]
+mod tabs_reference;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -1329,4 +1331,72 @@ fn geometry_cannot_change_an_inactive_tabs_split_weights() {
         (after.first, after.second, after.share, after.total),
         (before.first, before.second, before.share, before.total)
     );
+}
+
+#[test]
+fn queued_input_crosses_tab_selection_once_and_keeps_hidden_text() {
+    let (it, mut tui) = Windows::with_tui("tabs-queued-input");
+    let first = it.api(read_current).unwrap();
+    common::completed(&it.host, &mut tui, ":tabnew b<CR>");
+    let second = it.api(read_current).unwrap();
+    common::completed(&it.host, &mut tui, "gT");
+    assert_eq!(it.api(read_current).unwrap().tab, first.tab);
+    queued(&it, "gtix<Esc>");
+    tui.tick().unwrap();
+    common::settled(&it.host, &mut tui);
+    assert_eq!(it.api(read_current).unwrap().tab, second.tab);
+    assert_eq!(
+        ops::bytes(&it.host.own(), it.view(second.window).over).unwrap(),
+        b"xother\n"
+    );
+    assert_eq!(
+        ops::bytes(&it.host.own(), it.view(first.window).over).unwrap(),
+        b"alpha\nbeta\ngamma\ndelta\n"
+    );
+    assert_eq!(tui.tick().unwrap(), reovim_client_tui::Step::Same);
+}
+
+#[test]
+fn queued_input_follows_a_tab_into_the_cli_context() {
+    let (it, mut tui) = Windows::with_tui("tabs-queued-cli");
+    let first = it.api(read_current).unwrap();
+    let cli = it
+        .tabs(|call| call.create(open::Ask { plugin: "cli".into(), ..empty() }))
+        .unwrap();
+    let cli_window = it.api(read_current).unwrap().window;
+    it.tabs(|call| call.select(first.tab)).unwrap();
+    tui.tick().unwrap();
+    queued(&it, "gtabc");
+    tui.tick().unwrap();
+    common::settled(&it.host, &mut tui);
+    assert_eq!(it.api(read_current).unwrap().tab, cli);
+    let bytes = ops::bytes(&it.host.own(), it.view(cli_window).over).unwrap();
+    assert!(bytes.ends_with(b"> abc"), "{bytes:?}");
+    assert_eq!(
+        ops::bytes(&it.host.own(), it.view(first.window).over).unwrap(),
+        b"alpha\nbeta\ngamma\ndelta\n"
+    );
+}
+
+#[test]
+fn quit_and_close_use_tab_lifecycle_before_final_window_policy() {
+    use reovim_client_tui::Step;
+    let (it, mut tui) = Windows::with_tui("tabs-final-quit");
+    let first = it.api(read_current).unwrap().tab;
+    common::completed(&it.host, &mut tui, ":tabnew b<CR>");
+    assert!(!matches!(
+        common::completed(&it.host, &mut tui, ":q<CR>"),
+        Step::Quit(_)
+    ));
+    assert_eq!(it.api(read_current).unwrap().tab, first);
+    common::completed(&it.host, &mut tui, ":tabnew b<CR><C-w>c");
+    assert_eq!(it.api(read_current).unwrap().tab, first);
+    common::completed(&it.host, &mut tui, ":tabclose<CR>");
+    assert!(tui.frame(80, 23).unwrap().status.contains("E784"));
+    common::completed(&it.host, &mut tui, "<C-w>c");
+    assert!(tui.frame(80, 23).unwrap().status.contains("E444"));
+    assert!(matches!(
+        common::completed(&it.host, &mut tui, ":q<CR>"),
+        Step::Quit(0)
+    ));
 }

@@ -9,7 +9,8 @@ use core::cell::RefCell;
 use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_plugin_vim::bins::{
     bang, bound, canonical, counted, each, file, lines, located, numbered,
-    opened, option, picked, plain, point, scheme, sought, subst,
+    opened, option, picked, plain, point, scheme, sought, subst, tab_count,
+    tab_target,
 };
 use reovim_plugin_vim::{Effect, Quit, Switch, Vim, asked};
 
@@ -38,6 +39,13 @@ pub fn dispatch(
             vim.bang(ctx, rd, &reovim_sdk::decode(input)?)
         }
         "write" => vim.file(ctx, rd, reovim_sdk::decode(input)?),
+        "tabnew" => vim.tab_new_command(ctx, reovim_sdk::decode(input)?),
+        "tabclose" | "tabonly" => {
+            vim.tab_target_command(ctx, rd, reovim_sdk::decode(input)?)
+        }
+        "tabnext" | "tabprevious" | "tabmove" => {
+            vim.tab_count_command(ctx, rd, reovim_sdk::decode(input)?)
+        }
         "split" | "vsplit" | "new" | "vnew" => {
             vim.split_command(ctx, rd, reovim_sdk::decode(input)?)
         }
@@ -382,7 +390,11 @@ impl Editor {
 pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
     use reovim_sdk::Typed;
     match name {
-        "write" | "split" | "vsplit" | "new" | "vnew" => file::Args::ty(),
+        "write" | "split" | "vsplit" | "new" | "vnew" | "tabnew" => {
+            file::Args::ty()
+        }
+        "tabclose" | "tabonly" => tab_target::Args::ty(),
+        "tabnext" | "tabprevious" | "tabmove" => tab_count::Args::ty(),
         "close" | "only" => counted::Args::ty(),
         "edit" | "explore" => opened::Args::ty(),
         "substitute" => subst::Args::ty(),
@@ -485,5 +497,56 @@ impl Editor {
         }
         self.fails("E16: Invalid range");
         None
+    }
+}
+
+impl Editor {
+    fn tab_new_command(
+        &self,
+        ctx: &dyn Calls,
+        args: file::Args,
+    ) -> Result<String, Error> {
+        use reovim_plugin_vim::tab_command::TabCommand;
+        self.did(ctx, |_| {
+            Effect::Tab(TabCommand::New {
+                address: args.address,
+                path: args.path,
+            })
+        })
+    }
+
+    fn tab_target_command(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        args: tab_target::Args,
+    ) -> Result<String, Error> {
+        use reovim_plugin_vim::tab_command::TabCommand;
+        let command = if canonical(&named(ctx, rd)?) == "tabclose" {
+            TabCommand::Close { address: args.address, target: args.target }
+        } else {
+            TabCommand::Only { address: args.address, target: args.target }
+        };
+        self.did(ctx, |_| Effect::Tab(command))
+    }
+
+    fn tab_count_command(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        args: tab_count::Args,
+    ) -> Result<String, Error> {
+        use reovim_plugin_vim::tab_command::TabCommand;
+        let command = match canonical(&named(ctx, rd)?) {
+            "tabnext" => {
+                TabCommand::Next { address: args.address, count: args.count }
+            }
+            "tabprevious" => TabCommand::Previous {
+                address: args.address,
+                count: args.count,
+            },
+            _ => TabCommand::Move { address: args.address, target: args.count },
+        };
+        self.did(ctx, |_| Effect::Tab(command))
     }
 }

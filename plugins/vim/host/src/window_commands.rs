@@ -23,7 +23,11 @@ impl Editor {
         self.windows_call(ctx, |call| close_if_split(ctx, call))
     }
 
-    fn windows_call<T, F>(&self, ctx: &dyn Calls, run: F) -> Result<T, Error>
+    pub(super) fn windows_call<T, F>(
+        &self,
+        ctx: &dyn Calls,
+        run: F,
+    ) -> Result<T, Error>
     where
         F: FnOnce(&mut windows::Call<'_, &dyn Calls>) -> Result<T, Error>,
     {
@@ -118,7 +122,7 @@ impl Editor {
         quit: bool,
     ) -> Result<(), Error> {
         let all = ordered(ctx, call)?;
-        if all.len() > 1 {
+        if all.len() > 1 || multiple_tabs(ctx)? {
             let current = call.current()?.window;
             let window = indexed_in(current, &all, index)?;
             return call.close(window);
@@ -230,7 +234,7 @@ impl Editor {
         self.window_split_result(result)
     }
 
-    fn window_target(
+    pub(super) fn window_target(
         &self,
         ctx: &dyn Calls,
         path: &str,
@@ -313,7 +317,7 @@ impl Editor {
     }
 }
 
-fn close_fresh(ctx: &dyn Calls, draft: Rd) -> Result<(), Error> {
+pub fn close_fresh(ctx: &dyn Calls, draft: Rd) -> Result<(), Error> {
     use reovim_client_api::buffers;
     let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
     let h = ctx.open(list, Rights::WRITE)?;
@@ -359,10 +363,15 @@ fn close_if_split(
     ctx: &dyn Calls,
     call: &mut windows::Call<'_, &dyn Calls>,
 ) -> Result<bool, Error> {
-    if ordered(ctx, call)?.len() == 1 {
+    if ordered(ctx, call)?.len() == 1 && !multiple_tabs(ctx)? {
         return Ok(false);
     }
     let current = call.current()?.window;
     call.close(current)?;
     Ok(true)
+}
+
+fn multiple_tabs(ctx: &dyn Calls) -> Result<bool, Error> {
+    let tabs = cell::resolve(ctx, ROOT, "/self/dev/tabs")?;
+    Ok(ops::children(ctx, tabs)?.len() > 1)
 }

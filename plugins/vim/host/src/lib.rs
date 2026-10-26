@@ -93,6 +93,7 @@ mod picking;
 mod prompts;
 mod repl;
 mod rows;
+mod tab_commands;
 mod view_options;
 mod window_commands;
 mod windows;
@@ -320,6 +321,7 @@ pub struct Editor {
     message_seq: Cell<u64>,
     queue: RefCell<VecDeque<Input>>,
     window_changed: Cell<bool>,
+    previous_tab: Cell<Option<Rd>>,
     recorded: RefCell<Vec<u64>>,
     prompt_open: Cell<bool>,
     prompt_effect: RefCell<Option<Effect>>,
@@ -1702,6 +1704,7 @@ impl Editor {
         }
         self.stale(ctx, asked, |ctx| match effect {
             Effect::Window(command) => self.window_command(ctx, &command),
+            Effect::Tab(command) => self.tab_command(ctx, &command),
             Effect::Nothing | Effect::Moved => Ok(()),
             Effect::Resolve(input) => self.resolving(ctx, &input),
             Effect::Pair(scalar) => self.pair_key(ctx, scalar),

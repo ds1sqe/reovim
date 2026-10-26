@@ -28,6 +28,18 @@ pub vnew: (path: String = "") -> Result<(), String>
 pub close: Result<(), String>
 ## Keep only the current window, retaining hidden Buffers.
 pub only: Result<(), String>
+## Open a tab over a new Buffer or named file.
+pub tabnew: (path: String = "") -> Result<(), String>
+## Close the addressed tab, retaining its Buffers.
+pub tabclose: (target: String = "") -> Result<(), String>
+## Retain the addressed tab and its layout.
+pub tabonly: (target: String = "") -> Result<(), String>
+## Select the numbered tab, or the next tab without a count.
+pub tabnext: (count: String = "") -> Result<(), String>
+## Select a preceding tab by a count, wrapping at the first.
+pub tabprevious: (count: String = "") -> Result<(), String>
+## Move the current tab after a position, or to the end.
+pub tabmove: (count: String = "") -> Result<(), String>
 ## Open a file in the current editor.
 pub edit: (path: String = "") -> Result<String, String>
 ## Explore a directory.

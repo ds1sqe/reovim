@@ -53,6 +53,18 @@ reovim_sdk::declare! {
 }
 
 reovim_sdk::declare! {
+    /// A tab selection with optional force: `tabclose` and `tabonly`.
+    api tab_target ver 1 {}
+    record Args { bang: bool, address: utf8(256), target: rest(64) }
+}
+
+reovim_sdk::declare! {
+    /// A tab count or move destination, resolved against Client tabs.
+    api tab_count ver 1 {}
+    record Args { address: utf8(256), count: rest(64) }
+}
+
+reovim_sdk::declare! {
     /// `substitute`, its pattern and replacement over a range: the
     /// address as text, resolved once through [`Vim::lines_of`]
     /// (`reovim_plugin_vim::Vim`) at the run.
@@ -172,7 +184,7 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 44] {
+pub fn declared() -> [(&'static str, Decl); 50] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
@@ -190,6 +202,12 @@ pub fn declared() -> [(&'static str, Decl); 44] {
         ("vnew", file::decl()),
         ("close", counted::decl()),
         ("only", counted::decl()),
+        ("tabnew", file::decl()),
+        ("tabclose", tab_target::decl()),
+        ("tabonly", tab_target::decl()),
+        ("tabnext", tab_count::decl()),
+        ("tabprevious", tab_count::decl()),
+        ("tabmove", tab_count::decl()),
         ("edit", opened.clone()),
         ("explore", opened),
         ("cli", bang.clone()),
@@ -227,10 +245,14 @@ pub fn declared() -> [(&'static str, Decl); 44] {
 fn command_decl(name: &str, mut decl: Decl) -> Decl {
     use reovim_kernel_interface::{Field, Method, Rights, Ty};
     let input = match name {
-        "write" | "split" | "vsplit" | "new" | "vnew" => {
+        "write" | "split" | "vsplit" | "new" | "vnew" | "tabnew" => {
             <file::Args as reovim_sdk::Typed>::ty()
         }
         "close" | "only" => <counted::Args as reovim_sdk::Typed>::ty(),
+        "tabclose" | "tabonly" => <tab_target::Args as reovim_sdk::Typed>::ty(),
+        "tabnext" | "tabprevious" | "tabmove" => {
+            <tab_count::Args as reovim_sdk::Typed>::ty()
+        }
         "edit" | "explore" => <opened::Args as reovim_sdk::Typed>::ty(),
         "substitute" => <subst::Args as reovim_sdk::Typed>::ty(),
         "set" => <option::Args as reovim_sdk::Typed>::ty(),
@@ -329,6 +351,11 @@ static ABBREVIATED: &[(&str, usize)] = &[
     ("vsplit", 2),
     ("close", 3),
     ("only", 2),
+    ("tabclose", 4),
+    ("tabonly", 4),
+    ("tabnext", 4),
+    ("tabprevious", 4),
+    ("tabmove", 4),
     ("vnew", 3),
     ("global", 1),
     ("vglobal", 1),

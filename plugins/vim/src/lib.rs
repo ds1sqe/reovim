@@ -31,6 +31,7 @@ mod readback;
 mod replace;
 mod rows;
 mod search;
+pub mod tab_command;
 mod tree;
 mod view_options;
 pub mod window_command;
@@ -207,6 +208,8 @@ pub const fn asked(path: String, bang: bool) -> Open {
 pub enum Effect {
     /// A semantic window operation; the Client owns geometry.
     Window(window_command::WindowCommand),
+    /// A semantic tab operation; Client composition retains its layouts.
+    Tab(tab_command::TabCommand),
     /// Ask the host's declared insert resolver, then resume with
     /// [`Vim::resolved`]. No engine borrow crosses the external call.
     Resolve(Input),
@@ -1198,6 +1201,14 @@ impl Vim {
             ('g', Key::Char('~')) => self.operator(Operator::Toggle, count),
             ('g', Key::Char('v')) => self.reselect(),
             ('g', Key::Char('F')) => self.file_under_cursor(),
+            ('g', Key::Char('t' | 'T')) => {
+                self.pending.operator = None;
+                self.repeat.record.clear();
+                Effect::Tab(tab_command::TabCommand::Cycle {
+                    backward: key == Key::Char('T'),
+                    count,
+                })
+            }
             ('"', Key::Char(name)) => self.named(name, count),
             ('m', Key::Char(name @ ('a'..='z' | 'A'..='Z'))) => {
                 self.repeat.record.clear();
