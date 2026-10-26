@@ -23,12 +23,16 @@ pub struct Action {
 
 impl Action {
     pub fn new(
-        check: Job,
+        mut check: Job,
         snapshot: Rc<Snapshot>,
         hunk: Hunk,
         reset: bool,
         index: Rc<dyn index::Transactions>,
     ) -> Self {
+        check.cwd.clone_from(&snapshot.scope.root);
+        if let Some((file, _)) = &mut check.file {
+            file.path.clone_from(&snapshot.path);
+        }
         Self {
             check,
             snapshot,
@@ -179,6 +183,10 @@ impl Action {
             .map_err(failure)?;
         self.committing = true;
         Ok(false)
+    }
+
+    pub fn scope(&self) -> Rc<crate::Scope> {
+        self.snapshot.scope.clone()
     }
 
     pub fn finish(self) -> Answer {

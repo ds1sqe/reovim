@@ -31,12 +31,13 @@ impl Drop for Lock {
 
 pub fn stage(
     request: &Request,
+    grant: &[u8],
     mut program: Program,
     control: &Control,
 ) -> Result<(), Failure> {
     program.override_keys.push(b"GIT_INDEX_FILE".to_vec());
     let service = Service::new("module.git.index", vec![program], None);
-    let dir = directory(&request.cwd, &service, control)?;
+    let dir = directory(&request.cwd, grant, &service, control)?;
     let (mut lock, mut file) = acquire(&dir)?;
     let mut current = fs::File::open(dir.join("index"));
     match &mut current {
@@ -138,6 +139,7 @@ fn prepare(
 
 fn directory(
     cwd: &[u8],
+    grant: &[u8],
     service: &Service,
     control: &Control,
 ) -> Result<PathBuf, Failure> {
@@ -155,6 +157,12 @@ fn directory(
     let root = Path::new(std::ffi::OsStr::from_bytes(cwd))
         .canonicalize()
         .map_err(io)?;
+    let grant = Path::new(std::ffi::OsStr::from_bytes(grant))
+        .canonicalize()
+        .map_err(io)?;
+    if !root.starts_with(grant) {
+        return Err(failed("Denied"));
+    }
     let dot = root.join(".git");
     let metadata = fs::symlink_metadata(&dot).map_err(io)?;
     if metadata.is_dir() && dot.canonicalize().map_err(io)? == dir {

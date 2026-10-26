@@ -76,7 +76,7 @@ impl Drop for Admission {
 
 impl Transactions for Index {
     fn begin(&self, request: Request) -> Result<Box<dyn Transaction>, Failure> {
-        validate(&request, &self.root)?;
+        validate(&request)?;
         admit()?;
         let admission = Admission;
         let control = Arc::new(Control {
@@ -86,11 +86,12 @@ impl Transactions for Index {
         });
         let worker = control.clone();
         let program = self.program.clone();
+        let root = self.root.clone();
         std::thread::Builder::new()
             .name("git-index".into())
             .spawn(move || {
                 let _admission = admission;
-                let result = native::stage(&request, program, &worker);
+                let result = native::stage(&request, &root, program, &worker);
                 worker.publish(
                     result.map_or_else(Status::Failed, |()| Status::Committed),
                 );
@@ -121,8 +122,8 @@ fn admit() -> Result<(), Failure> {
     Err(failed("Busy"))
 }
 
-fn validate(request: &Request, root: &[u8]) -> Result<(), Failure> {
-    if request.cwd != root {
+fn validate(request: &Request) -> Result<(), Failure> {
+    if !request.cwd.starts_with(b"/") || request.cwd.contains(&0) {
         return Err(failed("Denied"));
     }
     let path = &request.path;

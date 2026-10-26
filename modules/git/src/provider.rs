@@ -32,7 +32,9 @@ impl Git {
         let Some((mut job, mut held)) = self.take_work(root)? else {
             return Ok(());
         };
-        let outcome = job.step(ctx, &mut held);
+        let outcome = job.step(ctx, &mut held).and_then(|finished| {
+            self.bind_scope(root, &job).map(|()| finished)
+        });
         let mut state = self.state.borrow_mut();
         let result = state.results.get_mut(&root).ok_or(Error::Gone)?;
         result.progress.done = result.progress.done.saturating_add(1);
@@ -67,6 +69,22 @@ impl Git {
             ctx.changed(children[0], reovim_kernel_interface::Kind::Modify)?;
             ctx.changed(root, reovim_kernel_interface::Kind::Modify)?;
         }
+        Ok(())
+    }
+
+    fn bind_scope(
+        &self,
+        root: Rd,
+        job: &crate::job::Work,
+    ) -> Result<(), crate::run::Failure> {
+        let Some(scope) = job.scope() else { return Ok(()) };
+        let mut state = self.state.borrow_mut();
+        let repo = state.results.get(&root).ok_or(Error::Gone)?.repo;
+        let repo = state.repos.get_mut(&repo).ok_or(Error::Gone)?;
+        if repo.scope.as_ref().is_some_and(|bound| **bound != *scope) {
+            return Err(Error::Stale.into());
+        }
+        repo.scope = Some(scope);
         Ok(())
     }
 

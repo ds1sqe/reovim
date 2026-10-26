@@ -17,6 +17,7 @@ use crate::{
 mod action;
 mod file;
 pub use action::Action;
+mod discover;
 mod status;
 
 const INPUT: usize = 8 << 20;
@@ -25,6 +26,9 @@ const STEP: usize = 16384;
 #[derive(Clone, Copy, Debug)]
 enum Phase {
     Discover,
+    Prefix,
+    Top,
+    Gitdir,
     Status,
     ParseStatus,
     Head,
@@ -44,6 +48,8 @@ enum Phase {
 }
 
 pub struct Snapshot {
+    pub scope: Rc<crate::Scope>,
+    pub path: Vec<u8>,
     pub index: Vec<parse::Index>,
     pub old: Vec<u8>,
     pub new: Vec<u8>,
@@ -63,6 +69,13 @@ impl Work {
         match self {
             Self::Query(job) => job.step(ctx, held),
             Self::Action(action) => action.step(ctx, held),
+        }
+    }
+
+    pub fn scope(&self) -> Option<Rc<crate::Scope>> {
+        match self {
+            Self::Query(job) => job.scope(),
+            Self::Action(action) => Some(action.scope()),
         }
     }
 
@@ -108,6 +121,7 @@ impl Answer {
                     + patch.capacity()
                     + snapshot.old.capacity()
                     + snapshot.new.capacity()
+                    + snapshot.path.capacity()
                     + snapshot.index.capacity()
                         * core::mem::size_of::<parse::Index>()
             }
@@ -126,6 +140,10 @@ impl Answer {
 pub struct Job {
     service: Rc<dyn Processes>,
     cwd: Vec<u8>,
+    ceiling: Vec<u8>,
+    prefix: Vec<u8>,
+    scope: Option<Rc<crate::Scope>>,
+    scopes: crate::Scopes,
     pub(super) file: Option<(File, Handle)>,
     phase: Phase,
     run: Option<Run>,
@@ -155,7 +173,13 @@ impl Job {
     ) -> Self {
         Self {
             service,
+            ceiling: parent(&cwd),
             cwd,
+            prefix: Vec::new(),
+            scope: None,
+            scopes: Rc::new(core::cell::RefCell::new(
+                alloc::collections::BTreeMap::new(),
+            )),
             file,
             phase: Phase::Discover,
             run: None,
@@ -184,7 +208,9 @@ impl Job {
         held: &mut Held,
     ) -> Result<bool, Failure> {
         match self.phase {
-            Phase::Discover => self.discover(held)?,
+            Phase::Discover | Phase::Prefix | Phase::Top | Phase::Gitdir => {
+                self.discover(held)?;
+            }
             Phase::Status
             | Phase::ParseStatus
             | Phase::Head
@@ -205,23 +231,16 @@ impl Job {
         Ok(matches!(self.phase, Phase::Done))
     }
 
-    fn discover(&mut self, held: &mut Held) -> Result<(), Failure> {
-        let args = [
-            b"rev-parse".as_slice(),
-            b"--is-inside-work-tree",
-            b"--is-bare-repository",
-            b"--show-prefix",
-            b"--show-object-format=storage",
-        ];
-        let Some(out) =
-            self.command(&args, 4096, held, &[0], "NotRepository")?
-        else {
-            return Ok(());
-        };
-        validate_repository(&out)?;
-        self.phase =
-            if self.file.is_some() { Phase::Index } else { Phase::Status };
-        Ok(())
+    pub(super) fn scope(&self) -> Option<Rc<crate::Scope>> {
+        self.scope.clone()
+    }
+
+    pub fn scoped(mut self, root: &[u8], scopes: crate::Scopes) -> Self {
+        if !root.is_empty() {
+            self.ceiling = parent(root);
+        }
+        self.scopes = scopes;
+        self
     }
 
     fn command(
@@ -242,7 +261,13 @@ impl Job {
             ];
             let args =
                 prefix.iter().chain(args).map(|arg| arg.to_vec()).collect();
-            self.run = Some(Run::new(&*self.service, &self.cwd, args, limit)?);
+            self.run = Some(Run::new(
+                &*self.service,
+                &self.cwd,
+                &self.ceiling,
+                args,
+                limit,
+            )?);
             return Ok(None);
         };
         let Some(code) = run.step(held)? else { return Ok(None) };
@@ -364,9 +389,11 @@ impl Job {
 
     pub(super) fn finish(self) -> Answer {
         let retained = self.status_retained();
-        if self.file.is_some() {
+        if let Some((file, _)) = &self.file {
             Answer::File {
                 snapshot: Rc::new(Snapshot {
+                    scope: self.scope.expect("discovery precedes capture"),
+                    path: file.path.clone(),
                     index: self.index,
                     old: self.old,
                     new: self.new,
@@ -388,16 +415,11 @@ impl Job {
 #[cfg(all(test, target_os = "linux"))]
 mod capture_tests;
 
-fn validate_repository(out: &[u8]) -> Result<(), Failure> {
-    if out == b"true\nfalse\n\nsha1\n" || out == b"true\nfalse\n\nsha256\n" {
-        return Ok(());
-    }
-    let name = if out.starts_with(b"true\nfalse\n\n") {
-        "Unsupported"
-    } else {
-        "NotRepository"
-    };
-    Err(Failure { name: name.into(), detail: Vec::new() })
+fn parent(path: &[u8]) -> Vec<u8> {
+    let path = path.strip_suffix(b"/").unwrap_or(path);
+    path.iter()
+        .rposition(|byte| *byte == b'/')
+        .map_or_else(Vec::new, |at| path[..at].to_vec())
 }
 
 fn comparison_failure(error: Error) -> Failure {

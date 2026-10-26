@@ -43,5 +43,10 @@ pub fn boot(
         wake: wake.clone(),
     });
     let process = Rc::new(Service::new("module.git", vec![program], wake));
-    reovim_module_git::writable(process, directory, index)
+    reovim_module_git::within(
+        process,
+        directory,
+        index,
+        root.as_bytes().to_vec(),
+    )
 }

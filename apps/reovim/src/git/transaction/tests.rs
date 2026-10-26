@@ -266,8 +266,16 @@ fn process_exit_before_publication_preserves_the_real_index() {
     }
     let fixture = Fixture::new();
     let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "git::transaction::tests::process_exit_before_publication_preserves_the_real_index"])
-        .env(KEY, &fixture.root).status().unwrap();
+        .args([
+            "--exact",
+            concat!(
+                "git::transaction::tests::",
+                "process_exit_before_publication_preserves_the_real_index",
+            ),
+        ])
+        .env(KEY, &fixture.root)
+        .status()
+        .unwrap();
     assert_eq!(status.code(), Some(99));
     assert_eq!(git(&fixture.root, &["show", ":file"]), b"old\n");
     assert!(fixture.root.join(".git/index.lock").exists());

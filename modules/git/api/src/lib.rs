@@ -10,7 +10,7 @@ use reovim_sdk::declare;
 pub mod index;
 
 declare! {
-    /// `/module/git/open`: lease a repository rooted at a directory Rd.
+    /// `/module/git/open`: lease the repository enclosing an authorized directory Rd.
     api git_open ver 1 {
         0 open(root: Rd) -> Rd: WRITE;
     }
@@ -18,7 +18,8 @@ declare! {
 
 declare! {
     /// `/module/git/<repo>`: start work and return its result Rd at once.
-    /// File analysis captures current Buffer bytes, never a saved file.
+    /// File paths are relative to the opened directory. Analysis captures
+    /// current Buffer bytes, never a saved file.
     api repository ver 1 {
         0 status() -> Rd: READ;
         1 diff(file: File) -> Rd: READ;

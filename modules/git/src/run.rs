@@ -33,6 +33,7 @@ impl Run {
     pub(super) fn new(
         service: &dyn Processes,
         cwd: &[u8],
+        ceiling: &[u8],
         args: Vec<Vec<u8>>,
         limit: usize,
     ) -> Result<Self, Failure> {
@@ -43,7 +44,7 @@ impl Run {
                 cwd: cwd.to_vec(),
                 env: alloc::vec![(
                     b"GIT_CEILING_DIRECTORIES".to_vec(),
-                    cwd.to_vec()
+                    ceiling.to_vec()
                 )],
                 deadline_ms: 0,
             })

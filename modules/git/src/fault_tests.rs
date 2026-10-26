@@ -59,7 +59,7 @@ fn absent_git_and_failed_git_have_distinct_results() {
     );
     let script = concat!(
         "#!/bin/sh\ncase \"$*\" in\n",
-        "*rev-parse*) printf 'true\\nfalse\\n\\nsha1\\n';;\n",
+        "*rev-parse*) exec /usr/bin/git \"$@\";;\n",
         "*) printf 'bad\\377\\n' >&2; exit 7;;\nesac\n",
     );
     let state = failure("git-failed", b"/usr/bin/git", Some(script.as_bytes()));

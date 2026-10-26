@@ -11,9 +11,10 @@ this Module. There is no stash or whole-file staging API here.
 
 ## Repository and work Resources
 
-`/module/git/open` implements `git_open/1`. Its `root` is an authorized work
-tree directory Rd: exactly the work tree root, including linked worktrees.
-Bare repositories and implicit discovery above the granted root are refused.
+`/module/git/open` implements `git_open/1`. Its `root` is an authorized
+directory Rd. Work discovers its enclosing worktree, including linked trees,
+within the FS grant. Bare repositories and discovery above that grant refuse.
+Directory aliases share a native lease keyed by discovered worktree root.
 The returned `/module/git/<repo>` has READ, WRITE and CONTAINER rights and
 `repository/1`. Open validates Resource shape/authority; repository discovery
 and Git failures are reported by work results. A repository cannot be
@@ -51,11 +52,12 @@ captured head; callers must inspect error before treating it as installed.
 
 ## File identity and comparison
 
-`File.path` is a nonempty repository-relative raw byte path, at most 4,096
+`File.path` is relative to the opened directory: a nonempty raw byte path,
+at most 4,096
 bytes, slash separated, without NUL, absolute prefix, empty, `.` or `..`
 components. Preserve bytes and case; never interpolate paths into a shell.
-Resolve beneath the authorized repository; no traversal through symlinks
-outside it. The path selects index/HEAD identity, while `buffer` supplies
+The provider prepends its private discovered prefix for Git operations.
+Resolve beneath the authorized repository; no traversal outside its grant. The path selects index/HEAD identity, while `buffer` supplies
 current content, even when unsaved. It must expose public
 [bytes and History](../text/api/bytes.md). The caller supplies a nonzero
 History head in `expected`; zero is `Invalid`, a different head is `Stale`.
@@ -239,7 +241,7 @@ most 8 MiB, and a result at most 16,384 hunks. Diffing refuses `NoSpace` after
 Index identity changes retry preparation twice, then fail `Busy`.
 
 Index mutation uses composition's [transaction table](api/src/index.rs).
-The hosted adapter admits four workers, binds the configured worktree,
+The hosted adapter admits four workers, binds each discovered worktree,
 validates linked-worktree back-references and discovers its gitdir afresh.
 Only index/index.lock and the Git-owned index.lock.lock candidate sidecar
 are writable native paths. Under the lock it checks the captured mode/blob,

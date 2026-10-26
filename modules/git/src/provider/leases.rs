@@ -76,15 +76,15 @@ impl Git {
         let first = state.results.get(&rd).ok_or(Error::Gone)?.readers == 0;
         let parent = state.repos.get_mut(&repo).ok_or(Error::Gone)?;
         let cwd = parent.cwd.clone();
+        let ceiling = parent.ceiling.clone();
         parent.results += usize::from(first);
         let result = state.results.get_mut(&rd).ok_or(Error::Gone)?;
         result.readers += 1;
         if first {
-            let query = crate::job::Work::Query(Job::new(
-                self.process.clone(),
-                cwd,
-                result.file.clone(),
-            ));
+            let query = crate::job::Work::Query(
+                Job::new(self.process.clone(), cwd, result.file.clone())
+                    .scoped(&ceiling, self.scopes.clone()),
+            );
             result.job = Some(
                 result.selected.take().map_or(query, crate::job::Work::Action),
             );
@@ -276,6 +276,11 @@ impl git_open::Api for Git {
             return Err(Error::NoSpace);
         }
         let cwd = (self.directory)(root)?;
+        let ceiling = if self.ceiling.is_empty() {
+            cwd.clone()
+        } else {
+            self.ceiling.clone()
+        };
         let h = ctx.open(root, Rights::READ)?;
         ops::close(ctx, h)?;
         let home = self.state.borrow().home.ok_or(Error::Gone)?;
@@ -288,7 +293,15 @@ impl git_open::Api for Git {
         state.nodes.insert(rd, (rd, Part::Repository));
         state.repos.insert(
             rd,
-            Repository { root, cwd, lease: None, readers: 0, results: 0 },
+            Repository {
+                root,
+                cwd,
+                ceiling,
+                scope: None,
+                lease: None,
+                readers: 0,
+                results: 0,
+            },
         );
         Ok(rd)
     }

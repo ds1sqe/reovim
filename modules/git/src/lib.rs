@@ -16,7 +16,11 @@ mod patch;
 mod provider;
 mod run;
 
-use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
+use alloc::{
+    collections::BTreeMap,
+    rc::{Rc, Weak},
+    vec::Vec,
+};
 use core::cell::{Cell, RefCell};
 use reovim_git_api::{git_open, repository, result};
 use reovim_kernel_interface::{Booted, Decl, Handle, Rd, process::Processes};
@@ -31,9 +35,19 @@ enum Part {
     Progress,
 }
 
+#[derive(PartialEq, Eq)]
+struct Scope {
+    root: Vec<u8>,
+    gitdir: Vec<u8>,
+}
+
+type Scopes = Rc<RefCell<BTreeMap<Vec<u8>, Weak<Scope>>>>;
+
 struct Repository {
     root: Rd,
     cwd: Vec<u8>,
+    ceiling: Vec<u8>,
+    scope: Option<Rc<Scope>>,
     lease: Option<Handle>,
     readers: usize,
     results: usize,
@@ -71,6 +85,8 @@ struct Git {
     index: Rc<dyn reovim_git_api::index::Transactions>,
     directory: reovim_fs_api::Directory,
     memory: Rc<Cell<usize>>,
+    ceiling: Vec<u8>,
+    scopes: Scopes,
 }
 
 /// The Git Module with no native grants; queries report Unsupported.
@@ -115,6 +131,20 @@ pub fn writable(
     directory: reovim_fs_api::Directory,
     index: Rc<dyn reovim_git_api::index::Transactions>,
 ) -> Booted {
+    within(process, directory, index, Vec::new())
+}
+
+/// Assemble enclosing-repository discovery within an explicit native FS root.
+///
+/// The Process grant independently checks canonical containment. An empty
+/// root retains exact-directory discovery for an empty/default composition.
+#[must_use]
+pub fn within(
+    process: Rc<dyn Processes>,
+    directory: reovim_fs_api::Directory,
+    index: Rc<dyn reovim_git_api::index::Transactions>,
+    root: Vec<u8>,
+) -> Booted {
     let git = Rc::new(Git {
         decls: [git_open::decl(), repository::decl(), result::decl()],
         state: RefCell::default(),
@@ -122,6 +152,8 @@ pub fn writable(
         index,
         directory,
         memory: Rc::new(Cell::new(1 << 20)),
+        ceiling: root,
+        scopes: Rc::new(RefCell::new(BTreeMap::new())),
     });
     Booted { module: git.clone(), drivers: alloc::vec![git] }
 }
@@ -156,3 +188,6 @@ mod repository_tests;
 
 #[cfg(test)]
 mod memory_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod discovery_tests;
