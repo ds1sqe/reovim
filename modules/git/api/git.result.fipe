@@ -1,0 +1,198 @@
+##! A leased result: state is always readable; pages are Busy until
+##! ready. Page methods accept only the matching operation's result.
+##! result api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<git.result>
+## The State type.
+pub type State {
+    ## The kind field.
+    pub kind: U8,
+    ## The ready field.
+    pub ready: Bool,
+    ## The error field.
+    pub error: String,
+    ## The detail field.
+    pub detail: Vec<U8>,
+    ## The buffer field.
+    pub buffer: Rd<()>,
+    ## The revision field.
+    pub revision: U64,
+}
+## The Page type.
+pub type Page {
+    ## The first field.
+    pub first: U64,
+    ## The count field.
+    pub count: U32,
+}
+## The Bytes type.
+pub type Bytes {
+    ## The at field.
+    pub at: U64,
+    ## The len field.
+    pub len: U32,
+}
+## The Oid type.
+pub type Oid {
+    ## The algorithm field.
+    pub algorithm: U8,
+    ## The bytes field.
+    pub bytes: Vec<U8>,
+}
+## The Status type.
+pub type Status {
+    ## The head field.
+    pub head: Head,
+    ## The total field.
+    pub total: U64,
+    ## The items field.
+    pub items: Vec<Entry>,
+}
+## The Head type.
+pub type Head {
+    ## The reference field.
+    pub reference: Vec<U8>,
+    ## The commit field.
+    pub commit: Oid,
+}
+## The Entry type.
+pub type Entry {
+    ## The path field.
+    pub path: Vec<U8>,
+    ## The original field.
+    pub original: Vec<U8>,
+    ## The index field.
+    pub index: U8,
+    ## The worktree field.
+    pub worktree: U8,
+}
+## The Diff type.
+pub type Diff {
+    ## The total field.
+    pub total: U64,
+    ## The at field.
+    pub at: U64,
+    ## The bytes field.
+    pub bytes: Vec<U8>,
+}
+## The Blame type.
+pub type Blame {
+    ## The total field.
+    pub total: U64,
+    ## The items field.
+    pub items: Vec<Line>,
+}
+## The Line type.
+pub type Line {
+    ## The line field.
+    pub line: U64,
+    ## The original field.
+    pub original: U64,
+    ## The commit field.
+    pub commit: Oid,
+    ## The path field.
+    pub path: Vec<U8>,
+    ## The author field.
+    pub author: Vec<U8>,
+    ## The time field.
+    pub time: I64,
+    ## The offset field.
+    pub offset: I64,
+    ## The summary field.
+    pub summary: Vec<U8>,
+}
+## The Hunks type.
+pub type Hunks {
+    ## The total field.
+    pub total: U64,
+    ## The items field.
+    pub items: Vec<Hunk>,
+}
+## The Hunk type.
+pub type Hunk {
+    ## The id field.
+    pub id: U64,
+    ## The index_line field.
+    pub index_line: U64,
+    ## The index_lines field.
+    pub index_lines: U64,
+    ## The buffer_line field.
+    pub buffer_line: U64,
+    ## The buffer_lines field.
+    pub buffer_lines: U64,
+    ## The index_at field.
+    pub index_at: U64,
+    ## The index_len field.
+    pub index_len: U64,
+    ## The buffer_at field.
+    pub buffer_at: U64,
+    ## The buffer_len field.
+    pub buffer_len: U64,
+}
+## The Branches type.
+pub type Branches {
+    ## The head field.
+    pub head: Head,
+    ## The total field.
+    pub total: U64,
+    ## The items field.
+    pub items: Vec<Branch>,
+}
+## The Branch type.
+pub type Branch {
+    ## The reference field.
+    pub reference: Vec<U8>,
+    ## The upstream field.
+    pub upstream: Vec<U8>,
+    ## The commit field.
+    pub commit: Oid,
+    ## The current field.
+    pub current: Bool,
+    ## The remote field.
+    pub remote: Bool,
+}
+## The Paths type.
+pub type Paths {
+    ## The total field.
+    pub total: U64,
+    ## The items field.
+    pub items: Vec<Vec<U8>>,
+}
+## The Commits type.
+pub type Commits {
+    ## The total field.
+    pub total: U64,
+    ## The items field.
+    pub items: Vec<Commit>,
+}
+## The Commit type.
+pub type Commit {
+    ## The id field.
+    pub id: Oid,
+    ## The parents field.
+    pub parents: Vec<Oid>,
+    ## The author field.
+    pub author: Vec<U8>,
+    ## The time field.
+    pub time: I64,
+    ## The offset field.
+    pub offset: I64,
+    ## The summary field.
+    pub summary: Vec<U8>,
+}
+## Needs READ.
+pub state: (h: Rd<git.result>) -> State
+## Needs READ.
+pub status: (h: Rd<git.result>) -> (first: U64) -> (count: U32) -> Status
+## Needs READ.
+pub diff: (h: Rd<git.result>) -> (at: U64) -> (len: U32) -> Diff
+## Needs READ.
+pub blame: (h: Rd<git.result>) -> (first: U64) -> (count: U32) -> Blame
+## Needs READ.
+pub hunks: (h: Rd<git.result>) -> (first: U64) -> (count: U32) -> Hunks
+## Needs READ.
+pub branches: (h: Rd<git.result>) -> (first: U64) -> (count: U32) -> Branches
+## Needs READ.
+pub log: (h: Rd<git.result>) -> (first: U64) -> (count: U32) -> Commits
+## Needs READ.
+pub blocked: (h: Rd<git.result>) -> (first: U64) -> (count: U32) -> Paths

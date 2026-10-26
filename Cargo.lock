@@ -251,6 +251,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-git-api"
+version = "0.16.0-dev"
+dependencies = [
+ "fipe",
+ "reovim-kernel-interface",
+ "reovim-sdk",
+]
+
+[[package]]
 name = "reovim-hex-api"
 version = "0.16.0-dev"
 dependencies = [
