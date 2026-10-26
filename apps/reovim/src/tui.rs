@@ -141,6 +141,9 @@ fn serve_bare(
         Instant::now() + crate::server::REMOTE_BUDGET,
         || term::poll(0),
     )?;
+    if input.is_some() {
+        return Ok(input);
+    }
     if links.borrow_mut().has_message() {
         notifier.notify()?;
     }
