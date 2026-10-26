@@ -273,6 +273,8 @@ declare! {
     /// `status` reads local acknowledgement state without polling. A completed
     /// split raw batch retains its generation in `notice` and a bounded
     /// `message`; a consumer presents each (handle, notice) once.
+    /// `held` means an explicit History command, from any caller, owns
+    /// the draft model. Consumers retain input until that command releases it.
     /// `cancel` preserves accepted local bytes: sent work may still commit
     /// and stays uncertain until owner readback reconciles it.
     /// Version 3 replaces Experimental version 2; callers rebuild.
@@ -286,7 +288,7 @@ declare! {
     }
     record Status {
         pending: bool, uncertain: bool, error: utf8(16),
-        notice: u64, message: utf8(96)
+        notice: u64, message: utf8(96), held: bool
     }
 }
 

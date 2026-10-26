@@ -23,6 +23,7 @@ fn draft() -> Draft {
         freeze: super::super::Freeze::Idle,
         flush_error: None,
         flush_notice: None,
+        command: None,
         over: Rd(1),
         h: Handle(1),
         source: None,

@@ -240,6 +240,10 @@ impl Client {
         (!self.served.is_empty()).then(|| self.served.remove(0))
     }
 
+    pub(crate) const fn event_cursor(&self) -> u64 {
+        self.cursor
+    }
+
     pub(crate) fn owned_events(&mut self) -> Result<RequestId, Fault> {
         if !self.served.is_empty() {
             return Err(Error::Busy.into());

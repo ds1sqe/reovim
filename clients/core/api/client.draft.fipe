@@ -33,6 +33,8 @@
 ##! `status` reads local acknowledgement state without polling. A completed
 ##! split raw batch retains its generation in `notice` and a bounded
 ##! `message`; a consumer presents each (handle, notice) once.
+##! `held` means an explicit History command, from any caller, owns
+##! the draft model. Consumers retain input until that command releases it.
 ##! `cancel` preserves accepted local bytes: sent work may still commit
 ##! and stays uncertain until owner readback reconciles it.
 ##! Version 3 replaces Experimental version 2; callers rebuild.
@@ -51,6 +53,8 @@ pub type Status {
     pub notice: U64,
     ## The message field.
     pub message: String,
+    ## The held field.
+    pub held: Bool,
 }
 ## Needs WRITE.
 pub sync: (h: Rd<client.draft>) -> ()

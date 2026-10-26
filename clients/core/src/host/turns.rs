@@ -1,7 +1,8 @@
 //! Frame event caches and replies retain their cursors under backpressure.
 
 use super::{
-    Error, Event, Fault, Host, Kind, Op, Out, ROOT, Rd, RequestId, Vec,
+    Error, Event, Fault, Host, Kind, Op, Out, ROOT, Rd, Reply, RequestId,
+    Token, Vec, VecDeque,
 };
 
 #[derive(Default)]
@@ -11,6 +12,16 @@ pub(super) struct Turns {
     reply: Option<Op>,
     fault: Option<Fault>,
     sweep: Option<(u64, Rd)>,
+    serving: VecDeque<(Token, Token)>,
+    discovery: Option<(RequestId, FixedPart)>,
+    discovering: Option<(Token, Op)>,
+    discovery_error: Option<Error>,
+}
+
+#[derive(Clone, Copy)]
+enum FixedPart {
+    System,
+    Declarations,
 }
 
 enum From {
@@ -40,27 +51,31 @@ impl Host {
     pub(super) fn poll_metadata(&self) -> Option<Fault> {
         self.poll_events();
         self.poll_reply();
+        self.poll_discovery();
         self.turns.borrow().fault.clone()
     }
 
     fn poll_events(&self) {
         let Some(id) = self.turns.borrow().event else { return };
+        let before = self.wire.borrow().event_cursor();
         let Some(receipt) = self.wire.borrow_mut().take_completion(id) else {
             return;
         };
         self.turns.borrow_mut().event = None;
         match receipt.result {
-            Ok(Out::Events { events, .. }) => self.cache_events(events),
+            Ok(Out::Events { events, .. }) => {
+                self.cache_events(&events, before);
+            }
             Err(fault) => self.turns.borrow_mut().fault = Some(fault),
             Ok(_) => self.turns.borrow_mut().fault = Some(Fault::Wire),
         }
     }
 
-    fn cache_events(&self, events: Vec<Event>) {
+    pub(super) fn cache_events(&self, events: &[Event], after: u64) {
         self.turns.borrow_mut().fault = None;
         let mut state = self.state.borrow_mut();
-        for event in events {
-            state.push(event);
+        for event in events.iter().filter(|event| event.seq > after) {
+            state.push(*event);
         }
     }
 
@@ -95,13 +110,139 @@ impl Host {
             self.send_reply(reply);
             return 0;
         }
+        if self.poll_serving() {
+            return 0;
+        }
+        if self.resume_discovery() {
+            return 0;
+        }
         let Some((token, op)) = self.wire.borrow_mut().next_served() else {
             return 0;
         };
-        let outcome = self.served_op(&op);
-        self.noted(&op, &outcome);
-        self.send_reply(Op::Done { token, outcome });
+        if self.needs_discovery(&op) {
+            self.turns.borrow_mut().discovering = Some((token, op));
+            return 0;
+        }
+        self.serve_ready(token, &op);
         1
+    }
+
+    fn serve_ready(&self, token: Token, op: &Op) {
+        match self.served_reply(op) {
+            Reply::Ready(outcome) => {
+                self.noted(op, &outcome);
+                self.send_reply(Op::Done { token, outcome });
+            }
+            Reply::Pending(local) => {
+                self.turns.borrow_mut().serving.push_back((token, local));
+            }
+        }
+    }
+
+    fn needs_discovery(&self, op: &Op) -> bool {
+        if self.state.borrow().fixed.decls.is_some() {
+            return false;
+        }
+        let Op::Lookup { rd, name } = op else { return false };
+        if super::local(rd.0) {
+            return false;
+        }
+        let Ok(hash) = u64::from_str_radix(name, 16) else { return false };
+        self.state.borrow().decls.contains_key(&super::Hash(hash))
+    }
+
+    fn resume_discovery(&self) -> bool {
+        let Some((token, op)) = self.turns.borrow_mut().discovering.take()
+        else {
+            return false;
+        };
+        let error = self.turns.borrow_mut().discovery_error.take();
+        if let Some(error) = error {
+            self.send_reply(Op::Done { token, outcome: Err(error) });
+        } else if self.state.borrow().fixed.decls.is_some() {
+            self.serve_ready(token, &op);
+        } else {
+            self.turns.borrow_mut().discovering = Some((token, op));
+        }
+        true
+    }
+
+    fn poll_discovery(&self) {
+        let pending = self.turns.borrow().discovery;
+        if let Some((id, part)) = pending {
+            self.discovered(id, part);
+            return;
+        }
+        if self.turns.borrow().discovering.is_none() {
+            return;
+        }
+        let sys = self.state.borrow().fixed.sys;
+        let (op, part) = sys.map_or_else(
+            || (Op::Lookup { rd: ROOT, name: "sys".into() }, FixedPart::System),
+            |sys| {
+                (
+                    Op::Lookup { rd: sys, name: "decls".into() },
+                    FixedPart::Declarations,
+                )
+            },
+        );
+        match self.wire.borrow_mut().submit_owned(op) {
+            Ok(id) => self.turns.borrow_mut().discovery = Some((id, part)),
+            Err(Fault::Kernel(Error::Busy)) => {}
+            Err(fault) => self.discovery_failed(fault),
+        }
+    }
+
+    fn discovered(&self, id: RequestId, part: FixedPart) {
+        let Some(receipt) = self.wire.borrow_mut().take_completion(id) else {
+            return;
+        };
+        self.turns.borrow_mut().discovery = None;
+        match receipt.result {
+            Ok(Out::Rd(rd)) => self.cache_fixed(part, rd),
+            Err(fault) => self.discovery_failed(fault),
+            Ok(_) => self.discovery_failed(Fault::Wire),
+        }
+    }
+
+    fn cache_fixed(&self, part: FixedPart, rd: Rd) {
+        let mut state = self.state.borrow_mut();
+        match part {
+            FixedPart::System => state.fixed.sys = Some(rd),
+            FixedPart::Declarations => state.fixed.decls = Some(rd),
+        }
+    }
+
+    fn discovery_failed(&self, fault: Fault) {
+        let error = super::refused(&fault);
+        self.turns.borrow_mut().discovery_error = Some(error);
+        self.note_fault(fault);
+    }
+
+    fn served_reply(&self, op: &Op) -> Reply<Out> {
+        let denied = matches!(op, Op::Call { api, method: 2, .. }
+            if *api == self.window_api);
+        if denied {
+            return Reply::err(Error::Denied);
+        }
+        self.submitted(super::ModuleId(0), op.clone())
+    }
+
+    fn poll_serving(&self) -> bool {
+        let Some((token, local)) = self.turns.borrow_mut().serving.pop_front()
+        else {
+            return false;
+        };
+        match self.submitted(super::ModuleId(0), Op::Ask { token: local }) {
+            Reply::Pending(local) => {
+                self.turns.borrow_mut().serving.push_back((token, local));
+                false
+            }
+            Reply::Ready(outcome) => {
+                self.send_reply(Op::Done { token, outcome });
+                true
+            }
+        }
     }
 
     fn send_reply(&self, reply: Op) {

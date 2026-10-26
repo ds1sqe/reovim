@@ -30,7 +30,7 @@ use crate::server::{Links, boot};
 
 /// What runs between keys: nothing over the link, the server's step in
 /// the bare form.
-type Serve<'a> = &'a mut dyn FnMut() -> Result<Option<term::Event>, Fail>;
+type Serve<'a> = &'a mut dyn FnMut(bool) -> Result<Option<term::Event>, Fail>;
 
 /// Which Plugin the binary makes for what a region is asked to show,
 /// and the name it is loaded under at `/self`: Vim by name and for a
@@ -90,7 +90,7 @@ pub fn remote(
     }
     let credential = format!("tui:{}", std::process::id()).into_bytes();
     let client = Remote::client(socket, credential, None)?;
-    run(crate::client::loaded(client)?, line, ("", files), None, &mut || {
+    run(crate::client::loaded(client)?, line, ("", files), None, &mut |_| {
         Ok(None)
     })
 }
@@ -127,8 +127,8 @@ pub fn bare(
     // log the `server` form prints on stderr.
     let entry = cell::resolve(&host.own(), ROOT, "/sys/log")?;
     ops::put(&host.own(), entry, format!("listen {socket}").into_bytes())?;
-    run(loaded, line, (&dir, &files), Some(&waiting), &mut || {
-        serve_bare(&links, &kernel, &notifier, &mut sink)
+    run(loaded, line, (&dir, &files), Some(&waiting), &mut |admit| {
+        serve_bare(&links, &kernel, &notifier, &mut sink, admit)
     })
 }
 
@@ -137,12 +137,13 @@ fn serve_bare(
     kernel: &Kernel,
     notifier: &wake::Sender,
     sink: &mut Option<Sink>,
+    admit: bool,
 ) -> Result<Option<term::Event>, Fail> {
     let input = serve_bare_to(
         links,
         kernel,
         Instant::now() + crate::server::REMOTE_BUDGET,
-        || term::poll(0),
+        || terminal_input(admit, 0, None),
     )?;
     if input.is_some() {
         return Ok(input);
@@ -369,14 +370,15 @@ fn drive(
     let probes = matches!(mode.as_deref(), None | Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
     let mut fault = None;
-    draw(tui, &mut shape, host, probes, trace, fault.as_ref())?;
+    let mut drawn = draw(tui, &mut shape, host, probes, trace, fault.as_ref())?;
     let mut idle = Instant::now();
     let mut diagnostic_error = None;
     loop {
         let next_fault = host.poll_owned();
         let fault_changed = next_fault != fault;
         fault = next_fault;
-        let event = serve()?;
+        let admit = editor.input_room();
+        let event = serve(admit)?;
         let event = if event.is_some() {
             event
         } else {
@@ -386,6 +388,11 @@ fn drive(
                 &mut diagnostic_error,
             )?;
             execution_event(tui, host, editor, services, waiting)?
+        };
+        let event = if !admit && term::size()? != drawn {
+            Some(term::Event::Resize)
+        } else {
+            event
         };
         let key = matches!(event, Some(term::Event::Key(_)));
         let admitted = (key && probes).then(Instant::now);
@@ -426,7 +433,7 @@ fn drive(
                 let result =
                     draw(tui, &mut shape, host, probes, trace, fault.as_ref());
                 observed_input(host, key, admitted, result.is_err());
-                result?;
+                drawn = result?;
             }
             Step::Quit(code) => {
                 host.unpresented(true);
@@ -492,7 +499,7 @@ fn draw(
     probes: bool,
     trace: Option<crate::frame_trace::Trace>,
     fault: Option<&Fault>,
-) -> Result<(), Fail> {
+) -> Result<(u16, u16), Fail> {
     let (cols, rows) = term::size()?;
     let traced = trace.map(|trace| trace.start(host)).transpose()?;
     let start = probes.then(Instant::now);
@@ -509,7 +516,7 @@ fn draw(
     if let Some(traced) = traced {
         traced.finish(host, tui)?;
     }
-    Ok(())
+    Ok((cols, rows))
 }
 
 fn handoff(
@@ -608,6 +615,18 @@ const fn map(key: term::Key) -> Key {
     }
 }
 
+fn terminal_input(
+    admit: bool,
+    wait: u64,
+    wake: Option<&wake::Receiver>,
+) -> Result<Option<term::Event>, reovim_host::Error> {
+    if !admit {
+        std::thread::sleep(Duration::from_millis(wait.min(2)));
+        return Ok(None);
+    }
+    wake.map_or_else(|| term::poll(wait), |wake| term::poll_woken(wait, wake))
+}
+
 fn execution_event(
     tui: &Tui,
     host: &Host,
@@ -615,18 +634,19 @@ fn execution_event(
     services: &Services,
     waiting: Option<&wake::Receiver>,
 ) -> Result<Option<term::Event>, Fail> {
-    let mut input = term::poll(0)?;
+    let mut input = terminal_input(editor.input_room(), 0, None)?;
     let started = Instant::now();
     let mut poll_error = None;
     let active =
         services.fipe.tick(&host.calls(services.fipe_module), || {
             if input.is_some()
                 || poll_error.is_some()
+                || !editor.input_room()
                 || started.elapsed() >= Duration::from_millis(2)
             {
                 return false;
             }
-            match term::poll(0) {
+            match terminal_input(editor.input_room(), 0, None) {
                 Ok(event) => input = event,
                 Err(error) => poll_error = Some(error),
             }
@@ -639,16 +659,16 @@ fn execution_event(
         services.notebook.tick(&host.calls(services.notebook_module));
         editor.notebook_completed(&host.own());
     }
-    let wait = tui.wait_ms(if active { 1 } else { 20 })?;
+    let wait = tui.wait_ms(if active || editor.waiting() { 1 } else { 20 })?;
     if input.is_some() {
         Ok(input)
     } else {
-        match waiting {
-            Some(wake) => Ok(term::poll_woken(wait, wake)?),
-            None => Ok(term::poll(wait)?),
-        }
+        Ok(terminal_input(editor.input_room(), wait, waiting)?)
     }
 }
+
+#[cfg(test)]
+mod history_tests;
 
 #[cfg(test)]
 mod tests {

@@ -95,6 +95,7 @@ struct Record {
     cancelled: bool,
     completion: Option<Completion>,
     uncertain: bool,
+    events: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -133,6 +134,10 @@ pub(super) struct Owned {
 impl Client {
     pub(crate) fn owned_fault(&self) -> Option<Fault> {
         self.owned.fault.clone()
+    }
+
+    pub(crate) const fn owned_poisoned(&self) -> bool {
+        self.owned.poisoned
     }
 
     pub(crate) fn request_uncertain(&self, id: RequestId) -> bool {
@@ -193,6 +198,13 @@ impl Client {
         if self.owned.records.len() == REQUEST_LIMIT {
             return Err(Error::Busy.into());
         }
+        let events = matches!(op, Op::Since { .. });
+        if events
+            && (!self.served.is_empty()
+                || self.owned.records.iter().any(|record| record.events))
+        {
+            return Err(Error::Busy.into());
+        }
         let message = Message::Request(op);
         if wire::encode(0, &message).len() > wire::MAX_FRAME_BYTES {
             return Err(Error::Invalid.into());
@@ -209,6 +221,7 @@ impl Client {
             cancelled: false,
             completion: None,
             uncertain: false,
+            events,
         });
         self.tree.owned_busy = true;
         Ok(id)

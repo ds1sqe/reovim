@@ -43,6 +43,7 @@
 
 mod canonical;
 mod flushing;
+mod history_turn;
 mod ownership;
 mod saves;
 mod syntax;
@@ -57,7 +58,7 @@ use core::cell::RefCell;
 use reovim_client_api::{NONE, buffers, draft, part};
 use reovim_kernel_interface::{
     Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind, Rd, Reply,
-    Rights, spliced,
+    Rights, Token, spliced,
 };
 use reovim_sdk::{cell, encode, ops};
 use reovim_syntax_api::view;
@@ -66,6 +67,7 @@ use reovim_text_api::{history, open as text_open, publish, readback, text};
 use crate::Host;
 use crate::client::ROOT;
 use flushing::{Credit, Flush, Freeze, Working};
+use history_turn::Command;
 use syntax::Syntax;
 
 /// This Driver's number in the `dev` Module.
@@ -110,6 +112,7 @@ struct Draft {
     freeze: Freeze,
     flush_error: Option<Error>,
     flush_notice: Option<Box<(u64, String)>>,
+    command: Option<Box<Command>>,
 }
 
 impl Draft {
@@ -221,6 +224,8 @@ struct State {
     next_lease: u64,
     flush_cursor: Option<Rd>,
     frozen_credit: Credit,
+    next_command: u64,
+    commands: BTreeMap<Token, Rd>,
 }
 
 /// The drafts, and the list that makes them.
@@ -233,6 +238,15 @@ pub struct Buffers {
 }
 
 impl Buffers {
+    pub(crate) fn deferred_call(&self, rd: Rd, api: Hash, method: u16) -> bool {
+        api == history::hash()
+            && matches!(method, 2 | 3)
+            && matches!(
+                self.state.borrow().nodes.get(&rd),
+                Some(Node::Draft(_))
+            )
+    }
+
     pub(crate) fn new(host: Weak<Host>) -> Self {
         let decls = [
             buffers::decl(),
@@ -347,6 +361,7 @@ impl Buffers {
             freeze: Freeze::Idle,
             flush_error: None,
             flush_notice: None,
+            command: None,
         };
         let mut apis = self.decls[1..5 + usize::from(readback)].to_vec();
         if !versioned {
@@ -469,6 +484,9 @@ impl Buffers {
         expected: u64,
         edits: &[text::Edit],
     ) -> Result<(), Error> {
+        if self.on(rd, |draft| draft.command.is_some())? {
+            return Err(Error::Busy);
+        }
         if self.on(rd, |draft| draft.stale)? {
             return Err(Error::Stale);
         }
@@ -534,6 +552,7 @@ impl Buffers {
     /// Empty syncs leave syntax and cached viewports alone: no source write
     /// needs acknowledgement. Every real flush refreshes before more edits.
     fn flushed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.orphaned_history(ctx, rd)?;
         if self.on(rd, |draft| draft.stale)? {
             return Err(Error::Stale);
         }
@@ -649,6 +668,9 @@ impl Buffers {
         rd: Rd,
         back: bool,
     ) -> Result<(), Error> {
+        if self.on(rd, |draft| draft.command.is_some())? {
+            return Err(Error::Busy);
+        }
         self.writable(rd)?;
         self.flushed(ctx, rd)?;
         let h = self.handle(rd)?;
@@ -1059,8 +1081,8 @@ impl view::Api for Buffers {
 impl Driver for Buffers {
     /// The rd itself, as modules/text's Buffer does: nothing a draft
     /// holds is one handle's.
-    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
-        self.opened(rd).into()
+    fn open(&self, ctx: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        self.orphaned_history(ctx, rd).and_then(|()| self.opened(rd)).into()
     }
 
     fn read(
@@ -1108,6 +1130,12 @@ impl Driver for Buffers {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        if api == history::hash()
+            && matches!(method, 2 | 3)
+            && self.host.upgrade().is_some_and(|host| host.in_frame())
+        {
+            return self.start_history(ctx, Rd(h), method, input);
+        }
         self.called(ctx, Rd(h), api, method, input).into()
     }
 }

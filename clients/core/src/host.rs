@@ -31,7 +31,9 @@ use crate::buffers::Buffers;
 use crate::client::{Client, Completion, ROOT, RequestId};
 use crate::fault::Fault;
 
+mod pending;
 mod turns;
+use pending::Pending;
 use turns::Turns;
 
 /// The bottom of the Client's half of the rd space and of the handle
@@ -48,9 +50,8 @@ const RING: usize = 1024;
 /// Ops standing inside ops: the Kernel's `reentry` default.
 const REENTRY: u8 = 8;
 
-/// An op's answer. Nothing here is ever Pending: a local Driver's
-/// Pending is refused, and a wire Pending is waited out by
-/// `Tree::exchange` before the op comes back.
+/// A synchronous op's answer. Actual deferred local calls use submitted;
+/// the explicit blocking path waits for wire replies before returning.
 type Answer = Result<Out, Error>;
 
 /// Whether `id` is the Client's own.
@@ -471,6 +472,7 @@ pub struct Host {
     window_api: Hash,
     drafts: RefCell<Option<DraftTurn>>,
     turns: RefCell<Turns>,
+    pending: RefCell<Pending>,
 }
 
 struct DraftTurn {
@@ -534,6 +536,7 @@ impl Host {
             window_api: reovim_client_api::window::hash(),
             drafts: RefCell::new(None),
             turns: RefCell::default(),
+            pending: RefCell::default(),
         }
     }
 
@@ -587,7 +590,11 @@ impl Host {
     }
 
     pub(crate) fn draft_completion(&self, id: RequestId) -> Option<Completion> {
+        let before = self.wire.borrow().event_cursor();
         let receipt = self.wire.borrow_mut().take_completion(id)?;
+        if let Ok(Out::Events { events, .. }) = &receipt.result {
+            self.cache_events(events, before);
+        }
         if let Some(drafts) = self.drafts.borrow_mut().as_mut() {
             drafts.requests.retain(|request| *request != id);
             drafts.abandoned.retain(|request| *request != id);
@@ -610,6 +617,10 @@ impl Host {
 
     pub(crate) fn draft_uncertain(&self, id: RequestId) -> bool {
         self.wire.borrow().request_uncertain(id)
+    }
+
+    pub(crate) fn draft_unavailable(&self) -> bool {
+        self.wire.borrow().owned_poisoned()
     }
 
     /// Advance one transport step and one draft receipt on the frame owner.
@@ -880,6 +891,7 @@ impl Host {
         for (root, parent) in s.roots_of(&mine) {
             s.unregister(root, parent);
         }
+        self.pending.borrow_mut().unloaded(id);
         s.drivers[id.0 as usize] = Vec::new();
         // The Module that name stood for is gone, so nothing is kept
         // under it and a later one may be unloaded by anybody.
@@ -1138,6 +1150,7 @@ impl Calls for HostCalls<'_> {
         let mut s = self.host.state.borrow_mut();
         let parent = s.owned(rd, self.module)?.parent;
         s.unregister(rd, parent);
+        self.host.pending.borrow_mut().missing(|rd| s.nodes.contains_key(&rd));
         Ok(())
     }
 
@@ -1155,10 +1168,8 @@ impl Calls for HostCalls<'_> {
         Ok(())
     }
 
-    /// Always `Invalid`: nothing is pending on one stack, so there is
-    /// no token to retire.
-    fn done(&self, _: Token, _: Outcome) -> Result<(), Error> {
-        Err(Error::Invalid)
+    fn done(&self, token: Token, outcome: Outcome) -> Result<(), Error> {
+        self.host.local_done(self.module, token, outcome)
     }
 
     fn open(&self, rd: Rd, rights: Rights) -> Result<Handle, Error> {
@@ -1169,7 +1180,7 @@ impl Calls for HostCalls<'_> {
     }
 
     fn submit(&self, op: Op) -> Reply<Out> {
-        Reply::Ready(self.host.run(self.module, op))
+        self.host.submitted(self.module, op)
     }
 }
 
@@ -1438,20 +1449,31 @@ fn call(
     if !local(h.0) {
         return host.sent(Op::Call { h, api, method, input });
     }
+    let (slot, module, d) = local_call(host, h, api, method, &input)?;
+    let calls = host.calls(module);
+    let out = ready(d.call(&calls, slot.cookie, api, method, &input))?;
+    check_reply(&host.state.borrow().decls, api, method, &out)?;
+    Ok(Out::Bytes(out))
+}
+
+fn local_call(
+    host: &Host,
+    h: Handle,
+    api: Hash,
+    method: u16,
+    input: &[u8],
+) -> Result<(Slot, ModuleId, Rc<dyn Driver>), Error> {
     let (slot, owner) = held(host, h, Rights::empty())?;
     {
         let s = host.state.borrow();
         let node = s.nodes.get(&slot.rd).ok_or(Error::Gone)?;
-        check_call(slot.rights, &node.apis, &s.decls, api, method, &input)?;
+        check_call(slot.rights, &node.apis, &s.decls, api, method, input)?;
     }
     let Owner::Driver { module, driver } = owner else {
         return Err(Error::Unsupported);
     };
     let d = host.driver(module, driver)?;
-    let calls = host.calls(module);
-    let out = ready(d.call(&calls, slot.cookie, api, method, &input))?;
-    check_reply(&host.state.borrow().decls, api, method, &out)?;
-    Ok(Out::Bytes(out))
+    Ok((slot, module, d))
 }
 
 fn watch(host: &Host, module: ModuleId, h: Handle, on: bool) -> Answer {
@@ -1483,6 +1505,7 @@ fn close(host: &Host, h: Handle) -> Answer {
         host.wire.borrow_mut().close(h).map_err(|f| refused(&f))?;
         return Ok(Out::Unit);
     }
+    host.pending.borrow_mut().closed(h);
     let slot = {
         let mut s = host.state.borrow_mut();
         s.handles.remove(&h).ok_or(Error::Invalid)?

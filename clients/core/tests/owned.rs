@@ -111,6 +111,31 @@ fn a_held_reply_returns_to_the_caller_and_pending_spans_later_turns() {
 }
 
 #[test]
+fn one_event_poll_owns_its_cursor_until_its_receipt_is_taken() {
+    let (mut client, state) = client();
+    let op = Op::Since { cursor: 0 };
+    let id = client.submit_owned(op.clone()).unwrap();
+    assert_eq!(client.submit_owned(op.clone()), Err(Error::Busy.into()));
+    let (seq, _) = send(&mut client, &state);
+    reply(
+        &state,
+        seq,
+        Reply::ok(Out::Events {
+            events: Vec::new(),
+            cursor: 7,
+            serve: Vec::new(),
+        }),
+    );
+    client.poll_owned();
+    assert_eq!(client.submit_owned(op), Err(Error::Busy.into()));
+    assert_eq!(
+        client.take_completion(id).unwrap().result,
+        Ok(Out::Events { events: Vec::new(), cursor: 7, serve: Vec::new() })
+    );
+    client.submit_owned(Op::Since { cursor: 7 }).unwrap();
+}
+
+#[test]
 fn pending_observation_does_not_starve_a_second_request() {
     let (mut client, state) = client();
     let first = client.submit_owned(Op::Info { rd: ROOT }).unwrap();

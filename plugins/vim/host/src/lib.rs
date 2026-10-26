@@ -77,6 +77,7 @@
 
 extern crate alloc;
 
+mod history_turn;
 mod mount;
 mod pairs;
 mod readback;
@@ -136,6 +137,10 @@ const READ: usize = 2048;
 /// How many reads one frame makes for a list nobody waits for, which
 /// is `hlsearch`'s. Four slices of 2^14 are 14 to 24 ms.
 const READS: usize = 4;
+
+// Stop source admission here. An existing macro tail retains its own BUDGET;
+// neither accepted macro keys nor typed keys are truncated to this bound.
+const PENDING_INPUTS: usize = 1024;
 
 /// One key a macro or a `.` feeds, as the record spells it: a code,
 /// carrying the press of the key that asked for it. The engine reads
@@ -308,6 +313,9 @@ pub struct Editor {
     file_running: Cell<bool>,
     writing: RefCell<Option<saves::Writing>>,
     flush_notice: Cell<Option<(Handle, u64)>>,
+    history: RefCell<Option<history_turn::History>>,
+    history_draining: Cell<bool>,
+    model_held: Cell<bool>,
     save_state: RefCell<reovim_client_api::saving::State>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
@@ -552,10 +560,25 @@ impl Editor {
         String::from(self.vim.borrow().said())
     }
 
-    /// Whether a motion is waiting on the search's list.
+    /// Whether a deferred operation or its ordered input drain needs turns.
     #[must_use]
     pub fn waiting(&self) -> bool {
-        self.vim.borrow().waiting() || self.pair_pending.borrow().is_some()
+        self.vim.borrow().waiting()
+            || self.pair_pending.borrow().is_some()
+            || self.history.borrow().is_some()
+            || self.history_draining.get()
+    }
+
+    /// Whether the native input source may admit another key. At the
+    /// pending-command bound it pauses reads while frames keep advancing.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::default();
+    /// assert!(editor.input_room());
+    /// ```
+    #[must_use]
+    pub fn input_room(&self) -> bool {
+        self.queue.borrow().len() < PENDING_INPUTS
     }
 
     /// Which match the cursor is on, of how many, where the list is
@@ -731,6 +754,8 @@ impl Module for Editor {
     /// itself goes.
     fn stop(&self) {
         self.writing.borrow_mut().take();
+        self.history.borrow_mut().take();
+        self.model_held.set(false);
         let mut state = self.save_state.borrow_mut();
         state.phase = "idle".into();
         state.error.clear();
@@ -957,7 +982,7 @@ impl Editor {
             keys.into_iter()
                 .try_for_each(|press| self.notebook_input(ctx, press))?;
         }
-        while self.step(ctx)? {}
+        self.queued_history(ctx)?;
         self.fill_picker(ctx);
         self.ensure_prompt(ctx)?;
         self.wanted(ctx)?;
@@ -976,6 +1001,7 @@ impl Editor {
             && !self.stay()?.stale.get()
             && state.waiting == 0
             && self.pair_pending.borrow().is_none()
+            && self.history.borrow().is_none()
         {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
@@ -1108,7 +1134,11 @@ impl Editor {
 
     /// Run a key without holding a queue borrow across Driver calls.
     fn step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
-        if self.stay()?.asked.get() || self.writing.borrow().is_some() {
+        if self.stay()?.asked.get()
+            || self.writing.borrow().is_some()
+            || self.history.borrow().is_some()
+            || self.model_held.get()
+        {
             return Ok(false);
         }
         if self.notebook_cut(ctx, 0)? {
@@ -1376,6 +1406,9 @@ impl Editor {
             Err(error) => error,
             other => return other,
         };
+        if error == Error::Busy && self.wait_for_model(ctx)? {
+            return Ok(());
+        }
         if error == Error::Denied && !self.stay()?.modifiable {
             self.reloaded(ctx)?;
             self.fails(E21);
@@ -1880,20 +1913,8 @@ impl Editor {
 
     /// Head one revision back or on, the text read again after it; the
     /// end of the history is a message.
-    fn walk(&self, mut ctx: &dyn Calls, back: bool) -> Result<(), Error> {
-        let h = self.handle()?;
-        let mut call = history::Call(&mut ctx, h);
-        let (moved, end) =
-            if back { (call.undo(), OLDEST) } else { (call.redo(), NEWEST) };
-        match moved {
-            Ok(()) => {}
-            Err(Error::Invalid) => {
-                self.fails(end);
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        }
-        self.reloaded(ctx)
+    fn walk(&self, ctx: &dyn Calls, back: bool) -> Result<(), Error> {
+        self.start_history(ctx, back)
     }
 
     /// A Buffer over nothing that was opened for a file says so on
@@ -3087,6 +3108,7 @@ mod macro_queue_tests {
             error: String::new(),
             notice: 42,
             message: String::from("large raw change saved in 2 steps"),
+            held: false,
         };
         editor.flush_message(Handle(11), &status);
         assert_eq!(editor.message(), status.message);

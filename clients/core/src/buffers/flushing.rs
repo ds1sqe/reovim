@@ -320,17 +320,26 @@ fn result(receipt: &Completion) -> Result<&[u8], Error> {
 
 impl Draft {
     pub(super) fn flush_status(&self) -> draft::Status {
-        let pending = self.freeze == Freeze::Waiting
+        let pending = self.command.is_some()
+            || self.freeze == Freeze::Waiting
             || !self.queued.is_empty()
             || self.flush.as_ref().is_some_and(|f| f.pending());
-        let uncertain = self.flush.as_ref().is_some_and(|f| f.uncertain());
+        let uncertain = self.flush.as_ref().is_some_and(|f| f.uncertain())
+            || self.command.as_ref().is_some_and(|c| c.uncertain());
         let error =
             self.flush_error.or_else(|| self.stale.then_some(Error::Stale));
         let error =
             error.map_or_else(String::new, |e| crate::fault::word(e).into());
         let (notice, message) =
             self.flush_notice.as_deref().cloned().unwrap_or_default();
-        draft::Status { pending, uncertain, error, notice, message }
+        draft::Status {
+            pending,
+            uncertain,
+            error,
+            notice,
+            message,
+            held: self.command.is_some(),
+        }
     }
 }
 
@@ -373,6 +382,9 @@ impl Buffers {
 
     pub(crate) fn poll(&self, ctx: &dyn Calls) {
         let Some(rd) = self.next_flush() else { return };
+        if self.poll_history(ctx, rd) {
+            return;
+        }
         if self.compose_flush(ctx, rd) {
             return;
         }
@@ -445,6 +457,7 @@ impl Buffers {
 }
 
 pub(super) fn abandoned(draft: &Draft) -> Vec<RequestId> {
+    let command = draft.command.as_ref().and_then(|command| command.request());
     draft
         .flush
         .iter()
@@ -452,6 +465,7 @@ pub(super) fn abandoned(draft: &Draft) -> Vec<RequestId> {
         .filter_map(|flush| {
             if let Stage::Waiting(id) = flush.stage { Some(id) } else { None }
         })
+        .chain(command)
         .collect()
 }
 
@@ -497,6 +511,9 @@ fn finish_turn(
 
 fn pollable((rd, node): (&Rd, &Node)) -> Option<Rd> {
     let Node::Draft(draft) = node else { return None };
+    if draft.command.as_ref().is_some_and(|command| command.pollable()) {
+        return Some(*rd);
+    }
     if draft.queued.back().is_some_and(|f| matches!(f.stage, Stage::Composing))
     {
         return Some(*rd);

@@ -18,7 +18,7 @@ use reovim_client::{
 use reovim_client_api::{buffers, draft};
 use reovim_host::clock;
 use reovim_kernel_interface::wire::{self, Message};
-use reovim_kernel_interface::{Calls, Hash, Op, Reply};
+use reovim_kernel_interface::{Calls, Hash, Op, Out, Reply, Token};
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, NoLoader};
 use reovim_rig::Rig;
 use reovim_sdk::{cell, decode, encode, ops};
@@ -755,6 +755,224 @@ fn a_large_local_many_is_composed_into_transport_sized_transactions() {
         history_of(&mut other, over),
         history::Call(other.tree(), h).tree().unwrap()
     );
+}
+
+#[test]
+fn a_local_history_ready_and_the_first_read_observe_the_same_snapshot() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    it.edit(draft, 0, 0, "before").unwrap();
+    it.sync(draft).unwrap();
+    let frame = it.host.wire().frame_scope();
+    server.hold.set(true);
+    it.edit(draft, 6, 0, " after").unwrap();
+    it.sync(draft).unwrap();
+    for _ in 0..8 {
+        it.host.poll_owned();
+    }
+    let token = history_started(&it, draft, 2);
+    for _ in 0..8 {
+        it.host.poll_owned();
+    }
+    assert_eq!(it.bytes(draft.rd), b"before after");
+    assert!(flush_status(&it, draft).pending);
+    assert_eq!(it.calls().submit(Op::Ask { token }), Reply::Pending(token));
+    assert_eq!(it.edit(draft, 0, 0, "queued"), Err(Error::Busy));
+    server.hold.set(false);
+    let receipt = history_finished(&it, token);
+    assert_eq!(receipt, Reply::ok(Out::Bytes(encode(&()))));
+    assert_eq!(it.bytes(draft.rd), b"before");
+    assert!(!flush_status(&it, draft).pending);
+    assert_eq!(
+        it.calls().submit(Op::Ask { token }),
+        Reply::err(Error::Invalid)
+    );
+    let redo = history_started(&it, draft, 3);
+    assert_eq!(history_finished(&it, redo), Reply::ok(Out::Bytes(encode(&()))));
+    assert_eq!(it.bytes(draft.rd), b"before after");
+    drop(frame);
+}
+
+fn history_started(it: &Drafts, draft: Draft, method: u16) -> Token {
+    let reply = it.calls().submit(Op::Call {
+        h: draft.h,
+        api: history::hash(),
+        method,
+        input: Vec::new(),
+    });
+    let Reply::Pending(token) = reply else {
+        panic!("history did not defer: {reply:?}")
+    };
+    token
+}
+
+fn history_finished(it: &Drafts, token: Token) -> Reply<Out> {
+    for _ in 0..512 {
+        it.host.poll_owned();
+        it.host.serve();
+        let reply = it.calls().submit(Op::Ask { token });
+        if !matches!(reply, Reply::Pending(_)) {
+            return reply;
+        }
+    }
+    panic!("History did not complete its finite schedule")
+}
+
+#[test]
+fn a_closed_history_waiter_retires_and_a_new_reader_adopts_the_snapshot() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    it.edit(draft, 0, 0, "kept").unwrap();
+    it.sync(draft).unwrap();
+    let _frame = it.host.wire().frame_scope();
+    let token = history_started(&it, draft, 2);
+    ops::close(&it.calls(), draft.h).unwrap();
+    assert_eq!(it.calls().submit(Op::Ask { token }), Reply::err(Error::Closed));
+    for _ in 0..128 {
+        it.host.poll_owned();
+        it.host.serve();
+    }
+    let fresh = it.held(draft.rd);
+    assert_eq!(it.bytes(fresh.rd), b"");
+    let redo = history_started(&it, fresh, 3);
+    assert_eq!(history_finished(&it, redo), Reply::ok(Out::Bytes(encode(&()))));
+    assert_eq!(it.bytes(fresh.rd), b"kept");
+}
+
+#[test]
+fn deferred_history_admission_does_not_refuse_a_later_local_edit() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let drafts: Vec<_> = (0..17).map(|_| it.scratch()).collect();
+    let _frame = it.host.wire().frame_scope();
+    server.hold.set(true);
+    for draft in &drafts[..16] {
+        history_started(&it, *draft, 2);
+    }
+    let last = drafts[16];
+    let reply = it.calls().submit(Op::Call {
+        h: last.h,
+        api: history::hash(),
+        method: 2,
+        input: Vec::new(),
+    });
+    assert_eq!(reply, Reply::err(Error::Busy));
+    assert!(!flush_status(&it, last).pending);
+    it.edit(last, 0, 0, "still typing").unwrap();
+    assert_eq!(it.bytes(last.rd), b"still typing");
+}
+
+#[test]
+fn history_readback_rejects_a_peer_undo_redo_even_when_the_head_returns() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    let original = "a".repeat(80_000);
+    it.edit(draft, 0, 0, &original).unwrap();
+    it.sync(draft).unwrap();
+    let over = it.points(draft, "over");
+    let mut other = server.client();
+    let h = other.open(over, Rights::READ.union(Rights::WRITE)).unwrap();
+    let _frame = it.host.wire().frame_scope();
+    it.edit(draft, original.len() as u64, 0, "B").unwrap();
+    it.sync(draft).unwrap();
+    let token = history_started(&it, draft, 2);
+    history_read(&it, &server, 0);
+    let before = history::Call(other.tree(), h).tree().unwrap();
+    history::Call(other.tree(), h).undo().unwrap();
+    history_read(&it, &server, 65_536);
+    history::Call(other.tree(), h).redo().unwrap();
+    assert_eq!(history::Call(other.tree(), h).tree().unwrap(), before);
+    assert_eq!(history_finished(&it, token), Reply::err(Error::Stale));
+    let mut accepted = original.into_bytes();
+    accepted.push(b'B');
+    assert_eq!(it.bytes(draft.rd), accepted);
+    assert_eq!(flush_status(&it, draft).error, "stale");
+}
+
+fn history_read(it: &Drafts, server: &Server, at: u64) {
+    for _ in 0..512 {
+        it.host.poll_owned();
+        it.host.serve();
+        let sent = server.owned.borrow().iter().any(
+            |op| matches!(op, Op::Read { at: offset, .. } if *offset == at),
+        );
+        if sent {
+            it.host.poll_owned();
+            return;
+        }
+    }
+    panic!("History did not reach the requested read offset")
+}
+
+#[test]
+fn a_peer_collects_deferred_history_before_reading_the_client_mirror() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    it.edit(draft, 0, 0, "before").unwrap();
+    it.sync(draft).unwrap();
+    it.edit(draft, 6, 0, " after").unwrap();
+    it.sync(draft).unwrap();
+    let cid = it.host.wire().cid();
+    let mut other = server.client();
+    let _frame = it.host.wire().frame_scope();
+    let mut remote = cid;
+    for name in ["self", "dev", "buffers", "0"] {
+        let found = peer_result(
+            &it,
+            &mut other,
+            Op::Lookup { rd: remote, name: name.into() },
+        );
+        let Out::Rd(rd) = found else { panic!("lookup: {found:?}") };
+        remote = rd;
+    }
+    let opened = peer_result(
+        &it,
+        &mut other,
+        Op::Open { rd: remote, rights: Rights::READ.union(Rights::WRITE) },
+    );
+    let Out::Handle(h) = opened else { panic!("open: {opened:?}") };
+    assert_eq!(
+        peer_result(
+            &it,
+            &mut other,
+            Op::Call { h, api: history::hash(), method: 2, input: Vec::new() }
+        ),
+        Out::Bytes(Vec::new())
+    );
+    assert_eq!(
+        peer_result(&it, &mut other, Op::Read { h, at: 0, len: 64 }),
+        Out::Bytes(b"before".to_vec())
+    );
+    assert_eq!(
+        peer_result(
+            &it,
+            &mut other,
+            Op::Call { h, api: history::hash(), method: 3, input: Vec::new() }
+        ),
+        Out::Bytes(Vec::new())
+    );
+    assert_eq!(
+        peer_result(&it, &mut other, Op::Read { h, at: 0, len: 64 }),
+        Out::Bytes(b"before after".to_vec())
+    );
+}
+
+fn peer_result(it: &Drafts, peer: &mut Client, op: Op) -> Out {
+    let id = peer.submit_owned(op).unwrap();
+    for _ in 0..1024 {
+        it.host.poll_owned();
+        it.host.serve();
+        let _ = it.calls().submit(Op::Since { cursor: u64::MAX });
+        peer.poll_owned();
+        if let Some(receipt) = peer.take_completion(id) {
+            return receipt.result.unwrap();
+        }
+    }
+    panic!("peer did not finish its finite schedule")
 }
 
 #[test]

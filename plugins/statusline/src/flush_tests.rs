@@ -8,6 +8,7 @@ fn pending_and_uncertain_flushes_have_distinct_visible_marks() {
         error: String::new(),
         notice: 0,
         message: String::new(),
+        held: false,
     };
     assert_eq!(flush_word(&status), "[~]");
     status.uncertain = true;
