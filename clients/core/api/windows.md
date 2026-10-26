@@ -1,8 +1,7 @@
 # Windows, tabs and floating regions
 
-Status: Experimental [contracts](src/windows.rs). Core owns logical layout
-and pointer admission; Plugins own window contexts. TUI owns presentation
-and native pointer routing, including opt-in kinetics. Canvas is pending.
+Status: Experimental [contracts](src/windows.rs). Core owns layout admission;
+Plugins own window contexts; TUI owns presentation and pointer routing.
 
 ## Subjects and ownership
 
@@ -25,26 +24,33 @@ Vim state ownership:
 - Buffer: text, History, local marks, changelist and last Visual marks.
 - Session: registers, macros, keymap, search/find/dot-repeat and defaults.
 
-There is one modal input transaction handed between focus contexts. A focus
-change ends a pending operator and Visual mode. Undo restores the cursor in
-the window that invokes undo. No Kernel text coordinates are introduced.
+One modal input transaction moves between focus contexts; focus changes end
+pending operators and Visual mode. Undo restores the invoking window cursor.
 
 The [keyboard consumer companion](src/lib.rs) separates prefetch from
-acknowledgement on the same READ handle; keyboard v1 stays unchanged. Core
-routes unacknowledged original presses at focus changes. Only the active
-region's primary subscription controls that boundary; independent observers
-do not. Admission identity is internal: key, clock and source may all repeat.
+acknowledgement; keyboard v1 stays unchanged. Core routes unacknowledged
+presses at focus changes. Only the active region's primary subscription
+controls that boundary; key, clock and source are not admission identity.
 
-A window binds existing `window::View`, `window::Size`, `regions::Context`,
-view_options and rows facts. Options resolve window/Buffer-local state against
-session defaults; remembered window/Buffer values do not become global.
-Composition binds the Plugin context to that window. A Buffer has one watch;
-changes fan out to every bound context. Closing a window/tab never discards
-Buffer edits, source bytes or History. Explicit Buffer close remains separate.
+A window binds View, Size, regions::Context, view_options and rows facts.
+Options resolve window/Buffer-local state against session defaults.
+Composition binds each Plugin context. One Buffer watch fans changes out to
+all contexts. Window/tab close preserves Buffer text and History; explicit
+Buffer close remains separate.
+
+## Committed presentation facts
+
+`windows.facts(window)` uses committed View and pre-decoration folded source
+geometry, never live Vim: folds, then collected conceal, then Virtual items.
+Its <=64 whole-line segments are a superset; Virtual items may push some out.
+Only HIDDEN runs refresh source geometry; this is not pointer geometry.
+Core supplies focus; cursor/top are bytes, line is zero-based, generation
+identifies Buffer content. Missing snapshots return Busy; changed View/options/folds/
+source are Stale; too many segments is NoSpace.
 
 ## Manager and layout
 
-`/self/dev/windows` offers windows v1 and enumerates live window Resources.
+`/self/dev/windows` offers windows v2 and enumerates live window Resources.
 Each retains window v2 and ask/size/view/current/context/layout/keyboard
 bindings; `Window.layout` is its row provider, not the split-tree node.
 Attachment returns the registered window Core is preparing while an attachment
@@ -52,7 +58,7 @@ runs, otherwise the focused window. Region::of uses this target; explicit
 Region::at stays explicit and current always reports actual focus/layout.
 `Window.view` and context are source Rds, NONE if absent. `Window.over` is
 the shown Buffer or NONE if unbound; kind 0 is grid, 1 canvas. Canvas.current
-names the presentation source. Windows retain identity across focus changes.
+names the presentation source; focus changes retain window identity.
 
 `/self/dev/tabs` offers tabs v1 and enumerates stable tab Resources in tabline
 order. Create appends and selects; selection restores the saved focused window.
@@ -67,15 +73,12 @@ Branches have window NONE, distinct live children, and 0 < share < total;
 share/total is the first child's requested fraction. Trees are acyclic and
 each tiled window appears exactly once. TUI resolves fractions and minima
 into actual cells. Resources retire with Gone, and are never reused within
-the Client lifetime. No arbitrary array bound limits the number of windows.
-`windows.share` revalidates a current-tab split and revision, then installs
+the Client lifetime. `windows.share` revalidates a current-tab split and revision, then installs
 one strict-interior share/total, preserving descendants. TUI supplies cell
 geometry/minima; total can change for one-cell resolution after resize.
-
 Every layout/focus mutation advances the Client-wide revision and emits
 Modify on affected window/tab/manager facts. Enumeration changes emit
-Create/Gone. Each READ snapshot is coherent; readers compare revision with
-windows.current before and after a multi-call traversal, retrying if it moved.
+Create/Gone. READs are coherent; compare windows.current revisions around traversals.
 
 Split copies the source window's local view/options into a new context; its
 Buffer remains shared. NONE Ask.target inherits that Buffer and Plugin;
@@ -168,7 +171,7 @@ Seek row is a nonnegative logical source row, col zero, with live window and
 mapping. TUI emits it during scrollbar press/drag; Plugins call pointer_rows.seek
 and apply Position; Stale drops without fallback. Other coordinates are signed
 region-local cells. TUI owns separators and scrollbar hit zones, not text hits.
-The companion pointer_rows v1 is on the same row provider as rows v1:
+The companion pointer_rows v2 is on the same row provider as rows v1:
 hit/scroll/seek return Position; the Plugin applies it and owns selections.
 Stamp fences Buffer/revision/projection; mismatch is Stale. Old clicks never
 use new mappings. Gutters map to line starts, inline virtual cells to anchors;
@@ -209,8 +212,8 @@ screen geometry: geometry v1 retains its tiled editing-area frame unchanged.
 
 Picker and which-key keep [regions v3](chrome.md#region-attachment), input and
 deadlines. Each attachment owns a real float, exposed by a READ encoded-Rd
-`window` child (NONE for other roles). View.over NONE hides it. Reopening in
-another tab rebinds the float to that tab. Their bottom placement preserves the
+`window` child (NONE for other roles). View.over NONE hides it; reopening
+in another tab rebinds its float. Their bottom placement preserves the
 tabline and an editing row where possible, with at most nine content rows.
 Picker's temporary focus retains the originating editing window identity.
 Attachment-owned floats reject tile and focusable=true as Invalid before
@@ -220,13 +223,11 @@ float if its previous tab was closed.
 
 Canvas v1 binds a READ Plugin-owned source carrying existing display::Screen
 bytes: rows of text with resolved look runs, clipped to the allocated region.
-Its source offers display v1; source and binding changes emit Modify. Bind
-validates declaration/readability/ownership and a decodable Screen before
-replacing anything. Display's text/run/cursor rules and bounds apply, including
+Its source offers display v1; source/binding changes emit Modify. Bind
+validates declaration, rights, ownership and decoding before replacement. Display's text/run/cursor rules and bounds apply, including
 UTF-8 byte run positions. TUI projects these rows into cells; region Size is
 still the allocation authority. Canvas is not a Buffer clone or text editor;
 its owner interprets input. NONE or source removal restores the grid source.
-No draw-command framework or pixel payload is declared here.
 
 ## Scrollbar and kinetic policy
 
@@ -235,7 +236,6 @@ to `1`. It reserves the rightmost column of each editing window even when the
 track is hidden; one-column windows retain their editing cell. `:set`
 scrollbar/noscrollbar/query/reset use this same global cell. Reference parity
 disables it for nvim's geometry; no window-local override is defined.
-
 Pointer_rows.metrics gives coherent logical-source-row top/visible/total and
 Stamp for that window. Empty text has one source row; wrapped/virtual rows
 never inflate total. Visible counts distinct source rows intersecting the

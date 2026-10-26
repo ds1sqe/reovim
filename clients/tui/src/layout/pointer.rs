@@ -258,6 +258,14 @@ impl Layout {
 }
 
 impl pointer_rows::Api for Layout {
+    fn facts(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+    ) -> Result<reovim_client_api::windows::windows::Facts, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn fold(
         &self,
         ctx: &dyn Calls,

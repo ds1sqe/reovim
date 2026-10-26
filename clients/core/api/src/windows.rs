@@ -42,7 +42,18 @@ declare! {
     /// Revision must match current(); require 0 < share < total. TUI owns
     /// cell/minimum calculations and supplies its current content-cell total.
     /// See windows.md.
-    api windows ver 1 {
+    /// Facts reads committed Client View and pre-decoration source geometry
+    /// without executing its Plugin. Generation is draft content generation,
+    /// not History head. Cursor, top and segment endpoints are source bytes;
+    /// line is zero-based. Segments are a pre-decoration source superset: folds
+    /// apply first, collected HIDDEN conceal next, Virtual rows/cells last.
+    /// Only conceal needs a refreshed source snapshot before Virtual reads.
+    /// Above/Below/Col may push source rows out of the eventual frame. Whole
+    /// logical lines are ordered, disjoint and bounded at 64; this is not
+    /// pointer-hit geometry. A missing snapshot returns Busy; changed text,
+    /// options, View or folds are Stale. Too many visible segments is NoSpace,
+    /// never a truncated final answer.
+    api windows ver 2 {
         0 split(request: Split) -> Rd: WRITE;
         1 show(request: Show) -> (): WRITE;
         2 close(window: Rd) -> (): WRITE;
@@ -61,7 +72,15 @@ declare! {
         15 attachment() -> Rd: READ;
         16 placement(window: Rd) -> Placement: READ;
         17 share(request: Share) -> (): WRITE;
+        18 facts(window: Rd) -> Facts: READ;
     }
+    record Facts {
+        over: Rd, generation: u64, cursor: u64, line: u64,
+        focused: bool, indentguides: bool,
+        tabstop: u64, shiftwidth: u64, top: u64,
+        segments: [Segment; 64]
+    }
+    record Segment { from: u64, to: u64, line: u64 }
     record Split { window: Rd, ask: Ask, axis: u8, before: bool, size: u64 }
     record Show { window: Rd, ask: Ask }
     record Focus { window: Rd, direction: utf8(8) }
@@ -138,6 +157,7 @@ declare! {
 declare! {
     use crate::chrome::rows::Position;
     use crate::folds::Closed;
+    use crate::windows::windows::Facts;
     /// Companion declaration on each Client rows provider; rows v1 stays.
     ///
     /// Hit maps region-local cells to a source byte, including gutters,
@@ -155,12 +175,15 @@ declare! {
     /// Fold resolves only a displayed fold-column +/- cell to its exact
     /// candidate range, Unsupported elsewhere. It shares every hit fence;
     /// the editing owner alone decides and applies the toggle.
-    api pointer_rows ver 1 {
+    /// Facts is the immutable committed presentation snapshot consumed by
+    /// windows.facts. The manager supplies its actual focused flag.
+    api pointer_rows ver 2 {
         0 hit(request: Hit) -> Position: READ;
         1 scroll(request: Scroll) -> Position: READ;
         2 seek(request: Seek) -> Position: READ;
         3 metrics() -> Metrics: READ;
         4 fold(request: Hit) -> Closed: READ;
+        5 facts() -> Facts: READ;
     }
     record Stamp { over: Rd, head: u64, mapping: u64 }
     record Hit { stamp: Stamp, row: i64, col: i64 }

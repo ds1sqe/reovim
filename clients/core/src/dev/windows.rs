@@ -275,6 +275,15 @@ impl Dev {
 }
 
 impl windows::Api for Dev {
+    fn facts(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: Rd,
+    ) -> Result<windows::Facts, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn geometry(
         &self,
         ctx: &dyn Calls,

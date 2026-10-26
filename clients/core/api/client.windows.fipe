@@ -27,10 +27,53 @@
 ##! Revision must match current(); require 0 < share < total. TUI owns
 ##! cell/minimum calculations and supplies its current content-cell total.
 ##! See windows.md.
-##! windows api, version 1.
+##! Facts reads committed Client View and pre-decoration source geometry
+##! without executing its Plugin. Generation is draft content generation,
+##! not History head. Cursor, top and segment endpoints are source bytes;
+##! line is zero-based. Segments are a pre-decoration source superset: folds
+##! apply first, collected HIDDEN conceal next, Virtual rows/cells last.
+##! Only conceal needs a refreshed source snapshot before Virtual reads.
+##! Above/Below/Col may push source rows out of the eventual frame. Whole
+##! logical lines are ordered, disjoint and bounded at 64; this is not
+##! pointer-hit geometry. A missing snapshot returns Busy; changed text,
+##! options, View or folds are Stale. Too many visible segments is NoSpace,
+##! never a truncated final answer.
+##! windows api, version 2.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.windows>
 use client.open
+## The Facts type.
+pub type Facts {
+    ## The over field.
+    pub over: Rd<()>,
+    ## The generation field.
+    pub generation: U64,
+    ## The cursor field.
+    pub cursor: U64,
+    ## The line field.
+    pub line: U64,
+    ## The focused field.
+    pub focused: Bool,
+    ## The indentguides field.
+    pub indentguides: Bool,
+    ## The tabstop field.
+    pub tabstop: U64,
+    ## The shiftwidth field.
+    pub shiftwidth: U64,
+    ## The top field.
+    pub top: U64,
+    ## The segments field.
+    pub segments: Vec<Segment>,
+}
+## The Segment type.
+pub type Segment {
+    ## The from field.
+    pub from: U64,
+    ## The to field.
+    pub to: U64,
+    ## The line field.
+    pub line: U64,
+}
 ## The Split type.
 pub type Split {
     ## The window field.
@@ -200,3 +243,5 @@ pub attachment: (h: Rd<client.windows>) -> Rd<()>
 pub placement: (h: Rd<client.windows>) -> (window: Rd<()>) -> Placement
 ## Needs WRITE.
 pub share: (h: Rd<client.windows>) -> (revision: U64) -> (node: Rd<()>) -> (share: U64) -> (total: U64) -> ()
+## Needs READ.
+pub facts: (h: Rd<client.windows>) -> (window: Rd<()>) -> Facts

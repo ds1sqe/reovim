@@ -216,3 +216,25 @@ fn placement_and_decoration_keep_read_and_write_authority_explicit() {
     };
     assert_eq!(decode::<window_looks::Decoration>(&encode(&value)), Ok(value));
 }
+
+#[test]
+fn window_facts_keep_generation_source_segments_and_read_authority() {
+    let facts = windows::Facts {
+        over: Rd(7),
+        generation: 9,
+        cursor: 5,
+        line: 1,
+        focused: true,
+        indentguides: true,
+        tabstop: 4,
+        shiftwidth: 2,
+        top: 4,
+        segments: vec![windows::Segment { from: 4, to: 12, line: 1 }],
+    };
+    assert_eq!(decode::<windows::Facts>(&encode(&facts)), Ok(facts));
+    let method = &windows::decl().methods[18];
+    assert_eq!(method.name, "facts");
+    assert_eq!(method.right, Rights::READ);
+    assert_eq!(method.output, windows::Facts::ty());
+    assert_eq!(pointer_rows::decl().methods[5].output, windows::Facts::ty());
+}
