@@ -373,6 +373,7 @@ fn drawer_clips_eight_rows_and_keeps_the_selected_row_visible() {
 #[test]
 fn tiny_heights_keep_the_query_and_an_editing_row_when_possible() {
     let (s, editor, mut tui) = layout_scene("picker-tiny");
+    reovim_rig::typed(&mut tui, ":set noscrollbar<CR>");
     s.items(vec![item(1, "alpha"), item(2, "beta")]).unwrap();
     tui.tick().unwrap();
     for rows in 1..=4 {
@@ -458,7 +459,7 @@ fn narrow_query_keeps_a_wide_unicode_cursor_and_escaped_labels() {
     tui.tick().unwrap();
     let shown = tui.frame(6, 4).unwrap();
     assert!(shown.cursor.0 < 4 && shown.cursor.1 < 6);
-    assert!(shown.lines.iter().any(|line| line.contains("界界")));
+    assert!(shown.lines.iter().any(|line| line.contains("界界")), "{shown:?}");
     assert!(!s.shown().contains('\u{1b}'));
 }
 

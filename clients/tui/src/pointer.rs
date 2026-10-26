@@ -222,7 +222,11 @@ impl Tui {
             );
         }
         self.pointing.areas = areas;
-        let mut edges = self.geometry.edges(&ctx)?;
+        let mut edges = match self.geometry.edges(&ctx) {
+            Ok(edges) => edges,
+            Err(Error::Busy) => Vec::new(),
+            Err(error) => return Err(error),
+        };
         for edge in &mut edges {
             edge.rect.row += top;
         }

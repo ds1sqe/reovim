@@ -92,18 +92,16 @@ impl PaneCells {
 
 impl Tui {
     pub(super) fn select(&mut self, window: Rd) -> Result<(), Error> {
+        let editing = !self.chrome.is_float(window);
         if self.pane.window == window {
+            self.pane.layout.editing.set(editing);
             return Ok(());
         }
         let pane = match self.panes.remove(&window) {
             Some(pane) => pane,
-            None => Pane::open(
-                &self.host,
-                window,
-                &self.layouts,
-                !self.chrome.is_float(window),
-            )?,
+            None => Pane::open(&self.host, window, &self.layouts, editing)?,
         };
+        pane.layout.editing.set(editing);
         let old = core::mem::replace(&mut self.pane, pane);
         self.panes.insert(old.window, old);
         Ok(())

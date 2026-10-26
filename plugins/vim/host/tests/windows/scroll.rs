@@ -67,7 +67,10 @@ fn wheel_moves_unfocused_window_and_combines_adjacent_packets() {
 fn separator_drag_moves_one_cell_and_keeps_descendant_shares() {
     let (it, mut tui) = Windows::with_tui("pointer-separator-drag");
     let second = it.split();
+    it.focus(it.first);
     let third = it.split();
+    it.focus(second);
+    let fourth = it.split();
     tui.tick().unwrap();
     tui.frame(80, 23).unwrap();
     let tab = it.api(read_current).unwrap().tab;
@@ -75,8 +78,9 @@ fn separator_drag_moves_one_cell_and_keeps_descendant_shares() {
         reovim_sdk::decode(&ops::bytes(&it.host.own(), tab).unwrap()).unwrap();
     let root = tab.root;
     let before = it.api(|c| c.node(root)).unwrap();
-    let child = it.api(|c| c.node(before.second)).unwrap();
-    assert_eq!(child.axis, 1);
+    let left = it.api(|c| c.node(before.first)).unwrap();
+    let right = it.api(|c| c.node(before.second)).unwrap();
+    assert_eq!((left.axis, right.axis), (1, 1));
     let first =
         i64::try_from((79 * before.share).div_ceil(before.total)).unwrap();
     tui.pointer(packet(1, first, 1, 0)).unwrap();
@@ -89,13 +93,15 @@ fn separator_drag_moves_one_cell_and_keeps_descendant_shares() {
         (after.share, after.total),
         (u64::try_from(first + 1).unwrap(), 79)
     );
-    let descendant = it.api(|c| c.node(before.second)).unwrap();
+    let left_after = it.api(|c| c.node(before.first)).unwrap();
+    let right_after = it.api(|c| c.node(before.second)).unwrap();
+    assert_eq!((left_after.share, left_after.total), (left.share, left.total));
     assert_eq!(
-        (descendant.share, descendant.total),
-        (child.share, child.total)
+        (right_after.share, right_after.total),
+        (right.share, right.total)
     );
-    assert_eq!(it.api(read_current).unwrap().window, third);
-    assert_ne!(second, third);
+    assert_eq!(it.api(read_current).unwrap().window, fourth);
+    assert_ne!(third, fourth);
     tui.pointer(packet(1, first + 1, 2, 0)).unwrap();
     tui.frame(160, 23).unwrap();
     let edge =
@@ -109,6 +115,9 @@ fn separator_drag_moves_one_cell_and_keeps_descendant_shares() {
         (resized.share, resized.total),
         (u64::try_from(edge + 1).unwrap(), 159)
     );
+    tui.pointer(packet(1, edge + 1, 2, 0)).unwrap();
+    let tiny = tui.frame(1, 1).unwrap();
+    assert_eq!(tiny.cursor, (0, 0));
 }
 
 #[test]
