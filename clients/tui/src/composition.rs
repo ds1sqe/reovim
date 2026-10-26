@@ -109,7 +109,8 @@ pub fn pane_line(
     base: u64,
 ) -> display::Line {
     let mut line = crate::chrome::painted_line(text, runs, base, width);
-    let cells = line.text.chars().fold(0, crate::next_cell);
+    let cells =
+        line.text.chars().fold(0, |cell, c| crate::next_cell(cell, c, 8));
     let style = runs
         .iter()
         .filter(|run| run.from <= as64(text.len()) && as64(text.len()) < run.to)

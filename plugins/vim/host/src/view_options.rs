@@ -62,6 +62,8 @@ pub fn registered(
         "signcolumn",
         "foldlevel",
         "foldcolumn",
+        "tabstop",
+        "shiftwidth",
     ] {
         let rd = ctx.register(DRIVER, root, Some(name))?;
         ctx.report(rd, Flags::READ, &[])?;

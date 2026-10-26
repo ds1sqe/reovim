@@ -327,12 +327,17 @@ impl Vim {
         let line = before.matches('\n').count();
         let start = before.rfind('\n').map_or(0, |at| at + 1);
         let place = crate::Pos { line, column: cursor - start };
+        let tabstop =
+            crate::counted(self.retained_window(window)?.view_options.tabstop);
         let cells = buffer.text[start..cursor]
             .chars()
-            .fold(0, crate::motion::next_cell);
+            .fold(0, |cell, c| crate::motion::next_cell(cell, c, tabstop));
         let tab = !inserting && buffer.text[cursor..].starts_with('\t');
-        let want =
-            if tab { crate::motion::next_cell(cells, '\t') - 1 } else { cells };
+        let want = if tab {
+            crate::motion::next_cell(cells, '\t', tabstop) - 1
+        } else {
+            cells
+        };
         if !active {
             let state = self.windows.get_mut(&window).ok_or(Error::Gone)?;
             state.position = place;

@@ -352,3 +352,58 @@ fn sign_number_wrap_and_one_column_keep_text_and_cursor_geometry() {
 
 #[path = "view_options/virtuals.rs"]
 mod virtuals;
+
+#[test]
+fn tabstop_and_shiftwidth_change_paint_motion_and_saved_source_together() {
+    let source = b"\talpha\n0123456789\n";
+    let (rig, host, editor, mut tui) = scene("tab-settings", source);
+    typed(&mut tui, ":set ts=4 sw=2<CR>gg0");
+    let shown = frame(&mut tui);
+    assert!(shown.lines[0].starts_with("    alpha"));
+    assert_eq!(shown.cursor, (0, 3));
+    typed(&mut tui, "j");
+    assert_eq!(editor.position(), (1, 3));
+    typed(&mut tui, "gg0>>");
+    assert_eq!(editor.text(), "\t  alpha\n0123456789\n");
+    assert!(frame(&mut tui).lines[0].starts_with("      alpha"));
+    typed(&mut tui, "u:w<CR>");
+    reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(rig.disk("one"), source);
+}
+
+#[test]
+fn different_window_tabstops_have_independent_cursor_and_pointer_geometry() {
+    let (_rig, host, editor, mut tui) = scene("tab-pointer", b"\talpha\n");
+    typed(&mut tui, ":set ts=4<CR><C-w>v:set ts=8<CR>");
+    let shown = frame(&mut tui);
+    assert!(shown.lines[0].contains("        alpha"));
+    assert!(shown.lines[0].contains("    alpha"));
+    let own = host.own();
+    for (id, cells) in [(0, 4), (1, 8)] {
+        let path = format!("/self/dev/windows/{id}/layout");
+        let rd = cell::resolve(&own, ROOT, &path).unwrap();
+        let h = own.open(rd, Rights::READ).unwrap();
+        let mut calls: &dyn Calls = &own;
+        let mut map =
+            reovim_client_api::windows::pointer_rows::Call(&mut calls, h);
+        let stamp = map.metrics().unwrap().stamp;
+        let hit = map
+            .hit(reovim_client_api::windows::pointer_rows::Hit {
+                stamp: stamp.clone(),
+                row: 0,
+                col: cells,
+            })
+            .unwrap();
+        assert_eq!(hit.cursor, 1);
+        let tab = map
+            .hit(reovim_client_api::windows::pointer_rows::Hit {
+                stamp,
+                row: 0,
+                col: cells - 1,
+            })
+            .unwrap();
+        assert_eq!(tab.cursor, 0);
+        ops::close(&own, h).unwrap();
+    }
+    assert_eq!(editor.text(), "\talpha\n");
+}

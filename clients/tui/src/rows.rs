@@ -71,7 +71,7 @@ pub fn build(
         if let Some(fold) =
             folds.peek().filter(|v| crate::at_of(v.from) == start)
         {
-            rows.push(summary(text, width, fold));
+            rows.push(summary(text, width, fold, options));
             hidden_to = crate::at_of(fold.to);
             continue;
         }
@@ -83,21 +83,59 @@ pub fn build(
         let end = at + source.len();
         let last = at + source.len() + 1 >= text.len();
         let items = virtuals::line_items(virtuals, at, end, last, text.len());
-        glyphs = virtuals::inline(glyphs, &items, text);
-        virtuals::above(&mut rows, &items, at, line, width);
+        glyphs = virtuals::inline(
+            glyphs,
+            &items,
+            text,
+            crate::at_of(options.tabstop),
+        );
+        virtuals::above(
+            &mut rows,
+            &items,
+            at,
+            line,
+            width,
+            crate::at_of(options.tabstop),
+        );
         let start = rows.len();
         line_rows(&mut rows, &glyphs, (at, end, line), width, options);
-        virtuals::decorate(&mut rows, start, &items, text.len(), width);
+        virtuals::decorate(
+            &mut rows,
+            start,
+            &items,
+            text.len(),
+            width,
+            crate::at_of(options.tabstop),
+        );
     }
     if rows.is_empty() {
         let glyphs = expanded("", from, options);
         let items =
             virtuals::line_items(virtuals, from, from, true, text.len());
-        let glyphs = virtuals::inline(glyphs, &items, text);
-        virtuals::above(&mut rows, &items, from, first, width);
+        let glyphs = virtuals::inline(
+            glyphs,
+            &items,
+            text,
+            crate::at_of(options.tabstop),
+        );
+        virtuals::above(
+            &mut rows,
+            &items,
+            from,
+            first,
+            width,
+            crate::at_of(options.tabstop),
+        );
         let start = rows.len();
         line_rows(&mut rows, &glyphs, (from, from, first), width, options);
-        virtuals::decorate(&mut rows, start, &items, text.len(), width);
+        virtuals::decorate(
+            &mut rows,
+            start,
+            &items,
+            text.len(),
+            width,
+            crate::at_of(options.tabstop),
+        );
     }
     rows
 }
@@ -206,9 +244,14 @@ fn fit(glyphs: &[Glyph], width: usize, options: &Values) -> usize {
 fn expanded(source: &str, at: usize, options: &Values) -> Vec<Glyph> {
     let mut glyphs = Vec::new();
     let mut column = 0;
+    let tabstop = crate::at_of(options.tabstop);
     let trail = source.trim_end_matches([' ', '\t', '\r']).len();
     for (byte, c) in source.char_indices() {
-        let cells = if c == '\t' { 8 - column % 8 } else { super::width(c) };
+        let cells = if c == '\t' {
+            tabstop - column % tabstop
+        } else {
+            super::width(c)
+        };
         let blank = match c {
             '\t' => Some(&options.listchars.tab),
             ' ' if byte >= trail && options.listchars.trail.mode != 0 => {
@@ -519,12 +562,17 @@ fn summary(
     text: &str,
     width: usize,
     fold: &reovim_client_api::folds::Closed,
+    options: &Values,
 ) -> Row {
     let at = crate::at_of(fold.from);
     let header = text[at..].split('\n').next().unwrap_or("");
     let header = header.split("{{{").next().unwrap_or(header).trim_end();
     let text = alloc::format!("+--{} lines: {}", fold.lines, header);
-    let mut glyphs = expanded(&text, at, &Values::default());
+    let mut glyphs = expanded(
+        &text,
+        at,
+        &Values { tabstop: options.tabstop, ..Values::default() },
+    );
     let mut cells = 0;
     glyphs.retain_mut(|glyph| {
         cells += glyph.width;

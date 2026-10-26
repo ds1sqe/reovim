@@ -88,7 +88,7 @@ impl Options {
         if !context_changed && !changed(rd) {
             return Ok(scrollbar_changed);
         }
-        let values = view_options::Call(&mut ctx, h).snapshot()?;
+        let values = checked(view_options::Call(&mut ctx, h).snapshot()?)?;
         self.values = values;
         Ok(true)
     }
@@ -247,4 +247,25 @@ pub fn gutter_width(
 
 pub fn fold_width(values: &view_options::Values, cols: usize) -> usize {
     crate::at_of(values.foldcolumn).min(9).min(cols.saturating_sub(1))
+}
+
+pub fn checked(
+    values: view_options::Values,
+) -> Result<view_options::Values, Error> {
+    if !(1..=256).contains(&values.tabstop) || values.shiftwidth > 256 {
+        return Err(Error::Invalid);
+    }
+    Ok(values)
+}
+
+#[test]
+fn invalid_tab_settings_never_reach_division_in_source_geometry() {
+    for (tabstop, shiftwidth) in [(0, 8), (257, 8), (8, 257)] {
+        let values = view_options::Values {
+            tabstop,
+            shiftwidth,
+            ..view_options::Values::default()
+        };
+        assert_eq!(checked(values), Err(Error::Invalid));
+    }
 }

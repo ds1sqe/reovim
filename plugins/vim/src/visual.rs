@@ -393,7 +393,8 @@ impl Vim {
             .collect();
         let mut edits = Vec::new();
         for from in reaching.into_iter().rev() {
-            let (a, b, text) = self.block_shift_at(from, right, 8 * times);
+            let (a, b, text) =
+                self.block_shift_at(from, right, self.shiftwidth() * times);
             self.buffer_state.text.replace_range(a..b, &text);
             let join = !edits.is_empty();
             edits.push(edited(a, b - a, text, join));
@@ -423,13 +424,25 @@ impl Vim {
                 .len();
             let ws = start + before;
             let (a, b) = (self.cells(start, ws), self.cells(start, from));
-            return (ws, from, crate::operator::whitespace(a, b + cells));
+            return (
+                ws,
+                from,
+                crate::operator::whitespace(a, b + cells, self.tabstop()),
+            );
         }
         let run = self.buffer_state.text[from..].len()
             - self.buffer_state.text[from..].trim_start_matches(blank).len();
         let ws = from + run;
         let (a, b) = (self.cells(start, from), self.cells(start, ws));
-        (from, ws, crate::operator::whitespace(a, b - (b - a).min(cells)))
+        (
+            from,
+            ws,
+            crate::operator::whitespace(
+                a,
+                b - (b - a).min(cells),
+                self.tabstop(),
+            ),
+        )
     }
 
     fn block_register(&self, ranges: &[(usize, usize)]) -> Register {

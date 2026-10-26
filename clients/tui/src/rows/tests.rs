@@ -104,21 +104,26 @@ fn item(at: u64, placement: u8, text: &str) -> Virtual {
 #[test]
 fn inline_and_source_tabs_share_display_stops_and_eol_is_not_source() {
     let text = "a\tb\n";
-    let rows = build(
-        text,
-        24,
-        &Values::default(),
-        &[],
-        0,
-        (0, text.len()),
-        (&[item(1, Virtual::COL, "X\t"), item(1, Virtual::EOL, "tail")], &[]),
-    );
-    assert_eq!(column(&rows[0], 1, false), 8);
-    assert_eq!(column(&rows[0], 2, false), 16);
-    assert_eq!(hit(&rows[0], 2), Some(1));
-    assert_eq!(hit(&rows[0], 9), Some(1));
-    assert_eq!(hit(&rows[0], 16), Some(2));
-    assert_eq!(hit(&rows[0], 17), None);
+    for (tabstop, first, second) in [(4, 4, 8), (8, 8, 16)] {
+        let rows = build(
+            text,
+            24,
+            &Values { tabstop, ..Values::default() },
+            &[],
+            0,
+            (0, text.len()),
+            (
+                &[item(1, Virtual::COL, "X\t"), item(1, Virtual::EOL, "tail")],
+                &[],
+            ),
+        );
+        assert_eq!(column(&rows[0], 1, false), first);
+        assert_eq!(column(&rows[0], 2, false), second);
+        assert_eq!(hit(&rows[0], 2), Some(1));
+        assert_eq!(hit(&rows[0], first + 1), Some(1));
+        assert_eq!(hit(&rows[0], second), Some(2));
+        assert_eq!(hit(&rows[0], second + 1), None);
+    }
 }
 
 #[test]

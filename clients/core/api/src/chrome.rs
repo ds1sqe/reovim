@@ -257,7 +257,7 @@ declare! {
         number: bool, relativenumber: bool, wrap: bool, break_words: bool,
         cursorline: bool, colorcolumn: [u64; 64], scrolloff: u64,
         list: bool, listchars: Listchars, signcolumn: utf8(8),
-        foldlevel: u64, foldcolumn: u64
+        foldlevel: u64, foldcolumn: u64, tabstop: u64, shiftwidth: u64
     }
     record Listchars {
         space: Blank, trail: Blank, tab: Blank, lf: Blank, crlf: Blank
@@ -336,6 +336,8 @@ impl Default for view_options::Values {
             signcolumn: "auto".into(),
             foldlevel: 99,
             foldcolumn: 0,
+            tabstop: 8,
+            shiftwidth: 8,
         }
     }
 }

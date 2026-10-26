@@ -128,6 +128,8 @@ fn option_values_keep_types_and_three_blank_presentations() {
         signcolumn: "auto".into(),
         foldlevel: 99,
         foldcolumn: 0,
+        tabstop: 4,
+        shiftwidth: 2,
     };
     round_trip(&value);
     assert_eq!(value.listchars.space.mode, 0);

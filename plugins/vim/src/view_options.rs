@@ -29,6 +29,8 @@ impl Vim {
             "so" | "scrolloff" => target.scrolloff = source.scrolloff,
             "fdl" | "foldlevel" => target.foldlevel = source.foldlevel,
             "fdc" | "foldcolumn" => target.foldcolumn = source.foldcolumn,
+            "ts" | "tabstop" => target.tabstop = source.tabstop,
+            "sw" | "shiftwidth" => target.shiftwidth = source.shiftwidth,
             "cc" | "colorcolumn" => {
                 target.colorcolumn.clone_from(&source.colorcolumn);
             }
@@ -66,6 +68,24 @@ impl Vim {
 
     pub(crate) fn signcolumn_word(&mut self, word: &str) -> bool {
         match word {
+            "ts?" | "tabstop?" => {
+                self.say(alloc::format!(
+                    "  tabstop={}",
+                    self.window.view_options.tabstop
+                ));
+            }
+            "sw?" | "shiftwidth?" => {
+                self.say(alloc::format!(
+                    "  shiftwidth={}",
+                    self.window.view_options.shiftwidth
+                ));
+            }
+            "ts&" | "tabstop&" => {
+                self.set_tabstop("8");
+            }
+            "sw&" | "shiftwidth&" => {
+                self.window.view_options.shiftwidth = 8;
+            }
             "foldlevel?" | "fdl?" => {
                 self.say(alloc::format!(
                     "  foldlevel={}",
@@ -109,11 +129,43 @@ impl Vim {
             "so" | "scrolloff" => Some(self.set_scrolloff(value)),
             "fdl" | "foldlevel" => Some(self.set_foldlevel(value)),
             "fdc" | "foldcolumn" => Some(self.set_foldcolumn(value)),
+            "ts" | "tabstop" => Some(self.set_tabstop(value)),
+            "sw" | "shiftwidth" => Some(self.set_shiftwidth(value)),
             "cc" | "colorcolumn" => Some(self.set_columns(value)),
             "lcs" | "listchars" => Some(self.set_blanks(value)),
             "scl" | "signcolumn" => Some(self.set_signcolumn(value)),
             _ => None,
         }
+    }
+
+    fn set_tabstop(&mut self, value: &str) -> bool {
+        let Ok(value) = value.parse::<u16>() else { return false };
+        if !(1..=256).contains(&value) {
+            return false;
+        }
+        self.window.view_options.tabstop = u64::from(value);
+        self.window.want = self.wanted();
+        self.window.row_top = None;
+        self.reflowed();
+        true
+    }
+
+    fn set_shiftwidth(&mut self, value: &str) -> bool {
+        let Ok(value) = value.parse::<u16>() else { return false };
+        if value > 256 {
+            return false;
+        }
+        self.window.view_options.shiftwidth = u64::from(value);
+        true
+    }
+
+    pub(crate) fn tabstop(&self) -> usize {
+        crate::counted(self.window.view_options.tabstop)
+    }
+
+    pub(crate) fn shiftwidth(&self) -> usize {
+        let width = self.window.view_options.shiftwidth;
+        if width == 0 { self.tabstop() } else { crate::counted(width) }
     }
 
     fn set_foldlevel(&mut self, value: &str) -> bool {
@@ -216,6 +268,8 @@ pub fn shown_values(values: &Values, name: &str) -> Option<String> {
         "linebreak" => values.break_words,
         "cursorline" => values.cursorline,
         "list" => values.list,
+        "tabstop" => return Some(alloc::format!("{}\n", values.tabstop)),
+        "shiftwidth" => return Some(alloc::format!("{}\n", values.shiftwidth)),
         "foldlevel" => return Some(alloc::format!("{}\n", values.foldlevel)),
         "foldcolumn" => return Some(alloc::format!("{}\n", values.foldcolumn)),
         "scrolloff" => {

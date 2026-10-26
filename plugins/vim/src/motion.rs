@@ -105,7 +105,7 @@ impl Vim {
     }
 
     /// The char whose screen cells reach `column` on the line
-    /// starting at `start`, tabs eight wide, or as far as the line
+    /// starting at `start`, tabs at window stops, or as far as the line
     /// goes: where a wanted column lands.
     pub(crate) fn at_screen_column(
         &self,
@@ -115,7 +115,7 @@ impl Vim {
         let end = self.line_end(start);
         let mut cell = 0;
         let reached = |(at, c): (usize, char)| {
-            cell = next_cell(cell, c);
+            cell = next_cell(cell, c, self.tabstop());
             (cell > column).then_some(start + at)
         };
         self.buffer_state.text[start..end]
@@ -126,7 +126,9 @@ impl Vim {
 
     /// Screen cells from `start` to `at` on one line.
     pub(crate) fn cells(&self, start: usize, at: usize) -> usize {
-        self.buffer_state.text[start..at].chars().fold(0, next_cell)
+        self.buffer_state.text[start..at]
+            .chars()
+            .fold(0, |cell, c| next_cell(cell, c, self.tabstop()))
     }
 
     /// The screen cell the cursor wants and is shown at: its char's
@@ -140,7 +142,7 @@ impl Vim {
             Some('\t')
                 if !matches!(self.mode, Mode::Insert | Mode::Replace) =>
             {
-                next_cell(cells, '\t') - 1
+                next_cell(cells, '\t', self.tabstop()) - 1
             }
             _ => cells,
         }
@@ -256,10 +258,10 @@ impl Vim {
 }
 
 /// The screen cell after `c` drawn at `cell`: a tab reaches the next
-/// stop of eight, a wide char two cells on.
+/// window tab stop, a wide char two cells on.
 ///
 /// Vim counts in cells where the eye does: `curswant` is a cell, so
 /// `j` from a Hangul syllable lands where it looks like it should.
-pub const fn next_cell(cell: usize, c: char) -> usize {
-    if c == '\t' { cell / 8 * 8 + 8 } else { cell + width(c) }
+pub const fn next_cell(cell: usize, c: char, tabstop: usize) -> usize {
+    if c == '\t' { cell / tabstop * tabstop + tabstop } else { cell + width(c) }
 }

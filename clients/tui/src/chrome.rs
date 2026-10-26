@@ -525,7 +525,7 @@ impl Bar {
             .next()
             .unwrap_or("")
             .chars()
-            .fold(0, super::next_cell);
+            .fold(0, |cell, c| super::next_cell(cell, c, 8));
         frame.cursor = (
             super::cell(first + row.min(usize::from(rows.saturating_sub(1)))),
             super::cell(column.min(usize::from(cols.saturating_sub(1)))),
@@ -588,7 +588,7 @@ pub fn painted_line(
     cols: u16,
 ) -> super::display::Line {
     let mut text = shown(text, usize::from(cols));
-    let width = text.chars().fold(0, super::next_cell);
+    let width = text.chars().fold(0, |cell, c| super::next_cell(cell, c, 8));
     if super::theme::colored_background(base) {
         text.push_str(&" ".repeat(usize::from(cols).saturating_sub(width)));
     }

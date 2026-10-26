@@ -41,6 +41,8 @@ No periodic source polling or Kernel settings mechanism is added.
 | signcolumn | utf8(8) | auto | auto, yes, no, number |
 | foldlevel | u64 | 99 | <=u32::MAX; close deeper source folds |
 | foldcolumn | u64 | 0 | 0..9 fixed cells left of signs/numbers |
+| tabstop | u64 | 8 | 1..256 source display cells per tab stop |
+| shiftwidth | u64 | 8 | 0..256 shift cells; 0 uses tabstop |
 
 Defaults preserve the existing parity journey. Number gutter width is
 max(4, digits + 1), including the separator, where digits is the decimal
@@ -75,6 +77,14 @@ pointer_rows.fold and the editing owner toggles it at its header. Body and
 blank cells keep ordinary gutter hit behavior. Narrow layouts preserve a text
 cell, clipping later gutters first.
 
+Tabstop and shiftwidth are real window settings, with ts/sw aliases,
+query (?) and default reset (&). Source painting, tab/list expansion,
+virtual/source row geometry, pointer and wanted columns use tabstop.
+Line/visual/block shifts use shiftwidth and generate noexpandtab whitespace
+at tabstop boundaries. Copied windows then change independently. Client-owned
+chrome labels keep their independent eight-cell formatting. Autoindent copies
+source whitespace; no equal/indent operator is introduced here.
+
 ## Blank cells
 
 Listchars { space, trail, tab, lf, crlf } holds Blank { mode, glyph, style }.
@@ -88,8 +98,7 @@ mode 0, color selects mode 2; any accepted glyph selects mode 1.
 An invalid entry leaves the whole previous Listchars unchanged.
 Reject unknown modes and controls/newlines. Non-tab glyphs are one scalar
 of current api::width 1 or 2; tab has at most two glyphs,
-first and continuation, each one display cell. Tabs fill existing 8-cell
-stops. LF/CRLF use one or two virtual end cells; mode 2 colors one cell.
+first and continuation, each one display cell. Tabs fill the window tabstop. LF/CRLF use one or two virtual end cells; mode 2 colors one cell.
 Known shared-width gap: api::width currently counts combining marks and
 ZWJ as one, so this validation does not claim full zero-width rejection.
 The owner is grapheme clusters across api::width, the TUI cell/style grid
@@ -101,7 +110,7 @@ existing nvim behavior. Theme changes affect paint, not glyph width.
 ## Screen-row motion
 
 The drawer owns source/display mapping, using api::width, existing tab
-stops, conceal and virtual-row rules. `j/k` remain logical-line motions.
+window tab stops, conceal and virtual-row rules. `j/k` remain logical-line motions.
 `gj/gk` use source-bearing wrapped rows, retain wanted screen column and
 preserve the resolver's operator/selection motion kind. Skip non-source
 virtual rows; never land inside UTF-8. Linebreak prefers the last whitespace

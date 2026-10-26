@@ -1174,7 +1174,7 @@ fn shown(line: &str, width: usize) -> String {
     let mut out = String::new();
     let mut cell = 0;
     for c in line.chars() {
-        let next = next_cell(cell, c);
+        let next = next_cell(cell, c, 8);
         if next > width {
             break;
         }
@@ -1189,8 +1189,8 @@ fn shown(line: &str, width: usize) -> String {
 
 /// The screen cell after `c` drawn at `cell`: a tab reaches the next
 /// stop of eight, a wide char two cells on.
-const fn next_cell(cell: usize, c: char) -> usize {
-    if c == '\t' { cell / 8 * 8 + 8 } else { cell + width(c) }
+const fn next_cell(cell: usize, c: char, tabstop: usize) -> usize {
+    if c == '\t' { cell / tabstop * tabstop + tabstop } else { cell + width(c) }
 }
 
 fn timing_added(

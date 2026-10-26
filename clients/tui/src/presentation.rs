@@ -302,6 +302,7 @@ fn padding_column(
     if !virtuals && (row.first || !row.glyphs.is_empty()) {
         return row.glyphs.first().map_or(0, |g| g.column) + painted;
     }
+    let tabstop = crate::at_of(tui.pane.options.values.tabstop);
     let source = row.glyphs.iter().rfind(|g| g.origin == rows::Origin::Source);
     let column = source.map_or_else(
         || {
@@ -315,11 +316,11 @@ fn padding_column(
                 .next()
                 .unwrap_or("")
                 .chars()
-                .fold(0, crate::next_cell)
+                .fold(0, |cell, c| crate::next_cell(cell, c, tabstop))
         },
         |g| {
             if tui.text().as_bytes().get(g.at) == Some(&b'\t') {
-                g.column / 8 * 8 + 8
+                crate::next_cell(g.column, '\t', tabstop)
             } else {
                 g.column + g.width
             }

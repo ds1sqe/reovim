@@ -29,6 +29,7 @@ pub(super) fn inline(
     source: Vec<Glyph>,
     items: &[&Virtual],
     text: &str,
+    tabstop: usize,
 ) -> Vec<Glyph> {
     if !items.iter().any(|v| v.placement == Virtual::COL) {
         return source;
@@ -41,10 +42,10 @@ pub(super) fn inline(
         .filter(|item| item.placement == Virtual::COL)
         .peekable();
     for group in source.chunk_by(|a, b| a.at == b.at) {
-        insert(&mut out, &mut items, group[0].at, &mut column);
-        source_group(&mut out, group, text, &mut column);
+        insert(&mut out, &mut items, group[0].at, &mut column, tabstop);
+        source_group(&mut out, group, text, &mut column, tabstop);
     }
-    insert(&mut out, &mut items, usize::MAX, &mut column);
+    insert(&mut out, &mut items, usize::MAX, &mut column, tabstop);
     out
 }
 
@@ -53,10 +54,11 @@ fn insert<'a>(
     items: &mut core::iter::Peekable<impl Iterator<Item = &'a Virtual>>,
     at: usize,
     column: &mut usize,
+    tabstop: usize,
 ) {
     while items.peek().is_some_and(|item| crate::at_of(item.at) <= at) {
         let item = items.next().expect("peeked item");
-        out.extend(glyphs(item, Origin::Inline, column, usize::MAX));
+        out.extend(glyphs(item, Origin::Inline, column, usize::MAX, tabstop));
     }
 }
 
@@ -65,13 +67,14 @@ fn source_group(
     group: &[Glyph],
     text: &str,
     column: &mut usize,
+    tabstop: usize,
 ) {
     if text.as_bytes().get(group[0].at) != Some(&b'\t') {
         *column += group.iter().map(|g| g.width).sum::<usize>();
         out.extend_from_slice(group);
         return;
     }
-    let cells = 8 - *column % 8;
+    let cells = tabstop - *column % tabstop;
     for i in 0..cells {
         let glyph = group[i.min(group.len() - 1)].clone();
         out.push(glyph);
@@ -84,11 +87,16 @@ fn glyphs(
     origin: Origin,
     column: &mut usize,
     width: usize,
+    tabstop: usize,
 ) -> Vec<Glyph> {
     let mut out = Vec::new();
     let start = *column;
     for c in item.text.chars() {
-        let cells = if c == '\t' { 8 - *column % 8 } else { crate::width(c) };
+        let cells = if c == '\t' {
+            tabstop - *column % tabstop
+        } else {
+            crate::width(c)
+        };
         if *column - start + cells > width {
             break;
         }
@@ -124,14 +132,20 @@ fn append(
     }
 }
 
-fn whole(item: &Virtual, at: usize, line: usize, width: usize) -> Row {
+fn whole(
+    item: &Virtual,
+    at: usize,
+    line: usize,
+    width: usize,
+    tabstop: usize,
+) -> Row {
     Row {
         at,
         end: at,
         line,
         first: false,
         last: false,
-        glyphs: glyphs(item, Origin::Virtual, &mut 0, width),
+        glyphs: glyphs(item, Origin::Virtual, &mut 0, width, tabstop),
         placement: Some(item.placement),
         addressable: false,
         folded: 0,
@@ -144,12 +158,13 @@ pub(super) fn above(
     at: usize,
     line: usize,
     width: usize,
+    tabstop: usize,
 ) {
     out.extend(
         items
             .iter()
             .filter(|v| v.placement == Virtual::ABOVE)
-            .map(|v| whole(v, at, line, width)),
+            .map(|v| whole(v, at, line, width, tabstop)),
     );
 }
 
@@ -159,6 +174,7 @@ pub(super) fn decorate(
     items: &[&Virtual],
     eof: usize,
     width: usize,
+    tabstop: usize,
 ) {
     if items.iter().all(|v| v.placement == Virtual::COL) {
         return;
@@ -167,7 +183,7 @@ pub(super) fn decorate(
     let last = source.last().expect("a source line has a row");
     let caret = last.glyphs.is_empty() && !last.first;
     let index = source.len().saturating_sub(1 + usize::from(caret));
-    eol(&mut source[index], items, width);
+    eol(&mut source[index], items, width, tabstop);
     for row in source {
         let (at, end, last, line) = (row.at, row.end, row.last, row.line);
         out.push(row);
@@ -175,7 +191,7 @@ pub(super) fn decorate(
             items
                 .iter()
                 .filter(|v| below(v, at, end, last, eof))
-                .map(|v| whole(v, at, line, width)),
+                .map(|v| whole(v, at, line, width, tabstop)),
         );
     }
 }
@@ -193,7 +209,7 @@ fn below(
         && (anchor < end || last && (anchor == end || anchor == eof))
 }
 
-fn eol(row: &mut Row, items: &[&Virtual], width: usize) {
+fn eol(row: &mut Row, items: &[&Virtual], width: usize, tabstop: usize) {
     let mut column: usize = row.glyphs.iter().map(|g| g.width).sum();
     for item in items.iter().filter(|v| v.placement == Virtual::EOL) {
         if column >= width {
@@ -202,7 +218,13 @@ fn eol(row: &mut Row, items: &[&Virtual], width: usize) {
         append(&mut row.glyphs, item, Origin::Eol, ' ', 1, column);
         column += 1;
         let left = width - column;
-        row.glyphs.extend(glyphs(item, Origin::Eol, &mut column, left));
+        row.glyphs.extend(glyphs(
+            item,
+            Origin::Eol,
+            &mut column,
+            left,
+            tabstop,
+        ));
     }
 }
 

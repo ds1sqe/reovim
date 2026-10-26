@@ -107,7 +107,8 @@ impl Tabline {
         let close = self.labels.len() > 1 && cols != 0;
         let available = cols.saturating_sub(u16::from(close));
         let mut text = super::shown(&text, usize::from(available));
-        let width = text.chars().fold(0, super::next_cell);
+        let width =
+            text.chars().fold(0, |cell, c| super::next_cell(cell, c, 8));
         text.push_str(
             &" ".repeat(usize::from(available).saturating_sub(width)),
         );

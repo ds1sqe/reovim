@@ -303,7 +303,7 @@ pub fn values(
     let h = ctx.open(rd, Rights::READ)?;
     let result = view_options::Call(&mut ctx, h).snapshot();
     let _ = ops::close(ctx, h);
-    result
+    crate::view_options::checked(result?)
 }
 
 pub fn conceal(

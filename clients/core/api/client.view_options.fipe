@@ -38,6 +38,10 @@ pub type Values {
     pub foldlevel: U64,
     ## The foldcolumn field.
     pub foldcolumn: U64,
+    ## The tabstop field.
+    pub tabstop: U64,
+    ## The shiftwidth field.
+    pub shiftwidth: U64,
 }
 ## The Listchars type.
 pub type Listchars {

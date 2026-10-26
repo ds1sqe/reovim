@@ -822,11 +822,11 @@ impl Vim {
     ) -> Effect {
         let start = self.line_start(from);
         let end = self.line_end(to);
+        let tabstop = self.tabstop();
+        let shiftwidth = self.shiftwidth();
         let block = self.buffer_state.text[start..end]
             .split('\n')
-            .map(|line| {
-                (0..times).fold(String::from(line), |l, _| shift(&l, right))
-            })
+            .map(|line| repeated_shift(line, right, times, tabstop, shiftwidth))
             .collect::<Vec<_>>()
             .join("\n");
         let effect = self.replace(start, end - start, block);
@@ -1296,29 +1296,46 @@ pub fn recase(op: Operator, c: char) -> char {
     }
 }
 
-/// `line` with its indent moved by `shiftwidth` (8) to the right or
+fn repeated_shift(
+    line: &str,
+    right: bool,
+    times: usize,
+    tabstop: usize,
+    width: usize,
+) -> String {
+    (0..times)
+        .fold(String::from(line), |line, _| shift(&line, right, tabstop, width))
+}
+
+/// `line` with its indent moved by `shiftwidth` to the right or
 /// left, tabs first; an empty line stays.
-fn shift(line: &str, right: bool) -> String {
+fn shift(line: &str, right: bool, tabstop: usize, step: usize) -> String {
     if line.is_empty() {
         return String::new();
     }
     let rest = line.trim_start_matches([' ', '\t']);
     let columns =
         line[..line.len() - rest.len()].chars().fold(0usize, |col, c| {
-            if c == '\t' { col / 8 * 8 + 8 } else { col + 1 }
+            if c == '\t' { col / tabstop * tabstop + tabstop } else { col + 1 }
         });
-    let columns = if right { columns + 8 } else { columns.saturating_sub(8) };
-    let mut out = whitespace(0, columns);
+    let columns =
+        if right { columns + step } else { columns.saturating_sub(step) };
+    let mut out = whitespace(0, columns, tabstop);
     out.push_str(rest);
     out
 }
 
 /// Whitespace from screen cell `from` to `to`: tabs while a stop
 /// fits, spaces after, as `noexpandtab` writes it.
-pub fn whitespace(from: usize, to: usize) -> String {
-    let stops = (from / 8 * 8 + 8..=to).step_by(8).count();
+pub fn whitespace(from: usize, to: usize, tabstop: usize) -> String {
+    let stops =
+        (from / tabstop * tabstop + tabstop..=to).step_by(tabstop).count();
     let mut out = "\t".repeat(stops);
-    let reached = if stops == 0 { from } else { from / 8 * 8 + 8 * stops };
+    let reached = if stops == 0 {
+        from
+    } else {
+        from / tabstop * tabstop + tabstop * stops
+    };
     out.push_str(&" ".repeat(to - reached));
     out
 }
@@ -1329,28 +1346,28 @@ mod tests {
 
     #[test]
     fn shift_moves_an_indent_by_eight_cells_in_tabs() {
-        assert_eq!(shift("ab", true), "\tab");
-        assert_eq!(shift("  ab", true), "\t  ab");
-        assert_eq!(shift("\t  ab", true), "\t\t  ab");
+        assert_eq!(shift("ab", true, 8, 8), "\tab");
+        assert_eq!(shift("  ab", true, 8, 8), "\t  ab");
+        assert_eq!(shift("\t  ab", true, 8, 8), "\t\t  ab");
         assert_eq!(
-            shift("     \tab", true),
+            shift("     \tab", true, 8, 8),
             "\t\tab",
             "a tab reaches its stop"
         );
-        assert_eq!(shift("", true), "", "an empty line stays");
-        assert_eq!(shift("\t\t  ab", false), "\t  ab");
-        assert_eq!(shift("   ab", false), "ab");
-        assert_eq!(shift("ab", false), "ab");
+        assert_eq!(shift("", true, 8, 8), "", "an empty line stays");
+        assert_eq!(shift("\t\t  ab", false, 8, 8), "\t  ab");
+        assert_eq!(shift("   ab", false, 8, 8), "ab");
+        assert_eq!(shift("ab", false, 8, 8), "ab");
     }
 
     #[test]
     fn whitespace_fills_cells_with_tabs_where_a_stop_fits() {
-        assert_eq!(whitespace(0, 0), "");
-        assert_eq!(whitespace(0, 8), "\t");
-        assert_eq!(whitespace(1, 9), "\t ");
-        assert_eq!(whitespace(1, 17), "\t\t ");
-        assert_eq!(whitespace(3, 7), "    ");
-        assert_eq!(whitespace(8, 8), "");
+        assert_eq!(whitespace(0, 0, 8), "");
+        assert_eq!(whitespace(0, 8, 8), "\t");
+        assert_eq!(whitespace(1, 9, 8), "\t ");
+        assert_eq!(whitespace(1, 17, 8), "\t\t ");
+        assert_eq!(whitespace(3, 7, 8), "    ");
+        assert_eq!(whitespace(8, 8, 8), "");
     }
 
     #[test]
