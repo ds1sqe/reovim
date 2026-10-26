@@ -1396,3 +1396,31 @@ fn changing_a_popup_attachment_to_a_bar_retires_its_float() {
     ops::close(ctx, manager).unwrap();
     ops::close(ctx, h).unwrap();
 }
+
+#[test]
+fn attached_view_chunks_keep_the_frame_started_at_zero() {
+    use reovim_client_api::chrome::regions::{self, Attachment};
+    let rig = Rig::new("dev-attachment-frame-chunks");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let (bar, plugin) = Stub::booted("bar");
+    it.host.load("bar", plugin.module, plugin.drivers).unwrap();
+    let own = it.calls();
+    let mut ctx: &dyn Calls = &own;
+    let registry = ctx.open(it.at("regions"), Rights::WRITE).unwrap();
+    let root = regions::Call(&mut ctx, registry)
+        .attach(Attachment { role: "statusline".into(), view: bar.view() })
+        .unwrap();
+    let view = ops::lookup(ctx, root, "view").unwrap();
+    let h = ctx.open(view, Rights::READ).unwrap();
+    bar.0.script.borrow_mut().word = "first".into();
+    let mut bytes = ops::read(ctx, h, 0, 1).unwrap();
+    bar.0.script.borrow_mut().word = "later".into();
+    bytes.extend(ops::read(ctx, h, 1, 4096).unwrap());
+    assert_eq!(decode::<window::View>(&bytes).unwrap().status, "first");
+    assert_eq!(
+        decode::<window::View>(&ops::whole(ctx, h).unwrap()).unwrap().status,
+        "later"
+    );
+    ops::close(ctx, h).unwrap();
+    ops::close(ctx, registry).unwrap();
+}

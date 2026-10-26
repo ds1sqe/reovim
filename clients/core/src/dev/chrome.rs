@@ -550,8 +550,16 @@ impl Dev {
         at: u64,
         len: usize,
     ) -> Result<Vec<u8>, Error> {
-        let window = self.float_attachment(ctx, root)?;
         let held = self.state.borrow().bars.get(&root).ok_or(Error::Gone)?.held;
+        if at != 0 {
+            return ops::read(
+                ctx,
+                held,
+                at,
+                u32::try_from(len).unwrap_or(u32::MAX),
+            );
+        }
+        let window = self.float_attachment(ctx, root)?;
         let bytes = ops::whole(ctx, held)?;
         if let Some(window) = window {
             self.float_snapshot(ctx, window, &bytes)?;
