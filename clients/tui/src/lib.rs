@@ -35,7 +35,6 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
@@ -822,7 +821,7 @@ impl Tui {
             let answer = self.timed_looks(rd, || self.runs(h, range.clone()));
             match answer {
                 Ok(runs) => found.extend(runs),
-                Err(error) => self.grumbled(rd, error),
+                Err(error) => grumbled(&self.ctx(), rd, error),
             }
         }
         found.sort_by_key(|look| look.priority);
@@ -847,10 +846,10 @@ impl Tui {
             match answer {
                 Ok(lines) => self.valid_lines(rd, &range, lines, &mut found),
                 Err(Error::Unsupported) => (),
-                Err(error) => self.grumbled(rd, error),
+                Err(error) => grumbled(&self.ctx(), rd, error),
             }
         }
-        found.sort_by_key(|line| (line.at, line.priority));
+        found.sort_by_key(|line| (line.at, line.placement, line.priority));
         found
     }
 
@@ -875,15 +874,9 @@ impl Tui {
         let valid =
             |line: &looks::Virtual| valid_virtual(self.text(), range, line);
         let invalid = lines.iter().any(|line| !valid(line));
-        found.extend(lines.into_iter().filter(valid).map(|mut line| {
-            line.at -= u64::from(
-                line.at == as64(self.text().len())
-                    && self.text().ends_with('\n'),
-            );
-            line
-        }));
+        found.extend(lines.into_iter().filter(valid));
         if invalid {
-            self.grumbled(rd, Error::Invalid);
+            grumbled(&self.ctx(), rd, Error::Invalid);
         }
     }
 
@@ -907,15 +900,6 @@ impl Tui {
             }
             Err(error) => Err(error),
         }
-    }
-
-    /// One looks Driver's trouble, in the log at `debug`; the frame
-    /// goes out without it and the next one asks it again.
-    fn grumbled(&self, rd: Rd, error: Error) {
-        let said = format!("<7>looks rd={} {error:?}", rd.0);
-        let ctx = self.ctx();
-        let Ok(log) = cell::resolve(&ctx, ROOT, "/sys/log") else { return };
-        let _ = ops::put(&ctx, log, said.into_bytes());
     }
 
     fn status_row(&self, cols: u16, cursor: usize, word: &str) -> String {
@@ -951,74 +935,22 @@ impl Tui {
     }
 }
 
+fn grumbled(ctx: &dyn Calls, rd: Rd, error: Error) {
+    let said = format!("<7>looks rd={} {error:?}", rd.0);
+    let Ok(log) = cell::resolve(ctx, ROOT, "/sys/log") else { return };
+    let _ = ops::put(ctx, log, said.into_bytes());
+}
+
 fn valid_virtual(
     text: &str,
     range: &looks::Range,
     line: &looks::Virtual,
 ) -> bool {
     let at = at_of(line.at);
-    (range.from..=range.to).contains(&line.at)
+    line.placement <= looks::Virtual::ABOVE
+        && (range.from..=range.to).contains(&line.at)
         && text.is_char_boundary(at)
         && !line.text.chars().any(|c| c.is_control() && c != '\t')
-}
-
-fn virtual_rows(
-    frame: &mut Frame,
-    lines: &[looks::Virtual],
-    width: usize,
-    height: usize,
-    theme: &sgr::Theme,
-) {
-    for line in lines.iter().take(height - frame.lines.len()) {
-        virtual_row(frame, line, width, theme);
-    }
-}
-
-fn anchored<'a>(
-    lines: &'a [looks::Virtual],
-    row: &rows::Row,
-) -> &'a [looks::Virtual] {
-    let first = lines.partition_point(|line| at_of(line.at) < row.at);
-    let last = lines.partition_point(|line| {
-        at_of(line.at) < row.end || row.last && at_of(line.at) == row.end
-    });
-    &lines[first..last]
-}
-
-/// Drop source rows until output above the cursor fits beside it.
-fn visible_top(
-    rows: &[rows::Row],
-    lines: &[looks::Virtual],
-    cursor: usize,
-    height: usize,
-) -> usize {
-    let on = rows::containing(rows, cursor);
-    let costs: Vec<usize> =
-        rows[..on].iter().map(|row| 1 + anchored(lines, row).len()).collect();
-    let mut row: usize = costs.iter().sum();
-    let mut first = 0;
-    while row >= height {
-        row -= costs[first];
-        first += 1;
-    }
-    first
-}
-
-fn virtual_row(
-    frame: &mut Frame,
-    line: &looks::Virtual,
-    width: usize,
-    theme: &sgr::Theme,
-) {
-    let text = shown(&line.text, width);
-    let style = look::over(crate::theme::normal(theme), theme.look(line.style));
-    let runs = if style == 0 || text.is_empty() {
-        Vec::new()
-    } else {
-        vec![display::Run { from: 0, to: as64(text.len()), style }]
-    };
-    frame.lines.push(text);
-    frame.runs.push(runs);
 }
 
 /// Theme metadata and unknown names never erase an overlapping capture.

@@ -13,24 +13,48 @@ use reovim_sdk::{cell, ops, walk::ROOT};
 ///
 /// # Errors
 /// Returns the Host's module admission failure.
-pub fn load(
+pub fn signs(
     host: &Host,
     name: &str,
     marks: Vec<looks::Sign>,
 ) -> Result<(), Error> {
-    let provider = Rc::new(Signs(marks));
+    load(host, name, marks, Vec::new())
+}
+
+/// Load retained virtual items through the normal looks declaration.
+///
+/// # Errors
+/// Returns the Host's module admission failure.
+pub fn virtuals(
+    host: &Host,
+    name: &str,
+    items: Vec<looks::Virtual>,
+) -> Result<(), Error> {
+    load(host, name, Vec::new(), items)
+}
+
+fn load(
+    host: &Host,
+    name: &str,
+    marks: Vec<looks::Sign>,
+    items: Vec<looks::Virtual>,
+) -> Result<(), Error> {
+    let provider = Rc::new(Looks { marks, items });
     host.load(name, provider.clone(), vec![provider]).map(|_| ())
 }
 
-struct Signs(Vec<looks::Sign>);
+struct Looks {
+    marks: Vec<looks::Sign>,
+    items: Vec<looks::Virtual>,
+}
 
-impl Module for Signs {
+impl Module for Looks {
     fn start(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
         Ok(())
     }
 }
 
-impl Driver for Signs {
+impl Driver for Looks {
     fn lookup(&self, ctx: &dyn Calls, home: Rd, name: &str) -> Reply<Rd> {
         let result = || {
             let buffers = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
@@ -63,7 +87,7 @@ impl Driver for Signs {
     }
 }
 
-impl looks::Api for Signs {
+impl looks::Api for Looks {
     fn runs(
         &self,
         _: &dyn Calls,
@@ -79,7 +103,7 @@ impl looks::Api for Signs {
         _: Rd,
         _: looks::Range,
     ) -> Result<Vec<looks::Virtual>, Error> {
-        Err(Error::Unsupported)
+        Ok(self.items.clone())
     }
 
     fn signs(
@@ -88,6 +112,6 @@ impl looks::Api for Signs {
         _: Rd,
         _: looks::Range,
     ) -> Result<Vec<looks::Sign>, Error> {
-        Ok(self.0.clone())
+        Ok(self.marks.clone())
     }
 }

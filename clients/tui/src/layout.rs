@@ -228,8 +228,10 @@ impl Layout {
             .saturating_add(super::at_of(size.rows));
         let range = super::rows::surrounding(&text, at, count, count);
         let hidden = conceal(*ctx, request.over, range)?;
-        let rows =
-            super::rows::build(&text, width, &values, &hidden, at, range);
+        let virtuals = super::rows::read(*ctx, request.over, &text, range)?;
+        let rows = super::rows::build(
+            &text, width, &values, &hidden, at, range, &virtuals,
+        );
         let on = super::rows::containing(&rows, at);
         let want = request.want.first().map_or_else(
             || {
@@ -261,7 +263,7 @@ impl Layout {
         }
         Ok(rows::Position {
             cursor: super::as64(cursor),
-            top: super::as64(rows[first].at),
+            top: super::as64(super::rows::top_byte(&text, &rows[first])),
             want: request
                 .want
                 .first()

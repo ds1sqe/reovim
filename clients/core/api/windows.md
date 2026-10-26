@@ -172,14 +172,14 @@ TUI owns separators and scrollbar hit zones; these do not become text hits.
 The companion pointer_rows v1 is on the same row provider as rows v1:
 hit/scroll/seek return the existing Position, without applying it. The Plugin
 retains selection/operator semantics and applies accepted positions. Stamp
-names Buffer, revision and projection generation; mismatch is Stale. Pointer
-mapping plus metrics Stamp prevents reinterpreting a click after a projection
-change. Re-read metrics and refuse an older event, never apply it to new text.
-Gutters, conceal and virtual rows are mapped by the same row builder used to
-paint; a source-less/outside hit is Invalid. Scroll is vertical display-row
-intent; seek is logical-row scrollbar intent, clamped to the valid range.
-Horizontal wheel events are retained; no horizontal viewport door is declared
-until the View contract gains horizontal state. No byte arithmetic fallback.
+names Buffer/revision/projection; mismatch is Stale. Never reinterpret an old
+click after a projection change. Gutters map to line starts, inline virtual
+cells to their anchor; Eol/whole virtual rows and outside hits are Invalid.
+The painted projection also owns motion, scrolloff and paging height. Tops
+address source blocks; Above rows precede the top line, excess clipped above.
+No top inside a virtual block; motion skips/clamps targets in its direction.
+Scroll is display-row intent; seek is logical-row intent, clamped to bounds.
+Horizontal wheel is retained without viewport state or byte fallback.
 
 ## Floating and canvas regions
 

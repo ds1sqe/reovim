@@ -31,7 +31,7 @@ impl Tui {
         let signs = match looks::Call(&mut ctx, h).signs(range.clone()) {
             Ok(signs) => signs,
             Err(Error::Unsupported) => return,
-            Err(error) => return self.grumbled(rd, error),
+            Err(error) => return crate::grumbled(&self.ctx(), rd, error),
         };
         let line =
             |at| view_options::line_at(self.text(), crate::at_of(at)) - 1;

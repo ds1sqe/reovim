@@ -1255,7 +1255,13 @@ fn a_script_overlay_draws_and_restores_the_buffer() {
 }
 
 fn virtual_line(at: u64, text: &str, style: u64) -> looks::Virtual {
-    looks::Virtual { at, priority: 0, text: text.into(), style }
+    looks::Virtual {
+        placement: looks::Virtual::BELOW,
+        at,
+        priority: 0,
+        text: text.into(),
+        style,
+    }
 }
 
 #[test]
@@ -1509,4 +1515,119 @@ fn gutter_signs_compose_by_priority_without_touching_source() {
     host.unload("other-signs").unwrap();
     tui.tick().unwrap();
     assert_lines(&tui.frame(8, 5).unwrap(), &["one", "two", "three"]);
+}
+
+fn virtual_item(at: u64, placement: u8, text: &str) -> looks::Virtual {
+    looks::Virtual {
+        at,
+        placement,
+        text: text.into(),
+        priority: 0,
+        style: sgr::GREEN,
+    }
+}
+
+#[test]
+fn virtual_placements_share_source_cursor_geometry_and_priority() {
+    use looks::Virtual as V;
+    let rig = Rig::new("virtual-placements");
+    rig.file("note", "a界z\nnext\n".as_bytes());
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    let first = looking(&host, stub.buffer());
+    let other =
+        loading(&host, "more-virtuals", stub.buffer(), vec![looks::decl()]);
+    let mut later = virtual_item(1, V::COL, "!");
+    later.priority = 10;
+    first.served.borrow_mut().lines = vec![
+        virtual_item(0, V::ABOVE, "上\tA"),
+        virtual_item(1, V::COL, "한\t"),
+        later,
+        virtual_item(1, V::EOL, "tail"),
+        virtual_item(1, V::BELOW, "下\tB"),
+    ];
+    other.served.borrow_mut().lines = vec![virtual_item(1, V::COL, "?")];
+    press(&mut tui, &stub, Act::Show(view(1, ""))).unwrap();
+    let shown = tui.frame(24, 8).unwrap();
+    assert_lines(
+        &shown,
+        &["上      A", "a한     ?!界z tail", "下      B", "next"],
+    );
+    assert_eq!(shown.cursor, (1, 10));
+    assert_eq!(
+        ops::bytes(&host.own(), stub.buffer()).unwrap(),
+        "a界z\nnext\n".as_bytes()
+    );
+    host.unload("looks-stub").unwrap();
+    host.unload("more-virtuals").unwrap();
+    assert_lines(&tui.frame(24, 8).unwrap(), &["a界z", "next"]);
+}
+
+#[test]
+fn virtual_placements_accept_eof_and_reject_bad_tags_anchors_and_controls() {
+    use looks::Virtual as V;
+    let rig = Rig::new("virtual-eof");
+    rig.file("note", "한\n".as_bytes());
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    let provider = looking(&host, stub.buffer());
+    provider.served.borrow_mut().lines = vec![
+        virtual_item(4, V::ABOVE, "A"),
+        virtual_item(4, V::COL, "C"),
+        virtual_item(4, V::EOL, "E"),
+        virtual_item(4, V::BELOW, "B"),
+        virtual_item(1, V::COL, "bad byte"),
+        virtual_item(4, 99, "bad tag"),
+        virtual_item(4, V::EOL, "bad\x1b"),
+    ];
+    debugged(&host);
+    press(&mut tui, &stub, Act::Show(view(4, ""))).unwrap();
+    let shown = tui.frame(12, 8).unwrap();
+    assert_lines(&shown, &["A", "한C E", "B"]);
+    assert_eq!(shown.cursor, (1, 3));
+    assert!(grumbles(&host).iter().any(|line| line.1.contains("Invalid")));
+}
+
+#[test]
+fn every_virtual_placement_orders_eof_items_and_retires_both_providers() {
+    use looks::Virtual as V;
+    for placement in [V::BELOW, V::COL, V::EOL, V::ABOVE] {
+        let rig = Rig::new(&format!("virtual-matrix-{placement}"));
+        rig.file("note", "한\n".as_bytes());
+        let (mut tui, stub, host) = hosted(&rig, Some("note"));
+        let first = looking(&host, stub.buffer());
+        let second = loading(
+            &host,
+            "other-virtuals",
+            stub.buffer(),
+            vec![looks::decl()],
+        );
+        let mut later = virtual_item(4, placement, "3");
+        later.priority = 9;
+        first.served.borrow_mut().lines = vec![
+            later,
+            virtual_item(4, placement, "1"),
+            virtual_item(1, placement, "bad byte"),
+            virtual_item(4, placement, "bad\r"),
+            virtual_item(99, placement, "bad range"),
+        ];
+        second.served.borrow_mut().lines =
+            vec![virtual_item(4, placement, "2")];
+        debugged(&host);
+        press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+        let expected: &[&str] = match placement {
+            V::BELOW => &["한", "1", "2", "3"],
+            V::ABOVE => &["1", "2", "3", "한"],
+            V::COL => &["한123"],
+            _ => &["한 1 2 3"],
+        };
+        assert_lines(&tui.frame(16, 8).unwrap(), expected);
+        assert!(grumbles(&host).iter().any(|line| line.1.contains("Invalid")));
+        assert_eq!(
+            ops::bytes(&host.own(), stub.buffer()).unwrap(),
+            "한\n".as_bytes()
+        );
+        host.unload("looks-stub").unwrap();
+        host.unload("other-virtuals").unwrap();
+        tui.tick().unwrap();
+        assert_lines(&tui.frame(16, 8).unwrap(), &["한"]);
+    }
 }

@@ -20,7 +20,7 @@ mod stub;
 #[cfg(feature = "std")]
 pub use save::SaveSource;
 #[cfg(feature = "std")]
-pub mod signs;
+pub mod looks;
 #[cfg(feature = "std")]
 pub mod syntax;
 

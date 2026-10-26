@@ -1,0 +1,180 @@
+use super::*;
+use alloc::string::String;
+
+#[test]
+fn conceal_and_cursor_line_use_the_same_source_mapping() {
+    let values = Values { wrap: true, ..Values::default() };
+    let rows = build(
+        "**abcd**\nnext\n",
+        4,
+        &values,
+        &[(0, 2), (6, 8)],
+        9,
+        (0, 14),
+        &[],
+    );
+    assert_eq!(
+        rows[0].glyphs.iter().map(|g| g.c).collect::<alloc::string::String>(),
+        "abcd"
+    );
+    assert_eq!(position(&rows[0], 2), 4);
+    let rows = build(
+        "**abcd**\nnext\n",
+        4,
+        &values,
+        &[(0, 2), (6, 8)],
+        0,
+        (0, 14),
+        &[],
+    );
+    assert_eq!(
+        rows[0].glyphs.iter().map(|g| g.c).collect::<alloc::string::String>(),
+        "**ab"
+    );
+}
+
+#[test]
+fn a_wide_scalar_advances_even_at_one_column() {
+    let values = Values { wrap: true, ..Values::default() };
+    let rows = build("界x\n", 1, &values, &[], 0, (0, "界x\n".len()), &[]);
+    assert_eq!(position(&rows[0], 0), 0);
+    assert_eq!(position(&rows[1], 0), "界".len());
+}
+#[test]
+fn a_large_file_keeps_source_positions_within_the_requested_window() {
+    let mut text = "line 0000001\n".repeat(645_000);
+    text.push_str("tail\n");
+    let values = Values::default();
+    let range = super::surrounding(&text, 0, 0, 2);
+    let rows = build(&text, 80, &values, &[], 0, range, &[]);
+    assert_eq!(rows[0].line, 1);
+    assert_eq!(rows[2].line, 3);
+    assert!(rows.iter().all(|row| row.at >= range.0 && row.end < range.1));
+    let range = super::surrounding(&text, text.len() - 2, 1, 0);
+    let rows = build(&text, 80, &values, &[], text.len() - 2, range, &[]);
+    assert_eq!(rows[0].line, 645_000);
+    assert_eq!(rows[1].line, 645_001);
+    assert_eq!(position(&rows[1], 0), text.len() - 5);
+}
+#[test]
+fn end_markers_do_not_create_an_extra_motion_row() {
+    let text = alloc::format!("{}\nnext\n", "a".repeat(80));
+    let values = Values { wrap: true, list: true, ..Values::default() };
+    let rows = build(&text, 80, &values, &[], 0, (0, text.len()), &[]);
+    assert_eq!(rows[1].glyphs[0].c, '$');
+    let next = super::advanced(&rows, 0, 1);
+    assert_eq!(position(&rows[next], 0), 81);
+    assert_eq!(rows[next].line, 2);
+    assert_eq!(position(&rows[super::advanced(&rows, 81, -1)], 0), 0);
+}
+
+#[test]
+fn a_boundary_anchor_belongs_to_the_following_source_row_once() {
+    let text = alloc::format!("{}\nnext\n", "a".repeat(160));
+    let values = Values { wrap: true, ..Values::default() };
+    let virtuals = [Virtual {
+        placement: Virtual::BELOW,
+        at: 80,
+        priority: 0,
+        text: "answer".into(),
+        style: 0,
+    }];
+    let rows = build(&text, 80, &values, &[], 80, (0, text.len()), &virtuals);
+    let answer = rows.iter().position(|r| r.placement.is_some()).unwrap();
+    assert_eq!(rows[answer - 1].at, 80);
+    assert_eq!(rows[answer + 1].line, 2);
+    assert_eq!(position(&rows[advanced(&rows, 0, 1)], 0), 80);
+}
+
+fn item(at: u64, placement: u8, text: &str) -> Virtual {
+    Virtual { at, placement, text: text.into(), style: 0, priority: 0 }
+}
+
+#[test]
+fn inline_and_source_tabs_share_display_stops_and_eol_is_not_source() {
+    let text = "a\tb\n";
+    let rows = build(
+        text,
+        24,
+        &Values::default(),
+        &[],
+        0,
+        (0, text.len()),
+        &[item(1, Virtual::COL, "X\t"), item(1, Virtual::EOL, "tail")],
+    );
+    assert_eq!(column(&rows[0], 1, false), 8);
+    assert_eq!(column(&rows[0], 2, false), 16);
+    assert_eq!(hit(&rows[0], 2), Some(1));
+    assert_eq!(hit(&rows[0], 9), Some(1));
+    assert_eq!(hit(&rows[0], 16), Some(2));
+    assert_eq!(hit(&rows[0], 17), None);
+}
+
+#[test]
+fn inline_wrap_keeps_the_anchor_after_cells_and_motion_on_source() {
+    let text = "ab\n";
+    let values = Values { wrap: true, ..Values::default() };
+    let rows = build(
+        text,
+        3,
+        &values,
+        &[],
+        0,
+        (0, text.len()),
+        &[item(1, Virtual::COL, "HINT")],
+    );
+    let at = containing(&rows, 1);
+    assert_eq!(column(&rows[at], 1, false), 2);
+    assert_eq!(hit(&rows[0], 1), Some(1));
+    assert_eq!(position(&rows[advanced(&rows, 1, -1)], 2), 0);
+    assert_eq!(position(&rows[advanced(&rows, 0, 1)], 0), 1);
+}
+
+#[test]
+fn virtual_blocks_count_height_but_only_source_is_a_motion_destination() {
+    let text = "a\nb\n";
+    let items: Vec<_> = (0..5)
+        .map(|i| item(0, Virtual::ABOVE, &alloc::format!("A{i}")))
+        .chain([item(0, Virtual::BELOW, "B0"), item(0, Virtual::BELOW, "B1")])
+        .collect();
+    let rows =
+        build(text, 8, &Values::default(), &[], 0, (0, text.len()), &items);
+    let first = top(&rows, 0, 0, 3, 0);
+    assert_eq!(
+        rows[first].glyphs.iter().map(|g| g.c).collect::<String>(),
+        "A3"
+    );
+    assert_eq!(rows[first].at, 0);
+    assert_eq!(hit(&rows[first], 0), None);
+    assert_eq!(position(&rows[advanced(&rows, 0, 1)], 0), 2);
+    assert_eq!(position(&rows[advanced(&rows, 2, -1)], 0), 0);
+}
+
+#[test]
+fn inline_eof_at_a_wrapped_edge_keeps_an_addressable_cursor_after_it() {
+    let text = "a\n";
+    let values = Values { wrap: true, ..Values::default() };
+    let rows = build(
+        text,
+        3,
+        &values,
+        &[],
+        2,
+        (0, text.len()),
+        &[item(2, Virtual::COL, "HINT!")],
+    );
+    let on = containing(&rows, 2);
+    assert_eq!(column(&rows[on], 2, false), 0);
+    assert_eq!(position(&rows[on], 0), 2);
+    let previous = rows[on - 1].glyphs.last().unwrap();
+    assert_eq!(previous.c, '!');
+    assert_eq!(top_byte(text, &rows[on]), 1);
+}
+
+#[test]
+fn source_end_markers_keep_their_existing_motion_count() {
+    let text = alloc::format!("{}\n", "a".repeat(80)).repeat(4);
+    let values = Values { wrap: true, list: true, ..Values::default() };
+    let rows = build(&text, 80, &values, &[], 0, (0, text.len()), &[]);
+    assert_eq!(position(&rows[advanced(&rows, 0, 2)], 0), 162);
+}

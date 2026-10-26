@@ -160,24 +160,32 @@ declare! {
     /// Retained runs remain usable; the drawer requests a continuation.
     /// Cold providers may return Busy and request the same continuation.
     ///
-    /// `lines` answers complete display-only rows below source lines.
-    /// Each `Virtual.at` is a UTF-8 Buffer byte boundary: the row goes
-    /// below the source line containing it; a newline belongs to the
-    /// preceding line, and EOF is legal. Both query endpoints include
-    /// anchors (`from <= at <= to`), unlike the half-open `runs` spans.
-    /// Repeated anchors supply consecutive rows, in reply order.
-    /// `priority` orders groups at one anchor, lower first; equal
-    /// priorities across providers follow discovery order. `style`
-    /// is a semantic theme meaning, as in `Look`.
+    /// `lines` answers virtual items anchored at UTF-8 source bytes.
+    /// Both query endpoints include anchors; EOF is legal. A newline
+    /// belongs to its preceding source line; final EOF uses that line.
+    /// Placement is Below=0, Col=1, Eol=2 or Above=3. Invalid tags,
+    /// anchors or controls other than tabs are omitted with a diagnostic.
+    /// `style` is a semantic theme meaning. Within one anchor/placement,
+    /// priority orders items lower first; ties preserve discovery order.
     ///
-    /// Text contains no CR, LF or terminal controls except tabs,
-    /// expanded through the drawer's normal text path. Rows clip to
-    /// window width without wrapping and consume display height.
-    /// Invalid text/anchors are refused or omitted with a diagnostic.
-    /// Rows scroll with their source line and hide when it is outside
-    /// the viewport or folded away. A source cursor never enters them;
-    /// the drawer adjusts source top to keep its display row visible.
-    /// Tall output clips at the bottom; no independent output scrolling.
+    /// Col inserts cells before its anchor. A source cursor on that
+    /// byte draws after the inserted cells. Inline cells participate
+    /// in wrapping. Eol adds one separator space after the source
+    /// line's last cell; its text clips without wrapping. Above and
+    /// Below are complete clipped rows, with blank sign/number gutters.
+    /// Below preserves its existing wrapped-row anchor semantics.
+    /// Source bytes and editing positions never include virtual text.
+    /// Inline pointer hits map to their anchor; Eol cells and whole
+    /// virtual rows are Invalid, never guessed source positions.
+    ///
+    /// All placements share the painted source projection with row
+    /// motion, cursor geometry, pointer mapping and scrollbar metrics.
+    /// Whole rows consume height, scrolloff and page distance but are
+    /// not cursor destinations. Motion skips/clamps unaddressable
+    /// targets in its direction. Tops address source blocks, not an
+    /// offset inside virtual output. A top line's Above rows precede
+    /// it as space permits; excess clips from the top. Below output
+    /// clips at the bottom. No independent virtual-block scrolling.
     ///
     /// The Plugin node owns rows, with no separate installation or ID.
     /// Omission removes a row next frame; Plugin removal or draft close
@@ -186,7 +194,7 @@ declare! {
     /// emit Modify on the node to request redraw. Rows never enter
     /// Buffer text, editing operations or saved bytes.
     ///
-    /// Version 4 replaces Experimental version 3; callers rebuild.
+    /// Version 5 replaces Experimental version 4; callers rebuild.
     /// Providers without display-only rows or signs return Unsupported.
     /// `signs` selects gutter marks for the byte viewport. Sign.line is
     /// the zero-based absolute source line; glyph is one width-one scalar
@@ -199,7 +207,7 @@ declare! {
     /// use client.looks
     /// looks.lines (looks.at /self/notebook/0/looks) 0 100
     /// ```
-    api looks ver 4 {
+    api looks ver 5 {
         0 runs(args: Range) -> Runs: READ;
         1 lines(args: Range) -> [Virtual; 4096]: READ;
         2 signs(args: Range) -> [Sign; 4096]: READ;
@@ -207,8 +215,36 @@ declare! {
     record Range { from: u64, to: u64 }
     record Runs { items: [Look; 4096], settled: bool }
     record Look { from: u64, to: u64, style: u64, priority: u64 }
-    record Virtual { at: u64, priority: u64, text: utf8(4096), style: u64 }
+    record Virtual { at: u64, placement: u8, priority: u64,
+                     text: utf8(4096), style: u64 }
     record Sign { line: u64, glyph: utf8(4), look: u64, priority: u64 }
+}
+
+impl looks::Virtual {
+    /// A complete display-only row below its source anchor's wrapped row.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::looks::Virtual::BELOW, 0);
+    /// ```
+    pub const BELOW: u8 = 0;
+    /// Inline display cells before the source anchor.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::looks::Virtual::COL, 1);
+    /// ```
+    pub const COL: u8 = 1;
+    /// Clipped text after the source line's last cell and one space.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::looks::Virtual::EOL, 2);
+    /// ```
+    pub const EOL: u8 = 2;
+    /// A complete display-only row above its source line.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::looks::Virtual::ABOVE, 3);
+    /// ```
+    pub const ABOVE: u8 = 3;
 }
 
 declare! {

@@ -7,13 +7,38 @@ use reovim_sdk::{Typed, decode, encode};
 #[test]
 fn virtual_rows_keep_anchor_order_text_and_meaning() {
     let rows = vec![
-        Virtual { at: 8, priority: 2, text: "2".into(), style: 4 },
-        Virtual { at: 8, priority: 2, text: "한글\tvalue".into(), style: 5 },
+        Virtual {
+            placement: Virtual::BELOW,
+            at: 8,
+            priority: 2,
+            text: "2".into(),
+            style: 4,
+        },
+        Virtual {
+            placement: Virtual::BELOW,
+            at: 8,
+            priority: 2,
+            text: "한글\tvalue".into(),
+            style: 5,
+        },
     ];
     assert_eq!(decode::<Vec<Virtual>>(&encode(&rows)), Ok(rows));
 
+    for placement in
+        [Virtual::BELOW, Virtual::COL, Virtual::EOL, Virtual::ABOVE]
+    {
+        let item = Virtual {
+            at: 8,
+            placement,
+            priority: 2,
+            text: "한글\tvalue".into(),
+            style: 5,
+        };
+        assert_eq!(decode::<Virtual>(&encode(&item)), Ok(item));
+    }
+
     let decl = looks::decl();
-    assert_eq!(decl.ver, 4);
+    assert_eq!(decl.ver, 5);
     let runs = &decl.methods[0];
     assert_eq!(runs.number, 0);
     assert_eq!(runs.name, "runs");

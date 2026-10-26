@@ -50,7 +50,8 @@ impl Tui {
         self.pane.layout.signs.set(sign_column);
         let gutter = self.pane.options.width(lines, width, sign_column);
         let width = width - gutter;
-        let mut decorations = decorated(self, &[(look_range.0, look_end)]);
+        let decorations = decorated(self, &[(look_range.0, look_end)]);
+        let virtuals = self.lines(&[(range.0, range.1)]);
         let rows = rows::build(
             text,
             width,
@@ -58,6 +59,7 @@ impl Tui {
             &rows::hidden(decorations.iter().map(|(_, run)| run)),
             cursor,
             range,
+            &virtuals,
         );
         let first = rows::top(
             &rows,
@@ -66,27 +68,13 @@ impl Tui {
             height,
             at_of(self.pane.options.values.scrolloff),
         );
+        self.pane.layout.top.set(rows::top_byte(text, &rows[first]));
         let bytes: Vec<_> = rows[first..]
             .iter()
             .take(height)
+            .filter(|row| row.placement.is_none())
             .map(|row| (row.at, row.end))
             .collect();
-        let mut virtuals = self.lines(&bytes);
-        let shown = &rows[first..rows.len().min(first + height)];
-        let shift = crate::visible_top(shown, &virtuals, cursor, height);
-        let first = first + shift;
-        self.pane.layout.top.set(rows[first].at);
-        let bytes: Vec<_> = rows[first..]
-            .iter()
-            .take(height)
-            .map(|row| (row.at, row.end))
-            .collect();
-        if shift > 0 {
-            virtuals = self.lines(&bytes);
-        }
-        if shift > 0 && !self.pane.options.values.wrap {
-            decorations = decorated(self, &bytes);
-        }
         let mut layers = decorations;
         layers.extend(self.timed(Timed::Tokens, || self.tokens(&bytes)));
         layers.sort_by_key(|(priority, _)| *priority);
@@ -102,14 +90,14 @@ impl Tui {
             shape: view.shape,
             ..Frame::default()
         };
-        let top = rows[first].at;
+        let top = rows::top_byte(text, &rows[first]);
         let mapping = draw_rows(
             self,
             &mut frame,
             rows,
             first,
             (width, height, gutter),
-            (&served, &virtuals, &signs),
+            (&served, &signs),
         );
         self.finish_rows(&mut frame, mapping, (cols, height), gutter, top)?;
         Ok(frame)
@@ -178,7 +166,8 @@ fn paint_row(
 ) {
     let values = &tui.pane.options.values;
     let theme = &tui.theme.values;
-    let cursorline = values.cursorline && row.line == current;
+    let cursorline =
+        values.cursorline && row.line == current && row.placement.is_none();
     let normal = crate::theme::normal(theme);
     let background = look::over(
         normal,
@@ -187,16 +176,27 @@ fn paint_row(
     let mut text = String::new();
     let mut styles = Vec::new();
     let mut column = 0;
+    let mut virtuals = false;
     for glyph in &row.glyphs {
         if column + glyph.width > width {
             break;
         }
-        let style =
-            resolved(glyph.at, theme.look(glyph.meaning) | glyph.attrs, served);
-        if row.line != current && style & look::HIDDEN != 0 {
+        virtuals |= glyph.origin != rows::Origin::Source;
+        let style = theme.look(glyph.meaning) | glyph.attrs;
+        let style = if glyph.origin == rows::Origin::Source {
+            resolved(glyph.at, style, served)
+        } else {
+            style
+        };
+        if glyph.origin == rows::Origin::Source
+            && row.line != current
+            && style & look::HIDDEN != 0
+        {
             continue;
         }
-        let base = if values.colorcolumn.contains(&as64(glyph.column + 1)) {
+        let base = if glyph.origin == rows::Origin::Source
+            && values.colorcolumn.contains(&as64(glyph.column + 1))
+        {
             look::over(background, theme.look(sgr::COLORCOLUMN))
         } else {
             background
@@ -208,21 +208,19 @@ fn paint_row(
         ));
         column += glyph.width;
     }
+    let columns = if row.placement.is_none() && (!virtuals || row.addressable) {
+        values.colorcolumn.as_slice()
+    } else {
+        &[]
+    };
     if cursorline
-        || !values.colorcolumn.is_empty()
+        || !columns.is_empty()
         || crate::theme::colored_background(normal)
     {
-        let start = row.glyphs.first().map_or(0, |glyph| glyph.column);
-        pad(
-            &mut text,
-            &mut styles,
-            (width, start),
-            background,
-            &values.colorcolumn,
-            theme,
-        );
+        let start = padding_column(tui, row, styles.len(), virtuals);
+        pad(&mut text, &mut styles, (width, start), background, columns, theme);
     }
-    let ending = if styles.len() < width {
+    let ending = if styles.len() < width && row.placement.is_none() {
         resolved(row.end, background, served)
     } else {
         0
@@ -231,6 +229,47 @@ fn paint_row(
     frame.runs.push(crate::coalesced(&text, &styles));
     frame.lines.push(text);
 }
+fn padding_column(
+    tui: &Tui,
+    row: &rows::Row,
+    painted: usize,
+    virtuals: bool,
+) -> usize {
+    if !virtuals && (row.first || !row.glyphs.is_empty()) {
+        return row.glyphs.first().map_or(0, |g| g.column) + painted;
+    }
+    let source = row.glyphs.iter().rfind(|g| g.origin == rows::Origin::Source);
+    let column = source.map_or_else(
+        || {
+            let at = row.end.min(tui.text().len());
+            let at = at
+                - usize::from(
+                    at == tui.text().len() && tui.text().ends_with('\n'),
+                );
+            tui.text()[..at]
+                .rsplit('\n')
+                .next()
+                .unwrap_or("")
+                .chars()
+                .fold(0, crate::next_cell)
+        },
+        |g| {
+            if tui.text().as_bytes().get(g.at) == Some(&b'\t') {
+                g.column / 8 * 8 + 8
+            } else {
+                g.column + g.width
+            }
+        },
+    );
+    column
+        + row
+            .glyphs
+            .iter()
+            .filter(|g| g.origin == rows::Origin::Eol)
+            .map(|g| g.width)
+            .sum::<usize>()
+}
+
 fn resolved(at: usize, mut style: u64, runs: &[display::Run]) -> u64 {
     for run in runs {
         if run.from <= as64(at) && as64(at) < run.to && run.style != 0 {
@@ -243,19 +282,20 @@ fn resolved(at: usize, mut style: u64, runs: &[display::Run]) -> u64 {
 fn pad(
     text: &mut String,
     styles: &mut Vec<u64>,
-    (width, start): (usize, usize),
+    (width, mut column): (usize, usize),
     background: u64,
     columns: &[u64],
     theme: &sgr::Theme,
 ) {
     while styles.len() < width {
-        let style = if columns.contains(&as64(start + styles.len() + 1)) {
+        let style = if columns.contains(&as64(column + 1)) {
             look::over(background, theme.look(sgr::COLORCOLUMN))
         } else {
             background
         };
         text.push(' ');
         styles.push(style);
+        column += 1;
     }
 }
 
@@ -265,11 +305,7 @@ fn draw_rows(
     rows: Vec<rows::Row>,
     first: usize,
     (width, height, gutter): (usize, usize, usize),
-    (served, virtuals, signs): (
-        &[display::Run],
-        &[reovim_client_api::looks::Virtual],
-        &[reovim_client_api::looks::Sign],
-    ),
+    (served, signs): (&[display::Run], &[reovim_client_api::looks::Sign]),
 ) -> Vec<Option<rows::Row>> {
     let mut mapping = Vec::new();
     let view = tui.pane.shown.as_ref().expect("draw follows a View");
@@ -297,17 +333,7 @@ fn draw_rows(
         if sign_width > 0 {
             crate::signs::paint(frame, on, sign, &tui.theme.values);
         }
-        let before = frame.lines.len();
-        crate::virtual_rows(
-            frame,
-            crate::anchored(virtuals, &row),
-            width,
-            height,
-            &tui.theme.values,
-        );
-        view_options::empty_gutters(frame, before, gutter, &tui.theme.values);
-        mapping.push(Some(row));
-        mapping.resize_with(frame.lines.len(), || None);
+        mapping.push(row.placement.is_none().then_some(row));
     }
     mapping
 }

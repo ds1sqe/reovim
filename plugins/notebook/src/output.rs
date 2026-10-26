@@ -215,7 +215,13 @@ fn rows(lines: &mut Vec<looks::Virtual>, at: u64, text: &str, style: u64) {
                 (*bytes <= 4096).then_some(c)
             })
             .collect();
-        lines.push(looks::Virtual { at, priority: 0, text, style });
+        lines.push(looks::Virtual {
+            placement: looks::Virtual::BELOW,
+            at,
+            priority: 0,
+            text,
+            style,
+        });
     }
 }
 

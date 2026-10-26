@@ -259,7 +259,7 @@ fn competing_signs(host: &Host) {
     for (name, glyph, priority) in
         [("low-sign", "+", 10), ("high-sign", "H", 100)]
     {
-        reovim_rig::signs::load(
+        reovim_rig::looks::signs(
             host,
             name,
             vec![Sign {
@@ -348,3 +348,6 @@ fn sign_number_wrap_and_one_column_keep_text_and_cursor_geometry() {
         assert_eq!(tiny.cursor, (0, 0));
     }
 }
+
+#[path = "view_options/virtuals.rs"]
+mod virtuals;

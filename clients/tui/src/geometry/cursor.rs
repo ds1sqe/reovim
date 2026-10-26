@@ -1,10 +1,9 @@
 //! Project a fresh passive View with the drawer's existing row builder.
 
 use alloc::string::String;
-use alloc::vec::Vec;
 use reovim_client_api::chrome::regions;
 use reovim_client_api::windows::geometry;
-use reovim_client_api::{BAR, NONE, looks, window};
+use reovim_client_api::{BAR, NONE, window};
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_sdk::{cell, decode, ops};
 
@@ -47,6 +46,7 @@ pub(super) fn project(
         margin,
     );
     let hidden = crate::layout::conceal(ctx, view.over, range)?;
+    let virtuals = crate::rows::read(ctx, view.over, &text, range)?;
     let rows = crate::rows::build(
         &text,
         columns - gutter,
@@ -54,6 +54,7 @@ pub(super) fn project(
         &hidden,
         cursor,
         range,
+        &virtuals,
     );
     let first = crate::rows::top(
         &rows,
@@ -62,16 +63,8 @@ pub(super) fn project(
         height,
         crate::at_of(values.scrolloff),
     );
-    let virtuals = virtual_lines(ctx, view.over, &text, range)?;
-    let end = rows.len().min(first + height);
-    let shift =
-        crate::visible_top(&rows[first..end], &virtuals, cursor, height);
-    let first = first + shift;
     let on = crate::rows::containing(&rows, cursor);
-    let row: usize = rows[first..on]
-        .iter()
-        .map(|row| 1 + crate::anchored(&virtuals, row).len())
-        .sum();
+    let row = on.saturating_sub(first);
     let block = view.shape != BAR && text[cursor..].starts_with('\t');
     let col = crate::rows::column(&rows[on], cursor, block)
         .min(columns - gutter - 1)
@@ -97,51 +90,4 @@ fn snapshot(ctx: &dyn Calls, window: Rd) -> Result<window::View, Error> {
         Err(Error::Invalid) => decode(&ops::bytes(ctx, current)?),
         Err(error) => Err(error),
     }
-}
-
-fn virtual_lines(
-    ctx: &dyn Calls,
-    draft: Rd,
-    text: &str,
-    range: (usize, usize),
-) -> Result<Vec<looks::Virtual>, Error> {
-    let Some(name) = ops::info(ctx, draft)?.name else { return Ok(Vec::new()) };
-    let range =
-        looks::Range { from: crate::as64(range.0), to: crate::as64(range.1) };
-    let mut result = Vec::new();
-    for home in ops::children(ctx, reovim_client::SELF)? {
-        let Some(rd) = crate::serving(ctx, home, &name) else { continue };
-        append_lines(ctx, rd, text, &range, &mut result)?;
-    }
-    result.sort_by_key(|line| (line.at, line.priority));
-    Ok(result)
-}
-
-fn append_lines(
-    mut ctx: &dyn Calls,
-    rd: Rd,
-    text: &str,
-    range: &looks::Range,
-    result: &mut Vec<looks::Virtual>,
-) -> Result<(), Error> {
-    let h = ctx.open(rd, Rights::READ)?;
-    let lines = looks::Call(&mut ctx, h).lines(range.clone());
-    ops::close(ctx, h)?;
-    let lines = match lines {
-        Ok(lines) => lines,
-        Err(Error::Unsupported) => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    result.extend(
-        lines
-            .into_iter()
-            .filter(|line| crate::valid_virtual(text, range, line))
-            .map(|mut line| {
-                line.at -= u64::from(
-                    line.at == crate::as64(text.len()) && text.ends_with('\n'),
-                );
-                line
-            }),
-    );
-    Ok(())
 }

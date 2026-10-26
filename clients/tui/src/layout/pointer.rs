@@ -112,7 +112,7 @@ impl Projection {
             .rows
             .iter()
             .flatten()
-            .rfind(|r| r.at <= cursor && cursor <= r.end);
+            .rfind(|r| crate::rows::includes(r, cursor));
         let block =
             self.view.shape != BAR && self.text[cursor..].starts_with('\t');
         on.map_or(0, |row| crate::rows::column(row, cursor, block))
@@ -134,7 +134,7 @@ impl Projection {
             .and_then(Option::as_ref)
             .ok_or(Error::Invalid)?;
         let want = col.saturating_sub(self.gutter);
-        let cursor = crate::rows::position(row, want);
+        let cursor = crate::rows::hit(row, want).ok_or(Error::Invalid)?;
         Ok(rows::Position {
             cursor: crate::as64(cursor),
             top: crate::as64(self.top),
@@ -159,6 +159,8 @@ impl Projection {
             crate::at_of(self.size.cols),
             self.scrollbar,
         );
+        let virtuals =
+            crate::rows::read(ctx, self.stamp.over, &self.text, range)?;
         let rows = crate::rows::build(
             &self.text,
             cols.saturating_sub(self.gutter).max(1),
@@ -166,6 +168,7 @@ impl Projection {
             &hidden,
             crate::at_of(self.view.cursor),
             range,
+            &virtuals,
         );
         let first = crate::rows::advanced(&rows, top, delta);
         let first = first.min(rows.len() - 1);
@@ -180,7 +183,8 @@ impl Projection {
         let cursor = crate::at_of(self.view.cursor);
         let on = crate::rows::containing(&rows, cursor);
         let target = on.clamp(low, high);
-        let mapped = rows[on].at <= cursor && cursor <= rows[on].end;
+        let target = crate::rows::source(&rows, target, target >= on);
+        let mapped = crate::rows::includes(&rows[on], cursor);
         let want = self.want();
         let cursor = if target == on && mapped {
             cursor
@@ -189,7 +193,7 @@ impl Projection {
         };
         Ok(rows::Position {
             cursor: crate::as64(cursor),
-            top: crate::as64(rows[first].at),
+            top: crate::as64(crate::rows::top_byte(&self.text, &rows[first])),
             want: crate::as64(want),
         })
     }

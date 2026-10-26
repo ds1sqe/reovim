@@ -1,6 +1,7 @@
 //! Native production composition with only two looks Drivers injected.
 
 mod terminal;
+mod virtuals;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,18 +89,20 @@ fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
-fn start(root: &Path) -> Session {
+fn start(root: &Path, fixture: &str) -> Session {
     std::fs::create_dir_all(root.join("config")).unwrap();
     let session =
-        Session { socket: format!("reovim-signs-{}", std::process::id()) };
+        Session { socket: format!("reovim-{fixture}-{}", std::process::id()) };
     let binary = std::env::current_exe().unwrap();
     let command = format!(
         concat!(
-            "env REOVIM_SIGN_ROOT={} XDG_CONFIG_HOME={} {} --ignored ",
+            "env REOVIM_SIGN_ROOT={} REOVIM_LOOKS_FIXTURE={} ",
+            "XDG_CONFIG_HOME={} {} --ignored ",
             "--exact tui::sign_journey::terminal::child --nocapture; ",
             "echo $? > {}"
         ),
         quoted(root),
+        fixture,
         quoted(&root.join("config")),
         quoted(&binary),
         quoted(&root.join("exit"))
@@ -173,7 +176,7 @@ fn two_sign_providers_follow_number_modes_in_native_splits() {
     std::fs::create_dir(&root).unwrap();
     let source = b"alpha text\nsecond text\nthird text\n";
     std::fs::write(root.join("note"), source).unwrap();
-    let session = start(&root);
+    let session = start(&root, "signs");
     session.wait("Hsecond text");
     session.keys("\x17v");
     for (mode, row) in [
