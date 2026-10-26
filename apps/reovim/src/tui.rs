@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use reovim_client::dev::{self, Table, Want};
 use reovim_client::present::Stage;
-use reovim_client::{Calls, Clip, Error, Fault, Host};
+use reovim_client::{Calls, Error, Fault, Host};
 use reovim_client_api::{BAR, Key, display};
 use reovim_client_region::drafted;
 use reovim_client_tui::{Frame, Step, Tui};
-use reovim_host::{clipboard, term, wake};
+use reovim_host::{term, wake};
 use reovim_kernel_runtime::Kernel;
 use reovim_plugin_vim_host::Editor;
 use reovim_sdk::look;
@@ -55,27 +55,9 @@ fn table(vim: Rc<Editor>) -> Table {
     })
 }
 
-/// The clipboard of the machine this binary runs on, which is the one
-/// the person sits at: the host's tool behind two closures, the only
-/// std in the path from it to `/self/dev/clipboard`.
-fn clip() -> Clip {
-    Clip::new(
-        Box::new(|| clipboard::read().map_err(mapped)),
-        Box::new(|bytes| clipboard::write(bytes).map_err(mapped)),
-    )
-}
-
-/// Host failures as the tree's: no tool is `Unsupported`, a tool that
-/// failed is `Busy`.
-const fn mapped(error: reovim_host::Error) -> Error {
-    match error {
-        reovim_host::Error::NotFound | reovim_host::Error::Exists => {
-            Error::Invalid
-        }
-        reovim_host::Error::Denied => Error::Denied,
-        reovim_host::Error::Io => Error::Busy,
-        reovim_host::Error::Unsupported => Error::Unsupported,
-    }
+#[cfg(test)]
+fn clip() -> reovim_client::Clip {
+    crate::clipboard::clip(None)
 }
 
 /// `reovim tui`: a Client over the link, named so a cut link can be
@@ -90,9 +72,15 @@ pub fn remote(
     }
     let credential = format!("tui:{}", std::process::id()).into_bytes();
     let client = Remote::client(socket, credential)?;
-    run(crate::client::loaded(client)?, line, ("", files), None, &mut || {
-        Ok(None)
-    })
+    let (notifier, waiting) = wake::pair()?;
+    run(
+        crate::client::loaded(client)?,
+        line,
+        ("", files),
+        Some(&waiting),
+        Some(&notifier),
+        &mut || Ok(None),
+    )
 }
 
 /// Bare `reovim`: the server on this thread over `/`, listening at
@@ -124,9 +112,14 @@ pub fn bare(
     // log the `server` form prints on stderr.
     let entry = cell::resolve(&host.own(), ROOT, "/sys/log")?;
     ops::put(&host.own(), entry, format!("listen {socket}").into_bytes())?;
-    run(loaded, line, (&dir, &files), Some(&waiting), &mut || {
-        serve_bare(&links, &kernel, &notifier, &mut sink)
-    })
+    run(
+        loaded,
+        line,
+        (&dir, &files),
+        Some(&waiting),
+        Some(&notifier),
+        &mut || serve_bare(&links, &kernel, &notifier, &mut sink),
+    )
 }
 
 fn serve_bare(
@@ -157,6 +150,7 @@ fn run(
     line: Option<usize>,
     (dir, files): (&str, &[String]),
     waiting: Option<&wake::Receiver>,
+    notifier: Option<&wake::Sender>,
     serve: Serve,
 ) -> Result<u8, Fail> {
     let host = loaded.host;
@@ -192,7 +186,7 @@ fn run(
     let dev = dev::boot(
         &host,
         table(editor.clone()),
-        clip(),
+        crate::clipboard::clip(notifier.cloned()),
         dir,
         names.first().copied(),
         line,

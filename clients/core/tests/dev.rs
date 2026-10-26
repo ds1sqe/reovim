@@ -1186,3 +1186,170 @@ fn an_unbound_layout_reports_unsupported() {
     );
     ops::close(ctx, h).unwrap();
 }
+
+struct ClipboardWork {
+    ready: Rc<std::cell::Cell<bool>>,
+    cancelled: Rc<std::cell::Cell<bool>>,
+    output: Option<Result<Vec<u8>, Error>>,
+}
+
+impl reovim_client::jobs::Work for ClipboardWork {
+    fn poll(&mut self) -> Option<Result<Vec<u8>, Error>> {
+        self.ready.get().then(|| self.output.take()).flatten()
+    }
+}
+
+impl Drop for ClipboardWork {
+    fn drop(&mut self) {
+        self.cancelled.set(true);
+    }
+}
+
+#[test]
+fn clipboard_jobs_preserve_pending_output_and_cancel_on_close() {
+    use reovim_client_api::{clipboard, job};
+    let rig = Rig::new("dev-clipboard-jobs");
+    let ready = Rc::new(std::cell::Cell::new(false));
+    let cancelled = Rc::new(std::cell::Cell::new(false));
+    let (gate, dropped) = (ready.clone(), cancelled.clone());
+    let clip = Clip::background(Box::new(move |name, input| {
+        assert_eq!(name, "clipboard.write");
+        assert_eq!(input, b"current point");
+        Ok(Box::new(ClipboardWork {
+            ready: gate.clone(),
+            cancelled: dropped.clone(),
+            output: Some(Ok(Vec::new())),
+        }))
+    }));
+    let it = Dev::clipped(&rig, clip);
+    let own = it.calls();
+    let mut ctx: &dyn Calls = &own;
+    let root = ctx.open(it.at("clipboard"), Rights::WRITE).unwrap();
+    let result = clipboard::Call(&mut ctx, root)
+        .start_write("current point".into())
+        .unwrap();
+    let held = ops::watch(ctx, result).unwrap();
+    let status = job::Call(&mut ctx, held).poll().unwrap();
+    assert!(!status.done);
+    assert!(!cancelled.get());
+    ops::shut(ctx, &[held]);
+    assert!(cancelled.get(), "closing pending work drops its observer");
+    assert!(ops::info(ctx, result).is_err());
+    cancelled.set(false);
+    let result = clipboard::Call(&mut ctx, root)
+        .start_write("current point".into())
+        .unwrap();
+    let held = ops::watch(ctx, result).unwrap();
+    ready.set(true);
+    it.host.serve();
+    let status = job::Call(&mut ctx, held).poll().unwrap();
+    assert!(status.done && status.error.is_empty());
+    ops::shut(ctx, &[held, root]);
+    assert!(cancelled.get());
+    assert!(ops::info(ctx, result).is_err());
+}
+
+#[test]
+fn legacy_clipboard_read_is_busy_until_fresh_content_and_failure_is_logged() {
+    let rig = Rig::new("dev-clipboard-fresh");
+    let ready = Rc::new(std::cell::Cell::new(false));
+    let gate = ready.clone();
+    let clip = Clip::background(Box::new(move |name, _| {
+        let output = match name {
+            "clipboard.read" => Ok(b"fresh\xff".to_vec()),
+            "clipboard.write" => Err(Error::Busy),
+            _ => panic!("unexpected clipboard producer"),
+        };
+        Ok(Box::new(ClipboardWork {
+            ready: gate.clone(),
+            cancelled: Rc::default(),
+            output: Some(output),
+        }))
+    }));
+    let it = Dev::clipped(&rig, clip);
+    let own = it.calls();
+    let ctx: &dyn Calls = &own;
+    let root = ctx
+        .open(it.at("clipboard"), Rights::READ.union(Rights::WRITE))
+        .unwrap();
+    assert_eq!(ops::read(ctx, root, 0, CHUNK), Err(Error::Busy));
+    ready.set(true);
+    it.host.serve();
+    assert_eq!(ops::read(ctx, root, 0, CHUNK), Ok(b"fresh\xff".to_vec()));
+    assert_eq!(ops::write(ctx, root, 0, b"private payload".to_vec()), Ok(15));
+    it.host.serve();
+    let log = cell::resolve(ctx, ROOT, "/sys/log").unwrap();
+    let messages = reovim_sdk::log::parse(&ops::bytes(ctx, log).unwrap());
+    assert!(
+        messages.iter().any(|entry| {
+            entry.level == 4 && entry.bytes == b"clipboard: busy"
+        }),
+        "{messages:?}"
+    );
+    assert!(messages.iter().all(|entry| {
+        !entry.bytes.windows(15).any(|word| word == b"private payload")
+    }));
+    ops::shut(ctx, &[root]);
+}
+
+#[test]
+fn collecting_then_closing_a_failed_clipboard_job_keeps_its_notification() {
+    use reovim_client_api::{clipboard, job};
+    let rig = Rig::new("dev-clipboard-notification-close");
+    let clip = Clip::background(Box::new(|_, _| {
+        Ok(Box::new(ClipboardWork {
+            ready: Rc::new(std::cell::Cell::new(true)),
+            cancelled: Rc::default(),
+            output: Some(Err(Error::Busy)),
+        }))
+    }));
+    let it = Dev::clipped(&rig, clip);
+    let own = it.calls();
+    let mut ctx: &dyn Calls = &own;
+    let root = ctx.open(it.at("clipboard"), Rights::READ).unwrap();
+    let result = clipboard::Call(&mut ctx, root).start_read().unwrap();
+    let held = ops::watch(ctx, result).unwrap();
+    let status = job::Call(&mut ctx, held).poll().unwrap();
+    assert!(status.done && status.error == "busy");
+    ops::shut(ctx, &[held, root]);
+    let log = cell::resolve(ctx, ROOT, "/sys/log").unwrap();
+    let messages = reovim_sdk::log::parse(&ops::bytes(ctx, log).unwrap());
+    assert!(messages.iter().any(|entry| {
+        entry.level == 4 && entry.bytes == b"clipboard: busy"
+    }));
+}
+
+#[test]
+fn generic_producer_names_do_not_bypass_the_clipboard_resource() {
+    use reovim_client_api::jobs;
+    let rig = Rig::new("dev-clipboard-job-authority");
+    let clip = Clip::background(Box::new(|_, _| {
+        panic!("generic work cannot enter the clipboard service")
+    }));
+    let it = Dev::clipped(&rig, clip);
+    let own = it.calls();
+    let mut ctx: &dyn Calls = &own;
+    let root = ctx.open(it.at("jobs"), Rights::WRITE).unwrap();
+    assert_eq!(
+        jobs::Call(&mut ctx, root).start(jobs::Request {
+            producer: "clipboard.read".into(),
+            input: Vec::new(),
+        }),
+        Err(Error::Unsupported)
+    );
+    ops::shut(ctx, &[root]);
+}
+
+#[test]
+fn rejected_device_boot_preserves_the_installed_clipboard_binding() {
+    let rig = Rig::new("dev-clipboard-install");
+    let it = Dev::clipped(&rig, rig.clipping());
+    rig.clip(b"retained clipboard");
+    assert!(
+        dev::boot(&it.host, none(), Clip::none(), "", None, None, "").is_err()
+    );
+    assert_eq!(
+        ops::bytes(&it.calls(), it.at("clipboard")).unwrap(),
+        b"retained clipboard"
+    );
+}

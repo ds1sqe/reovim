@@ -248,7 +248,7 @@ impl Editor {
         _: Rd,
         args: point::Args,
     ) -> Result<String, Error> {
-        let point::Args { address, col, relative } = args;
+        let point::Args { address, col, relative, yank } = args;
         let range = match addressed(&self.vim, &address) {
             Ok(range) => range,
             Err(text) => return Ok(text),
@@ -262,6 +262,11 @@ impl Editor {
                 return Ok(message.into());
             }
         };
+        if yank {
+            self.says("");
+            self.start_clipboard_write(ctx, said)?;
+            return Ok(String::new());
+        }
         self.did(ctx, move |vim| {
             vim.say(said);
             Effect::Nothing

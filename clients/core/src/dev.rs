@@ -104,13 +104,49 @@ pub type Write = Box<dyn Fn(&[u8]) -> Result<(), Error>>;
 pub struct Clip {
     read: Read,
     write: Write,
+    start: Option<crate::jobs::Start>,
 }
 
 impl Clip {
     /// One over `read` and `write`.
     #[must_use]
     pub const fn new(read: Read, write: Write) -> Self {
-        Self { read, write }
+        Self { read, write, start: None }
+    }
+
+    /// Bind nonblocking clipboard work; see the job API for completion.
+    /// The callback receives clipboard.read with empty input, or
+    /// clipboard.write with owned bytes. It must start without waiting.
+    ///
+    /// ```
+    /// let clip = reovim_client::Clip::background(alloc::boxed::Box::new(
+    ///     |_, _| Err(reovim_client::Error::Unsupported),
+    /// ));
+    /// # extern crate alloc;
+    /// ```
+    #[must_use]
+    pub fn background(start: crate::jobs::Start) -> Self {
+        let mut clip = Self::none();
+        clip.start = Some(start);
+        clip
+    }
+
+    pub(crate) fn start(
+        &self,
+        write: bool,
+        input: Vec<u8>,
+    ) -> Result<Box<dyn crate::jobs::Work>, Error> {
+        let name = if write { "clipboard.write" } else { "clipboard.read" };
+        if let Some(start) = &self.start {
+            return start(name, input);
+        }
+        let output = if write {
+            (self.write)(&input)?;
+            Vec::new()
+        } else {
+            (self.read)()?
+        };
+        Ok(Box::new(Immediate(Some(Ok(output)))))
     }
 
     /// A Client that was given no machine: both `Unsupported`, which
@@ -121,6 +157,14 @@ impl Clip {
             Box::new(|| Err(Error::Unsupported)),
             Box::new(|_| Err(Error::Unsupported)),
         )
+    }
+}
+
+struct Immediate(Option<Result<Vec<u8>, Error>>);
+
+impl crate::jobs::Work for Immediate {
+    fn poll(&mut self) -> Option<Result<Vec<u8>, Error>> {
+        self.0.take()
     }
 }
 
@@ -303,7 +347,6 @@ pub struct Dev {
     /// there, which `Calls` cannot spell.
     host: Weak<Host>,
     table: Table,
-    clip: Clip,
     /// The second Driver, which holds the drafts and nothing else.
     buffers: Rc<Buffers>,
     jobs: Rc<crate::jobs::Jobs>,
@@ -333,10 +376,12 @@ pub fn boot(
     line: Option<u64>,
     locator: &str,
 ) -> Result<Rd, Error> {
-    let dev = Rc::new(Dev::new(host, table, clip, dir, file, line, locator));
+    let dev = Rc::new(Dev::new(host, table, dir, file, line, locator));
     let drivers: Vec<Rc<dyn Driver>> =
         alloc::vec![dev.clone(), dev.buffers.clone(), dev.jobs.clone()];
-    host.load("dev", dev.clone(), drivers)?;
+    let module = host.load("dev", dev.clone(), drivers)?;
+    host.jobs.bind_clipboard(clip);
+    host.jobs.module(module);
     // A Client with no devices reads no key and draws no frame, so the
     // name is nobody's to unload.
     host.keeps("dev");
@@ -347,7 +392,6 @@ impl Dev {
     fn new(
         host: &Rc<Host>,
         table: Table,
-        clip: Clip,
         dir: &str,
         file: Option<&str>,
         line: Option<u64>,
@@ -399,7 +443,6 @@ impl Dev {
             env: Store::default(),
             host: Rc::downgrade(host),
             table,
-            clip,
             buffers: Rc::new(Buffers::new(Rc::downgrade(host))),
             jobs: host.jobs.clone(),
             state: RefCell::new(state),
@@ -758,7 +801,9 @@ impl Module for Dev {
             (Flags::READ.union(Flags::WRITE), &[env::decl()]),
             Held::Env,
         )?;
-        self.add(ctx, home, "clipboard", rw, Held::Clipboard)?;
+        let clipboard =
+            self.add(ctx, home, "clipboard", rw, Held::Clipboard)?;
+        ctx.report(clipboard, rw.0, &[reovim_client_api::clipboard::decl()])?;
         self.add(ctx, home, "cwd", read, Held::Cwd)?;
         let display = self.add(ctx, home, "display", dir, Held::Dir)?;
         let screen = self.add(ctx, display, "0", dir, Held::Dir)?;
@@ -889,6 +934,15 @@ impl Driver for Dev {
             return Reply::err(Error::Invalid);
         };
         match held {
+            Held::Clipboard if api == reovim_client_api::clipboard::hash() => {
+                reovim_client_api::clipboard::dispatch(
+                    &*self.jobs,
+                    ctx,
+                    rd,
+                    method,
+                    input,
+                )
+            }
             Held::Open => open::dispatch(self, ctx, rd, method, input),
             Held::Env => env::dispatch(&self.env, ctx, rd, method, input),
             Held::Window => window::dispatch(self, ctx, rd, method, input),
@@ -1007,7 +1061,9 @@ impl Dev {
                     .into_bytes())
             }),
             // Each read asks the machine: the cell holds nothing.
-            Held::Clipboard => Ok(part(&(self.clip.read)()?, at, len)),
+            Held::Clipboard => {
+                self.snapped(h, at, len, || self.jobs.read_clipboard(ctx))
+            }
             Held::Open | Held::Dir | Held::Window | Held::Regions => {
                 Err(Error::Unsupported)
             }
@@ -1051,7 +1107,7 @@ impl Dev {
             }
             // The bytes whole, at 0 only: the machine takes no offset.
             Held::Clipboard if at == 0 => {
-                (self.clip.write)(buf).map(|()| buf.len())
+                self.jobs.write_clipboard(ctx, buf).map(|()| buf.len())
             }
             Held::Clipboard | Held::Display(_) => Err(Error::Invalid),
             _ => Err(Error::Unsupported),

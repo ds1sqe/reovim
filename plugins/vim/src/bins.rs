@@ -118,7 +118,7 @@ reovim_sdk::declare! {
     /// prompt both do, not read here at all.
     api point ver 1 {
     }
-    record Args { address: utf8(256), col: bool, relative: bool }
+    record Args { address: utf8(256), col: bool, relative: bool, yank: bool }
 }
 
 reovim_sdk::declare! {

@@ -1,6 +1,6 @@
-##! A job returned by client.jobs.start, with nonblocking completion.
-##! Poll never advances work. Pending has done=false; completion has
-##! done=true, and either output or an error named by the Kernel's
+##! A job with nonblocking completion. Poll may pump bounded transport
+##! for its producer without waiting. Pending has done=false; completion
+##! has done=true, and either output or an error named by the Kernel's
 ##! Error vocabulary. Repeated polls retain the outcome. Output is
 ##! bounded to one MiB; an oversized result is Invalid.
 ##!

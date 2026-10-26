@@ -50,7 +50,7 @@ pub wqall: Result<(), String>
 pub bind: (keys: String = "") -> (line: String = "") ->
     (doc: String = "") -> Result<(), String>
 ## Print the current point or selected range as a locator.
-pub point: (col: Bool = False) -> (relative: Bool = False) -> Result<String, String>
+pub point: (col: Bool = False) -> (relative: Bool = False) -> (yank: Bool = False) -> Result<String, String>
 ## Move to a locator.
 pub goto: (locator: String = "") -> Result<(), String>
 ## Find a pattern, or open the search prompt with no pattern.

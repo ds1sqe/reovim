@@ -6,6 +6,7 @@
 
 mod cli;
 mod client;
+mod clipboard;
 mod dump;
 mod frame_trace;
 mod jobs;

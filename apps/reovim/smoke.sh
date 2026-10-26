@@ -1066,8 +1066,7 @@ wanted=$'bind <C-CR> "FipeRun" "Run code block"'
 wanted+=$'\nbind <Leader>fb "pick buffers" "Switch buffer"'
 wanted+=$'\nbind <Leader>ff "pick files" "Find file"'
 wanted+=$'\nbind <Leader>q quit\nbind <Leader>w write'
-wanted+=$'\nbind <Leader>y "point | { Ok t => Ok (t | put '
-wanted+=$'/self/dev/clipboard), Err e => Err e }" "Copy point to clipboard"'
+wanted+=$'\nbind <Leader>y "point -yank" "Copy point to clipboard"'
 wanted+=$'\nbind <M-x> "pick commands" "Run command"'
 wanted+=$'\nbind <S-CR> "FipeRunNext" "Run next code block"'
 wanted+=$'\nbind [d "DiagnosticPrevious" "Previous diagnostic"'
@@ -1179,6 +1178,22 @@ ended game
 cmp -s "$DIR/tetromino/original" "$DIR/tetromino/f" \
     || fail "writing after the Fipe game changed the file"
 
+# Clipboard reads are fresh asynchronous jobs; Busy is retried, not data.
+clipboard_equals() {
+    local path="$1" expected="$2" socket="${3:-}" actual i
+    local -a args=(cli)
+    [[ -z "$socket" ]] || args+=(--socket "$socket")
+    args+=(cat "$path")
+    for ((i = 0; i < 400; i++)); do
+        if actual="$("$BIN" "${args[@]}" 2> "$DIR/clipboard-error")" \
+            && [[ "$actual" == "$expected" ]]; then
+            return
+        fi
+        sleep 0.01
+    done
+    fail "clipboard job did not produce the expected fixture value"
+}
+
 # --- the point, and <Leader>y that shares it -------------------------
 # `point` prints where the cursor or the selection is, in the grammar
 # a compiler, a grep and this editor all read. The key is a binding
@@ -1209,21 +1224,16 @@ holds "$DIR/point/out" "$DIR/point/README.md:12"
 keys point V 2 j Space p
 holds "$DIR/point/out" "$DIR/point/README.md:12-14"
 
-# The default `<Leader>y` is the same line into the clipboard cell,
-# which needs a tool on the machine's PATH.
+# The default point-copy binding retains an explicit clipboard job.
 tool=no
 for name in wl-copy xclip xsel pbcopy; do
     command -v "$name" > /dev/null 2>&1 && tool=yes
 done
 if [[ "$tool" == yes ]]; then
     keys point 1 2 G Space y
-    [[ "$("$BIN" cli cat "$pself/dev/clipboard")" \
-        == "$DIR/point/README.md:12" ]] \
-        || fail "the clipboard holds $("$BIN" cli cat "$pself/dev/clipboard")"
+    clipboard_equals "$pself/dev/clipboard" "$DIR/point/README.md:12"
     keys point V 2 j Space y
-    [[ "$("$BIN" cli cat "$pself/dev/clipboard")" \
-        == "$DIR/point/README.md:12-14" ]] \
-        || fail "the selection is $("$BIN" cli cat "$pself/dev/clipboard")"
+    clipboard_equals "$pself/dev/clipboard" "$DIR/point/README.md:12-14"
 else
     printf 'smoke.sh: no clipboard tool on PATH; <Leader>y not checked\n'
 fi
@@ -1346,11 +1356,11 @@ language_role() {
     local tools="$DIR/language/clipboard-tools"
     local clipboard="$DIR/language/clipboard"
     mkdir -p "$tools"
-    printf '#!/bin/sh\ncat > "$REOVIM_SMOKE_CLIPBOARD"\n' > "$tools/wl-copy"
-    printf '#!/bin/sh\ncat "$REOVIM_SMOKE_CLIPBOARD"\n' > "$tools/wl-paste"
+    printf "#!/bin/sh\ncat > '%s'\n" "$clipboard" > "$tools/wl-copy"
+    printf "#!/bin/sh\ncat '%s'\n" "$clipboard" > "$tools/wl-paste"
     chmod +x "$tools/wl-copy" "$tools/wl-paste"
     : > "$clipboard"
-    command="PATH='$tools:$PATH' REOVIM_SMOKE_CLIPBOARD='$clipboard' $command"
+    command="PATH='$tools:$PATH' $command"
     start lang-md "$DIR/language" \
         "$command --socket $DIR/lang-md.sock README.md"
     editing lang-md README.md
@@ -1372,11 +1382,8 @@ language_role() {
     shown lang-md '^bold$'
     shown lang-md '^Language role$'
     holds "$clipboard" "$DIR/language/README.md:12"
-    local point
-    point="$("$BIN" cli --socket "$DIR/lang-md.sock" cat \
-        "$self/dev/clipboard")"
-    [[ "$point" == "$DIR/language/README.md:12" ]] \
-        || fail "the Markdown role copied $point"
+    local point="$DIR/language/README.md:12"
+    clipboard_equals "$self/dev/clipboard" "$point" "$DIR/lang-md.sock"
     [[ "$("$BIN" cli --socket "$DIR/lang-md.sock" cat "$self/vim/point")" \
         == "$point" ]] || fail 'the copied point differs from its cell'
     language_capture lang-md markdown-role

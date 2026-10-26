@@ -571,6 +571,7 @@ impl Host {
         };
         let jobs = wire.take_served();
         drop(wire);
+        self.jobs.step(self);
         for (token, op) in &jobs {
             // `ModuleId(0)` is the Client's own, which no `unload`
             // reaches, so a remote's handle outlives every Plugin.

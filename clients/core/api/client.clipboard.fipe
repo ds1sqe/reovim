@@ -1,0 +1,16 @@
+##! `/self/dev/clipboard`: explicit jobs over the local clipboard.
+##! Retain the returned READ handle and poll client.job; closing
+##! cancels unfinished clipboard work. Legacy writes queue work,
+##! while legacy reads return Busy until fresh bytes are available.
+##!
+##! ```ignore
+##! use client.clipboard
+##! clipboard.start_write (clipboard.at "/self/dev/clipboard") -text "copy"
+##! ```
+##! clipboard api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.clipboard>
+## Needs READ.
+pub start_read: (h: Rd<client.clipboard>) -> Rd<()>
+## Needs WRITE.
+pub start_write: (h: Rd<client.clipboard>) -> (text: String) -> Rd<()>

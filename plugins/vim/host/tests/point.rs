@@ -93,7 +93,7 @@ fn help_point_says_its_flags() {
     assert_eq!(
         said(&mut tui),
         concat!(
-            "point [-col] [-relative]        ",
+            "point [-col] [-relative] [-yank]",
             "Print the current point or selected range as a locator."
         )
     );
@@ -171,9 +171,7 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
-            "bind <Leader>y \"point | { Ok t => Ok (t | put",
-            " /self/dev/clipboard), Err e => Err e }\" \"Cop",
-            "y point to clipboard\"\n",
+            "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",

@@ -77,6 +77,7 @@
 
 extern crate alloc;
 
+mod clipboard;
 mod mount;
 mod pairs;
 mod readback;
@@ -308,6 +309,8 @@ pub struct Editor {
     vim: RefCell<Vim>,
     file_running: Cell<bool>,
     writing: RefCell<Option<saves::Writing>>,
+    clipboard_read: RefCell<Option<(u64, Handle)>>,
+    clipboard_writes: RefCell<Vec<Handle>>,
     save_state: RefCell<reovim_client_api::saving::State>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
@@ -734,6 +737,8 @@ impl Module for Editor {
     /// itself goes.
     fn stop(&self) {
         self.writing.borrow_mut().take();
+        self.clipboard_read.borrow_mut().take();
+        self.clipboard_writes.borrow_mut().clear();
         let mut state = self.save_state.borrow_mut();
         state.phase = "idle".into();
         state.error.clear();
@@ -947,6 +952,7 @@ impl Editor {
             return Ok(encode(&self.vim.borrow_mut().view(rows)));
         }
         self.poll_save(ctx)?;
+        self.poll_clipboard(ctx)?;
         self.repl_resumed(ctx)?;
         self.defaults(ctx)?;
         let init = self.init.borrow_mut().take();
@@ -1163,6 +1169,9 @@ impl Editor {
         if let Some(cut) = self.interrupting() {
             return self.cut_wait(ctx, cut);
         }
+        if self.clipboard_read.borrow().is_some() {
+            return Ok(false);
+        }
         let row = self.vim.borrow().row_wants();
         if let Some(want) = row {
             return self.row_waited(ctx, &want);
@@ -1193,6 +1202,9 @@ impl Editor {
         }
         // Search cancellation drains through its key, preserving later input.
         self.interrupted_inputs(cut);
+        if let Some((_, held)) = self.clipboard_read.borrow_mut().take() {
+            ops::shut(ctx, &[held]);
+        }
         self.vim.borrow_mut().interrupted();
         self.stay()?.searching.set(NONE);
         self.tail();
@@ -2004,63 +2016,6 @@ impl Editor {
     fn fixing(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let edit = self.vim.borrow_mut().fixed_eol();
         edit.map_or(Ok(()), |edit| self.send(ctx, edit))
-    }
-
-    /// A put waiting for the clipboard: what it holds, answered to
-    /// the continuation the put asked with, and the put itself, which
-    /// is an effect like any other.
-    ///
-    /// Every end of the read answers, since the put is what waits: a
-    /// read the host cannot make `PASTED` is a `REFUSED` reply
-    /// carrying the error it met, and the engine words it and clears
-    /// the put. Leaving here without a reply — which is what `?` on
-    /// the read did — would leave the put waiting for the rest of the
-    /// stay, `State.waiting` never back at 0, the frame's sync
-    /// skipped and nothing typed afterwards reaching the server.
-    fn pasting(&self, ctx: &dyn Calls, continuation: u64) -> Result<(), Error> {
-        let (text, failed) = match self.clipboard(ctx) {
-            Ok(text) => (text, None),
-            Err(error) => (String::new(), Some(error)),
-        };
-        let answer = resolver::Reply {
-            continuation,
-            kind: if failed.is_none() { reply::PASTED } else { reply::REFUSED },
-            text,
-            error: failed.map_or(0, |error| error as u64),
-        };
-        let effect = self.vim.borrow_mut().reply(&answer);
-        self.act(ctx, effect)
-    }
-
-    /// What the clipboard holds, through its rd; the error the read
-    /// met otherwise, `Unsupported` where the Client serves no cell at
-    /// all, as a machine with no tool on PATH answers.
-    fn clipboard(&self, ctx: &dyn Calls) -> Result<String, Error> {
-        let rd = self.clip.get().ok_or(Error::Unsupported)?;
-        let bytes = ops::bytes(ctx, rd)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    }
-
-    /// What a `"+` yank left for the clipboard, written to its rd; no
-    /// cell or no tool is a message.
-    fn write_clipped(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let (text, clip) = (self.vim.borrow_mut().clipped(), self.clip.get());
-        let Some(text) = text else { return Ok(()) };
-        let unsupported = Err(Error::Unsupported);
-        let written =
-            clip.map_or(unsupported, |rd| ops::put(ctx, rd, text.into_bytes()));
-        match written {
-            Ok(_) => Ok(()),
-            Err(Error::Unsupported) => {
-                self.says("clipboard: no tool on PATH");
-                Ok(())
-            }
-            Err(Error::Busy) => {
-                self.says("clipboard: the tool failed");
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
     }
 
     /// Check this draft, then other source-backed drafts before exit.

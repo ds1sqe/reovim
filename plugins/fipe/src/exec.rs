@@ -861,6 +861,7 @@ fn apis() -> Vec<Api> {
     use reovim_text_api as text;
     let mut apis = Vec::new();
     let mut add = |home, decl, text| apis.push(Api { home, decl, text });
+    add("client", client::clipboard::decl(), client::clipboard::text("client"));
     add("text", text::open::decl(), text::open::text("text"));
     add("text", text::text::decl(), text::text::text("text"));
     add("text", text::history::decl(), text::history::text("text"));

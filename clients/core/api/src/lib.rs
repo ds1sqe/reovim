@@ -927,9 +927,9 @@ declare! {
 }
 
 declare! {
-    /// A job returned by client.jobs.start, with nonblocking completion.
-    /// Poll never advances work. Pending has done=false; completion has
-    /// done=true, and either output or an error named by the Kernel's
+    /// A job with nonblocking completion. Poll may pump bounded transport
+    /// for its producer without waiting. Pending has done=false; completion
+    /// has done=true, and either output or an error named by the Kernel's
     /// Error vocabulary. Repeated polls retain the outcome. Output is
     /// bounded to one MiB; an oversized result is Invalid.
     ///
@@ -973,5 +973,21 @@ declare! {
     record Output {
         records: [Diagnostic; 64], needed: [utf8(4096); 64],
         used: [utf8(4096); 64], accepted: bool, error: utf8(4096)
+    }
+}
+
+declare! {
+    /// `/self/dev/clipboard`: explicit jobs over the local clipboard.
+    /// Retain the returned READ handle and poll client.job; closing
+    /// cancels unfinished clipboard work. Legacy writes queue work,
+    /// while legacy reads return Busy until fresh bytes are available.
+    ///
+    /// ```ignore
+    /// use client.clipboard
+    /// clipboard.start_write (clipboard.at "/self/dev/clipboard") -text "copy"
+    /// ```
+    api clipboard ver 1 {
+        0 start_read() -> Rd: READ;
+        1 start_write(text: utf8(1 << 20)) -> Rd: WRITE;
     }
 }
