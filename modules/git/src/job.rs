@@ -251,7 +251,8 @@ impl Job {
 
     fn capture_chunk(&mut self, ctx: &dyn Calls) -> Result<(), Failure> {
         let (file, handle) = self.file.as_ref().ok_or(Error::Invalid)?;
-        let len = (self.length - self.new.len()).min(65536);
+        // Typed byte validation also runs on the owner.
+        let len = (self.length - self.new.len()).min(STEP);
         let bytes = bytes::Call(&mut &*ctx, *handle).read(bytes::Read {
             expected: file.expected,
             at: self.new.len() as u64,

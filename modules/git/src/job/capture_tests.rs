@@ -21,7 +21,7 @@ fn capture_race(final_fence: bool) {
     let name =
         if final_fence { "git-capture-fence" } else { "git-capture-chunk" };
     let (rig, fixture) = suite(name);
-    let length = if final_fence { 65536 } else { 131_072 };
+    let length = if final_fence { super::STEP } else { super::STEP * 2 };
     std::fs::write(fixture.0.join("file"), vec![b'x'; length]).unwrap();
     let host = rig.host();
     let mut ctx = &host.own() as &dyn Calls;
@@ -33,7 +33,7 @@ fn capture_race(final_fence: bool) {
     let mut held = Held::new(Rc::new(Cell::new(0))).unwrap();
     assert!(!job.step(ctx, &mut held).unwrap_or_else(|e| panic!("{}", e.name)));
     assert!(!job.step(ctx, &mut held).unwrap_or_else(|e| panic!("{}", e.name)));
-    assert_eq!(job.new, vec![b'x'; 65536]);
+    assert_eq!(job.new, vec![b'x'; super::STEP]);
     bytes::Call(&mut ctx, handle)
         .replace(bytes::Replace {
             expected,
