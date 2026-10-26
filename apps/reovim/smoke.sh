@@ -1065,12 +1065,17 @@ keymap="$("$BIN" cli cat "$vim/keymap")"
 wanted=$'bind <C-CR> "FipeRun" "Run code block"'
 wanted+=$'\nbind <Leader>fb "pick buffers" "Switch buffer"'
 wanted+=$'\nbind <Leader>ff "pick files" "Find file"'
+wanted+=$'\nbind <Leader>ghp "GitPreviewHunk" "Preview hunk"'
+wanted+=$'\nbind <Leader>ghr "GitResetHunk" "Reset hunk"'
+wanted+=$'\nbind <Leader>ghs "GitStageHunk" "Stage hunk"'
 wanted+=$'\nbind <Leader>q quit\nbind <Leader>w write'
 wanted+=$'\nbind <Leader>y "point -yank" "Copy point to clipboard"'
 wanted+=$'\nbind <M-x> "pick commands" "Run command"'
 wanted+=$'\nbind <S-CR> "FipeRunNext" "Run next code block"'
 wanted+=$'\nbind [d "DiagnosticPrevious" "Previous diagnostic"'
+wanted+=$'\nbind [h "GitPreviousHunk" "Previous Git hunk"'
 wanted+=$'\nbind ]d "DiagnosticNext" "Next diagnostic"'
+wanted+=$'\nbind ]h "GitNextHunk" "Next Git hunk"'
 [[ "$keymap" == "$wanted" ]] \
     || fail "the keymap holds $(tr '\n' ' ' <<< "$keymap")"
 [[ "$("$BIN" cli cat "$vim/options/leader")" == '<Space>' ]] \
