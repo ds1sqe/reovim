@@ -25,6 +25,8 @@ export XDG_RUNTIME_DIR="$DIR/run"
 unset NO_COLOR
 mkdir -p "$DIR/config"
 export XDG_CONFIG_HOME="$DIR/config"
+export XDG_DATA_HOME="$DIR/data"
+export XDG_CACHE_HOME="$DIR/cache"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=smoke GIT_AUTHOR_EMAIL=smoke@reovim
 export GIT_COMMITTER_NAME=smoke GIT_COMMITTER_EMAIL=smoke@reovim

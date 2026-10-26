@@ -67,6 +67,8 @@ class Editor:
         if self.pid == 0:
             os.environ["TERM"] = "xterm-256color"
             os.environ["XDG_CONFIG_HOME"] = str(directory / "config")
+            os.environ["XDG_DATA_HOME"] = str(directory / "data")
+            os.environ["XDG_CACHE_HOME"] = str(directory / "cache")
             os.environ["XDG_RUNTIME_DIR"] = str(directory / "run")
             os.environ.pop("NO_COLOR", None)
             os.execv(binary, [binary, "--socket", self.socket,

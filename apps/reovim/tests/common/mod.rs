@@ -43,7 +43,7 @@ impl Server {
 
     /// `reovim cli` once with `stdin`; stdout, or the failure text.
     pub fn cli(&self, args: &[&str], stdin: &[u8]) -> Result<Vec<u8>, String> {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_reovim"))
+        let mut child = app(&self.dir)
             .args(["cli", "--socket", &self.socket])
             .args(args)
             .stdin(Stdio::piped())
@@ -157,10 +157,27 @@ impl Drop for Server {
     }
 }
 
+/// A native test app with private user data, cache and configuration.
+pub fn app(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_reovim"));
+    for (name, leaf) in [
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_CONFIG_HOME", "config"),
+    ] {
+        command.env(name, dir.join(".xdg").join(leaf));
+    }
+    command
+        .env_remove("REOVIM_SYNTAX_MODULE")
+        .env_remove("REOVIM_SYNTAX_PARSER_DIR")
+        .env_remove("REOVIM_SYNTAX_CACHE_DIR");
+    command
+}
+
 /// `reovim server` over `dir`, unspawned: `sys` on its command line,
 /// and the `--log` file in `dir` when `log`.
 pub fn serving(dir: &Path, socket: &str, sys: &[&str], log: bool) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_reovim"));
+    let mut command = app(dir);
     command
         .current_dir(dir)
         .args(["server", "--socket", socket, "--root", "."]);
