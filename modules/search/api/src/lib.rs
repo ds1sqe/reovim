@@ -12,22 +12,22 @@ use alloc::vec::Vec;
 use reovim_sdk::declare;
 
 declare! {
-    /// `/self/search/open` and `/module/search/open`: a view over
-    /// `source` from `from`, filled by `pattern`'s matches. `open`
-    /// answers a `Rd`; `/self/search/<n>` and `/module/search/<n>` are
-    /// its shape, `n` a count from 0 that never goes back.
+    /// Search a readable source, or a directory advertising fs.scan/1.
+    /// The returned view contains matches and progress. Directory work is
+    /// inert until a root READ holder drives matches; last root close
+    /// cancels. Directory `from` is ignored; files follow scan DFS order.
     ///
-    /// `seek` is the journey a line makes. A `/` or an `M-x search`
-    /// opens one view at its first key and seeks it at every key
-    /// after, reading the same `matches` and `progress` as it goes:
-    /// one view and one call a key, never a view a key. A `Seek`'s
-    /// `view` drops the list it holds and fills again from `from`
-    /// with `pattern`, over the source it was opened on and the
-    /// length `open` measured; both cells read the new fill from the
-    /// next read on. A pattern that does not parse is `Invalid` and
-    /// the view keeps the list it had, so a half-typed line still
-    /// shows the last whole one; a `view` that is no view of this
-    /// Module's is `Invalid`.
+    /// Seek reuses the view and matches identity, replacing progress with
+    /// a fresh identity for this query. Resolve progress again after each
+    /// successful seek. Invalid patterns preserve the last valid query.
+    /// Buffer progress advertises SDK progress/1 (byte units); directory
+    /// progress advertises directory_progress/1 (file units and outcomes).
+    /// Select the progress record by its advertised declaration.
+    ///
+    /// Matches are byte coordinates over source identities. At the held
+    /// frontier, Busy means more work, empty bytes mean EOF, and errors
+    /// preserve previously held rows. At most 65,536 rows are retained;
+    /// overflow is explicit NoSpace. Reads of held rows/progress do no work.
     api search ver 1 {
         0 open(args: Open) -> Rd: WRITE;
         1 seek(args: Seek) -> (): WRITE;
@@ -72,3 +72,40 @@ pub fn entries(bytes: &[u8]) -> Vec<search::Match> {
     let (whole, _) = bytes.as_chunks::<ENTRY>();
     whole.iter().filter_map(|one| reovim_sdk::decode(one).ok()).collect()
 }
+
+// Buffer progress is sdk::progress/1. Containers advertise this declaration
+// instead; consumers select by Info.apis, never by the byte length.
+declare! {
+    /// File counts for a directory query; total is zero until the final scan
+    /// page. Matched counts result rows, skipped/failed count finished files.
+    #[allow(clippy::module_inception, unused_imports, unused_variables)]
+    api directory_progress ver 1 {}
+    record Progress {
+        done: u64, total: u64, matched: u64, skipped: u64, failed: u64
+    }
+}
+
+declare! {
+    /// Directory view details. Each finished skipped/failed file has one
+    /// outcome, in scan order. `next` is zero at the current retained end;
+    /// more outcomes may arrive until matches reaches EOF or a terminal
+    /// error. Unknown source identities (lookup failure) use Rd(0).
+    api directory ver 1 {
+        0 outcomes(first: u64) -> Outcomes: READ;
+    }
+    record Outcome {
+        path: utf8(1024), over: Rd, reason: u8, error: utf8(32)
+    }
+    record Outcomes { items: [Outcome; 256], next: u64 }
+}
+
+/// A NUL in the first 8 KiB skips a directory file.
+pub const BINARY: u8 = 1;
+/// Invalid UTF-8 skips the whole file, including any matches held privately.
+pub const NON_UTF8: u8 = 2;
+/// A failed file; `error` is the closed Kernel Error variant name.
+pub const FAILED: u8 = 3;
+/// Retained result rows per view. Overflow is `NoSpace`, preserving prior rows.
+pub const MATCHES: usize = 65_536;
+/// Retained detailed outcomes per directory view (the scan file bound).
+pub const OUTCOMES: usize = 16_384;

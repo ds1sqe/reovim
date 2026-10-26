@@ -13,6 +13,7 @@
 //! would fake `^` and `$` at the cut. The read ahead stands outside
 //! that cap.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -20,6 +21,9 @@ use reovim_kernel_interface::{Calls, Error, Handle, Rd};
 use reovim_pattern::{Pattern, Scan};
 use reovim_sdk::ops;
 use reovim_search_api::search;
+
+mod leased;
+use leased::Leased;
 
 /// Bytes asked for per read.
 const CHUNK: u32 = 64 * 1024;
@@ -49,6 +53,8 @@ pub struct Fill {
     /// window closes or the fill wraps, there being no match before
     /// the first of a line.
     last: Option<(u64, u64)>,
+    leased: Option<Box<Leased>>,
+    sequential: bool,
 }
 
 impl Fill {
@@ -70,7 +76,26 @@ impl Fill {
             wrapped: false,
             whole: false,
             last: None,
+            leased: None,
+            sequential: false,
         }
+    }
+
+    /// A sequential lease scan; the length is captured by source/1.
+    pub fn leased(
+        pattern: Pattern,
+        source: Rd,
+        handle: Handle,
+        total: u64,
+    ) -> Self {
+        let mut fill = Self::new(pattern, source, handle, 0, total);
+        fill.leased = Some(Box::default());
+        fill.sequential = true;
+        fill
+    }
+
+    pub fn binary(&self) -> bool {
+        self.leased.as_ref().is_some_and(|cache| cache.binary())
     }
 
     pub const fn handle(&self) -> Handle {
@@ -112,7 +137,13 @@ pub fn slice(
     budget: usize,
 ) -> (Vec<search::Match>, Result<(), Error>) {
     let mut found = Vec::new();
-    let outcome = run(fill, ctx, budget, &mut found);
+    let outcome = if let Some(mut cache) = fill.leased.take() {
+        let outcome = cache.slice(fill, ctx, budget, &mut found);
+        fill.leased = Some(cache);
+        outcome
+    } else {
+        run(fill, ctx, budget, &mut found)
+    };
     (found, outcome)
 }
 
@@ -300,7 +331,11 @@ const fn close(fill: &mut Fill, bound: usize) {
 /// and `line` moves up to that offset's own line, so the next window
 /// re-reads only from there on.
 fn paused(fill: &mut Fill, text: &str, at: usize) {
-    let restart = text[..at].rfind('\n').map_or(0, |p| p + 1);
+    let restart = if fill.sequential {
+        0
+    } else {
+        text[..at].rfind('\n').map_or(0, |p| p + 1)
+    };
     fill.next = fill.line + at as u64;
     fill.line += restart as u64;
 }

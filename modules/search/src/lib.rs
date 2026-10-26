@@ -1,23 +1,21 @@
 #![no_std]
 #![forbid(unsafe_code)]
-//! The search Driver: a view over any rd it can read.
-//!
-//! `open` starts a view that fills with what a pattern matches, whole
-//! lines at a time, from the start of the line holding `from` and
-//! around once back to it. It speaks to the Kernel only: the source
-//! is opened READ once at `open` and read a window at a time, never
-//! watched; nothing of it is indexed, since it may change under any
-//! read.
+//! Search views over readable Resources and directories declaring fs.scan.
+//! Buffer fills retain their strict, mutable-source behavior. Directory
+//! fills use sequential source leases and counted per-file outcomes.
+//! Contracts and lifecycle are owned by the module's README and API.
 
 extern crate alloc;
 
+mod containers;
 mod fill;
+mod walk;
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::ToString;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
@@ -42,6 +40,7 @@ enum Node {
     View {
         matches: Rd,
         progress: Rd,
+        readers: usize,
     },
     /// `<n>/matches`: the entries found so far, encoded; the fill
     /// that grows them, taken out while a slice runs and put back
@@ -67,6 +66,15 @@ enum Node {
     },
     /// `<n>/progress`: the two numbers `progress` declares.
     Progress(Progress),
+}
+
+impl Node {
+    const fn progress(&self) -> Option<&Progress> {
+        match self {
+            Self::Progress(record) => Some(record),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -100,6 +108,9 @@ pub struct Search {
     /// The work one slice may spend: the same budget for the first
     /// slice `open` runs and for every one a read of `matches` cranks.
     budget: usize,
+    containers: containers::Containers,
+    handles: RefCell<BTreeMap<u64, (Rd, bool)>>,
+    cookie: Cell<u64>,
 }
 
 impl Default for Search {
@@ -123,7 +134,48 @@ impl Search {
     pub fn with_budget(budget: usize) -> Self {
         let decl = search::decl();
         let hash = decl.hash();
-        Self { decl, hash, state: RefCell::new(State::default()), budget }
+        Self {
+            decl,
+            hash,
+            state: RefCell::new(State::default()),
+            budget,
+            containers: containers::Containers::default(),
+            handles: RefCell::new(BTreeMap::new()),
+            cookie: Cell::new(0),
+        }
+    }
+
+    fn new_view(&self, ctx: &dyn Calls) -> Result<Rd, Error> {
+        let mut state = self.state.borrow_mut();
+        let home = state.home.ok_or(Error::Invalid)?;
+        let name = state.views.to_string();
+        state.views = state.views.checked_add(1).ok_or(Error::NoSpace)?;
+        drop(state);
+        ctx.register(DriverId(0), home, Some(&name))
+    }
+
+    fn directory_view(
+        &self,
+        ctx: &dyn Calls,
+        source: Rd,
+        pattern: Pattern,
+    ) -> Result<Rd, Error> {
+        let view = self.new_view(ctx)?;
+        let result = self.containers.create(ctx, view, source, pattern);
+        if let Err(error) = result {
+            let _ = ctx.unregister(view);
+            return Err(error);
+        }
+        Ok(view)
+    }
+
+    fn still_read(&self, rd: Rd) -> bool {
+        let mut state = self.state.borrow_mut();
+        let Some(Node::View { readers, .. }) = state.nodes.get_mut(&rd) else {
+            return false;
+        };
+        *readers = readers.saturating_sub(1);
+        *readers != 0
     }
 
     /// `open`: `view` already registered; its two children, its first
@@ -147,7 +199,11 @@ impl Search {
 
         let handle = fill.handle();
         let source = fill.source();
-        let (found, outcome) = fill::slice(&mut fill, ctx, self.budget);
+        let (mut found, mut outcome) = fill::slice(&mut fill, ctx, self.budget);
+        if found.len() > reovim_search_api::MATCHES {
+            found.truncate(reovim_search_api::MATCHES);
+            outcome = Err(Error::NoSpace);
+        }
         let failed = match outcome {
             Ok(()) => None,
             // Nothing to hand on before the cause, so no view comes
@@ -169,7 +225,7 @@ impl Search {
         };
         state.nodes.insert(matches, node);
         state.nodes.insert(progress, Node::Progress(Progress { done, total }));
-        state.nodes.insert(view, Node::View { matches, progress });
+        state.nodes.insert(view, Node::View { matches, progress, readers: 0 });
         drop(state);
         // Theoretical only past this point: the nodes stand either
         // way, so a failure here would double the close this view's
@@ -191,14 +247,7 @@ impl Search {
     ) -> Result<Rd, Error> {
         let total = fill::measured(ctx, handle)?;
         let start = fill::line_start(ctx, handle, from, total)?;
-        let home = self.state.borrow().home.ok_or(Error::Invalid)?;
-        let name = {
-            let mut state = self.state.borrow_mut();
-            let n = state.views;
-            state.views += 1;
-            n.to_string()
-        };
-        let view = ctx.register(DriverId(0), home, Some(&name))?;
+        let view = self.new_view(ctx)?;
         let fill = Fill::new(pattern, source, handle, start, total);
         match self.filled(ctx, view, fill) {
             Ok(()) => Ok(view),
@@ -215,7 +264,7 @@ impl Search {
     /// time opens and measures nothing again.
     fn kept(&self, view: Rd) -> Result<Kept, Error> {
         let state = self.state.borrow();
-        let Some(Node::View { matches, progress }) = state.nodes.get(&view)
+        let Some(Node::View { matches, progress, .. }) = state.nodes.get(&view)
         else {
             return Err(Error::Invalid);
         };
@@ -256,6 +305,8 @@ impl Search {
         fill: Fill,
         found: &[search::Match],
         failure: Option<Error>,
+        fresh: Rd,
+        view: Rd,
     ) -> Result<(), Error> {
         let (done, total) = fill.progress();
         let whole = fill.whole();
@@ -272,11 +323,16 @@ impl Search {
         *entries = encoded(found);
         *failed = failure;
         *fills += 1;
-        if let Some(Node::Progress(record)) =
-            state.nodes.get_mut(&kept.progress)
+        if let Some(Node::Matches { progress, .. }) =
+            state.nodes.get_mut(&kept.matches)
         {
-            *record = Progress { done, total };
+            *progress = fresh;
         }
+        if let Some(Node::View { progress, .. }) = state.nodes.get_mut(&view) {
+            *progress = fresh;
+        }
+        state.nodes.remove(&kept.progress);
+        state.nodes.insert(fresh, Node::Progress(Progress { done, total }));
         Ok(())
     }
 
@@ -301,7 +357,11 @@ impl Search {
         // One budgeted slice inside the call, as the fill `open`
         // makes runs one inside its own: a view a line seeks is not a
         // read behind the view the same line would have opened.
-        let (found, outcome) = fill::slice(&mut fill, ctx, self.budget);
+        let (mut found, mut outcome) = fill::slice(&mut fill, ctx, self.budget);
+        if found.len() > reovim_search_api::MATCHES {
+            found.truncate(reovim_search_api::MATCHES);
+            outcome = Err(Error::NoSpace);
+        }
         let failed = match outcome {
             Ok(()) => None,
             // Nothing to hand on before the cause, so the view keeps
@@ -309,8 +369,19 @@ impl Search {
             Err(error) if found.is_empty() => return Err(error),
             Err(error) => Some(error),
         };
-        self.refilled(&kept, fill, &found, failed)?;
-        ctx.changed(kept.progress, Kind::Modify)
+        let fresh = ctx.register(DriverId(0), view, None)?;
+        let prepared = ctx.report(fresh, Flags::READ, &[progress::decl()]);
+        if let Err(error) = prepared.and_then(|()| {
+            self.refilled(&kept, fill, &found, failed, fresh, view)
+        }) {
+            let _ = ctx.unregister(fresh);
+            return Err(error);
+        }
+        ctx.name(kept.progress, None)?;
+        ctx.name(fresh, Some("progress"))?;
+        let _ = ctx.unregister(kept.progress);
+        ctx.changed(kept.matches, Kind::Modify)?;
+        ctx.changed(fresh, Kind::Modify)
     }
 
     /// The fill to crank at `at`, taken out of `rd`'s node, with the
@@ -374,8 +445,10 @@ impl Search {
         if *now != fills {
             return None;
         }
-        entries.extend(encoded(found));
-        *failed = error;
+        let room = reovim_search_api::MATCHES
+            - entries.len() / reovim_search_api::ENTRY;
+        entries.extend(encoded(&found[..found.len().min(room)]));
+        *failed = if found.len() > room { Some(Error::NoSpace) } else { error };
         *slot = (!whole).then_some(fill);
         let progress_rd = *progress;
         if let Some(Node::Progress(record)) = state.nodes.get_mut(&progress_rd)
@@ -412,7 +485,25 @@ impl Search {
         let Some((mut fill, fills)) = self.past_end(rd, held)? else {
             return self.held(rd, at, len);
         };
-        let (found, outcome) = fill::slice(&mut fill, ctx, self.budget);
+        let progress_rd = {
+            let state = self.state.borrow();
+            match state.nodes.get(&rd) {
+                Some(Node::Matches { progress, .. }) => *progress,
+                _ => return Err(Error::Gone),
+            }
+        };
+        let before = self
+            .state
+            .borrow()
+            .nodes
+            .get(&progress_rd)
+            .and_then(Node::progress)
+            .cloned();
+        let (mut found, mut outcome) = fill::slice(&mut fill, ctx, self.budget);
+        if found.len() > reovim_search_api::MATCHES {
+            found.truncate(reovim_search_api::MATCHES);
+            outcome = Err(Error::NoSpace);
+        }
         let whole = fill.whole();
         let error = outcome.err();
         let Some(progress_rd) = self.went_on(rd, fills, fill, &found, error)
@@ -422,7 +513,26 @@ impl Search {
             // the seek put there, waiting for the next read.
             return Err(Error::Busy);
         };
-        ctx.changed(progress_rd, Kind::Modify)?;
+        // A paused matcher can leave byte progress unchanged. Only report
+        // actual record changes; reading a held row never notifies.
+        let after = self
+            .state
+            .borrow()
+            .nodes
+            .get(&progress_rd)
+            .and_then(Node::progress)
+            .cloned();
+        if before != after {
+            ctx.changed(progress_rd, Kind::Modify)?;
+        }
+        if !found.is_empty() || whole || error.is_some() {
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        let error =
+            self.state.borrow().nodes.get(&rd).and_then(|node| match node {
+                Node::Matches { failed, .. } => *failed,
+                _ => Some(Error::Gone),
+            });
         if let Some(error) = error {
             return Err(error);
         }
@@ -437,7 +547,7 @@ impl Search {
     /// `progress` instead, or on `open`, does nothing.
     fn close_view(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         let mut state = self.state.borrow_mut();
-        let Some(Node::View { matches, progress }) = state.nodes.get(&rd)
+        let Some(Node::View { matches, progress, .. }) = state.nodes.get(&rd)
         else {
             return Ok(());
         };
@@ -476,6 +586,12 @@ impl search::Api for Search {
         let pattern =
             Pattern::parse(&args.pattern, args.ignorecase, args.smartcase)
                 .ok_or(Error::Invalid)?;
+        let info = ops::info(ctx, args.source)?;
+        if info.flags.contains(Flags::CONTAINER)
+            && info.apis.contains(&reovim_fs_api::scan::hash())
+        {
+            return self.directory_view(ctx, args.source, pattern);
+        }
         let handle = ctx.open(args.source, Rights::READ)?;
         match self.opened(ctx, args.source, handle, args.from, pattern) {
             Ok(view) => Ok(view),
@@ -495,6 +611,9 @@ impl search::Api for Search {
         let pattern =
             Pattern::parse(&args.pattern, args.ignorecase, args.smartcase)
                 .ok_or(Error::Invalid)?;
+        if self.containers.contains(args.view) {
+            return self.containers.seek(ctx, args.view, pattern);
+        }
         self.sought(ctx, args.view, args.from, pattern)
     }
 }
@@ -510,8 +629,20 @@ impl Module for Search {
 }
 
 impl Driver for Search {
-    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
-        Reply::ok(rd.0)
+    fn open(&self, _: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
+        let Some(cookie) = self.cookie.get().checked_add(1) else {
+            return Reply::err(Error::NoSpace);
+        };
+        let reader = rights.contains(Rights::READ);
+        if let Some(Node::View { readers, .. }) =
+            self.state.borrow_mut().nodes.get_mut(&rd)
+        {
+            *readers += usize::from(reader);
+        }
+        self.containers.open(rd, rights);
+        self.handles.borrow_mut().insert(cookie, (rd, reader));
+        self.cookie.set(cookie);
+        Reply::ok(cookie)
     }
 
     fn read(
@@ -521,7 +652,15 @@ impl Driver for Search {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
-        self.read(ctx, Rd(h), at, len).into()
+        let Some((rd, _)) = self.handles.borrow().get(&h).copied() else {
+            return Reply::err(Error::Closed);
+        };
+        if let Some(outcome) =
+            self.containers.read(ctx, rd, at, len, self.budget)
+        {
+            return outcome.into();
+        }
+        self.read(ctx, rd, at, len).into()
     }
 
     fn call(
@@ -532,14 +671,35 @@ impl Driver for Search {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        let Some((rd, _)) = self.handles.borrow().get(&h).copied() else {
+            return Reply::err(Error::Closed);
+        };
+        if api == reovim_search_api::directory::hash() {
+            return reovim_search_api::directory::dispatch(
+                self, ctx, rd, method, input,
+            )
+            .into();
+        }
         if api != self.hash {
             return Reply::err(Error::Unsupported);
         }
-        search::dispatch(self, ctx, Rd(h), method, input).into()
+        search::dispatch(self, ctx, rd, method, input).into()
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
-        self.close_view(ctx, Rd(h)).into()
+        let Some((rd, reader)) = self.handles.borrow_mut().remove(&h) else {
+            return Reply::err(Error::Closed);
+        };
+        if !reader {
+            return Reply::ok(());
+        }
+        if let Some(outcome) = self.containers.close(ctx, rd) {
+            return outcome.into();
+        }
+        if self.still_read(rd) {
+            return Reply::ok(());
+        }
+        self.close_view(ctx, rd).into()
     }
 }
 
@@ -548,4 +708,15 @@ impl Driver for Search {
 pub fn boot(_root: &str) -> Booted {
     let search = Rc::new(Search::new());
     Booted { module: search.clone(), drivers: alloc::vec![search] }
+}
+
+impl reovim_search_api::directory::Api for Search {
+    fn outcomes(
+        &self,
+        _: &dyn Calls,
+        rd: Rd,
+        first: u64,
+    ) -> Result<reovim_search_api::directory::Outcomes, Error> {
+        self.containers.outcomes(rd, first)
+    }
 }

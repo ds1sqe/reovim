@@ -53,6 +53,7 @@ impl Cache {
     }
 }
 
+#[derive(Clone)]
 struct Position {
     visited: u64,
     files: u64,
@@ -78,6 +79,7 @@ struct Walk<'a> {
     paths: Vec<String>,
     inspected: usize,
     work: usize,
+    work_exhausted: bool,
 }
 
 impl Fs {
@@ -173,6 +175,7 @@ impl<'a> Walk<'a> {
             paths: Vec::new(),
             inspected: 0,
             work: ignoring::MATCH_WORK,
+            work_exhausted: false,
         };
         if root.split('/').any(|part| part == ".git") {
             return Ok(walk);
@@ -345,12 +348,14 @@ impl<'a> Walk<'a> {
         let mut git = None;
         let mut ignore = None;
         for scope in scopes {
-            git = scope
-                .matched(absolute, directory, false, &mut self.work)?
-                .or(git);
-            ignore = scope
-                .matched(absolute, directory, true, &mut self.work)?
-                .or(ignore);
+            let matched =
+                scope.matched(absolute, directory, false, &mut self.work);
+            self.work_exhausted |= matched == Err(Error::NoSpace);
+            git = matched?.or(git);
+            let matched =
+                scope.matched(absolute, directory, true, &mut self.work);
+            self.work_exhausted |= matched == Err(Error::NoSpace);
+            ignore = matched?.or(ignore);
         }
         Ok(ignore.or(git).unwrap_or(false))
     }
@@ -453,7 +458,14 @@ fn page(fs: &Fs, mut walk: Walk<'_>) -> Result<Page, Error> {
         let Some((prefix, name)) = next(&mut walk.stack) else {
             return Ok(Page { paths: walk.paths, next: String::new() });
         };
-        walk.scanned(fs, &prefix, &name)?;
+        let previous = walk.position.clone();
+        if let Err(error) = walk.scanned(fs, &prefix, &name) {
+            // This entry has not been admitted. A continuation retries it
+            // with a fresh page budget; hard capacity errors stay terminal.
+            page_failure(&walk, error)?;
+            walk.position = previous;
+            break;
+        }
     }
     let p = walk.position;
     let next = format!(
@@ -468,3 +480,10 @@ fn page(fs: &Fs, mut walk: Walk<'_>) -> Result<Page, Error> {
     );
     Ok(Page { paths: walk.paths, next })
 }
+
+const fn page_failure(walk: &Walk<'_>, error: Error) -> Result<(), Error> {
+    if walk.work_exhausted && walk.inspected > 1 { Ok(()) } else { Err(error) }
+}
+
+#[cfg(test)]
+mod tests;

@@ -26,7 +26,8 @@
 ##! entries and returns at most 256 files (the wire bound is 2,048).
 ##! Newly entered rule scopes admit at most 1 MiB input and 4,096 rules
 ##! cumulatively. Matching has an 8,388,608 token-position work budget
-##! per page and refuses explicitly when exhausted.
+##! per page. Exhaustion returns a continuation before the unfinished
+##! entry; one entry exceeding a fresh page budget refuses NoSpace.
 ##!
 ##! Metadata-validated caches retain at most 65,536 directory names and
 ##! 16 MiB name/key/vector data; ignore inputs retain at most 1 MiB and

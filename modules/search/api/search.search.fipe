@@ -1,19 +1,19 @@
-##! `/self/search/open` and `/module/search/open`: a view over
-##! `source` from `from`, filled by `pattern`'s matches. `open`
-##! answers a `Rd`; `/self/search/<n>` and `/module/search/<n>` are
-##! its shape, `n` a count from 0 that never goes back.
+##! Search a readable source, or a directory advertising fs.scan/1.
+##! The returned view contains matches and progress. Directory work is
+##! inert until a root READ holder drives matches; last root close
+##! cancels. Directory `from` is ignored; files follow scan DFS order.
 ##!
-##! `seek` is the journey a line makes. A `/` or an `M-x search`
-##! opens one view at its first key and seeks it at every key
-##! after, reading the same `matches` and `progress` as it goes:
-##! one view and one call a key, never a view a key. A `Seek`'s
-##! `view` drops the list it holds and fills again from `from`
-##! with `pattern`, over the source it was opened on and the
-##! length `open` measured; both cells read the new fill from the
-##! next read on. A pattern that does not parse is `Invalid` and
-##! the view keeps the list it had, so a half-typed line still
-##! shows the last whole one; a `view` that is no view of this
-##! Module's is `Invalid`.
+##! Seek reuses the view and matches identity, replacing progress with
+##! a fresh identity for this query. Resolve progress again after each
+##! successful seek. Invalid patterns preserve the last valid query.
+##! Buffer progress advertises SDK progress/1 (byte units); directory
+##! progress advertises directory_progress/1 (file units and outcomes).
+##! Select the progress record by its advertised declaration.
+##!
+##! Matches are byte coordinates over source identities. At the held
+##! frontier, Busy means more work, empty bytes mean EOF, and errors
+##! preserve previously held rows. At most 65,536 rows are retained;
+##! overflow is explicit NoSpace. Reads of held rows/progress do no work.
 ##! search api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<search.search>

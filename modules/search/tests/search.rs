@@ -915,7 +915,8 @@ fn a_seek_refills_the_view_from_its_from() {
 
     sut.seek_call(sought(view.rd, "ab", 0)).unwrap();
 
-    let after = sut.progress(view.progress);
+    let after =
+        sut.progress(ops::lookup(&sut.calls(), view.rd, "progress").unwrap());
     assert_eq!(after.done, after.total, "the seek's own first slice ran");
     assert_eq!(after.total, THREE.len() as u64, "the total open measured");
     assert_eq!(sut.ls("/self/search"), named, "the same <n>, no new view");
@@ -928,7 +929,8 @@ fn a_seek_refills_the_view_from_its_from() {
     let found = drained(&sut, view.matches);
     let got: Vec<(u64, u64)> = found.iter().map(|m| (m.at, m.len)).collect();
     assert_eq!(got, [(0, 2), (6, 2)], "ab's own two, a's three gone");
-    let whole = sut.progress(view.progress);
+    let whole =
+        sut.progress(ops::lookup(&sut.calls(), view.rd, "progress").unwrap());
     assert_eq!(whole.done, whole.total, "whole again");
 }
 
@@ -940,11 +942,13 @@ fn a_seek_on_a_whole_list_fills_again() {
     let first = drained(&sut, view.matches);
     let ats: Vec<u64> = first.iter().map(|m| m.at).collect();
     assert_eq!(ats, [0, 3, 6], "a's own three");
-    let before = sut.progress(view.progress);
+    let before =
+        sut.progress(ops::lookup(&sut.calls(), view.rd, "progress").unwrap());
     assert_eq!(before.done, before.total, "whole before the seek");
 
     sut.seek_call(sought(view.rd, "c", 0)).unwrap();
-    let after = sut.progress(view.progress);
+    let after =
+        sut.progress(ops::lookup(&sut.calls(), view.rd, "progress").unwrap());
     assert_eq!(after.total, before.total, "the same text as before");
     assert_eq!(
         after.done, after.total,
@@ -967,7 +971,8 @@ fn a_sought_view_has_run_its_first_slice_as_an_opened_one_has() {
     let source = sut.source("f", text.as_bytes());
     let view = sut.opened(args(source, "x", 0));
 
-    let opened = sut.progress(view.progress);
+    let opened =
+        sut.progress(ops::lookup(&sut.calls(), view.rd, "progress").unwrap());
     assert!(opened.done > 0, "open ran one slice inside its own call");
     assert!(opened.done < opened.total, "and one is not the whole text");
     let held = sut.read(view.matches, 0, 1 << 20).unwrap();
@@ -975,7 +980,8 @@ fn a_sought_view_has_run_its_first_slice_as_an_opened_one_has() {
 
     sut.seek_call(sought(view.rd, "x", 0)).unwrap();
 
-    let after = sut.progress(view.progress);
+    let after =
+        sut.progress(ops::lookup(&sut.calls(), view.rd, "progress").unwrap());
     assert_eq!(after.done, opened.done, "and so does the seek's own call");
     assert_eq!(after.total, opened.total, "over the text open measured");
     assert_eq!(
@@ -1113,7 +1119,8 @@ fn a_seek_mid_fill_drops_the_slice_in_flight() {
     let found = drained(&sut, view.matches);
     let got: Vec<(u64, u64)> = found.iter().map(|m| (m.at, m.len)).collect();
     assert_eq!(got, [(100, 1)], "b alone: no a of the slice in flight");
-    let whole = sut.progress(view.progress);
+    let whole =
+        sut.progress(ops::lookup(&sut.calls(), view.rd, "progress").unwrap());
     assert_eq!(whole.done, whole.total, "the new fill goes whole through");
 }
 
@@ -1151,6 +1158,10 @@ fn a_seek_in_a_seeks_slice_keeps_the_later_pattern() {
     let found = drained(&sut, view.matches);
     let got: Vec<(u64, u64)> = found.iter().map(|m| (m.at, m.len)).collect();
     assert_eq!(got, [(100, 1)], "the last seek is the one that stands");
-    let whole = sut.progress(view.progress);
+    let whole =
+        sut.progress(ops::lookup(&sut.calls(), view.rd, "progress").unwrap());
     assert_eq!(whole.done, whole.total, "and its fill goes whole through");
 }
+
+#[path = "directory/mod.rs"]
+mod directory_tests;

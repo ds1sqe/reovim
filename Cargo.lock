@@ -374,7 +374,10 @@ version = "0.16.0-dev"
 dependencies = [
  "reovim-client",
  "reovim-client-api",
+ "reovim-fs-api",
+ "reovim-host",
  "reovim-kernel-interface",
+ "reovim-module-fs",
  "reovim-pattern",
  "reovim-rig",
  "reovim-sdk",

@@ -210,7 +210,8 @@ fn seeking(
     ops::close(ctx, h)?;
     match sought {
         Ok(()) => {
-            resought(stay, want);
+            let progress = cell::resolve(ctx, view, "progress")?;
+            resought(stay, want, progress);
             stay.searching.set(view);
             Ok(())
         }
@@ -224,9 +225,10 @@ fn seeking(
 
 /// A successful seek's own bookkeeping: the want it was sought for,
 /// and the list it started over reset to its own head.
-fn resought(stay: &Stay, want: &Want) {
+fn resought(stay: &Stay, want: &Want, progress: Rd) {
     if let Some(sought) = stay.sought.borrow_mut().as_mut() {
         sought.want = want.clone();
+        sought.progress = progress;
         sought.at = 0;
     }
 }
