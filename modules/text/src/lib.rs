@@ -4,13 +4,14 @@
 //! as 01-core-runtime.md describes one. Every accepted edit is a
 //! stored state, `history` walks them and `publish.save` writes the
 //! head back to the source. It speaks to the Kernel only: the source
-//! is opened READ once at `open` and WRITE once at `save`, never
-//! watched.
+//! is opened READ at `open` and explicit guarded `refresh`, and WRITE
+//! at `save`. Sources are never watched.
 
 extern crate alloc;
 
 mod pieces;
 mod raw;
+mod refreshes;
 mod resident;
 mod saves;
 mod states;
@@ -25,7 +26,7 @@ use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
     Module, Op, Out, Rd, Reply, Rights, part, spliced,
 };
-pub use reovim_text_api::{bytes, history, open, publish, text};
+pub use reovim_text_api::{bytes, history, open, publish, refresh, text};
 
 use states::History;
 
@@ -66,11 +67,12 @@ struct State {
 /// pressure to the Driver.
 pub struct Text {
     /// The factory, then the APIs each Buffer offers.
-    decls: [Decl; 5],
-    hashes: [Hash; 5],
+    decls: [Decl; 6],
+    hashes: [Hash; 6],
     state: RefCell<State>,
     limit: usize,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
+    refreshes: RefCell<BTreeMap<Rd, refreshes::Refresh>>,
     resident: RefCell<BTreeMap<Rd, resident::Input>>,
 }
 
@@ -181,6 +183,7 @@ impl Text {
             history::decl(),
             publish::decl(),
             bytes::decl(),
+            refresh::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
         Self {
@@ -189,6 +192,7 @@ impl Text {
             state: RefCell::new(State::default()),
             limit,
             saves: RefCell::default(),
+            refreshes: RefCell::default(),
             resident: RefCell::default(),
         }
     }
@@ -388,7 +392,7 @@ impl Text {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let [open, text, history, publish, bytes] = self.hashes;
+        let [open, text, history, publish, bytes, refresh] = self.hashes;
         match api {
             a if a == open => open::dispatch(self, ctx, rd, number, input),
             a if a == text => text::dispatch(self, ctx, rd, number, input),
@@ -399,6 +403,9 @@ impl Text {
                 publish::dispatch(self, ctx, rd, number, input)
             }
             a if a == bytes => bytes::dispatch(self, ctx, rd, number, input),
+            a if a == refresh => {
+                refresh::dispatch(self, ctx, rd, number, input)
+            }
             _ => Err(Error::Unsupported),
         }
     }
@@ -502,6 +509,7 @@ impl Module for Text {
 
 impl Driver for Text {
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        self.refresh_opened(rd);
         Reply::ok(rd.0)
     }
 
@@ -512,6 +520,9 @@ impl Driver for Text {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if self.refreshes.borrow().contains_key(&Rd(h)) {
+            return self.refreshed(ctx, Rd(h), at, len).into();
+        }
         if self.saves.borrow().contains_key(&Rd(h)) {
             return self.saved(ctx, Rd(h), at, len).into();
         }
@@ -529,6 +540,9 @@ impl Driver for Text {
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        if self.refreshes.borrow().contains_key(&Rd(h)) {
+            return self.close_refresh(ctx, Rd(h)).into();
+        }
         let save = self.saves.borrow_mut().remove(&Rd(h));
         if let Some(mut save) = save {
             self.release_save(ctx, &mut save);

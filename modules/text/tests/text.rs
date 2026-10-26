@@ -25,6 +25,7 @@ struct Rig {
     /// `/module/text/open`.
     open: Rd,
     source_reads: Rc<std::cell::Cell<u64>>,
+    source_busy: Rc<std::cell::Cell<bool>>,
 }
 
 /// One node of `tree`: `(id, parent, label)`.
@@ -54,7 +55,12 @@ impl Rig {
             dir.0.to_str().unwrap().to_string(),
         ));
         let source_reads = Rc::new(std::cell::Cell::new(0));
-        let counted = Rc::new(CountedFs(fs.clone(), source_reads.clone()));
+        let source_busy = Rc::new(std::cell::Cell::new(false));
+        let counted = Rc::new(CountedFs(
+            fs.clone(),
+            source_reads.clone(),
+            source_busy.clone(),
+        ));
         kernel.load("fs", fs, vec![counted]).unwrap();
         let driver = Rc::new(Text::with_limit(limit));
         let booted = Booted { module: driver.clone(), drivers: vec![driver] };
@@ -69,6 +75,7 @@ impl Rig {
             root: ROOT,
             open: ROOT,
             source_reads,
+            source_busy,
         };
         let modules = rig.lookup(ROOT, "module");
         rig.root = rig.lookup(rig.lookup(modules, "fs"), "root");
@@ -159,6 +166,7 @@ impl Rig {
             "text" => text::hash(),
             "history" => history::hash(),
             "bytes" => bytes::hash(),
+            "refresh" => reovim_module_text::refresh::hash(),
             _ => publish::hash(),
         };
         self.submit(Op::Call { h, api, method, input })
@@ -516,7 +524,11 @@ fn raw_reads_are_exact_guarded_and_bounded() {
     assert_eq!(rig.read(buffer), data[65_536..]);
 }
 
-struct CountedFs(Rc<reovim_module_fs::Fs>, Rc<std::cell::Cell<u64>>);
+struct CountedFs(
+    Rc<reovim_module_fs::Fs>,
+    Rc<std::cell::Cell<u64>>,
+    Rc<std::cell::Cell<bool>>,
+);
 
 impl Driver for CountedFs {
     fn lookup(&self, ctx: &dyn Calls, rd: Rd, name: &str) -> Reply<Rd> {
@@ -534,6 +546,9 @@ impl Driver for CountedFs {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if self.2.get() {
+            return Reply::err(Error::Busy);
+        }
         self.1.set(self.1.get() + len as u64);
         Driver::read(self.0.as_ref(), ctx, h, at, len)
     }
@@ -978,3 +993,5 @@ fn cancelling_a_large_save_releases_its_retained_snapshot_budget() {
     assert_eq!(rig.raw_read(h, 3, 10, 3), [2; 3]);
     assert_eq!(rig.raw_read(h, 3, 65_010, 3), [1; 3]);
 }
+
+mod refresh;

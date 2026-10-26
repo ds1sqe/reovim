@@ -881,6 +881,7 @@ fn apis() -> Vec<Api> {
     add("text", text::text::decl(), text::text::text("text"));
     add("text", text::history::decl(), text::history::text("text"));
     add("text", text::publish::decl(), text::publish::text("text"));
+    add("text", text::refresh::decl(), text::refresh::text("text"));
     add(
         "search",
         reovim_search_api::search::decl(),

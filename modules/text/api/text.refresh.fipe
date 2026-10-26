@@ -1,0 +1,19 @@
+##! Guarded external-source refresh; see `modules/text/api/refresh.md`.
+##! Start performs no source read. Retain a READ job handle and read
+##! its encoded Status to advance one bounded step without waiting.
+##! refresh api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<text.refresh>
+## The Status type.
+pub type Status {
+    ## The done field.
+    pub done: Bool,
+    ## The error field.
+    pub error: String,
+    ## The revision field.
+    pub revision: U64,
+    ## The changed field.
+    pub changed: Bool,
+}
+## Needs WRITE.
+pub start: (h: Rd<text.refresh>) -> (expected: U64) -> Rd<()>

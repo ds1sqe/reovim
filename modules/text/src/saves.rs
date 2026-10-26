@@ -30,6 +30,9 @@ impl Text {
         ctx: &dyn Calls,
         buffer: Rd,
     ) -> Result<(), Error> {
+        if self.refreshing(buffer) {
+            return Err(Error::Busy);
+        }
         let jobs: Vec<_> = self
             .saves
             .borrow()

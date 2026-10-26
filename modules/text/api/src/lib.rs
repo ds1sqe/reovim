@@ -79,6 +79,18 @@ declare! {
 }
 
 declare! {
+    /// Guarded external-source refresh; see `modules/text/api/refresh.md`.
+    /// Start performs no source read. Retain a READ job handle and read
+    /// its encoded Status to advance one bounded step without waiting.
+    api refresh ver 1 {
+        0 start(expected: u64) -> Rd: WRITE;
+    }
+    record Status {
+        done: bool, error: utf8(16), revision: u64, changed: bool
+    }
+}
+
+declare! {
     /// `/module/NAME/open`: an independent derived view over a Buffer.
     /// Lease and invalidation rules: `modules/text/api/source-view.md`.
     api source_view ver 1 {

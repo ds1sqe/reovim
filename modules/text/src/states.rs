@@ -53,6 +53,22 @@ impl History {
         self.states.get(index)
     }
 
+    pub fn published_bytes(&self) -> Result<&[u8], Error> {
+        match self.state(self.published).map(|state| &state.value) {
+            Some(Value::Text(bytes)) => Ok(bytes),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    pub const fn published_revision(&self) -> u64 {
+        self.published
+    }
+
+    pub fn reserve_refresh(&mut self) -> Result<(), Error> {
+        self.byte_room()?;
+        self.states.try_reserve_exact(1).map_err(|_| Error::NoSpace)
+    }
+
     /// The draft: the state at head.
     pub fn draft(&self) -> Result<&[u8], Error> {
         match self.state(self.head).map(|state| &state.value) {

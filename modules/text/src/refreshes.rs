@@ -1,0 +1,272 @@
+//! Reader-driven source capture installs one guarded, published History child.
+
+use alloc::{string::String, vec::Vec};
+use reovim_kernel_interface::{
+    Calls, DriverId, Error, Flags, Handle, Kind, Rd, Rights, part,
+};
+use reovim_sdk::{encode, ops, source};
+
+use crate::{Node, Text, refresh};
+
+struct Input {
+    held: Handle,
+    length: usize,
+}
+
+pub struct Refresh {
+    buffer: Rd,
+    source: Rd,
+    expected: u64,
+    published: u64,
+    readers: usize,
+    input: Option<Input>,
+    bytes: Vec<u8>,
+    charge: usize,
+    status: refresh::Status,
+}
+
+impl refresh::Api for Text {
+    fn start(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<Rd, Error> {
+        if expected == 0 {
+            return Err(Error::Invalid);
+        }
+        if self.refreshes.borrow().len() == 64 {
+            return Err(Error::NoSpace);
+        }
+        self.saving_idle(ctx, rd)?;
+        let (source, published) = self.refresh_guard(rd, expected)?;
+        let job = ctx.register(DriverId(0), rd, None)?;
+        if let Err(error) = ctx.report(job, Flags::READ, &[]) {
+            let _ = ctx.unregister(job);
+            return Err(error);
+        }
+        self.refreshes.borrow_mut().insert(
+            job,
+            Refresh {
+                buffer: rd,
+                source,
+                expected,
+                published,
+                readers: 0,
+                input: None,
+                bytes: Vec::new(),
+                charge: 0,
+                status: refresh::Status {
+                    done: false,
+                    error: String::new(),
+                    revision: expected,
+                    changed: false,
+                },
+            },
+        );
+        Ok(job)
+    }
+}
+
+impl Text {
+    pub(super) fn refreshing(&self, buffer: Rd) -> bool {
+        self.refreshes
+            .borrow()
+            .values()
+            .any(|job| job.buffer == buffer && !job.status.done)
+    }
+
+    fn refresh_guard(&self, rd: Rd, expected: u64) -> Result<(Rd, u64), Error> {
+        let state = self.state.borrow();
+        let Some(Node::Buffer { source, history }) = state.nodes.get(&rd)
+        else {
+            return Err(Error::Unsupported);
+        };
+        if history.head() != expected {
+            return Err(Error::Stale);
+        }
+        history.published_bytes()?;
+        Ok((source.ok_or(Error::Invalid)?, history.published_revision()))
+    }
+
+    pub(super) fn refresh_opened(&self, rd: Rd) {
+        if let Some(job) = self.refreshes.borrow_mut().get_mut(&rd) {
+            job.readers += 1;
+        }
+    }
+
+    pub(super) fn close_refresh(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        let mut job =
+            self.refreshes.borrow_mut().remove(&rd).ok_or(Error::Gone)?;
+        job.readers -= 1;
+        if job.readers > 0 {
+            self.refreshes.borrow_mut().insert(rd, job);
+            return Ok(());
+        }
+        self.release_refresh(ctx, &mut job);
+        ctx.unregister(rd)
+    }
+
+    fn release_refresh(&self, ctx: &dyn Calls, job: &mut Refresh) {
+        if let Some(input) = job.input.take() {
+            let _ = ops::close(ctx, input.held);
+        }
+        self.state.borrow_mut().held -= core::mem::take(&mut job.charge);
+        job.bytes = Vec::new();
+    }
+
+    pub(super) fn refreshed(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        at: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let mut job =
+            self.refreshes.borrow_mut().remove(&rd).ok_or(Error::Gone)?;
+        let notify = self.advance_refresh(ctx, &mut job);
+        let answer = part(&encode(&job.status), at, len);
+        self.refreshes.borrow_mut().insert(rd, job);
+        if notify {
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        Ok(answer)
+    }
+
+    fn advance_refresh(&self, ctx: &dyn Calls, job: &mut Refresh) -> bool {
+        if job.status.done {
+            return false;
+        }
+        let step = self.refresh_step(ctx, job);
+        if step == Err(Error::Busy) {
+            return false;
+        }
+        match step {
+            Ok(false) => return false,
+            Ok(true) => {}
+            Err(error) => job.status.error = alloc::format!("{error:?}"),
+        }
+        job.status.done = true;
+        self.release_refresh(ctx, job);
+        true
+    }
+
+    fn refresh_step(
+        &self,
+        ctx: &dyn Calls,
+        job: &mut Refresh,
+    ) -> Result<bool, Error> {
+        let Some(input) = &job.input else {
+            self.refresh_source(ctx, job)?;
+            return Ok(false);
+        };
+        if job.bytes.len() < input.length {
+            self.refresh_chunk(ctx, job)?;
+            return Ok(false);
+        }
+        ops::read(ctx, input.held, 0, 0)?;
+        self.install_refresh(ctx, job)?;
+        Ok(true)
+    }
+
+    fn refresh_source(
+        &self,
+        mut ctx: &dyn Calls,
+        job: &mut Refresh,
+    ) -> Result<(), Error> {
+        let h = ctx.open(job.source, Rights::READ)?;
+        let leased = source::Call(&mut ctx, h).lease();
+        let _ = ops::close(ctx, h);
+        let lease = leased?;
+        let length =
+            usize::try_from(lease.length).map_err(|_| Error::NoSpace)?;
+        let input = Input { held: ctx.open(lease.over, Rights::READ)?, length };
+        job.input = Some(input);
+        self.reserve_refresh(job, lease.length)?;
+        let state = self.state.borrow();
+        let Some(Node::Buffer { history, .. }) = state.nodes.get(&job.buffer)
+        else {
+            return Err(Error::Gone);
+        };
+        job.status.changed =
+            history.published_bytes()?.len() as u64 != lease.length;
+        Ok(())
+    }
+
+    fn reserve_refresh(
+        &self,
+        job: &mut Refresh,
+        length: u64,
+    ) -> Result<(), Error> {
+        let length = usize::try_from(length).map_err(|_| Error::NoSpace)?;
+        let mut state = self.state.borrow_mut();
+        crate::fits(length, self.limit - state.held)?;
+        job.bytes.try_reserve_exact(length).map_err(|_| Error::NoSpace)?;
+        job.charge =
+            crate::fits(job.bytes.capacity(), self.limit - state.held)?;
+        state.held += job.charge;
+        Ok(())
+    }
+
+    fn refresh_chunk(
+        &self,
+        ctx: &dyn Calls,
+        job: &mut Refresh,
+    ) -> Result<(), Error> {
+        let input = job.input.as_ref().ok_or(Error::Gone)?;
+        let at = job.bytes.len();
+        let count = (input.length - at).min(16384);
+        let chunk = ops::read(
+            ctx,
+            input.held,
+            at as u64,
+            u32::try_from(count).map_err(|_| Error::Invalid)?,
+        )?;
+        if chunk.len() != count {
+            return Err(Error::Stale);
+        }
+        let state = self.state.borrow();
+        let Some(Node::Buffer { history, .. }) = state.nodes.get(&job.buffer)
+        else {
+            return Err(Error::Gone);
+        };
+        job.status.changed |= history.published_bytes()?.get(at..at + count)
+            != Some(chunk.as_slice());
+        job.bytes.extend(chunk);
+        Ok(())
+    }
+
+    fn install_refresh(
+        &self,
+        ctx: &dyn Calls,
+        job: &mut Refresh,
+    ) -> Result<(), Error> {
+        let (_, published) = self.refresh_guard(job.buffer, job.expected)?;
+        if published != job.published {
+            return Err(Error::Stale);
+        }
+        if !job.status.changed {
+            return Ok(());
+        }
+        if published != job.expected {
+            return Err(Error::Stale);
+        }
+        let mut state = self.state.borrow_mut();
+        let Some(Node::Buffer { history, .. }) =
+            state.nodes.get_mut(&job.buffer)
+        else {
+            return Err(Error::Gone);
+        };
+        history.reserve_refresh()?;
+        history.commit("refresh", core::mem::take(&mut job.bytes));
+        history.published();
+        job.status.revision = history.head();
+        job.charge = 0; // The same allocation now belongs to History.
+        drop(state);
+        ctx.changed(job.buffer, Kind::Modify)
+    }
+}
