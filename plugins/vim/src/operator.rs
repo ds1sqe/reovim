@@ -892,6 +892,7 @@ impl Vim {
     /// its own end; the cursor where the span began, so `yy` does not
     /// move and `yk` keeps its column on the line above.
     fn yanked(&mut self, from: usize, at: usize, len: usize) -> Effect {
+        self.yank = Some(alloc::vec![(at, at + len)]);
         let close = self.last_char_before(at + len, at);
         self.buffer_state.marks.local.insert('[', self.pos_at(at));
         self.buffer_state.marks.local.insert(']', self.pos_at(close));

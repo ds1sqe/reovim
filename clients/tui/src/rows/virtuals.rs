@@ -210,10 +210,14 @@ pub fn read(
     draft: Rd,
     text: &str,
     range: (usize, usize),
+    window: Rd,
 ) -> Result<Vec<Virtual>, Error> {
     let Some(name) = ops::info(ctx, draft)?.name else { return Ok(Vec::new()) };
-    let range =
-        looks::Range { from: crate::as64(range.0), to: crate::as64(range.1) };
+    let range = looks::Range {
+        window,
+        from: crate::as64(range.0),
+        to: crate::as64(range.1),
+    };
     let mut result = Vec::new();
     for home in ops::children(ctx, reovim_client::SELF)? {
         let Some(rd) = crate::serving(ctx, home, &name) else { continue };
@@ -221,6 +225,10 @@ pub fn read(
         let answer = looks::Call(&mut &*ctx, h).lines(range.clone());
         ops::close(ctx, h)?;
         collect(ctx, rd, text, &range, answer, &mut result);
+    }
+    if result.iter().any(|v| v.until != 0) {
+        let now = crate::retained::now(ctx)?;
+        result.retain(|v| crate::retained::alive(v.until, now));
     }
     result.sort_by_key(|line| (line.at, line.placement, line.priority));
     Ok(result)

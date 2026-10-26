@@ -264,7 +264,11 @@ fn an_unrun_draft_needs_no_notebook_source_representation() {
         cell::resolve(ctx, ROOT, &format!("/self/notebook/{name}/looks"))
             .unwrap();
     let h = ctx.open(node, Rights::READ).unwrap();
-    let range = reovim_client_api::looks::Range { from: 0, to: 2 };
+    let range = reovim_client_api::looks::Range {
+        window: reovim_client_api::NONE,
+        from: 0,
+        to: 2,
+    };
     assert_eq!(
         reovim_client_api::looks::Call(&mut ctx, h)
             .lines(range.clone())

@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 
 fn item(at: u64, placement: u8, text: &str) -> Virtual {
     Virtual {
+        until: 0,
         at,
         placement,
         priority: 0,
@@ -143,10 +144,8 @@ fn mapping<T>(
     let rd = cell::resolve(&ctx, ROOT, "/self/dev/windows/0/layout").unwrap();
     let h = ctx.open(rd, Rights::READ).unwrap();
     let mut caller: &dyn Calls = &ctx;
-    let result = run(reovim_client_api::windows::pointer_rows::Call(
-        &mut caller,
-        h,
-    ));
+    let result =
+        run(reovim_client_api::windows::pointer_rows::Call(&mut caller, h));
     ops::close(&ctx, h).unwrap();
     result
 }

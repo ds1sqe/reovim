@@ -24,6 +24,7 @@ mod layout;
 mod panes;
 mod pointer;
 mod presentation;
+mod retained;
 mod rows;
 mod scrollbar;
 mod signs;
@@ -151,6 +152,7 @@ struct Pane {
     options: view_options::Options,
     layout: Rc<layout::Layout>,
     size: (u16, u16),
+    presentation: core::cell::RefCell<Option<retained::Snapshot>>,
 }
 
 /// The rd a View named, laid out here: the handle the tui reads and
@@ -215,6 +217,7 @@ pub struct Tui {
     told: Option<(u16, u16)>,
     /// The View, the text or the revisions moved since the last step.
     moved: bool,
+    expiring: bool,
     syntax_pending: Cell<bool>,
     timing_clock: Option<fn() -> Option<[u64; 2]>>,
     timing: Cell<Option<FrameTiming>>,
@@ -336,6 +339,7 @@ impl Tui {
             kinetic: kinetic::Kinetic::default(),
             told: None,
             moved: false,
+            expiring: false,
             syntax_pending: Cell::new(false),
             timing_clock: None,
             timing: Cell::new(None),
@@ -369,6 +373,8 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn key(&mut self, key: Key) -> Result<Step, Error> {
+        self.expiring = false;
+        self.local_presentation(false);
         self.kinetic.clear();
         let code = key.code().to_le_bytes().to_vec();
         ops::write(&self.ctx(), self.cells.keyboard, 0, code)?;
@@ -381,6 +387,11 @@ impl Tui {
     /// `Gone` once what is laid out is gone; otherwise what the Client
     /// says.
     pub fn tick(&mut self) -> Result<Step, Error> {
+        self.expiring = false;
+        self.local_presentation(false);
+        if self.expired()? {
+            return Ok(Step::Changed);
+        }
         self.kinetic_tick()?;
         let step = self.stepped()?;
         self.kinetic.settled(matches!(step, Step::Same));
@@ -400,7 +411,8 @@ impl Tui {
     /// Failure to read the local Host clock.
     pub fn wait_ms(&self, maximum: u64) -> Result<u64, Error> {
         let wait = self.chrome.wait_ms(&self.ctx(), maximum)?;
-        self.kinetic_wait(wait)
+        let wait = self.kinetic_wait(wait)?;
+        self.presentation_wait(wait)
     }
 
     /// What to draw for `cols` by `rows`: the View laid out over the
@@ -411,8 +423,16 @@ impl Tui {
     /// What the Client says.
     pub fn frame(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
         self.timing.set(self.timing_clock.map(|_| FrameTiming::default()));
-        self.syntax_pending.set(false);
-        if self.geometry.focused(&self.ctx())?.revision != self.revision {
+        if !self.expiring {
+            self.syntax_pending.set(false);
+        }
+        let changed =
+            self.geometry.focused(&self.ctx())?.revision != self.revision;
+        if self.expiring && ((cols, rows) != self.size || changed) {
+            self.expiring = false;
+            self.local_presentation(false);
+        }
+        if changed {
             self.stepped()?;
         }
         let height = self.chrome.height(rows);
@@ -452,6 +472,8 @@ impl Tui {
         self.pointer_areas(targets, edges);
         self.drew(&frame, rows)?;
         self.kinetic_drawn()?;
+        self.expiring = false;
+        self.local_presentation(false);
         Ok(frame)
     }
 
@@ -697,7 +719,7 @@ impl Tui {
             self.pane.name = self.named()?;
             self.pane.named = Some(rd);
         }
-        self.refresh()
+        if self.expiring { Ok(()) } else { self.refresh() }
     }
 
     fn refresh_dirty(&mut self, rd: Rd) -> Result<(), Error> {
@@ -815,7 +837,11 @@ impl Tui {
         let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
             return Vec::new();
         };
-        let range = looks::Range { from: as64(first.0), to: as64(last.1) };
+        let range = looks::Range {
+            window: self.pane.window,
+            from: as64(first.0),
+            to: as64(last.1),
+        };
         let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
             let answer = self.timed_looks(rd, || self.runs(h, range.clone()));
@@ -839,7 +865,11 @@ impl Tui {
         } else {
             last.1
         };
-        let range = looks::Range { from: as64(first.0), to: as64(to) };
+        let range = looks::Range {
+            window: self.pane.window,
+            from: as64(first.0),
+            to: as64(to),
+        };
         let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
             let answer = self.virtuals(rd, h, range.clone());

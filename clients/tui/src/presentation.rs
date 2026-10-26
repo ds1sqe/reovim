@@ -38,20 +38,16 @@ impl Tui {
             source_range(text, requested_top, cursor, look_height, margin);
         let range =
             source_range(text, requested_top, cursor, height * 2, margin);
-        let look_end = look_range.1
-            - usize::from(
-                look_range.1 > look_range.0
-                    && text.as_bytes()[look_range.1 - 1] == b'\n',
-            );
-        let signs = self.signs(look_range);
+        let snapshot = self.presentation((width, height), range, look_range)?;
+        let signs = crate::signs::selected(snapshot.signs);
         let sign_column =
             crate::signs::shown(&self.pane.options.values, !signs.is_empty())
                 && width > 1;
         self.pane.layout.signs.set(sign_column);
         let gutter = self.pane.options.width(lines, width, sign_column);
         let width = width - gutter;
-        let decorations = decorated(self, &[(look_range.0, look_end)]);
-        let virtuals = self.lines(&[(range.0, range.1)]);
+        let decorations = decorated(self, snapshot.runs);
+        let virtuals = snapshot.lines;
         let rows = rows::build(
             text,
             width,
@@ -69,14 +65,18 @@ impl Tui {
             at_of(self.pane.options.values.scrolloff),
         );
         self.pane.layout.top.set(rows::top_byte(text, &rows[first]));
-        let bytes: Vec<_> = rows[first..]
-            .iter()
-            .take(height)
-            .filter(|row| row.placement.is_none())
-            .map(|row| (row.at, row.end))
-            .collect();
         let mut layers = decorations;
-        layers.extend(self.timed(Timed::Tokens, || self.tokens(&bytes)));
+        if snapshot.prepared {
+            layers.extend(snapshot.tokens);
+        } else {
+            let bytes: Vec<_> = rows[first..]
+                .iter()
+                .take(height)
+                .filter(|row| row.placement.is_none())
+                .map(|row| (row.at, row.end))
+                .collect();
+            layers.extend(self.timed(Timed::Tokens, || self.tokens(&bytes)));
+        }
         layers.sort_by_key(|(priority, _)| *priority);
         let mut served: Vec<_> =
             layers.into_iter().map(|(_, run)| run).collect();
@@ -118,6 +118,10 @@ impl Tui {
         };
         let head =
             if laid.history { laid.head } else { laid.generation.unwrap_or(0) };
+        self.pane
+            .layout
+            .drawn_cursor
+            .set(Some((u64::from(frame.cursor.0), u64::from(frame.cursor.1))));
         self.pane.layout.record(Some(crate::layout::Projection {
             stamp: reovim_client_api::windows::pointer_rows::Stamp {
                 over: view.over,
@@ -382,9 +386,11 @@ pub fn source_range(
     rows::surrounding(text, cursor, height + margin - 1, height + margin - 1)
 }
 
-fn decorated(tui: &Tui, bytes: &[(usize, usize)]) -> Vec<(u64, display::Run)> {
-    tui.looks(bytes)
-        .into_iter()
+fn decorated(
+    tui: &Tui,
+    runs: Vec<reovim_client_api::looks::Look>,
+) -> Vec<(u64, display::Run)> {
+    runs.into_iter()
         .map(|span| {
             (
                 span.priority,

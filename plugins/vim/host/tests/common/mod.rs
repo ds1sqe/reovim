@@ -223,3 +223,20 @@ pub fn completed(
         completed => completed,
     }
 }
+
+/// A retained Buffer has a usable declared looks provider under Vim.
+pub fn assert_looks(host: &Host, number: &str) {
+    use reovim_client_api::looks;
+    use reovim_kernel_interface::{Calls, Rights};
+    let ctx = host.own();
+    let node = cell::resolve(&ctx, ROOT, &format!("/self/vim/{number}/looks"))
+        .unwrap();
+    assert!(ops::info(&ctx, node).unwrap().apis.contains(&looks::hash()));
+    let h = ctx.open(node, Rights::READ).unwrap();
+    let mut calls: &dyn reovim_kernel_interface::Calls = &ctx;
+    let found = looks::Call(&mut calls, h)
+        .runs(looks::Range { from: 0, to: 64, window: NONE })
+        .unwrap();
+    ops::close(&ctx, h).unwrap();
+    assert_eq!(found.items, []);
+}

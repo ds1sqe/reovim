@@ -24,6 +24,8 @@ use reovim_text_api::history;
 
 pub struct Layout {
     window: Rd,
+    pub local: Cell<bool>,
+    pub drawn_cursor: Cell<Option<(u64, u64)>>,
     pub top: Cell<usize>,
     pub editing: Cell<bool>,
     pub signs: Cell<bool>,
@@ -93,6 +95,8 @@ impl Layouts {
         }
         let layout = Rc::new(Layout {
             window,
+            local: Cell::new(false),
+            drawn_cursor: Cell::new(None),
             top: Cell::new(0),
             editing: Cell::new(true),
             signs: Cell::new(false),
@@ -227,8 +231,9 @@ impl Layout {
         let count = super::at_of(request.delta.unsigned_abs())
             .saturating_add(super::at_of(size.rows));
         let range = super::rows::surrounding(&text, at, count, count);
-        let hidden = conceal(*ctx, request.over, range)?;
-        let virtuals = super::rows::read(*ctx, request.over, &text, range)?;
+        let hidden = conceal(*ctx, request.over, range, self.window)?;
+        let virtuals =
+            super::rows::read(*ctx, request.over, &text, range, self.window)?;
         let rows = super::rows::build(
             &text, width, &values, &hidden, at, range, &virtuals,
         );
@@ -290,6 +295,7 @@ pub fn conceal(
     ctx: &dyn Calls,
     draft: Rd,
     range: (usize, usize),
+    window: Rd,
 ) -> Result<Vec<(usize, usize)>, Error> {
     use reovim_client_api::looks;
     let name = ops::info(ctx, draft)?.name.ok_or(Error::Invalid)?;
@@ -298,11 +304,21 @@ pub fn conceal(
         let Some(node) = super::serving(ctx, home, &name) else { continue };
         let h = ctx.open(node, Rights::READ)?;
         let result = looks::Call(&mut &*ctx, h).runs(looks::Range {
+            window,
             from: super::as64(range.0),
             to: super::as64(range.1),
         });
         let _ = ops::close(ctx, h);
-        for span in result?.items {
+        let items = result?.items;
+        let now = if items.iter().any(|span| span.until != 0) {
+            super::retained::now(ctx)?
+        } else {
+            0
+        };
+        for span in items
+            .into_iter()
+            .filter(|span| super::retained::alive(span.until, now))
+        {
             runs.push(reovim_client_api::display::Run {
                 from: span.from,
                 to: span.to,

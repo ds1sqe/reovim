@@ -177,7 +177,13 @@ fn diagnostic(
     to: u64,
 ) {
     if from < to && from < args.to && to > args.from && runs.len() < 4096 {
-        runs.push(looks::Look { from, to, style: sgr::RED, priority: 100 });
+        runs.push(looks::Look {
+            until: 0,
+            from,
+            to,
+            style: sgr::RED,
+            priority: 100,
+        });
     }
 }
 
@@ -216,6 +222,7 @@ fn rows(lines: &mut Vec<looks::Virtual>, at: u64, text: &str, style: u64) {
             })
             .collect();
         lines.push(looks::Virtual {
+            until: 0,
             placement: looks::Virtual::BELOW,
             at,
             priority: 0,

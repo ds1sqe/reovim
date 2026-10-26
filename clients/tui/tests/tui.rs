@@ -883,6 +883,8 @@ fn a_none_view_does_not_hide_current_gone() {
 /// answers before any of them.
 #[derive(Default)]
 struct Served {
+    calls: u64,
+    scope: Option<Rd>,
     looks: Vec<looks::Look>,
     lines: Vec<looks::Virtual>,
     signs: Vec<looks::Sign>,
@@ -897,6 +899,7 @@ struct Served {
 /// what a Plugin with a decoration to draw registers.
 #[derive(Clone)]
 struct Looks {
+    module: Option<reovim_kernel_interface::ModuleId>,
     /// The name the rd it serves looks over goes by, which is the name
     /// it registers its own child under.
     over: String,
@@ -949,6 +952,7 @@ impl Driver for Looks {
         if api != looks::hash() {
             return Reply::err(Error::Unsupported);
         }
+        self.served.borrow_mut().calls += 1;
         looks::dispatch(self, ctx, Rd(h), number, input).into()
     }
 }
@@ -971,6 +975,9 @@ impl looks::Api for Looks {
     ) -> Result<Vec<looks::Virtual>, Error> {
         let mut served = self.served.borrow_mut();
         served.line_queries.push((range.from, range.to));
+        if served.scope.is_some_and(|scope| scope != range.window) {
+            return Ok(Vec::new());
+        }
         Ok(served.lines.clone())
     }
 
@@ -997,10 +1004,11 @@ impl looks::Api for Looks {
 /// for the draft it follows: `decls` is what it reports at that node.
 fn loading(host: &Rc<Host>, name: &str, over: Rd, decls: Vec<Decl>) -> Looks {
     let over = ops::info(&host.own(), over).unwrap().name.unwrap();
-    let it = Rc::new(Looks { over, decls, served: Rc::default() });
+    let it =
+        Rc::new(Looks { module: None, over, decls, served: Rc::default() });
     let drivers: Vec<Rc<dyn Driver>> = vec![it.clone()];
-    host.load(name, it.clone(), drivers).unwrap();
-    it.as_ref().clone()
+    let module = host.load(name, it.clone(), drivers).unwrap();
+    Looks { module: Some(module), ..it.as_ref().clone() }
 }
 
 /// One that declares the api, under `looks-stub`.
@@ -1029,7 +1037,7 @@ fn grumbles(host: &Rc<Host>) -> Vec<(u8, String)> {
 
 /// One look a Plugin serves over those bytes.
 const fn looked(from: u64, to: u64, style: u64, priority: u64) -> looks::Look {
-    looks::Look { from, to, style, priority }
+    looks::Look { until: 0, from, to, style, priority }
 }
 
 /// The run a meaning draws as, in the bytes of the row it is on.
@@ -1256,6 +1264,7 @@ fn a_script_overlay_draws_and_restores_the_buffer() {
 
 fn virtual_line(at: u64, text: &str, style: u64) -> looks::Virtual {
     looks::Virtual {
+        until: 0,
         placement: looks::Virtual::BELOW,
         at,
         priority: 0,
@@ -1491,12 +1500,14 @@ fn gutter_signs_compose_by_priority_without_touching_source() {
     let second =
         loading(&host, "other-signs", stub.buffer(), vec![looks::decl()]);
     first.served.borrow_mut().signs = vec![looks::Sign {
+        until: 0,
         line: 0,
         glyph: "+".into(),
         look: sgr::GREEN,
         priority: 1,
     }];
     second.served.borrow_mut().signs = vec![looks::Sign {
+        until: 0,
         line: 0,
         glyph: "~".into(),
         look: sgr::YELLOW,
@@ -1519,6 +1530,7 @@ fn gutter_signs_compose_by_priority_without_touching_source() {
 
 fn virtual_item(at: u64, placement: u8, text: &str) -> looks::Virtual {
     looks::Virtual {
+        until: 0,
         at,
         placement,
         text: text.into(),
@@ -1631,3 +1643,6 @@ fn every_virtual_placement_orders_eof_items_and_retires_both_providers() {
         assert_lines(&tui.frame(16, 8).unwrap(), &["한"]);
     }
 }
+
+#[path = "tui/expiry.rs"]
+mod expiry;

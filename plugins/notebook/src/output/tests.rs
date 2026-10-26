@@ -141,11 +141,13 @@ fn unchanged_frames_share_one_read_and_an_edit_refreshes_once() {
         reads: Cell::new(0),
         starts: Cell::new(0),
     };
-    let range = looks::Range { from: 0, to: 3 };
+    let range =
+        looks::Range { window: reovim_client_api::NONE, from: 0, to: 3 };
     looks::Api::lines(&loaded, &counted, rd, range).unwrap();
     let before = counted.reads.get();
     for _ in 0..20 {
-        let range = looks::Range { from: 0, to: 3 };
+        let range =
+            looks::Range { window: reovim_client_api::NONE, from: 0, to: 3 };
         let lines =
             looks::Api::lines(&loaded, &counted, rd, range.clone()).unwrap();
         assert_eq!(lines[0].text, "42");
@@ -159,7 +161,8 @@ fn unchanged_frames_share_one_read_and_an_edit_refreshes_once() {
     assert_eq!(counted.reads.get(), before, "unchanged frames never read");
     notebook::Api::run(&loaded, &counted, node, 0).unwrap();
     let after_run = counted.reads.get();
-    let range = looks::Range { from: 0, to: 3 };
+    let range =
+        looks::Range { window: reovim_client_api::NONE, from: 0, to: 3 };
     looks::Api::lines(&loaded, &counted, rd, range.clone()).unwrap();
     looks::Api::runs(&loaded, &counted, rd, range).unwrap();
     assert_eq!(
@@ -174,12 +177,14 @@ fn unchanged_frames_share_one_read_and_an_edit_refreshes_once() {
             text: "21".into(),
         })
         .unwrap();
-    let range = looks::Range { from: 0, to: 3 };
+    let range =
+        looks::Range { window: reovim_client_api::NONE, from: 0, to: 3 };
     looks::Api::lines(&loaded, &counted, rd, range).unwrap();
     let after = counted.reads.get();
     assert!(after > before, "the edit refreshed the snapshot");
     for _ in 0..20 {
-        let range = looks::Range { from: 0, to: 3 };
+        let range =
+            looks::Range { window: reovim_client_api::NONE, from: 0, to: 3 };
         let lines =
             looks::Api::lines(&loaded, &counted, rd, range.clone()).unwrap();
         assert_eq!(lines[0].style, sgr::DIM);

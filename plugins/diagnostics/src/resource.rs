@@ -321,6 +321,7 @@ fn decoration(
         _ => sgr::DIAGNOSTIC_HINT,
     };
     Some(looks::Look {
+        until: 0,
         from,
         to,
         style,

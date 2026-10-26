@@ -70,6 +70,9 @@ pub(super) fn meaning(id: u64) -> Option<u64> {
         super::MATCH => {
             look::fg(look::rgb(238, 241, 248)) | look::bg(look::rgb(107, 83, 0))
         }
+        super::INCSEARCH => {
+            look::fg(look::rgb(7, 8, 13)) | look::bg(look::rgb(252, 224, 148))
+        }
         super::HEADING => look::BOLD | look::fg(look::DEFAULT),
         super::EMPHASIS => look::ITALIC,
         super::STRONG | super::NUMBER_CURRENT => look::BOLD,

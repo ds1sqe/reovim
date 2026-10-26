@@ -307,9 +307,11 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "pick",
             "bin",
             "resolve",
-            "messages"
+            "messages",
+            "0"
         ]
     );
+    common::assert_looks(&host, "0");
     assert_eq!(
         listed(&host, "/self/vim/options"),
         [

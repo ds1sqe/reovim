@@ -8,6 +8,7 @@ use reovim_sdk::{Typed, decode, encode};
 fn virtual_rows_keep_anchor_order_text_and_meaning() {
     let rows = vec![
         Virtual {
+            until: 0,
             placement: Virtual::BELOW,
             at: 8,
             priority: 2,
@@ -15,6 +16,7 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
             style: 4,
         },
         Virtual {
+            until: 0,
             placement: Virtual::BELOW,
             at: 8,
             priority: 2,
@@ -28,6 +30,7 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
         [Virtual::BELOW, Virtual::COL, Virtual::EOL, Virtual::ABOVE]
     {
         let item = Virtual {
+            until: 0,
             at: 8,
             placement,
             priority: 2,
@@ -38,7 +41,7 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
     }
 
     let decl = looks::decl();
-    assert_eq!(decl.ver, 5);
+    assert_eq!(decl.ver, 6);
     let runs = &decl.methods[0];
     assert_eq!(runs.number, 0);
     assert_eq!(runs.name, "runs");
@@ -171,9 +174,50 @@ fn diagnostics_preserve_optional_codes_and_snapshot_version() {
 
 #[test]
 fn signs_keep_source_line_glyph_meaning_and_priority() {
-    let sign = looks::Sign { line: 0, glyph: "_".into(), look: 7, priority: 9 };
+    let sign = looks::Sign {
+        until: 0,
+        line: 0,
+        glyph: "_".into(),
+        look: 7,
+        priority: 9,
+    };
     assert_eq!(decode::<looks::Sign>(&encode(&sign)), Ok(sign));
     let method = &looks::decl().methods[2];
     assert_eq!(method.name, "signs");
     assert_eq!(method.right, Rights::READ);
+}
+
+#[test]
+fn timed_looks_keep_deadlines_and_requesting_window_identity() {
+    let run = looks::Look {
+        from: 1,
+        to: 4,
+        style: reovim_sdk::sgr::INCSEARCH,
+        priority: 200,
+        until: 150_000_001,
+    };
+    assert_eq!(decode::<looks::Look>(&encode(&run)), Ok(run));
+    let sign = looks::Sign {
+        line: 0,
+        glyph: "+".into(),
+        look: 4,
+        priority: 10,
+        until: 45,
+    };
+    assert_eq!(decode::<looks::Sign>(&encode(&sign)), Ok(sign));
+    let line = Virtual {
+        at: 1,
+        placement: Virtual::COL,
+        priority: 10,
+        text: "hint".into(),
+        style: 4,
+        until: 45,
+    };
+    assert_eq!(decode::<Virtual>(&encode(&line)), Ok(line));
+    let query = looks::Range {
+        from: 0,
+        to: 4,
+        window: reovim_kernel_interface::Rd(42),
+    };
+    assert_eq!(decode::<looks::Range>(&encode(&query)), Ok(query));
 }

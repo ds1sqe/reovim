@@ -139,6 +139,12 @@ pub const PICKER: u64 = 35;
 /// let _style = sgr::look(sgr::WHICHKEY);
 /// ```
 pub const WHICHKEY: u64 = 36;
+/// A transient operation highlight (nvim `IncSearch`).
+///
+/// ```
+/// let _style = reovim_sdk::sgr::look(reovim_sdk::sgr::INCSEARCH);
+/// ```
+pub const INCSEARCH: u64 = 37;
 
 /// The seven a Driver may write, in [`style`]'s search order.
 const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];

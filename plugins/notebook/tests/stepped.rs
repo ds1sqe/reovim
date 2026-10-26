@@ -168,7 +168,11 @@ fn running_output(mut ctx: &dyn Calls) {
     let view = cell::resolve(ctx, ROOT, "/self/notebook/0/looks").unwrap();
     let view_h = ctx.open(view, Rights::READ).unwrap();
     let lines = looks::Call(&mut ctx, view_h)
-        .lines(looks::Range { from: 0, to: u64::MAX })
+        .lines(looks::Range {
+            window: reovim_client_api::NONE,
+            from: 0,
+            to: u64::MAX,
+        })
         .unwrap();
     assert!(lines.iter().any(|line| line.text == "[running]"));
     ops::close(ctx, view_h).unwrap();

@@ -44,6 +44,7 @@ impl Pane {
             name: String::from(UNNAMED),
             named: None,
             size: (FIRST.0, FIRST.1 - 1),
+            presentation: core::cell::RefCell::new(None),
         })
     }
 

@@ -160,6 +160,15 @@ declare! {
     /// Retained runs remain usable; the drawer requests a continuation.
     /// Cold providers may return Busy and request the same continuation.
     ///
+    /// `Range.window` is the requesting window identity, not focus;
+    /// NONE is unscoped. Providers may scope results to that window.
+    /// Every look kind has `until` in the Client Host's monotonic ns:
+    /// zero is indefinite; a look is visible only while now < until.
+    /// The Client retains queried items and the earliest deadline,
+    /// removes expired items locally and redraws without another
+    /// Plugin/source read at expiry. Modify, source, geometry and
+    /// content-generation changes invalidate retained presentation.
+    ///
     /// `lines` answers virtual items anchored at UTF-8 source bytes.
     /// Both query endpoints include anchors; EOF is legal. A newline
     /// belongs to its preceding source line; final EOF uses that line.
@@ -194,7 +203,7 @@ declare! {
     /// emit Modify on the node to request redraw. Rows never enter
     /// Buffer text, editing operations or saved bytes.
     ///
-    /// Version 5 replaces Experimental version 4; callers rebuild.
+    /// Version 6 replaces Experimental version 5; callers rebuild.
     /// Providers without display-only rows or signs return Unsupported.
     /// `signs` selects gutter marks for the byte viewport. Sign.line is
     /// the zero-based absolute source line; glyph is one width-one scalar
@@ -205,19 +214,22 @@ declare! {
     ///
     /// ```ignore
     /// use client.looks
-    /// looks.lines (looks.at /self/notebook/0/looks) 0 100
+    /// window = resource /self/dev/windows/0
+    /// looks.lines (looks.at /self/notebook/0/looks) 0 100 window
     /// ```
-    api looks ver 5 {
+    api looks ver 6 {
         0 runs(args: Range) -> Runs: READ;
         1 lines(args: Range) -> [Virtual; 4096]: READ;
         2 signs(args: Range) -> [Sign; 4096]: READ;
     }
-    record Range { from: u64, to: u64 }
+    record Range { from: u64, to: u64, window: Rd }
     record Runs { items: [Look; 4096], settled: bool }
-    record Look { from: u64, to: u64, style: u64, priority: u64 }
+    record Look { from: u64, to: u64, style: u64, priority: u64,
+                  until: u64 }
     record Virtual { at: u64, placement: u8, priority: u64,
-                     text: utf8(4096), style: u64 }
-    record Sign { line: u64, glyph: utf8(4), look: u64, priority: u64 }
+                     text: utf8(4096), style: u64, until: u64 }
+    record Sign { line: u64, glyph: utf8(4), look: u64, priority: u64,
+                  until: u64 }
 }
 
 impl looks::Virtual {

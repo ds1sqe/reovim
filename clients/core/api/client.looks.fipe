@@ -20,6 +20,15 @@
 ##! Retained runs remain usable; the drawer requests a continuation.
 ##! Cold providers may return Busy and request the same continuation.
 ##!
+##! `Range.window` is the requesting window identity, not focus;
+##! NONE is unscoped. Providers may scope results to that window.
+##! Every look kind has `until` in the Client Host's monotonic ns:
+##! zero is indefinite; a look is visible only while now < until.
+##! The Client retains queried items and the earliest deadline,
+##! removes expired items locally and redraws without another
+##! Plugin/source read at expiry. Modify, source, geometry and
+##! content-generation changes invalidate retained presentation.
+##!
 ##! `lines` answers virtual items anchored at UTF-8 source bytes.
 ##! Both query endpoints include anchors; EOF is legal. A newline
 ##! belongs to its preceding source line; final EOF uses that line.
@@ -54,7 +63,7 @@
 ##! emit Modify on the node to request redraw. Rows never enter
 ##! Buffer text, editing operations or saved bytes.
 ##!
-##! Version 5 replaces Experimental version 4; callers rebuild.
+##! Version 6 replaces Experimental version 5; callers rebuild.
 ##! Providers without display-only rows or signs return Unsupported.
 ##! `signs` selects gutter marks for the byte viewport. Sign.line is
 ##! the zero-based absolute source line; glyph is one width-one scalar
@@ -65,9 +74,10 @@
 ##!
 ##! ```ignore
 ##! use client.looks
-##! looks.lines (looks.at /self/notebook/0/looks) 0 100
+##! window = resource /self/dev/windows/0
+##! looks.lines (looks.at /self/notebook/0/looks) 0 100 window
 ##! ```
-##! looks api, version 5.
+##! looks api, version 6.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.looks>
 ## The Range type.
@@ -76,6 +86,8 @@ pub type Range {
     pub from: U64,
     ## The to field.
     pub to: U64,
+    ## The window field.
+    pub window: Rd<()>,
 }
 ## The Runs type.
 pub type Runs {
@@ -94,6 +106,8 @@ pub type Look {
     pub style: U64,
     ## The priority field.
     pub priority: U64,
+    ## The until field.
+    pub until: U64,
 }
 ## The Virtual type.
 pub type Virtual {
@@ -107,6 +121,8 @@ pub type Virtual {
     pub text: String,
     ## The style field.
     pub style: U64,
+    ## The until field.
+    pub until: U64,
 }
 ## The Sign type.
 pub type Sign {
@@ -118,10 +134,12 @@ pub type Sign {
     pub look: U64,
     ## The priority field.
     pub priority: U64,
+    ## The until field.
+    pub until: U64,
 }
 ## Needs READ.
-pub runs: (h: Rd<client.looks>) -> (from: U64) -> (to: U64) -> Runs
+pub runs: (h: Rd<client.looks>) -> (from: U64) -> (to: U64) -> (window: Rd<()>) -> Runs
 ## Needs READ.
-pub lines: (h: Rd<client.looks>) -> (from: U64) -> (to: U64) -> Vec<Virtual>
+pub lines: (h: Rd<client.looks>) -> (from: U64) -> (to: U64) -> (window: Rd<()>) -> Vec<Virtual>
 ## Needs READ.
-pub signs: (h: Rd<client.looks>) -> (from: U64) -> (to: U64) -> Vec<Sign>
+pub signs: (h: Rd<client.looks>) -> (from: U64) -> (to: U64) -> (window: Rd<()>) -> Vec<Sign>

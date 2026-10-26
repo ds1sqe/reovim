@@ -73,6 +73,7 @@ fn a_boundary_anchor_belongs_to_the_following_source_row_once() {
     let text = alloc::format!("{}\nnext\n", "a".repeat(160));
     let values = Values { wrap: true, ..Values::default() };
     let virtuals = [Virtual {
+        until: 0,
         placement: Virtual::BELOW,
         at: 80,
         priority: 0,
@@ -87,7 +88,14 @@ fn a_boundary_anchor_belongs_to_the_following_source_row_once() {
 }
 
 fn item(at: u64, placement: u8, text: &str) -> Virtual {
-    Virtual { at, placement, text: text.into(), style: 0, priority: 0 }
+    Virtual {
+        until: 0,
+        at,
+        placement,
+        text: text.into(),
+        style: 0,
+        priority: 0,
+    }
 }
 
 #[test]

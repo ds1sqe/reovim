@@ -1,0 +1,206 @@
+//! Expiry paints the last queried presentation without reading its producers.
+
+use alloc::{rc::Rc, string::String, vec::Vec};
+use reovim_client_api::{chrome::view_options::Values, display, looks, window};
+use reovim_kernel_interface::{Calls, Error, Event, Kind, Rd};
+use reovim_sdk::{cell, decode, ops, walk::ROOT};
+
+use crate::{Pane, Timed, Tui};
+
+#[derive(Clone)]
+struct Key {
+    view: window::View,
+    text: Rc<String>,
+    generation: Option<u64>,
+    source: Option<Rd>,
+    providers: Vec<Rd>,
+    options: Values,
+    size: (usize, usize),
+    range: (usize, usize),
+}
+
+impl Key {
+    fn same(&self, other: &Self) -> bool {
+        self.view == other.view
+            && Rc::ptr_eq(&self.text, &other.text)
+            && self.generation == other.generation
+            && self.options == other.options
+            && self.size == other.size
+            && self.range == other.range
+            && self.providers == other.providers
+    }
+
+    fn changed(&self, events: &[Event], pane: &Pane) -> bool {
+        events.iter().any(|event| {
+            matches!(event.kind, Kind::Overflow | Kind::Gone | Kind::Create)
+                || event.rd == self.view.over
+                || self.source == Some(event.rd)
+                || event.rd == pane.window
+                || event.rd == pane.options.scrollbar_rd
+                || pane.options.source.is_some_and(|(rd, _)| rd == event.rd)
+                || self.providers.contains(&event.rd)
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Snapshot {
+    key: Key,
+    pub runs: Vec<looks::Look>,
+    pub lines: Vec<looks::Virtual>,
+    pub signs: Vec<looks::Sign>,
+    pub tokens: Vec<(u64, display::Run)>,
+    pub prepared: bool,
+}
+
+impl Snapshot {
+    fn deadline(&self) -> Option<u64> {
+        self.runs
+            .iter()
+            .map(|v| v.until)
+            .chain(self.lines.iter().map(|v| v.until))
+            .chain(self.signs.iter().map(|v| v.until))
+            .filter(|until| *until != 0)
+            .min()
+    }
+
+    fn expire(&mut self, now: u64) {
+        self.runs.retain(|v| alive(v.until, now));
+        self.lines.retain(|v| alive(v.until, now));
+        self.signs.retain(|v| alive(v.until, now));
+    }
+}
+
+impl Tui {
+    pub(super) fn presentation(
+        &self,
+        size: (usize, usize),
+        range: (usize, usize),
+        signs: (usize, usize),
+    ) -> Result<Snapshot, Error> {
+        let laid = self.laid.as_ref().ok_or(Error::Gone)?;
+        let key = Key {
+            view: self.pane.shown.clone().ok_or(Error::Gone)?,
+            text: laid.text.clone(),
+            generation: laid.generation,
+            source: laid.source.map(|(rd, _)| rd),
+            providers: laid.looks.iter().map(|(rd, _)| *rd).collect(),
+            options: self.pane.options.values.clone(),
+            size,
+            range,
+        };
+        if self.expiring
+            && let Some(snapshot) = self.pane.presentation.borrow().as_ref()
+            && snapshot.key.same(&key)
+        {
+            return Ok(snapshot.clone());
+        }
+        let bytes = [range];
+        let mut snapshot = Snapshot {
+            key,
+            runs: self.looks(&[(
+                signs.0,
+                signs.1
+                    - usize::from(
+                        signs.1 > signs.0
+                            && self.text().as_bytes()[signs.1 - 1] == b'\n',
+                    ),
+            )]),
+            lines: self.lines(&bytes),
+            signs: self.signs(signs),
+            tokens: Vec::new(),
+            prepared: false,
+        };
+        if snapshot.deadline().is_some() {
+            snapshot.runs = self.looks(&bytes);
+            snapshot.tokens = self.timed(Timed::Tokens, || self.tokens(&bytes));
+            snapshot.prepared = true;
+            snapshot.expire(self.chrome.now(&self.ctx())?);
+        }
+        self.pane.presentation.replace(Some(snapshot.clone()));
+        Ok(snapshot)
+    }
+
+    fn presentation_deadline(&self) -> Option<u64> {
+        self.panes
+            .values()
+            .chain(core::iter::once(&self.pane))
+            .filter_map(|pane| {
+                pane.presentation.borrow().as_ref().and_then(Snapshot::deadline)
+            })
+            .min()
+    }
+
+    pub(super) fn presentation_wait(&self, maximum: u64) -> Result<u64, Error> {
+        let Some(until) = self.presentation_deadline() else {
+            return Ok(maximum);
+        };
+        let now = self.chrome.now(&self.ctx())?;
+        Ok(maximum.min(until.saturating_sub(now).div_ceil(1_000_000)))
+    }
+
+    pub(super) fn expired(&mut self) -> Result<bool, Error> {
+        let Some(until) = self.presentation_deadline() else {
+            return Ok(false);
+        };
+        let now = self.chrome.now(&self.ctx())?;
+        if now < until {
+            return Ok(false);
+        }
+        let (events, _) = self.host.events(self.cursor);
+        let changed = self
+            .panes
+            .values()
+            .chain(core::iter::once(&self.pane))
+            .any(|pane| pane_changed(pane, &events, &self.dirty))
+            || events.iter().any(|event| event.rd == self.theme.rd);
+        self.expire_panes(now, changed);
+        if changed {
+            return Ok(false);
+        }
+        self.local_presentation(true);
+        self.expiring = true;
+        Ok(true)
+    }
+
+    pub(super) fn local_presentation(&self, local: bool) {
+        for pane in self.panes.values().chain(core::iter::once(&self.pane)) {
+            pane.layout.local.set(local);
+        }
+    }
+
+    fn expire_panes(&self, now: u64, changed: bool) {
+        for pane in self.panes.values().chain(core::iter::once(&self.pane)) {
+            expire_pane(pane, now, changed);
+        }
+    }
+}
+
+pub const fn alive(until: u64, now: u64) -> bool {
+    until == 0 || now < until
+}
+
+pub fn now(ctx: &dyn Calls) -> Result<u64, Error> {
+    let clock = cell::resolve(ctx, ROOT, "/self/dev/clock")?;
+    decode(&ops::bytes(ctx, clock)?)
+}
+
+fn expire_pane(pane: &Pane, now: u64, changed: bool) {
+    let mut held = pane.presentation.borrow_mut();
+    if changed {
+        held.take();
+    } else if let Some(snapshot) = held.as_mut() {
+        snapshot.expire(now);
+    }
+}
+
+fn pane_changed(
+    pane: &Pane,
+    events: &[Event],
+    dirty: &crate::BTreeSet<Rd>,
+) -> bool {
+    pane.presentation.borrow().as_ref().is_some_and(|snapshot| {
+        snapshot.key.changed(events, pane)
+            || dirty.contains(&snapshot.key.view.over)
+    })
+}

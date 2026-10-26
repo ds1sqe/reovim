@@ -89,6 +89,7 @@ mod commands;
 mod diagnostics;
 mod display_options;
 mod hints;
+mod looks;
 mod notebook;
 mod picking;
 mod pointer;
@@ -331,6 +332,7 @@ pub struct Editor {
     listing: Cell<Option<u64>>,
     picking: RefCell<picking::Picking>,
     hints: RefCell<hints::Hints>,
+    looks: RefCell<looks::Looks>,
     draft_names: RefCell<BTreeMap<Rd, String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
@@ -844,6 +846,7 @@ impl Editor {
         self.reset_insert_resolver();
         self.reset_finished_save();
         self.repl_started(ctx, self.home.get().ok_or(Error::Closed)?)?;
+        self.looks_started(ctx)?;
         if !self.is_repl() {
             self.announce(ctx)?;
         }
@@ -869,6 +872,7 @@ impl Module for Editor {
     /// the Buffer just left is kept for its return, and the stay
     /// itself goes.
     fn stop(&self) {
+        *self.looks.borrow_mut() = looks::Looks::default();
         self.pointer.set(None);
         self.writing.borrow_mut().take();
         let mut state = self.save_state.borrow_mut();
@@ -1699,6 +1703,10 @@ impl Editor {
     /// What `effect` asks of the Client, every answer the editor
     /// stands after caught in [`Self::stale`].
     fn act(&self, ctx: &dyn Calls, effect: Effect) -> Result<(), Error> {
+        if let Err(error) = self.yank_flash(ctx) {
+            self.looks.borrow_mut().clear_flash();
+            let _ = logged(ctx, 7, &format!("yank flash: {error:?}"));
+        }
         if matches!(effect, Effect::Save(_) | Effect::SaveAs(_, _))
             && !self.repl_writable()
         {

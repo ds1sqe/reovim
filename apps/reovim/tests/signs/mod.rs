@@ -2,6 +2,7 @@
 
 mod terminal;
 mod virtuals;
+mod yank;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -169,6 +170,24 @@ fn click(session: &Session, col: usize, cursor: &str) {
     }
 }
 
+fn exit_code(root: &Path) -> String {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let code = match std::fs::read_to_string(root.join("exit")) {
+            Ok(code) => code,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                String::new()
+            }
+            Err(error) => panic!("exit status in {}: {error}", root.display()),
+        };
+        if !code.trim().is_empty() {
+            return code.trim().into();
+        }
+        assert!(Instant::now() < end, "child did not exit: {}", root.display());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn two_sign_providers_follow_number_modes_in_native_splits() {
     let root = std::env::temp_dir()
@@ -205,12 +224,7 @@ fn two_sign_providers_follow_number_modes_in_native_splits() {
     click(&session, 1, "4");
     session.capture("number-sign-click-line-start");
     session.keys(":qa\r");
-    let end = Instant::now() + Duration::from_secs(5);
-    while !root.join("exit").exists() {
-        assert!(Instant::now() < end, "child did not exit: {}", root.display());
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(std::fs::read_to_string(root.join("exit")).unwrap().trim(), "0");
+    assert_eq!(exit_code(&root), "0");
     assert_eq!(std::fs::read(root.join("note")).unwrap(), source);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -6,17 +6,24 @@ use reovim_sdk::sgr;
 
 /// A construct's own look, over the text it is the meaning of.
 const fn over(from: u64, to: u64, style: u64) -> Look {
-    Look { from, to, style, priority: 10 }
+    Look { until: 0, from, to, style, priority: 10 }
 }
 
 /// A marker's, which the drawer conceals over the construct.
 const fn hidden(from: u64, to: u64) -> Look {
-    Look { from, to, style: sgr::MARKER, priority: 20 }
+    Look { until: 0, from, to, style: sgr::MARKER, priority: 20 }
 }
 
 /// Every look of `text`, the range being the whole of it.
 fn whole(text: &str) -> Vec<Look> {
-    read(text, &Range { from: 0, to: text.len() as u64 })
+    read(
+        text,
+        &Range {
+            window: reovim_client_api::NONE,
+            from: 0,
+            to: text.len() as u64,
+        },
+    )
 }
 
 #[test]
@@ -212,6 +219,7 @@ fn only_the_lines_the_range_meets_are_answered() {
         return;
     }
     let text = "# A\n# B\n# C\n";
-    let found = read(text, &Range { from: 4, to: 7 });
+    let found =
+        read(text, &Range { window: reovim_client_api::NONE, from: 4, to: 7 });
     assert_eq!(found, [hidden(4, 6), over(6, 7, sgr::HEADING)]);
 }

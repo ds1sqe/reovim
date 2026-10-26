@@ -10,13 +10,16 @@ use crate::{Frame, Tui, view_options};
 impl Tui {
     pub(super) fn signs(&self, (from, to): (usize, usize)) -> Vec<looks::Sign> {
         let Some(laid) = &self.laid else { return Vec::new() };
-        let range =
-            looks::Range { from: crate::as64(from), to: crate::as64(to) };
-        let mut found = BTreeMap::new();
+        let range = looks::Range {
+            window: self.pane.window,
+            from: crate::as64(from),
+            to: crate::as64(to),
+        };
+        let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
             self.collect_signs(rd, h, &range, &mut found);
         }
-        found.into_values().collect()
+        found
     }
 
     fn collect_signs(
@@ -24,7 +27,7 @@ impl Tui {
         rd: Rd,
         h: Handle,
         range: &looks::Range,
-        found: &mut BTreeMap<u64, looks::Sign>,
+        found: &mut Vec<looks::Sign>,
     ) {
         let own = self.ctx();
         let mut ctx: &dyn Calls = &own;
@@ -37,12 +40,19 @@ impl Tui {
             |at| view_options::line_at(self.text(), crate::at_of(at)) - 1;
         let first = line(range.from) as u64;
         let last = line(range.to) as u64;
-        let signs = signs
-            .into_iter()
-            .filter(|sign| sign.line >= first && sign.line <= last)
-            .collect();
-        merge(found, signs);
+        found.extend(
+            signs
+                .into_iter()
+                .filter(|sign| sign.line >= first && sign.line <= last)
+                .filter(valid),
+        );
     }
+}
+
+pub fn selected(signs: Vec<looks::Sign>) -> Vec<looks::Sign> {
+    let mut found = BTreeMap::new();
+    merge(&mut found, signs);
+    found.into_values().collect()
 }
 
 fn merge(found: &mut BTreeMap<u64, looks::Sign>, signs: Vec<looks::Sign>) {
@@ -114,6 +124,7 @@ mod tests {
     #[test]
     fn only_valid_glyphs_compete_and_equal_priority_keeps_discovery_order() {
         let mark = |glyph: &str, priority| looks::Sign {
+            until: 0,
             line: 0,
             glyph: glyph.into(),
             look: sgr::GREEN,

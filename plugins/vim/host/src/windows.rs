@@ -205,6 +205,10 @@ impl window_owner::Api for Editor {
             }
         };
         let stay = prepared.stay.clone();
+        if let Err(error) = self.looks_for(ctx, stay.draft) {
+            Self::discard_stay(ctx, &stay)?;
+            return Err(error);
+        }
         let view = stay.cells.view;
         let active = self.stay()?.window == window;
         let result = if active {
@@ -263,6 +267,10 @@ impl Editor {
         let origin = (request.origin != NONE).then_some(request.origin);
         let prepared = self.prepare_stay(ctx, home, request.window, origin)?;
         let stay = prepared.stay.clone();
+        if let Err(error) = self.looks_for(ctx, stay.draft) {
+            Self::discard_stay(ctx, &stay)?;
+            return Err(error);
+        }
         let view = stay.cells.view;
         let start = passive_start(&prepared, origin);
         let prepared = self.vim.borrow_mut().prepare_window(start);

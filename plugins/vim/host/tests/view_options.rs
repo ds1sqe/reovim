@@ -263,6 +263,7 @@ fn competing_signs(host: &Host) {
             host,
             name,
             vec![Sign {
+                until: 0,
                 line: 1,
                 glyph: glyph.into(),
                 look: sgr::GREEN,

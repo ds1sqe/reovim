@@ -344,6 +344,7 @@ impl Vim {
             Operator::Yank => {
                 let register = self.block_register(&ranges);
                 self.store(register, Took::Yank);
+                self.yank = Some(ranges);
                 self.window.cursor = top_left;
                 Effect::Moved
             }

@@ -1,6 +1,6 @@
 //! Two-provider native journeys use real declared looks Drivers.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use reovim_client::Host;
 use reovim_client_api::looks;
@@ -18,7 +18,7 @@ pub fn signs(
     name: &str,
     marks: Vec<looks::Sign>,
 ) -> Result<(), Error> {
-    load(host, name, marks, Vec::new())
+    load(host, name, marks, Vec::new()).map(drop)
 }
 
 /// Load retained virtual items through the normal looks declaration.
@@ -30,7 +30,7 @@ pub fn virtuals(
     name: &str,
     items: Vec<looks::Virtual>,
 ) -> Result<(), Error> {
-    load(host, name, Vec::new(), items)
+    load(host, name, Vec::new(), items).map(drop)
 }
 
 fn load(
@@ -38,12 +38,23 @@ fn load(
     name: &str,
     marks: Vec<looks::Sign>,
     items: Vec<looks::Virtual>,
-) -> Result<(), Error> {
-    let provider = Rc::new(Looks { marks, items });
-    host.load(name, provider.clone(), vec![provider]).map(|_| ())
+) -> Result<Rc<Cell<u64>>, Error> {
+    let reads = Rc::new(Cell::new(0));
+    let provider = Rc::new(Looks { marks, items, reads: reads.clone() });
+    host.load(name, provider.clone(), vec![provider])?;
+    Ok(reads)
+}
+
+/// Load an empty looks provider and count its actual API calls.
+///
+/// # Errors
+/// Returns the Host's module admission failure.
+pub fn counted(host: &Host, name: &str) -> Result<Rc<Cell<u64>>, Error> {
+    load(host, name, Vec::new(), Vec::new())
 }
 
 struct Looks {
+    reads: Rc<Cell<u64>>,
     marks: Vec<looks::Sign>,
     items: Vec<looks::Virtual>,
 }
@@ -83,6 +94,7 @@ impl Driver for Looks {
         if api != looks::hash() {
             return Reply::err(Error::Unsupported);
         }
+        self.reads.set(self.reads.get() + 1);
         looks::dispatch(self, ctx, Rd(h), number, input).into()
     }
 }

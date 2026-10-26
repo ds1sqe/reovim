@@ -636,6 +636,7 @@ pub struct Vim {
     indent: usize,
     /// Text for the clipboard, until the tui takes it.
     clipboard: Option<String>,
+    yank: Option<Vec<(usize, usize)>>,
     put: Option<Put>,
     /// What Tab last found on the `:` line; any other key drops it.
     /// Shown until the next key.
@@ -1943,6 +1944,25 @@ impl Vim {
     /// again at the key itself.
     pub const fn unfed(&mut self) {
         self.macros.fed = false;
+    }
+
+    /// Take the last yank's exact half-open source-byte segments once.
+    /// The host owns presentation, time and input-origin policy.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Vim, Key, keyed};
+    /// use reovim_client_api::{NONE, keyboard::Press, origin};
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"abc\n");
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// for _ in 0..2 {
+    ///     vim.key(keyed(Key::Char('y'), origin::TYPED, &press));
+    /// }
+    /// assert_eq!(vim.take_yank(), Some(vec![(0, 4)]));
+    /// assert_eq!(vim.take_yank(), None);
+    /// ```
+    pub const fn take_yank(&mut self) -> Option<Vec<(usize, usize)>> {
+        self.yank.take()
     }
 
     /// The prefix the engine is still holding let go without being

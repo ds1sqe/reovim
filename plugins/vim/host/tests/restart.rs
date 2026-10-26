@@ -67,8 +67,7 @@ fn one_editor_started_twice_serves_every_cell() {
     typed(&mut tui, "\"ayy");
     assert_eq!(typed(&mut tui, ":e b<CR>"), Step::Changed, "the second start");
 
-    // The rds `start` registers are made the same way the second time:
-    // nothing is left stale from the first.
+    // Legacy facts stay stable; looks follow both retained Buffers.
     assert_eq!(
         listed(&host, "/self/vim"),
         [
@@ -92,9 +91,13 @@ fn one_editor_started_twice_serves_every_cell() {
             "pick",
             "bin",
             "resolve",
-            "messages"
+            "messages",
+            "0",
+            "1"
         ]
     );
+    common::assert_looks(&host, "0");
+    common::assert_looks(&host, "1");
     assert_eq!(listed(&host, "/self/vim/registers").len(), 38);
     assert!(listed(&host, "/self/vim/bin").iter().any(|n| n == "FipeRun"));
     assert_eq!(cat(&host, "mode"), "normal\n");

@@ -145,6 +145,7 @@ impl Projection {
     fn moved(
         &self,
         ctx: &dyn Calls,
+        window: Rd,
         top: usize,
         delta: i64,
     ) -> Result<rows::Position, Error> {
@@ -154,13 +155,13 @@ impl Projection {
             .saturating_add(height)
             .saturating_add(margin);
         let range = crate::rows::surrounding(&self.text, top, count, count);
-        let hidden = super::conceal(ctx, self.stamp.over, range)?;
+        let hidden = super::conceal(ctx, self.stamp.over, range, window)?;
         let cols = crate::view_options::content_columns(
             crate::at_of(self.size.cols),
             self.scrollbar,
         );
         let virtuals =
-            crate::rows::read(ctx, self.stamp.over, &self.text, range)?;
+            crate::rows::read(ctx, self.stamp.over, &self.text, range, window)?;
         let rows = crate::rows::build(
             &self.text,
             cols.saturating_sub(self.gutter).max(1),
@@ -209,6 +210,7 @@ impl Layout {
         projection: Option<Projection>,
     ) -> Result<(), Error> {
         let Some(mut projection) = projection else {
+            self.drawn_cursor.set(None);
             self.projection.borrow_mut().take();
             return Ok(());
         };
@@ -261,7 +263,7 @@ impl pointer_rows::Api for Layout {
         request: pointer_rows::Scroll,
     ) -> Result<rows::Position, Error> {
         let projection = self.projected(ctx, Some(&request.stamp))?;
-        projection.moved(ctx, projection.top, request.delta)
+        projection.moved(ctx, self.window, projection.top, request.delta)
     }
 
     fn seek(
@@ -275,7 +277,7 @@ impl pointer_rows::Api for Layout {
             crate::at_of(request.row).min(projection.total.saturating_sub(1));
         let top =
             projection.text.split_inclusive('\n').take(row).map(str::len).sum();
-        projection.moved(ctx, top, 0)
+        projection.moved(ctx, self.window, top, 0)
     }
 
     fn metrics(

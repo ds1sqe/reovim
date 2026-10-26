@@ -13,6 +13,11 @@ pub(super) fn project(
     area: &geometry::Rect,
     layout: Option<&crate::layout::Layout>,
 ) -> Result<(u64, u64), Error> {
+    if let Some(layout) = layout.filter(|layout| layout.local.get())
+        && let Some(cursor) = layout.drawn_cursor.get()
+    {
+        return Ok(cursor);
+    }
     let view = snapshot(ctx, window)?;
     if view.over == NONE {
         return Ok((0, 0));
@@ -45,8 +50,8 @@ pub(super) fn project(
         height * 2,
         margin,
     );
-    let hidden = crate::layout::conceal(ctx, view.over, range)?;
-    let virtuals = crate::rows::read(ctx, view.over, &text, range)?;
+    let hidden = crate::layout::conceal(ctx, view.over, range, window)?;
+    let virtuals = crate::rows::read(ctx, view.over, &text, range, window)?;
     let rows = crate::rows::build(
         &text,
         columns - gutter,

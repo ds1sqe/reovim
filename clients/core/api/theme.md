@@ -38,7 +38,7 @@ IDs 25–28 belong to diagnostics; region identities begin at 29.
 
 | Canonical name | Default source |
 | --- | --- |
-| selection, match | nvim Visual, Search |
+| selection, match, incsearch | nvim Visual, Search, IncSearch |
 | blue, green, red, red_bold, bold, yellow, dim | fixed Driver ANSI meanings |
 | heading, emphasis, strong | nvim Title, @markup.italic, @markup.strong |
 | code, quote, rule, link, fence | nvim @markup.raw, @markup.quote, @markup.environment, @markup.link, @markup.raw.block |

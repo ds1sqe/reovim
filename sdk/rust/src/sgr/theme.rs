@@ -126,6 +126,7 @@ fn meaning(name: &str) -> Option<u64> {
     Some(match name {
         "selection" => super::SELECTION,
         "match" => super::MATCH,
+        "incsearch" => super::INCSEARCH,
         "blue" => super::BLUE,
         "green" => super::GREEN,
         "red" => super::RED,
