@@ -102,6 +102,7 @@ fn markup() {
     let (host, mut tui, vim) = setup("note.html", "<p\n");
     typed(&mut tui, "A>");
     tree_line(&host, &mut tui, &vim, 0, "<p></p>");
+    drop((vim, tui, host));
     let (host, mut tui, vim) = setup("note.md", "```html\n\n```\n");
     typed(&mut tui, "ji<lt>");
     tree_line(&host, &mut tui, &vim, 1, "<></>");
@@ -112,6 +113,7 @@ fn markup() {
     assert_eq!(vim.position(), (1, 3));
     typed(&mut tui, "<Esc>u");
     tree_line(&host, &mut tui, &vim, 1, "");
+    drop((vim, tui, host));
     let (host, mut tui, vim) = setup("note.md", "```rust\nsome_fn\n```\n");
     typed(&mut tui, "jA<lt>");
     tree_line(&host, &mut tui, &vim, 1, "some_fn<>");
@@ -241,6 +243,7 @@ fn native_pair_wait_cancels_and_rejects_external_changes() {
     typed(&mut tui, "u");
     tree_line(&host, &mut tui, &vim, 1, "");
 
+    drop((vim, tui, host));
     let (host, mut tui, vim) = setup("note.md", &text);
     typed(&mut tui, "ji(");
     assert!(vim.waiting());
@@ -253,6 +256,7 @@ fn native_pair_wait_cancels_and_rejects_external_changes() {
     assert_eq!(vim.text(), changed);
     assert_eq!(frame(&mut tui).lines[1], "!");
 
+    drop((vim, tui, host));
     let (host, mut tui, vim) = setup("note.md", &text);
     typed(&mut tui, "ji(");
     let accepted = vim.text();

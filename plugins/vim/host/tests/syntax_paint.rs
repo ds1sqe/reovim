@@ -3,6 +3,9 @@
 #[path = "syntax_background/mod.rs"]
 mod background;
 
+#[path = "syntax_background/binding.rs"]
+mod binding;
+
 #[path = "syntax_decorations/mod.rs"]
 mod decorations;
 #[path = "syntax_fences/mod.rs"]
@@ -101,9 +104,7 @@ fn observed_native(
     rig: &Rig,
     decorations: &Rc<RefCell<Vec<view::Decorations>>>,
 ) -> Rc<RefCell<Vec<view::Range>>> {
-    let path = std::env::var("REOVIM_SYNTAX_MODULE").unwrap();
-    let (name, module) =
-        reovim_kernel_abi::load_with_jobs(&path, None).unwrap();
+    let (name, module, _) = binding::load(None, std::convert::identity);
     let queries = Rc::new(RefCell::new(Vec::new()));
     let drivers = module
         .drivers

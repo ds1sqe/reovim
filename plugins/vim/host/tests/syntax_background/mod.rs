@@ -4,12 +4,10 @@ mod jobs;
 mod probes;
 mod waking;
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reovim_client_api::Key;
 use reovim_host::{native, wake};
-use reovim_kernel_abi::{RvModule, boot_with_jobs};
 
 use super::{Editor, Host, Rig, Step, Tui, editor, frame, install, typed};
 
@@ -17,19 +15,7 @@ fn load(
     rig: &Rig,
     wake: Option<wake::Sender>,
 ) -> std::sync::Weak<native::Library> {
-    let path = std::env::var("REOVIM_SYNTAX_MODULE").unwrap();
-    let library = Arc::new(native::load(&path).unwrap());
-    let weak = Arc::downgrade(&library);
-    let entry = native::entry(&library).unwrap();
-    let bind = native::symbol(&library, c"rv_module_bind_jobs").unwrap();
-    // SAFETY: this test built both native exports from the in-tree payload.
-    let entry: unsafe extern "C" fn() -> *const RvModule =
-        unsafe { std::mem::transmute(entry) };
-    let bind: reovim_kernel_abi::work::BindJobs =
-        unsafe { std::mem::transmute(bind) };
-    let bind = jobs::binder(bind);
-    let (name, booted) =
-        unsafe { boot_with_jobs(entry(), library, bind, wake) }.unwrap();
+    let (name, booted, weak) = super::binding::load(wake, jobs::binder);
     rig.load(&name, booted).unwrap();
     weak
 }
@@ -124,10 +110,56 @@ fn native_kernel_drop_pins_a_held_compile() {
     drop(rig);
     assert!(jobs::held(), "owner close did not wait for the held worker");
     assert!(weak.upgrade().is_some(), "native code stays pinned");
+    let path = std::env::var("REOVIM_SYNTAX_MODULE").unwrap();
+    let refused = reovim_kernel_abi::load_with_jobs(&path, None);
+    assert!(matches!(refused, Err(reovim_kernel_interface::Error::Busy)));
+    assert!(jobs::held(), "refused reload leaves the live job unchanged");
+    assert!(weak.upgrade().is_some());
+    let console = Rig::new("syntax-reload-console");
+    console.file("note.txt", b"original\n");
+    let host =
+        std::rc::Rc::new(Host::over(console.client(), reovim_host::clock::now));
+    let rvm = reovim_client::Rvm::new(Box::new(|path| {
+        reovim_kernel_abi::load_with_jobs(path, None)
+    }));
+    reovim_client::bin::boot(&host, rvm).unwrap();
+    let term = reovim_sdk::env::surface();
+    host.load("term", term.module, term.drivers).unwrap();
+    let fipe = reovim_plugin_fipe::boot();
+    host.load("fipe", fipe.module, fipe.drivers).unwrap();
+    let vim = Editor::new();
+    let held = vim.clone();
+    let table: reovim_client::dev::Table =
+        Box::new(move |_| Some(("vim".into(), held.booted())));
+    let mut tui = super::opened(
+        &host,
+        table,
+        super::Clip::none(),
+        "",
+        Some("note.txt"),
+        None,
+    )
+    .unwrap();
+    let command = format!(":load -l {path}<CR>");
+    typed(&mut tui, &command);
+    println!("reload_while_held_message={}", vim.message());
+    assert!(vim.message().ends_with("host: client.load: Busy"));
+    assert_eq!(vim.text(), "original\n");
+    assert!(
+        reovim_sdk::cell::resolve(
+            &host.own(),
+            reovim_client::ROOT,
+            "/self/syntax",
+        )
+        .is_err()
+    );
+    assert!(jobs::held());
     jobs::release();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while weak.upgrade().is_some() {
-        assert!(Instant::now() < deadline, "native code pin did not retire");
-        std::thread::yield_now();
-    }
+    super::binding::released();
+    assert!(weak.upgrade().is_none(), "native code pin retired");
+    typed(&mut tui, &command);
+    println!("reload_after_release_message={}", vim.message());
+    reovim_sdk::cell::resolve(&host.own(), reovim_client::ROOT, "/self/syntax")
+        .expect("same payload loads after final stop and close");
+    assert_eq!(vim.text(), "original\n");
 }
