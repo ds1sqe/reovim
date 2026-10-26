@@ -97,22 +97,17 @@ impl Tui {
             shape: view.shape,
             ..Frame::default()
         };
+        let top = rows[first].at;
         let mapping = draw_rows(
             self,
             &mut frame,
-            &rows,
+            rows,
             first,
             (width, height, gutter),
             &served,
             &virtuals,
         );
-        self.finish_rows(
-            &mut frame,
-            mapping,
-            (cols, height),
-            gutter,
-            rows[first].at,
-        )?;
+        self.finish_rows(&mut frame, mapping, (cols, height), gutter, top)?;
         Ok(frame)
     }
 
@@ -263,7 +258,7 @@ fn pad(
 fn draw_rows(
     tui: &Tui,
     frame: &mut Frame,
-    rows: &[rows::Row],
+    rows: Vec<rows::Row>,
     first: usize,
     (width, height, gutter): (usize, usize, usize),
     served: &[display::Run],
@@ -273,29 +268,32 @@ fn draw_rows(
     let view = tui.pane.shown.as_ref().expect("draw follows a View");
     let cursor = boundary(tui.text(), at_of(view.cursor));
     let current = view_options::line_at(tui.text(), cursor);
-    for (index, row) in rows[first..].iter().enumerate().take(height) {
+    let cursor_row = rows::containing(&rows, cursor);
+    for (index, row) in rows.into_iter().enumerate().skip(first).take(height) {
         if frame.lines.len() >= height {
             break;
         }
         let on = frame.lines.len();
-        paint_row(tui, frame, row, width, served, current);
-        mapping.push(Some(row.clone()));
-        if rows::containing(rows, cursor) == first + index {
+        paint_row(tui, frame, &row, width, served, current);
+        if cursor_row == index {
             let tab =
                 view.shape != BAR && tui.text()[cursor..].starts_with('\t');
-            frame.cursor =
-                (cell(on), cell(rows::column(row, cursor, tab).min(width - 1)));
+            frame.cursor = (
+                cell(on),
+                cell(rows::column(&row, cursor, tab).min(width - 1)),
+            );
         }
-        number(tui, frame, row, on, current, gutter);
+        number(tui, frame, &row, on, current, gutter);
         let before = frame.lines.len();
         crate::virtual_rows(
             frame,
-            crate::anchored(virtuals, row),
+            crate::anchored(virtuals, &row),
             width,
             height,
             &tui.theme.values,
         );
         view_options::empty_gutters(frame, before, gutter, &tui.theme.values);
+        mapping.push(Some(row));
         mapping.resize_with(frame.lines.len(), || None);
     }
     mapping
