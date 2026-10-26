@@ -247,10 +247,27 @@ pub trait Calls {
     /// kind.
     fn changed(&self, rd: Rd, kind: Kind) -> Result<(), Error>;
 
+    /// Reserve this slot's token before a possible early completion.
+    ///
+    /// Worker-scoped Calls reserve at most one unpublished token per slot,
+    /// owned by this provider incarnation. A sibling may then call `done`
+    /// before this slot returns Pending. Return this same token; reservation
+    /// ends on binding, slot retirement or provider retirement. Tokens remain
+    /// unique among reservations and outstanding replies. Local Calls need no
+    /// reservation for completion after Pending and may return Unsupported.
+    /// # Errors
+    /// NoSpace when reservation capacity is occupied; Invalid for a duplicate
+    /// token or a slot that cannot return Pending; Unsupported off a worker.
+    fn reserve(&self, _token: Token) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+
     /// Finish a Pending reply this Module's Driver gave.
     ///
     /// # Errors
-    /// `Invalid` when no such token is outstanding.
+    /// `Invalid` when no such token is outstanding or reserved. An early
+    /// completion requires [`Self::reserve`] before `done`; it is consumed
+    /// exactly once when the reserving slot publishes Pending.
     fn done(&self, token: Token, outcome: Outcome) -> Result<(), Error>;
 
     /// Open any Resource, own or not, as this Module.

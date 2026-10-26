@@ -33,13 +33,17 @@ pub(super) struct Parked {
 pub(super) struct Entry {
     pub(super) invocation: Invocation,
     pub(super) caller: Option<Caller>,
-    pub(super) early: Option<(Token, Outcome)>,
     pub(super) waiting: Option<Token>,
     pub(super) submitted: bool,
     pub(super) waits_on: Option<u64>,
     pub(super) entered: bool,
     pub(super) context: Context,
     pub(super) parked: Option<Parked>,
+}
+
+pub(super) struct Reservation {
+    pub(super) invocation: u64,
+    pub(super) early: Option<Outcome>,
 }
 
 pub(super) struct Link {
@@ -54,6 +58,7 @@ pub(super) struct Link {
     pub(super) next: Cell<u64>,
     pub(super) entries: RefCell<BTreeMap<u64, Entry>>,
     pub(super) handles: Cell<usize>,
+    pub(super) reservations: RefCell<BTreeMap<Token, Reservation>>,
 }
 
 impl Link {
@@ -136,7 +141,6 @@ impl Link {
         let entry = Entry {
             invocation,
             caller: context.caller,
-            early: None,
             waiting: None,
             submitted,
             waits_on,

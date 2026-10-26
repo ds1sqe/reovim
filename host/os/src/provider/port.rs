@@ -124,6 +124,10 @@ impl Calls for Port<'_> {
         self.unit(CallsRequest::Changed(rd, kind))
     }
 
+    fn reserve(&self, token: Token) -> Result<(), Error> {
+        self.unit(CallsRequest::Reserve(token))
+    }
+
     fn done(&self, token: Token, outcome: Outcome) -> Result<(), Error> {
         self.unit(CallsRequest::Done(token, outcome))
     }

@@ -1,7 +1,7 @@
 //! Scoped gate records, completion publication and lifecycle retirement.
 use super::Context;
 use super::provider::{
-    Entry, Link, Parked, Status, control, release_dependency,
+    Entry, Link, Parked, Reservation, Status, control, release_dependency,
 };
 use crate::Kernel;
 use alloc::boxed::Box;
@@ -192,8 +192,9 @@ fn worker_call(
             unregister(&ctx, kernel.workers.context.get().rd, rd)
         }
         CallsRequest::Changed(rd, kind) => ctx.changed(rd, kind),
+        CallsRequest::Reserve(token) => reserve_token(link, id, token),
         CallsRequest::Done(token, outcome) => {
-            worker_done(kernel, link, id, token, outcome)
+            worker_done(kernel, link, token, outcome)
         }
         CallsRequest::Submit(op) => return ctx.submit(op),
     };
@@ -211,10 +212,30 @@ fn unregister(
     ctx.unregister(rd)
 }
 
+fn reserve_token(link: &Link, id: u64, token: Token) -> Result<(), Error> {
+    let entries = link.entries.borrow();
+    let entry = entries.get(&id).ok_or(Error::Invalid)?;
+    if !entry.entered || control(&entry.invocation.work) {
+        return Err(Error::Invalid);
+    }
+    let mut reserved = link.reservations.borrow_mut();
+    if reserved.contains_key(&token)
+        || entries.values().any(|e| e.waiting == Some(token))
+    {
+        return Err(Error::Invalid);
+    }
+    if reserved.len() >= super::MAX_RECORDS
+        || reserved.values().any(|r| r.invocation == id)
+    {
+        return Err(Error::NoSpace);
+    }
+    reserved.insert(token, Reservation { invocation: id, early: None });
+    Ok(())
+}
+
 fn worker_done(
     kernel: &Kernel,
     link: &Link,
-    id: u64,
     token: Token,
     outcome: Outcome,
 ) -> Result<(), Error> {
@@ -228,12 +249,12 @@ fn worker_done(
         worker_finished(kernel, link, bound, Ok(Reply::Ready(outcome)));
         return Ok(());
     }
-    let mut entries = link.entries.borrow_mut();
-    let entry = entries.get_mut(&id).ok_or(Error::Invalid)?;
-    if entry.early.is_some() {
-        return Err(Error::Busy);
+    let mut reserved = link.reservations.borrow_mut();
+    let reservation = reserved.get_mut(&token).ok_or(Error::Invalid)?;
+    if reservation.early.is_some() {
+        return Err(Error::Invalid);
     }
-    entry.early = Some((token, outcome));
+    reservation.early = Some(outcome);
     Ok(())
 }
 
@@ -241,21 +262,19 @@ fn bind_pending(
     link: &Link,
     id: u64,
     token: Token,
-) -> Result<Option<(Token, Outcome)>, Error> {
+) -> Result<Option<Outcome>, Error> {
     let mut entries = link.entries.borrow_mut();
-    if entries
-        .iter()
-        .any(|(other, entry)| *other != id && entry.waiting == Some(token))
+    if entries.iter().any(|(other, e)| *other != id && e.waiting == Some(token))
     {
+        return Err(Error::Invalid);
+    }
+    let mut reserved = link.reservations.borrow_mut();
+    if reserved.get(&token).is_some_and(|r| r.invocation != id) {
         return Err(Error::Invalid);
     }
     let entry = entries.get_mut(&id).ok_or(Error::Invalid)?;
     entry.waiting = Some(token);
-    let early = entry.early.take();
-    if early.as_ref().is_some_and(|(own, _)| *own != token) {
-        return Err(Error::Invalid);
-    }
-    Ok(early)
+    Ok(reserved.remove(&token).and_then(|r| r.early))
 }
 
 fn hint_pending(link: &Link, id: u64) -> bool {
@@ -290,7 +309,7 @@ pub(super) fn worker_finished(
             return;
         }
         match bind_pending(link, id, token) {
-            Ok(Some((_, outcome))) => {
+            Ok(Some(outcome)) => {
                 worker_finished(kernel, link, id, Ok(Reply::Ready(outcome)));
             }
             Ok(None) => {}
@@ -301,6 +320,7 @@ pub(super) fn worker_finished(
         return;
     }
     let Some(entry) = link.entries.borrow_mut().remove(&id) else { return };
+    link.reservations.borrow_mut().retain(|_, r| r.invocation != id);
     let Some(module) = link.module.get() else { return };
     let outcome = match result {
         Ok(Reply::Ready(outcome)) => outcome,

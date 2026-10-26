@@ -91,6 +91,7 @@ impl Kernel {
             next: Cell::new(1),
             entries: RefCell::new(BTreeMap::new()),
             handles: Cell::new(0),
+            reservations: RefCell::new(BTreeMap::new()),
         });
         let drivers = u32::try_from(drivers).map_err(|_| Error::NoSpace)?;
         let slots: Vec<Rc<dyn Driver>> = (0..drivers)

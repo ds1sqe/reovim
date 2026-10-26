@@ -84,6 +84,7 @@ impl Driver for Shared {
             ctx.changed(rd, Kind::Modify).unwrap();
         }
         if at == 4 {
+            ctx.reserve(Token(77)).unwrap();
             ctx.done(Token(77), Ok(Out::Bytes(b"early".to_vec()))).unwrap();
             return Reply::Pending(Token(77));
         }
