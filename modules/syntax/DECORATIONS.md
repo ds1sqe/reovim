@@ -49,10 +49,10 @@ which match a wider dependency still share the match/work bounds.
 
 ## Progress and provisional presentation
 
-Cold compilation uses the existing hosted worker. Until a complete projection
-exists, pending compilation, parsing or evaluation returns `Busy`. Parsing
-and query evaluation share the forest's cooperative 4 ms slice and 8 ms
-pause. Cursors and work accounting resume across reads. A viewport change
+Shared hosted jobs compile queries and parse forests. Until a complete
+projection exists, pending compilation, parsing or evaluation returns `Busy`.
+Foreground query evaluation shares a 4 ms slice and 8 ms pause with folds.
+Cursors and work accounting resume across reads. A viewport change
 cancels unfinished evaluation; an edit or forest replacement invalidates it.
 
 A completed viewport projection is retained separately from unfinished work.

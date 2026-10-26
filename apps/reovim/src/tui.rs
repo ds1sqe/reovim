@@ -26,7 +26,7 @@ use crate::Fail;
 use crate::local::Local;
 use crate::log::Sink;
 use crate::remote::Remote;
-use crate::server::{Links, boot};
+use crate::server::Links;
 
 /// What runs between keys: nothing over the link, the server's step in
 /// the bare form.
@@ -105,12 +105,13 @@ pub fn bare(
     line: Option<usize>,
     files: &[String],
 ) -> Result<u8, Fail> {
-    let (kernel, _modules) = boot("/", sys)?;
+    let (notifier, waiting) = wake::pair()?;
+    let (kernel, _modules) =
+        crate::server::boot_woken("/", sys, Some(notifier.clone()))?;
     // Before the terminal is taken: the hook `enter` installs wraps
     // this one, so a panic gives the terminal back, then says where
     // the core went.
     crate::dump::watch(&kernel);
-    let (notifier, waiting) = wake::pair()?;
     let links =
         Rc::new(RefCell::new(Links::listen(socket, Some(notifier.clone()))?));
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;

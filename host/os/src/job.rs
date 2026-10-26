@@ -61,5 +61,42 @@ pub fn start<T: Send + 'static>(
     }
 }
 
+/// Run owned work and wake its owner after publishing the completion.
+///
+/// The admission and abandonment rules are those of [`start`]. A wake is
+/// only a readiness hint; the owner still obtains the result with `poll`.
+///
+/// ```no_run
+/// let (notify, _ready) = reovim_host::wake::pair()?;
+/// let mut job = reovim_host::job::start_woken(0, Some(notify), || 42)?;
+/// let _completion = job.poll()?;
+/// # Ok::<(), reovim_host::Error>(())
+/// ```
+///
+/// # Errors
+/// As [`start`]. Notification failure never discards a completed value.
+pub fn start_woken<T: Send + 'static>(
+    bytes: usize,
+    wake: Option<crate::wake::Sender>,
+    run: impl FnOnce() -> T + Send + 'static,
+) -> Result<Job<T>, Error> {
+    #[cfg(feature = "std")]
+    return hosted::start_woken(bytes, wake, run);
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = (bytes, wake, run);
+        Err(Error::Unsupported)
+    }
+}
+
 #[cfg(feature = "std")]
 mod hosted;
+
+#[cfg(all(test, not(feature = "std")))]
+#[test]
+fn missing_backend_refuses_without_executing_work() {
+    assert!(matches!(
+        start_woken(0, None, || panic!("refused work must not run")),
+        Err(Error::Unsupported)
+    ));
+}

@@ -203,17 +203,17 @@ fn resumed(rig: &Rig, endpoint: Rd, source: Rd) {
     let before = super::perf::snapshot(rig);
     let first = super::tokens::token_slice(rig, h, 0, 2000).unwrap();
     let range = view::Range { from: 0, to: 1 };
-    assert_eq!(rig.call(h, view::hash(), 4, encode(&range)), Err(Error::Busy));
-    assert_eq!(rig.call(h, view::hash(), 1, encode(&0u64)), Err(Error::Busy));
+    for (method, input) in [(4, encode(&range)), (1, encode(&0u64))] {
+        let answer = rig.call(h, view::hash(), method, input);
+        assert!(answer.is_ok() || answer == Err(Error::Busy));
+    }
     let after = super::perf::snapshot(rig);
     assert_eq!(
-        after["slice.attempts"] - before["slice.attempts"],
-        1,
-        "tokens, objects and node must share one slice window"
+        after["slice.attempts"], before["slice.attempts"],
+        "forest reads must not run a foreground parse slice"
     );
     assert_eq!(first.generation, 2);
-    assert!(!first.settled, "80 KiB parse must cross a slice");
-    // Edit during a suspended parser; all later answers use the new generation.
+    // Later edits fence all answers to the new generation.
     edit(rig, h, 2, at + 1, 0, "x").unwrap();
     text.insert_str(at, "nx");
     let mut frames = 0;
@@ -239,7 +239,7 @@ fn resumed(rig: &Rig, endpoint: Rd, source: Rd) {
         assert_eq!(nodes(rig, h, at).items, nodes(rig, fresh, at).items);
     }
     rig.close(fresh);
-    // Exact reads alone advance the same bounded parser slices.
+    // Exact reads alone admit and observe background completion.
     edit(rig, h, 3, at, 1, "m").unwrap();
     let range = view::Range { from: 0, to: 1 };
     let objects: view::Objects =

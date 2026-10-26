@@ -36,7 +36,12 @@ pub struct Loaded {
 
 pub fn loaded(client: Client) -> Result<Loaded, Fail> {
     let host = Rc::new(Host::over(client, clock::monotonic));
-    bin::boot(&host, Rvm::new(Box::new(reovim_kernel_abi::load)))?;
+    bin::boot(
+        &host,
+        Rvm::new(Box::new(|path| {
+            reovim_kernel_abi::load_with_jobs(path, None)
+        })),
+    )?;
     for (name, boot) in MODULES.iter().filter(|(name, _)| MINE.contains(name)) {
         // The root is the server's disk, which these two never read:
         // what they read they reach through the tree.

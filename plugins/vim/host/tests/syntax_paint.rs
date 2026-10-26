@@ -1,5 +1,8 @@
 //! Native syntax -> Client cache -> Vim -> TUI colour-screen journeys.
 
+#[path = "syntax_background/mod.rs"]
+mod background;
+
 #[path = "syntax_decorations/mod.rs"]
 mod decorations;
 #[path = "syntax_fences/mod.rs"]
@@ -99,7 +102,8 @@ fn observed_native(
     decorations: &Rc<RefCell<Vec<view::Decorations>>>,
 ) -> Rc<RefCell<Vec<view::Range>>> {
     let path = std::env::var("REOVIM_SYNTAX_MODULE").unwrap();
-    let (name, module) = reovim_kernel_abi::load(&path).unwrap();
+    let (name, module) =
+        reovim_kernel_abi::load_with_jobs(&path, None).unwrap();
     let queries = Rc::new(RefCell::new(Vec::new()));
     let drivers = module
         .drivers
@@ -1078,28 +1082,6 @@ fn cancel_tree(cancel: &str) {
     settle(&mut tui, first);
     let draft = tui.over().unwrap();
     assert_eq!(ops::bytes(&host.own(), draft).unwrap(), text.as_bytes());
-}
-
-#[test]
-fn native_library_drop_joins_an_active_query_compile() {
-    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
-        subprocess(
-            "native_library_drop_joins_an_active_query_compile",
-            &install(),
-        );
-        return;
-    }
-    for i in 0..3 {
-        let rig = Rig::new(&format!("tree-drop-{i}"));
-        rig.file("note.rs", b"fn first() {}\n");
-        native(&rig);
-        let (host, mut tui, _) = editor(&rig, "note.rs");
-        frame(&mut tui);
-        drop(tui);
-        drop(host);
-        // Dropping the Kernel can dlclose without Module::stop.
-        drop(rig);
-    }
 }
 
 #[test]

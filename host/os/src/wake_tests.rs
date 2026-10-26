@@ -84,3 +84,30 @@ fn closing_either_end_is_reported_without_spinning() {
     );
     assert_eq!(receiver.received(), Err(Error::Io));
 }
+
+#[test]
+fn a_completion_is_available_before_its_wake() {
+    let (input, _writer) = UnixStream::pair().unwrap();
+    let (notify, ready) = crate::wake::pair().unwrap();
+    let mut job = crate::job::start_woken(0, Some(notify), || "ready").unwrap();
+    assert_eq!(
+        tty::ready(input.as_raw_fd(), 2000, Some(&ready.0)),
+        tty::Ready::Wake,
+    );
+    assert_eq!(job.poll().unwrap(), Some("ready"));
+}
+
+#[test]
+fn a_failed_worker_disconnects_before_its_wake() {
+    let (input, _writer) = UnixStream::pair().unwrap();
+    let (notify, ready) = crate::wake::pair().unwrap();
+    let mut job = crate::job::start_woken(0, Some(notify), || {
+        panic!("worker failure must wake its observer")
+    })
+    .unwrap();
+    assert_eq!(
+        tty::ready(input.as_raw_fd(), 2000, Some(&ready.0)),
+        tty::Ready::Wake,
+    );
+    assert_eq!(job.poll(), Err(Error::Io));
+}

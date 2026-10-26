@@ -27,18 +27,22 @@ fn location(
 }
 
 /// Load the optional installed payload before Clients open their Buffers.
-pub fn load(kernel: &Rc<Kernel>) {
+pub fn load(kernel: &Rc<Kernel>, wake: Option<reovim_host::wake::Sender>) {
     let path = location(
         std::env::var_os("REOVIM_SYNTAX_MODULE"),
         std::env::var_os("XDG_DATA_HOME"),
         std::env::var_os("HOME"),
     );
     let Some(path) = path else { return };
-    load_path(kernel, &path);
+    load_path(kernel, &path, wake);
 }
 
-fn load_path(kernel: &Rc<Kernel>, path: &std::path::Path) {
-    if let Err(error) = installed(kernel, path) {
+fn load_path(
+    kernel: &Rc<Kernel>,
+    path: &std::path::Path,
+    wake: Option<reovim_host::wake::Sender>,
+) {
+    if let Err(error) = installed(kernel, path, wake) {
         warn(
             kernel,
             &format!("<4>syntax: module {}: {error:?}", path.display()),
@@ -46,14 +50,18 @@ fn load_path(kernel: &Rc<Kernel>, path: &std::path::Path) {
     }
 }
 
-fn installed(kernel: &Kernel, path: &std::path::Path) -> Result<(), Error> {
+fn installed(
+    kernel: &Kernel,
+    path: &std::path::Path,
+    wake: Option<reovim_host::wake::Sender>,
+) -> Result<(), Error> {
     match path.try_exists() {
         Ok(false) => return Ok(()),
         Err(_) => return Err(Error::Denied),
         Ok(true) => {}
     }
     let path = path.to_str().ok_or(Error::Invalid)?;
-    Files.load(kernel, path)
+    Files { wake }.load(kernel, path)
 }
 
 fn warn(kernel: &Rc<Kernel>, text: &str) {
@@ -93,14 +101,14 @@ fn absent_payload_is_silent_and_invalid_payload_warns_once() {
     let mut client = Local::client(&kernel, None).unwrap();
     let rd = client.resolve("/sys/log").unwrap();
     let h = client.open(rd, Rights::READ).unwrap();
-    load_path(&kernel, &path);
+    load_path(&kernel, &path, None);
     assert!(
         reovim_sdk::log::parse(&client.read(h, 1, 65536).unwrap())
             .iter()
             .all(|entry| entry.level != 4)
     );
     std::fs::write(&path, b"not a native payload").unwrap();
-    load_path(&kernel, &path);
+    load_path(&kernel, &path, None);
     let entries = reovim_sdk::log::parse(&client.read(h, 1, 65536).unwrap());
     let warnings: Vec<_> =
         entries.iter().filter(|entry| entry.level == 4).collect();

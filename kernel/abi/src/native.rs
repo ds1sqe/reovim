@@ -7,6 +7,7 @@ use alloc::collections::BTreeSet;
 use alloc::ffi::CString;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::cell::RefCell;
@@ -39,6 +40,8 @@ const READ_MAX: usize = 1 << 20;
 pub struct Native {
     table: *const RvModule,
     _keep: Rc<dyn Any>,
+    #[cfg(feature = "std")]
+    jobs: Option<Arc<crate::jobs::Scope>>,
 }
 
 /// One of its Drivers.
@@ -88,7 +91,12 @@ pub unsafe fn boot(
             Rc::new(driver) as Rc<dyn Driver>
         })
         .collect();
-    let module: Rc<dyn Module> = Rc::new(Native { table: module, _keep: keep });
+    let module: Rc<dyn Module> = Rc::new(Native {
+        table: module,
+        _keep: keep,
+        #[cfg(feature = "std")]
+        jobs: None,
+    });
     Ok((String::from(name), Booted { module, drivers }))
 }
 
@@ -115,6 +123,120 @@ pub fn load(path: &str) -> Result<(String, Booted), Error> {
     let descriptor = unsafe { entry() };
     // SAFETY: as above.
     unsafe { boot(descriptor, Rc::new(library)) }
+}
+
+/// Load a trusted native Module with shared hosted owned-work admission.
+///
+/// `rv_module_bind_jobs`, when present, receives a capability outside the
+/// wire and Kernel calls. No binding is inferred for an untrusted caller.
+///
+/// ```no_run
+/// let (_name, _module) =
+///     reovim_kernel_abi::load_with_jobs("syntax.rvm", None)?;
+/// # Ok::<(), reovim_kernel_interface::Error>(())
+/// ```
+///
+/// # Errors
+/// As [`load`]; Unsupported without the hosted work backend, or the native
+/// binder's refusal. A prior live binding may refuse with Busy.
+pub fn load_with_jobs(
+    path: &str,
+    wake: Option<reovim_host::wake::Sender>,
+) -> Result<(String, Booted), Error> {
+    #[cfg(feature = "std")]
+    return load_jobs(path, wake);
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = (path, wake);
+        Err(Error::Unsupported)
+    }
+}
+
+#[cfg(feature = "std")]
+fn load_jobs(
+    path: &str,
+    wake: Option<reovim_host::wake::Sender>,
+) -> Result<(String, Booted), Error> {
+    let library = Arc::new(native::load(path).map_err(|e| match e {
+        reovim_host::Error::NotFound => Error::Invalid,
+        _ => Error::Unsupported,
+    })?);
+    let entry = native::entry(&library).map_err(|_| Error::Unsupported)?;
+    // SAFETY: the trusted native entry is pinned by library.
+    let entry: Entry = unsafe { core::mem::transmute(entry) };
+    // SAFETY: as above.
+    let descriptor = unsafe { entry() };
+    let binder = native::symbol(&library, c"rv_module_bind_jobs");
+    let Ok(binder) = binder else {
+        // SAFETY: the validated trusted descriptor keeps its library pin.
+        return unsafe { boot(descriptor, Rc::new(library)) };
+    };
+    // SAFETY: this optional symbol follows reovim-work.h.
+    let binder: crate::work::BindJobs = unsafe { core::mem::transmute(binder) };
+    // SAFETY: the library is a trusted work-capable native provider.
+    unsafe { boot_with_jobs(descriptor, library, binder, wake) }
+}
+
+/// Bind native owned work while keeping its code/data alive through cleanup.
+///
+/// See [`load_with_jobs`] for the hosted loader. The C work contract owns
+/// descriptor transfer, cancellation and nonblocking finalization rules.
+///
+/// # Errors
+/// As [`boot`], the binder's refusal, or Unsupported without hosted work.
+///
+/// # Safety
+/// `module` obeys [`boot`]; `keep` pins its code/data, and `bind` follows
+/// reovim-work.h. In particular, private work contains no borrowed Context,
+/// cancellation is nonblocking, and stop is safe on the final owner's thread.
+pub unsafe fn boot_with_jobs(
+    module: *const RvModule,
+    keep: Arc<dyn Any + Send + Sync>,
+    bind: crate::work::BindJobs,
+    wake: Option<reovim_host::wake::Sender>,
+) -> Result<(String, Booted), Error> {
+    #[cfg(feature = "std")]
+    // SAFETY: this function's caller establishes the native work contract.
+    return unsafe { bound(module, keep, bind, wake) };
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = (module, keep, bind, wake);
+        Err(Error::Unsupported)
+    }
+}
+
+#[cfg(feature = "std")]
+unsafe fn bound(
+    module: *const RvModule,
+    keep: Arc<dyn Any + Send + Sync>,
+    bind: crate::work::BindJobs,
+    wake: Option<reovim_host::wake::Sender>,
+) -> Result<(String, Booted), Error> {
+    // SAFETY: validation precedes any native binding or callback.
+    let (name, booted) = unsafe { boot(module, Rc::new(keep.clone())) }?;
+    // SAFETY: boot validated this descriptor while keep pins it.
+    let scope = crate::jobs::Scope::new(unsafe { &*module }, keep, wake);
+    // SAFETY: bind copies the table; scope stays pinned by every owner/job.
+    let table = scope.table();
+    let reply = unsafe { bind(&raw const table) };
+    if reply.status != 0 {
+        return Err(error_of(reply.status));
+    }
+    scope.bound();
+    let owner: Rc<dyn Any> = Rc::new(crate::jobs::Owner(scope.clone()));
+    let mut drivers = booted.drivers;
+    for (index, driver) in drivers.iter_mut().enumerate() {
+        // SAFETY: boot validated the immutable driver table bounds.
+        let table = unsafe { (*module).drivers.add(index) };
+        *driver = Rc::new(NativeDriver {
+            table,
+            writes: RefCell::new(BTreeSet::new()),
+            _keep: owner.clone(),
+        });
+    }
+    let module =
+        Rc::new(Native { table: module, _keep: owner, jobs: Some(scope) });
+    Ok((name, Booted { module, drivers }))
 }
 
 /// A C string as `&str`; null is `None`.
@@ -311,6 +433,11 @@ impl Module for Native {
     }
 
     fn stop(&self) {
+        #[cfg(feature = "std")]
+        if let Some(jobs) = &self.jobs {
+            jobs.close();
+            return;
+        }
         // SAFETY: as `start`.
         let table = unsafe { &*self.table };
         if let Some(stop) = table.stop {

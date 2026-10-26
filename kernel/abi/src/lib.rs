@@ -5,14 +5,19 @@
 //! `Driver`. The header is the contract; this crate follows it.
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
+#[cfg(feature = "std")]
+mod jobs;
 mod native;
+pub mod work;
 
 use core::ffi::{c_char, c_void};
 
 use reovim_kernel_interface::Error;
 
-pub use native::{Native, boot, load};
+pub use native::{Native, boot, boot_with_jobs, load, load_with_jobs};
 
 /// `RV_MAGIC`: "RVM1" little endian.
 pub const MAGIC: u32 = 0x314d_5652;

@@ -553,7 +553,25 @@ pub mod native {
     /// # Errors
     /// `Unsupported` when the file exports no such symbol.
     pub fn entry(library: &Library) -> Result<*const c_void, Error> {
-        backend::symbol(&library.0)
+        symbol(library, c"rv_module_entry")
+    }
+
+    /// A named, trusted native entry; the library must outlive its use.
+    ///
+    /// ```no_run
+    /// let library = reovim_host::native::load("module.rvm")?;
+    /// let _entry = reovim_host::native::symbol(&library,
+    ///     c"rv_module_bind_jobs")?;
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `Unsupported` when the symbol or native backend is absent.
+    pub fn symbol(
+        library: &Library,
+        name: &core::ffi::CStr,
+    ) -> Result<*const c_void, Error> {
+        backend::symbol(&library.0, name)
     }
 }
 

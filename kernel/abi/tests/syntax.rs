@@ -6,10 +6,10 @@ use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::rc::Rc;
+use std::sync::{Arc, Weak};
 
 use reovim_host::native;
-use reovim_kernel_abi::{RvModule, boot};
+use reovim_kernel_abi::{RvModule, boot_with_jobs};
 use reovim_kernel_interface::{
     Caller, Error, Handle, Hash, Op, Out, Rd, Reply, Rights,
 };
@@ -200,14 +200,36 @@ fn check_view(rig: &Rig, rd: Rd, language: &str) {
     assert_eq!(rig.submit(Op::Info { rd }), Err(Error::Invalid));
 }
 
-fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
-    let library = native::load(path.to_str().unwrap()).unwrap();
+fn native_module(
+    path: &Path,
+) -> (String, reovim_kernel_interface::Booted, Weak<native::Library>) {
+    let library = Arc::new(native::load(path.to_str().unwrap()).unwrap());
     let entry = native::entry(&library).unwrap();
-    // SAFETY: the artifact was built from the in-tree native C module.
+    let binder = native::symbol(&library, c"rv_module_bind_jobs").unwrap();
+    // SAFETY: this test built both exports from the in-tree C payload.
     let entry: Entry = unsafe { std::mem::transmute(entry) };
-    let keep = Rc::new(library);
-    let weak = Rc::downgrade(&keep);
-    let (name, booted) = unsafe { boot(entry(), keep) }.unwrap();
+    let binder: reovim_kernel_abi::work::BindJobs =
+        unsafe { std::mem::transmute(binder) };
+    let weak = Arc::downgrade(&library);
+    let (name, booted) =
+        unsafe { boot_with_jobs(entry(), library, binder, None) }.unwrap();
+    (name, booted, weak)
+}
+
+fn released(weak: &Weak<native::Library>) {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while weak.upgrade().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "native jobs must eventually release the library"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
+    let (name, booted, weak) = native_module(path);
     assert_eq!(name, "syntax");
     rig.kernel.load(&name, booted.module, booted.drivers).unwrap();
     perf::reset(rig);
@@ -215,13 +237,13 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
     if missing {
         missing_parser(rig, endpoint, source);
         assert_eq!(rig.kernel.unload("syntax"), Ok(()));
-        assert!(weak.upgrade().is_none());
+        released(&weak);
         return;
     }
     if std::env::var_os("REOVIM_SYNTAX_CORPUS_CHECK").is_some() {
         corpus::journey(rig, endpoint, source);
         assert_eq!(rig.kernel.unload("syntax"), Ok(()));
-        assert!(weak.upgrade().is_none());
+        released(&weak);
         return;
     }
     let selected = std::env::var("REOVIM_SYNTAX_TEST_LANGUAGE").ok();
@@ -287,7 +309,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
     rig.close(h);
     assert_eq!(rig.kernel.unload("syntax"), Ok(()));
     assert_eq!(rig.resolve("/module/syntax"), Err(Error::Invalid));
-    assert!(weak.upgrade().is_none(), "the library is released on unload");
+    released(&weak);
 }
 
 fn warnings(rig: &Rig) -> Vec<reovim_sdk::log::Entry> {
@@ -346,12 +368,7 @@ fn child(path: &Path, missing: bool) {
 }
 
 fn unload_compiling(rig: &Rig, path: &Path, source: Rd) {
-    let library = native::load(path.to_str().unwrap()).unwrap();
-    let entry = native::entry(&library).unwrap();
-    // SAFETY: this test built the native in-tree descriptor.
-    let entry: Entry = unsafe { std::mem::transmute(entry) };
-    let keep = Rc::new(library);
-    let (name, booted) = unsafe { boot(entry(), keep) }.unwrap();
+    let (name, booted, weak) = native_module(path);
     rig.kernel.load(&name, booted.module, booted.drivers).unwrap();
     let h =
         rig.open(rig.resolve("/module/syntax/open").unwrap(), Rights::WRITE);
@@ -360,11 +377,11 @@ fn unload_compiling(rig: &Rig, path: &Path, source: Rd) {
         decode(&rig.call(h, syntax::hash(), 0, encode(&args)).unwrap())
             .unwrap();
     rig.close(h);
-    std::thread::sleep(std::time::Duration::from_millis(1));
     let began = std::time::Instant::now();
     assert_eq!(rig.kernel.unload("syntax"), Ok(()));
     println!("unload_pending_query_ns={}", began.elapsed().as_nanos());
     assert_eq!(rig.submit(Op::Info { rd }), Err(Error::Invalid));
+    released(&weak);
 }
 
 fn child_kernel(path: &Path, missing: bool) {

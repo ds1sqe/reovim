@@ -114,7 +114,10 @@ pub fn load(_: &str) -> Result<Library, Error> {
     Err(Error::Unsupported)
 }
 
-pub fn symbol(_: &Library) -> Result<*const core::ffi::c_void, Error> {
+pub fn symbol(
+    _: &Library,
+    _: &core::ffi::CStr,
+) -> Result<*const core::ffi::c_void, Error> {
     Err(Error::Unsupported)
 }
 

@@ -456,6 +456,12 @@ mod dl {
     /// One `dlopen` handle.
     pub struct Library(*mut c_void);
 
+    // SAFETY: the immutable loader handle is MT-safe; its final owner closes
+    // it only after all users of its code and data have released their pin.
+    unsafe impl Send for Library {}
+    // SAFETY: as above; a library handle does not share a Module's state.
+    unsafe impl Sync for Library {}
+
     impl Drop for Library {
         fn drop(&mut self) {
             // SAFETY: `0` came from a successful `dlopen` and is closed
@@ -477,9 +483,12 @@ mod dl {
         Ok(Library(handle))
     }
 
-    pub fn symbol(library: &Library) -> Result<*const c_void, Error> {
+    pub fn symbol(
+        library: &Library,
+        name: &core::ffi::CStr,
+    ) -> Result<*const c_void, Error> {
         // SAFETY: the handle is live and the name NUL-terminated.
-        let symbol = unsafe { dlsym(library.0, c"rv_module_entry".as_ptr()) };
+        let symbol = unsafe { dlsym(library.0, name.as_ptr()) };
         if symbol.is_null() {
             return Err(Error::Unsupported);
         }

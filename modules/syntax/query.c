@@ -16,6 +16,7 @@
 #include "forest.h"
 #include "grammar.h"
 #include "indent.h"
+#include "work.h"
 
 enum { QUERY_BYTES = 1048576, QUERY_FILES = 32, CAPTURES = 4096,
        NODE_DEPTH = 256, KIND_BYTES = 128, MATCH_LIMIT = 256, WORK = 1000000 };
@@ -39,7 +40,9 @@ struct query {
     uint64_t before, after;
     int full_range, missing, rooted;
     enum query_kind kind;
-    struct query *next, *queued;
+    struct query *next;
+    uint64_t job;
+    int scheduling;
     const TSLanguage *language;
     char *dir;
     char error[256];
@@ -67,10 +70,6 @@ static const char *indent_kinds[] = {
     "indent.branch", "indent.ignore", "indent.align", "indent.zero"
 };
 static pthread_mutex_t work_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t work_ready = PTHREAD_COND_INITIALIZER;
-static pthread_t worker;
-static struct query *work_head, *work_tail;
-static int worker_started, stopping;
 
 static int key(const char *s) {
     size_t i, len = strlen(s);
@@ -375,76 +374,124 @@ static void prepared(struct query *q) {
     atomic_store_explicit(&q->ready, 1, memory_order_release);
 }
 
-static void *compile_work(void *unused) {
-    (void)unused;
-    pthread_mutex_lock(&work_lock);
-    for (;;) {
-        struct query *q;
-        while (!stopping && !work_head)
-            pthread_cond_wait(&work_ready, &work_lock);
-        if (stopping) break;
-        q = work_head;
-        work_head = q->queued;
-        if (!work_head) work_tail = NULL;
-        pthread_mutex_unlock(&work_lock);
-        prepared(q);
-        pthread_mutex_lock(&work_lock);
-    }
-    pthread_mutex_unlock(&work_lock);
-    return NULL;
+struct compiling {
+    struct query *query;
+    atomic_int cancelled;
+};
+
+static rv_reply compile_work(void *data) {
+    struct compiling *work = data;
+    if (!atomic_load_explicit(&work->cancelled, memory_order_acquire))
+        prepared(work->query);
+    return (rv_reply){RV_OK, 0};
+}
+
+static void compile_cancel(void *data) {
+    struct compiling *work = data;
+    atomic_store_explicit(&work->cancelled, 1, memory_order_release);
+}
+
+static void compile_drop(void *data) { free(data); }
+
+static void refused(struct query *q, uint32_t status) {
+    if (status == RV_NOSPACE || status == RV_BUSY) return;
+    strcpy(q->error, "hosted query work unavailable");
+    atomic_store_explicit(&q->ready, 1, memory_order_release);
 }
 
 static void queued(struct query *q) {
-    int failed = 0;
+    struct compiling *task;
+    rv_reply result;
     pthread_mutex_lock(&work_lock);
-    if (!worker_started) {
-        failed = pthread_create(&worker, NULL, compile_work, NULL);
-        worker_started = !failed;
+    if (q->job || q->scheduling || atomic_load_explicit(&q->ready,
+                                                       memory_order_acquire)) {
+        pthread_mutex_unlock(&work_lock);
+        return;
     }
-    if (!failed) {
-        if (work_tail) work_tail->queued = q;
-        else work_head = q;
-        work_tail = q;
-        pthread_cond_signal(&work_ready);
-    }
+    q->scheduling = 1;
     pthread_mutex_unlock(&work_lock);
-    if (failed) {
-        strcpy(q->error, "cannot start query compiler");
-        atomic_store_explicit(&q->ready, 1, memory_order_release);
-    }
+    task = malloc(sizeof *task);
+    if (task) {
+        task->query = q;
+        atomic_init(&task->cancelled, 0);
+        rv_owned_work work = {task, QUERY_BYTES, compile_work,
+                              compile_cancel, compile_drop};
+        result = work_start(&work);
+        if (result.status != RV_OK) free(task);
+    } else result = (rv_reply){RV_NOSPACE, 0};
+    pthread_mutex_lock(&work_lock);
+    q->scheduling = 0;
+    if (result.status == RV_OK) q->job = result.value;
+    else refused(q, result.status);
+    pthread_mutex_unlock(&work_lock);
+}
+
+static struct query *known(const char *name, enum query_kind kind) {
+    struct query *q;
+    for (q = queries; q; q = q->next)
+        if (!strcmp(q->name, name) && q->kind == kind) return q;
+    return NULL;
 }
 
 static struct query *load(const rv_calls *k, const char *dir, const char *name,
                           const TSLanguage *language, enum query_kind kind) {
-    struct query *q;
+    struct query *q, *before;
     (void)k;
-    for (q = queries; q; q = q->next)
-        if (!strcmp(q->name, name) && q->kind == kind) return q;
+    pthread_mutex_lock(&work_lock);
+    before = known(name, kind);
+    pthread_mutex_unlock(&work_lock);
+    if (before) return before;
     q = calloc(1, sizeof *q);
     if (!q) return NULL;
     atomic_init(&q->ready, 0);
     strcpy(q->name, name);
     q->kind = kind; q->language = language;
-    q->next = queries; queries = q;
     q->dir = strdup(dir);
-    if (q->dir) queued(q);
-    else {
+    if (!q->dir) {
         strcpy(q->error, "query allocation failed");
         atomic_store_explicit(&q->ready, 1, memory_order_release);
     }
+    pthread_mutex_lock(&work_lock);
+    before = known(name, kind);
+    if (!before) { q->next = queries; queries = q; }
+    pthread_mutex_unlock(&work_lock);
+    if (before) { free(q->dir); free(q); return before; }
+    queued(q);
     return q;
 }
 
+static void reaped(struct query *q) {
+    uint64_t job;
+    pthread_mutex_lock(&work_lock);
+    job = q->job; q->job = 0;
+    pthread_mutex_unlock(&work_lock);
+    work_release(job);
+}
+
 int query_status(struct query *q, const rv_calls *k) {
+    int report = 0;
     if (!q) return RV_NOSPACE;
+    if (!atomic_load_explicit(&q->ready, memory_order_acquire)) queued(q);
     if (!atomic_load_explicit(&q->ready, memory_order_acquire))
         return RV_PENDING;
+    reaped(q);
     if (!q->error[0]) return RV_OK;
-    if (!q->reported) {
-        q->reported = 1;
+    pthread_mutex_lock(&work_lock);
+    if (k && !q->reported) { q->reported = 1; report = 1; }
+    pthread_mutex_unlock(&work_lock);
+    if (report)
         syntax_query_warning(k, q->name, kinds[q->kind], q->error);
-    }
     return RV_UNSUPPORTED;
+}
+
+void query_warnings(const rv_calls *k) {
+    struct query *q;
+    pthread_mutex_lock(&work_lock);
+    for (q = queries; q; q = q->next)
+        if (atomic_load_explicit(&q->ready, memory_order_acquire) &&
+            q->error[0] && !q->reported) break;
+    pthread_mutex_unlock(&work_lock);
+    if (q) (void)query_status(q, k);
 }
 
 struct query *query_load(const rv_calls *k, const char *dir, const char *name,
@@ -480,15 +527,10 @@ struct query *query_decoration_load(const rv_calls *k, const char *dir,
 }
 
 void query_stop(void) {
-    pthread_mutex_lock(&work_lock);
-    stopping = 1;
-    pthread_cond_signal(&work_ready);
-    pthread_mutex_unlock(&work_lock);
-    if (worker_started) pthread_join(worker, NULL);
-    worker_started = 0; stopping = 0;
-    work_head = NULL; work_tail = NULL;
+    /* The native binding finalizes only after every owned job has ended. */
     while (queries) {
         struct query *next = queries->next;
+        work_release(queries->job);
         clear(queries); free(queries->dir); free(queries); queries = next;
     }
 }
@@ -768,6 +810,7 @@ static rv_reply tokens(struct view *v, const rv_calls *k,
     uint32_t count = 0, i;
     unsigned budget = WORK;
     size_t used = 12;
+    int settled = !v->unsettled;
     rv_reply result = {RV_OK, 0};
     if (from > to || to > v->len) return (rv_reply){RV_INVALID, 0};
     captures = malloc(CAPTURES * sizeof *captures);
@@ -776,6 +819,11 @@ static rv_reply tokens(struct view *v, const rv_calls *k,
         const struct parsed *tree = &v->forest->trees[i];
         if (i && !in_viewport(tree, from, to)) continue;
         result.status = query_status(tree->grammar->highlights, k);
+        if (result.status == RV_PENDING) {
+            settled = 0;
+            result.status = RV_OK;
+            continue;
+        }
         if (result.status != RV_OK) goto done;
         result = collect(tree->grammar->highlights, v, tree, from, to,
                          captures, &count, &budget);
@@ -798,8 +846,9 @@ static rv_reply tokens(struct view *v, const rv_calls *k,
         put(v->answer + used + 20 + len, c.priority, 4);
         used += 24 + len;
     }
-    v->answer[used++] = (uint8_t)!v->unsettled;
+    v->answer[used++] = (uint8_t)settled;
     *out = (rv_bytes){v->answer, used};
+    perf_token(v, settled);
 done:
     free(captures);
     return result;
@@ -809,7 +858,6 @@ rv_reply query_tokens(struct view *v, const rv_calls *k, uint64_t from,
                        uint64_t to, rv_bytes *out) {
     uint64_t start = perf_begin(PERF_QUERY);
     rv_reply result = tokens(v, k, from, to, out);
-    if (result.status == RV_OK) perf_token(v);
     perf_end(PERF_QUERY, start, v, result.status != RV_OK);
     return result;
 }

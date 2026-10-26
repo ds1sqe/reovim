@@ -157,6 +157,7 @@ class Editor:
             "syntax.incremental_parse": mode in ("all", "parse"),
             "syntax.query": mode in ("all", "query"),
             "syntax.slice": mode in ("all", "parse"),
+            "syntax.forest_job": mode in ("all", "parse"),
             "present.frame": mode in ("all", "present"),
             "present.handoff": mode in ("all", "present"),
             "present.input": mode in ("all", "present"),
@@ -443,7 +444,8 @@ class Editor:
             key, value = line.split()
             root = key.split(".", 1)[0]
             if root in ("fresh_parse", "incremental_parse", "query",
-                        "clock_failures", "enabled", "slice", "token"):
+                        "clock_failures", "enabled", "slice", "token",
+                        "forest_job"):
                 cell = "syntax"
             else:
                 assert root in (
@@ -549,7 +551,7 @@ class Editor:
                 attempt["stages_ns"] = {
                     stage: now[stage + ".last_ns"]
                     for stage in ["syntax.incremental_parse", "syntax.query",
-                                  "syntax.slice",
+                                  "syntax.slice", "syntax.forest_job",
                                   "present.frame", "present.handoff",
                                   "present.input"]
                     if delta[stage + ".attempts"] == 1 and
@@ -557,7 +559,7 @@ class Editor:
                 attempt["stage_work_ns"] = {
                     stage: delta[stage + ".total_ns"]
                     for stage in ["syntax.incremental_parse", "syntax.query",
-                                  "syntax.slice",
+                                  "syntax.slice", "syntax.forest_job",
                                   "present.frame", "present.handoff",
                                   "present.input"]
                     if delta[stage + ".attempts"] > 0 and
@@ -640,7 +642,7 @@ class Editor:
                 attempt["stage_work_ns"] = {
                     stage: delta[stage + ".total_ns"]
                     for stage in ("syntax.incremental_parse", "syntax.query",
-                                  "syntax.slice",
+                                  "syntax.slice", "syntax.forest_job",
                                   "present.frame", "present.handoff",
                                   "present.input")
                     if delta[stage + ".timed"] > 0}
@@ -1144,9 +1146,9 @@ def runtime_pane(binary, directory):
 
 def stage_distributions(samples, operation):
     result = {}
-    for stage in ["syntax.incremental_parse", "syntax.query",
-                                  "syntax.slice", "present.frame",
-                  "present.handoff", "present.input"]:
+    for stage in ["syntax.incremental_parse", "syntax.query", "syntax.slice",
+                  "syntax.forest_job", "present.frame", "present.handoff",
+                  "present.input"]:
         values = [s["stage_work_ns"][stage] for s in samples
                   if s["operation"] == operation and
                   stage in s.get("stage_work_ns", {})]

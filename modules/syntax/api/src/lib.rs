@@ -61,9 +61,8 @@ declare! {
     /// Buffer, never its filesystem source or a Client's mirrored draft.
     /// `language` is an exact supported name; unknown names are `Invalid`.
     /// Each open makes an independent generation-1 unsettled view.
-    /// Cold queries compile on one hosted worker, without callbacks or
-    /// view access; reads stay pending until needed queries publish.
-    /// Parsing starts in bounded slices on reads; tokens are empty until
+    /// Shared hosted jobs compile queries without callbacks or live view
+    /// access. Reads admit and poll background parsing; tokens are empty until
     /// the first complete forest is installed. Initial parsing failures
     /// are sticky generation-1 read errors. The view
     /// holds a READ source handle while open, writes no source and
@@ -173,25 +172,24 @@ declare! {
     /// Folds support the pinned bare `trim! @fold` directive; other trim
     /// forms and trimming repeated captures are `Unsupported`.
     /// Whole fold candidates are cached per generation. Computing them
-    /// shares parsing's 4 ms / 8 ms cooperative window and returns `Busy`
+    /// uses a foreground 4 ms / 8 ms cooperative window and returns `Busy`
     /// until complete, retaining query cursors and work across calls.
     /// Edits invalidate this cache; it is recomputed without incremental
     /// reuse. Capture and work bounds apply to the whole cached set;
     /// overflow is `NoSpace` even for a small requested range.
     ///
-    /// `tokens` continues pending parsing with a cooperative 4 ms budget
-    /// shared by all reads, injection matching and child parses. A view
-    /// waits an 8 ms monotonic window after each slice. While
-    /// pending, captures use the last complete forest shifted through
-    /// every edit; `settled` is false. Positions and generation always
-    /// describe the current text, but syntax may be provisional. Clients
-    /// paint it without caching it as final and request another frame.
-    /// A complete forest is installed atomically; `settled` then is true.
-    /// `node`, `objects`, `language`, `folds` and `indent` advance at most
-    /// one such slice:
-    /// exact success when settled, otherwise `Busy`. Repeated calls make
-    /// progress without token reads. Operators retain their request and
-    /// yield frames until settled; they never force a synchronous parse.
+    /// Reads admit background work, observe completion and publish; they
+    /// never advance parsing. Pending tokens use the last complete forest
+    /// shifted through every edit, with `settled: false`. Positions and
+    /// generation describe current text; syntax may be provisional.
+    /// Unready highlights also keep tokens provisional after forest readiness.
+    /// Clients paint without caching these answers as final. Completion wakes
+    /// the hosted owner; its next read observes the result. A complete current
+    /// forest publishes atomically. Exact node, object, language, fold and
+    /// indent reads return `Busy` until ready; repeated reads can observe
+    /// progress without token reads. Operators retain requests across frames.
+    /// No read forces synchronous parsing. The native owned-work contract
+    /// owns admission refusal, cancellation and library lifetime.
     ///
     /// Every answer carries this view's generation, starting at 1 and
     /// increasing once per change to its visible text, never wrapping.

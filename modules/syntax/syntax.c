@@ -1,5 +1,6 @@
 /* Hosted syntax payload and on-demand language libraries. */
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,7 @@
 #include "grammar.h"
 #include "forest.h"
 #include "query.h"
+#include "work.h"
 
 enum { LANGUAGE_BYTES = 64 };
 
@@ -23,6 +25,8 @@ struct language {
 static struct language *languages;
 static char missing[FOREST_TREES][65];
 static unsigned missing_count;
+static unsigned char missing_reported[FOREST_TREES];
+static pthread_mutex_t grammar_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static char parser_dir[4096];
 
@@ -53,6 +57,7 @@ static uint64_t lookup(const rv_calls *k, uint64_t parent, const char *name) {
 }
 
 static void log_warning(const rv_calls *k, const char *text) {
+    if (!k) return;
     uint8_t request[8192 + 30] = {0};
     rv_bytes reply;
     rv_reply opened;
@@ -124,6 +129,7 @@ static rv_reply start(void *ctx, const rv_calls *k, rv_rd home) {
     const rv_bytes api = {syntax_decl, sizeof syntax_decl};
     rv_reply rd;
     (void)ctx;
+    if (!work_available()) return (rv_reply){RV_UNSUPPORTED, 0};
     view_reset_cursor();
     perf_reset();
     rd = directory();
@@ -154,6 +160,7 @@ static void stop(void *ctx) {
         free(languages);
         languages = next;
     }
+    work_stop();
 }
 
 /* Dropping an assembly can dlclose its library without an explicit stop. */
@@ -167,6 +174,54 @@ static rv_reply open_(void *ctx, const rv_calls *k, rv_rd rd,
     return (rv_reply){RV_OK, rd};
 }
 
+static struct language *known_language(const char *name) {
+    struct language *loaded;
+    for (loaded = languages; loaded; loaded = loaded->next)
+        if (!strcmp(loaded->grammar.name, name)) return loaded;
+    return NULL;
+}
+
+static struct language *cached_language(const char *name) {
+    struct language *loaded;
+    pthread_mutex_lock(&grammar_lock);
+    loaded = known_language(name);
+    pthread_mutex_unlock(&grammar_lock);
+    return loaded;
+}
+
+static const struct grammar *installed(struct language *loaded) {
+    struct language *before;
+    pthread_mutex_lock(&grammar_lock);
+    before = known_language(loaded->grammar.name);
+    if (!before) { loaded->next = languages; languages = loaded; }
+    for (size_t i = 0; i < missing_count; ++i) {
+        if (strcmp(missing[i], loaded->grammar.name)) continue;
+        --missing_count;
+        memcpy(missing[i], missing[missing_count], sizeof missing[i]);
+        missing_reported[i] = missing_reported[missing_count];
+        break;
+    }
+    pthread_mutex_unlock(&grammar_lock);
+    if (!before) return &loaded->grammar;
+    dlclose(loaded->library);
+    free(loaded);
+    return &before->grammar;
+}
+
+static void grammar_warnings(const rv_calls *k) {
+    char name[65] = "", path[sizeof parser_dir + LANGUAGE_BYTES + 5];
+    pthread_mutex_lock(&grammar_lock);
+    for (size_t i = 0; i < missing_count; ++i) {
+        if (missing_reported[i]) continue;
+        strcpy(name, missing[i]); missing_reported[i] = 1;
+        break;
+    }
+    pthread_mutex_unlock(&grammar_lock);
+    if (!*name) return;
+    snprintf(path, sizeof path, "%s/%s.so", parser_dir, name);
+    warning(k, name, path);
+}
+
 static rv_reply load_language(const rv_calls *k, const char *name,
                               const struct grammar **result) {
     struct language *loaded;
@@ -175,12 +230,8 @@ static rv_reply load_language(const rv_calls *k, const char *name,
     TSParser *parser;
     char path[sizeof parser_dir + LANGUAGE_BYTES + 5], symbol[96];
     void *library;
-    for (loaded = languages; loaded; loaded = loaded->next) {
-        if (strcmp(loaded->grammar.name, name) == 0) {
-            *result = &loaded->grammar;
-            return (rv_reply){RV_OK, 0};
-        }
-    }
+    loaded = cached_language(name);
+    if (loaded) { *result = &loaded->grammar; return (rv_reply){RV_OK, 0}; }
     snprintf(path, sizeof path, "%s/%s.so", parser_dir, name);
     snprintf(symbol, sizeof symbol, "tree_sitter_%s", name);
     library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -212,16 +263,7 @@ static rv_reply load_language(const rv_calls *k, const char *name,
     loaded->grammar.data = data;
     loaded->grammar.highlights = query_load(k, parser_dir, name, data);
     loaded->grammar.injections = query_injection_load(k, parser_dir, name, data);
-    *result = &loaded->grammar;
-    for (size_t i = 0; i < missing_count; ++i)
-        if (!strcmp(missing[i], name)) {
-            --missing_count;
-            if (i != missing_count)
-                memcpy(missing[i], missing[missing_count], sizeof missing[i]);
-            break;
-        }
-    loaded->next = languages;
-    languages = loaded;
+    *result = installed(loaded);
     return (rv_reply){RV_OK, 0};
 }
 
@@ -256,20 +298,28 @@ rv_reply grammar_load(const rv_calls *k, const char *name, int optional,
               (name[i] >= '0' && name[i] <= '9') || name[i] == '_'))
             return (rv_reply){RV_INVALID, 0};
     if (optional) {
-        struct language *known;
-        for (known = languages; known; known = known->next)
-            if (!strcmp(known->grammar.name, name)) {
-                *out = &known->grammar;
-                return (rv_reply){RV_OK, 0};
-            }
+        struct language *known = cached_language(name);
+        if (known) { *out = &known->grammar; return (rv_reply){RV_OK, 0}; }
+        pthread_mutex_lock(&grammar_lock);
         for (i = 0; i < missing_count; ++i)
-            if (!strcmp(missing[i], name)) return (rv_reply){RV_INVALID, 0};
-        if (missing_count == FOREST_TREES)
-            return (rv_reply){RV_NOSPACE, 0};
+            if (!strcmp(missing[i], name)) break;
+        int absent = i != missing_count;
+        int full = missing_count == FOREST_TREES;
+        pthread_mutex_unlock(&grammar_lock);
+        if (absent) return (rv_reply){RV_INVALID, 0};
+        if (full) return (rv_reply){RV_NOSPACE, 0};
     }
     result = load_language(k, name, out);
-    if (optional && result.status == RV_INVALID)
-        strcpy(missing[missing_count++], name);
+    if (optional && result.status == RV_INVALID) {
+        pthread_mutex_lock(&grammar_lock);
+        for (i = 0; i < missing_count; ++i)
+            if (!strcmp(missing[i], name)) break;
+        if (i == missing_count && missing_count < FOREST_TREES) {
+            strcpy(missing[i], name); missing_reported[i] = k != NULL;
+            ++missing_count;
+        }
+        pthread_mutex_unlock(&grammar_lock);
+    }
     return result;
 }
 
@@ -391,8 +441,11 @@ static rv_reply view_call(void *ctx, const rv_calls *k, uint64_t h,
     if (api != view_hash || method > 7)
         return (rv_reply){RV_UNSUPPORTED, 0};
     for (view = views; view; view = view->next) {
-        if (view->rd == h)
+        if (view->rd == h) {
+            grammar_warnings(k);
+            query_warnings(k);
             return view_apply(view, views, k, method, in, out);
+        }
     }
     return (rv_reply){RV_GONE, 0};
 }
