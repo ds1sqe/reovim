@@ -336,7 +336,7 @@ fn drive(
     // when the Plugin has changed it.
     let mut shape = None;
     let mode = std::env::var("REOVIM_PERF_PROBES").ok();
-    let probes = matches!(mode.as_deref(), None | Some("all" | "present"));
+    let probes = matches!(mode.as_deref(), Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
     draw(tui, &mut shape, host, probes, trace)?;
     let mut idle = Instant::now();

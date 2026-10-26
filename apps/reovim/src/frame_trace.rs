@@ -51,7 +51,7 @@ impl Trace {
             return Ok(None);
         }
         let mode = std::env::var("REOVIM_PERF_PROBES");
-        if !matches!(mode.as_deref(), Err(_) | Ok("all")) {
+        if !matches!(mode.as_deref(), Ok("all")) {
             return Err(Fail::Cli("frame trace requires all probes".into()));
         }
         checked_stamp()?;

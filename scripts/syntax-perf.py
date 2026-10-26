@@ -166,6 +166,7 @@ class Editor:
         self.shape = None
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
+            os.environ["REOVIM_PERF_PROBES"] = mode
             os.environ["TERM"] = "xterm-256color"
             os.environ["XDG_CONFIG_HOME"] = str(directory / "config")
             os.environ["XDG_RUNTIME_DIR"] = str(directory / "run")

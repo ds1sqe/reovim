@@ -240,7 +240,7 @@ counters use a metadata mutex; disabled probes avoid it.
 
 `REOVIM_PERF_PROBES=off` disables stage clocks and bookkeeping; the collector
 still measures endpoints and checks functional outcomes. `parse`, `query`,
-`present` select individual probes; unset or `all` selects all. Disabled stages
+`present` select individual probes; `all` selects all. Unset means off. Disabled stages
 record no observations: zero counters then mean unavailable data, not zero
 work. The portable adapter API also accepts untimed observations explicitly.
 

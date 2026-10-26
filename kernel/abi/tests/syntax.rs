@@ -422,6 +422,7 @@ fn run_child(path: &Path, parser_dir: &Path, missing: bool, xdg: bool) {
         "--nocapture",
     ]);
     command.env("REOVIM_SYNTAX_TEST_LIBRARY", path);
+    command.env("REOVIM_PERF_PROBES", "all");
     command.env("REOVIM_SYNTAX_TEST_MISSING", if missing { "1" } else { "0" });
     command.env("REOVIM_SYNTAX_TEST_EXPECT_DIR", parser_dir);
     if xdg {

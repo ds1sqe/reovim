@@ -42,7 +42,7 @@ void perf_reset(void) {
     memset(snapshots, 0, sizeof snapshots);
     atomic_store_explicit(&clock_failures, 0, memory_order_relaxed);
     token_generation = 0; token_settled = 0;
-    enabled = !mode || strcmp(mode, "all") == 0 ? 31
+    enabled = !mode ? 0 : strcmp(mode, "all") == 0 ? 31
         : strcmp(mode, "parse") == 0 ? 27
         : strcmp(mode, "query") == 0 ? 4 : 0;
     mode = getenv("REOVIM_PERF_FRAME_TRACE");

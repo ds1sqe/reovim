@@ -323,6 +323,11 @@ fn subprocess(name: &str, dir: &Path) {
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--include-ignored", "--nocapture"])
         .env("REOVIM_PAINT_CHILD", "1")
+        .env(
+            "REOVIM_PERF_PROBES",
+            std::env::var("REOVIM_PERF_PROBES")
+                .unwrap_or_else(|_| "all".into()),
+        )
         .env("REOVIM_SYNTAX_MODULE", dir.join("syntax.rvm"))
         .env("REOVIM_SYNTAX_PARSER_DIR", dir.join("site/parser"))
         .status()

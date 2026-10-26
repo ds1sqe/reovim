@@ -37,6 +37,10 @@ gates, checks final fenced Rust colours and unchanged Buffer/file bytes,
 and omits scrolling, save and prompt workloads. Baseline mode is unavailable
 for this parsed-fence workload.
 
+Shipped syntax and presentation counters default off. Collectors explicitly
+export their selected `REOVIM_PERF_PROBES` mode (default `all`) to the child
+and record it as `probe_mode`; `off` keeps endpoint and semantic checks.
+
 For causal attribution on that workload, set `REOVIM_PERF_FRAME_TRACE=1`
 with `REOVIM_PERF_PROBES=all`. It requires the bare same-thread Linux
 editor and a Markdown draft. The existing 64-frame presentation history

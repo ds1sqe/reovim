@@ -1,6 +1,7 @@
 #![allow(unsafe_code)]
 //! Real native parser work held while authored input is presented.
 mod jobs;
+mod probes;
 mod waking;
 
 use std::sync::Arc;
@@ -34,6 +35,7 @@ fn load(
 }
 
 fn settled(host: &Host, tui: &mut Tui, vim: &Editor) {
+    frame(tui);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         vim.poll_pairs(&host.own()).unwrap();
