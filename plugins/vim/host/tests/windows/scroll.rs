@@ -178,6 +178,21 @@ fn scrollbar_seek_and_drag_apply_through_the_ordered_stream() {
 }
 
 #[test]
+fn scrollbar_burst_retains_the_latest_seek_before_release() {
+    let (it, mut tui) = Windows::with_tui("pointer-scrollbar-burst");
+    it.rig.file("long", long_text().as_bytes());
+    common::completed(&it.host, &mut tui, ":edit long<CR>");
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(10, 79, 1, 0)).unwrap();
+    let mut drag = packet(21, 79, 0, 0);
+    drag.button = 1;
+    tui.pointer(drag).unwrap();
+    tui.pointer(packet(21, 79, 2, 0)).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.view(it.first).top, 78 * 9);
+}
+
+#[test]
 fn kinetic_scrolling_is_opt_in_bounded_and_cancelled_by_a_key() {
     let (it, mut tui) = Windows::with_tui("pointer-kinetic-policy");
     it.rig.file("long", long_text().as_bytes());
