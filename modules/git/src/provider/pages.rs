@@ -64,16 +64,25 @@ impl repository::Api for Git {
     ) -> Result<Rd, Error> {
         self.query(ctx, rd, 3, Some(file))
     }
-    fn branches(&self, _: &dyn Calls, _: Rd) -> Result<Rd, Error> {
-        Err(Error::Unsupported)
+    fn branches(&self, ctx: &dyn Calls, rd: Rd) -> Result<Rd, Error> {
+        self.catalog_query(ctx, rd, crate::job::Request::Branches)
     }
     fn log(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: repository::Log,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: repository::Log,
     ) -> Result<Rd, Error> {
-        Err(Error::Unsupported)
+        self.catalog_query(ctx, rd, crate::job::Request::log(request)?)
+    }
+
+    fn show(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        commit: result::Oid,
+    ) -> Result<Rd, Error> {
+        self.catalog_query(ctx, rd, crate::job::Request::show(commit)?)
     }
     fn stage(
         &self,
@@ -141,19 +150,7 @@ impl result::Api for Git {
         let Some(Answer::File { patch, .. }) = &observed.answer else {
             return Err(Error::Invalid);
         };
-        let at = usize::try_from(page.at).map_err(|_| Error::Invalid)?;
-        if page.len > 65536 || at > patch.len() {
-            return Err(Error::Invalid);
-        }
-        let end = at
-            .checked_add(page.len as usize)
-            .ok_or(Error::Invalid)?
-            .min(patch.len());
-        bounded(result::Diff {
-            total: patch.len() as u64,
-            at: page.at,
-            bytes: patch[at..end].to_vec(),
-        })
+        bytes_page(patch, &page)
     }
 
     fn hunks(
@@ -197,20 +194,62 @@ impl result::Api for Git {
     }
     fn branches(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: result::Page,
+        ctx: &dyn Calls,
+        rd: Rd,
+        page: result::Page,
     ) -> Result<result::Branches, Error> {
-        Err(Error::Invalid)
+        if page.count > 256 {
+            return Err(Error::Invalid);
+        }
+        let observed = self.ready(ctx, rd, 5)?;
+        let Some(Answer::Branches { head, items, .. }) = &observed.answer
+        else {
+            return Err(Error::Invalid);
+        };
+        let range = range(items.len(), &page)?;
+        bounded(result::Branches {
+            head: head.clone(),
+            total: items.len() as u64,
+            items: items[range].to_vec(),
+        })
     }
+
     fn log(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: result::Page,
+        ctx: &dyn Calls,
+        rd: Rd,
+        page: result::Page,
     ) -> Result<result::Commits, Error> {
-        Err(Error::Invalid)
+        if page.count > 256 {
+            return Err(Error::Invalid);
+        }
+        let observed = self.ready(ctx, rd, 6)?;
+        let Some(Answer::Commits { items, .. }) = &observed.answer else {
+            return Err(Error::Invalid);
+        };
+        let range = range(items.len(), &page)?;
+        bounded(result::Commits {
+            total: items.len() as u64,
+            items: items[range].to_vec(),
+        })
     }
+
+    fn show(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        page: result::Bytes,
+    ) -> Result<result::Diff, Error> {
+        if page.len > 65536 {
+            return Err(Error::Invalid);
+        }
+        let observed = self.ready(ctx, rd, 10)?;
+        let Some(Answer::Show { bytes }) = &observed.answer else {
+            return Err(Error::Invalid);
+        };
+        bytes_page(bytes, &page)
+    }
+
     fn blocked(
         &self,
         _: &dyn Calls,
@@ -252,4 +291,23 @@ fn named(name: &str) -> Error {
         "Cancelled" => Error::Cancelled,
         _ => Error::Unsupported,
     }
+}
+
+fn bytes_page(
+    bytes: &[u8],
+    page: &result::Bytes,
+) -> Result<result::Diff, Error> {
+    let at = usize::try_from(page.at).map_err(|_| Error::Invalid)?;
+    if at > bytes.len() || page.len > 65536 {
+        return Err(Error::Invalid);
+    }
+    let end = at
+        .checked_add(page.len as usize)
+        .ok_or(Error::Invalid)?
+        .min(bytes.len());
+    bounded(result::Diff {
+        total: bytes.len() as u64,
+        at: page.at,
+        bytes: bytes[at..end].to_vec(),
+    })
 }

@@ -18,6 +18,8 @@ declare! {
 }
 
 declare! {
+    pub use super::result::Oid;
+
     /// `/module/git/<repo>`: start work and return its result Rd at once.
     /// File paths are relative to the opened directory. Analysis captures
     /// current Buffer bytes, never a saved file.
@@ -31,6 +33,7 @@ declare! {
         6 stage(hunk: Hunk) -> Rd: WRITE;
         7 reset(hunk: Hunk) -> Rd: WRITE;
         8 checkout(branch: [u8; 1024]) -> Rd: WRITE;
+        9 show(commit: Oid) -> Rd: READ;
     }
     record File { path: [u8; 4096], buffer: Rd, expected: u64 }
     record Log { reference: [u8; 1024], path: [u8; 4096], limit: u32 }
@@ -49,6 +52,7 @@ declare! {
         5 branches(page: Page) -> Branches: READ;
         6 log(page: Page) -> Commits: READ;
         7 blocked(page: Page) -> Paths: READ;
+        8 show(page: Bytes) -> Diff: READ;
     }
     record State {
         kind: u8, ready: bool, error: utf8(32), detail: [u8; 4096],

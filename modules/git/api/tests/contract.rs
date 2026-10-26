@@ -35,8 +35,10 @@ fn renderings_load_and_check_buffer_hunk_calls() {
         "stage = h r i => git.repository.stage h -result r -id i",
         "reset = h r i => git.repository.reset h -result r -id i",
         "checkout = h b => git.repository.checkout h -branch b",
+        "commit_show = h a b => git.repository.show h -algorithm a -bytes b",
         "use git.result",
         "blocked = h f c => git.result.blocked h -first f -count c",
+        "show_page = h a l => git.result.show h -at a -len l",
     ] {
         let fipe::embed::Outcome::Done(report) = session.line(call) else {
             panic!("Git declarations requested a filesystem module");

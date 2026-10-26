@@ -54,6 +54,7 @@ struct Repository {
 }
 
 struct Observed {
+    catalog: Option<job::Request>,
     repo: Rd,
     file: Option<(repository::File, Handle)>,
     readers: usize,
@@ -177,6 +178,9 @@ mod file_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod blame_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod catalog_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod repository_tests;

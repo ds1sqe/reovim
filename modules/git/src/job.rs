@@ -16,6 +16,8 @@ use crate::{
 
 mod action;
 mod blame;
+mod catalog;
+pub use catalog::Request;
 mod file;
 pub use action::Action;
 mod discover;
@@ -45,6 +47,7 @@ enum Phase {
     Align,
     Group,
     Render,
+    Catalog,
     BlameHead,
     BlameTree,
     BlameRun,
@@ -94,6 +97,18 @@ impl Work {
 }
 
 pub enum Answer {
+    Branches {
+        head: result::Head,
+        items: Vec<result::Branch>,
+        retained: usize,
+    },
+    Commits {
+        items: Vec<result::Commit>,
+        retained: usize,
+    },
+    Show {
+        bytes: Vec<u8>,
+    },
     Blame {
         items: Vec<result::Line>,
         retained: usize,
@@ -124,9 +139,11 @@ impl Answer {
 
     pub(super) fn retained(&self) -> usize {
         match self {
-            Self::Status { retained, .. } | Self::Blame { retained, .. } => {
-                *retained
-            }
+            Self::Status { retained, .. }
+            | Self::Blame { retained, .. }
+            | Self::Branches { retained, .. }
+            | Self::Commits { retained, .. } => *retained,
+            Self::Show { bytes } => bytes.capacity(),
             Self::Mutation { .. } => 0,
             Self::File { snapshot, hunks, patch } => {
                 hunks.capacity() * core::mem::size_of::<result::Hunk>()
@@ -144,13 +161,19 @@ impl Answer {
         match self {
             Self::Status { text, .. } => text,
             Self::File { patch, .. } => patch,
-            Self::Mutation { .. } | Self::Blame { .. } => b"",
+            Self::Show { bytes } => bytes,
+            Self::Mutation { .. }
+            | Self::Blame { .. }
+            | Self::Branches { .. }
+            | Self::Commits { .. } => b"",
         }
     }
 }
 
 pub struct Job {
     kind: u8,
+    algorithm: u8,
+    catalog: catalog::Catalog,
     blame: blame::Blame,
     service: Rc<dyn Processes>,
     cwd: Vec<u8>,
@@ -187,6 +210,8 @@ impl Job {
     ) -> Self {
         Self {
             kind: 0,
+            algorithm: 0,
+            catalog: catalog::Catalog::new(),
             blame: blame::Blame::new(),
             service,
             ceiling: parent(&cwd),
@@ -242,6 +267,7 @@ impl Job {
             | Phase::Align
             | Phase::Group
             | Phase::Render => self.compare(held)?,
+            Phase::Catalog => self.catalog(held)?,
             Phase::BlameHead
             | Phase::BlameTree
             | Phase::BlameRun
@@ -258,6 +284,11 @@ impl Job {
 
     pub const fn requested(mut self, kind: u8) -> Self {
         self.kind = kind;
+        self
+    }
+
+    pub fn requested_catalog(mut self, request: Option<Request>) -> Self {
+        self.catalog.request = request;
         self
     }
 
@@ -419,6 +450,9 @@ impl Job {
 
     pub(super) fn finish(self) -> Answer {
         let retained = self.status_retained();
+        if self.catalog.request.is_some() {
+            return self.catalog.finish();
+        }
         if self.kind == 3 {
             return Answer::Blame {
                 retained: self.blame.retained(),

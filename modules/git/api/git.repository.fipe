@@ -4,6 +4,7 @@
 ##! repository api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<git.repository>
+use git.result
 ## The File type.
 pub type File {
     ## The path field.
@@ -47,3 +48,5 @@ pub stage: (h: Rd<git.repository>) -> (result: Rd<()>) -> (id: U64) -> Rd<()>
 pub reset: (h: Rd<git.repository>) -> (result: Rd<()>) -> (id: U64) -> Rd<()>
 ## Needs WRITE.
 pub checkout: (h: Rd<git.repository>) -> (branch: Vec<U8>) -> Rd<()>
+## Needs READ.
+pub show: (h: Rd<git.repository>) -> (algorithm: U8) -> (bytes: Vec<U8>) -> Rd<()>

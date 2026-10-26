@@ -196,3 +196,5 @@ pub branches: (h: Rd<git.result>) -> (first: U64) -> (count: U32) -> Branches
 pub log: (h: Rd<git.result>) -> (first: U64) -> (count: U32) -> Commits
 ## Needs READ.
 pub blocked: (h: Rd<git.result>) -> (first: U64) -> (count: U32) -> Paths
+## Needs READ.
+pub show: (h: Rd<git.result>) -> (at: U64) -> (len: U32) -> Diff

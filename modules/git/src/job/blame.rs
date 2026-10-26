@@ -280,7 +280,7 @@ impl Job {
     }
 }
 
-fn number(bytes: &[u8]) -> Result<u64, Error> {
+pub(super) fn number(bytes: &[u8]) -> Result<u64, Error> {
     if bytes.is_empty() {
         return Err(Error::Invalid);
     }
@@ -294,14 +294,14 @@ fn number(bytes: &[u8]) -> Result<u64, Error> {
     })
 }
 
-fn signed(bytes: &[u8]) -> Result<i64, Error> {
+pub(super) fn signed(bytes: &[u8]) -> Result<i64, Error> {
     core::str::from_utf8(bytes)
         .map_err(|_| Error::Invalid)?
         .parse()
         .map_err(|_| Error::Invalid)
 }
 
-fn offset(bytes: &[u8]) -> Result<i64, Error> {
+pub(super) fn offset(bytes: &[u8]) -> Result<i64, Error> {
     if bytes.len() != 5 || !matches!(bytes[0], b'+' | b'-') {
         return Err(Error::Invalid);
     }

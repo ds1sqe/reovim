@@ -1,8 +1,9 @@
 # Git Module contract
 
 The Experimental [declarations](api/src/lib.rs) have a `no_std + alloc`
-provider covers status, diff, hunks, blame, stage and reset. Other declared
-operations return `Unsupported`. Git uses only the granted Interface Process
+provider covers status, diff, hunks, blame, branches, log, commit display,
+stage and reset. Checkout currently returns `Unsupported`. Git uses only
+the granted Interface Process
 table; it introduces no native subprocess or repository reader.
 Plugins depend on these declarations and Resource paths, never a concrete
 provider. Client presentation, key bindings and picker actions stay outside
@@ -37,7 +38,7 @@ Bound job admission; pressure refuses `Busy` or `NoSpace`, never unbounded
 queue growth. Lease, watch and worker retirement are provider obligations.
 
 `State.kind` is 1 status, 2 diff, 3 blame, 4 hunks, 5 branches, 6 log,
-7 stage, 8 reset or 9 checkout. While pending, `ready=false`, error/detail are empty;
+7 stage, 8 reset, 9 checkout or 10 commit display. While pending, `ready=false`, error/detail are empty;
 page calls return `Busy`. Completion sets `ready=true` once and publishes
 Modify on state and root; successful completion has empty error/detail.
 The progress child reports work units, with total zero while unknown; it
@@ -98,7 +99,7 @@ leased while selecting, previewing or acting on a hunk.
 HEAD commit attribution, original zero-based line and historical path;
 Buffer changes relative to HEAD carry absent commit, empty author/summary,
 zero time/offset and the current path/line. Index-only changes do not make
-an unchanged HEAD line committed. Author and summary are raw Git bytes;
+an unchanged HEAD line uncommitted. Author and summary are raw Git bytes;
 time is signed Unix seconds, offset is signed minutes east of UTC.
 
 ## Stage and reset
@@ -128,32 +129,11 @@ Errors before the cut cause no mutation. If a durable index publication's
 outcome cannot be confirmed, report `Indeterminate`; do not claim rollback
 or retry automatically. Requery index state before another stage action.
 
-## Status, branches and log
+## Status, branches, log and commit display
 
-`status` describes disk work tree/index state, like Git status, independently
-of open unsaved Buffers. Entries are sorted by raw path bytes, include
-untracked files, omit ignored files, and expose Git porcelain XY bytes in
-`index/worktree`: space, M, T, A, D, R, C, U or ?. Preserve both conflict
-columns; rename/copy has `original` source path, otherwise it is empty.
-Rename detection uses Git's normal default, not a Plugin similarity policy.
-
-Status and branches include `Head`: full reference bytes and commit Oid.
-Attached HEAD has a full local ref; unborn HEAD retains that ref and absent
-commit; detached HEAD has empty reference and present commit. `branches`
-lists local and remote-tracking refs, sorted by full raw ref, with full
-upstream ref or empty when absent, tip commit, current and remote flags.
-Only an attached
-local branch can be current; remote marks refs/remotes/ entries. Detached
-HEAD makes no branch current. Exclude symbolic remote HEAD aliases.
-
-`Log.reference` is empty for HEAD or a full local or remote-tracking branch
-reference, not an arbitrary revspec. `path` is empty for all paths or follows File path rules;
-path filtering does not follow renames. `limit` is 1..4096. Log is newest
-first in Git topological order, ties by commit id, capped at limit; total
-counts that selected capped list, not all repository history. Unborn HEAD
-has an empty log. Commit parents preserve commit order; author, summary,
-time and offset use the blame conventions. Summary is the first message
-line without its terminating LF, not a client-formatted commit message.
+Catalog records, pinned native topological order and read-only commit display
+are owned by [queries](api/queries.md). Result lifecycle, Oid encoding and
+page bounds remain here.
 
 `Oid.algorithm` is 0 absent (empty bytes), 1 SHA-1 (20 bytes), or 2 SHA-256
 (32 bytes). Preserve complete IDs; abbreviated hashes are presentation.
@@ -182,7 +162,8 @@ external-source invalidation: clean Buffers reread through their source;
 unsaved Buffers/drafts retain their content and are flagged as externally
 changed for the Client to resolve. A Buffer is never silently overwritten
 by checkout and its History is not reset. The source owner implements that
-reread/invalidation journey; this API declares no private Buffer reload.
+journey through [Text refresh](../text/api/refresh.md) and
+[Client draft refresh](../../clients/core/api/refresh.md).
 
 ## Bounds and failures
 

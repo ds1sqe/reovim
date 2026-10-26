@@ -84,6 +84,7 @@ impl Git {
             let query = crate::job::Work::Query(
                 Job::new(self.process.clone(), cwd, result.file.clone())
                     .requested(result.state.kind)
+                    .requested_catalog(result.catalog.clone())
                     .scoped(&ceiling, self.scopes.clone()),
             );
             result.job = Some(
@@ -202,6 +203,22 @@ impl Git {
         registered
     }
 
+    pub(super) fn catalog_query(
+        &self,
+        ctx: &dyn Calls,
+        repo: Rd,
+        request: crate::job::Request,
+    ) -> Result<Rd, Error> {
+        let rd = self.query(ctx, repo, request.kind(), None)?;
+        self.state
+            .borrow_mut()
+            .results
+            .get_mut(&rd)
+            .ok_or(Error::Gone)?
+            .catalog = Some(request);
+        Ok(rd)
+    }
+
     pub(super) fn register_result(
         &self,
         ctx: &dyn Calls,
@@ -218,6 +235,7 @@ impl Git {
                 state.results.insert(
                     root,
                     Observed {
+                        catalog: None,
                         repo,
                         readers: 0,
                         children,

@@ -36,6 +36,7 @@ impl Job {
                 detail: Vec::new(),
             });
         }
+        self.algorithm = if out.ends_with(b"sha256\n") { 2 } else { 1 };
         self.phase = Phase::Prefix;
         Ok(())
     }
@@ -97,8 +98,14 @@ impl Job {
             crate::parse::path(&path)?;
             file.path = path;
         }
-        self.phase =
-            if self.file.is_some() { Phase::Index } else { Phase::Status };
+        self.catalog.prefix(&self.prefix)?;
+        self.phase = if self.catalog.request.is_some() {
+            Phase::Catalog
+        } else if self.file.is_some() {
+            Phase::Index
+        } else {
+            Phase::Status
+        };
         Ok(())
     }
 

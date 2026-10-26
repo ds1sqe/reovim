@@ -120,9 +120,13 @@ impl Git {
             Part::Progress => encode(&result.ok_or(Error::Gone)?.progress),
             Part::Result => return text(result.ok_or(Error::Gone)?, at, len),
             Part::Open => b"open(root: Rd) -> repository\n".to_vec(),
-            Part::Repository => {
-                b"status(), diff(file), hunks(file) -> result\n".to_vec()
-            }
+            Part::Repository => concat!(
+                "status(), diff(file), blame(file), hunks(file), ",
+                "branches(), log(request), show(commit), stage(hunk), ",
+                "reset(hunk), checkout(branch) -> result\n",
+            )
+            .as_bytes()
+            .to_vec(),
         };
         Ok(part(&bytes, at, len.min(65536)))
     }
@@ -225,6 +229,11 @@ fn text(
         let name = match result.state.kind {
             1 => "status",
             2 => "diff",
+            3 => "blame",
+            5 => "branches",
+            6 => "log",
+            9 => "checkout",
+            10 => "show",
             7 => "stage",
             8 => "reset",
             _ => "hunks",
