@@ -13,6 +13,7 @@ pub struct Checkout {
     native: Option<Box<dyn checkout::Transaction>>,
     accepted: bool,
     report: Option<Report>,
+    pub(super) progressed: bool,
 }
 
 impl Checkout {
@@ -24,6 +25,7 @@ impl Checkout {
             native: None,
             accepted: false,
             report: None,
+            progressed: true,
         }
     }
 
@@ -36,12 +38,16 @@ impl Checkout {
         ctx: &dyn Calls,
         held: &mut Held,
     ) -> Result<bool, Failure> {
+        self.progressed = true;
         if self.prepare.is_some() {
             return self.prepare(ctx, held);
         }
         let native = self.native.as_mut().ok_or(Error::Gone)?;
         match native.poll() {
-            checkout::Status::Pending => Ok(false),
+            checkout::Status::Pending => {
+                self.progressed = false;
+                Ok(false)
+            }
             checkout::Status::Prepared => self.accept(),
             checkout::Status::Finished(report) => {
                 validate(&report)?;
@@ -59,6 +65,7 @@ impl Checkout {
     ) -> Result<bool, Failure> {
         let prepare = self.prepare.as_mut().ok_or(Error::Gone)?;
         let done = prepare.step(ctx, held)?;
+        self.progressed = prepare.progressed;
         self.scope = prepare.scope();
         if !done {
             return Ok(false);
@@ -81,6 +88,7 @@ impl Checkout {
     }
 
     fn accept(&mut self) -> Result<bool, Failure> {
+        self.progressed = !self.accepted;
         if !self.accepted {
             self.native
                 .as_mut()

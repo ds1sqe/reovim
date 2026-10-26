@@ -8,17 +8,23 @@ use reovim_text_api::bytes;
 
 use super::{Answer, Failure, Held, Job, STEP, Snapshot, file};
 
+enum Phase {
+    Verify,
+    Build,
+    Commit,
+}
+
 pub struct Action {
     check: Job,
     snapshot: Rc<Snapshot>,
     hunk: Hunk,
     reset: bool,
-    verified: bool,
+    phase: Phase,
     index: Rc<dyn index::Transactions>,
     native: Option<Box<dyn index::Transaction>>,
     staged: Vec<u8>,
-    committing: bool,
     revision: u64,
+    pub(super) progressed: bool,
 }
 
 impl Action {
@@ -38,12 +44,12 @@ impl Action {
             snapshot,
             hunk,
             reset,
-            verified: false,
+            phase: Phase::Verify,
             index,
             native: None,
             staged: Vec::new(),
-            committing: false,
             revision: 0,
+            progressed: true,
         }
     }
 
@@ -52,12 +58,19 @@ impl Action {
         ctx: &dyn Calls,
         held: &mut Held,
     ) -> Result<bool, Failure> {
+        self.progressed = true;
         if self.native.is_some() {
             return self.publication(ctx);
         }
         self.fence(ctx)?;
-        if !self.verified {
-            return self.verify(held);
+        if matches!(self.phase, Phase::Verify) {
+            let outcome = self.verify(held);
+            self.progressed = self
+                .check
+                .run
+                .as_ref()
+                .is_none_or(super::super::run::Run::progressed);
+            return outcome;
         }
         if self.reset {
             return self.reset(ctx);
@@ -103,7 +116,7 @@ impl Action {
         if file::entries(&out, &path)? != self.snapshot.index {
             return Err(Error::Stale.into());
         }
-        self.verified = true;
+        self.phase = Phase::Build;
         Ok(false)
     }
 
@@ -159,7 +172,10 @@ impl Action {
     fn publication(&mut self, ctx: &dyn Calls) -> Result<bool, Failure> {
         let status = self.native.as_mut().ok_or(Error::Invalid)?.poll();
         match status {
-            index::Status::Pending => Ok(false),
+            index::Status::Pending => {
+                self.progressed = false;
+                Ok(false)
+            }
             index::Status::Prepared => self.commit(ctx),
             index::Status::Failed(error) => Err(failure(error)),
             index::Status::Committed => {
@@ -172,7 +188,8 @@ impl Action {
     }
 
     fn commit(&mut self, ctx: &dyn Calls) -> Result<bool, Failure> {
-        if self.committing {
+        if matches!(self.phase, Phase::Commit) {
+            self.progressed = false;
             return Ok(false);
         }
         self.fence(ctx)?;
@@ -181,7 +198,7 @@ impl Action {
             .ok_or(Error::Invalid)?
             .commit()
             .map_err(failure)?;
-        self.committing = true;
+        self.phase = Phase::Commit;
         Ok(false)
     }
 

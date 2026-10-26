@@ -28,7 +28,7 @@ mod status;
 const INPUT: usize = 8 << 20;
 const STEP: usize = 16384;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
     Discover,
     Prefix,
@@ -90,6 +90,14 @@ impl Work {
             Self::Query(job) => job.scope(),
             Self::Action(action) => Some(action.scope()),
             Self::Checkout(checkout) => checkout.scope(),
+        }
+    }
+
+    pub const fn progressed(&self) -> bool {
+        match self {
+            Self::Query(job) => job.progressed,
+            Self::Action(action) => action.progressed,
+            Self::Checkout(checkout) => checkout.progressed,
         }
     }
 
@@ -202,6 +210,7 @@ pub struct Job {
     scopes: crate::Scopes,
     pub(super) file: Option<(File, Handle)>,
     phase: Phase,
+    progressed: bool,
     run: Option<Run>,
     raw: Vec<u8>,
     cursor: usize,
@@ -242,6 +251,7 @@ impl Job {
             )),
             file,
             phase: Phase::Discover,
+            progressed: true,
             run: None,
             raw: Vec::new(),
             cursor: 0,
@@ -263,6 +273,18 @@ impl Job {
     }
 
     pub(super) fn step(
+        &mut self,
+        ctx: &dyn Calls,
+        held: &mut Held,
+    ) -> Result<bool, Failure> {
+        let phase = self.phase;
+        let outcome = self.advance(ctx, held);
+        self.progressed = self.phase != phase
+            || self.run.as_ref().is_none_or(Run::progressed);
+        outcome
+    }
+
+    fn advance(
         &mut self,
         ctx: &dyn Calls,
         held: &mut Held,

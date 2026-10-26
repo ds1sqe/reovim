@@ -44,7 +44,9 @@ Modify on state and root; successful analysis has empty error/detail. Checkout c
 completion stderr; `truncated=true` explicitly identifies retained output
 prefixes after acceptance. Ordinary query diagnostics are never truncated.
 The progress child reports work units, with total zero while unknown; it
-does not define readiness. Completed results are immutable. Watching before
+does not define readiness. Native Pending polls without I/O or a phase
+change neither increment work nor emit Modify. Completed results are
+immutable. Watching before
 reading avoids a missed completion. A wrong page method is `Invalid`.
 
 For file analysis and stage, `State.buffer` and `revision` identify the

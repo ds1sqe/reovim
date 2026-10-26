@@ -37,7 +37,10 @@ impl Git {
         });
         let mut state = self.state.borrow_mut();
         let result = state.results.get_mut(&root).ok_or(Error::Gone)?;
-        result.progress.done = result.progress.done.saturating_add(1);
+        let changed = job.progressed() || !matches!(outcome, Ok(false));
+        if changed {
+            result.progress.done = result.progress.done.saturating_add(1);
+        }
         let finished = match outcome {
             Ok(false) => {
                 result.job = Some(job);
@@ -59,7 +62,9 @@ impl Git {
         result.held = Some(held);
         let children = result.children;
         drop(state);
-        ctx.changed(children[1], reovim_kernel_interface::Kind::Modify)?;
+        if changed {
+            ctx.changed(children[1], reovim_kernel_interface::Kind::Modify)?;
+        }
         if finished {
             ctx.changed(children[0], reovim_kernel_interface::Kind::Modify)?;
             ctx.changed(root, reovim_kernel_interface::Kind::Modify)?;

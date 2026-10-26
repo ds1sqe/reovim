@@ -29,6 +29,7 @@ pub struct Run {
     err: Vec<u8>,
     eof: [bool; 2],
     limit: usize,
+    progressed: bool,
 }
 
 impl Run {
@@ -61,6 +62,7 @@ impl Run {
             err: Vec::new(),
             eof: [false; 2],
             limit,
+            progressed: true,
         })
     }
 
@@ -68,6 +70,22 @@ impl Run {
         &mut self,
         held: &mut Held,
     ) -> Result<Option<i64>, Failure> {
+        let before = self.position();
+        let result = self.poll(held);
+        self.progressed =
+            before != self.position() || !matches!(result, Ok(None));
+        result
+    }
+
+    pub(super) const fn progressed(&self) -> bool {
+        self.progressed
+    }
+
+    const fn position(&self) -> (usize, bool, usize, usize, [bool; 2]) {
+        (self.sent, self.sealed, self.out.len(), self.err.len(), self.eof)
+    }
+
+    fn poll(&mut self, held: &mut Held) -> Result<Option<i64>, Failure> {
         self.send()?;
         let stream = if self.stream == 0 {
             process::Stream::Out
