@@ -571,6 +571,12 @@ impl Editor {
         self.resolver.replace(resolver);
     }
 
+    fn reset_insert_resolver(&self) {
+        self.vim.borrow_mut().resolve_insert(false);
+        self.resolver.replace(None);
+        self.prepared.set(false);
+    }
+
     /// What the engine holds now, for a test of this crate to judge
     /// what the keys did: ten readings and no engine, so nothing of
     /// the resolver this host happens to hold is in the host's own
@@ -832,8 +838,7 @@ impl Editor {
             self.clip.set(kept.clip);
         }
         self.vim.borrow_mut().resolve_insert(false);
-        self.resolver.replace(None);
-        self.prepared.set(false);
+        self.reset_insert_resolver();
         self.reset_finished_save();
         self.repl_started(ctx, self.home.get().ok_or(Error::Closed)?)?;
         if !self.is_repl() {

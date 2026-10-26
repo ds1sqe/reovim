@@ -132,6 +132,7 @@ impl geometry::Api for Fitting {
 struct Windows {
     rig: Rig,
     host: Rc<Host>,
+    editor: Rc<Editor>,
     manager: Rd,
     first: Rd,
     fitting: Rc<Fitting>,
@@ -149,6 +150,7 @@ impl Windows {
         std::fs::create_dir(rig.dir().join("dir")).unwrap();
         let host = rig.utilities();
         let editor = Editor::new();
+        let retained_editor = editor.clone();
         let table: dev::Table = Box::new(move |want| match want {
             dev::Want::Named("cli") => {
                 Some(("cli".into(), reovim_plugin_cli::boot()))
@@ -181,6 +183,7 @@ impl Windows {
         let it = Self {
             rig,
             host: host.clone(),
+            editor: retained_editor,
             manager,
             first,
             fitting: fitting.clone(),
@@ -1418,4 +1421,23 @@ fn tabnew_keeps_its_vim_owner_over_a_container_shaped_scratch_buffer() {
     let second = it.api(read_current).unwrap().window;
     assert_ne!(second, first);
     assert_eq!(it.view(second).over, source);
+}
+
+#[test]
+fn prepared_insert_resolver_keeps_early_keys_after_window_and_tab_changes() {
+    let (it, mut tui) = Windows::with_tui("tabs-early-resolver");
+    it.editor.prepare(&it.host.own());
+    common::completed(&it.host, &mut tui, "ia<Esc>");
+    assert!(it.editor.resolved_keys() > 0);
+    common::completed(&it.host, &mut tui, "<C-w>vix<Esc>");
+    let shared = it.view(it.api(read_current).unwrap().window).over;
+    assert_eq!(
+        ops::bytes(&it.host.own(), shared).unwrap(),
+        b"xaalpha\nbeta\ngamma\ndelta\n"
+    );
+    it.editor.prepare(&it.host.own());
+    common::completed(&it.host, &mut tui, ":tabnew<CR>iy<Esc>");
+    let source = it.view(it.api(read_current).unwrap().window).over;
+    assert_eq!(ops::bytes(&it.host.own(), source).unwrap(), b"y");
+    assert_eq!(it.editor.state().mode, reovim_client_api::mode::NORMAL);
 }

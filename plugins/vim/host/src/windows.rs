@@ -184,8 +184,7 @@ impl window_owner::Api for Editor {
         self.publish_fact(ctx, &old, old.cells.mode)?;
         self.publish_fact(ctx, &old, old.cells.pending)?;
         self.publish_facts(ctx)?;
-        self.resolver.replace(None);
-        self.prepared.set(false);
+        self.reset_insert_resolver();
         Ok(())
     }
 
