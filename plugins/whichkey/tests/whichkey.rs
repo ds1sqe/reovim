@@ -123,7 +123,7 @@ fn waits_then_shows_docs_without_moving_the_editing_cursor() {
     let frame = s.tui.frame(80, 24).unwrap();
     assert_eq!(frame.cursor, before);
     assert!(frame.lines.iter().any(|line| line.contains("Clear search")));
-    assert!(s.shown().contains("<Leader>w"));
+    assert!(s.shown().contains("<Leader>f"));
     assert_eq!(s.deadline(), 0);
     typed(&mut s.tui, "<Esc>");
     assert_eq!(s.shown(), "");
