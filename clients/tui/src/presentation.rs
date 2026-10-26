@@ -27,8 +27,6 @@ impl Tui {
             self.pane.options.scrollbar && self.pane.layout.editing.get(),
         );
         let lines = self.laid.as_ref().map_or(1, |laid| laid.line_count);
-        let gutter = self.pane.options.width(lines, width);
-        let width = width - gutter;
         let height = usize::from(height.saturating_sub(1).max(1));
         let text = self.text();
         let cursor = boundary(text, at_of(view.cursor));
@@ -45,6 +43,14 @@ impl Tui {
                 look_range.1 > look_range.0
                     && text.as_bytes()[look_range.1 - 1] == b'\n',
             );
+        let signs = self.signs(look_range);
+        let sign_column = crate::signs::shown(
+            &self.pane.options.values.signcolumn,
+            !signs.is_empty(),
+        ) && width > 1;
+        self.pane.layout.signs.set(sign_column);
+        let gutter = self.pane.options.width(lines, width, sign_column);
+        let width = width - gutter;
         let mut decorations = decorated(self, &[(look_range.0, look_end)]);
         let rows = rows::build(
             text,
@@ -104,8 +110,7 @@ impl Tui {
             rows,
             first,
             (width, height, gutter),
-            &served,
-            &virtuals,
+            (&served, &virtuals, &signs),
         );
         self.finish_rows(&mut frame, mapping, (cols, height), gutter, top)?;
         Ok(frame)
@@ -261,8 +266,11 @@ fn draw_rows(
     rows: Vec<rows::Row>,
     first: usize,
     (width, height, gutter): (usize, usize, usize),
-    served: &[display::Run],
-    virtuals: &[reovim_client_api::looks::Virtual],
+    (served, virtuals, signs): (
+        &[display::Run],
+        &[reovim_client_api::looks::Virtual],
+        &[reovim_client_api::looks::Sign],
+    ),
 ) -> Vec<Option<rows::Row>> {
     let mut mapping = Vec::new();
     let view = tui.pane.shown.as_ref().expect("draw follows a View");
@@ -283,7 +291,13 @@ fn draw_rows(
                 cell(rows::column(&row, cursor, tab).min(width - 1)),
             );
         }
-        number(tui, frame, &row, on, current, gutter);
+        let sign_width = usize::from(tui.pane.layout.signs.get());
+        number(tui, frame, &row, on, current, gutter - sign_width);
+        if sign_width > 0 {
+            let line = row.line.saturating_sub(1) as u64;
+            let sign = signs.iter().find(|sign| row.first && sign.line == line);
+            crate::signs::paint(frame, on, sign, &tui.theme.values);
+        }
         let before = frame.lines.len();
         crate::virtual_rows(
             frame,
@@ -318,9 +332,6 @@ fn number(
         return;
     }
     view_options::empty_gutters(frame, on, gutter, &tui.theme.values);
-    if usize::from(frame.cursor.0) == on {
-        frame.cursor.1 += cell(gutter);
-    }
 }
 
 pub fn source_range(

@@ -7,6 +7,15 @@ use reovim_sdk::sgr;
 use crate::{Notebook, Stored, source::Source};
 
 impl looks::Api for Notebook {
+    fn signs(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: looks::Range,
+    ) -> Result<Vec<looks::Sign>, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn lines(
         &self,
         ctx: &dyn Calls,

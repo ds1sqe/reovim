@@ -32,6 +32,7 @@ pub(super) fn project(
         &values,
         crate::view_options::line_count(&text),
         columns,
+        layout.is_some_and(|layout| layout.signs.get()),
     );
     let height = crate::at_of(area.rows).max(1);
     let cursor = crate::boundary(&text, crate::at_of(view.cursor));

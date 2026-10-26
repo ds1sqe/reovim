@@ -26,6 +26,7 @@ pub struct Layout {
     window: Rd,
     pub top: Cell<usize>,
     pub editing: Cell<bool>,
+    pub signs: Cell<bool>,
     hint: Cell<(Rd, u64)>,
     projection: RefCell<Option<Projection>>,
     mapping: Cell<u64>,
@@ -94,6 +95,7 @@ impl Layouts {
             window,
             top: Cell::new(0),
             editing: Cell::new(true),
+            signs: Cell::new(false),
             hint: Cell::new((NONE, u64::MAX)),
             projection: RefCell::new(None),
             mapping: Cell::new(0),
@@ -219,6 +221,7 @@ impl Layout {
             &values,
             super::view_options::line_count(&text),
             columns,
+            self.signs.get(),
         );
         let width = columns - gutter;
         let count = super::at_of(request.delta.unsigned_abs())

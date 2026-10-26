@@ -26,6 +26,7 @@ mod pointer;
 mod presentation;
 mod rows;
 mod scrollbar;
+mod signs;
 mod tabline;
 mod theme;
 mod view_options;

@@ -120,6 +120,15 @@ impl Editor {
 }
 
 impl looks::Api for Editor {
+    fn signs(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: looks::Range,
+    ) -> Result<Vec<looks::Sign>, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn runs(
         &self,
         _: &dyn Calls,

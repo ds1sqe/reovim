@@ -885,6 +885,7 @@ fn a_none_view_does_not_hide_current_gone() {
 struct Served {
     looks: Vec<looks::Look>,
     lines: Vec<looks::Virtual>,
+    signs: Vec<looks::Sign>,
     line_queries: Vec<(u64, u64)>,
     asked: Vec<(u64, u64)>,
     refuses: VecDeque<Error>,
@@ -953,6 +954,15 @@ impl Driver for Looks {
 }
 
 impl looks::Api for Looks {
+    fn signs(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: looks::Range,
+    ) -> Result<Vec<looks::Sign>, Error> {
+        Ok(self.served.borrow().signs.clone())
+    }
+
     fn lines(
         &self,
         _: &dyn Calls,
@@ -1464,4 +1474,39 @@ fn theme_changes_recolour_every_visible_region_in_one_frame() {
     ] {
         recoloured_region(role);
     }
+}
+
+#[test]
+fn gutter_signs_compose_by_priority_without_touching_source() {
+    let rig = Rig::new("sign-gutter");
+    rig.file("note", b"one\ntwo\nthree\n");
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    let first = looking(&host, stub.buffer());
+    let second =
+        loading(&host, "other-signs", stub.buffer(), vec![looks::decl()]);
+    first.served.borrow_mut().signs = vec![looks::Sign {
+        line: 0,
+        glyph: "+".into(),
+        look: sgr::GREEN,
+        priority: 1,
+    }];
+    second.served.borrow_mut().signs = vec![looks::Sign {
+        line: 0,
+        glyph: "~".into(),
+        look: sgr::YELLOW,
+        priority: 2,
+    }];
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    let frame = tui.frame(8, 5).unwrap();
+    assert_lines(&frame, &["~one", " two", " three"]);
+    assert_eq!(frame.cursor, (0, 1));
+    assert_eq!(frame.runs[0][0], drawn(0, 1, sgr::YELLOW));
+    assert_eq!(
+        ops::bytes(&host.own(), stub.buffer()).unwrap(),
+        b"one\ntwo\nthree\n"
+    );
+    host.unload("looks-stub").unwrap();
+    host.unload("other-signs").unwrap();
+    tui.tick().unwrap();
+    assert_lines(&tui.frame(8, 5).unwrap(), &["one", "two", "three"]);
 }

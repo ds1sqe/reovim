@@ -19,8 +19,8 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn width(&self, lines: usize, cols: usize) -> usize {
-        gutter_width(&self.values, lines, cols)
+    pub fn width(&self, lines: usize, cols: usize, signs: bool) -> usize {
+        gutter_width(&self.values, lines, cols, signs)
     }
 
     pub fn label(&self, line: usize, current: usize, width: usize) -> String {
@@ -172,17 +172,27 @@ fn gutter(
     held: bool,
     theme: &reovim_sdk::sgr::Theme,
 ) {
+    let meaning = if held {
+        reovim_sdk::sgr::NUMBER_CURRENT
+    } else {
+        reovim_sdk::sgr::NUMBER
+    };
+    prefix(frame, row, label, meaning, theme);
+}
+
+pub fn prefix(
+    frame: &mut super::Frame,
+    row: usize,
+    label: &str,
+    meaning: u64,
+    theme: &reovim_sdk::sgr::Theme,
+) {
     let width = super::as64(label.len());
     frame.lines[row].insert_str(0, label);
     for run in &mut frame.runs[row] {
         run.from += width;
         run.to += width;
     }
-    let meaning = if held {
-        reovim_sdk::sgr::NUMBER_CURRENT
-    } else {
-        reovim_sdk::sgr::NUMBER
-    };
     frame.runs[row].insert(
         0,
         reovim_client_api::display::Run {
@@ -194,8 +204,9 @@ fn gutter(
             ),
         },
     );
-    if held && usize::from(frame.cursor.0) == row {
-        frame.cursor.1 += super::cell(label.len());
+    if usize::from(frame.cursor.0) == row {
+        let cells: usize = label.chars().map(reovim_client_api::width).sum();
+        frame.cursor.1 += super::cell(cells);
     }
 }
 
@@ -211,9 +222,12 @@ pub fn gutter_width(
     values: &view_options::Values,
     lines: usize,
     cols: usize,
+    signs: bool,
 ) -> usize {
-    if !values.number && !values.relativenumber {
-        return 0;
-    }
-    (lines.to_string().len() + 1).max(4).min(cols.saturating_sub(1))
+    let numbers = if values.number || values.relativenumber {
+        (lines.to_string().len() + 1).max(4)
+    } else {
+        0
+    };
+    (numbers + usize::from(signs)).min(cols.saturating_sub(1))
 }
