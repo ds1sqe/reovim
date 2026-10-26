@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::task::{Wake, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,7 @@ const MAX_LINKS: usize = 64;
 
 /// One retained request or a link's reliable final teardown.
 enum Inbound {
+    WorkerReady,
     Request { link: u64, bytes: Vec<u8>, answer: SyncSender<Answer> },
     Closed { link: u64, _lease: Lease },
 }
@@ -34,6 +36,42 @@ enum Inbound {
 enum Answer {
     Send(Option<Vec<u8>>),
     Close,
+}
+
+struct WorkerWake {
+    inbound: SyncSender<Inbound>,
+    pending: Arc<AtomicBool>,
+    terminal: Option<wake::Sender>,
+}
+
+impl Wake for WorkerWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if !self.pending.swap(true, Ordering::AcqRel)
+            && self.inbound.try_send(Inbound::WorkerReady).is_err()
+        {
+            self.pending.store(false, Ordering::Release);
+        }
+        if let Some(terminal) = &self.terminal {
+            let _ = terminal.notify();
+        }
+    }
+}
+
+fn worker_waker(
+    inbound: &SyncSender<Inbound>,
+    terminal: Option<wake::Sender>,
+) -> (Waker, Arc<AtomicBool>) {
+    let pending = Arc::new(AtomicBool::new(false));
+    let notify = WorkerWake {
+        inbound: inbound.clone(),
+        pending: pending.clone(),
+        terminal,
+    };
+    (Waker::from(Arc::new(notify)), pending)
 }
 
 struct Lease(Arc<AtomicUsize>);
@@ -158,6 +196,7 @@ pub struct Links {
     connections: BTreeMap<u64, Connection>,
     files: Files,
     socket: String,
+    worker_pending: Arc<AtomicBool>,
 }
 
 /// The socket file is this process's while the links live, so it goes
@@ -175,9 +214,12 @@ impl Links {
     pub fn listen(
         socket: &str,
         wake: Option<wake::Sender>,
+        kernel: &Kernel,
     ) -> Result<Self, Fail> {
         let listener = link::listen(socket)?;
         let (sender, inbound) = sync_channel(MAX_LINKS);
+        let (notifier, worker_pending) = worker_waker(&sender, wake.clone());
+        kernel.set_worker_waker(&notifier)?;
         thread::spawn(move || accept_loop(&listener, &sender, wake.as_ref()));
         let socket = socket.to_string();
         Ok(Self {
@@ -186,6 +228,7 @@ impl Links {
             connections: BTreeMap::new(),
             files: Files,
             socket,
+            worker_pending,
         })
     }
 
@@ -202,9 +245,6 @@ impl Links {
     pub fn step(&mut self, kernel: &Kernel, wait: Option<Duration>) -> bool {
         kernel.poll_workers(REMOTE_BATCH);
         let item = self.queued.take().or_else(|| match wait {
-            None if kernel.workers_active() => {
-                self.inbound.recv_timeout(Duration::from_millis(1)).ok()
-            }
             None => self.inbound.recv().ok(),
             Some(wait) => self.inbound.recv_timeout(wait).ok(),
         });
@@ -232,6 +272,10 @@ impl Links {
 impl Links {
     fn received(&mut self, kernel: &Kernel, item: Inbound) {
         match item {
+            Inbound::WorkerReady => {
+                self.worker_pending.store(false, Ordering::Release);
+                kernel.poll_workers(REMOTE_BATCH);
+            }
             Inbound::Closed { link, .. } => self.ended(kernel, link),
             Inbound::Request { link, bytes, answer } => {
                 self.request(kernel, link, &bytes, &answer);
@@ -276,7 +320,7 @@ pub fn run(
 ) -> Result<(), Fail> {
     let (kernel, _modules) = boot(root, sys)?;
     crate::dump::watch(&kernel);
-    let mut links = Links::listen(socket, None)?;
+    let mut links = Links::listen(socket, None, &kernel)?;
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
     eprintln!("reovim server: {socket} root {root}");
     loop {
@@ -354,14 +398,20 @@ mod tests {
     use super::*;
     use reovim_kernel_interface::wire::{self, Message};
 
-    fn mailbox(capacity: usize) -> (SyncSender<Inbound>, Links) {
+    pub(super) fn mailbox(
+        capacity: usize,
+        kernel: &Kernel,
+    ) -> (SyncSender<Inbound>, Links) {
         let (inbound, receiver) = sync_channel(capacity);
+        let (notifier, worker_pending) = worker_waker(&inbound, None);
+        kernel.set_worker_waker(&notifier).unwrap();
         let links = Links {
             inbound: receiver,
             queued: None,
             connections: BTreeMap::new(),
             files: Files,
             socket: String::new(),
+            worker_pending,
         };
         (inbound, links)
     }
@@ -397,7 +447,7 @@ mod tests {
     #[test]
     fn observing_readiness_preserves_message_order_until_service() {
         let kernel = Kernel::new(clock::now, heap, Limits::default());
-        let (inbound, mut links) = mailbox(2);
+        let (inbound, mut links) = mailbox(2, &kernel);
         assert!(!links.has_message());
         let first = request(&inbound, 1, 1, &connect());
         let lookup =
@@ -421,7 +471,7 @@ mod tests {
     #[test]
     fn an_expired_dispatch_budget_leaves_the_request_for_the_next_turn() {
         let kernel = Kernel::new(clock::now, heap, Limits::default());
-        let (inbound, mut links) = mailbox(1);
+        let (inbound, mut links) = mailbox(1, &kernel);
         let answer = request(&inbound, 1, 1, &connect());
         links.drain_to(&kernel, Instant::now());
         assert!(matches!(
@@ -439,7 +489,7 @@ mod tests {
     #[test]
     fn dispatch_count_yields_with_the_next_clients_request_intact() {
         let kernel = Kernel::new(clock::now, heap, Limits::default());
-        let (inbound, mut links) = mailbox(REMOTE_BATCH + 1);
+        let (inbound, mut links) = mailbox(REMOTE_BATCH + 1, &kernel);
         let answers: Vec<_> = (0..=REMOTE_BATCH)
             .map(|id| request(&inbound, id as u64, 1, &connect()))
             .collect();
@@ -474,7 +524,8 @@ mod tests {
         std::fs::remove_file(name).unwrap();
         let active = Arc::new(AtomicUsize::new(0));
         let lease = Lease::take(&active).unwrap();
-        let (inbound, mut links) = mailbox(1);
+        let kernel = Kernel::new(clock::now, heap, Limits::default());
+        let (inbound, mut links) = mailbox(1, &kernel);
         let first = request(&inbound, 1, 1, &connect());
         let worker = thread::spawn(move || {
             io_loop(2, end, &inbound, None, lease);
@@ -484,7 +535,6 @@ mod tests {
             .unwrap();
         peer.write_all(&bytes).unwrap();
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
-        let kernel = Kernel::new(clock::now, heap, Limits::default());
         assert!(links.step(&kernel, Some(Duration::ZERO)));
         assert!(matches!(
             reply(first.recv().unwrap()).1,
@@ -507,3 +557,7 @@ mod tests {
         assert!(Lease::take(&active).is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "server/worker_tests.rs"]
+mod worker_tests;

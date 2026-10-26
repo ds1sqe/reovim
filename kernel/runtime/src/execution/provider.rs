@@ -214,11 +214,10 @@ impl Link {
             Ok(true) => {
                 self.entries.borrow_mut().get_mut(&id)?.submitted = true;
             }
-            Ok(false) => {}
             Err(error) if !retiring => {
                 return Some((id, error));
             }
-            Err(_) => {}
+            Ok(false) | Err(_) => {}
         }
         None
     }
@@ -298,6 +297,7 @@ fn eligible_close(entries: &BTreeMap<u64, Entry>, entry: &Entry) -> bool {
     };
     !entries.values().any(|other| {
         other.invocation.id != entry.invocation.id
+            && other.waiting.is_none()
             && leased_cookie(&other.invocation.work) == Some(*h)
             && (other.submitted || other.invocation.id < entry.invocation.id)
     })

@@ -5,6 +5,7 @@ use super::provider::{
 };
 use crate::Kernel;
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use reovim_kernel_interface::execution::{
     CallsReply, CallsRequest, ExecutionEvent, ProviderWork, ServiceFault,
 };
@@ -228,7 +229,10 @@ fn unregister(
 fn reserve_token(link: &Link, id: u64, token: Token) -> Result<(), Error> {
     let entries = link.entries.borrow();
     let entry = entries.get(&id).ok_or(Error::Invalid)?;
-    if !entry.entered || control(&entry.invocation.work) {
+    if !entry.entered
+        || entry.waiting.is_some()
+        || control(&entry.invocation.work)
+    {
         return Err(Error::Invalid);
     }
     let mut reserved = link.reservations.borrow_mut();
@@ -437,8 +441,34 @@ fn worker_outcome(
             return;
         }
     }
-    if matches!(op, Op::Close { .. }) {
+    if let Op::Close { h } = op {
+        cancel_returned(kernel, link, *h, entry.context.handle);
         link.handles.set(link.handles.get().saturating_sub(1));
     }
     let _ = kernel.calls(module).done(Token(id), outcome);
+}
+
+fn cancel_returned(
+    kernel: &Kernel,
+    link: &Link,
+    cookie: reovim_kernel_interface::Handle,
+    handle: Option<reovim_kernel_interface::Handle>,
+) {
+    let waiting: Vec<_> = link
+        .entries
+        .borrow()
+        .iter()
+        .filter_map(|(id, e)| {
+            (e.waiting.is_some()
+                && e.context.handle == handle
+                && matches!(e.invocation.work, ProviderWork::Slot {
+                op: Op::Read { h, .. } | Op::Write { h, .. }
+                    | Op::Call { h, .. }, ..
+            } if h == cookie))
+            .then_some(*id)
+        })
+        .collect();
+    for id in waiting {
+        worker_finished(kernel, link, id, Ok(Reply::err(Error::Cancelled)));
+    }
 }

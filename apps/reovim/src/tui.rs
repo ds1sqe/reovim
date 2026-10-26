@@ -111,8 +111,11 @@ pub fn bare(
     // the core went.
     crate::dump::watch(&kernel);
     let (notifier, waiting) = wake::pair()?;
-    let links =
-        Rc::new(RefCell::new(Links::listen(socket, Some(notifier.clone()))?));
+    let links = Rc::new(RefCell::new(Links::listen(
+        socket,
+        Some(notifier.clone()),
+        &kernel,
+    )?));
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
     let dir = under("", &reovim_host::dirs::work()?);
     let files: Vec<String> =
@@ -630,8 +633,9 @@ mod tests {
         use std::time::{Duration, Instant};
         let path = std::env::temp_dir()
             .join(format!("reovim-bare-budget-{}.sock", std::process::id()));
+        let kernel = Kernel::new(clock::now, Heap::default, Limits::default());
         let links = RefCell::new(
-            Links::listen(path.to_str().unwrap(), None)
+            Links::listen(path.to_str().unwrap(), None, &kernel)
                 .unwrap_or_else(|error| panic!("{error}")),
         );
         let peer = link::open(path.to_str().unwrap()).unwrap();
@@ -643,7 +647,6 @@ mod tests {
             assert!(Instant::now() < end, "request did not arrive");
             std::thread::yield_now();
         }
-        let kernel = Kernel::new(clock::now, Heap::default, Limits::default());
         let polled = Cell::new(false);
         let result =
             super::serve_bare_to(&links, &kernel, Instant::now(), || {

@@ -256,7 +256,7 @@ pub trait Calls {
     /// unique among reservations and outstanding replies. Local Calls need no
     /// reservation for completion after Pending and may return Unsupported.
     /// # Errors
-    /// NoSpace when reservation capacity is occupied; Invalid for a duplicate
+    /// `NoSpace` when reservation capacity is occupied; Invalid for a duplicate
     /// token or a slot that cannot return Pending; Unsupported off a worker.
     fn reserve(&self, _token: Token) -> Result<(), Error> {
         Err(Error::Unsupported)

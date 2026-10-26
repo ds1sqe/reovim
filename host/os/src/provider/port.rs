@@ -62,7 +62,7 @@ impl Port<'_> {
     ) -> Reply<Out> {
         let (sender, receiver) = sync_channel(1);
         let event = event(Box::new(Response(sender)));
-        if self.shared.events.try_send(event).is_err() {
+        if self.shared.publish(event).is_err() {
             return Reply::err(Error::Closed);
         }
         wait_response(self, &receiver)

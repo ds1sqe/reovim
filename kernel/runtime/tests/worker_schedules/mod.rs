@@ -1,4 +1,4 @@
-//! Executor events are advanced explicitly; no timing decides these schedules.
+// Executor events are advanced explicitly; no timing decides these schedules.
 use std::collections::VecDeque;
 pub use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,9 +25,14 @@ pub struct Executor {
     pub work: Mutex<VecDeque<Invocation>>,
     events: Mutex<VecDeque<ExecutionEvent>>,
     pub refuse: AtomicBool,
+    pub notifier: Mutex<Option<std::task::Waker>>,
 }
 
 impl ExecutionOps for Executor {
+    fn set_waker(&self, waker: std::task::Waker) {
+        *self.notifier.lock().unwrap() = Some(waker.clone());
+        waker.wake_by_ref();
+    }
     fn affinity(&self) -> Affinity {
         self.affinity
     }
@@ -47,8 +52,14 @@ impl Executor {
     pub fn next(&self) -> Invocation {
         self.work.lock().unwrap().pop_front().expect("admitted work")
     }
-    pub fn event(&self, kernel: &Kernel, event: ExecutionEvent) {
+    pub fn queue(&self, event: ExecutionEvent) {
         self.events.lock().unwrap().push_back(event);
+        if let Some(waker) = self.notifier.lock().unwrap().as_ref() {
+            waker.wake_by_ref();
+        }
+    }
+    pub fn event(&self, kernel: &Kernel, event: ExecutionEvent) {
+        self.queue(event);
         kernel.poll_workers(16);
     }
     pub fn permit(&self, kernel: &Kernel, invocation: u64) {
@@ -103,6 +114,7 @@ pub fn provider(
         work: Mutex::new(VecDeque::new()),
         events: Mutex::new(VecDeque::new()),
         refuse: AtomicBool::new(false),
+        notifier: Mutex::new(None),
     });
     let module = kernel.load_provider(name, 1, executor.clone()).unwrap();
     let start = executor.next();

@@ -8,6 +8,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::task::Waker;
 
 use crate::{
     Calls, Decl, Driver, DriverId, Error, Flags, Kind, Module, Op, Out,
@@ -170,10 +171,17 @@ pub enum Affinity {
 
 /// Thread-safe owned endpoint bound by hosted composition.
 ///
-/// Both methods are nonblocking. Refusal happens before entry; completion
+/// All methods are nonblocking. Refusal happens before entry; completion
 /// and Calls events have capacity reserved by successful admission. Runtime
 /// polls a bounded number between other owner turns, never draining to idle.
 pub trait ExecutionOps: Send + Sync {
+    /// Bind the endpoint's single scheduling owner before waiting.
+    ///
+    /// The Waker must be nonblocking and latched/coalesced: publication
+    /// before a wait is never lost. Notify on events, continuation and
+    /// transient contention retries. Rebinding must name the same task.
+    fn set_waker(&self, waker: Waker);
+
     /// Registration affinity, used by Runtime's owner wait-cycle check.
     fn affinity(&self) -> Affinity;
 

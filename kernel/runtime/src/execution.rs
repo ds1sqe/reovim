@@ -10,6 +10,7 @@ use alloc::rc::Rc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::task::Waker;
 use reovim_kernel_interface::execution::{ExecutionOps, ServiceFault};
 use reovim_kernel_interface::{
     Caller, Driver, DriverId, Error, Handle, ModuleId, Rd, Reply,
@@ -42,6 +43,7 @@ pub struct Workers {
     active: Rc<RefCell<BTreeMap<Caller, u64>>>,
     cursor: Cell<usize>,
     waits: Rc<RefCell<BTreeMap<u64, u64>>>,
+    waker: RefCell<Option<Waker>>,
 }
 
 impl Workers {
@@ -53,6 +55,7 @@ impl Workers {
             active: Rc::new(RefCell::new(BTreeMap::new())),
             cursor: Cell::new(0),
             waits: Rc::new(RefCell::new(BTreeMap::new())),
+            waker: RefCell::new(None),
         }
     }
 }
@@ -78,6 +81,9 @@ impl Kernel {
         }
         if self.workers.links.borrow().len() >= MAX_PROVIDERS || drivers > 256 {
             return Err(Error::NoSpace);
+        }
+        if let Some(waker) = self.workers.waker.borrow().as_ref() {
+            endpoint.set_waker(waker.clone());
         }
         let link = Rc::new(Link {
             name: name.into(),
@@ -153,13 +159,36 @@ impl Kernel {
             .map(|_| ServiceFault::ExecutionLost)
     }
 
+    /// Bind one nonblocking, latched owner wake for existing and later workers.
+    ///
+    /// For example, a hosted scheduler forwards this to its bounded inbound
+    /// channel. Bind before blocking for input; event publication before that
+    /// wait remains observable. One Kernel has one scheduling owner.
+    /// # Errors
+    /// Busy if a different scheduling task is already bound.
+    pub fn set_worker_waker(&self, waker: &Waker) -> Result<(), Error> {
+        let mut bound = self.workers.waker.borrow_mut();
+        if let Some(existing) = bound.as_ref() {
+            return existing.will_wake(waker).then_some(()).ok_or(Error::Busy);
+        }
+        *bound = Some(waker.clone());
+        drop(bound);
+        let links = self.workers.links.borrow().clone();
+        for link in links {
+            link.endpoint.set_waker(waker.clone());
+        }
+        Ok(())
+    }
+
     /// Whether provider execution or deferred cleanup still needs pumping.
     ///
-    /// An idle hosted owner may block for input only when this is false.
-    /// For example, a server uses a short receive timeout while work is live.
+    /// Returned Pending alone is dormant. Bind [`Self::set_worker_waker`]
+    /// before blocking; its event wake also permits waiting during a slot.
     #[must_use]
     pub fn workers_active(&self) -> bool {
-        self.workers.links.borrow().iter().any(|link| link.busy())
+        self.workers.links.borrow().iter().any(|link| {
+            link.entries.borrow().values().any(|entry| entry.waiting.is_none())
+        })
     }
 
     /// Service at most `budget` ready Calls/completion records, never wait.

@@ -1,6 +1,7 @@
 //! Hosted provider execution. All queues are bounded; no Kernel is moved.
 
 use alloc::boxed::Box;
+use core::task::Waker;
 use reovim_kernel_interface::execution::{
     Affinity, ExecutionEvent, ExecutionOps, Invocation, ProviderWork,
     ServiceFault, SharedBooted, invoke,
@@ -9,7 +10,7 @@ use reovim_kernel_interface::{Booted, Calls, DriverId, Error, Op, Out, Reply};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 mod port;
 use port::Port;
@@ -52,6 +53,7 @@ struct Shared {
     shutdown: AtomicBool,
     running: AtomicUsize,
     started: AtomicBool,
+    notifier: OnceLock<Waker>,
 }
 
 struct Endpoint {
@@ -67,7 +69,26 @@ impl Drop for Endpoint {
     }
 }
 
+impl Shared {
+    fn notify(&self) {
+        if let Some(waker) = self.notifier.get() {
+            waker.wake_by_ref();
+        }
+    }
+
+    fn publish(&self, event: ExecutionEvent) -> Result<(), Error> {
+        self.events.try_send(event).map_err(|_| Error::Closed)?;
+        self.notify();
+        Ok(())
+    }
+}
+
 impl ExecutionOps for Endpoint {
+    fn set_waker(&self, waker: Waker) {
+        let _ = self.shared.notifier.set(waker);
+        self.shared.notify();
+    }
+
     fn affinity(&self) -> Affinity {
         self.affinity
     }
@@ -82,6 +103,7 @@ impl ExecutionOps for Endpoint {
             return Err(Error::Closed);
         }
         let Ok(mut queue) = self.shared.queue.try_lock() else {
+            self.shared.notify();
             return Ok(false);
         };
         if self.shared.shutdown.load(Ordering::Acquire) {
@@ -112,13 +134,23 @@ impl ExecutionOps for Endpoint {
     }
 
     fn try_next(&self) -> Option<ExecutionEvent> {
-        let mut queue = self.shared.queue.try_lock().ok()?;
-        let event = self.events.try_lock().ok()?.try_recv().ok()?;
+        let Ok(mut queue) = self.shared.queue.try_lock() else {
+            self.shared.notify();
+            return None;
+        };
+        let Ok(events) = self.events.try_lock() else {
+            drop(queue);
+            self.shared.notify();
+            return None;
+        };
+        let event = events.try_recv().ok()?;
         if let ExecutionEvent::Finished { invocation, .. } = &event {
             let bytes = queue.live.remove(invocation).map_or(0, |c| c.bytes);
             queue.bytes -= bytes;
         }
         drop(queue);
+        drop(events);
+        self.shared.notify();
         Some(event)
     }
 }
@@ -212,7 +244,9 @@ enum Provider {
 /// Two root slots may be admitted; one blocked slot holds that owner.
 /// At most 192 control and 16 descendant records have separate admission.
 /// Each payload is capped at 16 MiB; 64 MiB reserves inputs and results.
-/// Dropping the endpoint never joins its owner.
+/// Dropping the endpoint never joins its owner. Native libraries providing
+/// any factory/Module/Driver code must outlive the owner thread and its slots;
+/// retaining the endpoint alone is not a library-unload acknowledgement.
 /// # Errors
 /// `NoSpace` if the owner thread cannot start; the factory is not run.
 pub fn owner(
@@ -255,6 +289,7 @@ fn start(factory: Factory) -> Result<Arc<dyn ExecutionOps>, Error> {
         shutdown: AtomicBool::new(false),
         running: AtomicUsize::new(0),
         started: AtomicBool::new(false),
+        notifier: OnceLock::new(),
     });
     let worker = shared.clone();
     thread::Builder::new()
@@ -509,5 +544,8 @@ fn finish(
         queued_at: crate::clock::now(),
     };
     // Admission reserves a terminal cell independently of the Calls cell.
-    let _ = shared.events.try_send(event);
+    let _ = shared.publish(event);
 }
+
+#[cfg(test)]
+mod tests;
