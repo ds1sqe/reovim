@@ -832,34 +832,45 @@ mod tests {
 }
 
 declare! {
-    /// Optional Client insert pairing policy, served at `/self/pairs/resolve`.
-    /// The host calls `before` before accepting a scalar, then `after` once
-    /// the scalar is in its draft, including an owned step-over. The
-    /// after read can withdraw an angle once a call's closing key proves
-    /// a comparison. `Busy` retains that request across
-    /// frames. It never syncs History. `clear` retires provenance on movement,
-    /// unrelated commands, reload or cancellation. Decisions are UTF-8 byte
-    /// edits over that exact draft; the host validates them before applying.
-    /// `active` engages pairing's capacity checkpoint; false bypasses
-    /// pairing, including reserve calls, preserving ordinary undo.
-    /// A false `handled` leaves normal insertion unchanged. A handled reply
-    /// optionally replaces one span and always sets the insertion cursor.
+    /// Optional Client insert pairing policy at `/self/pairs/resolve`.
+    /// `before` handles known owned step-over without reading syntax.
+    /// After applying the scalar, `accepted` records its actual UTF-8
+    /// insertion or step-over and returns whether exact work is pending.
+    /// Neither operation waits for a tree. `active: false` bypasses pair
+    /// edits and capacity policy, preserving ordinary insertion behavior.
+    ///
+    /// Composition calls `poll` only with no input ready. It advances
+    /// bounded exact work and returns `Busy` until one decision is ready.
+    /// Queued scalars always dispatch; a non-scalar clears pending work
+    /// before normal handling. No call syncs History. `clear` also retires
+    /// ownership on movement, reload, disable or cancellation.
+    ///
+    /// Keys and decisions fence the draft's visible content generation,
+    /// independently of syntax view generations. A handled decision
+    /// optionally replaces one UTF-8 byte span and sets the insertion
+    /// cursor. A polled decision preserves the latest accepted cursor.
+    /// The host validates generation, spans and cursor before
+    /// applying it through draft `replace_pending`. Foreign edits,
+    /// including same-byte writes, invalidate pending provenance.
+    /// Version 2 replaces Experimental version 1; callers rebuild.
     ///
     /// ```ignore
     /// pairs.clear (pairs.at "/self/pairs/resolve") draft
     /// ```
-    api pairs ver 1 {
+    api pairs ver 2 {
         0 before(key: PairKey) -> PairDecision: READ;
-        1 after(key: PairKey) -> PairDecision: READ;
+        1 accepted(key: PairKey) -> bool: READ;
         2 clear(draft: Rd) -> (): READ;
+        3 poll(draft: Rd) -> PairDecision: READ;
     }
-    record PairKey { draft: Rd, at: u64, cursor: u64, scalar: u64 }
+    record PairKey {
+        draft: Rd, generation: u64, at: u64, cursor: u64, scalar: u64
+    }
     record PairDecision {
-        active: bool, handled: bool, edit: bool, at: u64, len: u64,
-        text: utf8(65536), cursor: u64
+        generation: u64, active: bool, handled: bool, edit: bool,
+        at: u64, len: u64, text: utf8(65536), cursor: u64
     }
 }
-
 declare! {
     /// `/self/vim/saving`: the current save batch, independent of message
     /// text. Raw READ and `state` return the same record and advance no job.

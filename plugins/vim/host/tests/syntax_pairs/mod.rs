@@ -1,3 +1,6 @@
+#[path = "burst.rs"]
+mod burst;
+
 use super::{
     Editor, Rig, Tui, editor, frame, install, native, subprocess, tree_line,
     typed,
@@ -37,24 +40,24 @@ fn native_pairs_follow_the_injected_tree_and_keep_one_undo() {
 fn fallback_and_ownership() {
     let (host, mut tui, vim) = setup("note.txt", "\n");
     typed(&mut tui, "i(");
-    tree_line(&mut tui, &vim, 0, "()");
+    tree_line(&host, &mut tui, &vim, 0, "()");
     typed(&mut tui, ")");
-    tree_line(&mut tui, &vim, 0, "()");
+    tree_line(&host, &mut tui, &vim, 0, "()");
     assert_eq!(vim.position(), (0, 2));
     typed(&mut tui, "<Esc>u");
-    tree_line(&mut tui, &vim, 0, "");
+    tree_line(&host, &mut tui, &vim, 0, "");
     typed(&mut tui, "i(");
-    tree_line(&mut tui, &vim, 0, "()");
+    tree_line(&host, &mut tui, &vim, 0, "()");
     let bytes = vim.text();
     super::draft_replace(&host, tui.over().unwrap(), bytes.len(), &bytes);
     typed(&mut tui, ")");
-    tree_line(&mut tui, &vim, 0, "())");
+    tree_line(&host, &mut tui, &vim, 0, "())");
     typed(&mut tui, "<Esc>u");
-    tree_line(&mut tui, &vim, 0, "");
+    tree_line(&host, &mut tui, &vim, 0, "");
     typed(&mut tui, "i[{");
-    tree_line(&mut tui, &vim, 0, "[{}]");
+    tree_line(&host, &mut tui, &vim, 0, "[{}]");
     typed(&mut tui, "<Left>}");
-    tree_line(&mut tui, &vim, 0, "[}{ } ]".replace(' ', "").as_str());
+    tree_line(&host, &mut tui, &vim, 0, "[}{ } ]".replace(' ', "").as_str());
     let ctx = host.own();
     let option = cell::resolve(&ctx, ROOT, "/self/pairs/pairs").unwrap();
     ops::put(&ctx, option, b"false".to_vec()).unwrap();
@@ -63,18 +66,18 @@ fn fallback_and_ownership() {
 }
 
 fn python_quotes() {
-    let (_, mut tui, vim) = setup("note.py", "\n");
+    let (host, mut tui, vim) = setup("note.py", "\n");
     typed(&mut tui, "i'");
-    tree_line(&mut tui, &vim, 0, "''");
+    tree_line(&host, &mut tui, &vim, 0, "''");
     assert_eq!(vim.position(), (0, 1));
     typed(&mut tui, "'");
-    tree_line(&mut tui, &vim, 0, "''");
+    tree_line(&host, &mut tui, &vim, 0, "''");
     assert_eq!(vim.position(), (0, 2));
     typed(&mut tui, "'");
-    tree_line(&mut tui, &vim, 0, "''''''");
+    tree_line(&host, &mut tui, &vim, 0, "''''''");
     assert_eq!(vim.position(), (0, 3));
     typed(&mut tui, "<Esc>u");
-    tree_line(&mut tui, &vim, 0, "");
+    tree_line(&host, &mut tui, &vim, 0, "");
 }
 
 fn rust_angles() {
@@ -87,31 +90,31 @@ fn rust_angles() {
         ("a\n", "A<lt>\"x\"", "a<\"x\""),
         ("type X = Vec\n", "A<lt>10", "type X = Vec<10>"),
     ] {
-        let (_, mut tui, vim) = setup("note.rs", source);
+        let (host, mut tui, vim) = setup("note.rs", source);
         typed(&mut tui, keys);
-        tree_line(&mut tui, &vim, 0, expected);
+        tree_line(&host, &mut tui, &vim, 0, expected);
         typed(&mut tui, "<Esc>u");
-        tree_line(&mut tui, &vim, 0, source.trim_end());
+        tree_line(&host, &mut tui, &vim, 0, source.trim_end());
     }
 }
 
 fn markup() {
-    let (_, mut tui, vim) = setup("note.html", "<p\n");
+    let (host, mut tui, vim) = setup("note.html", "<p\n");
     typed(&mut tui, "A>");
-    tree_line(&mut tui, &vim, 0, "<p></p>");
-    let (_, mut tui, vim) = setup("note.md", "```html\n\n```\n");
+    tree_line(&host, &mut tui, &vim, 0, "<p></p>");
+    let (host, mut tui, vim) = setup("note.md", "```html\n\n```\n");
     typed(&mut tui, "ji<lt>");
-    tree_line(&mut tui, &vim, 1, "<></>");
+    tree_line(&host, &mut tui, &vim, 1, "<></>");
     typed(&mut tui, "p");
-    tree_line(&mut tui, &vim, 1, "<p></p>");
+    tree_line(&host, &mut tui, &vim, 1, "<p></p>");
     typed(&mut tui, ">");
-    tree_line(&mut tui, &vim, 1, "<p></p>");
+    tree_line(&host, &mut tui, &vim, 1, "<p></p>");
     assert_eq!(vim.position(), (1, 3));
     typed(&mut tui, "<Esc>u");
-    tree_line(&mut tui, &vim, 1, "");
-    let (_, mut tui, vim) = setup("note.md", "```rust\nsome_fn\n```\n");
+    tree_line(&host, &mut tui, &vim, 1, "");
+    let (host, mut tui, vim) = setup("note.md", "```rust\nsome_fn\n```\n");
     typed(&mut tui, "jA<lt>");
-    tree_line(&mut tui, &vim, 1, "some_fn<>");
+    tree_line(&host, &mut tui, &vim, 1, "some_fn<>");
     tui.key(Key::Esc).unwrap();
     assert_eq!(frame(&mut tui).lines[0], "```rust");
 }
@@ -206,6 +209,7 @@ fn pair_ready(
         let work = super::tree_work(host);
         let schedule = super::scheduled();
         let start = std::time::Instant::now();
+        vim.poll_pairs(&host.own()).unwrap();
         tui.tick().unwrap();
         screen = frame(tui);
         let elapsed = start.elapsed().as_nanos();
@@ -227,7 +231,7 @@ fn native_pair_wait_cancels_and_rejects_external_changes() {
         return;
     }
     let text = format!("```rust\n\n{}\n```\n", "fn item() {}\n".repeat(6500));
-    let (_, mut tui, vim) = setup("note.md", &text);
+    let (host, mut tui, vim) = setup("note.md", &text);
     typed(&mut tui, "ji(");
     assert!(vim.waiting(), "cold large fence must defer the decision");
     tui.key(Key::Esc).unwrap();
@@ -235,7 +239,7 @@ fn native_pair_wait_cancels_and_rejects_external_changes() {
     assert_eq!(vim.state().mode, reovim_client_api::mode::NORMAL);
     assert_eq!(frame(&mut tui).lines[1], "(");
     typed(&mut tui, "u");
-    tree_line(&mut tui, &vim, 1, "");
+    tree_line(&host, &mut tui, &vim, 1, "");
 
     let (host, mut tui, vim) = setup("note.md", &text);
     typed(&mut tui, "ji(");
@@ -243,10 +247,23 @@ fn native_pair_wait_cancels_and_rejects_external_changes() {
     let changed = text.replacen("\n\n", "\n!\n", 1);
     let old_len = vim.text().len();
     super::draft_replace(&host, tui.over().unwrap(), old_len, &changed);
+    vim.poll_pairs(&host.own()).unwrap();
     tui.tick().unwrap();
     assert!(!vim.waiting());
     assert_eq!(vim.text(), changed);
     assert_eq!(frame(&mut tui).lines[1], "!");
+
+    let (host, mut tui, vim) = setup("note.md", &text);
+    typed(&mut tui, "ji(");
+    let accepted = vim.text();
+    super::draft_replace(&host, tui.over().unwrap(), accepted.len(), &accepted);
+    vim.poll_pairs(&host.own()).unwrap();
+    assert!(!vim.waiting(), "same-byte foreign writes cancel provenance");
+    assert_eq!(vim.text(), accepted);
+    typed(&mut tui, ")");
+    tree_line(&host, &mut tui, &vim, 1, "()");
+    typed(&mut tui, ")");
+    tree_line(&host, &mut tui, &vim, 1, "())");
 }
 
 #[test]
@@ -311,4 +328,76 @@ fn pair_worked(
         after[1] - before[1],
         after[2] - before[2]
     );
+}
+
+#[test]
+fn exhausting_pair_slots_retains_the_accepted_opener() {
+    let rig = Rig::new("pair-slots");
+    rig.file("note.txt", b"\n");
+    let (host, mut tui, vim) = editor(&rig, "note.txt");
+    let pairs = reovim_plugin_pairs::boot();
+    host.load("pairs", pairs.module, pairs.drivers).unwrap();
+    typed(&mut tui, "i");
+    typed(&mut tui, &"(".repeat(65));
+    assert_eq!(vim.text(), format!("{}{}\n", "(".repeat(65), ")".repeat(64)));
+    assert!(!vim.waiting());
+    typed(&mut tui, ")");
+    assert_eq!(vim.text(), format!("{}{}\n", "(".repeat(65), ")".repeat(65)));
+    typed(&mut tui, "<Esc>u");
+    assert_eq!(vim.text(), "\n");
+}
+#[test]
+fn pending_decisions_keep_their_draft_identity() {
+    use reovim_client_api::{buffers, draft, pairs};
+    use reovim_kernel_interface::{Calls, Error, Rights};
+    use reovim_text_api::text;
+
+    let rig = Rig::new("pair-draft-identity");
+    rig.file("left", b"\n");
+    let (host, tui, _vim) = editor(&rig, "left");
+    let plugin = reovim_plugin_pairs::boot();
+    host.load("pairs", plugin.module, plugin.drivers).unwrap();
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let list = cell::resolve(ctx, ROOT, "/self/dev/buffers").unwrap();
+    let bh = ctx.open(list, Rights::WRITE).unwrap();
+    let left = tui.over().unwrap();
+    let right = buffers::Call(&mut ctx, bh).scratch().unwrap();
+    let rights = Rights::READ.union(Rights::WRITE);
+    let lh = ctx.open(left, rights).unwrap();
+    let rh = ctx.open(right, rights).unwrap();
+    let provider = cell::resolve(ctx, ROOT, "/self/pairs/resolve").unwrap();
+    let ph = ctx.open(provider, Rights::READ).unwrap();
+    text::Call(&mut ctx, lh)
+        .replace(text::Edit { at: 0, len: 0, text: "x".into() })
+        .unwrap();
+    let mut key = pairs::PairKey {
+        draft: right,
+        generation: draft::Call(&mut ctx, rh).generation().unwrap(),
+        at: 0,
+        cursor: 0,
+        scalar: u64::from('('),
+    };
+    let before = pairs::Call(&mut ctx, ph).before(key.clone()).unwrap();
+    assert!(before.active && !before.handled);
+    text::Call(&mut ctx, rh)
+        .replace(text::Edit { at: 0, len: 0, text: "(".into() })
+        .unwrap();
+    key.cursor = 1;
+    key.generation = draft::Call(&mut ctx, rh).generation().unwrap();
+    assert!(pairs::Call(&mut ctx, ph).accepted(key.clone()).unwrap());
+    assert_eq!(draft::Call(&mut ctx, lh).generation().unwrap(), key.generation);
+    assert_eq!(pairs::Call(&mut ctx, ph).poll(left), Err(Error::Stale));
+    pairs::Call(&mut ctx, ph).clear(left).unwrap();
+    let reply = pairs::Call(&mut ctx, ph).poll(right).unwrap();
+    assert!(reply.handled && reply.edit);
+    assert_eq!(reply.generation, key.generation);
+    assert_eq!((reply.at, reply.len, reply.cursor), (1, 0, 1));
+    assert_eq!(reply.text, ")");
+    assert_eq!(ops::bytes(ctx, left).unwrap(), b"x\n");
+    assert_eq!(ops::bytes(ctx, right).unwrap(), b"(");
+    pairs::Call(&mut ctx, ph).clear(right).unwrap();
+    for h in [ph, rh, lh, bh] {
+        ops::close(ctx, h).unwrap();
+    }
 }

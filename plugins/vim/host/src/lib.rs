@@ -320,8 +320,8 @@ pub struct Editor {
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
     pair_service: Cell<Option<Rd>>,
-    pair_pending: RefCell<Option<reovim_client_api::pairs::PairKey>>,
-    pair_busy: Cell<bool>,
+    pair_pending: Cell<Option<Rd>>,
+    pair_edit: Cell<Option<pairs::Write>>,
     prepared: Cell<bool>,
     resolved_keys: Cell<u64>,
     closing: Cell<Option<(Rd, Option<Rd>)>>,
@@ -554,7 +554,7 @@ impl Editor {
     /// Whether a motion is waiting on the search's list.
     #[must_use]
     pub fn waiting(&self) -> bool {
-        self.vim.borrow().waiting() || self.pair_pending.borrow().is_some()
+        self.vim.borrow().waiting() || self.pair_pending.get().is_some()
     }
 
     /// Which match the cursor is on, of how many, where the list is
@@ -734,7 +734,7 @@ impl Module for Editor {
         state.phase = "idle".into();
         state.error.clear();
         drop(state);
-        self.pair_pending.borrow_mut().take();
+        self.pair_pending.take();
         self.pair_service.set(None);
         self.prompt_open.set(false);
         self.prompt_effect.borrow_mut().take();
@@ -935,7 +935,6 @@ impl Editor {
         let rows = self.sized(ctx)?;
         self.stay()?.reads.set(0);
         self.stay()?.tree_busy.set(false);
-        self.pair_busy.set(false);
         let pairs = cell::resolve(ctx, ROOT, "/self/pairs/resolve").ok();
         self.pair_service.set(pairs);
         self.vim.borrow_mut().pairing(pairs.is_some());
@@ -974,7 +973,7 @@ impl Editor {
         if !insert
             && !self.stay()?.stale.get()
             && state.waiting == 0
-            && self.pair_pending.borrow().is_none()
+            && self.pair_pending.get().is_none()
         {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
@@ -1116,9 +1115,6 @@ impl Editor {
         // While a search waits the queue stands: the frame cranks the
         // fill instead, and the keys behind it run in the frame the
         // landing happens in.
-        if self.pair_pending.borrow().is_some() {
-            return self.pair_waited(ctx);
-        }
         if self.vim.borrow().waiting() {
             return self.waited(ctx);
         }
@@ -1358,6 +1354,16 @@ impl Editor {
             Err(error) => error,
             other => return other,
         };
+        if self.pair_edit.get().is_some()
+            && matches!(
+                error,
+                Error::Stale | Error::Invalid | Error::Denied | Error::NoSpace
+            )
+        {
+            self.reloaded(ctx)?;
+            self.says("Pair edit refused; accepted text retained");
+            return Ok(());
+        }
         if error == Error::Denied && !self.stay()?.modifiable {
             self.reloaded(ctx)?;
             self.fails(E21);
@@ -1834,7 +1840,11 @@ impl Editor {
             self.sync(ctx)?;
         }
         let edit = text::Edit { at, len, text };
-        text::Call(&mut ctx, self.handle()?).replace(edit)?;
+        if let Some(write) = self.pair_edit.get() {
+            self.pair_send(ctx, edit, write)?;
+        } else {
+            text::Call(&mut ctx, self.handle()?).replace(edit)?;
+        }
         if let Some(moved) = moved {
             self.repl_moved(&moved);
         }

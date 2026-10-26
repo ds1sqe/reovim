@@ -734,18 +734,25 @@ fn tree_case(i: usize, name: &str, text: &str, keys: &str, expected: &str) {
     let rig = Rig::new(&format!("tree-object-{i}"));
     rig.file(name, text.as_bytes());
     native(&rig);
-    let (_, mut tui, vim) = editor(&rig, name);
+    let (host, mut tui, vim) = editor(&rig, name);
     typed(&mut tui, keys);
-    tree_line(&mut tui, &vim, 0, expected);
+    tree_line(&host, &mut tui, &vim, 0, expected);
 }
 
-fn tree_line(tui: &mut Tui, vim: &Editor, row: usize, expected: &str) {
+fn tree_line(
+    host: &Host,
+    tui: &mut Tui,
+    vim: &Editor,
+    row: usize,
+    expected: &str,
+) {
     let mut screen = frame(tui);
     for _ in 0..1000 {
         if !vim.waiting() && screen.lines[row] == expected {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
+        vim.poll_pairs(&host.own()).unwrap();
         tui.tick().unwrap();
         screen = frame(tui);
     }
@@ -1114,15 +1121,15 @@ fn native_macro_resumes_queued_keys_and_keeps_one_undo() {
     text.push_str("```\n");
     rig.file("note.md", text.as_bytes());
     native(&rig);
-    let (_, mut tui, vim) = editor(&rig, "note.md");
+    let (host, mut tui, vim) = editor(&rig, "note.md");
     typed(&mut tui, "jqadifA // macro<Esc>q");
-    tree_line(&mut tui, &vim, 1, "fn target() {  } // macro");
+    tree_line(&host, &mut tui, &vim, 1, "fn target() {  } // macro");
     typed(&mut tui, "uu");
-    tree_line(&mut tui, &vim, 1, "fn target() { alpha(); }");
+    tree_line(&host, &mut tui, &vim, 1, "fn target() { alpha(); }");
     typed(&mut tui, "@a");
-    tree_line(&mut tui, &vim, 1, "fn target() {  } // macro");
+    tree_line(&host, &mut tui, &vim, 1, "fn target() {  } // macro");
     typed(&mut tui, "u");
-    tree_line(&mut tui, &vim, 1, "fn target() { alpha(); }");
+    tree_line(&host, &mut tui, &vim, 1, "fn target() { alpha(); }");
 }
 
 #[test]

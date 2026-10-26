@@ -12,6 +12,7 @@ enum Kind {
     Tag,
 }
 
+#[derive(Clone)]
 struct Owned {
     open: usize,
     at: usize,
@@ -19,7 +20,7 @@ struct Owned {
     kind: Kind,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct State {
     draft: Option<Rd>,
     text: Vec<u8>,
@@ -30,6 +31,7 @@ pub struct State {
 
 pub const fn unchanged() -> PairDecision {
     PairDecision {
+        generation: 0,
         active: true,
         handled: false,
         edit: false,
@@ -53,6 +55,7 @@ const fn decision(
     cursor: usize,
 ) -> PairDecision {
     PairDecision {
+        generation: 0,
         active: true,
         handled: true,
         edit: len != 0 || !text.is_empty(),
@@ -80,6 +83,97 @@ fn source(bytes: &[u8], at: u64) -> Result<(&str, usize), Error> {
 }
 
 impl State {
+    pub const fn owned(&self) -> usize {
+        self.owned.len()
+    }
+
+    pub fn accept(&mut self, key: &PairKey, bytes: &[u8]) -> Result<(), Error> {
+        let (_, at) = source(bytes, key.at)?;
+        let (_, cursor) = source(bytes, key.cursor)?;
+        if self.draft == Some(key.draft)
+            && self.text == bytes
+            && self.cursor == cursor
+        {
+            return Ok(());
+        }
+        let c = scalar(key)?;
+        let mut expected = self.text.clone();
+        if self.draft != Some(key.draft)
+            || at != self.cursor
+            || at > expected.len()
+        {
+            return Err(Error::Stale);
+        }
+        expected.splice(at..at, c.to_string().bytes());
+        if expected != bytes || cursor != at + c.len_utf8() {
+            return Err(Error::Stale);
+        }
+        self.promoted.take();
+        self.shift(at, c.len_utf8().cast_signed());
+        self.text = bytes.into();
+        self.cursor = cursor;
+        Ok(())
+    }
+
+    pub fn replay(
+        &mut self,
+        key: &PairKey,
+        nodes: Option<&Nodes>,
+    ) -> Result<(), Error> {
+        let mut bytes = self.text.clone();
+        let reply = self.before(key, &bytes)?;
+        let c = scalar(key)?;
+        let mut accepted = key.clone();
+        if reply.handled {
+            accepted.cursor = reply.cursor;
+        } else {
+            let at = usize::try_from(key.at).map_err(|_| Error::Invalid)?;
+            bytes.splice(at..at, c.to_string().bytes());
+            accepted.cursor = key.at + c.len_utf8() as u64;
+        }
+        self.after(&accepted, &bytes, nodes)?;
+        Ok(())
+    }
+
+    pub fn difference(&self, bytes: &[u8]) -> Result<PairDecision, Error> {
+        if bytes == self.text {
+            return Ok(unchanged());
+        }
+        let old = core::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
+        let next =
+            core::str::from_utf8(&self.text).map_err(|_| Error::Invalid)?;
+        let mut from = bytes
+            .iter()
+            .zip(&self.text)
+            .take_while(|(left, right)| left == right)
+            .count();
+        while !old.is_char_boundary(from) || !next.is_char_boundary(from) {
+            from -= 1;
+        }
+        let mut suffix = bytes[from..]
+            .iter()
+            .rev()
+            .zip(self.text[from..].iter().rev())
+            .take_while(|(left, right)| left == right)
+            .count();
+        while !old.is_char_boundary(bytes.len() - suffix)
+            || !next.is_char_boundary(self.text.len() - suffix)
+        {
+            suffix -= 1;
+        }
+        let end = self.text.len() - suffix;
+        let text = &next[from..end];
+        if text.len() > 65_536 {
+            return Err(Error::NoSpace);
+        }
+        Ok(decision(
+            from,
+            bytes.len() - suffix - from,
+            text.into(),
+            self.cursor,
+        ))
+    }
+
     pub fn before(
         &mut self,
         key: &PairKey,

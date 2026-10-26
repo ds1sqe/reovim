@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+mod pending;
 mod policy;
 
 use alloc::rc::Rc;
@@ -20,6 +21,7 @@ use reovim_kernel_interface::{
 };
 use reovim_sdk::ops;
 
+use pending::Pending;
 use policy::State;
 
 /// Pair policy ready to load at `/self/pairs`; `pairs` defaults to true.
@@ -38,6 +40,8 @@ struct Loaded {
     option: Cell<Option<Rd>>,
     enabled: Cell<bool>,
     state: RefCell<State>,
+    pending: RefCell<Option<Pending>>,
+    saved: RefCell<Option<State>>,
     watched: Cell<Option<(Rd, Handle)>>,
     cursor: Cell<u64>,
     edits: Cell<usize>,
@@ -124,38 +128,95 @@ impl pairs::Api for Loaded {
         }
         self.watch(ctx, key.draft)?;
         if !self.observed(ctx)? {
-            *self.state.borrow_mut() = State::default();
+            self.discard();
         }
-        let text = ops::bytes(ctx, key.draft)?;
-        let reply = self.state.borrow_mut().before(&key, &text)?;
+        let bytes = current(ctx, key.draft, key.generation)?;
+        let mut state = self.state.borrow_mut();
+        let previous = state.clone();
+        let mut reply = state.before(&key, &bytes)?;
+        let saved = if reply.handled { previous } else { state.clone() };
+        if self.pending.borrow().is_none() {
+            *self.saved.borrow_mut() = Some(saved);
+        }
+        reply.generation = key.generation;
         self.edits.set(usize::from(!reply.handled));
         Ok(reply)
     }
 
-    fn after(
+    fn accepted(
         &self,
         ctx: &dyn Calls,
         _: Rd,
         key: PairKey,
-    ) -> Result<PairDecision, Error> {
+    ) -> Result<bool, Error> {
         if !self.enabled.get() {
-            return Ok(policy::inactive());
+            return Ok(false);
         }
         if !self.observed(ctx)? {
             return Err(Error::Stale);
         }
-        let text = ops::bytes(ctx, key.draft)?;
-        let nodes = read_nodes(ctx, &key)?;
-        let reply =
-            self.state.borrow_mut().after(&key, &text, nodes.as_ref())?;
+        let bytes = current(ctx, key.draft, key.generation)?;
+        self.state.borrow_mut().accept(&key, &bytes)?;
+        self.recorded(&key)
+    }
+
+    fn poll(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        draft: Rd,
+    ) -> Result<PairDecision, Error> {
+        if !self.enabled.get() {
+            return Ok(policy::inactive());
+        }
+        if self.watched.get().is_none_or(|(rd, _)| rd != draft) {
+            return Err(Error::Stale);
+        }
+        if !self.observed(ctx)? {
+            return Err(Error::Stale);
+        }
+        let mut pending =
+            self.pending.borrow_mut().take().ok_or(Error::Invalid)?;
+        let result = self.advance(ctx, draft, &mut pending);
+        if !matches!(result, Ok(true)) {
+            *self.pending.borrow_mut() = Some(pending);
+            return result.and(Err(Error::Busy));
+        }
+        let bytes = current(ctx, draft, pending.generation)?;
+        let (state, reply) = pending.finish(&bytes)?;
+        *self.state.borrow_mut() = state;
         self.edits.set(usize::from(reply.edit));
         Ok(reply)
     }
 
-    fn clear(&self, ctx: &dyn Calls, _: Rd, _: Rd) -> Result<(), Error> {
-        self.reset(ctx);
+    fn clear(&self, ctx: &dyn Calls, _: Rd, draft: Rd) -> Result<(), Error> {
+        if self.watched.get().is_some_and(|(rd, _)| rd == draft) {
+            self.reset(ctx);
+        }
         Ok(())
     }
+}
+
+fn generation(mut ctx: &dyn Calls, draft: Rd) -> Result<u64, Error> {
+    let h = ctx.open(draft, Rights::READ)?;
+    let result = reovim_client_api::draft::Call(&mut ctx, h).generation();
+    let _ = ops::close(ctx, h);
+    result
+}
+
+fn current(
+    ctx: &dyn Calls,
+    draft: Rd,
+    expected: u64,
+) -> Result<Vec<u8>, Error> {
+    if generation(ctx, draft)? != expected {
+        return Err(Error::Stale);
+    }
+    let bytes = ops::bytes(ctx, draft)?;
+    if generation(ctx, draft)? != expected {
+        return Err(Error::Stale);
+    }
+    Ok(bytes)
 }
 
 fn read_nodes(
@@ -176,8 +237,46 @@ fn read_nodes(
 }
 
 impl Loaded {
-    fn reset(&self, ctx: &dyn Calls) {
+    fn discard(&self) {
         *self.state.borrow_mut() = State::default();
+        self.pending.borrow_mut().take();
+        self.saved.borrow_mut().take();
+    }
+
+    fn recorded(&self, key: &PairKey) -> Result<bool, Error> {
+        let mut pending = match self.pending.borrow_mut().take() {
+            Some(pending) => pending,
+            None => Pending::new(
+                self.saved.borrow_mut().take().ok_or(Error::Invalid)?,
+                key.at,
+            ),
+        };
+        pending.accepted(key)?;
+        *self.pending.borrow_mut() = Some(pending);
+        Ok(true)
+    }
+
+    fn advance(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        pending: &mut Pending,
+    ) -> Result<bool, Error> {
+        if generation(ctx, draft)? != pending.generation {
+            return Err(Error::Stale);
+        }
+        let key = pending.key(draft)?;
+        let nodes = read_nodes(ctx, &key)?;
+        if generation(ctx, draft)? != pending.generation
+            || !self.observed(ctx)?
+        {
+            return Err(Error::Stale);
+        }
+        pending.advance(&key, nodes.as_ref())
+    }
+
+    fn reset(&self, ctx: &dyn Calls) {
+        self.discard();
         self.edits.set(0);
         if let Some((_, h)) = self.watched.take() {
             let _ = ops::close(ctx, h);

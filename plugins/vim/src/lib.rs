@@ -1506,7 +1506,8 @@ impl Vim {
     /// let mut vim = reovim_plugin_vim::Vim::default();
     /// vim.insert_at(0);
     /// vim.pair_scalar('(');
-    /// let reply = PairDecision { active: true, handled: true, edit: true,
+    /// let reply = PairDecision { generation: 0, active: true,
+    ///     handled: true, edit: true,
     ///     at: 1, len: 0, text: ")".into(), cursor: 1 };
     /// vim.pair_decision(reply).unwrap();
     /// assert_eq!(vim.text(), "()");

@@ -575,7 +575,11 @@ fn execution_event(
         services.notebook.tick(&host.calls(services.notebook_module));
         editor.notebook_completed(&host.own());
     }
-    let wait = tui.wait_ms(if active { 1 } else { 20 })?;
+    if input.is_none() {
+        input = term::poll(0)?;
+    }
+    let pairs = input.is_none() && editor.poll_pairs(&host.own())?;
+    let wait = tui.wait_ms(if active || pairs { 1 } else { 20 })?;
     if input.is_some() {
         Ok(input)
     } else {
