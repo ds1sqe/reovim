@@ -16,6 +16,7 @@ use reovim_plugin_vim::notation::keys;
 use reovim_plugin_vim::{Kind, Register};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::Rig;
+use reovim_sdk::{cell, ops};
 
 /// nvim's `state` file: the cursor as `line:column:cell` (the cell
 /// being the screen column, which apps/reovim/parity.sh judges), the
@@ -83,6 +84,7 @@ fn others(case: &Path) -> Vec<String> {
 /// second file, and the code after.
 fn replay(case: &Path) -> Result<u64, String> {
     let name = case.file_name().unwrap().to_str().unwrap();
+    let failed = |error| format!("{name}: {error:?}");
     let read = |file: &str| {
         std::fs::read(case.join(file))
             .map_err(|_| format!("{name}: no {file}; record it with record.sh"))
@@ -113,20 +115,21 @@ fn replay(case: &Path) -> Result<u64, String> {
         Box::new(move |_| Some((String::from("vim"), one.booted())));
     let host = rig.searching(None);
     let dev = dev::boot(&host, table, Clip::none(), "", Some("file"), None, "")
-        .map_err(|error| format!("{name}: {error:?}"))?;
+        .map_err(failed)?;
+    let ctx = host.own();
+    let scrollbar = cell::resolve(&ctx, dev, "display/0/options/scrollbar")
+        .map_err(failed)?;
+    ops::put(&ctx, scrollbar, b"0".to_vec()).map_err(failed)?;
     let plugin = reovim_plugin_minibuffer::boot();
-    host.load("minibuffer", plugin.module, plugin.drivers)
-        .map_err(|error| format!("{name}: {error:?}"))?;
-    let mut tui =
-        Tui::open(host.clone(), dev).map_err(|e| format!("{name}: {e:?}"))?;
-    tui.frame(80, 24).map_err(|e| format!("{name}: {e:?}"))?;
+    host.load("minibuffer", plugin.module, plugin.drivers).map_err(failed)?;
+    let mut tui = Tui::open(host.clone(), dev).map_err(failed)?;
+    tui.frame(80, 24).map_err(failed)?;
     vim.prepare(&host.own());
     let mut quit = None;
     for key in keys {
-        let mut step =
-            tui.key(key).map_err(|fault| format!("{name}: {fault:?}"))?;
+        let mut step = tui.key(key).map_err(failed)?;
         if step == Step::Changed {
-            tui.frame(80, 24).map_err(|e| format!("{name}: {e:?}"))?;
+            tui.frame(80, 24).map_err(failed)?;
             vim.prepare(&host.own());
         }
         // No frame of a corpus case ends with a search still waiting:
