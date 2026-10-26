@@ -160,10 +160,11 @@ fn close_returns_while_work_is_held_and_pins_finalization() {
     release.send(()).unwrap();
     dropped(&counts);
     let end = Instant::now() + Duration::from_secs(5);
-    while weak.upgrade().is_some() {
-        assert!(Instant::now() < end, "native binding pin was not released");
+    while counts.stopped.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < end, "native binding was not finalized");
         std::thread::yield_now();
     }
+    assert!(weak.upgrade().is_none());
     assert_eq!(counts.stopped.load(Ordering::SeqCst), 1);
 }
 
