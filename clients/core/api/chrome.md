@@ -1,11 +1,9 @@
 # Chrome contracts
 
-Status: Experimental. The Client provides attached regions and context;
-Statusline, bufferline, minibuffer, notification, picker and which-key
-Plugins use them.
-The owning wire types are
-in [chrome.rs](src/chrome.rs); existing window, display, resolver and
-Buffer declarations remain in [lib.rs](src/lib.rs).
+Status: Experimental. Client regions and context serve Statusline,
+bufferline, minibuffer, notification, picker and which-key Plugins.
+Wire types live in [chrome.rs](src/chrome.rs); existing window, display,
+resolver and Buffer declarations remain in [lib.rs](src/lib.rs).
 
 ## Terms and ownership
 
@@ -29,9 +27,8 @@ is an encoded Rd of a search whose fill is in progress, or NONE.
 It names the search when filling starts and becomes NONE on completion,
 cancellation or replacement. Each change emits Modify. A Plugin may keep
 a separate held-view source for highlighting after cancellation.
-Optional keymap/options Rds name supporting declared providers, otherwise NONE.
-Bindings changing
-emit Modify on context; values changing emit Modify on their source.
+Keymap/options Rds name supporting providers, otherwise NONE.
+Binding changes emit Modify on context; value changes on their source.
 The host binds these sources from the current Plugin's optional children
 named mode, pending, recording and searching. Bars read these facts without
 a concrete resolver type or Plugin name. The plain READ `current` cell
@@ -58,11 +55,10 @@ Statusline text retains `name  line:column  rN[+]` and the existing
 mode, recording, showcmd, progress and search-count words. Hosts without
 a notification region retain the transient-message fallback.
 
-The bufferline enumerates `/self/dev/buffers` in listing order. Include
-a draft with a source, or a source-less draft when active or modified
-(head differs from published). Mark View.over as active. No duplicate
-list is maintained. A source-less inactive name is `[No Name]`; only
-the active ask currently supplies an intended absent filename.
+The bufferline lists `/self/dev/buffers` in listing order: source-backed
+drafts and active or modified source-less drafts (head != published).
+View.over is marked active; no duplicate list is kept. Inactive source-less
+names are `[No Name]`; only the active ask supplies an intended filename.
 Source-less drafts expose an encoded-Rd owner cell, initially NONE.
 It is write-once to a Plugin-owned Rd; subsequent writes are Busy.
 Owner unload closes the draft. Non-NONE owners identify disposable
@@ -222,8 +218,10 @@ Real merged events independently refresh sources. Simultaneous expiry
 and arrival refresh after fading, so the new entry is retained and shown.
 No notification View/source reads occur on an idle step before expiry.
 
-Current presentation replaces the bottom status row while visible; the
-statusline returns after fade. A focused minibuffer remains below it.
+A notification occupies the bottom status row until fade. Pending input
+from context.pending stays visible at its right edge, clipping the notice
+as needed; this does not change the notice, its expiry or history. The
+statusline returns after fade; a focused minibuffer remains below it.
 Editing height and cursor do not shift. Tiny heights prioritize editing
 and the focused prompt; omitted notices remain in history. A dedicated
 message row would be a deliberate later layout change.
