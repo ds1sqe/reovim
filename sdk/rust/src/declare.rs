@@ -153,9 +153,22 @@ macro_rules! declare {
                 docs
             }
 
-            /// Its identity.
+            /// Its immutable identity, cached on 64-bit atomic targets.
             #[must_use]
             pub fn hash() -> Hash {
+                #[cfg(target_has_atomic = "64")]
+                {
+                    use core::sync::atomic::{AtomicU64, Ordering};
+                    static HASH: AtomicU64 = AtomicU64::new(0);
+                    let cached = HASH.load(Ordering::Relaxed);
+                    if cached != 0 {
+                        return Hash(cached);
+                    }
+                    let hash = decl().hash();
+                    HASH.store(hash.0, Ordering::Relaxed);
+                    hash
+                }
+                #[cfg(not(target_has_atomic = "64"))]
                 decl().hash()
             }
 

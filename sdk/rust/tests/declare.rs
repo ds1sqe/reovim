@@ -232,3 +232,18 @@ fn input_labels_are_canonical() {
     assert_ne!(renamed.hash(), decl.hash());
     assert_eq!(Decl::parse(&renamed.canonical()), Ok(renamed));
 }
+
+#[test]
+fn cached_api_hashes_preserve_the_complete_declaration_identity() {
+    let expected = [
+        history::decl().hash(),
+        text::decl().hash(),
+        reovim_text_api::bytes::decl().hash(),
+    ];
+    for _ in 0..3 {
+        assert_eq!(
+            [history::hash(), text::hash(), reovim_text_api::bytes::hash()],
+            expected
+        );
+    }
+}
