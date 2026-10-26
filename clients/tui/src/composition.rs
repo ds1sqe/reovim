@@ -18,12 +18,18 @@ impl Tui {
         &mut self,
         cols: u16,
         height: u16,
-    ) -> Result<Frame, Error> {
-        let areas = self.rectangles()?;
+    ) -> Result<
+        (Frame, Vec<crate::pointer::Area>, Vec<crate::geometry::Edge>),
+        Error,
+    > {
+        let (areas, edges) = self.tiled()?;
+        let mut targets = Vec::new();
         if areas.len() == 1 {
             self.select(areas[0].window)?;
             self.lay()?;
-            return self.laid_out(cols, height.saturating_add(1));
+            let frame = self.laid_out(cols, height.saturating_add(1))?;
+            self.pointer_tile(areas[0].clone(), &mut targets);
+            return Ok((frame, targets, edges));
         }
         let current = self.geometry.focused(&self.ctx())?.window;
         let focused = areas
@@ -40,6 +46,7 @@ impl Tui {
                 cell(crate::at_of(area.cols)),
                 cell(crate::at_of(area.rows)).saturating_add(1),
             )?;
+            self.pointer_tile(area.clone(), &mut targets);
             pieces.push(Piece { area, frame });
         }
         self.select(focused)?;
@@ -63,7 +70,7 @@ impl Tui {
             frame.lines.push(line.text);
             frame.runs.push(line.runs);
         }
-        Ok(frame)
+        Ok((frame, targets, edges))
     }
 }
 

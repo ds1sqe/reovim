@@ -140,15 +140,20 @@ impl Geometry {
         Ok(areas)
     }
 
-    pub fn edges(&self, ctx: &dyn Calls) -> Result<Vec<Edge>, Error> {
-        let request = self.current(ctx)?;
-        if let Some(allocation) =
-            self.cached.borrow().as_ref().filter(|a| a.key == request)
-        {
-            return Ok(allocation.edges.clone());
-        }
-        self.rectangles(ctx, &request)?;
-        Ok(self.cached.borrow().as_ref().ok_or(Error::Stale)?.edges.clone())
+    pub fn allocation(
+        &self,
+        ctx: &dyn Calls,
+        request: &geometry::Tree,
+    ) -> Result<(Vec<geometry::Rect>, Vec<Edge>), Error> {
+        let areas = self.rectangles(ctx, request)?;
+        let cached = self.cached.borrow();
+        let edges = cached
+            .as_ref()
+            .filter(|a| a.key == *request)
+            .ok_or(Error::Stale)?
+            .edges
+            .clone();
+        Ok((areas, edges))
     }
 
     pub fn floating_rectangles(

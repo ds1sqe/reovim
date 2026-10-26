@@ -176,6 +176,7 @@ impl crate::Tui {
         frame: &mut Frame,
         cols: u16,
         rows: u16,
+        targets: &mut Vec<crate::pointer::Area>,
     ) -> Result<(), Error> {
         let focused = self.geometry.focused(&self.ctx())?.window;
         let keyboard = self.chrome.keyboard_float().unwrap_or(focused);
@@ -187,10 +188,13 @@ impl crate::Tui {
                 crate::cell(crate::at_of(area.rows)).saturating_add(1),
             )?;
             let base = self.chrome.float_base(area.window, &self.theme.values);
+            let inner = area.clone();
             let (area, source) =
                 decorate(&self.ctx(), area, source, cols, rows, base)?;
             paint(frame, &source, &area, (cols, rows), base);
             focus_frame(frame, &source, &area, focused, keyboard);
+            let border = inner.col - area.col;
+            self.pointer_float(inner, border, targets)?;
         }
         self.select(focused)?;
         Ok(())

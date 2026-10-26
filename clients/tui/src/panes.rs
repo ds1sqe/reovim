@@ -165,17 +165,30 @@ impl Tui {
     pub(super) fn rectangles(
         &self,
     ) -> Result<Vec<reovim_client_api::windows::geometry::Rect>, Error> {
+        self.tiled().map(|(areas, _)| areas)
+    }
+
+    pub(super) fn tiled(
+        &self,
+    ) -> Result<
+        (
+            Vec<reovim_client_api::windows::geometry::Rect>,
+            Vec<crate::geometry::Edge>,
+        ),
+        Error,
+    > {
         let tree = self.geometry.current(&self.ctx())?;
-        match self.geometry.rectangles(&self.ctx(), &tree) {
-            Err(Error::Busy) => {
-                Ok(alloc::vec![reovim_client_api::windows::geometry::Rect {
+        match self.geometry.allocation(&self.ctx(), &tree) {
+            Err(Error::Busy) => Ok((
+                alloc::vec![reovim_client_api::windows::geometry::Rect {
                     window: self.geometry.focused(&self.ctx())?.window,
                     row: 0,
                     col: 0,
                     rows: tree.size.rows,
                     cols: tree.size.cols,
-                },])
-            }
+                },],
+                Vec::new(),
+            )),
             result => result,
         }
     }

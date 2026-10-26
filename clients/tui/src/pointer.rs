@@ -1,6 +1,6 @@
 //! Native pointer routing uses the last composed screen geometry.
 
-use crate::{Error, Tui, Vec, floating, ops, scrollbar};
+use crate::{Error, Tui, Vec, ops, scrollbar};
 use reovim_client_api::NONE;
 use reovim_client_api::windows::{
     geometry::Rect, pointer as wire, pointer_rows, windows,
@@ -16,7 +16,7 @@ pub struct Pointer {
 }
 
 #[derive(Clone)]
-struct Area {
+pub struct Area {
     rect: Rect,
     metrics: pointer_rows::Metrics,
     border: u64,
@@ -195,38 +195,38 @@ impl Tui {
             .map(|area| area.metrics.clone())
     }
 
-    pub(super) fn pointer_areas(&mut self) -> Result<(), Error> {
-        let host = self.host.clone();
-        let ctx = host.own();
-        let mut areas = Vec::new();
-        let top = u64::from(self.chrome.top(self.size.1));
-        for mut rect in self.rectangles()? {
-            rect.row += top;
-            self.pointer_area(rect, 0, true, true, &mut areas);
-        }
+    pub(super) fn pointer_tile(&self, mut rect: Rect, areas: &mut Vec<Area>) {
+        rect.row += u64::from(self.chrome.top(self.size.1));
+        self.pointer_area(rect, 0, true, true, areas);
+    }
+
+    pub(super) fn pointer_float(
+        &self,
+        rect: Rect,
+        border: u64,
+        areas: &mut Vec<Area>,
+    ) -> Result<(), Error> {
+        let ctx = self.ctx();
         let mut calls: &dyn Calls = &ctx;
-        let mut manager = windows::Call(&mut calls, self.cells.windows);
-        let size = reovim_client_api::window::Size {
-            cols: u64::from(self.size.0),
-            rows: u64::from(self.size.1),
-        };
-        for rect in self.float_areas()? {
-            let request = manager.placement(rect.window)?.request;
-            let decoration = floating::decoration(&ctx, rect.window)?;
-            self.pointer_area(
-                rect,
-                floating::border(&decoration, &size),
-                request.focusable,
-                request.mouse,
-                &mut areas,
-            );
-        }
-        self.pointing.areas = areas;
-        let mut edges = match self.geometry.edges(&ctx) {
-            Ok(edges) => edges,
-            Err(Error::Busy) => Vec::new(),
-            Err(error) => return Err(error),
-        };
+        let request = windows::Call(&mut calls, self.cells.windows)
+            .placement(rect.window)?
+            .request;
+        self.pointer_area(
+            rect,
+            border,
+            request.focusable,
+            request.mouse,
+            areas,
+        );
+        Ok(())
+    }
+
+    pub(super) fn pointer_areas(
+        &mut self,
+        areas: Vec<Area>,
+        mut edges: Vec<crate::geometry::Edge>,
+    ) {
+        let top = u64::from(self.chrome.top(self.size.1));
         for edge in &mut edges {
             edge.rect.row += top;
         }
@@ -237,8 +237,8 @@ impl Tui {
         }) {
             self.pointing.edge = None;
         }
+        self.pointing.areas = areas;
         self.pointing.edges = edges;
-        Ok(())
     }
 
     fn pointer_edge(&mut self, event: &wire::Event) -> Result<bool, Error> {

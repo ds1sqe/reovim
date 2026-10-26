@@ -436,7 +436,8 @@ impl Tui {
             ops::write(&self.ctx(), self.cells.rows, 0, line(rows))?;
             ops::write(&self.ctx(), self.cells.cols, 0, line(cols))?;
         }
-        let mut frame = self.compose_panes(cols, height)?;
+        let (mut frame, mut targets, edges) =
+            self.compose_panes(cols, height)?;
         if rows == 1 {
             frame.status.clear();
         }
@@ -447,8 +448,8 @@ impl Tui {
             frame.cursor.0 += 1;
         }
         self.chrome.compose(&mut frame, cols, rows, &self.theme.values);
-        self.compose_floats(&mut frame, cols, rows)?;
-        self.pointer_areas()?;
+        self.compose_floats(&mut frame, cols, rows, &mut targets)?;
+        self.pointer_areas(targets, edges);
         self.drew(&frame, rows)?;
         self.kinetic_drawn()?;
         Ok(frame)
