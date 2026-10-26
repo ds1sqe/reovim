@@ -55,8 +55,10 @@ pub point: (col: Bool = False) -> (relative: Bool = False) -> (yank: Bool = Fals
 pub goto: (locator: String = "") -> Result<(), String>
 ## Find a pattern, or open the search prompt with no pattern.
 pub search: (backward: Bool = False) -> (pattern: String = "") -> Result<(), String>
-## Open the files, buffers or commands picker.
+## Open the files, buffers, commands or grep picker.
 pub pick: (source: String = "files") -> Result<(), String>
+## Search file contents under cwd in the live picker.
+pub sg: Result<(), String>
 ## Open a source view selected by its Module name.
 pub mount: (name: String) -> Result<(), String>
 ## Close the mounted view and return to its source context.

@@ -23,6 +23,7 @@ reovim-plugin-vim-host = { path = "../vim/host" }
 reovim-plugin-minibuffer = { path = "../minibuffer" }
 reovim-plugin-bufferline = { path = "../bufferline" }
 reovim-plugin-statusline = { path = "../statusline" }
+reovim-module-search = { path = "../../modules/search" }
 
 [lints]
 workspace = true

@@ -163,6 +163,9 @@ impl Session {
         done: bool,
         status: String,
     ) -> Result<(), Error> {
+        if self.live && !self.valid {
+            return Err(Error::Invalid);
+        }
         let chosen = self.chosen();
         let first = self.candidates.items.len();
         self.candidates.append(items)?;
@@ -211,6 +214,9 @@ impl Session {
     }
 
     pub fn replace(&mut self, args: picker::Replacement) -> Result<(), Error> {
+        if !self.live {
+            return Err(Error::Unsupported);
+        }
         if args.valid {
             self.candidates = Candidates::new(args.items)?;
             self.selected = 0;
@@ -226,7 +232,7 @@ impl Session {
     }
 
     pub fn preview(&mut self, id: u64, text: String) -> bool {
-        if self.chosen() != Some(id) || self.preview == text {
+        if !self.live || self.chosen() != Some(id) || self.preview == text {
             return false;
         }
         self.preview = text;

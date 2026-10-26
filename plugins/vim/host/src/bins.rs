@@ -51,6 +51,10 @@ pub fn dispatch(
         "goto" => vim.goto_command(ctx, rd, reovim_sdk::decode(input)?),
         "search" => vim.search_command(ctx, rd, reovim_sdk::decode(input)?),
         "pick" => vim.pick_command(ctx, reovim_sdk::decode(input)?),
+        "sg" => {
+            let _: plain::Args = reovim_sdk::decode(input)?;
+            vim.pick_command(ctx, picked::Args { source: "grep".into() })
+        }
         "mount" => {
             let args: reovim_plugin_vim::bins::mounted::Args =
                 reovim_sdk::decode(input)?;

@@ -63,7 +63,7 @@ wall clock; scheduling uses the composition's monotonic clock. No Eol
 placement is available on this base.
 
 GitBranches (Leader gb) and GitLog (Leader gl) stream 32-record pages into
-Chrome picker/2. The log retains at most 4096 commits in pinned native
+Chrome picker/3. The log retains at most 4096 commits in pinned native
 topological order. Labels visibly truncate to Chrome's limits; raw branch
 references and full commit identities remain private selection values.
 The current branch is marked `*`. Picker callbacks only queue an opaque id;

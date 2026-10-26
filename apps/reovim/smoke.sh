@@ -1095,6 +1095,7 @@ keys bound : b i n d Space '<' L e a d e r '>' q Space q u i t Enter
 vim=/session/1/client/1/self/vim
 keymap="$("$BIN" cli cat "$vim/keymap")"
 wanted=$'bind <C-CR> "FipeRun" "Run code block"'
+wanted+=$'\nbind <Leader>/ "sg" "Search cwd"'
 wanted+=$'\nbind <Leader>fb "pick buffers" "Switch buffer"'
 wanted+=$'\nbind <Leader>ff "pick files" "Find file"'
 wanted+=$'\nbind <Leader>gb "GitBranches" "Git branches"'
@@ -1129,6 +1130,12 @@ keys bound Escape
 keys bound Space f b
 shown bound '^Buffers>'
 keys bound Escape
+keys bound Space / n e
+shown bound '^Grep> ne'
+shown bound '^> f:1:1'
+shown bound '^  f:1:1'
+keys bound Enter
+editing bound f
 keys bound M-x
 shown bound '^Commands>'
 keys bound n o h l s e a r c h Enter

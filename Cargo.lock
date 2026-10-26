@@ -594,6 +594,7 @@ dependencies = [
  "reovim-client-sh",
  "reovim-client-tui",
  "reovim-kernel-interface",
+ "reovim-module-search",
  "reovim-plugin-bufferline",
  "reovim-plugin-minibuffer",
  "reovim-plugin-statusline",

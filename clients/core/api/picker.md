@@ -77,6 +77,23 @@ With the provider present, defaults bind `<Leader>ff`, `<Leader>fb` and
 Hosts without it retain the CLI binding. Buffer choices retain the exact
 draft identity, including a modified source-less draft and intended name.
 
+`sg`, `pick grep` and `<Leader>/` open a live directory Search over cwd.
+The owner coalesces query callbacks and seeks the retained Search view;
+empty and refused queries close its old work. Invalid patterns preserve
+Chrome's last rows with selection disabled. Directory progress supplies
+found/file counts, skipped/failed counts and ETA; unknown totals show `?`.
+The owner keeps source identities and byte coordinates, locates line and
+byte column in sequential 64 KiB lease windows, and reads at most 4 KiB
+for a selected preview. Selecting revalidates the source and uses its
+identity with the ordinary locator/open path. Display paths are labels.
+The candidate bound ends work explicitly with NoSpace; refine the query.
+
+The native composition calls `Editor::pick_tick` outside input and paint.
+It admits ready input first and advances at most one bounded producer turn
+after a painted key frame when measured cost fits the remaining budget.
+Idle turns also advance work. Physical I/O can still block this base;
+held-read qualification requires Parallel Fs and a nonblocking Carrier.
+
 Children sources watch membership/names/removal; Overflow rebuilds the
 snapshot. The owner revalidates a chosen identity before opening it.
 Identical labels may have different ids; duplicate ids are Invalid.

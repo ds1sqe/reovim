@@ -89,6 +89,7 @@ mod bins;
 mod commands;
 mod diagnostics;
 mod git;
+mod grepping;
 mod hints;
 mod notebook;
 mod paging;
@@ -322,6 +323,7 @@ pub struct Editor {
     prompt_effect: RefCell<Option<Effect>>,
     listing: Cell<Option<u64>>,
     picking: RefCell<picking::Picking>,
+    grepping: RefCell<grepping::Grepping>,
     hints: RefCell<hints::Hints>,
     draft_names: RefCell<BTreeMap<Rd, String>>,
     spent: Cell<usize>,
@@ -751,6 +753,7 @@ impl Module for Editor {
         self.prompt_open.set(false);
         self.prompt_effect.borrow_mut().take();
         *self.picking.borrow_mut() = picking::Picking::default();
+        *self.grepping.borrow_mut() = grepping::Grepping::default();
         self.vim.borrow_mut().leave();
         let leaving = self
             .stay
@@ -1079,6 +1082,7 @@ impl Editor {
         if cell::resolve(ctx, ROOT, "/self/picker/open").is_ok() {
             let mut vim = self.vim.borrow_mut();
             vim.bind_with_doc("<Leader>ff", "pick files", "Find file");
+            vim.bind_with_doc("<Leader>/", "sg", "Search cwd");
             vim.bind_with_doc("<Leader>fb", "pick buffers", "Switch buffer");
             vim.bind_with_doc("<M-x>", "pick commands", "Run command");
         }

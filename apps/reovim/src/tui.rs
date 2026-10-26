@@ -353,7 +353,9 @@ fn drive(
     draw(tui, &mut shape, host, probes, trace)?;
     let mut idle = Instant::now();
     let mut diagnostic_error = None;
+    let mut pick_slice = Duration::from_millis(4);
     loop {
+        let turn = Instant::now();
         let event = serve()?;
         let event = if event.is_some() {
             event
@@ -367,7 +369,14 @@ fn drive(
                 &host.calls(services.diagnostic_module),
                 &mut diagnostic_error,
             )?;
-            execution_event(tui, host, editor, services, waiting)?
+            execution_event(
+                tui,
+                host,
+                editor,
+                services,
+                waiting,
+                &mut pick_slice,
+            )?
         };
         let key = matches!(event, Some(term::Event::Key(_)));
         let admitted = (key && probes).then(Instant::now);
@@ -397,6 +406,7 @@ fn drive(
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.
         host.serve();
+        let painted = matches!(step, Step::Changed);
         match step {
             Step::Same if key => host.unpresented(false),
             Step::Same => {}
@@ -409,6 +419,12 @@ fn drive(
                 host.unpresented(true);
                 return Ok(code);
             }
+        }
+        if key
+            && painted
+            && turn.elapsed() + pick_slice < Duration::from_millis(12)
+        {
+            picker_turn(editor, host, &mut pick_slice);
         }
         if quiet {
             prepare_idle(editor, &host.own(), idle.elapsed());
@@ -567,6 +583,7 @@ fn execution_event(
     editor: &Editor,
     services: &Services,
     waiting: Option<&wake::Receiver>,
+    pick_slice: &mut Duration,
 ) -> Result<Option<term::Event>, Fail> {
     let mut input = term::poll(0)?;
     let started = Instant::now();
@@ -591,6 +608,9 @@ fn execution_event(
     if input.is_none() {
         services.notebook.tick(&host.calls(services.notebook_module));
         editor.notebook_completed(&host.own());
+        if picker_turn(editor, host, pick_slice) {
+            return Ok(term::poll(0)?);
+        }
     }
     let wait = tui.wait_ms(if active { 1 } else { 20 })?;
     if input.is_some() {
@@ -601,6 +621,13 @@ fn execution_event(
             None => Ok(term::poll(wait)?),
         }
     }
+}
+
+fn picker_turn(editor: &Editor, host: &Host, measured: &mut Duration) -> bool {
+    let start = Instant::now();
+    let more = editor.pick_tick(&host.own());
+    *measured = start.elapsed();
+    more
 }
 
 #[cfg(test)]

@@ -655,3 +655,17 @@ fn live_preview_tracks_selected_identity_and_clips_its_rows() {
     assert_eq!(editor.position(), before);
     assert_eq!(s.key(Key::Char('x')), Ok(false));
 }
+
+#[test]
+fn live_append_cannot_publish_before_the_query_has_a_valid_replacement() {
+    let s = Scene::new("picker-live-unaccepted");
+    s.live();
+    s.key(Key::Char('q')).unwrap();
+    assert_eq!(
+        s.batch(s.latest().epoch, vec![item(1, "unaccepted")]),
+        Err(Error::Invalid)
+    );
+    assert_eq!(s.shown(), "");
+    assert_eq!(s.key(Key::Char('x')), Ok(false));
+    assert_eq!(*s.owner.trace.borrow(), [None]);
+}
