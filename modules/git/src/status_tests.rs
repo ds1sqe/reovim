@@ -31,6 +31,10 @@ fn status(mut ctx: &dyn Calls, repo: Handle) -> result::Status {
     let page = result::Call(&mut ctx, h)
         .status(result::Page { first: 0, count: 256 })
         .unwrap();
+    let prefix =
+        [b"status ready\nHEAD ".as_slice(), &page.head.reference, b" "]
+            .concat();
+    assert!(ops::read(ctx, h, 0, 65536).unwrap().starts_with(&prefix));
     ops::close(ctx, h).unwrap();
     page
 }
@@ -127,5 +131,28 @@ fn sha256_keeps_full_commit_identity() {
     assert_eq!(page.head.commit.algorithm, 2);
     assert_eq!(page.head.commit, expected);
     assert_eq!(page.items, []);
+    ops::close(ctx, rh).unwrap();
+}
+
+#[test]
+fn a_branch_named_detached_keeps_its_explicit_reference() {
+    let (rig, fixture) = suite("git-head-marker");
+    fixture.git(&[b"symbolic-ref", b"HEAD", b"refs/heads/(detached)"]);
+    let host = rig.host();
+    let ctx = &host.own() as &dyn Calls;
+    let (_, rh) = repository(ctx);
+    let unborn = status(ctx, rh);
+    assert_eq!(unborn.head.reference, b"refs/heads/(detached)");
+    assert_eq!(unborn.head.commit, crate::parse::absent());
+    std::fs::write(fixture.0.join("file"), b"head\n").unwrap();
+    fixture.git(&[b"add", b"file"]);
+    commit(&fixture);
+    let attached = status(ctx, rh);
+    assert_eq!(attached.head.reference, b"refs/heads/(detached)");
+    assert_eq!(attached.head.commit.algorithm, 1);
+    fixture.git(&[b"checkout", b"--detach", b"HEAD"]);
+    let detached = status(ctx, rh);
+    assert_eq!(detached.head.reference, []);
+    assert_eq!(detached.head.commit, attached.head.commit);
     ops::close(ctx, rh).unwrap();
 }

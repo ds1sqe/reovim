@@ -41,7 +41,6 @@ impl Job {
             self.status.finish()?;
             self.phase = Phase::Head;
             self.raw.clear();
-            self.start_text(held)?;
         }
         Ok(())
     }
@@ -70,9 +69,14 @@ impl Job {
         } else {
             out.strip_suffix(b"\n").ok_or(Error::Invalid)?
         };
-        if reference != self.status.head.reference {
+        // Porcelain also uses this marker for a branch named `(detached)`.
+        let ambiguous = self.status.head.reference.is_empty()
+            && reference == b"refs/heads/(detached)";
+        if reference != self.status.head.reference && !ambiguous {
             return Err(Error::Busy.into());
         }
+        self.status.head.reference = reference.to_vec();
+        self.start_text(held)?;
         self.phase = Phase::StatusPages;
         Ok(())
     }
