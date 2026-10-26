@@ -20,6 +20,7 @@ use alloc::vec::Vec;
 mod backend;
 
 pub mod job;
+pub mod process;
 
 /// Coalesced notifications that interrupt a host wait.
 pub mod wake {

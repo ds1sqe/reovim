@@ -11,6 +11,7 @@ pub mod codec;
 mod decl;
 mod driver;
 mod op;
+pub mod process;
 mod render;
 mod types;
 pub mod value;
