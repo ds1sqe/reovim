@@ -953,6 +953,11 @@ fn apis() -> Vec<Api> {
         client::chrome::theme::text("client"),
     );
     add("client", client::keyboard::decl(), client::keyboard::text("client"));
+    add(
+        "client",
+        client::keyboard_consumer::decl(),
+        client::keyboard_consumer::text("client"),
+    );
     add("client", client::window::decl(), client::window::text("client"));
     add("client", client::display::decl(), client::display::text("client"));
     add("client", client::looks::decl(), client::looks::text("client"));

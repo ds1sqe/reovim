@@ -39,6 +39,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 mod chrome;
+mod input;
 mod model;
 mod palette;
 mod pane;
@@ -181,8 +182,9 @@ enum Held {
 struct Slot {
     rd: Rd,
     at: u64,
-    /// First readable keyboard opened by the region during Module start.
-    primary_keyboard: bool,
+    /// The region context's primary subscription; None for observers.
+    primary_window: Option<Rd>,
+    acknowledged: u64,
     /// For a cell made at the read, what this handle read at 0, which
     /// every read past it is served from; empty for the rest.
     snap: Vec<u8>,
@@ -191,33 +193,8 @@ struct Slot {
 
 /// The stream of presses, and how many have fallen off its front.
 struct Stream {
-    held: VecDeque<keyboard::Press>,
+    held: VecDeque<(u64, keyboard::Press)>,
     first: u64,
-}
-
-impl Stream {
-    /// The current end for an independent reader. A region start may
-    /// inherit an earlier handoff boundary.
-    fn end(&self) -> u64 {
-        self.first + self.held.len() as u64
-    }
-
-    /// One press appended, the oldest dropped past [`RING`].
-    fn push(&mut self, press: keyboard::Press) {
-        self.held.push_back(press);
-        while self.held.len() > RING {
-            self.held.pop_front();
-            self.first += 1;
-        }
-    }
-
-    /// The press at `at`, or at the oldest still held when the stream
-    /// has moved past it; `None` at the end.
-    fn at(&self, at: u64) -> Option<(u64, keyboard::Press)> {
-        let at = at.max(self.first);
-        let index = usize::try_from(at - self.first).ok()?;
-        self.held.get(index).map(|press| (at, press.clone()))
-    }
 }
 
 /// The Plugin holding the region: the name it is loaded under, and the
@@ -228,6 +205,7 @@ struct Region {
     rd: Rd,
     owner: Option<Rd>,
     over: Rd,
+    keyboard: Option<u64>,
 }
 
 /// Everything `dev` holds.
@@ -246,8 +224,7 @@ struct State {
     display: [Vec<u8>; 3],
     exit: Option<u8>,
     /// Present only while the arriving Module opens its devices at start.
-    opening: Option<u64>,
-    keyboard_at: Option<u64>,
+    opening: Option<input::Opening>,
     keys: Stream,
     bars: BTreeMap<Rd, chrome::Bar>,
     retaining: Option<Rd>,
@@ -266,19 +243,12 @@ impl State {
         self.panes.get_mut(&window).ok_or(Error::Gone)
     }
 
-    fn input_start(&self, window: Rd) -> Result<InputStart, Error> {
-        Ok(InputStart {
-            local: self
-                .pane(window)?
-                .keyboard_at
-                .unwrap_or_else(|| self.pane(window).unwrap().keys.end()),
-            global: self.keyboard_at.unwrap_or_else(|| self.keys.end()),
-        })
-    }
-
     fn pressed(&mut self, press: keyboard::Press) -> Result<(), Error> {
+        let identity = self.keys.end();
         self.keys.push(press.clone());
-        self.pane_mut(self.model.focused)?.keys.push(press.clone());
+        self.pane_mut(self.model.focused)?
+            .keys
+            .push_at(identity, press.clone());
         let Some(root) = self.focus else { return Ok(()) };
         self.bars.get_mut(&root).ok_or(Error::Gone)?.keys.push(press);
         Ok(())
@@ -369,7 +339,6 @@ impl Dev {
             display: [Vec::new(), Vec::new(), Vec::new()],
             exit: None,
             opening: None,
-            keyboard_at: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
             panes: BTreeMap::from([(NONE, Pane::new(ask))]),
             model: model::Model::default(),
@@ -444,43 +413,6 @@ impl Dev {
             .into_bytes(),
             _ => return Err(Error::Unsupported),
         })
-    }
-
-    /// One press, taken for this handle alone: what it has not taken,
-    /// and `Busy` where there is none, the stream not being over.
-    fn pressed(
-        &self,
-        h: u64,
-        at: u64,
-        len: usize,
-        window: Option<Rd>,
-    ) -> Result<Vec<u8>, Error> {
-        let mut s = self.state.borrow_mut();
-        let primary = s.handles.get(&h).ok_or(Error::Invalid)?.primary_keyboard;
-        let focused = window.unwrap_or(s.model.focused);
-        if primary && s.pane(focused)?.handoff.is_some() {
-            return Err(Error::Busy);
-        }
-        let stream = window
-            .map_or(Ok(&s.keys), |rd| s.pane(rd).map(|pane| &pane.keys))?;
-        let Some((at, press)) = stream.at(at) else { return Err(Error::Busy) };
-        let bytes = encode(&press);
-        // A press is taken whole or not at all: half a record is no
-        // record, so a read that cannot carry one takes nothing.
-        if len < bytes.len() {
-            return Err(Error::Invalid);
-        }
-        if let Some(slot) = s.handles.get_mut(&h) {
-            slot.at = at + 1;
-        }
-        if primary {
-            if let Some(window) = window {
-                s.pane_mut(window)?.keyboard_at = Some(at + 1);
-            } else {
-                s.keyboard_at = Some(at + 1);
-            }
-        }
-        Ok(bytes)
     }
 
     /// The view of the Plugin holding the region, forwarded.
@@ -736,7 +668,7 @@ impl Dev {
         let known = self.known_binding(window, name)?;
         if let Some(owner) = known {
             let shown = self.owner_show(host, window, keys, owner)?;
-            return Self::binding(ctx, name, Some(owner), shown);
+            return Self::binding(ctx, name, Some(owner), shown.0, shown.1);
         }
         let legacy = self
             .state
@@ -752,9 +684,11 @@ impl Dev {
         }
         let existing = ops::lookup(ctx, SELF, name).ok();
         let loaded = existing.is_none();
-        if loaded {
-            self.load_binding(ctx, host, window, name, booted, keys)?;
-        }
+        let keyboard = if loaded {
+            self.load_binding(ctx, host, window, name, booted, keys)?
+        } else {
+            None
+        };
         let home = ops::lookup(ctx, SELF, name)?;
         let owner = owner_of(ctx, home)?;
         if existing.is_some() && owner.is_none() {
@@ -770,7 +704,7 @@ impl Dev {
                 return Err(error);
             }
         };
-        let binding = Self::binding(ctx, name, owner, rd)?;
+        let binding = Self::binding(ctx, name, owner, rd.0, rd.1.or(keyboard))?;
         host.keeps(name);
         Ok(binding)
     }
@@ -781,7 +715,7 @@ impl Dev {
         window: Rd,
         keys: InputStart,
         owner: Rd,
-    ) -> Result<Rd, Error> {
+    ) -> Result<(Rd, Option<u64>), Error> {
         use reovim_client_api::windows::window_owner;
         let own = host.own();
         let mut calls: &dyn Calls = &own;
@@ -798,20 +732,17 @@ impl Dev {
         window: Rd,
         keys: InputStart,
         run: impl FnOnce() -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        let (global, local) = {
-            let mut s = self.state.borrow_mut();
-            s.keyboard_at = None;
-            s.pane_mut(window)?.keyboard_at = None;
-            let global = s.opening.replace(keys.global);
-            let local = s.pane_mut(window)?.opening.replace(keys.local);
-            (global, local)
-        };
+    ) -> Result<(T, Option<u64>), Error> {
+        let before = self.state.borrow_mut().opening.replace(input::Opening {
+            window,
+            keys,
+            keyboard: None,
+        });
         let result = run();
-        let mut s = self.state.borrow_mut();
-        s.opening = global;
-        s.pane_mut(window)?.opening = local;
-        result
+        let opened =
+            core::mem::replace(&mut self.state.borrow_mut().opening, before)
+                .and_then(|opening| opening.keyboard);
+        result.map(|result| (result, opened))
     }
 
     fn known_binding(
@@ -834,6 +765,7 @@ impl Dev {
         name: &str,
         owner: Option<Rd>,
         rd: Rd,
+        keyboard: Option<u64>,
     ) -> Result<Region, Error> {
         let home = ops::parent(ctx, rd)?;
         let over =
@@ -844,29 +776,23 @@ impl Dev {
             rd,
             owner,
             over,
+            keyboard,
         })
     }
 
     fn load_binding(
         &self,
-        ctx: &dyn Calls,
+        _ctx: &dyn Calls,
         host: &Host,
         window: Rd,
         name: &str,
         booted: Booted,
         keys: InputStart,
-    ) -> Result<(), Error> {
-        self.state.borrow_mut().keyboard_at = None;
-        self.state.borrow_mut().pane_mut(window)?.keyboard_at = None;
-        self.state.borrow_mut().opening = Some(keys.global);
-        self.state.borrow_mut().pane_mut(window)?.opening = Some(keys.local);
-        let loaded = host.load(name, booted.module, booted.drivers);
-        self.state.borrow_mut().opening = None;
-        self.state.borrow_mut().pane_mut(window)?.opening = None;
-        loaded?;
-        // Legacy Modules bind during start. Modern Modules attach explicitly.
-        let _ = ctx;
-        Ok(())
+    ) -> Result<Option<u64>, Error> {
+        self.opening(window, keys, || {
+            host.load(name, booted.module, booted.drivers)
+        })
+        .map(|(_, keyboard)| keyboard)
     }
 
     /// What the table gives for `ask`: the Plugin its name stands for,
@@ -1005,7 +931,13 @@ impl Module for Dev {
         self.add(ctx, theme, "alternate", read, Held::Preset(true))?;
         self.add(ctx, home, "exit", rw, Held::Exit)?;
         let input = self.add(ctx, home, "input", dir, Held::Dir)?;
-        self.add(ctx, input, "keyboard", rw, Held::Keyboard)?;
+        self.add(
+            ctx,
+            input,
+            "keyboard",
+            (rw.0, &[reovim_client_api::keyboard_consumer::decl()]),
+            Held::Keyboard,
+        )?;
         self.add(ctx, home, "clock", read, Held::Clock)?;
         self.add(ctx, home, "link", read, Held::Link)?;
         self.add(ctx, home, "present", read, Held::Present)?;
@@ -1061,45 +993,19 @@ impl Driver for Dev {
         let mut s = self.state.borrow_mut();
         let h = s.next;
         s.next += 1;
-        let at = match s.cells.get(&rd) {
-            Some(Held::Keyboard) => s.opening.unwrap_or_else(|| s.keys.end()),
-            Some(Held::Within(window, PanePart::Keyboard)) => {
-                match s.pane(*window) {
-                    Ok(pane) => pane.opening.unwrap_or_else(|| pane.keys.end()),
-                    Err(error) => return Reply::err(error),
-                }
-            }
-            Some(Held::Attached(root, chrome::Part::Keyboard)) => {
-                s.bars.get(root).map_or(0, |bar| bar.keys.end())
-            }
-            _ => s.keys.end(),
-        };
+        let at = s.opened_at(rd);
         let lease = s.retaining == Some(rd);
-        let primary_window = match s.cells.get(&rd) {
-            Some(Held::Within(window, PanePart::Keyboard)) => Some(*window),
-            _ => None,
-        };
-        let primary_keyboard = rights.contains(Rights::READ)
-            && match primary_window {
-                Some(window) => s.pane(window).is_ok_and(|pane| {
-                    pane.opening.is_some() && pane.keyboard_at.is_none()
-                }),
-                None => {
-                    s.opening.is_some()
-                        && s.keyboard_at.is_none()
-                        && matches!(s.cells.get(&rd), Some(Held::Keyboard))
-                }
-            };
-        if primary_keyboard {
-            if let Some(window) = primary_window {
-                s.pane_mut(window).unwrap().keyboard_at = Some(at);
-            } else {
-                s.keyboard_at = Some(at);
-            }
-        }
+        let primary_window = s.opened_keyboard(h, rd, rights);
         s.handles.insert(
             h,
-            Slot { rd, at, primary_keyboard, snap: Vec::new(), lease },
+            Slot {
+                rd,
+                at,
+                acknowledged: at,
+                primary_window,
+                snap: Vec::new(),
+                lease,
+            },
         );
         Reply::ok(h)
     }
@@ -1136,6 +1042,17 @@ impl Driver for Dev {
             return Reply::err(Error::Invalid);
         };
         match held {
+            Held::Keyboard | Held::Within(_, PanePart::Keyboard)
+                if api == reovim_client_api::keyboard_consumer::hash() =>
+            {
+                reovim_client_api::keyboard_consumer::dispatch(
+                    &input::Consumer { dev: self, handle: h },
+                    ctx,
+                    rd,
+                    method,
+                    input,
+                )
+            }
             Held::Manager => reovim_client_api::windows::windows::dispatch(
                 self, ctx, rd, method, input,
             ),
@@ -1247,11 +1164,10 @@ impl Dev {
         at: u64,
         len: usize,
     ) -> Result<Vec<u8>, Error> {
-        let (held, _, place) = self.slot(h)?;
+        let (held, _, _) = self.slot(h)?;
         match held {
-            Held::Keyboard => self.pressed(h, place, len, None),
-            Held::Within(window, PanePart::Keyboard) => {
-                self.pressed(h, place, len, Some(window))
+            Held::Keyboard | Held::Within(_, PanePart::Keyboard) => {
+                self.pressed(h, len)
             }
             Held::Attached(root, part) => {
                 self.bar_read(ctx, h, root, part, at, len)

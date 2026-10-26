@@ -1,0 +1,18 @@
+##! Explicit consumption on a keyboard READ handle.
+##!
+##! `take` advances the read cursor and leaves the Press unacknowledged.
+##! `acknowledge` consumes that many taken Presses in FIFO order, refusing
+##! a count beyond the outstanding prefix before advancing any cursor.
+##! Only the active region's primary handle determines input handover.
+##! Independent observers do not move that boundary. Byte Read consumes
+##! immediately and is Busy while this handle has outstanding takes.
+##! A stalled reader inherits the keyboard's existing bounded retention;
+##! after a retention gap, outstanding takes must be acknowledged first.
+##! keyboard_consumer api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.keyboard_consumer>
+use client.keyboard
+## Needs READ.
+pub take: (h: Rd<client.keyboard_consumer>) -> client.keyboard.Press
+## Needs READ.
+pub acknowledge: (h: Rd<client.keyboard_consumer>) -> (count: U64) -> ()

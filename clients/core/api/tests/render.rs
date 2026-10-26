@@ -66,6 +66,10 @@ fn committed_renderings_match() {
         reovim_client_api::keyboard::text("client"),
     );
     assert_eq!(
+        include_str!("../client.keyboard_consumer.fipe"),
+        reovim_client_api::keyboard_consumer::text("client"),
+    );
+    assert_eq!(
         include_str!("../client.window.fipe"),
         reovim_client_api::window::text("client"),
     );

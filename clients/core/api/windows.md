@@ -30,6 +30,12 @@ There is one modal input transaction handed between focus contexts. A focus
 change ends a pending operator and Visual mode. Undo restores the cursor in
 the window that invokes undo. No Kernel text coordinates are introduced.
 
+The [keyboard consumer companion](src/lib.rs) separates prefetch from
+acknowledgement on the same READ handle; keyboard v1 stays unchanged. Core
+routes unacknowledged original presses at focus changes. Only the active
+region's primary subscription controls that boundary; independent observers
+do not. Admission identity is internal: key, clock and source may all repeat.
+
 A window binds existing `window::View`, `window::Size`, `regions::Context`,
 view_options and rows facts. Options resolve window/Buffer-local state against
 session defaults; remembered window/Buffer values do not become global.

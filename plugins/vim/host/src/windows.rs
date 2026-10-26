@@ -179,6 +179,7 @@ impl window_owner::Api for Editor {
         self.act(ctx, effect)?;
         self.sync(ctx)?;
         self.vim.borrow_mut().activate_window(window)?;
+        self.handover_inputs()?;
         self.stay.replace(Some(target));
         self.publish_fact(ctx, &old, old.cells.mode)?;
         self.publish_fact(ctx, &old, old.cells.pending)?;
@@ -273,6 +274,8 @@ impl Editor {
             self.stay.replace(Some(old.clone()));
             return Err(error);
         }
+        self.queue.borrow_mut().retain(|input| input.origin != super::TYPED);
+        old.keyboard_pending.set(0);
         Ok(())
     }
 

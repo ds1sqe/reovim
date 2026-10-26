@@ -35,7 +35,7 @@ impl Editor {
             }
             Err(error) => {
                 self.vim.borrow_mut().interrupted();
-                self.queue.borrow_mut().clear();
+                self.clear_inputs(ctx)?;
                 self.fails(match error {
                     Error::Stale => "Syntax changed; command cancelled",
                     Error::NoSpace => "Syntax query limit reached",

@@ -183,9 +183,7 @@ impl Editor {
         if !typed || !self.notebook_interrupt(ctx)? {
             return Ok(false);
         }
-        let input = self.queue.borrow_mut().remove(at).ok_or(Error::Invalid)?;
-        self.observed(&input);
-        self.vim.borrow_mut().consumed(input);
+        // Cancellation observes the key; its FIFO turn still owns consumption.
         Ok(true)
     }
 

@@ -59,7 +59,7 @@ impl Vim {
     /// let mut vim = Vim::default();
     /// vim.loaded(b"ab\n");
     /// vim.loaded_spans(&[edited(1, 1, "C".into(), false)]).unwrap();
-    /// assert_eq!(vim.buffer_state.text(), "aC\n");
+    /// assert_eq!(vim.text(), "aC\n");
     /// ```
     ///
     /// # Errors

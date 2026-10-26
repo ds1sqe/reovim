@@ -41,15 +41,16 @@ const CHUNK: u32 = 64 * 1024;
 /// region is, and the two cells that end this Plugin — `open`, which
 /// gives the region away, and `exit`, which ends the Client.
 ///
-/// Its primary keyboard subscription is opened during Module start. A handoff
-/// freezes it at its last successful read: unread admitted presses pass to
-/// the arriving region in order, and consumed keys are not replayed.
+/// Its primary keyboard subscription opens with the region context. A handoff
+/// freezes it at its last acknowledgement: unconsumed admitted presses pass
+/// to the arriving region in order. Byte Read acknowledges immediately.
 /// Independent observers do not move that boundary.
 #[derive(Debug)]
 pub struct Region {
     /// Starts at the old region's unread position captured by its handoff;
     /// consumed keys are not replayed, unread admitted presses keep order.
     keyboard: Handle,
+    consumer: bool,
     cwd: Rd,
     ask: Rd,
     size: Rd,
@@ -111,7 +112,11 @@ impl Region {
         let size = at("size")?;
         let open = cell::resolve(ctx, ROOT, "/self/dev/open")?;
         let exit = cell::resolve(ctx, ROOT, "/self/dev/exit")?;
+        let consumer = ops::info(ctx, keyboard)?
+            .apis
+            .contains(&reovim_client_api::keyboard_consumer::hash());
         Ok(Self {
+            consumer,
             keyboard: ctx.open(keyboard, Rights::READ)?,
             cwd,
             ask,
@@ -183,6 +188,47 @@ impl Region {
             keys.push(press);
         }
         Ok(keys)
+    }
+
+    /// Prefetch available presses without consuming them on modern hosts.
+    /// Legacy hosts keep byte Read's immediate consumption.
+    ///
+    /// # Errors
+    /// A keyboard failure other than an empty/frozen stream (`Busy`).
+    pub fn take_keys(
+        &self,
+        mut ctx: &dyn Calls,
+    ) -> Result<Vec<keyboard::Press>, Error> {
+        if !self.consumer {
+            return self.keys(ctx);
+        }
+        let mut call =
+            reovim_client_api::keyboard_consumer::Call(&mut ctx, self.keyboard);
+        let mut keys = Vec::new();
+        loop {
+            match call.take() {
+                Ok(press) => keys.push(press),
+                Err(Error::Busy) => return Ok(keys),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Consume a FIFO prefix of presses returned by [`Self::take_keys`].
+    /// Legacy hosts already consumed those presses while reading.
+    ///
+    /// # Errors
+    /// A refused count or keyboard failure; refusal consumes no presses.
+    pub fn acknowledge(
+        &self,
+        mut ctx: &dyn Calls,
+        count: u64,
+    ) -> Result<(), Error> {
+        if !self.consumer {
+            return Ok(());
+        }
+        reovim_client_api::keyboard_consumer::Call(&mut ctx, self.keyboard)
+            .acknowledge(count)
     }
 
     /// One press, or nothing where the stream has none for this
@@ -316,6 +362,7 @@ impl Surface {
         let root = asked?;
         let at = |name| cell::resolve(ctx, root, name);
         let region = Region {
+            consumer: false,
             keyboard: ctx.open(at("input/keyboard")?, Rights::READ)?,
             cwd: cell::resolve(ctx, ROOT, "/self/dev/cwd")?,
             ask: at("ask")?,

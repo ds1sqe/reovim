@@ -593,6 +593,7 @@ dependencies = [
  "reovim-module-elf",
  "reovim-module-hex",
  "reovim-module-search",
+ "reovim-plugin-cli",
  "reovim-plugin-diagnostics",
  "reovim-plugin-explorer",
  "reovim-plugin-fipe",

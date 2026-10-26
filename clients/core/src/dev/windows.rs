@@ -66,7 +66,7 @@ impl Dev {
             ctx,
             input,
             "keyboard",
-            (one, &[]),
+            (one, &[reovim_client_api::keyboard_consumer::decl()]),
             Held::Within(root, PanePart::Keyboard),
         )?;
         Ok(())
@@ -191,11 +191,13 @@ impl Dev {
         let old_owner = s.pane(old)?.region.as_ref().and_then(|r| r.owner);
         let owner = s.pane(window)?.region.as_ref().and_then(|r| r.owner);
         drop(s);
-        if let Some(owner) = owner {
-            self.owner_call(owner, |call| call.activate(window))?;
-        } else if let Some(owner) = old_owner {
+        if let Some(owner) = old_owner.filter(|old| Some(*old) != owner) {
             self.owner_call(owner, |call| call.activate(old))?;
         }
+        if let Some(owner) = owner {
+            self.owner_call(owner, |call| call.activate(window))?;
+        }
+        self.state.borrow_mut().transfer_keys(old, window)?;
         self.state.borrow_mut().model.focus(window);
         self.notify_windows(ctx)?;
         Ok(window)
@@ -479,7 +481,8 @@ impl Dev {
                 .attach(window_owner::Attach { window, origin })
         });
         ops::close(&own, h)?;
-        let binding = Self::binding(ctx, name, Some(owner), view?)?;
+        let (view, keyboard) = view?;
+        let binding = Self::binding(ctx, name, Some(owner), view, keyboard)?;
         self.state.borrow_mut().pane_mut(window)?.region = Some(binding);
         self.bind_context(ctx, window)
     }
@@ -533,6 +536,8 @@ impl Dev {
         );
         s.model.install_weights(weights);
         s.model.zoomed = NONE;
+        let old = s.model.focused;
+        s.transfer_keys(old, window)?;
         s.model.focus(window);
         Ok(())
     }

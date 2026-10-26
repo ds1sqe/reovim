@@ -13,7 +13,7 @@ use reovim_kernel_interface::{
 };
 use reovim_plugin_vim::notation::keys;
 use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, SaveSource, Seen, Stub};
+use reovim_rig::{Rig, SaveSource};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
 struct Fitting {
@@ -147,12 +147,13 @@ impl Windows {
         std::fs::create_dir(rig.dir().join("dir")).unwrap();
         let host = rig.utilities();
         let editor = Editor::new();
-        let seen = Seen::default();
         let table: dev::Table = Box::new(move |want| match want {
-            dev::Want::Named("cli") => Some((
-                "cli".into(),
-                Stub::typing(&seen, "$ ", Box::new(|_, _, _| Ok(()))),
-            )),
+            dev::Want::Named("cli") => {
+                Some(("cli".into(), reovim_plugin_cli::boot()))
+            }
+            dev::Want::Named("other") => {
+                Some(("other".into(), Editor::new().booted()))
+            }
             _ => Some(("vim".into(), editor.booted())),
         });
         let root =
@@ -962,9 +963,14 @@ fn queued_input_follows_focus_into_a_different_plugin_once() {
     tui.tick().unwrap();
     queued(&it, "<C-w>wabc");
     tui.tick().unwrap();
+    let active = it.api(read_current).unwrap().window;
+    let text = ops::bytes(&it.host.own(), it.view(active).over).unwrap();
+    assert!(text.ends_with(b"> abc"), "{text:?}");
     let frame = tui.frame(80, 23).unwrap();
     assert!(
-        frame.lines.iter().any(|line| line.starts_with("$ abc")),
+        frame.lines.iter().any(|line| {
+            line.split('│').next().unwrap().trim_end().ends_with("> abc")
+        }),
         "{:?}",
         frame.lines
     );
@@ -1029,4 +1035,79 @@ fn distinct_buffers_settle_after_composition_and_new_window_close() {
     assert_eq!(it.api(read_current).unwrap().window, it.first);
     assert_eq!(tui.frame(80, 23).unwrap().lines[0], "alpha");
     assert_eq!(tui.tick().unwrap(), Step::Same);
+}
+
+#[test]
+fn focus_transfer_preserves_stamps_and_independent_observers() {
+    use reovim_client_api::keyboard;
+    let (it, mut tui) = Windows::with_tui("window-input-stamps");
+    common::completed(&it.host, &mut tui, "<C-w>v");
+    let ctx = it.host.own();
+    let target = cell::resolve(&ctx, it.first, "input/keyboard").unwrap();
+    let target = ctx.open(target, Rights::READ).unwrap();
+    let global = cell::resolve(&ctx, ROOT, "/self/dev/input/keyboard").unwrap();
+    let global = ctx.open(global, Rights::READ).unwrap();
+    queued(&it, "<C-w>wiXX<Esc>");
+    let mut originals: Vec<keyboard::Press> = Vec::new();
+    while let Ok(bytes) = ops::read(&ctx, global, 0, 1024) {
+        originals.push(decode(&bytes).unwrap());
+    }
+    tui.tick().unwrap();
+    for original in &originals[2..] {
+        let received: keyboard::Press =
+            decode(&ops::read(&ctx, target, 0, 1024).unwrap()).unwrap();
+        assert_eq!(&received, original);
+    }
+    assert_eq!(ops::read(&ctx, target, 0, 1024), Err(Error::Busy));
+    assert_eq!(
+        ops::bytes(&ctx, it.view(it.first).over).unwrap(),
+        b"XXalpha\nbeta\ngamma\ndelta\n"
+    );
+    assert_eq!(tui.tick().unwrap(), reovim_client_tui::Step::Same);
+    ops::close(&ctx, global).unwrap();
+    ops::close(&ctx, target).unwrap();
+}
+
+#[test]
+fn macro_input_stays_in_the_session_across_window_focus() {
+    let (it, mut tui) = Windows::with_tui("window-macro-focus");
+    common::completed(&it.host, &mut tui, "<C-w>vqa<C-w>wix<Esc>q");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    common::completed(&it.host, &mut tui, "u@a");
+    assert_ne!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(
+        ops::bytes(&it.host.own(), it.view(it.first).over).unwrap(),
+        b"xalpha\nbeta\ngamma\ndelta\n"
+    );
+}
+
+#[test]
+fn changing_modern_owners_finishes_the_departing_input_context() {
+    use reovim_client_api::chrome::regions::Context;
+    let (it, mut tui) = Windows::with_tui("window-modern-owners");
+    common::completed(&it.host, &mut tui, "<C-w>v");
+    let other = it.api(read_current).unwrap().window;
+    it.api(|call| {
+        call.show(windows::Show {
+            window: other,
+            ask: open::Ask { plugin: "other".into(), ..empty() },
+        })
+    })
+    .unwrap();
+    it.focus(it.first);
+    common::completed(&it.host, &mut tui, "V");
+    let ctx = it.host.own();
+    let context: Context = decode(
+        &ops::bytes(&ctx, cell::resolve(&ctx, it.first, "context").unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ops::bytes(&ctx, context.mode).unwrap(), b"visual line\n");
+    it.focus(other);
+    assert_eq!(ops::bytes(&ctx, context.mode).unwrap(), b"normal\n");
+    it.focus(it.first);
+    common::completed(&it.host, &mut tui, "d");
+    assert_eq!(ops::bytes(&ctx, context.pending).unwrap(), b"d");
+    it.focus(other);
+    assert_eq!(ops::bytes(&ctx, context.pending).unwrap(), b"");
 }

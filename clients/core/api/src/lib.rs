@@ -47,6 +47,24 @@ declare! {
 }
 
 declare! {
+    use crate::keyboard::Press;
+    /// Explicit consumption on a keyboard READ handle.
+    ///
+    /// `take` advances the read cursor and leaves the Press unacknowledged.
+    /// `acknowledge` consumes that many taken Presses in FIFO order, refusing
+    /// a count beyond the outstanding prefix before advancing any cursor.
+    /// Only the active region's primary handle determines input handover.
+    /// Independent observers do not move that boundary. Byte Read consumes
+    /// immediately and is Busy while this handle has outstanding takes.
+    /// A stalled reader inherits the keyboard's existing bounded retention;
+    /// after a retention gap, outstanding takes must be acknowledged first.
+    api keyboard_consumer ver 1 {
+        0 take() -> Press: READ;
+        1 acknowledge(count: u64) -> (): READ;
+    }
+}
+
+declare! {
     /// `/self/dev/windows/0`: one region of a Client's display.
     ///
     /// `size` is how big it is, in the cells of whatever draws it;

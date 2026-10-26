@@ -422,6 +422,7 @@ struct Stay {
     /// `READS` times however the reads are asked for.
     reads: Cell<usize>,
     tree_busy: Cell<bool>,
+    keyboard_pending: Cell<u64>,
     facts: RefCell<Vec<(Rd, Vec<u8>)>>,
     /// The rds under Vim's home, as `start` was answered with them.
     cells: Rc<Cells>,
@@ -717,6 +718,7 @@ impl Editor {
             searching: Cell::new(NONE),
             reads: Cell::new(0),
             tree_busy: Cell::new(false),
+            keyboard_pending: Cell::new(0),
             facts: RefCell::new(Vec::new()),
             cells,
             stale: Cell::new(false),
@@ -1227,7 +1229,10 @@ impl Editor {
         self.picked(ctx);
         self.ensure_prompt(ctx)?;
         if !self.stay()?.asked.get() {
-            let keys = self.stay()?.surface.region()?.keys(ctx)?;
+            let stay = self.stay()?;
+            let keys = stay.surface.region()?.take_keys(ctx)?;
+            stay.keyboard_pending
+                .set(stay.keyboard_pending.get() + keys.len() as u64);
             keys.into_iter()
                 .try_for_each(|press| self.notebook_input(ctx, press))?;
         }
@@ -1349,9 +1354,7 @@ impl Editor {
         if self.stay()?.asked.get() || self.writing.borrow().is_some() {
             return Ok(false);
         }
-        if self.notebook_cut(ctx, 0)? {
-            return Ok(true);
-        }
+        self.notebook_cut(ctx, 0)?;
         // While a search waits the queue stands: the frame cranks the
         // fill instead, and the keys behind it run in the frame the
         // landing happens in.
@@ -1371,13 +1374,16 @@ impl Editor {
             self.pair_clear(ctx);
         }
         let result = if self.routed(ctx, queued.clone())? {
+            self.acknowledged(ctx, &queued)?;
             let effect = self.prompt_effect.borrow_mut().take();
             effect.map_or(Ok(()), |effect| self.performed(ctx, effect))
         } else if let Some(action) = self.repl_key(ctx, &queued)? {
+            self.acknowledged(ctx, &queued)?;
             self.vim.borrow_mut().consumed(queued);
             self.stale(ctx, Some(EDIT), |ctx| self.repl_acted(ctx, action))
         } else {
-            let effect = self.key(queued);
+            let effect = self.key(queued.clone());
+            self.acknowledged(ctx, &queued)?;
             self.performed(ctx, effect)
         };
         self.vim.borrow_mut().unfed();
@@ -1424,10 +1430,10 @@ impl Editor {
 
     fn cut_wait(&self, ctx: &dyn Calls, cut: usize) -> Result<bool, Error> {
         if self.notebook_cut(ctx, cut)? {
-            return Ok(true);
+            return Ok(false);
         }
         // Search cancellation drains through its key, preserving later input.
-        self.interrupted_inputs(cut);
+        self.interrupted_inputs(ctx, cut)?;
         self.vim.borrow_mut().interrupted();
         self.stay()?.searching.set(NONE);
         self.tail();
@@ -1460,7 +1466,7 @@ impl Editor {
         let result =
             self.act(ctx, effect).and_then(|()| self.write_clipped(ctx));
         if result.is_err() {
-            self.queue.borrow_mut().clear();
+            self.clear_inputs(ctx)?;
             self.vim.borrow_mut().unheld();
         }
         result
@@ -1600,7 +1606,7 @@ impl Editor {
         if error == Error::Denied && !self.stay()?.modifiable {
             self.reloaded(ctx)?;
             self.fails(E21);
-            self.queue.borrow_mut().clear();
+            self.clear_inputs(ctx)?;
             return Ok(());
         }
         if error == Error::Stale {
@@ -1614,7 +1620,7 @@ impl Editor {
         {
             self.reload(ctx, true)?;
             self.fails(&format!("E: edit refused: {error:?}"));
-            self.queue.borrow_mut().clear();
+            self.clear_inputs(ctx)?;
             return Ok(());
         }
         let Some(what) = asked.filter(|_| error == Error::NoSpace) else {
@@ -1638,7 +1644,7 @@ impl Editor {
         };
         let effect = self.vim.borrow_mut().reply(&answer);
         self.act(ctx, effect)?;
-        self.queue.borrow_mut().clear();
+        self.clear_inputs(ctx)?;
         Ok(())
     }
 
@@ -1691,7 +1697,7 @@ impl Editor {
         {
             self.reloaded(ctx)?;
             self.fails(E21);
-            self.queue.borrow_mut().clear();
+            self.clear_inputs(ctx)?;
             return Ok(());
         }
         self.stale(ctx, asked, |ctx| match effect {
@@ -3391,9 +3397,11 @@ mod macro_queue_tests {
                 .unwrap();
         } else {
             editor.queue.borrow_mut().push_back(tapped(Key::Ctrl('c'), TYPED));
-            assert!(editor.waited(ctx).unwrap());
+            assert!(!editor.waited(ctx).unwrap());
         }
-        assert_eq!(*editor.queue.borrow(), VecDeque::from(fed));
+        let mut pending = VecDeque::from(fed);
+        pending.push_back(tapped(Key::Ctrl('c'), TYPED));
+        assert_eq!(*editor.queue.borrow(), pending);
         service.tick(&host.calls(module));
         let handle = ctx.open(run, Rights::READ).unwrap();
         assert_eq!(
@@ -3401,7 +3409,14 @@ mod macro_queue_tests {
             "interrupted"
         );
         ops::close(ctx, handle).unwrap();
-        editor.queue.borrow_mut().clear();
+        editor.queue.borrow_mut().drain(..2);
+        let before = editor.text();
+        editor.vim.borrow_mut().key(tapped(Key::Char('d'), TYPED));
+        assert_eq!(editor.vim.borrow().showcmd(), "d");
+        assert!(editor.step(ctx).unwrap());
+        assert_eq!(editor.vim.borrow().showcmd(), "");
+        assert_eq!(editor.text(), before);
+        assert!(editor.queue.borrow().is_empty());
     }
 
     /// The hand-off is the whole batch at once, in the order the keys

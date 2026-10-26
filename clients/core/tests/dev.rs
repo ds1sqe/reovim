@@ -1222,3 +1222,65 @@ fn an_unbound_layout_reports_unsupported() {
     );
     ops::close(ctx, h).unwrap();
 }
+
+#[test]
+fn explicit_keyboard_consumption_validates_before_advancing() {
+    use reovim_client_api::keyboard_consumer;
+    let rig = Rig::new("dev-key-ack");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let ctx = it.calls();
+    let board = it.at("input/keyboard");
+    let h = ctx.open(board, Rights::READ).unwrap();
+    let observer = ctx.open(board, Rights::READ).unwrap();
+    it.typed(Key::Char('a'));
+    it.typed(Key::Char('b'));
+    let mut caller: &dyn Calls = &ctx;
+    let mut call = keyboard_consumer::Call(&mut caller, h);
+    let a = call.take().unwrap();
+    let b = call.take().unwrap();
+    assert_eq!(Key::of(a.key), Some(Key::Char('a')));
+    assert_eq!(Key::of(b.key), Some(Key::Char('b')));
+    assert_eq!(took(&ctx, observer).unwrap(), Some(a));
+    assert_eq!(took(&ctx, observer).unwrap(), Some(b));
+    assert_eq!(call.acknowledge(3), Err(Error::Invalid));
+    assert_eq!(ops::read(&ctx, h, 0, CHUNK), Err(Error::Busy));
+    call.acknowledge(1).unwrap();
+    assert_eq!(call.acknowledge(2), Err(Error::Invalid));
+    call.acknowledge(1).unwrap();
+    assert_eq!(call.acknowledge(1), Err(Error::Invalid));
+    it.typed(Key::Char('c'));
+    assert_eq!(
+        Key::of(took(&ctx, h).unwrap().unwrap().key),
+        Some(Key::Char('c'))
+    );
+    assert_eq!(call.acknowledge(1), Err(Error::Invalid));
+    assert_eq!(call.take(), Err(Error::Busy));
+    ops::close(&ctx, h).unwrap();
+    ops::close(&ctx, observer).unwrap();
+}
+
+#[test]
+fn primary_acknowledgement_moves_the_pending_handoff_boundary() {
+    let rig = Rig::new("dev-primary-ack-handoff");
+    rig.file("note", b"first\n");
+    rig.file("other", b"second\n");
+    let (table, kept) = stubs("");
+    let it = Dev::boot(&rig, table, "", Some("note"), None);
+    it.frame();
+    let first = kept.borrow()[0].clone();
+    it.typed(Key::Char('x'));
+    it.typed(Key::Char('y'));
+    let original = first.region().take_keys(&it.calls()).unwrap();
+    assert_eq!(
+        original.iter().map(|p| Key::of(p.key)).collect::<Vec<_>>(),
+        [Some(Key::Char('x')), Some(Key::Char('y'))]
+    );
+    let target =
+        cell::resolve(&it.calls(), ROOT, "/module/fs/root/other").unwrap();
+    first.region().opens(&it.calls(), target, "").unwrap();
+    first.region().acknowledge(&it.calls(), 1).unwrap();
+    it.frame();
+    assert_eq!(kept.borrow()[1].pressed(), [Key::Char('y')]);
+    it.frame();
+    assert_eq!(kept.borrow()[1].pressed(), [Key::Char('y')]);
+}
