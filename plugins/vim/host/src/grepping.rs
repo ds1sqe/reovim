@@ -43,6 +43,7 @@ struct Job {
 impl Grepping {
     pub fn start(&mut self) {
         self.active = true;
+        self.epoch = 0;
         self.query = None;
         self.preview = None;
     }

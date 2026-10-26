@@ -362,3 +362,18 @@ fn valid_grep_edits_seek_the_same_view_with_fresh_progress_identity() {
     assert!(ops::info(&ctx, view).is_err());
     assert!(s.picker().contains("beta:2:4"));
 }
+
+#[test]
+fn reloaded_picker_starts_a_fresh_live_producer_epoch_domain() {
+    let mut s = Scene::new("picker-grep-reload", "");
+    s.grep();
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    s.host.unload("picker").unwrap();
+    let plugin = reovim_plugin_picker::boot();
+    s.host.load("picker", plugin.module, plugin.drivers).unwrap();
+    s.command("sg");
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    assert!(s.picker().contains("beta:2:4"), "{}", s.editor.message());
+}
