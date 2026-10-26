@@ -50,6 +50,16 @@ The runner shares commands, toolchains and configuration with GitHub CI;
 it does not claim identical host OS, system libraries or physical hardware.
 The current runner requires Linux x86_64 and an existing rustup installation.
 
+The tmux smoke uses isolated clipboard executables through the normal
+process grants by default. A manual desktop clipboard role check opts in:
+
+```sh
+REOVIM_SMOKE_DESKTOP_CLIPBOARD=1 ./apps/reovim/smoke.sh /path/to/release/reovim
+```
+
+That opt-in requires working native tools and a responsive desktop selection
+owner; its failure is not replaced by success with the isolated fixtures.
+
 The gate checks style, links, product formatting, builds/tests, Clippy,
 rustdoc and portable library compilation. Review actual Cargo dependencies and
 public types: bare-target compilation alone proves neither core-only

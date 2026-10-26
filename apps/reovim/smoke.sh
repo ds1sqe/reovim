@@ -61,6 +61,36 @@ fail() {
     exit 1
 }
 
+# The default role must not depend on a desktop selection owner. These
+# executables still exercise the declared, asynchronous process path.
+case "${REOVIM_SMOKE_DESKTOP_CLIPBOARD:-0}" in
+    0)
+        mkdir -p "$DIR/clipboard-tools"
+        cat > "$DIR/clipboard-tools/wl-copy" <<'EOF'
+#!/bin/sh
+set -eu
+runtime="${XDG_RUNTIME_DIR:?}"
+mkdir -p "$runtime"
+pending="$runtime/clipboard-$$"
+cat > "$pending"
+mv "$pending" "$runtime/clipboard"
+EOF
+        cat > "$DIR/clipboard-tools/wl-paste" <<'EOF'
+#!/bin/sh
+set -eu
+cat "${XDG_RUNTIME_DIR:?}/clipboard"
+EOF
+        chmod +x "$DIR/clipboard-tools/wl-copy" \
+            "$DIR/clipboard-tools/wl-paste"
+        export PATH="$DIR/clipboard-tools:$PATH"
+        printf 'smoke.sh: isolated clipboard process fixtures\n'
+        ;;
+    1)
+        printf 'smoke.sh: manual desktop clipboard check enabled\n'
+        ;;
+    *) fail "REOVIM_SMOKE_DESKTOP_CLIPBOARD must be 0 or 1" ;;
+esac
+
 # A pane running `command` in `dir`, sized `cols`x`rows`; its exit code
 # lands in `$DIR/exit-$name`.
 sized() {
