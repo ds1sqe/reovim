@@ -163,7 +163,7 @@ impl State {
         }
         if self.primary(window) != Some(h)
             || self.pane(window)?.handoff.is_some()
-            || self.model.focused != window
+            || self.model.active.focused != window
         {
             return Err(Error::Busy);
         }

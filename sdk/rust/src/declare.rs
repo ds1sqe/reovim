@@ -118,7 +118,9 @@ macro_rules! declare {
                     ver: $ver,
                     methods: vec![ $( Method {
                         number: $number,
-                        name: stringify!($method).to_string(),
+                        name: stringify!($method)
+                            .strip_prefix("r#")
+                            .unwrap_or(stringify!($method)).to_string(),
                         input_name: None $(.or(Some(
                             stringify!($arg).to_string())))?,
                         input: $crate::__ty!(

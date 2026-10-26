@@ -86,6 +86,16 @@ struct Node {
 }
 
 impl Node {
+    fn order_children(&mut self, order: &[Rd]) -> Result<(), Error> {
+        let proposed: BTreeSet<_> = order.iter().copied().collect();
+        let current: BTreeSet<_> = self.children.iter().copied().collect();
+        if order.len() != self.children.len() || proposed != current {
+            return Err(Error::Invalid);
+        }
+        self.children = order.to_vec();
+        Ok(())
+    }
+
     fn new(
         owner: Owner,
         parent: Rd,
@@ -471,6 +481,23 @@ pub struct Host {
 }
 
 impl Host {
+    /// Reorder retained children for Client composition after validation.
+    pub(crate) fn order_children(
+        &self,
+        parent: Rd,
+        order: &[Rd],
+    ) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        if !local(parent.0) {
+            return Err(Error::Denied);
+        }
+        let node = state.node_mut(parent)?;
+        node.order_children(order)?;
+        node.mtime = self.now();
+        state.emit(parent, Kind::Modify, None);
+        Ok(())
+    }
+
     /// Already-polled events; reading a cache never drains the wire.
     pub(crate) fn polled(&self, cursor: u64) -> (Vec<Event>, u64) {
         self.state.borrow().since(cursor)
@@ -1480,3 +1507,7 @@ pub const fn refused(fault: &Fault) -> Error {
 }
 
 type StartupObserver = fn(&str, bool);
+
+#[cfg(test)]
+#[path = "host/tests.rs"]
+mod tests;

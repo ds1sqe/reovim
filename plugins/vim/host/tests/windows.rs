@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use reovim_client::{Host, dev};
-use reovim_client_api::windows::{geometry, window_owner, windows};
+use reovim_client_api::windows::{geometry, tabs, window_owner, windows};
 use reovim_client_api::{NONE, open, window};
 use reovim_kernel_interface::{
     Calls, Driver, DriverId, Error, Flags, Hash, Module, ModuleId, Rd, Reply,
@@ -201,6 +201,19 @@ impl Windows {
         let h = ctx.open(self.manager, Rights::READ.union(Rights::WRITE))?;
         let mut calls: &dyn Calls = &ctx;
         let result = run(&mut windows::Call(&mut calls, h));
+        ops::close(&ctx, h)?;
+        result
+    }
+
+    fn tabs<T, F>(&self, run: F) -> Result<T, Error>
+    where
+        F: FnOnce(&mut tabs::Call<'_, &dyn Calls>) -> Result<T, Error>,
+    {
+        let ctx = self.host.own();
+        let manager = cell::resolve(&ctx, ROOT, "/self/dev/tabs")?;
+        let h = ctx.open(manager, Rights::READ.union(Rights::WRITE))?;
+        let mut calls: &dyn Calls = &ctx;
+        let result = run(&mut tabs::Call(&mut calls, h));
         ops::close(&ctx, h)?;
         result
     }
@@ -1153,4 +1166,167 @@ fn only_refuses_a_pending_save_before_retiring_any_window() {
     source.complete(Ok(()));
     it.view(it.first);
     assert_eq!(source.bytes(), b"xbefore\n");
+}
+
+#[test]
+fn tabs_retain_split_trees_focus_and_window_contexts() {
+    let it = Windows::new("tabs-retained-layout");
+    let initial = it.api(read_current).unwrap().tab;
+    let second = it.split();
+    it.typed("jx");
+    let before = it.tabs(|call| call.inspect(initial)).unwrap();
+    let root = it.api(|call| call.node(before.root)).unwrap();
+    let view = it.view(second);
+    let added = it.tabs(|call| call.create(empty())).unwrap();
+    let created = it.api(read_current).unwrap();
+    assert_eq!(created.tab, added);
+    assert_ne!(created.window, second);
+    assert_eq!(it.api(|call| call.inspect(second)).unwrap().tab, initial);
+    assert_eq!(
+        it.api(|call| call.focus(windows::Focus {
+            window: second,
+            direction: String::new(),
+        })),
+        Err(Error::Invalid)
+    );
+    it.tabs(|call| call.select(initial)).unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, second);
+    let restored = it.tabs(|call| call.inspect(initial)).unwrap();
+    assert_eq!(restored.root, before.root);
+    assert_eq!(restored.focused, before.focused);
+    let after = it.api(|call| call.node(restored.root)).unwrap();
+    assert_eq!(
+        (after.axis, after.first, after.second),
+        (root.axis, root.first, root.second)
+    );
+    assert_eq!(it.view(second), view);
+    it.api(|call| call.only(second)).unwrap();
+    assert!(it.tabs(|call| call.inspect(added)).is_ok());
+    assert!(it.api(|call| call.inspect(created.window)).is_ok());
+    it.tabs(|call| call.select(added)).unwrap();
+    it.api(|call| call.close(created.window)).unwrap();
+    assert_eq!(it.api(read_current).unwrap().tab, initial);
+    assert_eq!(it.tabs(|call| call.inspect(added)), Err(Error::Gone));
+    assert_eq!(it.tabs(|call| call.close(initial)), Err(Error::Busy));
+}
+
+#[test]
+fn tab_move_changes_enumeration_without_replacing_identities() {
+    let it = Windows::new("tabs-order");
+    let first = it.api(read_current).unwrap().tab;
+    let second = it.tabs(|call| call.create(empty())).unwrap();
+    let third = it.tabs(|call| call.create(empty())).unwrap();
+    let ctx = it.host.own();
+    let manager = cell::resolve(&ctx, ROOT, "/self/dev/tabs").unwrap();
+    it.tabs(|call| call.r#move(tabs::Move { tab: third, index: 0 })).unwrap();
+    assert_eq!(
+        ops::children(&ctx, manager).unwrap(),
+        vec![third, first, second]
+    );
+    it.tabs(|call| call.r#move(tabs::Move { tab: third, index: u64::MAX }))
+        .unwrap();
+    assert_eq!(
+        ops::children(&ctx, manager).unwrap(),
+        vec![first, second, third]
+    );
+    it.tabs(|call| call.only(second)).unwrap();
+    assert_eq!(ops::children(&ctx, manager).unwrap(), vec![second]);
+    assert_eq!(it.api(read_current).unwrap().tab, second);
+    assert_eq!(it.tabs(|call| call.inspect(first)), Err(Error::Gone));
+    assert_eq!(it.tabs(|call| call.inspect(third)), Err(Error::Gone));
+}
+
+#[test]
+fn tab_group_retirement_preflights_pending_saves_before_any_change() {
+    use reovim_sdk::dynamic::Value;
+    let (it, mut tui) = Windows::with_tui("tabs-pending-save");
+    let source = SaveSource::new(b"before\n");
+    it.rig.load("controlled", source.booted()).unwrap();
+    let ctx = it.host.own();
+    let target = cell::resolve(&ctx, ROOT, "/module/controlled/file").unwrap();
+    it.api(|call| {
+        call.show(windows::Show {
+            window: it.first,
+            ask: open::Ask { target, plugin: "vim".into(), ..empty() },
+        })
+    })
+    .unwrap();
+    common::completed(&it.host, &mut tui, "ix<Esc>");
+    let writer_tab = it.api(read_current).unwrap().tab;
+    let kept = it
+        .tabs(|call| {
+            call.create(open::Ask { plugin: "other".into(), ..empty() })
+        })
+        .unwrap();
+    it.tabs(|call| call.select(writer_tab)).unwrap();
+    common::command(&ctx, "write", vec![("path", Value::Utf8(String::new()))]);
+    assert!(source.started());
+    let before = it.api(read_current).unwrap();
+    let writer = it.tabs(|call| call.inspect(writer_tab)).unwrap();
+    let manager = cell::resolve(&ctx, ROOT, "/self/dev/tabs").unwrap();
+    assert_eq!(it.tabs(|call| call.only(kept)), Err(Error::Busy));
+    assert_eq!(it.tabs(|call| call.close(writer_tab)), Err(Error::Busy));
+    assert_eq!(it.api(read_current).unwrap(), before);
+    assert_eq!(it.tabs(|call| call.inspect(writer_tab)).unwrap(), writer);
+    assert_eq!(ops::children(&ctx, manager).unwrap(), vec![writer_tab, kept]);
+    assert!(it.api(|call| call.inspect(it.first)).is_ok());
+    source.complete(Ok(()));
+    it.view(it.first);
+    assert_eq!(source.bytes(), b"xbefore\n");
+    it.tabs(|call| call.only(kept)).unwrap();
+    assert_eq!(it.tabs(|call| call.inspect(writer_tab)), Err(Error::Gone));
+}
+
+#[test]
+fn tui_switches_tabs_without_retiring_the_hidden_layout() {
+    let (it, mut tui) = Windows::with_tui("tabs-tui-retained");
+    common::completed(&it.host, &mut tui, "<C-w>v");
+    let first = it.api(read_current).unwrap();
+    let added = it
+        .tabs(|call| {
+            call.create(open::Ask {
+                target: it.source("b"),
+                plugin: "vim".into(),
+                ..empty()
+            })
+        })
+        .unwrap();
+    common::completed(&it.host, &mut tui, "iX<Esc>");
+    let created = it.api(read_current).unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines.iter().any(|line| line.trim_end() == "Xother"));
+    it.tabs(|call| call.select(first.tab)).unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines.iter().any(|line| line.contains("│alpha")));
+    assert_eq!(it.api(read_current).unwrap().window, first.window);
+    assert_eq!(
+        ops::bytes(&it.host.own(), it.view(it.first).over).unwrap(),
+        b"alpha\nbeta\ngamma\ndelta\n"
+    );
+    it.tabs(|call| call.select(added)).unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines.iter().any(|line| line.trim_end() == "Xother"));
+    assert_eq!(it.api(read_current).unwrap().window, created.window);
+}
+
+#[test]
+fn geometry_cannot_change_an_inactive_tabs_split_weights() {
+    let it = Windows::new("tabs-cross-geometry");
+    let first = it.api(read_current).unwrap().tab;
+    it.split();
+    let root = it.tabs(|call| call.inspect(first)).unwrap().root;
+    let before = it.api(|call| call.node(root)).unwrap();
+    it.tabs(|call| call.create(empty())).unwrap();
+    it.fitting.pages.replace(vec![geometry::Weights {
+        items: vec![geometry::Weight { node: root, share: 1, total: 3 }],
+        next: NONE,
+    }]);
+    let current = it.api(read_current).unwrap();
+    assert_eq!(it.api(|call| call.equalize(NONE)), Err(Error::Invalid));
+    assert_eq!(it.api(read_current).unwrap(), current);
+    let after = it.api(|call| call.node(root)).unwrap();
+    assert_eq!(
+        (after.first, after.second, after.share, after.total),
+        (before.first, before.second, before.share, before.total)
+    );
 }

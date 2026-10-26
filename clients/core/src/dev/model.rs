@@ -1,6 +1,7 @@
 //! Client-independent split tree and focus history.
 
 use super::{BTreeMap, Error, Handle, NONE, Rd, Vec};
+use alloc::collections::BTreeSet;
 use reovim_client_api::windows::{geometry, tabs, windows};
 
 pub(super) struct Weights(Vec<geometry::Weight>);
@@ -10,15 +11,27 @@ pub(super) struct Model {
     pub(super) nodes_home: Rd,
     pub(super) tabs_home: Rd,
     pub(super) tab: Rd,
-    pub(super) root: Rd,
-    pub(super) focused: Rd,
-    pub(super) recent: Rd,
-    pub(super) zoomed: Rd,
+    pub(super) active: TabState,
+    pub(super) parked: BTreeMap<Rd, TabState>,
+    pub(super) order: Vec<Rd>,
     pub(super) revision: u64,
     pub(super) geometry: Option<Handle>,
     pub(super) next: u64,
     pub(super) changing: bool,
     pub(super) nodes: BTreeMap<Rd, windows::Node>,
+}
+
+pub(super) struct TabState {
+    pub(super) root: Rd,
+    pub(super) focused: Rd,
+    pub(super) recent: Rd,
+    pub(super) zoomed: Rd,
+}
+
+impl TabState {
+    pub(super) const fn new(root: Rd, focused: Rd) -> Self {
+        Self { root, focused, recent: focused, zoomed: NONE }
+    }
 }
 
 impl Default for Model {
@@ -28,10 +41,9 @@ impl Default for Model {
             nodes_home: NONE,
             tabs_home: NONE,
             tab: NONE,
-            root: NONE,
-            focused: NONE,
-            recent: NONE,
-            zoomed: NONE,
+            active: TabState::new(NONE, NONE),
+            parked: BTreeMap::new(),
+            order: Vec::new(),
             revision: 0,
             geometry: None,
             next: 1,
@@ -46,19 +58,21 @@ impl Model {
         windows::Current {
             revision: self.revision,
             tab: self.tab,
-            window: self.focused,
+            window: self.active.focused,
         }
     }
 
     pub(super) fn tab(&self, tab: Rd) -> Result<tabs::Tab, Error> {
-        if tab != self.tab {
-            return Err(Error::Gone);
-        }
+        let state = if tab == self.tab {
+            &self.active
+        } else {
+            self.parked.get(&tab).ok_or(Error::Gone)?
+        };
         Ok(tabs::Tab {
             revision: self.revision,
-            root: self.root,
-            focused: self.focused,
-            zoomed: self.zoomed,
+            root: state.root,
+            focused: state.focused,
+            zoomed: state.zoomed,
         })
     }
 
@@ -70,11 +84,38 @@ impl Model {
 
     pub(super) fn ordered(&self) -> Vec<Rd> {
         let mut result = Vec::new();
-        let mut pending = alloc::vec![self.root];
+        let mut pending = alloc::vec![self.active.root];
         while let Some(rd) = pending.pop() {
             ordered_node(self.nodes.get(&rd), &mut pending, &mut result);
         }
         result
+    }
+
+    pub(super) fn active_nodes(&self) -> Vec<Rd> {
+        self.nodes_under(self.active.root)
+    }
+
+    pub(super) fn nodes_under(&self, root: Rd) -> Vec<Rd> {
+        let mut result = Vec::new();
+        let mut pending = alloc::vec![root];
+        while let Some(rd) = pending.pop() {
+            result.push(rd);
+            branch_nodes(self.nodes.get(&rd), &mut pending);
+        }
+        result
+    }
+
+    pub(super) fn after_close(&self, tab: Rd) -> Result<Rd, Error> {
+        let at =
+            self.order.iter().position(|rd| *rd == tab).ok_or(Error::Gone)?;
+        if self.order.len() == 1 {
+            return Err(Error::Busy);
+        }
+        if self.tab != tab {
+            return Ok(self.tab);
+        }
+        let next = if at + 1 == self.order.len() { at - 1 } else { at + 1 };
+        Ok(self.order[next])
     }
 
     pub(super) fn first_window(&self, rd: Rd) -> Result<Rd, Error> {
@@ -101,12 +142,12 @@ impl Model {
     }
 
     pub(super) fn focus(&mut self, window: Rd) {
-        if window == self.focused {
+        if window == self.active.focused {
             return;
         }
-        self.recent = self.focused;
-        self.focused = window;
-        self.zoomed = NONE;
+        self.active.recent = self.active.focused;
+        self.active.focused = window;
+        self.active.zoomed = NONE;
         self.revision += 1;
     }
 
@@ -131,7 +172,11 @@ impl Model {
     }
 
     fn live_recent(&self, order: &[Rd]) -> Rd {
-        if order.contains(&self.recent) { self.recent } else { self.focused }
+        if order.contains(&self.active.recent) {
+            self.active.recent
+        } else {
+            self.active.focused
+        }
     }
 
     pub(super) fn prepare_weights(
@@ -139,8 +184,9 @@ impl Model {
         weights: Vec<geometry::Weight>,
         split: Option<Rd>,
     ) -> Result<Weights, Error> {
+        let active = self.active_nodes().into_iter().collect();
         for weight in &weights {
-            validate_weight(self, weight, split)?;
+            validate_weight(self, &active, weight, split)?;
         }
         Ok(Weights(weights))
     }
@@ -182,15 +228,24 @@ fn ordered_node(
 
 fn validate_weight(
     model: &Model,
+    active: &BTreeSet<Rd>,
     weight: &geometry::Weight,
     split: Option<Rd>,
 ) -> Result<(), Error> {
     let node = model.nodes.get(&weight.node).ok_or(Error::Gone)?;
-    if (node.axis == 0 && split != Some(weight.node))
+    if !active.contains(&weight.node)
+        || (node.axis == 0 && split != Some(weight.node))
         || weight.share == 0
         || weight.share >= weight.total
     {
         return Err(Error::Invalid);
     }
     Ok(())
+}
+
+fn branch_nodes(node: Option<&windows::Node>, pending: &mut Vec<Rd>) {
+    let Some(node) = node else { return };
+    if node.axis != 0 {
+        pending.extend([node.second, node.first]);
+    }
 }

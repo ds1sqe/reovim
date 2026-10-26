@@ -1,7 +1,7 @@
 //! One retained window binding and its input arrival boundary.
 
 use super::{
-    BTreeMap, FIRST, Handle, NONE, Region, Stream, Vec, VecDeque, open,
+    BTreeMap, FIRST, Handle, NONE, Rd, Region, Stream, Vec, VecDeque, open,
     regions, window,
 };
 
@@ -26,6 +26,7 @@ pub(super) struct InputStart {
 }
 
 pub(super) struct Pane {
+    pub(super) tab: Rd,
     pub(super) size: window::Size,
     pub(super) overlay: Option<alloc::string::String>,
     pub(super) ask: open::Ask,
@@ -44,6 +45,7 @@ pub(super) struct Pane {
 impl Pane {
     pub(super) const fn new(ask: open::Ask) -> Self {
         Self {
+            tab: NONE,
             size: FIRST,
             overlay: None,
             ask,

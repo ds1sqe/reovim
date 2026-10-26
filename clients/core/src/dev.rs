@@ -43,6 +43,7 @@ mod input;
 mod model;
 mod palette;
 mod pane;
+mod tabs;
 mod windows;
 
 use pane::{InputStart, Pane, Part as PanePart};
@@ -174,7 +175,8 @@ enum Held {
     Within(Rd, PanePart),
     Manager,
     TreeNode(Rd),
-    Tab,
+    Tab(Rd),
+    Tabs,
 }
 
 /// One handle `dev` gave out: what it is on, and, for the keyboard, how
@@ -246,7 +248,7 @@ impl State {
     fn pressed(&mut self, press: keyboard::Press) -> Result<(), Error> {
         let identity = self.keys.end();
         self.keys.push(press.clone());
-        self.pane_mut(self.model.focused)?
+        self.pane_mut(self.model.active.focused)?
             .keys
             .push_at(identity, press.clone());
         let Some(root) = self.focus else { return Ok(()) };
@@ -403,7 +405,7 @@ impl Dev {
                 encode(&s.pane(window)?.context)
             }
             Held::TreeNode(node) => encode(&s.model.node(node)?),
-            Held::Tab => encode(&s.model.tab(s.model.tab)?),
+            Held::Tab(tab) => encode(&s.model.tab(tab)?),
             Held::Theme => encode(&s.theme),
             Held::Preset(alternate) => encode(&palette::preset(alternate)),
             Held::Within(window, PanePart::Overlay) => clipped(
@@ -636,7 +638,7 @@ impl Dev {
         binding: &Region,
     ) -> Result<(), Error> {
         let s = self.state.borrow();
-        if s.model.focused != window {
+        if s.model.active.focused != window {
             return Ok(());
         }
         let Some(previous) = s.pane(window)?.region.as_ref() else {
@@ -1056,6 +1058,9 @@ impl Driver for Dev {
             Held::Manager => reovim_client_api::windows::windows::dispatch(
                 self, ctx, rd, method, input,
             ),
+            Held::Tabs => reovim_client_api::windows::tabs::dispatch(
+                self, ctx, rd, method, input,
+            ),
             Held::Open => open::dispatch(self, ctx, rd, method, input),
             Held::Env => env::dispatch(&self.env, ctx, rd, method, input),
             Held::Within(_, PanePart::Window) => {
@@ -1138,7 +1143,7 @@ impl window::Api for Dev {
 impl open::Api for Dev {
     fn open(&self, _: &dyn Calls, _: Rd, ask: open::Ask) -> Result<(), Error> {
         let mut s = self.state.borrow_mut();
-        let window = s.model.focused;
+        let window = s.model.active.focused;
         let end = s.input_start(window)?;
         s.pane_mut(window)?.handoff.get_or_insert(end);
         s.pane_mut(window)?.asked = Some(ask);
@@ -1147,7 +1152,7 @@ impl open::Api for Dev {
 
     fn back(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
         let mut s = self.state.borrow_mut();
-        let window = s.model.focused;
+        let window = s.model.active.focused;
         let end = s.input_start(window)?;
         s.pane_mut(window)?.handoff.get_or_insert(end);
         s.pane_mut(window)?.back = true;
@@ -1196,6 +1201,7 @@ impl Dev {
             | Held::Dir
             | Held::Within(_, PanePart::Window | PanePart::Dir)
             | Held::Manager
+            | Held::Tabs
             | Held::Regions => Err(Error::Unsupported),
             kept => Ok(part(&self.kept(kept)?, at, len)),
         }

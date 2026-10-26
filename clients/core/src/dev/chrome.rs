@@ -295,7 +295,7 @@ impl Dev {
         let bar = s.bars.get(&root).ok_or(Error::Gone)?;
         let bytes = match kind {
             Part::Size => encode(&bar.size),
-            Part::Ask => encode(&s.pane(s.model.focused)?.ask),
+            Part::Ask => encode(&s.pane(s.model.active.focused)?.ask),
             Part::View => {
                 let held = bar.held;
                 drop(s);

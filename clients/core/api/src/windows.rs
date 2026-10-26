@@ -78,6 +78,8 @@ declare! {
     /// and selects a tab with one window over Ask, returning its tab rd.
     /// Select restores that tab's focused window; close releases its
     /// windows without closing shared Buffers. The final tab is Busy.
+    /// Move uses a zero-based final index clamped to the last position.
+    /// Only retains the named tab, preflighting every other context first.
     /// Snapshots share windows.current's revision; root names a tree node.
     /// Zoomed is NONE when the normal tree is visible. Floats are window
     /// Resources in that tab, discoverable under dev/windows, outside root.
@@ -86,7 +88,10 @@ declare! {
         1 select(tab: Rd) -> (): WRITE;
         2 close(tab: Rd) -> (): WRITE;
         3 inspect(tab: Rd) -> Tab: READ;
+        4 r#move(request: Move) -> (): WRITE;
+        5 only(tab: Rd) -> (): WRITE;
     }
+    record Move { tab: Rd, index: u64 }
     record Tab { revision: u64, root: Rd, focused: Rd, zoomed: Rd }
 }
 

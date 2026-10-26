@@ -5,7 +5,7 @@ use super::{
     PanePart, Rd, RefCell, Rights, State, String, Vec, decode, format, open,
     ops, rows, window,
 };
-use reovim_client_api::windows::{geometry, window_owner, windows};
+use reovim_client_api::windows::{geometry, tabs, window_owner, windows};
 
 impl Dev {
     pub(super) fn window_cells(
@@ -23,7 +23,9 @@ impl Dev {
             (flags, &[window::decl()]),
             Held::Within(NONE, PanePart::Window),
         )?;
-        self.state.borrow_mut().panes.insert(root, Pane::new(ask));
+        let mut pane = Pane::new(ask);
+        pane.tab = self.state.borrow().model.tab;
+        self.state.borrow_mut().panes.insert(root, pane);
         self.state
             .borrow_mut()
             .cells
@@ -95,23 +97,34 @@ impl Dev {
     ) -> Result<(), Error> {
         let dir = (Flags::CONTAINER.union(Flags::READ), &[][..]);
         let nodes = self.add(ctx, home, "layout", dir, Held::Dir)?;
-        let tabs = self.add(ctx, home, "tabs", dir, Held::Dir)?;
-        let tab = self.add(ctx, tabs, "0", (Flags::READ, &[]), Held::Tab)?;
+        let tabs = self.add(
+            ctx,
+            home,
+            "tabs",
+            (
+                Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
+                &[tabs::decl()],
+            ),
+            Held::Tabs,
+        )?;
+        let tab = self.tab_cells(ctx, tabs, "0")?;
         {
             let mut s = self.state.borrow_mut();
             s.model.windows = windows;
             s.model.nodes_home = nodes;
             s.model.tabs_home = tabs;
             s.model.tab = tab;
-            s.model.focused = zero;
-            s.model.recent = zero;
+            s.model.order.push(tab);
+            s.pane_mut(zero)?.tab = tab;
+            s.model.active.focused = zero;
+            s.model.active.recent = zero;
         }
         let root = self.tree_node(ctx, leaf(zero))?;
-        self.state.borrow_mut().model.root = root;
+        self.state.borrow_mut().model.active.root = root;
         Ok(())
     }
 
-    fn tree_node(
+    pub(super) fn tree_node(
         &self,
         ctx: &dyn Calls,
         node: windows::Node,
@@ -128,8 +141,11 @@ impl Dev {
 
     fn window_id(&self, window: Rd) -> Result<Rd, Error> {
         let s = self.state.borrow();
-        let window = if window == NONE { s.model.focused } else { window };
-        s.pane(window)?;
+        let window =
+            if window == NONE { s.model.active.focused } else { window };
+        if s.pane(window)?.tab != s.model.tab {
+            return Err(Error::Invalid);
+        }
         Ok(window)
     }
 
@@ -143,9 +159,9 @@ impl Dev {
         Ok((
             h,
             geometry::Tree {
-                root: s.model.root,
+                root: s.model.active.root,
                 revision: s.model.revision,
-                zoom: s.model.zoomed,
+                zoom: s.model.active.zoomed,
                 size,
             },
         ))
@@ -153,7 +169,8 @@ impl Dev {
 
     fn notify_windows(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let s = self.state.borrow();
-        let mut changed = alloc::vec![s.model.windows, s.model.tab];
+        let mut changed = alloc::vec![s.model.windows, s.model.tabs_home];
+        changed.extend(s.model.order.iter().copied());
         changed.extend(s.model.nodes.keys().copied());
         changed.extend(s.panes.keys().copied());
         drop(s);
@@ -208,11 +225,11 @@ impl Dev {
         Ok(())
     }
 
-    fn focus_window(&self, ctx: &dyn Calls, window: Rd) -> Result<Rd, Error> {
+    pub(super) fn activate_window(&self, window: Rd) -> Result<(), Error> {
         let s = self.state.borrow();
-        let old = s.model.focused;
+        let old = s.model.active.focused;
         if old == window {
-            return Ok(window);
+            return Ok(());
         }
         if s.focus.is_some() {
             return Err(Error::Busy);
@@ -226,7 +243,11 @@ impl Dev {
         if let Some(owner) = owner {
             self.activate_owner(owner, window)?;
         }
-        self.state.borrow_mut().transfer_keys(old, window)?;
+        self.state.borrow_mut().transfer_keys(old, window)
+    }
+
+    fn focus_window(&self, ctx: &dyn Calls, window: Rd) -> Result<Rd, Error> {
+        self.activate_window(window)?;
         self.state.borrow_mut().model.focus(window);
         self.notify_windows(ctx)?;
         Ok(window)
@@ -253,13 +274,14 @@ impl windows::Api for Dev {
         _: Rd,
         window: Rd,
     ) -> Result<windows::Window, Error> {
-        let window = self.window_id(window)?;
         let s = self.state.borrow();
+        let window =
+            if window == NONE { s.model.active.focused } else { window };
         let pane = s.pane(window)?;
         let view = decode::<window::View>(&pane.current).ok();
         Ok(windows::Window {
             revision: s.model.revision,
-            tab: s.model.tab,
+            tab: pane.tab,
             over: pane
                 .region
                 .as_ref()
@@ -366,7 +388,7 @@ fn part_flags(part: PanePart) -> Flags {
     Flags::READ
 }
 
-const fn leaf(window: Rd) -> windows::Node {
+pub(super) const fn leaf(window: Rd) -> windows::Node {
     windows::Node {
         revision: 0,
         axis: 0,
@@ -397,7 +419,7 @@ impl Drop for ModelChange<'_> {
 }
 
 impl Dev {
-    fn model_change<T>(
+    pub(super) fn model_change<T>(
         &self,
         run: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
@@ -563,8 +585,8 @@ impl Dev {
             },
         );
         s.model.install_weights(weights);
-        s.model.zoomed = NONE;
-        let old = s.model.focused;
+        s.model.active.zoomed = NONE;
+        let old = s.model.active.focused;
         s.transfer_keys(old, window)?;
         s.model.focus(window);
         Ok(())
@@ -574,13 +596,17 @@ impl Dev {
         let window = self.window_id(window)?;
         let s = self.state.borrow();
         let leaf = s.model.leaf(window)?;
-        let parent = s.model.parent(leaf).ok_or(Error::Busy)?;
+        let Some(parent) = s.model.parent(leaf) else {
+            let tab = s.model.tab;
+            drop(s);
+            return self.close_tab(ctx, tab);
+        };
         let node = s.model.node(parent)?;
         let sibling = if node.first == leaf { node.second } else { node.first };
-        let target = if s.model.focused == window {
+        let target = if s.model.active.focused == window {
             s.model.first_window(sibling)?
         } else {
-            s.model.focused
+            s.model.active.focused
         };
         drop(s);
         self.check_windows(&[window])?;
@@ -591,8 +617,8 @@ impl Dev {
         s.model.nodes.remove(&leaf);
         s.model.nodes.remove(&sibling);
         s.model.revision += 1;
-        if s.model.zoomed == window {
-            s.model.zoomed = NONE;
+        if s.model.active.zoomed == window {
+            s.model.active.zoomed = NONE;
         }
         drop(s);
         let retired = self.retire_window(ctx, window);
@@ -605,29 +631,33 @@ impl Dev {
         let window = self.window_id(window)?;
         let (others, nodes, root) = {
             let s = self.state.borrow();
-            let others: Vec<_> =
-                s.panes.keys().copied().filter(|rd| *rd != window).collect();
+            let others: Vec<_> = s
+                .model
+                .ordered()
+                .into_iter()
+                .filter(|rd| *rd != window)
+                .collect();
             let nodes: Vec<_> = s
                 .model
-                .nodes
-                .keys()
-                .copied()
-                .filter(|rd| *rd != s.model.root)
+                .active_nodes()
+                .into_iter()
+                .filter(|rd| *rd != s.model.active.root)
                 .collect();
-            (others, nodes, s.model.root)
+            (others, nodes, s.model.active.root)
         };
         if others.is_empty() {
             return Ok(());
         }
         self.check_windows(&others)?;
         self.focus_window(ctx, window)?;
-        {
-            let mut s = self.state.borrow_mut();
-            s.model.nodes.clear();
-            s.model.nodes.insert(root, leaf(window));
-            s.model.zoomed = NONE;
-            s.model.revision += 1;
+        let mut s = self.state.borrow_mut();
+        for node in &nodes {
+            s.model.nodes.remove(node);
         }
+        s.model.nodes.insert(root, leaf(window));
+        s.model.active.zoomed = NONE;
+        s.model.revision += 1;
+        drop(s);
         let mut result = Ok(());
         for other in others {
             let retired = self.retire_window(ctx, other);
@@ -638,7 +668,11 @@ impl Dev {
         result.and(retired).and(changed)
     }
 
-    fn retire_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
+    pub(super) fn retire_window(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+    ) -> Result<(), Error> {
         let pane = self.state.borrow_mut().panes.remove(&window);
         let Some(pane) = pane else { return Ok(()) };
         let mut result = pane.layout.map_or(Ok(()), |h| ops::close(ctx, h));
@@ -677,7 +711,11 @@ impl Dev {
         Ok(())
     }
 
-    fn retire_nodes(&self, ctx: &dyn Calls, nodes: &[Rd]) -> Result<(), Error> {
+    pub(super) fn retire_nodes(
+        &self,
+        ctx: &dyn Calls,
+        nodes: &[Rd],
+    ) -> Result<(), Error> {
         let mut result = Ok(());
         for rd in nodes {
             let retired = ctx.unregister(*rd);
@@ -797,7 +835,8 @@ impl Dev {
     fn zoom_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
         let window = self.window_id(window)?;
         let mut s = self.state.borrow_mut();
-        s.model.zoomed = if s.model.zoomed == window { NONE } else { window };
+        s.model.active.zoomed =
+            if s.model.active.zoomed == window { NONE } else { window };
         s.model.revision += 1;
         drop(s);
         self.notify_windows(ctx)

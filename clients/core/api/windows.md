@@ -1,9 +1,9 @@
 # Windows, tabs and floating regions
 
 Status: Experimental contracts in [windows.rs](src/windows.rs). Core provides
-one tab's logical split tree and manager. Vim provides explicit window
-contexts. Geometry and painting belong to Client composition; tabs, floats,
-pointer input, canvas and kinetic scrolling remain declarations only.
+ordered tabs and logical split trees. Vim provides explicit window contexts.
+Geometry and painting belong to Client composition; floats, pointer input,
+canvas and kinetic scrolling remain declarations only.
 
 ## Subjects and ownership
 
@@ -52,9 +52,10 @@ bindings; `Window.layout` is its row provider, not the split-tree node.
 the shown Buffer or NONE if unbound; kind 0 is grid, 1 canvas. Canvas.current
 names the presentation source. Windows retain identity across focus changes.
 
-The target `/self/dev/tabs` offers tabs v1 and enumerates tab Resources in
-tabline order. The current manager publishes only the initial tab's facts.
-Create appends and selects; selection restores the saved focused window.
+`/self/dev/tabs` offers tabs v1 and enumerates stable tab Resources in tabline
+order. Create appends and selects; selection restores the saved focused window.
+Move uses a zero-based final index clamped to the last position. Only retains
+one tab after checking every retiring context, with no partial refusal.
 Tab.root names the tiled tree, focused the active window, zoomed the temporary
 zoom target or NONE. Floats belong to a tab but are outside its tiled root.
 
@@ -93,8 +94,8 @@ beside the focused tiled window using the default split policy.
 
 Invalid axis/direction, cross-tab references, source ownership or sizes are
 Invalid before mutation; removed handles are Gone. Busy means a valid request
-cannot fit, focus is captured, or closing would remove the final tiled window
-of a tab / final tab. Plugin/open errors leave the old binding/layout/focus
+cannot fit, focus is captured, or closing would remove the final tab. Closing
+a tab's final window closes that tab when another tab remains. Plugin/open errors leave the old binding/layout/focus
 intact. Tab close releases its owned windows atomically; Buffer close/refusal
 and last-window quit remain explicit caller policy. Never silently discard.
 

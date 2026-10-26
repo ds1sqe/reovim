@@ -103,6 +103,12 @@ fn layout_and_tab_resources_preserve_identity_across_order_changes() {
     assert_eq!(decode::<tabs::Tab>(&encode(&tab)), Ok(tab));
     assert_eq!(tabs::decl().methods[0].output, Ty::Rd);
     assert_eq!(tabs::decl().methods[3].right, Rights::READ);
+    let moved = &tabs::decl().methods[4];
+    assert_eq!(moved.name, "move");
+    assert_eq!(moved.number, 4);
+    assert_eq!(moved.input, tabs::Move::ty());
+    assert_eq!(moved.right, Rights::WRITE);
+    assert_eq!(tabs::decl().methods[5].name, "only");
 }
 
 #[test]
