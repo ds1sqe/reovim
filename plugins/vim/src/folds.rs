@@ -9,6 +9,8 @@ use crate::{Edit, Effect, Vim, counted};
 mod commands;
 mod indent;
 mod progress;
+mod supplied;
+mod syntax;
 pub use progress::FoldStep;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -32,6 +34,7 @@ pub struct State {
     work: Option<indent::Work>,
     resume: progress::Resume,
     reported: bool,
+    syntax: Option<syntax::Source>,
 }
 
 impl State {
@@ -55,6 +58,11 @@ impl State {
             return;
         }
         self.prepared = true;
+        if options.foldmethod == "syntax" {
+            self.start_syntax(text);
+            self.bump();
+            return;
+        }
         if options.foldmethod == "indent" {
             self.start_indent(text, options, None);
             self.bump();
@@ -93,6 +101,7 @@ impl State {
         self.work = state.work;
         self.resume = state.resume;
         self.reported = state.reported;
+        self.syntax = state.syntax;
         self.bump();
     }
 
@@ -103,6 +112,12 @@ impl State {
         options: &reovim_client_api::chrome::view_options::Values,
     ) {
         if !self.bump() {
+            return;
+        }
+        if options.foldmethod == "syntax" {
+            self.start_syntax(text);
+            self.closed.retain_mut(|v| carry_anchor(v, edit));
+            self.candidates.retain_mut(|v| carry_anchor(v, edit));
             return;
         }
         if options.foldmethod == "indent" {
@@ -259,6 +274,9 @@ impl Vim {
                 if self.window.view_options.foldmethod == "indent" =>
             {
                 "E: indent fold limit exceeded"
+            }
+            error if self.window.view_options.foldmethod == "syntax" => {
+                syntax::refusal(error)
             }
             Error::NoSpace => "E: marker fold limit exceeded",
             _ => "E: fold source failed",

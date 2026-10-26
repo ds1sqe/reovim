@@ -96,13 +96,24 @@ fn start(root: &Path, fixture: &str) -> Session {
     let session =
         Session { socket: format!("reovim-{fixture}-{}", std::process::id()) };
     let binary = std::env::current_exe().unwrap();
+    let syntax = if fixture == "syntax-folds" {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        format!(
+            "REOVIM_SYNTAX_MODULE={} REOVIM_SYNTAX_PARSER_DIR={} ",
+            quoted(&root.join("target/syntax.rvm")),
+            quoted(&root.join("target/syntax/site/parser"))
+        )
+    } else {
+        String::new()
+    };
     let command = format!(
         concat!(
-            "env REOVIM_SIGN_ROOT={} REOVIM_LOOKS_FIXTURE={} ",
+            "env {}REOVIM_SIGN_ROOT={} REOVIM_LOOKS_FIXTURE={} ",
             "XDG_CONFIG_HOME={} {} --ignored ",
             "--exact tui::sign_journey::terminal::child --nocapture; ",
             "echo $? > {}"
         ),
+        syntax,
         quoted(root),
         fixture,
         quoted(&root.join("config")),

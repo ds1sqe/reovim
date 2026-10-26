@@ -85,3 +85,36 @@ Esc consumes the queued fold-dependent chain, discards its work incarnation
 and starts current-head preparation on the next owner turn. Source switch and
 window retirement drop obsolete work. The existing pending cell shows folds;
 ordinary source text input can proceed while geometry is provably open.
+
+## Syntax source
+
+Foldmethod=syntax consumes exact `syntax.view.folds` answers from the draft's
+synchronized syntax child. The Host queries only on normal owner turns,
+through Core's existing generation fence, then rechecks draft generation.
+Vim retains the request on Busy and uses existing completion events/ticks;
+provisional syntax paint is ordinary pending work. No fold READ parses,
+queries syntax or advances normalization. Source switches and Esc retire
+requests; answers from another fold incarnation are Stale.
+
+Source-relative intervals expand to whole lines. Single-line and equal-row
+duplicates are discarded, without merging distinct provider intervals or
+inventing spans across injection gaps. Nesting is retained up to the candidate
+bound. A crossing interval with a later header is dropped; the first such
+answer reports its dropped count once for that source state. Malformed byte
+spans are Invalid. Bounds are 16 MiB, 4096 candidates and 262144 source lines;
+normalization shares the bounded owner-turn work/byte/query limits above.
+Exhaustion is NoSpace, never a partial set or an indent fallback.
+
+Unsupported serves no folds and reports a missing query once. Stale and other
+provider failures remain truthful snapshot errors until text/source changes.
+While parsing or normalization is pending, closed header anchors follow every
+edit and reconcile only when the exact candidate set is installed. Unknown
+closed geometry holds the painted frame; it never flashes unfolded rows.
+
+During pending preparation zR applies an all-open override immediately;
+that proves open geometry and admits following source input. zM records
+all-closed intent immediately and keeps following keys queued until exact
+geometry arrives. zc/zo/za/zv/zj/zk wait in order. Command, Insert and Replace
+input continue; Esc in Insert retains its ordinary mode transition. Esc in
+a queued fold-dependent chain cancels that chain. Foldlevel=99 alone does not
+prove syntax candidates open, since syntax nesting is not capped at 20.

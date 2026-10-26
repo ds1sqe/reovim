@@ -126,12 +126,18 @@ impl folds::Api for Editor {
 }
 
 impl Editor {
-    pub(super) fn advance_fold_frame(&self, window: Rd) -> Result<(), Error> {
+    pub(super) fn advance_fold_frame(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+    ) -> Result<(), Error> {
+        let window = stay.window;
         if self.stay()?.asked.get() && self.vim.borrow().buffer().is_none() {
             return Ok(());
         }
         let pending = self.vim.borrow().folds_pending(window)?;
         if pending {
+            self.supply_fold_frame(ctx, stay)?;
             self.vim.borrow_mut().advance_folds(window)?;
         }
         Ok(())
@@ -144,7 +150,12 @@ impl Editor {
         let stay = self.stay()?;
         let vim = self.vim.borrow();
         if !vim.folds_pending(stay.window)?
-            || vim.mode() == crate::Mode::Command
+            || matches!(
+                vim.mode(),
+                crate::Mode::Command
+                    | crate::Mode::Insert
+                    | crate::Mode::Replace
+            )
         {
             return Ok(false);
         }
@@ -162,10 +173,22 @@ impl Editor {
             .borrow()
             .front()
             .and_then(|p| reovim_client_api::Key::of(p.press.key));
+        if self.pending_fold_control(prefix) {
+            return Ok(false);
+        }
         if key == Some(reovim_client_api::Key::Char(':')) {
             return Ok(false);
         }
         Ok(!open || prefix || key == Some(reovim_client_api::Key::Char('z')))
+    }
+
+    fn pending_fold_control(&self, prefix: bool) -> bool {
+        use reovim_client_api::Key;
+        let queue = self.queue.borrow();
+        let key = |at| queue.get(at).and_then(|p| Key::of(p.press.key));
+        let control = |key| matches!(key, Some(Key::Char('R' | 'M')));
+        prefix && control(key(0))
+            || key(0) == Some(Key::Char('z')) && control(key(1))
     }
 
     fn fold_interrupting(&self) -> Option<usize> {

@@ -259,16 +259,25 @@ pub fn preparing(ctx: &dyn Calls, window: Rd) -> Result<bool, Error> {
     let h = ctx.open(context.folds, Rights::READ)?;
     let mut call = folds::Call(&mut &*ctx, h);
     let result = call.revision().and_then(|revision| {
-        call.candidates(folds::Query {
+        let answer = call.candidates(folds::Query {
             over: revision.over,
             head: revision.head,
             generation: revision.generation,
             from: 0,
             to: 0,
-        })
+        });
+        match answer {
+            Err(Error::Busy) => Ok(true),
+            // A stable current fence is a refusal, not preparation.
+            Err(Error::Stale) => call.revision().map(|now| now != revision),
+            _ => Ok(false),
+        }
     });
     ops::close(ctx, h)?;
-    Ok(matches!(result, Err(Error::Busy | Error::Stale)))
+    match result {
+        Err(Error::Busy | Error::Stale) => Ok(true),
+        other => other,
+    }
 }
 
 #[cfg(test)]

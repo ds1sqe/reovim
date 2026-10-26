@@ -55,14 +55,14 @@ impl Vim {
         if self.buffer_state.lossy {
             return self.error("E: this text is not UTF-8 and is not folded");
         }
+        if matches!(key, 'R' | 'M') {
+            return self.fold_all(key == 'R');
+        }
         if self.window.folds.pending() {
             return self.fold_refused(Error::Busy);
         }
         if matches!(key, 'j' | 'k') {
             return self.fold_boundary(key == 'j', count);
-        }
-        if matches!(key, 'R' | 'M') {
-            return self.fold_all(key == 'R');
         }
         if key == 'v' {
             return self.fold_reveal();
@@ -72,7 +72,9 @@ impl Vim {
     }
 
     fn fold_all(&mut self, open: bool) -> Effect {
-        let level = if open {
+        let level = if open && self.window.folds.pending() {
+            super::MAX_FOLDS as u64
+        } else if open {
             self.window
                 .folds
                 .candidates

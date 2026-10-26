@@ -276,7 +276,7 @@ impl Vim {
         self.windows.get(&window).ok_or(Error::Gone)
     }
 
-    fn retained_buffer(
+    pub(crate) fn retained_buffer(
         &self,
         window: &crate::WindowState,
     ) -> Result<&crate::BufferState, Error> {

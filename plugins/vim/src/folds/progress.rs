@@ -38,12 +38,15 @@ pub(super) enum Resume {
 }
 
 impl State {
-    pub(super) const fn pending(&self) -> bool {
-        self.work.is_some() || !matches!(self.resume, Resume::None)
+    pub(super) fn pending(&self) -> bool {
+        self.work.is_some()
+            || !matches!(self.resume, Resume::None)
+            || self.syntax.as_ref().is_some_and(super::syntax::Source::pending)
     }
 
     pub(super) const fn proven_open(&self, level: u64) -> bool {
-        level >= 20 && self.closed.is_empty()
+        let maximum = if self.syntax.is_some() { super::MAX_FOLDS } else { 20 };
+        level >= maximum as u64 && self.closed.is_empty()
     }
 
     pub(crate) fn pause(&mut self) {
@@ -53,6 +56,7 @@ impl State {
         self.work = None;
         self.index = None;
         self.resume = Resume::None;
+        self.syntax = None;
         self.prepared = false;
     }
 
@@ -64,6 +68,7 @@ impl State {
         self.index = None;
         self.work = None;
         self.resume = Resume::None;
+        self.syntax = None;
         self.prepared = false;
         self.fault = None;
         self.prepare(text, values);
@@ -147,7 +152,7 @@ impl State {
     }
 }
 
-fn retained(
+pub(super) fn retained(
     state: &State,
     candidates: &[Candidate],
     level: u64,
@@ -221,7 +226,21 @@ impl Vim {
         } else {
             self.windows.get_mut(&window).ok_or(Error::Gone)?
         };
-        let step = state.folds.advance(source, &state.view_options);
+        let syntax = state.view_options.foldmethod == "syntax";
+        let (step, dropped) = if syntax {
+            state.folds.advance_syntax(source, state.view_options.foldlevel)
+        } else {
+            (state.folds.advance(source, &state.view_options), None)
+        };
+        let refused = state.folds.fault.filter(|_| syntax);
+        if let Some(dropped) = dropped {
+            self.error(&alloc::format!(
+                "Dropped {dropped} crossing syntax fold candidates"
+            ));
+        }
+        if let Some(error) = refused {
+            self.error(super::syntax::refusal(error));
+        }
         if step.disabled {
             self.error("file too large for indent folds");
         }
@@ -282,6 +301,10 @@ impl Vim {
         }
         state.folds.work = None;
         state.folds.index = None;
+        if let Some(source) = state.folds.syntax.as_mut() {
+            source.work = None;
+            source.waiting = true;
+        }
         state.folds.resume = Resume::Deferred;
         state.folds.bump();
         Ok(())

@@ -165,7 +165,7 @@ impl Vim {
     }
 
     fn set_foldmethod(&mut self, value: &str) -> bool {
-        if !matches!(value, "marker" | "indent") {
+        if !matches!(value, "marker" | "indent" | "syntax") {
             return false;
         }
         if self.window.view_options.foldmethod != value {

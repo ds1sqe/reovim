@@ -13,6 +13,8 @@ use std::rc::Rc;
 
 #[path = "folds/indent.rs"]
 mod indent;
+#[path = "folds/syntax.rs"]
+mod syntax;
 
 const SOURCE: &str = "head {{{\ninside\nend }}}\ntail\nlast\n";
 

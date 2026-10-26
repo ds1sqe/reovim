@@ -97,6 +97,7 @@ mod pointer;
 mod prompts;
 mod repl;
 mod rows;
+mod syntax_folds;
 mod tab_commands;
 mod view_options;
 mod window_commands;
@@ -1106,7 +1107,7 @@ impl Editor {
             return self.framed(ctx);
         }
         self.prepare_fold_frame(ctx, stay)?;
-        self.advance_fold_frame(stay.window)?;
+        self.advance_fold_frame(ctx, stay)?;
         self.pointer_input(ctx)?;
         self.vim.borrow().window_view(stay.window).map(|view| encode(&view))
     }
@@ -1223,7 +1224,10 @@ impl Editor {
         {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
-        self.advance_fold_frame(self.stay()?.window)?;
+        let stay = self.stay()?;
+        let generation = draft::Call(&mut &*ctx, stay.h).generation()?;
+        self.remember_fold_content(stay.draft, generation);
+        self.advance_fold_frame(ctx, &stay)?;
         let same_window = self.stay()?.window == origin_window;
         let mut view = if same_window {
             self.vim.borrow_mut().view(rows)
@@ -1254,9 +1258,6 @@ impl Editor {
         }
         // Command output can exceed the View's bounded display word.
         view.status.truncate(view.status.floor_char_boundary(4096));
-        let stay = self.stay()?;
-        let generation = draft::Call(&mut &*ctx, stay.h).generation()?;
-        self.remember_fold_content(stay.draft, generation);
         self.repl_finished(ctx)?;
         self.publish_facts(ctx)?;
         self.publish_message(ctx)?;

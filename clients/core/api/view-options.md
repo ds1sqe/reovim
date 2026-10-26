@@ -43,7 +43,7 @@ No periodic source polling or Kernel settings mechanism is added.
 | foldcolumn | u64 | 0 | 0..9 fixed cells left of signs/numbers |
 | tabstop | u64 | 8 | 1..256 source display cells per tab stop |
 | shiftwidth | u64 | 8 | 0..256 shift cells; 0 uses tabstop |
-| foldmethod | utf8(8) | marker | marker or indent |
+| foldmethod | utf8(8) | marker | marker, indent or syntax |
 | foldignore | utf8(256) | # | no control characters; indent source only |
 
 Defaults preserve the existing parity journey. Number gutter width is

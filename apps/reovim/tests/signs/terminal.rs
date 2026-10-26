@@ -23,10 +23,11 @@ fn child() {
     let sampled = loaded.host.clone();
     let mut sample = String::new();
     let mut settled = false;
+    let file = if fixture == "syntax-folds" { "note.rs" } else { "note" };
     let code = super::super::run(
         loaded,
         None,
-        ("", &["note".into()]),
+        ("", &[file.into()]),
         None,
         &mut || {
             if let Some(reads) = &reads {

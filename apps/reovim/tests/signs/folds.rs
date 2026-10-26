@@ -137,3 +137,80 @@ fn native_indent_change_refolds_and_undo_saves_the_original_bytes() {
     assert_eq!(std::fs::read_to_string(root.join("note")).unwrap(), source);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn native_syntax_fold_keys_progress_while_parsing_and_save_typed_bytes() {
+    let root = std::env::temp_dir()
+        .join(format!("reovim-syntax-folds-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let project =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(
+        std::process::Command::new(project.join("scripts/syntax-install.sh"))
+            .arg("rust")
+            .env("REOVIM_SYNTAX_MODULE", project.join("target/syntax.rvm"))
+            .env(
+                "REOVIM_SYNTAX_PARSER_DIR",
+                project.join("target/syntax/site/parser")
+            )
+            .env(
+                "REOVIM_SYNTAX_CACHE_DIR",
+                project.join("target/syntax/sources")
+            )
+            .status()
+            .unwrap()
+            .success()
+    );
+    let source =
+        format!(
+        concat!("fn target() {{ // {{{{{{\n  retained();\n",
+            "{}}} // }}}}}}\nfn tail() {{}}\n"),
+        "                                                                \n"
+            .repeat(12_000)
+    );
+    std::fs::write(root.join("note.rs"), &source).unwrap();
+    let session = start(&root, "syntax-folds");
+    session.wait("fn target");
+    session.keys("zc");
+    session.wait("+--12003 lines:");
+    session.capture("syntax-marker-closed");
+    let start = Instant::now();
+    session.keys(":set fdm=syntax fdl=0\rzR");
+    session.wait("retained();");
+    let open_ns = start.elapsed().as_nanos();
+    session.capture("syntax-zr-open");
+    let start = Instant::now();
+    session.keys("zc");
+    session.wait("+--12003 lines:");
+    let close_ns = start.elapsed().as_nanos();
+    session.capture("syntax-zc-closed");
+    let start = Instant::now();
+    session.keys("A // edit\x1bza");
+    session.wait("// edit");
+    session.wait("retained();");
+    let toggle_ns = start.elapsed().as_nanos();
+    session.capture("syntax-pending-edit-za");
+    let samples = format!(
+        concat!(
+            "set_syntax_zR_input_terminal_frame_ns {}\n",
+            "zc_input_terminal_frame_ns {}\n",
+            "edit_za_input_terminal_frame_ns {}\n"
+        ),
+        open_ns, close_ns, toggle_ns
+    );
+    println!("{samples}");
+    if let Some(path) = std::env::var_os("REOVIM_SIGN_CAPTURE") {
+        std::fs::write(
+            std::path::Path::new(&path).join("syntax-key-timings.txt"),
+            &samples,
+        )
+        .unwrap();
+    }
+    session.keys(":w\r:qa\r");
+    assert_eq!(exit_code(&root), "0");
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.rs")).unwrap(),
+        source.replacen('\n', " // edit\n", 1)
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

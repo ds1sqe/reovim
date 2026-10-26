@@ -13,7 +13,7 @@ mod pairs;
 #[path = "syntax_role/mod.rs"]
 mod role;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -32,6 +32,7 @@ struct Count {
     inner: Rc<dyn Driver>,
     queries: Rc<RefCell<Vec<view::Range>>>,
     record: bool,
+    fold_busy: Rc<Cell<(usize, bool)>>,
     decorations: Rc<RefCell<Vec<view::Decorations>>>,
 }
 
@@ -52,6 +53,14 @@ impl Driver for Count {
             self.queries.borrow_mut().push(decode(input).unwrap());
         }
         let answer = self.inner.call(ctx, h, api, method, input);
+        if api == view::hash() && method == 5 {
+            let busy = matches!(
+                answer,
+                Reply::Ready(Err(reovim_kernel_interface::Error::Busy))
+            );
+            self.fold_busy
+                .set((self.fold_busy.get().0 + usize::from(busy), busy));
+        }
         if api == view::hash() && method == 7 {
             observed_decoration(&answer, &self.decorations);
         }
@@ -98,6 +107,14 @@ fn observed_native(
     rig: &Rig,
     decorations: &Rc<RefCell<Vec<view::Decorations>>>,
 ) -> Rc<RefCell<Vec<view::Range>>> {
+    observed_native_folds(rig, decorations, &Rc::default())
+}
+
+fn observed_native_folds(
+    rig: &Rig,
+    decorations: &Rc<RefCell<Vec<view::Decorations>>>,
+    busy: &Rc<Cell<(usize, bool)>>,
+) -> Rc<RefCell<Vec<view::Range>>> {
     let path = std::env::var("REOVIM_SYNTAX_MODULE").unwrap();
     let (name, module) = reovim_kernel_abi::load(&path).unwrap();
     let queries = Rc::new(RefCell::new(Vec::new()));
@@ -109,6 +126,7 @@ fn observed_native(
                 inner,
                 queries: queries.clone(),
                 decorations: decorations.clone(),
+                fold_busy: busy.clone(),
                 record: std::env::var_os("REOVIM_PAINT_COUNT_OFF").is_none(),
             }) as Rc<dyn Driver>
         })
