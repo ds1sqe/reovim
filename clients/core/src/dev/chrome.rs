@@ -140,6 +140,12 @@ impl Dev {
             search: at("searching")?,
             keymap: declared(ctx, home, "keymap", keymap::hash())?,
             options: declared(ctx, home, "options", view_options::hash())?,
+            folds: declared(
+                ctx,
+                home,
+                "folds",
+                reovim_client_api::folds::hash(),
+            )?,
         };
         let mut s = self.state.borrow_mut();
         if s.pane(window)?.context == context {

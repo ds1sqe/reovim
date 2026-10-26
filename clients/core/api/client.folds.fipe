@@ -1,0 +1,65 @@
+##! A window's editing owner serves its retained closed intervals.
+##! `revision` bootstraps the current Buffer/head/fold-generation fence.
+##! Head is History's current head, or the draft's content generation
+##! without History. Fold generation advances on closed-state changes
+##! and text reconciliation, including undo that reuses a History head.
+##! Reads perform no parsing, edits, I/O or background execution.
+##!
+##! `closed` requires all three revision fields to match, otherwise
+##! Stale. From/to are a half-open UTF-8 Buffer byte viewport; reversed,
+##! out-of-bounds or non-boundary ranges are Invalid. Results include
+##! whole closed folds intersecting the viewport, including headers
+##! above it. An empty viewport includes folds covering that byte.
+##!
+##! Closed.from/to are whole-line half-open byte boundaries, including
+##! a final newline when present. Line is the zero-based header line;
+##! lines counts the covered source lines, at least two. Single-line
+##! and duplicate candidates are removed. Nesting is kept; intervals
+##! never cross. Results sort by from ascending, then to descending.
+##! More than 4096 results returns NoSpace, never a truncated answer.
+##! The owner emits Modify when revision or presentation changes.
+##!
+##! ```ignore
+##! use client.folds
+##! folds.revision (folds.at /self/vim/windows/0/folds)
+##! ```
+##! folds api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.folds>
+## The Revision type.
+pub type Revision {
+    ## The over field.
+    pub over: Rd<()>,
+    ## The head field.
+    pub head: U64,
+    ## The generation field.
+    pub generation: U64,
+}
+## The Query type.
+pub type Query {
+    ## The over field.
+    pub over: Rd<()>,
+    ## The head field.
+    pub head: U64,
+    ## The generation field.
+    pub generation: U64,
+    ## The from field.
+    pub from: U64,
+    ## The to field.
+    pub to: U64,
+}
+## The Closed type.
+pub type Closed {
+    ## The from field.
+    pub from: U64,
+    ## The to field.
+    pub to: U64,
+    ## The line field.
+    pub line: U64,
+    ## The lines field.
+    pub lines: U64,
+}
+## Needs READ.
+pub revision: (h: Rd<client.folds>) -> Revision
+## Needs READ.
+pub closed: (h: Rd<client.folds>) -> (over: Rd<()>) -> (head: U64) -> (generation: U64) -> (from: U64) -> (to: U64) -> Vec<Closed>

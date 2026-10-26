@@ -7,7 +7,7 @@
 //! use reovim_client_api::{NONE, chrome::regions::Context};
 //! let context = Context {
 //!     mode: NONE, pending: NONE, recording: NONE, search: NONE,
-//!     keymap: NONE, options: NONE,
+//!     keymap: NONE, options: NONE, folds: NONE,
 //! };
 //! assert_eq!(context.search, NONE);
 //! ```
@@ -44,13 +44,15 @@ declare! {
     /// source or its binding emit Modify on that source or context.
     /// Keymap and options name declared keymap and view_options sources;
     /// NONE means the active provider does not support that contract.
+    /// Folds names the window owner's declared folds READ snapshot;
+    /// NONE means unsupported. Its revision fences closed intervals.
     ///
     /// ```ignore
     /// use client.regions
     /// regions.attach (regions.at /self/dev/regions)
     ///     "statusline" /self/statusline/view
     /// ```
-    api regions ver 2 {
+    api regions ver 3 {
         0 attach(args: Attachment) -> Rd: WRITE;
         1 focus(view: Rd) -> (): WRITE;
         2 route(input: Input) -> bool: WRITE;
@@ -58,7 +60,7 @@ declare! {
     record Attachment { role: utf8(16), view: Rd }
     record Context {
         mode: Rd, pending: Rd, recording: Rd, search: Rd,
-        keymap: Rd, options: Rd
+        keymap: Rd, options: Rd, folds: Rd
     }
 }
 

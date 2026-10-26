@@ -144,7 +144,7 @@ or call the owner companion; Host enforces this for local and remote calls.
 
 The Client records keyboard input once before dispatch. Focus selects one
 window's Plugin context; temporary minibuffer/picker focus retains the
-originating window identity under regions v2. NONE restores that origin.
+originating window identity under regions v3. NONE restores that origin.
 A closed origin restores a live focusable window in its tab, or the active
 tab if that tab closed. Restoring focus never resurrects a retired Resource.
 Focus changes neither reopen a Plugin nor duplicate session state. A pending
@@ -207,14 +207,14 @@ columns fit. Tiling stops painting decoration. TUI clips floats to the screen
 and paints them after chrome in z order; they may cover bars. This is private
 screen geometry: geometry v1 retains its tiled editing-area frame unchanged.
 
-Picker and which-key keep [regions v2](chrome.md#region-attachment), input and
+Picker and which-key keep [regions v3](chrome.md#region-attachment), input and
 deadlines. Each attachment owns a real float, exposed by a READ encoded-Rd
 `window` child (NONE for other roles). View.over NONE hides it. Reopening in
 another tab rebinds the float to that tab. Their bottom placement preserves the
 tabline and an editing row where possible, with at most nine content rows.
 Picker's temporary focus retains the originating editing window identity.
 Attachment-owned floats reject tile and focusable=true as Invalid before
-mutation; their keyboard input belongs to regions v2.
+mutation; their keyboard input belongs to regions v3.
 Unload retires both attachment and float; a surviving attachment recreates its
 float if its previous tab was closed.
 

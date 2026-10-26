@@ -31,7 +31,7 @@ declare! {
     /// Float offsets/sizes are requested cells, never screen coordinates.
     /// Separate focusable/mouse flags control keyboard and pointer entry.
     /// Attachment-owned picker/whichkey floats reject tile and focusable=true;
-    /// their temporary keyboard focus stays on regions v2.
+    /// their temporary keyboard focus stays on regions v3.
     /// Current, inspect and node are coherent individually; compare their
     /// revision fields and retry on a changed layout. Attachment names the
     /// registered window Core is preparing during attachment, or the focused

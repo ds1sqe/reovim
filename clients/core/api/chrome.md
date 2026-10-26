@@ -18,7 +18,8 @@ The declarations do not add a second shell, search or line editor.
 ## Facts the bars read
 
 Each editing window has a READ `context` cell, encoded as
-`regions::Context { mode, pending, recording, search, keymap, options }`. These are
+`regions::Context` holds mode, pending, recording, search, keymap, options
+and folds. These are
 source Rds, NONE if unsupported. A mode source is UTF-8 mode text;
 pending is showcmd text; recording is a register name or empty; search
 is an encoded Rd of a search whose fill is in progress, or NONE.
@@ -26,6 +27,8 @@ It names the search when filling starts and becomes NONE on completion,
 cancellation or replacement. Each change emits Modify. A Plugin may keep
 a separate held-view source for highlighting after cancellation.
 Optional keymap/options Rds name supporting declared providers, otherwise NONE.
+The optional [folds](folds.md) Rd names the editing owner's per-window
+closed-interval snapshot; NONE means unsupported.
 Bindings changing
 emit Modify on context; values changing emit Modify on their source.
 The host binds these sources from the current Plugin's optional children

@@ -13,6 +13,7 @@
 extern crate alloc;
 
 pub mod chrome;
+pub mod folds;
 pub mod notation;
 mod outcome;
 pub mod windows;

@@ -73,6 +73,7 @@ impl Pane {
                 search: NONE,
                 keymap: NONE,
                 options: NONE,
+                folds: NONE,
             },
             layout: None,
         }
