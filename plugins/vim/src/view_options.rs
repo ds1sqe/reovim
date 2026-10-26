@@ -11,6 +11,7 @@ impl Vim {
     pub(super) fn default_option(&mut self, arg: &str) {
         let name = arg.split_once('=').map_or(arg, |(name, _)| name);
         let name = name.strip_prefix("no").unwrap_or(name);
+        let name = name.strip_suffix('&').unwrap_or(name);
         let source = &self.window.view_options;
         let target = &mut self.view_defaults;
         match name {
@@ -22,6 +23,9 @@ impl Vim {
             "lbr" | "linebreak" => target.break_words = source.break_words,
             "cul" | "cursorline" => target.cursorline = source.cursorline,
             "list" => target.list = source.list,
+            "scl" | "signcolumn" => {
+                target.signcolumn.clone_from(&source.signcolumn);
+            }
             "so" | "scrolloff" => target.scrolloff = source.scrolloff,
             "cc" | "colorcolumn" => {
                 target.colorcolumn.clone_from(&source.colorcolumn);
@@ -58,6 +62,23 @@ impl Vim {
         accepted
     }
 
+    pub(crate) fn signcolumn_word(&mut self, word: &str) -> bool {
+        match word {
+            "signcolumn?" | "scl?" => {
+                self.say(alloc::format!(
+                    "  signcolumn={}",
+                    self.window.view_options.signcolumn
+                ));
+            }
+            "signcolumn&" | "scl&" => {
+                self.window.view_options.signcolumn =
+                    Values::default().signcolumn;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub(crate) fn view_value(
         &mut self,
         name: &str,
@@ -73,7 +94,7 @@ impl Vim {
     }
 
     fn set_signcolumn(&mut self, value: &str) -> bool {
-        if !matches!(value, "yes" | "auto" | "no") {
+        if !matches!(value, "yes" | "auto" | "no" | "number") {
             return false;
         }
         self.window.view_options.signcolumn = value.into();

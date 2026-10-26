@@ -44,10 +44,9 @@ impl Tui {
                     && text.as_bytes()[look_range.1 - 1] == b'\n',
             );
         let signs = self.signs(look_range);
-        let sign_column = crate::signs::shown(
-            &self.pane.options.values.signcolumn,
-            !signs.is_empty(),
-        ) && width > 1;
+        let sign_column =
+            crate::signs::shown(&self.pane.options.values, !signs.is_empty())
+                && width > 1;
         self.pane.layout.signs.set(sign_column);
         let gutter = self.pane.options.width(lines, width, sign_column);
         let width = width - gutter;
@@ -292,10 +291,10 @@ fn draw_rows(
             );
         }
         let sign_width = usize::from(tui.pane.layout.signs.get());
-        number(tui, frame, &row, on, current, gutter - sign_width);
+        let line = row.line.saturating_sub(1) as u64;
+        let sign = signs.iter().find(|sign| row.first && sign.line == line);
+        number(tui, frame, &row, on, current, gutter - sign_width, sign);
         if sign_width > 0 {
-            let line = row.line.saturating_sub(1) as u64;
-            let sign = signs.iter().find(|sign| row.first && sign.line == line);
             crate::signs::paint(frame, on, sign, &tui.theme.values);
         }
         let before = frame.lines.len();
@@ -320,7 +319,14 @@ fn number(
     on: usize,
     current: usize,
     gutter: usize,
+    sign: Option<&reovim_client_api::looks::Sign>,
 ) {
+    if let Some(sign) =
+        sign.filter(|_| crate::signs::in_number(&tui.pane.options.values))
+    {
+        crate::signs::number(frame, on, sign, gutter, &tui.theme.values);
+        return;
+    }
     if row.first {
         view_options::numbered(
             frame,

@@ -975,3 +975,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/signs/mod.rs"]
+mod sign_journey;

@@ -252,3 +252,99 @@ fn wrapped_screen_motion_uses_the_drawn_sign_column() {
     assert_eq!(editor.position(), (0, 79));
     assert_eq!(frame(&mut tui).cursor, (1, 1));
 }
+
+fn competing_signs(host: &Host) {
+    use reovim_client_api::looks::Sign;
+    use reovim_sdk::sgr;
+    for (name, glyph, priority) in
+        [("low-sign", "+", 10), ("high-sign", "H", 100)]
+    {
+        reovim_rig::signs::load(
+            host,
+            name,
+            vec![Sign {
+                line: 1,
+                glyph: glyph.into(),
+                look: sgr::GREEN,
+                priority,
+            }],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn sign_number_mode_keeps_unmarked_labels_and_source_gutter_hits() {
+    let (_rig, host, editor, mut tui) =
+        scene("sign-number", b"one\ntwo\nthree\n");
+    competing_signs(&host);
+    for (mode, numbered, plain) in [
+        ("yes", "H  2 two", "Htwo"),
+        ("auto", "H  2 two", "Htwo"),
+        ("no", "  2 two", "two"),
+        ("number", " H  two", "Htwo"),
+    ] {
+        typed(&mut tui, &format!(":set nu signcolumn={mode}<CR>"));
+        let shown = tui.frame(20, 8).unwrap();
+        assert_eq!(shown.lines[1], numbered, "{mode}");
+        assert!(shown.lines[0].ends_with("1 one"), "{mode}");
+        typed(&mut tui, ":set nonu<CR>");
+        assert_eq!(tui.frame(20, 8).unwrap().lines[1], plain, "{mode}");
+    }
+    for options in ["nu", "rnu", "nu rnu"] {
+        typed(&mut tui, &format!(":set {options} scl=number<CR>"));
+        let shown = tui.frame(20, 8).unwrap();
+        assert_eq!(shown.lines[1], " H  two");
+        assert!(shown.lines[2].ends_with("three"));
+    }
+    for options in ["signcolumn=yes", "signcolumn=number"] {
+        typed(&mut tui, &format!(":set nu {options}<CR>2G$"));
+        tui.frame(20, 8).unwrap();
+        tui.pointer(reovim_client_api::windows::pointer::Event {
+            seq: 0,
+            when: 0,
+            source: reovim_client_api::NONE,
+            window: reovim_client_api::NONE,
+            mapping: 0,
+            row: 1,
+            col: 1,
+            action: 1,
+            button: 1,
+            modifiers: 0,
+            dy: 0,
+            dx: 0,
+            host_momentum: false,
+        })
+        .unwrap();
+        tui.tick().unwrap();
+        assert_eq!(editor.position(), (1, 0), "{options}");
+    }
+    typed(&mut tui, ":set scl=number<CR>:set scl?<CR>");
+    assert!(reovim_rig::said(&mut tui).contains("signcolumn=number"));
+    typed(&mut tui, ":set scl&<CR>");
+    assert_eq!(snapshot(&host).signcolumn, "auto");
+    let rd = cell::resolve(&host.own(), ROOT, "/self/vim/options/signcolumn")
+        .unwrap();
+    assert_eq!(ops::bytes(&host.own(), rd).unwrap(), b"auto\n");
+}
+
+#[test]
+fn sign_number_wrap_and_one_column_keep_text_and_cursor_geometry() {
+    let text = format!("{}\nsecond\n", "a".repeat(100));
+    let (_rig, host, editor, mut tui) =
+        scene("sign-number-wrap", text.as_bytes());
+    competing_signs(&host);
+    typed(&mut tui, ":set nu wrap scl=number<CR>");
+    let shown = tui.frame(12, 8).unwrap();
+    assert_eq!(shown.lines[0], format!("  1 {}", "a".repeat(8)));
+    assert_eq!(shown.lines[1], format!("    {}", "a".repeat(8)));
+    typed(&mut tui, "gj");
+    assert_eq!(editor.position(), (0, 8));
+    assert_eq!(tui.frame(12, 8).unwrap().cursor, (1, 4));
+    for mode in ["yes", "auto", "no", "number"] {
+        typed(&mut tui, &format!(":set scl={mode}<CR>gg0"));
+        let tiny = tui.frame(1, 6).unwrap();
+        assert_eq!(tiny.lines[0], "a");
+        assert_eq!(tiny.cursor, (0, 0));
+    }
+}

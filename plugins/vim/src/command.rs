@@ -490,6 +490,9 @@ impl Vim {
     /// typed, and a switch takes no value at all. `leader` with no
     /// value, and `noleader`, are E474 the same way.
     fn set_one(&mut self, arg: &str) -> bool {
+        if self.signcolumn_word(arg) {
+            return true;
+        }
         if let Some((name, value)) = arg.split_once('=') {
             return self.set_value(arg, name, value);
         }
@@ -765,7 +768,8 @@ const OPTIONS: &[&str] = &[
 /// the `no` forms that turn each off.
 pub fn options(word: &str) -> Vec<String> {
     let off = OPTIONS.iter().map(|name| alloc::format!("no{name}"));
-    let values = ["colorcolumn", "scrolloff", "listchars", "showtabline"];
+    let values =
+        ["colorcolumn", "scrolloff", "listchars", "showtabline", "signcolumn"];
     let all =
         OPTIONS.iter().chain(values.iter()).map(ToString::to_string).chain(off);
     all.filter(|name| name.starts_with(word)).collect()

@@ -1,6 +1,6 @@
 //! Retained gutter marks; providers never execute Git during drawing.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{collections::BTreeMap, format, vec::Vec};
 use reovim_client_api::{looks, width};
 use reovim_kernel_interface::{Calls, Error, Handle, Rd};
 use reovim_sdk::sgr;
@@ -60,8 +60,40 @@ fn valid(sign: &looks::Sign) -> bool {
         && chars.next().is_none()
 }
 
-pub fn shown(value: &str, any: bool) -> bool {
-    value == "yes" || value == "auto" && any
+pub fn in_number(
+    values: &reovim_client_api::chrome::view_options::Values,
+) -> bool {
+    values.signcolumn == "number" && (values.number || values.relativenumber)
+}
+
+pub fn shown(
+    values: &reovim_client_api::chrome::view_options::Values,
+    any: bool,
+) -> bool {
+    values.signcolumn == "yes"
+        || any
+            && (values.signcolumn == "auto"
+                || values.signcolumn == "number" && !in_number(values))
+}
+
+pub fn number(
+    frame: &mut Frame,
+    row: usize,
+    sign: &looks::Sign,
+    width: usize,
+    theme: &sgr::Theme,
+) {
+    if width == 0 {
+        return;
+    }
+    let left = width.saturating_sub(3);
+    let label = format!(
+        "{}{}{}",
+        " ".repeat(left),
+        sign.glyph,
+        " ".repeat(width - left - 1)
+    );
+    view_options::prefix(frame, row, &label, sign.look, theme);
 }
 
 pub fn paint(
@@ -94,9 +126,49 @@ mod tests {
         assert_eq!(found[&0].glyph, "+");
         merge(&mut found, alloc::vec![mark("_", 4)]);
         assert_eq!(found[&0].glyph, "_");
-        assert!(shown("yes", false));
-        assert!(shown("auto", true));
-        assert!(!shown("auto", false));
-        assert!(!shown("no", true));
+        let mut values = reovim_client_api::chrome::view_options::Values {
+            signcolumn: "yes".into(),
+            ..Default::default()
+        };
+        assert!(shown(&values, false));
+        values.signcolumn = "auto".into();
+        assert!(shown(&values, true));
+        assert!(!shown(&values, false));
+        values.signcolumn = "no".into();
+        assert!(!shown(&values, true));
+    }
+
+    #[test]
+    fn number_mode_reuses_numbers_and_otherwise_uses_auto() {
+        use reovim_client_api::chrome::view_options::Values;
+        for (number, relativenumber) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let values = Values {
+                signcolumn: "number".into(),
+                number,
+                relativenumber,
+                ..Values::default()
+            };
+            assert_eq!(in_number(&values), number || relativenumber);
+            assert_eq!(shown(&values, true), !number && !relativenumber);
+            assert!(!shown(&values, false));
+            number_widths(&values);
+        }
+    }
+
+    fn number_widths(values: &reovim_client_api::chrome::view_options::Values) {
+        let expected: usize = if in_number(values) { 4 } else { 1 };
+        for columns in [1, 2, 4, 80] {
+            assert_eq!(
+                view_options::gutter_width(
+                    values,
+                    3,
+                    columns,
+                    shown(values, true)
+                ),
+                expected.min(columns - 1)
+            );
+        }
     }
 }

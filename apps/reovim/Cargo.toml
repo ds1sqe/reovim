@@ -53,5 +53,8 @@ reovim-module-search = { path = "../../modules/search" }
 reovim-sdk = { path = "../../sdk/rust" }
 reovim-module-sysutils = { path = "../../modules/sysutils" }
 
+[dev-dependencies]
+reovim-rig = { path = "../../clients/rig" }
+
 [lints]
 workspace = true
