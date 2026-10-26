@@ -10,7 +10,7 @@ use reovim_kernel_interface::execution::{
     CallsReply, CallsRequest, ExecutionEvent, ProviderWork, ServiceFault,
 };
 use reovim_kernel_interface::{
-    Calls, Error, ModuleId, Op, Out, Outcome, Rd, Reply, Token,
+    Caller, Calls, Error, ModuleId, Op, Out, Outcome, Rd, Reply, Token,
 };
 
 fn worker_permit(kernel: &Kernel, link: &Link, id: u64) -> Reply<Out> {
@@ -155,8 +155,11 @@ fn answer_worker_call(
     entry.parked = Some(Parked { token, caller, reply });
 }
 
-pub(super) fn resume_parked(kernel: &Kernel, link: &Link) -> bool {
-    let next = link.entries.borrow().iter().find_map(|(id, entry)| {
+pub(super) fn ready_parked(
+    kernel: &Kernel,
+    link: &Link,
+) -> Option<(u64, Caller, Token)> {
+    link.entries.borrow().iter().find_map(|(id, entry)| {
         entry
             .parked
             .as_ref()
@@ -164,8 +167,13 @@ pub(super) fn resume_parked(kernel: &Kernel, link: &Link) -> bool {
                 !kernel.state.borrow().pending.waiting(parked.token)
             })
             .map(|parked| (*id, parked.caller, parked.token))
-    });
-    let Some((id, caller, token)) = next else { return false };
+    })
+}
+
+pub(super) fn resume_parked(kernel: &Kernel, link: &Link) -> bool {
+    let Some((id, caller, token)) = ready_parked(kernel, link) else {
+        return false;
+    };
     let answer = kernel
         .state
         .borrow_mut()

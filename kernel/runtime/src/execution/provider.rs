@@ -201,7 +201,12 @@ impl Link {
         self.submit(ProviderWork::Slot { driver, op })
     }
 
-    pub(super) fn publish_controls(&self) -> Option<(u64, Error)> {
+    pub(super) fn controls_ready(&self) -> bool {
+        let entries = self.entries.borrow();
+        entries.values().any(|entry| eligible_close(&entries, entry))
+    }
+
+    pub(super) fn publish_controls(&self) -> Option<Result<(), (u64, Error)>> {
         let entries = self.entries.borrow();
         let next = entries
             .iter()
@@ -213,9 +218,10 @@ impl Link {
         match self.endpoint.try_submit(invocation) {
             Ok(true) => {
                 self.entries.borrow_mut().get_mut(&id)?.submitted = true;
+                return Some(Ok(()));
             }
             Err(error) if !retiring => {
-                return Some((id, error));
+                return Some(Err((id, error)));
             }
             Ok(false) | Err(_) => {}
         }

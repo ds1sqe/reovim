@@ -18,7 +18,7 @@ use reovim_kernel_interface::{
 
 mod events;
 mod provider;
-use events::{resume_parked, worker_event, worker_finished};
+use events::{ready_parked, resume_parked, worker_event, worker_finished};
 use provider::{Link, ProviderDriver, ProviderModule, Status};
 
 const MAX_PROVIDERS: usize = 64;
@@ -56,6 +56,12 @@ impl Workers {
             cursor: Cell::new(0),
             waits: Rc::new(RefCell::new(BTreeMap::new())),
             waker: RefCell::new(None),
+        }
+    }
+    fn notify(&self) {
+        let waker = self.waker.borrow().clone();
+        if let Some(waker) = waker {
+            waker.wake();
         }
     }
 }
@@ -191,7 +197,7 @@ impl Kernel {
         })
     }
 
-    /// Service at most `budget` ready Calls/completion records, never wait.
+    /// Service at most `budget` ready records/admissions, never wait.
     ///
     /// Call this between owner turns, for example `kernel.poll_workers(16)`
     /// before checking terminal input. No slot runs inside a metadata borrow.
@@ -205,6 +211,14 @@ impl Kernel {
             .links
             .borrow_mut()
             .retain(|l| l.status.get() != Status::Stopped);
+        if handled == budget
+            && budget != 0
+            && links.iter().any(|link| {
+                link.controls_ready() || ready_parked(self, link).is_some()
+            })
+        {
+            self.workers.notify();
+        }
         handled
     }
 
@@ -265,8 +279,7 @@ fn service_one(kernel: &Kernel, links: &[Rc<Link>]) -> bool {
         let cursor = kernel.workers.cursor.get() % links.len();
         kernel.workers.cursor.set(cursor + 1);
         let link = &links[cursor];
-        if let Some((id, error)) = link.publish_controls() {
-            worker_finished(kernel, link, id, Ok(Reply::err(error)));
+        if publish_control(kernel, link) {
             return true;
         }
         if resume_parked(kernel, link) {
@@ -278,4 +291,12 @@ fn service_one(kernel: &Kernel, links: &[Rc<Link>]) -> bool {
         }
     }
     false
+}
+
+fn publish_control(kernel: &Kernel, link: &Link) -> bool {
+    let Some(progress) = link.publish_controls() else { return false };
+    if let Err((id, error)) = progress {
+        worker_finished(kernel, link, id, Ok(Reply::err(error)));
+    }
+    true
 }
