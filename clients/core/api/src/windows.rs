@@ -182,6 +182,9 @@ declare! {
     /// atomic: failure leaves existing contexts unchanged. Detach releases
     /// one context, never its shared Buffer. Activate finishes the previous
     /// input block before changing context; passive View reads run no input.
+    /// Check_detach performs no mutation. After successful checks, detach
+    /// introduces no new refusal until a checked context changes; Core's
+    /// change guard keeps it so. Group close checks every target first.
     /// Only Client composition may call these operations; Plugins and
     /// remote callers are Denied. An unknown origin/window is Gone, an
     /// occupied attachment Busy. See windows.md for the lifecycle.
@@ -190,6 +193,7 @@ declare! {
         1 detach(window: Rd) -> (): WRITE;
         2 activate(window: Rd) -> (): WRITE;
         3 show(window: Rd) -> Rd: WRITE;
+        4 check_detach(window: Rd) -> (): READ;
     }
     record Attach { window: Rd, origin: Rd }
 }

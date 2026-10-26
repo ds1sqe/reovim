@@ -648,10 +648,10 @@ impl Dev {
         let old = previous.owner;
         drop(s);
         if let Some(owner) = old.filter(|owner| Some(*owner) != binding.owner) {
-            self.owner_call(owner, |call| call.activate(window))?;
+            self.activate_owner(owner, window)?;
         }
         if let Some(owner) = binding.owner {
-            self.owner_call(owner, |call| call.activate(window))?;
+            self.activate_owner(owner, window)?;
         }
         Ok(())
     }

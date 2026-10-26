@@ -166,17 +166,46 @@ impl Dev {
     pub(super) fn owner_call(
         &self,
         owner: Rd,
+        rights: Rights,
         run: impl FnOnce(
             &mut window_owner::Call<'_, &dyn Calls>,
         ) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let host = self.host.upgrade().ok_or(Error::Gone)?;
         let own = host.own();
-        let h = own.open(owner, Rights::WRITE)?;
+        let h = own.open(owner, rights)?;
         let mut ctx: &dyn Calls = &own;
         let result = run(&mut window_owner::Call(&mut ctx, h));
         ops::close(&own, h)?;
         result
+    }
+
+    pub(super) fn activate_owner(
+        &self,
+        owner: Rd,
+        window: Rd,
+    ) -> Result<(), Error> {
+        self.owner_call(owner, Rights::WRITE, |call| call.activate(window))
+    }
+
+    pub(super) fn check_windows(&self, windows: &[Rd]) -> Result<(), Error> {
+        windows.iter().try_for_each(|&window| self.check_window(window))
+    }
+
+    fn check_window(&self, window: Rd) -> Result<(), Error> {
+        let owners: Vec<_> = {
+            let state = self.state.borrow();
+            let pane = state.pane(window)?;
+            pane.region
+                .iter()
+                .chain(pane.parked.values())
+                .filter_map(|region| region.owner)
+                .collect()
+        };
+        for owner in owners {
+            self.owner_call(owner, Rights::READ, |c| c.check_detach(window))?;
+        }
+        Ok(())
     }
 
     fn focus_window(&self, ctx: &dyn Calls, window: Rd) -> Result<Rd, Error> {
@@ -192,10 +221,10 @@ impl Dev {
         let owner = s.pane(window)?.region.as_ref().and_then(|r| r.owner);
         drop(s);
         if let Some(owner) = old_owner.filter(|old| Some(*old) != owner) {
-            self.owner_call(owner, |call| call.activate(old))?;
+            self.activate_owner(owner, old)?;
         }
         if let Some(owner) = owner {
-            self.owner_call(owner, |call| call.activate(window))?;
+            self.activate_owner(owner, window)?;
         }
         self.state.borrow_mut().transfer_keys(old, window)?;
         self.state.borrow_mut().model.focus(window);
@@ -516,8 +545,7 @@ impl Dev {
             .as_ref()
             .and_then(|region| region.owner)
             .ok_or(Error::Closed)?;
-        if let Err(error) = self.owner_call(owner, |call| call.activate(window))
-        {
+        if let Err(error) = self.activate_owner(owner, window) {
             self.retire_nodes(ctx, &[original, added])?;
             return Err(error);
         }
@@ -555,6 +583,7 @@ impl Dev {
             s.model.focused
         };
         drop(s);
+        self.check_windows(&[window])?;
         self.focus_window(ctx, target)?;
         let survivor = self.state.borrow().model.node(sibling)?;
         let mut s = self.state.borrow_mut();
@@ -590,6 +619,7 @@ impl Dev {
         if others.is_empty() {
             return Ok(());
         }
+        self.check_windows(&others)?;
         self.focus_window(ctx, window)?;
         {
             let mut s = self.state.borrow_mut();
@@ -631,7 +661,7 @@ impl Dev {
         region: &super::Region,
     ) -> Result<(), Error> {
         if let Some(owner) = region.owner {
-            self.owner_call(owner, |call| call.detach(window))?;
+            self.owner_call(owner, Rights::WRITE, |call| call.detach(window))?;
         }
         let s = self.state.borrow();
         let used = s.panes.values().any(|pane| {

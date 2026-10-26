@@ -22,7 +22,7 @@ impl Editor {
         let windows = ctx.register(DRIVER, home, Some("windows"))?;
         ctx.report(
             windows,
-            Flags::WRITE.union(Flags::CONTAINER),
+            Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
             &[window_owner::decl()],
         )?;
         let view = ctx.register(DRIVER, home, Some("view"))?;
@@ -221,6 +221,18 @@ impl window_owner::Api for Editor {
         self.retire_stay(ctx, &old);
         self.repl_unshown(ctx)?;
         Ok(view)
+    }
+
+    fn check_detach(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        window: Rd,
+    ) -> Result<(), Error> {
+        if !self.stays.borrow().contains_key(&window) {
+            return Err(Error::Gone);
+        }
+        self.check_window_job(window)
     }
 }
 

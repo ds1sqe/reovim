@@ -148,12 +148,21 @@ pub fn command(
     name: &str,
     args: Vec<(&str, reovim_sdk::dynamic::Value)>,
 ) -> String {
+    try_command(ctx, "/self/vim", name, args).unwrap()
+}
+
+pub fn try_command(
+    ctx: &dyn reovim_client::Calls,
+    surface: &str,
+    name: &str,
+    args: Vec<(&str, reovim_sdk::dynamic::Value)>,
+) -> Result<String, reovim_kernel_interface::Error> {
     use reovim_sdk::dynamic::{self, Value};
     let rd =
-        cell::resolve(ctx, ROOT, &format!("/self/vim/bin/{name}")).unwrap();
+        cell::resolve(ctx, ROOT, &format!("{surface}/bin/{name}")).unwrap();
     let (api, method) = ops::method(ctx, rd, "value").unwrap();
     let input = Value::Record(vec![
-        ("surface".into(), Value::Utf8("/self/vim".into())),
+        ("surface".into(), Value::Utf8(surface.into())),
         (
             "args".into(),
             Value::Record(
@@ -169,16 +178,15 @@ pub fn command(
         api,
         &method,
         dynamic::encode(&method.input, &input).unwrap(),
-    )
-    .unwrap();
-    match dynamic::decode(&method.output, &output).unwrap() {
+    )?;
+    Ok(match dynamic::decode(&method.output, &output).unwrap() {
         Value::Choice(_, value) => match *value {
             Value::Unit => String::new(),
             Value::Utf8(text) => text,
             value => panic!("unexpected command result: {value:?}"),
         },
         value => panic!("unexpected command result: {value:?}"),
-    }
+    })
 }
 
 pub use reovim_rig::finish_write as settled;

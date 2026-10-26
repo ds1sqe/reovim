@@ -1111,3 +1111,46 @@ fn changing_modern_owners_finishes_the_departing_input_context() {
     it.focus(other);
     assert_eq!(ops::bytes(&ctx, context.pending).unwrap(), b"");
 }
+
+#[test]
+fn only_refuses_a_pending_save_before_retiring_any_window() {
+    use reovim_sdk::dynamic::Value;
+    let (it, mut tui) = Windows::with_tui("window-only-pending-save");
+    let source = SaveSource::new(b"before\n");
+    it.rig.load("controlled", source.booted()).unwrap();
+    let ctx = it.host.own();
+    let target = cell::resolve(&ctx, ROOT, "/module/controlled/file").unwrap();
+    it.api(|call| {
+        call.show(windows::Show {
+            window: it.first,
+            ask: open::Ask { target, plugin: "vim".into(), ..empty() },
+        })
+    })
+    .unwrap();
+    let kept = it.split();
+    it.api(|call| {
+        call.show(windows::Show {
+            window: kept,
+            ask: open::Ask { plugin: "other".into(), ..empty() },
+        })
+    })
+    .unwrap();
+    it.focus(it.first);
+    common::completed(&it.host, &mut tui, "ix<Esc>");
+    it.focus(kept);
+    common::command(&ctx, "write", vec![("path", Value::Utf8(String::new()))]);
+    assert!(source.started());
+    let before = it.api(read_current).unwrap();
+    assert_eq!(it.api(|call| call.only(kept)), Err(Error::Busy));
+    assert_eq!(it.api(read_current).unwrap(), before);
+    let writer = it.api(|call| call.inspect(it.first)).unwrap();
+    let keep = it.api(|call| call.inspect(kept)).unwrap();
+    let refused = common::try_command(&ctx, "/self/other", "only", vec![]);
+    assert_eq!(refused, Err(Error::Busy));
+    assert_eq!(it.api(read_current).unwrap(), before);
+    assert_eq!(it.api(|call| call.inspect(it.first)).unwrap(), writer);
+    assert_eq!(it.api(|call| call.inspect(kept)).unwrap(), keep);
+    source.complete(Ok(()));
+    it.view(it.first);
+    assert_eq!(source.bytes(), b"xbefore\n");
+}

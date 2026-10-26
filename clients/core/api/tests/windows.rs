@@ -144,12 +144,15 @@ fn committed_window_declarations_render() {
 #[test]
 fn composition_and_geometry_have_distinct_mutation_rights() {
     let owner = window_owner::decl();
-    for method in &owner.methods {
+    for method in owner.methods.iter().take(4) {
         assert_eq!(method.right, Rights::WRITE);
     }
     assert_eq!(owner.methods[0].input, window_owner::Attach::ty());
     assert_eq!(owner.methods[0].output, Ty::Rd);
     assert_eq!(owner.methods[3].name, "show");
+    assert_eq!(owner.methods[4].name, "check_detach");
+    assert_eq!(owner.methods[4].number, 4);
+    assert_eq!(owner.methods[4].right, Rights::READ);
     for method in &geometry::decl().methods {
         assert_eq!(method.right, Rights::READ);
     }
