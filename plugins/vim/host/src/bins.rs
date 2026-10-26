@@ -31,7 +31,7 @@ pub fn dispatch(
 ) -> Result<String, Error> {
     match canonical(&named(ctx, rd)?) {
         "wq" | "xit" | "cquit" | "nohlsearch" | "buffers" | "messages"
-        | "bnext" | "bprevious" | "wall" | "wqall" => {
+        | "bnext" | "bprevious" | "wall" | "wqall" | "cancel" => {
             vim.plain(ctx, rd, reovim_sdk::decode(input)?)
         }
         "quit" | "cli" | "qall" => {
@@ -74,6 +74,7 @@ impl Editor {
             "wq" | "xit" => self.did(ctx, |_| Effect::Quit(Quit::Write)),
             "cquit" => self.did(ctx, |_| Effect::Quit(Quit::Abort)),
             "nohlsearch" => self.did(ctx, Vim::nohlsearch),
+            "cancel" => self.cancel_write(ctx),
             "buffers" => self.did(ctx, |_| Effect::List),
             "messages" => {
                 let rd = reovim_sdk::cell::resolve(
@@ -90,6 +91,18 @@ impl Editor {
             "wqall" => self.did(ctx, |_| Effect::Quit(Quit::WriteAll)),
             _ => Err(Error::Unsupported),
         }
+    }
+
+    fn cancel_write(&self, mut ctx: &dyn Calls) -> Result<String, Error> {
+        let Ok(h) = self.handle() else {
+            return Ok(String::from("no pending write"));
+        };
+        let mut call = reovim_client_api::draft::Call(&mut ctx, h);
+        if !call.status()?.pending {
+            return Ok(String::from("no pending write"));
+        }
+        call.cancel()?;
+        Ok(String::from("write cancellation requested"))
     }
 }
 

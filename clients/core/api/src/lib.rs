@@ -258,18 +258,35 @@ declare! {
     /// no lease; unrelated edits may consume room. A pair host reserves
     /// two before its scalar so the scalar and its single suffix edit
     /// stay on the same side of a capacity boundary.
+    /// Deferred writes retain at most 16 frozen batches per draft. While
+    /// that queue is full, further edits stay local against one anchor;
+    /// `sync` may report `NoSpace` without losing accepted input. Overflow
+    /// composes across turns into one undo step when a provider transaction
+    /// fits. Large raw changes use consecutive 64 KiB transactions and
+    /// report their undo-step count on completion.
     /// `generation` counts atomic visible content changes, including
     /// pending edits, undo, redo and reload. Reads preserve it; sync
     /// preserves it unless canonical content differs from the draft.
     /// It is Buffer-owned and independent of syntax view generations.
     /// Capture it before and after reading source to reject stale text;
     /// fence close/reopen additionally by the resolved draft rd.
-    /// Version 2 replaces Experimental version 1; callers rebuild.
-    api draft ver 2 {
+    /// `status` reads local acknowledgement state without polling. A completed
+    /// split raw batch retains its generation in `notice` and a bounded
+    /// `message`; a consumer presents each (handle, notice) once.
+    /// `cancel` preserves accepted local bytes: sent work may still commit
+    /// and stays uncertain until owner readback reconciles it.
+    /// Version 3 replaces Experimental version 2; callers rebuild.
+    api draft ver 3 {
         0 sync() -> (): WRITE;
         1 reload() -> (): WRITE;
         2 reserve(edits: u32) -> (): WRITE;
         3 generation() -> u64: READ;
+        4 status() -> Status: READ;
+        5 cancel() -> (): WRITE;
+    }
+    record Status {
+        pending: bool, uncertain: bool, error: utf8(16),
+        notice: u64, message: utf8(96)
     }
 }
 

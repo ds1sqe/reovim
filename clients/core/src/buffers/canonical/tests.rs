@@ -18,15 +18,22 @@ fn tree(head: u64) -> history::Tree {
 
 fn draft() -> Draft {
     Draft {
+        flush: None,
+        queued: alloc::collections::VecDeque::new(),
+        freeze: super::super::Freeze::Idle,
+        flush_error: None,
+        flush_notice: None,
         over: Rd(1),
         h: Handle(1),
         source: None,
-        bytes: "aλz\n".as_bytes().to_vec(),
+        bytes: Rc::new("aλz\n".as_bytes().to_vec()),
         generation: 7,
         tree: Some(tree(1)),
+        working: None,
         pending: vec![text::Edit { at: 0, len: 1, text: "a".into() }],
         stale: false,
         readback: true,
+        raw: false,
         corrections: None,
         syntax: None,
     }
@@ -65,8 +72,8 @@ fn moved_tokens_and_aggregate_pressure_keep_the_candidate() {
         Err(Error::Stale)
     );
     assert_eq!(corrected(&mut draft, 7, tree(3), change), Err(Error::Stale));
-    assert_eq!(draft.bytes, "aλz\n".as_bytes());
-    draft.bytes = vec![b'a'; 65_537];
+    assert_eq!(draft.bytes.as_slice(), "aλz\n".as_bytes());
+    draft.bytes = Rc::new(vec![b'a'; 65_537]);
     let change = readback::Changed {
         revision: 2,
         length: 65_537,
@@ -76,6 +83,7 @@ fn moved_tokens_and_aggregate_pressure_keep_the_candidate() {
         ],
     };
     assert_eq!(corrected(&mut draft, 7, tree(2), change), Err(Error::NoSpace));
-    assert_eq!(draft.bytes, vec![b'a'; 65_537]);
+    assert_eq!(draft.bytes.as_slice(), vec![b'a'; 65_537]);
     assert_eq!(draft.generation, 7);
 }
+use alloc::rc::Rc;

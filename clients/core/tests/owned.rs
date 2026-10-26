@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use reovim_client::{Carrier, Client, Delivery, Fault, ROOT};
+use reovim_client::{Carrier, Client, Delivery, Fault, Host, ROOT};
 use reovim_kernel_interface::wire::{self, Message};
 use reovim_kernel_interface::{Error, Handle, Op, Out, Rd, Reply, Token};
 
@@ -356,4 +356,35 @@ fn an_uncertain_blocking_exchange_cannot_be_replaced_by_a_new_owned_sequence() {
         Err(Error::Busy.into())
     );
     assert_eq!(state.borrow().sent, Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn the_frame_owner_observes_link_loss_and_recovery_without_losing_the_request()
+{
+    let (client, state) = client();
+    let host = Host::over(client, || 0);
+    let id = host
+        .wire()
+        .submit_owned(Op::Read { h: Handle(3), at: 0, len: 16 })
+        .unwrap();
+    assert_eq!(host.poll_owned(), None);
+    assert_eq!(host.poll_owned(), None);
+    let original = state.borrow().sent.last().unwrap().clone();
+    let (seq, _) = wire::decode(&original).unwrap();
+    state.borrow_mut().replies.push_back(Err(Fault::Carrier));
+    assert_eq!(host.poll_owned(), Some(Fault::Carrier));
+    assert_eq!(host.poll_owned(), Some(Fault::Carrier));
+    assert_eq!(host.poll_owned(), Some(Fault::Carrier));
+    let (connect, _) =
+        wire::decode(state.borrow().sent.last().unwrap()).unwrap();
+    reply(&state, connect, Reply::ok(Out::Rds(vec![Rd(1), Rd(2)])));
+    assert_eq!(host.poll_owned(), None, "reconnect clears the visible fault");
+    assert_eq!(host.poll_owned(), None);
+    assert_eq!(state.borrow().sent.last(), Some(&original));
+    reply(&state, seq, Reply::ok(Out::Bytes(b"ready".to_vec())));
+    assert_eq!(host.poll_owned(), None);
+    assert_eq!(
+        host.wire().take_completion(id).unwrap().result,
+        Ok(Out::Bytes(b"ready".to_vec()))
+    );
 }

@@ -16,7 +16,7 @@
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
-use alloc::rc::Rc;
+use alloc::rc::{Rc, Weak};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, RefMut};
@@ -27,8 +27,12 @@ use reovim_kernel_interface::{
     check_call, check_reply, part,
 };
 
-use crate::client::{Client, ROOT};
+use crate::buffers::Buffers;
+use crate::client::{Client, Completion, ROOT, RequestId};
 use crate::fault::Fault;
+
+mod turns;
+use turns::Turns;
 
 /// The bottom of the Client's half of the rd space and of the handle
 /// space. An id at or above it is the Host's, every other one the
@@ -465,6 +469,15 @@ pub struct Host {
     /// what it always meant.
     said: Cell<u64>,
     window_api: Hash,
+    drafts: RefCell<Option<DraftTurn>>,
+    turns: RefCell<Turns>,
+}
+
+struct DraftTurn {
+    buffers: Weak<Buffers>,
+    module: ModuleId,
+    requests: Vec<RequestId>,
+    abandoned: Vec<RequestId>,
 }
 
 impl Host {
@@ -519,6 +532,8 @@ impl Host {
             mirror: Cell::new(None),
             said: Cell::new(0),
             window_api: reovim_client_api::window::hash(),
+            drafts: RefCell::new(None),
+            turns: RefCell::default(),
         }
     }
 
@@ -546,6 +561,113 @@ impl Host {
         self.wire.borrow_mut()
     }
 
+    pub(crate) fn bind_drafts(&self, buffers: Weak<Buffers>, module: ModuleId) {
+        *self.drafts.borrow_mut() = Some(DraftTurn {
+            buffers,
+            module,
+            requests: Vec::new(),
+            abandoned: Vec::new(),
+        });
+    }
+
+    pub(crate) fn in_frame(&self) -> bool {
+        self.wire.borrow().in_frame()
+    }
+
+    pub(crate) fn draft_request(&self, op: Op) -> Result<RequestId, Error> {
+        if self.drafts.borrow().is_none() {
+            return Err(Error::Gone);
+        }
+        let id =
+            self.wire.borrow_mut().submit_owned(op).map_err(|f| refused(&f))?;
+        if let Some(drafts) = self.drafts.borrow_mut().as_mut() {
+            drafts.requests.push(id);
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn draft_completion(&self, id: RequestId) -> Option<Completion> {
+        let receipt = self.wire.borrow_mut().take_completion(id)?;
+        if let Some(drafts) = self.drafts.borrow_mut().as_mut() {
+            drafts.requests.retain(|request| *request != id);
+            drafts.abandoned.retain(|request| *request != id);
+        }
+        Some(receipt)
+    }
+
+    pub(crate) fn abandon_draft(&self, id: RequestId) {
+        let _ = self.cancel_draft(id);
+        if let Some(drafts) = self.drafts.borrow_mut().as_mut()
+            && !drafts.abandoned.contains(&id)
+        {
+            drafts.abandoned.push(id);
+        }
+    }
+
+    pub(crate) fn cancel_draft(&self, id: RequestId) -> Result<(), Error> {
+        self.wire.borrow_mut().cancel_owned(id).map_err(|f| refused(&f))
+    }
+
+    pub(crate) fn draft_uncertain(&self, id: RequestId) -> bool {
+        self.wire.borrow().request_uncertain(id)
+    }
+
+    /// Advance one transport step and one draft receipt on the frame owner.
+    /// A current transport fault is returned without stopping draft progress.
+    /// It clears after reconnect; the app owns its visible error surface.
+    /// Canonical bytes are staged for the next draft sync, never installed
+    /// by this poll. A removed draft service drains its orphaned requests.
+    ///
+    /// ```no_run
+    /// # fn turn(host: &reovim_client::Host) {
+    /// let _fault = host.poll_owned();
+    /// # }
+    /// ```
+    pub fn poll_owned(&self) -> Option<Fault> {
+        let _frame = self.wire.borrow().frame_scope();
+        self.wire.borrow_mut().poll_owned();
+        let metadata = self.poll_metadata();
+        self.poll_drafts();
+        self.wire.borrow().owned_fault().or(metadata)
+    }
+
+    fn poll_drafts(&self) {
+        let binding = self
+            .drafts
+            .borrow()
+            .as_ref()
+            .map(|drafts| (drafts.buffers.clone(), drafts.module));
+        let Some((buffers, module)) = binding else { return };
+        if let Some(buffers) = buffers.upgrade() {
+            buffers.poll(&self.calls(module));
+            self.drain_abandoned();
+            return;
+        }
+        self.drain_draft();
+    }
+
+    fn drain_abandoned(&self) {
+        let id = self
+            .drafts
+            .borrow()
+            .as_ref()
+            .and_then(|drafts| drafts.abandoned.first().copied());
+        if let Some(id) = id {
+            let _ = self.draft_completion(id);
+        }
+    }
+
+    fn drain_draft(&self) {
+        let id = self
+            .drafts
+            .borrow()
+            .as_ref()
+            .and_then(|drafts| drafts.requests.first().copied());
+        let Some(id) = id else { return };
+        let _ = self.cancel_draft(id);
+        let _ = self.draft_completion(id);
+    }
+
     /// Every op a remote asked of this Client's tree, run here and
     /// answered, and then every change on an rd a remote watches
     /// announced; how many ops were run.
@@ -569,6 +691,10 @@ impl Host {
         let Ok(mut wire) = self.wire.try_borrow_mut() else {
             return 0;
         };
+        if wire.in_frame() {
+            drop(wire);
+            return self.serve_owned();
+        }
         let jobs = wire.take_served();
         drop(wire);
         for (token, op) in &jobs {
@@ -1388,6 +1514,10 @@ fn since(host: &Host, module: ModuleId, cursor: u64) -> Answer {
 }
 
 fn drain(host: &Host) -> Result<(), Error> {
+    if host.in_frame() {
+        host.request_events();
+        return Ok(());
+    }
     let drained = host.wire.borrow_mut().since().map_err(|f| refused(&f))?;
     let mut s = host.state.borrow_mut();
     for event in drained {

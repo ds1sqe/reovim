@@ -1,0 +1,655 @@
+//! Frozen revision boundaries; later local edits remain in the next batch.
+
+use core::ops::Bound::{Excluded, Unbounded};
+
+use reovim_client_api::draft;
+use reovim_kernel_interface::{Error, Kind, Op, Out};
+use reovim_sdk::{decode, encode};
+use reovim_text_api::{bytes, history, readback, text};
+
+use super::{
+    Box, Buffers, Calls, Draft, Node, Rc, Rd, State, String, Vec, canonical,
+};
+use crate::{Completion, Delivery, Host, RequestId};
+
+mod compose;
+mod credit;
+pub(super) use credit::Credit;
+mod reconcile;
+pub(super) use compose::Working;
+use compose::{Composer, Image, Write};
+
+// Bound deferred revision boundaries and their retained snapshot/edit data.
+const FROZEN_BATCHES: usize = 16;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Freeze {
+    Idle,
+    Waiting,
+    Paused,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Part {
+    Send,
+    Corrections,
+    History,
+    ReconcileHistory,
+    ReconcileCorrections,
+    ReconcileRead,
+    ReconcileFence,
+}
+
+enum Stage {
+    Composing,
+    Submit,
+    Waiting(RequestId),
+    Ready,
+    Failed(Error),
+    Uncertain,
+}
+
+pub(super) struct Flush {
+    edits: Vec<text::Edit>,
+    raw: Option<bytes::Edit>,
+    composer: Option<Composer>,
+    steps: super::VecDeque<Write>,
+    image: Option<Image>,
+    base_len: usize,
+    completed: usize,
+    expected: u64,
+    bytes: Rc<Vec<u8>>,
+    generation: u64,
+    pub(super) predicted: history::Tree,
+    part: Part,
+    stage: Stage,
+    receipt: Option<Completion>,
+    corrections: Option<readback::Changed>,
+    tree: Option<history::Tree>,
+    cancelled: bool,
+    resolved: bool,
+    server: usize,
+    transport_unknown: bool,
+    credit: usize,
+}
+
+impl Flush {
+    fn new(draft: &mut Draft) -> Result<Self, Error> {
+        let expected = draft.base()?.head;
+        let predicted = draft.tree()?;
+        let credit = charge(draft)?;
+        let composer = draft
+            .working
+            .take()
+            .filter(|log| log.overflow)
+            .map(|log| log.compose(draft.bytes.clone(), draft.raw));
+        let composing = composer.is_some();
+        let image = composer.as_ref().map(Composer::image);
+        let base_len = expected_base_len(&predicted)?;
+        Ok(Self {
+            edits: core::mem::take(&mut draft.pending),
+            raw: None,
+            composer,
+            steps: super::VecDeque::new(),
+            image,
+            base_len,
+            completed: 0,
+            expected,
+            bytes: draft.bytes.clone(),
+            generation: draft.generation,
+            predicted,
+            part: Part::Send,
+            stage: if composing { Stage::Composing } else { Stage::Submit },
+            receipt: None,
+            corrections: None,
+            tree: None,
+            cancelled: false,
+            resolved: false,
+            server: 0,
+            transport_unknown: false,
+            credit,
+        })
+    }
+
+    const fn pending(&self) -> bool {
+        !matches!(self.stage, Stage::Failed(_))
+    }
+
+    fn uncertain(&self) -> bool {
+        if self.resolved {
+            return false;
+        }
+        if self.transport_unknown {
+            return true;
+        }
+        if self.cancelled && self.pending() && self.receipt.is_none() {
+            return true;
+        }
+        self.receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.delivery == Delivery::Uncertain)
+    }
+
+    fn operation(&self, h: super::Handle) -> Op {
+        if self.part == Part::ReconcileRead {
+            return Op::Read { h, at: self.server as u64, len: 64 * 1024 };
+        }
+        if self.part == Part::Send
+            && let Some(edit) = &self.raw
+        {
+            return Op::Call {
+                h,
+                api: bytes::hash(),
+                method: 2,
+                input: encode(&bytes::Replace {
+                    expected: self.expected,
+                    edits: alloc::vec![edit.clone()],
+                }),
+            };
+        }
+        let (api, method, input) = match self.part {
+            Part::Send => (
+                text::hash(),
+                1,
+                encode(&text::Many {
+                    expected: self.expected,
+                    edits: self.edits.clone(),
+                }),
+            ),
+            Part::Corrections | Part::ReconcileCorrections => {
+                (readback::hash(), 0, encode(&self.expected))
+            }
+            Part::History | Part::ReconcileHistory | Part::ReconcileFence => {
+                (history::hash(), 0, Vec::new())
+            }
+            Part::ReconcileRead => unreachable!(),
+        };
+        Op::Call { h, api, method, input }
+    }
+
+    fn submit(&mut self, host: &Host, h: super::Handle) -> Result<bool, Error> {
+        match host.draft_request(self.operation(h)) {
+            Ok(id) => {
+                self.stage = Stage::Waiting(id);
+                Ok(true)
+            }
+            Err(Error::Busy) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn received(
+        &mut self,
+        receipt: Completion,
+        readback: bool,
+    ) -> Result<(), Error> {
+        if self.part == Part::Send {
+            self.transport_unknown = false;
+            return self.sent(receipt, readback);
+        }
+        let bytes = result(&receipt)?;
+        match self.part {
+            Part::Corrections => {
+                self.corrections = Some(decode(bytes)?);
+                self.part = Part::History;
+                self.stage = Stage::Submit;
+            }
+            Part::History => {
+                self.tree = Some(decode(bytes)?);
+                self.stage = Stage::Ready;
+            }
+            Part::Send => unreachable!(),
+            Part::ReconcileHistory => {
+                return self.reconcile_head(bytes, readback);
+            }
+            Part::ReconcileCorrections => {
+                return self.reconcile_corrections(bytes);
+            }
+            Part::ReconcileRead => return self.reconcile_bytes(bytes),
+            Part::ReconcileFence => return self.reconcile_fence(bytes),
+        }
+        Ok(())
+    }
+
+    fn sent(
+        &mut self,
+        mut receipt: Completion,
+        readback: bool,
+    ) -> Result<(), Error> {
+        receipt.cancelled |= self.cancelled;
+        if receipt.cancelled && receipt.delivery != Delivery::Withdrawn {
+            receipt.delivery = Delivery::Uncertain;
+        }
+        let uncertain = receipt.delivery == Delivery::Uncertain;
+        let outcome =
+            result(&receipt).and_then(|bytes| self.write_result(bytes));
+        self.receipt = Some(receipt);
+        if uncertain && outcome.is_err() {
+            self.stage = Stage::Uncertain;
+            return outcome;
+        }
+        outcome?;
+        self.accept_image()?;
+        if self.next_step()? {
+            return Ok(());
+        }
+        self.part = if readback { Part::Corrections } else { Part::History };
+        self.stage = Stage::Submit;
+        Ok(())
+    }
+
+    fn write_result(&self, bytes: &[u8]) -> Result<(), Error> {
+        if self.raw.is_none() {
+            return decode(bytes);
+        }
+        let revision: u64 = decode(bytes)?;
+        if revision != self.step_head()? {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    fn install(&self, draft: &mut Draft) -> Result<(), Error> {
+        let tree = self.tree.clone().ok_or(Error::Invalid)?;
+        if tree.head != self.predicted.head {
+            return Err(Error::Stale);
+        }
+        let Some(change) = self.corrections.clone() else {
+            draft.tree = Some(tree);
+            return Ok(());
+        };
+        if change.revision != tree.head {
+            return Err(Error::Stale);
+        }
+        if canonical::unchanged(&self.bytes, &change)?
+            && (draft.working.is_some()
+                || !draft.pending.is_empty()
+                || !draft.queued.is_empty())
+        {
+            draft.tree = Some(tree);
+            return Ok(());
+        }
+        if draft.working.is_some()
+            || !draft.pending.is_empty()
+            || !draft.queued.is_empty()
+        {
+            return Err(Error::Stale);
+        }
+        canonical::corrected(draft, self.generation, tree, change)?;
+        Ok(())
+    }
+
+    fn notice(&self, draft: &mut Draft) {
+        if self.raw.is_some() && self.completed != 0 {
+            let steps = self.completed + 1;
+            draft.flush_notice = Some(Box::new((
+                self.generation,
+                alloc::format!("large raw change saved in {steps} steps"),
+            )));
+        }
+    }
+
+    fn metadata_ready(&self) -> Result<bool, Error> {
+        if !matches!(self.stage, Stage::Ready) {
+            return Ok(false);
+        }
+        let tree = self.tree.as_ref().ok_or(Error::Invalid)?;
+        if tree.head != self.predicted.head {
+            return Err(Error::Stale);
+        }
+        let Some(change) = self.corrections.as_ref() else { return Ok(true) };
+        if change.revision != tree.head {
+            return Err(Error::Stale);
+        }
+        canonical::unchanged(&self.bytes, change)
+    }
+}
+
+fn expected_base_len(tree: &history::Tree) -> Result<usize, Error> {
+    tree.nodes.len().checked_sub(1).ok_or(Error::Invalid)
+}
+
+fn result(receipt: &Completion) -> Result<&[u8], Error> {
+    match &receipt.result {
+        Ok(Out::Bytes(bytes)) => Ok(bytes),
+        Err(crate::Fault::Kernel(error)) => Err(*error),
+        Err(crate::Fault::Carrier) => Err(Error::Busy),
+        Ok(_) | Err(crate::Fault::Wire) => Err(Error::Invalid),
+    }
+}
+
+impl Draft {
+    pub(super) fn flush_status(&self) -> draft::Status {
+        let pending = self.freeze == Freeze::Waiting
+            || !self.queued.is_empty()
+            || self.flush.as_ref().is_some_and(|f| f.pending());
+        let uncertain = self.flush.as_ref().is_some_and(|f| f.uncertain());
+        let error =
+            self.flush_error.or_else(|| self.stale.then_some(Error::Stale));
+        let error =
+            error.map_or_else(String::new, |e| crate::fault::word(e).into());
+        let (notice, message) =
+            self.flush_notice.as_deref().cloned().unwrap_or_default();
+        draft::Status { pending, uncertain, error, notice, message }
+    }
+}
+
+impl Buffers {
+    pub(super) fn clear_flush(&self, rd: Rd) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        let State { nodes, frozen_credit, .. } = &mut *state;
+        let Some(Node::Draft(draft)) = nodes.get_mut(&rd) else {
+            return Err(Error::Gone);
+        };
+        frozen_credit.release_draft(draft);
+        let requests = abandoned(draft);
+        draft.flush = None;
+        draft.queued.clear();
+        draft.flush_error = None;
+        draft.freeze = Freeze::Idle;
+        drop(state);
+        self.abandon_requests(requests);
+        Ok(())
+    }
+
+    pub(super) fn abandon_requests(&self, requests: Vec<RequestId>) {
+        let Some(host) = self.host.upgrade() else { return };
+        for request in requests {
+            host.abandon_draft(request);
+        }
+    }
+
+    pub(super) fn flush_owned(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        let changed = prepare(&mut self.state.borrow_mut(), rd)?;
+        if changed {
+            ctx.changed(rd, Kind::Attrib)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn poll(&self, ctx: &dyn Calls) {
+        let Some(rd) = self.next_flush() else { return };
+        if self.compose_flush(ctx, rd) {
+            return;
+        }
+        let Some(mut flush) =
+            self.on(rd, |draft| draft.flush.take()).ok().flatten()
+        else {
+            return;
+        };
+        let outcome = self.advance_flush(rd, &mut flush);
+        let changed = !matches!(outcome, Ok(false));
+        let _ = finish_turn(&mut self.state.borrow_mut(), rd, flush, outcome);
+        if changed {
+            let _ = ctx.changed(rd, Kind::Attrib);
+        }
+    }
+
+    fn compose_flush(&self, ctx: &dyn Calls, rd: Rd) -> bool {
+        let changed = self.on(rd, compose_draft).unwrap_or(false);
+        if changed {
+            let _ = ctx.changed(rd, Kind::Attrib);
+        }
+        changed
+    }
+
+    fn next_flush(&self) -> Option<Rd> {
+        let mut state = self.state.borrow_mut();
+        let after = state.flush_cursor.map_or(Unbounded, Excluded);
+        let next = state
+            .nodes
+            .range((after, Unbounded))
+            .find_map(pollable)
+            .or_else(|| state.nodes.iter().find_map(pollable))?;
+        state.flush_cursor = Some(next);
+        Some(next)
+    }
+
+    fn advance_flush(&self, rd: Rd, flush: &mut Flush) -> Result<bool, Error> {
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        if matches!(flush.stage, Stage::Uncertain) {
+            flush.part = Part::ReconcileHistory;
+            flush.stage = Stage::Submit;
+            return Ok(true);
+        }
+        if matches!(flush.stage, Stage::Submit) {
+            return flush.submit(&host, self.handle(rd)?);
+        }
+        let Stage::Waiting(id) = flush.stage else { return Ok(false) };
+        let uncertain = flush.part == Part::Send && host.draft_uncertain(id);
+        let changed = uncertain != flush.transport_unknown;
+        flush.transport_unknown = uncertain;
+        let Some(receipt) = host.draft_completion(id) else {
+            return Ok(changed);
+        };
+        flush.received(receipt, self.on(rd, |draft| draft.readback)?)?;
+        Ok(true)
+    }
+
+    pub(super) fn cancel_flush(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        let id = self.on(rd, cancel)??;
+        if let Some(id) = id {
+            cancel_request(&host, id)?;
+        }
+        ctx.changed(rd, Kind::Attrib)
+    }
+}
+
+pub(super) fn abandoned(draft: &Draft) -> Vec<RequestId> {
+    draft
+        .flush
+        .iter()
+        .chain(draft.queued.iter())
+        .filter_map(|flush| {
+            if let Stage::Waiting(id) = flush.stage { Some(id) } else { None }
+        })
+        .collect()
+}
+
+fn compose_draft(draft: &mut Draft) -> bool {
+    let tail = draft.queued.back_mut().or(draft.flush.as_mut());
+    let Some(flush) = tail.filter(|f| matches!(f.stage, Stage::Composing))
+    else {
+        return false;
+    };
+    if let Err(error) = flush.compose_turn() {
+        flush.stage = Stage::Failed(error);
+        draft.flush_error = Some(error);
+    }
+    true
+}
+
+fn finish_turn(
+    state: &mut State,
+    rd: Rd,
+    flush: Box<Flush>,
+    outcome: Result<bool, Error>,
+) -> Result<(), Error> {
+    let State { nodes, frozen_credit, .. } = state;
+    let Some(Node::Draft(draft)) = nodes.get_mut(&rd) else {
+        return Err(Error::Invalid);
+    };
+    let ready = outcome.and_then(|_| flush.metadata_ready());
+    if ready == Ok(true) {
+        // Canonical byte changes wait for sync's generation observation.
+        frozen_credit.release(&flush);
+        flush.notice(draft);
+        draft.tree = flush.tree;
+        draft.flush = draft.queued.pop_front();
+        draft.flush_error = None;
+        if draft.freeze == Freeze::Waiting {
+            let _ = prepare_draft(draft, frozen_credit);
+        }
+        return Ok(());
+    }
+    record(draft, flush, ready.map(|_| ()));
+    Ok(())
+}
+
+fn pollable((rd, node): (&Rd, &Node)) -> Option<Rd> {
+    let Node::Draft(draft) = node else { return None };
+    if draft.queued.back().is_some_and(|f| matches!(f.stage, Stage::Composing))
+    {
+        return Some(*rd);
+    }
+    let flush = draft.flush.as_ref()?;
+    matches!(
+        flush.stage,
+        Stage::Composing | Stage::Submit | Stage::Waiting(_) | Stage::Uncertain
+    )
+    .then_some(*rd)
+}
+
+fn prepare(state: &mut State, rd: Rd) -> Result<bool, Error> {
+    let State { nodes, frozen_credit, .. } = state;
+    let Some(Node::Draft(draft)) = nodes.get_mut(&rd) else {
+        return Err(Error::Invalid);
+    };
+    prepare_draft(draft, frozen_credit)
+}
+
+fn prepare_draft(
+    draft: &mut Draft,
+    credit: &mut Credit,
+) -> Result<bool, Error> {
+    if draft.freeze == Freeze::Paused {
+        return Ok(false);
+    }
+    if let Some(mut flush) = draft.flush.take() {
+        let outcome = ready(draft, &mut flush);
+        if outcome.is_err() || !matches!(flush.stage, Stage::Ready) {
+            record(draft, flush, outcome);
+        } else {
+            flush.notice(draft);
+            credit.release(&flush);
+            draft.flush = draft.queued.pop_front();
+        }
+    }
+    if draft.stale {
+        return Err(Error::Stale);
+    }
+    if (draft.pending.is_empty() && draft.working.is_none())
+        || draft.tree.is_none()
+    {
+        return Ok(false);
+    }
+    if draft
+        .queued
+        .back()
+        .or(draft.flush.as_ref())
+        .is_some_and(|f| f.composer.is_some())
+        || draft.queued.len() + usize::from(draft.flush.is_some())
+            == FROZEN_BATCHES
+        || !credit.admits(draft)?
+    {
+        draft.freeze = Freeze::Waiting;
+        return Err(Error::NoSpace);
+    }
+    let flush = Box::new(Flush::new(draft)?);
+    credit.retain(&flush);
+    if draft.flush.is_none() {
+        draft.flush = Some(flush);
+    } else {
+        draft.queued.push_back(flush);
+    }
+    draft.freeze = Freeze::Idle;
+    draft.flush_error = None;
+    Ok(true)
+}
+
+fn charge(draft: &Draft) -> Result<usize, Error> {
+    let mut bytes = core::mem::size_of::<Flush>() + 65_536;
+    if let Some(working) = &draft.working {
+        bytes = bytes.checked_add(working.credit()?).ok_or(Error::NoSpace)?;
+    }
+    for edit in &draft.pending {
+        let held = core::mem::size_of::<text::Edit>() + edit.text.len();
+        bytes = bytes.checked_add(held).ok_or(Error::NoSpace)?;
+    }
+    for node in &draft.base()?.nodes {
+        let held =
+            2 * (core::mem::size_of::<history::Node>() + node.label.len());
+        bytes = bytes.checked_add(held).ok_or(Error::NoSpace)?;
+    }
+    Ok(bytes)
+}
+
+fn ready(draft: &mut Draft, flush: &mut Flush) -> Result<(), Error> {
+    match flush.stage {
+        Stage::Ready => flush.install(draft),
+        Stage::Failed(error) if error != Error::Stale => {
+            flush.stage = if flush.composer.is_some() {
+                Stage::Composing
+            } else {
+                Stage::Submit
+            };
+            if flush.part == Part::Send {
+                flush.receipt = None;
+                flush.cancelled = false;
+                flush.resolved = false;
+            }
+            draft.flush_error = None;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn record(
+    draft: &mut Draft,
+    mut flush: Box<Flush>,
+    outcome: Result<(), Error>,
+) {
+    if matches!(flush.stage, Stage::Ready) && flush.resolved {
+        draft.freeze = Freeze::Idle;
+        draft.flush_error = None;
+    }
+    if let Err(error) = outcome {
+        draft.stale |= error == Error::Stale;
+        draft.flush_error = Some(error);
+        if error == Error::Cancelled {
+            draft.freeze = Freeze::Paused;
+        }
+        flush.stage = if flush.part == Part::Send && flush.uncertain() {
+            Stage::Uncertain
+        } else {
+            Stage::Failed(error)
+        };
+    }
+    draft.flush = Some(flush);
+}
+
+fn cancel_request(host: &Host, id: RequestId) -> Result<(), Error> {
+    match host.cancel_draft(id) {
+        Ok(()) | Err(Error::Invalid) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn cancel(draft: &mut Draft) -> Result<Option<RequestId>, Error> {
+    let flush =
+        draft.flush.as_mut().filter(|f| f.pending()).ok_or(Error::Invalid)?;
+    flush.cancelled = true;
+    if flush.part != Part::Send {
+        return Ok(None);
+    }
+    match flush.stage {
+        Stage::Waiting(id) => Ok(Some(id)),
+        Stage::Composing | Stage::Submit => {
+            flush.stage = Stage::Failed(Error::Cancelled);
+            draft.flush_error = Some(Error::Cancelled);
+            draft.freeze = Freeze::Paused;
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}

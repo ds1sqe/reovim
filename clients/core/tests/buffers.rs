@@ -8,7 +8,7 @@
 //! offers, and reads the Buffer behind the draft through a Client of
 //! its own.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use reovim_client::dev::{self, Table};
@@ -22,7 +22,7 @@ use reovim_kernel_interface::{Calls, Hash, Op, Reply};
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, NoLoader};
 use reovim_rig::Rig;
 use reovim_sdk::{cell, decode, encode, ops};
-use reovim_text_api::{history, publish, text};
+use reovim_text_api::{bytes, history, publish, text};
 
 /// A draft as its caller holds it: the rd it reads and the handle its
 /// calls run on.
@@ -35,20 +35,44 @@ struct Draft {
 /// The api and method the link refuses, where it refuses one.
 type Refusal = Rc<Cell<Option<(Hash, u16)>>>;
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum Entry {
+    #[default]
+    Normal,
+    Withdrawn,
+    Committed,
+}
+
+const HELD: reovim_kernel_interface::Token =
+    reovim_kernel_interface::Token(123_456);
+
 /// One Kernel with text alone, and a link that may refuse one call:
 /// what a draft does when the server answers no is what the cases
 /// below judge, and a scratch Buffer is all they stand on.
 struct Server {
     kernel: Rc<Kernel>,
     refuse: Refusal,
+    hold: Rc<Cell<bool>>,
+    owned: Rc<RefCell<Vec<Op>>>,
+    entry: Rc<Cell<Entry>>,
 }
 
 impl Server {
     fn new() -> Self {
+        Self::holding(64 << 20)
+    }
+
+    fn holding(limit: usize) -> Self {
         let kernel = Kernel::new(clock::now, Heap::default, Limits::default());
-        let text = reovim_module_text::boot("");
-        kernel.load("text", text.module, text.drivers).unwrap();
-        Self { kernel: Rc::new(kernel), refuse: Refusal::default() }
+        let text = Rc::new(reovim_module_text::Text::with_limit(limit));
+        kernel.load("text", text.clone(), vec![text]).unwrap();
+        Self {
+            kernel: Rc::new(kernel),
+            refuse: Refusal::default(),
+            hold: Rc::default(),
+            owned: Rc::default(),
+            entry: Rc::default(),
+        }
     }
 
     /// The one call the link refuses from here on, `None` being a link
@@ -62,6 +86,12 @@ impl Server {
             kernel: self.kernel.clone(),
             connection: Connection::new(),
             refuse: self.refuse.clone(),
+            hold: self.hold.clone(),
+            owned: self.owned.clone(),
+            queued: None,
+            ready: None,
+            entry: self.entry.clone(),
+            pending: false,
         };
         Client::connect(Box::new(link), Vec::new(), None, clock::now).unwrap()
     }
@@ -78,10 +108,81 @@ struct Link {
     kernel: Rc<Kernel>,
     connection: Connection,
     refuse: Refusal,
+    hold: Rc<Cell<bool>>,
+    owned: Rc<RefCell<Vec<Op>>>,
+    queued: Option<Vec<u8>>,
+    ready: Option<Vec<u8>>,
+    entry: Rc<Cell<Entry>>,
+    pending: bool,
 }
 
 impl Carrier for Link {
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        self.handled(bytes)
+    }
+
+    fn send_owned(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
+        assert!(self.queued.is_none() && self.ready.is_none());
+        let (_, Message::Request(op)) = wire::decode(&bytes).unwrap() else {
+            panic!("owned request")
+        };
+        self.owned.borrow_mut().push(op);
+        self.queued = Some(bytes);
+        Ok(())
+    }
+
+    fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        if let Some(bytes) = self.queued.take() {
+            self.ready = Some(self.handled(&bytes)?);
+        }
+        if self.hold.get() {
+            return Ok(None);
+        }
+        Ok(self.ready.take())
+    }
+}
+
+impl Link {
+    fn handled(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        if let Some(reply) = self.observation(bytes)? {
+            return Ok(reply);
+        }
+        self.dispatched(bytes)
+    }
+
+    fn observation(&mut self, bytes: &[u8]) -> Result<Option<Vec<u8>>, Fault> {
+        let Some((seq, Message::Request(op))) = wire::decode(bytes) else {
+            return Ok(None);
+        };
+        if self.pending && op == (Op::Cancel { token: HELD }) {
+            self.pending = false;
+            return Ok(Some(wire::encode(
+                seq,
+                &Message::Reply(Reply::ok(reovim_kernel_interface::Out::Unit)),
+            )));
+        }
+        if self.pending && op == (Op::Ask { token: HELD }) {
+            return Ok(Some(wire::encode(
+                seq,
+                &Message::Reply(Reply::Pending(HELD)),
+            )));
+        }
+        if self.entry.get() == Entry::Normal
+            || !matches!(op,
+            Op::Call { api, method, .. }
+                if (api == text::hash() && method == 1)
+                    || (api == bytes::hash() && method == 2))
+        {
+            return Ok(None);
+        }
+        if self.entry.get() == Entry::Committed {
+            self.dispatched(bytes)?;
+        }
+        self.pending = true;
+        Ok(Some(wire::encode(seq, &Message::Reply(Reply::Pending(HELD)))))
+    }
+
+    fn dispatched(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
         if let Some((seq, Message::Request(Op::Call { api, method, .. }))) =
             wire::decode(bytes)
             && self.refuse.get() == Some((api, method))
@@ -257,6 +358,529 @@ impl Drafts {
 fn history_of(other: &mut Client, over: Rd) -> history::Tree {
     let out = other.call_by_name(over, "tree", encode(&())).unwrap();
     decode(&out).unwrap()
+}
+
+fn flush_status(it: &Drafts, draft: Draft) -> draft::Status {
+    it.on(|ctx| draft::Call(ctx, draft.h).status()).unwrap()
+}
+
+fn settle(it: &Drafts, draft: Draft) {
+    for _ in 0..128 {
+        it.host.poll_owned();
+        it.sync(draft).unwrap();
+        if !flush_status(it, draft).pending {
+            return;
+        }
+    }
+    panic!("owned draft did not finish its finite schedule")
+}
+
+#[test]
+fn an_owned_flush_keeps_new_typing_while_its_reply_is_held() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    let over = it.points(draft, "over");
+    let mut other = server.client();
+    let _frame = it.host.wire().frame_scope();
+    server.hold.set(true);
+    it.edit(draft, 0, 0, "A").unwrap();
+    it.sync(draft).unwrap();
+    assert!(flush_status(&it, draft).pending);
+    for _ in 0..8 {
+        it.host.poll_owned();
+    }
+    it.edit(draft, 1, 0, "B").unwrap();
+    it.sync(draft).unwrap();
+    assert_eq!(it.bytes(draft.rd), b"AB");
+    assert_eq!(other.read_all(over).unwrap(), b"A");
+    let first = history_of(&mut other, over);
+    assert_eq!(it.tree(draft).nodes.last().unwrap().parent, first.head);
+    server.hold.set(false);
+    settle(&it, draft);
+    assert_eq!(it.bytes(draft.rd), b"AB");
+    assert_eq!(other.read_all(over).unwrap(), b"AB");
+    let serial = serial_ab(&mut other);
+    assert_eq!(history_of(&mut other, over), serial);
+    assert_eq!(it.tree(draft), serial);
+    assert_eq!(flush_status(&it, draft).error, "");
+    assert!(!flush_status(&it, draft).uncertain);
+}
+
+fn serial_ab(client: &mut Client) -> history::Tree {
+    serial_steps(client, &["A", "B"])
+}
+
+fn serial_steps(client: &mut Client, steps: &[&str]) -> history::Tree {
+    let opener = client.resolve("/module/text/open").unwrap();
+    let serial: Rd =
+        decode(&client.call_by_name(opener, "new", vec![]).unwrap()).unwrap();
+    let h = client.open(serial, Rights::READ.union(Rights::WRITE)).unwrap();
+    let mut at = 0;
+    for step in steps {
+        let head = history::Call(client.tree(), h).tree().unwrap().head;
+        text::Call(client.tree(), h)
+            .replace_many(text::Many {
+                expected: head,
+                edits: vec![text::Edit { at, len: 0, text: (*step).into() }],
+            })
+            .unwrap();
+        at += step.len() as u64;
+    }
+    history::Call(client.tree(), h).tree().unwrap()
+}
+
+#[test]
+fn every_requested_flush_keeps_its_undo_boundary_behind_a_held_reply() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    let over = it.points(draft, "over");
+    let mut other = server.client();
+    let _frame = it.host.wire().frame_scope();
+    server.hold.set(true);
+    it.edit(draft, 0, 0, "A").unwrap();
+    it.sync(draft).unwrap();
+    for _ in 0..8 {
+        it.host.poll_owned();
+    }
+    it.edit(draft, 1, 0, "B").unwrap();
+    it.sync(draft).unwrap();
+    it.edit(draft, 2, 0, "C").unwrap();
+    it.sync(draft).unwrap();
+    server.hold.set(false);
+    settle(&it, draft);
+    assert_eq!(other.read_all(over).unwrap(), b"ABC");
+    assert_eq!(
+        history_of(&mut other, over),
+        serial_steps(&mut other, &["A", "B", "C"])
+    );
+}
+
+#[test]
+fn queued_metadata_acknowledgements_advance_without_another_sync() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    let over = it.points(draft, "over");
+    let mut other = server.client();
+    let _frame = it.host.wire().frame_scope();
+    server.hold.set(true);
+    for (at, key) in ["A", "B", "C"].into_iter().enumerate() {
+        it.edit(draft, at as u64, 0, key).unwrap();
+        it.sync(draft).unwrap();
+    }
+    let before = it.on(|ctx| draft::Call(ctx, draft.h).generation()).unwrap();
+    server.hold.set(false);
+    for _ in 0..128 {
+        it.host.poll_owned();
+    }
+    assert!(!flush_status(&it, draft).pending);
+    assert_eq!(it.bytes(draft.rd), b"ABC");
+    let after = it.on(|ctx| draft::Call(ctx, draft.h).generation()).unwrap();
+    assert_eq!(after, before, "acknowledgements changed visible bytes");
+    assert_eq!(other.read_all(over).unwrap(), b"ABC");
+    assert_eq!(
+        history_of(&mut other, over),
+        serial_steps(&mut other, &["A", "B", "C"])
+    );
+}
+
+#[test]
+fn a_full_fifo_keeps_overflow_typing_across_invalid_source_bytes() {
+    overflow_raw_journey(32, false);
+}
+
+#[test]
+fn a_large_raw_overflow_uses_ordered_bounded_history_steps() {
+    overflow_raw_journey(70_000, false);
+}
+
+#[test]
+fn a_cancelled_raw_step_reconciles_its_intermediate_state_before_the_next_step()
+{
+    overflow_raw_journey(70_000, true);
+}
+
+fn overflow_raw_journey(span: usize, cancel: bool) {
+    let root = format!(
+        "{}/../../tmp/tcx/08-t2/raw-{span}-{cancel}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::create_dir_all(&root).unwrap();
+    let path = std::path::Path::new(&root).join("out");
+    std::fs::write(&path, []).unwrap();
+    let server = Server::new();
+    let fs = reovim_module_fs::boot(&root);
+    server.kernel.load("fs", fs.module, fs.drivers).unwrap();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    let over = it.points(draft, "over");
+    let mut other = server.client();
+    let initial = vec![b'.'; 256 * 1024];
+    let mut initial = initial;
+    let from = 90_000;
+    initial[from + span / 2] = 0xff;
+    let h = other.open(over, Rights::WRITE).unwrap();
+    other.write(h, 0, initial.clone()).unwrap();
+    other.close(h).unwrap();
+    it.reload(draft).unwrap();
+    let frame = it.host.wire().frame_scope();
+    server.hold.set(true);
+    for at in 0..16 {
+        it.edit(draft, (initial.len() + at) as u64, 0, "q").unwrap();
+        it.sync(draft).unwrap();
+    }
+    let mut expected = initial.clone();
+    expected.extend_from_slice(b"qqqqqqqqqqqqqqqq");
+    for i in 0..1200 {
+        let at = if i % 2 == 0 { from } else { from + span - 1 };
+        it.edit(draft, at as u64, 1, "").unwrap();
+        it.edit(draft, at as u64, 0, "x").unwrap();
+        expected[at] = b'x';
+    }
+    assert_eq!(it.bytes(draft.rd), expected);
+    assert_eq!(it.sync(draft), Err(Error::NoSpace));
+    assert!(flush_status(&it, draft).pending);
+    server.hold.set(false);
+    let mut cancellation = cancel;
+    for _ in 0..1024 {
+        it.host.poll_owned();
+        match it.sync(draft) {
+            Ok(()) | Err(Error::NoSpace) => {}
+            other => panic!("overflow flush: {other:?}"),
+        }
+        if cancellation && raw_sent(&server) {
+            cancel_raw_step(&it, draft, &server);
+            cancellation = false;
+        }
+        if !flush_status(&it, draft).pending {
+            break;
+        }
+    }
+    assert!(!cancellation);
+    assert!(!flush_status(&it, draft).pending);
+    assert_eq!(it.bytes(draft.rd), expected);
+    let actual = other.read_all(over).unwrap();
+    assert!(
+        actual == expected,
+        "first mismatch {:?}",
+        actual.iter().zip(&expected).position(|(a, b)| a != b)
+    );
+    let status = flush_status(&it, draft);
+    if span > 65_536 {
+        assert_eq!(status.message, "large raw change saved in 2 steps");
+        assert_ne!(status.notice, 0);
+        assert_eq!(
+            flush_status(&it, draft),
+            status,
+            "status reads are passive"
+        );
+    } else {
+        assert_eq!(status.message, "");
+    }
+    drop(frame);
+    let serial =
+        serial_raw_overflow(&mut other, &initial, &expected, from, span);
+    assert_eq!(history_of(&mut other, over), serial);
+    assert_eq!(it.tree(draft), serial);
+    let target = other.resolve("/module/fs/root/out").unwrap();
+    it.save(draft, Some(target));
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(saved, expected);
+    assert_eq!(it.tree(draft).published, it.tree(draft).head);
+    std::fs::remove_file(path).unwrap();
+}
+
+fn raw_sent(server: &Server) -> bool {
+    server.owned.borrow().iter().any(|op| {
+        matches!(op,
+        Op::Call { api, method: 2, .. } if *api == bytes::hash())
+    })
+}
+
+fn cancel_raw_step(it: &Drafts, draft: Draft, server: &Server) {
+    server.entry.set(Entry::Committed);
+    it.host.poll_owned();
+    it.on(|ctx| draft::Call(ctx, draft.h).cancel()).unwrap();
+    assert!(flush_status(it, draft).uncertain);
+    for _ in 0..8 {
+        it.host.poll_owned();
+    }
+    server.entry.set(Entry::Normal);
+}
+
+fn serial_raw_overflow(
+    client: &mut Client,
+    initial: &[u8],
+    final_bytes: &[u8],
+    from: usize,
+    span: usize,
+) -> history::Tree {
+    let opener = client.resolve("/module/text/open").unwrap();
+    let serial: Rd =
+        decode(&client.call_by_name(opener, "new", vec![]).unwrap()).unwrap();
+    let h = client.open(serial, Rights::READ.union(Rights::WRITE)).unwrap();
+    client.write(h, 0, initial.to_vec()).unwrap();
+    for i in 0..16 {
+        text::Call(client.tree(), h)
+            .replace(text::Edit {
+                at: (initial.len() + i) as u64,
+                len: 0,
+                text: "q".into(),
+            })
+            .unwrap();
+    }
+    let mut head = history::Call(client.tree(), h).tree().unwrap().head;
+    for at in (0..span).step_by(65_536) {
+        let end = span.min(at + 65_536);
+        head = bytes::Call(client.tree(), h)
+            .replace(bytes::Replace {
+                expected: head,
+                edits: vec![bytes::Edit {
+                    at: (from + at) as u64,
+                    len: (end - at) as u64,
+                    bytes: final_bytes[from + at..from + end].to_vec(),
+                }],
+            })
+            .unwrap();
+    }
+    history::Call(client.tree(), h).tree().unwrap()
+}
+
+#[test]
+fn one_oversize_snapshot_proceeds_while_the_next_freeze_waits_and_saves() {
+    let root = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tmp/tcx/08-t2/oversize-fixture"
+    );
+    std::fs::create_dir_all(root).unwrap();
+    let path = std::path::Path::new(root).join("large.bin");
+    let initial = vec![b'.'; 65 * 1024 * 1024];
+    std::fs::write(&path, &initial).unwrap();
+    let server = Server::holding(512 << 20);
+    let fs = reovim_module_fs::boot(root);
+    server.kernel.load("fs", fs.module, fs.drivers).unwrap();
+    let mut other = server.client();
+    let source = other.resolve("/module/fs/root/large.bin").unwrap();
+    let it = Drafts::hosted(server.host());
+    let draft = it.open(source);
+    let frame = it.host.wire().frame_scope();
+    server.hold.set(true);
+    it.edit(draft, initial.len() as u64, 0, "A").unwrap();
+    it.sync(draft).unwrap();
+    it.edit(draft, initial.len() as u64 + 1, 0, "B").unwrap();
+    assert_eq!(it.sync(draft), Err(Error::NoSpace));
+    it.edit(draft, initial.len() as u64 + 2, 0, "C").unwrap();
+    assert!(flush_status(&it, draft).pending);
+    server.hold.set(false);
+    for _ in 0..128 {
+        it.host.poll_owned();
+        assert!(matches!(it.sync(draft), Ok(()) | Err(Error::NoSpace)));
+        if !flush_status(&it, draft).pending {
+            break;
+        }
+    }
+    assert!(!flush_status(&it, draft).pending);
+    drop(frame);
+    it.save(draft, None);
+    let saved = std::fs::read(&path).unwrap();
+    assert!(saved.starts_with(&initial));
+    assert_eq!(&saved[initial.len()..], b"ABC");
+    let tree = it.tree(draft);
+    assert_eq!(tree.published, tree.head);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_large_local_many_is_composed_into_transport_sized_transactions() {
+    let server = Server::holding(128 << 20);
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    let over = it.points(draft, "over");
+    let frame = it.host.wire().frame_scope();
+    let edits = (0..17)
+        .map(|i| text::Edit {
+            at: i * (1 << 20),
+            len: 0,
+            text: "x".repeat(1 << 20),
+        })
+        .collect();
+    it.on(|ctx| {
+        text::Call(ctx, draft.h).replace_many(text::Many { expected: 0, edits })
+    })
+    .unwrap();
+    it.sync(draft).unwrap();
+    for _ in 0..1024 {
+        it.host.poll_owned();
+        if !flush_status(&it, draft).pending {
+            break;
+        }
+    }
+    assert!(!flush_status(&it, draft).pending);
+    let mut other = server.client();
+    let expected = vec![b'x'; 17 << 20];
+    assert_eq!(other.read_all(over).unwrap(), expected);
+    let ops = server.owned.borrow().clone();
+    assert!(
+        ops.iter()
+            .all(|op| wire::encode(1, &Message::Request(op.clone())).len()
+                <= 16 << 20)
+    );
+    drop(frame);
+    let opener = other.resolve("/module/text/open").unwrap();
+    let serial: Rd =
+        decode(&other.call_by_name(opener, "new", vec![]).unwrap()).unwrap();
+    let h = other.open(serial, Rights::READ.union(Rights::WRITE)).unwrap();
+    let mut at = 0;
+    for chunks in expected.chunks(65_536).collect::<Vec<_>>().chunks(255) {
+        let head = history::Call(other.tree(), h).tree().unwrap().head;
+        let edits = chunks
+            .iter()
+            .map(|chunk| {
+                let edit = text::Edit {
+                    at,
+                    len: 0,
+                    text: String::from_utf8(chunk.to_vec()).unwrap(),
+                };
+                at += chunk.len() as u64;
+                edit
+            })
+            .collect();
+        text::Call(other.tree(), h)
+            .replace_many(text::Many { expected: head, edits })
+            .unwrap();
+    }
+    assert_eq!(
+        history_of(&mut other, over),
+        history::Call(other.tree(), h).tree().unwrap()
+    );
+}
+
+#[test]
+fn cancelling_an_unsent_draft_batch_preserves_bytes_until_new_typing() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    let over = it.points(draft, "over");
+    let mut other = server.client();
+    let _frame = it.host.wire().frame_scope();
+    it.edit(draft, 0, 0, "A").unwrap();
+    it.sync(draft).unwrap();
+    it.on(|ctx| draft::Call(ctx, draft.h).cancel()).unwrap();
+    it.host.poll_owned();
+    it.sync(draft).unwrap();
+    assert_eq!(it.bytes(draft.rd), b"A");
+    assert_eq!(other.read_all(over).unwrap(), b"");
+    assert_eq!(*server.owned.borrow(), Vec::<Op>::new());
+    assert!(!flush_status(&it, draft).pending);
+    assert_eq!(flush_status(&it, draft).error, "cancelled");
+    it.edit(draft, 1, 0, "B").unwrap();
+    settle(&it, draft);
+    assert_eq!(other.read_all(over).unwrap(), b"AB");
+    let serial = serial_ab(&mut other);
+    assert_eq!(history_of(&mut other, over), serial);
+}
+
+#[test]
+fn a_refused_owned_flush_keeps_accepted_bytes_and_retries_only_the_refusal() {
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    let over = it.points(draft, "over");
+    let mut other = server.client();
+    let _frame = it.host.wire().frame_scope();
+    server.refuses(Some((text::hash(), 1)));
+    it.edit(draft, 0, 0, "A").unwrap();
+    it.sync(draft).unwrap();
+    for _ in 0..8 {
+        it.host.poll_owned();
+    }
+    assert_eq!(it.bytes(draft.rd), b"A");
+    assert_eq!(other.read_all(over).unwrap(), b"");
+    assert_eq!(flush_status(&it, draft).error, "denied");
+    server.refuses(None);
+    settle(&it, draft);
+    assert_eq!(other.read_all(over).unwrap(), b"A");
+    assert_eq!(it.tree(draft), history_of(&mut other, over));
+}
+
+#[test]
+fn cancelled_delivery_stays_uncertain_until_history_and_readback_are_observed()
+{
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    let over = it.points(draft, "over");
+    let mut other = server.client();
+    let _frame = it.host.wire().frame_scope();
+    server.entry.set(Entry::Committed);
+    it.edit(draft, 0, 0, "A").unwrap();
+    it.sync(draft).unwrap();
+    for _ in 0..8 {
+        it.host.poll_owned();
+    }
+    it.on(|ctx| draft::Call(ctx, draft.h).cancel()).unwrap();
+    server.entry.set(Entry::Normal);
+    wait_for_history(&it, &server);
+    server.hold.set(true);
+    for _ in 0..8 {
+        it.host.poll_owned();
+    }
+    assert!(flush_status(&it, draft).uncertain);
+    it.edit(draft, 1, 0, "B").unwrap();
+    it.sync(draft).unwrap();
+    assert_eq!(it.bytes(draft.rd), b"AB");
+    assert_eq!(other.read_all(over).unwrap(), b"A");
+    server.hold.set(false);
+    settle(&it, draft);
+    assert!(!flush_status(&it, draft).uncertain);
+    assert_eq!(other.read_all(over).unwrap(), b"AB");
+    let serial = serial_ab(&mut other);
+    assert_eq!(history_of(&mut other, over), serial);
+    assert_eq!(it.tree(draft), serial);
+}
+
+fn wait_for_history(it: &Drafts, server: &Server) {
+    for _ in 0..128 {
+        it.host.poll_owned();
+        if server.owned.borrow().last().is_some_and(|op| {
+            matches!(op,
+            Op::Call { api, .. } if *api == history::hash())
+        }) {
+            return;
+        }
+    }
+    panic!("cancelled observation did not request owner readback")
+}
+
+#[test]
+fn cancelled_before_entry_keeps_local_bytes_and_resumes_only_after_new_typing()
+{
+    let server = Server::new();
+    let it = Drafts::hosted(server.host());
+    let draft = it.scratch();
+    let over = it.points(draft, "over");
+    let mut other = server.client();
+    let _frame = it.host.wire().frame_scope();
+    server.entry.set(Entry::Withdrawn);
+    it.edit(draft, 0, 0, "A").unwrap();
+    it.sync(draft).unwrap();
+    for _ in 0..8 {
+        it.host.poll_owned();
+    }
+    it.on(|ctx| draft::Call(ctx, draft.h).cancel()).unwrap();
+    server.entry.set(Entry::Normal);
+    settle(&it, draft);
+    assert_eq!(it.bytes(draft.rd), b"A");
+    assert_eq!(other.read_all(over).unwrap(), b"");
+    assert_eq!(flush_status(&it, draft).error, "cancelled");
+    assert!(!flush_status(&it, draft).uncertain);
+    it.edit(draft, 1, 0, "B").unwrap();
+    settle(&it, draft);
+    assert_eq!(other.read_all(over).unwrap(), b"AB");
+    let serial = serial_ab(&mut other);
+    assert_eq!(history_of(&mut other, over), serial);
 }
 
 #[test]

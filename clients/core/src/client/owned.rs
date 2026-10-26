@@ -94,6 +94,7 @@ struct Record {
     token: Option<Token>,
     cancelled: bool,
     completion: Option<Completion>,
+    uncertain: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -126,9 +127,26 @@ pub(super) struct Owned {
     records: Vec<Record>,
     active: Option<Active>,
     poisoned: bool,
+    fault: Option<Fault>,
 }
 
 impl Client {
+    pub(crate) fn owned_fault(&self) -> Option<Fault> {
+        self.owned.fault.clone()
+    }
+
+    pub(crate) fn request_uncertain(&self, id: RequestId) -> bool {
+        self.owned
+            .records
+            .iter()
+            .find(|record| record.id == id)
+            .is_some_and(|record| record.uncertain)
+    }
+
+    pub(crate) fn in_frame(&self) -> bool {
+        self.tree.frame_depth.get() != 0
+    }
+
     /// Fence this frame against accidentally using a blocking exchange.
     /// Nested scopes remain fenced until the last guard is dropped.
     ///
@@ -190,6 +208,7 @@ impl Client {
             token: None,
             cancelled: false,
             completion: None,
+            uncertain: false,
         });
         self.tree.owned_busy = true;
         Ok(id)
@@ -319,11 +338,19 @@ impl Owned {
             self.schedule(tree);
             return;
         };
+        let before = active.flight;
         let result = active.turn(tree);
+        if before == Flight::ConnectReceive
+            && active.flight == Flight::ReplaySend
+        {
+            self.fault = None;
+        }
         match result {
             Ok(Some(reply)) => self.received(tree, &active, reply),
             Ok(None) => self.active = Some(active),
             Err(Fault::Carrier) if active.flight == Flight::Receive => {
+                self.fault = Some(Fault::Carrier);
+                self.records.iter_mut().for_each(mark_uncertain);
                 active.flight = Flight::Reconnect;
                 self.active = Some(active);
             }
@@ -381,6 +408,9 @@ impl Owned {
     }
 
     fn failed(&mut self, active: &Active, fault: &Fault) {
+        if matches!(fault, Fault::Carrier | Fault::Wire) {
+            self.fault = Some(fault.clone());
+        }
         self.poisoned = active.admitted;
         let record = self.record_mut(active.id).expect("active record");
         let delivery = if active.admitted || record.token.is_some() {
@@ -395,6 +425,12 @@ impl Owned {
         for record in &mut self.records {
             finish_lost(record, fault);
         }
+    }
+}
+
+const fn mark_uncertain(record: &mut Record) {
+    if record.sequence.is_some() && record.completion.is_none() {
+        record.uncertain = true;
     }
 }
 

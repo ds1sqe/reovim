@@ -307,6 +307,7 @@ pub struct Editor {
     vim: RefCell<Vim>,
     file_running: Cell<bool>,
     writing: RefCell<Option<saves::Writing>>,
+    flush_notice: Cell<Option<(Handle, u64)>>,
     save_state: RefCell<reovim_client_api::saving::State>,
     stay: RefCell<Option<Rc<Stay>>>,
     queue: RefCell<VecDeque<Input>>,
@@ -1326,12 +1327,29 @@ impl Editor {
         let h = self.handle()?;
         let mut call = draft::Call(&mut ctx, h);
         let before = call.generation()?;
-        call.sync()?;
+        let sent = call.sync();
+        if sent == Err(Error::NoSpace) && call.status()?.pending {
+            return Ok(());
+        }
+        sent?;
+        self.flush_message(h, &call.status()?);
         let after = call.generation()?;
         if after != before {
             self.canonical(ctx, h, before, after)?;
         }
         Ok(())
+    }
+
+    fn flush_message(&self, h: Handle, status: &draft::Status) {
+        if status.message.is_empty() || status.notice == 0 {
+            return;
+        }
+        let notice = (h, status.notice);
+        if self.flush_notice.get() == Some(notice) {
+            return;
+        }
+        self.flush_notice.set(Some(notice));
+        self.says(&status.message);
     }
 
     /// Every `Err` `done` may answer that the editor stands after,
@@ -1384,13 +1402,20 @@ impl Editor {
         self.balked(ctx, what)
     }
 
-    /// The Buffer had no room for what `what` would have made: the
-    /// draft takes the server's head in place of it, so the screen is
-    /// what went down; the row says which operation was refused, and
-    /// rings, which ends any replay; and nothing typed behind the
-    /// refusal runs, as at any other failed key.
+    fn keeps_pending(&self, mut ctx: &dyn Calls) -> Result<bool, Error> {
+        let status = draft::Call(&mut ctx, self.handle()?).status()?;
+        Ok(status.pending || status.uncertain || !status.error.is_empty())
+    }
+
+    /// An owned pending draft retains accepted local bytes. A synchronous
+    /// refusal takes the server head. The resolver reports the refusal and
+    /// ends its replay without repeating accepted edits.
     fn balked(&self, ctx: &dyn Calls, what: &str) -> Result<(), Error> {
-        self.reload(ctx, true)?;
+        if self.keeps_pending(ctx)? {
+            self.reloaded(ctx)?;
+        } else {
+            self.reload(ctx, true)?;
+        }
         let answer = resolver::Reply {
             continuation: 0,
             kind: reply::REFUSED,
@@ -3052,6 +3077,25 @@ fn logged(ctx: &dyn Calls, level: u8, text: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod macro_queue_tests {
     use super::*;
+
+    #[test]
+    fn a_flush_notice_is_emitted_once_for_its_handle_and_generation() {
+        let editor = Editor::default();
+        let status = draft::Status {
+            pending: false,
+            uncertain: false,
+            error: String::new(),
+            notice: 42,
+            message: String::from("large raw change saved in 2 steps"),
+        };
+        editor.flush_message(Handle(11), &status);
+        assert_eq!(editor.message(), status.message);
+        editor.says("next key");
+        editor.flush_message(Handle(11), &status);
+        assert_eq!(editor.message(), "next key");
+        editor.flush_message(Handle(12), &status);
+        assert_eq!(editor.message(), status.message);
+    }
 
     /// One key of `origin`, its press of no clock and no source: what
     /// the engine's own tests call `tapped`, which is the engine's and

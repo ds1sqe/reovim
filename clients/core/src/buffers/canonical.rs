@@ -6,7 +6,7 @@ use core::ops::Range;
 use reovim_kernel_interface::Error;
 use reovim_text_api::{history, readback, text};
 
-use super::{Buffers, Calls, Draft, Rd};
+use super::{Buffers, Calls, Draft, Rc, Rd};
 
 fn index(at: u64) -> Result<usize, Error> {
     usize::try_from(at).map_err(|_| Error::Invalid)
@@ -60,7 +60,7 @@ fn validate(
     Ok(ranges)
 }
 
-fn corrected(
+pub(super) fn corrected(
     draft: &mut Draft,
     before: u64,
     tree: history::Tree,
@@ -73,14 +73,16 @@ fn corrected(
     let changed = different(&draft.bytes, &change, &ranges);
     let generation =
         before.checked_add(u64::from(changed)).ok_or(Error::NoSpace)?;
+    let bytes = Rc::make_mut(&mut draft.bytes);
     for (patch, range) in change.edits.iter().zip(ranges) {
-        draft.bytes[range].copy_from_slice(patch.text.as_bytes());
+        bytes[range].copy_from_slice(patch.text.as_bytes());
     }
     draft.generation = generation;
     change.revision = generation;
     draft.corrections = Some((before, change));
     draft.tree = Some(tree);
     draft.pending.clear();
+    draft.working = None;
     Ok(changed)
 }
 
@@ -94,6 +96,41 @@ fn different(
         .iter()
         .zip(ranges)
         .any(|(patch, range)| bytes[range.clone()] != *patch.text.as_bytes())
+}
+
+pub(super) fn unchanged(
+    bytes: &[u8],
+    change: &readback::Changed,
+) -> Result<bool, Error> {
+    Ok(!different(bytes, change, &validate(bytes, change)?))
+}
+
+pub(super) fn matches(
+    bytes: &[u8],
+    change: Option<&readback::Changed>,
+    at: usize,
+    found: &[u8],
+) -> Result<bool, Error> {
+    let end = at.checked_add(found.len()).ok_or(Error::Invalid)?;
+    let Some(expected) = bytes.get(at..end) else { return Err(Error::Invalid) };
+    let Some(change) = change else { return Ok(expected == found) };
+    let mut cursor = at;
+    for (patch, range) in change.edits.iter().zip(validate(bytes, change)?) {
+        let (from, to) = (range.start.max(at), range.end.min(end));
+        if from >= to {
+            continue;
+        }
+        if bytes[cursor..from] != found[cursor - at..from - at] {
+            return Ok(false);
+        }
+        let patch =
+            &patch.text.as_bytes()[from - range.start..to - range.start];
+        if patch != &found[from - at..to - at] {
+            return Ok(false);
+        }
+        cursor = to;
+    }
+    Ok(bytes[cursor..end] == found[cursor - at..])
 }
 
 impl Buffers {

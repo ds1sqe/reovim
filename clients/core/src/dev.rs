@@ -336,7 +336,8 @@ pub fn boot(
     let dev = Rc::new(Dev::new(host, table, clip, dir, file, line, locator));
     let drivers: Vec<Rc<dyn Driver>> =
         alloc::vec![dev.clone(), dev.buffers.clone(), dev.jobs.clone()];
-    host.load("dev", dev.clone(), drivers)?;
+    let module = host.load("dev", dev.clone(), drivers)?;
+    host.bind_drafts(Rc::downgrade(&dev.buffers), module);
     // A Client with no devices reads no key and draws no frame, so the
     // name is nobody's to unload.
     host.keeps("dev");

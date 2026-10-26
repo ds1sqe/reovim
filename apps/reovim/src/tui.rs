@@ -366,10 +366,14 @@ fn drive(
     let mode = std::env::var("REOVIM_PERF_PROBES").ok();
     let probes = matches!(mode.as_deref(), None | Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
-    draw(tui, &mut shape, host, probes, trace)?;
+    let mut fault = None;
+    draw(tui, &mut shape, host, probes, trace, fault.as_ref())?;
     let mut idle = Instant::now();
     let mut diagnostic_error = None;
     loop {
+        let next_fault = host.poll_owned();
+        let fault_changed = next_fault != fault;
+        fault = next_fault;
         let event = serve()?;
         let event = if event.is_some() {
             event
@@ -409,11 +413,16 @@ fn drive(
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.
         host.serve();
+        let step = match step {
+            Step::Same if fault_changed => Step::Changed,
+            step => step,
+        };
         match step {
             Step::Same if key => host.unpresented(false),
             Step::Same => {}
             Step::Changed => {
-                let result = draw(tui, &mut shape, host, probes, trace);
+                let result =
+                    draw(tui, &mut shape, host, probes, trace, fault.as_ref());
                 observed_input(host, key, admitted, result.is_err());
                 result?;
             }
@@ -480,17 +489,19 @@ fn draw(
     host: &Host,
     probes: bool,
     trace: Option<crate::frame_trace::Trace>,
+    fault: Option<&Fault>,
 ) -> Result<(), Fail> {
     let (cols, rows) = term::size()?;
     let traced = trace.map(|trace| trace.start(host)).transpose()?;
     let start = probes.then(Instant::now);
-    let frame = tui.frame(cols, rows);
+    let content_rows = rows.saturating_sub(u16::from(fault.is_some())).max(1);
+    let frame = tui.frame(cols, content_rows);
     observed(host, Stage::Frame, start, frame.is_err());
     let frame = frame?;
     let traced =
         traced.map(crate::frame_trace::Started::constructed).transpose()?;
     let start = probes.then(Instant::now);
-    let result = handoff(&frame, rows, cols, shape);
+    let result = handoff(&frame, content_rows, cols, shape, fault, rows);
     observed(host, Stage::Handoff, start, result.is_err());
     result?;
     if let Some(traced) = traced {
@@ -504,6 +515,8 @@ fn handoff(
     rows: u16,
     cols: u16,
     shape: &mut Option<u64>,
+    fault: Option<&Fault>,
+    terminal_rows: u16,
 ) -> Result<(), Fail> {
     let Frame { lines, cursor, shape: wanted, status, runs } = frame;
     let wanted = *wanted;
@@ -527,6 +540,14 @@ fn handoff(
     if rows > 1 && !full {
         let _ = write!(screen, "\x1b[2K\x1b[7m{status}\x1b[0m");
     }
+    if let Some(fault) = fault {
+        let text: String =
+            fault_text(fault).chars().take(usize::from(cols)).collect();
+        let _ = write!(
+            screen,
+            "\x1b[{terminal_rows};1H\x1b[2K\x1b[7m{text}\x1b[0m"
+        );
+    }
     let (row, col) = (cursor.0 + 1, cursor.1 + 1);
     let _ = write!(screen, "\x1b[{row};{col}H");
     if *shape != Some(wanted) {
@@ -536,6 +557,18 @@ fn handoff(
     }
     screen.push_str("\x1b[?25h");
     Ok(out(screen.as_bytes())?)
+}
+
+fn fault_text(fault: &Fault) -> String {
+    match fault {
+        Fault::Carrier => String::from("connection lost; local edits kept"),
+        Fault::Wire => {
+            String::from("invalid connection reply; local edits kept")
+        }
+        Fault::Kernel(error) => {
+            format!("{}; local edits kept", Fault::Kernel(*error))
+        }
+    }
 }
 
 /// `runs`, already looks and already bytes, as [`look::painted`] takes

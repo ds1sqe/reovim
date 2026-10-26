@@ -235,6 +235,17 @@ impl Client {
     pub(crate) fn take_served(&mut self) -> Vec<(Token, Op)> {
         core::mem::take(&mut self.served)
     }
+
+    pub(crate) fn next_served(&mut self) -> Option<(Token, Op)> {
+        (!self.served.is_empty()).then(|| self.served.remove(0))
+    }
+
+    pub(crate) fn owned_events(&mut self) -> Result<RequestId, Fault> {
+        if !self.served.is_empty() {
+            return Err(Error::Busy.into());
+        }
+        self.submit_owned(Op::Since { cursor: self.cursor })
+    }
 }
 
 impl core::ops::Deref for Client {

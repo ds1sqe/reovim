@@ -90,6 +90,16 @@ fn declarations_expose_arguments_without_the_ex_environment() {
 }
 
 #[test]
+fn cancel_without_a_pending_flush_reports_that_and_keeps_the_text() {
+    let (_rig, host, editor, mut tui) = over("cancel-no-write");
+    let before = editor.text();
+    assert_eq!(value(&host, "cancel", &[]), ok(text("no pending write")));
+    typed(&mut tui, ":cancel<CR>");
+    assert_eq!(reovim_rig::said(&mut tui), "no pending write");
+    assert_eq!(editor.text(), before);
+}
+
+#[test]
 fn file_substitution_options_and_binding_keep_their_text() {
     let (rig, host, editor, mut tui) = over("commands-text");
     assert_eq!(
