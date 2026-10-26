@@ -36,7 +36,9 @@ fn highlights_completion_wakes_settled_tokens_without_input() {
     loop {
         match view::Call(&mut calls, h).node(0) {
             Ok(nodes) => {
-                assert!(!nodes.items.is_empty());
+                assert!(
+                    nodes.items.iter().any(|node| node.kind == "function_item")
+                );
                 break;
             }
             Err(Error::Busy) => {}
