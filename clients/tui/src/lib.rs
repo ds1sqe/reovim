@@ -17,6 +17,7 @@ extern crate alloc;
 
 mod chrome;
 mod composition;
+mod floating;
 mod geometry;
 mod layout;
 mod panes;
@@ -112,6 +113,7 @@ impl Cells {
 }
 
 struct PaneCells {
+    watch: Handle,
     size: Handle,
     ask: Handle,
     view: Handle,
@@ -124,6 +126,7 @@ struct Pane {
     bytes: Vec<u8>,
     ask: open::Ask,
     name: String,
+    named: Option<Rd>,
     options: view_options::Options,
     layout: Rc<layout::Layout>,
     size: (u16, u16),
@@ -383,7 +386,10 @@ impl Tui {
         self.geometry.size(cols, height);
         let host = self.host.clone();
         self.chrome.size(&host.own(), cols, rows)?;
-        if (cols, rows) != self.size || height != self.main_rows {
+        if (cols, rows) != self.size
+            || height != self.main_rows
+            || self.geometry.focused(&self.ctx())?.revision != self.revision
+        {
             self.size = (cols, rows);
             self.main_rows = height;
             self.size_panes()?;
@@ -408,6 +414,7 @@ impl Tui {
             frame.cursor.0 += 1;
         }
         self.chrome.compose(&mut frame, cols, rows, &self.theme.values);
+        self.compose_floats(&mut frame, cols, rows)?;
         self.drew(&frame, rows)?;
         Ok(frame)
     }
@@ -466,12 +473,13 @@ impl Tui {
             let text = core::str::from_utf8(&held).unwrap_or("0");
             return Ok(Step::Quit(text.trim().parse().unwrap_or(0)));
         }
-        self.passive_views()?;
-        let events = self.after()?;
-        self.settled()?;
-        self.prune_text()?;
+        let mut events = self.after()?;
         let host = self.host.clone();
         self.moved |= self.chrome.update(&host.own(), &events)?;
+        self.passive_views()?;
+        events.extend(self.after()?);
+        self.settled()?;
+        self.prune_text()?;
         self.moved |= self.pane.options.update(&host.own(), &events)?;
         self.update_options(&events)?;
         self.moved |= self.theme.update(&host.own(), &events)?;
@@ -566,6 +574,7 @@ impl Tui {
         if !overflow && !on(rd, Kind::Modify) && !over {
             return Ok(());
         }
+        self.dirty.remove(&rd);
         self.read_text()
     }
 
@@ -613,8 +622,11 @@ impl Tui {
     fn lay(&mut self) -> Result<(), Error> {
         let named = self.pane.shown.as_ref().map(|view| view.over);
         let Some(rd) = named else { return Ok(()) };
-        if rd == NONE || self.over() == Some(rd) {
+        if rd == NONE {
             return Ok(());
+        }
+        if self.over() == Some(rd) {
+            return self.refresh_dirty(rd);
         }
         let laid = match self.cached.remove(&rd) {
             Some(laid) => laid,
@@ -623,15 +635,23 @@ impl Tui {
         if let Some(before) = self.laid.replace(laid) {
             self.park_text(before)?;
         }
+        self.refresh_dirty(rd)?;
+        // Selecting a cached Buffer is not a presentation change.
+        // The name first: it is what takes the source, which the
+        // revisions after it then see.
+        if self.pane.named != Some(rd) {
+            self.pane.name = self.named()?;
+            self.pane.named = Some(rd);
+        }
+        self.refresh()
+    }
+
+    fn refresh_dirty(&mut self, rd: Rd) -> Result<(), Error> {
         if self.dirty.remove(&rd) {
             self.read_text()?;
             self.refresh_looks(rd)?;
         }
-        // Selecting a cached Buffer is not a presentation change.
-        // The name first: it is what takes the source, which the
-        // revisions after it then see.
-        self.pane.name = self.named()?;
-        self.refresh()
+        Ok(())
     }
 
     /// Head and published from `tree`, and the name the region goes by
@@ -1012,10 +1032,23 @@ fn serving(ctx: &dyn Calls, home: Rd, name: &str) -> Option<Rd> {
 fn unlay(ctx: &dyn Calls, laid: &Laid) -> Result<(), Error> {
     let held: Vec<Handle> = laid.looks.iter().map(|&(_, h)| h).collect();
     ops::shut(ctx, &held);
-    if let Some((_, watched)) = laid.source {
-        ops::close(ctx, watched)?;
+    if let Some((source, watched)) = laid.source {
+        close_retired(ctx, watched, source)?;
     }
-    ops::close(ctx, laid.h)
+    close_retired(ctx, laid.h, laid.rd)
+}
+
+fn close_retired(ctx: &dyn Calls, handle: Handle, rd: Rd) -> Result<(), Error> {
+    let result = ops::close(ctx, handle);
+    if matches!(result, Err(Error::Invalid | Error::Gone | Error::Closed))
+        && matches!(
+            ops::info(ctx, rd),
+            Err(Error::Invalid | Error::Gone | Error::Closed)
+        )
+    {
+        return Ok(());
+    }
+    result
 }
 
 /// The name of `rd` under its parent, empty for the root.

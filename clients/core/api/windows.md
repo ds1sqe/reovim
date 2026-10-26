@@ -1,8 +1,8 @@
 # Windows, tabs and floating regions
 
 Status: Experimental contracts in [windows.rs](src/windows.rs). Core provides
-ordered tabs and logical split trees. Vim provides explicit window contexts.
-Geometry and painting belong to Client composition; floats, pointer input,
+ordered tabs, logical split trees and floating ownership. Vim provides explicit
+window contexts. TUI supplies tiled and floating presentation; pointer input,
 canvas and kinetic scrolling remain declarations only.
 
 ## Subjects and ownership
@@ -133,7 +133,8 @@ Next names the last returned branch. Core gathers every page before validating
 and committing any fractions, so a later-page failure leaves the tree intact.
 Split checks capacity before attaching any context.
 Resize and fit use TUI minima; fit size zero requests the maximum. Only keeps
-one window and retires the others as one manager operation. Geometry never
+one tiled window and retires the other tiles and their dependent floats
+as one manager operation; targeting a float is Invalid. Geometry never
 owns the logical tree or mutates Plugin state. Plugins cannot bind geometry
 or call the owner companion; Host enforces this for local and remote calls.
 
@@ -186,7 +187,30 @@ screen placement. Higher z paints/hit-tests last; ties use Resource creation
 order. Focusable and mouse are independent; explicit keyboard focus on a
 nonfocusable float is Invalid. Reconfiguring one to nonfocusable restores
 editing focus. Anchor removal closes dependent floats and restores focus.
-Tab switches hide its floats. No native external-window requirement exists.
+Tab switches hide its floats. Placement is a READ snapshot of revision and
+Float request; tiled targets are Invalid. No native external windows are needed.
+
+Each window's `decoration` offers window_looks v1: border is empty or eight
+single-cell, non-control glyphs clockwise from NW; title has no controls and
+requires a border. Look is resolved style bits. Configure requires a float and
+validates before mutation. Accepted configure emits Modify on decoration and
+window; only changing border presence advances the layout revision. Title is
+left aligned and clipped inside the upper border. Float sizes describe content;
+a border occupies outer cells and disappears when fewer than three rows or
+columns fit. Tiling stops painting decoration. TUI clips floats to the screen
+and paints them after chrome in z order; they may cover bars. This is private
+screen geometry: geometry v1 retains its tiled editing-area frame unchanged.
+
+Picker and which-key keep [regions v2](chrome.md#region-attachment), input and
+deadlines. Each attachment owns a real float, exposed by a READ encoded-Rd
+`window` child (NONE for other roles). View.over NONE hides it. Reopening in
+another tab rebinds the float to that tab. Their bottom placement preserves the
+tabline and an editing row where possible, with at most nine content rows.
+Picker's temporary focus retains the originating editing window identity.
+Attachment-owned floats reject tile and focusable=true as Invalid before
+mutation; their keyboard input belongs to regions v2.
+Unload retires both attachment and float; a surviving attachment recreates its
+float if its previous tab was closed.
 
 Canvas v1 binds a READ Plugin-owned source carrying existing display::Screen
 bytes: rows of text with resolved look runs, clipped to the allocated region.

@@ -53,6 +53,16 @@ impl Dev {
         self.add(
             ctx,
             root,
+            "decoration",
+            (
+                Flags::READ.union(Flags::WRITE),
+                &[reovim_client_api::windows::window_looks::decl()],
+            ),
+            Held::Within(root, PanePart::Decoration),
+        )?;
+        self.add(
+            ctx,
+            root,
             "layout",
             (one, &[rows::decl()]),
             Held::Within(root, PanePart::Layout),
@@ -139,7 +149,7 @@ impl Dev {
         Ok(rd)
     }
 
-    fn window_id(&self, window: Rd) -> Result<Rd, Error> {
+    pub(super) fn window_id(&self, window: Rd) -> Result<Rd, Error> {
         let s = self.state.borrow();
         let window =
             if window == NONE { s.model.active.focused } else { window };
@@ -149,7 +159,7 @@ impl Dev {
         Ok(window)
     }
 
-    fn geometry_tree(
+    pub(super) fn geometry_tree(
         &self,
         mut ctx: &dyn Calls,
     ) -> Result<(Handle, geometry::Tree), Error> {
@@ -167,7 +177,7 @@ impl Dev {
         ))
     }
 
-    fn notify_windows(&self, ctx: &dyn Calls) -> Result<(), Error> {
+    pub(super) fn notify_windows(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let s = self.state.borrow();
         let mut changed = alloc::vec![s.model.windows, s.model.tabs_home];
         changed.extend(s.model.order.iter().copied());
@@ -246,7 +256,11 @@ impl Dev {
         self.state.borrow_mut().transfer_keys(old, window)
     }
 
-    fn focus_window(&self, ctx: &dyn Calls, window: Rd) -> Result<Rd, Error> {
+    pub(super) fn focus_window(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+    ) -> Result<Rd, Error> {
         self.activate_window(window)?;
         self.state.borrow_mut().model.focus(window);
         self.notify_windows(ctx)?;
@@ -302,7 +316,7 @@ impl windows::Api for Dev {
             context: pane_cell(&s, window, PanePart::Context)?,
             layout: pane_cell(&s, window, PanePart::Layout)?,
             kind: 0,
-            floating: false,
+            floating: s.model.floats.contains_key(&window),
         })
     }
 
@@ -378,14 +392,36 @@ impl windows::Api for Dev {
 
     fn floating(
         &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: windows::Float,
+    ) -> Result<(), Error> {
+        self.model_change(|| self.float_window(ctx, request))
+    }
+
+    fn tile(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<(), Error> {
+        self.model_change(|| self.tile_window(ctx, window))
+    }
+
+    fn placement(
+        &self,
         _: &dyn Calls,
         _: Rd,
-        _: windows::Float,
-    ) -> Result<(), Error> {
-        Err(Error::Unsupported)
-    }
-    fn tile(&self, _: &dyn Calls, _: Rd, _: Rd) -> Result<(), Error> {
-        Err(Error::Unsupported)
+        window: Rd,
+    ) -> Result<windows::Placement, Error> {
+        let state = self.state.borrow();
+        let window =
+            if window == NONE { state.model.active.focused } else { window };
+        state.pane(window)?;
+        Ok(windows::Placement {
+            revision: state.model.revision,
+            request: state
+                .model
+                .floats
+                .get(&window)
+                .cloned()
+                .ok_or(Error::Invalid)?,
+        })
     }
 }
 
@@ -546,7 +582,7 @@ impl Dev {
         self.bind_context(ctx, window)
     }
 
-    fn split_tree(
+    pub(super) fn split_tree(
         &self,
         ctx: &dyn Calls,
         origin: Rd,
@@ -567,15 +603,7 @@ impl Dev {
         };
         let (first, second) =
             if before { (added, original) } else { (original, added) };
-        let owner = self
-            .state
-            .borrow()
-            .pane(window)?
-            .region
-            .as_ref()
-            .and_then(|region| region.owner)
-            .ok_or(Error::Closed)?;
-        if let Err(error) = self.activate_owner(owner, window) {
+        if let Err(error) = self.activate_window(window) {
             self.retire_nodes(ctx, &[original, added])?;
             return Err(error);
         }
@@ -594,49 +622,51 @@ impl Dev {
         );
         s.model.install_weights(weights);
         s.model.active.zoomed = NONE;
-        let old = s.model.active.focused;
-        s.transfer_keys(old, window)?;
         s.model.focus(window);
         Ok(())
     }
 
     fn close_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
         let window = self.window_id(window)?;
-        let s = self.state.borrow();
-        let leaf = s.model.leaf(window)?;
-        let Some(parent) = s.model.parent(leaf) else {
-            let tab = s.model.tab;
-            drop(s);
+        let tiled = !self.state.borrow().model.floats.contains_key(&window);
+        if tiled && self.state.borrow().model.ordered().len() == 1 {
+            let tab = self.state.borrow().model.tab;
             return self.close_tab(ctx, tab);
-        };
-        let node = s.model.node(parent)?;
-        let sibling = if node.first == leaf { node.second } else { node.first };
-        let target = if s.model.active.focused == window {
-            s.model.first_window(sibling)?
-        } else {
-            s.model.active.focused
-        };
-        drop(s);
-        self.check_windows(&[window])?;
-        self.focus_window(ctx, target)?;
-        let survivor = self.state.borrow().model.node(sibling)?;
-        let mut s = self.state.borrow_mut();
-        s.model.nodes.insert(parent, survivor);
-        s.model.nodes.remove(&leaf);
-        s.model.nodes.remove(&sibling);
-        s.model.revision += 1;
-        if s.model.active.zoomed == window {
-            s.model.active.zoomed = NONE;
         }
-        drop(s);
-        let retired = self.retire_window(ctx, window);
-        let nodes = self.retire_nodes(ctx, &[leaf, sibling]);
-        let changed = self.notify_windows(ctx);
-        retired.and(nodes).and(changed)
+        let retired = self.dependents(&[window]);
+        self.check_windows(&retired)?;
+        let focused = self.state.borrow().model.active.focused;
+        if retired.contains(&focused) {
+            let target = self.after_window_close(window, tiled)?;
+            self.focus_window(ctx, target)?;
+        }
+        if tiled {
+            self.untile(ctx, window)?;
+        }
+        for target in retired.into_iter().rev() {
+            self.retire_window(ctx, target)?;
+        }
+        self.state.borrow_mut().model.revision += 1;
+        self.notify_windows(ctx)
+    }
+
+    fn after_window_close(&self, window: Rd, tiled: bool) -> Result<Rd, Error> {
+        let state = self.state.borrow();
+        if !tiled {
+            return Ok(state.model.ordered()[0]);
+        }
+        let leaf = state.model.leaf(window)?;
+        let parent = state.model.parent(leaf).ok_or(Error::Busy)?;
+        let node = state.model.node(parent)?;
+        let sibling = if node.first == leaf { node.second } else { node.first };
+        state.model.first_window(sibling)
     }
 
     fn only_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
         let window = self.window_id(window)?;
+        if self.state.borrow().model.floats.contains_key(&window) {
+            return Err(Error::Invalid);
+        }
         let (others, nodes, root) = {
             let s = self.state.borrow();
             let others: Vec<_> = s
@@ -656,6 +686,7 @@ impl Dev {
         if others.is_empty() {
             return Ok(());
         }
+        let others = self.dependents(&others);
         self.check_windows(&others)?;
         self.focus_window(ctx, window)?;
         let mut s = self.state.borrow_mut();
@@ -681,6 +712,7 @@ impl Dev {
         ctx: &dyn Calls,
         window: Rd,
     ) -> Result<(), Error> {
+        self.state.borrow_mut().model.floats.remove(&window);
         let pane = self.state.borrow_mut().panes.remove(&window);
         let Some(pane) = pane else { return Ok(()) };
         let mut result = pane.layout.map_or(Ok(()), |h| ops::close(ctx, h));
@@ -785,6 +817,7 @@ impl Dev {
             self.state.borrow().model.traversal(window, &request.direction)?
         };
         self.window_id(target)?;
+        self.focusable(target)?;
         self.focus_window(ctx, target)
     }
     fn resize_window(
@@ -842,6 +875,9 @@ impl Dev {
     }
     fn zoom_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
         let window = self.window_id(window)?;
+        if self.state.borrow().model.floats.contains_key(&window) {
+            return Err(Error::Invalid);
+        }
         let mut s = self.state.borrow_mut();
         s.model.active.zoomed =
             if s.model.active.zoomed == window { NONE } else { window };
@@ -851,7 +887,7 @@ impl Dev {
     }
 }
 
-fn geometry_weights(
+pub(super) fn geometry_weights(
     mut read: impl FnMut(Rd) -> Result<geometry::Weights, Error>,
 ) -> Result<Vec<geometry::Weight>, Error> {
     let mut result = Vec::new();

@@ -136,7 +136,8 @@ fn labels(
     let active = call.current()?.tab;
     let mut counts = BTreeMap::<Rd, usize>::new();
     for window in ops::children(ctx, manager)? {
-        *counts.entry(call.inspect(window)?.tab).or_default() += 1;
+        let window = call.inspect(window)?;
+        *counts.entry(window.tab).or_default() += usize::from(!window.floating);
     }
     let mut labels = Vec::new();
     for tab in tabs {

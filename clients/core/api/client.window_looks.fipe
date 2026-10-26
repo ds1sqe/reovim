@@ -1,0 +1,28 @@
+##! Per-window `decoration`: floating border and title presentation.
+##!
+##! Border is empty or eight single-cell glyphs clockwise from NW.
+##! Title has no controls and requires a border. Look carries resolved
+##! style bits. Float dimensions describe content; borders are outside.
+##! Configure on a tiled window is Invalid. Accepted writes announce
+##! decoration/window Modify; only border presence changes layout revision.
+##!
+##! ```ignore
+##! use client.window_looks
+##! window_looks.current (window_looks.at /self/dev/windows/1/decoration)
+##! ```
+##! window_looks api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.window_looks>
+## The Decoration type.
+pub type Decoration {
+    ## The border field.
+    pub border: Vec<String>,
+    ## The title field.
+    pub title: String,
+    ## The look field.
+    pub look: U64,
+}
+## Needs WRITE.
+pub configure: (h: Rd<client.window_looks>) -> (border: Vec<String>) -> (title: String) -> (look: U64) -> ()
+## Needs READ.
+pub current: (h: Rd<client.window_looks>) -> Decoration

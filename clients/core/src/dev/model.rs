@@ -19,6 +19,7 @@ pub(super) struct Model {
     pub(super) next: u64,
     pub(super) changing: bool,
     pub(super) nodes: BTreeMap<Rd, windows::Node>,
+    pub(super) floats: BTreeMap<Rd, windows::Float>,
 }
 
 pub(super) struct TabState {
@@ -49,6 +50,7 @@ impl Default for Model {
             next: 1,
             changing: false,
             nodes: BTreeMap::new(),
+            floats: BTreeMap::new(),
         }
     }
 }
@@ -156,7 +158,20 @@ impl Model {
         window: Rd,
         direction: &str,
     ) -> Result<Rd, Error> {
+        if direction.is_empty() {
+            return Ok(window);
+        }
         let order = self.ordered();
+        if direction == "recent" {
+            return Ok(self.live_recent(&order));
+        }
+        if self.floats.contains_key(&window) {
+            return match direction {
+                "next" | "first" => Ok(order[0]),
+                "previous" | "last" => Ok(order[order.len() - 1]),
+                _ => Err(Error::Invalid),
+            };
+        }
         let at =
             order.iter().position(|rd| *rd == window).ok_or(Error::Gone)?;
         let index = match direction {
@@ -172,7 +187,12 @@ impl Model {
     }
 
     fn live_recent(&self, order: &[Rd]) -> Rd {
-        if order.contains(&self.active.recent) {
+        if order.contains(&self.active.recent)
+            || self
+                .floats
+                .get(&self.active.recent)
+                .is_some_and(|float| float.focusable)
+        {
             self.active.recent
         } else {
             self.active.focused

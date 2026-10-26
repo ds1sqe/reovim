@@ -15,10 +15,14 @@
 ##! Corner 0/1/2/3 is NW/NE/SW/SE.
 ##! Float offsets/sizes are requested cells, never screen coordinates.
 ##! Separate focusable/mouse flags control keyboard and pointer entry.
+##! Attachment-owned picker/whichkey floats reject tile and focusable=true;
+##! their temporary keyboard focus stays on regions v2.
 ##! Current, inspect and node are coherent individually; compare their
 ##! revision fields and retry on a changed layout. Attachment names the
 ##! registered window Core is preparing during attachment, or the focused
 ##! window otherwise; current always retains actual layout/focus facts.
+##! Placement returns revision and Float intent; tiled windows are Invalid.
+##! Screen clipping belongs to TUI; geometry v1 remains tiled geometry.
 ##! See windows.md.
 ##! windows api, version 1.
 ## The resource at `path` that offers this api.
@@ -93,6 +97,13 @@ pub type Float {
     pub focusable: Bool,
     ## The mouse field.
     pub mouse: Bool,
+}
+## The Placement type.
+pub type Placement {
+    ## The revision field.
+    pub revision: U64,
+    ## The request field.
+    pub request: Float,
 }
 ## The Current type.
 pub type Current {
@@ -171,3 +182,5 @@ pub only: (h: Rd<client.windows>) -> (window: Rd<()>) -> ()
 pub geometry: (h: Rd<client.windows>) -> (provider: Rd<()>) -> ()
 ## Needs READ.
 pub attachment: (h: Rd<client.windows>) -> Rd<()>
+## Needs READ.
+pub placement: (h: Rd<client.windows>) -> (window: Rd<()>) -> Placement

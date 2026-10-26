@@ -25,7 +25,13 @@ impl Tui {
             self.lay()?;
             return Ok(self.laid_out(cols, height.saturating_add(1)));
         }
-        let focused = self.geometry.focused(&self.ctx())?.window;
+        let current = self.geometry.focused(&self.ctx())?.window;
+        let focused = areas
+            .iter()
+            .find(|area| area.window == current)
+            .or_else(|| areas.first())
+            .ok_or(Error::Gone)?
+            .window;
         let mut pieces = Vec::new();
         for area in areas {
             self.select(area.window)?;
@@ -89,7 +95,7 @@ fn compose_row(
     line
 }
 
-fn pane_line(
+pub fn pane_line(
     text: &str,
     runs: &[display::Run],
     width: u16,

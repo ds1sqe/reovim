@@ -39,6 +39,8 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 mod chrome;
+mod decoration;
+mod floats;
 mod input;
 mod model;
 mod palette;
@@ -408,6 +410,9 @@ impl Dev {
             Held::Within(window, PanePart::Context) => {
                 encode(&s.pane(window)?.context)
             }
+            Held::Within(window, PanePart::Decoration) => {
+                encode(&s.pane(window)?.decoration)
+            }
             Held::TreeNode(node) => encode(&s.model.node(node)?),
             Held::Tab(tab) => encode(&s.model.tab(tab)?),
             Held::Theme => encode(&s.theme),
@@ -445,6 +450,10 @@ impl Dev {
                 at,
                 len as usize,
             ));
+        }
+        let bar = self.state.borrow().pane(window)?.bar;
+        if let Some(root) = bar {
+            return self.bar_frame(ctx, root, at, len as usize);
         }
         self.swapped(ctx, window)?;
         let bytes = self.forwarded(ctx, window)?;
@@ -1072,6 +1081,15 @@ impl Driver for Dev {
             Held::Within(_, PanePart::Window) => {
                 window::dispatch(self, ctx, rd, method, input)
             }
+            Held::Within(window, PanePart::Decoration) => {
+                reovim_client_api::windows::window_looks::dispatch(
+                    &decoration::Decoration { dev: self, window },
+                    ctx,
+                    rd,
+                    method,
+                    input,
+                )
+            }
             Held::Within(_, PanePart::Layout) => {
                 rows::dispatch(self, ctx, rd, method, input)
             }
@@ -1254,7 +1272,7 @@ impl Dev {
             // and a Plugin following the cell is told of, as it is
             // told of a frame.
             Held::Within(window, PanePart::Size) => {
-                self.state.borrow_mut().pane_mut(window)?.size = decode(buf)?;
+                self.window_size(ctx, window, decode(buf)?)?;
                 ctx.changed(rd, Kind::Modify)?;
                 let overlay = cell::resolve(ctx, rd, "../overlay")?;
                 ctx.changed(overlay, Kind::Modify)?;

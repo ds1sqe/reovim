@@ -134,6 +134,10 @@ fn committed_window_declarations_render() {
             window_owner::text("client"),
         ),
         (include_str!("../client.geometry.fipe"), geometry::text("client")),
+        (
+            include_str!("../client.window_looks.fipe"),
+            window_looks::text("client"),
+        ),
         (include_str!("../client.tabs.fipe"), tabs::text("client")),
         (include_str!("../client.pointer.fipe"), pointer::text("client")),
         (
@@ -177,4 +181,22 @@ fn attachment_query_is_read_only_and_keeps_current_slot() {
     assert_eq!(declaration.methods[15].number, 15);
     assert_eq!(declaration.methods[15].right, Rights::READ);
     assert_eq!(declaration.methods[15].output, Ty::Rd);
+}
+
+#[test]
+fn placement_and_decoration_keep_read_and_write_authority_explicit() {
+    let placement = &windows::decl().methods[16];
+    assert_eq!(placement.name, "placement");
+    assert_eq!(placement.number, 16);
+    assert_eq!(placement.right, Rights::READ);
+    assert_eq!(placement.output, windows::Placement::ty());
+    let looks = window_looks::decl();
+    assert_eq!(looks.methods[0].right, Rights::WRITE);
+    assert_eq!(looks.methods[1].right, Rights::READ);
+    let value = window_looks::Decoration {
+        border: "┌─┐│┘─└│".chars().map(|c| c.to_string()).collect(),
+        title: "Title".into(),
+        look: 0,
+    };
+    assert_eq!(decode::<window_looks::Decoration>(&encode(&value)), Ok(value));
 }

@@ -426,7 +426,14 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
     assert_eq!(
         it.names(it.at("windows/0")),
         [
-            "ask", "context", "current", "input", "layout", "overlay", "size",
+            "ask",
+            "context",
+            "current",
+            "decoration",
+            "input",
+            "layout",
+            "overlay",
+            "size",
             "view"
         ]
     );
@@ -1356,4 +1363,36 @@ fn showtabline_is_one_validated_shared_display_cell() {
     }
     assert_eq!(ops::since(&ctx, cursor).unwrap().0, []);
     ops::close(&ctx, watching).unwrap();
+}
+
+#[test]
+fn changing_a_popup_attachment_to_a_bar_retires_its_float() {
+    use reovim_client_api::chrome::regions::{self, Attachment};
+    use reovim_client_api::windows::windows;
+    let rig = Rig::new("dev-popup-role-change");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let (bar, plugin) = Stub::booted("popup");
+    it.host.load("popup", plugin.module, plugin.drivers).unwrap();
+    let own = it.calls();
+    let mut ctx: &dyn Calls = &own;
+    let h = ctx.open(it.at("regions"), Rights::WRITE).unwrap();
+    let root = regions::Call(&mut ctx, h)
+        .attach(Attachment { role: "picker".into(), view: bar.view() })
+        .unwrap();
+    let child = ops::lookup(ctx, root, "window").unwrap();
+    let float: Rd = decode(&ops::bytes(ctx, child).unwrap()).unwrap();
+    assert_ne!(float, NONE);
+    regions::Call(&mut ctx, h)
+        .attach(Attachment { role: "statusline".into(), view: bar.view() })
+        .unwrap();
+    let view = ops::lookup(ctx, root, "view").unwrap();
+    let _: window::View = decode(&ops::bytes(ctx, view).unwrap()).unwrap();
+    assert_eq!(decode::<Rd>(&ops::bytes(ctx, child).unwrap()), Ok(NONE));
+    let manager = ctx.open(it.at("windows"), Rights::READ).unwrap();
+    assert_eq!(
+        windows::Call(&mut ctx, manager).inspect(float),
+        Err(Error::Gone)
+    );
+    ops::close(ctx, manager).unwrap();
+    ops::close(ctx, h).unwrap();
 }

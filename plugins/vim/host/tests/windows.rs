@@ -1,5 +1,7 @@
 //! Window context ownership through the public Client manager.
 mod common;
+#[path = "windows/floats.rs"]
+mod floats;
 #[path = "windows/tabs_reference.rs"]
 mod tabs_reference;
 

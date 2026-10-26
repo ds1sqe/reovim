@@ -17,6 +17,7 @@ pub(super) enum Part {
     Overlay,
     Layout,
     Keyboard,
+    Decoration,
 }
 
 #[derive(Clone, Copy)]
@@ -27,6 +28,8 @@ pub(super) struct InputStart {
 
 pub(super) struct Pane {
     pub(super) tab: Rd,
+    pub(super) bar: Option<Rd>,
+    pub(super) decoration: reovim_client_api::windows::window_looks::Decoration,
     pub(super) size: window::Size,
     pub(super) overlay: Option<alloc::string::String>,
     pub(super) ask: open::Ask,
@@ -46,6 +49,12 @@ impl Pane {
     pub(super) const fn new(ask: open::Ask) -> Self {
         Self {
             tab: NONE,
+            bar: None,
+            decoration: reovim_client_api::windows::window_looks::Decoration {
+                border: Vec::new(),
+                title: alloc::string::String::new(),
+                look: 0,
+            },
             size: FIRST,
             overlay: None,
             ask,

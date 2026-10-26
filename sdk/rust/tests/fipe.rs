@@ -71,6 +71,10 @@ fn declarations() -> Declarations {
             include_str!("../../../clients/core/api/client.windows.fipe"),
         ),
         (
+            "client.window_looks",
+            include_str!("../../../clients/core/api/client.window_looks.fipe"),
+        ),
+        (
             "client.tabs",
             include_str!("../../../clients/core/api/client.tabs.fipe"),
         ),

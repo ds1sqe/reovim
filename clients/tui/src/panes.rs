@@ -18,7 +18,10 @@ impl Pane {
         let options = match crate::view_options::Options::open(&ctx, window) {
             Ok(options) => options,
             Err(error) => {
-                ops::shut(&ctx, &[cells.view, cells.ask, cells.size]);
+                ops::shut(
+                    &ctx,
+                    &[cells.view, cells.ask, cells.size, cells.watch],
+                );
                 return Err(error);
             }
         };
@@ -37,6 +40,7 @@ impl Pane {
                 locator: String::new(),
             },
             name: String::from(UNNAMED),
+            named: None,
             size: (FIRST.0, FIRST.1 - 1),
         })
     }
@@ -47,7 +51,15 @@ impl Pane {
         layouts: &layout::Layouts,
     ) -> Result<(), Error> {
         let ctx = host.own();
-        ops::shut(&ctx, &[self.cells.view, self.cells.ask, self.cells.size]);
+        ops::shut(
+            &ctx,
+            &[
+                self.cells.view,
+                self.cells.ask,
+                self.cells.size,
+                self.cells.watch,
+            ],
+        );
         self.options.close(&ctx);
         layouts.forget(host, self.window)
     }
@@ -62,10 +74,12 @@ impl PaneCells {
         let mut held = Vec::new();
         held.push(view);
         let opened = (|| {
+            let watch = ops::watch(ctx, window)?;
+            held.push(watch);
             let ask = ctx.open(ask, Rights::READ)?;
             held.push(ask);
             let size = ctx.open(size, Rights::WRITE)?;
-            Ok(Self { size, ask, view })
+            Ok(Self { watch, size, ask, view })
         })();
         if opened.is_err() {
             ops::shut(ctx, &held);
@@ -161,10 +175,32 @@ impl Tui {
         }
     }
 
+    pub(super) fn float_areas(
+        &self,
+    ) -> Result<Vec<reovim_client_api::windows::geometry::Rect>, Error> {
+        self.geometry.floating_rectangles(
+            &self.ctx(),
+            self.chrome.top(self.size.1),
+            crate::window::Size {
+                cols: u64::from(self.size.0.max(1)),
+                rows: u64::from(self.size.1.max(1)),
+            },
+            self.rectangles()?,
+        )
+    }
+
+    fn visible_areas(
+        &self,
+    ) -> Result<Vec<reovim_client_api::windows::geometry::Rect>, Error> {
+        let mut areas = self.rectangles()?;
+        areas.extend(self.float_areas()?);
+        Ok(areas)
+    }
+
     pub(super) fn size_panes(&mut self) -> Result<bool, Error> {
         let focused = self.geometry.focused(&self.ctx())?.window;
         let mut changed = false;
-        for area in self.rectangles()? {
+        for area in self.visible_areas()? {
             self.select(area.window)?;
             changed |= self.size_pane(area.cols, area.rows)?;
         }
@@ -195,7 +231,7 @@ impl Tui {
     pub(super) fn passive_views(&mut self) -> Result<(), Error> {
         let focused = self.geometry.focused(&self.ctx())?.window;
         let areas = self
-            .rectangles()?
+            .visible_areas()?
             .into_iter()
             .filter(|area| area.window != focused);
         for area in areas {
@@ -212,6 +248,9 @@ impl Tui {
         events: &[reovim_kernel_interface::Event],
     ) -> Result<(), Error> {
         let host = self.host.clone();
+        self.moved |= events.iter().any(|event| {
+            event.rd == self.pane.window || self.panes.contains_key(&event.rd)
+        });
         for pane in self.panes.values_mut() {
             self.moved |= pane.options.update(&host.own(), events)?;
         }
@@ -226,6 +265,11 @@ impl Tui {
             cache_changed(laid, events).then_some(rd)
         };
         self.dirty.extend(self.cached.iter().filter_map(changed));
+        if let Some(laid) =
+            self.laid.as_ref().filter(|laid| cache_changed(laid, events))
+        {
+            self.dirty.insert(laid.rd);
+        }
     }
 
     pub(super) fn prune_text(&mut self) -> Result<(), Error> {

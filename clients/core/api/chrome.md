@@ -12,9 +12,9 @@ callback rd for a minibuffer session. NONE means no rd (the Client api).
 
 Plugins own bar text, line editing and notification policy. The host
 owns region bindings, input dispatch and focus. The tui owns geometry,
-clipping and painting. No Kernel change, split or float is required.
+clipping and painting. [Floating ownership](windows.md#floating-and-canvas-regions)
+provides picker/which-key placement; their region and input APIs stay the same.
 The declarations do not add a second shell, search or line editor.
-
 ## Facts the bars read
 
 Each editing window has a READ `context` cell, encoded as

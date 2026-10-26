@@ -1,6 +1,7 @@
 //! Composition-owned cell geometry over the Client's logical tree.
 
 mod cursor;
+mod floats;
 mod tree;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -97,6 +98,28 @@ impl Geometry {
             rows: request.size.rows,
             cols: request.size.cols,
         }])
+    }
+
+    pub fn floating_rectangles(
+        &self,
+        ctx: &dyn Calls,
+        top: u16,
+        screen: window::Size,
+        mut rectangles: Vec<geometry::Rect>,
+    ) -> Result<Vec<geometry::Rect>, Error> {
+        let request = self.current(ctx)?;
+        let count = rectangles.len();
+        for area in &mut rectangles {
+            area.row += u64::from(top);
+        }
+        floats::append(
+            self,
+            ctx,
+            &request,
+            &(u64::from(top), screen),
+            &mut rectangles,
+        )?;
+        Ok(rectangles.split_off(count))
     }
 
     fn manager_call<T, F>(&self, ctx: &dyn Calls, run: F) -> Result<T, Error>

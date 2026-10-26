@@ -30,10 +30,14 @@ declare! {
     /// Corner 0/1/2/3 is NW/NE/SW/SE.
     /// Float offsets/sizes are requested cells, never screen coordinates.
     /// Separate focusable/mouse flags control keyboard and pointer entry.
+    /// Attachment-owned picker/whichkey floats reject tile and focusable=true;
+    /// their temporary keyboard focus stays on regions v2.
     /// Current, inspect and node are coherent individually; compare their
     /// revision fields and retry on a changed layout. Attachment names the
     /// registered window Core is preparing during attachment, or the focused
     /// window otherwise; current always retains actual layout/focus facts.
+    /// Placement returns revision and Float intent; tiled windows are Invalid.
+    /// Screen clipping belongs to TUI; geometry v1 remains tiled geometry.
     /// See windows.md.
     api windows ver 1 {
         0 split(request: Split) -> Rd: WRITE;
@@ -52,6 +56,7 @@ declare! {
         13 only(window: Rd) -> (): WRITE;
         14 geometry(provider: Rd) -> (): WRITE;
         15 attachment() -> Rd: READ;
+        16 placement(window: Rd) -> Placement: READ;
     }
     record Split { window: Rd, ask: Ask, axis: u8, before: bool, size: u64 }
     record Show { window: Rd, ask: Ask }
@@ -63,6 +68,7 @@ declare! {
         row: i64, col: i64, width: u64, height: u64,
         z: u64, focusable: bool, mouse: bool
     }
+    record Placement { revision: u64, request: Float }
     record Current { revision: u64, tab: Rd, window: Rd }
     record Window {
         revision: u64, tab: Rd, over: Rd, view: Rd, context: Rd,
@@ -252,4 +258,24 @@ declare! {
     record Weight { node: Rd, share: u64, total: u64 }
     record Weights { items: [Weight; 256], next: Rd }
     record Equalize { tree: Tree, after: Rd }
+}
+
+declare! {
+    /// Per-window `decoration`: floating border and title presentation.
+    ///
+    /// Border is empty or eight single-cell glyphs clockwise from NW.
+    /// Title has no controls and requires a border. Look carries resolved
+    /// style bits. Float dimensions describe content; borders are outside.
+    /// Configure on a tiled window is Invalid. Accepted writes announce
+    /// decoration/window Modify; only border presence changes layout revision.
+    ///
+    /// ```ignore
+    /// use client.window_looks
+    /// window_looks.current (window_looks.at /self/dev/windows/1/decoration)
+    /// ```
+    api window_looks ver 1 {
+        0 configure(value: Decoration) -> (): WRITE;
+        1 current() -> Decoration: READ;
+    }
+    record Decoration { border: [utf8(8); 8], title: utf8(256), look: u64 }
 }
