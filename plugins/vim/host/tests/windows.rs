@@ -156,7 +156,13 @@ impl Windows {
             dev::Want::Named("other") => {
                 Some(("other".into(), Editor::new().booted()))
             }
-            _ => Some(("vim".into(), editor.booted())),
+            dev::Want::Cell | dev::Want::Named("vim") => {
+                Some(("vim".into(), editor.booted()))
+            }
+            dev::Want::Container | dev::Want::Named("explorer") => {
+                Some(("explorer".into(), reovim_plugin_explorer::boot()))
+            }
+            dev::Want::Named(_) => None,
         });
         let root =
             dev::boot(&host, table, dev::Clip::none(), "", Some("a"), None, "")
@@ -1399,4 +1405,17 @@ fn quit_and_close_use_tab_lifecycle_before_final_window_policy() {
         common::completed(&it.host, &mut tui, ":q<CR>"),
         Step::Quit(0)
     ));
+}
+
+#[test]
+fn tabnew_keeps_its_vim_owner_over_a_container_shaped_scratch_buffer() {
+    let (it, mut tui) = Windows::with_tui("tabs-scratch-owner");
+    common::completed(&it.host, &mut tui, ":tabnew<CR>ix<Esc>");
+    let first = it.api(read_current).unwrap().window;
+    let source = it.view(first).over;
+    assert_eq!(ops::bytes(&it.host.own(), source).unwrap(), b"x");
+    common::completed(&it.host, &mut tui, "<C-w>v");
+    let second = it.api(read_current).unwrap().window;
+    assert_ne!(second, first);
+    assert_eq!(it.view(second).over, source);
 }

@@ -104,9 +104,12 @@ impl Editor {
             self.fails("E16: Invalid range");
             return Ok(());
         };
-        let Some((ask, fresh)) = self.window_target(ctx, path)? else {
+        let home = self.home.get().ok_or(Error::Closed)?;
+        let plugin = ops::info(ctx, home)?.name.ok_or(Error::Gone)?;
+        let Some((mut ask, fresh)) = self.window_target(ctx, path)? else {
             return Ok(());
         };
+        ask.plugin = plugin;
         let created = call.create(ask);
         if created.is_err()
             && let Some(draft) = fresh
