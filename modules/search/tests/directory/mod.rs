@@ -438,3 +438,39 @@ fn cached_directory_windows_preserve_single_source_match_semantics() {
         sut.close(directory.h);
     }
 }
+
+#[test]
+fn scanning_a_fifo_and_socket_tree_skips_them_without_opening_sources() {
+    let (sent, received) = std::sync::mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        special_tree();
+        sent.send(()).unwrap();
+    });
+    received
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("special-file traversal blocked");
+    worker.join().unwrap();
+}
+
+fn special_tree() {
+    let (sut, meter) = measured("directory-special-files", 64);
+    let fifo = sut.rig.dir().join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let _listener =
+        std::os::unix::net::UnixListener::bind(sut.rig.dir().join("socket"))
+            .unwrap();
+    let source = sut.source("regular", b"needle\n");
+    let view = sut.opened(args(root(&sut), "needle", 0));
+    let found = drained(&sut, view.matches);
+    assert_eq!(found, [search::Match { over: source, at: 0, len: 6 }]);
+    assert_eq!(outcomes(&sut, &view), [] as [directory::Outcome; 0]);
+    let p = record(&sut, &view);
+    assert_eq!((p.done, p.total, p.skipped, p.failed), (1, 1, 0, 0));
+    assert_eq!(meter.reads.borrow().as_slice(), [(0, 7), (0, 0)]);
+}

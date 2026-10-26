@@ -132,6 +132,8 @@ pub mod fs {
 
     impl Source {
         /// Open one regular file and capture its length without reading it.
+        /// Linux opens without blocking on a FIFO, validates the descriptor,
+        /// then restores blocking reads. Other backends keep their behavior.
         ///
         /// # Errors
         /// Host errors, or Unsupported without a hosted backend.

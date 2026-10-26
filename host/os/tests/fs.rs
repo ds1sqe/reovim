@@ -200,3 +200,46 @@ fn a_renamed_source_keeps_its_bytes_and_detects_later_mutation() {
     assert_eq!(source.read(0, 6), Err(fs::SourceError::Stale));
     assert_eq!(source.read(0, 0), Err(fs::SourceError::Stale));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn opening_a_fifo_refuses_without_waiting_for_a_writer() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = Dir::new("source-fifo");
+    let fifo = dir.path("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (sent, received) = mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        sent.send(fs::Source::open(&fifo).map(drop)).unwrap();
+    });
+    let result = received
+        .recv_timeout(Duration::from_secs(2))
+        .expect("Source::open blocked on a FIFO with no writer");
+    assert_eq!(result, Err(fs::SourceError::Host(Error::Unsupported)));
+    worker.join().unwrap();
+}
+
+#[test]
+fn metadata_omits_fifo_and_socket_entries() {
+    let dir = Dir::new("special-metadata");
+    let fifo = dir.path("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let socket = dir.path("socket");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    assert_eq!(fs::metadata(&fifo), Ok(None));
+    assert_eq!(fs::metadata(&socket), Ok(None));
+}

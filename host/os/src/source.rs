@@ -38,11 +38,13 @@ fn changed(a: &Metadata, b: &Metadata) -> bool {
 
 impl Source {
     pub fn open(path: &str) -> Result<Self, SourceError> {
-        let file = File::open(path).map_err(host)?;
+        let file = opened(path).map_err(host)?;
         let seen = file.metadata().map_err(host)?;
         if !seen.is_file() {
             return Err(SourceError::Host(Error::Unsupported));
         }
+        #[cfg(target_os = "linux")]
+        blocking(&file).map_err(host)?;
         Ok(Self {
             file,
             path: path.to_string(),
@@ -108,4 +110,43 @@ impl Source {
         read?;
         Ok(bytes)
     }
+}
+
+#[cfg(target_os = "linux")]
+const NONBLOCK: i32 = 0x800;
+
+#[cfg(target_os = "linux")]
+fn opened(path: &str) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // Inspect the opened descriptor: a pathname stat would race replacement.
+    File::options().read(true).custom_flags(NONBLOCK).open(path)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn opened(path: &str) -> std::io::Result<File> {
+    // Other backends retain their existing native open behavior.
+    File::open(path)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn blocking(file: &File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    unsafe extern "C" {
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+    }
+    const GET_FLAGS: i32 = 3;
+    const SET_FLAGS: i32 = 4;
+    let fd = file.as_raw_fd();
+    // SAFETY: the owned regular descriptor stays live; these commands only
+    // read/update its status flags, preserving every flag except NONBLOCK.
+    let flags = unsafe { fcntl(fd, GET_FLAGS) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: SET_FLAGS takes this integer flag word, with the same live fd.
+    if unsafe { fcntl(fd, SET_FLAGS, flags & !NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
