@@ -143,7 +143,7 @@ fn native_kernel_drop_pins_a_held_compile() {
     let command = format!(":load -l {path}<CR>");
     typed(&mut tui, &command);
     println!("reload_while_held_message={}", vim.message());
-    assert!(vim.message().ends_with("host: client.load: Busy"));
+    assert_eq!(vim.message(), "module is still in use; :load again shortly");
     assert_eq!(vim.text(), "original\n");
     assert!(
         reovim_sdk::cell::resolve(

@@ -198,6 +198,11 @@ impl Editor {
         result.output = reovim_sdk::sgr::plain(&result.output);
         if result.diagnostics.starts_with("/self/vim:1:1: unknown name") {
             self.fails(&alloc::format!("{E492} {line}"));
+        } else if name == "load"
+            && result.tier == 2
+            && result.fault.trim_end().ends_with("host: client.load: Busy")
+        {
+            self.fails("module is still in use; :load again shortly");
         } else if result.tier == 2 {
             self.fails(&alloc::format!(
                 "{}{}",
