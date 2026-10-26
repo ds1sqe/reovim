@@ -1,0 +1,244 @@
+//! Completed pages keep their identity and enforce the whole encoded bound.
+
+use alloc::vec::Vec;
+use core::cell::Ref;
+use reovim_kernel_interface::{Calls, Error, Rd};
+use reovim_sdk::{Encode, encode};
+
+use crate::{Git, Observed, job::Answer, repository, result};
+
+impl Git {
+    fn ready(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        kind: u8,
+    ) -> Result<Ref<'_, Observed>, Error> {
+        if self.state.borrow().results.get(&rd).ok_or(Error::Gone)?.state.kind
+            != kind
+        {
+            return Err(Error::Invalid);
+        }
+        self.pump(ctx, rd)?;
+        let observed =
+            Ref::filter_map(self.state.borrow(), |s| s.results.get(&rd))
+                .map_err(|_| Error::Gone)?;
+        if !observed.state.ready {
+            return Err(Error::Busy);
+        }
+        if !observed.state.error.is_empty() {
+            return Err(named(&observed.state.error));
+        }
+        Ok(observed)
+    }
+}
+
+impl repository::Api for Git {
+    fn status(&self, ctx: &dyn Calls, rd: Rd) -> Result<Rd, Error> {
+        self.query(ctx, rd, 1, None)
+    }
+
+    fn diff(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        file: repository::File,
+    ) -> Result<Rd, Error> {
+        self.query(ctx, rd, 2, Some(file))
+    }
+
+    fn hunks(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        file: repository::File,
+    ) -> Result<Rd, Error> {
+        self.query(ctx, rd, 4, Some(file))
+    }
+
+    fn blame(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: repository::File,
+    ) -> Result<Rd, Error> {
+        Err(Error::Unsupported)
+    }
+    fn branches(&self, _: &dyn Calls, _: Rd) -> Result<Rd, Error> {
+        Err(Error::Unsupported)
+    }
+    fn log(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: repository::Log,
+    ) -> Result<Rd, Error> {
+        Err(Error::Unsupported)
+    }
+    fn stage(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: repository::Hunk,
+    ) -> Result<Rd, Error> {
+        Err(Error::Unsupported)
+    }
+    fn reset(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: repository::Hunk,
+    ) -> Result<Rd, Error> {
+        Err(Error::Unsupported)
+    }
+    fn checkout(&self, _: &dyn Calls, _: Rd, _: Vec<u8>) -> Result<Rd, Error> {
+        Err(Error::Unsupported)
+    }
+}
+
+impl result::Api for Git {
+    fn state(&self, ctx: &dyn Calls, rd: Rd) -> Result<result::State, Error> {
+        self.pump(ctx, rd)?;
+        self.state
+            .borrow()
+            .results
+            .get(&rd)
+            .map(|r| r.state.clone())
+            .ok_or(Error::Gone)
+    }
+
+    fn status(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        page: result::Page,
+    ) -> Result<result::Status, Error> {
+        if page.count > 256 {
+            return Err(Error::Invalid);
+        }
+        let observed = self.ready(ctx, rd, 1)?;
+        let Some(Answer::Status { head, items, .. }) = &observed.answer else {
+            return Err(Error::Invalid);
+        };
+        let range = range(items.len(), &page)?;
+        bounded(result::Status {
+            head: head.clone(),
+            total: items.len() as u64,
+            items: items[range].to_vec(),
+        })
+    }
+
+    fn diff(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        page: result::Bytes,
+    ) -> Result<result::Diff, Error> {
+        if page.len > 65536 {
+            return Err(Error::Invalid);
+        }
+        let observed = self.ready(ctx, rd, 2)?;
+        let Some(Answer::File { patch, .. }) = &observed.answer else {
+            return Err(Error::Invalid);
+        };
+        let at = usize::try_from(page.at).map_err(|_| Error::Invalid)?;
+        if page.len > 65536 || at > patch.len() {
+            return Err(Error::Invalid);
+        }
+        let end = at
+            .checked_add(page.len as usize)
+            .ok_or(Error::Invalid)?
+            .min(patch.len());
+        bounded(result::Diff {
+            total: patch.len() as u64,
+            at: page.at,
+            bytes: patch[at..end].to_vec(),
+        })
+    }
+
+    fn hunks(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        page: result::Page,
+    ) -> Result<result::Hunks, Error> {
+        if page.count > 256 {
+            return Err(Error::Invalid);
+        }
+        let observed = self.ready(ctx, rd, 4)?;
+        let Some(Answer::File { hunks, .. }) = &observed.answer else {
+            return Err(Error::Invalid);
+        };
+        let range = range(hunks.len(), &page)?;
+        bounded(result::Hunks {
+            total: hunks.len() as u64,
+            items: hunks[range].to_vec(),
+        })
+    }
+
+    fn blame(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: result::Page,
+    ) -> Result<result::Blame, Error> {
+        Err(Error::Invalid)
+    }
+    fn branches(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: result::Page,
+    ) -> Result<result::Branches, Error> {
+        Err(Error::Invalid)
+    }
+    fn log(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: result::Page,
+    ) -> Result<result::Commits, Error> {
+        Err(Error::Invalid)
+    }
+    fn blocked(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: result::Page,
+    ) -> Result<result::Paths, Error> {
+        Err(Error::Invalid)
+    }
+}
+
+fn range(
+    total: usize,
+    page: &result::Page,
+) -> Result<core::ops::Range<usize>, Error> {
+    let first = usize::try_from(page.first).map_err(|_| Error::Invalid)?;
+    if page.count > 256 || first > total {
+        return Err(Error::Invalid);
+    }
+    let end = first
+        .checked_add(page.count as usize)
+        .ok_or(Error::Invalid)?
+        .min(total);
+    Ok(first..end)
+}
+
+fn bounded<T: Encode>(value: T) -> Result<T, Error> {
+    (encode(&value).len() <= 1 << 20).then_some(value).ok_or(Error::NoSpace)
+}
+
+fn named(name: &str) -> Error {
+    match name {
+        "Denied" => Error::Denied,
+        "Invalid" => Error::Invalid,
+        "NoSpace" => Error::NoSpace,
+        "Gone" => Error::Gone,
+        "Closed" => Error::Closed,
+        "Busy" => Error::Busy,
+        "Stale" => Error::Stale,
+        "Cancelled" => Error::Cancelled,
+        _ => Error::Unsupported,
+    }
+}

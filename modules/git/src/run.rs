@@ -1,0 +1,153 @@
+//! Bounded process collection; neither child waits nor stderr can stall a poll.
+
+use alloc::{boxed::Box, string::String, vec::Vec};
+use reovim_kernel_interface::{
+    Error,
+    process::{self, Process, Processes},
+};
+
+use crate::memory::Held;
+
+pub struct Failure {
+    pub(super) name: String,
+    pub(super) detail: Vec<u8>,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self { name: alloc::format!("{error:?}"), detail: Vec::new() }
+    }
+}
+
+pub struct Run {
+    process: Box<dyn Process>,
+    stream: usize,
+    sealed: bool,
+    pub(super) out: Vec<u8>,
+    err: Vec<u8>,
+    eof: [bool; 2],
+    limit: usize,
+}
+
+impl Run {
+    pub(super) fn new(
+        service: &dyn Processes,
+        cwd: &[u8],
+        args: Vec<Vec<u8>>,
+        limit: usize,
+    ) -> Result<Self, Failure> {
+        let process = service
+            .spawn(process::Request {
+                program: "git".into(),
+                args,
+                cwd: cwd.to_vec(),
+                env: alloc::vec![(
+                    b"GIT_CEILING_DIRECTORIES".to_vec(),
+                    cwd.to_vec()
+                )],
+                deadline_ms: 0,
+            })
+            .map_err(mapped)?;
+        Ok(Self {
+            process,
+            stream: 0,
+            sealed: false,
+            out: Vec::new(),
+            err: Vec::new(),
+            eof: [false; 2],
+            limit,
+        })
+    }
+
+    pub(super) fn step(
+        &mut self,
+        held: &mut Held,
+    ) -> Result<Option<i64>, Failure> {
+        self.seal()?;
+        let stream = if self.stream == 0 {
+            process::Stream::Out
+        } else {
+            process::Stream::Err
+        };
+        self.read(stream, held)?;
+        self.stream ^= 1;
+        let code = match self.process.wait() {
+            process::Status::Running => return Ok(None),
+            process::Status::Exited(code) => code,
+            process::Status::Failed(error) => return Err(mapped(error)),
+            process::Status::Signalled(_) => return Err(self.failed()),
+        };
+        if self.eof != [true; 2] {
+            return Ok(None);
+        }
+        Ok(Some(code))
+    }
+
+    fn seal(&mut self) -> Result<(), Failure> {
+        if !self.sealed {
+            self.sealed = match self.process.close_stdin() {
+                Ok(sealed) => sealed,
+                Err(process::Error::Gone) => true,
+                Err(error) => return Err(mapped(error)),
+            };
+        }
+        Ok(())
+    }
+
+    fn read(
+        &mut self,
+        stream: process::Stream,
+        held: &mut Held,
+    ) -> Result<(), Failure> {
+        let (target, limit, eof) = match stream {
+            process::Stream::Out => (&mut self.out, self.limit, 0),
+            process::Stream::Err => (&mut self.err, 4096, 1),
+        };
+        match self.process.read(stream, 65536).map_err(mapped)? {
+            process::Read::Pending => {}
+            process::Read::Eof => self.eof[eof] = true,
+            process::Read::Data(bytes) => {
+                append(target, bytes, limit, held)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn failed(&self) -> Failure {
+        Failure { name: "GitFailed".into(), detail: self.err.clone() }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.process.cancel();
+    }
+}
+
+fn mapped(error: process::Error) -> Failure {
+    let name = match error {
+        process::Error::NotFound => "Unavailable",
+        process::Error::Denied => "Denied",
+        process::Error::Invalid => "Invalid",
+        process::Error::NoSpace => "NoSpace",
+        process::Error::Unsupported => "Unsupported",
+        process::Error::Gone => "Gone",
+        process::Error::Cancelled | process::Error::TimedOut => "Busy",
+        process::Error::Io => "Io",
+    };
+    Failure { name: name.into(), detail: Vec::new() }
+}
+
+fn append(
+    target: &mut Vec<u8>,
+    bytes: Vec<u8>,
+    limit: usize,
+    held: &mut Held,
+) -> Result<(), Failure> {
+    if target.len().saturating_add(bytes.len()) > limit {
+        return Err(Error::NoSpace.into());
+    }
+    held.vector(target, bytes.len())?;
+    target.extend(bytes);
+    Ok(())
+}

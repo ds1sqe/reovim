@@ -79,7 +79,7 @@ mod tests {
             .join(format!("reovim-core-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let root = dir.to_str().unwrap();
-        let Ok((kernel, _modules)) = boot(root, &[]) else {
+        let Ok((kernel, _modules)) = boot(root, &[], None) else {
             panic!("the server did not boot")
         };
         // A link makes a Session with a capability cell in it, and the

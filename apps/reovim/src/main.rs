@@ -9,6 +9,7 @@ mod client;
 mod clipboard;
 mod dump;
 mod frame_trace;
+mod git;
 mod jobs;
 mod local;
 mod log;

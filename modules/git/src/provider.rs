@@ -1,0 +1,229 @@
+//! Resource dispatch; owner borrows end before every call into another Module.
+
+use alloc::{format, string::ToString, vec::Vec};
+use reovim_kernel_interface::{
+    Calls, Driver, DriverId, Error, Flags, Hash, Module, Rd, Reply, Rights,
+    part,
+};
+use reovim_sdk::encode;
+
+use crate::{Git, Part, git_open, patch, repository, result};
+
+mod leases;
+mod pages;
+
+impl Git {
+    fn next(&self) -> Result<alloc::string::String, Error> {
+        let mut state = self.state.borrow_mut();
+        state.made = state.made.checked_add(1).ok_or(Error::NoSpace)?;
+        Ok(state.made.to_string())
+    }
+
+    fn rd(&self, cookie: u64) -> Result<Rd, Error> {
+        self.state.borrow().handles.get(&cookie).map(|h| h.0).ok_or(Error::Gone)
+    }
+
+    fn node(&self, rd: Rd) -> Result<(Rd, Part), Error> {
+        self.state.borrow().nodes.get(&rd).copied().ok_or(Error::Gone)
+    }
+
+    fn pump(&self, ctx: &dyn Calls, root: Rd) -> Result<(), Error> {
+        let Some((mut job, mut held)) = self.take_work(root)? else {
+            return Ok(());
+        };
+        let outcome = job.step(ctx, &mut held);
+        let mut state = self.state.borrow_mut();
+        let result = state.results.get_mut(&root).ok_or(Error::Gone)?;
+        result.progress.done = result.progress.done.saturating_add(1);
+        let finished = match outcome {
+            Ok(false) => {
+                result.job = Some(job);
+                false
+            }
+            Ok(true) => {
+                let answer = job.finish();
+                held.retain(answer.retained());
+                result.answer = Some(answer);
+                result.state.ready = true;
+                result.progress.total = result.progress.done;
+                true
+            }
+            Err(error) => {
+                drop(job);
+                result.state.ready = true;
+                result.state.error = error.name;
+                result.state.detail = error.detail;
+                held.retain(result.state.detail.capacity());
+                true
+            }
+        };
+        result.held = Some(held);
+        let children = result.children;
+        drop(state);
+        ctx.changed(children[1], reovim_kernel_interface::Kind::Modify)?;
+        if finished {
+            ctx.changed(children[0], reovim_kernel_interface::Kind::Modify)?;
+            ctx.changed(root, reovim_kernel_interface::Kind::Modify)?;
+        }
+        Ok(())
+    }
+
+    fn take_work(
+        &self,
+        root: Rd,
+    ) -> Result<Option<(crate::job::Job, crate::memory::Held)>, Error> {
+        let mut state = self.state.borrow_mut();
+        let result = state.results.get_mut(&root).ok_or(Error::Gone)?;
+        if result.state.ready {
+            return Ok(None);
+        }
+        let job = result.job.take().ok_or(Error::Busy)?;
+        let held = result.held.take().ok_or(Error::Busy)?;
+        Ok(Some((job, held)))
+    }
+
+    fn read_node(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        at: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let (root, kind) = self.node(rd)?;
+        if matches!(kind, Part::Result | Part::State | Part::Progress) {
+            self.pump(ctx, root)?;
+        }
+        let state = self.state.borrow();
+        let result = state.results.get(&root);
+        let bytes = match kind {
+            Part::State => encode(&result.ok_or(Error::Gone)?.state),
+            Part::Progress => encode(&result.ok_or(Error::Gone)?.progress),
+            Part::Result => return text(result.ok_or(Error::Gone)?, at, len),
+            Part::Open => b"open(root: Rd) -> repository\n".to_vec(),
+            Part::Repository => {
+                b"status(), diff(file), hunks(file) -> result\n".to_vec()
+            }
+        };
+        Ok(part(&bytes, at, len.min(65536)))
+    }
+
+    fn called(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        api: Hash,
+        number: u16,
+        input: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let (_, kind) = self.node(rd)?;
+        match kind {
+            Part::Open if api == git_open::hash() => {
+                git_open::dispatch(self, ctx, rd, number, input)
+            }
+            Part::Repository if api == repository::hash() => {
+                repository::dispatch(self, ctx, rd, number, input)
+            }
+            Part::Result if api == result::hash() => {
+                result::dispatch(self, ctx, rd, number, input)
+            }
+            _ => Err(Error::Unsupported),
+        }
+    }
+}
+
+impl Module for Git {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        let rd = ctx.register(DriverId(0), home, Some("open"))?;
+        ctx.report(rd, Flags::READ.union(Flags::WRITE), &self.decls[..1])?;
+        let mut state = self.state.borrow_mut();
+        state.home = Some(home);
+        state.nodes.insert(rd, (rd, Part::Open));
+        Ok(())
+    }
+
+    fn stop(&self) {
+        self.state.take();
+    }
+}
+
+impl Driver for Git {
+    fn open(&self, ctx: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
+        self.opened(ctx, rd, rights).into()
+    }
+
+    fn lookup(&self, _: &dyn Calls, rd: Rd, name: &str) -> Reply<Rd> {
+        let valid = name.is_empty()
+            && self.node(rd).is_ok_and(|(_, part)| {
+                matches!(part, Part::Repository | Part::Result)
+            });
+        valid.then_some(rd).ok_or(Error::Gone).into()
+    }
+
+    fn read(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        self.rd(h).and_then(|rd| self.read_node(ctx, rd, at, len)).into()
+    }
+
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        api: Hash,
+        number: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        self.rd(h)
+            .and_then(|rd| self.called(ctx, rd, api, number, input))
+            .into()
+    }
+
+    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        self.closed(ctx, h).into()
+    }
+}
+
+fn text(
+    result: &crate::Observed,
+    at: u64,
+    len: usize,
+) -> Result<Vec<u8>, Error> {
+    let prefix = if !result.state.ready {
+        b"pending\n".to_vec()
+    } else if !result.state.error.is_empty() {
+        [
+            format!("error {} ", result.state.error).as_bytes(),
+            &patch::quoted(b"", &result.state.detail),
+            b"\n",
+        ]
+        .concat()
+    } else {
+        let name = match result.state.kind {
+            1 => "status",
+            2 => "diff",
+            _ => "hunks",
+        };
+        format!("{name} ready\n").into_bytes()
+    };
+    let body =
+        result.answer.as_ref().map_or(b"".as_slice(), crate::job::Answer::text);
+    let at = usize::try_from(at).map_err(|_| Error::Invalid)?;
+    let mut out = Vec::new();
+    let len = len.min(65536);
+    if at < prefix.len() {
+        out.extend_from_slice(
+            &prefix[at..prefix.len().min(at.saturating_add(len))],
+        );
+    }
+    let start = at.saturating_sub(prefix.len());
+    if start < body.len() && out.len() < len {
+        out.extend_from_slice(
+            &body[start..body.len().min(start + len - out.len())],
+        );
+    }
+    Ok(out)
+}

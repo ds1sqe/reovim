@@ -140,6 +140,8 @@ dependencies = [
  "reovim-client-region",
  "reovim-client-sh",
  "reovim-client-tui",
+ "reovim-fs-api",
+ "reovim-git-api",
  "reovim-host",
  "reovim-kernel-abi",
  "reovim-kernel-interface",
@@ -147,6 +149,7 @@ dependencies = [
  "reovim-module-coreutils",
  "reovim-module-elf",
  "reovim-module-fs",
+ "reovim-module-git",
  "reovim-module-hex",
  "reovim-module-search",
  "reovim-module-sysutils",
@@ -247,6 +250,7 @@ dependencies = [
 name = "reovim-fs-api"
 version = "0.16.0-dev"
 dependencies = [
+ "reovim-kernel-interface",
  "reovim-sdk",
 ]
 
@@ -333,6 +337,22 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-kernel-runtime",
  "reovim-sdk",
+]
+
+[[package]]
+name = "reovim-module-git"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-fs-api",
+ "reovim-git-api",
+ "reovim-host",
+ "reovim-kernel-interface",
+ "reovim-kernel-runtime",
+ "reovim-module-fs",
+ "reovim-module-text",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-text-api",
 ]
 
 [[package]]
@@ -453,6 +473,7 @@ dependencies = [
  "reovim-client-api",
  "reovim-client-sh",
  "reovim-client-tui",
+ "reovim-git-api",
  "reovim-kernel-interface",
  "reovim-module-coreutils",
  "reovim-module-sysutils",

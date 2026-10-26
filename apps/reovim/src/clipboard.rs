@@ -116,7 +116,7 @@ fn select(
     })
 }
 
-fn executable(name: &str) -> Option<Vec<u8>> {
+pub fn executable(name: &str) -> Option<Vec<u8>> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths).find_map(|dir| {
         let path = dir.join(name);

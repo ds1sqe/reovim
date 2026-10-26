@@ -1,8 +1,10 @@
 # Git Module contract
 
-These Experimental [declarations](api/src/lib.rs) have no provider yet.
-The provider will invoke Git through the separately owned host process
-primitive. This package introduces no subprocess API or repository reader.
+The Experimental [declarations](api/src/lib.rs) have a `no_std + alloc`
+provider for status, diff and hunks. Other declared queries and mutations
+return `Unsupported`. Git runs only through the separately granted Interface
+Process table; this package introduces no native subprocess or repository
+reader.
 Plugins depend on these declarations and Resource paths, never a concrete
 provider. Client presentation, key bindings and picker actions stay outside
 this Module. There is no stash or whole-file staging API here.
@@ -207,3 +209,31 @@ empty detail. Failed result page calls return the matching Kernel error
 when its name is recorded, otherwise `Unsupported`; state preserves the
 specific Git cause. Empty status/log or unchanged hunks are successful
 empty results, never a substitute for a failed Git invocation.
+
+## Provider admission and servicing
+
+Composition injects a Git-only Process grant and the FS owner's registered
+Directory-Rd resolver. The resolver performs no native lookup; Process owns
+canonical-root containment on its worker. This is an injected adapter service,
+not a declared filesystem directory capability. Promote that capability when
+Terminal or Code also needs directory identity.
+
+A result advances only when its root, state, progress or page is read. Each
+poll drains at most 64 KiB from one process stream, captures at most 64 KiB
+from the Buffer, or spends at most 16,384 comparison/scan operations. Process
+output/completion wakes composition's existing notifier. There is no autonomous
+Module servicing. These bounds support measurement; they are not a timing
+qualification for every machine.
+
+Admission allows eight repository roots, sixteen result roots and 1,024
+handles. Unobserved results retire with their repository. Provider reservations
+share 64 MiB, including a fixed 1 MiB owner allowance and 256 KiB per result;
+completed results release temporary reservations. The native Process adapter
+has its own [admission](../../host/os/process.md).
+
+Each index/Buffer input is at most 8 MiB, patches at most 16 MiB, and status
+raw/retained records at most 16 MiB and 65,536 entries. Diagnostics admit 4,096
+bytes. Each snapshot admits at most 87,381 line records, edit trace state at
+most 8 MiB, and a result at most 16,384 hunks. Diffing refuses `NoSpace` after
+16,777,216 elementary operations; it never substitutes an approximate diff.
+Index identity changes retry preparation twice, then fail `Busy`.

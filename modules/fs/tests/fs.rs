@@ -1,14 +1,13 @@
 //! The fs Driver on a fresh directory, through the real Kernel.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use reovim_host::clock;
 use reovim_kernel_interface::{
-    Driver, Error, Flags, Handle, Kind, Op, Out, Rd, Reply, Rights,
+    Error, Flags, Handle, Kind, Op, Out, Rd, Reply, Rights,
 };
 use reovim_kernel_runtime::{Heap, Kernel, Limits, ROOT};
-use reovim_module_fs::{Fs, fs};
+use reovim_module_fs::fs;
 use reovim_sdk::{decode, encode};
 
 /// A directory of its own for one test, removed on drop.
@@ -39,18 +38,18 @@ struct Rig {
     caller: reovim_kernel_interface::Caller,
     seq: std::cell::Cell<u64>,
     root: Rd,
+    directory: reovim_fs_api::Directory,
 }
 
 impl Rig {
     fn new(test: &str) -> Self {
         let dir = Dir::new(test);
         let kernel = Kernel::new(clock::now, Heap::default, Limits::default());
-        let fs = Rc::new(Fs::new(dir.0.to_str().unwrap().to_string()));
-        let driver: Rc<dyn Driver> = fs.clone();
-        kernel.load("fs", fs, vec![driver]).unwrap();
+        let (fs, directory) = reovim_module_fs::bound(dir.0.to_str().unwrap());
+        kernel.load("fs", fs.module, fs.drivers).unwrap();
         let caller = kernel.caller_new();
         let seq = std::cell::Cell::new(0);
-        let mut rig = Self { dir, kernel, caller, seq, root: ROOT };
+        let mut rig = Self { dir, kernel, caller, seq, root: ROOT, directory };
         let module = rig.lookup(ROOT, "module");
         let home = rig.lookup(module, "fs");
         rig.root = rig.lookup(home, "root");
@@ -520,4 +519,24 @@ fn staged_jobs_guard_offsets_length_and_install_only_after_seal() {
     assert_eq!(std::fs::read(path).unwrap(), b"abcdef");
     rig.ok(Op::Close { h: held });
     assert_eq!(rig.err(Op::Info { rd: job }), Error::Invalid);
+}
+
+#[test]
+fn injected_directory_identity_uses_owned_nodes_without_disk_probing() {
+    let rig = Rig::new("directory-identity");
+    std::fs::create_dir(rig.dir.path("sub")).unwrap();
+    std::fs::write(rig.dir.path("file"), b"value").unwrap();
+    let sub = rig.lookup(rig.root, "sub");
+    let file = rig.lookup(rig.root, "file");
+    assert_eq!(
+        (rig.directory)(rig.root).unwrap(),
+        rig.dir.0.to_str().unwrap().as_bytes(),
+    );
+    std::fs::remove_dir(rig.dir.path("sub")).unwrap();
+    assert_eq!(
+        (rig.directory)(sub).unwrap(),
+        rig.dir.path("sub").to_str().unwrap().as_bytes(),
+    );
+    assert_eq!((rig.directory)(file), Err(Error::Unsupported));
+    assert_eq!((rig.directory)(Rd(u64::MAX)), Err(Error::Invalid));
 }

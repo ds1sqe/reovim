@@ -86,8 +86,26 @@ const fn map(error: reovim_host::Error) -> Error {
 /// The fs Module over `root`, ready for `load`.
 #[must_use]
 pub fn boot(root: &str) -> Booted {
+    bound(root).0
+}
+
+/// Assemble FS together with its owned directory identity resolver.
+/// The resolver consults registered nodes only; it never probes the disk.
+///
+/// ```
+/// let (module, directory) = reovim_module_fs::bound("/");
+/// assert!(directory(reovim_kernel_interface::Rd(0)).is_err());
+/// assert!(!module.drivers.is_empty());
+/// ```
+#[must_use]
+pub fn bound(root: &str) -> (Booted, reovim_fs_api::Directory) {
     let fs = Rc::new(Fs::new(String::from(root)));
-    Booted { module: fs.clone(), drivers: alloc::vec![fs] }
+    let owner = fs.clone();
+    let directory = Rc::new(move |rd| {
+        let (path, dir) = owner.path(rd)?;
+        dir.then(|| path.into_bytes()).ok_or(Error::Unsupported)
+    });
+    (Booted { module: fs.clone(), drivers: alloc::vec![fs] }, directory)
 }
 
 impl Fs {

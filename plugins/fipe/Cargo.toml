@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+reovim-git-api = { path = "../../modules/git/api" }
 reovim-plugin-diagnostics = { path = "../diagnostics" }
 fipe = "=0.2.0-dev.2"
 reovim-search-api = { path = "../../modules/search/api" }

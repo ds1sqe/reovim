@@ -93,12 +93,12 @@ pub fn bare(
     line: Option<usize>,
     files: &[String],
 ) -> Result<u8, Fail> {
-    let (kernel, _modules) = boot("/", sys)?;
+    let (notifier, waiting) = wake::pair()?;
+    let (kernel, _modules) = boot("/", sys, Some(&notifier))?;
     // Before the terminal is taken: the hook `enter` installs wraps
     // this one, so a panic gives the terminal back, then says where
     // the core went.
     crate::dump::watch(&kernel);
-    let (notifier, waiting) = wake::pair()?;
     let links =
         Rc::new(RefCell::new(Links::listen(socket, Some(notifier.clone()))?));
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
@@ -627,7 +627,7 @@ mod tests {
             .join(format!("reovim-idle-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("file"), b"abc\n").unwrap();
-        let (kernel, _modules) = server::boot(dir.to_str().unwrap(), &[])
+        let (kernel, _modules) = server::boot(dir.to_str().unwrap(), &[], None)
             .unwrap_or_else(|error| panic!("{error}"));
         let host = client::over(Local::client(&kernel, None).unwrap())
             .unwrap_or_else(|error| panic!("{error}"));
@@ -705,7 +705,7 @@ mod tests {
         std::fs::create_dir(dir.join("d")).unwrap();
         let root = dir.to_str().unwrap();
 
-        let Ok((kernel, _modules)) = server::boot(root, &[]) else {
+        let Ok((kernel, _modules)) = server::boot(root, &[], None) else {
             panic!("the server did not boot")
         };
         let client = Local::client(&kernel, None).unwrap();
@@ -767,7 +767,7 @@ mod tests {
         drop(big);
         let root = dir.to_str().unwrap();
 
-        let Ok((kernel, _modules)) = server::boot(root, &[]) else {
+        let Ok((kernel, _modules)) = server::boot(root, &[], None) else {
             panic!("the server did not boot")
         };
         let client = Local::client(&kernel, None).unwrap();
@@ -811,7 +811,7 @@ mod tests {
         std::fs::write(dir.join("a"), "plain\n").unwrap();
         let root = dir.to_str().unwrap();
 
-        let Ok((kernel, _modules)) = server::boot(root, &[]) else {
+        let Ok((kernel, _modules)) = server::boot(root, &[], None) else {
             panic!("the server did not boot")
         };
         let client = Local::client(&kernel, None).unwrap();

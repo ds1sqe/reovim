@@ -48,6 +48,8 @@ reovim-module-coreutils = { path = "../../modules/coreutils" }
 reovim-module-hex = { path = "../../modules/hex" }
 reovim-module-elf = { path = "../../modules/elf" }
 reovim-module-text = { path = "../../modules/text" }
+reovim-fs-api = { path = "../../modules/fs/api" }
+reovim-module-git = { path = "../../modules/git" }
 reovim-module-fs = { path = "../../modules/fs" }
 reovim-module-search = { path = "../../modules/search" }
 reovim-sdk = { path = "../../sdk/rust" }
@@ -55,3 +57,6 @@ reovim-module-sysutils = { path = "../../modules/sysutils" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+reovim-git-api = { path = "../../modules/git/api" }

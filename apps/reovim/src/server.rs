@@ -44,6 +44,7 @@ fn heap() -> Heap {
 pub fn boot(
     root: &str,
     sys: &[(String, String)],
+    wake: Option<&wake::Sender>,
 ) -> Result<(Rc<Kernel>, Vec<Booted>), Fail> {
     let native =
         std::path::absolute(root).map_err(|_| reovim_host::Error::Io)?;
@@ -54,8 +55,21 @@ pub fn boot(
             .map_err(|error| Fail::Sys(name.clone(), value.clone(), error))?;
     }
     let mut booted = Vec::new();
+    let mut directory = None;
     for (name, boot) in MODULES {
-        let module = boot(root);
+        let module = match *name {
+            "fs" => {
+                let (module, resolver) = reovim_module_fs::bound(root);
+                directory = Some(resolver);
+                module
+            }
+            "git" => crate::git::boot(
+                root,
+                directory.clone().ok_or(Error::Unsupported)?,
+                wake.cloned(),
+            ),
+            _ => boot(root),
+        };
         kernel.load(name, module.module.clone(), module.drivers.clone())?;
         booted.push(module);
     }
@@ -214,7 +228,7 @@ pub fn run(
     log: Option<&str>,
     sys: &[(String, String)],
 ) -> Result<(), Fail> {
-    let (kernel, _modules) = boot(root, sys)?;
+    let (kernel, _modules) = boot(root, sys, None)?;
     crate::dump::watch(&kernel);
     let mut links = Links::listen(socket, None)?;
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;

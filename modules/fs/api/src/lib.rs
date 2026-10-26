@@ -2,6 +2,25 @@
 #![forbid(unsafe_code)]
 //! Filesystem operations declared independently of their native provider.
 
+extern crate alloc;
+
+/// Composition's FS-owned directory identity lookup; it performs no I/O.
+///
+/// This injected service is not a Resource capability or a pathname grant.
+/// Process grants validate its native cwd asynchronously before spawning.
+///
+/// ```
+/// let unavailable: reovim_fs_api::Directory = alloc::rc::Rc::new(|_| {
+///     Err(reovim_kernel_interface::Error::Unsupported)
+/// });
+/// # extern crate alloc;
+/// ```
+pub type Directory = alloc::rc::Rc<
+    dyn Fn(
+        reovim_kernel_interface::Rd,
+    ) -> Result<alloc::vec::Vec<u8>, reovim_kernel_interface::Error>,
+>;
+
 use reovim_sdk::declare;
 
 declare! {
