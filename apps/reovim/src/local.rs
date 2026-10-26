@@ -38,9 +38,10 @@ impl Local {
 
 impl Carrier for Local {
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        self.kernel.poll_workers(crate::server::REMOTE_BATCH);
         self.connection
             .handle(&self.kernel, bytes, &mut self.files)
-            .ok_or(Fault::Wire)
+            .ok_or(Fault::Carrier)
     }
 
     /// The other links served, never this Client's own: what this one
@@ -48,6 +49,7 @@ impl Carrier for Local {
     /// messages arrive on this thread. Without it the editor's own
     /// loop would never be reached again.
     fn pause(&mut self) {
+        self.kernel.poll_workers(crate::server::REMOTE_BATCH);
         let Some(links) = &self.links else { return };
         if let Ok(mut links) = links.try_borrow_mut() {
             links.drain(&self.kernel);

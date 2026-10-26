@@ -157,6 +157,10 @@ fn serve_bare_to(
     deadline: Instant,
     mut input: impl FnMut() -> Result<Option<term::Event>, reovim_host::Error>,
 ) -> Result<Option<term::Event>, Fail> {
+    if let Some(input) = input()? {
+        return Ok(Some(input));
+    }
+    kernel.poll_workers(1);
     for _ in 0..crate::server::REMOTE_BATCH {
         if !links.borrow_mut().has_message() {
             return Ok(None);

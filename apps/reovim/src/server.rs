@@ -200,7 +200,11 @@ impl Links {
     /// Serve one message if one arrives within `wait`, forever with
     /// `None`. True when something was served.
     pub fn step(&mut self, kernel: &Kernel, wait: Option<Duration>) -> bool {
+        kernel.poll_workers(REMOTE_BATCH);
         let item = self.queued.take().or_else(|| match wait {
+            None if kernel.workers_active() => {
+                self.inbound.recv_timeout(Duration::from_millis(1)).ok()
+            }
             None => self.inbound.recv().ok(),
             Some(wait) => self.inbound.recv_timeout(wait).ok(),
         });
@@ -246,9 +250,10 @@ impl Links {
         let reply = end.handle(kernel, bytes, &mut self.files);
         let oversized =
             reply.as_ref().is_some_and(|r| r.len() > MAX_FRAME_BYTES);
+        let lost = end.service_fault().is_some();
         let answer =
-            if oversized { Answer::Close } else { Answer::Send(reply) };
-        if sender.try_send(answer).is_err() || oversized {
+            if oversized || lost { Answer::Close } else { Answer::Send(reply) };
+        if sender.try_send(answer).is_err() || oversized || lost {
             self.ended(kernel, link);
         }
     }
