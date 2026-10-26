@@ -161,7 +161,9 @@ impl Drop for Server {
 /// and the `--log` file in `dir` when `log`.
 pub fn serving(dir: &Path, socket: &str, sys: &[&str], log: bool) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_reovim"));
-    command.args(["server", "--socket", socket, "--root"]).arg(dir);
+    command
+        .current_dir(dir)
+        .args(["server", "--socket", socket, "--root", "."]);
     for one in sys {
         command.args(["--sys", one]);
     }

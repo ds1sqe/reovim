@@ -45,6 +45,9 @@ pub fn boot(
     root: &str,
     sys: &[(String, String)],
 ) -> Result<(Rc<Kernel>, Vec<Booted>), Fail> {
+    let native =
+        std::path::absolute(root).map_err(|_| reovim_host::Error::Io)?;
+    let root = native.to_str().ok_or(Error::Unsupported)?;
     let kernel = Kernel::new(clock::now, heap, Limits::default());
     for (name, value) in sys {
         set(&kernel, name, value)
