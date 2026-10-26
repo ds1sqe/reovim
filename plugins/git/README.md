@@ -6,7 +6,7 @@ input turns. Frame/looks queries never advance Git. The provider owns Git
 processes, captured comparisons and mutations; the Plugin never shells out.
 
 Each source-backed draft under the configured filesystem root has a
-`/self/git/N` node offering Client `git_hunks/1`, with a `looks/4` child.
+`/self/git/N` node offering Client `git/1`, with a `looks/4` child.
 It opens the file's directory; the provider discovers the enclosing repo
 within the FS grant and privately resolves the relative file path. Multiple
 repositories and linked worktrees are independent; nonrepositories stay

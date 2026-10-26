@@ -1013,7 +1013,7 @@ declare! {
     /// Actions refuse Stale for pending draft edits or moved snapshots.
     /// Stage/reset admit asynchronous work; Plugin messages report results.
     /// Preview queues bounded reads and reports on the message surface.
-    api git_hunks ver 1 {
+    api git ver 1 {
         0 navigate(request: Move) -> Destination: READ;
         1 stage(request: Selected) -> (): WRITE;
         2 reset(request: Selected) -> (): WRITE;

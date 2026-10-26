@@ -4,7 +4,7 @@ use reovim_client::{
     Host,
     dev::{Clip, Table},
 };
-use reovim_client_api::{git_hunks, looks};
+use reovim_client_api::{git, looks};
 use reovim_git_api::index;
 use reovim_host::process::{Program, Service};
 use reovim_kernel_interface::{Calls, ModuleId, Rights};
@@ -261,8 +261,7 @@ fn marks_follow_esc_and_navigation_counts_wrap_without_writing_disk() {
     let node = cell::resolve(ctx, ROOT, "/self/git/0").unwrap();
     let h = ctx.open(node, Rights::WRITE).unwrap();
     assert_eq!(
-        git_hunks::Call(&mut ctx, h)
-            .stage(git_hunks::Selected { revision: 1, line: 0 }),
+        git::Call(&mut ctx, h).stage(git::Selected { revision: 1, line: 0 }),
         Err(reovim_kernel_interface::Error::Stale)
     );
     ops::close(ctx, h).unwrap();

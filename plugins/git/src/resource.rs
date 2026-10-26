@@ -2,7 +2,7 @@
 
 use crate::{Action, Git, Query, Served, marks, preview::Preview, schedule};
 use alloc::{format, vec::Vec};
-use reovim_client_api::{git_hunks as api, looks};
+use reovim_client_api::{git as api, looks};
 use reovim_git_api::{git_open, repository};
 use reovim_kernel_interface::{
     Calls, Driver, DriverId, Error, Flags, Hash, Module, Rd, Reply, Rights,

@@ -1,7 +1,7 @@
 //! Zero-context hunk boundaries become source-line marks and destinations.
 
 use alloc::{format, vec::Vec};
-use reovim_client_api::{git_hunks::Destination, looks};
+use reovim_client_api::{git::Destination, looks};
 use reovim_git_api::result::Hunk;
 use reovim_kernel_interface::Error;
 use reovim_sdk::sgr;

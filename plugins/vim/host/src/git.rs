@@ -2,7 +2,7 @@
 
 use crate::Editor;
 use alloc::{format, string::String};
-use reovim_client_api::git_hunks;
+use reovim_client_api::git;
 use reovim_kernel_interface::{Calls, Error, Rights};
 use reovim_sdk::{cell, ops, walk::ROOT};
 use reovim_text_api::history;
@@ -57,9 +57,9 @@ impl Editor {
         line: u64,
         count: u64,
     ) -> Result<String, Error> {
-        let mut call = git_hunks::Call(&mut &*ctx, h);
+        let mut call = git::Call(&mut &*ctx, h);
         if matches!(name, "GitNextHunk" | "GitPreviousHunk") {
-            let target = call.navigate(git_hunks::Move {
+            let target = call.navigate(git::Move {
                 revision,
                 line,
                 count,
@@ -68,7 +68,7 @@ impl Editor {
             self.vim.borrow_mut().goto(&format!("{}:1", target.line + 1));
             return Ok(target.message);
         }
-        let selected = git_hunks::Selected { revision, line };
+        let selected = git::Selected { revision, line };
         match name {
             "GitStageHunk" => call.stage(selected)?,
             "GitResetHunk" => call.reset(selected)?,

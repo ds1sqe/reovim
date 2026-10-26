@@ -4,9 +4,9 @@
 ##! Actions refuse Stale for pending draft edits or moved snapshots.
 ##! Stage/reset admit asynchronous work; Plugin messages report results.
 ##! Preview queues bounded reads and reports on the message surface.
-##! git_hunks api, version 1.
+##! git api, version 1.
 ## The resource at `path` that offers this api.
-pub at: (path: String) -> Rd<client.git_hunks>
+pub at: (path: String) -> Rd<client.git>
 ## The Move type.
 pub type Move {
     ## The revision field.
@@ -33,10 +33,10 @@ pub type Selected {
     pub line: U64,
 }
 ## Needs READ.
-pub navigate: (h: Rd<client.git_hunks>) -> (revision: U64) -> (line: U64) -> (count: U64) -> (backward: Bool) -> Destination
+pub navigate: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> (count: U64) -> (backward: Bool) -> Destination
 ## Needs WRITE.
-pub stage: (h: Rd<client.git_hunks>) -> (revision: U64) -> (line: U64) -> ()
+pub stage: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
 ## Needs WRITE.
-pub reset: (h: Rd<client.git_hunks>) -> (revision: U64) -> (line: U64) -> ()
+pub reset: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
 ## Needs WRITE.
-pub preview: (h: Rd<client.git_hunks>) -> (revision: U64) -> (line: U64) -> ()
+pub preview: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
