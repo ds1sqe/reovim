@@ -11,9 +11,11 @@ impl Pane {
         host: &Host,
         window: Rd,
         layouts: &layout::Layouts,
+        editing: bool,
     ) -> Result<Self, Error> {
         let ctx = host.own();
         let layout = layouts.window(host, window)?;
+        layout.editing.set(editing);
         let cells = PaneCells::open(&ctx, window)?;
         let options = match crate::view_options::Options::open(&ctx, window) {
             Ok(options) => options,
@@ -95,7 +97,12 @@ impl Tui {
         }
         let pane = match self.panes.remove(&window) {
             Some(pane) => pane,
-            None => Pane::open(&self.host, window, &self.layouts)?,
+            None => Pane::open(
+                &self.host,
+                window,
+                &self.layouts,
+                !self.chrome.is_float(window),
+            )?,
         };
         let old = core::mem::replace(&mut self.pane, pane);
         self.panes.insert(old.window, old);

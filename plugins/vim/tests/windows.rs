@@ -2,8 +2,53 @@
 mod common;
 
 use common::{Vim, typed};
+use reovim_client_api::chrome::rows::Position;
 use reovim_kernel_interface::{Error, Rd};
 use reovim_plugin_vim::Mode;
+
+#[test]
+fn pointer_positions_update_an_inactive_window_without_changing_focus() {
+    let mut vim = shared();
+    vim.pointed(Rd(2), Position { cursor: 6, top: 6, want: 0 }, false).unwrap();
+    assert_eq!(vim.position(), (0, 0));
+    assert_eq!(vim.window_view(Rd(2)).unwrap().cursor, 6);
+    assert_eq!(vim.window_view(Rd(2)).unwrap().top, 6);
+    assert_eq!(vim.text(), "alpha\nbeta\ngamma\ndelta\n");
+    vim.activate_window(Rd(2)).unwrap();
+    typed(&mut vim, "i");
+    vim.pointed(Rd(2), Position { cursor: 7, top: 6, want: 1 }, true).unwrap();
+    assert_eq!(vim.mode(), Mode::Insert);
+    typed(&mut vim, "X<Esc>");
+    assert_eq!(vim.text(), "alpha\nbXeta\ngamma\ndelta\n");
+}
+
+#[test]
+fn wrapped_viewport_top_belongs_to_the_window_across_focus_changes() {
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), None, b"abcdefghijklmnop\n", 3, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    vim.set("wrap");
+    vim.copy_window(Rd(1), Rd(2)).unwrap();
+    vim.pointed(Rd(2), Position { cursor: 8, top: 4, want: 0 }, false).unwrap();
+    assert_eq!(vim.window_view(Rd(2)).unwrap().top, 4);
+    vim.activate_window(Rd(2)).unwrap();
+    assert_eq!(vim.view(3).top, 4);
+    vim.activate_window(Rd(1)).unwrap();
+    assert_eq!(vim.view(3).top, 0);
+}
+
+#[test]
+fn invalid_pointer_source_positions_leave_the_view_unchanged() {
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), None, "界a\n".as_bytes(), 3, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    let before = vim.window_view(Rd(1)).unwrap();
+    assert_eq!(
+        vim.pointed(Rd(1), Position { cursor: 1, top: 0, want: 0 }, true),
+        Err(Error::Invalid)
+    );
+    assert_eq!(vim.window_view(Rd(1)).unwrap(), before);
+}
 
 fn shared() -> Vim {
     let mut vim = Vim::default();

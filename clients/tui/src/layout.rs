@@ -25,6 +25,7 @@ use reovim_text_api::history;
 pub struct Layout {
     window: Rd,
     pub top: Cell<usize>,
+    pub editing: Cell<bool>,
     hint: Cell<(Rd, u64)>,
     projection: RefCell<Option<Projection>>,
     mapping: Cell<u64>,
@@ -92,6 +93,7 @@ impl Layouts {
         let layout = Rc::new(Layout {
             window,
             top: Cell::new(0),
+            editing: Cell::new(true),
             hint: Cell::new((NONE, u64::MAX)),
             projection: RefCell::new(None),
             mapping: Cell::new(0),
@@ -211,7 +213,7 @@ impl Layout {
         }
         let columns = super::view_options::content_columns(
             super::at_of(size.cols).max(1),
-            super::view_options::scrollbar(*ctx)?,
+            self.editing.get() && super::view_options::scrollbar(*ctx)?,
         );
         let gutter = super::view_options::gutter_width(
             &values,

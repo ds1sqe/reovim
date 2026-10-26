@@ -137,7 +137,7 @@ impl Vim {
         let Some(position) = self.row_answer.take() else {
             return self.repeat(n, |vim| vim.vertical(down));
         };
-        self.row_top = Some(crate::counted(position.top));
+        self.window.row_top = Some(crate::counted(position.top));
         self.row_want = Some(position.want);
         let effect = self.go_clamped(crate::counted(position.cursor));
         self.window.want =

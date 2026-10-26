@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{EVENTS, Reader, received, shutdown, spawn};
 use crate::Error;
-use crate::term::{Event, Key};
+use crate::term::{Event, Key, Pointer};
 
 fn pipe() -> (Reader, UnixStream) {
     let (input, writer) = UnixStream::pair().unwrap();
@@ -106,11 +106,11 @@ fn eof_and_read_error_are_distinct_from_a_live_empty_fifo() {
 }
 
 #[test]
-fn unknown_sequences_and_unicode_use_the_same_real_reader() {
+fn pointer_packets_and_unicode_use_the_same_real_reader() {
     let (reader, mut writer) = pipe();
     writer.write_all("\x1b[<0;1;2Mé\x1b[13;5u".as_bytes()).unwrap();
     ready(&reader);
-    let events: Vec<_> = (0..2)
+    let events: Vec<_> = (0..3)
         .map(|_| {
             reader
                 .shared
@@ -124,7 +124,19 @@ fn unknown_sequences_and_unicode_use_the_same_real_reader() {
         .collect();
     assert_eq!(
         events,
-        [Event::Key(Key::Char('é')), Event::Key(Key::CtrlEnter)]
+        [
+            Event::Pointer(Pointer {
+                row: 1,
+                col: 0,
+                action: 1,
+                button: 1,
+                modifiers: 0,
+                dy: 0,
+                dx: 0,
+            }),
+            Event::Key(Key::Char('é')),
+            Event::Key(Key::CtrlEnter)
+        ]
     );
     shutdown(reader).unwrap();
 }

@@ -660,12 +660,23 @@ pub fn leave() -> Result<(), Error> {
         return Ok(());
     }
     let stopped = input::stop();
+    let pointer = capture_pointer(false);
     let screen = screen(b"\x1b[<u\x1b[?25h\x1b[0 q\x1b[?1049l");
     let mode = terminal::disable_raw_mode();
     stopped?;
+    pointer?;
     screen?;
     mode?;
     Ok(())
+}
+
+pub fn capture_pointer(enabled: bool) -> Result<(), Error> {
+    let bytes = if enabled {
+        b"\x1b[?1002h\x1b[?1006h"
+    } else {
+        b"\x1b[?1006l\x1b[?1002l"
+    };
+    screen(bytes).map_err(Into::into)
 }
 
 fn screen(bytes: &[u8]) -> io::Result<()> {

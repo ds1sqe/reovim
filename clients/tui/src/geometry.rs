@@ -4,6 +4,18 @@ mod cursor;
 mod floats;
 mod tree;
 
+#[derive(Clone)]
+pub struct Edge {
+    pub node: Rd,
+    pub rect: geometry::Rect,
+    pub axis: u8,
+    pub share: u64,
+    pub total: u64,
+    pub minimum: u64,
+    pub maximum: u64,
+    pub revision: u64,
+}
+
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -111,6 +123,14 @@ impl Geometry {
         };
         self.cached.replace(Some((request.clone(), areas.clone())));
         Ok(areas)
+    }
+
+    pub fn edges(&self, ctx: &dyn Calls) -> Result<Vec<Edge>, Error> {
+        let request = self.current(ctx)?;
+        if request.zoom != NONE {
+            return Ok(Vec::new());
+        }
+        self.tree(ctx, &request)?.edges(&request.size, request.revision)
     }
 
     pub fn floating_rectangles(

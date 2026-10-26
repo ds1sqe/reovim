@@ -195,6 +195,81 @@ impl Vim {
         self.buffers.get(&window.buffer.ok_or(Error::Gone)?).ok_or(Error::Gone)
     }
 
+    /// Apply a Client-calculated pointer position without changing focus.
+    /// A click ends operators/Visual; scrolling retains their policy.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// use reovim_client_api::chrome::rows::Position;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.opened(Rd(20), None, b"one\ntwo\n", 3, 0, None);
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// vim.pointed(Rd(1), Position { cursor: 4, top: 0, want: 0 }, true)
+    ///     .unwrap();
+    /// assert_eq!(vim.position(), (1, 0));
+    /// ```
+    ///
+    /// # Errors
+    /// Gone for an unknown context, Invalid for unmappable source positions;
+    /// command-line input capture refuses a click with Busy.
+    pub fn pointed(
+        &mut self,
+        window: Rd,
+        position: reovim_client_api::chrome::rows::Position,
+        click: bool,
+    ) -> Result<Effect, Error> {
+        let active = self.window_id == Some(window);
+        if active && click && self.mode == Mode::Command {
+            return Err(Error::Busy);
+        }
+        let buffer = self.retained_buffer(self.retained_window(window)?)?;
+        if buffer.lossy {
+            return Err(Error::Invalid);
+        }
+        let inserting =
+            active && matches!(self.mode, Mode::Insert | Mode::Replace);
+        let position = pointer_position(&buffer.text, position, inserting)?;
+        let cursor = crate::counted(position.cursor);
+        let top =
+            buffer.text[..crate::counted(position.top)].matches('\n').count();
+        let before = &buffer.text[..cursor];
+        let line = before.matches('\n').count();
+        let start = before.rfind('\n').map_or(0, |at| at + 1);
+        let place = crate::Pos { line, column: cursor - start };
+        let cells = buffer.text[start..cursor]
+            .chars()
+            .fold(0, crate::motion::next_cell);
+        let tab = !inserting && buffer.text[cursor..].starts_with('\t');
+        let want =
+            if tab { crate::motion::next_cell(cells, '\t') - 1 } else { cells };
+        if !active {
+            let state = self.windows.get_mut(&window).ok_or(Error::Gone)?;
+            state.position = place;
+            state.cursor = cursor;
+            state.top = top;
+            state.row_top = Some(crate::counted(position.top));
+            state.want = want;
+            return Ok(Effect::Moved);
+        }
+        if click {
+            self.leave_pointer_selection();
+        }
+        let effect = self.arrow(|vim| vim.go(cursor));
+        self.window.position = place;
+        self.window.top = top;
+        self.window.row_top = Some(crate::counted(position.top));
+        self.window.want = want;
+        self.row_want = Some(position.want);
+        Ok(effect)
+    }
+
+    fn leave_pointer_selection(&mut self) {
+        if matches!(self.mode, Mode::Visual(_)) {
+            self.leave_visual();
+        }
+        self.focus_seam();
+    }
+
     /// Save the active view before a host operation that may fail.
     ///
     /// ```
@@ -487,7 +562,6 @@ impl Vim {
         self.preview = None;
         self.row_wait = None;
         self.row_answer = None;
-        self.row_top = None;
         self.row_want = None;
         self.tree_wait = None;
         self.tree_selected = None;
@@ -542,6 +616,11 @@ impl Vim {
                 .match_indices('\n')
                 .nth(state.top - 1)
                 .map_or(buffer.text.len(), |(at, _)| at + 1)
+        };
+        let top = if state.view_options.wrap {
+            state.row_top.unwrap_or(top)
+        } else {
+            top
         };
         let cursor = if self.window_id == Some(window) {
             state.cursor
@@ -598,6 +677,7 @@ fn moved_window(
     edit: &crate::Edit,
 ) {
     if state.buffer == buffer {
+        state.row_top = None;
         state.position = marks.window_position(state.position, edit);
         state.top = marks
             .window_position(crate::Pos { line: state.top, column: 0 }, edit)
@@ -612,6 +692,31 @@ fn moved_window(
             .window_position(crate::Pos { line: place.top, column: 0 }, edit)
             .line;
     }
+}
+
+fn pointer_position(
+    text: &str,
+    mut position: reovim_client_api::chrome::rows::Position,
+    inserting: bool,
+) -> Result<reovim_client_api::chrome::rows::Position, Error> {
+    let cursor = crate::counted(position.cursor);
+    let top = crate::counted(position.top);
+    if !text.is_char_boundary(cursor) || !text.is_char_boundary(top) {
+        return Err(Error::Invalid);
+    }
+    if inserting {
+        return Ok(position);
+    }
+    let cursor = cursor.min(text.len() - usize::from(text.ends_with('\n')));
+    let before = &text[..cursor];
+    position.cursor = byte_in_text(
+        text,
+        crate::Pos {
+            line: before.matches('\n').count(),
+            column: before.rsplit('\n').next().unwrap_or("").len(),
+        },
+    ) as u64;
+    Ok(position)
 }
 
 impl crate::WindowState {

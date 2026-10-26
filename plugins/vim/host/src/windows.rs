@@ -31,6 +31,8 @@ impl Editor {
         self.messages.borrow().start(ctx, home)?;
         self.home.set(Some(home));
         self.window_owner.set(Some(windows));
+        let pointer = cell::resolve(ctx, ROOT, "/self/dev/input/pointer")?;
+        self.pointer.set(Some(ctx.open(pointer, Rights::READ)?));
         Ok(())
     }
 

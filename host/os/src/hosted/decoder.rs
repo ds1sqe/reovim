@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::Error;
-use crate::term::Key;
+use crate::term::{Event, Key, Pointer};
 
 pub(super) const ESC_WAIT: Duration = Duration::from_millis(10);
 const SEQUENCE: usize = 64;
@@ -22,6 +22,7 @@ enum Token {
     More,
     Skip,
     Key(KeyEvent),
+    Pointer(Pointer),
     Legacy(KeyEvent),
     Escape,
     Evidence(bool),
@@ -46,7 +47,7 @@ impl Decoder {
     pub(super) fn expire(
         &mut self,
         now: Instant,
-        emit: &mut impl FnMut(Key, Instant) -> Result<(), Error>,
+        emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
     ) -> Result<(), Error> {
         expire(self, now, emit)
     }
@@ -55,7 +56,7 @@ impl Decoder {
         &mut self,
         bytes: &[u8],
         at: Instant,
-        emit: &mut impl FnMut(Key, Instant) -> Result<(), Error>,
+        emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.expire(at, emit)?;
         bytes.iter().try_for_each(|byte| push(self, *byte, at, emit))
@@ -65,7 +66,7 @@ impl Decoder {
 fn expire(
     decoder: &mut Decoder,
     now: Instant,
-    emit: &mut impl FnMut(Key, Instant) -> Result<(), Error>,
+    emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
 ) -> Result<(), Error> {
     if decoder.deadline().is_none_or(|deadline| now < deadline) {
         return Ok(());
@@ -75,14 +76,14 @@ fn expire(
     }
     let at = decoder.started.take().ok_or(Error::Io)?;
     decoder.used = 0;
-    emit(Key::Esc, at)
+    emit(Event::Key(Key::Esc), at)
 }
 
 fn push(
     decoder: &mut Decoder,
     byte: u8,
     at: Instant,
-    emit: &mut impl FnMut(Key, Instant) -> Result<(), Error>,
+    emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
 ) -> Result<(), Error> {
     if decoder.used == SEQUENCE {
         return Err(Error::Io);
@@ -98,13 +99,13 @@ fn deliver(
     decoder: &mut Decoder,
     token: Token,
     now: Instant,
-    emit: &mut impl FnMut(Key, Instant) -> Result<(), Error>,
+    emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let at = decoder.started.ok_or(Error::Io)?;
     match token {
         Token::More => return Ok(()),
         Token::Escape => {
-            emit(Key::Esc, at)?;
+            emit(Event::Key(Key::Esc), at)?;
             decoder.bytes[0] = 27;
             decoder.used = 1;
             decoder.started = Some(now);
@@ -114,6 +115,7 @@ fn deliver(
             decoder.explicit_alt |= event.modifiers.contains(KeyModifiers::ALT);
             native(event, at, emit)?;
         }
+        Token::Pointer(event) => emit(Event::Pointer(event), at)?,
         Token::Legacy(event) => {
             legacy(event, decoder.explicit_alt, at, emit)?;
         }
@@ -128,13 +130,13 @@ fn deliver(
 fn native(
     event: KeyEvent,
     at: Instant,
-    emit: &mut impl FnMut(Key, Instant) -> Result<(), Error>,
+    emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
 ) -> Result<(), Error> {
     if let Some(key) = super::super::decode(event) {
-        emit(key, at)?;
+        emit(Event::Key(key), at)?;
     }
     if let Some(key) = super::super::PENDING_KEY.with(core::cell::Cell::take) {
-        emit(key, at)?;
+        emit(Event::Key(key), at)?;
     }
     Ok(())
 }
@@ -143,10 +145,10 @@ fn legacy(
     mut event: KeyEvent,
     explicit: bool,
     at: Instant,
-    emit: &mut impl FnMut(Key, Instant) -> Result<(), Error>,
+    emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
 ) -> Result<(), Error> {
     if explicit || event.modifiers.contains(KeyModifiers::CONTROL) {
-        emit(Key::Esc, at)?;
+        emit(Event::Key(Key::Esc), at)?;
     } else {
         event.modifiers |= KeyModifiers::ALT;
     }
@@ -229,7 +231,10 @@ fn csi(bytes: &[u8]) -> Result<Token, Error> {
     if let Some(flags) = params.strip_prefix('?') {
         return reply(*final_byte, flags);
     }
-    if params.starts_with(['<', '>', '=']) {
+    if let Some(params) = params.strip_prefix('<') {
+        return mouse(params, *final_byte);
+    }
+    if params.starts_with(['>', '=']) {
         return Ok(Token::Skip);
     }
     csi_key(*final_byte, params)
@@ -240,6 +245,66 @@ fn reply(final_byte: u8, params: &str) -> Result<Token, Error> {
         return Ok(Token::Evidence(number(params)? & 1 != 0));
     }
     Ok(Token::Skip)
+}
+
+fn mouse(params: &str, final_byte: u8) -> Result<Token, Error> {
+    if !matches!(final_byte, b'M' | b'm') {
+        return Ok(Token::Skip);
+    }
+    let mut fields = params.split(';');
+    let code = number(fields.next().ok_or(Error::Io)?)?;
+    let col = coordinate(fields.next().ok_or(Error::Io)?)?;
+    let row = coordinate(fields.next().ok_or(Error::Io)?)?;
+    if fields.next().is_some() {
+        return Err(Error::Io);
+    }
+    let Ok(code @ 0..=127) = u8::try_from(code) else {
+        return Ok(Token::Skip);
+    };
+    let modifiers = (code & 4) >> 2 | (code & 16) >> 3 | (code & 8) >> 1;
+    let mut point = Pointer {
+        row,
+        col,
+        action: 1,
+        button: match code & 3 {
+            3 => 0,
+            button => button + 1,
+        },
+        modifiers,
+        dy: 0,
+        dx: 0,
+    };
+    if code & 64 != 0 {
+        return Ok(wheel(point, code, final_byte));
+    }
+    point.action =
+        if final_byte == b'm' { 2 } else { u8::from(code & 32 == 0) };
+    if point.action == 1 && point.button == 0 {
+        return Ok(Token::Skip);
+    }
+    Ok(Token::Pointer(point))
+}
+
+fn coordinate(text: &str) -> Result<u16, Error> {
+    let zero = number(text)?.checked_sub(1).ok_or(Error::Io)?;
+    u16::try_from(zero).map_err(|_| Error::Io)
+}
+
+const fn wheel(mut point: Pointer, code: u8, final_byte: u8) -> Token {
+    if final_byte != b'M' {
+        return Token::Skip;
+    }
+    let (dx, dy) = match code & 3 {
+        0 => (0, -1),
+        1 => (0, 1),
+        2 => (-1, 0),
+        _ => (1, 0),
+    };
+    point.action = 3;
+    point.button = 0;
+    point.dx = dx;
+    point.dy = dy;
+    Token::Pointer(point)
 }
 
 fn csi_key(final_byte: u8, params: &str) -> Result<Token, Error> {

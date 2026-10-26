@@ -559,6 +559,7 @@ struct WindowState {
     source: Option<Rd>,
     cursor: usize,
     top: usize,
+    row_top: Option<usize>,
     view_options: reovim_client_api::chrome::view_options::Values,
     left: Option<Rd>,
     alt: Option<Rd>,
@@ -617,7 +618,6 @@ pub struct Vim {
     found: Found,
     row_wait: Option<rows::Waiting>,
     row_answer: Option<reovim_client_api::chrome::rows::Position>,
-    row_top: Option<usize>,
     row_want: Option<u64>,
     tree_wait: Option<tree::Waiting>,
     tree_answer: tree::Answer,
@@ -997,7 +997,7 @@ impl Vim {
         // back at every edit, and a record left would hold `d/b<CR>`
         // before the next change's own keys.
         self.tree_selected = None;
-        self.row_top = None;
+        self.window.row_top = None;
         self.row_want = None;
         if self.found.waiting.take().is_some()
             || self.tree_wait.take().is_some()
@@ -2641,7 +2641,7 @@ impl Vim {
         arrive: Option<Goto>,
     ) {
         self.row_wait = None;
-        self.row_top = None;
+        self.window.row_top = None;
         self.row_want = None;
         self.tree_wait = None;
         self.tree_selected = None;
@@ -2747,7 +2747,7 @@ impl Vim {
     /// to a Buffer over nothing by.
     pub fn leave(&mut self) {
         self.row_wait = None;
-        self.row_top = None;
+        self.window.row_top = None;
         self.row_want = None;
         self.tree_wait = None;
         self.tree_selected = None;
@@ -2905,7 +2905,7 @@ impl Vim {
         spans.extend(selected.into_iter().map(span(SELECTION)));
         let top = self.line_at(self.window.top).unwrap_or(0);
         let top = if self.window.view_options.wrap {
-            self.row_top.unwrap_or(top)
+            self.window.row_top.unwrap_or(top)
         } else {
             top
         };

@@ -150,6 +150,14 @@ impl Chrome {
             )
     }
 
+    pub(super) fn is_float(&self, window: Rd) -> bool {
+        self.bars.iter().any(|bar| {
+            bar.floating
+                .as_ref()
+                .is_some_and(|request| request.window == window)
+        })
+    }
+
     pub(super) fn keyboard_float(&self) -> Option<Rd> {
         self.bars
             .iter()

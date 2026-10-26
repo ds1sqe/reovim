@@ -21,6 +21,7 @@ mod floating;
 mod geometry;
 mod layout;
 mod panes;
+mod pointer;
 mod presentation;
 mod rows;
 mod scrollbar;
@@ -91,6 +92,8 @@ const FIRST: (u16, u16) = (80, 24);
 /// The cells of `/self/dev` the tui holds open for as long as it runs.
 struct Cells {
     keyboard: Handle,
+    pointer: Handle,
+    windows: Handle,
     exit: Handle,
     display: Handle,
     /// `display/0/info/rows` and `.../cols`: the terminal's own size,
@@ -102,14 +105,28 @@ struct Cells {
 impl Cells {
     /// Each of them opened once, with the right the tui needs of it.
     fn of(ctx: &dyn Calls, dev: Rd) -> Result<Self, Error> {
-        let at = |path: &str| cell::resolve(ctx, dev, path);
-        Ok(Self {
-            keyboard: ctx.open(at("input/keyboard")?, Rights::WRITE)?,
-            exit: ctx.open(at("exit")?, Rights::READ)?,
-            display: ctx.open(at("display/0/text")?, Rights::WRITE)?,
-            rows: ctx.open(at("display/0/info/rows")?, Rights::WRITE)?,
-            cols: ctx.open(at("display/0/info/cols")?, Rights::WRITE)?,
-        })
+        let mut held = Vec::new();
+        let mut open = |path, rights| -> Result<Handle, Error> {
+            let rd = cell::resolve(ctx, dev, path)?;
+            let h = ctx.open(rd, rights)?;
+            held.push(h);
+            Ok(h)
+        };
+        let result = (|| {
+            Ok(Self {
+                keyboard: open("input/keyboard", Rights::WRITE)?,
+                pointer: open("input/pointer", Rights::WRITE)?,
+                windows: open("windows", Rights::READ.union(Rights::WRITE))?,
+                exit: open("exit", Rights::READ)?,
+                display: open("display/0/text", Rights::WRITE)?,
+                rows: open("display/0/info/rows", Rights::WRITE)?,
+                cols: open("display/0/info/cols", Rights::WRITE)?,
+            })
+        })();
+        if result.is_err() {
+            ops::shut(ctx, &held);
+        }
+        result
     }
 }
 
@@ -186,6 +203,7 @@ pub struct Tui {
     theme: theme::Theme,
     geometry: Rc<geometry::Geometry>,
     layouts: Rc<layout::Layouts>,
+    pointing: pointer::Pointer,
     /// The size `display/0/info` was last told, `None` until it has
     /// been: the display's own facts, told on the first frame and
     /// whenever the terminal's size moves, not on `self.size`, which
@@ -287,7 +305,7 @@ impl Tui {
             chrome::Chrome::open(&host.own(), dev)
         })?;
         let pane = startup_observed(observer, "tui.options", || {
-            Pane::open(&host, focused, &layouts)
+            Pane::open(&host, focused, &layouts, !chrome.is_float(focused))
         })?;
         let theme = startup_observed(observer, "tui.theme", || {
             theme::Theme::open(&host.own(), dev)
@@ -310,6 +328,7 @@ impl Tui {
             theme,
             geometry,
             layouts,
+            pointing: pointer::Pointer::default(),
             told: None,
             moved: false,
             syntax_pending: Cell::new(false),
@@ -419,6 +438,7 @@ impl Tui {
         }
         self.chrome.compose(&mut frame, cols, rows, &self.theme.values);
         self.compose_floats(&mut frame, cols, rows)?;
+        self.pointer_areas()?;
         self.drew(&frame, rows)?;
         Ok(frame)
     }

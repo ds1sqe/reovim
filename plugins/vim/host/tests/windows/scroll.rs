@@ -1,8 +1,205 @@
 //! Scroll policy and commands through the public Client resources.
 
-use super::{ROOT, Windows, cell, common, ops};
+use super::{ROOT, Windows, cell, common, ops, read_current};
 use reovim_client_api::windows::pointer_rows;
 use reovim_kernel_interface::{Calls, Error, Rights};
+use std::fmt::Write;
+
+fn packet(
+    row: i64,
+    col: i64,
+    action: u8,
+    dy: i64,
+) -> reovim_client_api::windows::pointer::Event {
+    reovim_client_api::windows::pointer::Event {
+        seq: 0,
+        when: 0,
+        source: ROOT,
+        window: ROOT,
+        mapping: 0,
+        row,
+        col,
+        action,
+        button: u8::from(action == 1),
+        modifiers: 0,
+        dy,
+        dx: 0,
+        host_momentum: false,
+    }
+}
+
+#[test]
+fn pointer_click_focuses_and_places_in_a_split() {
+    let (it, mut tui) = Windows::with_tui("pointer-split-click");
+    let other = it.split();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, other);
+    tui.pointer(packet(1, 2, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.view(it.first).cursor, 8);
+    assert_eq!(it.view(other).cursor, 0);
+}
+
+#[test]
+fn wheel_moves_unfocused_window_and_combines_adjacent_packets() {
+    let (it, mut tui) = Windows::with_tui("pointer-unfocused-wheel");
+    let text = long_text();
+    it.rig.file("long", text.as_bytes());
+    common::completed(&it.host, &mut tui, ":edit long<CR>");
+    let other = it.split();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    for _ in 0..4 {
+        tui.pointer(packet(1, 2, 3, 3)).unwrap();
+    }
+    tui.tick().unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, other);
+    assert_eq!(
+        it.view(it.first).top,
+        u64::try_from(text.find("line-012").unwrap()).unwrap()
+    );
+    assert_eq!(it.view(other).top, 0);
+}
+
+#[test]
+fn separator_drag_moves_one_cell_and_keeps_descendant_shares() {
+    let (it, mut tui) = Windows::with_tui("pointer-separator-drag");
+    let second = it.split();
+    let third = it.split();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    let tab = it.api(read_current).unwrap().tab;
+    let tab: reovim_client_api::windows::tabs::Tab =
+        reovim_sdk::decode(&ops::bytes(&it.host.own(), tab).unwrap()).unwrap();
+    let root = tab.root;
+    let before = it.api(|c| c.node(root)).unwrap();
+    let child = it.api(|c| c.node(before.second)).unwrap();
+    assert_eq!(child.axis, 1);
+    let first =
+        i64::try_from((79 * before.share).div_ceil(before.total)).unwrap();
+    tui.pointer(packet(1, first, 1, 0)).unwrap();
+    let mut drag = packet(1, first + 1, 0, 0);
+    drag.button = 1;
+    tui.pointer(drag).unwrap();
+    tui.tick().unwrap();
+    let after = it.api(|c| c.node(root)).unwrap();
+    assert_eq!(
+        (after.share, after.total),
+        (u64::try_from(first + 1).unwrap(), 79)
+    );
+    let descendant = it.api(|c| c.node(before.second)).unwrap();
+    assert_eq!(
+        (descendant.share, descendant.total),
+        (child.share, child.total)
+    );
+    assert_eq!(it.api(read_current).unwrap().window, third);
+    assert_ne!(second, third);
+    tui.pointer(packet(1, first + 1, 2, 0)).unwrap();
+    tui.frame(160, 23).unwrap();
+    let edge =
+        i64::try_from((159 * after.share).div_ceil(after.total)).unwrap();
+    tui.pointer(packet(1, edge, 1, 0)).unwrap();
+    let mut drag = packet(1, edge + 1, 0, 0);
+    drag.button = 1;
+    tui.pointer(drag).unwrap();
+    let resized = it.api(|c| c.node(root)).unwrap();
+    assert_eq!(
+        (resized.share, resized.total),
+        (u64::try_from(edge + 1).unwrap(), 159)
+    );
+}
+
+#[test]
+fn float_pointer_eligibility_and_keyboard_focus_are_independent() {
+    let (it, mut tui) = Windows::with_tui("pointer-float-policy");
+    let added = it.split();
+    let mut placement = reovim_client_api::windows::windows::Float {
+        window: added,
+        anchor: reovim_client_api::NONE,
+        at: 0,
+        corner: 0,
+        row: 2,
+        col: 3,
+        width: 12,
+        height: 4,
+        z: 50,
+        focusable: false,
+        mouse: true,
+    };
+    it.api(|c| c.floating(placement.clone())).unwrap();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(3, 5, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.view(added).cursor, 8);
+    assert_eq!(it.view(it.first).cursor, 0);
+    tui.pointer(packet(3, 5, 2, 0)).unwrap();
+    placement.mouse = false;
+    it.api(|c| c.floating(placement.clone())).unwrap();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(3, 4, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.view(it.first).cursor, 21);
+    assert_eq!(it.view(added).cursor, 8);
+    tui.pointer(packet(3, 4, 2, 0)).unwrap();
+    placement.focusable = true;
+    placement.mouse = true;
+    it.api(|c| c.floating(placement)).unwrap();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(2, 4, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, added);
+    assert_eq!(it.view(added).cursor, 1);
+}
+
+#[test]
+fn scrollbar_seek_and_drag_apply_through_the_ordered_stream() {
+    let (it, mut tui) = Windows::with_tui("pointer-scrollbar-delivery");
+    let text = long_text();
+    it.rig.file("long", text.as_bytes());
+    common::completed(&it.host, &mut tui, ":edit long<CR>");
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(10, 79, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    let middle = it.view(it.first).top;
+    assert!(middle > 0 && middle < 78 * 9);
+    let mut drag = packet(21, 79, 0, 0);
+    drag.button = 1;
+    tui.pointer(drag).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.view(it.first).top, 78 * 9);
+    tui.pointer(packet(21, 79, 2, 0)).unwrap();
+}
+
+#[test]
+fn stale_pointer_and_closed_capture_do_not_retarget_the_current_window() {
+    let (it, mut tui) = Windows::with_tui("pointer-stale-and-gone");
+    it.typed("j");
+    let before = it.view(it.first).cursor;
+    tui.pointer(packet(2, 2, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.view(it.first).cursor, before);
+    tui.pointer(packet(2, 2, 2, 0)).unwrap();
+    let other = it.split();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(1, 60, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    it.api(|c| c.close(other)).unwrap();
+    let cursor = it.view(it.first).cursor;
+    let mut moved = packet(1, 2, 0, 0);
+    moved.button = 1;
+    tui.pointer(moved).unwrap();
+    tui.pointer(packet(1, 2, 2, 0)).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.view(it.first).cursor, cursor);
+}
 
 fn mapped<T>(
     it: &Windows,
@@ -171,4 +368,11 @@ fn lossy_text_does_not_guess_a_pointer_source_byte() {
     common::completed(&it.host, &mut tui, ":edit invalid<CR>");
     tui.frame(80, 23).unwrap();
     assert_eq!(mapped(&it, read_metrics), Err(Error::Invalid));
+}
+
+fn long_text() -> String {
+    (0..100).fold(String::new(), |mut text, i| {
+        writeln!(text, "line-{i:03}").unwrap();
+        text
+    })
 }

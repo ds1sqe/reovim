@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use crate::Error;
-use crate::term::{Event, Key};
+use crate::term::Event;
 
 use super::{WakeReceiver, WakeSender, tty, wake_pair};
 
@@ -146,7 +146,7 @@ fn read_step(
     file: &mut File,
     bytes: &mut [u8; READ],
     decoder: &mut decoder::Decoder,
-    emit: &mut impl FnMut(Key, Instant) -> Result<(), Error>,
+    emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
 ) -> Result<bool, Error> {
     match ready {
         tty::Ready::Wake => control.received().map(|()| true),
@@ -166,7 +166,7 @@ fn read_bytes(
     file: &mut File,
     bytes: &mut [u8; READ],
     decoder: &mut decoder::Decoder,
-    emit: &mut impl FnMut(Key, Instant) -> Result<(), Error>,
+    emit: &mut impl FnMut(Event, Instant) -> Result<(), Error>,
 ) -> Result<bool, Error> {
     let count = match file.read(bytes) {
         Ok(count) => count,
@@ -187,10 +187,10 @@ fn enqueue(
     send: &SyncSender<Observed>,
     notify: &WakeSender,
     failed: &AtomicBool,
-    key: Key,
+    event: Event,
     at: Instant,
 ) -> Result<(), Error> {
-    if send.try_send(Observed { event: Event::Key(key), at }).is_err() {
+    if send.try_send(Observed { event, at }).is_err() {
         failed.store(true, Ordering::Release);
         let _ = notify.notify();
         return Err(Error::Io);

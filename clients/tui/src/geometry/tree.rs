@@ -92,6 +92,48 @@ impl Tree {
         self.allocation(size, &Sizing::Fractions)
     }
 
+    pub fn edges(
+        &self,
+        size: &window::Size,
+        revision: u64,
+    ) -> Result<Vec<super::Edge>, Error> {
+        let allocation = self.allocate(size)?;
+        self.order
+            .iter()
+            .filter(|rd| self.nodes[rd].axis != 0)
+            .map(|rd| self.edge(*rd, &allocation, revision))
+            .collect()
+    }
+
+    fn edge(
+        &self,
+        rd: Slot,
+        allocation: &Allocation,
+        revision: u64,
+    ) -> Result<super::Edge, Error> {
+        let node = &self.nodes[&rd];
+        let mut rect = allocation.areas[&rd].clone();
+        let total = extent(&rect, node.axis) - 1;
+        let share = extent(&allocation.areas[&node.first], node.axis);
+        if node.axis == 1 {
+            rect.col += share;
+            rect.cols = 1;
+        } else {
+            rect.row += share;
+            rect.rows = 1;
+        }
+        Ok(super::Edge {
+            node: node.resource.ok_or(Error::Invalid)?,
+            rect,
+            axis: node.axis,
+            share,
+            total,
+            minimum: self.minimum(node.first, node.axis)?,
+            maximum: total - self.minimum(node.second, node.axis)?,
+            revision,
+        })
+    }
+
     pub fn equalize(
         &self,
         size: &window::Size,

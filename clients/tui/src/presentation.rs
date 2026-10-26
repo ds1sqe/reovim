@@ -24,7 +24,7 @@ impl Tui {
         };
         let width = view_options::content_columns(
             usize::from(cols.max(1)),
-            self.pane.options.scrollbar,
+            self.pane.options.scrollbar && self.pane.layout.editing.get(),
         );
         let lines = self.laid.as_ref().map_or(1, |laid| laid.line_count);
         let gutter = self.pane.options.width(lines, width);
@@ -144,7 +144,8 @@ impl Tui {
             },
             options: self.pane.options.source.map_or(crate::NONE, |(rd, _)| rd),
             values: self.pane.options.values.clone(),
-            scrollbar: self.pane.options.scrollbar,
+            scrollbar: self.pane.options.scrollbar
+                && self.pane.layout.editing.get(),
             scrollbar_rd: self.pane.options.scrollbar_rd,
             text: laid.text.clone(),
             generation: laid.generation,
@@ -155,7 +156,7 @@ impl Tui {
             top,
             rows,
         }))?;
-        if self.pane.options.scrollbar {
+        if self.pane.options.scrollbar && self.pane.layout.editing.get() {
             crate::scrollbar::paint(
                 frame,
                 cols,

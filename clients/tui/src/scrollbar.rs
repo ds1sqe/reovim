@@ -44,7 +44,7 @@ pub fn paint(
     }
 }
 
-fn thumb(metrics: &Metrics, height: u64) -> Option<(u64, u64)> {
+pub fn thumb(metrics: &Metrics, height: u64) -> Option<(u64, u64)> {
     if height == 0 || metrics.total <= metrics.visible {
         return None;
     }
@@ -59,9 +59,33 @@ fn thumb(metrics: &Metrics, height: u64) -> Option<(u64, u64)> {
     Some((u64::try_from(start).ok()?, length))
 }
 
+pub fn seek(metrics: &Metrics, height: u64, row: i64) -> u64 {
+    let Some((_, length)) = thumb(metrics, height) else { return 0 };
+    let travel = height - length;
+    let point =
+        (i128::from(row) - i128::from(length / 2)).clamp(0, i128::from(travel));
+    let point = u128::try_from(point).unwrap_or(0);
+    let range = metrics.total.saturating_sub(metrics.visible);
+    u64::try_from(point * u128::from(range) / u128::from(travel.max(1)))
+        .unwrap_or(range)
+}
+
+pub fn drag(metrics: &Metrics, height: u64, top: u64, delta: i128) -> u64 {
+    let Some((_, length)) = thumb(metrics, height) else { return 0 };
+    let range = metrics.total.saturating_sub(metrics.visible);
+    let amount = delta.unsigned_abs().saturating_mul(u128::from(range))
+        / u128::from((height - length).max(1));
+    let amount = u64::try_from(amount).unwrap_or(u64::MAX);
+    if delta < 0 {
+        top.saturating_sub(amount)
+    } else {
+        top.saturating_add(amount).min(range)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Metrics, thumb};
+    use super::{Metrics, drag, seek, thumb};
     use reovim_client_api::{NONE, windows::pointer_rows::Stamp};
 
     #[test]
@@ -77,6 +101,11 @@ mod tests {
         assert_eq!(thumb(&metrics, 20), Some((8, 4)));
         metrics.top = 80;
         assert_eq!(thumb(&metrics, 20), Some((16, 4)));
+        assert_eq!(seek(&metrics, 20, 10), 40);
+        assert_eq!(drag(&metrics, 20, 40, -1), 35);
+        assert_eq!(drag(&metrics, 20, 40, 1), 45);
+        assert_eq!(drag(&metrics, 20, 40, i128::MAX), 80);
+        assert_eq!(drag(&metrics, 20, 40, i128::MIN), 0);
         metrics.total = u64::MAX;
         assert_eq!(thumb(&metrics, 20), Some((0, 1)));
         metrics.visible = u64::MAX;

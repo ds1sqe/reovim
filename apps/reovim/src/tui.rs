@@ -403,6 +403,7 @@ fn drive(
     // The shape the terminal was last told of: it is told again only
     // when the Plugin has changed it.
     let mut shape = None;
+    term::capture_pointer(true)?;
     let mode = std::env::var("REOVIM_PERF_PROBES").ok();
     let probes = matches!(mode.as_deref(), None | Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
@@ -417,8 +418,9 @@ fn drive(
     }
     let mut idle = Instant::now();
     let mut diagnostic_error = None;
+    let mut queued = None;
     loop {
-        let event = serve()?;
+        let event = if queued.is_some() { queued.take() } else { serve()? };
         let event = if event.is_some() {
             event
         } else {
@@ -429,14 +431,22 @@ fn drive(
             )?;
             execution_event(tui, host, editor, services, waiting)?
         };
-        let key = matches!(event, Some(term::Event::Key(_)));
+        let key = matches!(
+            event,
+            Some(term::Event::Key(_) | term::Event::Pointer(_))
+        );
         let admitted = (key && probes).then(Instant::now);
         let quiet = event.is_none();
         if !quiet {
             idle = Instant::now();
         }
-        let step = match event {
-            Some(term::Event::Key(key)) => tui.key(map(key)),
+        let step: Result<Step, Fail> = match event {
+            Some(term::Event::Key(key)) => {
+                tui.key(map(key)).map_err(Into::into)
+            }
+            Some(term::Event::Pointer(point)) => {
+                pointer_step(tui, point, &mut queued)
+            }
             // A resize is a reason to draw: `draw` reads the terminal
             // again, so the frame the Plugin makes is the new shape's.
             Some(term::Event::Resize) => {
@@ -444,13 +454,13 @@ fn drive(
                 Ok(Step::Changed)
             }
             None if term::stopped() => return Err(Fail::Signal),
-            None => tui.tick(),
+            None => tui.tick().map_err(Into::into),
         };
         let step = match step {
             Ok(step) => step,
             Err(error) => {
                 observed_input(host, key, admitted, true);
-                return Err(error.into());
+                return Err(error);
             }
         };
         // The step's own `Since` brought over what a remote asked of
@@ -473,6 +483,54 @@ fn drive(
         if quiet {
             prepare_idle(editor, &host.own(), idle.elapsed());
         }
+    }
+}
+
+fn pointer_step(
+    tui: &mut Tui,
+    point: term::Pointer,
+    queued: &mut Option<term::Event>,
+) -> Result<Step, Fail> {
+    let mut next = Some(point);
+    for index in 0..4 {
+        let Some(point) = next.take() else { break };
+        tui.pointer(pointer_event(point))?;
+        if index < 3 {
+            next = next_pointer(queued)?;
+        }
+    }
+    tui.tick().map_err(Into::into)
+}
+
+fn next_pointer(
+    queued: &mut Option<term::Event>,
+) -> Result<Option<term::Pointer>, Fail> {
+    match term::poll(0)? {
+        Some(term::Event::Pointer(point)) => Ok(Some(point)),
+        other => {
+            *queued = other;
+            Ok(None)
+        }
+    }
+}
+
+fn pointer_event(
+    point: term::Pointer,
+) -> reovim_client_api::windows::pointer::Event {
+    reovim_client_api::windows::pointer::Event {
+        seq: 0,
+        when: 0,
+        source: reovim_client_api::NONE,
+        window: reovim_client_api::NONE,
+        mapping: 0,
+        row: i64::from(point.row),
+        col: i64::from(point.col),
+        action: point.action,
+        button: point.button,
+        modifiers: point.modifiers,
+        dy: point.dy.saturating_mul(3),
+        dx: point.dx.saturating_mul(3),
+        host_momentum: false,
     }
 }
 

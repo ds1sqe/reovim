@@ -91,6 +91,7 @@ mod display_options;
 mod hints;
 mod notebook;
 mod picking;
+mod pointer;
 mod prompts;
 mod repl;
 mod rows;
@@ -322,6 +323,7 @@ pub struct Editor {
     message_seq: Cell<u64>,
     queue: RefCell<VecDeque<Input>>,
     window_changed: Cell<bool>,
+    pointer: Cell<Option<Handle>>,
     previous_tab: Cell<Option<Rd>>,
     recorded: RefCell<Vec<u64>>,
     prompt_open: Cell<bool>,
@@ -867,6 +869,7 @@ impl Module for Editor {
     /// the Buffer just left is kept for its return, and the stay
     /// itself goes.
     fn stop(&self) {
+        self.pointer.set(None);
         self.writing.borrow_mut().take();
         let mut state = self.save_state.borrow_mut();
         state.phase = "idle".into();
@@ -1078,6 +1081,7 @@ impl Editor {
         if active {
             return self.framed(ctx);
         }
+        self.pointer_input(ctx)?;
         self.vim.borrow().window_view(stay.window).map(|view| encode(&view))
     }
 
@@ -1167,6 +1171,7 @@ impl Editor {
             return Ok(encode(&self.vim.borrow_mut().view(rows)));
         }
         if !self.init_held.get() {
+            self.pointer_input(ctx)?;
             self.initialized_input(ctx)?;
         }
         self.fill_picker(ctx);

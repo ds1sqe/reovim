@@ -42,7 +42,12 @@ impl Projection {
             && self.rows == other.rows
     }
 
-    fn validate(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
+    fn validate(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        editing: bool,
+    ) -> Result<(), Error> {
         if !self.utf8 {
             return Err(Error::Invalid);
         }
@@ -55,15 +60,16 @@ impl Projection {
             decode(&ops::bytes(ctx, cell::resolve(ctx, window, "size")?)?)?;
         let context: regions::Context =
             decode(&ops::bytes(ctx, cell::resolve(ctx, window, "context")?)?)?;
+        let scrollbar = editing
+            && crate::view_options::scrollbar_value(&ops::bytes(
+                ctx,
+                self.scrollbar_rd,
+            )?)?;
         if self.view != view
             || self.size != size
             || self.options != context.options
             || self.values != values(ctx, context.options)?
-            || self.scrollbar
-                != crate::view_options::scrollbar_value(&ops::bytes(
-                    ctx,
-                    self.scrollbar_rd,
-                )?)?
+            || self.scrollbar != scrollbar
         {
             return Err(Error::Stale);
         }
@@ -224,7 +230,7 @@ impl Layout {
         if stamp.is_some_and(|stamp| stamp != &projection.stamp) {
             return Err(Error::Stale);
         }
-        projection.validate(ctx, self.window)?;
+        projection.validate(ctx, self.window, self.editing.get())?;
         Ok(projection)
     }
 }

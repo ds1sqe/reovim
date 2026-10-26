@@ -25,7 +25,8 @@ pub(super) fn project(
     let values = crate::layout::values(ctx, context.options)?;
     let columns = crate::view_options::content_columns(
         crate::at_of(area.cols).max(1),
-        crate::view_options::scrollbar(ctx)?,
+        layout.is_none_or(|layout| layout.editing.get())
+            && crate::view_options::scrollbar(ctx)?,
     );
     let gutter = crate::view_options::gutter_width(
         &values,

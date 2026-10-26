@@ -6,6 +6,10 @@ use alloc::vec::Vec;
 use crate::term::Event;
 use crate::{Entry, Error, Heap, Stat};
 
+pub const fn capture_pointer(_: bool) -> Result<(), Error> {
+    Err(Error::Unsupported)
+}
+
 pub fn list(_: &str) -> Result<Vec<Entry>, Error> {
     Err(Error::Unsupported)
 }
