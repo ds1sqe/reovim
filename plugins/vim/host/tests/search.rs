@@ -305,6 +305,7 @@ struct Watched {
     /// `search.seek`, method 1, however it answered.
     seeks: Cell<usize>,
     deny: bool,
+    paused: Cell<bool>,
 }
 
 impl Watched {
@@ -316,6 +317,7 @@ impl Watched {
             opens: Cell::new(0),
             seeks: Cell::new(0),
             deny,
+            paused: Cell::new(false),
         })
     }
 }
@@ -341,6 +343,12 @@ impl Driver for Watched {
         self.reads.set(self.reads.get() + 1);
         if self.deny {
             return Reply::err(Error::Denied);
+        }
+        if self.paused.get()
+            && ops::info(ctx, Rd(h))
+                .is_ok_and(|info| info.name.as_deref() == Some("matches"))
+        {
+            return Reply::err(Error::Busy);
         }
         self.inner.read(ctx, h, at, len)
     }
@@ -1109,4 +1117,38 @@ fn a_search_pattern_is_the_rest_of_the_line() {
         ran("search-dash-name", ":search -x<CR>"),
         ran("search-dash-slash", "/-x<CR>"),
     );
+}
+
+#[test]
+fn ctrl_c_cancels_while_the_provider_is_gated_before_its_next_slice() {
+    let mut text = String::from("ab\n");
+    text.push_str(&"a\n".repeat(2046));
+    text.push_str("zzz\n");
+    let watched = Watched::new(false, Some(64));
+    watched.paused.set(true);
+    let (_rig, host, vim, mut tui) =
+        wrapped("search-cancel-gated", text.as_bytes(), &watched);
+    typed(&mut tui, "d/zzz<CR>");
+    assert!(vim.waiting());
+    let view: Rd = decode(&held(&host)).unwrap();
+    let progress = ops::lookup(&host.own(), view, "progress").unwrap();
+    let before = reovim_sdk::progress::read(&host.own(), progress).unwrap();
+    assert!(before.done < before.total);
+    tui.tick().unwrap();
+    let stopped = reovim_sdk::progress::read(&host.own(), progress).unwrap();
+    assert_eq!(stopped.done, before.done, "the provider gate holds its work");
+    assert!(vim.waiting());
+    together(&host, "x<C-c>l");
+    tui.tick().unwrap();
+    assert!(!vim.waiting());
+    assert_eq!(vim.text(), text);
+    assert_eq!(vim.position(), (0, 1));
+    assert_eq!(cat(&host, "pending"), "");
+    watched.paused.set(false);
+    for _ in 0..64 {
+        tui.tick().unwrap();
+    }
+    assert_eq!(vim.text(), text, "release never revives the old delete");
+    assert_eq!(vim.position(), (0, 1), "release never revives its motion");
+    assert!(!said(&mut tui).contains('%'));
 }

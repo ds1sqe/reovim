@@ -1648,9 +1648,8 @@ ended numbered
 # --- a long search goes on a slice a frame, and says how far ---------
 # A file far past what one slice covers: the row counts up with no key
 # typed, the screen stays live under it, and `<C-c>` ends the wait
-# where it stands, the cursor never having moved. What anybody outside
-# sees of it is the view under the Client's own `/self/search` and the
-# two numbers of its `progress`.
+# where it stands, unless the match completes before the key arrives.
+# An outside Client sees the view under `/self/search` and its progress.
 mkdir -p "$DIR/long"
 { seq -f 'line %07g' 645000; echo zzzq; } > "$DIR/long/big"
 start long "$DIR/long" "$BIN big"
@@ -1670,11 +1669,12 @@ for key in z z z q; do
     shown long "^/$line\$" bottom
 done
 keys long Enter
-# The Enter's own frame is the one that waits; the row it draws is
-# waited for, not read off the frame the line was still open in.
-shown long '%'
+long_complete='^big  645001:1  r[0-9][0-9]*  */zzzq  \[1/1\] *$'
+# Wait for Enter's outcome; completion may win before the row is observed.
+shown long "%\|$long_complete" bottom
 first="$(lastrow)"
-[[ "$first" == *%* ]] || fail "the row says no percent: $first"
+[[ "$first" == *%* ]] || grep -q "$long_complete" <<< "$first" \
+    || fail "the row shows neither progress nor a match: $first"
 lself=/session/1/client/1/self
 sought="$("$BIN" cli ls "$lself/search")"
 [[ "$sought" == *open* ]] || fail "self/search lists no open: $sought"
@@ -1687,10 +1687,12 @@ whole="$(awk '{ print $2 }' <<< "$numbers")"
     || fail "progress reads '$numbers'"
 sleep 0.3
 second="$(lastrow)"
-[[ "$second" == *%* ]] || fail "the row stopped saying how far: $second"
-[[ "$first" != "$second" ]] || fail "the row never moved: $first"
+[[ "$second" == *%* ]] || grep -q "$long_complete" <<< "$second" \
+    || fail "the row shows neither progress nor a match: $second"
+[[ "$first" != "$second" ]] || grep -q "$long_complete" <<< "$second" \
+    || fail "the row never moved: $first"
 keys long C-c
-shown long '^big  1:1  r[0-9][0-9]* *$' bottom
+shown long '^big  \(1\|645001\):1  r[0-9][0-9]* *$' bottom
 [[ "$(lastrow)" != *%* ]] || fail "the row outlived it: $(lastrow)"
 keys long : q Enter
 ended long
