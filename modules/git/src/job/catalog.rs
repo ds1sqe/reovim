@@ -18,6 +18,7 @@ pub enum Request {
     Branches,
     Log(repository::Log),
     Show(result::Oid),
+    Checkout(Vec<u8>),
 }
 
 impl Request {
@@ -26,6 +27,7 @@ impl Request {
             Self::Branches => 5,
             Self::Log(_) => 6,
             Self::Show(_) => 10,
+            Self::Checkout(_) => 9,
         }
     }
 
@@ -40,6 +42,11 @@ impl Request {
             parse::path(&request.path)?;
         }
         Ok(Self::Log(request))
+    }
+
+    pub fn checkout(branch: Vec<u8>) -> Result<Self, Error> {
+        reference(&branch)?;
+        Ok(Self::Checkout(branch))
     }
 
     pub fn show(commit: result::Oid) -> Result<Self, Error> {
@@ -134,6 +141,9 @@ impl Catalog {
                 items: self.commits,
             },
             Request::Show(_) => Answer::Show { bytes: self.show },
+            Request::Checkout(reference) => {
+                Answer::Target { reference, commit: self.head.commit }
+            }
         }
     }
 }
@@ -163,7 +173,7 @@ impl Job {
     fn catalog_begin(&mut self) {
         self.catalog.step = match self.catalog.request {
             Some(Request::Branches) => Step::HeadRef,
-            Some(Request::Log(_)) => Step::Resolve,
+            Some(Request::Log(_) | Request::Checkout(_)) => Step::Resolve,
             Some(Request::Show(_)) => Step::ShowType,
             None => unreachable!("catalog work has a request"),
         };
@@ -292,15 +302,14 @@ impl Job {
     }
 
     fn catalog_resolve(&mut self, held: &mut Held) -> Result<(), Failure> {
-        let Some(Request::Log(request)) = self.catalog.request.clone() else {
-            return Err(Error::Invalid.into());
+        let reference = match &self.catalog.request {
+            Some(Request::Log(request)) => request.reference.clone(),
+            Some(Request::Checkout(branch)) => branch.clone(),
+            _ => return Err(Error::Invalid.into()),
         };
-        let reference = if request.reference.is_empty() {
-            b"HEAD".as_slice()
-        } else {
-            &request.reference
-        };
-        let args = [reference, b"^{commit}"].concat();
+        let selected =
+            if reference.is_empty() { b"HEAD".as_slice() } else { &reference };
+        let args = [selected, b"^{commit}"].concat();
         let Some(out) = self.command(
             &[b"rev-parse", b"--verify", b"-q", &args],
             65,
@@ -311,9 +320,17 @@ impl Job {
         else {
             return Ok(());
         };
+        if out.is_empty() && !reference.is_empty() {
+            return Err(Error::Stale.into());
+        }
         self.catalog.head.commit = identity(&out)?;
-        self.catalog.step =
-            if out.is_empty() { Step::Done } else { Step::History };
+        self.catalog.step = if out.is_empty()
+            || matches!(self.catalog.request, Some(Request::Checkout(_)))
+        {
+            Step::Done
+        } else {
+            Step::History
+        };
         Ok(())
     }
 

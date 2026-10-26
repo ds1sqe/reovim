@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 struct Lock {
@@ -37,7 +37,7 @@ pub fn stage(
 ) -> Result<(), Failure> {
     program.override_keys.push(b"GIT_INDEX_FILE".to_vec());
     let service = Service::new("module.git.index", vec![program], None);
-    let dir = directory(&request.cwd, grant, &service, control)?;
+    let dir = directory(&request.cwd, grant, &service, &control.decision)?;
     let (mut lock, mut file) = acquire(&dir)?;
     let mut current = fs::File::open(dir.join("index"));
     match &mut current {
@@ -63,7 +63,7 @@ pub fn stage(
         &[b"ls-files", b"--stage", b"-z", b"--", &request.path],
         Vec::new(),
         &[],
-        control,
+        &control.decision,
     )?;
     if actual != expected {
         return Err(failed("Stale"));
@@ -79,7 +79,7 @@ pub fn stage(
             &[b"read-tree", b"--empty"],
             env.clone(),
             &[],
-            control,
+            &control.decision,
         )?;
         refresh(&mut lock)?;
     }
@@ -89,7 +89,7 @@ pub fn stage(
     refresh(&mut lock)?;
     fs::File::open(&lock.path).and_then(|file| file.sync_all()).map_err(io)?;
     control.publish(Status::Prepared);
-    decision(control)?;
+    decision(&control.decision)?;
     if !same(&lock.path, lock.identity) {
         return Err(failed("Stale"));
     }
@@ -114,7 +114,7 @@ fn prepare(
         &[b"hash-object", b"-w", b"--stdin"],
         Vec::new(),
         &request.bytes,
-        control,
+        &control.decision,
     )?;
     let oid = oid.strip_suffix(b"\n").ok_or_else(|| failed("Invalid"))?;
     if !matches!(oid.len(), 40 | 64) || !oid.iter().all(u8::is_ascii_hexdigit) {
@@ -132,16 +132,16 @@ fn prepare(
         &[b"update-index", b"--add", b"-z", b"--index-info"],
         env.to_vec(),
         &record,
-        control,
+        &control.decision,
     )?;
     Ok(())
 }
 
-fn directory(
+pub(super) fn directory(
     cwd: &[u8],
     grant: &[u8],
     service: &Service,
-    control: &Control,
+    decision: &AtomicU8,
 ) -> Result<PathBuf, Failure> {
     let raw = command::run(
         service,
@@ -149,7 +149,7 @@ fn directory(
         &[b"rev-parse", b"--absolute-git-dir"],
         Vec::new(),
         &[],
-        control,
+        decision,
     )?;
     let raw = raw.strip_suffix(b"\n").ok_or_else(|| failed("Invalid"))?;
     let dir = PathBuf::from(std::ffi::OsString::from_vec(raw.to_vec()));
@@ -233,10 +233,10 @@ fn same(path: &Path, identity: (u64, u64)) -> bool {
         .is_ok_and(|meta| (meta.dev(), meta.ino()) == identity)
 }
 
-fn decision(control: &Control) -> Result<(), Failure> {
+pub(super) fn decision(choice: &AtomicU8) -> Result<(), Failure> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        match control.decision.load(Ordering::Acquire) {
+        match choice.load(Ordering::Acquire) {
             1 => return Ok(()),
             2 => return Err(failed("Busy")),
             _ if Instant::now() >= deadline => return Err(failed("Busy")),

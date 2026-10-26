@@ -17,6 +17,8 @@ pub type State {
     pub buffer: Rd<()>,
     ## The revision field.
     pub revision: U64,
+    ## The truncated field.
+    pub truncated: Bool,
 }
 ## The Page type.
 pub type Page {

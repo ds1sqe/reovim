@@ -100,8 +100,13 @@ impl repository::Api for Git {
     ) -> Result<Rd, Error> {
         self.action(ctx, rd, &hunk, true)
     }
-    fn checkout(&self, _: &dyn Calls, _: Rd, _: Vec<u8>) -> Result<Rd, Error> {
-        Err(Error::Unsupported)
+    fn checkout(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        branch: Vec<u8>,
+    ) -> Result<Rd, Error> {
+        self.catalog_query(ctx, rd, crate::job::Request::checkout(branch)?)
     }
 }
 
@@ -252,11 +257,36 @@ impl result::Api for Git {
 
     fn blocked(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: result::Page,
+        ctx: &dyn Calls,
+        rd: Rd,
+        page: result::Page,
     ) -> Result<result::Paths, Error> {
-        Err(Error::Invalid)
+        if page.count > 256 {
+            return Err(Error::Invalid);
+        }
+        if self.state.borrow().results.get(&rd).ok_or(Error::Gone)?.state.kind
+            != 9
+        {
+            return Err(Error::Invalid);
+        }
+        self.pump(ctx, rd)?;
+        let state = self.state.borrow();
+        let observed = state.results.get(&rd).ok_or(Error::Gone)?;
+        if !observed.state.ready {
+            return Err(Error::Busy);
+        }
+        if observed.state.error != "WouldOverwrite" {
+            return Err(Error::Invalid);
+        }
+        let Some(Answer::Checkout { report }) = &observed.answer else {
+            return Err(Error::Invalid);
+        };
+        let paths = report.blocked.as_ref().ok_or(Error::Unsupported)?;
+        let range = range(paths.len(), &page)?;
+        bounded(result::Paths {
+            total: paths.len() as u64,
+            items: paths[range].to_vec(),
+        })
     }
 }
 

@@ -81,12 +81,11 @@ impl Git {
         let result = state.results.get_mut(&rd).ok_or(Error::Gone)?;
         result.readers += 1;
         if first {
-            let query = crate::job::Work::Query(
-                Job::new(self.process.clone(), cwd, result.file.clone())
-                    .requested(result.state.kind)
-                    .requested_catalog(result.catalog.clone())
-                    .scoped(&ceiling, self.scopes.clone()),
-            );
+            let job = Job::new(self.process.clone(), cwd, result.file.clone())
+                .requested(result.state.kind)
+                .requested_catalog(result.catalog.clone())
+                .scoped(&ceiling, self.scopes.clone());
+            let query = work(job, self.checkout.clone(), result.state.kind);
             result.job = Some(
                 result.selected.take().map_or(query, crate::job::Work::Action),
             );
@@ -242,6 +241,7 @@ impl Git {
                         state: result::State {
                             kind,
                             ready: false,
+                            truncated: false,
                             error: alloc::string::String::new(),
                             detail: Vec::new(),
                             buffer: file.as_ref().map_or(Rd(0), |f| f.0.buffer),
@@ -359,5 +359,17 @@ fn close_lease(
 ) {
     if let Some(lease) = lease {
         let _ = ops::close(ctx, lease);
+    }
+}
+
+fn work(
+    job: Job,
+    checkout: alloc::rc::Rc<dyn reovim_git_api::checkout::Transactions>,
+    kind: u8,
+) -> crate::job::Work {
+    if kind == 9 {
+        crate::job::Work::Checkout(crate::job::Checkout::new(job, checkout))
+    } else {
+        crate::job::Work::Query(job)
     }
 }

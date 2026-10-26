@@ -84,6 +84,7 @@ struct Git {
     state: RefCell<State>,
     process: Rc<dyn Processes>,
     index: Rc<dyn reovim_git_api::index::Transactions>,
+    checkout: Rc<dyn reovim_git_api::checkout::Transactions>,
     directory: reovim_fs_api::Directory,
     memory: Rc<Cell<usize>>,
     ceiling: Vec<u8>,
@@ -123,6 +124,7 @@ pub fn bound(
         process,
         directory,
         Rc::new(reovim_git_api::index::Unsupported),
+        Rc::new(reovim_git_api::checkout::Unsupported),
         Vec::new(),
     )
 }
@@ -136,6 +138,7 @@ pub fn within(
     process: Rc<dyn Processes>,
     directory: reovim_fs_api::Directory,
     index: Rc<dyn reovim_git_api::index::Transactions>,
+    checkout: Rc<dyn reovim_git_api::checkout::Transactions>,
     root: Vec<u8>,
 ) -> Booted {
     let git = Rc::new(Git {
@@ -143,6 +146,7 @@ pub fn within(
         state: RefCell::default(),
         process,
         index,
+        checkout,
         directory,
         memory: Rc::new(Cell::new(1 << 20)),
         ceiling: root,

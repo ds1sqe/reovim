@@ -44,12 +44,7 @@ impl Git {
                 false
             }
             Ok(true) => {
-                let answer = job.finish();
-                result.state.revision = answer.revision(result.state.revision);
-                held.retain(answer.retained());
-                result.answer = Some(answer);
-                result.state.ready = true;
-                result.progress.total = result.progress.done;
+                completed(result, job, &mut held);
                 true
             }
             Err(error) => {
@@ -240,6 +235,10 @@ fn text(
         };
         format!("{name} ready\n").into_bytes()
     };
+    let mut prefix = prefix;
+    if result.state.truncated {
+        prefix.extend_from_slice(b"output prefix (truncated)\n");
+    }
     let body =
         result.answer.as_ref().map_or(b"".as_slice(), crate::job::Answer::text);
     let at = usize::try_from(at).map_err(|_| Error::Invalid)?;
@@ -257,4 +256,26 @@ fn text(
         );
     }
     Ok(out)
+}
+
+fn completed(
+    result: &mut crate::Observed,
+    job: crate::job::Work,
+    held: &mut crate::memory::Held,
+) {
+    let answer = job.finish();
+    if let crate::job::Answer::Checkout { report } = &answer {
+        result.state.error.clone_from(&report.error);
+        result.state.detail.clone_from(&report.detail);
+        result.state.truncated = report.truncated;
+    }
+    result.state.revision = answer.revision(result.state.revision);
+    held.retain(
+        answer.retained()
+            + result.state.detail.capacity()
+            + result.state.error.capacity(),
+    );
+    result.answer = Some(answer);
+    result.state.ready = true;
+    result.progress.total = result.progress.done;
 }

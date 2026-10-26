@@ -169,6 +169,7 @@ dependencies = [
  "reovim-plugin-statusline",
  "reovim-plugin-vim-host",
  "reovim-plugin-whichkey",
+ "reovim-rig",
  "reovim-sdk",
 ]
 

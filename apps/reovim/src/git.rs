@@ -42,11 +42,17 @@ pub fn boot(
         program: program.clone(),
         wake: wake.clone(),
     });
+    let checkout = Rc::new(transaction::Checkout {
+        root: root.as_bytes().to_vec(),
+        program: program.clone(),
+        wake: wake.clone(),
+    });
     let process = Rc::new(Service::new("module.git", vec![program], wake));
     reovim_module_git::within(
         process,
         directory,
         index,
+        checkout,
         root.as_bytes().to_vec(),
     )
 }

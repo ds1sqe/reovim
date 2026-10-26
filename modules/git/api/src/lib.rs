@@ -7,6 +7,7 @@ extern crate alloc;
 
 use reovim_sdk::declare;
 
+pub mod checkout;
 pub mod index;
 
 declare! {
@@ -56,7 +57,7 @@ declare! {
     }
     record State {
         kind: u8, ready: bool, error: utf8(32), detail: [u8; 4096],
-        buffer: Rd, revision: u64
+        buffer: Rd, revision: u64, truncated: bool
     }
     record Page { first: u64, count: u32 }
     record Bytes { at: u64, len: u32 }

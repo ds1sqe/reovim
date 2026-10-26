@@ -314,6 +314,16 @@ fn invalid_requests_refuse_and_unborn_log_is_a_successful_empty_snapshot() {
             .items,
         []
     );
+    let missing = repository::Call(&mut ctx, rh)
+        .log(repository::Log {
+            reference: b"refs/heads/missing".to_vec(),
+            path: vec![],
+            limit: 10,
+        })
+        .unwrap();
+    let missing = ctx.open(missing, Rights::READ).unwrap();
+    assert_eq!(complete(ctx, missing).error, "Stale");
+    ops::close(ctx, missing).unwrap();
     ops::close(ctx, h).unwrap();
     ops::close(ctx, rh).unwrap();
 }

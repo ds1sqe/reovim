@@ -2,7 +2,7 @@
 
 The Experimental [declarations](api/src/lib.rs) have a `no_std + alloc`
 provider covers status, diff, hunks, blame, branches, log, commit display,
-stage and reset. Checkout currently returns `Unsupported`. Git uses only
+stage, reset and safe checkout. Git uses only
 the granted Interface Process
 table; it introduces no native subprocess or repository reader.
 Plugins depend on these declarations and Resource paths, never a concrete
@@ -40,7 +40,9 @@ queue growth. Lease, watch and worker retirement are provider obligations.
 `State.kind` is 1 status, 2 diff, 3 blame, 4 hunks, 5 branches, 6 log,
 7 stage, 8 reset, 9 checkout or 10 commit display. While pending, `ready=false`, error/detail are empty;
 page calls return `Busy`. Completion sets `ready=true` once and publishes
-Modify on state and root; successful completion has empty error/detail.
+Modify on state and root; successful analysis has empty error/detail. Checkout can retain native
+completion stderr; `truncated=true` explicitly identifies retained output
+prefixes after acceptance. Ordinary query diagnostics are never truncated.
 The progress child reports work units, with total zero while unknown; it
 does not define readiness. Completed results are immutable. Watching before
 reading avoids a missed completion. A wrong page method is `Invalid`.
@@ -142,28 +144,10 @@ or log commit. Unknown object formats fail `Unsupported`.
 
 ## Checkout and open Buffers
 
-`checkout(branch)` accepts an exact full local or remote-tracking reference
-from the listing, not an arbitrary revspec or option. Local checkout attaches
-HEAD; remote checkout detaches at that tip, without implicitly creating a
-local branch. Missing or changed target during preparation is `Stale`.
-The action requires repository/work tree WRITE grants and returns a result
-Resource with the same lifecycle and cancellation cut as stage.
-
-Refuse `WouldOverwrite` when local modifications or untracked files would
-be overwritten, preserving all paths, HEAD and index on this refusal. Its
-`blocked(Page)` method pages those raw affected paths even though the job
-failed; other result kinds/errors refuse this method as `Invalid`. Paths
-are sorted and unique. No successful checkout hides unreported conflicts.
-Other failures retain their real cause; an I/O failure after changes begin
-is `Indeterminate`, never a claim that multi-file checkout was rolled back.
-
-Checkout changes repository files through Git. Open Buffers receive ordinary
-external-source invalidation: clean Buffers reread through their source;
-unsaved Buffers/drafts retain their content and are flagged as externally
-changed for the Client to resolve. A Buffer is never silently overwritten
-by checkout and its History is not reset. The source owner implements that
-journey through [Text refresh](../text/api/refresh.md) and
-[Client draft refresh](../../clients/core/api/refresh.md).
+[Checkout](api/checkout.md) owns full-reference selection, native acceptance,
+refusal paths and open-Buffer refresh. It uses composition's separate owned
+[transaction table](api/src/checkout.rs), sharing bounded mutation admission
+with index staging. Clients own the response to its actual outcome.
 
 ## Bounds and failures
 
@@ -186,8 +170,8 @@ is `Denied`. Underlying Resource errors propagate. Asynchronous failure
 sets State.error to a Kernel Error name, or one of `NotRepository`,
 `Unavailable` (Git executable missing), `Io`, `GitFailed`, `Unmerged`,
 `Binary`, `WouldOverwrite`, `Indeterminate`. `detail` is a bounded raw
-diagnostic, not a page or silently truncated stderr. Oversized diagnostics fail `NoSpace` with
-empty detail. Failed result page calls return the matching Kernel error
+diagnostic, not a page or silently truncated stderr. Oversized query diagnostics fail `NoSpace` with
+empty detail; accepted checkout uses its documented draining/prefix policy. Failed result page calls return the matching Kernel error
 when its name is recorded, otherwise `Unsupported`; state preserves the
 specific Git cause. Empty status/log or unchanged hunks are successful
 empty results, never a substitute for a failed Git invocation.

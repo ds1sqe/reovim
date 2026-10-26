@@ -1,6 +1,8 @@
 //! Separate index-write grant; native work never runs on the editor owner.
 
+mod checkout;
 mod command;
+pub use checkout::Checkout;
 mod native;
 
 use reovim_git_api::index::{

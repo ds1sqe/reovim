@@ -95,6 +95,7 @@ impl Scene {
                 process,
                 directory,
                 Rc::new(Requests(requests.clone())),
+                Rc::new(reovim_git_api::checkout::Unsupported),
                 root.as_bytes().to_vec(),
             ),
         )

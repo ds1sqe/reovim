@@ -1,9 +1,9 @@
 //! Blocking orchestration is confined to the admitted index worker.
 
-use super::{Control, Failure, failed};
+use super::{Failure, failed};
 use reovim_host::process::Service;
 use reovim_kernel_interface::process::{self, Processes};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 pub fn run(
@@ -12,9 +12,10 @@ pub fn run(
     args: &[&[u8]],
     env: Vec<(Vec<u8>, Vec<u8>)>,
     input: &[u8],
-    control: &Control,
+    decision: &AtomicU8,
 ) -> Result<Vec<u8>, Failure> {
     let prefix: &[&[u8]] = &[
+        b"--no-optional-locks",
         b"--no-replace-objects",
         b"--literal-pathspecs",
         b"-c",
@@ -29,7 +30,7 @@ pub fn run(
             deadline_ms: 30000,
         })
         .map_err(mapped)?;
-    let result = collect(&mut *process, input, control);
+    let result = collect(&mut *process, input, decision);
     process.cancel();
     while process.wait() == process::Status::Running {
         std::thread::sleep(Duration::from_millis(1));
@@ -40,7 +41,7 @@ pub fn run(
 fn collect(
     process: &mut dyn process::Process,
     input: &[u8],
-    control: &Control,
+    decision: &AtomicU8,
 ) -> Result<Vec<u8>, Failure> {
     let mut sent = 0;
     let mut sealed = false;
@@ -49,9 +50,7 @@ fn collect(
     let mut eof = [false; 2];
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        if control.decision.load(Ordering::Acquire) == 2
-            || Instant::now() >= deadline
-        {
+        if decision.load(Ordering::Acquire) == 2 || Instant::now() >= deadline {
             return Err(failed("Busy"));
         }
         sent += write(process, &input[sent..], &mut sealed)?;

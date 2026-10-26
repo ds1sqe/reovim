@@ -281,3 +281,5 @@ fn process_exit_before_publication_preserves_the_real_index() {
     assert!(fixture.root.join(".git/index.lock").exists());
     drop(fixture);
 }
+
+mod checkout;

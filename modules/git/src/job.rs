@@ -17,7 +17,9 @@ use crate::{
 mod action;
 mod blame;
 mod catalog;
+mod checkout;
 pub use catalog::Request;
+pub use checkout::Checkout;
 mod file;
 pub use action::Action;
 mod discover;
@@ -67,6 +69,7 @@ pub struct Snapshot {
 pub enum Work {
     Query(Job),
     Action(Action),
+    Checkout(Checkout),
 }
 
 impl Work {
@@ -78,6 +81,7 @@ impl Work {
         match self {
             Self::Query(job) => job.step(ctx, held),
             Self::Action(action) => action.step(ctx, held),
+            Self::Checkout(checkout) => checkout.step(ctx, held),
         }
     }
 
@@ -85,6 +89,7 @@ impl Work {
         match self {
             Self::Query(job) => job.scope(),
             Self::Action(action) => Some(action.scope()),
+            Self::Checkout(checkout) => checkout.scope(),
         }
     }
 
@@ -92,11 +97,19 @@ impl Work {
         match self {
             Self::Query(job) => job.finish(),
             Self::Action(action) => action.finish(),
+            Self::Checkout(checkout) => checkout.finish(),
         }
     }
 }
 
 pub enum Answer {
+    Checkout {
+        report: reovim_git_api::checkout::Report,
+    },
+    Target {
+        reference: Vec<u8>,
+        commit: result::Oid,
+    },
     Branches {
         head: result::Head,
         items: Vec<result::Branch>,
@@ -144,6 +157,10 @@ impl Answer {
             | Self::Branches { retained, .. }
             | Self::Commits { retained, .. } => *retained,
             Self::Show { bytes } => bytes.capacity(),
+            Self::Checkout { report } => checkout::retained(report),
+            Self::Target { reference, commit } => {
+                reference.capacity() + commit.bytes.capacity()
+            }
             Self::Mutation { .. } => 0,
             Self::File { snapshot, hunks, patch } => {
                 hunks.capacity() * core::mem::size_of::<result::Hunk>()
@@ -162,7 +179,9 @@ impl Answer {
             Self::Status { text, .. } => text,
             Self::File { patch, .. } => patch,
             Self::Show { bytes } => bytes,
-            Self::Mutation { .. }
+            Self::Checkout { report } => &report.output,
+            Self::Target { .. }
+            | Self::Mutation { .. }
             | Self::Blame { .. }
             | Self::Branches { .. }
             | Self::Commits { .. } => b"",

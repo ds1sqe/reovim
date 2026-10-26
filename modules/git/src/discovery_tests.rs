@@ -32,6 +32,7 @@ fn suite(fixture: &Fixture, root: &std::path::Path) -> Rig {
             service,
             directory,
             Rc::new(index::Unsupported),
+            Rc::new(reovim_git_api::checkout::Unsupported),
             root.as_os_str().as_bytes().to_vec(),
         ),
     )
