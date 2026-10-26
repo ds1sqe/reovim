@@ -1013,7 +1013,11 @@ impl Vim {
             self.repeat.record.clear();
         }
         self.move_windows(edit);
-        self.window.folds.edited(&self.buffer_state.text, edit);
+        self.window.folds.edited(
+            &self.buffer_state.text,
+            edit,
+            self.window.view_options.foldlevel,
+        );
         let source = self.window.source;
         self.buffer_state.marks.moved(
             edit,
@@ -1206,9 +1210,10 @@ impl Vim {
             return self.motion(motion, n);
         }
         match (first, key) {
-            ('z', Key::Char('c' | 'o')) => {
-                self.fold_command(key == Key::Char('c'), n)
-            }
+            (
+                'z',
+                Key::Char(c @ ('c' | 'o' | 'a' | 'R' | 'M' | 'j' | 'k' | 'v')),
+            ) => self.fold_control(c, n),
             ('z', Key::Char(c @ ('t' | 'z' | 'b'))) => {
                 self.align_command(c, count)
             }
@@ -2706,6 +2711,10 @@ impl Vim {
             self.window.folds.restore(folds::State::default());
             self.begin(self.beginning(line));
         }
+        self.window.folds.prepare(
+            &self.buffer_state.text,
+            self.window.view_options.foldlevel,
+        );
         if self.window.jumps.list.is_empty() {
             let source = self.window.source;
             self.window.jumps.push(Jump { source, pos: Pos::default() });

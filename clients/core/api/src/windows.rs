@@ -137,6 +137,7 @@ declare! {
 
 declare! {
     use crate::chrome::rows::Position;
+    use crate::folds::Closed;
     /// Companion declaration on each Client rows provider; rows v1 stays.
     ///
     /// Hit maps region-local cells to a source byte, including gutters,
@@ -151,11 +152,15 @@ declare! {
     /// virtual/wrapped rows; visible counts distinct intersecting source
     /// rows. Empty text has one logical row. Mapping changes with text,
     /// viewport, width, options, conceal or virtual-row projection.
+    /// Fold resolves only a displayed fold-column +/- cell to its exact
+    /// candidate range, Unsupported elsewhere. It shares every hit fence;
+    /// the editing owner alone decides and applies the toggle.
     api pointer_rows ver 1 {
         0 hit(request: Hit) -> Position: READ;
         1 scroll(request: Scroll) -> Position: READ;
         2 seek(request: Seek) -> Position: READ;
         3 metrics() -> Metrics: READ;
+        4 fold(request: Hit) -> Closed: READ;
     }
     record Stamp { over: Rd, head: u64, mapping: u64 }
     record Hit { stamp: Stamp, row: i64, col: i64 }

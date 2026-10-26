@@ -10,9 +10,8 @@ owns context/region lifecycle; [picker](picker.md) owns keymap bindings.
 The editing Plugin owns `/self/vim/options` today. Its existing five cells
 retain their read-only text encoding and existing writers: set/init owns
 options, bind owns bindings. New view options use that same owner rule.
-Values have one editor scope retained across Buffer stays. Window-local
-copies/override precedence are declared by the
-[window contract](windows.md); runtime still has the single editor scope.
+Values are window-local and retained across Buffer stays. Copy/override
+precedence follows the [window contract](windows.md).
 
 Context.options points to a source offering `view_options.snapshot()` READ.
 It returns coherent Values. Actual accepted changes emit Modify on both
@@ -40,8 +39,8 @@ No periodic source polling or Kernel settings mechanism is added.
 | list | bool | false | enable configured blank rendering |
 | listchars | Listchars | below | three modes for each blank kind |
 | signcolumn | utf8(8) | auto | auto, yes, no, number |
-| foldlevel | u64 | 99 | <=u32::MAX; later fold provider |
-| foldcolumn | u64 | 0 | 0..9; later fold rendering |
+| foldlevel | u64 | 99 | <=u32::MAX; close deeper source folds |
+| foldcolumn | u64 | 0 | 0..9 fixed cells left of signs/numbers |
 
 Defaults preserve the existing parity journey. Number gutter width is
 max(4, digits + 1), including the separator, where digits is the decimal
@@ -59,7 +58,22 @@ geometry. Glyphs are one non-control width-one scalar and look is a theme
 meaning. Sign records never enter Buffer bytes. In number mode a sign replaces its source line's number label without
 another column; unmarked lines retain numbers. Without number or relative
 number it behaves as auto. Gutter clicks map to source line starts, never
-an interior column. Fold settings do not claim fold rendering.
+an interior column.
+
+Foldlevel/foldcolumn have set, query (?) and default reset (&), including
+fdl/fdc aliases. Their window copies and remembered Buffer places follow the
+[window contract](windows.md). Changing foldlevel recomputes closed policy;
+explicit zc/zo/za overrides survive until the next level change. New candidates
+deeper than foldlevel start closed. zM sets 0; zR sets maximum source depth.
+
+Foldcolumn reserves its fixed width before signs and numbers. Open starts
+show -, closed folds +, bodies │, with the theme's foldcolumn meaning.
+When nesting exceeds width, the deepest visible start occupies the last cell
+and ancestor bodies occupy preceding cells. Wrap continuations and virtual
+rows have blank fold columns. A +/- click resolves its exact candidate through
+pointer_rows.fold and the editing owner toggles it at its header. Body and
+blank cells keep ordinary gutter hit behavior. Narrow layouts preserve a text
+cell, clipping later gutters first.
 
 ## Blank cells
 

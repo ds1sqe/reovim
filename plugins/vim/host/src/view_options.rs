@@ -60,6 +60,8 @@ pub fn registered(
         "list",
         "listchars",
         "signcolumn",
+        "foldlevel",
+        "foldcolumn",
     ] {
         let rd = ctx.register(DRIVER, root, Some(name))?;
         ctx.report(rd, Flags::READ, &[])?;

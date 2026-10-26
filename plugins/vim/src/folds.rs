@@ -6,6 +6,8 @@ use reovim_kernel_interface::{Error, Rd};
 
 use crate::{Edit, Effect, Vim, counted};
 
+mod commands;
+
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FOLDS: usize = 4096;
 
@@ -20,6 +22,8 @@ struct Candidate {
 pub struct State {
     pub generation: u64,
     closed: Vec<Candidate>,
+    candidates: Vec<Candidate>,
+    prepared: bool,
     fault: Option<Error>,
 }
 
@@ -35,6 +39,25 @@ impl State {
             .map(|v| &v.range)
     }
 
+    pub(super) fn prepare(&mut self, text: &str, level: u64) {
+        if self.prepared {
+            return;
+        }
+        self.prepared = true;
+        match markers(text) {
+            Ok(candidates) => {
+                self.closed = candidates
+                    .iter()
+                    .filter(|v| v.depth as u64 > level)
+                    .cloned()
+                    .collect();
+                self.candidates = candidates;
+            }
+            Err(error) => self.fault = Some(error),
+        }
+        self.bump();
+    }
+
     const fn bump(&mut self) -> bool {
         let Some(next) = self.generation.checked_add(1) else {
             self.fault = Some(Error::NoSpace);
@@ -47,16 +70,14 @@ impl State {
     pub fn restore(&mut self, state: Self) {
         self.generation = self.generation.max(state.generation);
         self.closed = state.closed;
+        self.candidates = state.candidates;
+        self.prepared = state.prepared;
         self.fault = state.fault;
         self.bump();
     }
 
-    pub fn edited(&mut self, text: &str, edit: &Edit) {
+    pub fn edited(&mut self, text: &str, edit: &Edit, level: u64) {
         if !self.bump() {
-            return;
-        }
-        if self.closed.is_empty() {
-            self.fault = None;
             return;
         }
         let candidates = match markers(text) {
@@ -67,18 +88,20 @@ impl State {
                 return;
             }
         };
-        self.closed = self
-            .closed
+        self.closed = candidates
             .iter()
-            .filter_map(|old| {
-                let marker = shifted(old.marker, edit)?;
-                candidates
-                    .iter()
-                    .find(|v| v.marker == marker && v.depth == old.depth)
-            })
+            .filter(|new| self.retained(new, edit, level))
             .cloned()
             .collect();
+        self.candidates = candidates;
+        self.prepared = true;
         self.fault = None;
+    }
+
+    fn retained(&self, new: &Candidate, edit: &Edit, level: u64) -> bool {
+        self.closed.iter().any(|old| follows(old, new, edit))
+            || new.depth as u64 > level
+                && !self.candidates.iter().any(|old| follows(old, new, edit))
     }
 
     fn change(
@@ -91,7 +114,11 @@ impl State {
         if self.generation == u64::MAX {
             return Err(Error::NoSpace);
         }
-        let candidates = markers(text)?;
+        self.prepare(text, 99);
+        if let Some(error) = self.fault {
+            return Err(error);
+        }
+        let candidates = self.candidates.clone();
         let before = self.closed.clone();
         let mut remaining = count.min(MAX_FOLDS);
         while remaining > 0 && self.change_one(&candidates, at, close) {
@@ -208,6 +235,10 @@ impl Vim {
             Err(_) => self.error("E: marker fold failed"),
         }
     }
+}
+
+fn follows(old: &Candidate, new: &Candidate, edit: &Edit) -> bool {
+    shifted(old.marker, edit) == Some(new.marker) && old.depth == new.depth
 }
 
 fn shifted(at: usize, edit: &Edit) -> Option<usize> {
@@ -372,7 +403,7 @@ mod tests {
     #[test]
     fn an_exhausted_generation_never_republishes_a_changed_snapshot() {
         let mut state = State { generation: u64::MAX, ..State::default() };
-        state.edited("x", &crate::edited(0, 0, "x".into(), false));
+        state.edited("x", &crate::edited(0, 0, "x".into(), false), 99);
         assert_eq!(state.fault, Some(Error::NoSpace));
         assert_eq!(
             state.change("head {{{\nend }}}\n", 0, true, 1),

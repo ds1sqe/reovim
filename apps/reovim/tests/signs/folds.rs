@@ -56,3 +56,53 @@ fn marker_close_open_changes_one_native_split_and_keeps_saved_bytes() {
     assert_eq!(std::fs::read(root.join("note")).unwrap(), source);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn headers(session: &Session, left: &str, right: &str) {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let screen = session.screen(false);
+        let row = screen.lines().nth(1).unwrap_or("");
+        let a: String = row.chars().take(40).collect();
+        let b: String = row.chars().skip(41).collect();
+        if a.starts_with(left) && b.starts_with(right) {
+            return;
+        }
+        assert!(Instant::now() < end, "{left}/{right}:\n{screen}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn fold_controls_column_click_and_wheel_keep_native_splits_independent() {
+    let root = std::env::temp_dir()
+        .join(format!("reovim-fold-controls-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let source = format!(
+        "head {{{{{{\ninside\nend }}}}}}\ntail\n{}",
+        "more\n".repeat(40)
+    );
+    std::fs::write(root.join("note"), &source).unwrap();
+    let session = start(&root, "fold-controls");
+    session.wait("head {{{");
+    session.keys(":set fdc=1\rzM\x17v");
+    headers(&session, "++--3 lines:", "++--3 lines:");
+    session.capture("fold-controls-both-closed");
+    session.keys("zR");
+    headers(&session, "-head {{{", "++--3 lines:");
+    session.capture("fold-controls-one-open");
+    session.keys("zM");
+    headers(&session, "++--3 lines:", "++--3 lines:");
+    session.keys("\x1b[<0;42;2M\x1b[<0;42;2m");
+    headers(&session, "++--3 lines:", "-head {{{");
+    session.capture("fold-controls-click-other-open");
+    session.keys("\x1b[<65;2;2M");
+    headers(&session, " more", "-head {{{");
+    session.capture("fold-controls-wheel-closed-window");
+    session.keys("\x1b[<64;2;2M");
+    headers(&session, "++--3 lines:", "-head {{{");
+    session.capture("fold-controls-wheel-return");
+    session.keys(":wa\r:qa\r");
+    assert_eq!(exit_code(&root), "0");
+    assert_eq!(std::fs::read_to_string(root.join("note")).unwrap(), source);
+    std::fs::remove_dir_all(root).unwrap();
+}

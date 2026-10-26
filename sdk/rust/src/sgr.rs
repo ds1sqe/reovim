@@ -152,6 +152,13 @@ pub const INCSEARCH: u64 = 37;
 /// ```
 pub const FOLDED: u64 = 38;
 
+/// The fold-column gutter (nvim `FoldColumn`).
+///
+/// ```
+/// assert!(reovim_sdk::sgr::FOLD_COLUMN > 0);
+/// ```
+pub const FOLD_COLUMN: u64 = 39;
+
 /// The seven a Driver may write, in [`style`]'s search order.
 const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];
 

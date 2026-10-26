@@ -266,7 +266,7 @@ impl Vim {
         Ok((state.jumps.at, list))
     }
 
-    fn retained_window(
+    pub(crate) fn retained_window(
         &self,
         window: Rd,
     ) -> Result<&crate::WindowState, Error> {
@@ -467,6 +467,10 @@ impl Vim {
             state.alt =
                 state.source.filter(|source| Some(*source) != start.source);
         }
+        state.folds.prepare(
+            &self.retained_buffer_for(start.buffer)?.text,
+            state.view_options.foldlevel,
+        );
         state.buffer = Some(start.buffer);
         state.source = start.source;
         state.rows = start.rows;
@@ -895,11 +899,11 @@ impl crate::WindowState {
         edit: &crate::Edit,
     ) {
         if self.buffer == buffer {
-            self.folds.edited(text, edit);
+            self.folds.edited(text, edit, self.view_options.foldlevel);
         }
         if let Some(place) = buffer.and_then(|rd| self.remembered.get_mut(&rd))
         {
-            place.folds.edited(text, edit);
+            place.folds.edited(text, edit, place.options.foldlevel);
         }
     }
 }

@@ -35,7 +35,11 @@ declare! {
     /// and duplicate candidates are removed. Nesting is kept; intervals
     /// never cross. Results sort by from ascending, then to descending.
     /// More than 4096 results returns NoSpace, never a truncated answer.
-    /// The owner emits Modify when revision or presentation changes.
+    /// `candidates` uses the same fence and viewport, returning open and
+    /// closed folds. Fold.level is the positive source nesting level;
+    /// closed is this window's retained state, including hidden children.
+    /// The owner prepares candidates outside reads and emits Modify when
+    /// revision or presentation changes.
     ///
     /// ```ignore
     /// use client.folds
@@ -44,11 +48,13 @@ declare! {
     api folds ver 1 {
         0 revision() -> Revision: READ;
         1 closed(args: Query) -> [Closed; 4096]: READ;
+        2 candidates(args: Query) -> [Fold; 4096]: READ;
     }
     record Revision { over: Rd, head: u64, generation: u64 }
     record Query {
         over: Rd, head: u64, generation: u64, from: u64, to: u64
     }
+    record Fold { range: Closed, level: u64, closed: bool }
     record Closed { from: u64, to: u64, line: u64, lines: u64 }
 }
 

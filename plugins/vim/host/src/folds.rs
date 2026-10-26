@@ -72,6 +72,22 @@ impl Editor {
 }
 
 impl folds::Api for Editor {
+    fn candidates(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        query: folds::Query,
+    ) -> Result<Vec<folds::Fold>, Error> {
+        let revision = folds::Api::revision(self, ctx, rd)?;
+        if (query.over, query.head, query.generation)
+            != (revision.over, revision.head, revision.generation)
+        {
+            return Err(Error::Stale);
+        }
+        let stay = self.fold_stay(rd)?;
+        self.vim.borrow().fold_candidates(stay.window, query.from, query.to)
+    }
+
     fn revision(
         &self,
         ctx: &dyn Calls,

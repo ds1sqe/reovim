@@ -167,17 +167,17 @@ Only wheel carries deltas/momentum; other events carry zero/false there.
 Seek row is a nonnegative logical source row, col zero, with live window and
 mapping. TUI emits it during scrollbar press/drag; Plugins call pointer_rows.seek
 and apply Position; Stale drops without fallback. Other coordinates are signed
-region-local cells, never Buffer bytes.
-TUI owns separators and scrollbar hit zones; these do not become text hits.
+region-local cells. TUI owns separators and scrollbar hit zones, not text hits.
 The companion pointer_rows v1 is on the same row provider as rows v1:
-hit/scroll/seek return the existing Position, without applying it. The Plugin
-retains selection/operator semantics and applies accepted positions. Stamp
-names Buffer/revision/projection; mismatch is Stale. Never reinterpret an old
-click after a projection change. Gutters map to line starts, inline virtual
-cells to their anchor; Eol/whole virtual rows and outside hits are Invalid.
+hit/scroll/seek return Position; the Plugin applies it and owns selections.
+Stamp fences Buffer/revision/projection; mismatch is Stale. Old clicks never
+use new mappings. Gutters map to line starts, inline virtual cells to anchors;
+Eol/whole virtual rows and outside hits are Invalid.
 The painted projection also owns motion, scrolloff and paging height. Tops
 address source blocks; Above rows precede the top line, excess clipped above.
 No top inside a virtual block; motion skips/clamps targets in its direction.
+Fold(Hit) resolves a displayed fold-column +/- cell to its exact Closed
+candidate, Unsupported elsewhere, with the same fences. Only its owner toggles.
 Scroll is display-row intent; seek is logical-row intent, clamped to bounds.
 Horizontal wheel is retained without viewport state or byte fallback.
 

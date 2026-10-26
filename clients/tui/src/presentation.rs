@@ -57,15 +57,7 @@ impl Tui {
         if !self.expiring {
             snapshot.folds.validate(&self.ctx())?;
         }
-        let sign_column =
-            crate::signs::shown(&self.pane.options.values, !signs.is_empty())
-                && width > 1;
-        self.pane.layout.signs.set(sign_column);
-        let gutter = self.pane.options.width(
-            self.laid.as_ref().map_or(1, |laid| laid.line_count),
-            width,
-            sign_column,
-        );
+        let gutter = self.gutter(width, !signs.is_empty());
         let decorations = decorated(self, snapshot.runs);
         let rows = rows::build(
             text,
@@ -105,6 +97,13 @@ impl Tui {
             (width - gutter, height, gutter),
             (&served, &signs),
         );
+        crate::folds::paint_column(
+            &mut frame,
+            &mapping,
+            &snapshot.folds,
+            view_options::fold_width(&self.pane.options.values, width),
+            &self.theme.values,
+        );
         self.finish_rows(
             &mut frame,
             mapping,
@@ -114,6 +113,22 @@ impl Tui {
             snapshot.folds,
         )?;
         Ok(frame)
+    }
+
+    fn gutter(&self, width: usize, any_signs: bool) -> usize {
+        let sign_column =
+            crate::signs::shown(&self.pane.options.values, any_signs)
+                && width
+                    > view_options::fold_width(
+                        &self.pane.options.values,
+                        width,
+                    ) + 1;
+        self.pane.layout.signs.set(sign_column);
+        self.pane.options.width(
+            self.laid.as_ref().map_or(1, |laid| laid.line_count),
+            width,
+            sign_column,
+        )
     }
 
     fn row_tokens(
@@ -361,6 +376,8 @@ fn draw_rows(
     let cursor = boundary(tui.text(), at_of(view.cursor));
     let current = view_options::line_at(tui.text(), cursor);
     let cursor_row = rows::containing(&rows, cursor);
+    let fold_width =
+        view_options::fold_width(&tui.pane.options.values, width + gutter);
     for (index, row) in rows.into_iter().enumerate().skip(first).take(height) {
         if frame.lines.len() >= height {
             break;
@@ -378,7 +395,15 @@ fn draw_rows(
         let sign_width = usize::from(tui.pane.layout.signs.get());
         let line = row.line.saturating_sub(1) as u64;
         let sign = signs.iter().find(|sign| row.first && sign.line == line);
-        number(tui, frame, &row, on, current, gutter - sign_width, sign);
+        number(
+            tui,
+            frame,
+            &row,
+            on,
+            current,
+            gutter.saturating_sub(sign_width + fold_width),
+            sign,
+        );
         if sign_width > 0 {
             crate::signs::paint(frame, on, sign, &tui.theme.values);
         }

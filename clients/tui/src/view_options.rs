@@ -241,5 +241,10 @@ pub fn gutter_width(
     } else {
         0
     };
-    (numbers + usize::from(signs)).min(cols.saturating_sub(1))
+    (numbers + usize::from(signs) + fold_width(values, cols))
+        .min(cols.saturating_sub(1))
+}
+
+pub fn fold_width(values: &view_options::Values, cols: usize) -> usize {
+    crate::at_of(values.foldcolumn).min(9).min(cols.saturating_sub(1))
 }

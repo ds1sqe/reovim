@@ -623,6 +623,12 @@
         "bg": 460813
       },
       "name": "Folded"
+    },
+    "foldcolumn": {
+      "name": "FoldColumn",
+      "style": {
+        "fg": 5198424
+      }
     }
   },
   "termguicolors": true

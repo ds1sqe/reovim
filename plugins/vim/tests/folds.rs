@@ -166,7 +166,8 @@ fn bounded_marker_walk_refuses_overflow_without_truncating_or_editing() {
     let source = "head {{{\nbody\nend }}}\n".repeat(4097);
     let mut vim = vim(&source);
     typed(&mut vim, "zc");
-    assert_eq!(closed(&vim, 1), []);
+    assert_eq!(vim.window_folds(Rd(1)), Err(Error::NoSpace));
+    assert_eq!(vim.fold_candidates(Rd(1), 0, 10), Err(Error::NoSpace));
     assert_eq!(vim.text(), source);
     assert!(vim.notice().2.contains("marker fold limit exceeded"));
 }
@@ -204,4 +205,123 @@ fn invalid_source_units_are_not_interpreted_as_fold_byte_positions() {
     typed(&mut vim, "zc");
     assert_eq!(closed(&vim, 1), []);
     assert_eq!(vim.notice().2, "E: this text is not UTF-8 and is not folded");
+}
+
+const NESTED: &str = concat!(
+    "before\nouter {{{\nouter body\ninner {{{\ninner body\n",
+    "deep {{{\ndeep body\ndeep end }}}\ninner end }}}\nouter end }}}\n",
+    "between\nsecond {{{\nbody\nend }}}\ntail\n",
+);
+
+fn visible(vim: &Vim) -> Vec<(u64, u64)> {
+    let ranges = closed(vim, 1);
+    ranges
+        .iter()
+        .filter(|fold| {
+            !ranges.iter().any(|parent| {
+                parent != *fold
+                    && parent.from <= fold.from
+                    && parent.to >= fold.to
+            })
+        })
+        .map(|v| (v.line + 1, v.line + v.lines))
+        .collect()
+}
+
+type ReferenceCase<'a> = (bool, usize, &'a str, usize, u64, &'a [(u64, u64)]);
+
+#[test]
+fn marker_controls_match_nvim_counts_levels_and_boundaries() {
+    let cases: &[ReferenceCase<'_>] = &[
+        (false, 7, "za", 7, 99, &[(6, 8)]),
+        (true, 7, "za", 7, 0, &[(4, 9), (12, 14)]),
+        (true, 2, "2za", 2, 0, &[(4, 9), (12, 14)]),
+        (false, 7, "2za", 7, 99, &[(4, 9)]),
+        (true, 7, "2za", 7, 0, &[(6, 8), (12, 14)]),
+        (false, 7, "3za", 7, 99, &[(2, 10)]),
+        (true, 7, "3za", 7, 0, &[(12, 14)]),
+        (false, 1, "zR", 1, 3, &[]),
+        (true, 7, "zR", 7, 3, &[]),
+        (false, 7, "zM", 7, 0, &[(2, 10), (12, 14)]),
+        (true, 1, "zv", 1, 0, &[(2, 10), (12, 14)]),
+        (true, 7, "zv", 7, 0, &[(12, 14)]),
+        (false, 1, "zj", 2, 99, &[]),
+        (false, 7, "zj", 12, 99, &[]),
+        (false, 1, "2zj", 4, 99, &[]),
+        (true, 1, "2zj", 12, 0, &[(2, 10), (12, 14)]),
+        (false, 1, "3zj", 6, 99, &[]),
+        (false, 1, "4zj", 12, 99, &[]),
+        (false, 1, "zk", 1, 99, &[]),
+        (false, 10, "zk", 9, 99, &[]),
+        (true, 10, "zk", 10, 0, &[(2, 10), (12, 14)]),
+        (false, 15, "zk", 14, 99, &[]),
+        (true, 15, "zk", 14, 0, &[(2, 10), (12, 14)]),
+        (false, 15, "2zk", 10, 99, &[]),
+        (true, 15, "2zk", 10, 0, &[(2, 10), (12, 14)]),
+        (false, 15, "3zk", 9, 99, &[]),
+    ];
+    for &(all_closed, line, key, cursor, level, ranges) in cases {
+        let mut vim = vim(NESTED);
+        if all_closed {
+            typed(&mut vim, "zM");
+        }
+        let at =
+            NESTED.split_inclusive('\n').take(line - 1).map(str::len).sum();
+        vim.begin(at);
+        typed(&mut vim, key);
+        assert_eq!(vim.position().0 + 1, cursor, "{all_closed} {line} {key}");
+        assert_eq!(vim.view_options().foldlevel, level, "{key}");
+        assert_eq!(visible(&vim), ranges, "{all_closed} {line} {key}");
+        assert_eq!(vim.text(), NESTED);
+    }
+}
+
+#[test]
+fn fold_options_validate_reset_and_keep_explicit_overrides() {
+    let mut vim = vim(NESTED);
+    for (level, ranges) in
+        [(0, vec![(2, 10), (12, 14)]), (1, vec![(4, 9)]), (99, vec![])]
+    {
+        vim.set(&format!("foldlevel={level}"));
+        assert_eq!(visible(&vim), ranges);
+    }
+    vim.set("fdl=0 fdc=3");
+    typed(&mut vim, "jzo");
+    assert_eq!(visible(&vim), [(4, 9), (12, 14)]);
+    vim.set("foldcolumn=2");
+    assert_eq!(visible(&vim), [(4, 9), (12, 14)]);
+    for invalid in ["fdl=-1", "fdl=4294967296", "fdc=-1", "fdc=10"] {
+        vim.set(invalid);
+        assert_eq!(vim.view_options().foldlevel, 0);
+        assert_eq!(vim.view_options().foldcolumn, 2);
+    }
+    vim.set("fdl?");
+    assert!(vim.notice().2.contains("foldlevel=0"));
+    vim.set("fdc?");
+    assert!(vim.notice().2.contains("foldcolumn=2"));
+    vim.set("fdl& fdc&");
+    assert_eq!(vim.view_options().foldlevel, 99);
+    assert_eq!(vim.view_options().foldcolumn, 0);
+    assert_eq!(visible(&vim), []);
+}
+
+#[test]
+fn newly_discovered_folds_follow_level_without_restoring_old_overrides() {
+    let mut vim = vim("head {{{\ninside\nend }}}\ntail\n");
+    vim.set("foldlevel=0");
+    typed(&mut vim, "zo");
+    let at = vim.text().find("inside").unwrap();
+    vim.ran(|vim| vim.replace(at, 0, "new\n".into()));
+    assert_eq!(closed(&vim, 1), []);
+    let at = vim.text().len();
+    vim.ran(|vim| vim.replace(at, 0, "new {{{\nend }}}\n".into()));
+    assert_eq!(visible(&vim), [(6, 7)]);
+    vim.copy_window(Rd(1), Rd(2)).unwrap();
+    typed(&mut vim, "zR");
+    assert_eq!(visible(&vim), []);
+    assert_eq!(vim.window_options(Rd(2)).unwrap().foldlevel, 0);
+    assert_eq!(closed(&vim, 2)[0].line, 5);
+    vim.activate_window(Rd(2)).unwrap();
+    vim.close_window(Rd(1)).unwrap();
+    assert_eq!(closed(&vim, 2)[0].line, 5);
 }

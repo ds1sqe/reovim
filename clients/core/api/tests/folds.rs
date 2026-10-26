@@ -1,6 +1,6 @@
 //! Public fold snapshot values and READ method fences.
 
-use reovim_client_api::folds::{self, Closed, Query, Revision};
+use reovim_client_api::folds::{self, Closed, Fold, Query, Revision};
 use reovim_kernel_interface::{Rd, Rights, Ty};
 use reovim_sdk::{Typed, decode, encode};
 
@@ -42,4 +42,15 @@ fn folds_are_read_snapshots_with_a_bootstrap_revision() {
     assert_eq!(closed.input, Query::ty());
     assert_eq!(closed.output, Ty::Sequence(4096, Box::new(Closed::ty())));
     assert_eq!(closed.right, Rights::READ);
+    let candidates = &decl.methods[2];
+    assert_eq!(candidates.name, "candidates");
+    assert_eq!(candidates.right, Rights::READ);
+    assert_eq!(candidates.input, Query::ty());
+    assert_eq!(candidates.output, Ty::Sequence(4096, Box::new(Fold::ty())));
+    let fold = Fold {
+        range: Closed { from: 0, to: 8, line: 0, lines: 2 },
+        level: 3,
+        closed: false,
+    };
+    assert_eq!(decode::<Fold>(&encode(&fold)), Ok(fold));
 }

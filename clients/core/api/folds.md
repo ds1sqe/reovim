@@ -34,11 +34,19 @@ descending. All intersecting closed folds are returned, including those
 starting above the viewport. More than 4096 results is NoSpace, never a
 truncated snapshot. Modify on the provider requests a new frame.
 
+`candidates(Query)` uses the identical fence, viewport and bound, returning
+`Fold { range: Closed, level, closed }` for both open and closed candidates.
+Level is the positive source nesting level, at most 4096. Closed is that
+window's state, including children hidden by a closed parent. Candidates are
+prepared outside reads. They provide the fold-column presentation facts;
+the Client never rediscovers source-specific markers.
+
 ## Window and edit ownership
 
 The editing owner retains closed state per window. Copying a window copies
 its state; switching Buffers remembers it with that window's other local
-view state; closing the window drops it. Candidates start open. Closed folds
+view state; closing the window drops it. Source controls determine which
+new candidates start closed. Closed folds
 are anchored at their header byte and shift through edits. Destruction of
 their range opens them. Undo restores text, not a prior closed-state snapshot.
 Candidate discovery and bounded source walks belong to the editing owner,

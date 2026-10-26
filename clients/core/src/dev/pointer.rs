@@ -137,6 +137,15 @@ impl scrolling::Api for Dev {
 }
 
 impl pointer_rows::Api for Dev {
+    fn fold(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        request: pointer_rows::Hit,
+    ) -> Result<reovim_client_api::folds::Closed, Error> {
+        pointer_rows::Call(&mut ctx, self.layout_provider(rd)?).fold(request)
+    }
+
     fn hit(
         &self,
         mut ctx: &dyn Calls,

@@ -2,7 +2,8 @@
 
 Vim owns candidates and closed state per window. The Client renders the
 [fold snapshot](../../clients/core/api/folds.md) through the Context binding;
-fold reads never parse or change text. All candidates start open.
+fold reads never parse or change text. Candidates deeper than the window
+foldlevel start closed; the default 99 preserves ordinary open markers.
 
 The marker source recognizes `{{{` and `}}}`, with optional decimal levels.
 An unnumbered opener increases nesting; an unnumbered closer decreases it.
@@ -30,3 +31,19 @@ opens the fold. Undo restores bytes and moves surviving anchors; it never
 restores a previous closed-state snapshot. Copying a window copies its fold
 state; subsequent changes are independent. Buffer switching remembers it
 with that window's local view. Closing the window drops its state.
+
+`za` chooses open or close once, then applies its count as zo or zc would.
+`zM` closes all and sets foldlevel=0; `zR` opens all and sets the maximum
+candidate level. Counts do not change those two commands. `zj` seeks the next
+visible fold start; `zk` seeks the previous visible end, with counts. Hidden
+children do not introduce navigation stops. `zv` opens every closed ancestor
+covering the source cursor without changing foldlevel. Cursor source identity
+survives close/all commands; the shared projection paints it on the summary.
+
+Foldlevel changes recompute closed state. Explicit overrides of surviving
+candidates persist through edits; new candidates follow foldlevel. Prepared
+candidate snapshots include source nesting levels for the fold column. A
+validated column click toggles the exact displayed candidate and places the
+cursor on its header, including an inactive window, without changing another
+window's folds. [View options](../../clients/core/api/view-options.md) owns
+option validation and column geometry.

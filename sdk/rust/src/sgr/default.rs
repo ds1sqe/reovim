@@ -76,13 +76,15 @@ pub(super) fn meaning(id: u64) -> Option<u64> {
         super::FOLDED => {
             look::fg(look::rgb(155, 158, 164)) | look::bg(look::rgb(7, 8, 13))
         }
+        super::FOLD_COLUMN | super::WHITESPACE | super::NUMBER => {
+            look::fg(look::rgb(79, 82, 88))
+        }
         super::HEADING => look::BOLD | look::fg(look::DEFAULT),
         super::EMPHASIS => look::ITALIC,
         super::STRONG | super::NUMBER_CURRENT => look::BOLD,
         super::CODE | super::QUOTE | super::RULE | super::FENCE => {
             look::fg(look::rgb(140, 248, 247))
         }
-        super::WHITESPACE | super::NUMBER => look::fg(look::rgb(79, 82, 88)),
         super::CURSORLINE => look::bg(look::rgb(44, 46, 51)),
         super::PICKER_SELECTION => {
             look::INVERSE | look::fg(look::DEFAULT) | look::bg(look::DEFAULT)

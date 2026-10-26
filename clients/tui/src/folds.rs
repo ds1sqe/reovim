@@ -10,6 +10,7 @@ pub struct Snapshot {
     pub source: Rd,
     pub revision: folds::Revision,
     pub items: Vec<folds::Closed>,
+    pub candidates: Vec<folds::Fold>,
 }
 
 impl Snapshot {
@@ -38,6 +39,7 @@ pub fn read(
         source: NONE,
         revision: folds::Revision { over, head, generation: 0 },
         items: Vec::new(),
+        candidates: Vec::new(),
     };
     let Some(text) = text else { return Ok(snapshot) };
     let context: regions::Context =
@@ -70,16 +72,25 @@ fn query(
     {
         return Err(Error::Stale);
     }
-    let items = call.closed(folds::Query {
+    let candidates = call.candidates(folds::Query {
         over: revision.over,
         head: revision.head,
         generation: revision.generation,
         from: 0,
         to: text.len() as u64,
     })?;
-    validate(text, &items)?;
+    let ranges: Vec<_> = candidates.iter().map(|v| v.range.clone()).collect();
+    validate(text, &ranges)?;
+    if candidates.iter().any(|v| v.level == 0 || v.level > 4096) {
+        return Err(Error::Invalid);
+    }
     snapshot.revision = revision;
-    snapshot.items = items;
+    snapshot.items = candidates
+        .iter()
+        .filter(|v| v.closed)
+        .map(|v| v.range.clone())
+        .collect();
+    snapshot.candidates = candidates;
     if call.revision()? != snapshot.revision {
         return Err(Error::Stale);
     }
@@ -173,6 +184,56 @@ pub fn surrounding(
         .copied()
         .unwrap_or(text.len());
     (from, to)
+}
+
+pub fn column_cell<'a>(
+    snapshot: &'a Snapshot,
+    row: &crate::rows::Row,
+    col: usize,
+    width: usize,
+) -> (char, Option<&'a folds::Closed>) {
+    if col >= width || !row.first || row.placement.is_some() {
+        return (' ', None);
+    }
+    let fold = snapshot.candidates.iter().rfind(|v| {
+        v.range.from <= row.at as u64
+            && (row.at as u64) < v.range.to
+            && (row.folded == 0 || v.range.to >= row.end as u64)
+            && crate::at_of(v.level - 1).min(width - 1) == col
+    });
+    let Some(fold) = fold else { return (' ', None) };
+    if fold.range.from == row.at as u64 {
+        (if fold.closed { '+' } else { '-' }, Some(&fold.range))
+    } else {
+        ('│', None)
+    }
+}
+
+pub fn paint_column(
+    frame: &mut crate::Frame,
+    rows: &[Option<crate::rows::Row>],
+    snapshot: &Snapshot,
+    width: usize,
+    theme: &reovim_sdk::sgr::Theme,
+) {
+    if width == 0 {
+        return;
+    }
+    for (on, row) in rows.iter().enumerate() {
+        let glyphs: alloc::string::String = (0..width)
+            .map(|col| {
+                row.as_ref()
+                    .map_or(' ', |row| column_cell(snapshot, row, col, width).0)
+            })
+            .collect();
+        crate::view_options::prefix(
+            frame,
+            on,
+            &glyphs,
+            reovim_sdk::sgr::FOLD_COLUMN,
+            theme,
+        );
+    }
 }
 
 #[cfg(test)]

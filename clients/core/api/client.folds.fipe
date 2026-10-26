@@ -17,7 +17,11 @@
 ##! and duplicate candidates are removed. Nesting is kept; intervals
 ##! never cross. Results sort by from ascending, then to descending.
 ##! More than 4096 results returns NoSpace, never a truncated answer.
-##! The owner emits Modify when revision or presentation changes.
+##! `candidates` uses the same fence and viewport, returning open and
+##! closed folds. Fold.level is the positive source nesting level;
+##! closed is this window's retained state, including hidden children.
+##! The owner prepares candidates outside reads and emits Modify when
+##! revision or presentation changes.
 ##!
 ##! ```ignore
 ##! use client.folds
@@ -48,6 +52,15 @@ pub type Query {
     ## The to field.
     pub to: U64,
 }
+## The Fold type.
+pub type Fold {
+    ## The range field.
+    pub range: Closed,
+    ## The level field.
+    pub level: U64,
+    ## The closed field.
+    pub closed: Bool,
+}
 ## The Closed type.
 pub type Closed {
     ## The from field.
@@ -63,3 +76,5 @@ pub type Closed {
 pub revision: (h: Rd<client.folds>) -> Revision
 ## Needs READ.
 pub closed: (h: Rd<client.folds>) -> (over: Rd<()>) -> (head: U64) -> (generation: U64) -> (from: U64) -> (to: U64) -> Vec<Closed>
+## Needs READ.
+pub candidates: (h: Rd<client.folds>) -> (over: Rd<()>) -> (head: U64) -> (generation: U64) -> (from: U64) -> (to: U64) -> Vec<Fold>

@@ -12,9 +12,13 @@
 ##! virtual/wrapped rows; visible counts distinct intersecting source
 ##! rows. Empty text has one logical row. Mapping changes with text,
 ##! viewport, width, options, conceal or virtual-row projection.
+##! Fold resolves only a displayed fold-column +/- cell to its exact
+##! candidate range, Unsupported elsewhere. It shares every hit fence;
+##! the editing owner alone decides and applies the toggle.
 ##! pointer_rows api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.pointer_rows>
+use client.folds
 use client.rows
 ## The Stamp type.
 pub type Stamp {
@@ -67,3 +71,5 @@ pub scroll: (h: Rd<client.pointer_rows>) -> (stamp: Stamp) -> (delta: I64) -> cl
 pub seek: (h: Rd<client.pointer_rows>) -> (stamp: Stamp) -> (row: U64) -> client.rows.Position
 ## Needs READ.
 pub metrics: (h: Rd<client.pointer_rows>) -> Metrics
+## Needs READ.
+pub fold: (h: Rd<client.pointer_rows>) -> (stamp: Stamp) -> (row: I64) -> (col: I64) -> client.folds.Closed

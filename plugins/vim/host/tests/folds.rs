@@ -365,3 +365,171 @@ fn a_queued_half_page_after_close_matches_prepared_folded_geometry() {
     assert_eq!(editor.position(), (3, 0));
     assert_eq!(editor.text(), SOURCE);
 }
+
+const NESTED: &str = concat!(
+    "outer {{{\ninner {{{\ndeep {{{\nbody\ndeep end }}}\n",
+    "inner end }}}\nouter end }}}\ntail\n",
+);
+
+#[test]
+fn fold_column_shares_nested_glyph_geometry_with_exact_pointer_targets() {
+    let (_rig, host, editor, mut tui) = scene_text("fold-column", NESTED);
+    typed(&mut tui, ":set fdc=3 nu scl=yes<CR>");
+    let shown = frame(&mut tui);
+    assert!(shown.lines[0].starts_with("-     1 outer"));
+    assert!(shown.lines[1].starts_with("│-    2 inner"));
+    assert!(shown.lines[2].starts_with("││-   3 deep"));
+    assert!(shown.lines[3].starts_with("│││   4 body"));
+    assert_eq!(shown.runs[0][0].style, sgr::look(sgr::FOLD_COLUMN));
+    let ctx = host.own();
+    let zero = window(&host, 0);
+    let layout = cell::resolve(&ctx, zero, "layout").unwrap();
+    let h = ctx.open(layout, Rights::READ).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let mut map = pointer_rows::Call(&mut calls, h);
+    let stamp = map.metrics().unwrap().stamp;
+    let target = map
+        .fold(pointer_rows::Hit { stamp: stamp.clone(), row: 2, col: 2 })
+        .unwrap();
+    assert_eq!(target.line, 2);
+    assert_eq!(
+        map.fold(pointer_rows::Hit { stamp: stamp.clone(), row: 2, col: 0 }),
+        Err(Error::Unsupported)
+    );
+    let mut click = packet(1, 0);
+    click.row = 2;
+    click.col = 2;
+    tui.pointer(click.clone()).unwrap();
+    tui.tick().unwrap();
+    let closed = frame(&mut tui);
+    assert!(closed.lines[2].starts_with("││+   3 +--3 lines:"));
+    assert_eq!(editor.position(), (2, 0));
+    assert_eq!(
+        map.fold(pointer_rows::Hit { stamp, row: 2, col: 2 }),
+        Err(Error::Stale)
+    );
+    let fresh = map.metrics().unwrap().stamp;
+    let sought = map.seek(pointer_rows::Seek { stamp: fresh, row: 3 }).unwrap();
+    assert_eq!(sought.top, target.from);
+    tui.pointer(click).unwrap();
+    tui.tick().unwrap();
+    assert!(frame(&mut tui).lines[2].starts_with("││-   3 deep"));
+    assert_eq!(editor.text(), NESTED);
+    ops::close(&ctx, h).unwrap();
+}
+
+#[test]
+fn narrow_fold_columns_keep_the_deepest_visible_start_and_a_text_cell() {
+    let (_rig, _host, _editor, mut tui) =
+        scene_text("fold-column-small", NESTED);
+    typed(&mut tui, ":set fdc=1<CR>");
+    let shown = frame(&mut tui);
+    assert!(shown.lines[0].starts_with("-outer"));
+    assert!(shown.lines[1].starts_with("-inner"));
+    assert!(shown.lines[2].starts_with("-deep"));
+    assert!(shown.lines[3].starts_with("│body"));
+    typed(&mut tui, ":set fdc=2<CR>");
+    assert!(frame(&mut tui).lines[2].starts_with("│-deep"));
+    typed(&mut tui, ":set fdc=9 nu scl=yes wrap<CR>");
+    let narrow = tui.frame(4, 8).unwrap();
+    assert!(
+        narrow.lines.iter().all(|line| line
+            .chars()
+            .map(reovim_client_api::width)
+            .sum::<usize>()
+            <= 4)
+    );
+}
+
+#[test]
+fn fold_controls_preserve_single_write_input_order_and_window_options() {
+    let (_rig, host, editor, mut tui) = scene("fold-controls-batch");
+    batch(&host, &mut tui, "zMj");
+    assert_eq!(editor.position(), (3, 0));
+    batch(&host, &mut tui, "zRk");
+    assert_eq!(editor.position(), (2, 0));
+    batch(&host, &mut tui, "zajk");
+    assert_eq!(editor.position(), (0, 0));
+    typed(&mut tui, "zR:set fdc=2 fdl=0 so=2<CR><C-w>v");
+    typed(&mut tui, "zR");
+    let ctx = host.own();
+    let options = |n| {
+        let context: regions::Context = decode(
+            &ops::bytes(
+                &ctx,
+                cell::resolve(&ctx, window(&host, n), "context").unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let h = ctx.open(context.options, Rights::READ).unwrap();
+        let result = reovim_client_api::chrome::view_options::Call(
+            &mut (&ctx as &dyn Calls),
+            h,
+        )
+        .snapshot()
+        .unwrap();
+        ops::close(&ctx, h).unwrap();
+        result
+    };
+    assert_eq!(options(0).foldlevel, 0);
+    assert_eq!(options(1).foldlevel, 1);
+    assert_eq!(options(0).foldcolumn, 2);
+    assert_eq!(options(1).foldcolumn, 2);
+    let shown = tui.frame(32, 8).unwrap();
+    assert!(shown.lines.iter().any(|line| line.contains("+--3 lines:")));
+    assert!(shown.lines.iter().any(|line| line.contains("inside")));
+    assert_eq!(editor.text(), SOURCE);
+}
+
+#[test]
+fn candidate_reads_are_prepared_fenced_and_never_fetch_source() {
+    let (_rig, host, _editor, mut tui) = scene_text("fold-candidates", NESTED);
+    let ctx = host.own();
+    let zero = window(&host, 0);
+    let h = ctx.open(provider(&host, zero), Rights::READ).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let mut folds = folds::Call(&mut calls, h);
+    let revision = folds.revision().unwrap();
+    let query = folds::Query {
+        over: revision.over,
+        head: revision.head,
+        generation: revision.generation,
+        from: 35,
+        to: 36,
+    };
+    let before = host.wire().link().messages;
+    let found = folds.candidates(query.clone()).unwrap();
+    assert_eq!(found.iter().map(|v| v.level).collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(found.iter().all(|v| !v.closed));
+    assert_eq!(host.wire().link().messages, before);
+    typed(&mut tui, "zM");
+    assert_eq!(folds.candidates(query), Err(Error::Stale));
+    ops::close(&ctx, h).unwrap();
+}
+
+#[test]
+fn close_all_and_open_all_keep_source_cursor_and_projected_scrolloff() {
+    let text =
+        format!("{}{NESTED}{}", "before\n".repeat(20), "after\n".repeat(40));
+    let (_rig, _host, editor, mut tui) = scene_text("fold-scrolloff", &text);
+    typed(&mut tui, ":set so=2 fdc=2<CR>24G");
+    tui.frame(32, 8).unwrap();
+    assert_eq!(editor.position(), (23, 0));
+    typed(&mut tui, "zM");
+    let closed = tui.frame(32, 8).unwrap();
+    assert_eq!(editor.position(), (23, 0));
+    let row = closed
+        .lines
+        .iter()
+        .position(|line| line.contains("+--7 lines: outer"))
+        .unwrap();
+    assert_eq!(usize::from(closed.cursor.0), row);
+    assert!((2..5).contains(&row));
+    typed(&mut tui, "zR");
+    let open = tui.frame(32, 8).unwrap();
+    assert_eq!(editor.position(), (23, 0));
+    assert!(open.lines[usize::from(open.cursor.0)].contains("body"));
+    assert!((2..5).contains(&usize::from(open.cursor.0)));
+    assert_eq!(editor.text(), text);
+}

@@ -258,6 +258,33 @@ impl Layout {
 }
 
 impl pointer_rows::Api for Layout {
+    fn fold(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: pointer_rows::Hit,
+    ) -> Result<reovim_client_api::folds::Closed, Error> {
+        let projection = self.projected(ctx, Some(&request.stamp))?;
+        let col = usize::try_from(request.col).map_err(|_| Error::Invalid)?;
+        let row = usize::try_from(request.row).map_err(|_| Error::Invalid)?;
+        let width = crate::view_options::fold_width(
+            &projection.values,
+            crate::view_options::content_columns(
+                crate::at_of(projection.size.cols),
+                projection.scrollbar,
+            ),
+        );
+        let row = projection
+            .rows
+            .get(row)
+            .and_then(Option::as_ref)
+            .ok_or(Error::Unsupported)?;
+        crate::folds::column_cell(&projection.folds, row, col, width)
+            .1
+            .cloned()
+            .ok_or(Error::Unsupported)
+    }
+
     fn hit(
         &self,
         ctx: &dyn Calls,

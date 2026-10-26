@@ -27,6 +27,8 @@ impl Vim {
                 target.signcolumn.clone_from(&source.signcolumn);
             }
             "so" | "scrolloff" => target.scrolloff = source.scrolloff,
+            "fdl" | "foldlevel" => target.foldlevel = source.foldlevel,
+            "fdc" | "foldcolumn" => target.foldcolumn = source.foldcolumn,
             "cc" | "colorcolumn" => {
                 target.colorcolumn.clone_from(&source.colorcolumn);
             }
@@ -64,6 +66,25 @@ impl Vim {
 
     pub(crate) fn signcolumn_word(&mut self, word: &str) -> bool {
         match word {
+            "foldlevel?" | "fdl?" => {
+                self.say(alloc::format!(
+                    "  foldlevel={}",
+                    self.window.view_options.foldlevel
+                ));
+            }
+            "foldcolumn?" | "fdc?" => {
+                self.say(alloc::format!(
+                    "  foldcolumn={}",
+                    self.window.view_options.foldcolumn
+                ));
+            }
+            "foldlevel&" | "fdl&" => {
+                let accepted = self.fold_level(Values::default().foldlevel);
+                self.view_accepted(word, accepted);
+            }
+            "foldcolumn&" | "fdc&" => {
+                self.window.view_options.foldcolumn = 0;
+            }
             "signcolumn?" | "scl?" => {
                 self.say(alloc::format!(
                     "  signcolumn={}",
@@ -86,11 +107,27 @@ impl Vim {
     ) -> Option<bool> {
         match name {
             "so" | "scrolloff" => Some(self.set_scrolloff(value)),
+            "fdl" | "foldlevel" => Some(self.set_foldlevel(value)),
+            "fdc" | "foldcolumn" => Some(self.set_foldcolumn(value)),
             "cc" | "colorcolumn" => Some(self.set_columns(value)),
             "lcs" | "listchars" => Some(self.set_blanks(value)),
             "scl" | "signcolumn" => Some(self.set_signcolumn(value)),
             _ => None,
         }
+    }
+
+    fn set_foldlevel(&mut self, value: &str) -> bool {
+        let Ok(value) = value.parse::<u32>() else { return false };
+        self.fold_level(u64::from(value))
+    }
+
+    fn set_foldcolumn(&mut self, value: &str) -> bool {
+        let Ok(value) = value.parse::<u8>() else { return false };
+        if value > 9 {
+            return false;
+        }
+        self.window.view_options.foldcolumn = u64::from(value);
+        true
     }
 
     fn set_signcolumn(&mut self, value: &str) -> bool {
@@ -179,6 +216,8 @@ pub fn shown_values(values: &Values, name: &str) -> Option<String> {
         "linebreak" => values.break_words,
         "cursorline" => values.cursorline,
         "list" => values.list,
+        "foldlevel" => return Some(alloc::format!("{}\n", values.foldlevel)),
+        "foldcolumn" => return Some(alloc::format!("{}\n", values.foldcolumn)),
         "scrolloff" => {
             return Some(alloc::format!("{}\n", values.scrolloff));
         }

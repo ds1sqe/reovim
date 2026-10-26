@@ -97,6 +97,9 @@ fn pointer_projection_retains_revision_and_signed_region_cells() {
         reovim_client_api::chrome::rows::Position::ty()
     );
     assert_eq!(decl.methods[3].output, pointer_rows::Metrics::ty());
+    assert_eq!(decl.methods[4].name, "fold");
+    assert_eq!(decl.methods[4].right, Rights::READ);
+    assert_eq!(decl.methods[4].output, reovim_client_api::folds::Closed::ty());
 }
 
 #[test]

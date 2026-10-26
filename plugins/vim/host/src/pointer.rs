@@ -39,9 +39,7 @@ impl Editor {
         }
         let stay = self.stays.borrow().get(&event.window).cloned();
         let Some(stay) = stay else { return Ok(()) };
-        let result = Self::pointer_position(ctx, &stay, event).and_then(|p| {
-            self.vim.borrow_mut().pointed(event.window, p, event.action == 1)
-        });
+        let result = self.pointer_effect(ctx, &stay, event);
         match result {
             Ok(effect) => self.performed(ctx, effect),
             Err(
@@ -54,6 +52,42 @@ impl Editor {
             ) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    fn pointer_effect(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        event: &pointer::Event,
+    ) -> Result<reovim_plugin_vim::Effect, Error> {
+        let target = if event.action == 1 {
+            Self::pointer_fold(ctx, stay, event)?
+        } else {
+            None
+        };
+        let position = Self::pointer_position(ctx, stay, event)?;
+        if let Some(range) = target {
+            self.vim.borrow_mut().fold_pointed(event.window, position, &range)
+        } else {
+            self.vim.borrow_mut().pointed(
+                event.window,
+                position,
+                event.action == 1,
+            )
+        }
+    }
+
+    fn pointer_fold(
+        mut ctx: &dyn Calls,
+        stay: &Stay,
+        event: &pointer::Event,
+    ) -> Result<Option<reovim_client_api::folds::Closed>, Error> {
+        let layout = cell::resolve(ctx, stay.window, "layout")?;
+        let h = ctx.open(layout, Rights::READ)?;
+        let mut call = pointer_rows::Call(&mut ctx, h);
+        let result = fold_target(&mut call, stay, event);
+        let closed = ops::close(ctx, h);
+        result.and_then(|target| closed.map(|()| target))
     }
 
     fn pointer_position(
@@ -101,13 +135,7 @@ fn position(
     stay: &Stay,
     event: &pointer::Event,
 ) -> Result<Position, Error> {
-    let stamp = call.metrics()?.stamp;
-    if stamp.mapping != event.mapping {
-        return Err(Error::Stale);
-    }
-    if stamp.over != stay.draft {
-        return Err(Error::Stale);
-    }
+    let stamp = checked_stamp(call, stay, event)?;
     match event.action {
         1 => call.hit(pointer_rows::Hit {
             stamp,
@@ -121,4 +149,33 @@ fn position(
         }),
         _ => Err(Error::Invalid),
     }
+}
+
+fn fold_target(
+    call: &mut pointer_rows::Call<'_, &dyn Calls>,
+    stay: &Stay,
+    event: &pointer::Event,
+) -> Result<Option<reovim_client_api::folds::Closed>, Error> {
+    let stamp = checked_stamp(call, stay, event)?;
+    match call.fold(pointer_rows::Hit { stamp, row: event.row, col: event.col })
+    {
+        Ok(range) => Ok(Some(range)),
+        Err(Error::Unsupported) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn checked_stamp(
+    call: &mut pointer_rows::Call<'_, &dyn Calls>,
+    stay: &Stay,
+    event: &pointer::Event,
+) -> Result<pointer_rows::Stamp, Error> {
+    let stamp = call.metrics()?.stamp;
+    if stamp.mapping != event.mapping {
+        return Err(Error::Stale);
+    }
+    if stamp.over != stay.draft {
+        return Err(Error::Stale);
+    }
+    Ok(stamp)
 }

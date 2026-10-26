@@ -1,0 +1,233 @@
+//! Fold commands share the retained candidates and per-window overrides.
+
+use super::{Candidate, Closed, Effect, Error, State, Vim};
+use reovim_client_api::folds::Fold;
+use reovim_kernel_interface::Rd;
+
+impl State {
+    fn level(&mut self, level: u64) -> Result<(), Error> {
+        if self.generation == u64::MAX {
+            return Err(Error::NoSpace);
+        }
+        if let Some(error) = self.fault {
+            return Err(error);
+        }
+        self.closed = self
+            .candidates
+            .iter()
+            .filter(|v| v.depth as u64 > level)
+            .cloned()
+            .collect();
+        self.bump();
+        Ok(())
+    }
+
+    fn visible(&self, range: &Closed) -> bool {
+        !self.closed.iter().any(|v| {
+            v.range != *range
+                && v.range.from <= range.from
+                && v.range.to >= range.to
+        })
+    }
+}
+
+impl Vim {
+    pub(crate) fn fold_level(&mut self, value: u64) -> bool {
+        if self.window.view_options.foldlevel == value {
+            return true;
+        }
+        if self.window.folds.level(value).is_err() {
+            return false;
+        }
+        self.window.view_options.foldlevel = value;
+        self.window.row_top = None;
+        self.row_want = None;
+        true
+    }
+
+    pub(crate) fn fold_control(&mut self, key: char, count: usize) -> Effect {
+        if self.buffer_state.lossy {
+            return self.error("E: this text is not UTF-8 and is not folded");
+        }
+        if matches!(key, 'j' | 'k') {
+            return self.fold_boundary(key == 'j', count);
+        }
+        if matches!(key, 'R' | 'M') {
+            return self.fold_all(key == 'R');
+        }
+        if key == 'v' {
+            return self.fold_reveal();
+        }
+        let closed = self.window.folds.covering(self.window.cursor).is_some();
+        self.fold_command(key == 'c' || key == 'a' && !closed, count)
+    }
+
+    fn fold_all(&mut self, open: bool) -> Effect {
+        let level = if open {
+            self.window
+                .folds
+                .candidates
+                .iter()
+                .map(|v| v.depth as u64)
+                .max()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        if self.window.folds.level(level).is_err() {
+            return self.error("E: marker fold limit exceeded");
+        }
+        self.window.view_options.foldlevel = level;
+        self.window.row_top = None;
+        self.row_want = None;
+        Effect::Moved
+    }
+
+    fn fold_reveal(&mut self) -> Effect {
+        let at = self.window.cursor as u64;
+        let state = &mut self.window.folds;
+        if state.generation == u64::MAX || state.fault.is_some() {
+            return self.error("E: marker fold limit exceeded");
+        }
+        state.closed.retain(|v| !(v.range.from <= at && at < v.range.to));
+        state.bump();
+        self.window.row_top = None;
+        self.row_want = None;
+        Effect::Moved
+    }
+
+    fn fold_boundary(&mut self, next: bool, count: usize) -> Effect {
+        let state = &self.window.folds;
+        if state.fault.is_some() {
+            return self.error("E: marker fold limit exceeded");
+        }
+        let line = self.pos_at(self.window.cursor).line as u64;
+        let mut lines: alloc::vec::Vec<_> = state
+            .candidates
+            .iter()
+            .filter(|v| state.visible(&v.range))
+            .map(|v| v.boundary(next))
+            .filter(|l| if next { *l > line } else { *l < line })
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        if !next {
+            lines.reverse();
+        }
+        let Some(target) = lines
+            .get(count.saturating_sub(1))
+            .or_else(|| lines.last())
+            .copied()
+        else {
+            return Effect::Moved;
+        };
+        self.begin(
+            self.byte_at(crate::Pos {
+                line: crate::counted(target),
+                column: 0,
+            }),
+        );
+        self.window.row_top = None;
+        Effect::Moved
+    }
+
+    /// Retained candidates intersecting a viewport, without parsing.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// assert!(vim.fold_candidates(Rd(1), 0, 0).unwrap().is_empty());
+    /// ```
+    ///
+    /// # Errors
+    /// The same window, UTF-8 viewport and source bounds as `closed_folds`.
+    pub fn fold_candidates(
+        &self,
+        window: Rd,
+        from: u64,
+        to: u64,
+    ) -> Result<alloc::vec::Vec<Fold>, Error> {
+        self.closed_folds(window, from, to)?;
+        let state = &self.retained_window(window)?.folds;
+        Ok(state
+            .candidates
+            .iter()
+            .filter(|v| {
+                v.range.from < to && v.range.to > from
+                    || from == to && v.range.from <= from && from < v.range.to
+            })
+            .map(|v| Fold {
+                range: v.range.clone(),
+                level: v.depth as u64,
+                closed: state.closed.contains(v),
+            })
+            .collect())
+    }
+
+    /// Toggle the exact painted candidate and place the cursor at its header.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.opened(Rd(20), None, b"a {{{\nb }}}\n", 10, 0, None);
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// let fold = vim.fold_candidates(Rd(1), 0, 12).unwrap().remove(0);
+    /// let position = reovim_client_api::chrome::rows::Position {
+    ///     cursor: 0, top: 0, want: 0,
+    /// };
+    /// vim.fold_pointed(Rd(1), position, &fold.range).unwrap();
+    /// assert!(!vim.window_folds(Rd(1)).unwrap().1.is_empty());
+    /// ```
+    ///
+    /// # Errors
+    /// Stale for a retired candidate; `NoSpace` at generation exhaustion.
+    /// Other refusals match `pointed`, and do not toggle the fold.
+    pub fn fold_pointed(
+        &mut self,
+        window: Rd,
+        mut position: reovim_client_api::chrome::rows::Position,
+        range: &Closed,
+    ) -> Result<Effect, Error> {
+        let state = &self.retained_window(window)?.folds;
+        if state.generation == u64::MAX {
+            return Err(Error::NoSpace);
+        }
+        let candidate = state
+            .candidates
+            .iter()
+            .find(|v| v.range == *range)
+            .cloned()
+            .ok_or(Error::Stale)?;
+        position.cursor = range.from;
+        position.want = 0;
+        self.pointed(window, position, true)?;
+        let state = if self.window_id == Some(window) {
+            &mut self.window
+        } else {
+            self.windows.get_mut(&window).ok_or(Error::Gone)?
+        };
+        if state.folds.closed.contains(&candidate) {
+            state.folds.closed.retain(|v| v != &candidate);
+        } else {
+            state.folds.closed.push(candidate);
+        }
+        state
+            .folds
+            .closed
+            .sort_by_key(|v| (v.range.from, core::cmp::Reverse(v.range.to)));
+        state.folds.bump();
+        state.row_top = None;
+        Ok(Effect::Moved)
+    }
+}
+
+impl Candidate {
+    const fn boundary(&self, next: bool) -> u64 {
+        if next {
+            self.range.line
+        } else {
+            self.range.line + self.range.lines - 1
+        }
+    }
+}

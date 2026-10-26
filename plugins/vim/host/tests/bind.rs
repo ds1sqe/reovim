@@ -330,7 +330,9 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "scrolloff",
             "list",
             "listchars",
-            "signcolumn"
+            "signcolumn",
+            "foldlevel",
+            "foldcolumn"
         ]
     );
 
