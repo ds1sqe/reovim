@@ -33,7 +33,13 @@ pub struct Geometry {
     manager: Rd,
     size: Cell<(u64, u64)>,
     layouts: Rc<crate::layout::Layouts>,
-    cached: RefCell<Option<(geometry::Tree, Vec<geometry::Rect>)>>,
+    cached: RefCell<Option<Allocation>>,
+}
+
+struct Allocation {
+    key: geometry::Tree,
+    rectangles: Vec<geometry::Rect>,
+    edges: Vec<Edge>,
 }
 
 impl Geometry {
@@ -103,10 +109,10 @@ impl Geometry {
         if self.current(ctx)? != *request {
             return Err(Error::Stale);
         }
-        if let Some((_, areas)) =
-            self.cached.borrow().as_ref().filter(|(key, _)| key == request)
+        if let Some(allocation) =
+            self.cached.borrow().as_ref().filter(|a| a.key == *request)
         {
-            return Ok(areas.clone());
+            return Ok(allocation.rectangles.clone());
         }
         let tree = self.tree(ctx, request)?;
         let areas = if request.zoom == NONE {
@@ -121,16 +127,28 @@ impl Geometry {
                 cols: request.size.cols,
             }]
         };
-        self.cached.replace(Some((request.clone(), areas.clone())));
+        let edges = if request.zoom == NONE {
+            tree.edges(&request.size, request.revision)?
+        } else {
+            Vec::new()
+        };
+        self.cached.replace(Some(Allocation {
+            key: request.clone(),
+            rectangles: areas.clone(),
+            edges,
+        }));
         Ok(areas)
     }
 
     pub fn edges(&self, ctx: &dyn Calls) -> Result<Vec<Edge>, Error> {
         let request = self.current(ctx)?;
-        if request.zoom != NONE {
-            return Ok(Vec::new());
+        if let Some(allocation) =
+            self.cached.borrow().as_ref().filter(|a| a.key == request)
+        {
+            return Ok(allocation.edges.clone());
         }
-        self.tree(ctx, &request)?.edges(&request.size, request.revision)
+        self.rectangles(ctx, &request)?;
+        Ok(self.cached.borrow().as_ref().ok_or(Error::Stale)?.edges.clone())
     }
 
     pub fn floating_rectangles(
