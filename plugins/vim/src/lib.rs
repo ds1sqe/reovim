@@ -1176,7 +1176,7 @@ impl Vim {
         match c {
             'g' | 'f' | 't' | 'F' | 'T' | '"' | '\'' | '`' | 'm' => Some(c),
             'i' | 'a' if operator => Some(c),
-            'Z' | 'r' if !operator => Some(c),
+            'Z' | 'r' | ']' | '[' if !operator => Some(c),
             _ => None,
         }
     }
@@ -1188,6 +1188,12 @@ impl Vim {
             return self.motion(motion, n);
         }
         match (first, key) {
+            (']', Key::Char('h')) => {
+                self.ex(&alloc::format!("GitNextHunk {n}"))
+            }
+            ('[', Key::Char('h')) => {
+                self.ex(&alloc::format!("GitPreviousHunk {n}"))
+            }
             ('g', Key::Char('u')) => self.operator(Operator::Lower, count),
             ('g', Key::Char('U')) => self.operator(Operator::Upper, count),
             ('g', Key::Char('~')) => self.operator(Operator::Toggle, count),

@@ -22,6 +22,7 @@ std = ["reovim-host/std"]
 
 [dependencies]
 reovim-git-api = { path = "../../modules/git/api" }
+reovim-plugin-git = { path = "../../plugins/git" }
 reovim-plugin-diagnostics = { path = "../../plugins/diagnostics" }
 reovim-plugin-pairs = { path = "../../plugins/pairs" }
 reovim-plugin-notifications = { path = "../../plugins/notifications" }

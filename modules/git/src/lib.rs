@@ -118,20 +118,12 @@ pub fn bound(
     process: Rc<dyn Processes>,
     directory: reovim_fs_api::Directory,
 ) -> Booted {
-    writable(process, directory, Rc::new(reovim_git_api::index::Unsupported))
-}
-
-/// Assemble the same provider with separately granted index transactions.
-///
-/// See [`bound`] for read-only assembly. The adapter performs native work
-/// away from the owner and preserves the index lock/publication contract.
-#[must_use]
-pub fn writable(
-    process: Rc<dyn Processes>,
-    directory: reovim_fs_api::Directory,
-    index: Rc<dyn reovim_git_api::index::Transactions>,
-) -> Booted {
-    within(process, directory, index, Vec::new())
+    within(
+        process,
+        directory,
+        Rc::new(reovim_git_api::index::Unsupported),
+        Vec::new(),
+    )
 }
 
 /// Assemble enclosing-repository discovery within an explicit native FS root.

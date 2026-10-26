@@ -159,6 +159,7 @@ dependencies = [
  "reovim-plugin-diagnostics",
  "reovim-plugin-explorer",
  "reovim-plugin-fipe",
+ "reovim-plugin-git",
  "reovim-plugin-markdown",
  "reovim-plugin-minibuffer",
  "reovim-plugin-notebook",
@@ -481,6 +482,25 @@ dependencies = [
  "reovim-rig",
  "reovim-sdk",
  "reovim-search-api",
+ "reovim-text-api",
+]
+
+[[package]]
+name = "reovim-plugin-git"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-region",
+ "reovim-client-tui",
+ "reovim-git-api",
+ "reovim-host",
+ "reovim-kernel-interface",
+ "reovim-module-fs",
+ "reovim-module-git",
+ "reovim-plugin-vim-host",
+ "reovim-rig",
+ "reovim-sdk",
  "reovim-text-api",
 ]
 

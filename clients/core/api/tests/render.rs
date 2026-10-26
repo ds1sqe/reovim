@@ -152,3 +152,16 @@ fn signs_keep_source_line_glyph_meaning_and_priority() {
     assert_eq!(method.name, "signs");
     assert_eq!(method.right, Rights::READ);
 }
+
+#[test]
+fn git_presentation_rendering_and_actions_stay_public() {
+    assert_eq!(
+        include_str!("../client.git_hunks.fipe"),
+        reovim_client_api::git_hunks::text("client")
+    );
+    let methods = reovim_client_api::git_hunks::decl().methods;
+    assert_eq!(methods[0].right, Rights::READ);
+    assert_eq!(methods[1].right, Rights::WRITE);
+    assert_eq!(methods[2].right, Rights::WRITE);
+    assert_eq!(methods[3].right, Rights::WRITE);
+}

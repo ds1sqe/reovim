@@ -141,12 +141,17 @@ fn a_bad_notation_is_said_and_nothing_bound() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
+            "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
+            "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind [h \"GitPreviousHunk\" \"Previous Git hunk\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
+            "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
         )
     );
     typed(&host, &mut tui, ":bind <lt>Nope> cli<CR>");
@@ -155,12 +160,17 @@ fn a_bad_notation_is_said_and_nothing_bound() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
+            "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
+            "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind [h \"GitPreviousHunk\" \"Previous Git hunk\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
+            "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
         ),
         "as it was"
     );
@@ -237,14 +247,19 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
+            "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
+            "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>w write\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind [h \"GitPreviousHunk\" \"Previous Git hunk\"\n",
             "bind \\w quit\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
+            "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
         )
     );
 
@@ -260,12 +275,17 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
+            "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
+            "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind [h \"GitPreviousHunk\" \"Previous Git hunk\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
+            "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
         )
     );
     typed(&host, &mut tui, ":bind \\w<CR>");
@@ -352,12 +372,17 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
         script,
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
+            "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
+            "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>w write\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind [h \"GitPreviousHunk\" \"Previous Git hunk\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
+            "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
         ),
         "an unbound default is no line"
     );
@@ -378,13 +403,18 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
+            "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
+            "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>w write\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind [h \"GitPreviousHunk\" \"Previous Git hunk\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
+            "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
         )
     );
 }
@@ -686,12 +716,17 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
+            "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
+            "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind [h \"GitPreviousHunk\" \"Previous Git hunk\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
+            "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
         ),
         "as it was"
     );
@@ -700,13 +735,18 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
+            "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
+            "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind <Space>b write\n",
             "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind [h \"GitPreviousHunk\" \"Previous Git hunk\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
+            "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
         )
     );
 }

@@ -10,7 +10,8 @@ use reovim_sdk::declare;
 pub mod index;
 
 declare! {
-    /// `/module/git/open`: lease the repository enclosing an authorized directory Rd.
+    /// `/module/git/open`: lease the repository enclosing an authorized
+    /// directory Rd.
     api git_open ver 1 {
         0 open(root: Rd) -> Rd: WRITE;
     }

@@ -76,6 +76,21 @@ fn execute(
     ) {
         return editor.notebook(ctx, name);
     }
+    if matches!(
+        name,
+        "GitNextHunk"
+            | "GitPreviousHunk"
+            | "GitStageHunk"
+            | "GitResetHunk"
+            | "GitPreviewHunk"
+    ) {
+        let count = match args.field("count") {
+            Some(Value::U64(count)) => *count,
+            None => 1,
+            _ => return Err(Error::Invalid),
+        };
+        return Ok(editor.git(ctx, name, count));
+    }
     if matches!(name, "DiagnosticNext" | "DiagnosticPrevious") {
         return editor.diagnostic(ctx, name == "DiagnosticPrevious");
     }

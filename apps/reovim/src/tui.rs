@@ -165,6 +165,9 @@ fn run(
         name: "fipe.run",
         root: "/self/notebook",
     }];
+    let git = reovim_plugin_git::Git::new();
+    let booted = git.booted();
+    let git_module = host.load("git", booted.module, booted.drivers)?;
     let diagnostics =
         reovim_plugin_diagnostics::Diagnostics::new(vec![producer]);
     let service = diagnostics.booted();
@@ -215,6 +218,8 @@ fn run(
         &Services {
             diagnostics,
             diagnostic_module,
+            git,
+            git_module,
             fipe,
             fipe_module,
             notebook: loaded.notebook,
@@ -309,6 +314,8 @@ fn warned(ctx: &dyn Calls, text: &str) -> Result<(), Error> {
 }
 
 struct Services {
+    git: Rc<reovim_plugin_git::Git>,
+    git_module: reovim_kernel_interface::ModuleId,
     diagnostics: Rc<reovim_plugin_diagnostics::Diagnostics>,
     diagnostic_module: reovim_kernel_interface::ModuleId,
     fipe: Rc<reovim_plugin_fipe::Fipe>,
@@ -339,6 +346,10 @@ fn drive(
         let event = if event.is_some() {
             event
         } else {
+            services.git.tick(
+                &host.calls(services.git_module),
+                reovim_host::clock::monotonic(),
+            )?;
             checks(
                 &services.diagnostics,
                 &host.calls(services.diagnostic_module),

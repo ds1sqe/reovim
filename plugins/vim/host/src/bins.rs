@@ -395,6 +395,9 @@ pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
         "search" => sought::Args::ty(),
         "pick" => picked::Args::ty(),
         "mount" => reovim_plugin_vim::bins::mounted::Args::ty(),
+        "GitNextHunk" | "GitPreviousHunk" => {
+            reovim_plugin_vim::bins::hunk_count::Args::ty()
+        }
         "quit" | "cli" | "qall" => bang::Args::ty(),
         _ => plain::Args::ty(),
     }

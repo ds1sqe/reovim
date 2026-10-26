@@ -171,12 +171,17 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
+            "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
+            "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind [h \"GitPreviousHunk\" \"Previous Git hunk\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
+            "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
         )
     );
 
@@ -186,11 +191,16 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
+            "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
+            "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
             "bind [d \"DiagnosticPrevious\" \"Previous diagnostic\"\n",
+            "bind [h \"GitPreviousHunk\" \"Previous Git hunk\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
+            "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
         ),
     );
 

@@ -1,4 +1,5 @@
-##! `/module/git/open`: lease the repository enclosing an authorized directory Rd.
+##! `/module/git/open`: lease the repository enclosing an authorized
+##! directory Rd.
 ##! git_open api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<git.git_open>

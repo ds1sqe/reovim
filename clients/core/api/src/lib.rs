@@ -999,3 +999,21 @@ declare! {
         1 start_write(text: utf8(1 << 20)) -> Rd: WRITE;
     }
 }
+
+declare! {
+    /// `/self/git/N`: retained committed-revision hunk presentation.
+    /// Navigation never advances analysis. Pending queries return Busy;
+    /// empty completed snapshots return Invalid. Lines are zero-based.
+    /// Actions refuse Stale for pending draft edits or moved snapshots.
+    /// Stage/reset admit asynchronous work; Plugin messages report results.
+    /// Preview queues bounded reads and reports on the message surface.
+    api git_hunks ver 1 {
+        0 navigate(request: Move) -> Destination: READ;
+        1 stage(request: Selected) -> (): WRITE;
+        2 reset(request: Selected) -> (): WRITE;
+        3 preview(request: Selected) -> (): WRITE;
+    }
+    record Move { revision: u64, line: u64, count: u64, backward: bool }
+    record Destination { line: u64, message: utf8(128) }
+    record Selected { revision: u64, line: u64 }
+}

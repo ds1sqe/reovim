@@ -88,6 +88,7 @@ mod tree;
 mod bins;
 mod commands;
 mod diagnostics;
+mod git;
 mod hints;
 mod notebook;
 mod paging;

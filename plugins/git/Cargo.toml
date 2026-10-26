@@ -1,0 +1,29 @@
+[package]
+name = "reovim-plugin-git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+reovim-client-api = { path = "../../clients/core/api" }
+reovim-client-region = { path = "../../clients/core/region" }
+reovim-git-api = { path = "../../modules/git/api" }
+reovim-kernel-interface = { path = "../../kernel/interface" }
+reovim-sdk = { path = "../../sdk/rust" }
+reovim-text-api = { path = "../../modules/text/api" }
+
+[dev-dependencies]
+reovim-rig = { path = "../../clients/rig" }
+reovim-module-fs = { path = "../../modules/fs" }
+reovim-module-git = { path = "../../modules/git" }
+reovim-host = { path = "../../host/os", features = ["std"] }
+reovim-plugin-vim-host = { path = "../vim/host" }
+reovim-client = { path = "../../clients/core" }
+reovim-client-tui = { path = "../../clients/tui" }
+
+[lints]
+workspace = true

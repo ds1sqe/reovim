@@ -158,6 +158,12 @@ reovim_sdk::declare! {
     record Page { items: [Item; 2048], next: utf8(4096) }
 }
 
+reovim_sdk::declare! {
+    /// Counted Git hunk navigation through the Client presentation owner.
+    api hunk_count ver 1 {}
+    record Args { count: u64 }
+}
+
 /// The full names, each with the declaration of the shape it takes.
 ///
 /// [`abbreviated`] is every shorter name nvim also takes for one of
@@ -165,7 +171,7 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 38] {
+pub fn declared() -> [(&'static str, Decl); 43] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
@@ -198,7 +204,12 @@ pub fn declared() -> [(&'static str, Decl); 38] {
         ("FipeRestart", plain.clone()),
         ("FipeRepl", plain.clone()),
         ("DiagnosticNext", plain.clone()),
-        ("DiagnosticPrevious", plain),
+        ("DiagnosticPrevious", plain.clone()),
+        ("GitNextHunk", hunk_count::decl()),
+        ("GitPreviousHunk", hunk_count::decl()),
+        ("GitStageHunk", plain.clone()),
+        ("GitResetHunk", plain.clone()),
+        ("GitPreviewHunk", plain),
         // Reovim's own, none of nvim's: no abbreviation of any.
         ("bind", bound::decl()),
         ("point", point::decl()),
@@ -228,6 +239,9 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         "search" => <sought::Args as reovim_sdk::Typed>::ty(),
         "pick" => <picked::Args as reovim_sdk::Typed>::ty(),
         "mount" => <mounted::Args as reovim_sdk::Typed>::ty(),
+        "GitNextHunk" | "GitPreviousHunk" => {
+            <hunk_count::Args as reovim_sdk::Typed>::ty()
+        }
         "quit" | "cli" | "qall" => <bang::Args as reovim_sdk::Typed>::ty(),
         _ => <plain::Args as reovim_sdk::Typed>::ty(),
     };
