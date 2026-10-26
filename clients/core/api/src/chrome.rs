@@ -277,6 +277,10 @@ declare! {
     /// skip/clamp unaddressable targets in the motion's direction.
     /// The drawer and this service share one row builder; changes to
     /// width/options/geometry or virtuals invalidate its mapping.
+    /// After a draft change, a bound fold snapshot may need the normal
+    /// editing-owner turn before it matches. Advance returns Stale until
+    /// that preparation completes, even for a current Buffer head. Reads
+    /// never advance the owner; retain ordered input and retry normally.
     /// The motion owner applies the result and retains operator/selection
     /// semantics. No Kernel coordinate, window or display record changes.
     /// Client composition binds a provider through window.layout.

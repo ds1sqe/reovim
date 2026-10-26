@@ -1,0 +1,207 @@
+//! Marker ranges, counted commands and window/edit retention.
+mod common;
+
+use common::{Vim, typed};
+use reovim_client_api::folds::Closed;
+use reovim_kernel_interface::{Error, Rd};
+
+fn vim(text: &str) -> Vim {
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), None, text.as_bytes(), 10, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    vim
+}
+
+fn closed(vim: &Vim, window: u64) -> Vec<Closed> {
+    vim.window_folds(Rd(window)).unwrap().1
+}
+
+#[test]
+fn nested_counted_close_and_open_match_the_marker_reference() {
+    let source =
+        "outer {{{\ninner {{{\nleaf\ninner end }}}\nouter end }}}\ntail\n";
+    let mut vim = vim(source);
+    typed(&mut vim, "jjzc");
+    let inner = Closed {
+        from: 10,
+        to: source.find("outer end").unwrap() as u64,
+        line: 1,
+        lines: 3,
+    };
+    assert_eq!(closed(&vim, 1), vec![inner.clone()]);
+    typed(&mut vim, "zc");
+    let outer = Closed {
+        from: 0,
+        to: source.find("tail").unwrap() as u64,
+        line: 0,
+        lines: 5,
+    };
+    assert_eq!(closed(&vim, 1), vec![outer.clone(), inner.clone()]);
+    typed(&mut vim, "zo");
+    assert_eq!(closed(&vim, 1), vec![inner.clone()]);
+    typed(&mut vim, "zo2zc");
+    assert_eq!(closed(&vim, 1), vec![outer, inner]);
+    typed(&mut vim, "2zo");
+    assert_eq!(closed(&vim, 1), []);
+    assert_eq!(vim.text(), source);
+}
+
+#[test]
+fn numbered_markers_end_at_the_next_same_or_lower_level() {
+    let source = "a {{{1\nb {{{3\nc\nd }}}3\ne\nf {{{1\ng\n";
+    let mut vim = vim(source);
+    typed(&mut vim, "jj3zc");
+    assert_eq!(
+        closed(&vim, 1),
+        vec![
+            Closed {
+                from: 0,
+                to: source.find("f {{{1").unwrap() as u64,
+                line: 0,
+                lines: 5
+            },
+            Closed {
+                from: 7,
+                to: source.find("f {{{1").unwrap() as u64,
+                line: 1,
+                lines: 4
+            },
+            Closed {
+                from: 7,
+                to: source.find("e\n").unwrap() as u64,
+                line: 1,
+                lines: 3
+            },
+        ]
+    );
+    typed(&mut vim, "3zoGzc");
+    assert_eq!(
+        closed(&vim, 1),
+        vec![Closed {
+            from: source.find("f {{{1").unwrap() as u64,
+            to: source.len() as u64,
+            line: 5,
+            lines: 2
+        },]
+    );
+}
+
+#[test]
+fn unmatched_and_utf8_markers_keep_source_byte_boundaries() {
+    let source = "head }}}\n한글 {{{\nb {{{\nc\nd }}}";
+    let mut vim = vim(source);
+    typed(&mut vim, "jj2zc");
+    let ranges = closed(&vim, 1);
+    assert_eq!(ranges[0].from, 9);
+    assert_eq!(ranges[0].to, source.len() as u64);
+    assert_eq!(ranges[0].lines, 4);
+    assert_eq!(ranges[1].from, 20);
+    assert_eq!(ranges[1].lines, 3);
+    let mut zero = vim_zero();
+    typed(&mut zero, "zc");
+    assert_eq!(closed(&zero, 1), []);
+}
+
+fn vim_zero() -> Vim {
+    vim("a {{{0\nb\nc }}}0\n")
+}
+
+#[test]
+fn edits_shift_fold_anchors_and_destroyed_headers_stay_open_after_undo() {
+    let source = "before\nhead {{{\ninside\nend }}}\nafter\n";
+    let mut vim = vim(source);
+    typed(&mut vim, "jzc");
+    let generation = vim.window_folds(Rd(1)).unwrap().0;
+    vim.ran(|vim| vim.replace(0, 0, "new\n".into()));
+    assert_eq!(closed(&vim, 1)[0].from, 11);
+    assert!(vim.window_folds(Rd(1)).unwrap().0 > generation);
+    let inside = vim.text().find("inside").unwrap();
+    vim.ran(|vim| vim.replace(inside, 0, "extra\n".into()));
+    assert_eq!(closed(&vim, 1)[0].lines, 4);
+    let before_delete = vim.text().to_owned();
+    let marker = vim.text().find("{{{").unwrap();
+    vim.ran(|vim| vim.replace(marker, 3, String::new()));
+    assert_eq!(closed(&vim, 1), []);
+    vim.loaded(before_delete.as_bytes());
+    assert_eq!(closed(&vim, 1), []);
+}
+
+#[test]
+fn split_copy_then_independent_close_and_retirement() {
+    let mut vim = vim("head {{{\ninside\nend }}}\n");
+    vim.copy_window(Rd(1), Rd(2)).unwrap();
+    typed(&mut vim, "zc");
+    assert_eq!(closed(&vim, 2), []);
+    vim.copy_window(Rd(1), Rd(3)).unwrap();
+    assert_eq!(closed(&vim, 1), closed(&vim, 3));
+    vim.activate_window(Rd(2)).unwrap();
+    typed(&mut vim, "iX<Esc>");
+    assert_eq!(closed(&vim, 1)[0].from, 0);
+    assert_eq!(closed(&vim, 1)[0].to, vim.text().len() as u64);
+    vim.close_window(Rd(3)).unwrap();
+    assert_eq!(vim.window_folds(Rd(3)), Err(Error::Gone));
+}
+
+#[test]
+fn single_line_and_duplicate_intervals_are_normalized() {
+    let mut single = vim("single {{{ }}}\ntail\n");
+    typed(&mut single, "zc");
+    assert_eq!(closed(&single, 1), []);
+    let mut duplicate = vim("head {{{ {{{\nbody\nend }}} }}}\n");
+    typed(&mut duplicate, "2zc");
+    let ranges = closed(&duplicate, 1);
+    assert_eq!(
+        ranges,
+        vec![Closed {
+            from: 0,
+            to: duplicate.text().len() as u64,
+            line: 0,
+            lines: 3,
+        }]
+    );
+}
+
+#[test]
+fn bounded_marker_walk_refuses_overflow_without_truncating_or_editing() {
+    let source = "head {{{\nbody\nend }}}\n".repeat(4097);
+    let mut vim = vim(&source);
+    typed(&mut vim, "zc");
+    assert_eq!(closed(&vim, 1), []);
+    assert_eq!(vim.text(), source);
+    assert!(vim.notice().2.contains("marker fold limit exceeded"));
+}
+
+#[test]
+fn passive_buffer_switch_keeps_the_whole_remembered_window_place() {
+    let source = "head {{{\ninside\nend }}}\ntail\n";
+    let mut vim = vim(source);
+    vim.set("number");
+    typed(&mut vim, "jjzc");
+    vim.copy_window(Rd(1), Rd(2)).unwrap();
+    vim.rebind_window(reovim_plugin_vim::windows::WindowStart {
+        window: Rd(2),
+        origin: None,
+        buffer: Rd(21),
+        source: None,
+        bytes: b"other\n",
+        rows: 10,
+        line: 0,
+    })
+    .unwrap();
+    vim.activate_window(Rd(2)).unwrap();
+    vim.leave();
+    vim.opened(Rd(20), None, source.as_bytes(), 10, 0, None);
+    assert_eq!(vim.position(), (2, 0));
+    assert!(vim.window_options(Rd(2)).unwrap().number);
+    assert_eq!(closed(&vim, 2)[0].lines, 3);
+}
+
+#[test]
+fn invalid_source_units_are_not_interpreted_as_fold_byte_positions() {
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), None, b"head \xff {{{\nbody\nend }}}\n", 10, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    typed(&mut vim, "zc");
+    assert_eq!(closed(&vim, 1), []);
+    assert_eq!(vim.notice().2, "E: this text is not UTF-8 and is not folded");
+}

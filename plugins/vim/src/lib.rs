@@ -19,6 +19,7 @@ extern crate alloc;
 
 pub mod bins;
 mod command;
+mod folds;
 mod global;
 mod jumps;
 mod keymap;
@@ -547,6 +548,7 @@ struct Place {
     cursor: Pos,
     top: usize,
     options: reovim_client_api::chrome::view_options::Values,
+    folds: folds::State,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -570,6 +572,7 @@ struct WindowState {
     columns: usize,
     jumps: Jumps,
     remembered: BTreeMap<Rd, Place>,
+    folds: folds::State,
 }
 
 #[derive(Debug, Default)]
@@ -1010,6 +1013,7 @@ impl Vim {
             self.repeat.record.clear();
         }
         self.move_windows(edit);
+        self.window.folds.edited(&self.buffer_state.text, edit);
         let source = self.window.source;
         self.buffer_state.marks.moved(
             edit,
@@ -1202,6 +1206,9 @@ impl Vim {
             return self.motion(motion, n);
         }
         match (first, key) {
+            ('z', Key::Char('c' | 'o')) => {
+                self.fold_command(key == Key::Char('c'), n)
+            }
             ('z', Key::Char(c @ ('t' | 'z' | 'b'))) => {
                 self.align_command(c, count)
             }
@@ -2685,18 +2692,19 @@ impl Vim {
         self.loaded(bytes);
         let place =
             (line == 0).then(|| self.window.remembered.remove(&over)).flatten();
-        match place {
-            Some(Place { cursor, top, options }) => {
-                self.window.cursor = self.byte_at(cursor);
-                self.window.top = top;
-                self.window.view_options = options;
-                self.resettled();
-                // nvim's `buflist_getfpos` sets `w_set_curswant`
-                // after it restores the cursor, as `begin` does for
-                // a Buffer that left no `Place` behind.
-                self.window.want = self.wanted();
-            }
-            None => self.begin(self.beginning(line)),
+        if let Some(Place { cursor, top, options, folds }) = place {
+            self.window.cursor = self.byte_at(cursor);
+            self.window.top = top;
+            self.window.view_options = options;
+            self.window.folds.restore(folds);
+            self.resettled();
+            // nvim's `buflist_getfpos` sets `w_set_curswant`
+            // after it restores the cursor, as `begin` does for
+            // a Buffer that left no `Place` behind.
+            self.window.want = self.wanted();
+        } else {
+            self.window.folds.restore(folds::State::default());
+            self.begin(self.beginning(line));
         }
         if self.window.jumps.list.is_empty() {
             let source = self.window.source;
@@ -2793,6 +2801,7 @@ impl Vim {
                     cursor: self.pos_at(self.window.cursor),
                     top: self.window.top,
                     options: self.window.view_options.clone(),
+                    folds: self.window.folds.clone(),
                 },
             );
             self.buffers

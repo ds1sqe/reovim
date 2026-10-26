@@ -17,6 +17,7 @@ struct Key {
     options: Values,
     size: (usize, usize),
     range: (usize, usize),
+    folds: crate::folds::Snapshot,
 }
 
 impl Key {
@@ -28,6 +29,7 @@ impl Key {
             && self.size == other.size
             && self.range == other.range
             && self.providers == other.providers
+            && self.folds == other.folds
     }
 
     fn changed(&self, events: &[Event], pane: &Pane) -> bool {
@@ -39,6 +41,7 @@ impl Key {
                 || event.rd == pane.options.scrollbar_rd
                 || pane.options.source.is_some_and(|(rd, _)| rd == event.rd)
                 || self.providers.contains(&event.rd)
+                || event.rd == self.folds.source
         })
     }
 }
@@ -51,6 +54,7 @@ pub struct Snapshot {
     pub signs: Vec<looks::Sign>,
     pub tokens: Vec<(u64, display::Run)>,
     pub prepared: bool,
+    pub folds: crate::folds::Snapshot,
 }
 
 impl Snapshot {
@@ -77,6 +81,7 @@ impl Tui {
         size: (usize, usize),
         range: (usize, usize),
         signs: (usize, usize),
+        folds: crate::folds::Snapshot,
     ) -> Result<Snapshot, Error> {
         let laid = self.laid.as_ref().ok_or(Error::Gone)?;
         let key = Key {
@@ -88,6 +93,7 @@ impl Tui {
             options: self.pane.options.values.clone(),
             size,
             range,
+            folds: folds.clone(),
         };
         if self.expiring
             && let Some(snapshot) = self.pane.presentation.borrow().as_ref()
@@ -110,6 +116,7 @@ impl Tui {
             signs: self.signs(signs),
             tokens: Vec::new(),
             prepared: false,
+            folds,
         };
         if snapshot.deadline().is_some() {
             snapshot.runs = self.looks(&bytes);
@@ -119,6 +126,33 @@ impl Tui {
         }
         self.pane.presentation.replace(Some(snapshot.clone()));
         Ok(snapshot)
+    }
+
+    pub(super) fn fold_snapshot(
+        &self,
+    ) -> Result<crate::folds::Snapshot, Error> {
+        if self.expiring
+            && let Some(snapshot) = self.pane.presentation.borrow().as_ref()
+        {
+            return Ok(snapshot.folds.clone());
+        }
+        let laid = self.laid.as_ref().ok_or(Error::Gone)?;
+        let head =
+            if laid.history { laid.head } else { laid.generation.unwrap_or(0) };
+        crate::folds::read(
+            &self.ctx(),
+            self.pane.window,
+            laid.rd,
+            head,
+            laid.utf8.then_some(laid.text.as_str()),
+        )
+    }
+
+    pub(super) fn folds_changed(&self, events: &[Event]) -> bool {
+        self.panes
+            .values()
+            .chain(core::iter::once(&self.pane))
+            .any(|pane| fold_event(pane, events))
     }
 
     fn presentation_deadline(&self) -> Option<u64> {
@@ -203,4 +237,14 @@ fn pane_changed(
         snapshot.key.changed(events, pane)
             || dirty.contains(&snapshot.key.view.over)
     })
+}
+
+fn fold_event(pane: &Pane, events: &[Event]) -> bool {
+    let mut held = pane.presentation.borrow_mut();
+    let Some(snapshot) = held.as_ref() else { return false };
+    let changed = events.iter().any(|event| event.rd == snapshot.folds.source);
+    if changed {
+        held.take();
+    }
+    changed
 }

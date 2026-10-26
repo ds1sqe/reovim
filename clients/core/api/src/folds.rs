@@ -2,7 +2,7 @@
 //!
 //! The editing owner supplies this READ resource through
 //! [`crate::chrome::regions::Context::folds`]. NONE means unsupported.
-//! See [the contract](../../folds.md) for projection and retention rules.
+//! See `clients/core/api/folds.md` for projection and retention rules.
 //!
 //! ```
 //! use reovim_client_api::folds::{Closed, Revision};
@@ -39,7 +39,7 @@ declare! {
     ///
     /// ```ignore
     /// use client.folds
-    /// folds.revision (folds.at /self/vim/windows/0/folds)
+    /// revision_at = path => folds.revision (folds.at path)
     /// ```
     api folds ver 1 {
         0 revision() -> Revision: READ;

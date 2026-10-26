@@ -18,6 +18,7 @@ extern crate alloc;
 mod chrome;
 mod composition;
 mod floating;
+mod folds;
 mod geometry;
 mod kinetic;
 mod layout;
@@ -570,6 +571,7 @@ impl Tui {
             return Ok(events);
         }
         self.mark_cached(&events);
+        self.moved |= self.folds_changed(&events);
         // A new View owns the next layout. Events from its departed
         // draft must not refresh or retire the replacement.
         let replaced = self.pane.shown.as_ref().is_some_and(|view| {

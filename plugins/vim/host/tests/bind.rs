@@ -299,6 +299,7 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "jumps",
             "recording",
             "options",
+            "folds",
             "keymap",
             "point",
             "search",

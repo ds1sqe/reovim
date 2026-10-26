@@ -1,5 +1,6 @@
 //! Native production composition with only two looks Drivers injected.
 
+mod folds;
 mod terminal;
 mod virtuals;
 mod yank;

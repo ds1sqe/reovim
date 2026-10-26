@@ -134,6 +134,7 @@ fn whole(item: &Virtual, at: usize, line: usize, width: usize) -> Row {
         glyphs: glyphs(item, Origin::Virtual, &mut 0, width),
         placement: Some(item.placement),
         addressable: false,
+        folded: 0,
     }
 }
 

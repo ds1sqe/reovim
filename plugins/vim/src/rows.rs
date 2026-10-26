@@ -79,7 +79,7 @@ impl Vim {
         motion: Motion,
         n: usize,
     ) -> Option<Effect> {
-        if !self.window.view_options.wrap
+        if (!self.window.view_options.wrap && !self.window.folds.has_closed())
             || self.row_answer.is_some()
             || !matches!(motion, Motion::ScreenDown | Motion::ScreenUp)
         {

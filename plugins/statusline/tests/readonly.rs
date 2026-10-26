@@ -119,16 +119,19 @@ fn readonly_has_no_history_refuses_mutations_and_fences_rows_by_generation() {
     draft::Call(&mut ctx, h).reload().unwrap();
     let after = draft::Call(&mut ctx, h).generation().unwrap();
     assert!(after > generation);
+    assert_eq!(
+        rows::Call(&mut ctx, layout).advance(query.clone()),
+        Err(Error::Stale)
+    );
+    let fresh = rows::Move { head: after, ..query.clone() };
+    assert_eq!(
+        rows::Call(&mut ctx, layout).advance(fresh.clone()),
+        Err(Error::Stale)
+    );
+    tui.tick().unwrap();
+    tui.frame(80, 24).unwrap();
     assert_eq!(rows::Call(&mut ctx, layout).advance(query), Err(Error::Stale));
-    let moved = rows::Call(&mut ctx, layout)
-        .advance(rows::Move {
-            over,
-            head: after,
-            at: 0,
-            delta: 1,
-            want: Vec::new(),
-        })
-        .unwrap();
+    let moved = rows::Call(&mut ctx, layout).advance(fresh).unwrap();
     assert_eq!(moved.cursor, 8);
     ops::close(ctx, layout).unwrap();
     ops::close(ctx, h).unwrap();

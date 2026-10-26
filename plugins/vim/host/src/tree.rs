@@ -33,18 +33,33 @@ impl Editor {
             Err(Error::Invalid | Error::Gone | Error::Unsupported) => {
                 self.vim.borrow_mut().tree_found(want.epoch, None)
             }
-            Err(error) => {
-                self.vim.borrow_mut().interrupted();
-                self.clear_inputs(ctx)?;
-                self.fails(match error {
-                    Error::Stale => "Syntax changed; command cancelled",
-                    Error::NoSpace => "Syntax query limit reached",
-                    _ => "Syntax query failed",
-                });
-                return Ok(());
-            }
+            Err(error) => return self.tree_refused(ctx, error),
         };
         self.performed(ctx, effect)
+    }
+
+    pub(super) fn tree_changed(
+        &self,
+        ctx: &dyn Calls,
+        draft: reovim_kernel_interface::Rd,
+    ) -> Result<(), Error> {
+        if self.stay()?.draft != draft
+            || self.vim.borrow().tree_wants().is_none()
+        {
+            return Ok(());
+        }
+        self.tree_refused(ctx, Error::Stale)
+    }
+
+    fn tree_refused(&self, ctx: &dyn Calls, error: Error) -> Result<(), Error> {
+        self.vim.borrow_mut().interrupted();
+        self.clear_inputs(ctx)?;
+        self.fails(match error {
+            Error::Stale => "Syntax changed; command cancelled",
+            Error::NoSpace => "Syntax query limit reached",
+            _ => "Syntax query failed",
+        });
+        Ok(())
     }
 
     pub(super) fn tree_current(&self, ctx: &dyn Calls) -> Result<(), Error> {

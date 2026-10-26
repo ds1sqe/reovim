@@ -24,6 +24,7 @@ pub struct Projection {
     pub gutter: usize,
     pub top: usize,
     pub rows: Vec<Option<crate::rows::Row>>,
+    pub folds: crate::folds::Snapshot,
 }
 
 impl Projection {
@@ -40,6 +41,7 @@ impl Projection {
             && self.gutter == other.gutter
             && self.top == other.top
             && self.rows == other.rows
+            && self.folds == other.folds
     }
 
     fn validate(
@@ -68,11 +70,13 @@ impl Projection {
         if self.view != view
             || self.size != size
             || self.options != context.options
+            || self.tracked && self.folds.source != context.folds
             || self.values != values(ctx, context.options)?
             || self.scrollbar != scrollbar
         {
             return Err(Error::Stale);
         }
+        self.folds.validate(ctx)?;
         let h =
             ctx.open(self.stamp.over, reovim_kernel_interface::Rights::READ)?;
         let result = super::revision(&mut &*ctx, self.stamp.over, h);
@@ -90,7 +94,8 @@ impl Projection {
     fn metrics(&self) -> pointer_rows::Metrics {
         let (mut previous, mut visible) = (None, 0);
         for row in self.rows.iter().flatten() {
-            visible += u64::from(previous != Some(row.line));
+            visible += u64::from(previous != Some(row.line))
+                * crate::as64(row.folded.max(1));
             previous = Some(row.line);
         }
         pointer_rows::Metrics {
@@ -154,7 +159,13 @@ impl Projection {
         let count = crate::at_of(delta.unsigned_abs())
             .saturating_add(height)
             .saturating_add(margin);
-        let range = crate::rows::surrounding(&self.text, top, count, count);
+        let range = crate::folds::surrounding(
+            &self.text,
+            top,
+            count,
+            count,
+            &self.folds.items,
+        );
         let hidden = super::conceal(ctx, self.stamp.over, range, window)?;
         let cols = crate::view_options::content_columns(
             crate::at_of(self.size.cols),
@@ -169,7 +180,7 @@ impl Projection {
             &hidden,
             crate::at_of(self.view.cursor),
             range,
-            &virtuals,
+            (&virtuals, &self.folds.items),
         );
         let first = crate::rows::advanced(&rows, top, delta);
         let first = first.min(rows.len() - 1);

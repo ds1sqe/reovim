@@ -14,6 +14,7 @@ pub enum Origin {
     Inline,
     Eol,
     Virtual,
+    Fold,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +40,7 @@ pub struct Row {
     pub glyphs: Vec<Glyph>,
     pub placement: Option<u8>,
     pub addressable: bool,
+    pub folded: usize,
 }
 
 pub fn build(
@@ -48,14 +50,32 @@ pub fn build(
     hidden: &[(usize, usize)],
     cursor: usize,
     (from, to): (usize, usize),
-    virtuals: &[Virtual],
+    (virtuals, folds): (&[Virtual], &[reovim_client_api::folds::Closed]),
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut at = from;
+    let mut hidden_to = 0;
+    let mut folds = folds.iter().peekable();
     let first = super::view_options::line_at(text, from);
     let current = super::view_options::line_at(text, cursor);
     for (index, source) in text[from..to].split_terminator('\n').enumerate() {
         let line = first + index;
+        let start = at;
+        at += source.len() + 1;
+        if start < hidden_to {
+            continue;
+        }
+        while folds.peek().is_some_and(|fold| crate::at_of(fold.to) <= start) {
+            folds.next();
+        }
+        if let Some(fold) =
+            folds.peek().filter(|v| crate::at_of(v.from) == start)
+        {
+            rows.push(summary(text, width, fold));
+            hidden_to = crate::at_of(fold.to);
+            continue;
+        }
+        let at = start;
         let mut glyphs = expanded(source, at, options);
         if current != line {
             retain_visible(&mut glyphs, hidden);
@@ -68,7 +88,6 @@ pub fn build(
         let start = rows.len();
         line_rows(&mut rows, &glyphs, (at, end, line), width, options);
         virtuals::decorate(&mut rows, start, &items, text.len(), width);
-        at += source.len() + 1;
     }
     if rows.is_empty() {
         let glyphs = expanded("", from, options);
@@ -113,6 +132,7 @@ fn line_rows(
             last,
             glyphs: held.to_vec(),
             placement: None,
+            folded: 0,
             addressable: held
                 .iter()
                 .any(|g| g.origin == Origin::Source && !g.ending)
@@ -151,6 +171,7 @@ fn caret_row(rows: &mut Vec<Row>, width: usize, options: &Values) {
         glyphs: Vec::new(),
         placement: None,
         addressable: true,
+        folded: 0,
     });
 }
 
@@ -299,12 +320,15 @@ pub fn containing(rows: &[Row], at: usize) -> usize {
 }
 
 pub fn column(row: &Row, at: usize, block: bool) -> usize {
+    if row.folded > 0 {
+        return 0;
+    }
     let mut column = 0;
     for glyph in &row.glyphs {
         let stop = match glyph.origin {
             Origin::Source => glyph.at >= at && (!block || glyph.at > at),
             Origin::Inline => glyph.at > at,
-            Origin::Eol | Origin::Virtual => true,
+            Origin::Eol | Origin::Virtual | Origin::Fold => true,
         };
         if stop {
             break;
@@ -354,6 +378,9 @@ pub fn advanced(rows: &[Row], at: usize, delta: i64) -> usize {
 }
 
 pub fn position(row: &Row, column: usize) -> usize {
+    if row.folded > 0 {
+        return row.at;
+    }
     let mut cells = 0;
     let mut at = None;
     for glyph in &row.glyphs {
@@ -382,6 +409,9 @@ pub fn includes(row: &Row, cursor: usize) -> bool {
 }
 
 pub fn hit(row: &Row, column: usize) -> Option<usize> {
+    if row.folded > 0 {
+        return Some(row.at);
+    }
     if row.placement.is_some() {
         return None;
     }
@@ -484,3 +514,49 @@ pub fn surrounding(
 
 #[cfg(test)]
 mod tests;
+
+fn summary(
+    text: &str,
+    width: usize,
+    fold: &reovim_client_api::folds::Closed,
+) -> Row {
+    let at = crate::at_of(fold.from);
+    let header = text[at..].split('\n').next().unwrap_or("");
+    let header = header.split("{{{").next().unwrap_or(header).trim_end();
+    let text = alloc::format!("+--{} lines: {}", fold.lines, header);
+    let mut glyphs = expanded(&text, at, &Values::default());
+    let mut cells = 0;
+    glyphs.retain_mut(|glyph| {
+        cells += glyph.width;
+        glyph.at = at;
+        glyph.origin = Origin::Fold;
+        glyph.meaning = reovim_sdk::sgr::FOLDED;
+        cells <= width
+    });
+    cells = glyphs.iter().map(|g| g.width).sum();
+    while cells < width {
+        glyphs.push(Glyph {
+            at,
+            c: '·',
+            width: 1,
+            meaning: reovim_sdk::sgr::FOLDED,
+            attrs: 0,
+            blank: false,
+            column: cells,
+            ending: false,
+            origin: Origin::Fold,
+        });
+        cells += 1;
+    }
+    Row {
+        at,
+        end: crate::at_of(fold.to),
+        line: crate::at_of(fold.line) + 1,
+        first: true,
+        last: true,
+        glyphs,
+        placement: None,
+        addressable: true,
+        folded: crate::at_of(fold.lines),
+    }
+}

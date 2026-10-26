@@ -58,6 +58,97 @@ pub struct WindowCheckpoint {
 pub type JumpPlaces = alloc::vec::Vec<(crate::Pos, Option<Rd>)>;
 
 impl Vim {
+    /// The window fold generation, including a refused source snapshot.
+    /// Hosts use it to publish Modify without copying the closed intervals.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// assert_eq!(vim.window_fold_generation(Rd(1)), Ok(0));
+    /// ```
+    ///
+    /// # Errors
+    /// Gone for an unknown window.
+    pub fn window_fold_generation(&self, window: Rd) -> Result<u64, Error> {
+        Ok(self.retained_window(window)?.folds.generation)
+    }
+
+    /// Read the retained closed intervals intersecting a source viewport.
+    /// The window identity and generation come from `window_folds`.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// assert!(vim.closed_folds(Rd(1), 0, 0).unwrap().is_empty());
+    /// ```
+    ///
+    /// # Errors
+    /// Gone for an unknown window/Buffer, Invalid for a malformed UTF-8
+    /// viewport, `NoSpace` if the retained source exceeded its bound.
+    pub fn closed_folds(
+        &self,
+        window: Rd,
+        from: u64,
+        to: u64,
+    ) -> Result<alloc::vec::Vec<reovim_client_api::folds::Closed>, Error> {
+        let buffer = self.retained_buffer(self.retained_window(window)?)?;
+        let start = usize::try_from(from).map_err(|_| Error::Invalid)?;
+        let end = usize::try_from(to).map_err(|_| Error::Invalid)?;
+        if start > end
+            || buffer.lossy
+            || !buffer.text.is_char_boundary(start)
+            || !buffer.text.is_char_boundary(end)
+        {
+            return Err(Error::Invalid);
+        }
+        let (_, folds) = self.window_folds(window)?;
+        Ok(folds
+            .into_iter()
+            .filter(|fold| {
+                fold.from < to && fold.to > from
+                    || from == to && fold.from <= from && from < fold.to
+            })
+            .collect())
+    }
+
+    /// Reconcile a retained window's shared Buffer before passive reads.
+    /// Positions and fold anchors follow the same edit as active reloads.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.opened(Rd(20), None, b"one\n", 10, 0, None);
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// vim.refresh_window(Rd(1), b"two\n").unwrap();
+    /// assert_eq!(vim.text(), "two\n");
+    /// ```
+    ///
+    /// # Errors
+    /// Gone for an unknown window or retired Buffer.
+    pub fn refresh_window(
+        &mut self,
+        window: Rd,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let state = self.retained_window(window)?;
+        let buffer = state.buffer.ok_or(Error::Gone)?;
+        let source = state.source;
+        if self.window.buffer == Some(buffer) {
+            self.loaded(bytes);
+            return Ok(());
+        }
+        let mut state = self.buffers.remove(&buffer).ok_or(Error::Gone)?;
+        let text = alloc::string::String::from_utf8_lossy(bytes);
+        state.lossy = matches!(text, alloc::borrow::Cow::Owned(_));
+        if state.text != text {
+            refresh_buffer(self, buffer, source, &mut state, &text);
+        }
+        self.buffers.insert(buffer, state);
+        Ok(())
+    }
+
     /// Window-local presentation values without activating that window.
     ///
     /// ```
@@ -363,8 +454,11 @@ impl Vim {
             return Err(Error::Busy);
         }
         let origin = if replace { Some(start.window) } else { start.origin };
-        let mut state = self.copy_origin(origin)?;
         self.prepare_buffer(start.buffer, start.source, start.bytes)?;
+        let mut state = self.copy_origin(origin)?;
+        if state.buffer != Some(start.buffer) {
+            state.fold_buffer(start.buffer);
+        }
         if state.buffer != Some(start.buffer) || start.line > 0 {
             let text = &self.retained_buffer_for(start.buffer)?.text;
             state.position = opening_position(&state, &start, text);
@@ -645,6 +739,7 @@ impl Vim {
         let marks = &self.buffer_state.marks;
         for state in self.windows.values_mut() {
             moved_window(state, marks, buffer, source, edit);
+            state.fold_edit(buffer, &self.buffer_state.text, edit);
         }
     }
 }
@@ -765,5 +860,46 @@ fn refresh_buffer(
         source,
         &mut alloc::collections::VecDeque::new(),
     );
+    for window in vim.windows.values_mut() {
+        window.fold_edit(Some(buffer), text, &edit);
+    }
+    vim.window.fold_edit(Some(buffer), text, &edit);
     state.text = text.into();
+}
+
+impl crate::WindowState {
+    fn fold_buffer(&mut self, buffer: Rd) {
+        if let Some(old) = self.buffer {
+            self.remembered.insert(
+                old,
+                crate::Place {
+                    cursor: self.position,
+                    top: self.top,
+                    options: self.view_options.clone(),
+                    folds: self.folds.clone(),
+                },
+            );
+        }
+        let folds = self
+            .remembered
+            .get(&buffer)
+            .map(|place| place.folds.clone())
+            .unwrap_or_default();
+        self.folds.restore(folds);
+    }
+
+    fn fold_edit(
+        &mut self,
+        buffer: Option<Rd>,
+        text: &str,
+        edit: &crate::Edit,
+    ) {
+        if self.buffer == buffer {
+            self.folds.edited(text, edit);
+        }
+        if let Some(place) = buffer.and_then(|rd| self.remembered.get_mut(&rd))
+        {
+            place.folds.edited(text, edit);
+        }
+    }
 }

@@ -11,6 +11,7 @@ pub struct Options {
     context: Rd,
     h: Handle,
     pub source: Option<(Rd, Handle)>,
+    folds: Option<(Rd, Handle)>,
     started: bool,
     pub values: view_options::Values,
     pub scrollbar: bool,
@@ -55,6 +56,7 @@ impl Options {
             context,
             h,
             source: None,
+            folds: None,
             started: false,
             values: view_options::Values::default(),
             scrollbar: true,
@@ -78,8 +80,7 @@ impl Options {
                 scrollbar_value(&ops::whole(ctx, self.scrollbar_h)?)?;
         }
         if context_changed {
-            let context: regions::Context = decode(&ops::whole(ctx, self.h)?)?;
-            self.bind(ctx, context.options)?;
+            self.bind_context(ctx)?;
         }
         let Some((rd, h)) = self.source else {
             return Ok(context_changed || scrollbar_changed);
@@ -92,27 +93,38 @@ impl Options {
         Ok(true)
     }
 
+    fn bind_context(&mut self, ctx: &dyn Calls) -> Result<(), Error> {
+        let context: regions::Context = decode(&ops::whole(ctx, self.h)?)?;
+        if bind(ctx, &mut self.source, context.options)? {
+            self.values = view_options::Values::default();
+        }
+        bind(ctx, &mut self.folds, context.folds)?;
+        Ok(())
+    }
+
     pub fn close(self, ctx: &dyn Calls) {
         let mut handles = alloc::vec![self.h, self.scrollbar_h];
         handles.extend(self.source.map(|(_, h)| h));
+        handles.extend(self.folds.map(|(_, h)| h));
         ops::shut(ctx, &handles);
     }
+}
 
-    fn bind(&mut self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        if self.source.is_some_and(|(old, _)| old == rd) {
-            return Ok(());
-        }
-        if let Some((_, h)) = self.source.take() {
-            ops::shut(ctx, &[h]);
-        }
-        self.values = view_options::Values::default();
-        if rd == NONE {
-            return Ok(());
-        }
-        let h = ops::watch(ctx, rd)?;
-        self.source = Some((rd, h));
-        Ok(())
+fn bind(
+    ctx: &dyn Calls,
+    source: &mut Option<(Rd, Handle)>,
+    rd: Rd,
+) -> Result<bool, Error> {
+    if source.is_some_and(|(old, _)| old == rd) {
+        return Ok(false);
     }
+    if let Some((_, h)) = source.take() {
+        ops::shut(ctx, &[h]);
+    }
+    if rd != NONE {
+        *source = Some((rd, ops::watch(ctx, rd)?));
+    }
+    Ok(true)
 }
 
 pub const fn scrollbar_value(bytes: &[u8]) -> Result<bool, Error> {

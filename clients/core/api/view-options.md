@@ -104,8 +104,11 @@ returns source-byte positions and concrete retained intent; u64::MAX means
 end-of-line intent. Width/options/geometry changes invalidate mapping.
 A read-only draft has no History; head then names its content generation.
 The service and drawer share one row builder. Over/head mismatch is Stale;
-no silent logical fallback when wrap is enabled. With wrap off and no
-mapping provider, retain today's path. The resolver applies the returned
+no silent logical fallback when wrap or folds require projected geometry.
+After a direct draft change, the normal editing-owner turn must prepare its
+[fold snapshot](folds.md) before row reads can succeed; a current head alone
+is insufficient. Reads return Stale until ready and never advance the owner.
+With wrap off, no closed folds and no mapping provider, retain today's path. The resolver applies the returned
 position and owns motion/operator/selection semantics.
 
 Client composition calls window.layout(provider) once at assembly. The Host

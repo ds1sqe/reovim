@@ -616,6 +616,13 @@
         "ctermfg": 0,
         "ctermbg": 11
       }
+    },
+    "folded": {
+      "style": {
+        "fg": 10198692,
+        "bg": 460813
+      },
+      "name": "Folded"
     }
   },
   "termguicolors": true

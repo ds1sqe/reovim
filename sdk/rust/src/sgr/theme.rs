@@ -127,6 +127,7 @@ fn meaning(name: &str) -> Option<u64> {
         "selection" => super::SELECTION,
         "match" => super::MATCH,
         "incsearch" => super::INCSEARCH,
+        "folded" => super::FOLDED,
         "blue" => super::BLUE,
         "green" => super::GREEN,
         "red" => super::RED,

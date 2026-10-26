@@ -18,7 +18,12 @@ head. A provider must not reuse a generation for different fold state.
 revision or returns Stale. The viewport is half-open UTF-8 source bytes.
 Reversed, out-of-bounds or non-boundary ranges are Invalid. Empty viewports
 include folds covering their byte. A read only returns retained state; it
-does not parse, perform I/O, edit or advance background work.
+does not parse, perform I/O, edit or advance background work. A direct draft
+reload can precede the normal editing-owner turn that reconciles folds. Row
+mapping is Stale during that preparation interval, even with a current Buffer
+head. The composition runs the owner normally, then retries with fresh fences;
+it never substitutes unfolded geometry. Typed-ahead keys remain ordered and
+use the owner's new fold generation or wait in its normal continuation.
 
 Each `Closed { from, to, line, lines }` covers whole source lines, including
 the final newline when present. From is its header byte, to is exclusive,

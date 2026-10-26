@@ -26,36 +26,55 @@ impl Tui {
             usize::from(cols.max(1)),
             self.pane.options.scrollbar && self.pane.layout.editing.get(),
         );
-        let lines = self.laid.as_ref().map_or(1, |laid| laid.line_count);
+
         let height = usize::from(height.saturating_sub(1).max(1));
         let text = self.text();
         let cursor = boundary(text, at_of(view.cursor));
         let requested_top = self.pane.layout.initial(view);
+        let folds = self.fold_snapshot()?;
         let margin = at_of(self.pane.options.values.scrolloff).min(height / 2);
         let look_height =
             if self.pane.options.values.wrap { height * 2 } else { height };
-        let look_range =
-            source_range(text, requested_top, cursor, look_height, margin);
-        let range =
-            source_range(text, requested_top, cursor, height * 2, margin);
-        let snapshot = self.presentation((width, height), range, look_range)?;
+        let look_range = source_range(
+            text,
+            requested_top,
+            cursor,
+            look_height,
+            margin,
+            &folds.items,
+        );
+        let range = source_range(
+            text,
+            requested_top,
+            cursor,
+            height * 2,
+            margin,
+            &folds.items,
+        );
+        let snapshot =
+            self.presentation((width, height), range, look_range, folds)?;
         let signs = crate::signs::selected(snapshot.signs);
+        if !self.expiring {
+            snapshot.folds.validate(&self.ctx())?;
+        }
         let sign_column =
             crate::signs::shown(&self.pane.options.values, !signs.is_empty())
                 && width > 1;
         self.pane.layout.signs.set(sign_column);
-        let gutter = self.pane.options.width(lines, width, sign_column);
-        let width = width - gutter;
+        let gutter = self.pane.options.width(
+            self.laid.as_ref().map_or(1, |laid| laid.line_count),
+            width,
+            sign_column,
+        );
         let decorations = decorated(self, snapshot.runs);
-        let virtuals = snapshot.lines;
         let rows = rows::build(
             text,
-            width,
+            width - gutter,
             &self.pane.options.values,
             &rows::hidden(decorations.iter().map(|(_, run)| run)),
             cursor,
             range,
-            &virtuals,
+            (&snapshot.lines, &snapshot.folds.items),
         );
         let first = rows::top(
             &rows,
@@ -69,22 +88,9 @@ impl Tui {
         if snapshot.prepared {
             layers.extend(snapshot.tokens);
         } else {
-            let bytes: Vec<_> = rows[first..]
-                .iter()
-                .take(height)
-                .filter(|row| row.placement.is_none())
-                .map(|row| (row.at, row.end))
-                .collect();
-            layers.extend(self.timed(Timed::Tokens, || self.tokens(&bytes)));
+            layers.extend(self.row_tokens(&rows, first, height));
         }
-        layers.sort_by_key(|(priority, _)| *priority);
-        let mut served: Vec<_> =
-            layers.into_iter().map(|(_, run)| run).collect();
-        served.extend(view.spans.iter().map(|span| display::Run {
-            from: span.from,
-            to: span.to,
-            style: self.theme.values.look(span.style),
-        }));
+        let served = served_layers(self, layers, &view.spans);
         let mut frame = Frame {
             status: self.status_row(cols, cursor, &view.status),
             shape: view.shape,
@@ -96,11 +102,33 @@ impl Tui {
             &mut frame,
             rows,
             first,
-            (width, height, gutter),
+            (width - gutter, height, gutter),
             (&served, &signs),
         );
-        self.finish_rows(&mut frame, mapping, (cols, height), gutter, top)?;
+        self.finish_rows(
+            &mut frame,
+            mapping,
+            (cols, height),
+            gutter,
+            top,
+            snapshot.folds,
+        )?;
         Ok(frame)
+    }
+
+    fn row_tokens(
+        &self,
+        rows: &[rows::Row],
+        first: usize,
+        height: usize,
+    ) -> Vec<(u64, display::Run)> {
+        let bytes: Vec<_> = rows[first..]
+            .iter()
+            .take(height)
+            .filter(|row| row.placement.is_none() && row.folded == 0)
+            .map(|row| (row.at, row.end))
+            .collect();
+        self.timed(Timed::Tokens, || self.tokens(&bytes))
     }
 
     fn finish_rows(
@@ -110,6 +138,7 @@ impl Tui {
         (cols, height): (u16, usize),
         gutter: usize,
         top: usize,
+        folds: crate::folds::Snapshot,
     ) -> Result<(), Error> {
         let view = self.pane.shown.as_ref().expect("draw follows a View");
         let Some(laid) = self.laid.as_ref().filter(|laid| laid.rd == view.over)
@@ -146,6 +175,7 @@ impl Tui {
             gutter,
             top,
             rows,
+            folds,
         }))?;
         if self.pane.options.scrollbar && self.pane.layout.editing.get() {
             crate::scrollbar::paint(
@@ -158,6 +188,21 @@ impl Tui {
         }
         Ok(())
     }
+}
+
+fn served_layers(
+    tui: &Tui,
+    mut layers: Vec<(u64, display::Run)>,
+    spans: &[reovim_client_api::window::Span],
+) -> Vec<display::Run> {
+    layers.sort_by_key(|(priority, _)| *priority);
+    let mut served: Vec<_> = layers.into_iter().map(|(_, run)| run).collect();
+    served.extend(spans.iter().map(|span| display::Run {
+        from: span.from,
+        to: span.to,
+        style: tui.theme.values.look(span.style),
+    }));
+    served
 }
 
 fn paint_row(
@@ -376,14 +421,27 @@ pub fn source_range(
     cursor: usize,
     height: usize,
     margin: usize,
+    folds: &[reovim_client_api::folds::Closed],
 ) -> (usize, usize) {
-    let range = rows::surrounding(text, top, margin, height + margin - 1);
+    let range = crate::folds::surrounding(
+        text,
+        top,
+        margin,
+        height + margin - 1,
+        folds,
+    );
     if (range.0..range.1).contains(&cursor)
         || range.1 == text.len() && cursor == text.len()
     {
         return range;
     }
-    rows::surrounding(text, cursor, height + margin - 1, height + margin - 1)
+    crate::folds::surrounding(
+        text,
+        cursor,
+        height + margin - 1,
+        height + margin - 1,
+        folds,
+    )
 }
 
 fn decorated(

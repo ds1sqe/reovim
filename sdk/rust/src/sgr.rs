@@ -145,6 +145,12 @@ pub const WHICHKEY: u64 = 36;
 /// let _style = reovim_sdk::sgr::look(reovim_sdk::sgr::INCSEARCH);
 /// ```
 pub const INCSEARCH: u64 = 37;
+/// A closed fold summary (nvim `Folded`).
+///
+/// ```
+/// let _style = reovim_sdk::sgr::look(reovim_sdk::sgr::FOLDED);
+/// ```
+pub const FOLDED: u64 = 38;
 
 /// The seven a Driver may write, in [`style`]'s search order.
 const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];

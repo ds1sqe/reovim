@@ -3,7 +3,7 @@
 
 use reovim_client_api::width;
 
-use crate::{Effect, Mode, Vim, moved};
+use crate::{Effect, Mode, Vim, counted, moved};
 
 impl Vim {
     /// The line and column of `at`, in chars from 0.
@@ -213,16 +213,25 @@ impl Vim {
     /// there, so a selection reaching past a shorter line takes its
     /// newline too.
     pub(crate) fn vertical(&mut self, down: bool) -> Effect {
+        let from = match (down, self.window.folds.covering(self.window.cursor))
+        {
+            (true, Some(fold)) => counted(fold.to.saturating_sub(1)),
+            (false, Some(fold)) => counted(fold.from),
+            (_, None) => self.window.cursor,
+        };
         let start = if down {
-            let end = self.line_end(self.window.cursor);
+            let end = self.line_end(from);
             (end < self.bound()).then_some(end + 1)
         } else {
-            self.line_start(self.window.cursor)
-                .checked_sub(1)
-                .map(|at| self.line_start(at))
+            self.line_start(from).checked_sub(1).map(|at| self.line_start(at))
         };
         self.keep_want = true;
         let Some(start) = start else { return Effect::Nothing };
+        let start = self
+            .window
+            .folds
+            .covering(start)
+            .map_or(start, |fold| counted(fold.from));
         let to = self.at_screen_column(start, self.window.want);
         match self.mode {
             Mode::Insert | Mode::Replace | Mode::Visual(_) => self.go(to),

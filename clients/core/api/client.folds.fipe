@@ -21,7 +21,7 @@
 ##!
 ##! ```ignore
 ##! use client.folds
-##! folds.revision (folds.at /self/vim/windows/0/folds)
+##! revision_at = path => folds.revision (folds.at path)
 ##! ```
 ##! folds api, version 1.
 ## The resource at `path` that offers this api.

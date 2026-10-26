@@ -88,6 +88,7 @@ mod bins;
 mod commands;
 mod diagnostics;
 mod display_options;
+mod folds;
 mod hints;
 mod looks;
 mod notebook;
@@ -433,6 +434,8 @@ struct Stay {
     facts: RefCell<Vec<(Rd, Vec<u8>)>>,
     /// The rds under Vim's home, as `start` was answered with them.
     cells: Rc<Cells>,
+    fold_content: Cell<u64>,
+    fold_published: Cell<Option<u64>>,
     /// Set while the draft is stale: `framed` makes no closing `sync`
     /// then, so W12 is one row until the next key and not every
     /// frame's. False again at the next `start`.
@@ -482,6 +485,7 @@ struct Cells {
     /// field, `set` being the one writer.
     options: BTreeMap<Rd, &'static str>,
     options_root: Rd,
+    folds: Rd,
     /// `/self/vim/keymap`'s own rd.
     keymap: Rd,
     /// `/self/vim/point`'s own rd: `point` with no argument.
@@ -734,6 +738,8 @@ impl Editor {
             keyboard_pending: Cell::new(0),
             facts: RefCell::new(Vec::new()),
             cells,
+            fold_content: Cell::new(draft::Call(&mut &*ctx, h).generation()?),
+            fold_published: Cell::new(None),
             stale: Cell::new(false),
             leaving: Cell::new(false),
             asked: Cell::new(false),
@@ -963,6 +969,16 @@ impl Driver for Editor {
             )
             .into();
         }
+        if api == reovim_client_api::folds::hash() {
+            return reovim_client_api::folds::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                number,
+                input,
+            )
+            .into();
+        }
         if api == reovim_client_api::looks::hash() {
             return reovim_client_api::looks::dispatch(
                 self,
@@ -1085,6 +1101,7 @@ impl Editor {
         if active {
             return self.framed(ctx);
         }
+        self.prepare_fold_frame(ctx, stay)?;
         self.pointer_input(ctx)?;
         self.vim.borrow().window_view(stay.window).map(|view| encode(&view))
     }
@@ -1174,6 +1191,8 @@ impl Editor {
         if self.stay()?.asked.get() && self.vim.borrow().buffer().is_none() {
             return Ok(encode(&self.vim.borrow_mut().view(rows)));
         }
+        let stay = self.stay()?;
+        self.prepare_fold_frame(ctx, &stay)?;
         if !self.init_held.get() {
             self.pointer_input(ctx)?;
             self.initialized_input(ctx)?;
@@ -1229,6 +1248,9 @@ impl Editor {
         }
         // Command output can exceed the View's bounded display word.
         view.status.truncate(view.status.floor_char_boundary(4096));
+        let stay = self.stay()?;
+        let generation = draft::Call(&mut &*ctx, stay.h).generation()?;
+        self.remember_fold_content(stay.draft, generation);
         self.repl_finished(ctx)?;
         self.publish_facts(ctx)?;
         self.publish_message(ctx)?;
@@ -1273,6 +1295,7 @@ impl Editor {
     }
 
     fn publish_facts(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.publish_folds(ctx)?;
         self.publish_hints(ctx)?;
         self.publish_options(ctx)?;
         let stay = self.stay()?;
@@ -3102,6 +3125,7 @@ fn registered(
     let jumps = read(home, "jumps", one)?;
     let recording = read(home, "recording", one)?;
     let (over, options) = view_options::registered(ctx, home)?;
+    let folds = node(home, "folds", one, &[reovim_client_api::folds::decl()])?;
     let keymap = node(
         home,
         "keymap",
@@ -3159,6 +3183,7 @@ fn registered(
         recording,
         options,
         options_root: over,
+        folds,
         keymap,
         point,
         search,

@@ -22,8 +22,9 @@ pub(super) fn project(
     if view.over == NONE {
         return Ok((0, 0));
     }
-    let text =
-        String::from_utf8_lossy(&ops::bytes(ctx, view.over)?).into_owned();
+    let bytes = ops::bytes(ctx, view.over)?;
+    let utf8 = core::str::from_utf8(&bytes).ok();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     let context: regions::Context =
         decode(&ops::bytes(ctx, cell::resolve(ctx, window, "context")?)?)?;
     let values = crate::layout::values(ctx, context.options)?;
@@ -38,6 +39,20 @@ pub(super) fn project(
         columns,
         layout.is_some_and(|layout| layout.signs.get()),
     );
+    let head = if utf8.is_none()
+        || context.folds == NONE
+        || !ops::info(ctx, view.over)?
+            .apis
+            .contains(&reovim_client_api::draft::hash())
+    {
+        0
+    } else {
+        let h = ctx.open(view.over, reovim_kernel_interface::Rights::READ)?;
+        let answer = crate::layout::revision(&mut &*ctx, view.over, h);
+        ops::close(ctx, h)?;
+        answer?
+    };
+    let folds = crate::folds::read(ctx, window, view.over, head, utf8)?;
     let height = crate::at_of(area.rows).max(1);
     let cursor = crate::boundary(&text, crate::at_of(view.cursor));
     let top = layout
@@ -49,6 +64,7 @@ pub(super) fn project(
         cursor,
         height * 2,
         margin,
+        &folds.items,
     );
     let hidden = crate::layout::conceal(ctx, view.over, range, window)?;
     let virtuals = crate::rows::read(ctx, view.over, &text, range, window)?;
@@ -59,7 +75,7 @@ pub(super) fn project(
         &hidden,
         cursor,
         range,
-        &virtuals,
+        (&virtuals, &folds.items),
     );
     let first = crate::rows::top(
         &rows,

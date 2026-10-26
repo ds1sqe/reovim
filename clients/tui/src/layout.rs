@@ -230,12 +230,26 @@ impl Layout {
         let width = columns - gutter;
         let count = super::at_of(request.delta.unsigned_abs())
             .saturating_add(super::at_of(size.rows));
-        let range = super::rows::surrounding(&text, at, count, count);
+        let folds = crate::folds::read(
+            *ctx,
+            self.window,
+            request.over,
+            request.head,
+            Some(&text),
+        )?;
+        let range =
+            crate::folds::surrounding(&text, at, count, count, &folds.items);
         let hidden = conceal(*ctx, request.over, range, self.window)?;
         let virtuals =
             super::rows::read(*ctx, request.over, &text, range, self.window)?;
         let rows = super::rows::build(
-            &text, width, &values, &hidden, at, range, &virtuals,
+            &text,
+            width,
+            &values,
+            &hidden,
+            at,
+            range,
+            (&virtuals, &folds.items),
         );
         let on = super::rows::containing(&rows, at);
         let want = request.want.first().map_or_else(
@@ -254,6 +268,7 @@ impl Layout {
             super::at_of(size.rows).max(1),
             super::at_of(values.scrolloff),
         );
+        folds.validate(*ctx)?;
         if revision(ctx, request.over, draft)? != request.head
             || values != self::values(*ctx, context.options)?
             || size
@@ -329,7 +344,7 @@ pub fn conceal(
     Ok(super::rows::hidden(runs.iter()))
 }
 
-fn revision(
+pub fn revision(
     ctx: &mut &dyn Calls,
     over: Rd,
     h: reovim_kernel_interface::Handle,

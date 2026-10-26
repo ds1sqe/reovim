@@ -372,6 +372,7 @@ impl Cells {
             self.jumps,
             self.recording,
             self.options_root,
+            self.folds,
             self.keymap,
             self.point,
             self.search,
