@@ -103,8 +103,7 @@ fn buffer(ctx: &dyn Calls, file: &str) -> Rd {
 }
 
 #[test]
-fn app_pin_keeps_checkout_serviced_after_origin_close_and_refreshes_remaining_drafts()
- {
+fn app_pin_keeps_checkout_and_refresh_after_origin_close() {
     let fixture = fixture();
     for (branch, bytes) in [("main", b"old\n"), ("other", b"new\n")] {
         git(&fixture.root, &["checkout", "-q", branch]);

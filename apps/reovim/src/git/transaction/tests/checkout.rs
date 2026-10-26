@@ -400,8 +400,7 @@ fn public_checkout_then_source_refresh_keeps_a_dirty_client_draft() {
 }
 
 #[test]
-fn ambiguous_native_paths_keep_verbatim_refusal_and_public_blocked_is_unsupported()
- {
+fn ambiguous_paths_keep_stderr_and_blocked_is_unsupported() {
     use reovim_git_api::{repository, result};
     use reovim_kernel_interface::{Calls, Error, Rights};
     use reovim_sdk::ops;

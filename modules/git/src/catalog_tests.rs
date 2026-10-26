@@ -329,8 +329,7 @@ fn invalid_requests_refuse_and_unborn_log_is_a_successful_empty_snapshot() {
 }
 
 #[test]
-fn ten_thousand_commit_history_pins_while_pending_and_pages_without_retraversal()
- {
+fn ten_thousand_commits_pin_pending_history_and_pages() {
     use crate::provider_tests::{program, suite_with};
     use alloc::rc::Rc;
     use reovim_host::process::Service;
