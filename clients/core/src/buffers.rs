@@ -41,6 +41,7 @@
 
 mod canonical;
 mod ownership;
+mod pending;
 mod saves;
 mod syntax;
 
@@ -789,6 +790,20 @@ impl publish::Api for Buffers {
 }
 
 impl draft::Api for Buffers {
+    fn replace_pending(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        change: draft::PendingEdit,
+    ) -> Result<(), Error> {
+        self.pending_replace(
+            ctx,
+            rd,
+            change.expected_generation,
+            text::Edit { at: change.at, len: change.len, text: change.text },
+        )
+    }
+
     fn generation(&self, _: &dyn Calls, rd: Rd) -> Result<u64, Error> {
         self.on(rd, |draft| draft.generation)
     }

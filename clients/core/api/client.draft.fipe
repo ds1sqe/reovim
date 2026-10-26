@@ -15,19 +15,52 @@
 ##! 1..=256 edits, returning `Invalid` outside that bound and `Stale`
 ##! for a stale draft. It flushes the prior pending revision only
 ##! when that many edits would not fit. This capacity checkpoint is
-##! no lease; unrelated edits may consume room. A pair host reserves
-##! two before its scalar so the scalar and its single suffix edit
-##! stay on the same side of a capacity boundary.
+##! no lease; unrelated edits may consume room.
+##! `replace_pending` fences the visible generation before editing.
+##! An edit wholly inside the last pending insertion, including an
+##! append at its end, composes into that insertion before the capacity
+##! check. Other spans use normal pending edit behavior. This keeps a
+##! delayed pair suffix in its insertion's undo step without amending
+##! committed History. Compacted text remains limited to 1 MiB;
+##! exhaustion returns `NoSpace` before changing content. Compacted
+##! spans require UTF-8 boundaries (`Invalid`); a generation mismatch
+##! returns `Stale`.
 ##! `generation` counts atomic visible content changes, including
 ##! pending edits, undo, redo and reload. Reads preserve it; sync
 ##! preserves it unless canonical content differs from the draft.
 ##! It is Buffer-owned and independent of syntax view generations.
 ##! Capture it before and after reading source to reject stale text;
 ##! fence close/reopen additionally by the resolved draft rd.
-##! Version 2 replaces Experimental version 1; callers rebuild.
-##! draft api, version 2.
+##! Version 3 replaces Experimental version 2; callers rebuild.
+##!
+##! ```no_run
+##! use reovim_client_api::draft;
+##! use reovim_kernel_interface::{Calls, Error, Handle};
+##! fn append(mut ctx: &dyn Calls, h: Handle, at: u64)
+##!     -> Result<(), Error>
+##! {
+##!     let mut call = draft::Call(&mut ctx, h);
+##!     let generation = call.generation()?;
+##!     call.replace_pending(draft::PendingEdit {
+##!         expected_generation: generation,
+##!         at, len: 0, text: ")".into(),
+##!     })
+##! }
+##! ```
+##! draft api, version 3.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.draft>
+## The PendingEdit type.
+pub type PendingEdit {
+    ## The expected_generation field.
+    pub expected_generation: U64,
+    ## The at field.
+    pub at: U64,
+    ## The len field.
+    pub len: U64,
+    ## The text field.
+    pub text: String,
+}
 ## Needs WRITE.
 pub sync: (h: Rd<client.draft>) -> ()
 ## Needs WRITE.
@@ -36,3 +69,5 @@ pub reload: (h: Rd<client.draft>) -> ()
 pub reserve: (h: Rd<client.draft>) -> (edits: U32) -> ()
 ## Needs READ.
 pub generation: (h: Rd<client.draft>) -> U64
+## Needs WRITE.
+pub replace_pending: (h: Rd<client.draft>) -> (expected_generation: U64) -> (at: U64) -> (len: U64) -> (text: String) -> ()

@@ -255,21 +255,47 @@ declare! {
     /// 1..=256 edits, returning `Invalid` outside that bound and `Stale`
     /// for a stale draft. It flushes the prior pending revision only
     /// when that many edits would not fit. This capacity checkpoint is
-    /// no lease; unrelated edits may consume room. A pair host reserves
-    /// two before its scalar so the scalar and its single suffix edit
-    /// stay on the same side of a capacity boundary.
+    /// no lease; unrelated edits may consume room.
+    /// `replace_pending` fences the visible generation before editing.
+    /// An edit wholly inside the last pending insertion, including an
+    /// append at its end, composes into that insertion before the capacity
+    /// check. Other spans use normal pending edit behavior. This keeps a
+    /// delayed pair suffix in its insertion's undo step without amending
+    /// committed History. Compacted text remains limited to 1 MiB;
+    /// exhaustion returns `NoSpace` before changing content. Compacted
+    /// spans require UTF-8 boundaries (`Invalid`); a generation mismatch
+    /// returns `Stale`.
     /// `generation` counts atomic visible content changes, including
     /// pending edits, undo, redo and reload. Reads preserve it; sync
     /// preserves it unless canonical content differs from the draft.
     /// It is Buffer-owned and independent of syntax view generations.
     /// Capture it before and after reading source to reject stale text;
     /// fence close/reopen additionally by the resolved draft rd.
-    /// Version 2 replaces Experimental version 1; callers rebuild.
-    api draft ver 2 {
+    /// Version 3 replaces Experimental version 2; callers rebuild.
+    ///
+    /// ```no_run
+    /// use reovim_client_api::draft;
+    /// use reovim_kernel_interface::{Calls, Error, Handle};
+    /// fn append(mut ctx: &dyn Calls, h: Handle, at: u64)
+    ///     -> Result<(), Error>
+    /// {
+    ///     let mut call = draft::Call(&mut ctx, h);
+    ///     let generation = call.generation()?;
+    ///     call.replace_pending(draft::PendingEdit {
+    ///         expected_generation: generation,
+    ///         at, len: 0, text: ")".into(),
+    ///     })
+    /// }
+    /// ```
+    api draft ver 3 {
         0 sync() -> (): WRITE;
         1 reload() -> (): WRITE;
         2 reserve(edits: u32) -> (): WRITE;
         3 generation() -> u64: READ;
+        4 replace_pending(change: PendingEdit) -> (): WRITE;
+    }
+    record PendingEdit {
+        expected_generation: u64, at: u64, len: u64, text: utf8(1 << 20)
     }
 }
 
