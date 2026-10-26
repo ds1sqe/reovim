@@ -6,6 +6,11 @@ use super::{
 };
 use reovim_sdk::{decode, encode, ops, store};
 
+mod stream;
+use alloc::rc::Rc;
+use core::cell::RefCell;
+use stream::Stream;
+
 const MAX_SAVES: usize = 64;
 
 pub struct Save {
@@ -13,7 +18,9 @@ pub struct Save {
     target: Rd,
     adopt: bool,
     publish: bool,
-    pub(super) held: Handle,
+    pub(super) held: Option<Handle>,
+    stream: Option<Rc<RefCell<Stream>>>,
+    charge: usize,
     status: publish::Status,
 }
 
@@ -67,14 +74,20 @@ impl Text {
         let target = target.or(*source).ok_or(Error::Invalid)?;
         let adopt = source.is_none() && !state.opened.contains_key(&target);
         let publish = *source == Some(target) || adopt;
-        let bytes = history.draft()?.to_vec();
+        let (bytes, stream) = self.capture(history, state.held)?;
+        let charge = stream.as_ref().map_or(0, |stream| stream.charge);
         drop(state);
-        let job = ctx.register(DriverId(0), rd, None)?;
-        let started = Self::begin_save(ctx, job, target, bytes);
-        let held = match started {
-            Ok(held) => held,
+        self.validate_input(ctx, rd)?;
+        {
+            let mut state = self.state.borrow_mut();
+            crate::fits(charge, self.limit - state.held)?;
+            state.held += charge;
+        }
+        let started = Self::start_job(ctx, rd, target, bytes, stream.as_ref());
+        let (job, held) = match started {
+            Ok(job) => job,
             Err(error) => {
-                let _ = ctx.unregister(job);
+                self.state.borrow_mut().held -= charge;
                 return Err(error);
             }
         };
@@ -85,9 +98,47 @@ impl Text {
         };
         self.saves.borrow_mut().insert(
             job,
-            Save { buffer: rd, target, adopt, publish, held, status },
+            Save {
+                buffer: rd,
+                target,
+                adopt,
+                publish,
+                held: Some(held),
+                stream: stream.map(|stream| Rc::new(RefCell::new(stream))),
+                charge,
+                status,
+            },
         );
         Ok(job)
+    }
+
+    fn capture(
+        &self,
+        history: &crate::states::History,
+        held: usize,
+    ) -> Result<(Vec<u8>, Option<Stream>), Error> {
+        let Some(pieces) = history.pieces() else {
+            return Ok((history.draft()?.to_vec(), None));
+        };
+        crate::fits(Stream::cost(pieces), self.limit - held)?;
+        Ok((Vec::new(), Some(Stream::new(pieces))))
+    }
+
+    fn start_job(
+        ctx: &dyn Calls,
+        buffer: Rd,
+        target: Rd,
+        bytes: Vec<u8>,
+        stream: Option<&Stream>,
+    ) -> Result<(Rd, Handle), Error> {
+        let job = ctx.register(DriverId(0), buffer, None)?;
+        match Self::begin_save(ctx, job, target, bytes, stream) {
+            Ok(held) => Ok((job, held)),
+            Err(error) => {
+                let _ = ctx.unregister(job);
+                Err(error)
+            }
+        }
     }
 
     fn begin_save(
@@ -95,12 +146,23 @@ impl Text {
         job: Rd,
         target: Rd,
         bytes: Vec<u8>,
+        stream: Option<&Stream>,
     ) -> Result<Handle, Error> {
         ctx.report(job, Flags::READ, &[])?;
         let h = ctx.open(target, Rights::WRITE)?;
-        let result = store::Call(&mut ctx, h).start(bytes);
+        let result = match stream {
+            Some(stream) => {
+                store::staging::Call(&mut ctx, h).begin(stream.len())
+            }
+            None => store::Call(&mut ctx, h).start(bytes),
+        };
         let _ = ops::close(ctx, h);
-        ctx.open(result?, Rights::READ)
+        let rights = if stream.is_some() {
+            Rights::READ.union(Rights::WRITE)
+        } else {
+            Rights::READ
+        };
+        ctx.open(result?, rights)
     }
 
     pub(super) fn saved(
@@ -117,12 +179,50 @@ impl Text {
             .map(|save| (save.held, save.status.done))
             .ok_or(Error::Gone)?;
         if !done {
-            let status: store::Status = decode(&ops::read(ctx, held, 0, 128)?)?;
+            let status = self
+                .advance(ctx, rd, held.ok_or(Error::Gone)?)
+                .unwrap_or_else(|error| store::Status {
+                    done: error != Error::Busy,
+                    error: alloc::format!("{error:?}"),
+                });
             self.finish_if_done(ctx, rd, status)?;
         }
         let saves = self.saves.borrow();
         let save = saves.get(&rd).ok_or(Error::Gone)?;
         Ok(part(&encode(&save.status), at, len))
+    }
+
+    fn advance(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        held: Handle,
+    ) -> Result<store::Status, Error> {
+        let status: store::Status = decode(&ops::read(ctx, held, 0, 128)?)?;
+        if status.done {
+            return Ok(status);
+        }
+        let (buffer, stream) = self
+            .saves
+            .borrow()
+            .get(&rd)
+            .map(|save| (save.buffer, save.stream.clone()))
+            .ok_or(Error::Gone)?;
+        if let Some(stream) = stream {
+            stream
+                .try_borrow_mut()
+                .map_err(|_| Error::Busy)?
+                .pump(self, ctx, buffer, held)?;
+        }
+        Ok(status)
+    }
+
+    pub(super) fn release_save(&self, ctx: &dyn Calls, save: &mut Save) {
+        if let Some(held) = save.held.take() {
+            let _ = ops::close(ctx, held);
+        }
+        save.stream = None;
+        self.state.borrow_mut().held -= core::mem::take(&mut save.charge);
     }
 
     fn finish_if_done(
@@ -151,6 +251,7 @@ impl Text {
         {
             error = alloc::format!("{failure:?}");
         }
+        self.release_save(ctx, &mut save);
         save.status.done = true;
         save.status.error = error;
         self.saves.borrow_mut().insert(rd, save);

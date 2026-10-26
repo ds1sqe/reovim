@@ -530,8 +530,8 @@ impl Driver for Text {
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
         let save = self.saves.borrow_mut().remove(&Rd(h));
-        if let Some(save) = save {
-            let _ = reovim_sdk::ops::close(ctx, save.held);
+        if let Some(mut save) = save {
+            self.release_save(ctx, &mut save);
             return ctx.unregister(Rd(h)).into();
         }
         Reply::ok(())

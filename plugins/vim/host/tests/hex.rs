@@ -182,12 +182,20 @@ fn canonical_corrections_use_client_generation_tokens() {
 
 impl Scene {
     fn large(name: &str) -> Self {
+        Self::large_source(name, false)
+    }
+
+    fn large_source(name: &str, linked: bool) -> Self {
         let rig = Rig::new(name);
         rig.load("hex", reovim_module_hex::boot("")).unwrap();
         std::fs::File::create(rig.dir().join("f"))
             .unwrap()
             .set_len(100_000_000)
             .unwrap();
+        if linked {
+            std::fs::hard_link(rig.dir().join("f"), rig.dir().join("alias"))
+                .unwrap();
+        }
         let host = rig.utilities();
         let editor = Editor::new();
         let mut tui = opened(
@@ -265,4 +273,61 @@ fn large_fixed_rows_keep_global_motions_edits_history_and_viewport() {
         scene.editor.text(),
         "100000000 bytes; mount a view to inspect\n"
     );
+}
+
+#[test]
+fn large_hex_writes_source_bytes_while_later_edits_remain_modified() {
+    use reovim_rig::{save_state, typed};
+    use reovim_text_api::history;
+    use std::os::unix::fs::FileExt;
+    let mut scene = Scene::large("vim-large-save");
+    scene.go(":mount hex<CR>3125001G10lrA");
+    let sequence = save_state(&scene.host).unwrap().sequence;
+    typed(&mut scene.tui, ":w<CR>");
+    assert_eq!(save_state(&scene.host).unwrap().phase, "running");
+    typed(&mut scene.tui, "jrB");
+    assert_eq!(scene.source_byte(50_000_016), 176);
+    reovim_rig::finish_write_since(&scene.host, &mut scene.tui, sequence);
+    assert_eq!(save_state(&scene.host).unwrap().phase, "done");
+    let file = std::fs::File::open(scene.rig.dir().join("f")).unwrap();
+    let mut saved = [0; 17];
+    file.read_exact_at(&mut saved, 50_000_000).unwrap();
+    assert_eq!(saved[0], 160);
+    assert_eq!(saved[16], 0, "later edit is not in the captured save");
+    let ctx = scene.host.own();
+    let mut calls: &dyn Calls = &ctx;
+    let h = ctx.open(scene.tui.over().unwrap(), Rights::READ).unwrap();
+    let tree = history::Call(&mut calls, h).tree().unwrap();
+    assert_ne!(tree.head, tree.published);
+    ops::close(&ctx, h).unwrap();
+    scene.go(":w<CR>");
+    let file = std::fs::File::open(scene.rig.dir().join("f")).unwrap();
+    file.read_exact_at(&mut saved, 50_000_000).unwrap();
+    assert_eq!(saved[16], 176);
+    scene.go("u");
+    assert_eq!(scene.source_byte(50_000_016), 0);
+    scene.go("<C-r>");
+    assert_eq!(scene.source_byte(50_000_016), 176);
+}
+
+#[test]
+fn large_hex_names_refusal_of_link_preserving_in_place_save() {
+    use std::os::unix::fs::FileExt;
+    let mut scene = Scene::large_source("vim-large-linked-save", true);
+    scene.go(":mount hex<CR>10lrA:w<CR>");
+    assert!(
+        scene
+            .editor
+            .message()
+            .contains("Streamed save requires atomic replacement"),
+        "{}",
+        scene.editor.message()
+    );
+    assert_eq!(scene.source_byte(0), 160);
+    let mut byte = [0];
+    std::fs::File::open(scene.rig.dir().join("alias"))
+        .unwrap()
+        .read_exact_at(&mut byte, 0)
+        .unwrap();
+    assert_eq!(byte, [0]);
 }

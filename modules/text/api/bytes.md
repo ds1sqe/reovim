@@ -60,3 +60,33 @@ returns NoSpace before changing the head; it never prunes a branch.
 Client paging and streamed publication are separate consumers of this
 storage. A bounded provider alone does not establish bounded Client memory
 or input-to-frame latency.
+
+## Bounded background publication
+
+`publish.start_save` captures one revision's source ranges and patch values.
+It reserves the captured range metadata and one pending 65,536-byte chunk
+against the same Module budget. Pressure refuses before starting a writer.
+Each job read feeds at most one chunk into SDK store staging; backpressure
+retains that chunk for an offset-checked retry. New Buffer edits can proceed
+while the job writes its captured revision. Plain paged Vim writes also
+permit navigation and edits; commands retain their durable ordering.
+
+The FS worker retains a bounded queue, writes a sibling temporary, syncs
+file content and permissions, atomically replaces the target and syncs its
+parent directory. Only durable success publishes the captured History head;
+a newer current head remains modified. Undo/redo retains the pinned source
+baseline after replacement. Synchronous publish calls on a partially
+resident Buffer return Unsupported; background publication owns this path.
+
+Closing before seal discards the temporary; after seal the replacement
+continues without its observer. A failure does not publish. Failure after
+installation may leave the replacement visible without confirmed durability;
+completion reports that failure truthfully. Detected backing mutation during
+staging refuses before seal. This remains a guarded source, not a strong
+snapshot against arbitrary external writers.
+
+Streamed saves refuse symlinks, multiply linked files and unavailable atomic
+temporaries with Unsupported, preserving the retained baseline inode.
+Vim names the required atomic replacement. Ordinary eager saves retain their
+existing in-place fallback. Store staging's declarations own the generic job
+protocol in [SDK store](../../../sdk/rust/src/store.rs).

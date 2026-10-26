@@ -50,6 +50,10 @@ impl Pieces {
         self.parts.capacity()
     }
 
+    pub const fn snapshot_cost(&self) -> usize {
+        self.parts.capacity() * size_of::<Piece>() + size_of::<Self>()
+    }
+
     pub const fn len(&self) -> u64 {
         self.length
     }

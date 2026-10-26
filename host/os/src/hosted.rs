@@ -206,20 +206,39 @@ fn replace_inner(
     let done = file
         .write_all(bytes)
         .and_then(|()| observe(ReplaceStep::Written))
-        .and_then(|()| file.sync_all())
-        .and_then(|()| observe(ReplaceStep::Synced))
         .and_then(|()| {
-            old.map_or(Ok(()), |meta| {
-                std::fs::set_permissions(&temporary, meta.permissions())
-            })
-        })
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .and_then(|()| observe(ReplaceStep::Installed));
+            install_temporary(path, &temporary, &file, old, &mut observe)
+        });
     if done.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
     Ok(done?)
 }
+
+fn install_temporary(
+    path: &str,
+    temporary: &str,
+    file: &File,
+    old: Option<Metadata>,
+    mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
+) -> io::Result<()> {
+    if let Some(meta) = old {
+        std::fs::set_permissions(temporary, meta.permissions())?;
+    }
+    file.sync_all()?;
+    observe(ReplaceStep::Synced)?;
+    std::fs::rename(temporary, path)?;
+    observe(ReplaceStep::Installed)?;
+    let parent = Path::new(path)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(parent)?.sync_all()
+}
+
+#[path = "staged.rs"]
+mod staged;
+pub use staged::{Staged, start_staged};
 
 const MAX_REPLACEMENTS: usize = 64;
 const MAX_REPLACEMENT_BYTES: usize = 64 << 20;

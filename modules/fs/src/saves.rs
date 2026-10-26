@@ -12,8 +12,22 @@ const MAX_SAVES: usize = 64;
 pub struct Save {
     source: Rd,
     path: String,
-    writer: host::Replacement,
+    writer: Writer,
     status: store::Status,
+}
+
+enum Writer {
+    Whole(host::Replacement),
+    Stream { writer: host::Staged, at: u64, length: u64, sealed: bool },
+}
+
+impl Writer {
+    fn poll(&mut self) -> Option<Result<(), reovim_host::Error>> {
+        match self {
+            Self::Whole(writer) => writer.poll(),
+            Self::Stream { writer, .. } => writer.poll(),
+        }
+    }
 }
 
 impl store::Api for Fs {
@@ -47,7 +61,8 @@ impl Fs {
         bytes: Vec<u8>,
     ) -> Result<(), Error> {
         ctx.report(job, Flags::READ, &[])?;
-        let writer = host::start_replace(&path, bytes).map_err(map)?;
+        let writer =
+            Writer::Whole(host::start_replace(&path, bytes).map_err(map)?);
         let status = store::Status { done: false, error: String::new() };
         self.saves
             .borrow_mut()
@@ -120,5 +135,91 @@ impl Fs {
             node.seen = mtime;
         }
         ctx.changed(source, Kind::Modify)
+    }
+}
+
+impl store::staging::Api for Fs {
+    fn begin(&self, ctx: &dyn Calls, rd: Rd, length: u64) -> Result<Rd, Error> {
+        if self.saves.borrow().len() >= MAX_SAVES {
+            return Err(Error::NoSpace);
+        }
+        let path = self.check(ctx, rd)?;
+        self.idle(ctx, &path)?;
+        let job = ctx.register(DriverId(0), ops::parent(ctx, rd)?, None)?;
+        let result = self.begin_staged(ctx, job, rd, path, length);
+        if result.is_err() {
+            let _ = ctx.unregister(job);
+        }
+        result.map(|()| job)
+    }
+}
+
+impl Fs {
+    fn begin_staged(
+        &self,
+        ctx: &dyn Calls,
+        job: Rd,
+        source: Rd,
+        path: String,
+        length: u64,
+    ) -> Result<(), Error> {
+        ctx.report(
+            job,
+            Flags::READ.union(Flags::WRITE),
+            &[store::staged::decl()],
+        )?;
+        let writer = host::start_staged(&path, length).map_err(map)?;
+        let writer = Writer::Stream { writer, at: 0, length, sealed: false };
+        let status = store::Status { done: false, error: String::new() };
+        self.saves
+            .borrow_mut()
+            .insert(job, Save { source, path, writer, status });
+        Ok(())
+    }
+
+    pub(super) fn staged_write(
+        &self,
+        rd: Rd,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<usize, Error> {
+        let mut saves = self.saves.borrow_mut();
+        let save = saves.get_mut(&rd).ok_or(Error::Gone)?;
+        let Writer::Stream { writer, at, length, sealed } = &mut save.writer
+        else {
+            return Err(Error::Unsupported);
+        };
+        let end =
+            offset.checked_add(bytes.len() as u64).ok_or(Error::Invalid)?;
+        if *sealed || save.status.done || offset != *at || end > *length {
+            return Err(Error::Invalid);
+        }
+        if bytes.len() > 65_536 {
+            return Err(Error::NoSpace);
+        }
+        if !writer.write(offset, bytes).map_err(map)? {
+            return Err(Error::Busy);
+        }
+        *at = end;
+        Ok(bytes.len())
+    }
+}
+
+impl store::staged::Api for Fs {
+    fn seal(&self, _: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        let mut saves = self.saves.borrow_mut();
+        let save = saves.get_mut(&rd).ok_or(Error::Gone)?;
+        let Writer::Stream { writer, at, length, sealed } = &mut save.writer
+        else {
+            return Err(Error::Unsupported);
+        };
+        if *at != *length {
+            return Err(Error::Invalid);
+        }
+        if !writer.seal().map_err(map)? {
+            return Err(Error::Busy);
+        }
+        *sealed = true;
+        Ok(())
     }
 }

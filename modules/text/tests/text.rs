@@ -784,3 +784,197 @@ fn refused_large_admission_releases_its_source_lease() {
     rig.ok(Op::Close { h: held });
     assert_eq!(rig.source_reads.get(), 0);
 }
+
+impl Rig {
+    fn start_save(&self, h: Handle, revision: u64) -> Handle {
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut result = self.call(h, "publish", 2, encode(&revision));
+        while result == Reply::err(Error::Busy) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+            result = self.call(h, "publish", 2, encode(&revision));
+        }
+        match result {
+            Reply::Ready(Ok(Out::Bytes(wire))) => {
+                self.open(decode(&wire).unwrap(), Rights::READ)
+            }
+            other => panic!("start save: {other:?}"),
+        }
+    }
+
+    fn save_status(&self, job: Handle) -> publish::Status {
+        let Out::Bytes(wire) = self.ok(Op::Read { h: job, at: 0, len: 128 })
+        else {
+            panic!("save status")
+        };
+        decode(&wire).unwrap()
+    }
+
+    fn finish_save(&self, job: Handle) -> publish::Status {
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut status = self.save_status(job);
+        while !status.done {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "save did not finish"
+            );
+            std::thread::yield_now();
+            status = self.save_status(job);
+        }
+        status
+    }
+}
+
+#[test]
+fn large_save_streams_captured_insert_delete_revision_and_keeps_undo() {
+    use std::os::unix::fs::FileExt;
+    let rig = Rig::new("large-save");
+    let (_buffer, h) = rig.large();
+    let edits = vec![
+        bytes::Edit { at: 1, len: 1, bytes: vec![255] },
+        bytes::Edit { at: 50_000_000, len: 3, bytes: b"middle".to_vec() },
+        bytes::Edit { at: 100_000_003, len: 0, bytes: b"tail".to_vec() },
+    ];
+    assert_eq!(
+        raw_replace(&rig, h, 1, edits),
+        Reply::ok(Out::Bytes(encode(&2_u64)))
+    );
+    let job = rig.start_save(h, 2);
+    let newer = vec![bytes::Edit { at: 0, len: 5, bytes: b"newer".to_vec() }];
+    assert_eq!(
+        raw_replace(&rig, h, 2, newer),
+        Reply::ok(Out::Bytes(encode(&3_u64)))
+    );
+    let status = rig.finish_save(job);
+    assert_eq!(status.error, "");
+    assert_eq!(status.revision, 2);
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (3, 2));
+    assert_eq!(rig.raw_read(h, 3, 0, 5), b"newer");
+    let expected = rig.dir.0.join("expected");
+    let file = std::fs::File::create(&expected).unwrap();
+    file.set_len(100_000_007).unwrap();
+    file.write_all_at(&[b's', 255, b'a', b'r', b't'], 0).unwrap();
+    file.write_all_at(b"middle", 50_000_000).unwrap();
+    file.write_all_at(b"endtail", 100_000_000).unwrap();
+    assert!(
+        std::process::Command::new("cmp")
+            .arg("-s")
+            .arg(rig.dir.0.join("large"))
+            .arg(expected)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(rig.history(h, 2, vec![]), DONE);
+    assert_eq!(rig.raw_read(h, 2, 0, 5), [b's', 255, b'a', b'r', b't']);
+    assert_eq!(rig.history(h, 2, vec![]), DONE);
+    assert_eq!(rig.raw_read(h, 1, 0, 5), b"start");
+    assert_eq!(rig.raw_read(h, 1, 50_000_000, 6), [0; 6]);
+    assert_eq!(rig.raw_read(h, 1, 99_999_997, 3), b"end");
+    assert_eq!(rig.history(h, 3, vec![]), DONE);
+    assert_eq!(rig.raw_read(h, 2, 50_000_000, 6), b"middle");
+    rig.ok(Op::Close { h: job });
+}
+
+#[test]
+fn closing_a_large_unsealed_save_preserves_source_and_publication() {
+    use std::os::unix::fs::FileExt;
+    let rig = Rig::new("large-save-close");
+    let (_buffer, h) = rig.large();
+    let edits = vec![bytes::Edit { at: 0, len: 5, bytes: b"other".to_vec() }];
+    assert_eq!(
+        raw_replace(&rig, h, 1, edits),
+        Reply::ok(Out::Bytes(encode(&2_u64)))
+    );
+    for _ in 0..3 {
+        let job = rig.start_save(h, 2);
+        assert!(!rig.save_status(job).done);
+        rig.ok(Op::Close { h: job });
+        let file = std::fs::File::open(rig.dir.0.join("large")).unwrap();
+        let mut prefix = [0; 5];
+        file.read_exact_at(&mut prefix, 0).unwrap();
+        assert_eq!(&prefix, b"start");
+        assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 1));
+    }
+}
+
+#[test]
+fn large_save_quota_refusal_has_no_filesystem_or_publication_effect() {
+    use std::os::unix::fs::FileExt;
+    let rig = Rig::with_limit("large-save-quota", 300_000);
+    let (_buffer, h) = rig.large();
+    let edits = vec![bytes::Edit { at: 0, len: 5, bytes: b"other".to_vec() }];
+    assert_eq!(
+        raw_replace(&rig, h, 1, edits),
+        Reply::ok(Out::Bytes(encode(&2_u64)))
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            rig.call(h, "publish", 2, encode(&2_u64)),
+            Reply::err(Error::NoSpace)
+        );
+    }
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 1));
+    assert_eq!(rig.raw_read(h, 2, 0, 5), b"other");
+    let mut prefix = [0; 5];
+    std::fs::File::open(rig.dir.0.join("large"))
+        .unwrap()
+        .read_exact_at(&mut prefix, 0)
+        .unwrap();
+    assert_eq!(&prefix, b"start");
+}
+
+#[test]
+fn large_save_detects_external_change_before_seal_and_never_publishes() {
+    use std::os::unix::fs::FileExt;
+    let rig = Rig::new("large-save-stale");
+    let (_buffer, h) = rig.large();
+    let edits = vec![bytes::Edit { at: 0, len: 5, bytes: b"other".to_vec() }];
+    assert_eq!(
+        raw_replace(&rig, h, 1, edits),
+        Reply::ok(Out::Bytes(encode(&2_u64)))
+    );
+    let job = rig.start_save(h, 2);
+    assert!(!rig.save_status(job).done);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(rig.dir.0.join("large"))
+        .unwrap()
+        .write_all_at(b"external", 1_000_000)
+        .unwrap();
+    let status = rig.finish_save(job);
+    assert_eq!(status.error, "Stale");
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 1));
+    let mut prefix = [0; 5];
+    std::fs::File::open(rig.dir.0.join("large"))
+        .unwrap()
+        .read_exact_at(&mut prefix, 0)
+        .unwrap();
+    assert_eq!(&prefix, b"start");
+    rig.ok(Op::Close { h: job });
+}
+
+#[test]
+fn cancelling_a_large_save_releases_its_retained_snapshot_budget() {
+    let rig = Rig::with_limit("large-save-release-budget", 400_000);
+    let (_buffer, h) = rig.large();
+    let job = rig.start_save(h, 1);
+    let insert = |value| {
+        vec![bytes::Edit { at: 10, len: 0, bytes: vec![value; 65_000] }]
+    };
+    assert_eq!(
+        raw_replace(&rig, h, 1, insert(1)),
+        Reply::ok(Out::Bytes(encode(&2_u64)))
+    );
+    assert_eq!(raw_replace(&rig, h, 2, insert(2)), Reply::err(Error::NoSpace));
+    assert_eq!(rig.raw_read(h, 2, 10, 3), [1; 3]);
+    rig.ok(Op::Close { h: job });
+    assert_eq!(
+        raw_replace(&rig, h, 2, insert(2)),
+        Reply::ok(Out::Bytes(encode(&3_u64)))
+    );
+    assert_eq!(rig.raw_read(h, 3, 10, 3), [2; 3]);
+    assert_eq!(rig.raw_read(h, 3, 65_010, 3), [1; 3]);
+}

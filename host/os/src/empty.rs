@@ -213,3 +213,21 @@ impl Source {
         Err(crate::fs::SourceError::Host(Error::Unsupported))
     }
 }
+
+pub struct Staged;
+
+impl Staged {
+    pub const fn poll(&mut self) -> Option<Result<(), Error>> {
+        Some(Err(Error::Unsupported))
+    }
+    pub const fn write(&mut self, _: u64, _: &[u8]) -> Result<bool, Error> {
+        Err(Error::Unsupported)
+    }
+    pub const fn seal(&mut self) -> Result<bool, Error> {
+        Err(Error::Unsupported)
+    }
+}
+
+pub const fn start_staged(_: &str, _: u64) -> Result<Staged, Error> {
+    Err(Error::Unsupported)
+}

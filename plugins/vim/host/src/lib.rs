@@ -1111,7 +1111,7 @@ impl Editor {
 
     /// Run a key without holding a queue borrow across Driver calls.
     fn step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
-        if self.stay()?.asked.get() || self.writing.borrow().is_some() {
+        if self.stay()?.asked.get() || self.save_waiting() {
             return Ok(false);
         }
         if self.notebook_cut(ctx, 0)? {

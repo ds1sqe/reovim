@@ -21,3 +21,30 @@ crate::declare! {
 }
 
 pub use store::{Api, Call, Status, decl, dispatch, hash};
+
+crate::declare! {
+    #[allow(unused_imports)]
+    /// Bounded staging for a complete durable replacement.
+    ///
+    /// The returned job
+    /// accepts ordered ordinary WRITE chunks of at most 65,536 bytes. Busy
+    /// consumes no bytes; retry at the same offset. Keep one READ|WRITE
+    /// handle until completion. No bytes install before seal. Unsupported
+    /// refuses destinations requiring an in-place fallback.
+    api staging ver 1 {
+        0 begin(length: u64) -> Rd: WRITE;
+    }
+}
+
+crate::declare! {
+    #[allow(unused_imports)]
+    /// A staged replacement job.
+    ///
+    /// Seal requires the exact declared length;
+    /// Busy leaves it unsealed. Closing before seal discards the stage;
+    /// after seal the durable replacement continues without its observer.
+    /// Ordinary READ returns `store::Status` and pumps completion.
+    api staged ver 1 {
+        0 seal() -> (): WRITE;
+    }
+}

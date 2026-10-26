@@ -129,7 +129,8 @@ impl Fs {
             return Ok(rd);
         }
         let rd = ctx.register(DriverId(0), parent, Some(name))?;
-        let file_apis = [store::decl(), reovim_sdk::source::decl()];
+        let file_apis =
+            [store::decl(), reovim_sdk::source::decl(), store::staging::decl()];
         let (flags, apis): (Flags, &[Decl]) =
             if dir { (DIR, &self.decls) } else { (FILE, &file_apis) };
         ctx.report(rd, flags, apis)?;
@@ -213,6 +214,9 @@ impl Fs {
         at: u64,
         bytes: &[u8],
     ) -> Result<usize, Error> {
+        if self.saves.borrow().contains_key(&rd) {
+            return self.staged_write(rd, at, bytes);
+        }
         let path = self.check(ctx, rd)?;
         self.idle(ctx, &path)?;
         // The whole file is replaced or left alone; a tail is written.
@@ -327,6 +331,14 @@ impl Driver for Fs {
         };
         if api == reovim_sdk::source::hash() {
             return reovim_sdk::source::dispatch(self, ctx, rd, number, input)
+                .into();
+        }
+        if api == store::staging::hash() {
+            return store::staging::dispatch(self, ctx, rd, number, input)
+                .into();
+        }
+        if api == store::staged::hash() {
+            return store::staged::dispatch(self, ctx, rd, number, input)
                 .into();
         }
         if api == store::hash() {

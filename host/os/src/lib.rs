@@ -206,6 +206,57 @@ pub mod fs {
         backend::start_replace(path, bytes).map(Replacement)
     }
 
+    /// A bounded staged replacement; see [`start_staged`].
+    pub struct Staged(backend::Staged);
+
+    impl Staged {
+        /// Observe completion without waiting; see [`start_staged`].
+        pub fn poll(&mut self) -> Option<Result<(), Error>> {
+            self.0.poll()
+        }
+
+        /// Submit at most 65,536 ordered bytes; false consumes nothing.
+        /// See [`start_staged`].
+        ///
+        /// # Errors
+        /// Io for invalid offsets/lengths, a sealed stage or a failed worker;
+        /// Unsupported without a backend.
+        pub fn write(&mut self, at: u64, bytes: &[u8]) -> Result<bool, Error> {
+            self.0.write(at, bytes)
+        }
+
+        /// Seal the exact length; false means retry without sealing.
+        /// See [`start_staged`].
+        ///
+        /// # Errors
+        /// Io for an incomplete stage or failed worker; Unsupported without
+        /// a backend. An accepted seal continues after this observer closes.
+        pub fn seal(&mut self) -> Result<bool, Error> {
+            self.0.seal()
+        }
+    }
+
+    /// Start a bounded stream into the existing durable replacement owner.
+    ///
+    /// Linked targets and unavailable sibling temporaries are Unsupported;
+    /// this path never overwrites a retained source inode in place. Worker
+    /// queues reserve 256 KiB against the existing global write budget.
+    /// Dropping an unsealed stage cancels it; dropping never waits.
+    ///
+    /// ```no_run
+    /// let mut job = reovim_host::fs::start_staged("file", 3)?;
+    /// if job.write(0, b"new")? { let _sealed = job.seal()?; }
+    /// let _completion = job.poll();
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Io for writer admission/startup failure; Unsupported without a
+    /// backend. Destination failures arrive through poll.
+    pub fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
+        backend::start_staged(path, length).map(Staged)
+    }
+
     /// The children of `dir`. Names that are not UTF-8 are skipped.
     ///
     /// # Errors

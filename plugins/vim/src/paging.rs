@@ -69,6 +69,20 @@ impl Vim {
         self.paging.is_some()
     }
 
+    /// Whether a normal paged key may run during a captured background save.
+    /// Commands retain their existing ordering behind durable completion.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Key, Vim};
+    /// assert!(!Vim::default().background_key(Key::Char('j')));
+    /// ```
+    #[must_use]
+    pub fn background_key(&self, key: Key) -> bool {
+        self.is_paged()
+            && self.mode == Mode::Normal
+            && (self.pending.key == Some('r') || key != Key::Char(':'))
+    }
+
     fn showing(&self, line: usize) -> usize {
         let height = self.rows.max(1);
         if line < self.top {

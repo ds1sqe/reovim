@@ -450,3 +450,74 @@ fn leased_large_source_reads_only_requested_positions() {
     );
     rig.ok(Op::Close { h: held });
 }
+
+#[test]
+fn staged_jobs_guard_offsets_length_and_install_only_after_seal() {
+    use reovim_sdk::store;
+    let rig = Rig::new("staged");
+    let path = rig.dir.path("f");
+    std::fs::write(&path, b"before").unwrap();
+    let source = rig.lookup(rig.root, "f");
+    let h = rig.open(source, Rights::WRITE);
+    let Out::Bytes(wire) = rig.ok(Op::Call {
+        h,
+        api: store::staging::hash(),
+        method: 0,
+        input: encode(&6_u64),
+    }) else {
+        panic!("stage rd")
+    };
+    let job: Rd = decode(&wire).unwrap();
+    let held = rig.open(job, Rights::READ | Rights::WRITE);
+    assert_eq!(rig.write(held, b"abc"), 3);
+    assert_eq!(
+        rig.err(Op::Call {
+            h: held,
+            api: store::staged::hash(),
+            method: 0,
+            input: vec![],
+        }),
+        Error::Invalid
+    );
+    assert_eq!(
+        rig.err(Op::Write { h: held, at: 0, bytes: b"retry".to_vec() }),
+        Error::Invalid
+    );
+    assert_eq!(
+        rig.err(Op::Write { h: held, at: 3, bytes: b"overflow".to_vec() }),
+        Error::Invalid
+    );
+    assert_eq!(
+        rig.err(Op::Write { h, at: 0, bytes: b"overlap".to_vec() }),
+        Error::Busy
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"before");
+    rig.ok(Op::Write { h: held, at: 3, bytes: b"def".to_vec() });
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match rig.submit(Op::Call {
+            h: held,
+            api: store::staged::hash(),
+            method: 0,
+            input: vec![],
+        }) {
+            Reply::Ready(Ok(_)) => break,
+            Reply::Ready(Err(Error::Busy)) => std::thread::yield_now(),
+            other => panic!("seal: {other:?}"),
+        }
+        assert!(std::time::Instant::now() < deadline);
+    }
+    loop {
+        let status: store::Status = decode(&rig.read(held)).unwrap();
+        if status.done {
+            assert_eq!(status.error, "");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(std::fs::read(path).unwrap(), b"abcdef");
+    rig.ok(Op::Close { h: held });
+    assert_eq!(rig.err(Op::Info { rd: job }), Error::Invalid);
+}

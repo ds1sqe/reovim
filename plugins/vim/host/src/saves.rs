@@ -29,6 +29,25 @@ pub struct Writing {
 }
 
 impl Editor {
+    pub(super) fn save_waiting(&self) -> bool {
+        let writing = self.writing.borrow();
+        let Some(write) = writing.as_ref() else { return false };
+        if write.quit
+            || write.global
+            || !write.remaining.is_empty()
+            || write.target.is_some()
+            || !matches!(write.content, Content::Buffer)
+        {
+            return true;
+        }
+        let key = self
+            .queue
+            .borrow()
+            .front()
+            .and_then(|queued| crate::Key::of(queued.press.key));
+        !key.is_some_and(|key| self.vim.borrow().background_key(key))
+    }
+
     pub(super) fn start_write(
         &self,
         ctx: &dyn Calls,
@@ -168,6 +187,9 @@ impl Editor {
         let _ = ops::close(ctx, write.held);
         let error = match status.error.as_str() {
             "Denied" => String::from(E45),
+            "Unsupported" => {
+                format!("{E212}: Streamed save requires atomic replacement")
+            }
             error => format!("{E212}: {error}"),
         };
         if !status.error.is_empty() {
