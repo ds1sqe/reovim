@@ -1,0 +1,52 @@
+##! The parsed READ cell under a leased mesh root.
+##! Snapshot is a complete cached record, read once at 0 with 65,536
+##! bytes; a smaller buffer that cannot hold it is Invalid. Later offsets
+##! return EOF, never a tail from a different generation. Reads do no work.
+##! Observed is the current draft generation; accepted names the retained
+##! geometry. Valid means that geometry matches observed and parsing
+##! succeeded. Pending means capture or an owned parse is still needed.
+##! Invalid input retains last-valid geometry, with line/error explicit.
+##! Vertices are finite model coordinates within +/-1e6. Face indices are
+##! zero-based into this Snapshot, not stable across generations.
+##! mesh api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<mesh.mesh>
+## The Vertex type.
+pub type Vertex {
+    ## The x field.
+    pub x: F64,
+    ## The y field.
+    pub y: F64,
+    ## The z field.
+    pub z: F64,
+}
+## The Face type.
+pub type Face {
+    ## The a field.
+    pub a: U32,
+    ## The b field.
+    pub b: U32,
+    ## The c field.
+    pub c: U32,
+}
+## The Snapshot type.
+pub type Snapshot {
+    ## The source field.
+    pub source: Rd<()>,
+    ## The observed field.
+    pub observed: U64,
+    ## The accepted field.
+    pub accepted: U64,
+    ## The pending field.
+    pub pending: Bool,
+    ## The valid field.
+    pub valid: Bool,
+    ## The line field.
+    pub line: U64,
+    ## The error field.
+    pub error: String,
+    ## The vertices field.
+    pub vertices: Vec<Vertex>,
+    ## The faces field.
+    pub faces: Vec<Face>,
+}

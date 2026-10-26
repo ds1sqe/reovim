@@ -309,6 +309,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-mesh-api"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-kernel-interface",
+ "reovim-sdk",
+]
+
+[[package]]
 name = "reovim-module-coreutils"
 version = "0.16.0-dev"
 dependencies = [
