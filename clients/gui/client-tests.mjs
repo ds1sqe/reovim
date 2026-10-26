@@ -13,7 +13,9 @@ import {
   Client, Fault, READ, WRITE, edit, rdInput, rdOutput,
 } from '../../target/browser/clients/gui/client.js';
 import { Socket } from './socket.mjs';
-import { decode, encode } from '../../target/browser/sdk/typescript/wire.js';
+import {
+  MAX_FRAME_BYTES, decode, encode,
+} from '../../target/browser/sdk/typescript/wire.js';
 
 const root = new URL('../../', import.meta.url).pathname;
 const bin = join(root, 'target/debug/reovim');
@@ -136,3 +138,32 @@ test('repeated Pending asks finish without recursive polling', async () => {
   const client = await Client.connect(carrier);
   assert.deepEqual(await client.read(3n, 0n, 1), new Uint8Array([42]));
 });
+
+
+test('local oversize is typed Invalid without sending or losing the link',
+  async () => {
+    const asked = [];
+    const carrier = {
+      async exchange(bytes) {
+        const [seq, message] = decode(bytes);
+        asked.push([seq, message]);
+        const out = message.kind === 'connect'
+          ? { kind: 'rds', rds: [1n, 2n] }
+          : { kind: 'rd', rd: 42n };
+        return encode(seq, { kind: 'reply', reply: { kind: 'ok', out } });
+      },
+      async reconnect() { throw new Error('unexpected reconnect'); },
+    };
+    const client = await Client.connect(carrier);
+    await assert.rejects(
+      client.call(3n, 7n, 0, new Uint8Array(MAX_FRAME_BYTES)),
+      (error) => error instanceof Fault
+        && error.kind === 'kernel' && error.cause === 'invalid');
+    assert.deepEqual(asked, [[1n, {
+      kind: 'connect', credential: new Uint8Array(),
+    }]]);
+    assert.equal(await client.lookup(0n, 'sys'), 42n);
+    assert.deepEqual(asked[1], [2n, {
+      kind: 'request', op: { kind: 'lookup', rd: 0n, name: 'sys' },
+    }]);
+  });

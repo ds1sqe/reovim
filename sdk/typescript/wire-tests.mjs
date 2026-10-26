@@ -4,7 +4,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { CONTAINER, Endpoint, KINDS, READ, WRITE, decode, encode } from '../../target/browser/sdk/typescript/wire.js';
+import {
+  CONTAINER, Endpoint, KINDS, MAX_FRAME_BYTES, READ, WRITE, decode, encode,
+} from '../../target/browser/sdk/typescript/wire.js';
 import { decodeValue, field, parseDecl, show } from '../../target/browser/sdk/typescript/value.js';
 
 const bytes = (...b) => Uint8Array.from(b);
@@ -187,4 +189,29 @@ test('a declaration parses and a value shows by it', () => {
   assert.equal(show(value), '{nodes=[{id=1 parent=0 label=open}] head=1 published=1}');
   assert.equal(field(value, 'head')?.value, 1n);
   assert.equal(decodeValue(decl.methods[0].output, Uint8Array.from(tree.slice(1))), undefined);
+});
+
+
+test('bounded sends preserve sequence and replay on local refusal', () => {
+  const endpoint = new Endpoint();
+  const op = {
+    kind: 'write', h: 7n, at: 0n, bytes: new Uint8Array(MAX_FRAME_BYTES),
+  };
+  assert.equal(endpoint.sendBounded({ kind: 'request', op }), undefined);
+  assert.deepEqual(endpoint.unanswered(), []);
+  const message = { kind: 'request', op: { kind: 'info', rd: 0n } };
+  const [seq, bytes] = endpoint.sendBounded(message);
+  assert.equal(seq, 1n);
+  assert.deepEqual(decode(bytes), [seq, message]);
+  assert.deepEqual(endpoint.unanswered(), [[seq, bytes]]);
+});
+
+test('the named frame limit includes the encoded request header', () => {
+  const op = { kind: 'write', h: 7n, at: 0n, bytes: new Uint8Array() };
+  const overhead = encode(1n, { kind: 'request', op }).length;
+  op.bytes = new Uint8Array(MAX_FRAME_BYTES - overhead);
+  const message = { kind: 'request', op };
+  const [seq, bytes] = new Endpoint().sendBounded(message);
+  assert.equal(bytes.length, MAX_FRAME_BYTES);
+  assert.deepEqual(decode(bytes), [seq, message]);
 });
