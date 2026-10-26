@@ -83,6 +83,7 @@ impl Git {
         if first {
             let query = crate::job::Work::Query(
                 Job::new(self.process.clone(), cwd, result.file.clone())
+                    .requested(result.state.kind)
                     .scoped(&ceiling, self.scopes.clone()),
             );
             result.job = Some(

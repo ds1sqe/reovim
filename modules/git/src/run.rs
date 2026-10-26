@@ -23,6 +23,8 @@ pub struct Run {
     process: Box<dyn Process>,
     stream: usize,
     sealed: bool,
+    input: Vec<u8>,
+    sent: usize,
     pub(super) out: Vec<u8>,
     err: Vec<u8>,
     eof: [bool; 2],
@@ -53,6 +55,8 @@ impl Run {
             process,
             stream: 0,
             sealed: false,
+            input: Vec::new(),
+            sent: 0,
             out: Vec::new(),
             err: Vec::new(),
             eof: [false; 2],
@@ -64,7 +68,7 @@ impl Run {
         &mut self,
         held: &mut Held,
     ) -> Result<Option<i64>, Failure> {
-        self.seal()?;
+        self.send()?;
         let stream = if self.stream == 0 {
             process::Stream::Out
         } else {
@@ -82,6 +86,24 @@ impl Run {
             return Ok(None);
         }
         Ok(Some(code))
+    }
+
+    pub(super) fn input(&mut self, input: Vec<u8>) {
+        self.input = input;
+    }
+
+    fn send(&mut self) -> Result<(), Failure> {
+        if self.sent == self.input.len() {
+            return self.seal();
+        }
+        let end = (self.sent + 16384).min(self.input.len());
+        match self.process.write(&self.input[self.sent..end]) {
+            Ok(true) => self.sent = end,
+            Ok(false) => {}
+            Err(process::Error::Gone) => self.sent = self.input.len(),
+            Err(error) => return Err(mapped(error)),
+        }
+        Ok(())
     }
 
     fn seal(&mut self) -> Result<(), Failure> {

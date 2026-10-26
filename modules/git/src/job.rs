@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod action;
+mod blame;
 mod file;
 pub use action::Action;
 mod discover;
@@ -44,6 +45,11 @@ enum Phase {
     Align,
     Group,
     Render,
+    BlameHead,
+    BlameTree,
+    BlameRun,
+    BlameParse,
+    BlameVerify,
     Done,
 }
 
@@ -88,6 +94,10 @@ impl Work {
 }
 
 pub enum Answer {
+    Blame {
+        items: Vec<result::Line>,
+        retained: usize,
+    },
     Status {
         head: result::Head,
         items: Vec<result::Entry>,
@@ -114,7 +124,9 @@ impl Answer {
 
     pub(super) fn retained(&self) -> usize {
         match self {
-            Self::Status { retained, .. } => *retained,
+            Self::Status { retained, .. } | Self::Blame { retained, .. } => {
+                *retained
+            }
             Self::Mutation { .. } => 0,
             Self::File { snapshot, hunks, patch } => {
                 hunks.capacity() * core::mem::size_of::<result::Hunk>()
@@ -132,12 +144,14 @@ impl Answer {
         match self {
             Self::Status { text, .. } => text,
             Self::File { patch, .. } => patch,
-            Self::Mutation { .. } => b"",
+            Self::Mutation { .. } | Self::Blame { .. } => b"",
         }
     }
 }
 
 pub struct Job {
+    kind: u8,
+    blame: blame::Blame,
     service: Rc<dyn Processes>,
     cwd: Vec<u8>,
     ceiling: Vec<u8>,
@@ -172,6 +186,8 @@ impl Job {
         file: Option<(File, Handle)>,
     ) -> Self {
         Self {
+            kind: 0,
+            blame: blame::Blame::new(),
             service,
             ceiling: parent(&cwd),
             cwd,
@@ -226,6 +242,11 @@ impl Job {
             | Phase::Align
             | Phase::Group
             | Phase::Render => self.compare(held)?,
+            Phase::BlameHead
+            | Phase::BlameTree
+            | Phase::BlameRun
+            | Phase::BlameParse
+            | Phase::BlameVerify => self.blame(ctx, held)?,
             Phase::Done => return Ok(true),
         }
         Ok(matches!(self.phase, Phase::Done))
@@ -233,6 +254,11 @@ impl Job {
 
     pub(super) fn scope(&self) -> Option<Rc<crate::Scope>> {
         self.scope.clone()
+    }
+
+    pub const fn requested(mut self, kind: u8) -> Self {
+        self.kind = kind;
+        self
     }
 
     pub fn scoped(mut self, root: &[u8], scopes: crate::Scopes) -> Self {
@@ -300,7 +326,8 @@ impl Job {
         {
             return Err(Error::Stale.into());
         }
-        self.phase = Phase::Blob;
+        self.phase =
+            if self.kind == 3 { Phase::BlameHead } else { Phase::Blob };
         Ok(())
     }
 
@@ -335,6 +362,9 @@ impl Job {
         })?;
         if bytes.len() != len {
             return Err(Error::Invalid.into());
+        }
+        if self.kind == 3 && bytes.contains(&0) {
+            return Err(comparison_failure(Error::Unsupported));
         }
         self.new.extend(bytes);
         Ok(())
@@ -389,6 +419,12 @@ impl Job {
 
     pub(super) fn finish(self) -> Answer {
         let retained = self.status_retained();
+        if self.kind == 3 {
+            return Answer::Blame {
+                retained: self.blame.retained(),
+                items: self.blame.items,
+            };
+        }
         if let Some((file, _)) = &self.file {
             Answer::File {
                 snapshot: Rc::new(Snapshot {

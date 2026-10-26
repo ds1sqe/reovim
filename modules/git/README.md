@@ -1,10 +1,9 @@
 # Git Module contract
 
 The Experimental [declarations](api/src/lib.rs) have a `no_std + alloc`
-provider for status, diff, hunks, stage and reset. Other declared queries
-and mutations return `Unsupported`. Git runs only through the separately granted Interface
-Process table; this package introduces no native subprocess or repository
-reader.
+provider covers status, diff, hunks, blame, stage and reset. Other declared
+operations return `Unsupported`. Git uses only the granted Interface Process
+table; it introduces no native subprocess or repository reader.
 Plugins depend on these declarations and Resource paths, never a concrete
 provider. Client presentation, key bindings and picker actions stay outside
 this Module. There is no stash or whole-file staging API here.
@@ -235,10 +234,11 @@ has its own [admission](../../host/os/process.md).
 
 Each index/Buffer input is at most 8 MiB, patches at most 16 MiB, and status
 raw/retained records at most 16 MiB and 65,536 entries. Diagnostics admit 4,096
-bytes. Each snapshot admits at most 87,381 line records, edit trace state at
-most 8 MiB, and a result at most 16,384 hunks. Diffing refuses `NoSpace` after
-16,777,216 elementary operations; it never substitutes an approximate diff.
-Index identity changes retry preparation twice, then fail `Busy`.
+bytes. Each captured snapshot admits 87,381 lines. Blame raw/retained storage
+is at most 16 MiB. Edit trace state admits 8 MiB and results 16,384 hunks.
+Diffing refuses `NoSpace` after 16,777,216 elementary operations; it never
+substitutes an approximate diff. Index identity changes retry preparation
+twice, then fail `Busy`.
 
 Index mutation uses composition's [transaction table](api/src/index.rs).
 The hosted adapter admits four workers, binds each discovered worktree,

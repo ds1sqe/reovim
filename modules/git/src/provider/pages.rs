@@ -58,11 +58,11 @@ impl repository::Api for Git {
 
     fn blame(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: repository::File,
+        ctx: &dyn Calls,
+        rd: Rd,
+        file: repository::File,
     ) -> Result<Rd, Error> {
-        Err(Error::Unsupported)
+        self.query(ctx, rd, 3, Some(file))
     }
     fn branches(&self, _: &dyn Calls, _: Rd) -> Result<Rd, Error> {
         Err(Error::Unsupported)
@@ -178,11 +178,22 @@ impl result::Api for Git {
 
     fn blame(
         &self,
-        _: &dyn Calls,
-        _: Rd,
-        _: result::Page,
+        ctx: &dyn Calls,
+        rd: Rd,
+        page: result::Page,
     ) -> Result<result::Blame, Error> {
-        Err(Error::Invalid)
+        if page.count > 256 {
+            return Err(Error::Invalid);
+        }
+        let observed = self.ready(ctx, rd, 3)?;
+        let Some(Answer::Blame { items, .. }) = &observed.answer else {
+            return Err(Error::Invalid);
+        };
+        let range = range(items.len(), &page)?;
+        bounded(result::Blame {
+            total: items.len() as u64,
+            items: items[range].to_vec(),
+        })
     }
     fn branches(
         &self,

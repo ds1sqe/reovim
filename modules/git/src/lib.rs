@@ -176,6 +176,9 @@ mod status_tests;
 mod file_tests;
 
 #[cfg(all(test, target_os = "linux"))]
+mod blame_tests;
+
+#[cfg(all(test, target_os = "linux"))]
 mod repository_tests;
 
 #[cfg(test)]
