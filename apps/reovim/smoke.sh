@@ -1312,7 +1312,8 @@ language_role() {
     language_colours lang-rust
     keys lang-rust g g d i f
     keys lang-rust : w Enter
-    shown lang-rust '^type Alias = Vec;$'
+    holds "$DIR/language/role.rs" \
+        $'fn language_role() {\n}\ntype Alias = Vec;'
     grep -q '^fn language_role() {' "$DIR/language/role.rs" \
         || fail 'dif removed the function instead of its body'
     if grep -qE 'let message|consume\(message\)' "$DIR/language/role.rs"
