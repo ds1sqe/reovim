@@ -123,6 +123,7 @@ impl Node {
 #[derive(Clone, Copy)]
 struct Slot {
     rd: Rd,
+    owner: Owner,
     rights: Rights,
     /// The Driver's own handle value.
     cookie: u64,
@@ -352,8 +353,11 @@ impl State {
     /// Every handle `module` opened, either side of the union, and
     /// every handle anybody holds on the rds `mine`.
     fn held_by(&self, module: ModuleId, mine: &[Rd]) -> Vec<Handle> {
-        let on_mine =
-            |(h, slot): (&Handle, &Slot)| mine.contains(&slot.rd).then_some(*h);
+        let on_mine = |(h, slot): (&Handle, &Slot)| {
+            let owned = matches!(slot.owner,
+                Owner::Driver { module: owner, .. } if owner == module);
+            (owned || mine.contains(&slot.rd)).then_some(*h)
+        };
         let opened = self.openers.iter().filter(|(_, m)| **m == module);
         let mut held: Vec<Handle> =
             self.handles.iter().filter_map(on_mine).collect();
@@ -1250,7 +1254,7 @@ fn open(host: &Host, module: ModuleId, rd: Rd, rights: Rights) -> Answer {
     let mut s = host.state.borrow_mut();
     let h = Handle(s.next_handle);
     s.next_handle += 1;
-    s.handles.insert(h, Slot { rd, rights, cookie, watching: false });
+    s.handles.insert(h, Slot { rd, owner, rights, cookie, watching: false });
     s.openers.insert(h, module);
     Ok(Out::Handle(h))
 }
@@ -1362,10 +1366,12 @@ fn close(host: &Host, h: Handle) -> Answer {
         let mut s = host.state.borrow_mut();
         s.handles.remove(&h).ok_or(Error::Invalid)?
     };
-    let owner = host.state.borrow().nodes.get(&slot.rd).map(|n| n.owner);
-    if let Some(Owner::Driver { module, driver }) = owner {
+    if let Owner::Driver { module, driver } = slot.owner {
         // The handle is gone whatever the Driver says.
         let d = host.driver(module, driver)?;
+        if slot.watching {
+            let _ = d.watch(&host.calls(module), slot.rd, false);
+        }
         let _ = d.close(&host.calls(module), slot.cookie);
     }
     Ok(Out::Unit)
