@@ -422,6 +422,22 @@ pub mod link {
     pub fn close(link: Link) {
         backend::close(link.0);
     }
+
+    /// Interrupt both directions, including a blocking receive on another
+    /// thread. This does not wait for that thread or consume its link.
+    ///
+    /// ```no_run
+    /// # fn run() -> Result<(), reovim_host::Error> {
+    /// let link = reovim_host::link::open("/tmp/editor.sock")?;
+    /// reovim_host::link::shutdown(&link)?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// `Io` if shutdown fails; `Unsupported` without a backend.
+    pub fn shutdown(link: &Link) -> Result<(), Error> {
+        backend::shutdown(&link.0)
+    }
 }
 
 /// The terminal: raw mode on the alternate screen, keys and size.

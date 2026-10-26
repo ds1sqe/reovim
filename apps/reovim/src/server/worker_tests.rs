@@ -5,8 +5,7 @@ use reovim_kernel_interface::execution::{
     CallsReply, CallsRequest, ExecutionEvent,
 };
 
-#[path = "../../../../kernel/runtime/tests/worker_schedules/mod.rs"]
-mod schedule;
+use crate::worker_schedule as schedule;
 
 struct Acknowledged(SyncSender<Reply<Out>>);
 impl CallsReply for Acknowledged {

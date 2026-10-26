@@ -28,3 +28,14 @@ fn the_named_frame_bound_includes_the_encoded_request_header() {
     assert_eq!(bytes.len(), MAX_FRAME_BYTES);
     assert_eq!(wire::decode(&bytes), Some((0, accepted)));
 }
+
+#[test]
+fn withdrawing_an_unsent_frame_never_reuses_its_sequence() {
+    let mut endpoint = Endpoint::default();
+    let (withdrawn, _) = endpoint.send(&write(b"local".to_vec()));
+    assert!(endpoint.withdraw_unsent(withdrawn));
+    assert!(!endpoint.withdraw_unsent(withdrawn));
+    let (next, bytes) = endpoint.send(&write(b"next".to_vec()));
+    assert!(next > withdrawn);
+    assert_eq!(endpoint.unanswered(), [(next, bytes)]);
+}

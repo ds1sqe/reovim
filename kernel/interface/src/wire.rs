@@ -171,6 +171,27 @@ impl Endpoint {
     pub fn unanswered(&self) -> &[(u64, Vec<u8>)] {
         &self.outstanding
     }
+
+    /// Forget a frame only when its owner proves it was never sent.
+    /// Sent or uncertain frames must retain their original sequence.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::wire::{Endpoint, Message};
+    /// let mut endpoint = Endpoint::default();
+    /// let (seq, _) = endpoint.send(&Message::Connect {
+    ///     credential: Vec::new(), session: None,
+    /// });
+    /// assert!(endpoint.withdraw_unsent(seq));
+    /// assert!(endpoint.unanswered().is_empty());
+    /// ```
+    pub fn withdraw_unsent(&mut self, seq: u64) -> bool {
+        let Some(at) = self.outstanding.iter().position(|(s, _)| *s == seq)
+        else {
+            return false;
+        };
+        self.outstanding.remove(at);
+        true
+    }
 }
 
 fn put_option(out: &mut Vec<u8>, value: Option<u64>) {

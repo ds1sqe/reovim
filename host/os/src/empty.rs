@@ -112,6 +112,10 @@ pub fn recv(_: &Link, _: usize) -> Result<Vec<u8>, crate::link::FrameError> {
 
 pub const fn close(_: Link) {}
 
+pub const fn shutdown(_: &Link) -> Result<(), Error> {
+    Err(Error::Unsupported)
+}
+
 pub struct Library;
 
 pub fn load(_: &str) -> Result<Library, Error> {

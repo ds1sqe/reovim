@@ -560,3 +560,134 @@ fn a_pending_open_transfers_its_handle_when_observed_and_close_retires_it() {
     assert_eq!(client.request_once(Op::Close { h }), Ok(Reply::ok(Out::Unit)));
     assert_eq!(client.handles(), []);
 }
+
+struct OwnedLink {
+    local: Local,
+    queued: Option<Vec<u8>>,
+    lose_reply: bool,
+    frames: Rc<std::cell::RefCell<Vec<Vec<u8>>>>,
+}
+
+impl Carrier for OwnedLink {
+    fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        self.local.exchange(bytes)
+    }
+
+    fn send_owned(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
+        assert!(self.queued.is_none());
+        self.frames.borrow_mut().push(bytes.clone());
+        self.queued = Some(bytes);
+        Ok(())
+    }
+
+    fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        let Some(bytes) = self.queued.take() else { return Ok(None) };
+        let reply = self.local.exchange(&bytes)?;
+        if core::mem::take(&mut self.lose_reply) {
+            self.local.connection.end(&self.local.kernel);
+            return Err(Fault::Carrier);
+        }
+        Ok(Some(reply))
+    }
+
+    fn reconnect_owned(&mut self) -> Result<(), Fault> {
+        self.local.reconnect()
+    }
+}
+
+#[test]
+fn an_owned_text_flush_with_a_lost_reply_matches_the_serial_history() {
+    use reovim_text_api::{history, text};
+    let rig = Rig::new("owned-text-replay");
+    let frames = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let link = OwnedLink {
+        local: Local {
+            kernel: rig.kernel.clone(),
+            connection: Connection::new(),
+            slow: rig.slow.clone(),
+            asks: rig.asks,
+            cut: None,
+        },
+        queued: None,
+        lose_reply: true,
+        frames: frames.clone(),
+    };
+    let mut client = Client::connect(
+        Box::new(link),
+        b"owned-replay".to_vec(),
+        None,
+        clock::now,
+    )
+    .unwrap();
+    let opener = client.resolve("/module/text/open").unwrap();
+    let serial: Rd = reovim_sdk::decode(
+        &client.call_by_name(opener, "new", Vec::new()).unwrap(),
+    )
+    .unwrap();
+    let target: Rd = reovim_sdk::decode(
+        &client.call_by_name(opener, "new", Vec::new()).unwrap(),
+    )
+    .unwrap();
+    let rights = Rights::READ.union(Rights::WRITE);
+    let serial_h = client.open(serial, rights).unwrap();
+    let target_h = client.open(target, rights).unwrap();
+    let before = history::Call(client.tree(), target_h).tree().unwrap();
+    let batch = text::Many {
+        expected: before.head,
+        edits: vec![text::Edit { at: 0, len: 0, text: "exactly once".into() }],
+    };
+    text::Call(client.tree(), serial_h).replace_many(batch.clone()).unwrap();
+    let serial_tree = history::Call(client.tree(), serial_h).tree().unwrap();
+    let id = client
+        .submit_owned(Op::Call {
+            h: target_h,
+            api: text::hash(),
+            method: 1,
+            input: reovim_sdk::encode(&batch),
+        })
+        .unwrap();
+    let receipt = completed_owned(&mut client, id);
+    assert_eq!(receipt.delivery, reovim_client::Delivery::Delivered);
+    assert_eq!(receipt.result, Ok(Out::Bytes(Vec::new())));
+    assert_eq!(client.read_all(target).unwrap(), b"exactly once");
+    assert_eq!(
+        history::Call(client.tree(), target_h).tree().unwrap(),
+        serial_tree
+    );
+    let frames = frames.borrow();
+    assert_eq!(
+        frames.first(),
+        frames.last(),
+        "same bytes and sequence replayed"
+    );
+    assert!(matches!(decode(&frames[1]), Some((_, Message::Connect { .. }))));
+}
+
+fn completed_owned(
+    client: &mut Client,
+    id: reovim_client::RequestId,
+) -> reovim_client::Completion {
+    for _ in 0..32 {
+        client.poll_owned();
+        if let Some(receipt) = client.take_completion(id) {
+            return receipt;
+        }
+    }
+    panic!("owned transport did not finish its finite schedule")
+}
+
+#[test]
+fn a_legacy_carrier_refuses_owned_work_without_blocking_fallback() {
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let carrier = Script {
+        replies: [Reply::ok(Out::Rds(vec![Rd(1), Rd(2)]))].into(),
+        asked: asked.clone(),
+    };
+    let mut client =
+        Client::connect(Box::new(carrier), vec![], None, clock::now).unwrap();
+    let id = client.submit_owned(Op::Info { rd: ROOT }).unwrap();
+    let receipt = completed_owned(&mut client, id);
+    assert_eq!(receipt.delivery, reovim_client::Delivery::Withdrawn);
+    assert_eq!(receipt.result, Err(Error::Unsupported.into()));
+    assert_eq!(*asked.borrow(), Vec::<Op>::new());
+}

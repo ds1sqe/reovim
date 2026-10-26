@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use reovim_client::{Carrier, Client, Fault};
 use reovim_host::clock;
+use reovim_kernel_interface::Error;
 use reovim_kernel_runtime::{Connection, Kernel};
 
 use crate::server::{Files, Links};
@@ -20,6 +21,7 @@ pub struct Local {
     /// The server's links, when this Client shares a thread with them;
     /// `None` for one that waits on nobody, as the log's sink does.
     links: Option<Rc<RefCell<Links>>>,
+    queued: Option<Vec<u8>>,
 }
 
 impl Local {
@@ -30,13 +32,37 @@ impl Local {
     ) -> Result<Client, Fault> {
         let kernel = kernel.clone();
         let links = links.cloned();
-        let local =
-            Self { kernel, connection: Connection::new(), files: Files, links };
+        let local = Self {
+            kernel,
+            connection: Connection::new(),
+            files: Files,
+            links,
+            queued: None,
+        };
         Client::connect(Box::new(local), Vec::new(), None, clock::now)
     }
 }
 
 impl Carrier for Local {
+    fn send_owned(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
+        if self.queued.is_some() {
+            return Err(Error::Busy.into());
+        }
+        self.queued = Some(bytes);
+        Ok(())
+    }
+
+    fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        if self.kernel.poll_workers(1) != 0 {
+            return Ok(None);
+        }
+        let Some(bytes) = self.queued.take() else { return Ok(None) };
+        self.connection
+            .handle(&self.kernel, &bytes, &mut self.files)
+            .map(Some)
+            .ok_or(Fault::Carrier)
+    }
+
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
         self.kernel.poll_workers(crate::server::REMOTE_BATCH);
         self.connection
@@ -56,3 +82,7 @@ impl Carrier for Local {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "local_tests.rs"]
+mod tests;

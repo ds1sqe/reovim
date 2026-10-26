@@ -4,8 +4,9 @@
 //! uses (Documentation/Design/02-client.md).
 //!
 //! Bytes go out and come back through a `Carrier` the app provides; the
-//! `Tree` owns the `Endpoint` and asks a Pending reply until it is
-//! ready. The `Host` is one door over that tree and the Client's own
+//! `Tree` owns the `Endpoint`. Explicit blocking helpers follow Pending;
+//! the Client's owned requests instead advance across nonwaiting turns.
+//! The `Host` is one door over that tree and the Client's own
 //! under `/self`, and what it hands out is `Calls`: a Plugin makes its
 //! ops through it, on either side, and reaches the Client's own devices
 //! as the cells of `/self/dev`.
@@ -23,7 +24,10 @@ pub mod log;
 pub mod present;
 
 pub use bin::Rvm;
-pub use client::{Carrier, Client, Link, ROOT, Tree};
+pub use client::{
+    Carrier, Client, Completion, Delivery, FrameScope, Link, ROOT, RequestId,
+    Tree,
+};
 pub use dev::{Clip, Table, Want};
 pub use fault::Fault;
 pub use host::{Host, HostCalls, LOCAL_BASE, SELF};

@@ -446,6 +446,10 @@ pub fn close(link: Link) {
     drop(link);
 }
 
+pub fn shutdown(link: &Link) -> Result<(), Error> {
+    link.0.shutdown(Shutdown::Both).map_err(Error::from)
+}
+
 /// The dynamic loader: three libc calls.
 #[allow(unsafe_code)]
 mod dl {

@@ -29,6 +29,10 @@ use std::process::ExitCode;
 
 use reovim_client::Fault;
 
+#[cfg(test)]
+#[path = "../../../kernel/runtime/tests/worker_schedules/mod.rs"]
+mod worker_schedule;
+
 /// Why the binary stops, printed once on stderr.
 pub enum Fail {
     Usage(String),
