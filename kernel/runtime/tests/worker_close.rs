@@ -88,3 +88,55 @@ fn provider_done_wins_close_without_cancelling_an_alias_cookie() {
         Reply::err(Error::Cancelled)
     );
 }
+
+#[test]
+fn disconnect_retires_a_returned_pending_read_after_close_acknowledges() {
+    use reovim_kernel_interface::wire::{self, Message};
+    use reovim_kernel_runtime::{Connection, NoLoader};
+    let kernel = Kernel::new(|| 1, Heap::default, Limits::default());
+    let (p, rd) = provider(&kernel, "p", Affinity::Owner);
+    let mut connection = Connection::new();
+    let mut seq = 0;
+    let mut send = |message| {
+        seq += 1;
+        let bytes = connection
+            .handle(&kernel, &wire::encode(seq, &message), &mut NoLoader)
+            .unwrap();
+        let (_, Message::Reply(reply)) = wire::decode(&bytes).unwrap() else {
+            panic!("reply")
+        };
+        reply
+    };
+    send(Message::Connect { credential: vec![], session: None });
+    let Reply::Pending(opening) =
+        send(Message::Request(Op::Open { rd, rights: Rights::READ }))
+    else {
+        panic!("open")
+    };
+    let open = p.next();
+    p.permit(&kernel, open.id);
+    p.finish(&kernel, open.id, Reply::ok(Out::Handle(Handle(11))));
+    let Reply::Ready(Ok(Out::Handle(h))) =
+        send(Message::Request(Op::Ask { token: opening }))
+    else {
+        panic!("handle")
+    };
+    assert!(matches!(
+        send(Message::Request(Op::Read { h, at: 0, len: 64 })),
+        Reply::Pending(_)
+    ));
+    let read = p.next();
+    p.permit(&kernel, read.id);
+    p.finish(&kernel, read.id, Reply::Pending(Token(77)));
+    connection.end(&kernel);
+    kernel.poll_workers(16);
+    let close = p.next();
+    assert!(matches!(
+        close.work,
+        ProviderWork::Slot { op: Op::Close { h: Handle(11) }, .. }
+    ));
+    assert_eq!(kernel.unload("p"), Err(Error::Busy));
+    p.permit(&kernel, close.id);
+    p.finish(&kernel, close.id, Reply::ok(Out::Unit));
+    assert_eq!(kernel.unload("p"), Ok(()));
+}

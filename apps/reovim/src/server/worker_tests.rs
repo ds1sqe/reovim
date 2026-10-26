@@ -98,3 +98,52 @@ fn pending_owner(
     worker.finish(&kernel, bi.id, Reply::ok(Out::Bytes(vec![])));
     finished.send((answer, idle_returns)).unwrap();
 }
+
+#[test]
+fn bare_composition_binds_pending_workers_before_the_terminal_wait() {
+    let kernel = schedule::Kernel::new(
+        clock::now,
+        schedule::Heap::default,
+        schedule::Limits::default(),
+    );
+    let socket = std::env::temp_dir()
+        .join(format!("reovim-bare-worker-{}.sock", std::process::id()));
+    let (notifier, _waiting) = wake::pair().unwrap();
+    // This is tui::bare's composition: Links forwards to the TUI host wake.
+    let mut links =
+        Links::listen(socket.to_str().unwrap(), Some(notifier), &kernel)
+            .unwrap_or_else(|error| panic!("{error}"));
+    let (worker, rd) =
+        schedule::provider(&kernel, "p", schedule::Affinity::Parallel);
+    assert!(worker.notifier.lock().unwrap().is_some());
+    let (mut a, mut b) =
+        (schedule::Client::new(&kernel), schedule::Client::new(&kernel));
+    let ha = a.open(&kernel, &worker, rd, 11);
+    let hb = b.open(&kernel, &worker, rd, 22);
+    let (token, ai) = a.read(&kernel, &worker, ha);
+    worker.permit(&kernel, ai.id);
+    worker.finish(&kernel, ai.id, Reply::Pending(Token(77)));
+    let (_, bi) = b.read(&kernel, &worker, hb);
+    worker.permit(&kernel, bi.id);
+    while links.step(&kernel, Some(Duration::ZERO)) {}
+    assert!(!links.has_message());
+    let (answer, answered) = sync_channel(1);
+    worker.queue(ExecutionEvent::Call {
+        invocation: bi.id,
+        queued_at: 0,
+        request: CallsRequest::Done(
+            Token(77),
+            Ok(Out::Bytes(b"completed".to_vec())),
+        ),
+        reply: Box::new(Acknowledged(answer)),
+    });
+    // No socket request or keyboard event was needed to latch this notice.
+    assert!(links.has_message());
+    assert!(links.step(&kernel, Some(Duration::ZERO)));
+    assert_eq!(answered.try_recv().unwrap(), Reply::ok(Out::Unit));
+    assert_eq!(
+        a.submit(&kernel, Op::Ask { token }),
+        Reply::ok(Out::Bytes(b"completed".to_vec()))
+    );
+    worker.finish(&kernel, bi.id, Reply::ok(Out::Bytes(vec![])));
+}
