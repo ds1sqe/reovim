@@ -157,6 +157,8 @@ fn set_completes_the_options_and_their_no_forms() {
 
     assert_eq!(after(&mut tui, ":se hl<Tab>"), ":set hlsearch ");
     assert_eq!(after(&mut tui, ":set i<Tab>"), ":set ignorecase ");
+    assert_eq!(after(&mut tui, ":set show<Tab>"), ":set showtabline ");
+    assert_eq!(after(&mut tui, ":set noshow<Tab>"), ":set noshow");
     assert_eq!(
         said_after(&mut tui, ":set no<Tab>"),
         concat!(

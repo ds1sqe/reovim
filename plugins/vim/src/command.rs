@@ -747,7 +747,6 @@ pub fn ex_parts(line: &str) -> (&str, &str, bool, &str) {
 /// that left `hls` on the line having written nothing out, and neither
 /// is `incsearch`, which is taken and does nothing.
 const OPTIONS: &[&str] = &[
-    "showtabline",
     "ignorecase",
     "smartcase",
     "hlsearch",
@@ -764,7 +763,7 @@ const OPTIONS: &[&str] = &[
 /// the `no` forms that turn each off.
 pub fn options(word: &str) -> Vec<String> {
     let off = OPTIONS.iter().map(|name| alloc::format!("no{name}"));
-    let values = ["colorcolumn", "scrolloff", "listchars"];
+    let values = ["colorcolumn", "scrolloff", "listchars", "showtabline"];
     let all =
         OPTIONS.iter().chain(values.iter()).map(ToString::to_string).chain(off);
     all.filter(|name| name.starts_with(word)).collect()
