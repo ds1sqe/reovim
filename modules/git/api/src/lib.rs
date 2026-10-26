@@ -9,7 +9,7 @@ use reovim_sdk::declare;
 
 declare! {
     /// `/module/git/open`: lease a repository rooted at a directory Rd.
-    api open ver 1 {
+    api git_open ver 1 {
         0 open(root: Rd) -> Rd: WRITE;
     }
 }

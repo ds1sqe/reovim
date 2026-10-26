@@ -1,6 +1,6 @@
 //! Public declarations render, load and preserve byte identities.
 
-use reovim_git_api::{open, repository, result};
+use reovim_git_api::{git_open, repository, result};
 use reovim_sdk::{decode, dynamic, encode};
 
 #[test]
@@ -10,7 +10,11 @@ fn renderings_load_and_check_buffer_hunk_calls() {
         .commands(include_str!("../../../../sdk/rust/resources.fipe"))
         .unwrap();
     for (name, committed, rendered) in [
-        ("git.open", include_str!("../git.open.fipe"), open::text("git")),
+        (
+            "git.git_open",
+            include_str!("../git.git_open.fipe"),
+            git_open::text("git"),
+        ),
         (
             "git.repository",
             include_str!("../git.repository.fipe"),

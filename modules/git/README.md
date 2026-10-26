@@ -9,7 +9,7 @@ this Module. There is no stash or whole-file staging API here.
 
 ## Repository and work Resources
 
-`/module/git/open` implements `open/1`. Its `root` is an authorized work
+`/module/git/open` implements `git_open/1`. Its `root` is an authorized work
 tree directory Rd: exactly the work tree root, including linked worktrees.
 Bare repositories and implicit discovery above the granted root are refused.
 The returned `/module/git/<repo>` has READ, WRITE and CONTAINER rights and

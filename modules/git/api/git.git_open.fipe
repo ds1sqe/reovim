@@ -1,6 +1,6 @@
 ##! `/module/git/open`: lease a repository rooted at a directory Rd.
-##! open api, version 1.
+##! git_open api, version 1.
 ## The resource at `path` that offers this api.
-pub at: (path: String) -> Rd<git.open>
+pub at: (path: String) -> Rd<git.git_open>
 ## Needs WRITE.
-pub open: (h: Rd<git.open>) -> (root: Rd<()>) -> Rd<()>
+pub open: (h: Rd<git.git_open>) -> (root: Rd<()>) -> Rd<()>
