@@ -809,7 +809,8 @@ static rv_reply tokens(struct view *v, const rv_calls *k,
     struct capture *captures;
     uint32_t count = 0, i;
     unsigned budget = WORK;
-    size_t used = 12;
+    const size_t header = 8 + 4, trailer = 1;
+    size_t used = header;
     int settled = !v->unsettled;
     rv_reply result = {RV_OK, 0};
     if (from > to || to > v->len) return (rv_reply){RV_INVALID, 0};
@@ -830,8 +831,9 @@ static rv_reply tokens(struct view *v, const rv_calls *k,
         if (result.status != RV_OK) goto done;
     }
     qsort(captures, count, sizeof *captures, order);
-    if (!view_answer(v, 12 + (size_t)(count < NODE_DEPTH ? NODE_DEPTH : count)
-                           * (24 + KIND_BYTES))) {
+    if (!view_answer(v, header + trailer +
+                        (size_t)(count < NODE_DEPTH ? NODE_DEPTH : count)
+                        * (24 + KIND_BYTES))) {
         result.status = RV_NOSPACE;
         goto done;
     }

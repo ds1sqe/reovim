@@ -841,6 +841,7 @@ fn syntax_loads_languages_retires_views_and_reloads() {
     std::fs::write(parser_dir.join("rust.so"), "invalid library").unwrap();
     run_child(&path, &parser_dir, true, false);
     installation(&dir, &parser_dir);
+    tokens::capture_kind_bound(&path, &parser_dir);
     fixture(&parser_dir, &dir);
     if std::env::var_os("REOVIM_SYNTAX_CORPUS_CHECK").is_some() {
         assert!(
