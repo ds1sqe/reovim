@@ -1,11 +1,9 @@
 # Windows, tabs and floating regions
 
-Status: Experimental contracts in [windows.rs](src/windows.rs). Core provides
-ordered tabs, logical split trees and floating ownership. Vim provides explicit
-window contexts. TUI supplies tiled and floating presentation. Core supplies
-the ordered pointer stream and default-off kinetic setting. TUI retains the
-painted pointer row mapping; terminal routing, animation and canvas remain
-declarations only.
+Status: Experimental [contracts](src/windows.rs). Core owns logical windows,
+tabs, floats, the pointer stream and kinetic setting. Vim supplies window
+contexts. TUI supplies tiled/floating presentation, scrollbars and painted
+pointer mapping. Terminal routing, animation and canvas remain declarations.
 
 ## Subjects and ownership
 
@@ -160,10 +158,15 @@ may evict old records; seq exposes the gap. Pointer targets are independent
 of keyboard focus. TUI hit-tests topmost eligible windows; a pointer-ineligible
 float passes through. A drag retains its captured target until release or
 Gone; after Gone it cancels, never retargets. Unknown action/button/modifier
-bits are Invalid. Move/release may have button zero; wheel requires zero.
+bits are Invalid. Actions 0/1/2/3/4 are move/press/release/wheel/seek.
+Move/release may have button zero; wheel and seek require zero.
 Only wheel carries deltas/momentum; other events carry zero/false there.
 
-Coordinates are signed region-local cells; they are never Buffer bytes.
+Coordinates are signed region-local cells except for seek: its row is a
+nonnegative logical source row, col zero, with a live window and its mapping.
+TUI emits seek during a scrollbar press/drag; the Plugin calls
+pointer_rows.seek and applies Position. Stale drops the event without fallback.
+Coordinates are never Buffer bytes.
 TUI owns separators and scrollbar hit zones; these do not become text hits.
 The companion pointer_rows v1 is on the same row provider as rows v1:
 hit/scroll/seek return the existing Position, without applying it. The Plugin

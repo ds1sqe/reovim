@@ -104,12 +104,14 @@ impl Dev {
     }
 }
 
-const fn validate(event: &pointer::Event) -> Result<(), Error> {
-    if event.action > 3
+fn validate(event: &pointer::Event) -> Result<(), Error> {
+    if event.action > 4
         || event.button > 3
         || event.modifiers & !7 != 0
         || event.action == 1 && event.button == 0
-        || event.action == 3 && event.button != 0
+        || matches!(event.action, 3 | 4) && event.button != 0
+        || event.action == 4
+            && (event.window == NONE || event.row < 0 || event.col != 0)
         || event.action != 3
             && (event.dy != 0 || event.dx != 0 || event.host_momentum)
     {

@@ -114,11 +114,14 @@ declare! {
     /// When/source use the keyboard Press clock and stamping authority.
     /// Window is the hit-tested target, or NONE outside eligible regions.
     /// Row/col are signed region-local cells, retained outside during drag.
-    /// Action 0/1/2/3 is move/press/release/wheel; button 0/1/2/3 is
+    /// Action 0/1/2/3/4 is move/press/release/wheel/seek; button 0/1/2/3 is
     /// none/left/middle/right. Modifiers bits 1/2/4 are shift/control/alt.
     /// Dy/dx are signed cell scroll deltas, positive down/right; only wheel
     /// uses them. Host_momentum prevents a second kinetic animation.
     /// Mapping is the target's projection generation, not a Buffer byte.
+    /// Seek is TUI scrollbar intent: row is a nonnegative logical source
+    /// row; window must be live, col/button/deltas zero, momentum false.
+    /// Its owner calls pointer_rows.seek; Stale drops without fallback.
     api pointer ver 1 {}
     record Event {
         seq: u64, when: u64, source: Rd, window: Rd, mapping: u64,

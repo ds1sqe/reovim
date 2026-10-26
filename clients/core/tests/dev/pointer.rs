@@ -58,7 +58,7 @@ fn invalid_pointer_packets_preserve_the_next_sequence() {
     let rd = it.at("input/pointer");
     let h = ctx.open(rd, Rights::READ).unwrap();
     let bad = [
-        pointer::Event { action: 4, ..event() },
+        pointer::Event { action: 5, ..event() },
         pointer::Event { button: 4, ..event() },
         pointer::Event { modifiers: 8, ..event() },
         pointer::Event { action: 1, ..event() },
@@ -74,6 +74,27 @@ fn invalid_pointer_packets_preserve_the_next_sequence() {
     it.put(rd, encode(&pointer::Event { action: 3, dy: 2, ..event() }));
     let got = take(&ctx, h).unwrap();
     assert_eq!((got.seq, got.dy), (1, 2));
+    let seek = pointer::Event {
+        action: 4,
+        window: it.at("windows/0"),
+        row: 17,
+        col: 0,
+        ..event()
+    };
+    for invalid in [
+        pointer::Event { window: NONE, ..seek },
+        pointer::Event { row: -1, ..seek },
+        pointer::Event { col: 1, ..seek },
+        pointer::Event { button: 1, ..seek },
+        pointer::Event { dy: 1, ..seek },
+        pointer::Event { host_momentum: true, ..seek },
+    ] {
+        assert_eq!(ops::put(&ctx, rd, encode(&invalid)), Err(Error::Invalid));
+        assert_eq!(take(&ctx, h), None);
+    }
+    it.put(rd, encode(&seek));
+    let got = take(&ctx, h).unwrap();
+    assert_eq!((got.seq, got.action, got.row), (2, 4, 17));
     ops::close(&ctx, h).unwrap();
 }
 
