@@ -87,6 +87,7 @@ mod tree;
 mod bins;
 mod commands;
 mod diagnostics;
+mod display_options;
 mod hints;
 mod notebook;
 mod picking;

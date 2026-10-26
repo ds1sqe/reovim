@@ -1,0 +1,86 @@
+//! Client-owned display options accessed through their shared cells.
+
+use alloc::string::String;
+use reovim_kernel_interface::{Calls, Error};
+use reovim_plugin_vim::Effect;
+use reovim_sdk::{cell, ops, walk::ROOT};
+
+use crate::Editor;
+
+impl Editor {
+    pub(super) fn set_options(
+        &self,
+        ctx: &dyn Calls,
+        options: &str,
+    ) -> Result<String, Error> {
+        self.did(ctx, |_| Effect::Nothing)?;
+        for word in options.split_whitespace() {
+            self.set_option_word(ctx, word)?;
+        }
+        self.publish_hints(ctx)?;
+        self.publish_options(ctx)?;
+        Ok(self.vim.borrow_mut().saying())
+    }
+
+    fn set_option_word(
+        &self,
+        ctx: &dyn Calls,
+        word: &str,
+    ) -> Result<(), Error> {
+        if self.vim.borrow().ringing() || self.display_option(ctx, word)? {
+            return Ok(());
+        }
+        let effect = self.vim.borrow_mut().set(word);
+        self.act(ctx, effect)
+    }
+
+    fn display_option(
+        &self,
+        ctx: &dyn Calls,
+        word: &str,
+    ) -> Result<bool, Error> {
+        let (name, value) =
+            word.split_once('=').map_or((word, None), |(n, v)| (n, Some(v)));
+        let reset = matches!(name, "showtabline&" | "stal&");
+        if !matches!(
+            name,
+            "showtabline"
+                | "showtabline?"
+                | "stal"
+                | "stal?"
+                | "showtabline&"
+                | "stal&"
+        ) {
+            return Ok(false);
+        }
+        let rd = cell::resolve(
+            ctx,
+            ROOT,
+            "/self/dev/display/0/options/showtabline",
+        )?;
+        if let Some(value) = value.or_else(|| reset.then_some("1")) {
+            return self.set_tabline(ctx, rd, word, value).map(|()| true);
+        }
+        let value = String::from_utf8(ops::bytes(ctx, rd)?)
+            .map_err(|_| Error::Invalid)?;
+        self.says(&alloc::format!("  showtabline={}", value.trim()));
+        Ok(true)
+    }
+
+    fn set_tabline(
+        &self,
+        ctx: &dyn Calls,
+        rd: reovim_kernel_interface::Rd,
+        word: &str,
+        value: &str,
+    ) -> Result<(), Error> {
+        match ops::put(ctx, rd, value.as_bytes().to_vec()) {
+            Ok(_) => Ok(()),
+            Err(Error::Invalid) => {
+                self.fails(&alloc::format!("E474: Invalid argument: {word}"));
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+}

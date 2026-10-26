@@ -10,6 +10,7 @@ pub struct Chrome {
     clock: Rd,
     bars: Vec<Bar>,
     started: bool,
+    tabs: super::tabline::Tabline,
 }
 
 struct Bar {
@@ -34,6 +35,7 @@ impl Chrome {
             clock: ops::lookup(ctx, dev, "clock")?,
             bars: Vec::new(),
             started: false,
+            tabs: super::tabline::Tabline::open(ctx, dev)?,
         })
     }
 
@@ -50,6 +52,7 @@ impl Chrome {
         if moved {
             self.bind(ctx)?;
         }
+        moved |= self.tabs.update(ctx, events, self.has("bufferline"))?;
         let now = if self.bars.iter().any(|b| b.deadline != 0) {
             decode(&ops::bytes(ctx, self.clock)?)?
         } else {
@@ -86,7 +89,26 @@ impl Chrome {
     }
 
     pub(super) fn top(&self, rows: u16) -> u16 {
-        u16::from(rows >= 3 + self.panel(rows) && self.has("bufferline"))
+        let visible = self
+            .bars
+            .iter()
+            .find(|bar| bar.role == "bufferline")
+            .map_or_else(|| self.tabs.visible(), |bar| bar.shown.over != NONE);
+        u16::from(
+            rows >= 3 + self.panel(rows) && self.tabs.enabled() && visible,
+        )
+    }
+
+    pub(super) fn top_line(
+        &self,
+        cols: u16,
+        theme: &super::sgr::Theme,
+    ) -> super::display::Line {
+        if self.has("bufferline") {
+            self.drawn("bufferline", cols, theme)
+        } else {
+            self.tabs.drawn(cols, theme)
+        }
     }
 
     pub(super) fn attached(&self) -> bool {

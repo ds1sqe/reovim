@@ -1411,6 +1411,94 @@ fn quit_and_close_use_tab_lifecycle_before_final_window_policy() {
 }
 
 #[test]
+fn default_tabline_uses_shared_showtabline_and_nvim_labels() {
+    let (it, mut tui) = Windows::with_tui("tabs-default-header");
+    assert_eq!(tui.frame(80, 23).unwrap().lines[0].trim_end(), "alpha");
+    common::completed(&it.host, &mut tui, ":tabnew b<CR><C-w>v");
+    let row = tui.frame(80, 23).unwrap().lines[0].clone();
+    assert!(row.starts_with(" a  2 b "), "{row:?}");
+    assert!(row.ends_with('X'), "{row:?}");
+    common::completed(&it.host, &mut tui, "ix<Esc>");
+    let row = tui.frame(80, 23).unwrap().lines[0].clone();
+    assert!(row.starts_with(" a  2+ b "), "{row:?}");
+    let ctx = it.host.own();
+    let option =
+        cell::resolve(&ctx, ROOT, "/self/dev/display/0/options/showtabline")
+            .unwrap();
+    common::completed(&it.host, &mut tui, ":set nu showtabline=0<CR>");
+    assert_eq!(ops::bytes(&ctx, option).unwrap(), b"0\n");
+    assert!(!tui.frame(80, 23).unwrap().lines[0].starts_with(" a "));
+    common::completed(&it.host, &mut tui, ":set showtabline=2<CR>:tabonly<CR>");
+    let row = tui.frame(80, 23).unwrap().lines[0].clone();
+    assert!(row.starts_with(" 2+ b "), "{row:?}");
+    assert!(!row.ends_with('X'), "{row:?}");
+    common::completed(&it.host, &mut tui, ":set showtabline=3<CR>");
+    assert_eq!(ops::bytes(&ctx, option).unwrap(), b"2\n");
+    assert!(tui.frame(80, 23).unwrap().status.contains("E474"));
+    common::completed(&it.host, &mut tui, ":set showtabline?<CR>");
+    assert!(tui.frame(80, 23).unwrap().status.contains("showtabline=2"));
+    common::completed(&it.host, &mut tui, ":set showtabline&<CR>");
+    assert_eq!(ops::bytes(&ctx, option).unwrap(), b"1\n");
+    assert!(!tui.frame(80, 23).unwrap().lines[0].starts_with(" 2+ b "));
+}
+
+#[test]
+fn bufferline_replaces_tabline_in_one_row_and_can_hide_one_listed_buffer() {
+    let (it, mut tui) = Windows::with_tui("tabs-buffer-header");
+    let plugin = reovim_plugin_bufferline::boot();
+    it.host.load("bufferline", plugin.module, plugin.drivers).unwrap();
+    tui.tick().unwrap();
+    assert!(tui.frame(80, 23).unwrap().lines[0].starts_with("*a"));
+    let ctx = it.host.own();
+    let option = cell::resolve(
+        &ctx,
+        ROOT,
+        "/self/bufferline/options/always_show_bufferline",
+    )
+    .unwrap();
+    assert_eq!(ops::bytes(&ctx, option).unwrap(), b"true\n");
+    ops::put(&ctx, option, b"false".to_vec()).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(tui.frame(80, 23).unwrap().lines[0].trim_end(), "alpha");
+    common::completed(&it.host, &mut tui, ":tabnew b<CR>");
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines[0].starts_with("a  *b"), "{:?}", frame.lines);
+    assert!(frame.lines[0].contains("| 1 | 2 "), "{:?}", frame.lines[0]);
+    assert_eq!(frame.lines[1].trim_end(), "other");
+    assert_eq!(frame.cursor.0, 1);
+    let shared =
+        cell::resolve(&ctx, ROOT, "/self/dev/display/0/options/showtabline")
+            .unwrap();
+    ops::put(&ctx, shared, b"0".to_vec()).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(tui.frame(80, 23).unwrap().lines[0].trim_end(), "other");
+    assert_eq!(
+        ops::put(&ctx, option, b"invalid".to_vec()),
+        Err(Error::Invalid)
+    );
+    assert_eq!(ops::bytes(&ctx, option).unwrap(), b"false\n");
+}
+
+#[test]
+fn narrow_default_tabline_matches_captured_name_suffixes() {
+    let (it, mut tui) = Windows::with_tui("tabs-narrow-header");
+    common::completed(
+        &it.host,
+        &mut tui,
+        ":tabnew one-very-long-name<CR>:1tabclose<CR>",
+    );
+    for name in ["two", "three", "four", "five"] {
+        common::completed(
+            &it.host,
+            &mut tui,
+            &format!(":tabnew {name}-very-long-name<CR>"),
+        );
+    }
+    let row = tui.frame(30, 12).unwrap().lines[0].clone();
+    assert_eq!(row, " name  name  name  name  nameX");
+}
+
+#[test]
 fn tabnew_keeps_its_vim_owner_over_a_container_shaped_scratch_buffer() {
     let (it, mut tui) = Windows::with_tui("tabs-scratch-owner");
     common::completed(&it.host, &mut tui, ":tabnew<CR>ix<Esc>");

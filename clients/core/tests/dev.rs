@@ -431,7 +431,7 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
         ]
     );
     assert_eq!(it.names(it.at("display")), ["0"]);
-    assert_eq!(it.names(it.at("display/0")), ["info", "text"]);
+    assert_eq!(it.names(it.at("display/0")), ["info", "options", "text"]);
     assert_eq!(it.names(it.at("display/0/info")), ["cols", "rows"]);
     let size = it.at("windows/0/size");
     let at = ops::where_is(&it.calls(), size).unwrap();
@@ -1323,4 +1323,37 @@ fn preparing_a_tab_binds_its_actual_window_without_changing_current() {
     assert_eq!(windows.attachment().unwrap(), after.window);
     ops::close(&ctx, tabs).unwrap();
     ops::close(&ctx, manager).unwrap();
+}
+
+#[test]
+fn showtabline_is_one_validated_shared_display_cell() {
+    let rig = Rig::new("dev-showtabline");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let ctx = it.calls();
+    let option = it.at("display/0/options/showtabline");
+    assert_eq!(it.bytes(option), b"1\n");
+    let watching = ops::watch(&ctx, option).unwrap();
+    let (_, cursor) = ops::since(&ctx, 0).unwrap();
+    for value in [b"0".as_slice(), b"2", b"1"] {
+        ops::put(&ctx, option, value.to_vec()).unwrap();
+        assert_eq!(
+            String::from_utf8(it.bytes(option)).unwrap().trim(),
+            core::str::from_utf8(value).unwrap()
+        );
+    }
+    let (events, cursor) = ops::since(&ctx, cursor).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.rd == option && event.kind == Kind::Modify)
+    );
+    for invalid in [b"3".as_slice(), b"-1", b"x", b"", &[255]] {
+        assert_eq!(
+            ops::put(&ctx, option, invalid.to_vec()),
+            Err(Error::Invalid)
+        );
+        assert_eq!(it.bytes(option), b"1\n");
+    }
+    assert_eq!(ops::since(&ctx, cursor).unwrap().0, []);
+    ops::close(&ctx, watching).unwrap();
 }

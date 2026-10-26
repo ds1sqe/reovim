@@ -1,18 +1,14 @@
 # Chrome contracts
 
-Status: Experimental. The Client provides attached regions and context;
-Statusline, bufferline, minibuffer, notification, picker and which-key
-Plugins use them.
-The owning wire types are
-in [chrome.rs](src/chrome.rs); existing window, display, resolver and
-Buffer declarations remain in [lib.rs](src/lib.rs).
+Status: Experimental. The Client provides attached regions and context.
+[chrome.rs](src/chrome.rs) owns wire types; [lib.rs](src/lib.rs) retains the
+existing window, display, resolver and Buffer declarations.
 
 ## Terms and ownership
 
-An editing window is the main region whose `ask` and `view` identify
-what is being edited. A chrome region is an attached Plugin View beside
-it. An owner is the originating host's callback rd for a minibuffer
-session. NONE means no rd, as defined by the existing Client api.
+An editing window's `ask` and `view` identify what is edited. A chrome region
+is an attached Plugin View beside it. An owner is the originating host's
+callback rd for a minibuffer session. NONE means no rd (the Client api).
 
 Plugins own bar text, line editing and notification policy. The host
 owns region bindings, input dispatch and focus. The tui owns geometry,
@@ -58,16 +54,15 @@ Statusline text retains `name  line:column  rN[+]` and the existing
 mode, recording, showcmd, progress and search-count words. Hosts without
 a notification region retain the transient-message fallback.
 
-The bufferline enumerates `/self/dev/buffers` in listing order. Include
-a draft with a source, or a source-less draft when active or modified
-(head differs from published). Mark View.over as active. No duplicate
-list is maintained. A source-less inactive name is `[No Name]`; only
-the active ask currently supplies an intended absent filename.
-Source-less drafts expose an encoded-Rd owner cell, initially NONE.
-It is write-once to a Plugin-owned Rd; subsequent writes are Busy.
-Owner unload closes the draft. Non-NONE owners identify disposable
-transcripts and bar text, which the bufferline excludes. Source-backed
-drafts have no owner cell; owned drafts cannot acquire a saved source.
+The bufferline enumerates `/self/dev/buffers` in listing order. Labels include
+source-backed drafts, or source-less drafts when active or modified (History
+head differs from published). Mark View.over active; keep no duplicate list.
+A source-less inactive name is `[No Name]`; only the active ask supplies an
+intended absent filename. Source-less drafts expose an encoded-Rd owner cell,
+initially NONE, write-once to a Plugin-owned Rd; further writes are Busy.
+Owner unload closes the draft. Non-NONE owners identify disposable transcripts
+and bar text excluded from the list. Source-backed drafts have no owner cell;
+owned drafts cannot acquire a saved source.
 
 ## Progress
 
@@ -101,11 +96,17 @@ roles/views fail Invalid; an occupied role fails Busy. Reattaching the
 same View updates its role. Plugin unload removes its attachments.
 Attach validates before changing any binding.
 
-Order: bufferline, editing window, statusline, then an open minibuffer or
-picker; passive which-key follows when neither is open. Notifications
-occupy the status area. The picker has a
-query and at most eight candidate rows. In tiny displays, preserve an
-editing row and the focused query before passive bars.
+The single top row is the default tabline unless a loaded bufferline replaces
+it with Buffer labels and tab indicators. The Client's READ/WRITE decimal
+`/self/dev/display/0/options/showtabline` accepts 0/1/2: hidden, multiple tabs
+(default), always. Vim `:set showtabline` reads/writes that same cell.
+A bufferline keeps its current visible default; its READ/WRITE boolean
+`/self/bufferline/options/always_show_bufferline` defaults true. False hides
+it with at most one listed user Buffer; Plugin-owned drafts are unlisted.
+Below it: editing windows, statusline, then an open minibuffer or picker;
+passive which-key follows when neither is open. Notifications use the status
+area. The picker has a query and at most eight candidate rows. Tiny displays
+preserve an editing row and focused query before passive bars.
 The tui sizes and clips all rows and tells each region its own size.
 Inactive auxiliary regions consume no rows. No Plugin holds
 terminal coordinates or assumes the editing window's old size.
@@ -238,15 +239,12 @@ The command returns the full history; its View word retains the existing
 
 ## Compatibility and evidence
 
-Window/display ABI and bottom-row text stay unchanged. The bufferline
-adds one physical top row; parity and smoke compare source coordinates
-with that offset accounted for. The real app attaches both Plugins;
-hosts with neither passive bar retain the existing fallback row;
+Window/display ABI and bottom-row text stay unchanged. Tabline/bufferline
+share one physical top row; source-coordinate comparisons account for its
+visibility. Hosts without passive bars retain the fallback status row;
 minibuffer/notification alone does not disable it. Provider tests cover
-snapshot-only repaint, owner cleanup, switching and tiny heights.
-Notification fades require their provider; input-to-frame claims require
-retained latency samples.
+snapshot repaint, cleanup, switching and tiny heights. Notification fades
+require their provider; input-to-frame claims require retained samples.
 
 [Picker/keymap](picker.md), [view options/rows](view-options.md) and
-[theme data](theme.md) own the further Experimental contracts and their
-implementation boundaries.
+[theme data](theme.md) own their Experimental contracts and boundaries.

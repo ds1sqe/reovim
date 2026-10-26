@@ -22,6 +22,7 @@ mod layout;
 mod panes;
 mod presentation;
 mod rows;
+mod tabline;
 mod theme;
 mod view_options;
 
@@ -401,8 +402,7 @@ impl Tui {
             frame.status.clear();
         }
         if self.chrome.top(rows) > 0 {
-            let line =
-                self.chrome.drawn("bufferline", cols, &self.theme.values);
+            let line = self.chrome.top_line(cols, &self.theme.values);
             frame.lines.insert(0, line.text);
             frame.runs.insert(0, line.runs);
             frame.cursor.0 += 1;

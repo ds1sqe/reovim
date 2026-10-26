@@ -747,6 +747,7 @@ pub fn ex_parts(line: &str) -> (&str, &str, bool, &str) {
 /// that left `hls` on the line having written nothing out, and neither
 /// is `incsearch`, which is taken and does nothing.
 const OPTIONS: &[&str] = &[
+    "showtabline",
     "ignorecase",
     "smartcase",
     "hlsearch",

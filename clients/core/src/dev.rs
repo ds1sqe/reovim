@@ -160,6 +160,7 @@ enum Held {
     Cwd,
     Display(Part),
     Exit,
+    Showtabline,
     Keyboard,
     Link,
     Present,
@@ -225,6 +226,7 @@ struct State {
     /// holding only the facts it has.
     display: [Vec<u8>; 3],
     exit: Option<u8>,
+    showtabline: u8,
     /// Present only while the arriving Module opens its devices at start.
     opening: Option<input::Opening>,
     keys: Stream,
@@ -340,6 +342,7 @@ impl Dev {
             dir: String::from(dir),
             display: [Vec::new(), Vec::new(), Vec::new()],
             exit: None,
+            showtabline: 1,
             opening: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
             panes: BTreeMap::from([(NONE, Pane::new(ask))]),
@@ -391,6 +394,7 @@ impl Dev {
             Held::Clock => {
                 encode(&self.host.upgrade().ok_or(Error::Gone)?.now())
             }
+            Held::Showtabline => format!("{}\n", s.showtabline).into_bytes(),
             Held::Exit => s
                 .exit
                 .map_or_else(Vec::new, |code| format!("{code}").into_bytes()),
@@ -916,6 +920,8 @@ impl Module for Dev {
         let display = self.add(ctx, home, "display", dir, Held::Dir)?;
         let screen = self.add(ctx, display, "0", dir, Held::Dir)?;
         self.add(ctx, screen, "text", rw, Held::Display(Part::Text))?;
+        let options = self.add(ctx, screen, "options", dir, Held::Dir)?;
+        self.add(ctx, options, "showtabline", rw, Held::Showtabline)?;
         let info = self.add(ctx, screen, "info", dir, Held::Dir)?;
         self.add(ctx, info, "rows", rw, Held::Display(Part::Rows))?;
         self.add(ctx, info, "cols", rw, Held::Display(Part::Cols))?;
@@ -1207,6 +1213,28 @@ impl Dev {
         }
     }
 
+    fn tabline_option(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        bytes: &[u8],
+    ) -> Result<usize, Error> {
+        let value: u8 = core::str::from_utf8(bytes)
+            .map_err(|_| Error::Invalid)?
+            .trim()
+            .parse()
+            .map_err(|_| Error::Invalid)?;
+        if value > 2 {
+            return Err(Error::Invalid);
+        }
+        let previous =
+            core::mem::replace(&mut self.state.borrow_mut().showtabline, value);
+        if previous != value {
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        Ok(bytes.len())
+    }
+
     fn writing(
         &self,
         ctx: &dyn Calls,
@@ -1221,6 +1249,7 @@ impl Dev {
             }
             Held::Keyboard => self.typed(buf),
             Held::Exit => self.ending(buf),
+            Held::Showtabline if at == 0 => self.tabline_option(ctx, rd, buf),
             // The size the region is drawn for, which the tui writes
             // and a Plugin following the cell is told of, as it is
             // told of a frame.

@@ -54,7 +54,7 @@ pub fn dispatch(
         }
         "edit" | "explore" => vim.opened(ctx, rd, reovim_sdk::decode(input)?),
         "substitute" => vim.subst(ctx, rd, reovim_sdk::decode(input)?),
-        "set" => vim.option(ctx, rd, reovim_sdk::decode(input)?),
+        "set" => vim.option(ctx, rd, &reovim_sdk::decode(input)?),
         "colorscheme" => vim.colorscheme(ctx, &reovim_sdk::decode(input)?),
         "delete" => vim.lines(ctx, rd, reovim_sdk::decode(input)?),
         "buffer" | "bdelete" => {
@@ -344,9 +344,9 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         _: Rd,
-        args: option::Args,
+        args: &option::Args,
     ) -> Result<String, Error> {
-        self.did(ctx, move |vim| vim.set(&args.options))
+        self.set_options(ctx, &args.options)
     }
 }
 
