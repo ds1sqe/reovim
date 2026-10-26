@@ -14,6 +14,7 @@ mod ignore_glob;
 #[cfg(test)]
 mod ignore_tests;
 mod ignoring;
+mod native;
 mod scanning;
 
 use alloc::collections::BTreeMap;
@@ -23,7 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-pub use reovim_fs_api::{fs, scan};
+pub use reovim_fs_api::{fs, fs_native, scan};
 use reovim_host::fs as host;
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Hash, Kind, Module,
@@ -151,7 +152,11 @@ impl Fs {
             [store::decl(), reovim_sdk::source::decl(), store::staging::decl()];
         let (flags, apis): (Flags, &[Decl]) =
             if dir { (DIR, &self.decls) } else { (FILE, &file_apis) };
-        ctx.report(rd, flags, apis)?;
+        let mut apis = apis.to_vec();
+        if path == self.root {
+            apis.push(fs_native::decl());
+        }
+        ctx.report(rd, flags, &apis)?;
         self.by_path.borrow_mut().insert(path.clone(), rd);
         self.nodes.borrow_mut().insert(rd, Node { path, dir, seen: None });
         Ok(rd)
@@ -361,6 +366,9 @@ impl Driver for Fs {
         }
         if api == store::hash() {
             return store::dispatch(self, ctx, rd, number, input).into();
+        }
+        if api == fs_native::hash() {
+            return fs_native::dispatch(self, ctx, rd, number, input).into();
         }
         if api == scan::hash() {
             return scan::dispatch(self, ctx, rd, number, input).into();

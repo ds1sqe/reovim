@@ -540,3 +540,69 @@ fn injected_directory_identity_uses_owned_nodes_without_disk_probing() {
     assert_eq!((rig.directory)(file), Err(Error::Unsupported));
     assert_eq!((rig.directory)(Rd(u64::MAX)), Err(Error::Invalid));
 }
+
+#[test]
+fn native_lookup_maps_lexical_paths_inside_the_grant() {
+    use reovim_fs_api::fs_native;
+    let rig = Rig::new("native-lookup");
+    std::fs::create_dir(rig.dir.path("sub")).unwrap();
+    std::fs::write(rig.dir.path("note"), b"native").unwrap();
+    let h = rig.open(rig.root, Rights::READ);
+    let lookup = |path: &str| Op::Call {
+        h,
+        api: fs_native::hash(),
+        method: 0,
+        input: encode(&path.to_string()),
+    };
+    let native = rig.dir.0.to_str().unwrap();
+    let Out::Bytes(bytes) = rig.ok(lookup(&format!("{native}/sub/../note")))
+    else {
+        panic!("lookup result")
+    };
+    let note: Rd = decode(&bytes).unwrap();
+    assert_eq!(note, rig.lookup(rig.root, "note"));
+    let read = rig.open(note, Rights::READ);
+    assert_eq!(rig.read(read), b"native");
+    assert_eq!(rig.err(lookup(&format!("{native}/../outside"))), Error::Denied);
+    assert_eq!(rig.err(lookup(&format!("{native}-other/note"))), Error::Denied);
+    assert_eq!(rig.err(lookup("/../../outside")), Error::Denied);
+    assert_eq!(rig.err(lookup("relative")), Error::Invalid);
+    assert_eq!(rig.err(lookup(&format!("{native}/missing"))), Error::Gone);
+    let malformed = Op::Call {
+        h,
+        api: fs_native::hash(),
+        method: 0,
+        input: vec![1, 0, 0, 0, 255],
+    };
+    assert_eq!(rig.err(malformed), Error::Invalid);
+}
+
+#[test]
+fn native_lookup_parent_components_are_lexical_even_for_symlink_names() {
+    use reovim_fs_api::fs_native;
+    let rig = Rig::new("native-lexical-link");
+    std::os::unix::fs::symlink("/", rig.dir.path("link")).unwrap();
+    std::fs::write(rig.dir.path("note"), b"inside").unwrap();
+    let h = rig.open(rig.root, Rights::READ);
+    let native = rig.dir.0.to_str().unwrap();
+    let Out::Bytes(bytes) = rig.ok(Op::Call {
+        h,
+        api: fs_native::hash(),
+        method: 0,
+        input: encode(&format!("{native}/link/../note")),
+    }) else {
+        panic!("lookup result")
+    };
+    assert_eq!(decode::<Rd>(&bytes).unwrap(), rig.lookup(rig.root, "note"));
+    let sub = rig.lookup(rig.root, "link");
+    let child = rig.open(sub, Rights::READ);
+    assert_eq!(
+        rig.err(Op::Call {
+            h: child,
+            api: fs_native::hash(),
+            method: 0,
+            input: encode(&format!("{native}/note")),
+        }),
+        Error::Unsupported
+    );
+}

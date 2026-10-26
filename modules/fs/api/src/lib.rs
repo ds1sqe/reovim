@@ -81,3 +81,15 @@ declare! {
     record Scan { root: Rd, from: utf8(4096) }
     record Page { paths: [utf8(1024); 2048], next: utf8(4096) }
 }
+
+declare! {
+    /// The sole native-path entry, declared only on the filesystem root.
+    /// Map an absolute UTF-8 native path into this filesystem grant.
+    /// Resolve `.` and `..` lexically, without canonicalizing or following
+    /// symlinks for containment. Denied outside the root, Gone when absent
+    /// (the existing Fs mapping of host NotFound), Invalid for malformed
+    /// paths. Native details remain with Fs; its root is not published.
+    api fs_native ver 1 {
+        0 lookup(path: utf8(4096)) -> Rd: READ;
+    }
+}
