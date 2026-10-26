@@ -1,7 +1,7 @@
 //! Provider admission, local vtable facade and retained invocation leases.
 use super::{Context, MAX_HANDLES, MAX_RECORDS};
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -35,7 +35,7 @@ pub(super) struct Entry {
     pub(super) caller: Option<Caller>,
     pub(super) waiting: Option<Token>,
     pub(super) submitted: bool,
-    pub(super) waits_on: Option<u64>,
+    pub(super) waits_on: Vec<u64>,
     pub(super) entered: bool,
     pub(super) context: Context,
     pub(super) parked: Option<Parked>,
@@ -49,7 +49,7 @@ pub(super) struct Reservation {
 pub(super) struct Link {
     pub(super) name: String,
     pub(super) affinity: Affinity,
-    pub(super) waits: Rc<RefCell<BTreeMap<u64, u64>>>,
+    pub(super) waits: Rc<RefCell<BTreeMap<u64, Vec<u64>>>>,
     pub(super) active: Rc<RefCell<BTreeMap<Caller, u64>>>,
     pub(super) endpoint: Arc<dyn ExecutionOps>,
     pub(super) context: Rc<Cell<Context>>,
@@ -108,9 +108,9 @@ impl Link {
             return Reply::err(Error::Busy);
         }
         let dependency = if context.depth > 1 && !cleanup(&work) {
-            owner_dependency(self, context.chain)
+            owner_dependencies(self, context.chain)
         } else {
-            Ok(None)
+            Ok(Vec::new())
         };
         let waits_on = match dependency {
             Ok(blocker) => blocker,
@@ -133,8 +133,8 @@ impl Link {
         if root && let Some(caller) = context.caller {
             self.active.borrow_mut().insert(caller, context.chain);
         }
-        if let Some(blocker) = waits_on {
-            self.waits.borrow_mut().insert(context.chain, blocker);
+        if !waits_on.is_empty() {
+            self.waits.borrow_mut().insert(context.chain, waits_on.clone());
         }
         self.next.set(next);
         self.handles.set(self.handles.get() + usize::from(opening));
@@ -238,36 +238,40 @@ pub(super) const fn cleanup(work: &ProviderWork) -> bool {
     )
 }
 
-fn owner_dependency(link: &Link, chain: u64) -> Result<Option<u64>, Error> {
+fn owner_dependencies(link: &Link, chain: u64) -> Result<Vec<u64>, Error> {
     if link.affinity == Affinity::Parallel || chain == 0 {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let blocker = link
+    let blockers: Vec<_> = link
         .entries
         .borrow()
         .values()
-        .find(|e| e.waiting.is_none() && !cleanup(&e.invocation.work))
+        .filter(|e| e.waiting.is_none() && !cleanup(&e.invocation.work))
         .map(|e| e.invocation.chain)
-        .filter(|other| *other != chain);
-    let Some(blocker) = blocker else { return Ok(None) };
+        .filter(|other| *other != chain)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let waits = link.waits.borrow();
-    let mut at = blocker;
-    for _ in 0..=waits.len() {
+    let mut remaining = blockers.clone();
+    let mut seen = BTreeSet::new();
+    while let Some(at) = remaining.pop() {
         if at == chain {
             return Err(Error::Busy);
         }
-        let Some(next) = waits.get(&at) else { return Ok(Some(blocker)) };
-        at = *next;
+        if seen.insert(at) {
+            remaining.extend(waits.get(&at).into_iter().flatten().copied());
+        }
     }
-    Err(Error::Busy)
+    Ok(blockers)
 }
 
 pub(super) fn release_dependency(link: &Link, id: u64) {
     let entries = link.entries.borrow();
     let Some(entry) = entries.get(&id) else { return };
     let mut waits = link.waits.borrow_mut();
-    if entry.waits_on.is_some()
-        && waits.get(&entry.invocation.chain) == entry.waits_on.as_ref()
+    if !entry.waits_on.is_empty()
+        && waits.get(&entry.invocation.chain) == Some(&entry.waits_on)
     {
         waits.remove(&entry.invocation.chain);
     }

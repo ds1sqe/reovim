@@ -436,7 +436,7 @@ fn worker_outcome(
             closing.waiting = None;
             closing.submitted = false;
             closing.entered = false;
-            closing.waits_on = None;
+            closing.waits_on.clear();
             link.entries.borrow_mut().insert(id, closing);
             return;
         }

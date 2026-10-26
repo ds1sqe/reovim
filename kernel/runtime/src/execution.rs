@@ -42,7 +42,7 @@ pub struct Workers {
     links: RefCell<Vec<Rc<Link>>>,
     active: Rc<RefCell<BTreeMap<Caller, u64>>>,
     cursor: Cell<usize>,
-    waits: Rc<RefCell<BTreeMap<u64, u64>>>,
+    waits: Rc<RefCell<BTreeMap<u64, Vec<u64>>>>,
     waker: RefCell<Option<Waker>>,
 }
 
