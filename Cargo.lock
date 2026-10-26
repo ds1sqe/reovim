@@ -171,6 +171,7 @@ dependencies = [
  "reovim-plugin-whichkey",
  "reovim-rig",
  "reovim-sdk",
+ "reovim-search-api",
 ]
 
 [[package]]
@@ -314,9 +315,11 @@ dependencies = [
  "reovim-client",
  "reovim-client-api",
  "reovim-kernel-interface",
+ "reovim-module-search",
  "reovim-pattern",
  "reovim-rig",
  "reovim-sdk",
+ "reovim-search-api",
 ]
 
 [[package]]

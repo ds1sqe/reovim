@@ -12,8 +12,10 @@ publish = false
 reovim-kernel-interface = { path = "../../kernel/interface" }
 reovim-pattern = { path = "../../lib/pattern" }
 reovim-sdk = { path = "../../sdk/rust" }
+reovim-search-api = { path = "../search/api" }
 
 [dev-dependencies]
+reovim-module-search = { path = "../search" }
 reovim-client-api = { path = "../../clients/core/api" }
 reovim-client = { path = "../../clients/core" }
 reovim-rig = { path = "../../clients/rig" }

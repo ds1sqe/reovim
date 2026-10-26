@@ -115,10 +115,11 @@ fn a_module_registers_under_the_bin_above_its_home() {
 
     // The same Module the server links, loaded here: `start` walks up
     // from `/self/coreutils`, finds `/self/bin` in two ops, and
-    // registers its five there in declared order.
+    // registers its commands there in declared order.
     let coreutils = reovim_module_coreutils::boot("");
     host.load("coreutils", coreutils.module, coreutils.drivers).unwrap();
-    let held = ["load", "unload", "stat", "ls", "tree", "cat", "grep"];
+    let held =
+        ["load", "unload", "stat", "ls", "tree", "cat", "grep", "grep_dir"];
     assert_eq!(names(ctx, bin), held);
     assert_eq!(ops::where_is(ctx, at(ctx, "/self/bin/ls")).unwrap(), {
         "/self/bin/ls"
@@ -142,7 +143,7 @@ fn a_module_registers_under_the_bin_above_its_home() {
     ));
 
     // `unload` takes every rd the Module serves, by owner and not by
-    // subtree, so the five under `/self/bin` go with the home.
+    // subtree, so the commands under `/self/bin` go with the home.
     host.unload("coreutils").unwrap();
     assert_eq!(names(ctx, bin), ["load", "unload"]);
     assert_eq!(
@@ -206,7 +207,8 @@ fn load_gives_this_client_the_module_the_rvm_answered_with() {
         bin::LoadResult::Ok
     ));
     assert_eq!(asked.get(), 1);
-    let held = ["load", "unload", "stat", "ls", "tree", "cat", "grep"];
+    let held =
+        ["load", "unload", "stat", "ls", "tree", "cat", "grep", "grep_dir"];
     assert_eq!(names(ctx, bin), held);
     let mine = at(ctx, "/self/bin/ls");
     assert_eq!(listing(ctx, mine, "/self").unwrap(), "bin\ncoreutils\n");

@@ -722,6 +722,7 @@ dmesg
 dmesg_follow
 follow
 grep
+grep_dir
 keys
 log
 ls

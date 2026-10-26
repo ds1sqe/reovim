@@ -190,7 +190,7 @@ fn the_drivers_under_bin_come_of_linked_modules() {
         server.line(&["ls", "/bin"]),
         concat!(
             "capture\ncapture_follow\ncat\ndate\ndmesg\n",
-            "dmesg_follow\nfollow\ngrep\nkeys\nlog\nls\nstat\ntree\n",
+            "dmesg_follow\nfollow\ngrep\ngrep_dir\nkeys\nlog\nls\nstat\ntree\n",
             "uptime\nwatch"
         )
     );

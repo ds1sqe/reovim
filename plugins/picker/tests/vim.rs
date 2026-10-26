@@ -377,3 +377,51 @@ fn reloaded_picker_starts_a_fresh_live_producer_epoch_domain() {
     s.grep_loaded();
     assert!(s.picker().contains("beta:2:4"), "{}", s.editor.message());
 }
+
+#[test]
+fn directory_cli_and_live_picker_share_dfs_byte_rows() {
+    use reovim_kernel_interface::{Calls as _, Rights};
+    use reovim_sdk::command_stream::{self, Read, Stream};
+    let mut s = Scene::new("picker-cli-equality", "");
+    s.grep();
+    s.rig.file("alpha", "한 needle needle\n".as_bytes());
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    let picker = s.picker();
+    let host = s.rig.utilities();
+    let ctx = host.own();
+    let result = reovim_rig::bins::line(
+        &ctx,
+        "/self/term",
+        "grep_dir \"needle\" /module/fs/root",
+    )
+    .unwrap();
+    assert_eq!(result.tier, 0, "{result:?}");
+    let h = ctx.open(result.stream, Rights::READ).unwrap();
+    let mut caller: &dyn reovim_kernel_interface::Calls = &ctx;
+    let mut output = Vec::new();
+    for _ in 0..1000 {
+        match command_stream::Call(&mut caller, h)
+            .read(command_stream::Request { stream: Stream::Out, len: 65536 })
+            .unwrap()
+        {
+            Read::Data(bytes) => output.extend(bytes),
+            Read::Pending => {}
+            Read::Eof => break,
+        }
+    }
+    ops::close(&ctx, h).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    assert_eq!(
+        output,
+        concat!(
+            "alpha:1:5:한 needle needle\n",
+            "alpha:1:12:한 needle needle\n",
+            "beta:2:4:xx needle here\n",
+            "beta:3:1:needle end\n",
+        )
+    );
+    let expected = ["alpha:1:5", "alpha:1:12", "beta:2:4", "beta:3:1"];
+    let positions = expected.map(|row| picker.find(row).unwrap());
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{picker}");
+}
