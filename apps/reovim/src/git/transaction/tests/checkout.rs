@@ -1,3 +1,5 @@
+mod pinned;
+
 use super::{ACTIVE, Fixture, Ordering, git};
 use crate::git::transaction::Checkout;
 use reovim_git_api::checkout::{

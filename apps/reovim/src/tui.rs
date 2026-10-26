@@ -143,6 +143,20 @@ fn serve_bare(
     Ok(None)
 }
 
+/// Application servicing retains this observer independently of regions.
+pub fn git_service(
+    host: &Host,
+) -> Result<
+    (Rc<reovim_plugin_git::Git>, reovim_kernel_interface::ModuleId),
+    Error,
+> {
+    let git = reovim_plugin_git::Git::new();
+    let booted = git.booted();
+    let module = host.load("git", booted.module, booted.drivers)?;
+    host.keeps("git");
+    Ok((git, module))
+}
+
 /// The loop in the host's terminal mode, left on every exit, a fault
 /// printed after; the exit code the tui asked for.
 fn run(
@@ -165,9 +179,7 @@ fn run(
         name: "fipe.run",
         root: "/self/notebook",
     }];
-    let git = reovim_plugin_git::Git::new();
-    let booted = git.booted();
-    let git_module = host.load("git", booted.module, booted.drivers)?;
+    let (git, git_module) = git_service(&host)?;
     let diagnostics =
         reovim_plugin_diagnostics::Diagnostics::new(vec![producer]);
     let service = diagnostics.booted();
