@@ -2,7 +2,9 @@
 #![forbid(unsafe_code)]
 //! Kernel runtime: the Resource table, dispatch, Pending, watch and log.
 //!
-//! One `Kernel`, in-process and single-threaded. It enforces what
+//! One metadata owner with local providers and owned executor endpoints.
+//! Registered workers exchange bounded records, never a shared Kernel.
+//! It enforces what
 //! Documentation/Design/00-core.md and 01-core-runtime.md say and
 //! nothing else.
 
@@ -11,6 +13,7 @@ extern crate alloc;
 mod calls;
 mod connection;
 mod dispatch;
+mod execution;
 mod kernel;
 mod log;
 mod pending;

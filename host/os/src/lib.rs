@@ -654,3 +654,8 @@ mod empty_tests {
         assert_eq!(super::fs::read_all("init"), Err(super::Error::Unsupported));
     }
 }
+
+/// Context-bearing provider executors; separate from owned host jobs.
+/// See [`provider::owner`] for construction on a dedicated owner.
+#[cfg(feature = "std")]
+pub mod provider;

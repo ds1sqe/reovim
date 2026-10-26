@@ -186,6 +186,12 @@ impl Pending {
         Ok(Reply::Ready(outcome))
     }
 
+    pub(crate) fn waiting(&self, token: Token) -> bool {
+        self.by_token
+            .get(&token)
+            .is_some_and(|wait| matches!(wait.state, State::Waiting))
+    }
+
     /// Every outstanding token with its wait; the core writes them.
     pub fn all(&self) -> impl Iterator<Item = (Token, &Wait)> {
         self.by_token.iter().map(|(token, wait)| (*token, wait))

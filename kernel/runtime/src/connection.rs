@@ -56,6 +56,7 @@ impl Loader for NoLoader {
 #[derive(Default)]
 pub struct Connection {
     caller: Option<Caller>,
+    fault: Option<reovim_kernel_interface::execution::ServiceFault>,
     connected: Option<(u64, Rd, Rd)>,
     proxy: Option<(Rc<Proxy>, ModuleId)>,
 }
@@ -64,7 +65,18 @@ impl Connection {
     /// A link that has not connected yet.
     #[must_use]
     pub const fn new() -> Self {
-        Self { caller: None, connected: None, proxy: None }
+        Self { caller: None, fault: None, connected: None, proxy: None }
+    }
+
+    /// A service failure requiring link closure, rather than a wire error.
+    ///
+    /// For example, a carrier closes after `ExecutionLost` without encoding
+    /// Busy or replaying the uncertain effect on a new sequence.
+    #[must_use]
+    pub const fn service_fault(
+        &self,
+    ) -> Option<reovim_kernel_interface::execution::ServiceFault> {
+        self.fault
     }
 
     /// The client rd once `Connect` was answered.
@@ -90,6 +102,9 @@ impl Connection {
         bytes: &[u8],
         loader: &mut dyn Loader,
     ) -> Option<Vec<u8>> {
+        if self.fault.is_some() {
+            return None;
+        }
         let Some((seq, message)) = decode(bytes) else {
             return self.undecodable(kernel, bytes);
         };
@@ -124,6 +139,11 @@ impl Connection {
                 kernel.once(caller, seq, || unit(loader.unload(kernel, &name)))
             }
         };
+        if let Some(fault) = self.caller.and_then(|c| kernel.service_fault(c)) {
+            self.fault = Some(fault);
+            self.end(kernel);
+            return None;
+        }
         Some(encode(seq, &Message::Reply(reply)))
     }
 

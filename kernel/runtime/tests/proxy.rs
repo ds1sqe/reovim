@@ -545,6 +545,18 @@ fn a_client_that_answers_nothing_is_busy_past_the_queue() {
     let reply = rig.remote.request(&rig.kernel, over);
     assert_eq!(reply, Reply::err(Error::Busy), "the queue is the bound");
 
+    let repeated = encode(
+        rig.remote.seq,
+        &Message::Request(Op::Lookup { rd: root, name: "n64".into() }),
+    );
+    let bytes =
+        rig.remote.link.handle(&rig.kernel, &repeated, &mut NoLoader).unwrap();
+    assert_eq!(
+        decode(&bytes).unwrap().1,
+        Message::Reply(Reply::err(Error::Busy)),
+        "pressure refusal replays"
+    );
+
     // The queue is what the ops are in, not what they were: once the
     // Client has answered them there is room again.
     rig.client.turn(&rig.kernel);

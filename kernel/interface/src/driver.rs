@@ -23,6 +23,9 @@ use crate::value;
 /// `ctx` is the Kernel as seen by the Driver's Module. The `u64` handle
 /// in `open` and after is the Driver's own value; the Kernel maps its
 /// `Handle` to it. A slot may block.
+/// An executor may serve same-chain callbacks while a resource call waits.
+/// Release private locks and borrows before calling another resource, and
+/// revalidate local state after the call returns.
 ///
 /// Any slot may answer `Pending`: the token is the Driver's own value,
 /// unique among its outstanding ones, and `done` names it again with
@@ -233,7 +236,8 @@ pub trait Calls {
     /// `Delete`.
     ///
     /// # Errors
-    /// `Denied` unless this Module serves `rd`.
+    /// `Denied` unless this Module serves `rd`. Executors refuse `Busy`
+    /// for the Resource currently served by that invocation.
     fn unregister(&self, rd: Rd) -> Result<(), Error>;
 
     /// After an accepted change: `Modify` or `Attrib`.

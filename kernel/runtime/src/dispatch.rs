@@ -27,9 +27,26 @@ impl Kernel {
     /// At `debug` the op is one traced line, its outcome and its own
     /// round trip in it.
     pub(crate) fn run(&self, caller: Caller, op: Op) -> Reply<Out> {
+        self.refresh();
         let Some(_depth) = self.deeper() else {
             return Reply::err(too_deep(self, caller));
         };
+        let before = self.workers.context.get();
+        let Some(chain) = call_chain(self, before) else {
+            return Reply::err(Error::NoSpace);
+        };
+        self.workers.context.set(crate::execution::Context {
+            chain,
+            depth: self.depth(),
+            caller: Some(caller),
+            root_caller: if before.depth == 0 {
+                Some(caller)
+            } else {
+                before.root_caller
+            },
+            handle: operation_handle(&op),
+            rd: operation_resource(self, &op),
+        });
         let trace = tracing(self, caller, &op);
         let answer = match op {
             Op::Lookup { rd, name } => lookup(self, caller, rd, &name),
@@ -69,6 +86,7 @@ impl Kernel {
                 || alloc::format!("{words} {end} took={took} heap={heap}");
             self.say(DEBUG, line);
         }
+        self.workers.context.set(before);
         answer.unwrap_or_else(Reply::err)
     }
 
@@ -324,11 +342,12 @@ fn read(k: &Kernel, caller: Caller, h: Handle, at: u64, len: u32) -> Answer {
     // the Kernel already holds; reading one leaves nothing behind,
     // atime included.
     if matches!(reply, Reply::Ready(Ok(_))) {
+        let now = k.now();
         let mut s = k.state.borrow_mut();
         if let Ok(entry) = s.table.get_mut(slot.rd)
             && !matches!(entry.owner, Owner::Kernel(node) if momentary(node))
         {
-            entry.atime = k.now();
+            entry.atime = now;
         }
     }
     finish(k, caller, Some(h), slot.served, reply, Out::Bytes)
@@ -411,8 +430,18 @@ fn watch(k: &Kernel, caller: Caller, h: Handle, on: bool) -> Answer {
     if slot.watching == on {
         return Ok(Reply::ok(Out::Unit));
     }
+    if let Some((module, index)) = slot.served
+        && k.is_worker(module)
+    {
+        let reply = k.driver(index).watch(&k.calls(module), slot.rd, on);
+        if let Reply::Ready(Err(error)) = reply {
+            return Err(error);
+        }
+    }
     set_watch(&mut k.state.borrow_mut(), caller, h, slot.rd, on);
-    if let Some((module, index)) = slot.served {
+    if let Some((module, index)) = slot.served
+        && !k.is_worker(module)
+    {
         // A hint only; the Driver's answer does not change the watch.
         let _ = k.driver(index).watch(&k.calls(module), slot.rd, on);
     }
@@ -440,7 +469,9 @@ fn close(k: &Kernel, caller: Caller, h: Handle) -> Answer {
             let _ = k.driver(index).watch(&calls, slot.rd, false);
         }
         // The handle is gone whatever the Driver says.
-        let _ = k.driver(index).close(&calls, slot.cookie);
+        if !slot.opening || !k.is_worker(module) {
+            let _ = k.driver(index).close(&calls, slot.cookie);
+        }
     }
     Ok(Reply::ok(Out::Unit))
 }
@@ -735,4 +766,38 @@ fn stamp(
             api.0
         )
     });
+}
+
+const fn operation_handle(op: &Op) -> Option<Handle> {
+    match op {
+        Op::Read { h, .. }
+        | Op::Write { h, .. }
+        | Op::Call { h, .. }
+        | Op::Watch { h, .. }
+        | Op::Close { h } => Some(*h),
+        _ => None,
+    }
+}
+
+fn operation_resource(kernel: &Kernel, op: &Op) -> Option<Rd> {
+    match op {
+        Op::Lookup { rd, .. } | Op::Open { rd, .. } | Op::Children { rd } => {
+            Some(*rd)
+        }
+        _ => operation_handle(op).and_then(|h| {
+            kernel.state.borrow().handles.get(&h).map(|slot| slot.rd)
+        }),
+    }
+}
+
+fn call_chain(
+    kernel: &Kernel,
+    before: crate::execution::Context,
+) -> Option<u64> {
+    if before.depth != 0 {
+        return Some(before.chain);
+    }
+    let chain = kernel.workers.next_chain.get();
+    kernel.workers.next_chain.set(chain.checked_add(1)?);
+    Some(chain)
 }

@@ -263,6 +263,7 @@ name = "reovim-host"
 version = "0.16.0-dev"
 dependencies = [
  "crossterm",
+ "reovim-kernel-interface",
 ]
 
 [[package]]
@@ -288,6 +289,7 @@ dependencies = [
 name = "reovim-kernel-runtime"
 version = "0.16.0-dev"
 dependencies = [
+ "reovim-host",
  "reovim-kernel-interface",
 ]
 
