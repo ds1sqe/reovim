@@ -199,6 +199,7 @@ impl Scene {
 fn git(rig: &Rig, args: &[&str]) -> Vec<u8> {
     let out = std::process::Command::new("/usr/bin/git")
         .current_dir(rig.dir())
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
