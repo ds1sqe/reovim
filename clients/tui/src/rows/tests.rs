@@ -1,0 +1,384 @@
+use super::*;
+use alloc::string::String;
+
+#[test]
+fn conceal_and_cursor_line_use_the_same_source_mapping() {
+    let values = Values { wrap: true, ..Values::default() };
+    let rows = build(
+        "**abcd**\nnext\n",
+        4,
+        &values,
+        &[(0, 2), (6, 8)],
+        9,
+        (0, 14),
+        (&[], &[]),
+    );
+    assert_eq!(
+        rows[0].glyphs.iter().map(|g| g.c).collect::<alloc::string::String>(),
+        "abcd"
+    );
+    assert_eq!(position(&rows[0], 2), 4);
+    let rows = build(
+        "**abcd**\nnext\n",
+        4,
+        &values,
+        &[(0, 2), (6, 8)],
+        0,
+        (0, 14),
+        (&[], &[]),
+    );
+    assert_eq!(
+        rows[0].glyphs.iter().map(|g| g.c).collect::<alloc::string::String>(),
+        "**ab"
+    );
+}
+
+#[test]
+fn a_wide_scalar_advances_even_at_one_column() {
+    let values = Values { wrap: true, ..Values::default() };
+    let rows =
+        build("界x\n", 1, &values, &[], 0, (0, "界x\n".len()), (&[], &[]));
+    assert_eq!(position(&rows[0], 0), 0);
+    assert_eq!(position(&rows[1], 0), "界".len());
+}
+#[test]
+fn a_large_file_keeps_source_positions_within_the_requested_window() {
+    let mut text = "line 0000001\n".repeat(645_000);
+    text.push_str("tail\n");
+    let values = Values::default();
+    let range = super::surrounding(&text, 0, 0, 2);
+    let rows = build(&text, 80, &values, &[], 0, range, (&[], &[]));
+    assert_eq!(rows[0].line, 1);
+    assert_eq!(rows[2].line, 3);
+    assert!(rows.iter().all(|row| row.at >= range.0 && row.end < range.1));
+    let range = super::surrounding(&text, text.len() - 2, 1, 0);
+    let rows =
+        build(&text, 80, &values, &[], text.len() - 2, range, (&[], &[]));
+    assert_eq!(rows[0].line, 645_000);
+    assert_eq!(rows[1].line, 645_001);
+    assert_eq!(position(&rows[1], 0), text.len() - 5);
+}
+#[test]
+fn end_markers_do_not_create_an_extra_motion_row() {
+    let text = alloc::format!("{}\nnext\n", "a".repeat(80));
+    let values = Values { wrap: true, list: true, ..Values::default() };
+    let rows = build(&text, 80, &values, &[], 0, (0, text.len()), (&[], &[]));
+    assert_eq!(rows[1].glyphs[0].c, '$');
+    let next = super::advanced(&rows, 0, 1);
+    assert_eq!(position(&rows[next], 0), 81);
+    assert_eq!(rows[next].line, 2);
+    assert_eq!(position(&rows[super::advanced(&rows, 81, -1)], 0), 0);
+}
+
+#[test]
+fn a_boundary_anchor_belongs_to_the_following_source_row_once() {
+    let text = alloc::format!("{}\nnext\n", "a".repeat(160));
+    let values = Values { wrap: true, ..Values::default() };
+    let virtuals = [Virtual {
+        column: 0,
+        until: 0,
+        placement: Virtual::BELOW,
+        at: 80,
+        priority: 0,
+        text: "answer".into(),
+        style: 0,
+    }];
+    let rows =
+        build(&text, 80, &values, &[], 80, (0, text.len()), (&virtuals, &[]));
+    let answer = rows.iter().position(|r| r.placement.is_some()).unwrap();
+    assert_eq!(rows[answer - 1].at, 80);
+    assert_eq!(rows[answer + 1].line, 2);
+    assert_eq!(position(&rows[advanced(&rows, 0, 1)], 0), 80);
+}
+
+fn item(at: u64, placement: u8, text: &str) -> Virtual {
+    Virtual {
+        column: 0,
+        until: 0,
+        at,
+        placement,
+        text: text.into(),
+        style: 0,
+        priority: 0,
+    }
+}
+
+#[test]
+fn inline_and_source_tabs_share_display_stops_and_eol_is_not_source() {
+    let text = "a\tb\n";
+    for (tabstop, first, second) in [(4, 4, 8), (8, 8, 16)] {
+        let rows = build(
+            text,
+            24,
+            &Values { tabstop, ..Values::default() },
+            &[],
+            0,
+            (0, text.len()),
+            (
+                &[item(1, Virtual::COL, "X\t"), item(1, Virtual::EOL, "tail")],
+                &[],
+            ),
+        );
+        assert_eq!(column(&rows[0], 1, false), first);
+        assert_eq!(column(&rows[0], 2, false), second);
+        assert_eq!(hit(&rows[0], 2), Some(1));
+        assert_eq!(hit(&rows[0], first + 1), Some(1));
+        assert_eq!(hit(&rows[0], second), Some(2));
+        assert_eq!(hit(&rows[0], second + 1), None);
+    }
+}
+
+#[test]
+fn inline_wrap_keeps_the_anchor_after_cells_and_motion_on_source() {
+    let text = "ab\n";
+    let values = Values { wrap: true, ..Values::default() };
+    let rows = build(
+        text,
+        3,
+        &values,
+        &[],
+        0,
+        (0, text.len()),
+        (&[item(1, Virtual::COL, "HINT")], &[]),
+    );
+    let at = containing(&rows, 1);
+    assert_eq!(column(&rows[at], 1, false), 2);
+    assert_eq!(hit(&rows[0], 1), Some(1));
+    assert_eq!(position(&rows[advanced(&rows, 1, -1)], 2), 0);
+    assert_eq!(position(&rows[advanced(&rows, 0, 1)], 0), 1);
+}
+
+#[test]
+fn virtual_blocks_count_height_but_only_source_is_a_motion_destination() {
+    let text = "a\nb\n";
+    let items: Vec<_> = (0..5)
+        .map(|i| item(0, Virtual::ABOVE, &alloc::format!("A{i}")))
+        .chain([item(0, Virtual::BELOW, "B0"), item(0, Virtual::BELOW, "B1")])
+        .collect();
+    let rows = build(
+        text,
+        8,
+        &Values::default(),
+        &[],
+        0,
+        (0, text.len()),
+        (&items, &[]),
+    );
+    let first = top(&rows, 0, 0, 3, 0);
+    assert_eq!(
+        rows[first].glyphs.iter().map(|g| g.c).collect::<String>(),
+        "A3"
+    );
+    assert_eq!(rows[first].at, 0);
+    assert_eq!(hit(&rows[first], 0), None);
+    assert_eq!(position(&rows[advanced(&rows, 0, 1)], 0), 2);
+    assert_eq!(position(&rows[advanced(&rows, 2, -1)], 0), 0);
+}
+
+#[test]
+fn inline_eof_at_a_wrapped_edge_keeps_an_addressable_cursor_after_it() {
+    let text = "a\n";
+    let values = Values { wrap: true, ..Values::default() };
+    let rows = build(
+        text,
+        3,
+        &values,
+        &[],
+        2,
+        (0, text.len()),
+        (&[item(2, Virtual::COL, "HINT!")], &[]),
+    );
+    let on = containing(&rows, 2);
+    assert_eq!(column(&rows[on], 2, false), 0);
+    assert_eq!(position(&rows[on], 0), 2);
+    let previous = rows[on - 1].glyphs.last().unwrap();
+    assert_eq!(previous.c, '!');
+    assert_eq!(top_byte(text, &rows[on]), 1);
+}
+
+#[test]
+fn source_end_markers_keep_their_existing_motion_count() {
+    let text = alloc::format!("{}\n", "a".repeat(80)).repeat(4);
+    let values = Values { wrap: true, list: true, ..Values::default() };
+    let rows = build(&text, 80, &values, &[], 0, (0, text.len()), (&[], &[]));
+    assert_eq!(position(&rows[advanced(&rows, 0, 2)], 0), 162);
+}
+
+#[test]
+fn a_closed_fold_is_one_unwrapped_row_with_header_mapping_and_no_virtuals() {
+    let text = "head {{{\ninside\nend }}}\ntail\n";
+    let end = text.find("tail").unwrap();
+    let fold = reovim_client_api::folds::Closed {
+        from: 0,
+        to: end as u64,
+        line: 0,
+        lines: 3,
+    };
+    let virtuals = [Virtual {
+        column: 0,
+        at: 10,
+        placement: Virtual::ABOVE,
+        priority: 0,
+        text: "hidden".into(),
+        style: 0,
+        until: 0,
+    }];
+    let rows = build(
+        text,
+        8,
+        &Values { wrap: true, ..Values::default() },
+        &[],
+        11,
+        (0, text.len()),
+        (&virtuals, &[fold]),
+    );
+    assert_eq!(
+        rows[0].glyphs.iter().map(|g| g.c).collect::<String>(),
+        "+--3 lin"
+    );
+    assert_eq!(rows[0].folded, 3);
+    assert!(
+        rows[1]
+            .glyphs
+            .iter()
+            .map(|g| g.c)
+            .collect::<String>()
+            .starts_with("tail")
+    );
+    assert_eq!(position(&rows[0], 50), 0);
+    assert_eq!(hit(&rows[0], 6), Some(0));
+    assert_eq!(column(&rows[0], 11, false), 0);
+    assert!(includes(&rows[0], 11));
+    assert_eq!(position(&rows[advanced(&rows, 0, 1)], 0), end);
+    assert_eq!(position(&rows[advanced(&rows, end, -1)], 0), 0);
+    assert!(rows.iter().all(|row| row.placement.is_none()));
+}
+
+#[test]
+fn a_large_closed_fold_fills_the_viewport_from_visible_source_blocks() {
+    let text = alloc::format!(
+        "head {{{{{{\n{}}}}}}}\ntail\nlast\n",
+        "inside\n".repeat(10_000)
+    );
+    let end = text.find("tail").unwrap();
+    let fold = reovim_client_api::folds::Closed {
+        from: 0,
+        to: end as u64,
+        line: 0,
+        lines: 10_002,
+    };
+    let folds = [fold];
+    let range = crate::folds::surrounding(&text, 20_000, 0, 1, &folds);
+    let rows =
+        build(&text, 30, &Values::default(), &[], 20_000, range, (&[], &folds));
+    assert_eq!(rows[0].folded, 10_002);
+    assert!(
+        rows[1]
+            .glyphs
+            .iter()
+            .map(|g| g.c)
+            .collect::<String>()
+            .starts_with("tail")
+    );
+    assert_eq!(top_byte(&text, &rows[0]), 0);
+    assert_eq!(rows[1].line, 10_003);
+}
+
+#[test]
+fn overlays_keep_tab_hits_wrap_and_source_cursor_geometry() {
+    let text = " \t  text\n\n";
+    let values = Values { wrap: true, tabstop: 4, ..Values::default() };
+    let original = build(text, 5, &values, &[], 0, (0, text.len()), (&[], &[]));
+    let items = [
+        Virtual { column: 2, ..item(0, Virtual::OVERLAY, "│") },
+        Virtual { column: 4, ..item(0, Virtual::OVERLAY, "│") },
+        Virtual { column: 5, ..item(0, Virtual::OVERLAY, "│") },
+        Virtual { column: 6, ..item(0, Virtual::OVERLAY, "X") },
+    ];
+    let shown = build(text, 5, &values, &[], 0, (0, text.len()), (&items, &[]));
+    assert_eq!(
+        shown[0]
+            .painted
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|g| g.c)
+            .collect::<String>(),
+        "  │ │"
+    );
+    assert_eq!(
+        shown[1]
+            .painted
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|g| g.c)
+            .collect::<String>(),
+        "│text"
+    );
+    for (before, after) in original.iter().zip(&shown) {
+        assert_eq!(
+            (before.at, before.end, before.line),
+            (after.at, after.end, after.line)
+        );
+        for col in 0..5 {
+            assert_eq!(hit(before, col), hit(after, col));
+        }
+    }
+    assert_eq!(column(&shown[0], 1, false), column(&original[0], 1, false));
+}
+
+#[test]
+fn overlay_padding_does_not_wrap_or_replace_existing_text() {
+    let text = "x\n\n";
+    let values = Values { wrap: true, ..Values::default() };
+    let items = [
+        item(0, Virtual::OVERLAY, "BAD"),
+        Virtual { column: 7, ..item(2, Virtual::OVERLAY, "│") },
+    ];
+    let rows = build(text, 4, &values, &[], 0, (0, text.len()), (&items, &[]));
+    assert_eq!(rows[0].glyphs[0].c, 'x');
+    assert_eq!(rows[1].glyphs, Vec::new());
+    assert_eq!(advanced(&rows, 0, 1), 1);
+    assert_eq!(hit(&rows[1], 3), Some(2));
+}
+
+#[test]
+fn an_overlay_space_at_higher_priority_replaces_a_lower_guide() {
+    let text = "  value\n";
+    let values = Values::default();
+    let items = [
+        Virtual { priority: 1, ..item(0, Virtual::OVERLAY, "│") },
+        Virtual { priority: 9, ..item(0, Virtual::OVERLAY, " ") },
+    ];
+    let rows = build(text, 20, &values, &[], 0, (0, text.len()), (&items, &[]));
+    assert_eq!(rows[0].painted.as_ref().unwrap()[0].c, ' ');
+    assert_eq!(hit(&rows[0], 0), Some(0));
+}
+
+#[test]
+fn overlays_use_display_columns_after_inline_cells_and_keep_eol_text() {
+    let text = "    word\n";
+    let items = [
+        item(0, Virtual::COL, "V"),
+        item(0, Virtual::EOL, "eol"),
+        Virtual { column: 2, ..item(0, Virtual::OVERLAY, "│") },
+        Virtual { column: 11, ..item(0, Virtual::OVERLAY, "X") },
+    ];
+    let rows = build(
+        text,
+        20,
+        &Values::default(),
+        &[],
+        0,
+        (0, text.len()),
+        (&items, &[]),
+    );
+    let painted = rows[0].painted.as_ref().unwrap();
+    assert_eq!(
+        painted.iter().map(|g| g.c).collect::<String>(),
+        "V │  word eol"
+    );
+    assert_eq!(hit(&rows[0], 2), Some(1));
+    assert_eq!(column(&rows[0], 0, false), 1);
+}

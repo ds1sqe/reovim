@@ -705,6 +705,8 @@ fn chrome_declarations_import_without_runtime_providers() {
         "/self/term",
         concat!(
             "use client.regions\n",
+            "use client.folds\n",
+            "revision_at = path => folds.revision (folds.at path)\n",
             "use client.minibuffer\n",
             "use client.prompt\n",
             "use client.messages\n",

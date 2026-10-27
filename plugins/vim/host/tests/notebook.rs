@@ -114,7 +114,11 @@ fn idle_runs_notify_and_content_restoration_clears_stale_style() {
     let lh = ctx.open(looks, Rights::READ).unwrap();
     assert_eq!(
         looks::Call(&mut ctx, lh)
-            .runs(looks::Range { from: 0, to: SOURCE.len() as u64 })
+            .runs(looks::Range {
+                window: reovim_client_api::NONE,
+                from: 0,
+                to: SOURCE.len() as u64
+            })
             .unwrap()
             .items,
         []

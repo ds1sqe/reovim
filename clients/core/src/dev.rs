@@ -15,6 +15,8 @@
 //!   display/0/text   read/write: the Screen the Client last drew
 //!   exit             read/write: the code in decimal; empty for none
 //!   input/keyboard   read/write: the stream of presses
+//!   input/pointer    read/write: Client-stamped pointer observations
+//!   scrolling        call: the explicit kinetic setting, default off
 //!   link             read: what the wire has carried, labelled text
 //!   open             call: open(Ask), back()
 //!   present          read: adapter timing and unsuccessful observations
@@ -39,7 +41,17 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 mod chrome;
+mod decoration;
+mod floats;
+mod input;
+mod model;
 mod palette;
+mod pane;
+mod pointer;
+mod tabs;
+mod windows;
+
+use pane::{InputStart, Pane, Part as PanePart};
 
 use reovim_client_api::chrome::{regions, rows, theme};
 use reovim_client_api::{NONE, keyboard, open, part, window};
@@ -153,26 +165,27 @@ enum Held {
     Cwd,
     Display(Part),
     Exit,
+    Showtabline,
+    Scrollbar,
     Keyboard,
+    Pointer,
+    Scrolling,
     Link,
     Present,
     Open,
     Env,
-    Ask,
-    Size,
-    View,
-    Current,
-    Context,
     Regions,
     Attached(Rd, chrome::Part),
-    Window,
-    Layout,
     Theme,
     Preset(bool),
-    Overlay,
     /// `input`, `windows`, `display` and `display/0`, which hold the
     /// rest.
     Dir,
+    Within(Rd, PanePart),
+    Manager,
+    TreeNode(Rd),
+    Tab(Rd),
+    Tabs,
 }
 
 /// One handle `dev` gave out: what it is on, and, for the keyboard, how
@@ -180,6 +193,9 @@ enum Held {
 struct Slot {
     rd: Rd,
     at: u64,
+    /// The region context's primary subscription; None for observers.
+    primary_window: Option<Rd>,
+    acknowledged: u64,
     /// For a cell made at the read, what this handle read at 0, which
     /// every read past it is served from; empty for the rest.
     snap: Vec<u8>,
@@ -188,33 +204,8 @@ struct Slot {
 
 /// The stream of presses, and how many have fallen off its front.
 struct Stream {
-    held: VecDeque<keyboard::Press>,
+    held: VecDeque<(u64, keyboard::Press)>,
     first: u64,
-}
-
-impl Stream {
-    /// The current end for an independent reader. A region start may
-    /// inherit an earlier handoff boundary.
-    fn end(&self) -> u64 {
-        self.first + self.held.len() as u64
-    }
-
-    /// One press appended, the oldest dropped past [`RING`].
-    fn push(&mut self, press: keyboard::Press) {
-        self.held.push_back(press);
-        while self.held.len() > RING {
-            self.held.pop_front();
-            self.first += 1;
-        }
-    }
-
-    /// The press at `at`, or at the oldest still held when the stream
-    /// has moved past it; `None` at the end.
-    fn at(&self, at: u64) -> Option<(u64, keyboard::Press)> {
-        let at = at.max(self.first);
-        let index = usize::try_from(at - self.first).ok()?;
-        self.held.get(index).map(|press| (at, press.clone()))
-    }
 }
 
 /// The Plugin holding the region: the name it is loaded under, and the
@@ -222,6 +213,10 @@ impl Stream {
 struct Region {
     name: String,
     view: Handle,
+    rd: Rd,
+    owner: Option<Rd>,
+    over: Rd,
+    keyboard: Option<u64>,
 }
 
 /// Everything `dev` holds.
@@ -233,53 +228,42 @@ struct State {
     /// The rd of this Client at the server, which stamps a press.
     client: Rd,
     dir: String,
-    size: window::Size,
-    overlay: Option<String>,
     /// `display/0`'s own bytes, one slot a [`Part`]: the frame the
     /// Client last drew and the two facts of its own size, decimal
     /// text; empty until the drawer has written that part, a display
     /// holding only the facts it has.
     display: [Vec<u8>; 3],
-    /// What the region was opened with, as `windows/0/ask` holds it.
-    ask: open::Ask,
     exit: Option<u8>,
-    /// What `open` asked for, until the next read of the view.
-    asked: Option<open::Ask>,
-    /// Whether `back` was asked, likewise.
-    back: bool,
-    /// Keys typed after the first pending request belong to its arrival.
-    handoff: Option<u64>,
+    showtabline: u8,
+    scrollbar: bool,
     /// Present only while the arriving Module opens its devices at start.
-    opening: Option<u64>,
-    /// What the region was opened with before the last swap, which
-    /// `back` goes to: one step, not a stack.
-    before: Option<open::Ask>,
-    region: Option<Region>,
+    opening: Option<input::Opening>,
     keys: Stream,
-    current: Vec<u8>,
-    context: regions::Context,
+    pointer: pointer::Stream,
+    kinetic: bool,
     bars: BTreeMap<Rd, chrome::Bar>,
     retaining: Option<Rd>,
     focus: Option<Rd>,
     theme: theme::Theme,
+    panes: BTreeMap<Rd, Pane>,
+    model: model::Model,
 }
 
 impl State {
-    /// The ask the region takes now, the Plugin that held it let go: a
-    /// swap forward leaves the step `back` takes, and the step back
-    /// takes none of its own.
-    fn asking(&mut self, ask: open::Ask, step: bool) -> Option<Region> {
-        let old = self.region.take();
-        if step && old.is_some() {
-            self.before = Some(self.ask.clone());
-        }
-        self.overlay = None;
-        self.ask = ask;
-        old
+    fn pane(&self, window: Rd) -> Result<&Pane, Error> {
+        self.panes.get(&window).ok_or(Error::Gone)
+    }
+
+    fn pane_mut(&mut self, window: Rd) -> Result<&mut Pane, Error> {
+        self.panes.get_mut(&window).ok_or(Error::Gone)
     }
 
     fn pressed(&mut self, press: keyboard::Press) -> Result<(), Error> {
+        let identity = self.keys.end();
         self.keys.push(press.clone());
+        self.pane_mut(self.model.active.focused)?
+            .keys
+            .push_at(identity, press.clone());
         let Some(root) = self.focus else { return Ok(()) };
         self.bars.get_mut(&root).ok_or(Error::Gone)?.keys.push(press);
         Ok(())
@@ -308,7 +292,6 @@ pub struct Dev {
     buffers: Rc<Buffers>,
     jobs: Rc<crate::jobs::Jobs>,
     state: RefCell<State>,
-    layout: RefCell<Option<Handle>>,
 }
 
 /// `/self/dev` loaded at `host`, over the region `file` names: its rd.
@@ -368,34 +351,22 @@ impl Dev {
             next: 1,
             client: Rd(0),
             dir: String::from(dir),
-            size: FIRST,
-            overlay: None,
             display: [Vec::new(), Vec::new(), Vec::new()],
-            ask,
             exit: None,
-            asked: None,
-            back: false,
-            handoff: None,
+            showtabline: 1,
+            scrollbar: true,
             opening: None,
-            before: None,
-            region: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
-            current: Vec::new(),
-            context: regions::Context {
-                mode: NONE,
-                pending: NONE,
-                recording: NONE,
-                search: NONE,
-                keymap: NONE,
-                options: NONE,
-            },
+            pointer: pointer::Stream::new(),
+            kinetic: false,
+            panes: BTreeMap::from([(NONE, Pane::new(ask))]),
+            model: model::Model::default(),
             bars: BTreeMap::new(),
             retaining: None,
             focus: None,
             theme: palette::preset(false),
         };
         Self {
-            layout: RefCell::new(None),
             env: Store::default(),
             host: Rc::downgrade(host),
             table,
@@ -437,38 +408,37 @@ impl Dev {
             Held::Clock => {
                 encode(&self.host.upgrade().ok_or(Error::Gone)?.now())
             }
+            Held::Showtabline => format!("{}\n", s.showtabline).into_bytes(),
+            Held::Scrollbar => {
+                format!("{}\n", u8::from(s.scrollbar)).into_bytes()
+            }
             Held::Exit => s
                 .exit
                 .map_or_else(Vec::new, |code| format!("{code}").into_bytes()),
-            Held::Ask => encode(&s.ask),
-            Held::Size => encode(&s.size),
-            Held::Current => s.current.clone(),
-            Held::Context => encode(&s.context),
+            Held::Within(window, PanePart::Ask) => encode(&s.pane(window)?.ask),
+            Held::Within(window, PanePart::Size) => {
+                encode(&s.pane(window)?.size)
+            }
+            Held::Within(window, PanePart::Current) => {
+                s.pane(window)?.current.clone()
+            }
+            Held::Within(window, PanePart::Context) => {
+                encode(&s.pane(window)?.context)
+            }
+            Held::Within(window, PanePart::Decoration) => {
+                encode(&s.pane(window)?.decoration)
+            }
+            Held::TreeNode(node) => encode(&s.model.node(node)?),
+            Held::Tab(tab) => encode(&s.model.tab(tab)?),
             Held::Theme => encode(&s.theme),
             Held::Preset(alternate) => encode(&palette::preset(alternate)),
-            Held::Overlay => {
-                clipped(s.overlay.as_deref().unwrap_or_default(), &s.size)
-                    .into_bytes()
-            }
+            Held::Within(window, PanePart::Overlay) => clipped(
+                s.pane(window)?.overlay.as_deref().unwrap_or_default(),
+                &s.pane(window)?.size,
+            )
+            .into_bytes(),
             _ => return Err(Error::Unsupported),
         })
-    }
-
-    /// One press, taken for this handle alone: what it has not taken,
-    /// and `Busy` where there is none, the stream not being over.
-    fn pressed(&self, h: u64, at: u64, len: usize) -> Result<Vec<u8>, Error> {
-        let mut s = self.state.borrow_mut();
-        let Some((at, press)) = s.keys.at(at) else { return Err(Error::Busy) };
-        let bytes = encode(&press);
-        // A press is taken whole or not at all: half a record is no
-        // record, so a read that cannot carry one takes nothing.
-        if len < bytes.len() {
-            return Err(Error::Invalid);
-        }
-        if let Some(slot) = s.handles.get_mut(&h) {
-            slot.at = at + 1;
-        }
-        Ok(bytes)
     }
 
     /// The view of the Plugin holding the region, forwarded.
@@ -485,31 +455,46 @@ impl Dev {
     fn viewed(
         &self,
         ctx: &dyn Calls,
+        window: Rd,
         at: u64,
         len: u32,
     ) -> Result<Vec<u8>, Error> {
         if at > 0 {
-            return Ok(part(&self.state.borrow().current, at, len as usize));
+            return Ok(part(
+                &self.state.borrow().pane(window)?.current,
+                at,
+                len as usize,
+            ));
         }
-        self.swapped(ctx)?;
-        let bytes = self.forwarded(ctx)?;
-        let bytes = if self.pending() {
-            self.swapped(ctx)?;
-            self.forwarded(ctx)?
+        let bar = self.state.borrow().pane(window)?.bar;
+        if let Some(root) = bar {
+            return self.bar_frame(ctx, root, at, len as usize);
+        }
+        self.swapped(ctx, window)?;
+        let bytes = self.forwarded(ctx, window)?;
+        let bytes = if self.pending(window) {
+            self.swapped(ctx, window)?;
+            self.forwarded(ctx, window)?
         } else {
             bytes
         };
-        let bytes = self.presented(0, u32::MAX).unwrap_or(bytes);
+        let bytes = self.presented(window, 0, u32::MAX).unwrap_or(bytes);
         // The effectful View is read once by the drawer; chrome reads
         // the completed snapshot without advancing the editor again.
-        self.snapshot(ctx, &bytes)?;
+        self.snapshot(ctx, window, &bytes)?;
         Ok(part(&bytes, 0, len as usize))
     }
 
-    fn presented(&self, at: u64, len: u32) -> Option<Vec<u8>> {
+    fn presented(&self, window: Rd, at: u64, len: u32) -> Option<Vec<u8>> {
         let s = self.state.borrow();
-        s.overlay.as_ref()?;
-        let over = s.cells.iter().find(|(_, held)| **held == Held::Overlay)?.0;
+        s.pane(window).ok()?.overlay.as_ref()?;
+        let over = s
+            .cells
+            .iter()
+            .find(|(_, held)| {
+                **held == Held::Within(window, PanePart::Overlay)
+            })?
+            .0;
         let view = window::View {
             over: *over,
             top: 0,
@@ -522,45 +507,66 @@ impl Dev {
     }
 
     /// Whether the frame just read left an ask of its own.
-    fn pending(&self) -> bool {
-        let s = self.state.borrow();
-        s.asked.is_some() || s.back
+    fn pending(&self, window: Rd) -> bool {
+        self.state
+            .borrow()
+            .panes
+            .get(&window)
+            .is_some_and(|pane| pane.asked.is_some() || pane.back)
     }
 
     /// The read passed on to the Plugin holding the region.
-    fn forwarded(&self, ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
-        let view =
-            self.state.borrow().region.as_ref().map(|region| region.view);
+    fn forwarded(&self, ctx: &dyn Calls, window: Rd) -> Result<Vec<u8>, Error> {
+        let view = self
+            .state
+            .borrow()
+            .pane(window)?
+            .region
+            .as_ref()
+            .map(|region| region.view);
         let Some(view) = view else { return Ok(Vec::new()) };
         ops::whole(ctx, view)
     }
 
     /// What `open` or `back` left, acted on: one ask per step, and the
     /// last one stands.
-    fn swapped(&self, ctx: &dyn Calls) -> Result<(), Error> {
+    fn swapped(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
         let (asked, back, keys) = {
             let mut s = self.state.borrow_mut();
-            let keys = s.handoff.take().unwrap_or_else(|| s.keys.end());
-            (s.asked.take(), core::mem::replace(&mut s.back, false), keys)
+            let keys = s
+                .pane_mut(window)?
+                .handoff
+                .take()
+                .unwrap_or(s.input_start(window)?);
+            (
+                s.pane_mut(window)?.asked.take(),
+                core::mem::replace(&mut s.pane_mut(window)?.back, false),
+                keys,
+            )
         };
         if back {
-            return self.stepped_back(ctx, keys);
+            return self.stepped_back(ctx, window, keys);
         }
         let Some(ask) = asked else { return Ok(()) };
-        self.shows(ctx, &ask, true, keys)
+        self.shows(ctx, window, &ask, true, keys)
     }
 
     /// `back`: what the region was opened with before the last swap,
     /// shown again. Nowhere to go is the Plugin that asked having been
     /// the first thing shown, and the Client leaves as an exit of 0
     /// would end it.
-    fn stepped_back(&self, ctx: &dyn Calls, keys: u64) -> Result<(), Error> {
-        let before = self.state.borrow_mut().before.take();
+    fn stepped_back(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        keys: InputStart,
+    ) -> Result<(), Error> {
+        let before = self.state.borrow_mut().pane_mut(window)?.before.take();
         let Some(ask) = before else {
             self.state.borrow_mut().exit = Some(0);
             return Ok(());
         };
-        self.shows(ctx, &ask, false, keys)
+        self.shows(ctx, window, &ask, false, keys)
     }
 
     /// The region given to the Plugin `ask` asks for, and what stands
@@ -579,26 +585,27 @@ impl Dev {
     fn shows(
         &self,
         ctx: &dyn Calls,
+        window: Rd,
         ask: &open::Ask,
         step: bool,
-        keys: u64,
+        keys: InputStart,
     ) -> Result<(), Error> {
         let stood = {
             let s = self.state.borrow();
-            (s.ask.clone(), s.before.clone())
+            (s.pane(window)?.ask.clone(), s.pane(window)?.before.clone())
         };
-        let Err(error) = self.given(ctx, ask, step, keys) else {
+        let Err(error) = self.given(ctx, window, ask, step, keys) else {
             return Ok(());
         };
-        if self.state.borrow().region.is_some() {
-            return Err(error);
+        if self.state.borrow().pane(window)?.region.is_some() {
+            return warned(ctx, ask, error);
         }
         // The region comes back before anything else is done about it,
         // and the step `back` would have taken with it.
-        let _ = self.given(ctx, &stood.0, false, keys);
-        self.state.borrow_mut().before = stood.1;
+        let _ = self.given(ctx, window, &stood.0, false, keys);
+        self.state.borrow_mut().pane_mut(window)?.before = stood.1;
         warned(ctx, ask, error)?;
-        if self.state.borrow().region.is_none() {
+        if self.state.borrow().pane(window)?.region.is_none() {
             return Err(error);
         }
         Ok(())
@@ -614,35 +621,208 @@ impl Dev {
     fn given(
         &self,
         ctx: &dyn Calls,
+        window: Rd,
         ask: &open::Ask,
         step: bool,
-        keys: u64,
+        keys: InputStart,
     ) -> Result<(), Error> {
         let Some((name, booted)) = self.served(ctx, ask)? else {
             return unserved(ctx, ask);
         };
         let host = self.host.upgrade().ok_or(Error::Gone)?;
-        let old = self.state.borrow_mut().asking(ask.clone(), step);
-        if let Some(old) = old {
-            // The region is this Module's to give away, so the Plugin
-            // holding it is unloaded here and by nothing else.
-            host.shed(&old.name)?;
-        }
-        self.state.borrow_mut().opening = Some(keys);
-        let loaded = host.load(&name, booted.module, booted.drivers);
-        self.state.borrow_mut().opening = None;
-        loaded?;
-        let view = match opened(ctx, &name) {
-            Ok(view) => view,
+        let old_ask = self.state.borrow().pane(window)?.ask.clone();
+        self.state.borrow_mut().pane_mut(window)?.ask = ask.clone();
+        let result =
+            self.given_binding(ctx, &host, window, &name, booted, keys);
+        let binding = match result {
+            Ok(binding) => binding,
             Err(error) => {
-                let _ = host.shed(&name);
+                self.state.borrow_mut().pane_mut(window)?.ask = old_ask;
                 return Err(error);
             }
         };
-        host.keeps(&name);
-        self.state.borrow_mut().region = Some(Region { name, view });
-        self.bind_context(ctx)?;
+        self.activate_binding(window, &binding)?;
+        let mut s = self.state.borrow_mut();
+        let pane = s.pane_mut(window)?;
+        let old = pane.region.replace(binding);
+        if step && old.is_some() {
+            pane.before = Some(old_ask);
+        }
+        pane.overlay = None;
+        let parked = pane.parked.remove(&name);
+        let retired = park_binding(pane, old);
+        s.model.revision += 1;
+        drop(s);
+        for retired in parked.into_iter().chain(retired) {
+            retire_binding(ctx, &host, &name, &retired)?;
+        }
+        self.bind_context(ctx, window)?;
         Ok(())
+    }
+
+    fn activate_binding(
+        &self,
+        window: Rd,
+        binding: &Region,
+    ) -> Result<(), Error> {
+        let s = self.state.borrow();
+        if s.model.active.focused != window {
+            return Ok(());
+        }
+        let Some(previous) = s.pane(window)?.region.as_ref() else {
+            return Ok(());
+        };
+        if previous.name == binding.name {
+            return Ok(());
+        }
+        let old = previous.owner;
+        drop(s);
+        if let Some(owner) = old.filter(|owner| Some(*owner) != binding.owner) {
+            self.activate_owner(owner, window)?;
+        }
+        if let Some(owner) = binding.owner {
+            self.activate_owner(owner, window)?;
+        }
+        Ok(())
+    }
+
+    fn given_binding(
+        &self,
+        ctx: &dyn Calls,
+        host: &Host,
+        window: Rd,
+        name: &str,
+        booted: Booted,
+        keys: InputStart,
+    ) -> Result<Region, Error> {
+        let known = self.known_binding(window, name)?;
+        if let Some(owner) = known {
+            let shown = self.owner_show(host, window, keys, owner)?;
+            return Self::binding(ctx, name, Some(owner), shown.0, shown.1);
+        }
+        let legacy = self
+            .state
+            .borrow()
+            .pane(window)?
+            .region
+            .as_ref()
+            .filter(|region| region.name == name && region.owner.is_none())
+            .map(|region| region.name.clone());
+        if let Some(legacy) = legacy {
+            self.state.borrow_mut().pane_mut(window)?.region.take();
+            host.shed(&legacy)?;
+        }
+        let existing = ops::lookup(ctx, SELF, name).ok();
+        let loaded = existing.is_none();
+        let keyboard = if loaded {
+            self.load_binding(ctx, host, window, name, booted, keys)?
+        } else {
+            None
+        };
+        let home = ops::lookup(ctx, SELF, name)?;
+        let owner = owner_of(ctx, home)?;
+        if existing.is_some() && owner.is_none() {
+            return Err(Error::Unsupported);
+        }
+        let bound = self.opening(window, keys, || {
+            initial_view(host, ctx, owner, home, window)
+        });
+        let rd = match bound {
+            Ok(rd) => rd,
+            Err(error) => {
+                unload_failed(host, name, loaded)?;
+                return Err(error);
+            }
+        };
+        let binding = Self::binding(ctx, name, owner, rd.0, rd.1.or(keyboard))?;
+        host.keeps(name);
+        Ok(binding)
+    }
+
+    fn owner_show(
+        &self,
+        host: &Host,
+        window: Rd,
+        keys: InputStart,
+        owner: Rd,
+    ) -> Result<(Rd, Option<u64>), Error> {
+        use reovim_client_api::windows::window_owner;
+        let own = host.own();
+        let mut calls: &dyn Calls = &own;
+        let h = own.open(owner, Rights::WRITE)?;
+        let shown = self.opening(window, keys, || {
+            window_owner::Call(&mut calls, h).show(window)
+        });
+        ops::close(&own, h)?;
+        shown
+    }
+
+    fn opening<T>(
+        &self,
+        window: Rd,
+        keys: InputStart,
+        run: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<(T, Option<u64>), Error> {
+        let before = self.state.borrow_mut().opening.replace(input::Opening {
+            window,
+            keys,
+            keyboard: None,
+        });
+        let result = run();
+        let opened =
+            core::mem::replace(&mut self.state.borrow_mut().opening, before)
+                .and_then(|opening| opening.keyboard);
+        result.map(|result| (result, opened))
+    }
+
+    fn known_binding(
+        &self,
+        window: Rd,
+        name: &str,
+    ) -> Result<Option<Rd>, Error> {
+        let s = self.state.borrow();
+        let pane = s.pane(window)?;
+        Ok(pane
+            .region
+            .as_ref()
+            .filter(|region| region.name == name)
+            .or_else(|| pane.parked.get(name))
+            .and_then(|region| region.owner))
+    }
+
+    fn binding(
+        ctx: &dyn Calls,
+        name: &str,
+        owner: Option<Rd>,
+        rd: Rd,
+        keyboard: Option<u64>,
+    ) -> Result<Region, Error> {
+        let home = ops::parent(ctx, rd)?;
+        let over =
+            if owner.is_some() { binding_over(ctx, home)? } else { NONE };
+        Ok(Region {
+            name: String::from(name),
+            view: ctx.open(rd, Rights::READ)?,
+            rd,
+            owner,
+            over,
+            keyboard,
+        })
+    }
+
+    fn load_binding(
+        &self,
+        _ctx: &dyn Calls,
+        host: &Host,
+        window: Rd,
+        name: &str,
+        booted: Booted,
+        keys: InputStart,
+    ) -> Result<Option<u64>, Error> {
+        self.opening(window, keys, || {
+            host.load(name, booted.module, booted.drivers)
+        })
+        .map(|(_, keyboard)| keyboard)
     }
 
     /// What the table gives for `ask`: the Plugin its name stands for,
@@ -745,6 +925,7 @@ impl Module for Dev {
     /// was started with: the file it names resolved, and with it the
     /// name a region over nothing would write.
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        use reovim_client_api::windows::windows;
         let opened = [open::decl()];
         let read = (Flags::READ, &[][..]);
         let rw = (Flags::READ.union(Flags::WRITE), &[][..]);
@@ -763,6 +944,9 @@ impl Module for Dev {
         let display = self.add(ctx, home, "display", dir, Held::Dir)?;
         let screen = self.add(ctx, display, "0", dir, Held::Dir)?;
         self.add(ctx, screen, "text", rw, Held::Display(Part::Text))?;
+        let options = self.add(ctx, screen, "options", dir, Held::Dir)?;
+        self.add(ctx, options, "showtabline", rw, Held::Showtabline)?;
+        self.add(ctx, options, "scrollbar", rw, Held::Scrollbar)?;
         let info = self.add(ctx, screen, "info", dir, Held::Dir)?;
         self.add(ctx, info, "rows", rw, Held::Display(Part::Rows))?;
         self.add(ctx, info, "cols", rw, Held::Display(Part::Cols))?;
@@ -780,7 +964,14 @@ impl Module for Dev {
         self.add(ctx, theme, "alternate", read, Held::Preset(true))?;
         self.add(ctx, home, "exit", rw, Held::Exit)?;
         let input = self.add(ctx, home, "input", dir, Held::Dir)?;
-        self.add(ctx, input, "keyboard", rw, Held::Keyboard)?;
+        self.add(
+            ctx,
+            input,
+            "keyboard",
+            (rw.0, &[reovim_client_api::keyboard_consumer::decl()]),
+            Held::Keyboard,
+        )?;
+        self.pointer_cells(ctx, home, input)?;
         self.add(ctx, home, "clock", read, Held::Clock)?;
         self.add(ctx, home, "link", read, Held::Link)?;
         self.add(ctx, home, "present", read, Held::Present)?;
@@ -795,65 +986,61 @@ impl Module for Dev {
             ),
             Held::Regions,
         )?;
-        let windows = self.add(ctx, home, "windows", dir, Held::Dir)?;
-        let zero = self.add(
+        let windows = self.add(
             ctx,
-            windows,
-            "0",
+            home,
+            "windows",
             (
                 Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
-                &[window::decl()],
+                &[windows::decl()],
             ),
-            Held::Window,
+            Held::Manager,
         )?;
-        self.add(
-            ctx,
-            zero,
-            "layout",
-            (Flags::READ, &[rows::decl()]),
-            Held::Layout,
-        )?;
-        self.add(ctx, zero, "overlay", read, Held::Overlay)?;
-        self.add(ctx, zero, "ask", read, Held::Ask)?;
-        self.add(ctx, zero, "size", rw, Held::Size)?;
-        self.add(ctx, zero, "view", read, Held::View)?;
-        self.add(ctx, zero, "current", read, Held::Current)?;
-        self.add(ctx, zero, "context", read, Held::Context)?;
-
+        let ask =
+            self.state.borrow_mut().panes.remove(&NONE).ok_or(Error::Gone)?.ask;
+        let zero = self.window_cells(ctx, windows, "0", ask)?;
+        self.install_model(ctx, home, windows, zero)?;
+        let window = zero;
         let host = self.host.upgrade().ok_or(Error::Gone)?;
         let client = host.wire().cid();
         let name = {
             let mut s = self.state.borrow_mut();
             s.home = Some(home);
             s.client = client;
-            core::mem::take(&mut s.ask.name)
+            core::mem::take(&mut s.pane_mut(window)?.ask.name)
         };
         let target = file_rd(ctx, &name)?;
         let mut s = self.state.borrow_mut();
         // A file that is there needs no making; one that is not is the
         // name a first write makes.
-        s.ask.name = if target.is_some() { String::new() } else { name };
-        s.ask.target = target.unwrap_or(NONE);
-        s.asked = Some(s.ask.clone());
-        s.handoff = Some(s.keys.end());
+        s.pane_mut(window)?.ask.name =
+            if target.is_some() { String::new() } else { name };
+        s.pane_mut(window)?.ask.target = target.unwrap_or(NONE);
+        s.pane_mut(window)?.asked = Some(s.pane_mut(window)?.ask.clone());
+        s.pane_mut(window)?.handoff = Some(s.input_start(window)?);
         Ok(())
     }
 }
 
 impl Driver for Dev {
-    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+    fn open(&self, _: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
         let mut s = self.state.borrow_mut();
         let h = s.next;
         s.next += 1;
-        let at = match s.cells.get(&rd) {
-            Some(Held::Keyboard) => s.opening.unwrap_or_else(|| s.keys.end()),
-            Some(Held::Attached(root, chrome::Part::Keyboard)) => {
-                s.bars.get(root).map_or(0, |bar| bar.keys.end())
-            }
-            _ => s.keys.end(),
-        };
+        let at = s.opened_at(rd);
         let lease = s.retaining == Some(rd);
-        s.handles.insert(h, Slot { rd, at, snap: Vec::new(), lease });
+        let primary_window = s.opened_keyboard(h, rd, rights);
+        s.handles.insert(
+            h,
+            Slot {
+                rd,
+                at,
+                acknowledged: at,
+                primary_window,
+                snap: Vec::new(),
+                lease,
+            },
+        );
         Reply::ok(h)
     }
 
@@ -889,10 +1076,50 @@ impl Driver for Dev {
             return Reply::err(Error::Invalid);
         };
         match held {
+            Held::Keyboard | Held::Within(_, PanePart::Keyboard)
+                if api == reovim_client_api::keyboard_consumer::hash() =>
+            {
+                reovim_client_api::keyboard_consumer::dispatch(
+                    &input::Consumer { dev: self, handle: h },
+                    ctx,
+                    rd,
+                    method,
+                    input,
+                )
+            }
+            Held::Manager => reovim_client_api::windows::windows::dispatch(
+                self, ctx, rd, method, input,
+            ),
+            Held::Tabs => reovim_client_api::windows::tabs::dispatch(
+                self, ctx, rd, method, input,
+            ),
+            Held::Scrolling => reovim_client_api::windows::scrolling::dispatch(
+                self, ctx, rd, method, input,
+            ),
             Held::Open => open::dispatch(self, ctx, rd, method, input),
             Held::Env => env::dispatch(&self.env, ctx, rd, method, input),
-            Held::Window => window::dispatch(self, ctx, rd, method, input),
-            Held::Layout => rows::dispatch(self, ctx, rd, method, input),
+            Held::Within(_, PanePart::Window) => {
+                window::dispatch(self, ctx, rd, method, input)
+            }
+            Held::Within(window, PanePart::Decoration) => {
+                reovim_client_api::windows::window_looks::dispatch(
+                    &decoration::Decoration { dev: self, window },
+                    ctx,
+                    rd,
+                    method,
+                    input,
+                )
+            }
+            Held::Within(_, PanePart::Layout)
+                if api == reovim_client_api::windows::pointer_rows::hash() =>
+            {
+                reovim_client_api::windows::pointer_rows::dispatch(
+                    self, ctx, rd, method, input,
+                )
+            }
+            Held::Within(_, PanePart::Layout) => {
+                rows::dispatch(self, ctx, rd, method, input)
+            }
             Held::Theme => theme::dispatch(self, ctx, rd, method, input),
             Held::Regions => regions::dispatch(self, ctx, rd, method, input),
             Held::Attached(root, chrome::Part::View) => {
@@ -915,10 +1142,10 @@ impl rows::Api for Dev {
     fn advance(
         &self,
         mut ctx: &dyn Calls,
-        _: Rd,
+        rd: Rd,
         request: rows::Move,
     ) -> Result<rows::Position, Error> {
-        let h = self.layout.borrow().ok_or(Error::Unsupported)?;
+        let h = self.layout_provider(rd)?;
         rows::Call(&mut ctx, h).advance(request)
     }
 }
@@ -927,33 +1154,33 @@ impl window::Api for Dev {
     fn layout(
         &self,
         ctx: &dyn Calls,
-        _: Rd,
+        window: Rd,
         provider: Rd,
     ) -> Result<(), Error> {
-        if self.layout.borrow().is_some() {
+        if self.state.borrow().pane(window)?.layout.is_some() {
             return Err(Error::Busy);
         }
         if !ops::info(ctx, provider)?.apis.contains(&rows::decl().hash()) {
             return Err(Error::Invalid);
         }
         let h = ctx.open(provider, Rights::READ)?;
-        *self.layout.borrow_mut() = Some(h);
+        self.state.borrow_mut().pane_mut(window)?.layout = Some(h);
         Ok(())
     }
 
     fn paint(
         &self,
         ctx: &dyn Calls,
-        rd: Rd,
+        window: Rd,
         text: String,
     ) -> Result<(), Error> {
-        let overlay = ops::lookup(ctx, rd, "overlay")?;
-        self.state.borrow_mut().overlay = Some(text);
+        let overlay = ops::lookup(ctx, window, "overlay")?;
+        self.state.borrow_mut().pane_mut(window)?.overlay = Some(text);
         ctx.changed(overlay, Kind::Modify)
     }
 
-    fn clear(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
-        self.state.borrow_mut().overlay = None;
+    fn clear(&self, _: &dyn Calls, window: Rd) -> Result<(), Error> {
+        self.state.borrow_mut().pane_mut(window)?.overlay = None;
         Ok(())
     }
 }
@@ -961,17 +1188,19 @@ impl window::Api for Dev {
 impl open::Api for Dev {
     fn open(&self, _: &dyn Calls, _: Rd, ask: open::Ask) -> Result<(), Error> {
         let mut s = self.state.borrow_mut();
-        let end = s.keys.end();
-        s.handoff.get_or_insert(end);
-        s.asked = Some(ask);
+        let window = s.model.active.focused;
+        let end = s.input_start(window)?;
+        s.pane_mut(window)?.handoff.get_or_insert(end);
+        s.pane_mut(window)?.asked = Some(ask);
         Ok(())
     }
 
     fn back(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
         let mut s = self.state.borrow_mut();
-        let end = s.keys.end();
-        s.handoff.get_or_insert(end);
-        s.back = true;
+        let window = s.model.active.focused;
+        let end = s.input_start(window)?;
+        s.pane_mut(window)?.handoff.get_or_insert(end);
+        s.pane_mut(window)?.back = true;
         Ok(())
     }
 }
@@ -985,15 +1214,21 @@ impl Dev {
         at: u64,
         len: usize,
     ) -> Result<Vec<u8>, Error> {
-        let (held, _, place) = self.slot(h)?;
+        let (held, _, _) = self.slot(h)?;
         match held {
-            Held::Keyboard => self.pressed(h, place, len),
+            Held::Pointer => self.pointer_read(h, len),
+            Held::Keyboard | Held::Within(_, PanePart::Keyboard) => {
+                self.pressed(h, len)
+            }
             Held::Attached(root, part) => {
                 self.bar_read(ctx, h, root, part, at, len)
             }
-            Held::View => {
-                self.viewed(ctx, at, u32::try_from(len).unwrap_or(u32::MAX))
-            }
+            Held::Within(window, PanePart::View) => self.viewed(
+                ctx,
+                window,
+                at,
+                u32::try_from(len).unwrap_or(u32::MAX),
+            ),
             Held::Display(part) => {
                 self.snapped(h, at, len, || Ok(self.state.borrow().shown(part)))
             }
@@ -1008,11 +1243,55 @@ impl Dev {
             }),
             // Each read asks the machine: the cell holds nothing.
             Held::Clipboard => Ok(part(&(self.clip.read)()?, at, len)),
-            Held::Open | Held::Dir | Held::Window | Held::Regions => {
-                Err(Error::Unsupported)
-            }
+            Held::Open
+            | Held::Dir
+            | Held::Within(_, PanePart::Window | PanePart::Dir)
+            | Held::Manager
+            | Held::Tabs
+            | Held::Regions => Err(Error::Unsupported),
             kept => Ok(part(&self.kept(kept)?, at, len)),
         }
+    }
+
+    fn tabline_option(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        bytes: &[u8],
+    ) -> Result<usize, Error> {
+        let value: u8 = core::str::from_utf8(bytes)
+            .map_err(|_| Error::Invalid)?
+            .trim()
+            .parse()
+            .map_err(|_| Error::Invalid)?;
+        if value > 2 {
+            return Err(Error::Invalid);
+        }
+        let previous =
+            core::mem::replace(&mut self.state.borrow_mut().showtabline, value);
+        if previous != value {
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn scrollbar_option(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        bytes: &[u8],
+    ) -> Result<usize, Error> {
+        let value = match bytes.trim_ascii() {
+            b"0" => false,
+            b"1" => true,
+            _ => return Err(Error::Invalid),
+        };
+        let previous =
+            core::mem::replace(&mut self.state.borrow_mut().scrollbar, value);
+        if previous != value {
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        Ok(bytes.len())
     }
 
     fn writing(
@@ -1028,12 +1307,15 @@ impl Dev {
                 self.bar_write(ctx, root, part, rd, at, buf)
             }
             Held::Keyboard => self.typed(buf),
+            Held::Pointer if at == 0 => self.pointer_write(ctx, rd, buf),
             Held::Exit => self.ending(buf),
+            Held::Showtabline if at == 0 => self.tabline_option(ctx, rd, buf),
+            Held::Scrollbar if at == 0 => self.scrollbar_option(ctx, rd, buf),
             // The size the region is drawn for, which the tui writes
             // and a Plugin following the cell is told of, as it is
             // told of a frame.
-            Held::Size => {
-                self.state.borrow_mut().size = decode(buf)?;
+            Held::Within(window, PanePart::Size) => {
+                self.window_size(ctx, window, decode(buf)?)?;
                 ctx.changed(rd, Kind::Modify)?;
                 let overlay = cell::resolve(ctx, rd, "../overlay")?;
                 ctx.changed(overlay, Kind::Modify)?;
@@ -1053,17 +1335,13 @@ impl Dev {
             Held::Clipboard if at == 0 => {
                 (self.clip.write)(buf).map(|()| buf.len())
             }
-            Held::Clipboard | Held::Display(_) => Err(Error::Invalid),
+            Held::Pointer
+            | Held::Clipboard
+            | Held::Scrollbar
+            | Held::Display(_) => Err(Error::Invalid),
             _ => Err(Error::Unsupported),
         }
     }
-}
-
-/// The handle the region is read through: the `view` of the Plugin
-/// loaded under `name`.
-fn opened(ctx: &dyn Calls, name: &str) -> Result<Handle, Error> {
-    let home = ops::lookup(ctx, SELF, name)?;
-    ctx.open(ops::lookup(ctx, home, "view")?, Rights::READ)
 }
 
 /// An ask the table has no Plugin for: the region stays as it is and
@@ -1145,4 +1423,69 @@ fn clipped_line(line: &str, cols: u64) -> String {
         col += width;
     }
     out
+}
+
+fn owner_of(ctx: &dyn Calls, home: Rd) -> Result<Option<Rd>, Error> {
+    use reovim_client_api::windows::window_owner;
+    match ops::lookup(ctx, home, "windows") {
+        Ok(rd) => Ok(ops::info(ctx, rd)?
+            .apis
+            .contains(&window_owner::hash())
+            .then_some(rd)),
+        Err(Error::Invalid) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn initial_view(
+    host: &Host,
+    ctx: &dyn Calls,
+    owner: Option<Rd>,
+    home: Rd,
+    window: Rd,
+) -> Result<Rd, Error> {
+    use reovim_client_api::windows::window_owner;
+    let Some(owner) = owner else { return ops::lookup(ctx, home, "view") };
+    let own = host.own();
+    let h = own.open(owner, Rights::WRITE)?;
+    let mut calls: &dyn Calls = &own;
+    let result = window_owner::Call(&mut calls, h)
+        .attach(window_owner::Attach { window, origin: NONE });
+    ops::close(&own, h)?;
+    result
+}
+
+fn park_binding(pane: &mut Pane, old: Option<Region>) -> Option<Region> {
+    let old = old?;
+    let changed =
+        pane.region.as_ref().is_some_and(|region| region.name != old.name);
+    if changed && old.owner.is_some() {
+        return pane.parked.insert(old.name.clone(), old);
+    }
+    Some(old)
+}
+
+fn retire_binding(
+    ctx: &dyn Calls,
+    host: &Host,
+    next: &str,
+    old: &Region,
+) -> Result<(), Error> {
+    ops::close(ctx, old.view)?;
+    if old.owner.is_none() && old.name != next {
+        host.shed(&old.name)?;
+    }
+    Ok(())
+}
+
+fn unload_failed(host: &Host, name: &str, loaded: bool) -> Result<(), Error> {
+    if loaded {
+        host.shed(name)?;
+    }
+    Ok(())
+}
+
+fn binding_over(ctx: &dyn Calls, home: Rd) -> Result<Rd, Error> {
+    let rd = ops::lookup(ctx, home, "over")?;
+    decode(&ops::bytes(ctx, rd)?)
 }

@@ -224,3 +224,186 @@ fn resize_and_gutter_changes_infer_the_new_screen_column() {
     typed(&mut tui, "gg0gj:set nu<CR>gj");
     assert_eq!(editor.position(), (0, 176));
 }
+
+#[test]
+fn signcolumn_has_owned_values_and_reserves_space_without_marks() {
+    let (_rig, host, _editor, mut tui) = scene("signcolumn", b"one\ntwo\n");
+    typed(&mut tui, ":set signcolumn=yes<CR>");
+    assert_eq!(snapshot(&host).signcolumn, "yes");
+    assert_eq!(tui.frame(12, 6).unwrap().lines[..2], [" one", " two"]);
+    typed(&mut tui, ":set nu<CR>");
+    assert_eq!(tui.frame(12, 6).unwrap().lines[0], "   1 one");
+    typed(&mut tui, ":set signcolumn=no<CR>");
+    assert_eq!(tui.frame(12, 6).unwrap().lines[0], "  1 one");
+    typed(&mut tui, ":set signcolumn=invalid<CR>");
+    assert_eq!(snapshot(&host).signcolumn, "no");
+    typed(&mut tui, ":set nonu signcolumn=auto<CR>");
+    assert_eq!(tui.frame(12, 6).unwrap().lines[0], "one");
+}
+
+#[test]
+fn wrapped_screen_motion_uses_the_drawn_sign_column() {
+    let text = format!("{}\nsecond\n", "a".repeat(300));
+    let (_rig, _host, editor, mut tui) = scene("sign-wrap", text.as_bytes());
+    typed(&mut tui, ":set wrap signcolumn=yes<CR>");
+    let first = tui.frame(80, 24).unwrap();
+    assert_eq!(first.lines[0], format!(" {}", "a".repeat(79)));
+    typed(&mut tui, "gj");
+    assert_eq!(editor.position(), (0, 79));
+    assert_eq!(frame(&mut tui).cursor, (1, 1));
+}
+
+fn competing_signs(host: &Host) {
+    use reovim_client_api::looks::Sign;
+    use reovim_sdk::sgr;
+    for (name, glyph, priority) in
+        [("low-sign", "+", 10), ("high-sign", "H", 100)]
+    {
+        reovim_rig::looks::signs(
+            host,
+            name,
+            vec![Sign {
+                until: 0,
+                line: 1,
+                glyph: glyph.into(),
+                look: sgr::GREEN,
+                priority,
+            }],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn sign_number_mode_keeps_unmarked_labels_and_source_gutter_hits() {
+    let (_rig, host, editor, mut tui) =
+        scene("sign-number", b"one\ntwo\nthree\n");
+    competing_signs(&host);
+    for (mode, numbered, plain) in [
+        ("yes", "H  2 two", "Htwo"),
+        ("auto", "H  2 two", "Htwo"),
+        ("no", "  2 two", "two"),
+        ("number", " H  two", "Htwo"),
+    ] {
+        typed(&mut tui, &format!(":set nu signcolumn={mode}<CR>"));
+        let shown = tui.frame(20, 8).unwrap();
+        assert_eq!(shown.lines[1], numbered, "{mode}");
+        assert!(shown.lines[0].ends_with("1 one"), "{mode}");
+        typed(&mut tui, ":set nonu<CR>");
+        assert_eq!(tui.frame(20, 8).unwrap().lines[1], plain, "{mode}");
+    }
+    for options in ["nu", "rnu", "nu rnu"] {
+        typed(&mut tui, &format!(":set {options} scl=number<CR>"));
+        let shown = tui.frame(20, 8).unwrap();
+        assert_eq!(shown.lines[1], " H  two");
+        assert!(shown.lines[2].ends_with("three"));
+    }
+    for options in ["signcolumn=yes", "signcolumn=number"] {
+        typed(&mut tui, &format!(":set nu {options}<CR>2G$"));
+        tui.frame(20, 8).unwrap();
+        tui.pointer(reovim_client_api::windows::pointer::Event {
+            seq: 0,
+            when: 0,
+            source: reovim_client_api::NONE,
+            window: reovim_client_api::NONE,
+            mapping: 0,
+            row: 1,
+            col: 1,
+            action: 1,
+            button: 1,
+            modifiers: 0,
+            dy: 0,
+            dx: 0,
+            host_momentum: false,
+        })
+        .unwrap();
+        tui.tick().unwrap();
+        assert_eq!(editor.position(), (1, 0), "{options}");
+    }
+    typed(&mut tui, ":set scl=number<CR>:set scl?<CR>");
+    assert!(reovim_rig::said(&mut tui).contains("signcolumn=number"));
+    typed(&mut tui, ":set scl&<CR>");
+    assert_eq!(snapshot(&host).signcolumn, "auto");
+    let rd = cell::resolve(&host.own(), ROOT, "/self/vim/options/signcolumn")
+        .unwrap();
+    assert_eq!(ops::bytes(&host.own(), rd).unwrap(), b"auto\n");
+}
+
+#[test]
+fn sign_number_wrap_and_one_column_keep_text_and_cursor_geometry() {
+    let text = format!("{}\nsecond\n", "a".repeat(100));
+    let (_rig, host, editor, mut tui) =
+        scene("sign-number-wrap", text.as_bytes());
+    competing_signs(&host);
+    typed(&mut tui, ":set nu wrap scl=number<CR>");
+    let shown = tui.frame(12, 8).unwrap();
+    assert_eq!(shown.lines[0], format!("  1 {}", "a".repeat(8)));
+    assert_eq!(shown.lines[1], format!("    {}", "a".repeat(8)));
+    typed(&mut tui, "gj");
+    assert_eq!(editor.position(), (0, 8));
+    assert_eq!(tui.frame(12, 8).unwrap().cursor, (1, 4));
+    for mode in ["yes", "auto", "no", "number"] {
+        typed(&mut tui, &format!(":set scl={mode}<CR>gg0"));
+        let tiny = tui.frame(1, 6).unwrap();
+        assert_eq!(tiny.lines[0], "a");
+        assert_eq!(tiny.cursor, (0, 0));
+    }
+}
+
+#[path = "view_options/virtuals.rs"]
+mod virtuals;
+
+#[test]
+fn tabstop_and_shiftwidth_change_paint_motion_and_saved_source_together() {
+    let source = b"\talpha\n0123456789\n";
+    let (rig, host, editor, mut tui) = scene("tab-settings", source);
+    typed(&mut tui, ":set ts=4 sw=2<CR>gg0");
+    let shown = frame(&mut tui);
+    assert!(shown.lines[0].starts_with("    alpha"));
+    assert_eq!(shown.cursor, (0, 3));
+    typed(&mut tui, "j");
+    assert_eq!(editor.position(), (1, 3));
+    typed(&mut tui, "gg0>>");
+    assert_eq!(editor.text(), "\t  alpha\n0123456789\n");
+    assert!(frame(&mut tui).lines[0].starts_with("      alpha"));
+    typed(&mut tui, "u:w<CR>");
+    reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(rig.disk("one"), source);
+}
+
+#[test]
+fn different_window_tabstops_have_independent_cursor_and_pointer_geometry() {
+    let (_rig, host, editor, mut tui) = scene("tab-pointer", b"\talpha\n");
+    typed(&mut tui, ":set ts=4<CR><C-w>v:set ts=8<CR>");
+    let shown = frame(&mut tui);
+    assert!(shown.lines[0].contains("        alpha"));
+    assert!(shown.lines[0].contains("    alpha"));
+    let own = host.own();
+    for (id, cells) in [(0, 4), (1, 8)] {
+        let path = format!("/self/dev/windows/{id}/layout");
+        let rd = cell::resolve(&own, ROOT, &path).unwrap();
+        let h = own.open(rd, Rights::READ).unwrap();
+        let mut calls: &dyn Calls = &own;
+        let mut map =
+            reovim_client_api::windows::pointer_rows::Call(&mut calls, h);
+        let stamp = map.metrics().unwrap().stamp;
+        let hit = map
+            .hit(reovim_client_api::windows::pointer_rows::Hit {
+                stamp: stamp.clone(),
+                row: 0,
+                col: cells,
+            })
+            .unwrap();
+        assert_eq!(hit.cursor, 1);
+        let tab = map
+            .hit(reovim_client_api::windows::pointer_rows::Hit {
+                stamp,
+                row: 0,
+                col: cells - 1,
+            })
+            .unwrap();
+        assert_eq!(tab.cursor, 0);
+        ops::close(&own, h).unwrap();
+    }
+    assert_eq!(editor.text(), "\talpha\n");
+}

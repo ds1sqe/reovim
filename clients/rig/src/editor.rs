@@ -43,6 +43,7 @@ pub fn screen(rows: u64, lines: &[&str]) -> display::Screen {
 
 /// The tui over `host`, started in `dir` over `file` at `line`, the
 /// Plugins it opens being what `table` gives and its machine `clip`.
+/// The scrollbar is off so source geometry matches the nvim fixtures.
 ///
 /// # Errors
 /// What the boot of `/self/dev` or the first read of its cells said.
@@ -55,6 +56,9 @@ pub fn opened(
     line: Option<u64>,
 ) -> Result<Tui, Error> {
     let dev = dev::boot(host, table, clip, dir, file, line, "")?;
+    let option =
+        cell::resolve(&host.own(), dev, "display/0/options/scrollbar")?;
+    ops::put(&host.own(), option, b"0\n".to_vec())?;
     let plugin = reovim_plugin_minibuffer::boot();
     host.load("minibuffer", plugin.module, plugin.drivers)?;
     Tui::open(host.clone(), dev)

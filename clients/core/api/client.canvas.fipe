@@ -1,0 +1,16 @@
+##! Companion declaration on a window: non-text presentation binding.
+##!
+##! Source is a Plugin-owned READ cell offering display v1, encoded as
+##! display::Screen. The TUI paints its existing rows/runs as cells;
+##! looks are resolved look bits, not theme meanings. No drawing command
+##! language or pixel backend is introduced. NONE restores the grid View.
+##! Only the window's owning Plugin may bind; composition may also bind.
+##! Bind validates before replacing the source; source removal restores
+##! the grid and emits Modify. Current returns NONE for a grid window.
+##! canvas api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.canvas>
+## Needs WRITE.
+pub bind: (h: Rd<client.canvas>) -> (source: Rd<()>) -> ()
+## Needs READ.
+pub current: (h: Rd<client.canvas>) -> Rd<()>

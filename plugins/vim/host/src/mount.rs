@@ -5,7 +5,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use reovim_client_api::{NONE, buffers, draft};
-use reovim_kernel_interface::{Calls, DriverId, Error, Flags, Rd, Rights};
+use reovim_kernel_interface::{
+    Calls, DriverId, Error, Flags, Handle, Rd, Rights,
+};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
 use reovim_text_api::{history, publish, source_view, text};
 
@@ -125,11 +127,11 @@ impl Editor {
         ctx: &dyn Calls,
         home: Rd,
         buffer: Rd,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Handle>, Error> {
         let pointer = ops::lookup(ctx, buffer, "over")?;
         let over: Rd = decode(&ops::bytes(ctx, pointer)?)?;
         if !self.mount_contains(ctx, over)? {
-            return Ok(());
+            return Ok(None);
         }
         self.mount_draft(buffer, over);
         let rd = ctx.register(DriverId(0), home, Some("mounted"))?;
@@ -137,7 +139,7 @@ impl Editor {
         self.mount_retaining.set(Some(rd));
         let held = ctx.open(rd, Rights::READ);
         self.mount_retaining.set(None);
-        held.map(|_| ())
+        held.map(Some)
     }
 
     pub(super) fn mount_contains(
@@ -177,8 +179,16 @@ impl Editor {
         (self.mount_retaining.get() == Some(rd)).then_some(LEASE)
     }
 
+    fn mount_shown(&self) -> bool {
+        let state = self.mounted.borrow();
+        let Some(mounted) = state.as_ref() else { return false };
+        self.stays.borrow().values().any(|stay| {
+            mounted.drafts.iter().any(|(draft, _)| *draft == stay.draft)
+        })
+    }
+
     pub(super) fn mount_closed(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        if self.mount_transferred() {
+        if self.mount_shown() || self.mount_transferred() {
             return Ok(());
         }
         let Some(mounted) = self.mounted.borrow_mut().take() else {

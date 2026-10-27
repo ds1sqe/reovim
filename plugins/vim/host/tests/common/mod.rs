@@ -148,12 +148,21 @@ pub fn command(
     name: &str,
     args: Vec<(&str, reovim_sdk::dynamic::Value)>,
 ) -> String {
+    try_command(ctx, "/self/vim", name, args).unwrap()
+}
+
+pub fn try_command(
+    ctx: &dyn reovim_client::Calls,
+    surface: &str,
+    name: &str,
+    args: Vec<(&str, reovim_sdk::dynamic::Value)>,
+) -> Result<String, reovim_kernel_interface::Error> {
     use reovim_sdk::dynamic::{self, Value};
     let rd =
-        cell::resolve(ctx, ROOT, &format!("/self/vim/bin/{name}")).unwrap();
+        cell::resolve(ctx, ROOT, &format!("{surface}/bin/{name}")).unwrap();
     let (api, method) = ops::method(ctx, rd, "value").unwrap();
     let input = Value::Record(vec![
-        ("surface".into(), Value::Utf8("/self/vim".into())),
+        ("surface".into(), Value::Utf8(surface.into())),
         (
             "args".into(),
             Value::Record(
@@ -169,16 +178,15 @@ pub fn command(
         api,
         &method,
         dynamic::encode(&method.input, &input).unwrap(),
-    )
-    .unwrap();
-    match dynamic::decode(&method.output, &output).unwrap() {
+    )?;
+    Ok(match dynamic::decode(&method.output, &output).unwrap() {
         Value::Choice(_, value) => match *value {
             Value::Unit => String::new(),
             Value::Utf8(text) => text,
             value => panic!("unexpected command result: {value:?}"),
         },
         value => panic!("unexpected command result: {value:?}"),
-    }
+    })
 }
 
 pub use reovim_rig::finish_write as settled;
@@ -214,4 +222,21 @@ pub fn completed(
         reovim_client_tui::Step::Same => step,
         completed => completed,
     }
+}
+
+/// A retained Buffer has a usable declared looks provider under Vim.
+pub fn assert_looks(host: &Host, number: &str) {
+    use reovim_client_api::looks;
+    use reovim_kernel_interface::{Calls, Rights};
+    let ctx = host.own();
+    let node = cell::resolve(&ctx, ROOT, &format!("/self/vim/{number}/looks"))
+        .unwrap();
+    assert!(ops::info(&ctx, node).unwrap().apis.contains(&looks::hash()));
+    let h = ctx.open(node, Rights::READ).unwrap();
+    let mut calls: &dyn reovim_kernel_interface::Calls = &ctx;
+    let found = looks::Call(&mut calls, h)
+        .runs(looks::Range { from: 0, to: 64, window: NONE })
+        .unwrap();
+    ops::close(&ctx, h).unwrap();
+    assert_eq!(found.items, []);
 }

@@ -1,0 +1,45 @@
+##! `/self/dev/tabs`: ordered tab Resources, each with its own layout.
+##!
+##! Children enumerate stable tab Rds in tabline order. Create appends
+##! and selects a tab with one window over Ask, returning its tab rd.
+##! Select restores that tab's focused window; close releases its
+##! windows without closing shared Buffers. The final tab is Busy.
+##! Move uses a zero-based final index clamped to the last position.
+##! Only retains the named tab, preflighting every other context first.
+##! Snapshots share windows.current's revision; root names a tree node.
+##! Zoomed is NONE when the normal tree is visible. Floats are window
+##! Resources in that tab, discoverable under dev/windows, outside root.
+##! tabs api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.tabs>
+use client.open
+## The Move type.
+pub type Move {
+    ## The tab field.
+    pub tab: Rd<()>,
+    ## The index field.
+    pub index: U64,
+}
+## The Tab type.
+pub type Tab {
+    ## The revision field.
+    pub revision: U64,
+    ## The root field.
+    pub root: Rd<()>,
+    ## The focused field.
+    pub focused: Rd<()>,
+    ## The zoomed field.
+    pub zoomed: Rd<()>,
+}
+## Needs WRITE.
+pub create: (h: Rd<client.tabs>) -> (target: Rd<()>) -> (plugin: String) -> (name: String) -> (line: U64) -> (locator: String) -> Rd<()>
+## Needs WRITE.
+pub select: (h: Rd<client.tabs>) -> (tab: Rd<()>) -> ()
+## Needs WRITE.
+pub close: (h: Rd<client.tabs>) -> (tab: Rd<()>) -> ()
+## Needs READ.
+pub inspect: (h: Rd<client.tabs>) -> (tab: Rd<()>) -> Tab
+## Needs WRITE.
+pub move: (h: Rd<client.tabs>) -> (tab: Rd<()>) -> (index: U64) -> ()
+## Needs WRITE.
+pub only: (h: Rd<client.tabs>) -> (tab: Rd<()>) -> ()

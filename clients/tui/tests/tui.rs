@@ -257,6 +257,10 @@ fn hosted(rig: &Rig, file: Option<&str>) -> (Tui, Stub, Rc<Host>) {
     let host = rig.host();
     let dev =
         dev::boot(&host, table, Clip::none(), "", file, None, "").unwrap();
+    // Source projection fixtures retain nvim's full text width.
+    let option =
+        cell::resolve(&host.own(), dev, "display/0/options/scrollbar").unwrap();
+    ops::put(&host.own(), option, b"0\n".to_vec()).unwrap();
     (Tui::open(host.clone(), dev).unwrap(), stub, host)
 }
 
@@ -879,8 +883,11 @@ fn a_none_view_does_not_hide_current_gone() {
 /// answers before any of them.
 #[derive(Default)]
 struct Served {
+    calls: u64,
+    scope: Option<Rd>,
     looks: Vec<looks::Look>,
     lines: Vec<looks::Virtual>,
+    signs: Vec<looks::Sign>,
     line_queries: Vec<(u64, u64)>,
     asked: Vec<(u64, u64)>,
     refuses: VecDeque<Error>,
@@ -892,6 +899,7 @@ struct Served {
 /// what a Plugin with a decoration to draw registers.
 #[derive(Clone)]
 struct Looks {
+    module: Option<reovim_kernel_interface::ModuleId>,
     /// The name the rd it serves looks over goes by, which is the name
     /// it registers its own child under.
     over: String,
@@ -944,11 +952,21 @@ impl Driver for Looks {
         if api != looks::hash() {
             return Reply::err(Error::Unsupported);
         }
+        self.served.borrow_mut().calls += 1;
         looks::dispatch(self, ctx, Rd(h), number, input).into()
     }
 }
 
 impl looks::Api for Looks {
+    fn signs(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: looks::Range,
+    ) -> Result<Vec<looks::Sign>, Error> {
+        Ok(self.served.borrow().signs.clone())
+    }
+
     fn lines(
         &self,
         _: &dyn Calls,
@@ -957,6 +975,9 @@ impl looks::Api for Looks {
     ) -> Result<Vec<looks::Virtual>, Error> {
         let mut served = self.served.borrow_mut();
         served.line_queries.push((range.from, range.to));
+        if served.scope.is_some_and(|scope| scope != range.window) {
+            return Ok(Vec::new());
+        }
         Ok(served.lines.clone())
     }
 
@@ -983,10 +1004,11 @@ impl looks::Api for Looks {
 /// for the draft it follows: `decls` is what it reports at that node.
 fn loading(host: &Rc<Host>, name: &str, over: Rd, decls: Vec<Decl>) -> Looks {
     let over = ops::info(&host.own(), over).unwrap().name.unwrap();
-    let it = Rc::new(Looks { over, decls, served: Rc::default() });
+    let it =
+        Rc::new(Looks { module: None, over, decls, served: Rc::default() });
     let drivers: Vec<Rc<dyn Driver>> = vec![it.clone()];
-    host.load(name, it.clone(), drivers).unwrap();
-    it.as_ref().clone()
+    let module = host.load(name, it.clone(), drivers).unwrap();
+    Looks { module: Some(module), ..it.as_ref().clone() }
 }
 
 /// One that declares the api, under `looks-stub`.
@@ -1015,7 +1037,7 @@ fn grumbles(host: &Rc<Host>) -> Vec<(u8, String)> {
 
 /// One look a Plugin serves over those bytes.
 const fn looked(from: u64, to: u64, style: u64, priority: u64) -> looks::Look {
-    looks::Look { from, to, style, priority }
+    looks::Look { until: 0, from, to, style, priority }
 }
 
 /// The run a meaning draws as, in the bytes of the row it is on.
@@ -1119,6 +1141,23 @@ fn a_hidden_cell_is_not_drawn_off_the_cursors_row() {
     assert_lines(&off, &["bold", "plain"]);
     assert_eq!(off.runs[0], [drawn(0, 4, sgr::STRONG)]);
     assert_eq!(off.cursor, (1, 0), "column 0 of the row it is on");
+    let ctx = host.own();
+    let layout =
+        cell::resolve(&ctx, ROOT, "/self/dev/windows/0/layout").unwrap();
+    let h = ctx.open(layout, Rights::READ).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let mut call =
+        reovim_client_api::windows::pointer_rows::Call(&mut calls, h);
+    let stamp = call.metrics().unwrap().stamp;
+    let at = call
+        .hit(reovim_client_api::windows::pointer_rows::Hit {
+            stamp,
+            row: 0,
+            col: 0,
+        })
+        .unwrap();
+    assert_eq!(at.cursor, 2, "the concealed marker has no screen cell");
+    ops::close(&ctx, h).unwrap();
 
     // The cursor on that row shows every hidden cell of it, as nvim's
     // `concealcursor` default does; a marker then draws in nothing.
@@ -1224,7 +1263,15 @@ fn a_script_overlay_draws_and_restores_the_buffer() {
 }
 
 fn virtual_line(at: u64, text: &str, style: u64) -> looks::Virtual {
-    looks::Virtual { at, priority: 0, text: text.into(), style }
+    looks::Virtual {
+        column: 0,
+        until: 0,
+        placement: looks::Virtual::BELOW,
+        at,
+        priority: 0,
+        text: text.into(),
+        style,
+    }
 }
 
 #[test]
@@ -1247,6 +1294,25 @@ fn virtual_rows_clip_and_keep_source_cursor_visible() {
     assert_lines(&frame, &["one", "answer", "second"]);
     assert_eq!(frame.cursor, (0, 0));
     assert_eq!(frame.runs[1], [drawn(0, 6, sgr::GREEN)]);
+    let ctx = host.own();
+    let layout =
+        cell::resolve(&ctx, ROOT, "/self/dev/windows/0/layout").unwrap();
+    let h = ctx.open(layout, Rights::READ).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let mut call =
+        reovim_client_api::windows::pointer_rows::Call(&mut calls, h);
+    let metrics = call.metrics().unwrap();
+    assert_eq!((metrics.top, metrics.visible, metrics.total), (0, 1, 4));
+    assert_eq!(
+        call.hit(reovim_client_api::windows::pointer_rows::Hit {
+            stamp: metrics.stamp,
+            row: 1,
+            col: 0,
+        }),
+        Err(Error::Invalid),
+        "a virtual row has no source byte"
+    );
+    ops::close(&ctx, h).unwrap();
     press(&mut tui, &stub, Act::Show(view(4, ""))).unwrap();
     let frame = tui.frame(6, 4).unwrap();
     assert_lines(&frame, &["two", "three", "four"]);
@@ -1425,3 +1491,160 @@ fn theme_changes_recolour_every_visible_region_in_one_frame() {
         recoloured_region(role);
     }
 }
+
+#[test]
+fn gutter_signs_compose_by_priority_without_touching_source() {
+    let rig = Rig::new("sign-gutter");
+    rig.file("note", b"one\ntwo\nthree\n");
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    let first = looking(&host, stub.buffer());
+    let second =
+        loading(&host, "other-signs", stub.buffer(), vec![looks::decl()]);
+    first.served.borrow_mut().signs = vec![looks::Sign {
+        until: 0,
+        line: 0,
+        glyph: "+".into(),
+        look: sgr::GREEN,
+        priority: 1,
+    }];
+    second.served.borrow_mut().signs = vec![looks::Sign {
+        until: 0,
+        line: 0,
+        glyph: "~".into(),
+        look: sgr::YELLOW,
+        priority: 2,
+    }];
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    let frame = tui.frame(8, 5).unwrap();
+    assert_lines(&frame, &["~one", " two", " three"]);
+    assert_eq!(frame.cursor, (0, 1));
+    assert_eq!(frame.runs[0][0], drawn(0, 1, sgr::YELLOW));
+    assert_eq!(
+        ops::bytes(&host.own(), stub.buffer()).unwrap(),
+        b"one\ntwo\nthree\n"
+    );
+    host.unload("looks-stub").unwrap();
+    host.unload("other-signs").unwrap();
+    tui.tick().unwrap();
+    assert_lines(&tui.frame(8, 5).unwrap(), &["one", "two", "three"]);
+}
+
+fn virtual_item(at: u64, placement: u8, text: &str) -> looks::Virtual {
+    looks::Virtual {
+        column: 0,
+        until: 0,
+        at,
+        placement,
+        text: text.into(),
+        priority: 0,
+        style: sgr::GREEN,
+    }
+}
+
+#[test]
+fn virtual_placements_share_source_cursor_geometry_and_priority() {
+    use looks::Virtual as V;
+    let rig = Rig::new("virtual-placements");
+    rig.file("note", "a界z\nnext\n".as_bytes());
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    let first = looking(&host, stub.buffer());
+    let other =
+        loading(&host, "more-virtuals", stub.buffer(), vec![looks::decl()]);
+    let mut later = virtual_item(1, V::COL, "!");
+    later.priority = 10;
+    first.served.borrow_mut().lines = vec![
+        virtual_item(0, V::ABOVE, "上\tA"),
+        virtual_item(1, V::COL, "한\t"),
+        later,
+        virtual_item(1, V::EOL, "tail"),
+        virtual_item(1, V::BELOW, "下\tB"),
+    ];
+    other.served.borrow_mut().lines = vec![virtual_item(1, V::COL, "?")];
+    press(&mut tui, &stub, Act::Show(view(1, ""))).unwrap();
+    let shown = tui.frame(24, 8).unwrap();
+    assert_lines(
+        &shown,
+        &["上      A", "a한     ?!界z tail", "下      B", "next"],
+    );
+    assert_eq!(shown.cursor, (1, 10));
+    assert_eq!(
+        ops::bytes(&host.own(), stub.buffer()).unwrap(),
+        "a界z\nnext\n".as_bytes()
+    );
+    host.unload("looks-stub").unwrap();
+    host.unload("more-virtuals").unwrap();
+    assert_lines(&tui.frame(24, 8).unwrap(), &["a界z", "next"]);
+}
+
+#[test]
+fn virtual_placements_accept_eof_and_reject_bad_tags_anchors_and_controls() {
+    use looks::Virtual as V;
+    let rig = Rig::new("virtual-eof");
+    rig.file("note", "한\n".as_bytes());
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    let provider = looking(&host, stub.buffer());
+    provider.served.borrow_mut().lines = vec![
+        virtual_item(4, V::ABOVE, "A"),
+        virtual_item(4, V::COL, "C"),
+        virtual_item(4, V::EOL, "E"),
+        virtual_item(4, V::BELOW, "B"),
+        virtual_item(1, V::COL, "bad byte"),
+        virtual_item(4, 99, "bad tag"),
+        virtual_item(4, V::EOL, "bad\x1b"),
+    ];
+    debugged(&host);
+    press(&mut tui, &stub, Act::Show(view(4, ""))).unwrap();
+    let shown = tui.frame(12, 8).unwrap();
+    assert_lines(&shown, &["A", "한C E", "B"]);
+    assert_eq!(shown.cursor, (1, 3));
+    assert!(grumbles(&host).iter().any(|line| line.1.contains("Invalid")));
+}
+
+#[test]
+fn every_virtual_placement_orders_eof_items_and_retires_both_providers() {
+    use looks::Virtual as V;
+    for placement in [V::BELOW, V::COL, V::EOL, V::ABOVE] {
+        let rig = Rig::new(&format!("virtual-matrix-{placement}"));
+        rig.file("note", "한\n".as_bytes());
+        let (mut tui, stub, host) = hosted(&rig, Some("note"));
+        let first = looking(&host, stub.buffer());
+        let second = loading(
+            &host,
+            "other-virtuals",
+            stub.buffer(),
+            vec![looks::decl()],
+        );
+        let mut later = virtual_item(4, placement, "3");
+        later.priority = 9;
+        first.served.borrow_mut().lines = vec![
+            later,
+            virtual_item(4, placement, "1"),
+            virtual_item(1, placement, "bad byte"),
+            virtual_item(4, placement, "bad\r"),
+            virtual_item(99, placement, "bad range"),
+        ];
+        second.served.borrow_mut().lines =
+            vec![virtual_item(4, placement, "2")];
+        debugged(&host);
+        press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+        let expected: &[&str] = match placement {
+            V::BELOW => &["한", "1", "2", "3"],
+            V::ABOVE => &["1", "2", "3", "한"],
+            V::COL => &["한123"],
+            _ => &["한 1 2 3"],
+        };
+        assert_lines(&tui.frame(16, 8).unwrap(), expected);
+        assert!(grumbles(&host).iter().any(|line| line.1.contains("Invalid")));
+        assert_eq!(
+            ops::bytes(&host.own(), stub.buffer()).unwrap(),
+            "한\n".as_bytes()
+        );
+        host.unload("looks-stub").unwrap();
+        host.unload("other-virtuals").unwrap();
+        tui.tick().unwrap();
+        assert_lines(&tui.frame(16, 8).unwrap(), &["한"]);
+    }
+}
+
+#[path = "tui/expiry.rs"]
+mod expiry;

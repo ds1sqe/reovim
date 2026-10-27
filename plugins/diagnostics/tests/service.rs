@@ -125,7 +125,11 @@ impl Test {
                 node,
                 looks::hash(),
                 &looks::decl().methods[0],
-                encode(&looks::Range { from: 0, to: 100 }),
+                encode(&looks::Range {
+                    window: reovim_client_api::NONE,
+                    from: 0,
+                    to: 100,
+                }),
             )
             .unwrap(),
         )

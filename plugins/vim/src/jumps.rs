@@ -26,7 +26,7 @@ pub struct Jump {
 
 /// The list, and where a walk of it stands: `at == list.len()` is the
 /// newest end, the live position, standing on no entry of its own.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Jumps {
     pub(crate) list: Vec<Jump>,
     pub(crate) at: usize,

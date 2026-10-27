@@ -134,7 +134,7 @@ fn diagnostic_looks_follow_edits_without_virtual_output() {
         let h = ctx.open(node, Rights::READ).unwrap();
         let mut caller: &dyn Calls = &ctx;
         let result = looks::Call(&mut caller, h)
-            .runs(looks::Range { from, to })
+            .runs(looks::Range { window: reovim_client_api::NONE, from, to })
             .unwrap();
         ops::close(&ctx, h).unwrap();
         result.items
@@ -158,7 +158,11 @@ fn diagnostic_looks_follow_edits_without_virtual_output() {
     let mut caller: &dyn Calls = &ctx;
     assert_eq!(
         looks::Call(&mut caller, h)
-            .lines(looks::Range { from: 0, to: editor.text().len() as u64 })
+            .lines(looks::Range {
+                window: reovim_client_api::NONE,
+                from: 0,
+                to: editor.text().len() as u64
+            })
             .unwrap(),
         []
     );

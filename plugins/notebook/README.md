@@ -218,7 +218,10 @@ at most 128 moves globally, round-robin between surfaces, checking input and
 its 2 ms elapsed allowance between moves. The tick is outside frame building.
 Host requests use the owner's Calls; no Calls is retained across ticks.
 An active cell shows `[running]`. Typed `<C-c>` interrupts the focused draft
-before ordinary Vim/search handling; macro-fed keys retain their meaning.
+before ordinary Vim/search handling; the key is consumed later in FIFO order
+with its normal Vim meaning. Macro-fed keys retain their meaning. A `<C-c>`
+typed after a queued focus change may interrupt the running cell and also
+reach the newly focused window.
 Interrupt withdraws this submission's accepted definitions and closes its
 handles. Earlier accepted names remain usable; completed host effects remain.
 The stopped Machine keeps private frames quiescent until next begin/reset.

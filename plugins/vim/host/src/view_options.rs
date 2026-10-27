@@ -20,8 +20,16 @@ impl Editor {
 }
 
 impl view_options::Api for Editor {
-    fn snapshot(&self, _: &dyn Calls, _: Rd) -> Result<Values, Error> {
-        Ok(self.vim.borrow().view_options().clone())
+    fn snapshot(&self, _: &dyn Calls, rd: Rd) -> Result<Values, Error> {
+        let window = self
+            .stays
+            .borrow()
+            .values()
+            .find(|stay| stay.cells.options_root == rd)
+            .map(|stay| stay.window)
+            .or_else(|| self.stay().ok().map(|stay| stay.window))
+            .ok_or(Error::Closed)?;
+        Ok(self.vim.borrow().window_options(window)?.clone())
     }
 }
 
@@ -47,10 +55,18 @@ pub fn registered(
         "wrap",
         "linebreak",
         "cursorline",
+        "indentguides",
         "colorcolumn",
         "scrolloff",
         "list",
         "listchars",
+        "signcolumn",
+        "foldlevel",
+        "foldcolumn",
+        "tabstop",
+        "shiftwidth",
+        "foldmethod",
+        "foldignore",
     ] {
         let rd = ctx.register(DRIVER, root, Some(name))?;
         ctx.report(rd, Flags::READ, &[])?;

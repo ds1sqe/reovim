@@ -271,8 +271,10 @@ impl Vim {
             Motion::Right => self.repeat(n, Self::right),
             Motion::Up => self.repeat(n, |v| v.vertical(false)),
             Motion::Down => self.repeat(n, |v| v.vertical(true)),
-            Motion::LineStart => self.go(self.line_start(self.cursor)),
-            Motion::FirstNonBlank => self.go(self.first_non_blank(self.cursor)),
+            Motion::LineStart => self.go(self.line_start(self.window.cursor)),
+            Motion::FirstNonBlank => {
+                self.go(self.first_non_blank(self.window.cursor))
+            }
             Motion::LineEnd => self.line_end_motion(n),
             Motion::WordForward { big } => {
                 self.repeat(n, |v| v.word_forward(big))
@@ -309,13 +311,14 @@ impl Vim {
 
     /// Resolve against the viewport after preceding keys in this frame.
     fn window_motion(&mut self, motion: Motion, n: usize) -> Effect {
-        self.scrolled(self.rows);
-        let shown = self.rows.max(1).min(self.line_count() - self.top);
+        self.scrolled(self.window.rows);
+        let shown =
+            self.window.rows.max(1).min(self.line_count() - self.window.top);
         let offset = n.max(1).min(shown) - 1;
         let line = match motion {
-            Motion::High => self.top + offset,
-            Motion::Low => self.top + shown - 1 - offset,
-            _ => self.top + (shown - 1) / 2,
+            Motion::High => self.window.top + offset,
+            Motion::Low => self.window.top + shown - 1 - offset,
+            _ => self.window.top + (shown - 1) / 2,
         };
         self.jump(line)
     }
@@ -326,12 +329,12 @@ impl Vim {
     fn line_end_motion(&mut self, n: usize) -> Effect {
         let down = self.repeat(n - 1, |v| v.vertical(true));
         let to = if self.pending.running {
-            self.line_end(self.cursor)
+            self.line_end(self.window.cursor)
         } else {
-            self.last_char(self.cursor)
+            self.last_char(self.window.cursor)
         };
         let end = self.go(to);
-        self.want = usize::MAX;
+        self.window.want = usize::MAX;
         self.keep_want = true;
         if down == Effect::Moved { down } else { end }
     }
@@ -346,7 +349,7 @@ impl Vim {
         }
         self.set_previous();
         let start = self.line_at(line).unwrap_or(0);
-        self.go_clamped(self.at_screen_column(start, self.want))
+        self.go_clamped(self.at_screen_column(start, self.window.want))
     }
 
     /// `;` and `,`: the last find again, reversed for `,`.
@@ -403,12 +406,16 @@ impl Vim {
         c: char,
         mut stop: bool,
     ) -> Option<usize> {
-        let (start, end) =
-            (self.line_start(self.cursor), self.line_end(self.cursor));
-        let (mut at, mut left) = (self.cursor, n);
+        let (start, end) = (
+            self.line_start(self.window.cursor),
+            self.line_end(self.window.cursor),
+        );
+        let (mut at, mut left) = (self.window.cursor, n);
         while left > 0 {
             at = self.stepped(at, start, end, kind.forward())?;
-            left -= usize::from(stop && self.text[at..].starts_with(c));
+            left -= usize::from(
+                stop && self.buffer_state.text[at..].starts_with(c),
+            );
             stop = true;
         }
         Some(match (kind.before(), kind.forward()) {
@@ -448,10 +455,11 @@ impl Vim {
     }
 
     fn matching_bracket(&self) -> Option<usize> {
-        let end = self.line_end(self.cursor);
+        let end = self.line_end(self.window.cursor);
         let brackets = ['(', ')', '[', ']', '{', '}'];
-        let at = self.cursor + self.text[self.cursor..end].find(brackets)?;
-        let bytes = self.text.as_bytes();
+        let at = self.window.cursor
+            + self.buffer_state.text[self.window.cursor..end].find(brackets)?;
+        let bytes = self.buffer_state.text.as_bytes();
         let open = bytes[at];
         let (pair, step): (u8, isize) = match open {
             b'(' => (b')', 1),
@@ -475,10 +483,10 @@ impl Vim {
     /// Buffer's own table, `A`-`Z` in `files`, keyed by this Buffer's
     /// source; nothing over a Buffer with none to key it by.
     pub(crate) fn set_mark(&mut self, name: char) -> Effect {
-        let pos = self.pos_at(self.cursor);
+        let pos = self.pos_at(self.window.cursor);
         if name.is_ascii_lowercase() {
-            self.marks.local.insert(name, pos);
-        } else if let Some(source) = self.source {
+            self.buffer_state.marks.local.insert(name, pos);
+        } else if let Some(source) = self.window.source {
             self.files.insert(name, (source, pos));
         }
         Effect::Moved
@@ -489,9 +497,9 @@ impl Vim {
     /// own arrival by a file mark. The departing place is kept in the
     /// jump list too.
     pub(crate) fn set_previous(&mut self) {
-        let pos = self.pos_at(self.cursor);
-        self.marks.local.insert('\'', pos);
-        self.jumps.push(Jump { source: self.source, pos });
+        let pos = self.pos_at(self.window.cursor);
+        self.buffer_state.marks.local.insert('\'', pos);
+        self.window.jumps.push(Jump { source: self.window.source, pos });
     }
 
     /// Where `name` points, and the source elsewhere than this
@@ -504,11 +512,13 @@ impl Vim {
     pub(crate) fn found_mark(&self, name: char) -> Option<(Option<Rd>, Pos)> {
         let key = if name == '`' { '\'' } else { name };
         let default = (key == '\'').then(Pos::default);
-        if let Some(pos) = self.marks.local.get(&key).copied().or(default) {
+        if let Some(pos) =
+            self.buffer_state.marks.local.get(&key).copied().or(default)
+        {
             return Some((None, self.visual_end(key, pos)));
         }
         let &(rd, pos) = self.files.get(&name)?;
-        let elsewhere = (self.source != Some(rd)).then_some(rd);
+        let elsewhere = (self.window.source != Some(rd)).then_some(rd);
         Some((elsewhere, pos))
     }
 
@@ -518,7 +528,10 @@ impl Vim {
     /// columns `leave_visual` stores, the ones `gv` needs back to
     /// reselect the same columns, not the line's own bounds.
     fn visual_end(&self, key: char, pos: Pos) -> Pos {
-        let lines = self.last_visual.is_some_and(|s| s.kind == Visual::Line);
+        let lines = self
+            .buffer_state
+            .last_visual
+            .is_some_and(|s| s.kind == Visual::Line);
         match (key, lines) {
             ('<', true) => Pos { column: 0, ..pos },
             ('>', true) => Pos { column: usize::MAX, ..pos },
@@ -563,17 +576,22 @@ impl Vim {
     /// one of this source lands here (`landed`). `'` is set
     /// to where the walk stood if it began at the newest end.
     pub(crate) fn jumped(&mut self, back: bool, n: usize) -> Effect {
-        let here = Jump { source: self.source, pos: self.pos_at(self.cursor) };
-        let newest = self.jumps.at == self.jumps.list.len();
-        let Some(jump) = self.jumps.walk(back, n, here) else {
+        let here = Jump {
+            source: self.window.source,
+            pos: self.pos_at(self.window.cursor),
+        };
+        let newest = self.window.jumps.at == self.window.jumps.list.len();
+        let Some(jump) = self.window.jumps.walk(back, n, here) else {
             self.ring();
             return Effect::Nothing;
         };
         if newest {
-            self.marks.local.insert('\'', here.pos);
+            self.buffer_state.marks.local.insert('\'', here.pos);
         }
-        let effect =
-            jump.source.filter(|_| jump.source != self.source).map_or_else(
+        let effect = jump
+            .source
+            .filter(|_| jump.source != self.window.source)
+            .map_or_else(
                 || self.landed(jump.pos),
                 |source| Effect::Goto(going(source, jump.pos, Land::Walked)),
             );
@@ -605,7 +623,8 @@ impl Vim {
         // The motion moves to find the span's end, then everything it
         // did to the cursor and the want is undone: the operator's
         // landing sets the want, as `w_set_curswant` has it.
-        let (start, want, keep) = (self.cursor, self.want, self.keep_want);
+        let (start, want, keep) =
+            (self.window.cursor, self.window.want, self.keep_want);
         let mut kind = motion.extent(self.find);
         self.pending.running = true;
         let moved = match motion {
@@ -614,8 +633,9 @@ impl Vim {
             _ => self.move_by(motion, n),
         };
         self.pending.running = false;
-        let end = self.cursor;
-        (self.cursor, self.want, self.keep_want) = (start, want, keep);
+        let end = self.window.cursor;
+        (self.window.cursor, self.window.want, self.keep_want) =
+            (start, want, keep);
         if moved == Effect::Nothing && !self.still_a_place(motion) {
             return None;
         }
@@ -630,7 +650,7 @@ impl Vim {
         if rule1 && from <= self.first_non_blank(from) && from != to {
             kind = Extent::Linewise;
         }
-        Some((from, to.min(self.text.len()), kind))
+        Some((from, to.min(self.buffer_state.text.len()), kind))
     }
 
     /// Whether a motion that moved nothing still names the place the
@@ -715,7 +735,7 @@ impl Vim {
             && span.2 == Extent::Linewise
             && motion.inner_block()
         {
-            self.cursor = self.first_non_blank(self.cursor);
+            self.window.cursor = self.first_non_blank(self.window.cursor);
         }
         effect
     }
@@ -730,7 +750,7 @@ impl Vim {
         if kind == Extent::Linewise || one_line {
             return span;
         }
-        let rest = &self.text[to..self.line_end(to)];
+        let rest = &self.buffer_state.text[to..self.line_end(to)];
         let blank = rest.bytes().all(|b| b == b' ' || b == b'\t');
         if blank && from <= self.first_non_blank(from) {
             return (from, to, Extent::Linewise);
@@ -762,9 +782,9 @@ impl Vim {
             _ => {}
         }
         let text = if linewise {
-            &self.text[self.line_start(from)..self.line_end(to)]
+            &self.buffer_state.text[self.line_start(from)..self.line_end(to)]
         } else {
-            &self.text[at..at + len]
+            &self.buffer_state.text[at..at + len]
         };
         let kind = if linewise { Kind::Line } else { Kind::Char };
         // nvim's `op_delete` returns before the register on an empty
@@ -802,15 +822,15 @@ impl Vim {
     ) -> Effect {
         let start = self.line_start(from);
         let end = self.line_end(to);
-        let block = self.text[start..end]
+        let tabstop = self.tabstop();
+        let shiftwidth = self.shiftwidth();
+        let block = self.buffer_state.text[start..end]
             .split('\n')
-            .map(|line| {
-                (0..times).fold(String::from(line), |l, _| shift(&l, right))
-            })
+            .map(|line| repeated_shift(line, right, times, tabstop, shiftwidth))
             .collect::<Vec<_>>()
             .join("\n");
         let effect = self.replace(start, end - start, block);
-        self.cursor = self.at_screen_column(start, self.want);
+        self.window.cursor = self.at_screen_column(start, self.window.want);
         self.clamp();
         effect
     }
@@ -825,17 +845,22 @@ impl Vim {
         linewise: bool,
     ) -> Effect {
         let (at, len) = if linewise {
-            let end =
-                at + len - usize::from(self.text[at..at + len].ends_with('\n'));
-            let at = at + usize::from(self.text[at..].starts_with('\n'));
+            let end = at + len
+                - usize::from(
+                    self.buffer_state.text[at..at + len].ends_with('\n'),
+                );
+            let at = at
+                + usize::from(self.buffer_state.text[at..].starts_with('\n'));
             (at, end - at)
         } else {
             (at, len)
         };
-        let cased: String =
-            self.text[at..at + len].chars().map(|c| recase(op, c)).collect();
+        let cased: String = self.buffer_state.text[at..at + len]
+            .chars()
+            .map(|c| recase(op, c))
+            .collect();
         let effect = self.replace(at, len, cased);
-        self.cursor = from;
+        self.window.cursor = from;
         self.clamp();
         effect
     }
@@ -843,8 +868,8 @@ impl Vim {
     /// `~`: the case of `n` chars from the cursor on its line
     /// toggled, the cursor moved past them.
     pub(crate) fn tilde(&mut self, n: usize) -> Effect {
-        let end = self.line_end(self.cursor);
-        let len: usize = self.text[self.cursor..end]
+        let end = self.line_end(self.window.cursor);
+        let len: usize = self.buffer_state.text[self.window.cursor..end]
             .chars()
             .take(n)
             .map(char::len_utf8)
@@ -852,13 +877,13 @@ impl Vim {
         if len == 0 {
             return Effect::Nothing;
         }
-        let at = self.cursor;
-        let cased: String = self.text[at..at + len]
+        let at = self.window.cursor;
+        let cased: String = self.buffer_state.text[at..at + len]
             .chars()
             .map(|c| recase(Operator::Toggle, c))
             .collect();
         let effect = self.replace(at, len, cased);
-        self.cursor = at + len;
+        self.window.cursor = at + len;
         self.clamp();
         effect
     }
@@ -867,9 +892,10 @@ impl Vim {
     /// its own end; the cursor where the span began, so `yy` does not
     /// move and `yk` keeps its column on the line above.
     fn yanked(&mut self, from: usize, at: usize, len: usize) -> Effect {
+        self.yank = Some(alloc::vec![(at, at + len)]);
         let close = self.last_char_before(at + len, at);
-        self.marks.local.insert('[', self.pos_at(at));
-        self.marks.local.insert(']', self.pos_at(close));
+        self.buffer_state.marks.local.insert('[', self.pos_at(at));
+        self.buffer_state.marks.local.insert(']', self.pos_at(close));
         self.go_clamped(from.min(self.bound()));
         Effect::Moved
     }
@@ -886,11 +912,11 @@ impl Vim {
     /// empty span takes nothing, yet the cursor still lands at it:
     /// `di"` within `""` goes to the close.
     fn deleted(&mut self, at: usize, len: usize, linewise: bool) -> Effect {
-        let before = self.cursor;
-        let whole = !linewise && at == 0 && len == self.text.len();
+        let before = self.window.cursor;
+        let whole = !linewise && at == 0 && len == self.buffer_state.text.len();
         let effect = if whole {
             let text = String::from("\n");
-            self.text.clone_from(&text);
+            self.buffer_state.text.clone_from(&text);
             self.joining = false;
             Effect::Edits(alloc::vec![edited(0, len, text, false)])
         } else {
@@ -898,14 +924,14 @@ impl Vim {
         };
         let start = at.min(self.bound());
         let line = self.line_start(start);
-        self.cursor = if linewise {
-            self.at_screen_column(line, self.want)
+        self.window.cursor = if linewise {
+            self.at_screen_column(line, self.window.want)
         } else {
             start
         };
         self.clamp();
         if effect == Effect::Nothing {
-            return moved(self.cursor != before);
+            return moved(self.window.cursor != before);
         }
         effect
     }
@@ -914,7 +940,7 @@ impl Vim {
     /// typing joining the delete's revision.
     fn changed(&mut self, at: usize, len: usize) -> Effect {
         let effect = self.remove(at, len);
-        self.cursor = at;
+        self.window.cursor = at;
         self.mode = Mode::Insert;
         self.indent = 0;
         if effect == Effect::Nothing { Effect::Moved } else { effect }
@@ -923,13 +949,13 @@ impl Vim {
     /// `ce` under `c`: on a word's last char, just that char; else
     /// `e`.
     fn change_word_span(&mut self, n: usize, big: bool) -> Option<Span> {
-        let next = self.forward_char(self.cursor);
-        let at_end = next >= self.text.len()
-            || self.class_changes(self.cursor, next, big);
+        let next = self.forward_char(self.window.cursor);
+        let at_end = next >= self.buffer_state.text.len()
+            || self.class_changes(self.window.cursor, next, big);
         if n == 1 && at_end {
             return Some((
-                self.cursor,
-                next.min(self.text.len()),
+                self.window.cursor,
+                next.min(self.buffer_state.text.len()),
                 Extent::Exclusive,
             ));
         }
@@ -941,11 +967,11 @@ impl Vim {
     pub(crate) fn whole_lines(&self, from: usize, to: usize) -> (usize, usize) {
         let start = self.line_start(from);
         let end = self.line_end(to);
-        if end < self.text.len() {
+        if end < self.buffer_state.text.len() {
             (start, end + 1 - start)
         } else {
             let at = start.saturating_sub(1);
-            (at, self.text.len() - at)
+            (at, self.buffer_state.text.len() - at)
         }
     }
 
@@ -956,7 +982,7 @@ impl Vim {
         let end = self.line_end(to);
         let indent = self.indent_of(from);
         let effect = self.replace(start, end - start, indent.clone());
-        self.cursor = start + indent.len();
+        self.window.cursor = start + indent.len();
         self.mode = Mode::Insert;
         self.indent = indent.len();
         effect
@@ -1108,10 +1134,10 @@ impl Vim {
         text: &str,
     ) -> Effect {
         let block = alloc::format!("{text}\n").repeat(n);
-        let end = self.line_end(self.cursor);
-        let last = end >= self.text.len();
+        let end = self.line_end(self.window.cursor);
+        let last = end >= self.buffer_state.text.len();
         let at = match (after, last) {
-            (false, _) => self.line_start(self.cursor),
+            (false, _) => self.line_start(self.window.cursor),
             (true, false) => end + 1,
             (true, true) => end,
         };
@@ -1122,18 +1148,18 @@ impl Vim {
         };
         let effect = self.replace(at, 0, put);
         let first = at + usize::from(after && last);
-        self.cursor = self.first_non_blank(first);
+        self.window.cursor = self.first_non_blank(first);
         self.clamp();
         effect
     }
 
     fn paste_chars(&mut self, after: bool, n: usize, text: &str) -> Effect {
         let put = text.repeat(n);
-        let at = if after { self.append_at() } else { self.cursor };
+        let at = if after { self.append_at() } else { self.window.cursor };
         let lines = put.contains('\n');
         let effect = self.replace(at, 0, put);
         let end = self.prev_char(at + effect_len(&effect));
-        self.cursor = if lines { at } else { end };
+        self.window.cursor = if lines { at } else { end };
         effect
     }
 
@@ -1150,17 +1176,17 @@ impl Vim {
             text.split('\n').map(|piece| piece.repeat(n)).collect();
         let width = pieces.iter().map(|p| p.chars().count()).max();
         let (line, column) = self.position();
-        let on_char = self.cursor < self.line_end(self.cursor);
+        let on_char = self.window.cursor < self.line_end(self.window.cursor);
         let column = column + usize::from(after && on_char);
         let mut edits = Vec::new();
         for (i, piece) in pieces.iter().enumerate() {
             let (at, text) =
                 self.block_piece(line + i, column, piece, width.unwrap_or(0));
-            self.text.insert_str(at, &text);
+            self.buffer_state.text.insert_str(at, &text);
             edits.push(edited(at, 0, text, i > 0));
         }
         let start = self.line_at(line).unwrap_or(0);
-        self.cursor = self.at_column(start, column);
+        self.window.cursor = self.at_column(start, column);
         self.joining = false;
         Effect::Edits(edits)
     }
@@ -1180,7 +1206,7 @@ impl Vim {
             return self.appended(column, piece);
         };
         let end = self.line_end(start);
-        let chars = self.text[start..end].chars().count();
+        let chars = self.buffer_state.text[start..end].chars().count();
         let at = self.at_column(start, column);
         let pad = " ".repeat(column.saturating_sub(chars));
         let fill = if at < end { width - piece.chars().count() } else { 0 };
@@ -1191,10 +1217,10 @@ impl Vim {
     /// own line after the text, ended as the text is.
     fn appended(&self, column: usize, piece: &str) -> (usize, String) {
         let pad = " ".repeat(column);
-        let ends = self.text.ends_with('\n');
+        let ends = self.buffer_state.text.ends_with('\n');
         let (before, after) = if ends { ("", "\n") } else { ("\n", "") };
         let text = alloc::format!("{before}{pad}{piece}{after}");
-        (self.text.len(), text)
+        (self.buffer_state.text.len(), text)
     }
 
     /// `J`: `n` lines (at least two) made one, a space between unless
@@ -1211,22 +1237,24 @@ impl Vim {
         if joins == 0 {
             return Effect::Nothing;
         }
-        let start = self.line_start(self.cursor);
+        let start = self.line_start(self.window.cursor);
         let mut edits = Vec::new();
         let mut seam = start;
         for i in 0..joins {
             let at = self.line_end(start);
             let next = at + 1;
             let end = self.line_end(next);
-            let piece = self.text[next..end].trim_start_matches([' ', '\t']);
+            let piece = self.buffer_state.text[next..end]
+                .trim_start_matches([' ', '\t']);
             let blanks = (end - next) - piece.len();
-            let text = String::from(gap(&self.text[start..at], piece));
+            let text =
+                String::from(gap(&self.buffer_state.text[start..at], piece));
             let len = 1 + blanks;
-            self.text.replace_range(at..at + len, &text);
+            self.buffer_state.text.replace_range(at..at + len, &text);
             seam = at;
             edits.push(edited(at, len, text, i > 0));
         }
-        self.cursor = seam;
+        self.window.cursor = seam;
         self.clamp();
         self.joining = false;
         Effect::Edits(edits)
@@ -1268,29 +1296,46 @@ pub fn recase(op: Operator, c: char) -> char {
     }
 }
 
-/// `line` with its indent moved by `shiftwidth` (8) to the right or
+fn repeated_shift(
+    line: &str,
+    right: bool,
+    times: usize,
+    tabstop: usize,
+    width: usize,
+) -> String {
+    (0..times)
+        .fold(String::from(line), |line, _| shift(&line, right, tabstop, width))
+}
+
+/// `line` with its indent moved by `shiftwidth` to the right or
 /// left, tabs first; an empty line stays.
-fn shift(line: &str, right: bool) -> String {
+fn shift(line: &str, right: bool, tabstop: usize, step: usize) -> String {
     if line.is_empty() {
         return String::new();
     }
     let rest = line.trim_start_matches([' ', '\t']);
     let columns =
         line[..line.len() - rest.len()].chars().fold(0usize, |col, c| {
-            if c == '\t' { col / 8 * 8 + 8 } else { col + 1 }
+            if c == '\t' { col / tabstop * tabstop + tabstop } else { col + 1 }
         });
-    let columns = if right { columns + 8 } else { columns.saturating_sub(8) };
-    let mut out = whitespace(0, columns);
+    let columns =
+        if right { columns + step } else { columns.saturating_sub(step) };
+    let mut out = whitespace(0, columns, tabstop);
     out.push_str(rest);
     out
 }
 
 /// Whitespace from screen cell `from` to `to`: tabs while a stop
 /// fits, spaces after, as `noexpandtab` writes it.
-pub fn whitespace(from: usize, to: usize) -> String {
-    let stops = (from / 8 * 8 + 8..=to).step_by(8).count();
+pub fn whitespace(from: usize, to: usize, tabstop: usize) -> String {
+    let stops =
+        (from / tabstop * tabstop + tabstop..=to).step_by(tabstop).count();
     let mut out = "\t".repeat(stops);
-    let reached = if stops == 0 { from } else { from / 8 * 8 + 8 * stops };
+    let reached = if stops == 0 {
+        from
+    } else {
+        from / tabstop * tabstop + tabstop * stops
+    };
     out.push_str(&" ".repeat(to - reached));
     out
 }
@@ -1301,28 +1346,28 @@ mod tests {
 
     #[test]
     fn shift_moves_an_indent_by_eight_cells_in_tabs() {
-        assert_eq!(shift("ab", true), "\tab");
-        assert_eq!(shift("  ab", true), "\t  ab");
-        assert_eq!(shift("\t  ab", true), "\t\t  ab");
+        assert_eq!(shift("ab", true, 8, 8), "\tab");
+        assert_eq!(shift("  ab", true, 8, 8), "\t  ab");
+        assert_eq!(shift("\t  ab", true, 8, 8), "\t\t  ab");
         assert_eq!(
-            shift("     \tab", true),
+            shift("     \tab", true, 8, 8),
             "\t\tab",
             "a tab reaches its stop"
         );
-        assert_eq!(shift("", true), "", "an empty line stays");
-        assert_eq!(shift("\t\t  ab", false), "\t  ab");
-        assert_eq!(shift("   ab", false), "ab");
-        assert_eq!(shift("ab", false), "ab");
+        assert_eq!(shift("", true, 8, 8), "", "an empty line stays");
+        assert_eq!(shift("\t\t  ab", false, 8, 8), "\t  ab");
+        assert_eq!(shift("   ab", false, 8, 8), "ab");
+        assert_eq!(shift("ab", false, 8, 8), "ab");
     }
 
     #[test]
     fn whitespace_fills_cells_with_tabs_where_a_stop_fits() {
-        assert_eq!(whitespace(0, 0), "");
-        assert_eq!(whitespace(0, 8), "\t");
-        assert_eq!(whitespace(1, 9), "\t ");
-        assert_eq!(whitespace(1, 17), "\t\t ");
-        assert_eq!(whitespace(3, 7), "    ");
-        assert_eq!(whitespace(8, 8), "");
+        assert_eq!(whitespace(0, 0, 8), "");
+        assert_eq!(whitespace(0, 8, 8), "\t");
+        assert_eq!(whitespace(1, 9, 8), "\t ");
+        assert_eq!(whitespace(1, 17, 8), "\t\t ");
+        assert_eq!(whitespace(3, 7, 8), "    ");
+        assert_eq!(whitespace(8, 8, 8), "");
     }
 
     #[test]

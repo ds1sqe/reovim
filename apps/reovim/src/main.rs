@@ -13,6 +13,7 @@ mod local;
 mod log;
 mod remote;
 mod server;
+mod startup;
 mod syntax;
 mod tui;
 mod view;
@@ -213,7 +214,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, Fail> {
         _ => None,
     };
     let Options { socket: given, root, log, color, sys, rest } =
-        options(args.collect())?;
+        startup::during("arguments", || options(args.collect()))?;
     // Only the two forms that hold a Kernel take a parameter for one.
     let plain = sys.is_empty();
     match (command.as_deref(), rest.as_slice()) {
@@ -245,7 +246,8 @@ fn run(args: Vec<String>) -> Result<ExitCode, Fail> {
         }
         (None, rest) if root.is_none() => {
             let (line, files) = files_at(rest)?;
-            let socket = free_socket(given)?;
+            let socket =
+                startup::during("socket.select", || free_socket(given))?;
             tui::bare(&socket, log.as_deref(), &sys, line, files)
                 .map(ExitCode::from)
         }
@@ -264,7 +266,9 @@ fn files_at(rest: &[String]) -> Result<(Option<usize>, &[String]), Fail> {
 }
 
 fn main() -> ExitCode {
-    match run(std::env::args().skip(1).collect()) {
+    let result =
+        startup::begin().and_then(|()| run(std::env::args().skip(1).collect()));
+    match result {
         Ok(code) => code,
         Err(fail) => {
             // `eprintln!` panics on a failed write; a terminal that

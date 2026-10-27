@@ -4,20 +4,24 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use reovim_client_api::NONE;
 use reovim_client_api::chrome::{regions, view_options};
-use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Rd, Rights};
+use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Rd};
 use reovim_sdk::{cell, decode, ops};
 
 pub struct Options {
     context: Rd,
     h: Handle,
-    source: Option<(Rd, Handle, Handle)>,
+    pub source: Option<(Rd, Handle)>,
+    folds: Option<(Rd, Handle)>,
     started: bool,
     pub values: view_options::Values,
+    pub scrollbar: bool,
+    pub scrollbar_rd: Rd,
+    scrollbar_h: Handle,
 }
 
 impl Options {
-    pub fn width(&self, lines: usize, cols: usize) -> usize {
-        gutter_width(&self.values, lines, cols)
+    pub fn width(&self, lines: usize, cols: usize, signs: bool) -> usize {
+        gutter_width(&self.values, lines, cols, signs)
     }
 
     pub fn label(&self, line: usize, current: usize, width: usize) -> String {
@@ -33,15 +37,31 @@ impl Options {
         label[label.len().saturating_sub(width)..].into()
     }
 
-    pub fn open(ctx: &dyn Calls, dev: Rd) -> Result<Self, Error> {
-        let context = cell::resolve(ctx, dev, "windows/0/context")?;
-        let _watching = ops::watch(ctx, context)?;
+    pub fn open(ctx: &dyn Calls, window: Rd) -> Result<Self, Error> {
+        let context = cell::resolve(ctx, window, "context")?;
+        let scrollbar = cell::resolve(
+            ctx,
+            reovim_client::SELF,
+            "dev/display/0/options/scrollbar",
+        )?;
+        let h = ops::watch(ctx, context)?;
+        let scrollbar_h = match ops::watch(ctx, scrollbar) {
+            Ok(h) => h,
+            Err(error) => {
+                ops::shut(ctx, &[h]);
+                return Err(error);
+            }
+        };
         Ok(Self {
             context,
-            h: ctx.open(context, Rights::READ)?,
+            h,
             source: None,
+            folds: None,
             started: false,
             values: view_options::Values::default(),
+            scrollbar: true,
+            scrollbar_rd: scrollbar,
+            scrollbar_h,
         })
     }
 
@@ -54,43 +74,78 @@ impl Options {
         let changed =
             |rd| events.iter().any(|e| e.rd == rd || e.kind == Kind::Overflow);
         let context_changed = first || changed(self.context);
-        if context_changed {
-            let context: regions::Context = decode(&ops::whole(ctx, self.h)?)?;
-            self.bind(ctx, context.options)?;
+        let scrollbar_changed = first || changed(self.scrollbar_rd);
+        if scrollbar_changed {
+            self.scrollbar =
+                scrollbar_value(&ops::whole(ctx, self.scrollbar_h)?)?;
         }
-        let Some((rd, h, _)) = self.source else {
-            return Ok(context_changed);
+        if context_changed {
+            self.bind_context(ctx)?;
+        }
+        let Some((rd, h)) = self.source else {
+            return Ok(context_changed || scrollbar_changed);
         };
         if !context_changed && !changed(rd) {
-            return Ok(false);
+            return Ok(scrollbar_changed);
         }
-        let values = view_options::Call(&mut ctx, h).snapshot()?;
+        let values = checked(view_options::Call(&mut ctx, h).snapshot()?)?;
         self.values = values;
         Ok(true)
     }
 
-    fn bind(&mut self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        if self.source.is_some_and(|(old, _, _)| old == rd) {
-            return Ok(());
+    fn bind_context(&mut self, ctx: &dyn Calls) -> Result<(), Error> {
+        let context: regions::Context = decode(&ops::whole(ctx, self.h)?)?;
+        if bind(ctx, &mut self.source, context.options)? {
+            self.values = view_options::Values::default();
         }
-        if let Some((_, h, watching)) = self.source.take() {
-            ops::shut(ctx, &[h, watching]);
-        }
-        self.values = view_options::Values::default();
-        if rd == NONE {
-            return Ok(());
-        }
-        let h = ctx.open(rd, Rights::READ)?;
-        let watching = match ops::watch(ctx, rd) {
-            Ok(watching) => watching,
-            Err(error) => {
-                ops::shut(ctx, &[h]);
-                return Err(error);
-            }
-        };
-        self.source = Some((rd, h, watching));
+        bind(ctx, &mut self.folds, context.folds)?;
         Ok(())
     }
+
+    pub fn close(self, ctx: &dyn Calls) {
+        let mut handles = alloc::vec![self.h, self.scrollbar_h];
+        handles.extend(self.source.map(|(_, h)| h));
+        handles.extend(self.folds.map(|(_, h)| h));
+        ops::shut(ctx, &handles);
+    }
+}
+
+fn bind(
+    ctx: &dyn Calls,
+    source: &mut Option<(Rd, Handle)>,
+    rd: Rd,
+) -> Result<bool, Error> {
+    if source.is_some_and(|(old, _)| old == rd) {
+        return Ok(false);
+    }
+    if let Some((_, h)) = source.take() {
+        ops::shut(ctx, &[h]);
+    }
+    if rd != NONE {
+        *source = Some((rd, ops::watch(ctx, rd)?));
+    }
+    Ok(true)
+}
+
+pub const fn scrollbar_value(bytes: &[u8]) -> Result<bool, Error> {
+    match bytes.trim_ascii() {
+        b"0" => Ok(false),
+        b"1" => Ok(true),
+        _ => Err(Error::Invalid),
+    }
+}
+
+pub fn scrollbar(ctx: &dyn Calls) -> Result<bool, Error> {
+    let rd = cell::resolve(
+        ctx,
+        reovim_client::SELF,
+        "dev/display/0/options/scrollbar",
+    )?;
+    scrollbar_value(&ops::bytes(ctx, rd)?)
+}
+
+pub const fn content_columns(cols: usize, scrollbar: bool) -> usize {
+    if scrollbar && cols > 1 { cols - 1 } else { cols }
 }
 
 pub fn numbered(
@@ -129,17 +184,27 @@ fn gutter(
     held: bool,
     theme: &reovim_sdk::sgr::Theme,
 ) {
+    let meaning = if held {
+        reovim_sdk::sgr::NUMBER_CURRENT
+    } else {
+        reovim_sdk::sgr::NUMBER
+    };
+    prefix(frame, row, label, meaning, theme);
+}
+
+pub fn prefix(
+    frame: &mut super::Frame,
+    row: usize,
+    label: &str,
+    meaning: u64,
+    theme: &reovim_sdk::sgr::Theme,
+) {
     let width = super::as64(label.len());
     frame.lines[row].insert_str(0, label);
     for run in &mut frame.runs[row] {
         run.from += width;
         run.to += width;
     }
-    let meaning = if held {
-        reovim_sdk::sgr::NUMBER_CURRENT
-    } else {
-        reovim_sdk::sgr::NUMBER
-    };
     frame.runs[row].insert(
         0,
         reovim_client_api::display::Run {
@@ -151,8 +216,9 @@ fn gutter(
             ),
         },
     );
-    if held && usize::from(frame.cursor.0) == row {
-        frame.cursor.1 += super::cell(label.len());
+    if usize::from(frame.cursor.0) == row {
+        let cells: usize = label.chars().map(reovim_client_api::width).sum();
+        frame.cursor.1 += super::cell(cells);
     }
 }
 
@@ -168,9 +234,38 @@ pub fn gutter_width(
     values: &view_options::Values,
     lines: usize,
     cols: usize,
+    signs: bool,
 ) -> usize {
-    if !values.number && !values.relativenumber {
-        return 0;
+    let numbers = if values.number || values.relativenumber {
+        (lines.to_string().len() + 1).max(4)
+    } else {
+        0
+    };
+    (numbers + usize::from(signs) + fold_width(values, cols))
+        .min(cols.saturating_sub(1))
+}
+
+pub fn fold_width(values: &view_options::Values, cols: usize) -> usize {
+    crate::at_of(values.foldcolumn).min(9).min(cols.saturating_sub(1))
+}
+
+pub fn checked(
+    values: view_options::Values,
+) -> Result<view_options::Values, Error> {
+    if !(1..=256).contains(&values.tabstop) || values.shiftwidth > 256 {
+        return Err(Error::Invalid);
     }
-    (lines.to_string().len() + 1).max(4).min(cols.saturating_sub(1))
+    Ok(values)
+}
+
+#[test]
+fn invalid_tab_settings_never_reach_division_in_source_geometry() {
+    for (tabstop, shiftwidth) in [(0, 8), (257, 8), (8, 257)] {
+        let values = view_options::Values {
+            tabstop,
+            shiftwidth,
+            ..view_options::Values::default()
+        };
+        assert_eq!(checked(values), Err(Error::Invalid));
+    }
 }

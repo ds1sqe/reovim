@@ -325,6 +325,24 @@ pub mod clock {
         backend::monotonic()
     }
 
+    /// Host-wide monotonic nanoseconds, comparable across local processes.
+    ///
+    /// Linux uses `CLOCK_MONOTONIC`. Values from another machine or boot
+    /// are not comparable; this is not a wall-clock timestamp.
+    ///
+    /// ```no_run
+    /// let before = reovim_host::clock::monotonic_absolute()?;
+    /// let after = reovim_host::clock::monotonic_absolute()?;
+    /// assert!(after >= before);
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `Unsupported` outside Linux hosted builds; `Io` on clock failure.
+    pub fn monotonic_absolute() -> Result<u64, super::Error> {
+        backend::monotonic_absolute()
+    }
+
     /// CPU nanoseconds consumed by this thread, excluding descheduling.
     /// Available on the Linux hosted backend; never substitutes wall time.
     ///
@@ -436,7 +454,52 @@ pub mod term {
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum Event {
         Key(Key),
+        /// A terminal pointer packet; see [`Pointer`].
+        Pointer(Pointer),
         Resize,
+    }
+
+    /// A decoded pointer packet, without Client identity or geometry.
+    ///
+    /// ```
+    /// use reovim_host::term::{Event, Pointer};
+    /// let point = Pointer {
+    ///     row: 2, col: 4, action: 1, button: 1, modifiers: 0,
+    ///     dy: 0, dx: 0,
+    /// };
+    /// assert!(matches!(Event::Pointer(point), Event::Pointer(_)));
+    /// ```
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct Pointer {
+        /// Zero-based terminal row; see the type example.
+        pub row: u16,
+        /// Zero-based terminal column; see the type example.
+        pub col: u16,
+        /// Move/press/release/wheel are 0/1/2/3; see the type example.
+        pub action: u8,
+        /// None/left/middle/right are 0/1/2/3; see the type example.
+        pub button: u8,
+        /// Shift/control/alt bits are 1/2/4; see the type example.
+        pub modifiers: u8,
+        /// Signed vertical wheel steps, positive down; see the type example.
+        pub dy: i64,
+        /// Signed horizontal wheel steps, positive right; see the type example.
+        pub dx: i64,
+    }
+
+    /// Enable button/drag capture with SGR coordinates for the TUI.
+    ///
+    /// [`leave`] disables capture while restoring the terminal.
+    ///
+    /// ```no_run
+    /// reovim_host::term::capture_pointer(true).unwrap();
+    /// reovim_host::term::capture_pointer(false).unwrap();
+    /// ```
+    ///
+    /// # Errors
+    /// `Io` from the terminal, `Unsupported` without a hosted backend.
+    pub fn capture_pointer(enabled: bool) -> Result<(), Error> {
+        backend::capture_pointer(enabled)
     }
 
     /// Whether stdin is a terminal. The empty backend says no.

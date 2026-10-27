@@ -4,7 +4,7 @@ mod common;
 use std::rc::Rc;
 
 use reovim_client::Host;
-use reovim_client_api::{open, saving};
+use reovim_client_api::{Key, open, saving};
 use reovim_client_region::Region;
 use reovim_client_tui::{Step, Tui};
 use reovim_kernel_interface::Error;
@@ -72,6 +72,22 @@ fn finish_write_follows_queued_switches_before_the_final_edit() {
     reovim_rig::finish_write(&host, &mut tui);
     assert_eq!(lines(&mut tui)[0], "zxbefore");
     assert_eq!(source.bytes(), b"xbefore\n");
+}
+
+#[test]
+fn a_save_completion_hands_its_unread_admitted_key_to_the_dirty_buffer() {
+    let (rig, source, host, mut tui) = fixture("save-completion-handoff");
+    let other = second(&rig, &host);
+    typed(&mut tui, "x:b1<CR>:x<CR>");
+    assert!(other.started());
+    assert_eq!(said(&mut tui), "writing");
+    other.complete(Ok(()));
+    // This key is already in the keyboard when completion asks to show b0.
+    tui.key(Key::Char('x')).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(lines(&mut tui)[0], "fore");
+    assert_eq!(source.bytes(), b"before\n");
+    assert_eq!(other.bytes(), b"ysecond\n");
 }
 
 #[test]

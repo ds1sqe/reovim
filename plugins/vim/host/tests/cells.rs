@@ -115,7 +115,9 @@ fn the_registers_are_listed_by_every_name_one_can_have() {
         listed(&host, "/self/vim"),
         [
             "env",
+            "windows",
             "view",
+            "over",
             "mode",
             "pending",
             "saving",
@@ -124,6 +126,7 @@ fn the_registers_are_listed_by_every_name_one_can_have() {
             "jumps",
             "recording",
             "options",
+            "folds",
             "keymap",
             "point",
             "search",
@@ -132,9 +135,11 @@ fn the_registers_are_listed_by_every_name_one_can_have() {
             "pick",
             "bin",
             "resolve",
-            "messages"
+            "messages",
+            "0"
         ]
     );
+    common::assert_looks(&host, "0");
     let names = listed(&host, "/self/vim/registers");
     assert_eq!(names.len(), 38, "unnamed, digits, letters and small delete");
     assert_eq!(names[0], "\"");

@@ -41,15 +41,15 @@ fn picks(target: Rd) -> Script {
 }
 
 /// The first pick asks for `vim` over the Container itself, which
-/// `Editor::start` refuses (`drafted` cannot open one as text); once
-/// `seen` says the region came back and the stub started again, the
-/// next pick is `target` instead.
-fn refused_then_picks(seen: Seen, target: Rd) -> Script {
+/// the owner refuses (`drafted` cannot open one as text); the next
+/// pick names `target` instead.
+fn refused_then_picks(target: Rd) -> Script {
+    let refused = std::cell::Cell::new(false);
     Box::new(move |ctx, region, over| {
-        if seen.borrow().len() <= 1 {
-            region.opens(ctx, over.unwrap(), "vim")
-        } else {
+        if refused.replace(true) {
             region.opens(ctx, target, "vim")
+        } else {
+            region.opens(ctx, over.unwrap(), "vim")
         }
     })
 }
@@ -67,13 +67,14 @@ fn one_editor_started_twice_serves_every_cell() {
     typed(&mut tui, "\"ayy");
     assert_eq!(typed(&mut tui, ":e b<CR>"), Step::Changed, "the second start");
 
-    // The rds `start` registers are made the same way the second time:
-    // nothing is left stale from the first.
+    // Legacy facts stay stable; looks follow both retained Buffers.
     assert_eq!(
         listed(&host, "/self/vim"),
         [
             "env",
+            "windows",
             "view",
+            "over",
             "mode",
             "pending",
             "saving",
@@ -82,6 +83,7 @@ fn one_editor_started_twice_serves_every_cell() {
             "jumps",
             "recording",
             "options",
+            "folds",
             "keymap",
             "point",
             "search",
@@ -90,9 +92,13 @@ fn one_editor_started_twice_serves_every_cell() {
             "pick",
             "bin",
             "resolve",
-            "messages"
+            "messages",
+            "0",
+            "1"
         ]
     );
+    common::assert_looks(&host, "0");
+    common::assert_looks(&host, "1");
     assert_eq!(listed(&host, "/self/vim/registers").len(), 38);
     assert!(listed(&host, "/self/vim/bin").iter().any(|n| n == "FipeRun"));
     assert_eq!(cat(&host, "mode"), "normal\n");
@@ -117,7 +123,7 @@ fn a_start_that_fails_leaves_the_editor_startable() {
     let seen = Seen::default();
     let table: Table = Box::new(move |want| match want {
         Want::Container => {
-            let script = refused_then_picks(seen.clone(), file);
+            let script = refused_then_picks(file);
             let stub = Stub::typing(&seen, "-- LISTING --", script);
             Some((String::from("stub"), stub))
         }
@@ -133,8 +139,8 @@ fn a_start_that_fails_leaves_the_editor_startable() {
     // The pick asks for `vim` over the Container; `start` refuses it,
     // so the region comes back to the listing that stood before, and
     // the name is free again.
-    assert_eq!(typed(&mut tui, "l"), Step::Changed);
-    assert_eq!(said(&mut tui), "-- LISTING --", "the region came back");
+    typed(&mut tui, "l");
+    assert_eq!(said(&mut tui), "-- LISTING --", "the original region remains");
 
     // Its next pick is the file: `start` runs again on the same
     // `Editor`, which it left startable.

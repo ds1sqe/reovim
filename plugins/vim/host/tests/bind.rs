@@ -288,7 +288,9 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
         listed(&host, "/self/vim"),
         [
             "env",
+            "windows",
             "view",
+            "over",
             "mode",
             "pending",
             "saving",
@@ -297,6 +299,7 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "jumps",
             "recording",
             "options",
+            "folds",
             "keymap",
             "point",
             "search",
@@ -305,9 +308,11 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "pick",
             "bin",
             "resolve",
-            "messages"
+            "messages",
+            "0"
         ]
     );
+    common::assert_looks(&host, "0");
     assert_eq!(
         listed(&host, "/self/vim/options"),
         [
@@ -321,13 +326,24 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "wrap",
             "linebreak",
             "cursorline",
+            "indentguides",
             "colorcolumn",
             "scrolloff",
             "list",
-            "listchars"
+            "listchars",
+            "signcolumn",
+            "foldlevel",
+            "foldcolumn",
+            "tabstop",
+            "shiftwidth",
+            "foldmethod",
+            "foldignore"
         ]
     );
 
+    assert_eq!(cat(&host, "options/indentguides"), "1\n");
+    typed(&host, &mut tui, ":set noindentguides<CR>");
+    assert_eq!(cat(&host, "options/indentguides"), "0\n");
     assert_eq!(cat(&host, "options/ignorecase"), "0\n");
     typed(&host, &mut tui, ":set ic<CR>");
     assert_eq!(cat(&host, "options/ignorecase"), "1\n");

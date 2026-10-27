@@ -61,6 +61,24 @@ fn declarations() -> Declarations {
             include_str!("../../../clients/core/api/client.keyboard.fipe"),
         ),
         (
+            "client.keyboard_consumer",
+            include_str!(
+                "../../../clients/core/api/client.keyboard_consumer.fipe"
+            ),
+        ),
+        (
+            "client.windows",
+            include_str!("../../../clients/core/api/client.windows.fipe"),
+        ),
+        (
+            "client.window_looks",
+            include_str!("../../../clients/core/api/client.window_looks.fipe"),
+        ),
+        (
+            "client.tabs",
+            include_str!("../../../clients/core/api/client.tabs.fipe"),
+        ),
+        (
             "client.window",
             include_str!("../../../clients/core/api/client.window.fipe"),
         ),

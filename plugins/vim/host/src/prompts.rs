@@ -9,11 +9,50 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 impl Editor {
-    pub(super) fn interrupted_inputs(&self, cut: usize) {
+    pub(super) fn interrupted_inputs(
+        &self,
+        ctx: &dyn Calls,
+        cut: usize,
+    ) -> Result<(), Error> {
         let inputs: Vec<_> = self.queue.borrow_mut().drain(..=cut).collect();
         for input in inputs {
             self.observed(&input);
+            self.acknowledged(ctx, &input)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn acknowledged(
+        &self,
+        ctx: &dyn Calls,
+        input: &Input,
+    ) -> Result<(), Error> {
+        if input.origin != TYPED || input.released {
+            return Ok(());
+        }
+        let stay = self.stay()?;
+        if stay.keyboard_pending.get() != 0 {
+            stay.surface.region()?.acknowledge(ctx, 1)?;
+            stay.keyboard_pending.set(stay.keyboard_pending.get() - 1);
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear_inputs(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let stay = self.stay()?;
+        let pending = stay.keyboard_pending.get();
+        if pending != 0 {
+            stay.surface.region()?.acknowledge(ctx, pending)?;
+            stay.keyboard_pending.set(0);
+        }
+        self.queue.borrow_mut().clear();
+        Ok(())
+    }
+
+    pub(super) fn handover_inputs(&self) -> Result<(), Error> {
+        self.queue.borrow_mut().retain(|input| input.origin != TYPED);
+        self.stay()?.keyboard_pending.set(0);
+        Ok(())
     }
 
     pub(super) fn observed(&self, input: &Input) {

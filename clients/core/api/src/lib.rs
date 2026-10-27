@@ -13,8 +13,10 @@
 extern crate alloc;
 
 pub mod chrome;
+pub mod folds;
 pub mod notation;
 mod outcome;
+pub mod windows;
 
 use reovim_kernel_interface::Rd;
 use reovim_sdk::declare;
@@ -43,6 +45,24 @@ declare! {
     /// first key so a stream recorded today merges and replays later.
     api keyboard ver 1 {}
     record Press { key: u64, when: u64, source: Rd }
+}
+
+declare! {
+    use crate::keyboard::Press;
+    /// Explicit consumption on a keyboard READ handle.
+    ///
+    /// `take` advances the read cursor and leaves the Press unacknowledged.
+    /// `acknowledge` consumes that many taken Presses in FIFO order, refusing
+    /// a count beyond the outstanding prefix before advancing any cursor.
+    /// Only the active region's primary handle determines input handover.
+    /// Independent observers do not move that boundary. Byte Read consumes
+    /// immediately and is Busy while this handle has outstanding takes.
+    /// A stalled reader inherits the keyboard's existing bounded retention;
+    /// after a retention gap, outstanding takes must be acknowledged first.
+    api keyboard_consumer ver 1 {
+        0 take() -> Press: READ;
+        1 acknowledge(count: u64) -> (): READ;
+    }
 }
 
 declare! {
@@ -141,24 +161,41 @@ declare! {
     /// Retained runs remain usable; the drawer requests a continuation.
     /// Cold providers may return Busy and request the same continuation.
     ///
-    /// `lines` answers complete display-only rows below source lines.
-    /// Each `Virtual.at` is a UTF-8 Buffer byte boundary: the row goes
-    /// below the source line containing it; a newline belongs to the
-    /// preceding line, and EOF is legal. Both query endpoints include
-    /// anchors (`from <= at <= to`), unlike the half-open `runs` spans.
-    /// Repeated anchors supply consecutive rows, in reply order.
-    /// `priority` orders groups at one anchor, lower first; equal
-    /// priorities across providers follow discovery order. `style`
-    /// is a semantic theme meaning, as in `Look`.
+    /// `Range.window` is the requesting window identity, not focus;
+    /// NONE is unscoped. Providers may scope results to that window.
+    /// Every look kind has `until` in the Client Host's monotonic ns:
+    /// zero is indefinite; a look is visible only while now < until.
+    /// The Client retains queried items and the earliest deadline,
+    /// removes expired items locally and redraws without another
+    /// Plugin/source read at expiry. Modify, source, geometry and
+    /// content-generation changes invalidate retained presentation.
     ///
-    /// Text contains no CR, LF or terminal controls except tabs,
-    /// expanded through the drawer's normal text path. Rows clip to
-    /// window width without wrapping and consume display height.
-    /// Invalid text/anchors are refused or omitted with a diagnostic.
-    /// Rows scroll with their source line and hide when it is outside
-    /// the viewport or folded away. A source cursor never enters them;
-    /// the drawer adjusts source top to keep its display row visible.
-    /// Tall output clips at the bottom; no independent output scrolling.
+    /// `lines` answers virtual items anchored at UTF-8 source bytes.
+    /// Both query endpoints include anchors; EOF is legal. A newline
+    /// belongs to its preceding source line; final EOF uses that line.
+    /// Placement is Below=0, Col=1, Eol=2, Above=3 or Overlay=4. Invalid tags,
+    /// anchors or controls other than tabs are omitted with a diagnostic.
+    /// `style` is a semantic theme meaning. Within one anchor/placement,
+    /// priority orders items lower first; ties preserve discovery order.
+    ///
+    /// Col inserts cells before its anchor. A source cursor on that
+    /// byte draws after the inserted cells. Inline cells participate
+    /// in wrapping. Eol adds one separator space after the source
+    /// line's last cell; its text clips without wrapping. Above and
+    /// Below are complete clipped rows, with blank sign/number gutters.
+    /// Below preserves its existing wrapped-row anchor semantics.
+    /// Source bytes and editing positions never include virtual text.
+    /// Inline pointer hits map to their anchor; Eol cells and whole
+    /// virtual rows are Invalid, never guessed source positions.
+    ///
+    /// All placements share the painted source projection with row
+    /// motion, cursor geometry, pointer mapping and scrollbar metrics.
+    /// Whole rows consume height, scrolloff and page distance but are
+    /// not cursor destinations. Motion skips/clamps unaddressable
+    /// targets in its direction. Tops address source blocks, not an
+    /// offset inside virtual output. A top line's Above rows precede
+    /// it as space permits; excess clips from the top. Below output
+    /// clips at the bottom. No independent virtual-block scrolling.
     ///
     /// The Plugin node owns rows, with no separate installation or ID.
     /// Omission removes a row next frame; Plugin removal or draft close
@@ -167,21 +204,72 @@ declare! {
     /// emit Modify on the node to request redraw. Rows never enter
     /// Buffer text, editing operations or saved bytes.
     ///
-    /// Version 3 replaces Experimental version 2; callers rebuild.
-    /// Providers without display-only rows may return Unsupported.
+    /// Overlay uses a source line-start `at` and zero-based unwrapped
+    /// display `column`, including tab expansion. Other placements require
+    /// column=0. Overlay paints width-one scalars on blank space/tab cells
+    /// only, including blank end padding. It never covers text or changes
+    /// wrapping, source geometry or pointer hits. Folds clip it away.
+    ///
+    /// Version 7 replaces Experimental version 6; callers rebuild.
+    /// Providers without display-only rows or signs return Unsupported.
+    /// `signs` selects gutter marks for the byte viewport. Sign.line is
+    /// the zero-based absolute source line; glyph is one width-one scalar
+    /// without controls. Look is a semantic theme meaning. Highest priority
+    /// wins per line; equal priority preserves provider discovery order.
+    /// Signs render only on the first wrapped row and never change bytes.
+    /// Queries only read retained presentation; work runs off drawing.
     ///
     /// ```ignore
     /// use client.looks
-    /// looks.lines (looks.at /self/notebook/0/looks) 0 100
+    /// window = resource /self/dev/windows/0
+    /// looks.lines (looks.at /self/notebook/0/looks) 0 100 window
     /// ```
-    api looks ver 3 {
+    api looks ver 7 {
         0 runs(args: Range) -> Runs: READ;
         1 lines(args: Range) -> [Virtual; 4096]: READ;
+        2 signs(args: Range) -> [Sign; 4096]: READ;
     }
-    record Range { from: u64, to: u64 }
+    record Range { from: u64, to: u64, window: Rd }
     record Runs { items: [Look; 4096], settled: bool }
-    record Look { from: u64, to: u64, style: u64, priority: u64 }
-    record Virtual { at: u64, priority: u64, text: utf8(4096), style: u64 }
+    record Look { from: u64, to: u64, style: u64, priority: u64,
+                  until: u64 }
+    record Virtual { at: u64, placement: u8, column: u64, priority: u64,
+                     text: utf8(4096), style: u64, until: u64 }
+    record Sign { line: u64, glyph: utf8(4), look: u64, priority: u64,
+                  until: u64 }
+}
+
+impl looks::Virtual {
+    /// A complete display-only row below its source anchor's wrapped row.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::looks::Virtual::BELOW, 0);
+    /// ```
+    pub const BELOW: u8 = 0;
+    /// Inline display cells before the source anchor.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::looks::Virtual::COL, 1);
+    /// ```
+    pub const COL: u8 = 1;
+    /// Clipped text after the source line's last cell and one space.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::looks::Virtual::EOL, 2);
+    /// ```
+    pub const EOL: u8 = 2;
+    /// A complete display-only row above its source line.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::looks::Virtual::ABOVE, 3);
+    /// ```
+    pub const ABOVE: u8 = 3;
+    /// Blank-cell decoration without source or pointer geometry changes.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::looks::Virtual::OVERLAY, 4);
+    /// ```
+    pub const OVERLAY: u8 = 4;
 }
 
 declare! {

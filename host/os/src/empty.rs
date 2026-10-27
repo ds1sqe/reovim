@@ -6,6 +6,10 @@ use alloc::vec::Vec;
 use crate::term::Event;
 use crate::{Entry, Error, Heap, Stat};
 
+pub const fn capture_pointer(_: bool) -> Result<(), Error> {
+    Err(Error::Unsupported)
+}
+
 pub fn list(_: &str) -> Result<Vec<Entry>, Error> {
     Err(Error::Unsupported)
 }
@@ -51,6 +55,10 @@ pub const fn monotonic() -> u64 {
 }
 
 pub const fn thread_cpu() -> Result<u64, Error> {
+    Err(Error::Unsupported)
+}
+
+pub const fn monotonic_absolute() -> Result<u64, Error> {
     Err(Error::Unsupported)
 }
 

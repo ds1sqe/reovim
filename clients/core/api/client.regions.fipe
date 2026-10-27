@@ -26,13 +26,15 @@
 ##! source or its binding emit Modify on that source or context.
 ##! Keymap and options name declared keymap and view_options sources;
 ##! NONE means the active provider does not support that contract.
+##! Folds names the window owner's declared folds READ snapshot;
+##! NONE means unsupported. Its revision fences closed intervals.
 ##!
 ##! ```ignore
 ##! use client.regions
 ##! regions.attach (regions.at /self/dev/regions)
 ##!     "statusline" /self/statusline/view
 ##! ```
-##! regions api, version 2.
+##! regions api, version 3.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.regions>
 use client.keyboard
@@ -58,6 +60,8 @@ pub type Context {
     pub keymap: Rd<()>,
     ## The options field.
     pub options: Rd<()>,
+    ## The folds field.
+    pub folds: Rd<()>,
 }
 ## Needs WRITE.
 pub attach: (h: Rd<client.regions>) -> (role: String) -> (view: Rd<()>) -> Rd<()>

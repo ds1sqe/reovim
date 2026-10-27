@@ -44,11 +44,24 @@ type Serve<'a> = &'a mut dyn FnMut() -> Result<Option<term::Event>, Fail>;
 fn table(vim: Rc<Editor>) -> Table {
     Box::new(move |want| {
         let made = match want {
-            Want::Named("vim") | Want::Cell => ("vim", vim.booted()),
-            Want::Named("explorer") | Want::Container => {
-                ("explorer", reovim_plugin_explorer::boot())
-            }
-            Want::Named("cli") => ("cli", reovim_plugin_cli::boot()),
+            Want::Named("vim") | Want::Cell => (
+                "vim",
+                crate::startup::during("construct.vim", || vim.booted()),
+            ),
+            Want::Named("explorer") | Want::Container => (
+                "explorer",
+                crate::startup::during(
+                    "construct.explorer",
+                    reovim_plugin_explorer::boot,
+                ),
+            ),
+            Want::Named("cli") => (
+                "cli",
+                crate::startup::during(
+                    "construct.cli",
+                    reovim_plugin_cli::boot,
+                ),
+            ),
             Want::Named(_) => return None,
         };
         Some((String::from(made.0), made.1))
@@ -105,7 +118,8 @@ pub fn bare(
     line: Option<usize>,
     files: &[String],
 ) -> Result<u8, Fail> {
-    let (kernel, _modules) = boot("/", sys)?;
+    let (kernel, _modules) =
+        crate::startup::during("server.boot", || boot("/", sys))?;
     // Before the terminal is taken: the hook `enter` installs wraps
     // this one, so a panic gives the terminal back, then says where
     // the core went.
@@ -117,8 +131,12 @@ pub fn bare(
     let dir = under("", &reovim_host::dirs::work()?);
     let files: Vec<String> =
         files.iter().map(|file| under(&dir, file)).collect();
-    let client = Local::client(&kernel, Some(&links))?;
-    let loaded = crate::client::loaded(client)?;
+    let client = crate::startup::during("client.connect", || {
+        Local::client(&kernel, Some(&links))
+    })?;
+    let loaded = crate::startup::during("client.boot", || {
+        crate::client::loaded(client)
+    })?;
     let host = &loaded.host;
     // The terminal is the editor's, so where it listens is said in the
     // log the `server` form prints on stderr.
@@ -176,11 +194,17 @@ fn run(
     let service = diagnostics.booted();
     let diagnostic_module =
         host.load("diagnostics", service.module, service.drivers)?;
-    let fipe = reovim_plugin_fipe::Fipe::new();
+    let fipe =
+        crate::startup::during("construct.fipe", reovim_plugin_fipe::Fipe::new);
+    fipe.observe_startup(crate::startup::observer());
     let booted = fipe.booted();
     let fipe_module = host.load("fipe", booted.module, booted.drivers)?;
-    let init = captured_config(&host.own())?;
+    let init = crate::startup::during("config.capture", || {
+        captured_config(&host.own())
+    })?;
     let editor = init.map_or_else(Editor::new, Editor::with_init);
+    editor.observe_startup(crate::startup::observer());
+    editor.hold_init(true);
     let line = line.map(|line| u64::try_from(line).unwrap_or(u64::MAX));
     // The one place a name is split: what comes off the first file is
     // the view's to read, never this binary's.
@@ -189,30 +213,25 @@ fn run(
     if let Some(first) = names.first_mut() {
         (*first, locator) = located(&host.own(), first);
     }
-    let dev = dev::boot(
-        &host,
-        table(editor.clone()),
-        clip(),
-        dir,
-        names.first().copied(),
-        line,
-        locator,
-    )?;
+    let dev = crate::startup::during("dev.boot", || {
+        dev::boot(
+            &host,
+            table(editor.clone()),
+            clip(),
+            dir,
+            names.first().copied(),
+            line,
+            locator,
+        )
+    })?;
     drafts(&host.own(), &names)?;
-    for (name, plugin) in [
-        ("statusline", reovim_plugin_statusline::boot()),
-        ("bufferline", reovim_plugin_bufferline::boot()),
-        ("minibuffer", reovim_plugin_minibuffer::boot()),
-        ("picker", reovim_plugin_picker::boot()),
-        ("whichkey", reovim_plugin_whichkey::boot()),
-        ("notifications", reovim_plugin_notifications::boot()),
-    ] {
-        host.load(name, plugin.module, plugin.drivers)?;
-    }
+    plugins(&host)?;
     // The tui takes the Host; what answers a remote holds it too.
     let served = host.clone();
-    let mut tui = Tui::open(host, dev)?;
-    term::enter()?;
+    let mut tui = crate::startup::during("tui.open", || {
+        Tui::open_observed(host, dev, crate::startup::observer())
+    })?;
+    crate::startup::during("terminal.enter", term::enter)?;
     let result = drive(
         &mut tui,
         serve,
@@ -230,6 +249,56 @@ fn run(
     );
     let _ = term::leave();
     result
+}
+
+fn plugins(host: &Host) -> Result<(), Error> {
+    for (name, plugin) in [
+        (
+            "statusline",
+            crate::startup::during(
+                "construct.statusline",
+                reovim_plugin_statusline::boot,
+            ),
+        ),
+        (
+            "bufferline",
+            crate::startup::during(
+                "construct.bufferline",
+                reovim_plugin_bufferline::boot,
+            ),
+        ),
+        (
+            "minibuffer",
+            crate::startup::during(
+                "construct.minibuffer",
+                reovim_plugin_minibuffer::boot,
+            ),
+        ),
+        (
+            "picker",
+            crate::startup::during(
+                "construct.picker",
+                reovim_plugin_picker::boot,
+            ),
+        ),
+        (
+            "whichkey",
+            crate::startup::during(
+                "construct.whichkey",
+                reovim_plugin_whichkey::boot,
+            ),
+        ),
+        (
+            "notifications",
+            crate::startup::during(
+                "construct.notifications",
+                reovim_plugin_notifications::boot,
+            ),
+        ),
+    ] {
+        host.load(name, plugin.module, plugin.drivers)?;
+    }
+    Ok(())
 }
 
 /// Every name in `files` opened as a draft, in the order given, through
@@ -334,14 +403,24 @@ fn drive(
     // The shape the terminal was last told of: it is told again only
     // when the Plugin has changed it.
     let mut shape = None;
+    term::capture_pointer(true)?;
     let mode = std::env::var("REOVIM_PERF_PROBES").ok();
     let probes = matches!(mode.as_deref(), None | Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
     draw(tui, &mut shape, host, probes, trace)?;
+    editor.hold_init(false);
+    let initialized = tui.tick()?;
+    host.serve();
+    match initialized {
+        Step::Changed => draw(tui, &mut shape, host, probes, trace)?,
+        Step::Quit(code) => return Ok(code),
+        Step::Same => {}
+    }
     let mut idle = Instant::now();
     let mut diagnostic_error = None;
+    let mut queued = None;
     loop {
-        let event = serve()?;
+        let event = if queued.is_some() { queued.take() } else { serve()? };
         let event = if event.is_some() {
             event
         } else {
@@ -352,14 +431,22 @@ fn drive(
             )?;
             execution_event(tui, host, editor, services, waiting)?
         };
-        let key = matches!(event, Some(term::Event::Key(_)));
+        let key = matches!(
+            event,
+            Some(term::Event::Key(_) | term::Event::Pointer(_))
+        );
         let admitted = (key && probes).then(Instant::now);
         let quiet = event.is_none();
         if !quiet {
             idle = Instant::now();
         }
-        let step = match event {
-            Some(term::Event::Key(key)) => tui.key(map(key)),
+        let step: Result<Step, Fail> = match event {
+            Some(term::Event::Key(key)) => {
+                tui.key(map(key)).map_err(Into::into)
+            }
+            Some(term::Event::Pointer(point)) => {
+                pointer_step(tui, point, &mut queued)
+            }
             // A resize is a reason to draw: `draw` reads the terminal
             // again, so the frame the Plugin makes is the new shape's.
             Some(term::Event::Resize) => {
@@ -367,13 +454,13 @@ fn drive(
                 Ok(Step::Changed)
             }
             None if term::stopped() => return Err(Fail::Signal),
-            None => tui.tick(),
+            None => tui.tick().map_err(Into::into),
         };
         let step = match step {
             Ok(step) => step,
             Err(error) => {
                 observed_input(host, key, admitted, true);
-                return Err(error.into());
+                return Err(error);
             }
         };
         // The step's own `Since` brought over what a remote asked of
@@ -396,6 +483,54 @@ fn drive(
         if quiet {
             prepare_idle(editor, &host.own(), idle.elapsed());
         }
+    }
+}
+
+fn pointer_step(
+    tui: &mut Tui,
+    point: term::Pointer,
+    queued: &mut Option<term::Event>,
+) -> Result<Step, Fail> {
+    let mut next = Some(point);
+    for index in 0..4 {
+        let Some(point) = next.take() else { break };
+        tui.pointer(pointer_event(point))?;
+        if index < 3 {
+            next = next_pointer(queued)?;
+        }
+    }
+    tui.tick().map_err(Into::into)
+}
+
+fn next_pointer(
+    queued: &mut Option<term::Event>,
+) -> Result<Option<term::Pointer>, Fail> {
+    match term::poll(0)? {
+        Some(term::Event::Pointer(point)) => Ok(Some(point)),
+        other => {
+            *queued = other;
+            Ok(None)
+        }
+    }
+}
+
+fn pointer_event(
+    point: term::Pointer,
+) -> reovim_client_api::windows::pointer::Event {
+    reovim_client_api::windows::pointer::Event {
+        seq: 0,
+        when: 0,
+        source: reovim_client_api::NONE,
+        window: reovim_client_api::NONE,
+        mapping: 0,
+        row: i64::from(point.row),
+        col: i64::from(point.col),
+        action: point.action,
+        button: point.button,
+        modifiers: point.modifiers,
+        dy: point.dy.saturating_mul(3),
+        dx: point.dx.saturating_mul(3),
+        host_momentum: false,
     }
 }
 
@@ -455,15 +590,20 @@ fn draw(
     let (cols, rows) = term::size()?;
     let traced = trace.map(|trace| trace.start(host)).transpose()?;
     let start = probes.then(Instant::now);
-    let frame = tui.frame(cols, rows);
+    let frame =
+        crate::startup::during("frame.layout", || tui.frame(cols, rows));
     observed(host, Stage::Frame, start, frame.is_err());
     let frame = frame?;
     let traced =
         traced.map(crate::frame_trace::Started::constructed).transpose()?;
     let start = probes.then(Instant::now);
-    let result = handoff(&frame, rows, cols, shape);
+    let result = crate::startup::during("frame.handoff", || {
+        handoff(&frame, rows, cols, shape)
+    });
     observed(host, Stage::Handoff, start, result.is_err());
     result?;
+    crate::startup::finish();
+    host.observe_startup(None);
     if let Some(traced) = traced {
         traced.finish(host, tui)?;
     }
@@ -835,3 +975,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/signs/mod.rs"]
+mod sign_journey;

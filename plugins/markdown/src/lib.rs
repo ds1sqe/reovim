@@ -105,6 +105,15 @@ impl Driver for Loaded {
 }
 
 impl api::Api for Loaded {
+    fn signs(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: api::Range,
+    ) -> Result<Vec<api::Sign>, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn lines(
         &self,
         _: &dyn Calls,

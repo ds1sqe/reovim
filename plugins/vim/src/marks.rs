@@ -197,6 +197,26 @@ fn move_lines(index: Index<'_>, lines: &mut VecDeque<usize>, edit: &Edit) {
 }
 
 impl Marks {
+    pub(crate) fn window_position(&self, pos: Pos, edit: &Edit) -> Pos {
+        let index = (self.starts.as_slice(), self.length);
+        move_one(index, pos, edit).unwrap_or_else(|| Pos {
+            line: line_of(&self.starts, counted(edit.at)),
+            column: 0,
+        })
+    }
+
+    pub(crate) fn window_jumps(
+        &self,
+        jumps: &mut [Jump],
+        source: Option<Rd>,
+        edit: &Edit,
+    ) {
+        let index = (self.starts.as_slice(), self.length);
+        for jump in jumps.iter_mut().filter(|jump| jump.source == source) {
+            retain_local(index, '\'', &mut jump.pos, edit);
+        }
+    }
+
     /// Every local mark, of `files` every one whose source is
     /// `source`, and of `jumps` every one of `source` too (`None`
     /// included, a Buffer over nothing moving its own; never dropped

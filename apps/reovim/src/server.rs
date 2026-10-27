@@ -45,19 +45,24 @@ pub fn boot(
     root: &str,
     sys: &[(String, String)],
 ) -> Result<(Rc<Kernel>, Vec<Booted>), Fail> {
-    let kernel = Kernel::new(clock::now, heap, Limits::default());
+    let kernel = crate::startup::during("kernel.new", || {
+        Kernel::new(clock::now, heap, Limits::default())
+    });
     for (name, value) in sys {
         set(&kernel, name, value)
             .map_err(|error| Fail::Sys(name.clone(), value.clone(), error))?;
     }
     let mut booted = Vec::new();
     for (name, boot) in MODULES {
-        let module = boot(root);
-        kernel.load(name, module.module.clone(), module.drivers.clone())?;
+        let module =
+            crate::startup::named("kernel.construct/", name, || boot(root));
+        crate::startup::named("kernel.start/", name, || {
+            kernel.load(name, module.module.clone(), module.drivers.clone())
+        })?;
         booted.push(module);
     }
     let kernel = Rc::new(kernel);
-    crate::syntax::load(&kernel);
+    crate::startup::during("syntax.load", || crate::syntax::load(&kernel));
     Ok((kernel, booted))
 }
 

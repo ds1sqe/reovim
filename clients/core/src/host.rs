@@ -86,6 +86,16 @@ struct Node {
 }
 
 impl Node {
+    fn order_children(&mut self, order: &[Rd]) -> Result<(), Error> {
+        let proposed: BTreeSet<_> = order.iter().copied().collect();
+        let current: BTreeSet<_> = self.children.iter().copied().collect();
+        if order.len() != self.children.len() || proposed != current {
+            return Err(Error::Invalid);
+        }
+        self.children = order.to_vec();
+        Ok(())
+    }
+
     fn new(
         owner: Owner,
         parent: Rd,
@@ -454,6 +464,7 @@ pub struct Host {
     state: RefCell<State>,
     depth: Cell<u8>,
     clock: fn() -> u64,
+    startup: Cell<Option<StartupObserver>>,
     presentation: RefCell<crate::present::Observations>,
     /// The server's row for this Client's own root, beside the client
     /// rd it hangs under: what [`Host::mirror`] learned and what says
@@ -465,9 +476,28 @@ pub struct Host {
     /// what it always meant.
     said: Cell<u64>,
     window_api: Hash,
+    windows_api: Hash,
+    window_owner_api: Hash,
 }
 
 impl Host {
+    /// Reorder retained children for Client composition after validation.
+    pub(crate) fn order_children(
+        &self,
+        parent: Rd,
+        order: &[Rd],
+    ) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        if !local(parent.0) {
+            return Err(Error::Denied);
+        }
+        let node = state.node_mut(parent)?;
+        node.order_children(order)?;
+        node.mtime = self.now();
+        state.emit(parent, Kind::Modify, None);
+        Ok(())
+    }
+
     /// Already-polled events; reading a cache never drains the wire.
     pub(crate) fn polled(&self, cursor: u64) -> (Vec<Event>, u64) {
         self.state.borrow().since(cursor)
@@ -515,11 +545,30 @@ impl Host {
             state: RefCell::new(state),
             depth,
             clock,
+            startup: Cell::new(None),
             presentation: RefCell::default(),
             mirror: Cell::new(None),
             said: Cell::new(0),
             window_api: reovim_client_api::window::hash(),
+            windows_api: reovim_client_api::windows::windows::hash(),
+            window_owner_api: reovim_client_api::windows::window_owner::hash(),
         }
+    }
+
+    /// Observe Module loads with a bounded, non-I/O composition callback.
+    ///
+    /// Disabled by default. The callback receives the Module name and
+    /// enter/leave; it must not call back into this Host. No clock is read
+    /// here. An error result still closes its observation.
+    ///
+    /// ```
+    /// # fn observe(host: &reovim_client::Host) {
+    /// host.observe_startup(Some(|_name, _enter| {}));
+    /// host.observe_startup(None);
+    /// # }
+    /// ```
+    pub fn observe_startup(&self, observer: Option<fn(&str, bool)>) {
+        self.startup.set(observer);
     }
 
     /// Bind the composition's owned-work backend once.
@@ -583,9 +632,15 @@ impl Host {
         jobs.len()
     }
 
+    fn composition_call(&self, api: Hash, method: u16) -> bool {
+        api == self.window_api && method == 2
+            || api == self.windows_api && method == 14
+            || api == self.window_owner_api
+    }
+
     fn served_op(&self, op: &Op) -> Answer {
-        if matches!(op, Op::Call { api, method: 2, .. }
-            if *api == self.window_api)
+        if matches!(op, Op::Call { api, method, .. }
+            if self.composition_call(*api, *method))
         {
             return Err(Error::Denied);
         }
@@ -653,6 +708,23 @@ impl Host {
     /// registered before it failed goes out with its home, so the name
     /// is free and the load may be made again.
     pub fn load(
+        &self,
+        name: &str,
+        module: Rc<dyn Module>,
+        drivers: Vec<Rc<dyn Driver>>,
+    ) -> Result<ModuleId, Error> {
+        let observer = self.startup.get();
+        if let Some(observer) = observer {
+            observer(name, true);
+        }
+        let result = self.load_module(name, module, drivers);
+        if let Some(observer) = observer {
+            observer(name, false);
+        }
+        result
+    }
+
+    fn load_module(
         &self,
         name: &str,
         module: Rc<dyn Module>,
@@ -1303,8 +1375,7 @@ fn call(
     method: u16,
     input: Vec<u8>,
 ) -> Answer {
-    if api == host.window_api
-        && method == 2
+    if host.composition_call(api, method)
         && (caller != ModuleId(0) || !local(h.0))
     {
         return Err(Error::Denied);
@@ -1434,3 +1505,9 @@ pub const fn refused(fault: &Fault) -> Error {
         Fault::Wire => Error::Invalid,
     }
 }
+
+type StartupObserver = fn(&str, bool);
+
+#[cfg(test)]
+#[path = "host/tests.rs"]
+mod tests;

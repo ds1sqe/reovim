@@ -27,7 +27,7 @@ pub fn entry(
     active: Rd,
     ask: &open::Ask,
 ) -> Result<Option<Entry>, Error> {
-    if optional(ctx, draft, "owner")?.is_some_and(|owner| owner != NONE) {
+    if !listed(ctx, draft)? {
         return Ok(None);
     }
     let source = optional(ctx, draft, "source")?;
@@ -56,7 +56,33 @@ fn optional(
     }
 }
 
-fn modified(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+/// Whether a Buffer belongs to the user's list rather than a Plugin.
+///
+/// ```no_run
+/// # use reovim_kernel_interface::{Calls, Error, Rd};
+/// fn user(ctx: &dyn Calls, buffer: Rd) -> Result<bool, Error> {
+///     reovim_client_region::bufferlist::listed(ctx, buffer)
+/// }
+/// ```
+///
+/// # Errors
+/// Resource or ownership-cell read failures.
+pub fn listed(ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+    Ok(optional(ctx, draft, "owner")?.is_none_or(|owner| owner == NONE))
+}
+
+/// Whether the Buffer's current History differs from its published state.
+///
+/// ```no_run
+/// # use reovim_kernel_interface::{Calls, Error, Rd};
+/// fn dirty(ctx: &dyn Calls, buffer: Rd) -> Result<bool, Error> {
+///     reovim_client_region::bufferlist::modified(ctx, buffer)
+/// }
+/// ```
+///
+/// # Errors
+/// Resource metadata or History query failures.
+pub fn modified(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
     if !ops::info(ctx, draft)?.apis.contains(&history::hash()) {
         return Ok(false);
     }

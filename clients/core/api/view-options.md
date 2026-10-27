@@ -10,8 +10,8 @@ owns context/region lifecycle; [picker](picker.md) owns keymap bindings.
 The editing Plugin owns `/self/vim/options` today. Its existing five cells
 retain their read-only text encoding and existing writers: set/init owns
 options, bind owns bindings. New view options use that same owner rule.
-Values have one editor scope retained across Buffer stays. Window-local
-copies/override precedence require an explicit window contract.
+Values are window-local and retained across Buffer stays. Copy/override
+precedence follows the [window contract](windows.md).
 
 Context.options points to a source offering `view_options.snapshot()` READ.
 It returns coherent Values. Actual accepted changes emit Modify on both
@@ -33,14 +33,19 @@ No periodic source polling or Kernel settings mechanism is added.
 | relativenumber | bool | false | current absolute if number, else 0 |
 | wrap | bool | false | wrap at usable editing width |
 | linebreak | bool | false | whitespace breaks when wrap is on |
+| indentguides | bool | true | blank-cell indent guides, per window |
 | cursorline | bool | false | cursor source line background |
 | colorcolumn | [u64;64] | [] | unique 1-based columns <=u32::MAX |
 | scrolloff | u64 | 0 | <=u32::MAX; effective min(value,rows/2) |
 | list | bool | false | enable configured blank rendering |
 | listchars | Listchars | below | three modes for each blank kind |
 | signcolumn | utf8(8) | auto | auto, yes, no, number |
-| foldlevel | u64 | 99 | <=u32::MAX; later fold provider |
-| foldcolumn | u64 | 0 | 0..9; later fold rendering |
+| foldlevel | u64 | 99 | <=u32::MAX; close deeper source folds |
+| foldcolumn | u64 | 0 | 0..9 fixed cells left of signs/numbers |
+| tabstop | u64 | 8 | 1..256 source display cells per tab stop |
+| shiftwidth | u64 | 8 | 0..256 shift cells; 0 uses tabstop |
+| foldmethod | utf8(8) | marker | marker, indent or syntax |
+| foldignore | utf8(256) | # | no control characters; indent source only |
 
 Defaults preserve the existing parity journey. Number gutter width is
 max(4, digits + 1), including the separator, where digits is the decimal
@@ -49,7 +54,45 @@ nvim’s default numberwidth: width grows from four to five at 1000 lines.
 No numberwidth option is introduced. Relative numbers count logical source
 lines; wrap continuation rows do not repeat numbers.
 Narrow terminals clip the gutter to preserve at least one text column.
-Sign/fold settings do not claim implemented signs/folds from declarations.
+Signs reserve one cell before the number gutter: yes always, auto when a
+provider returns a mark for the prospective source viewport, no never.
+The highest priority valid Sign wins per source line; ties preserve provider
+discovery order. Only the first wrapped row has its mark. Virtual and wrap
+continuation rows retain blank columns. Row motion uses the last drawn sign
+geometry. Glyphs are one non-control width-one scalar and look is a theme
+meaning. Sign records never enter Buffer bytes. In number mode a sign replaces its source line's number label without
+another column; unmarked lines retain numbers. Without number or relative
+number it behaves as auto. Gutter clicks map to source line starts, never
+an interior column.
+
+Foldlevel/foldcolumn have set, query (?) and default reset (&), including
+fdl/fdc aliases. Their window copies and remembered Buffer places follow the
+[window contract](windows.md). Changing foldlevel recomputes closed policy;
+explicit zc/zo/za overrides survive until the next level change. New candidates
+deeper than foldlevel start closed. zM sets 0; zR sets maximum source depth.
+
+Foldcolumn reserves its fixed width before signs and numbers. Open starts
+show -, closed folds +, bodies │, with the theme's foldcolumn meaning.
+When nesting exceeds width, the deepest visible start occupies the last cell
+and ancestor bodies occupy preceding cells. Wrap continuations and virtual
+rows have blank fold columns. A +/- click resolves its exact candidate through
+pointer_rows.fold and the editing owner toggles it at its header. Body and
+blank cells keep ordinary gutter hit behavior. Narrow layouts preserve a text
+cell, clipping later gutters first.
+
+Tabstop and shiftwidth are real window settings, with ts/sw aliases,
+query (?) and default reset (&). Source painting, tab/list expansion,
+virtual/source row geometry, pointer and wanted columns use tabstop.
+Line/visual/block shifts use shiftwidth and generate noexpandtab whitespace
+at tabstop boundaries. Copied windows then change independently. Client-owned
+chrome labels keep their independent eight-cell formatting. Autoindent copies
+source whitespace; no equal/indent operator is introduced here.
+
+Foldmethod and foldignore have fdm/fdi aliases, query and default reset.
+Changing the source drops its work incarnation; options and source edits
+retarget normal preparation. Marker remains the default. The
+[Vim fold owner](../../../plugins/vim/folds.md) defines indentation levels,
+ignored lines and work bounds; clients consume its retained snapshot.
 
 ## Blank cells
 
@@ -64,8 +107,7 @@ mode 0, color selects mode 2; any accepted glyph selects mode 1.
 An invalid entry leaves the whole previous Listchars unchanged.
 Reject unknown modes and controls/newlines. Non-tab glyphs are one scalar
 of current api::width 1 or 2; tab has at most two glyphs,
-first and continuation, each one display cell. Tabs fill existing 8-cell
-stops. LF/CRLF use one or two virtual end cells; mode 2 colors one cell.
+first and continuation, each one display cell. Tabs fill the window tabstop. LF/CRLF use one or two virtual end cells; mode 2 colors one cell.
 Known shared-width gap: api::width currently counts combining marks and
 ZWJ as one, so this validation does not claim full zero-width rejection.
 The owner is grapheme clusters across api::width, the TUI cell/style grid
@@ -77,7 +119,7 @@ existing nvim behavior. Theme changes affect paint, not glyph width.
 ## Screen-row motion
 
 The drawer owns source/display mapping, using api::width, existing tab
-stops, conceal and virtual-row rules. `j/k` remain logical-line motions.
+window tab stops, conceal and virtual-row rules. `j/k` remain logical-line motions.
 `gj/gk` use source-bearing wrapped rows, retain wanted screen column and
 preserve the resolver's operator/selection motion kind. Skip non-source
 virtual rows; never land inside UTF-8. Linebreak prefers the last whitespace
@@ -94,8 +136,11 @@ returns source-byte positions and concrete retained intent; u64::MAX means
 end-of-line intent. Width/options/geometry changes invalidate mapping.
 A read-only draft has no History; head then names its content generation.
 The service and drawer share one row builder. Over/head mismatch is Stale;
-no silent logical fallback when wrap is enabled. With wrap off and no
-mapping provider, retain today's path. The resolver applies the returned
+no silent logical fallback when wrap or folds require projected geometry.
+After a direct draft change, the normal editing-owner turn must prepare its
+[fold snapshot](folds.md) before row reads can succeed; a current head alone
+is insufficient. Reads return Stale until ready and never advance the owner.
+With wrap off, no closed folds and no mapping provider, retain today's path. The resolver applies the returned
 position and owns motion/operator/selection semantics.
 
 Client composition calls window.layout(provider) once at assembly. The Host

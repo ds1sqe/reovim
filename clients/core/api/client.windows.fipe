@@ -1,0 +1,247 @@
+##! `/self/dev/windows`: Client-owned window identities and intent.
+##!
+##! Window/tab/tree identities are Rds, never indices. Splits reuse a
+##! Buffer; they do not clone its text or History. Axis 1 is columns,
+##! 2 rows; before places the new window before its sibling. NONE in
+##! Split.ask.target inherits the source window's Buffer and Plugin.
+##! Show replaces one window's binding using the existing open Ask.
+##! Focus direction is empty for the named window, or left/right/up/
+##! down/next/previous/first/last/recent. NONE means current. Recent
+##! selects the tab's last accessed window; previous is tree traversal.
+##! Resize changes allocated cells, not Buffer state; equalize and
+##! zoom are layout intents. Zoom toggles and preserves the split tree.
+##! Float.anchor NONE anchors to the tab's editing area; otherwise it
+##! is a same-tab window. At 0 is its region, 1 its semantic cursor.
+##! Corner 0/1/2/3 is NW/NE/SW/SE.
+##! Float offsets/sizes are requested cells, never screen coordinates.
+##! Separate focusable/mouse flags control keyboard and pointer entry.
+##! Attachment-owned picker/whichkey floats reject tile and focusable=true;
+##! their temporary keyboard focus stays on regions v3.
+##! Current, inspect and node are coherent individually; compare their
+##! revision fields and retry on a changed layout. Attachment names the
+##! registered window Core is preparing during attachment, or the focused
+##! window otherwise; current always retains actual layout/focus facts.
+##! Placement returns revision and Float intent; tiled windows are Invalid.
+##! Screen clipping belongs to TUI; geometry v1 remains tiled geometry.
+##! Share changes one live split in the current tab, never descendants.
+##! Revision must match current(); require 0 < share < total. TUI owns
+##! cell/minimum calculations and supplies its current content-cell total.
+##! See windows.md.
+##! Facts reads committed Client View and pre-decoration source geometry
+##! without executing its Plugin. Generation is draft content generation,
+##! not History head. Cursor, top and segment endpoints are source bytes;
+##! line is zero-based. Segments are a pre-decoration source superset: folds
+##! apply first, collected HIDDEN conceal next, Virtual rows/cells last.
+##! Only conceal needs a refreshed source snapshot before Virtual reads.
+##! Above/Below/Col may push source rows out of the eventual frame. Whole
+##! logical lines are ordered, disjoint and bounded at 64; this is not
+##! pointer-hit geometry. A missing snapshot returns Busy; changed text,
+##! options, View or folds are Stale. Too many visible segments is NoSpace,
+##! never a truncated final answer.
+##! windows api, version 2.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.windows>
+use client.open
+## The Facts type.
+pub type Facts {
+    ## The over field.
+    pub over: Rd<()>,
+    ## The generation field.
+    pub generation: U64,
+    ## The cursor field.
+    pub cursor: U64,
+    ## The line field.
+    pub line: U64,
+    ## The focused field.
+    pub focused: Bool,
+    ## The indentguides field.
+    pub indentguides: Bool,
+    ## The tabstop field.
+    pub tabstop: U64,
+    ## The shiftwidth field.
+    pub shiftwidth: U64,
+    ## The top field.
+    pub top: U64,
+    ## The segments field.
+    pub segments: Vec<Segment>,
+}
+## The Segment type.
+pub type Segment {
+    ## The from field.
+    pub from: U64,
+    ## The to field.
+    pub to: U64,
+    ## The line field.
+    pub line: U64,
+}
+## The Split type.
+pub type Split {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The ask field.
+    pub ask: client.open.Ask,
+    ## The axis field.
+    pub axis: U8,
+    ## The before field.
+    pub before: Bool,
+    ## The size field.
+    pub size: U64,
+}
+## The Show type.
+pub type Show {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The ask field.
+    pub ask: client.open.Ask,
+}
+## The Focus type.
+pub type Focus {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The direction field.
+    pub direction: String,
+}
+## The Resize type.
+pub type Resize {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The cols field.
+    pub cols: I64,
+    ## The rows field.
+    pub rows: I64,
+}
+## The Share type.
+pub type Share {
+    ## The revision field.
+    pub revision: U64,
+    ## The node field.
+    pub node: Rd<()>,
+    ## The share field.
+    pub share: U64,
+    ## The total field.
+    pub total: U64,
+}
+## The Fit type.
+pub type Fit {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The axis field.
+    pub axis: U8,
+    ## The size field.
+    pub size: U64,
+}
+## The Float type.
+pub type Float {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The anchor field.
+    pub anchor: Rd<()>,
+    ## The at field.
+    pub at: U8,
+    ## The corner field.
+    pub corner: U8,
+    ## The row field.
+    pub row: I64,
+    ## The col field.
+    pub col: I64,
+    ## The width field.
+    pub width: U64,
+    ## The height field.
+    pub height: U64,
+    ## The z field.
+    pub z: U64,
+    ## The focusable field.
+    pub focusable: Bool,
+    ## The mouse field.
+    pub mouse: Bool,
+}
+## The Placement type.
+pub type Placement {
+    ## The revision field.
+    pub revision: U64,
+    ## The request field.
+    pub request: Float,
+}
+## The Current type.
+pub type Current {
+    ## The revision field.
+    pub revision: U64,
+    ## The tab field.
+    pub tab: Rd<()>,
+    ## The window field.
+    pub window: Rd<()>,
+}
+## The Window type.
+pub type Window {
+    ## The revision field.
+    pub revision: U64,
+    ## The tab field.
+    pub tab: Rd<()>,
+    ## The over field.
+    pub over: Rd<()>,
+    ## The view field.
+    pub view: Rd<()>,
+    ## The context field.
+    pub context: Rd<()>,
+    ## The layout field.
+    pub layout: Rd<()>,
+    ## The kind field.
+    pub kind: U8,
+    ## The floating field.
+    pub floating: Bool,
+}
+## The Node type.
+pub type Node {
+    ## The revision field.
+    pub revision: U64,
+    ## The axis field.
+    pub axis: U8,
+    ## The window field.
+    pub window: Rd<()>,
+    ## The first field.
+    pub first: Rd<()>,
+    ## The second field.
+    pub second: Rd<()>,
+    ## The share field.
+    pub share: U64,
+    ## The total field.
+    pub total: U64,
+}
+## Needs WRITE.
+pub split: (h: Rd<client.windows>) -> (window: Rd<()>) -> (ask: client.open.Ask) -> (axis: U8) -> (before: Bool) -> (size: U64) -> Rd<()>
+## Needs WRITE.
+pub show: (h: Rd<client.windows>) -> (window: Rd<()>) -> (ask: client.open.Ask) -> ()
+## Needs WRITE.
+pub close: (h: Rd<client.windows>) -> (window: Rd<()>) -> ()
+## Needs WRITE.
+pub focus: (h: Rd<client.windows>) -> (window: Rd<()>) -> (direction: String) -> Rd<()>
+## Needs WRITE.
+pub resize: (h: Rd<client.windows>) -> (window: Rd<()>) -> (cols: I64) -> (rows: I64) -> ()
+## Needs WRITE.
+pub equalize: (h: Rd<client.windows>) -> (tab: Rd<()>) -> ()
+## Needs WRITE.
+pub zoom: (h: Rd<client.windows>) -> (window: Rd<()>) -> ()
+## Needs WRITE.
+pub floating: (h: Rd<client.windows>) -> (window: Rd<()>) -> (anchor: Rd<()>) -> (at: U8) -> (corner: U8) -> (row: I64) -> (col: I64) -> (width: U64) -> (height: U64) -> (z: U64) -> (focusable: Bool) -> (mouse: Bool) -> ()
+## Needs WRITE.
+pub tile: (h: Rd<client.windows>) -> (window: Rd<()>) -> ()
+## Needs READ.
+pub current: (h: Rd<client.windows>) -> Current
+## Needs READ.
+pub inspect: (h: Rd<client.windows>) -> (window: Rd<()>) -> Window
+## Needs READ.
+pub node: (h: Rd<client.windows>) -> (node: Rd<()>) -> Node
+## Needs WRITE.
+pub fit: (h: Rd<client.windows>) -> (window: Rd<()>) -> (axis: U8) -> (size: U64) -> ()
+## Needs WRITE.
+pub only: (h: Rd<client.windows>) -> (window: Rd<()>) -> ()
+## Needs WRITE.
+pub geometry: (h: Rd<client.windows>) -> (provider: Rd<()>) -> ()
+## Needs READ.
+pub attachment: (h: Rd<client.windows>) -> Rd<()>
+## Needs READ.
+pub placement: (h: Rd<client.windows>) -> (window: Rd<()>) -> Placement
+## Needs WRITE.
+pub share: (h: Rd<client.windows>) -> (revision: U64) -> (node: Rd<()>) -> (share: U64) -> (total: U64) -> ()
+## Needs READ.
+pub facts: (h: Rd<client.windows>) -> (window: Rd<()>) -> Facts

@@ -11,13 +11,13 @@ publish = false
 [dependencies]
 reovim-client = { path = "../core" }
 reovim-client-api = { path = "../core/api" }
+reovim-client-region = { path = "../core/region" }
 reovim-kernel-interface = { path = "../../kernel/interface" }
 reovim-sdk = { path = "../../sdk/rust" }
 reovim-syntax-api = { path = "../../modules/syntax/api" }
 reovim-text-api = { path = "../../modules/text/api" }
 
 [dev-dependencies]
-reovim-client-region = { path = "../core/region" }
 reovim-rig = { path = "../rig" }
 
 [lints]

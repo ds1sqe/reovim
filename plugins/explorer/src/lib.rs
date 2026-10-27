@@ -250,7 +250,7 @@ impl Loaded {
         self.fill(ctx)
     }
 
-    /// The rows the region has now, as `windows/0/size` says.
+    /// The rows the bound window's Size declares.
     fn sized(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let rows = self.surface.region()?.size(ctx)?.rows;
         self.state.borrow_mut().rows = count(rows);

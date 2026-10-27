@@ -373,6 +373,7 @@ fn drawer_clips_eight_rows_and_keeps_the_selected_row_visible() {
 #[test]
 fn tiny_heights_keep_the_query_and_an_editing_row_when_possible() {
     let (s, editor, mut tui) = layout_scene("picker-tiny");
+    reovim_rig::typed(&mut tui, ":set noscrollbar<CR>");
     s.items(vec![item(1, "alpha"), item(2, "beta")]).unwrap();
     tui.tick().unwrap();
     for rows in 1..=4 {
@@ -458,6 +459,95 @@ fn narrow_query_keeps_a_wide_unicode_cursor_and_escaped_labels() {
     tui.tick().unwrap();
     let shown = tui.frame(6, 4).unwrap();
     assert!(shown.cursor.0 < 4 && shown.cursor.1 < 6);
-    assert!(shown.lines.iter().any(|line| line.contains("界界")));
+    assert!(shown.lines.iter().any(|line| line.contains("界界")), "{shown:?}");
     assert!(!s.shown().contains('\u{1b}'));
+}
+
+#[test]
+fn attachment_is_a_float_and_query_choice_preserve_the_editing_window() {
+    use reovim_client_api::windows::{tabs, windows};
+    let (s, editor, mut tui) = layout_scene("picker-float-bridge");
+    let ctx = s.host.own();
+    let manager = s.at("/self/dev/windows");
+    let h = ctx.open(manager, Rights::READ).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let before = windows::Call(&mut calls, h).current().unwrap();
+    let window = s.at("/self/dev/regions/picker/window");
+    let float: Rd = decode(&ops::bytes(&ctx, window).unwrap()).unwrap();
+    let facts = windows::Call(&mut calls, h).inspect(float).unwrap();
+    assert!(facts.floating);
+    s.items(vec![item(40, "alpha"), item(70, "beta")]).unwrap();
+    tui.tick().unwrap();
+    reovim_rig::typed(&mut tui, "bet");
+    let frame = tui.frame(80, 24).unwrap();
+    assert!(frame.lines.iter().any(|line| line.starts_with("Find> bet")));
+    assert_eq!(
+        windows::Call(&mut calls, h).current().unwrap().window,
+        before.window
+    );
+    reovim_rig::typed(&mut tui, "<CR>");
+    assert_eq!(*s.owner.trace.borrow(), [Some(70)]);
+    assert_eq!(editor.text(), "first line\nsecond line\n");
+    let tabs_rd = s.at("/self/dev/tabs");
+    let th = ctx.open(tabs_rd, Rights::WRITE).unwrap();
+    let tab = tabs::Call(&mut calls, th)
+        .create(reovim_client_api::open::Ask {
+            target: s.at("/module/fs/root/one"),
+            plugin: String::new(),
+            name: String::new(),
+            line: 0,
+            locator: String::new(),
+        })
+        .unwrap();
+    s.items(vec![item(70, "beta")]).unwrap();
+    tui.tick().unwrap();
+    tui.frame(80, 24).unwrap();
+    let current_float: Rd = decode(&ops::bytes(&ctx, window).unwrap()).unwrap();
+    assert_eq!(current_float, float);
+    assert_eq!(windows::Call(&mut calls, h).inspect(float).unwrap().tab, tab);
+    reovim_rig::typed(&mut tui, "<Esc>");
+    ops::close(&ctx, th).unwrap();
+    ops::close(&ctx, h).unwrap();
+}
+
+fn bridge_refusal(tile: bool) {
+    use reovim_client_api::windows::windows;
+    let s = Scene::new(if tile {
+        "picker-tile-refusal"
+    } else {
+        "picker-focus-refusal"
+    });
+    let ctx = s.host.own();
+    let h = ctx
+        .open(s.at("/self/dev/windows"), Rights::READ.union(Rights::WRITE))
+        .unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let mut call = windows::Call(&mut calls, h);
+    let float: Rd = decode(
+        &ops::bytes(&ctx, s.at("/self/dev/regions/picker/window")).unwrap(),
+    )
+    .unwrap();
+    let before = call.current().unwrap();
+    let placement = call.placement(float).unwrap();
+    let result = if tile {
+        call.tile(float)
+    } else {
+        let mut request = placement.request.clone();
+        request.focusable = true;
+        call.floating(request)
+    };
+    assert_eq!(result, Err(Error::Invalid));
+    assert_eq!(call.current().unwrap(), before);
+    assert_eq!(call.placement(float).unwrap(), placement);
+    ops::close(&ctx, h).unwrap();
+}
+
+#[test]
+fn attachment_float_refuses_tiling_without_changing_state() {
+    bridge_refusal(true);
+}
+
+#[test]
+fn attachment_float_refuses_editing_focus_without_changing_state() {
+    bridge_refusal(false);
 }

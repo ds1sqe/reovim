@@ -45,7 +45,7 @@ impl Editor {
     ) -> Result<(), Error> {
         let notice = format!("{}{}", result.diagnostics, result.fault);
         let level = if result.tier == 0 { 4 } else { 3 };
-        self.stay()?.messages.push(ctx, level, &notice)?;
+        self.messages.borrow().push(ctx, level, &notice)?;
         let mut output = String::from("\n");
         let mut spans = Vec::new();
         let from = source_range.end;
@@ -87,7 +87,7 @@ impl Editor {
             Err(error) => (format!("{}\n", failure(error)), sgr::RED),
         };
         let level = if style == sgr::RED { 3 } else { 6 };
-        self.stay()?.messages.push(ctx, level, &text)?;
+        self.messages.borrow().push(ctx, level, &text)?;
         let range = {
             let vim = self.vim.borrow();
             self.repl.borrow().as_ref().ok_or(Error::Closed)?.range(vim.text())
@@ -120,19 +120,31 @@ impl Editor {
 }
 
 impl looks::Api for Editor {
-    fn runs(
+    fn signs(
         &self,
         _: &dyn Calls,
+        _: Rd,
+        _: looks::Range,
+    ) -> Result<Vec<looks::Sign>, Error> {
+        Err(Error::Unsupported)
+    }
+
+    fn runs(
+        &self,
+        ctx: &dyn Calls,
         rd: Rd,
         args: looks::Range,
     ) -> Result<looks::Runs, Error> {
+        if let Some(items) = self.flash_runs(ctx, rd, &args)? {
+            return Ok(looks::Runs { items, settled: true });
+        }
         let held = self.repl.borrow();
         let repl = held
             .as_ref()
             .filter(|it| it.looks == Some(rd))
             .ok_or(Error::Gone)?;
         let vim = self.vim.borrow();
-        let items = repl
+        let mut items: Vec<_> = repl
             .spans
             .iter()
             .filter(|span| {
@@ -143,12 +155,14 @@ impl looks::Api for Editor {
             })
             .take(4096)
             .map(|span| looks::Look {
+                until: 0,
                 from: span.range.start as u64,
                 to: span.range.end as u64,
                 style: span.style,
                 priority: if span.diagnostic { 100 } else { 10 },
             })
             .collect();
+        items.extend(self.flash_items(ctx, repl.draft, &args)?);
         Ok(looks::Runs { items, settled: true })
     }
 
@@ -158,6 +172,9 @@ impl looks::Api for Editor {
         rd: Rd,
         _: looks::Range,
     ) -> Result<Vec<looks::Virtual>, Error> {
+        if self.ordinary_looks(rd) {
+            return Ok(Vec::new());
+        }
         let held = self.repl.borrow();
         if held.as_ref().is_none_or(|it| it.looks != Some(rd)) {
             return Err(Error::Gone);

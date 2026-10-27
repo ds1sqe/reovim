@@ -7,13 +7,44 @@ use reovim_sdk::{Typed, decode, encode};
 #[test]
 fn virtual_rows_keep_anchor_order_text_and_meaning() {
     let rows = vec![
-        Virtual { at: 8, priority: 2, text: "2".into(), style: 4 },
-        Virtual { at: 8, priority: 2, text: "한글\tvalue".into(), style: 5 },
+        Virtual {
+            column: 0,
+            until: 0,
+            placement: Virtual::BELOW,
+            at: 8,
+            priority: 2,
+            text: "2".into(),
+            style: 4,
+        },
+        Virtual {
+            column: 0,
+            until: 0,
+            placement: Virtual::BELOW,
+            at: 8,
+            priority: 2,
+            text: "한글\tvalue".into(),
+            style: 5,
+        },
     ];
     assert_eq!(decode::<Vec<Virtual>>(&encode(&rows)), Ok(rows));
 
+    for placement in
+        [Virtual::BELOW, Virtual::COL, Virtual::EOL, Virtual::ABOVE]
+    {
+        let item = Virtual {
+            column: 0,
+            until: 0,
+            at: 8,
+            placement,
+            priority: 2,
+            text: "한글\tvalue".into(),
+            style: 5,
+        };
+        assert_eq!(decode::<Virtual>(&encode(&item)), Ok(item));
+    }
+
     let decl = looks::decl();
-    assert_eq!(decl.ver, 3);
+    assert_eq!(decl.ver, 7);
     let runs = &decl.methods[0];
     assert_eq!(runs.number, 0);
     assert_eq!(runs.name, "runs");
@@ -29,6 +60,10 @@ fn virtual_rows_keep_anchor_order_text_and_meaning() {
 
 #[test]
 fn committed_renderings_match() {
+    assert_eq!(
+        include_str!("../client.folds.fipe"),
+        reovim_client_api::folds::text("client"),
+    );
     assert_eq!(
         include_str!("../client.execution.fipe"),
         reovim_client_api::execution::text("client"),
@@ -64,6 +99,10 @@ fn committed_renderings_match() {
     assert_eq!(
         include_str!("../client.keyboard.fipe"),
         reovim_client_api::keyboard::text("client"),
+    );
+    assert_eq!(
+        include_str!("../client.keyboard_consumer.fipe"),
+        reovim_client_api::keyboard_consumer::text("client"),
     );
     assert_eq!(
         include_str!("../client.window.fipe"),
@@ -138,4 +177,55 @@ fn diagnostics_preserve_optional_codes_and_snapshot_version() {
         include_str!("../client.diagnostics.fipe"),
         diagnostics::text("client"),
     );
+}
+
+#[test]
+fn signs_keep_source_line_glyph_meaning_and_priority() {
+    let sign = looks::Sign {
+        until: 0,
+        line: 0,
+        glyph: "_".into(),
+        look: 7,
+        priority: 9,
+    };
+    assert_eq!(decode::<looks::Sign>(&encode(&sign)), Ok(sign));
+    let method = &looks::decl().methods[2];
+    assert_eq!(method.name, "signs");
+    assert_eq!(method.right, Rights::READ);
+}
+
+#[test]
+fn timed_looks_keep_deadlines_and_requesting_window_identity() {
+    let run = looks::Look {
+        from: 1,
+        to: 4,
+        style: reovim_sdk::sgr::INCSEARCH,
+        priority: 200,
+        until: 150_000_001,
+    };
+    assert_eq!(decode::<looks::Look>(&encode(&run)), Ok(run));
+    let sign = looks::Sign {
+        line: 0,
+        glyph: "+".into(),
+        look: 4,
+        priority: 10,
+        until: 45,
+    };
+    assert_eq!(decode::<looks::Sign>(&encode(&sign)), Ok(sign));
+    let line = Virtual {
+        column: 0,
+        at: 1,
+        placement: Virtual::COL,
+        priority: 10,
+        text: "hint".into(),
+        style: 4,
+        until: 45,
+    };
+    assert_eq!(decode::<Virtual>(&encode(&line)), Ok(line));
+    let query = looks::Range {
+        from: 0,
+        to: 4,
+        window: reovim_kernel_interface::Rd(42),
+    };
+    assert_eq!(decode::<looks::Range>(&encode(&query)), Ok(query));
 }

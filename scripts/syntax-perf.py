@@ -7,6 +7,7 @@ REOVIM_PERF_FENCED=1 measures typing in a 40 KiB Markdown Rust fence.
 REOVIM_PERF_PROBES=all|off|parse|query|present selects detailed probes.
 REOVIM_PERF_NUMBERS=1 enables absolute and relative source line numbers.
 REOVIM_PERF_WRAP=1 enables wrapping over the existing 40 KiB fixture.
+REOVIM_PERF_WINDOWS=4 opens four views of that Buffer in a 2x2 grid.
 The workload measures inserts, scrolling, saves, minibuffer and incsearch.
 REOVIM_PERF_WORKLOAD=fipe measures 1k-line typing with analysis running.
 REOVIM_PERF_WORKLOAD=runtime measures typing during a stepped pure loop.
@@ -59,6 +60,10 @@ def save_written(frame):
 
 def source_text(frame, numbered):
     plain = ANSI.sub(b"", source_frame(frame))
+    if os.environ.get("REOVIM_PERF_WINDOWS") == "4":
+        plain = b"\r\n".join(
+            line.split("│".encode(), 1)[0].rstrip(b" ")
+            for line in plain.split(b"\r\n"))
     if numbered:
         assert re.match(rb"[ 0-9]{4} ", plain), plain[:120]
         return plain[5:]
@@ -708,8 +713,13 @@ def record_environment(binary, directory, original, baseline, counts,
         "python": sys.version,
         "clock": vars(time.get_clock_info("perf_counter")),
         "probe_mode": os.environ.get("REOVIM_PERF_PROBES", "all"),
+        "syntax_module": os.environ.get("REOVIM_SYNTAX_MODULE"),
+        "syntax_parser_dir": os.environ.get("REOVIM_SYNTAX_PARSER_DIR"),
         "frame_trace": os.environ.get("REOVIM_PERF_FRAME_TRACE") == "1",
         "baseline": baseline, "numbers": numbered, "wrap": wrapped,
+        "windows": int(os.environ.get("REOVIM_PERF_WINDOWS", "1")),
+        "window_layout": "2x2" if os.environ.get("REOVIM_PERF_WINDOWS") == "4"
+                         else "single",
         "clock_pairs_ns": clock_probes,
         "fixture_bytes": len(original), "terminal": "tmux, 80x24, child PTY",
         "endpoint": "before PTY write to complete cursor-show frame received",
@@ -843,6 +853,20 @@ def pane(binary, directory):
     try:
         editor = Editor(binary, directory, baseline)
         editor.start()
+        if os.environ.get("REOVIM_PERF_WINDOWS") == "4":
+            for keys in (b"\x17v", b"\x17s", b"\x17l", b"\x17s"):
+                window_frame = editor.key(keys)
+            path = "/session/1/client/1/self/dev/windows"
+            windows = editor.command("ls", path)
+            (directory / "windows.txt").write_bytes(windows)
+            assert windows.decode().split() == ["0", "1", "2", "3"], windows
+            assert "│".encode() in window_frame
+            assert "─".encode() in window_frame
+            (directory / "four-windows.ansi").write_bytes(window_frame)
+            capture = subprocess.check_output([
+                "tmux", "capture-pane", "-p", "-e", "-t",
+                os.environ["TMUX_PANE"]])
+            (directory / "four-windows.tmux.ansi").write_bytes(capture)
         if wrapped:
             for key in b":set wrap\r":
                 wrap_frame = editor.key(bytes([key]))
@@ -1207,6 +1231,9 @@ def main():
         assert source_frame(b"fn\r\nstatus") == b"fn\r\nstatus"
         assert source_text(b"\x1b[33m   1 \x1b[0mfn\r\n", True) == b"fn\r\n"
         assert source_text(b"fn\r\n", False) == b"fn\r\n"
+        with patch.dict(os.environ, {"REOVIM_PERF_WINDOWS": "4"}):
+            row = "fn    │fn    \r\nf     │f     \r\n".encode()
+            assert source_text(row, False) == b"fn\r\nf\r\n"
         assert ANSI.sub(b"", b"\x1b[H\x1b[1;39mfn\x1b[0m") == b"fn"
         assert stage_distributions([], "insert")["present.input"] == {
             "observed": 0, "percentiles": None}
@@ -1381,6 +1408,8 @@ def main():
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
     binary = str(Path(sys.argv[1]).resolve(strict=True))
+    windows = os.environ.get("REOVIM_PERF_WINDOWS", "1")
+    assert windows in ("1", "4"), windows
     mode = os.environ.get("REOVIM_PERF_PROBES", "all")
     assert mode in ("all", "off", "parse", "query", "present"), mode
     if os.environ.get("REOVIM_PERF_FRAME_TRACE") == "1":

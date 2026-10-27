@@ -41,7 +41,7 @@ impl Editor {
     pub(super) fn pair_waited(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         if let Some(cut) = self.interrupting() {
             let mut input = self.queue.borrow()[cut].clone();
-            self.interrupted_inputs(cut);
+            self.interrupted_inputs(ctx, cut)?;
             self.pair_clear(ctx);
             input.press.key = reovim_client_api::Key::Esc.code();
             let effect = self.key(input);
@@ -69,7 +69,7 @@ impl Editor {
         let key = self.pair_pending.borrow().clone().ok_or(Error::Invalid)?;
         if let Err(error) = self.tree_current(ctx) {
             self.pair_clear(ctx);
-            self.queue.borrow_mut().clear();
+            self.clear_inputs(ctx)?;
             self.says("Syntax changed; pair cancelled");
             return self.pair_failed(ctx, error);
         }
@@ -85,7 +85,7 @@ impl Editor {
             }
             Err(error) => {
                 self.pair_clear(ctx);
-                self.queue.borrow_mut().clear();
+                self.clear_inputs(ctx)?;
                 self.says("Pair query failed; accepted text retained");
                 self.pair_failed(ctx, error)
             }

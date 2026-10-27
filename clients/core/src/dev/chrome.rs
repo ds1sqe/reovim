@@ -1,8 +1,8 @@
 //! Region bindings and completed editing-window facts.
 
 use super::{
-    Calls, Dev, DriverId, Error, Flags, Handle, Held, Kind, NONE, Rd, Rights,
-    SELF, Stream, String, Vec, VecDeque, decode, encode, ops, part, regions,
+    Calls, Dev, DriverId, Error, Flags, Handle, Held, Kind, NONE, PanePart, Rd,
+    Rights, Stream, String, Vec, VecDeque, decode, encode, ops, part, regions,
     window,
 };
 use reovim_client_api::chrome::{keymap, notification, view_options, whichkey};
@@ -15,10 +15,12 @@ pub(super) enum Part {
     Size,
     View,
     Keyboard,
+    Window,
 }
 
 pub(super) struct Bar {
     role: String,
+    pub(super) window: Option<Rd>,
     view: Rd,
     held: Handle,
     size: window::Size,
@@ -101,30 +103,35 @@ impl Dev {
     pub(super) fn snapshot(
         &self,
         ctx: &dyn Calls,
+        window: Rd,
         bytes: &[u8],
     ) -> Result<(), Error> {
         let mut s = self.state.borrow_mut();
-        if s.current == bytes {
+        if s.pane(window)?.current == bytes {
             return Ok(());
         }
-        s.current = bytes.to_vec();
-        let changed = s
-            .cells
-            .iter()
-            .find_map(|(rd, held)| (*held == Held::Current).then_some(*rd));
+        s.pane_mut(window)?.current = bytes.to_vec();
+        let changed = s.cells.iter().find_map(|(rd, held)| {
+            (*held == Held::Within(window, PanePart::Current)).then_some(*rd)
+        });
         drop(s);
         changed.map_or(Ok(()), |rd| ctx.changed(rd, Kind::Modify))
     }
 
-    pub(super) fn bind_context(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let name = self
+    pub(super) fn bind_context(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+    ) -> Result<(), Error> {
+        let view = self
             .state
             .borrow()
+            .pane(window)?
             .region
             .as_ref()
-            .map(|region| region.name.clone())
+            .map(|region| region.rd)
             .ok_or(Error::Closed)?;
-        let home = ops::lookup(ctx, SELF, &name)?;
+        let home = ops::parent(ctx, view)?;
         let at = |name| optional(ctx, home, name);
         let context = regions::Context {
             mode: at("mode")?,
@@ -133,16 +140,21 @@ impl Dev {
             search: at("searching")?,
             keymap: declared(ctx, home, "keymap", keymap::hash())?,
             options: declared(ctx, home, "options", view_options::hash())?,
+            folds: declared(
+                ctx,
+                home,
+                "folds",
+                reovim_client_api::folds::hash(),
+            )?,
         };
         let mut s = self.state.borrow_mut();
-        if s.context == context {
+        if s.pane(window)?.context == context {
             return Ok(());
         }
-        s.context = context;
-        let changed = s
-            .cells
-            .iter()
-            .find_map(|(rd, held)| (*held == Held::Context).then_some(*rd));
+        s.pane_mut(window)?.context = context;
+        let changed = s.cells.iter().find_map(|(rd, held)| {
+            (*held == Held::Within(window, PanePart::Context)).then_some(*rd)
+        });
         drop(s);
         changed.map_or(Ok(()), |rd| ctx.changed(rd, Kind::Modify))
     }
@@ -202,6 +214,7 @@ impl Dev {
         let parent = ops::lookup(ctx, home, "regions")?;
         let root = ctx.register(DriverId(0), parent, Some(&args.role))?;
         let bar = Bar {
+            window: None,
             role: args.role.clone(),
             view: args.view,
             held,
@@ -209,9 +222,11 @@ impl Dev {
             keys: Stream { held: VecDeque::new(), first: 0 },
         };
         self.state.borrow_mut().bars.insert(root, bar);
-        self.bound(ctx, root, args.view).inspect_err(|_| {
-            let _ = self.detach(ctx, root);
-        })?;
+        self.float_attachment(ctx, root)
+            .and_then(|_| self.bound(ctx, root, args.view))
+            .inspect_err(|_| {
+                let _ = self.detach(ctx, root);
+            })?;
         Ok(root)
     }
 
@@ -224,6 +239,13 @@ impl Dev {
             .cells
             .insert(root, Held::Attached(root, Part::Dir));
         self.add(ctx, root, "ask", read, Held::Attached(root, Part::Ask))?;
+        self.add(
+            ctx,
+            root,
+            "window",
+            read,
+            Held::Attached(root, Part::Window),
+        )?;
         self.add(ctx, root, "size", rw, Held::Attached(root, Part::Size))?;
         let role = self
             .state
@@ -275,6 +297,11 @@ impl Dev {
         );
         drop(s);
         ops::shut(ctx, &[bar.held]);
+        if let Some(window) = bar.window {
+            self.retire_window(ctx, window)?;
+            self.state.borrow_mut().model.revision += 1;
+            self.notify_windows(ctx)?;
+        }
         ctx.unregister(root)
     }
 
@@ -291,16 +318,11 @@ impl Dev {
         let bar = s.bars.get(&root).ok_or(Error::Gone)?;
         let bytes = match kind {
             Part::Size => encode(&bar.size),
-            Part::Ask => encode(&s.ask),
+            Part::Ask => encode(&s.pane(s.model.active.focused)?.ask),
+            Part::Window => encode(&bar.window.unwrap_or(NONE)),
             Part::View => {
-                let held = bar.held;
                 drop(s);
-                return ops::read(
-                    ctx,
-                    held,
-                    at,
-                    u32::try_from(len).unwrap_or(u32::MAX),
-                );
+                return self.bar_frame(ctx, root, at, len);
             }
             Part::Keyboard => {
                 drop(s);
@@ -341,9 +363,15 @@ impl Dev {
         if part != Part::Size || at != 0 {
             return Err(Error::Invalid);
         }
-        let size = decode(bytes)?;
-        self.state.borrow_mut().bars.get_mut(&root).ok_or(Error::Gone)?.size =
-            size;
+        let size: window::Size = decode(bytes)?;
+        let mut state = self.state.borrow_mut();
+        let bar = state.bars.get_mut(&root).ok_or(Error::Gone)?;
+        bar.size = size.clone();
+        let window = bar.window;
+        if let Some(window) = window.and_then(|rd| state.panes.get_mut(&rd)) {
+            window.size = size;
+        }
+        drop(state);
         ctx.changed(rd, Kind::Modify)?;
         Ok(bytes.len())
     }
@@ -415,4 +443,159 @@ fn declared(
         return Ok(rd);
     }
     Ok(NONE)
+}
+
+impl Dev {
+    fn float_attachment(
+        &self,
+        ctx: &dyn Calls,
+        root: Rd,
+    ) -> Result<Option<Rd>, Error> {
+        let state = self.state.borrow();
+        let bar = state.bars.get(&root).ok_or(Error::Gone)?;
+        if !matches!(bar.role.as_str(), "picker" | "whichkey") {
+            let previous = bar.window;
+            drop(state);
+            self.remove_float_attachment(ctx, root, previous)?;
+            return Ok(None);
+        }
+        if let Some(window) =
+            bar.window.filter(|rd| state.panes.contains_key(rd))
+        {
+            return Ok(Some(window));
+        }
+        let role = bar.role.clone();
+        let parent = state.model.windows;
+        let name = alloc::format!("{}", state.model.next);
+        let ask = reovim_client_api::open::Ask {
+            target: NONE,
+            plugin: role.clone(),
+            name: role.clone(),
+            line: 0,
+            locator: String::new(),
+        };
+        drop(state);
+        let window = self.window_cells(ctx, parent, &name, ask)?;
+        let mut state = self.state.borrow_mut();
+        state.model.next += 1;
+        state.pane_mut(window)?.bar = Some(root);
+        state.bars.get_mut(&root).ok_or(Error::Gone)?.window = Some(window);
+        state.model.floats.insert(
+            window,
+            reovim_client_api::windows::windows::Float {
+                window,
+                anchor: NONE,
+                at: 0,
+                corner: 2,
+                row: 23,
+                col: 0,
+                width: 80,
+                height: 1,
+                z: if role == "picker" { 1000 } else { 500 },
+                focusable: false,
+                mouse: role == "picker",
+            },
+        );
+        state.model.revision += 1;
+        drop(state);
+        self.notify_windows(ctx)?;
+        self.attachment_changed(ctx, root)?;
+        Ok(Some(window))
+    }
+
+    fn remove_float_attachment(
+        &self,
+        ctx: &dyn Calls,
+        root: Rd,
+        previous: Option<Rd>,
+    ) -> Result<(), Error> {
+        let Some(window) = previous else { return Ok(()) };
+        self.state
+            .borrow_mut()
+            .bars
+            .get_mut(&root)
+            .ok_or(Error::Gone)?
+            .window = None;
+        self.retire_window(ctx, window)?;
+        self.state.borrow_mut().model.revision += 1;
+        self.notify_windows(ctx)?;
+        self.attachment_changed(ctx, root)
+    }
+
+    fn attachment_changed(
+        &self,
+        ctx: &dyn Calls,
+        root: Rd,
+    ) -> Result<(), Error> {
+        let cell = self.state.borrow().cells.iter().find_map(|(rd, held)| {
+            (*held == Held::Attached(root, Part::Window)).then_some(*rd)
+        });
+        cell.map_or(Ok(()), |rd| ctx.changed(rd, Kind::Modify))
+    }
+
+    pub(super) fn window_size(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        size: window::Size,
+    ) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        let pane = state.pane_mut(window)?;
+        pane.size = size.clone();
+        let Some(root) = pane.bar else { return Ok(()) };
+        state.bars.get_mut(&root).ok_or(Error::Gone)?.size = size;
+        drop(state);
+        let rd = ops::lookup(ctx, root, "size")?;
+        ctx.changed(rd, Kind::Modify)
+    }
+
+    pub(super) fn bar_frame(
+        &self,
+        ctx: &dyn Calls,
+        root: Rd,
+        at: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let held = self.state.borrow().bars.get(&root).ok_or(Error::Gone)?.held;
+        if at != 0 {
+            return ops::read(
+                ctx,
+                held,
+                at,
+                u32::try_from(len).unwrap_or(u32::MAX),
+            );
+        }
+        let window = self.float_attachment(ctx, root)?;
+        let bytes = ops::whole(ctx, held)?;
+        if let Some(window) = window {
+            self.float_snapshot(ctx, window, &bytes)?;
+        }
+        Ok(part(&bytes, at, len))
+    }
+
+    fn float_snapshot(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let view: window::View = decode(bytes)?;
+        let mut state = self.state.borrow_mut();
+        let tab = state.model.tab;
+        let pane = state.pane_mut(window)?;
+        let old: Option<window::View> = decode(&pane.current).ok();
+        let visibility =
+            old.is_some_and(|old| old.over != NONE) != (view.over != NONE);
+        let rebound = view.over != NONE && pane.tab != tab;
+        if rebound {
+            pane.tab = tab;
+        }
+        state.model.revision += u64::from(rebound || visibility);
+        drop(state);
+        self.snapshot(ctx, window, bytes)?;
+        if rebound || visibility {
+            self.notify_windows(ctx)?;
+        }
+        Ok(())
+    }
 }

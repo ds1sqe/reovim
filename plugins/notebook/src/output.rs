@@ -7,6 +7,15 @@ use reovim_sdk::sgr;
 use crate::{Notebook, Stored, source::Source};
 
 impl looks::Api for Notebook {
+    fn signs(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: looks::Range,
+    ) -> Result<Vec<looks::Sign>, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn lines(
         &self,
         ctx: &dyn Calls,
@@ -168,7 +177,13 @@ fn diagnostic(
     to: u64,
 ) {
     if from < to && from < args.to && to > args.from && runs.len() < 4096 {
-        runs.push(looks::Look { from, to, style: sgr::RED, priority: 100 });
+        runs.push(looks::Look {
+            until: 0,
+            from,
+            to,
+            style: sgr::RED,
+            priority: 100,
+        });
     }
 }
 
@@ -206,7 +221,15 @@ fn rows(lines: &mut Vec<looks::Virtual>, at: u64, text: &str, style: u64) {
                 (*bytes <= 4096).then_some(c)
             })
             .collect();
-        lines.push(looks::Virtual { at, priority: 0, text, style });
+        lines.push(looks::Virtual {
+            column: 0,
+            until: 0,
+            placement: looks::Virtual::BELOW,
+            at,
+            priority: 0,
+            text,
+            style,
+        });
     }
 }
 

@@ -115,6 +115,7 @@ fn option_values_keep_types_and_three_blank_presentations() {
         wrap: false,
         break_words: false,
         cursorline: false,
+        indentguides: true,
         colorcolumn: vec![80, 120],
         scrolloff: 0,
         list: false,
@@ -128,6 +129,10 @@ fn option_values_keep_types_and_three_blank_presentations() {
         signcolumn: "auto".into(),
         foldlevel: 99,
         foldcolumn: 0,
+        tabstop: 4,
+        shiftwidth: 2,
+        foldmethod: "indent".into(),
+        foldignore: "#".into(),
     };
     round_trip(&value);
     assert_eq!(value.listchars.space.mode, 0);

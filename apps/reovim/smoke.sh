@@ -40,6 +40,9 @@ export GIT_EDITOR="$BIN" GIT_SEQUENCE_EDITOR="$BIN"
 # leaves neither the server nor the directory.
 cleanup() {
     local code=$? i
+    if [[ -n "${SUSPENDED_PID:-}" ]]; then
+        kill -CONT "$SUSPENDED_PID" 2>/dev/null || true
+    fi
     "${TMUX[@]}" kill-server 2>/dev/null || true
     if [[ "$code" == 0 ]]; then
         rm -rf -- "$DIR"
@@ -1573,6 +1576,45 @@ keys named : q Enter
 ended named
 [[ "$ENDED" == 0 ]] || fail ":w NAME then :q failed"
 [[ "$(cat "$DIR/note")" == hi ]] || fail ":w NAME did not write"
+
+# --- suspend joins the input reader; resume starts a fresh one ------
+input_reader() {
+    local task name
+    for task in /proc/"$1"/task/*/comm; do
+        [[ -r "$task" ]] || continue
+        read -r name < "$task"
+        [[ "$name" == reovim-input ]] && return 0
+    done
+    return 1
+}
+
+printf 'one\n' > "$DIR/suspended"
+start suspended "$DIR" "$BIN suspended"
+editing suspended suspended
+SUSPENDED_PID="$(pgrep -f "^$BIN suspended\$")"
+input_reader "$SUSPENDED_PID" || fail "the input reader did not start"
+kill -TSTP "$SUSPENDED_PID"
+for ((i = 0; i < 400; i++)); do
+    [[ "$(ps -o stat= -p "$SUSPENDED_PID")" == T* ]] && break
+    sleep 0.005
+done
+[[ "$(ps -o stat= -p "$SUSPENDED_PID")" == T* ]] \
+    || fail "the editor did not suspend"
+if input_reader "$SUSPENDED_PID"; then
+    fail "an input reader survived terminal suspension"
+fi
+tty="$("${TMUX[@]}" display -p -t suspended '#{pane_tty}')"
+stty -F "$tty" -a > "$DIR/suspend-stty"
+grep -q ' icanon' "$DIR/suspend-stty" || fail "suspend left the tty raw"
+kill -CONT "$SUSPENDED_PID"
+SUSPENDED_PID=""
+editing suspended suspended
+keys suspended i X Escape
+shown suspended '^Xone$'
+keys suspended : q ! Enter
+ended suspended
+[[ "$ENDED" == 0 ]] || fail "the resumed editor did not quit normally"
+[[ "$(cat "$DIR/suspended")" == one ]] || fail "suspend changed the file"
 
 # --- SIGTERM: the terminal cooked, the file untouched, exit 1 -------
 # The tty is read once the editor has let it go and before the pane's

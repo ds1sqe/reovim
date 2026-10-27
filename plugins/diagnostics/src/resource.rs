@@ -246,6 +246,15 @@ impl Diagnostics {
 }
 
 impl looks::Api for Diagnostics {
+    fn signs(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: looks::Range,
+    ) -> Result<Vec<looks::Sign>, Error> {
+        Err(Error::Unsupported)
+    }
+
     fn lines(
         &self,
         _: &dyn Calls,
@@ -312,6 +321,7 @@ fn decoration(
         _ => sgr::DIAGNOSTIC_HINT,
     };
     Some(looks::Look {
+        until: 0,
         from,
         to,
         style,

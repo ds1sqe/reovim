@@ -7,7 +7,7 @@
 //! use reovim_client_api::{NONE, chrome::regions::Context};
 //! let context = Context {
 //!     mode: NONE, pending: NONE, recording: NONE, search: NONE,
-//!     keymap: NONE, options: NONE,
+//!     keymap: NONE, options: NONE, folds: NONE,
 //! };
 //! assert_eq!(context.search, NONE);
 //! ```
@@ -44,13 +44,15 @@ declare! {
     /// source or its binding emit Modify on that source or context.
     /// Keymap and options name declared keymap and view_options sources;
     /// NONE means the active provider does not support that contract.
+    /// Folds names the window owner's declared folds READ snapshot;
+    /// NONE means unsupported. Its revision fences closed intervals.
     ///
     /// ```ignore
     /// use client.regions
     /// regions.attach (regions.at /self/dev/regions)
     ///     "statusline" /self/statusline/view
     /// ```
-    api regions ver 2 {
+    api regions ver 3 {
         0 attach(args: Attachment) -> Rd: WRITE;
         1 focus(view: Rd) -> (): WRITE;
         2 route(input: Input) -> bool: WRITE;
@@ -58,7 +60,7 @@ declare! {
     record Attachment { role: utf8(16), view: Rd }
     record Context {
         mode: Rd, pending: Rd, recording: Rd, search: Rd,
-        keymap: Rd, options: Rd
+        keymap: Rd, options: Rd, folds: Rd
     }
 }
 
@@ -248,14 +250,16 @@ declare! {
     /// validation, scope and geometry are owned by `view-options.md`.
     /// Values.break_words is the user-facing linebreak option cell.
     /// Defaults preserve the existing editing journey.
-    api view_options ver 1 {
+    api view_options ver 2 {
         0 snapshot() -> Values: READ;
     }
     record Values {
         number: bool, relativenumber: bool, wrap: bool, break_words: bool,
-        cursorline: bool, colorcolumn: [u64; 64], scrolloff: u64,
+        cursorline: bool, indentguides: bool,
+        colorcolumn: [u64; 64], scrolloff: u64,
         list: bool, listchars: Listchars, signcolumn: utf8(8),
-        foldlevel: u64, foldcolumn: u64
+        foldlevel: u64, foldcolumn: u64, tabstop: u64, shiftwidth: u64,
+        foldmethod: utf8(8), foldignore: utf8(256)
     }
     record Listchars {
         space: Blank, trail: Blank, tab: Blank, lf: Blank, crlf: Blank
@@ -271,8 +275,14 @@ declare! {
     /// At/cursor/top are UTF-8 source byte boundaries; delta is signed rows.
     /// Want is empty to infer at, or one screen column; u64::MAX
     /// retains end-of-line intent.
-    /// Skip non-source virtual rows. The drawer and this service share one
-    /// row builder; width/options/geometry changes invalidate its mapping.
+    /// Virtual rows consume display distance but are not destinations;
+    /// skip/clamp unaddressable targets in the motion's direction.
+    /// The drawer and this service share one row builder; changes to
+    /// width/options/geometry or virtuals invalidate its mapping.
+    /// After a draft change, a bound fold snapshot may need the normal
+    /// editing-owner turn before it matches. Advance returns Stale until
+    /// that preparation completes, even for a current Buffer head. Reads
+    /// never advance the owner; retain ordered input and retry normally.
     /// The motion owner applies the result and retains operator/selection
     /// semantics. No Kernel coordinate, window or display record changes.
     /// Client composition binds a provider through window.layout.
@@ -315,6 +325,7 @@ impl Default for view_options::Values {
             wrap: false,
             break_words: false,
             cursorline: false,
+            indentguides: true,
             colorcolumn: alloc::vec::Vec::new(),
             scrolloff: 0,
             list: false,
@@ -328,6 +339,10 @@ impl Default for view_options::Values {
             signcolumn: "auto".into(),
             foldlevel: 99,
             foldcolumn: 0,
+            tabstop: 8,
+            shiftwidth: 8,
+            foldmethod: "marker".into(),
+            foldignore: "#".into(),
         }
     }
 }

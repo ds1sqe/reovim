@@ -26,6 +26,9 @@ use reovim_kernel_interface::{
 use reovim_rig::{Rig, screen, shown};
 use reovim_sdk::{cell, decode, encode, ops};
 
+#[path = "dev/pointer.rs"]
+mod pointer;
+
 /// Bytes asked for per read of a cell of `dev`.
 const CHUNK: u32 = 4096;
 
@@ -52,6 +55,7 @@ struct Script {
     /// Every key it took, in order, and how many frames it ran.
     keys: Vec<Key>,
     frames: u32,
+    attachment: Option<(Rd, Rd)>,
     acts: VecDeque<Act>,
     /// What its View says, which a test reads back through `dev`.
     word: String,
@@ -150,10 +154,12 @@ impl Module for Stub {
         let region = self.region();
         let (ask, dir) = (region.ask(ctx)?, region.cwd(ctx)?);
         let size = region.size(ctx)?;
+        let attachment = (region.root(ctx)?, Region::focused(ctx)?);
         let script = &mut *self.0.script.borrow_mut();
         script.view = Some(view);
         (script.ask, script.dir) = (Some(ask), dir);
         script.size = Some(size);
+        script.attachment = Some(attachment);
         Ok(())
     }
 }
@@ -410,20 +416,33 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
             "exit",
             "input",
             "jobs",
+            "layout",
             "link",
             "open",
             "present",
             "regions",
+            "scrolling",
+            "tabs",
             "theme",
             "windows"
         ]
     );
     assert_eq!(
         it.names(it.at("windows/0")),
-        ["ask", "context", "current", "layout", "overlay", "size", "view"]
+        [
+            "ask",
+            "context",
+            "current",
+            "decoration",
+            "input",
+            "layout",
+            "overlay",
+            "size",
+            "view"
+        ]
     );
     assert_eq!(it.names(it.at("display")), ["0"]);
-    assert_eq!(it.names(it.at("display/0")), ["info", "text"]);
+    assert_eq!(it.names(it.at("display/0")), ["info", "options", "text"]);
     assert_eq!(it.names(it.at("display/0/info")), ["cols", "rows"]);
     let size = it.at("windows/0/size");
     let at = ops::where_is(&it.calls(), size).unwrap();
@@ -711,6 +730,35 @@ fn pending_open_buffers_keys_for_the_arriving_region_only() {
 }
 
 #[test]
+fn pending_open_transfers_unread_keys_even_if_an_observer_read_them() {
+    let rig = Rig::new("dev-handoff-unread");
+    rig.file("note", b"first\n");
+    rig.file("other", b"second\n");
+    let (table, kept) = stubs("");
+    let it = Dev::boot(&rig, table, "", Some("note"), None);
+    it.frame();
+    it.typed(Key::Char('k'));
+    it.frame();
+    let first = kept.borrow()[0].clone();
+    let observer =
+        it.calls().open(it.at("input/keyboard"), Rights::READ).unwrap();
+    it.typed(Key::Char('x'));
+    let press = took(&it.calls(), observer).unwrap().unwrap();
+    assert_eq!(Key::of(press.key), Some(Key::Char('x')));
+    let target =
+        cell::resolve(&it.calls(), ROOT, "/module/fs/root/other").unwrap();
+    first.region().opens(&it.calls(), target, "").unwrap();
+    it.typed(Key::Char('l'));
+    assert_eq!(first.region().keys(&it.calls()).unwrap(), []);
+    it.frame();
+    assert_eq!(first.pressed(), [Key::Char('k')]);
+    assert_eq!(kept.borrow()[1].pressed(), [Key::Char('x'), Key::Char('l')]);
+    it.frame();
+    assert_eq!(kept.borrow()[1].pressed(), [Key::Char('x'), Key::Char('l')]);
+    ops::close(&it.calls(), observer).unwrap();
+}
+
+#[test]
 fn two_pending_opens_deliver_keys_only_to_the_last_arrival() {
     let rig = Rig::new("dev-handoff-two");
     rig.file("note", b"first\n");
@@ -743,10 +791,11 @@ fn pending_back_buffers_keys_for_the_returning_region() {
     it.frame();
     kept.borrow()[0].will(Act::Open(NONE, "cli".into()));
     it.frame();
+    it.typed(Key::Char('x'));
     kept.borrow()[1].region().backs(&it.calls()).unwrap();
     it.typed(Key::Char('l'));
     it.frame();
-    assert_eq!(kept.borrow()[2].pressed(), [Key::Char('l')]);
+    assert_eq!(kept.borrow()[2].pressed(), [Key::Char('x'), Key::Char('l')]);
 }
 
 #[test]
@@ -756,14 +805,15 @@ fn failed_pending_switch_restores_keys_to_the_prior_region() {
     let (table, kept) = stubs("");
     let it = Dev::boot(&rig, table, "", Some("note"), None);
     it.frame();
+    it.typed(Key::Char('x'));
     kept.borrow()[0].region().opens(&it.calls(), NONE, "bad").unwrap();
     it.typed(Key::Char('l'));
     it.frame();
-    let restored = kept.borrow()[1].clone();
+    let restored = kept.borrow()[0].clone();
     assert_eq!(restored.started().0.plugin, "");
-    assert_eq!(restored.pressed(), [Key::Char('l')]);
+    assert_eq!(restored.pressed(), [Key::Char('x'), Key::Char('l')]);
     it.frame();
-    assert_eq!(restored.pressed(), [Key::Char('l')]);
+    assert_eq!(restored.pressed(), [Key::Char('x'), Key::Char('l')]);
 }
 
 #[test]
@@ -961,10 +1011,10 @@ fn a_swap_to_a_plugin_that_will_not_start_leaves_the_region_shown() {
     // is free and the Client is not wedged: what the table serves is
     // served, and the ask that failed fails the same way as before.
     assert_eq!(it.names(SELF), ["bin", "dev", "env", "stub"]);
-    kept.borrow()[1].will(Act::Open(note, String::from("bad")));
+    kept.borrow()[0].will(Act::Open(note, String::from("bad")));
     it.frame();
     assert_eq!(it.names(SELF), ["bin", "dev", "env", "stub"], "and again");
-    kept.borrow()[2].will(Act::Open(note, String::from("cli")));
+    kept.borrow()[0].will(Act::Open(note, String::from("cli")));
     it.frame();
     assert_eq!(
         it.names(SELF),
@@ -1185,4 +1235,216 @@ fn an_unbound_layout_reports_unsupported() {
         Err(Error::Unsupported)
     );
     ops::close(ctx, h).unwrap();
+}
+
+#[test]
+fn explicit_keyboard_consumption_validates_before_advancing() {
+    use reovim_client_api::keyboard_consumer;
+    let rig = Rig::new("dev-key-ack");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let ctx = it.calls();
+    let board = it.at("input/keyboard");
+    let h = ctx.open(board, Rights::READ).unwrap();
+    let observer = ctx.open(board, Rights::READ).unwrap();
+    it.typed(Key::Char('a'));
+    it.typed(Key::Char('b'));
+    let mut caller: &dyn Calls = &ctx;
+    let mut call = keyboard_consumer::Call(&mut caller, h);
+    let a = call.take().unwrap();
+    let b = call.take().unwrap();
+    assert_eq!(Key::of(a.key), Some(Key::Char('a')));
+    assert_eq!(Key::of(b.key), Some(Key::Char('b')));
+    assert_eq!(took(&ctx, observer).unwrap(), Some(a));
+    assert_eq!(took(&ctx, observer).unwrap(), Some(b));
+    assert_eq!(call.acknowledge(3), Err(Error::Invalid));
+    assert_eq!(ops::read(&ctx, h, 0, CHUNK), Err(Error::Busy));
+    call.acknowledge(1).unwrap();
+    assert_eq!(call.acknowledge(2), Err(Error::Invalid));
+    call.acknowledge(1).unwrap();
+    assert_eq!(call.acknowledge(1), Err(Error::Invalid));
+    it.typed(Key::Char('c'));
+    assert_eq!(
+        Key::of(took(&ctx, h).unwrap().unwrap().key),
+        Some(Key::Char('c'))
+    );
+    assert_eq!(call.acknowledge(1), Err(Error::Invalid));
+    assert_eq!(call.take(), Err(Error::Busy));
+    ops::close(&ctx, h).unwrap();
+    ops::close(&ctx, observer).unwrap();
+}
+
+#[test]
+fn primary_acknowledgement_moves_the_pending_handoff_boundary() {
+    let rig = Rig::new("dev-primary-ack-handoff");
+    rig.file("note", b"first\n");
+    rig.file("other", b"second\n");
+    let (table, kept) = stubs("");
+    let it = Dev::boot(&rig, table, "", Some("note"), None);
+    it.frame();
+    let first = kept.borrow()[0].clone();
+    it.typed(Key::Char('x'));
+    it.typed(Key::Char('y'));
+    let original = first.region().take_keys(&it.calls()).unwrap();
+    assert_eq!(
+        original.iter().map(|p| Key::of(p.key)).collect::<Vec<_>>(),
+        [Some(Key::Char('x')), Some(Key::Char('y'))]
+    );
+    let target =
+        cell::resolve(&it.calls(), ROOT, "/module/fs/root/other").unwrap();
+    first.region().opens(&it.calls(), target, "").unwrap();
+    first.region().acknowledge(&it.calls(), 1).unwrap();
+    it.frame();
+    assert_eq!(kept.borrow()[1].pressed(), [Key::Char('y')]);
+    it.frame();
+    assert_eq!(kept.borrow()[1].pressed(), [Key::Char('y')]);
+}
+
+#[test]
+fn preparing_a_tab_binds_its_actual_window_without_changing_current() {
+    use reovim_client_api::windows::{tabs, windows};
+    let rig = Rig::new("dev-tab-attachment");
+    rig.file("a", b"before\n");
+    let (table, kept) = stubs("attachment");
+    let it = Dev::boot(&rig, table, "", Some("a"), None);
+    it.frame();
+    let ctx = it.calls();
+    let mut caller: &dyn Calls = &ctx;
+    let manager = ctx.open(it.at("windows"), Rights::READ).unwrap();
+    let mut windows = windows::Call(&mut caller, manager);
+    let before = windows.current().unwrap();
+    let tabs = ctx.open(it.at("tabs"), Rights::WRITE).unwrap();
+    let mut caller: &dyn Calls = &ctx;
+    let added = tabs::Call(&mut caller, tabs)
+        .create(open::Ask {
+            target: NONE,
+            plugin: "cli".into(),
+            name: String::new(),
+            line: 0,
+            locator: String::new(),
+        })
+        .unwrap();
+    let after = windows.current().unwrap();
+    let stub = kept.borrow().last().unwrap().clone();
+    assert_eq!(after.tab, added);
+    assert_ne!(after.window, before.window);
+    assert_eq!(
+        stub.0.script.borrow().attachment,
+        Some((after.window, before.window))
+    );
+    assert_eq!(windows.attachment().unwrap(), after.window);
+    ops::close(&ctx, tabs).unwrap();
+    ops::close(&ctx, manager).unwrap();
+}
+
+#[test]
+fn showtabline_is_one_validated_shared_display_cell() {
+    let rig = Rig::new("dev-showtabline");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let ctx = it.calls();
+    let option = it.at("display/0/options/showtabline");
+    assert_eq!(it.bytes(option), b"1\n");
+    let watching = ops::watch(&ctx, option).unwrap();
+    let (_, cursor) = ops::since(&ctx, 0).unwrap();
+    for value in [b"0".as_slice(), b"2", b"1"] {
+        ops::put(&ctx, option, value.to_vec()).unwrap();
+        assert_eq!(
+            String::from_utf8(it.bytes(option)).unwrap().trim(),
+            core::str::from_utf8(value).unwrap()
+        );
+    }
+    let (events, cursor) = ops::since(&ctx, cursor).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.rd == option && event.kind == Kind::Modify)
+    );
+    for invalid in [b"3".as_slice(), b"-1", b"x", b"", &[255]] {
+        assert_eq!(
+            ops::put(&ctx, option, invalid.to_vec()),
+            Err(Error::Invalid)
+        );
+        assert_eq!(it.bytes(option), b"1\n");
+    }
+    assert_eq!(ops::since(&ctx, cursor).unwrap().0, []);
+    ops::close(&ctx, watching).unwrap();
+}
+
+#[test]
+fn scrollbar_is_a_validated_shared_boolean_cell() {
+    let rig = Rig::new("dev-scrollbar");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let ctx = it.calls();
+    let option = it.at("display/0/options/scrollbar");
+    assert_eq!(it.bytes(option), b"1\n");
+    it.put(option, b"0\n".to_vec());
+    assert_eq!(it.bytes(option), b"0\n");
+    for invalid in [b"2".as_slice(), b"true", b"", b"-1", &[255]] {
+        assert_eq!(
+            ops::put(&ctx, option, invalid.to_vec()),
+            Err(Error::Invalid)
+        );
+        assert_eq!(it.bytes(option), b"0\n");
+    }
+    it.put(option, b"1".to_vec());
+    assert_eq!(it.bytes(option), b"1\n");
+}
+
+#[test]
+fn changing_a_popup_attachment_to_a_bar_retires_its_float() {
+    use reovim_client_api::chrome::regions::{self, Attachment};
+    use reovim_client_api::windows::windows;
+    let rig = Rig::new("dev-popup-role-change");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let (bar, plugin) = Stub::booted("popup");
+    it.host.load("popup", plugin.module, plugin.drivers).unwrap();
+    let own = it.calls();
+    let mut ctx: &dyn Calls = &own;
+    let h = ctx.open(it.at("regions"), Rights::WRITE).unwrap();
+    let root = regions::Call(&mut ctx, h)
+        .attach(Attachment { role: "picker".into(), view: bar.view() })
+        .unwrap();
+    let child = ops::lookup(ctx, root, "window").unwrap();
+    let float: Rd = decode(&ops::bytes(ctx, child).unwrap()).unwrap();
+    assert_ne!(float, NONE);
+    regions::Call(&mut ctx, h)
+        .attach(Attachment { role: "statusline".into(), view: bar.view() })
+        .unwrap();
+    let view = ops::lookup(ctx, root, "view").unwrap();
+    let _: window::View = decode(&ops::bytes(ctx, view).unwrap()).unwrap();
+    assert_eq!(decode::<Rd>(&ops::bytes(ctx, child).unwrap()), Ok(NONE));
+    let manager = ctx.open(it.at("windows"), Rights::READ).unwrap();
+    assert_eq!(
+        windows::Call(&mut ctx, manager).inspect(float),
+        Err(Error::Gone)
+    );
+    ops::close(ctx, manager).unwrap();
+    ops::close(ctx, h).unwrap();
+}
+
+#[test]
+fn attached_view_chunks_keep_the_frame_started_at_zero() {
+    use reovim_client_api::chrome::regions::{self, Attachment};
+    let rig = Rig::new("dev-attachment-frame-chunks");
+    let it = Dev::boot(&rig, none(), "", None, None);
+    let (bar, plugin) = Stub::booted("bar");
+    it.host.load("bar", plugin.module, plugin.drivers).unwrap();
+    let own = it.calls();
+    let mut ctx: &dyn Calls = &own;
+    let registry = ctx.open(it.at("regions"), Rights::WRITE).unwrap();
+    let root = regions::Call(&mut ctx, registry)
+        .attach(Attachment { role: "statusline".into(), view: bar.view() })
+        .unwrap();
+    let view = ops::lookup(ctx, root, "view").unwrap();
+    let h = ctx.open(view, Rights::READ).unwrap();
+    bar.0.script.borrow_mut().word = "first".into();
+    let mut bytes = ops::read(ctx, h, 0, 1).unwrap();
+    bar.0.script.borrow_mut().word = "later".into();
+    bytes.extend(ops::read(ctx, h, 1, 4096).unwrap());
+    assert_eq!(decode::<window::View>(&bytes).unwrap().status, "first");
+    assert_eq!(
+        decode::<window::View>(&ops::whole(ctx, h).unwrap()).unwrap().status,
+        "later"
+    );
+    ops::close(ctx, h).unwrap();
+    ops::close(ctx, registry).unwrap();
 }

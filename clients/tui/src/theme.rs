@@ -6,7 +6,7 @@ use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Rd, Rights};
 use reovim_sdk::{cell, ops, sgr};
 
 pub struct Theme {
-    rd: Rd,
+    pub rd: Rd,
     h: Handle,
     pub values: sgr::Theme,
 }

@@ -277,7 +277,11 @@ fn virtual_lines_are_declared_but_not_implemented() {
             node,
             looks::hash(),
             &looks::decl().methods[1],
-            reovim_sdk::encode(&looks::Range { from: 0, to: 9 }),
+            reovim_sdk::encode(&looks::Range {
+                window: reovim_client_api::NONE,
+                from: 0,
+                to: 9
+            }),
         ),
         Err(Error::Unsupported),
     );

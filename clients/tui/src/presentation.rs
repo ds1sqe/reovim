@@ -6,100 +6,266 @@ use crate::{
 use alloc::string::String;
 use alloc::vec::Vec;
 use reovim_client_api::{BAR, display};
+use reovim_kernel_interface::Error;
 use reovim_sdk::{look, sgr};
 
 impl Tui {
-    pub(super) fn laid_out(&self, cols: u16, height: u16) -> Frame {
-        self.syntax_pending.set(false);
-        let Some(view) = self.shown.as_ref() else {
-            return Frame {
+    pub(super) fn laid_out(
+        &self,
+        cols: u16,
+        height: u16,
+    ) -> Result<Frame, Error> {
+        let Some(view) = self.pane.shown.as_ref() else {
+            self.pane.layout.record(None)?;
+            return Ok(Frame {
                 status: self.status_row(cols, 0, ""),
                 ..Frame::default()
-            };
+            });
         };
-        let width = usize::from(cols.max(1));
-        let lines = self.laid.as_ref().map_or(1, |laid| laid.line_count);
-        let gutter = self.options.width(lines, width);
-        let width = width - gutter;
+        let width = view_options::content_columns(
+            usize::from(cols.max(1)),
+            self.pane.options.scrollbar && self.pane.layout.editing.get(),
+        );
+
         let height = usize::from(height.saturating_sub(1).max(1));
         let text = self.text();
         let cursor = boundary(text, at_of(view.cursor));
-        let requested_top = self.layout.initial(view);
-        let margin = at_of(self.options.values.scrolloff).min(height / 2);
+        let requested_top = self.pane.layout.initial(view);
+        let folds = self.fold_snapshot()?;
+        let margin = at_of(self.pane.options.values.scrolloff).min(height / 2);
         let look_height =
-            if self.options.values.wrap { height * 2 } else { height };
-        let look_range =
-            source_range(text, requested_top, cursor, look_height, margin);
-        let range =
-            source_range(text, requested_top, cursor, height * 2, margin);
-        let look_end = look_range.1
-            - usize::from(
-                look_range.1 > look_range.0
-                    && text.as_bytes()[look_range.1 - 1] == b'\n',
-            );
-        let mut decorations = decorated(self, &[(look_range.0, look_end)]);
+            if self.pane.options.values.wrap { height * 2 } else { height };
+        let look_range = source_range(
+            text,
+            requested_top,
+            cursor,
+            look_height,
+            margin,
+            &folds.items,
+        );
+        let range = source_range(
+            text,
+            requested_top,
+            cursor,
+            height * 2,
+            margin,
+            &folds.items,
+        );
+        self.prepare_facts(cols, width, height, range, &folds, &[]);
+        let snapshot =
+            self.presentation(cols, (width, height), range, look_range, folds)?;
+        let signs = crate::signs::selected(snapshot.signs);
+        if !self.expiring {
+            snapshot.folds.validate(&self.ctx())?;
+        }
+        let gutter = self.gutter(width, !signs.is_empty());
+        let decorations = decorated(self, snapshot.runs);
         let rows = rows::build(
             text,
-            width,
-            &self.options.values,
+            width - gutter,
+            &self.pane.options.values,
             &rows::hidden(decorations.iter().map(|(_, run)| run)),
             cursor,
             range,
+            (&snapshot.lines, &snapshot.folds.items),
         );
         let first = rows::top(
             &rows,
             cursor,
             requested_top,
             height,
-            at_of(self.options.values.scrolloff),
+            at_of(self.pane.options.values.scrolloff),
         );
-        let bytes: Vec<_> = rows[first..]
-            .iter()
-            .take(height)
-            .map(|row| (row.at, row.end))
-            .collect();
-        let mut virtuals = self.lines(&bytes);
-        let shown = &rows[first..rows.len().min(first + height)];
-        let shift = crate::visible_top(shown, &virtuals, cursor, height);
-        let first = first + shift;
-        self.layout.top.set(rows[first].at);
-        let bytes: Vec<_> = rows[first..]
-            .iter()
-            .take(height)
-            .map(|row| (row.at, row.end))
-            .collect();
-        if shift > 0 {
-            virtuals = self.lines(&bytes);
-        }
-        if shift > 0 && !self.options.values.wrap {
-            decorations = decorated(self, &bytes);
-        }
+        self.pane.layout.top.set(rows::top_byte(text, &rows[first]));
         let mut layers = decorations;
-        layers.extend(self.timed(Timed::Tokens, || self.tokens(&bytes)));
-        layers.sort_by_key(|(priority, _)| *priority);
-        let mut served: Vec<_> =
-            layers.into_iter().map(|(_, run)| run).collect();
-        served.extend(view.spans.iter().map(|span| display::Run {
-            from: span.from,
-            to: span.to,
-            style: self.theme.values.look(span.style),
-        }));
+        if snapshot.prepared {
+            layers.extend(snapshot.tokens);
+        } else {
+            layers.extend(self.row_tokens(&rows, first, height));
+        }
+        let served = served_layers(self, layers, &view.spans);
         let mut frame = Frame {
             status: self.status_row(cols, cursor, &view.status),
             shape: view.shape,
             ..Frame::default()
         };
-        draw_rows(
+        let top = rows::top_byte(text, &rows[first]);
+        let mapping = draw_rows(
             self,
             &mut frame,
-            &rows,
+            rows,
             first,
-            (width, height, gutter),
-            &served,
-            &virtuals,
+            (width - gutter, height, gutter),
+            (&served, &signs),
         );
-        frame
+        crate::folds::paint_column(
+            &mut frame,
+            &mapping,
+            &snapshot.folds,
+            view_options::fold_width(&self.pane.options.values, width),
+            &self.theme.values,
+        );
+        self.finish_rows(
+            &mut frame,
+            mapping,
+            (cols, height),
+            gutter,
+            top,
+            snapshot.folds,
+        )?;
+        Ok(frame)
     }
+
+    fn gutter(&self, width: usize, any_signs: bool) -> usize {
+        let sign_column =
+            crate::signs::shown(&self.pane.options.values, any_signs)
+                && width
+                    > view_options::fold_width(
+                        &self.pane.options.values,
+                        width,
+                    ) + 1;
+        self.pane.layout.signs.set(sign_column);
+        self.pane.options.width(
+            self.laid.as_ref().map_or(1, |laid| laid.line_count),
+            width,
+            sign_column,
+        )
+    }
+
+    fn row_tokens(
+        &self,
+        rows: &[rows::Row],
+        first: usize,
+        height: usize,
+    ) -> Vec<(u64, display::Run)> {
+        let bytes: Vec<_> = rows[first..]
+            .iter()
+            .take(height)
+            .filter(|row| row.placement.is_none() && row.folded == 0)
+            .map(|row| (row.at, row.end))
+            .collect();
+        self.timed(Timed::Tokens, || self.tokens(&bytes))
+    }
+
+    pub(super) fn prepare_facts(
+        &self,
+        cols: u16,
+        width: usize,
+        height: usize,
+        range: (usize, usize),
+        folds: &crate::folds::Snapshot,
+        hidden: &[(usize, usize)],
+    ) {
+        let Some(view) = self.pane.shown.as_ref() else { return };
+        let gutter = self.gutter(width, self.pane.layout.signs.get());
+        let rows = rows::build(
+            self.text(),
+            width - gutter,
+            &self.pane.options.values,
+            hidden,
+            at_of(view.cursor),
+            range,
+            (&[], &folds.items),
+        );
+        let first = rows::top(
+            &rows,
+            at_of(view.cursor),
+            self.pane.layout.initial(view),
+            height,
+            at_of(self.pane.options.values.scrolloff),
+        );
+        let top = rows::top_byte(self.text(), &rows[first]);
+        let mapping =
+            rows.into_iter().skip(first).take(height).map(Some).collect();
+        if let Some(projection) =
+            self.projection(mapping, (cols, height), gutter, top, folds.clone())
+        {
+            self.pane.layout.prepare(projection);
+        }
+    }
+
+    fn projection(
+        &self,
+        rows: Vec<Option<rows::Row>>,
+        (cols, height): (u16, usize),
+        gutter: usize,
+        top: usize,
+        folds: crate::folds::Snapshot,
+    ) -> Option<crate::layout::Projection> {
+        let view = self.pane.shown.as_ref().expect("draw follows a View");
+        let laid = self.laid.as_ref().filter(|laid| laid.rd == view.over)?;
+        let head =
+            if laid.history { laid.head } else { laid.generation.unwrap_or(0) };
+        Some(crate::layout::Projection {
+            stamp: reovim_client_api::windows::pointer_rows::Stamp {
+                over: view.over,
+                head,
+                mapping: 0,
+            },
+            view: view.clone(),
+            size: reovim_client_api::window::Size {
+                cols: u64::from(cols),
+                rows: as64(height),
+            },
+            options: self.pane.options.source.map_or(crate::NONE, |(rd, _)| rd),
+            values: self.pane.options.values.clone(),
+            scrollbar: self.pane.options.scrollbar
+                && self.pane.layout.editing.get(),
+            scrollbar_rd: self.pane.options.scrollbar_rd,
+            text: laid.text.clone(),
+            generation: laid.generation,
+            tracked: laid.tracked,
+            utf8: laid.utf8,
+            total: laid.line_count,
+            gutter,
+            top,
+            rows,
+            folds,
+        })
+    }
+
+    fn finish_rows(
+        &self,
+        frame: &mut Frame,
+        rows: Vec<Option<rows::Row>>,
+        (cols, height): (u16, usize),
+        gutter: usize,
+        top: usize,
+        folds: crate::folds::Snapshot,
+    ) -> Result<(), Error> {
+        self.pane
+            .layout
+            .drawn_cursor
+            .set(Some((u64::from(frame.cursor.0), u64::from(frame.cursor.1))));
+        let projection =
+            self.projection(rows, (cols, height), gutter, top, folds);
+        self.pane.layout.record(projection)?;
+        if self.pane.options.scrollbar && self.pane.layout.editing.get() {
+            crate::scrollbar::paint(
+                frame,
+                cols,
+                cell(height),
+                self.pane.layout.painted_metrics(),
+                &self.theme.values,
+            );
+        }
+        Ok(())
+    }
+}
+
+fn served_layers(
+    tui: &Tui,
+    mut layers: Vec<(u64, display::Run)>,
+    spans: &[reovim_client_api::window::Span],
+) -> Vec<display::Run> {
+    layers.sort_by_key(|(priority, _)| *priority);
+    let mut served: Vec<_> = layers.into_iter().map(|(_, run)| run).collect();
+    served.extend(spans.iter().map(|span| display::Run {
+        from: span.from,
+        to: span.to,
+        style: tui.theme.values.look(span.style),
+    }));
+    served
 }
 
 fn paint_row(
@@ -110,9 +276,10 @@ fn paint_row(
     served: &[display::Run],
     current: usize,
 ) {
-    let values = &tui.options.values;
+    let values = &tui.pane.options.values;
     let theme = &tui.theme.values;
-    let cursorline = values.cursorline && row.line == current;
+    let cursorline =
+        values.cursorline && row.line == current && row.placement.is_none();
     let normal = crate::theme::normal(theme);
     let background = look::over(
         normal,
@@ -121,16 +288,27 @@ fn paint_row(
     let mut text = String::new();
     let mut styles = Vec::new();
     let mut column = 0;
-    for glyph in &row.glyphs {
+    let mut virtuals = false;
+    for glyph in row.painted.as_deref().unwrap_or(&row.glyphs) {
         if column + glyph.width > width {
             break;
         }
-        let style =
-            resolved(glyph.at, theme.look(glyph.meaning) | glyph.attrs, served);
-        if row.line != current && style & look::HIDDEN != 0 {
+        virtuals |= glyph.origin != rows::Origin::Source;
+        let style = theme.look(glyph.meaning) | glyph.attrs;
+        let style = if glyph.origin == rows::Origin::Source {
+            resolved(glyph.at, style, served)
+        } else {
+            style
+        };
+        if glyph.origin == rows::Origin::Source
+            && row.line != current
+            && style & look::HIDDEN != 0
+        {
             continue;
         }
-        let base = if values.colorcolumn.contains(&as64(glyph.column + 1)) {
+        let base = if glyph.origin == rows::Origin::Source
+            && values.colorcolumn.contains(&as64(glyph.column + 1))
+        {
             look::over(background, theme.look(sgr::COLORCOLUMN))
         } else {
             background
@@ -142,21 +320,19 @@ fn paint_row(
         ));
         column += glyph.width;
     }
+    let columns = if row.placement.is_none() && (!virtuals || row.addressable) {
+        values.colorcolumn.as_slice()
+    } else {
+        &[]
+    };
     if cursorline
-        || !values.colorcolumn.is_empty()
+        || !columns.is_empty()
         || crate::theme::colored_background(normal)
     {
-        let start = row.glyphs.first().map_or(0, |glyph| glyph.column);
-        pad(
-            &mut text,
-            &mut styles,
-            (width, start),
-            background,
-            &values.colorcolumn,
-            theme,
-        );
+        let start = padding_column(tui, row, styles.len(), virtuals);
+        pad(&mut text, &mut styles, (width, start), background, columns, theme);
     }
-    let ending = if styles.len() < width {
+    let ending = if styles.len() < width && row.placement.is_none() {
         resolved(row.end, background, served)
     } else {
         0
@@ -165,6 +341,48 @@ fn paint_row(
     frame.runs.push(crate::coalesced(&text, &styles));
     frame.lines.push(text);
 }
+fn padding_column(
+    tui: &Tui,
+    row: &rows::Row,
+    painted: usize,
+    virtuals: bool,
+) -> usize {
+    if !virtuals && (row.first || !row.glyphs.is_empty()) {
+        return row.glyphs.first().map_or(0, |g| g.column) + painted;
+    }
+    let tabstop = crate::at_of(tui.pane.options.values.tabstop);
+    let source = row.glyphs.iter().rfind(|g| g.origin == rows::Origin::Source);
+    let column = source.map_or_else(
+        || {
+            let at = row.end.min(tui.text().len());
+            let at = at
+                - usize::from(
+                    at == tui.text().len() && tui.text().ends_with('\n'),
+                );
+            tui.text()[..at]
+                .rsplit('\n')
+                .next()
+                .unwrap_or("")
+                .chars()
+                .fold(0, |cell, c| crate::next_cell(cell, c, tabstop))
+        },
+        |g| {
+            if tui.text().as_bytes().get(g.at) == Some(&b'\t') {
+                crate::next_cell(g.column, '\t', tabstop)
+            } else {
+                g.column + g.width
+            }
+        },
+    );
+    column
+        + row
+            .glyphs
+            .iter()
+            .filter(|g| g.origin == rows::Origin::Eol)
+            .map(|g| g.width)
+            .sum::<usize>()
+}
+
 fn resolved(at: usize, mut style: u64, runs: &[display::Run]) -> u64 {
     for run in runs {
         if run.from <= as64(at) && as64(at) < run.to && run.style != 0 {
@@ -177,57 +395,70 @@ fn resolved(at: usize, mut style: u64, runs: &[display::Run]) -> u64 {
 fn pad(
     text: &mut String,
     styles: &mut Vec<u64>,
-    (width, start): (usize, usize),
+    (width, mut column): (usize, usize),
     background: u64,
     columns: &[u64],
     theme: &sgr::Theme,
 ) {
     while styles.len() < width {
-        let style = if columns.contains(&as64(start + styles.len() + 1)) {
+        let style = if columns.contains(&as64(column + 1)) {
             look::over(background, theme.look(sgr::COLORCOLUMN))
         } else {
             background
         };
         text.push(' ');
         styles.push(style);
+        column += 1;
     }
 }
 
 fn draw_rows(
     tui: &Tui,
     frame: &mut Frame,
-    rows: &[rows::Row],
+    rows: Vec<rows::Row>,
     first: usize,
     (width, height, gutter): (usize, usize, usize),
-    served: &[display::Run],
-    virtuals: &[reovim_client_api::looks::Virtual],
-) {
-    let view = tui.shown.as_ref().expect("draw follows a View");
+    (served, signs): (&[display::Run], &[reovim_client_api::looks::Sign]),
+) -> Vec<Option<rows::Row>> {
+    let mut mapping = Vec::new();
+    let view = tui.pane.shown.as_ref().expect("draw follows a View");
     let cursor = boundary(tui.text(), at_of(view.cursor));
     let current = view_options::line_at(tui.text(), cursor);
-    for (index, row) in rows[first..].iter().enumerate().take(height) {
+    let cursor_row = rows::containing(&rows, cursor);
+    let fold_width =
+        view_options::fold_width(&tui.pane.options.values, width + gutter);
+    for (index, row) in rows.into_iter().enumerate().skip(first).take(height) {
         if frame.lines.len() >= height {
             break;
         }
         let on = frame.lines.len();
-        paint_row(tui, frame, row, width, served, current);
-        if rows::containing(rows, cursor) == first + index {
+        paint_row(tui, frame, &row, width, served, current);
+        if cursor_row == index {
             let tab =
                 view.shape != BAR && tui.text()[cursor..].starts_with('\t');
-            frame.cursor =
-                (cell(on), cell(rows::column(row, cursor, tab).min(width - 1)));
+            frame.cursor = (
+                cell(on),
+                cell(rows::column(&row, cursor, tab).min(width - 1)),
+            );
         }
-        number(tui, frame, row, on, current, gutter);
-        let before = frame.lines.len();
-        crate::virtual_rows(
+        let sign_width = usize::from(tui.pane.layout.signs.get());
+        let line = row.line.saturating_sub(1) as u64;
+        let sign = signs.iter().find(|sign| row.first && sign.line == line);
+        number(
+            tui,
             frame,
-            crate::anchored(virtuals, row),
-            width,
-            height,
-            &tui.theme.values,
+            &row,
+            on,
+            current,
+            gutter.saturating_sub(sign_width + fold_width),
+            sign,
         );
-        view_options::empty_gutters(frame, before, gutter, &tui.theme.values);
+        if sign_width > 0 {
+            crate::signs::paint(frame, on, sign, &tui.theme.values);
+        }
+        mapping.push(row.placement.is_none().then_some(row));
     }
+    mapping
 }
 
 fn number(
@@ -237,42 +468,61 @@ fn number(
     on: usize,
     current: usize,
     gutter: usize,
+    sign: Option<&reovim_client_api::looks::Sign>,
 ) {
+    if let Some(sign) =
+        sign.filter(|_| crate::signs::in_number(&tui.pane.options.values))
+    {
+        crate::signs::number(frame, on, sign, gutter, &tui.theme.values);
+        return;
+    }
     if row.first {
         view_options::numbered(
             frame,
             on,
             (row.line, current, gutter),
-            &tui.options,
+            &tui.pane.options,
             &tui.theme.values,
         );
         return;
     }
     view_options::empty_gutters(frame, on, gutter, &tui.theme.values);
-    if usize::from(frame.cursor.0) == on {
-        frame.cursor.1 += cell(gutter);
-    }
 }
 
-fn source_range(
+pub fn source_range(
     text: &str,
     top: usize,
     cursor: usize,
     height: usize,
     margin: usize,
+    folds: &[reovim_client_api::folds::Closed],
 ) -> (usize, usize) {
-    let range = rows::surrounding(text, top, margin, height + margin - 1);
+    let range = crate::folds::surrounding(
+        text,
+        top,
+        margin,
+        height + margin - 1,
+        folds,
+    );
     if (range.0..range.1).contains(&cursor)
         || range.1 == text.len() && cursor == text.len()
     {
         return range;
     }
-    rows::surrounding(text, cursor, height + margin - 1, height + margin - 1)
+    crate::folds::surrounding(
+        text,
+        cursor,
+        height + margin - 1,
+        height + margin - 1,
+        folds,
+    )
 }
 
-fn decorated(tui: &Tui, bytes: &[(usize, usize)]) -> Vec<(u64, display::Run)> {
-    tui.looks(bytes)
-        .into_iter()
+fn decorated(
+    tui: &Tui,
+    runs: Vec<reovim_client_api::looks::Look>,
+) -> Vec<(u64, display::Run)> {
+    runs.into_iter()
         .map(|span| {
             (
                 span.priority,

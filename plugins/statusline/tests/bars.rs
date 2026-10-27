@@ -263,3 +263,29 @@ fn replace_mode_is_presented_by_its_own_name() {
     typed(&mut tui, "<Esc>");
     assert!(!frame(&mut tui).status.contains("-- REPLACE --"));
 }
+
+#[test]
+fn bars_follow_focused_window_and_retire_the_closed_context() {
+    let (_rig, host, _editor, mut tui) =
+        scene("chrome-window-focus", b"first\nsecond\nthird\n");
+    frame(&mut tui);
+    typed(&mut tui, "<C-w>vjj");
+    assert!(frame(&mut tui).status.starts_with("one  3:1"));
+    typed(&mut tui, "<C-w>w");
+    assert!(frame(&mut tui).status.starts_with("one  1:1"));
+    typed(&mut tui, ":vnew<CR>");
+    let opened = frame(&mut tui);
+    assert!(opened.lines[0].contains("*[No Name]"));
+    assert!(opened.status.starts_with("[No Name]  1:1"), "{}", opened.status);
+    typed(&mut tui, "<C-w>c");
+    let closed = frame(&mut tui);
+    assert!(closed.lines[0].contains("*one"));
+    assert!(closed.status.starts_with("one  "));
+    let ctx = host.own();
+    let current = at(&ctx, "/self/dev/regions/statusline/view");
+    let view: window::View =
+        decode(&ops::bytes(&ctx, current).unwrap()).unwrap();
+    assert_ne!(view.over, NONE);
+    typed(&mut tui, ":1only<CR>");
+    assert!(frame(&mut tui).status.starts_with("one  3:1"));
+}

@@ -154,6 +154,7 @@ fn push(
         return Err(Error::NoSpace);
     }
     found.push(Look {
+        until: 0,
         from: range.start as u64,
         to: range.end as u64,
         style,

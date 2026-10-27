@@ -1,13 +1,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
-//! The tui: one region of a terminal, laid out from `/self/dev`.
+//! The tui: Client-owned window geometry and presentation over `/self/dev`.
 //!
-//! It knows no Plugin, no table and no name. A key is one write of
-//! `/self/dev/input/keyboard`; a frame is one read of
-//! `/self/dev/windows/0/view`, which the Client's own Driver routes to
-//! whichever Plugin holds the region; a size it has not written goes to
-//! `/self/dev/windows/0/size` before that read; and the code it leaves
-//! with is what `/self/dev/exit` holds.
+//! It knows no Plugin or table. A key writes `/self/dev/input/keyboard`;
+//! the window manager selects the focused view and owns the split tree.
+//! The tui binds each window's allocated Size and row provider before
+//! reading its View, then composes the panes and shared chrome. Exit
+//! status comes from `/self/dev/exit`.
 //!
 //! What it does with the View is the whole of its work: the View names
 //! the rd it is in the bytes of, and the tui keeps its own copy of
@@ -17,18 +16,29 @@
 extern crate alloc;
 
 mod chrome;
+mod composition;
+mod floating;
+mod folds;
+mod geometry;
+mod kinetic;
 mod layout;
+mod panes;
+mod pointer;
 mod presentation;
+mod retained;
 mod rows;
+mod scrollbar;
+mod signs;
+mod tabline;
 mod theme;
 mod view_options;
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use reovim_client::{Host, HostCalls, LOCAL_BASE, ROOT, SELF};
 use reovim_client_api::{BAR, Key, NONE, display, looks, open, window};
@@ -85,10 +95,10 @@ const FIRST: (u16, u16) = (80, 24);
 /// The cells of `/self/dev` the tui holds open for as long as it runs.
 struct Cells {
     keyboard: Handle,
-    size: Handle,
+    pointer: Handle,
+    windows: Handle,
+    scrolling: Handle,
     exit: Handle,
-    ask: Handle,
-    view: Handle,
     display: Handle,
     /// `display/0/info/rows` and `.../cols`: the terminal's own size,
     /// written whenever it changes, beside the region's `size`.
@@ -99,18 +109,51 @@ struct Cells {
 impl Cells {
     /// Each of them opened once, with the right the tui needs of it.
     fn of(ctx: &dyn Calls, dev: Rd) -> Result<Self, Error> {
-        let at = |path: &str| cell::resolve(ctx, dev, path);
-        Ok(Self {
-            keyboard: ctx.open(at("input/keyboard")?, Rights::WRITE)?,
-            size: ctx.open(at("windows/0/size")?, Rights::WRITE)?,
-            exit: ctx.open(at("exit")?, Rights::READ)?,
-            ask: ctx.open(at("windows/0/ask")?, Rights::READ)?,
-            view: ctx.open(at("windows/0/view")?, Rights::READ)?,
-            display: ctx.open(at("display/0/text")?, Rights::WRITE)?,
-            rows: ctx.open(at("display/0/info/rows")?, Rights::WRITE)?,
-            cols: ctx.open(at("display/0/info/cols")?, Rights::WRITE)?,
-        })
+        let mut held = Vec::new();
+        let mut open = |path, rights| -> Result<Handle, Error> {
+            let rd = cell::resolve(ctx, dev, path)?;
+            let h = ctx.open(rd, rights)?;
+            held.push(h);
+            Ok(h)
+        };
+        let result = (|| {
+            Ok(Self {
+                keyboard: open("input/keyboard", Rights::WRITE)?,
+                pointer: open("input/pointer", Rights::WRITE)?,
+                windows: open("windows", Rights::READ.union(Rights::WRITE))?,
+                scrolling: open("scrolling", Rights::READ)?,
+                exit: open("exit", Rights::READ)?,
+                display: open("display/0/text", Rights::WRITE)?,
+                rows: open("display/0/info/rows", Rights::WRITE)?,
+                cols: open("display/0/info/cols", Rights::WRITE)?,
+            })
+        })();
+        if result.is_err() {
+            ops::shut(ctx, &held);
+        }
+        result
     }
+}
+
+struct PaneCells {
+    watch: Handle,
+    size: Handle,
+    ask: Handle,
+    view: Handle,
+}
+
+struct Pane {
+    window: Rd,
+    cells: PaneCells,
+    shown: Option<window::View>,
+    bytes: Vec<u8>,
+    ask: open::Ask,
+    name: String,
+    named: Option<Rd>,
+    options: view_options::Options,
+    layout: Rc<layout::Layout>,
+    size: (u16, u16),
+    presentation: core::cell::RefCell<Option<retained::Snapshot>>,
 }
 
 /// The rd a View named, laid out here: the handle the tui reads and
@@ -121,7 +164,10 @@ struct Laid {
     rd: Rd,
     h: Handle,
     source: Option<(Rd, Handle)>,
-    text: String,
+    text: Rc<String>,
+    generation: Option<u64>,
+    tracked: bool,
+    utf8: bool,
     line_count: usize,
     head: u64,
     published: u64,
@@ -151,23 +197,20 @@ enum Timed {
 pub struct Tui {
     host: Rc<Host>,
     cells: Cells,
-    /// The last View, and the bytes it came in: a read that gives the
-    /// same bytes is nothing to draw.
-    shown: Option<window::View>,
-    bytes: Vec<u8>,
-    /// What the region was opened with, as `windows/0/ask` says now.
-    ask: open::Ask,
-    /// What the View last named, opened and watched here.
+    pane: Pane,
+    panes: BTreeMap<Rd, Pane>,
     laid: Option<Laid>,
-    /// What the status row calls the region.
-    name: String,
+    cached: BTreeMap<Rd, Laid>,
+    dirty: BTreeSet<Rd>,
     /// The size `frame` was last asked for.
     size: (u16, u16),
     main_rows: u16,
     chrome: chrome::Chrome,
-    options: view_options::Options,
     theme: theme::Theme,
-    layout: Rc<layout::Layout>,
+    geometry: Rc<geometry::Geometry>,
+    layouts: Rc<layout::Layouts>,
+    pointing: pointer::Pointer,
+    kinetic: kinetic::Kinetic,
     /// The size `display/0/info` was last told, `None` until it has
     /// been: the display's own facts, told on the first frame and
     /// whenever the terminal's size moves, not on `self.size`, which
@@ -175,13 +218,16 @@ pub struct Tui {
     told: Option<(u16, u16)>,
     /// The View, the text or the revisions moved since the last step.
     moved: bool,
+    expiring: bool,
     syntax_pending: Cell<bool>,
+    last_screen: RefCell<Option<display::Screen>>,
     timing_clock: Option<fn() -> Option<[u64; 2]>>,
     timing: Cell<Option<FrameTiming>>,
     timing_looks: Option<Rd>,
     /// Where this Client stands in the one stream of events, which the
     /// Host numbers for both sides.
     cursor: u64,
+    revision: u64,
 }
 
 impl Tui {
@@ -230,11 +276,49 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn open(host: Rc<Host>, dev: Rd) -> Result<Self, Error> {
-        let layout = layout::Layout::install(&host, dev)?;
-        let cells = Cells::of(&host.own(), dev)?;
-        let chrome = chrome::Chrome::open(&host.own(), dev)?;
-        let options = view_options::Options::open(&host.own(), dev)?;
-        let theme = theme::Theme::open(&host.own(), dev)?;
+        Self::open_observed(host, dev, None)
+    }
+
+    /// Open with bounded, non-I/O startup observations; see [`Self::open`].
+    ///
+    /// The callback receives phase enter/leave and must not call this TUI.
+    ///
+    /// ```no_run
+    /// # fn open(host: std::rc::Rc<reovim_client::Host>,
+    /// # dev: reovim_kernel_interface::Rd) {
+    /// let tui = reovim_client_tui::Tui::open_observed(
+    ///     host, dev, Some(|_phase, _enter| {}),
+    /// ).unwrap();
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub fn open_observed(
+        host: Rc<Host>,
+        dev: Rd,
+        observer: Option<fn(&str, bool)>,
+    ) -> Result<Self, Error> {
+        let (layouts, geometry) =
+            startup_observed(observer, "tui.layout", || {
+                let layouts = layout::Layouts::install(&host)?;
+                let geometry =
+                    geometry::Geometry::install(&host, dev, layouts.clone())?;
+                Ok::<_, Error>((layouts, geometry))
+            })?;
+        let focused = geometry.focused(&host.own())?.window;
+        let cells = startup_observed(observer, "tui.cells", || {
+            Cells::of(&host.own(), dev)
+        })?;
+        let chrome = startup_observed(observer, "tui.chrome", || {
+            chrome::Chrome::open(&host.own(), dev)
+        })?;
+        let pane = startup_observed(observer, "tui.options", || {
+            Pane::open(&host, focused, &layouts, !chrome.is_float(focused))
+        })?;
+        let theme = startup_observed(observer, "tui.theme", || {
+            theme::Theme::open(&host.own(), dev)
+        })?;
         // A Plugin's home coming under `/self` is a `looks` Driver a
         // later frame reads, so the tui watches its own root for as
         // long as it runs and never closes that watch.
@@ -242,32 +326,31 @@ impl Tui {
         let mut tui = Self {
             host,
             cells,
-            shown: None,
-            bytes: Vec::new(),
-            ask: open::Ask {
-                target: NONE,
-                plugin: String::new(),
-                name: String::new(),
-                line: 0,
-                locator: String::new(),
-            },
+            pane,
+            panes: BTreeMap::new(),
             laid: None,
-            name: String::from(UNNAMED),
+            cached: BTreeMap::new(),
+            dirty: BTreeSet::new(),
             size: FIRST,
             main_rows: FIRST.1 - 1,
             chrome,
-            options,
             theme,
-            layout,
+            geometry,
+            layouts,
+            pointing: pointer::Pointer::default(),
+            kinetic: kinetic::Kinetic::default(),
             told: None,
             moved: false,
+            expiring: false,
             syntax_pending: Cell::new(false),
+            last_screen: RefCell::new(None),
             timing_clock: None,
             timing: Cell::new(None),
             timing_looks: None,
             cursor: 0,
+            revision: 0,
         };
-        tui.stepped()?;
+        startup_observed(observer, "tui.first_view", || tui.stepped())?;
         // What the Plugin's own opening left on the watched rds is
         // already in the text read with them.
         tui.since()?;
@@ -293,6 +376,9 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn key(&mut self, key: Key) -> Result<Step, Error> {
+        self.expiring = false;
+        self.local_presentation(false);
+        self.kinetic.clear();
         let code = key.code().to_le_bytes().to_vec();
         ops::write(&self.ctx(), self.cells.keyboard, 0, code)?;
         self.stepped()
@@ -304,7 +390,15 @@ impl Tui {
     /// `Gone` once what is laid out is gone; otherwise what the Client
     /// says.
     pub fn tick(&mut self) -> Result<Step, Error> {
-        self.stepped()
+        self.expiring = false;
+        self.local_presentation(false);
+        if self.expired()? {
+            return Ok(Step::Changed);
+        }
+        self.kinetic_tick()?;
+        let step = self.stepped()?;
+        self.kinetic.settled(matches!(step, Step::Same));
+        Ok(step)
     }
 
     /// Milliseconds until the next chrome expiry, capped by the host's
@@ -319,7 +413,9 @@ impl Tui {
     /// # Errors
     /// Failure to read the local Host clock.
     pub fn wait_ms(&self, maximum: u64) -> Result<u64, Error> {
-        self.chrome.wait_ms(&self.ctx(), maximum)
+        let wait = self.chrome.wait_ms(&self.ctx(), maximum)?;
+        let wait = self.kinetic_wait(wait)?;
+        self.presentation_wait(wait)
     }
 
     /// What to draw for `cols` by `rows`: the View laid out over the
@@ -329,16 +425,35 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn frame(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
+        self.frame_now(cols, rows)
+            .or_else(|error| self.fold_pending_frame(error, cols, rows))
+    }
+
+    fn frame_now(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
         self.timing.set(self.timing_clock.map(|_| FrameTiming::default()));
+        if !self.expiring {
+            self.syntax_pending.set(false);
+        }
+        let changed =
+            self.geometry.focused(&self.ctx())?.revision != self.revision;
+        if self.expiring && ((cols, rows) != self.size || changed) {
+            self.expiring = false;
+            self.local_presentation(false);
+        }
+        if changed {
+            self.stepped()?;
+        }
         let height = self.chrome.height(rows);
+        self.geometry.size(cols, height);
         let host = self.host.clone();
         self.chrome.size(&host.own(), cols, rows)?;
-        if (cols, rows) != self.size || height != self.main_rows {
+        if (cols, rows) != self.size
+            || height != self.main_rows
+            || self.geometry.focused(&self.ctx())?.revision != self.revision
+        {
             self.size = (cols, rows);
             self.main_rows = height;
-            let size =
-                window::Size { cols: u64::from(cols), rows: u64::from(height) };
-            ops::write(&self.ctx(), self.cells.size, 0, encode(&size))?;
+            self.size_panes()?;
             self.stepped()?;
         }
         if self.told != Some((cols, rows)) {
@@ -349,19 +464,24 @@ impl Tui {
             ops::write(&self.ctx(), self.cells.rows, 0, line(rows))?;
             ops::write(&self.ctx(), self.cells.cols, 0, line(cols))?;
         }
-        let mut frame = self.laid_out(cols, height.saturating_add(1));
+        let (mut frame, mut targets, edges) =
+            self.compose_panes(cols, height)?;
         if rows == 1 {
             frame.status.clear();
         }
         if self.chrome.top(rows) > 0 {
-            let line =
-                self.chrome.drawn("bufferline", cols, &self.theme.values);
+            let line = self.chrome.top_line(cols, &self.theme.values);
             frame.lines.insert(0, line.text);
             frame.runs.insert(0, line.runs);
             frame.cursor.0 += 1;
         }
         self.chrome.compose(&mut frame, cols, rows, &self.theme.values);
+        self.compose_floats(&mut frame, cols, rows, &mut targets)?;
+        self.pointer_areas(targets, edges);
         self.drew(&frame, rows)?;
+        self.kinetic_drawn()?;
+        self.expiring = false;
+        self.local_presentation(false);
         Ok(frame)
     }
 
@@ -391,6 +511,7 @@ impl Tui {
             status: frame.status.clone(),
         };
         ops::write(&self.ctx(), self.cells.display, 0, encode(&screen))?;
+        self.last_screen.replace(Some(screen));
         Ok(())
     }
 
@@ -399,11 +520,16 @@ impl Tui {
     /// the rd the View names laid out.
     fn stepped(&mut self) -> Result<Step, Error> {
         // Drain before any Plugin reads its subscriptions in this frame.
-        let _events = ops::since(&self.ctx(), self.cursor)?;
+        let (events, _) = ops::since(&self.ctx(), self.cursor)?;
+        self.mark_cached(&events);
         let wire = self.host.wire().link().messages;
-        self.viewed()?;
-        let remote =
-            self.shown.as_ref().is_some_and(|view| view.over.0 < LOCAL_BASE);
+        self.focused_view()?;
+        self.retire_panes()?;
+        let remote = self
+            .pane
+            .shown
+            .as_ref()
+            .is_some_and(|view| view.over.0 < LOCAL_BASE);
         // Remote mutations notify through the wire; local drafts announce
         // their changes locally without a second drain.
         if remote && self.host.wire().link().messages != wire {
@@ -414,12 +540,17 @@ impl Tui {
             let text = core::str::from_utf8(&held).unwrap_or("0");
             return Ok(Step::Quit(text.trim().parse().unwrap_or(0)));
         }
-        let events = self.after()?;
-        self.settled()?;
+        let mut events = self.after()?;
         let host = self.host.clone();
         self.moved |= self.chrome.update(&host.own(), &events)?;
-        self.moved |= self.options.update(&host.own(), &events)?;
+        self.passive_views()?;
+        events.extend(self.after()?);
+        self.settled()?;
+        self.prune_text()?;
+        self.moved |= self.pane.options.update(&host.own(), &events)?;
+        self.update_options(&events)?;
         self.moved |= self.theme.update(&host.own(), &events)?;
+        self.revision = self.geometry.focused(&self.ctx())?.revision;
         let moved =
             core::mem::take(&mut self.moved) || self.syntax_pending.get();
         Ok(if moved { Step::Changed } else { Step::Same })
@@ -429,12 +560,12 @@ impl Tui {
     /// the region. A region no Plugin holds reads empty and what was
     /// drawn stands.
     fn viewed(&mut self) -> Result<(), Error> {
-        let bytes = ops::whole(&self.ctx(), self.cells.view)?;
-        if bytes.is_empty() || bytes == self.bytes {
+        let bytes = ops::whole(&self.ctx(), self.pane.cells.view)?;
+        if bytes.is_empty() || bytes == self.pane.bytes {
             return Ok(());
         }
-        self.shown = Some(decode(&bytes)?);
-        self.bytes = bytes;
+        self.pane.shown = Some(decode(&bytes)?);
+        self.pane.bytes = bytes;
         self.moved = true;
         Ok(())
     }
@@ -447,9 +578,11 @@ impl Tui {
         if events.is_empty() {
             return Ok(events);
         }
+        self.mark_cached(&events);
+        self.moved |= self.folds_changed(&events);
         // A new View owns the next layout. Events from its departed
         // draft must not refresh or retire the replacement.
-        let replaced = self.shown.as_ref().is_some_and(|view| {
+        let replaced = self.pane.shown.as_ref().is_some_and(|view| {
             view.over != NONE && self.over() != Some(view.over)
         });
         if replaced {
@@ -477,14 +610,14 @@ impl Tui {
     /// What the region says of itself now: the ask it was opened with,
     /// which names it, and the rd the View names laid out.
     fn settled(&mut self) -> Result<(), Error> {
-        let bytes = ops::read(&self.ctx(), self.cells.ask, 0, CHUNK)?;
+        let bytes = ops::read(&self.ctx(), self.pane.cells.ask, 0, CHUNK)?;
         let ask: open::Ask = decode(&bytes)?;
-        let changed = ask != self.ask;
-        self.ask = ask;
+        let changed = ask != self.pane.ask;
+        self.pane.ask = ask;
         // Retired child sources cannot supply the replacement's name.
         self.lay()?;
         if changed {
-            self.name = self.named()?;
+            self.pane.name = self.named()?;
         }
         Ok(())
     }
@@ -495,7 +628,7 @@ impl Tui {
     /// editor.
     fn reread(&mut self, events: &[Event]) -> Result<(), Error> {
         let Some(laid) = &self.laid else { return Ok(()) };
-        let (rd, h) = (laid.rd, laid.h);
+        let rd = laid.rd;
         let source = laid.source.map(|(source, _)| source);
         let on = |rd: Rd, kind: Kind| {
             events.iter().any(|e| e.rd == rd && e.kind == kind)
@@ -509,12 +642,31 @@ impl Tui {
         if !overflow && !on(rd, Kind::Modify) && !over {
             return Ok(());
         }
+        self.dirty.remove(&rd);
+        self.read_text()
+    }
+
+    fn read_text(&mut self) -> Result<(), Error> {
+        let Some((rd, h, tracked)) =
+            self.laid.as_ref().map(|laid| (laid.rd, laid.h, laid.tracked))
+        else {
+            return Ok(());
+        };
+        let generation = content_generation(&self.ctx(), h, tracked)?;
         let bytes = ops::whole(&self.ctx(), h)?;
+        let after = content_generation(&self.ctx(), h, tracked)?;
+        let generation = (generation == after).then_some(generation).flatten();
         let text = String::from_utf8_lossy(&bytes).into_owned();
+        if tracked && generation.is_none() {
+            self.dirty.insert(rd);
+            self.moved = true;
+        }
         if let Some(laid) = &mut self.laid {
-            self.moved |= text != laid.text;
+            self.moved |= text != *laid.text;
             laid.line_count = view_options::line_count(&text);
-            laid.text = text;
+            laid.text = Rc::new(text);
+            laid.generation = generation;
+            laid.utf8 = core::str::from_utf8(&bytes).is_ok();
         }
         Ok(())
     }
@@ -530,6 +682,10 @@ impl Tui {
         let Some(rd) = self.over().filter(|_| events.iter().any(came)) else {
             return Ok(());
         };
+        self.refresh_looks(rd)
+    }
+
+    fn refresh_looks(&mut self, rd: Rd) -> Result<(), Error> {
         let found = looks_of(&self.ctx(), rd)?;
         let Some(laid) = &mut self.laid else { return Ok(()) };
         let before = core::mem::replace(&mut laid.looks, found);
@@ -543,20 +699,45 @@ impl Tui {
     /// and what was laid before closed. A View over what is laid
     /// already leaves it where it is.
     fn lay(&mut self) -> Result<(), Error> {
-        let named = self.shown.as_ref().map(|view| view.over);
+        let named = self.pane.shown.as_ref().map(|view| view.over);
         let Some(rd) = named else { return Ok(()) };
-        if rd == NONE || self.over() == Some(rd) {
+        if rd == NONE {
             return Ok(());
         }
-        let laid = lay_on(&self.ctx(), rd)?;
-        if let Some(before) = self.laid.replace(laid) {
-            unlay(&self.ctx(), &before)?;
+        if self.over() == Some(rd) {
+            return self.refresh_dirty(rd);
         }
-        self.moved = true;
+        let laid = match self.cached.remove(&rd) {
+            Some(laid) => laid,
+            None => lay_on(&self.ctx(), rd)?,
+        };
+        if let Some(before) = self.laid.replace(laid) {
+            self.park_text(before)?;
+        }
+        if self
+            .laid
+            .as_ref()
+            .is_some_and(|laid| laid.tracked && laid.generation.is_none())
+        {
+            self.dirty.insert(rd);
+        }
+        self.refresh_dirty(rd)?;
+        // Selecting a cached Buffer is not a presentation change.
         // The name first: it is what takes the source, which the
         // revisions after it then see.
-        self.name = self.named()?;
-        self.refresh()
+        if self.pane.named != Some(rd) {
+            self.pane.name = self.named()?;
+            self.pane.named = Some(rd);
+        }
+        if self.expiring { Ok(()) } else { self.refresh() }
+    }
+
+    fn refresh_dirty(&mut self, rd: Rd) -> Result<(), Error> {
+        if self.dirty.remove(&rd) {
+            self.read_text()?;
+            self.refresh_looks(rd)?;
+        }
+        Ok(())
     }
 
     /// Head and published from `tree`, and the name the region goes by
@@ -578,7 +759,7 @@ impl Tui {
         }
         // What is laid out may have taken a source since.
         if !over {
-            self.name = self.named()?;
+            self.pane.name = self.named()?;
         }
         Ok(())
     }
@@ -590,11 +771,15 @@ impl Tui {
         if let Some(source) = self.source()? {
             return name_of(&self.ctx(), source);
         }
-        if self.ask.target != NONE {
-            return name_of(&self.ctx(), self.ask.target);
+        if self.pane.ask.target != NONE
+            && !ops::info(&self.ctx(), self.pane.ask.target)?
+                .apis
+                .contains(&reovim_client_api::draft::hash())
+        {
+            return name_of(&self.ctx(), self.pane.ask.target);
         }
-        let opened =
-            (!self.ask.name.is_empty()).then(|| own_name(&self.ask.name));
+        let opened = (!self.pane.ask.name.is_empty())
+            .then(|| own_name(&self.pane.ask.name));
         Ok(String::from(opened.unwrap_or(UNNAMED)))
     }
 
@@ -662,13 +847,17 @@ impl Tui {
         let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
             return Vec::new();
         };
-        let range = looks::Range { from: as64(first.0), to: as64(last.1) };
+        let range = looks::Range {
+            window: self.pane.window,
+            from: as64(first.0),
+            to: as64(last.1),
+        };
         let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
             let answer = self.timed_looks(rd, || self.runs(h, range.clone()));
             match answer {
                 Ok(runs) => found.extend(runs),
-                Err(error) => self.grumbled(rd, error),
+                Err(error) => grumbled(&self.ctx(), rd, error),
             }
         }
         found.sort_by_key(|look| look.priority);
@@ -686,18 +875,29 @@ impl Tui {
         } else {
             last.1
         };
-        let range = looks::Range { from: as64(first.0), to: as64(to) };
+        let range = looks::Range {
+            window: self.pane.window,
+            from: as64(first.0),
+            to: as64(to),
+        };
         let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
             let answer = self.virtuals(rd, h, range.clone());
+            self.pending_lines(&answer);
             match answer {
                 Ok(lines) => self.valid_lines(rd, &range, lines, &mut found),
                 Err(Error::Unsupported) => (),
-                Err(error) => self.grumbled(rd, error),
+                Err(error) => grumbled(&self.ctx(), rd, error),
             }
         }
-        found.sort_by_key(|line| (line.at, line.priority));
+        found.sort_by_key(|line| (line.at, line.placement, line.priority));
         found
+    }
+
+    fn pending_lines(&self, answer: &Result<Vec<looks::Virtual>, Error>) {
+        if matches!(answer, Err(Error::Busy | Error::Stale)) {
+            self.syntax_pending.set(true);
+        }
     }
 
     fn virtuals(
@@ -718,22 +918,12 @@ impl Tui {
         lines: Vec<looks::Virtual>,
         found: &mut Vec<looks::Virtual>,
     ) {
-        let valid = |line: &looks::Virtual| {
-            let at = at_of(line.at);
-            (range.from..=range.to).contains(&line.at)
-                && self.text().is_char_boundary(at)
-                && !line.text.chars().any(|c| c.is_control() && c != '\t')
-        };
+        let valid =
+            |line: &looks::Virtual| valid_virtual(self.text(), range, line);
         let invalid = lines.iter().any(|line| !valid(line));
-        found.extend(lines.into_iter().filter(valid).map(|mut line| {
-            line.at -= u64::from(
-                line.at == as64(self.text().len())
-                    && self.text().ends_with('\n'),
-            );
-            line
-        }));
+        found.extend(lines.into_iter().filter(valid));
         if invalid {
-            self.grumbled(rd, Error::Invalid);
+            grumbled(&self.ctx(), rd, Error::Invalid);
         }
     }
 
@@ -757,15 +947,6 @@ impl Tui {
             }
             Err(error) => Err(error),
         }
-    }
-
-    /// One looks Driver's trouble, in the log at `debug`; the frame
-    /// goes out without it and the next one asks it again.
-    fn grumbled(&self, rd: Rd, error: Error) {
-        let said = format!("<7>looks rd={} {error:?}", rd.0);
-        let ctx = self.ctx();
-        let Ok(log) = cell::resolve(&ctx, ROOT, "/sys/log") else { return };
-        let _ = ops::put(&ctx, log, said.into_bytes());
     }
 
     fn status_row(&self, cols: u16, cursor: usize, word: &str) -> String {
@@ -793,67 +974,40 @@ impl Tui {
         } else {
             format!("r{head}{mark}")
         };
-        format!("{}  {line}:{}  {revision}   {word}", self.name, column + 1)
+        format!(
+            "{}  {line}:{}  {revision}   {word}",
+            self.pane.name,
+            column + 1
+        )
     }
 }
 
-fn virtual_rows(
-    frame: &mut Frame,
-    lines: &[looks::Virtual],
-    width: usize,
-    height: usize,
-    theme: &sgr::Theme,
-) {
-    for line in lines.iter().take(height - frame.lines.len()) {
-        virtual_row(frame, line, width, theme);
-    }
+fn grumbled(ctx: &dyn Calls, rd: Rd, error: Error) {
+    let said = format!("<7>looks rd={} {error:?}", rd.0);
+    let Ok(log) = cell::resolve(ctx, ROOT, "/sys/log") else { return };
+    let _ = ops::put(ctx, log, said.into_bytes());
 }
 
-fn anchored<'a>(
-    lines: &'a [looks::Virtual],
-    row: &rows::Row,
-) -> &'a [looks::Virtual] {
-    let first = lines.partition_point(|line| at_of(line.at) < row.at);
-    let last = lines.partition_point(|line| {
-        at_of(line.at) < row.end || row.last && at_of(line.at) == row.end
-    });
-    &lines[first..last]
-}
-
-/// Drop source rows until output above the cursor fits beside it.
-fn visible_top(
-    rows: &[rows::Row],
-    lines: &[looks::Virtual],
-    cursor: usize,
-    height: usize,
-) -> usize {
-    let on = rows::containing(rows, cursor);
-    let costs: Vec<usize> =
-        rows[..on].iter().map(|row| 1 + anchored(lines, row).len()).collect();
-    let mut row: usize = costs.iter().sum();
-    let mut first = 0;
-    while row >= height {
-        row -= costs[first];
-        first += 1;
-    }
-    first
-}
-
-fn virtual_row(
-    frame: &mut Frame,
+fn valid_virtual(
+    text: &str,
+    range: &looks::Range,
     line: &looks::Virtual,
-    width: usize,
-    theme: &sgr::Theme,
-) {
-    let text = shown(&line.text, width);
-    let style = look::over(crate::theme::normal(theme), theme.look(line.style));
-    let runs = if style == 0 || text.is_empty() {
-        Vec::new()
-    } else {
-        vec![display::Run { from: 0, to: as64(text.len()), style }]
-    };
-    frame.lines.push(text);
-    frame.runs.push(runs);
+) -> bool {
+    let at = at_of(line.at);
+    line.placement <= looks::Virtual::OVERLAY
+        && valid_column(text, line)
+        && (range.from..=range.to).contains(&line.at)
+        && text.is_char_boundary(at)
+        && !line.text.chars().any(|c| c.is_control() && c != '\t')
+}
+
+fn valid_column(text: &str, item: &looks::Virtual) -> bool {
+    if item.placement != looks::Virtual::OVERLAY {
+        return item.column == 0;
+    }
+    let at = at_of(item.at);
+    (at == 0 || text.as_bytes().get(at.wrapping_sub(1)) == Some(&b'\n'))
+        && item.text.chars().all(|c| !c.is_control() && width(c) == 1)
 }
 
 /// Theme metadata and unknown names never erase an overlapping capture.
@@ -872,21 +1026,45 @@ fn token(
 /// `rd` as the tui lays a View out over it: opened READ, watched, and
 /// read whole.
 fn lay_on(ctx: &dyn Calls, rd: Rd) -> Result<Laid, Error> {
-    let history = ops::info(ctx, rd)?.apis.contains(&history::decl().hash());
+    let apis = ops::info(ctx, rd)?.apis;
+    let history = apis.contains(&history::decl().hash());
     let h = ops::watch(ctx, rd)?;
-    let text = String::from_utf8_lossy(&ops::whole(ctx, h)?).into_owned();
-    let looks = looks_of(ctx, rd)?;
-    Ok(Laid {
-        rd,
-        h,
-        source: None,
-        line_count: view_options::line_count(&text),
-        text,
-        head: 0,
-        published: 0,
-        history,
-        looks,
-    })
+    let tracked = apis.contains(&reovim_client_api::draft::hash());
+    let result = (|| {
+        let generation = content_generation(ctx, h, tracked)?;
+        let bytes = ops::whole(ctx, h)?;
+        let after = content_generation(ctx, h, tracked)?;
+        let generation = (generation == after).then_some(generation).flatten();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        Ok(Laid {
+            rd,
+            h,
+            source: None,
+            line_count: view_options::line_count(&text),
+            text: Rc::new(text),
+            generation,
+            tracked,
+            utf8: core::str::from_utf8(&bytes).is_ok(),
+            head: 0,
+            published: 0,
+            history,
+            looks: looks_of(ctx, rd)?,
+        })
+    })();
+    if result.is_err() {
+        ops::close(ctx, h)?;
+    }
+    result
+}
+
+fn content_generation(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    tracked: bool,
+) -> Result<Option<u64>, Error> {
+    tracked
+        .then(|| reovim_client_api::draft::Call(&mut ctx, h).generation())
+        .transpose()
 }
 
 /// Every `looks` Driver over `rd`, each opened READ: the child named
@@ -922,10 +1100,23 @@ fn serving(ctx: &dyn Calls, home: Rd, name: &str) -> Option<Rd> {
 fn unlay(ctx: &dyn Calls, laid: &Laid) -> Result<(), Error> {
     let held: Vec<Handle> = laid.looks.iter().map(|&(_, h)| h).collect();
     ops::shut(ctx, &held);
-    if let Some((_, watched)) = laid.source {
-        ops::close(ctx, watched)?;
+    if let Some((source, watched)) = laid.source {
+        close_retired(ctx, watched, source)?;
     }
-    ops::close(ctx, laid.h)
+    close_retired(ctx, laid.h, laid.rd)
+}
+
+fn close_retired(ctx: &dyn Calls, handle: Handle, rd: Rd) -> Result<(), Error> {
+    let result = ops::close(ctx, handle);
+    if matches!(result, Err(Error::Invalid | Error::Gone | Error::Closed))
+        && matches!(
+            ops::info(ctx, rd),
+            Err(Error::Invalid | Error::Gone | Error::Closed)
+        )
+    {
+        return Ok(());
+    }
+    result
 }
 
 /// The name of `rd` under its parent, empty for the root.
@@ -1008,7 +1199,7 @@ fn shown(line: &str, width: usize) -> String {
     let mut out = String::new();
     let mut cell = 0;
     for c in line.chars() {
-        let next = next_cell(cell, c);
+        let next = next_cell(cell, c, 8);
         if next > width {
             break;
         }
@@ -1023,8 +1214,8 @@ fn shown(line: &str, width: usize) -> String {
 
 /// The screen cell after `c` drawn at `cell`: a tab reaches the next
 /// stop of eight, a wide char two cells on.
-const fn next_cell(cell: usize, c: char) -> usize {
-    if c == '\t' { cell / 8 * 8 + 8 } else { cell + width(c) }
+const fn next_cell(cell: usize, c: char, tabstop: usize) -> usize {
+    if c == '\t' { cell / tabstop * tabstop + tabstop } else { cell + width(c) }
 }
 
 fn timing_added(
@@ -1041,6 +1232,18 @@ fn timing_added(
     part[0] = part[0].checked_add(end[0].checked_sub(start[0])?)?;
     part[1] = part[1].checked_add(end[1].checked_sub(start[1])?)?;
     Some(timing)
+}
+
+fn startup_observed<T>(
+    observer: Option<fn(&str, bool)>,
+    phase: &str,
+    work: impl FnOnce() -> T,
+) -> T {
+    let Some(observer) = observer else { return work() };
+    observer(phase, true);
+    let result = work();
+    observer(phase, false);
+    result
 }
 
 #[cfg(test)]

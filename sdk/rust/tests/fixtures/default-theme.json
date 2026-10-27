@@ -607,6 +607,28 @@
       "style": {
         "fg": 5198424
       }
+    },
+    "incsearch": {
+      "name": "IncSearch",
+      "style": {
+        "fg": 460813,
+        "bg": 16572564,
+        "ctermfg": 0,
+        "ctermbg": 11
+      }
+    },
+    "folded": {
+      "style": {
+        "fg": 10198692,
+        "bg": 460813
+      },
+      "name": "Folded"
+    },
+    "foldcolumn": {
+      "name": "FoldColumn",
+      "style": {
+        "fg": 5198424
+      }
     }
   },
   "termguicolors": true

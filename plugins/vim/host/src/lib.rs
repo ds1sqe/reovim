@@ -87,13 +87,21 @@ mod tree;
 mod bins;
 mod commands;
 mod diagnostics;
+mod display_options;
+mod folds;
 mod hints;
+mod looks;
 mod notebook;
 mod picking;
+mod pointer;
 mod prompts;
 mod repl;
 mod rows;
+mod syntax_folds;
+mod tab_commands;
 mod view_options;
+mod window_commands;
+mod windows;
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
@@ -309,13 +317,24 @@ pub struct Editor {
     writing: RefCell<Option<saves::Writing>>,
     save_state: RefCell<reovim_client_api::saving::State>,
     stay: RefCell<Option<Rc<Stay>>>,
+    stays: RefCell<BTreeMap<Rd, Rc<Stay>>>,
+    home: Cell<Option<Rd>>,
+    window_owner: Cell<Option<Rd>>,
+    legacy: RefCell<Option<Rc<Cells>>>,
+    legacy_facts: RefCell<BTreeMap<Rd, Vec<u8>>>,
+    messages: RefCell<reovim_client_region::messages::Stream>,
+    message_seq: Cell<u64>,
     queue: RefCell<VecDeque<Input>>,
+    window_changed: Cell<bool>,
+    pointer: Cell<Option<Handle>>,
+    previous_tab: Cell<Option<Rd>>,
     recorded: RefCell<Vec<u64>>,
     prompt_open: Cell<bool>,
     prompt_effect: RefCell<Option<Effect>>,
     listing: Cell<Option<u64>>,
     picking: RefCell<picking::Picking>,
     hints: RefCell<hints::Hints>,
+    looks: RefCell<looks::Looks>,
     draft_names: RefCell<BTreeMap<Rd, String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
@@ -328,6 +347,8 @@ pub struct Editor {
     /// Captured startup lines, taken once at the first Vim frame.
     init: RefCell<Option<String>>,
     initialized: Cell<bool>,
+    init_held: Cell<bool>,
+    startup: Cell<Option<StartupObserver>>,
     repl: RefCell<Option<repl::Repl>>,
     notebooks: RefCell<Vec<notebook::Continuation>>,
     returning: Cell<Option<Rd>>,
@@ -359,12 +380,36 @@ struct Listed {
     path: String,
 }
 
+struct PreparedParts {
+    h: Handle,
+    buffer: Rd,
+    cells: Rc<Cells>,
+    source: Option<Rd>,
+    bytes: Vec<u8>,
+    rows: usize,
+    ask: open::Ask,
+    kept: Option<Kept>,
+}
+
+struct PreparedStay {
+    stay: Rc<Stay>,
+    source: Option<Rd>,
+    bytes: Vec<u8>,
+    rows: usize,
+    ask: open::Ask,
+    kept: Option<Kept>,
+}
+
 /// What one stay at the Plugin is: the region this Vim holds for it,
 /// the rds registered under its home, and the output of its own runs.
 /// Made whole at `start`, once every fallible call it needs has
 /// answered, and dropped at `stop`.
 struct Stay {
+    mounted: Cell<Option<Handle>>,
     modifiable: bool,
+    window: Rd,
+    home: Rd,
+    draft: Rd,
     surface: Surface,
     /// The draft this stay is over, READ and WRITE: every read and
     /// write of the Buffer goes through it, and its close is the
@@ -386,11 +431,12 @@ struct Stay {
     /// `READS` times however the reads are asked for.
     reads: Cell<usize>,
     tree_busy: Cell<bool>,
+    keyboard_pending: Cell<u64>,
     facts: RefCell<Vec<(Rd, Vec<u8>)>>,
     /// The rds under Vim's home, as `start` was answered with them.
-    cells: Cells,
-    messages: reovim_client_region::messages::Stream,
-    message_seq: Cell<u64>,
+    cells: Rc<Cells>,
+    fold_content: Cell<u64>,
+    fold_published: Cell<Option<u64>>,
     /// Set while the draft is stale: `framed` makes no closing `sync`
     /// then, so W12 is one row until the next key and not every
     /// frame's. False again at the next `start`.
@@ -420,6 +466,8 @@ struct Sought {
 /// registered under Vim's home.
 struct Cells {
     view: Rd,
+    snapshot: Option<Rd>,
+    over: Rd,
     prompt: Rd,
     pick: Rd,
     regions: Rd,
@@ -438,6 +486,7 @@ struct Cells {
     /// field, `set` being the one writer.
     options: BTreeMap<Rd, &'static str>,
     options_root: Rd,
+    folds: Rd,
     /// `/self/vim/keymap`'s own rd.
     keymap: Rd,
     /// `/self/vim/point`'s own rd: `point` with no argument.
@@ -449,6 +498,21 @@ struct Cells {
     /// a name in.
     bin: Rd,
     insert: Rd,
+}
+
+impl Editor {
+    /// Bind bounded startup observations without changing initialization.
+    ///
+    /// The callback must not perform I/O or call this Editor. It receives
+    /// default/user init enter and leave, including error returns.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// editor.observe_startup(Some(|_phase, _enter| {}));
+    /// ```
+    pub fn observe_startup(&self, observer: Option<fn(&str, bool)>) {
+        self.startup.set(observer);
+    }
 }
 
 impl Editor {
@@ -469,6 +533,22 @@ impl Editor {
     #[must_use]
     pub fn with_init(text: String) -> Rc<Self> {
         Rc::new(Self { init: RefCell::new(Some(text)), ..Self::default() })
+    }
+
+    /// Hold startup for native app assembly; no Plugin operation exposes it.
+    /// While held, views render without consuming keys or stepping effects.
+    /// No key is consumed before bundled and user init install their bindings.
+    /// Release after the first flush, then tick before admitting terminal keys.
+    /// Other assemblies keep the default first-view initialization.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// editor.hold_init(true);
+    /// // Assemble and flush the initial view, then release and tick.
+    /// editor.hold_init(false);
+    /// ```
+    pub fn hold_init(&self, held: bool) {
+        self.init_held.set(held);
     }
 
     /// Its Module and its one Driver, for a table to give. Every start
@@ -499,6 +579,12 @@ impl Editor {
         let resolver = resolve::load(ctx);
         self.vim.borrow_mut().resolve_insert(resolver.is_some());
         self.resolver.replace(resolver);
+    }
+
+    fn reset_insert_resolver(&self) {
+        self.vim.borrow_mut().resolve_insert(false);
+        self.resolver.replace(None);
+        self.prepared.set(false);
     }
 
     /// What the engine holds now, for a test of this crate to judge
@@ -554,7 +640,11 @@ impl Editor {
     /// Whether a motion is waiting on the search's list.
     #[must_use]
     pub fn waiting(&self) -> bool {
-        self.vim.borrow().waiting() || self.pair_pending.borrow().is_some()
+        self.vim.borrow().waiting()
+            || self.pair_pending.borrow().is_some()
+            || self.stay().is_ok_and(|stay| {
+                self.vim.borrow().folds_pending(stay.window).unwrap_or(false)
+            })
     }
 
     /// Which match the cursor is on, of how many, where the list is
@@ -618,32 +708,81 @@ impl Editor {
     /// `arrive` (see that field) is taken here first, before any of
     /// this can fail: a `start` that fails after drops it with the
     /// local it became, never `opened`'s to see.
-    fn starting(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
-        let env = ctx.register(DriverId(0), home, Some("env"))?;
-        ctx.report(
-            env,
-            Flags::READ.union(Flags::WRITE),
-            &[reovim_sdk::env::env::decl()],
-        )?;
-        let closing = self.closing.take();
-        let greeting = self.greeting.borrow_mut().take();
-        let arrive = self.vim.borrow_mut().arrival();
-        if let Some((draft, source)) = closing {
-            self.draft_names.borrow_mut().remove(&draft);
-            let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
-            let h = ctx.open(list, Rights::WRITE)?;
-            let mut calls = ctx;
-            let closed = buffers::Call(&mut calls, h).close(draft);
-            ops::close(ctx, h)?;
-            closed_draft(closed)?;
-            self.vim.borrow_mut().forgot(draft, source);
-        }
+    fn prepare_stay(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+        window: Rd,
+        origin: Option<Rd>,
+    ) -> Result<PreparedStay, Error> {
         let surface = Surface::default();
-        let view = surface.start(ctx, home)?;
-        let cells = registered(ctx, home, view)?;
+        let view = surface.start_at(ctx, home, window)?;
+        let prepared = self.prepare_parts(ctx, home, origin, &surface, view);
+        let PreparedParts { h, buffer, cells, source, bytes, rows, ask, kept } =
+            match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    let _ = surface.close(ctx);
+                    return Err(error);
+                }
+            };
+        let stay = Stay {
+            mounted: Cell::new(None),
+            modifiable: ops::info(ctx, buffer)?.apis.contains(&history::hash()),
+            window,
+            home,
+            draft: buffer,
+            surface,
+            h,
+            name: (!ask.name.is_empty()).then(|| ask.name.clone()),
+            search: cell::resolve(ctx, ROOT, "/self/search/open").ok(),
+            sought: RefCell::new(None),
+            searching: Cell::new(NONE),
+            reads: Cell::new(0),
+            tree_busy: Cell::new(false),
+            keyboard_pending: Cell::new(0),
+            facts: RefCell::new(Vec::new()),
+            cells,
+            fold_content: Cell::new(draft::Call(&mut &*ctx, h).generation()?),
+            fold_published: Cell::new(None),
+            stale: Cell::new(false),
+            leaving: Cell::new(false),
+            asked: Cell::new(false),
+        };
+        let stay = Rc::new(stay);
+        match self.mount_hold(ctx, home, buffer) {
+            Ok(lease) => stay.mounted.set(lease),
+            Err(error) => {
+                let _ = Self::discard_stay(ctx, &stay);
+                return Err(error);
+            }
+        }
+        Ok(PreparedStay { stay, source, bytes, rows, ask, kept })
+    }
+
+    fn prepare_parts(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+        origin: Option<Rd>,
+        surface: &Surface,
+        view: Rd,
+    ) -> Result<PreparedParts, Error> {
+        let cells = Rc::new(registered(ctx, home, view, true)?);
         let region = surface.region()?;
         let ask = region.ask(ctx)?;
-        let held = self.returning.take().or_else(|| self.repl_draft(&ask.name));
+        let inherited = (ask.target == NONE)
+            .then_some(origin)
+            .flatten()
+            .map(|window| self.vim.borrow().window_view(window))
+            .transpose()?
+            .map(|view| view.over);
+        let held = self
+            .returning
+            .take()
+            .or(inherited)
+            .or_else(|| self.repl_draft(&ask.name))
+            .or_else(|| local_draft(ctx, ask.target));
         let mut source =
             (held.is_none() && ask.target != NONE).then_some(ask.target);
         let buffer = held.map_or_else(|| drafted(ctx, source), Ok)?;
@@ -654,38 +793,53 @@ impl Editor {
                 Err(error) => return Err(error),
             };
         }
-        if !ask.name.is_empty() {
-            self.draft_names.borrow_mut().insert(buffer, ask.name.clone());
-        }
         let rights = Rights::READ.union(Rights::WRITE);
-        let h = ctx.open(buffer, rights)?;
         let fresh = self.root.get().is_none();
         let kept = fresh.then(|| kept_of(ctx, region)).transpose()?;
         let rows = count(region.size(ctx)?.rows);
-        let bytes = ops::whole(ctx, h)?;
-        let messages = reovim_client_region::messages::Stream::default();
-        messages.start(ctx, home)?;
-        let stay = Stay {
-            modifiable: ops::info(ctx, buffer)?.apis.contains(&history::hash()),
-            surface,
-            h,
-            name: (!ask.name.is_empty()).then(|| ask.name.clone()),
-            search: cell::resolve(ctx, ROOT, "/self/search/open").ok(),
-            sought: RefCell::new(None),
-            searching: Cell::new(NONE),
-            reads: Cell::new(0),
-            tree_busy: Cell::new(false),
-            facts: RefCell::new(Vec::new()),
-            cells,
-            messages,
-            message_seq: Cell::new(0),
-            stale: Cell::new(false),
-            leaving: Cell::new(false),
-            asked: Cell::new(false),
-        };
-        *self.stay.borrow_mut() = Some(Rc::new(stay));
+        let bytes = ops::bytes(ctx, buffer)?;
+        let h = ctx.open(buffer, rights)?;
+        Ok(PreparedParts { h, buffer, cells, source, bytes, rows, ask, kept })
+    }
+
+    fn starting(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+        window: Rd,
+    ) -> Result<(), Error> {
+        let prepared = self.prepare_stay(ctx, home, window, None)?;
+        self.install_stay(ctx, prepared)
+    }
+
+    fn install_stay(
+        &self,
+        ctx: &dyn Calls,
+        prepared: PreparedStay,
+    ) -> Result<(), Error> {
+        let PreparedStay { stay, source, bytes, rows, ask, kept } = prepared;
+        let window = stay.window;
+        let buffer = stay.draft;
+        let greeting = self.greeting.borrow_mut().take();
+        let arrive = self.vim.borrow_mut().arrival();
+        let closing = self.closing.take();
+        if let Some((draft, source)) = closing {
+            self.draft_names.borrow_mut().remove(&draft);
+            let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
+            let h = ctx.open(list, Rights::WRITE)?;
+            let mut calls = ctx;
+            let closed = buffers::Call(&mut calls, h).close(draft);
+            ops::close(ctx, h)?;
+            closed_draft(closed)?;
+            self.vim.borrow_mut().forgot(draft, source);
+        }
+        if !ask.name.is_empty() {
+            self.draft_names.borrow_mut().insert(buffer, ask.name.clone());
+        }
+        *self.stay.borrow_mut() = Some(stay);
         let mut vim = self.vim.borrow_mut();
         vim.opened(buffer, source, &bytes, rows, ask.line, arrive);
+        vim.bind_window(window)?;
         if !ask.locator.is_empty() {
             vim.goto(&ask.locator);
         }
@@ -695,15 +849,15 @@ impl Editor {
             self.root.set(Some(kept.root));
             self.cwd.set(Some(kept.cwd));
             let mut shell = kept.shell;
-            shell.bind(ctx, home)?;
+            shell.bind(ctx, self.home.get().ok_or(Error::Closed)?)?;
             self.shell.replace(shell);
             self.clip.set(kept.clip);
         }
         self.vim.borrow_mut().resolve_insert(false);
-        self.resolver.replace(None);
-        self.prepared.set(false);
-        self.mount_hold(ctx, home, buffer)?;
-        self.repl_started(ctx, home)?;
+        self.reset_insert_resolver();
+        self.reset_finished_save();
+        self.repl_started(ctx, self.home.get().ok_or(Error::Closed)?)?;
+        self.looks_started(ctx)?;
         if !self.is_repl() {
             self.announce(ctx)?;
         }
@@ -719,7 +873,7 @@ impl Editor {
 
 impl Module for Editor {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
-        self.starting(ctx, home).inspect_err(|_| {
+        self.start_windows(ctx, home).inspect_err(|_| {
             let _ = self.repl_dispose(ctx);
             let _ = self.mount_closed(ctx);
         })
@@ -729,6 +883,8 @@ impl Module for Editor {
     /// the Buffer just left is kept for its return, and the stay
     /// itself goes.
     fn stop(&self) {
+        *self.looks.borrow_mut() = looks::Looks::default();
+        self.pointer.set(None);
         self.writing.borrow_mut().take();
         let mut state = self.save_state.borrow_mut();
         state.phase = "idle".into();
@@ -739,6 +895,12 @@ impl Module for Editor {
         self.prompt_open.set(false);
         self.prompt_effect.borrow_mut().take();
         *self.picking.borrow_mut() = picking::Picking::default();
+        self.stays.borrow_mut().clear();
+        self.legacy.borrow_mut().take();
+        self.legacy_facts.borrow_mut().clear();
+        self.messages
+            .replace(reovim_client_region::messages::Stream::default());
+        self.message_seq.set(0);
         self.vim.borrow_mut().leave();
         let leaving = self
             .stay
@@ -766,21 +928,28 @@ impl Driver for Editor {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
-        let Ok(stay) = self.stay() else { return Reply::err(Error::Closed) };
         let rd = Rd(h);
-        if let Err(error) = self.publish_message(ctx) {
-            return Reply::err(error);
-        }
-        if let Some(read) = stay.messages.read(rd, at, len) {
+        if let Some(read) = self.messages.borrow().read(rd, at, len) {
             return read.into();
         }
-        if rd == stay.cells.insert {
+        let Ok((stay, cells)) = self.read_context(rd) else {
+            return Reply::err(Error::Closed);
+        };
+        if cells.snapshot == Some(rd) {
+            return self
+                .vim
+                .borrow()
+                .window_view(stay.window)
+                .map(|view| part(&encode(&view), at, len))
+                .into();
+        }
+        if rd == cells.insert {
             return Reply::ok(part(resolve::SOURCE.as_bytes(), at, len));
         }
-        if rd == stay.cells.view {
-            return stay.surface.read(at, len, || self.framed(ctx));
+        if rd == cells.view {
+            return self.read_view(ctx, &stay, at, len);
         }
-        self.held(ctx, &stay, rd).map_or_else(
+        self.held_cells(ctx, &stay, &cells, rd).map_or_else(
             || Reply::err(Error::Unsupported),
             |held| Reply::ok(part(&held, at, len)),
         )
@@ -795,6 +964,26 @@ impl Driver for Editor {
         number: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        if api == reovim_client_api::windows::window_owner::hash() {
+            return reovim_client_api::windows::window_owner::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                number,
+                input,
+            )
+            .into();
+        }
+        if api == reovim_client_api::folds::hash() {
+            return reovim_client_api::folds::dispatch(
+                self,
+                ctx,
+                Rd(h),
+                number,
+                input,
+            )
+            .into();
+        }
         if api == reovim_client_api::looks::hash() {
             return reovim_client_api::looks::dispatch(
                 self,
@@ -878,9 +1067,7 @@ impl Driver for Editor {
         if cookie == mount::LEASE {
             return self.mount_closed(ctx).into();
         }
-        self.repl_closed(ctx, cookie)
-            .and_then(|()| self.stay().map(|_| ()))
-            .into()
+        self.repl_closed(ctx, cookie).into()
     }
 }
 
@@ -890,7 +1077,51 @@ impl Editor {
     /// returned by the time another Plugin asks. `None` for an rd that
     /// is no cell of the state's.
     fn held(&self, ctx: &dyn Calls, stay: &Stay, rd: Rd) -> Option<Vec<u8>> {
-        let cells = &stay.cells;
+        self.held_cells(ctx, stay, &stay.cells, rd)
+    }
+
+    fn read_view(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        let active = match self.active_context(ctx, stay) {
+            Ok(active) => active,
+            Err(error) => return Reply::err(error),
+        };
+        if active && let Err(error) = self.publish_message(ctx) {
+            return Reply::err(error);
+        }
+        stay.surface.read(at, len, || self.context_frame(ctx, stay, active))
+    }
+
+    fn context_frame(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        active: bool,
+    ) -> Result<Vec<u8>, Error> {
+        if active {
+            return self.framed(ctx);
+        }
+        self.prepare_fold_frame(ctx, stay)?;
+        self.advance_fold_frame(ctx, stay)?;
+        self.pointer_input(ctx)?;
+        self.vim.borrow().window_view(stay.window).map(|view| encode(&view))
+    }
+
+    fn held_cells(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        cells: &Cells,
+        rd: Rd,
+    ) -> Option<Vec<u8>> {
+        if rd == cells.over {
+            return Some(encode(&stay.draft));
+        }
         if rd == cells.saving {
             return Some(encode(&*self.save_state.borrow()));
         }
@@ -904,24 +1135,47 @@ impl Editor {
         }
         let vim = self.vim.borrow();
         if cells.options.get(&rd) == Some(&"listchars") {
-            return Some(encode(&vim.view_options().listchars));
+            return Some(encode(
+                &vim.window_options(stay.window).ok()?.listchars,
+            ));
+        }
+        let active = self.stay().ok()?.window == stay.window;
+        if rd == cells.pending && !active {
+            return Some(Vec::new());
+        }
+        if rd == cells.pending {
+            return crate::folds::pending_word(&vim, stay.window);
         }
         let read = if rd == cells.mode {
-            format!("{}\n", Mode::of(vim.state().mode).name())
-        } else if rd == cells.pending {
-            vim.state().showcmd
+            format!(
+                "{}\n",
+                if active {
+                    Mode::of(vim.state().mode).name()
+                } else {
+                    "normal"
+                }
+            )
         } else if rd == cells.marks {
-            marks_listed(ctx, &vim)
+            marks_listed(ctx, &vim, stay.window)?
         } else if rd == cells.jumps {
-            jumps_listed(ctx, &vim)
+            jumps_listed(ctx, &vim, stay.window)?
         } else if rd == cells.recording {
             vim.recording().map_or_else(String::new, |n| format!("{n}\n"))
         } else if let Some(name) = cells.options.get(&rd) {
-            vim.shown(name)?
+            vim.window_shown(stay.window, name)
+                .ok()?
+                .or_else(|| vim.shown(name))?
         } else if rd == cells.keymap {
             vim.bindings()
         } else if rd == cells.point {
-            format!("{}\n", self.pointed(ctx, false, false, None))
+            let source = vim.window_source(stay.window).ok()?;
+            let line = vim.window_position(stay.window).ok()?.0;
+            let path = self.where_source(ctx, false, source).ok().flatten();
+            let point = path.map_or_else(
+                || String::from(E32),
+                |path| format!("{path}:{}", line + 1),
+            );
+            format!("{point}\n")
         } else {
             vim.stored(*cells.registers.get(&rd)?)
         };
@@ -932,6 +1186,7 @@ impl Editor {
     /// made ended where the mode says it is over; the rows the region
     /// has now; the View.
     fn framed(&self, ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
+        let origin_window = self.stay()?.window;
         let rows = self.sized(ctx)?;
         self.stay()?.reads.set(0);
         self.stay()?.tree_busy.set(false);
@@ -942,21 +1197,12 @@ impl Editor {
         if self.stay()?.asked.get() && self.vim.borrow().buffer().is_none() {
             return Ok(encode(&self.vim.borrow_mut().view(rows)));
         }
-        self.poll_save(ctx)?;
-        self.repl_resumed(ctx)?;
-        self.defaults(ctx)?;
-        let init = self.init.borrow_mut().take();
-        if let Some(text) = init {
-            self.began(ctx, &text)?;
+        let stay = self.stay()?;
+        self.prepare_fold_frame(ctx, &stay)?;
+        if !self.init_held.get() {
+            self.pointer_input(ctx)?;
+            self.initialized_input(ctx)?;
         }
-        self.picked(ctx);
-        self.ensure_prompt(ctx)?;
-        if !self.stay()?.asked.get() {
-            let keys = self.stay()?.surface.region()?.keys(ctx)?;
-            keys.into_iter()
-                .try_for_each(|press| self.notebook_input(ctx, press))?;
-        }
-        while self.step(ctx)? {}
         self.fill_picker(ctx);
         self.ensure_prompt(ctx)?;
         self.wanted(ctx)?;
@@ -978,8 +1224,18 @@ impl Editor {
         {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
-        let mut view = self.vim.borrow_mut().view(rows);
-        if state.mode != Mode::Command.code()
+        let stay = self.stay()?;
+        let generation = draft::Call(&mut &*ctx, stay.h).generation()?;
+        self.remember_fold_content(stay.draft, generation);
+        self.advance_fold_frame(ctx, &stay)?;
+        let same_window = self.stay()?.window == origin_window;
+        let mut view = if same_window {
+            self.vim.borrow_mut().view(rows)
+        } else {
+            self.vim.borrow().window_view(origin_window)?
+        };
+        if same_window
+            && state.mode != Mode::Command.code()
             && cell::resolve(ctx, ROOT, "/self/dev/regions/statusline").is_err()
             && cell::resolve(ctx, ROOT, "/self/dev/regions/bufferline").is_err()
         {
@@ -1008,23 +1264,45 @@ impl Editor {
         Ok(encode(&view))
     }
 
+    fn initialized_input(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.poll_save(ctx)?;
+        self.repl_resumed(ctx)?;
+        self.defaults(ctx)?;
+        let init = self.init.borrow_mut().take();
+        if let Some(text) = init {
+            self.observed_init(ctx, "vim.user_init", &text)?;
+        }
+        self.picked(ctx);
+        self.ensure_prompt(ctx)?;
+        if !self.stay()?.asked.get() {
+            let stay = self.stay()?;
+            let keys = stay.surface.region()?.take_keys(ctx)?;
+            stay.keyboard_pending
+                .set(stay.keyboard_pending.get() + keys.len() as u64);
+            keys.into_iter()
+                .try_for_each(|press| self.notebook_input(ctx, press))?;
+        }
+        while !self.window_changed.replace(false) && self.step(ctx)? {}
+        Ok(())
+    }
+
     fn publish_message(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let stay = self.stay()?;
         let vim = self.vim.borrow();
         let (seq, level, text) = vim.notice();
-        if stay.message_seq.get() == seq {
+        if self.message_seq.get() == seq {
             return Ok(());
         }
         let text = String::from(text);
         drop(vim);
-        stay.message_seq.set(seq);
+        self.message_seq.set(seq);
         if self.listing.get() == Some(seq) {
             return Ok(());
         }
-        stay.messages.push(ctx, level, &text)
+        self.messages.borrow().push(ctx, level, &text)
     }
 
     fn publish_facts(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.publish_folds(ctx)?;
         self.publish_hints(ctx)?;
         self.publish_options(ctx)?;
         let stay = self.stay()?;
@@ -1034,7 +1312,7 @@ impl Editor {
         {
             self.publish_fact(ctx, &stay, rd)?;
         }
-        Ok(())
+        self.publish_legacy(ctx)
     }
 
     fn publish_fact(
@@ -1069,12 +1347,25 @@ impl Editor {
             vim.bind_with_doc("<Leader>fb", "pick buffers", "Switch buffer");
             vim.bind_with_doc("<M-x>", "pick commands", "Run command");
         }
-        let result = self.began(ctx, include_str!("../init.fipe"));
+        let result = self.observed_init(
+            ctx,
+            "vim.defaults",
+            include_str!("../init.fipe"),
+        );
         self.initialized.set(matches!(result, Ok(true)));
         if !result? {
             return Err(Error::Invalid);
         }
         Ok(())
+    }
+
+    fn observed_init(
+        &self,
+        ctx: &dyn Calls,
+        phase: &str,
+        text: &str,
+    ) -> Result<bool, Error> {
+        startup_observed(self.startup.get(), phase, || self.began(ctx, text))
     }
 
     /// Check and run one captured unit, retaining the opening message.
@@ -1110,8 +1401,9 @@ impl Editor {
         if self.stay()?.asked.get() || self.writing.borrow().is_some() {
             return Ok(false);
         }
-        if self.notebook_cut(ctx, 0)? {
-            return Ok(true);
+        self.notebook_cut(ctx, 0)?;
+        if self.fold_input_waits(ctx)? {
+            return Ok(false);
         }
         // While a search waits the queue stands: the frame cranks the
         // fill instead, and the keys behind it run in the frame the
@@ -1132,13 +1424,16 @@ impl Editor {
             self.pair_clear(ctx);
         }
         let result = if self.routed(ctx, queued.clone())? {
+            self.acknowledged(ctx, &queued)?;
             let effect = self.prompt_effect.borrow_mut().take();
             effect.map_or(Ok(()), |effect| self.performed(ctx, effect))
         } else if let Some(action) = self.repl_key(ctx, &queued)? {
+            self.acknowledged(ctx, &queued)?;
             self.vim.borrow_mut().consumed(queued);
             self.stale(ctx, Some(EDIT), |ctx| self.repl_acted(ctx, action))
         } else {
-            let effect = self.key(queued);
+            let effect = self.key(queued.clone());
+            self.acknowledged(ctx, &queued)?;
             self.performed(ctx, effect)
         };
         self.vim.borrow_mut().unfed();
@@ -1185,10 +1480,10 @@ impl Editor {
 
     fn cut_wait(&self, ctx: &dyn Calls, cut: usize) -> Result<bool, Error> {
         if self.notebook_cut(ctx, cut)? {
-            return Ok(true);
+            return Ok(false);
         }
         // Search cancellation drains through its key, preserving later input.
-        self.interrupted_inputs(cut);
+        self.interrupted_inputs(ctx, cut)?;
         self.vim.borrow_mut().interrupted();
         self.stay()?.searching.set(NONE);
         self.tail();
@@ -1221,7 +1516,7 @@ impl Editor {
         let result =
             self.act(ctx, effect).and_then(|()| self.write_clipped(ctx));
         if result.is_err() {
-            self.queue.borrow_mut().clear();
+            self.clear_inputs(ctx)?;
             self.vim.borrow_mut().unheld();
         }
         result
@@ -1361,7 +1656,7 @@ impl Editor {
         if error == Error::Denied && !self.stay()?.modifiable {
             self.reloaded(ctx)?;
             self.fails(E21);
-            self.queue.borrow_mut().clear();
+            self.clear_inputs(ctx)?;
             return Ok(());
         }
         if error == Error::Stale {
@@ -1375,7 +1670,7 @@ impl Editor {
         {
             self.reload(ctx, true)?;
             self.fails(&format!("E: edit refused: {error:?}"));
-            self.queue.borrow_mut().clear();
+            self.clear_inputs(ctx)?;
             return Ok(());
         }
         let Some(what) = asked.filter(|_| error == Error::NoSpace) else {
@@ -1399,7 +1694,7 @@ impl Editor {
         };
         let effect = self.vim.borrow_mut().reply(&answer);
         self.act(ctx, effect)?;
-        self.queue.borrow_mut().clear();
+        self.clear_inputs(ctx)?;
         Ok(())
     }
 
@@ -1415,7 +1710,7 @@ impl Editor {
         Ok(())
     }
 
-    /// The rows the region has now, as `windows/0/size` says.
+    /// The rows the bound window's Size declares.
     fn sized(&self, ctx: &dyn Calls) -> Result<usize, Error> {
         let size = self.stay()?.surface.region()?.size(ctx)?;
         let rows = count(size.rows);
@@ -1441,6 +1736,10 @@ impl Editor {
     /// What `effect` asks of the Client, every answer the editor
     /// stands after caught in [`Self::stale`].
     fn act(&self, ctx: &dyn Calls, effect: Effect) -> Result<(), Error> {
+        if let Err(error) = self.yank_flash(ctx) {
+            self.looks.borrow_mut().clear_flash();
+            let _ = logged(ctx, 7, &format!("yank flash: {error:?}"));
+        }
         if matches!(effect, Effect::Save(_) | Effect::SaveAs(_, _))
             && !self.repl_writable()
         {
@@ -1452,10 +1751,12 @@ impl Editor {
         {
             self.reloaded(ctx)?;
             self.fails(E21);
-            self.queue.borrow_mut().clear();
+            self.clear_inputs(ctx)?;
             return Ok(());
         }
         self.stale(ctx, asked, |ctx| match effect {
+            Effect::Window(command) => self.window_command(ctx, &command),
+            Effect::Tab(command) => self.tab_command(ctx, &command),
             Effect::Nothing | Effect::Moved => Ok(()),
             Effect::Resolve(input) => self.resolving(ctx, &input),
             Effect::Pair(scalar) => self.pair_key(ctx, scalar),
@@ -1722,22 +2023,6 @@ impl Editor {
         Ok(self.vim.borrow_mut().saying())
     }
 
-    /// Where the cursor or the selection is, as `/self/vim/bin/point`
-    /// and `/self/vim/point` both read it: the path the Plugin
-    /// resolves and the locator the engine spells, or what a Buffer
-    /// over nothing says instead.
-    pub(crate) fn pointed(
-        &self,
-        ctx: &dyn Calls,
-        col: bool,
-        relative: bool,
-        range: Option<(usize, usize)>,
-    ) -> String {
-        let path = self.wherever(ctx, relative).ok().flatten();
-        let vim = self.vim.borrow();
-        vim.point(path.as_deref(), col, range).unwrap_or_else(String::from)
-    }
-
     /// The file the Buffer is over as a path of the person's:
     /// absolute under the mirror's root, or from where the editor
     /// stands under `relative`. `None` for a Buffer over nothing.
@@ -1746,7 +2031,15 @@ impl Editor {
         ctx: &dyn Calls,
         relative: bool,
     ) -> Result<Option<String>, Error> {
-        let source = self.vim.borrow().source();
+        self.where_source(ctx, relative, self.vim.borrow().source())
+    }
+
+    fn where_source(
+        &self,
+        ctx: &dyn Calls,
+        relative: bool,
+        source: Option<Rd>,
+    ) -> Result<Option<String>, Error> {
         let (root, cwd) =
             (self.root.get().unwrap_or(ROOT), self.cwd.get().unwrap_or(ROOT));
         let Some(source) = source else { return Ok(None) };
@@ -2063,6 +2356,9 @@ impl Editor {
             Quit::WriteAll => return self.quit_written_all(ctx),
             _ => {}
         }
+        if matches!(how, Quit::Ask | Quit::Force) && self.close_split(ctx)? {
+            return Ok(());
+        }
         let unsaved = self.unsaved(ctx)?;
         if matches!(how, Quit::Ask | Quit::All(false)) && unsaved {
             self.fails(E37);
@@ -2072,7 +2368,10 @@ impl Editor {
             return Ok(());
         }
         if let Some(writing) = self.writing.borrow_mut().as_mut() {
-            writing.quit = true;
+            writing.quit = Some(how);
+            return Ok(());
+        }
+        if how == Quit::Write && self.close_split(ctx)? {
             return Ok(());
         }
         if self.guard_others(ctx, true)? {
@@ -2086,7 +2385,7 @@ impl Editor {
             return Ok(());
         }
         if let Some(writing) = self.writing.borrow_mut().as_mut() {
-            writing.quit = true;
+            writing.quit = Some(Quit::WriteAll);
             return Ok(());
         }
         self.ended(ctx, 0)
@@ -2804,7 +3103,12 @@ fn kept_of(ctx: &dyn Calls, region: &Region) -> Result<Kept, Error> {
 /// listed.
 ///
 /// Each bin reports its declared typed command operation.
-fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
+fn registered(
+    ctx: &dyn Calls,
+    home: Rd,
+    view: Rd,
+    fresh: bool,
+) -> Result<Cells, Error> {
     let node = |at, name: &str, flags, decls: &[Decl]| {
         let rd = ctx.register(DRIVER, at, Some(name))?;
         ctx.report(rd, flags, decls)?;
@@ -2813,6 +3117,8 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let read = |at, name: &str, flags| node(at, name, flags, &[]);
     let one = Flags::READ;
     let held = one.union(Flags::CONTAINER);
+    let snapshot = fresh.then(|| read(home, "snapshot", one)).transpose()?;
+    let over_buffer = read(home, "over", one)?;
     let mode = read(home, "mode", one)?;
     let pending = read(home, "pending", one)?;
     let saving = node(home, "saving", one, &[saving::decl()])?;
@@ -2829,6 +3135,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let jumps = read(home, "jumps", one)?;
     let recording = read(home, "recording", one)?;
     let (over, options) = view_options::registered(ctx, home)?;
+    let folds = node(home, "folds", one, &[reovim_client_api::folds::decl()])?;
     let keymap = node(
         home,
         "keymap",
@@ -2872,6 +3179,8 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
     let insert = read(resolve, "insert.fipe", one)?;
     Ok(Cells {
         view,
+        snapshot,
+        over: over_buffer,
         prompt,
         pick,
         regions: cell::resolve(ctx, ROOT, "/self/dev/regions")?,
@@ -2884,6 +3193,7 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
         recording,
         options,
         options_root: over,
+        folds,
         keymap,
         point,
         search,
@@ -2899,9 +3209,9 @@ fn registered(ctx: &dyn Calls, home: Rd, view: Rd) -> Result<Cells, Error> {
 /// punctuation marks not because nvim orders them so, but because a
 /// test that only reads the first row (smoke wants `a 1 0`) needs a
 /// letter mark there when one is set.
-fn marks_listed(ctx: &dyn Calls, vim: &Vim) -> String {
+fn marks_listed(ctx: &dyn Calls, vim: &Vim, window: Rd) -> Option<String> {
     let mut out = String::new();
-    for (name, pos, source) in vim.marks() {
+    for (name, pos, source) in vim.window_marks(window).ok()? {
         let _ = write!(out, "{name} {} {}", pos.line + 1, pos.column);
         if let Some(source) = source {
             let path = ops::where_is(ctx, source).unwrap_or_default();
@@ -2909,16 +3219,16 @@ fn marks_listed(ctx: &dyn Calls, vim: &Vim) -> String {
         }
         let _ = writeln!(out);
     }
-    out
+    Some(out)
 }
 
 /// `/self/vim/jumps`: a line a jump, oldest first, `>` before the one
 /// the list stands at and a space before the rest, then `LINE COLUMN`
 /// as the `marks` cell counts them, then where a jump of another
 /// source than this Buffer's is.
-fn jumps_listed(ctx: &dyn Calls, vim: &Vim) -> String {
+fn jumps_listed(ctx: &dyn Calls, vim: &Vim, window: Rd) -> Option<String> {
     let mut out = String::new();
-    let (at, list) = vim.jumps();
+    let (at, list) = vim.window_jumps(window).ok()?;
     for (i, (pos, elsewhere)) in list.into_iter().enumerate() {
         let mark = if i == at { '>' } else { ' ' };
         let _ = write!(out, "{mark}{} {}", pos.line + 1, pos.column);
@@ -2928,7 +3238,7 @@ fn jumps_listed(ctx: &dyn Calls, vim: &Vim) -> String {
         }
         let _ = writeln!(out);
     }
-    out
+    Some(out)
 }
 
 /// The name an rd stands at, which is which name a call is on.
@@ -3049,6 +3359,27 @@ fn logged(ctx: &dyn Calls, level: u8, text: &str) -> Result<(), Error> {
     ops::put(ctx, log, format!("<{level}>{text}").into_bytes()).map(|_| ())
 }
 
+fn startup_observed<T>(
+    observer: Option<fn(&str, bool)>,
+    phase: &str,
+    work: impl FnOnce() -> T,
+) -> T {
+    let Some(observer) = observer else { return work() };
+    observer(phase, true);
+    let result = work();
+    observer(phase, false);
+    result
+}
+
+type StartupObserver = fn(&str, bool);
+
+fn local_draft(ctx: &dyn Calls, rd: Rd) -> Option<Rd> {
+    if rd == NONE {
+        return None;
+    }
+    ops::info(ctx, rd).ok()?.apis.contains(&draft::hash()).then_some(rd)
+}
+
 #[cfg(test)]
 mod macro_queue_tests {
     use super::*;
@@ -3123,9 +3454,11 @@ mod macro_queue_tests {
                 .unwrap();
         } else {
             editor.queue.borrow_mut().push_back(tapped(Key::Ctrl('c'), TYPED));
-            assert!(editor.waited(ctx).unwrap());
+            assert!(!editor.waited(ctx).unwrap());
         }
-        assert_eq!(*editor.queue.borrow(), VecDeque::from(fed));
+        let mut pending = VecDeque::from(fed);
+        pending.push_back(tapped(Key::Ctrl('c'), TYPED));
+        assert_eq!(*editor.queue.borrow(), pending);
         service.tick(&host.calls(module));
         let handle = ctx.open(run, Rights::READ).unwrap();
         assert_eq!(
@@ -3133,7 +3466,14 @@ mod macro_queue_tests {
             "interrupted"
         );
         ops::close(ctx, handle).unwrap();
-        editor.queue.borrow_mut().clear();
+        editor.queue.borrow_mut().drain(..2);
+        let before = editor.text();
+        editor.vim.borrow_mut().key(tapped(Key::Char('d'), TYPED));
+        assert_eq!(editor.vim.borrow().showcmd(), "d");
+        assert!(editor.step(ctx).unwrap());
+        assert_eq!(editor.vim.borrow().showcmd(), "");
+        assert_eq!(editor.text(), before);
+        assert!(editor.queue.borrow().is_empty());
     }
 
     /// The hand-off is the whole batch at once, in the order the keys
@@ -3322,6 +3662,24 @@ mod macro_queue_tests {
                 other => self.calls.submit(other),
             }
         }
+    }
+
+    #[test]
+    fn window_facts_do_not_depend_on_live_focus_queries() {
+        let (_rig, editor, host, _tui) = scene("fact-focus-query");
+        let ctx = host.own();
+        let dev = cell::resolve(&ctx, ROOT, "/self/dev").unwrap();
+        let refused = Refused {
+            calls: &ctx,
+            info: None,
+            opening: None,
+            lookup: Some((dev, Error::Denied)),
+        };
+        let mode = editor.stay().unwrap().cells.mode;
+        assert_eq!(
+            editor.read(&refused, mode.0, 0, 64),
+            Reply::ok(b"normal\n".to_vec())
+        );
     }
 
     /// The scene every case below stands on: `a` open, `b` beside it.

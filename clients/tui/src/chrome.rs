@@ -7,9 +7,11 @@ use super::{
 
 pub struct Chrome {
     root: Rd,
+    manager: Rd,
     clock: Rd,
     bars: Vec<Bar>,
     started: bool,
+    tabs: super::tabline::Tabline,
 }
 
 struct Bar {
@@ -23,6 +25,7 @@ struct Bar {
     text: String,
     timed: bool,
     deadline: u64,
+    floating: Option<reovim_client_api::windows::windows::Float>,
 }
 
 impl Chrome {
@@ -31,9 +34,11 @@ impl Chrome {
         let _watching = ops::watch(ctx, root)?;
         Ok(Self {
             root,
+            manager: ops::lookup(ctx, dev, "windows")?,
             clock: ops::lookup(ctx, dev, "clock")?,
             bars: Vec::new(),
             started: false,
+            tabs: super::tabline::Tabline::open(ctx, dev)?,
         })
     }
 
@@ -50,6 +55,7 @@ impl Chrome {
         if moved {
             self.bind(ctx)?;
         }
+        moved |= self.tabs.update(ctx, events, self.has("bufferline"))?;
         let now = if self.bars.iter().any(|b| b.deadline != 0) {
             decode(&ops::bytes(ctx, self.clock)?)?
         } else {
@@ -86,7 +92,77 @@ impl Chrome {
     }
 
     pub(super) fn top(&self, rows: u16) -> u16 {
-        u16::from(rows >= 3 + self.panel(rows) && self.has("bufferline"))
+        let visible = self
+            .bars
+            .iter()
+            .find(|bar| bar.role == "bufferline")
+            .map_or_else(|| self.tabs.visible(), |bar| bar.shown.over != NONE);
+        u16::from(
+            rows >= 3 + self.panel(rows).max(self.popup_rows(rows))
+                && self.tabs.enabled()
+                && visible,
+        )
+    }
+
+    fn popup_rows(&self, rows: u16) -> u16 {
+        self.bars
+            .iter()
+            .filter(|bar| {
+                matches!(bar.role.as_str(), "picker" | "whichkey")
+                    && bar.shown.over != NONE
+            })
+            .map(|bar| {
+                u16::try_from(bar.text.lines().count().clamp(1, 9))
+                    .unwrap_or(9)
+                    .min(rows.saturating_sub(1))
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(super) fn top_line(
+        &self,
+        cols: u16,
+        theme: &super::sgr::Theme,
+    ) -> super::display::Line {
+        if self.has("bufferline") {
+            self.drawn("bufferline", cols, theme)
+        } else {
+            self.tabs.drawn(cols, theme)
+        }
+    }
+
+    pub(super) fn float_base(
+        &self,
+        window: Rd,
+        theme: &super::sgr::Theme,
+    ) -> u64 {
+        self.bars
+            .iter()
+            .find(|bar| {
+                bar.floating
+                    .as_ref()
+                    .is_some_and(|request| request.window == window)
+            })
+            .map_or_else(
+                || super::theme::normal(theme),
+                |bar| super::theme::region(theme, &bar.role),
+            )
+    }
+
+    pub(super) fn is_float(&self, window: Rd) -> bool {
+        self.bars.iter().any(|bar| {
+            bar.floating
+                .as_ref()
+                .is_some_and(|request| request.window == window)
+        })
+    }
+
+    pub(super) fn keyboard_float(&self) -> Option<Rd> {
+        self.bars
+            .iter()
+            .find(|bar| bar.role == "picker" && bar.shown.over != NONE)
+            .and_then(|bar| bar.floating.as_ref().map(|request| request.window))
     }
 
     pub(super) fn attached(&self) -> bool {
@@ -99,24 +175,10 @@ impl Chrome {
             .any(|bar| bar.role == "minibuffer" && bar.shown.over != NONE)
     }
 
-    fn picker(&self) -> Option<&Bar> {
-        self.bars
-            .iter()
-            .find(|bar| bar.role == "picker" && bar.shown.over != NONE)
-    }
-
-    fn whichkey(&self) -> Option<&Bar> {
-        self.bars
-            .iter()
-            .find(|bar| bar.role == "whichkey" && bar.shown.over != NONE)
-    }
-
     fn panel_bar(&self) -> Option<&Bar> {
-        let minibuffer = self
-            .bars
+        self.bars
             .iter()
-            .find(|bar| bar.role == "minibuffer" && bar.shown.over != NONE);
-        self.picker().or(minibuffer).or_else(|| self.whichkey())
+            .find(|bar| bar.role == "minibuffer" && bar.shown.over != NONE)
     }
 
     fn panel(&self, rows: u16) -> u16 {
@@ -150,12 +212,17 @@ impl Chrome {
     ) -> Result<(), Error> {
         let top = self.top(rows);
         let focused = self.focused();
-        let panel = self.panel(rows);
         let status = self.status(rows);
+        let main = rows.saturating_sub(top);
         for bar in &mut self.bars {
+            bar.place(ctx, self.manager, cols, main)?;
             let active = bar.shown.over != NONE;
+            let floating_rows =
+                u16::try_from(bar.text.lines().count().clamp(1, 9))
+                    .unwrap_or(9)
+                    .min(main.saturating_sub(1).max(1));
             let height = match bar.role.as_str() {
-                "picker" | "whichkey" if active => panel,
+                "picker" | "whichkey" => floating_rows,
                 "bufferline" => u16::from(top > 0),
                 "statusline" => u16::from(status),
                 "minibuffer" => u16::from(focused && active),
@@ -191,6 +258,10 @@ impl Chrome {
         let now: u64 = decode(&ops::bytes(ctx, self.clock)?)?;
         let left = until.saturating_sub(now).div_ceil(1_000_000);
         Ok(maximum.min(left))
+    }
+
+    pub(super) fn now(&self, ctx: &dyn Calls) -> Result<u64, Error> {
+        decode(&ops::bytes(ctx, self.clock)?)
     }
 
     pub(super) fn drawn(
@@ -276,6 +347,47 @@ impl Chrome {
 }
 
 impl Bar {
+    fn place(
+        &mut self,
+        mut ctx: &dyn Calls,
+        manager: Rd,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), Error> {
+        if !matches!(self.role.as_str(), "picker" | "whichkey")
+            || self.shown.over == NONE
+        {
+            return Ok(());
+        }
+        let window: Rd =
+            decode(&ops::bytes(ctx, ops::lookup(ctx, self.root, "window")?)?)?;
+        let request = reovim_client_api::windows::windows::Float {
+            window,
+            anchor: NONE,
+            at: 0,
+            corner: 2,
+            row: i64::from(rows),
+            col: 0,
+            width: u64::from(cols.max(1)),
+            height: u64::try_from(self.text.lines().count().clamp(1, 9))
+                .unwrap_or(9)
+                .min(u64::from(rows.saturating_sub(1).max(1))),
+            z: if self.role == "picker" { 1000 } else { 500 },
+            focusable: false,
+            mouse: self.role == "picker",
+        };
+        if self.floating.as_ref() == Some(&request) {
+            return Ok(());
+        }
+        let h = ctx.open(manager, Rights::WRITE)?;
+        let result = reovim_client_api::windows::windows::Call(&mut ctx, h)
+            .floating(request.clone());
+        ops::close(ctx, h)?;
+        result?;
+        self.floating = Some(request);
+        Ok(())
+    }
+
     fn rebind(&mut self, ctx: &dyn Calls) -> Result<(), Error> {
         self.role = ops::info(ctx, self.root)?.name.ok_or(Error::Invalid)?;
         self.timed = matches!(self.role.as_str(), "notification" | "whichkey")
@@ -315,6 +427,7 @@ impl Bar {
                 .contains(&deadline_api(&role));
         Ok(Self {
             timed,
+            floating: None,
             deadline: 0,
             role,
             root,
@@ -412,7 +525,7 @@ impl Bar {
             .next()
             .unwrap_or("")
             .chars()
-            .fold(0, super::next_cell);
+            .fold(0, |cell, c| super::next_cell(cell, c, 8));
         frame.cursor = (
             super::cell(first + row.min(usize::from(rows.saturating_sub(1)))),
             super::cell(column.min(usize::from(cols.saturating_sub(1)))),
@@ -475,7 +588,7 @@ pub fn painted_line(
     cols: u16,
 ) -> super::display::Line {
     let mut text = shown(text, usize::from(cols));
-    let width = text.chars().fold(0, super::next_cell);
+    let width = text.chars().fold(0, |cell, c| super::next_cell(cell, c, 8));
     if super::theme::colored_background(base) {
         text.push_str(&" ".repeat(usize::from(cols).saturating_sub(width)));
     }

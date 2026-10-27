@@ -69,11 +69,12 @@ impl Vim {
     /// nvim's `inc`: one char on, a line's end being a place of its
     /// own; `None` past the last line.
     fn inc(&self, at: usize) -> Option<(usize, Step)> {
-        if at >= self.text.len() {
+        if at >= self.buffer_state.text.len() {
             return None;
         }
-        if self.text.as_bytes()[at] == b'\n' {
-            return (at + 1 < self.text.len()).then_some((at + 1, Step::Line));
+        if self.buffer_state.text.as_bytes()[at] == b'\n' {
+            return (at + 1 < self.buffer_state.text.len())
+                .then_some((at + 1, Step::Line));
         }
         let next = self.forward_char(at);
         let step =
@@ -177,7 +178,7 @@ impl Vim {
     /// object may meet.
     fn fwd_word(&self, from: usize, big: bool) -> (usize, bool) {
         let end = self.line_end(from);
-        let last_line = end + 1 >= self.text.len();
+        let last_line = end + 1 >= self.buffer_state.text.len();
         let Some((mut at, step)) = self.inc(from) else {
             return (from, false);
         };
@@ -261,7 +262,7 @@ impl Vim {
     /// count takes a word or a run of blanks in turn.
     fn word_object(&self, inner: bool, big: bool, n: usize) -> Option<Span> {
         let include = !inner;
-        let mut start = self.back_in_line(self.cursor, big);
+        let mut start = self.back_in_line(self.window.cursor, big);
         let take_before = include && !self.blank_at(start);
         let mut inclusive = true;
         let mut at = if self.blank_at(start) == include {
@@ -296,10 +297,13 @@ impl Vim {
     ) -> Option<Span> {
         // A `close` under the cursor pairs with its own opener, so
         // the search back starts before it.
-        let back = match self.text.as_bytes().get(self.cursor) {
-            Some(byte) if *byte == close => self.cursor.checked_sub(1),
-            _ => Some(self.cursor),
-        };
+        let back =
+            match self.buffer_state.text.as_bytes().get(self.window.cursor) {
+                Some(byte) if *byte == close => {
+                    self.window.cursor.checked_sub(1)
+                }
+                _ => Some(self.window.cursor),
+            };
         let mut start = back
             .and_then(|at| self.opener_before(at, open, close))
             .or_else(|| self.opener_after(open))?;
@@ -324,7 +328,8 @@ impl Vim {
         let line = self.line_start(end);
         let alone = self.first_non_blank(end) == end && line > from;
         let to = if alone { line - 1 } else { end };
-        let own_lines = alone && self.text[from..].starts_with('\n');
+        let own_lines =
+            alone && self.buffer_state.text[from..].starts_with('\n');
         let from = from + usize::from(own_lines);
         if own_lines && from <= to {
             return (from, to, Extent::Linewise);
@@ -334,7 +339,7 @@ impl Vim {
 
     /// The `open` before `at` that no `close` between answers.
     fn opener_before(&self, at: usize, open: u8, close: u8) -> Option<usize> {
-        let bytes = self.text.as_bytes();
+        let bytes = self.buffer_state.text.as_bytes();
         let mut at = at;
         let mut depth = 0usize;
         while *bytes.get(at)? != open || depth > 0 {
@@ -347,13 +352,16 @@ impl Vim {
 
     /// The first `open` at or after the cursor, however far.
     fn opener_after(&self, open: u8) -> Option<usize> {
-        let rest = &self.text.as_bytes()[self.cursor.min(self.text.len())..];
-        rest.iter().position(|byte| *byte == open).map(|at| self.cursor + at)
+        let rest = &self.buffer_state.text.as_bytes()
+            [self.window.cursor.min(self.buffer_state.text.len())..];
+        rest.iter()
+            .position(|byte| *byte == open)
+            .map(|at| self.window.cursor + at)
     }
 
     /// The `close` answering the `open` at `start`.
     fn closer_after(&self, start: usize, open: u8, close: u8) -> Option<usize> {
-        let bytes = self.text.as_bytes();
+        let bytes = self.buffer_state.text.as_bytes();
         let mut at = start + 1;
         let mut depth = 1usize;
         while depth > 0 {
@@ -371,10 +379,12 @@ impl Vim {
     /// `i` with a count of its own takes the quotes too; `a` takes
     /// them and the blanks after them, or before when none.
     fn quote_object(&self, inner: bool, quote: char, n: usize) -> Option<Span> {
-        let (start, end) =
-            (self.line_start(self.cursor), self.line_end(self.cursor));
-        let quotes = quotes(&self.text[start..end], start, quote);
-        let col = self.cursor;
+        let (start, end) = (
+            self.line_start(self.window.cursor),
+            self.line_end(self.window.cursor),
+        );
+        let quotes = quotes(&self.buffer_state.text[start..end], start, quote);
+        let col = self.window.cursor;
         let inside = quotes
             .as_chunks::<2>()
             .0
@@ -399,7 +409,7 @@ impl Vim {
         from: usize,
         to: usize,
     ) -> (usize, usize) {
-        let bytes = self.text.as_bytes();
+        let bytes = self.buffer_state.text.as_bytes();
         let blank = |i: usize| i < end && matches!(bytes[i], b' ' | b'\t');
         let mut after = to;
         while blank(after) {
