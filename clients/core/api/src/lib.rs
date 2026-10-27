@@ -352,12 +352,18 @@ declare! {
     /// It is Buffer-owned and independent of syntax view generations.
     /// Capture it before and after reading source to reject stale text;
     /// fence close/reopen additionally by the resolved draft rd.
+    /// Explicit source refresh and its leased status are owned by
+    /// `clients/core/api/refresh.md`; it never flushes pending edits.
     /// Version 2 replaces Experimental version 1; callers rebuild.
     api draft ver 2 {
         0 sync() -> (): WRITE;
         1 reload() -> (): WRITE;
         2 reserve(edits: u32) -> (): WRITE;
         3 generation() -> u64: READ;
+        4 refresh(expected: u64) -> Rd: WRITE;
+    }
+    record Refresh {
+        done: bool, error: utf8(16), generation: u64, external: bool
     }
 }
 
@@ -1015,9 +1021,9 @@ declare! {
 }
 
 declare! {
-    /// A job returned by client.jobs.start, with nonblocking completion.
-    /// Poll never advances work. Pending has done=false; completion has
-    /// done=true, and either output or an error named by the Kernel's
+    /// A job with nonblocking completion. Poll may pump bounded transport
+    /// for its producer without waiting. Pending has done=false; completion
+    /// has done=true, and either output or an error named by the Kernel's
     /// Error vocabulary. Repeated polls retain the outcome. Output is
     /// bounded to one MiB; an oversized result is Invalid.
     ///
@@ -1062,4 +1068,41 @@ declare! {
         records: [Diagnostic; 64], needed: [utf8(4096); 64],
         used: [utf8(4096); 64], accepted: bool, error: utf8(4096)
     }
+}
+
+declare! {
+    /// `/self/dev/clipboard`: explicit jobs over the local clipboard.
+    /// Retain the returned READ handle and poll client.job; closing
+    /// cancels unfinished clipboard work. Legacy writes queue work,
+    /// while legacy reads return Busy until fresh bytes are available.
+    ///
+    /// ```ignore
+    /// use client.clipboard
+    /// clipboard.start_write (clipboard.at "/self/dev/clipboard") -text "copy"
+    /// ```
+    api clipboard ver 1 {
+        0 start_read() -> Rd: READ;
+        1 start_write(text: utf8(1 << 20)) -> Rd: WRITE;
+    }
+}
+
+declare! {
+    /// `/self/git/N`: committed-revision Git presentation.
+    /// Navigation never advances analysis. Pending queries return Busy;
+    /// empty completed snapshots return Invalid. Lines are zero-based.
+    /// Actions refuse Stale for pending draft edits or moved snapshots.
+    /// Stage/reset admit asynchronous work; Plugin messages report results.
+    /// Preview queues bounded reads and reports on the message surface.
+    api git ver 1 {
+        0 navigate(request: Move) -> Destination: READ;
+        1 stage(request: Selected) -> (): WRITE;
+        2 reset(request: Selected) -> (): WRITE;
+        3 preview(request: Selected) -> (): WRITE;
+        4 blame(request: Selected) -> (): WRITE;
+        5 branches() -> (): WRITE;
+        6 log() -> (): WRITE;
+    }
+    record Move { revision: u64, line: u64, count: u64, backward: bool }
+    record Destination { line: u64, message: utf8(128) }
+    record Selected { revision: u64, line: u64 }
 }

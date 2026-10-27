@@ -913,45 +913,43 @@ fn apis() -> Vec<Api> {
     use reovim_text_api as text;
     let mut apis = Vec::new();
     let mut add = |home, decl, text| apis.push(Api { home, decl, text });
+    add("client", client::clipboard::decl(), client::clipboard::text("client"));
+    add(
+        "git",
+        reovim_git_api::git_open::decl(),
+        reovim_git_api::git_open::text("git"),
+    );
+    add(
+        "git",
+        reovim_git_api::repository::decl(),
+        reovim_git_api::repository::text("git"),
+    );
+    add(
+        "git",
+        reovim_git_api::result::decl(),
+        reovim_git_api::result::text("git"),
+    );
+    add(
+        "mesh",
+        reovim_mesh_api::mesh_open::decl(),
+        reovim_mesh_api::mesh_open::text("mesh"),
+    );
+    add(
+        "mesh",
+        reovim_mesh_api::mesh::decl(),
+        reovim_mesh_api::mesh::text("mesh"),
+    );
     add("text", text::open::decl(), text::open::text("text"));
     add("text", text::text::decl(), text::text::text("text"));
     add("text", text::history::decl(), text::history::text("text"));
     add("text", text::publish::decl(), text::publish::text("text"));
+    add("text", text::refresh::decl(), text::refresh::text("text"));
     add(
         "search",
         reovim_search_api::search::decl(),
         reovim_search_api::search::text("search"),
     );
-    add(
-        "client",
-        client::chrome::regions::decl(),
-        client::chrome::regions::text("client"),
-    );
-    add(
-        "client",
-        client::chrome::minibuffer::decl(),
-        client::chrome::minibuffer::text("client"),
-    );
-    add(
-        "client",
-        client::chrome::prompt::decl(),
-        client::chrome::prompt::text("client"),
-    );
-    add(
-        "client",
-        client::chrome::messages::decl(),
-        client::chrome::messages::text("client"),
-    );
-    add(
-        "client",
-        client::chrome::notification::decl(),
-        client::chrome::notification::text("client"),
-    );
-    add(
-        "client",
-        client::chrome::theme::decl(),
-        client::chrome::theme::text("client"),
-    );
+    chrome_apis(&mut add);
     add("client", client::keyboard::decl(), client::keyboard::text("client"));
     add(
         "client",
@@ -983,6 +981,7 @@ fn apis() -> Vec<Api> {
     add("client", client::resolver::decl(), client::resolver::text("client"));
     add("client", client::pairs::decl(), client::pairs::text("client"));
     add("client", client::saving::decl(), client::saving::text("client"));
+    add("client", client::git::decl(), client::git::text("client"));
     add(
         "client",
         client::diagnostics::decl(),
@@ -1001,6 +1000,40 @@ fn apis() -> Vec<Api> {
     add("client", client::analysis::decl(), client::analysis::text("client"));
     add("sdk", reovim_sdk::env::env::decl(), reovim_sdk::env::env::text("sdk"));
     apis
+}
+
+fn chrome_apis(add: &mut impl FnMut(&'static str, Decl, String)) {
+    use reovim_client_api as client;
+    add(
+        "client",
+        client::chrome::regions::decl(),
+        client::chrome::regions::text("client"),
+    );
+    add(
+        "client",
+        client::chrome::minibuffer::decl(),
+        client::chrome::minibuffer::text("client"),
+    );
+    add(
+        "client",
+        client::chrome::prompt::decl(),
+        client::chrome::prompt::text("client"),
+    );
+    add(
+        "client",
+        client::chrome::messages::decl(),
+        client::chrome::messages::text("client"),
+    );
+    add(
+        "client",
+        client::chrome::notification::decl(),
+        client::chrome::notification::text("client"),
+    );
+    add(
+        "client",
+        client::chrome::theme::decl(),
+        client::chrome::theme::text("client"),
+    );
 }
 
 pub fn declared_type(namespace: &str, name: &str) -> Result<Ty, Error> {

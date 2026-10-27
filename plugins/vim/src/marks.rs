@@ -264,6 +264,15 @@ impl Marks {
     }
 }
 
+impl Marks {
+    pub fn index(&mut self, text: &str) {
+        self.starts.clear();
+        self.starts.push(0);
+        self.starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
+        self.length = text.len();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::collections::{BTreeMap, VecDeque};

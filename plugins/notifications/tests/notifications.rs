@@ -72,13 +72,22 @@ impl Scene {
         Self::over(Rig::new(name))
     }
     fn over(rig: Rig) -> Self {
-        NOW.set(1_000_000_000);
-        rig.file("one", b"first\n");
-        let host = Rc::new(Host::over(rig.client(), clock));
         let seen = Rc::new(RefCell::new(Vec::new()));
         let table: dev::Table = Box::new(move |_| {
             Some(("test".into(), Stub::booted(&seen, "steady")))
         });
+        Self::using(rig, table)
+    }
+    fn vim(name: &str) -> Self {
+        let editor = reovim_plugin_vim_host::Editor::new();
+        let table: dev::Table =
+            Box::new(move |_| Some(("vim".into(), editor.booted())));
+        Self::using(Rig::new(name), table)
+    }
+    fn using(rig: Rig, table: dev::Table) -> Self {
+        NOW.set(1_000_000_000);
+        rig.file("one", b"first\n");
+        let host = Rc::new(Host::over(rig.client(), clock));
         let dev =
             dev::boot(&host, table, Clip::none(), "", Some("one"), None, "")
                 .unwrap();
@@ -416,4 +425,44 @@ fn moving_the_view_to_another_role_rebinds_its_deadline_policy() {
     s.tui.tick().unwrap();
     assert_eq!(s.tui.wait_ms(20).unwrap(), 10);
     ops::close(ctx, h).unwrap();
+}
+
+#[test]
+fn pending_input_stays_visible_beside_a_writing_notice() {
+    use reovim_client_api::Key;
+    let mut scene = Scene::vim("notification-pending-input");
+    scene.emit(6, "writing");
+    scene.tui.tick().unwrap();
+    assert_eq!(scene.tui.frame(80, 24).unwrap().status, "writing");
+    let history = scene.history();
+    let deadline = scene.deadline();
+    scene.tui.key(Key::Char('2')).unwrap();
+    let first = scene.tui.frame(80, 24).unwrap();
+    assert!(first.status.starts_with("writing"));
+    assert!(first.status.ends_with('2'));
+    scene.tui.key(Key::Char('2')).unwrap();
+    assert!(scene.tui.frame(80, 24).unwrap().status.ends_with("22"));
+    scene.tui.key(Key::Char('j')).unwrap();
+    assert_eq!(scene.tui.frame(80, 24).unwrap().status, "writing");
+    scene.tui.key(Key::Char('d')).unwrap();
+    assert!(scene.tui.frame(80, 24).unwrap().status.ends_with('d'));
+    scene.tui.key(Key::Esc).unwrap();
+    assert_eq!(scene.tui.frame(80, 24).unwrap().status, "writing");
+    assert_eq!(scene.history(), history);
+    assert_eq!(scene.deadline(), deadline);
+}
+
+#[test]
+fn pending_input_follows_the_focused_split_window() {
+    let mut scene = Scene::vim("notification-split-pending");
+    scene.emit(6, "writing");
+    scene.tui.tick().unwrap();
+    reovim_rig::typed(&mut scene.tui, "<C-w>v2");
+    let split = scene.tui.frame(80, 24).unwrap();
+    assert!(split.status.starts_with("writing"));
+    assert!(split.status.ends_with('2'));
+    reovim_rig::typed(&mut scene.tui, "<Esc><C-w>w3");
+    let original = scene.tui.frame(80, 24).unwrap();
+    assert!(original.status.starts_with("writing"));
+    assert!(original.status.ends_with('3'));
 }

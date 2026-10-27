@@ -1,0 +1,18 @@
+##! File counts for a directory query; total is zero until the final scan
+##! page. Matched counts result rows, skipped/failed count finished files.
+##! directory_progress api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<search.directory_progress>
+## The Progress type.
+pub type Progress {
+    ## The done field.
+    pub done: U64,
+    ## The total field.
+    pub total: U64,
+    ## The matched field.
+    pub matched: U64,
+    ## The skipped field.
+    pub skipped: U64,
+    ## The failed field.
+    pub failed: U64,
+}

@@ -17,6 +17,7 @@
 extern crate alloc;
 
 pub mod cell;
+pub mod command_stream;
 pub mod date;
 mod declare;
 mod drivers;
@@ -28,6 +29,7 @@ pub mod ops;
 pub mod path;
 pub mod progress;
 pub mod sgr;
+pub mod source;
 pub mod store;
 mod typed;
 pub mod walk;

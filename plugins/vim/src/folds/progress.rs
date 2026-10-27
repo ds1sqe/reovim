@@ -259,7 +259,9 @@ impl Vim {
     /// # Errors
     /// Gone for an unknown window.
     pub fn folds_pending(&self, window: Rd) -> Result<bool, Error> {
-        Ok(self.retained_window(window)?.folds.pending())
+        let state = self.retained_window(window)?;
+        Ok(self.retained_buffer(state)?.paging.is_none()
+            && state.folds.pending())
     }
 
     /// Whether source rows are provably open during preparation.

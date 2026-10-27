@@ -20,6 +20,8 @@ TMUX=(tmux -L "reovim-parity-$$")
 export XDG_RUNTIME_DIR="$DIR/run"
 mkdir -p "$DIR/config"
 export XDG_CONFIG_HOME="$DIR/config"
+export XDG_DATA_HOME="$DIR/data"
+export XDG_CACHE_HOME="$DIR/cache"
 mkdir -p "$DIR/config/reovim"
 printf '"false" | put /self/pairs/pairs\n' > "$DIR/config/reovim/init"
 printf '"0" | put /self/dev/display/0/options/scrollbar\n' \

@@ -33,14 +33,25 @@ Context is part of regions version 2; all consumers rebuild together.
   snapshot from any declared method's Sequence output. The owner invokes
   that method with its actual rights/input and validates its type first.
 
-Picker version 2 adds `start(Start { owner, prompt })`,
-`append(Batch { owner, items, done })` and `cancel(owner)`. Start opens an
-empty loading session immediately; append keeps the query and selected id,
-shows a loaded count and ends loading when done. A batch is at most 2,048
-Items. Identity/aggregate refusal discards the whole stream, restores focus
-and reports it; owners also cancel after transport/type refusals or source
-errors. Snapshot bounds still validate before focus. No completed source
-is silently truncated, and choosing an arrived entry ends loading.
+Picker/3 returns a provider-global increasing epoch from children, items
+and start(Start { owner, prompt, live }). Static sessions keep local ranking;
+query edits do not restart their query-independent producer. Live query
+edits allocate a fresh epoch and queue pick_owner/2.query({epoch,text}).
+Callbacks only queue work; source I/O never runs in query editing or paint.
+
+append(Batch { owner, epoch, items, done, status }) preserves query/selection.
+replace({owner,epoch,items,done,valid,status}) atomically accepts a live query;
+valid=false retains the last valid rows with selection disabled. Empty live
+queries immediately clear rows. Older batches, previews, cancellation and
+actions are dropped, including after close/reopen. Future epochs are Invalid.
+Owners retain the returned/current epoch for all producer calls and callbacks.
+Cancellation takes {owner,epoch}; it cannot close a newer session.
+
+Status is a 256-byte presentation word supplied by the owner, including its
+found count, progress or errors; Chrome does not infer source semantics.
+A batch is at most 2,048 Items. Identity/aggregate refusal discards the stream,
+restores focus and reports it. Owners preflight bounds and cancel after
+transport/type failures. No completed source silently truncates results.
 
 Vim appends one file page after queued inputs per main frame, with a 20 ms
 minimum delay between batches so geometry rereads cannot stack work.
@@ -48,7 +59,8 @@ Cancellation, choice and owner loss drop the job; no server cursor remains.
 
 Items also accepts normalized owned output cells such as exec.metadata.
 The owner closes those cells after decoding. Picker never accepts arbitrary
-method names, interprets a doc as code, or reruns a source per character.
+method names or interprets a doc as code. Live owners decide how to reuse
+their producer across queued query epochs.
 Buffer sources use chrome.md's eligibility rule. Vim's `/self/vim/pick`
 offers `pick_owner` and READ `pick_source.files(Files { root, from, first })`
 returning a Page of at most 2,048 Items and an opaque continuation.
@@ -65,6 +77,23 @@ With the provider present, defaults bind `<Leader>ff`, `<Leader>fb` and
 Hosts without it retain the CLI binding. Buffer choices retain the exact
 draft identity, including a modified source-less draft and intended name.
 
+`sg`, `pick grep` and `<Leader>/` open a live directory Search over cwd.
+The owner coalesces query callbacks and seeks the retained Search view;
+empty and refused queries close its old work. Invalid patterns preserve
+Chrome's last rows with selection disabled. Directory progress supplies
+found/file counts, skipped/failed counts and ETA; unknown totals show `?`.
+The owner keeps source identities and byte coordinates, locates line and
+byte column in sequential 64 KiB lease windows, and reads at most 4 KiB
+for a selected preview. Selecting revalidates the source and uses its
+identity with the ordinary locator/open path. Display paths are labels.
+The candidate bound ends work explicitly with NoSpace; refine the query.
+
+The native composition calls `Editor::pick_tick` outside input and paint.
+It admits ready input first and advances at most one bounded producer turn
+after a painted key frame when measured cost fits the remaining budget.
+Idle turns also advance work. Physical I/O can still block this base;
+held-read qualification requires Parallel Fs and a nonblocking Carrier.
+
 Children sources watch membership/names/removal; Overflow rebuilds the
 snapshot. The owner revalidates a chosen identity before opening it.
 Identical labels may have different ids; duplicate ids are Invalid.
@@ -78,11 +107,16 @@ Bounded work does not prove the 16 ms input-to-frame budget. A 10k-entry
 source must be measured with the implementation and raw samples retained.
 
 Validate owner/source before focus. A second session is Busy. The owner
-offers `pick_owner.choose(id)` and cancel(), both WRITE. Enter chooses;
+offers pick_owner/2 choose({epoch,id}) and cancel(epoch), both WRITE. Enter chooses;
 Esc cancels; Up/Down or C-p/C-n changes selection. The Plugin requests at
 most eight candidate rows plus one query row; the drawer clips, preserving
 an editing row and the focused query before passive bars at tiny heights.
-Preview is outside this contract.
+Live selection changes queue owner.preview({epoch,id}). The owner opens
+preview data by its retained identity/coordinates in a later turn, then
+publishes picker.preview({owner,epoch,id,text}). Text is at most 4,096 bytes;
+wrong-selection/old-epoch replies are dropped. At most three preview rows
+share the existing nine-row panel, with source control bytes escaped.
+Live rows stay in producer order; static ranking below is unchanged.
 
 Callbacks run once after input routing through the host's existing queue.
 Release mutable state before crossing Drivers. Owner/source removal cancels,

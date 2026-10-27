@@ -1,0 +1,45 @@
+##! Optional fixed-row UTF-8 presentation, with bounded page reads.
+##!
+##! Generation is nonzero and scoped to this Resource, independently
+##! of another Resource's History or content generation. Every row has
+##! exactly stride bytes, including its final LF. Length is rows*stride.
+##! Pages contain at most 256 rows and 65,536 UTF-8 bytes. Zero expected
+##! is Invalid; a changed generation is Stale. First may equal rows for
+##! an empty page, never exceed it. Consumers keep global byte positions
+##! and retain bounded windows instead of reading the presentation whole.
+##! pages api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<text.pages>
+## The Shape type.
+pub type Shape {
+    ## The generation field.
+    pub generation: U64,
+    ## The length field.
+    pub length: U64,
+    ## The rows field.
+    pub rows: U64,
+    ## The stride field.
+    pub stride: U32,
+}
+## The Page type.
+pub type Page {
+    ## The expected field.
+    pub expected: U64,
+    ## The first field.
+    pub first: U64,
+    ## The count field.
+    pub count: U32,
+}
+## The Window type.
+pub type Window {
+    ## The generation field.
+    pub generation: U64,
+    ## The first field.
+    pub first: U64,
+    ## The text field.
+    pub text: String,
+}
+## Needs READ.
+pub snapshot: (h: Rd<text.pages>) -> Shape
+## Needs READ.
+pub read: (h: Rd<text.pages>) -> (expected: U64) -> (first: U64) -> (count: U32) -> Window

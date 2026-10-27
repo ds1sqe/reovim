@@ -16,11 +16,7 @@ impl Tui {
         height: u16,
     ) -> Result<Frame, Error> {
         let Some(view) = self.pane.shown.as_ref() else {
-            self.pane.layout.record(None)?;
-            return Ok(Frame {
-                status: self.status_row(cols, 0, ""),
-                ..Frame::default()
-            });
+            return self.empty_frame(cols);
         };
         let width = view_options::content_columns(
             usize::from(cols.max(1)),
@@ -29,8 +25,9 @@ impl Tui {
 
         let height = usize::from(height.saturating_sub(1).max(1));
         let text = self.text();
-        let cursor = boundary(text, at_of(view.cursor));
-        let requested_top = self.pane.layout.initial(view);
+        let cursor = boundary(text, self.local_at(view.cursor));
+        let requested_top =
+            self.pane.layout.initial(view).saturating_sub(self.origin());
         let folds = self.fold_snapshot()?;
         let margin = at_of(self.pane.options.values.scrolloff).min(height / 2);
         let look_height =
@@ -76,7 +73,10 @@ impl Tui {
             height,
             at_of(self.pane.options.values.scrolloff),
         );
-        self.pane.layout.top.set(rows::top_byte(text, &rows[first]));
+        self.pane
+            .layout
+            .top
+            .set(rows::top_byte(text, &rows[first]) + self.origin());
         let mut layers = decorations;
         if snapshot.prepared {
             layers.extend(snapshot.tokens);
@@ -114,6 +114,11 @@ impl Tui {
             snapshot.folds,
         )?;
         Ok(frame)
+    }
+
+    fn empty_frame(&self, cols: u16) -> Result<Frame, Error> {
+        self.pane.layout.record(None)?;
+        Ok(Frame { status: self.status_row(cols, 0, ""), ..Frame::default() })
     }
 
     fn gutter(&self, width: usize, any_signs: bool) -> usize {
@@ -163,14 +168,14 @@ impl Tui {
             width - gutter,
             &self.pane.options.values,
             hidden,
-            at_of(view.cursor),
+            self.local_at(view.cursor),
             range,
             (&[], &folds.items),
         );
         let first = rows::top(
             &rows,
-            at_of(view.cursor),
-            self.pane.layout.initial(view),
+            self.local_at(view.cursor),
+            self.pane.layout.initial(view).saturating_sub(self.origin()),
             height,
             at_of(self.pane.options.values.scrolloff),
         );
@@ -217,6 +222,8 @@ impl Tui {
             tracked: laid.tracked,
             utf8: laid.utf8,
             total: laid.line_count,
+            origin: self.origin(),
+            first: self.first_line(),
             gutter,
             top,
             rows,
@@ -261,8 +268,8 @@ fn served_layers(
     layers.sort_by_key(|(priority, _)| *priority);
     let mut served: Vec<_> = layers.into_iter().map(|(_, run)| run).collect();
     served.extend(spans.iter().map(|span| display::Run {
-        from: span.from,
-        to: span.to,
+        from: span.from.saturating_sub(tui.origin() as u64),
+        to: span.to.saturating_sub(tui.origin() as u64),
         style: tui.theme.values.look(span.style),
     }));
     served
@@ -422,7 +429,7 @@ fn draw_rows(
 ) -> Vec<Option<rows::Row>> {
     let mut mapping = Vec::new();
     let view = tui.pane.shown.as_ref().expect("draw follows a View");
-    let cursor = boundary(tui.text(), at_of(view.cursor));
+    let cursor = boundary(tui.text(), tui.local_at(view.cursor));
     let current = view_options::line_at(tui.text(), cursor);
     let cursor_row = rows::containing(&rows, cursor);
     let fold_width =
@@ -442,7 +449,7 @@ fn draw_rows(
             );
         }
         let sign_width = usize::from(tui.pane.layout.signs.get());
-        let line = row.line.saturating_sub(1) as u64;
+        let line = (row.line + tui.first_line()).saturating_sub(1) as u64;
         let sign = signs.iter().find(|sign| row.first && sign.line == line);
         number(
             tui,
@@ -480,7 +487,7 @@ fn number(
         view_options::numbered(
             frame,
             on,
-            (row.line, current, gutter),
+            (row.line + tui.first_line(), current + tui.first_line(), gutter),
             &tui.pane.options,
             &tui.theme.values,
         );

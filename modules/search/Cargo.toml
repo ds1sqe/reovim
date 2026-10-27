@@ -9,12 +9,15 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+reovim-fs-api = { path = "../fs/api" }
 reovim-kernel-interface = { path = "../../kernel/interface" }
 reovim-pattern = { path = "../../lib/pattern" }
 reovim-sdk = { path = "../../sdk/rust" }
 reovim-search-api = { path = "api" }
 
 [dev-dependencies]
+reovim-module-fs = { path = "../fs" }
+reovim-host = { path = "../../host/os", features = ["std"] }
 reovim-client = { path = "../../clients/core" }
 reovim-client-api = { path = "../../clients/core/api" }
 reovim-rig = { path = "../../clients/rig" }

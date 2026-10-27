@@ -69,13 +69,9 @@ impl Default for Keymap {
     /// has it. `bind KEYS` may take either binding away.
     fn default() -> Self {
         let mut map = BTreeMap::new();
-        // shortcut: dev.2 miscompiles Result |:; use |: after its fix.
         map.insert(
             String::from("<Leader>y"),
-            binding("<Leader>y", concat!(
-                "point | { Ok t => Ok (t | put /self/dev/clipboard), Err e ",
-                "=> Err e }"
-            ), "Copy point to clipboard"),
+            binding("<Leader>y", "point -yank", "Copy point to clipboard"),
         );
         // Legacy ESC x and Alt-x share bytes, so buffered Escape then x
         // can open the CLI. Even with extended Alt encoding, crossterm
@@ -356,9 +352,7 @@ mod tests {
             vim.keymap.text(),
             concat!(
                 "bind <Enter> quit\n",
-                "bind <Leader>y \"point | { Ok t => Ok (t | put",
-                " /self/dev/clipboard), Err e => Err e }\" \"Cop",
-                "y point to clipboard\"\n",
+                "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
                 "bind <M-x> \"cli\" \"Open CLI\"\n",
             ),
             "one binding of those keys, beside the default"

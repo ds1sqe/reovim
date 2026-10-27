@@ -66,6 +66,9 @@ impl Editor {
             None
         };
         let position = Self::pointer_position(ctx, stay, event)?;
+        if self.vim.borrow().window_page_wanted(event.window)?.is_some() {
+            return self.paged_pointer(ctx, stay, event, position);
+        }
         if let Some(range) = target {
             self.vim.borrow_mut().fold_pointed(event.window, position, &range)
         } else {
@@ -75,6 +78,35 @@ impl Editor {
                 event.action == 1,
             )
         }
+    }
+
+    fn paged_pointer(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        event: &pointer::Event,
+        position: Position,
+    ) -> Result<reovim_plugin_vim::Effect, Error> {
+        let height = crate::count(stay.surface.region()?.size(ctx)?.rows);
+        let prepared = crate::paging::prepare_pointer(
+            ctx, stay.draft, stay.h, height, &position,
+        )?;
+        prepared.validate(ctx, stay.draft, stay.h)?;
+        let current = self
+            .stays
+            .borrow()
+            .get(&event.window)
+            .cloned()
+            .ok_or(Error::Gone)?;
+        if !core::ptr::eq(stay, current.as_ref()) {
+            return Err(Error::Stale);
+        }
+        return self.vim.borrow_mut().pointed_page(
+            event.window,
+            position,
+            event.action == 1,
+            prepared.page,
+        );
     }
 
     fn pointer_fold(

@@ -226,8 +226,10 @@ Real merged events independently refresh sources. Simultaneous expiry
 and arrival refresh after fading, so the new entry is retained and shown.
 No notification View/source reads occur on an idle step before expiry.
 
-Current presentation replaces the bottom status row while visible; the
-statusline returns after fade. A focused minibuffer remains below it.
+A notification occupies the bottom status row until fade. Pending input
+from context.pending stays visible at its right edge, clipping the notice
+as needed; this does not change the notice, its expiry or history. The
+statusline returns after fade; a focused minibuffer remains below it.
 Editing height and cursor do not shift. Tiny heights prioritize editing
 and the focused prompt; omitted notices remain in history. A dedicated
 message row would be a deliberate later layout change.

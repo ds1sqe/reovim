@@ -1,0 +1,25 @@
+[package]
+name = "reovim-module-mesh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+reovim-client-api = { path = "../../clients/core/api" }
+reovim-kernel-interface = { path = "../../kernel/interface" }
+reovim-mesh-api = { path = "api" }
+reovim-sdk = { path = "../../sdk/rust" }
+
+[dev-dependencies]
+reovim-client-tui = { path = "../../clients/tui" }
+reovim-plugin-vim-host = { path = "../../plugins/vim/host" }
+reovim-client = { path = "../../clients/core" }
+reovim-rig = { path = "../../clients/rig" }
+reovim-text-api = { path = "../text/api" }
+
+[lints]
+workspace = true

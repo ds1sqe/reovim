@@ -21,6 +21,8 @@ pub struct Projection {
     pub tracked: bool,
     pub utf8: bool,
     pub total: usize,
+    pub origin: usize,
+    pub first: usize,
     pub gutter: usize,
     pub top: usize,
     pub rows: Vec<Option<crate::rows::Row>>,
@@ -40,6 +42,8 @@ impl Projection {
             && Rc::ptr_eq(&self.text, &other.text)
             && self.gutter == other.gutter
             && self.top == other.top
+            && self.origin == other.origin
+            && self.first == other.first
             && self.rows == other.rows
             && self.folds == other.folds
     }
@@ -100,19 +104,16 @@ impl Projection {
         }
         pointer_rows::Metrics {
             stamp: self.stamp.clone(),
-            top: self
-                .rows
-                .iter()
-                .flatten()
-                .next()
-                .map_or(0, |r| crate::as64(r.line.saturating_sub(1))),
+            top: self.rows.iter().flatten().next().map_or(0, |r| {
+                crate::as64(r.line.saturating_sub(1) + self.first)
+            }),
             visible,
             total: crate::as64(self.total),
         }
     }
 
     fn want(&self) -> usize {
-        let cursor = crate::at_of(self.view.cursor);
+        let cursor = crate::at_of(self.view.cursor).saturating_sub(self.origin);
         let on = self
             .rows
             .iter()
@@ -141,8 +142,8 @@ impl Projection {
         let want = col.saturating_sub(self.gutter);
         let cursor = crate::rows::hit(row, want).ok_or(Error::Invalid)?;
         Ok(rows::Position {
-            cursor: crate::as64(cursor),
-            top: crate::as64(self.top),
+            cursor: crate::as64(cursor + self.origin),
+            top: crate::as64(self.top + self.origin),
             want: crate::as64(want),
         })
     }
@@ -166,7 +167,8 @@ impl Projection {
             count,
             &self.folds.items,
         );
-        let hidden = super::conceal(ctx, self.stamp.over, range, window)?;
+        let hidden =
+            super::conceal(ctx, self.stamp.over, range, window, self.origin)?;
         let cols = crate::view_options::content_columns(
             crate::at_of(self.size.cols),
             self.scrollbar,
@@ -178,7 +180,7 @@ impl Projection {
             cols.saturating_sub(self.gutter).max(1),
             &self.values,
             &hidden,
-            crate::at_of(self.view.cursor),
+            crate::at_of(self.view.cursor).saturating_sub(self.origin),
             range,
             (&virtuals, &self.folds.items),
         );
@@ -192,7 +194,7 @@ impl Projection {
         } else {
             last.saturating_sub(margin).max(low)
         };
-        let cursor = crate::at_of(self.view.cursor);
+        let cursor = crate::at_of(self.view.cursor).saturating_sub(self.origin);
         let on = crate::rows::containing(&rows, cursor);
         let target = on.clamp(low, high);
         let target = crate::rows::source(&rows, target, target >= on);
@@ -204,8 +206,10 @@ impl Projection {
             crate::rows::position(&rows[target], want)
         };
         Ok(rows::Position {
-            cursor: crate::as64(cursor),
-            top: crate::as64(crate::rows::top_byte(&self.text, &rows[first])),
+            cursor: crate::as64(cursor + self.origin),
+            top: crate::as64(
+                crate::rows::top_byte(&self.text, &rows[first]) + self.origin,
+            ),
             want: crate::as64(want),
         })
     }

@@ -21,15 +21,16 @@ impl Projection {
             line: crate::as64(
                 crate::view_options::line_at(
                     &self.text,
-                    crate::at_of(self.view.cursor),
+                    crate::at_of(self.view.cursor).saturating_sub(self.origin),
                 )
-                .saturating_sub(1),
+                .saturating_sub(1)
+                    + self.first,
             ),
             focused: false,
             indentguides: self.values.indentguides,
             tabstop: self.values.tabstop,
             shiftwidth: self.values.shiftwidth,
-            top: crate::as64(self.top),
+            top: crate::as64(self.top + self.origin),
             segments,
         })
     }
@@ -38,7 +39,7 @@ impl Projection {
 fn segments(projection: &Projection) -> Result<Vec<Segment>, Error> {
     let mut segments: Vec<Segment> = Vec::new();
     for row in projection.rows.iter().flatten().filter(|r| r.folded == 0) {
-        let line = crate::as64(row.line.saturating_sub(1));
+        let line = crate::as64(row.line.saturating_sub(1) + projection.first);
         if segments.last().is_some_and(|last| last.line == line) {
             continue;
         }
@@ -50,8 +51,8 @@ fn segments(projection: &Projection) -> Result<Vec<Segment>, Error> {
             .find('\n')
             .map_or(projection.text.len(), |at| from + at + 1);
         segments.push(Segment {
-            from: crate::as64(from),
-            to: crate::as64(to),
+            from: crate::as64(from + projection.origin),
+            to: crate::as64(to + projection.origin),
             line,
         });
     }

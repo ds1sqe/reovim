@@ -1,0 +1,52 @@
+##! `/module/git/<repo>`: start work and return its result Rd at once.
+##! File paths are relative to the opened directory. Analysis captures
+##! current Buffer bytes, never a saved file.
+##! repository api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<git.repository>
+use git.result
+## The File type.
+pub type File {
+    ## The path field.
+    pub path: Vec<U8>,
+    ## The buffer field.
+    pub buffer: Rd<()>,
+    ## The expected field.
+    pub expected: U64,
+}
+## The Log type.
+pub type Log {
+    ## The reference field.
+    pub reference: Vec<U8>,
+    ## The path field.
+    pub path: Vec<U8>,
+    ## The limit field.
+    pub limit: U32,
+}
+## The Hunk type.
+pub type Hunk {
+    ## The result field.
+    pub result: Rd<()>,
+    ## The id field.
+    pub id: U64,
+}
+## Needs READ.
+pub status: (h: Rd<git.repository>) -> Rd<()>
+## Needs READ.
+pub diff: (h: Rd<git.repository>) -> (path: Vec<U8>) -> (buffer: Rd<()>) -> (expected: U64) -> Rd<()>
+## Needs READ.
+pub blame: (h: Rd<git.repository>) -> (path: Vec<U8>) -> (buffer: Rd<()>) -> (expected: U64) -> Rd<()>
+## Needs READ.
+pub hunks: (h: Rd<git.repository>) -> (path: Vec<U8>) -> (buffer: Rd<()>) -> (expected: U64) -> Rd<()>
+## Needs READ.
+pub branches: (h: Rd<git.repository>) -> Rd<()>
+## Needs READ.
+pub log: (h: Rd<git.repository>) -> (reference: Vec<U8>) -> (path: Vec<U8>) -> (limit: U32) -> Rd<()>
+## Needs WRITE.
+pub stage: (h: Rd<git.repository>) -> (result: Rd<()>) -> (id: U64) -> Rd<()>
+## Needs WRITE.
+pub reset: (h: Rd<git.repository>) -> (result: Rd<()>) -> (id: U64) -> Rd<()>
+## Needs WRITE.
+pub checkout: (h: Rd<git.repository>) -> (branch: Vec<U8>) -> Rd<()>
+## Needs READ.
+pub show: (h: Rd<git.repository>) -> (algorithm: U8) -> (bytes: Vec<U8>) -> Rd<()>

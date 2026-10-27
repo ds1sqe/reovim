@@ -571,3 +571,98 @@ fn a_local_reply_must_fit_the_declared_output() {
         Op::Call { h, api: declared.hash(), method: 0, input: put("changed") };
     assert_eq!(calls.submit(call), Reply::err(Error::Invalid));
 }
+
+/// Records the Driver lifecycle, including callbacks after its rd retires.
+#[derive(Default)]
+struct Watched(RefCell<Vec<&'static str>>);
+
+impl Module for Watched {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        let rd = ctx.register(DriverId(0), home, Some("value"))?;
+        ctx.report(rd, Flags::READ, &[])
+    }
+}
+
+impl Driver for Watched {
+    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        Reply::ok(rd.0)
+    }
+
+    fn watch(&self, ctx: &dyn Calls, rd: Rd, on: bool) -> Reply<()> {
+        let _ = ctx.submit(Op::Info { rd });
+        self.0.borrow_mut().push(if on { "on" } else { "off" });
+        Reply::ok(())
+    }
+
+    fn close(&self, _: &dyn Calls, _: u64) -> Reply<()> {
+        self.0.borrow_mut().push("close");
+        Reply::ok(())
+    }
+}
+
+#[test]
+fn close_delivers_the_final_watch_hint_before_the_driver_close() {
+    let rig = Rig::new();
+    let (host, _) = over(&rig);
+    let driver = Rc::new(Watched::default());
+    host.load("watched", driver.clone(), vec![driver.clone()]).unwrap();
+    let ctx = host.own();
+    let rd = cell::resolve(&ctx, ROOT, "/self/watched/value").unwrap();
+    let h = ops::watch(&ctx, rd).unwrap();
+    ops::shut(&ctx, &[h]);
+    assert_eq!(*driver.0.borrow(), ["on", "off", "close"]);
+
+    driver.0.borrow_mut().clear();
+    let h = ctx.open(rd, Rights::READ).unwrap();
+    ops::shut(&ctx, &[h]);
+    assert_eq!(*driver.0.borrow(), ["close"]);
+
+    driver.0.borrow_mut().clear();
+    let h = ops::watch(&ctx, rd).unwrap();
+    ops::ready(ctx.submit(Op::Watch { h, on: false })).unwrap();
+    ops::shut(&ctx, &[h]);
+    assert_eq!(*driver.0.borrow(), ["on", "off", "close"]);
+}
+
+#[test]
+fn retired_resources_and_unloaded_modules_close_watched_handles() {
+    for retire in [false, true] {
+        let rig = Rig::new();
+        let (host, _) = over(&rig);
+        let driver = Rc::new(Watched::default());
+        let owner =
+            host.load("watched", driver.clone(), vec![driver.clone()]).unwrap();
+        let ctx = host.own();
+        let rd = cell::resolve(&ctx, ROOT, "/self/watched/value").unwrap();
+        let h = ops::watch(&ctx, rd).unwrap();
+        if retire {
+            host.calls(owner).unregister(rd).unwrap();
+        }
+        host.unload("watched").unwrap();
+        assert_eq!(*driver.0.borrow(), ["on", "off", "close"]);
+        assert_eq!(
+            ops::ready(ctx.submit(Op::Close { h })),
+            Err(Error::Invalid)
+        );
+    }
+}
+
+#[test]
+fn caller_unload_and_explicit_close_after_retirement_release_watches() {
+    let rig = Rig::new();
+    let (host, caller) = over(&rig);
+    let driver = Rc::new(Watched::default());
+    let owner =
+        host.load("watched", driver.clone(), vec![driver.clone()]).unwrap();
+    let rd = cell::resolve(&host.own(), ROOT, "/self/watched/value").unwrap();
+    ops::watch(&host.calls(caller), rd).unwrap();
+    host.unload("test").unwrap();
+    assert_eq!(*driver.0.borrow(), ["on", "off", "close"]);
+
+    driver.0.borrow_mut().clear();
+    let ctx = host.own();
+    let h = ops::watch(&ctx, rd).unwrap();
+    host.calls(owner).unregister(rd).unwrap();
+    ops::shut(&ctx, &[h]);
+    assert_eq!(*driver.0.borrow(), ["on", "off", "close"]);
+}

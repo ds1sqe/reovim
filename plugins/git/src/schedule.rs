@@ -1,0 +1,357 @@
+//! One admitted step between input turns; an index requery is periodic.
+
+use crate::{Git, Query, Served};
+use alloc::{format, string::String, vec::Vec};
+use reovim_client_api::draft;
+use reovim_git_api::{repository, result};
+use reovim_kernel_interface::{Calls, Error, Handle, Kind, Rd, Rights};
+use reovim_sdk::{cell, ops, walk::ROOT};
+use reovim_text_api::{bytes, history};
+
+const REQUERY: u64 = 1_000_000_000;
+
+impl Git {
+    /// Discover drafts and advance at most one query/action slice.
+    ///
+    /// Call only between input turns, never while constructing a frame.
+    /// `now` is monotonic nanoseconds. Index snapshots are requeried each
+    /// second; committed Buffer changes trigger an immediate new query.
+    ///
+    /// # Errors
+    /// Structural discovery failures; per-Buffer faults enter messages.
+    pub fn tick(&self, ctx: &dyn Calls, now: u64) -> Result<(), Error> {
+        self.discover(ctx, now)?;
+        let mut served = core::mem::take(&mut *self.served.borrow_mut());
+        reap(ctx, &mut served);
+        if !served.is_empty() {
+            let at = self.turn.get() % served.len();
+            self.turn.set(at + 1);
+            self.advance(ctx, &mut served[at], now);
+            self.blame_step(ctx, &mut served[at]);
+        }
+        self.served.borrow_mut().extend(served);
+        self.browse_step(ctx);
+        Ok(())
+    }
+
+    fn discover(&self, ctx: &dyn Calls, now: u64) -> Result<(), Error> {
+        let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
+        for draft in ops::children(ctx, list)?.into_iter().take(8) {
+            self.discover_one(ctx, draft, now)?;
+        }
+        Ok(())
+    }
+
+    fn discover_one(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        now: u64,
+    ) -> Result<(), Error> {
+        if self.served.borrow().iter().any(|s| s.draft == draft) {
+            return Ok(());
+        }
+        let name = ops::info(ctx, draft)?.name.ok_or(Error::Invalid)?;
+        match self.came(ctx, &name, now) {
+            Ok(_) | Err(Error::Invalid | Error::Unsupported | Error::Gone) => {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn advance(&self, ctx: &dyn Calls, served: &mut Served, now: u64) {
+        let Err(error) = self.step(ctx, served, now) else { return };
+        close_query(ctx, served.query.take());
+        let message =
+            served.reason.take().unwrap_or_else(|| format!("Git: {error:?}"));
+        if served.failure.as_ref() != Some(&message) {
+            let _ = self.messages.push(ctx, 4, &message);
+        }
+        served.failure = Some(message);
+        served.due = now.saturating_add(REQUERY);
+    }
+
+    fn step(
+        &self,
+        ctx: &dyn Calls,
+        served: &mut Served,
+        now: u64,
+    ) -> Result<(), Error> {
+        if served.action.is_some() {
+            return self.action_step(ctx, served, now);
+        }
+        if served.preview.is_some() {
+            return self.preview_step(ctx, served);
+        }
+        let current = buffer_head(ctx, served.buffer)?;
+        if current != served.revision {
+            close_query(ctx, served.query.take());
+            served.revision = current;
+            served.due = now;
+        }
+        if served.query.is_some() {
+            return collect(ctx, served);
+        }
+        if now < served.due {
+            return Ok(());
+        }
+        let (_, repo) = served.repo;
+        let rd =
+            repository::Call(&mut &*ctx, repo).hunks(repository::File {
+                path: served.path.clone(),
+                buffer: served.buffer,
+                expected: current,
+            })?;
+        let handle = ctx.open(rd, Rights::READ)?;
+        served.query = Some(Query {
+            rd,
+            handle,
+            revision: current,
+            hunks: Vec::new(),
+            first: 0,
+            total: None,
+            lines: alloc::vec![0],
+            at: 0,
+            length: None,
+        });
+        served.due = now.saturating_add(REQUERY);
+        Ok(())
+    }
+
+    fn action_step(
+        &self,
+        ctx: &dyn Calls,
+        served: &mut Served,
+        now: u64,
+    ) -> Result<(), Error> {
+        let action = served.action.take().ok_or(Error::Invalid)?;
+        let current = generation(ctx, served.draft);
+        if current != Ok(action.generation) {
+            let _ = ops::close(ctx, action.handle);
+            served.reason = Some(String::from(concat!(
+                "Git: draft changed; closed action observer. ",
+                "A stage already committed may still finish; ",
+                "refresh before retry.",
+            )));
+            return Err(current.err().unwrap_or(Error::Stale));
+        }
+        let outcome = result::Call(&mut &*ctx, action.handle).state();
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let _ = ops::close(ctx, action.handle);
+                return Err(error);
+            }
+        };
+        if !outcome.ready {
+            served.action = Some(action);
+            return Ok(());
+        }
+        ops::close(ctx, action.handle)?;
+        if !outcome.error.is_empty() {
+            return self.messages.push(
+                ctx,
+                4,
+                &format!("Git: {}", outcome.error),
+            );
+        }
+        if action.reset && head(ctx, served.draft)? == action.revision {
+            let h = ctx.open(served.draft, Rights::WRITE)?;
+            let result = draft::Call(&mut &*ctx, h).reload();
+            let _ = ops::close(ctx, h);
+            result?;
+        }
+        served.due = now;
+        close_query(ctx, served.query.take());
+        self.messages.push(
+            ctx,
+            6,
+            if action.reset { "Hunk reset" } else { "Hunk staged" },
+        )
+    }
+
+    fn preview_step(
+        &self,
+        ctx: &dyn Calls,
+        served: &mut Served,
+    ) -> Result<(), Error> {
+        let mut preview = served.preview.take().ok_or(Error::Invalid)?;
+        let result = preview.step(ctx);
+        match result {
+            Ok(Some(text)) => {
+                let _ = ops::close(ctx, preview.handle);
+                self.messages.push(ctx, 6, &text)
+            }
+            Ok(None) => {
+                served.preview = Some(preview);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = ops::close(ctx, preview.handle);
+                Err(error)
+            }
+        }
+    }
+}
+
+fn collect(ctx: &dyn Calls, served: &mut Served) -> Result<(), Error> {
+    let query = served.query.as_mut().ok_or(Error::Invalid)?;
+    let outcome = result::Call(&mut &*ctx, query.handle).state()?;
+    if !outcome.ready {
+        return Ok(());
+    }
+    if outcome.error == "NotRepository" {
+        return quiet(ctx, served);
+    }
+    if !outcome.error.is_empty() {
+        served.reason = Some(format!("Git: {}", outcome.error));
+        return Err(error(&outcome.error));
+    }
+    if query.total.is_none_or(|total| query.first < total) {
+        return page(ctx, query);
+    }
+    if !lines(ctx, served.buffer, query)? {
+        return Ok(());
+    }
+    close_query(ctx, served.installed.take());
+    served.installed = served.query.take();
+    served.failure = None;
+    served.not_repository = false;
+    ctx.changed(served.looks, Kind::Modify)?;
+    ctx.changed(served.node, Kind::Modify)
+}
+
+fn quiet(ctx: &dyn Calls, served: &mut Served) -> Result<(), Error> {
+    close_query(ctx, served.query.take());
+    close_query(ctx, served.installed.take());
+    served.failure = None;
+    if served.not_repository {
+        return Ok(());
+    }
+    served.not_repository = true;
+    ctx.changed(served.looks, Kind::Modify)
+}
+
+fn page(ctx: &dyn Calls, query: &mut Query) -> Result<(), Error> {
+    let page = result::Call(&mut &*ctx, query.handle)
+        .hunks(result::Page { first: query.first, count: 32 })?;
+    if page.total > 16384 {
+        return Err(Error::NoSpace);
+    }
+    query.total = Some(page.total);
+    query.first += page.items.len() as u64;
+    query.hunks.extend(page.items);
+    Ok(())
+}
+
+fn lines(
+    ctx: &dyn Calls,
+    buffer: Rd,
+    query: &mut Query,
+) -> Result<bool, Error> {
+    let h = ctx.open(buffer, Rights::READ)?;
+    let result = capture_lines(ctx, h, query);
+    let _ = ops::close(ctx, h);
+    result
+}
+
+fn capture_lines(
+    ctx: &dyn Calls,
+    h: Handle,
+    query: &mut Query,
+) -> Result<bool, Error> {
+    if query.length.is_none() {
+        let snapshot = bytes::Call(&mut &*ctx, h).snapshot()?;
+        if snapshot.revision != query.revision {
+            return Err(Error::Stale);
+        }
+        query.length = Some(snapshot.length);
+    }
+    let length = query.length.ok_or(Error::Invalid)?;
+    let len = (length - query.at).min(16384) as u32;
+    let bytes = bytes::Call(&mut &*ctx, h).read(bytes::Read {
+        expected: query.revision,
+        at: query.at,
+        len,
+    })?;
+    query.lines.extend(
+        bytes
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .map(|(at, _)| query.at + at as u64 + 1),
+    );
+    query.at += bytes.len() as u64;
+    if query.lines.len() > 87382 {
+        return Err(Error::NoSpace);
+    }
+    if query.at != length {
+        return Ok(false);
+    }
+    if length > 0 && query.lines.last() == Some(&length) {
+        query.lines.pop();
+    }
+    Ok(true)
+}
+
+pub fn buffer_head(ctx: &dyn Calls, rd: Rd) -> Result<u64, Error> {
+    let h = ctx.open(rd, Rights::READ)?;
+    let result =
+        bytes::Call(&mut &*ctx, h).snapshot().map(|shape| shape.revision);
+    let _ = ops::close(ctx, h);
+    result
+}
+
+pub fn head(ctx: &dyn Calls, rd: Rd) -> Result<u64, Error> {
+    let h = ctx.open(rd, Rights::READ)?;
+    let result = history::Call(&mut &*ctx, h).tree().map(|tree| tree.head);
+    let _ = ops::close(ctx, h);
+    result
+}
+
+pub fn generation(ctx: &dyn Calls, rd: Rd) -> Result<u64, Error> {
+    let h = ctx.open(rd, Rights::READ)?;
+    let result = draft::Call(&mut &*ctx, h).generation();
+    let _ = ops::close(ctx, h);
+    result
+}
+
+pub fn close_query(ctx: &dyn Calls, query: Option<Query>) {
+    if let Some(query) = query {
+        let _ = ops::close(ctx, query.handle);
+    }
+}
+
+fn reap(ctx: &dyn Calls, served: &mut Vec<Served>) {
+    served.retain_mut(|served| {
+        if ops::info(ctx, served.draft).is_ok() {
+            return true;
+        }
+        close_query(ctx, served.query.take());
+        close_query(ctx, served.installed.take());
+        if let Some(action) = served.action.take() {
+            let _ = ops::close(ctx, action.handle);
+        }
+        if let Some(preview) = served.preview.take() {
+            let _ = ops::close(ctx, preview.handle);
+        }
+        if let Some(blame) = served.blame.take() {
+            let _ = ops::close(ctx, blame.handle);
+        }
+        let _ = ops::close(ctx, served.repo.1);
+        let _ = ctx.unregister(served.node);
+        false
+    });
+}
+
+fn error(name: &str) -> Error {
+    match name {
+        "Stale" => Error::Stale,
+        "Gone" => Error::Gone,
+        "NoSpace" => Error::NoSpace,
+        "Denied" => Error::Denied,
+        "Busy" => Error::Busy,
+        _ => Error::Unsupported,
+    }
+}

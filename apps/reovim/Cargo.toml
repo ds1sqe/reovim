@@ -21,6 +21,8 @@ default = ["std"]
 std = ["reovim-host/std"]
 
 [dependencies]
+reovim-git-api = { path = "../../modules/git/api" }
+reovim-plugin-git = { path = "../../plugins/git" }
 reovim-plugin-diagnostics = { path = "../../plugins/diagnostics" }
 reovim-plugin-pairs = { path = "../../plugins/pairs" }
 reovim-plugin-notifications = { path = "../../plugins/notifications" }
@@ -49,8 +51,12 @@ reovim-module-coreutils = { path = "../../modules/coreutils" }
 reovim-module-hex = { path = "../../modules/hex" }
 reovim-module-elf = { path = "../../modules/elf" }
 reovim-module-text = { path = "../../modules/text" }
+reovim-fs-api = { path = "../../modules/fs/api" }
+reovim-module-git = { path = "../../modules/git" }
 reovim-module-fs = { path = "../../modules/fs" }
+reovim-module-mesh = { path = "../../modules/mesh" }
 reovim-module-search = { path = "../../modules/search" }
+reovim-search-api = { path = "../../modules/search/api" }
 reovim-sdk = { path = "../../sdk/rust" }
 reovim-module-sysutils = { path = "../../modules/sysutils" }
 

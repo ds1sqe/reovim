@@ -206,3 +206,222 @@ fn query_byte_limit_refuses_without_editing_the_buffer_or_losing_focus() {
     typed(&mut s.tui, "<Esc>");
     assert_eq!(s.picker(), "");
 }
+
+impl Scene {
+    fn grep(&mut self) {
+        self.rig.load("search", reovim_module_search::boot("")).unwrap();
+        self.rig.file("beta", b"header\nxx needle here\nneedle end\n");
+        typed(&mut self.tui, "\\/");
+        assert!(
+            self.picker().starts_with("Grep> "),
+            "{} / {}",
+            self.picker(),
+            self.editor.message()
+        );
+    }
+
+    fn grep_turn(&mut self) -> bool {
+        let more = self.editor.pick_tick(&self.host.own());
+        self.tui.tick().unwrap();
+        frame(&mut self.tui);
+        more
+    }
+
+    fn grep_loaded(&mut self) {
+        let settled = (0..500).any(|_| !self.grep_turn());
+        assert!(settled, "grep did not finish: {}", self.picker());
+    }
+}
+
+#[test]
+fn live_grep_queues_input_previews_identity_and_lands_at_byte_column() {
+    let mut s = Scene::new("picker-grep-land", "");
+    s.grep();
+    typed(&mut s.tui, "needle");
+    assert!(!s.picker().contains("beta:2:4"));
+    s.grep_loaded();
+    let rows = s.picker();
+    assert!(rows.contains("beta:2:4"), "{rows}");
+    assert!(rows.contains("beta:3:1"), "{rows}");
+    assert!(rows.contains("xx needle here"), "{rows}");
+    assert!(rows.contains("2 found"), "{rows}");
+    typed(&mut s.tui, "<CR>");
+    frame(&mut s.tui);
+    assert_eq!(s.picker(), "");
+    assert_eq!(s.editor.text(), "header\nxx needle here\nneedle end\n");
+    s.editor.line(&s.host.own(), "point --col").unwrap();
+    let point = s.editor.message();
+    assert!(point.ends_with(":2:4"), "{point}");
+}
+
+#[test]
+fn invalid_and_empty_grep_queries_cancel_old_work_and_restore_focus() {
+    let mut s = Scene::new("picker-grep-edit", "");
+    s.grep();
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    typed(&mut s.tui, "[");
+    s.grep_loaded();
+    assert!(s.picker().contains("beta:2:4"));
+    assert!(s.picker().contains("Pattern refused"));
+    typed(&mut s.tui, "<CR>");
+    assert!(s.picker().starts_with("Grep> "));
+    assert_eq!(s.editor.text(), "alpha file\n");
+    typed(&mut s.tui, "<C-u>");
+    s.grep_loaded();
+    assert!(!s.picker().contains("beta:2:4"));
+    typed(&mut s.tui, "<Esc>ikept<Esc>");
+    assert!(s.editor.text().starts_with("kept"));
+    s.command("sg");
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    assert!(s.picker().contains("beta:2:4"));
+}
+
+#[test]
+fn two_hundred_character_query_coalesces_and_results_keep_advancing() {
+    let mut s = Scene::new("picker-grep-paste", "");
+    s.grep();
+    let query = format!("{}needle", r"\c".repeat(97));
+    assert_eq!(query.len(), 200);
+    for character in query.chars() {
+        s.tui.key(reovim_client_api::Key::Char(character)).unwrap();
+        frame(&mut s.tui);
+        s.grep_turn();
+    }
+    s.grep_loaded();
+    assert!(s.picker().contains("beta:2:4"), "{}", s.picker());
+}
+
+#[test]
+fn grep_reports_denied_files_and_bounds_preview_without_losing_good_rows() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = Scene::new("picker-grep-denied", "");
+    s.grep();
+    s.rig.file("denied", b"needle\n");
+    std::fs::set_permissions(
+        s.rig.dir().join("denied"),
+        std::fs::Permissions::from_mode(0o0),
+    )
+    .unwrap();
+    let body = format!("{}needle\nthird must not appear\n", "한".repeat(2000));
+    s.rig.file("long", body.as_bytes());
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    assert!(s.picker().contains("1 failed"), "{}", s.picker());
+    assert!(s.picker().contains("beta:2:4"));
+    typed(&mut s.tui, "<C-n><C-n>");
+    s.grep_loaded();
+    let rows = s.picker();
+    assert!(rows.contains("long:1:6001"), "{rows}");
+    assert!(!rows.contains("third must not appear"));
+    assert!(rows.contains("..."));
+}
+
+#[test]
+fn selecting_a_changed_grep_source_is_refused_and_focus_returns() {
+    let mut s = Scene::new("picker-grep-changed", "");
+    s.grep();
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    s.rig.file("beta", b"changed source\n");
+    typed(&mut s.tui, "<CR>");
+    frame(&mut s.tui);
+    assert_eq!(s.picker(), "");
+    assert_eq!(s.editor.text(), "alpha file\n");
+    assert!(s.editor.message().contains("Stale"), "{}", s.editor.message());
+    typed(&mut s.tui, "iworks<Esc>");
+    assert!(s.editor.text().starts_with("works"));
+}
+
+#[test]
+fn valid_grep_edits_seek_the_same_view_with_fresh_progress_identity() {
+    let mut s = Scene::new("picker-grep-seek", "");
+    s.grep();
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    let host = s.host.clone();
+    let ctx = host.own();
+    let root = cell::resolve(&ctx, ROOT, "/module/search").unwrap();
+    let view = ops::children(&ctx, root)
+        .unwrap()
+        .into_iter()
+        .find(|rd| cell::resolve(&ctx, *rd, "matches").is_ok())
+        .unwrap();
+    let progress = cell::resolve(&ctx, view, "progress").unwrap();
+    typed(&mut s.tui, "<BS>e");
+    assert_eq!(cell::resolve(&ctx, view, "progress").unwrap(), progress);
+    s.grep_turn();
+    let fresh = cell::resolve(&ctx, view, "progress").unwrap();
+    assert_ne!(fresh, progress);
+    assert!(ops::info(&ctx, progress).is_err());
+    s.grep_loaded();
+    assert!(s.picker().contains("beta:2:4"));
+    typed(&mut s.tui, "[");
+    s.grep_loaded();
+    assert!(ops::info(&ctx, view).is_err());
+    assert!(s.picker().contains("beta:2:4"));
+}
+
+#[test]
+fn reloaded_picker_starts_a_fresh_live_producer_epoch_domain() {
+    let mut s = Scene::new("picker-grep-reload", "");
+    s.grep();
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    s.host.unload("picker").unwrap();
+    let plugin = reovim_plugin_picker::boot();
+    s.host.load("picker", plugin.module, plugin.drivers).unwrap();
+    s.command("sg");
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    assert!(s.picker().contains("beta:2:4"), "{}", s.editor.message());
+}
+
+#[test]
+fn directory_cli_and_live_picker_share_dfs_byte_rows() {
+    use reovim_kernel_interface::{Calls as _, Rights};
+    use reovim_sdk::command_stream::{self, Read, Stream};
+    let mut s = Scene::new("picker-cli-equality", "");
+    s.grep();
+    s.rig.file("alpha", "한 needle needle\n".as_bytes());
+    typed(&mut s.tui, "needle");
+    s.grep_loaded();
+    let picker = s.picker();
+    let host = s.rig.utilities();
+    let ctx = host.own();
+    let result = reovim_rig::bins::line(
+        &ctx,
+        "/self/term",
+        "grep_dir \"needle\" /module/fs/root",
+    )
+    .unwrap();
+    assert_eq!(result.tier, 0, "{result:?}");
+    let h = ctx.open(result.stream, Rights::READ).unwrap();
+    let mut caller: &dyn reovim_kernel_interface::Calls = &ctx;
+    let mut output = Vec::new();
+    for _ in 0..1000 {
+        match command_stream::Call(&mut caller, h)
+            .read(command_stream::Request { stream: Stream::Out, len: 65536 })
+            .unwrap()
+        {
+            Read::Data(bytes) => output.extend(bytes),
+            Read::Pending => {}
+            Read::Eof => break,
+        }
+    }
+    ops::close(&ctx, h).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    assert_eq!(
+        output,
+        concat!(
+            "alpha:1:5:한 needle needle\n",
+            "alpha:1:12:한 needle needle\n",
+            "beta:2:4:xx needle here\n",
+            "beta:3:1:needle end\n",
+        )
+    );
+    let expected = ["alpha:1:5", "alpha:1:12", "beta:2:4", "beta:3:1"];
+    let positions = expected.map(|row| picker.find(row).unwrap());
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{picker}");
+}

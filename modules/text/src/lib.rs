@@ -4,12 +4,15 @@
 //! as 01-core-runtime.md describes one. Every accepted edit is a
 //! stored state, `history` walks them and `publish.save` writes the
 //! head back to the source. It speaks to the Kernel only: the source
-//! is opened READ once at `open` and WRITE once at `save`, never
-//! watched.
+//! is opened READ at `open` and explicit guarded `refresh`, and WRITE
+//! at `save`. Sources are never watched.
 
 extern crate alloc;
 
+mod pieces;
 mod raw;
+mod refreshes;
+mod resident;
 mod saves;
 mod states;
 
@@ -23,7 +26,7 @@ use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
     Module, Op, Out, Rd, Reply, Rights, part, spliced,
 };
-pub use reovim_text_api::{bytes, history, open, publish, text};
+pub use reovim_text_api::{bytes, history, open, publish, refresh, text};
 
 use states::History;
 
@@ -64,11 +67,13 @@ struct State {
 /// pressure to the Driver.
 pub struct Text {
     /// The factory, then the APIs each Buffer offers.
-    decls: [Decl; 5],
-    hashes: [Hash; 5],
+    decls: [Decl; 6],
+    hashes: [Hash; 6],
     state: RefCell<State>,
     limit: usize,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
+    refreshes: RefCell<BTreeMap<Rd, refreshes::Refresh>>,
+    resident: RefCell<BTreeMap<Rd, resident::Input>>,
 }
 
 /// A `Reply` the Driver needs now: `Pending` is `Busy`, it cannot wait.
@@ -124,7 +129,7 @@ fn many(
     if many.expected != 0 && history.head() != many.expected {
         return Err(Error::Stale);
     }
-    let mut next = history.draft().to_vec();
+    let mut next = history.draft()?.to_vec();
     for edit in &many.edits {
         next = spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
     }
@@ -157,7 +162,7 @@ pub fn boot(_root: &str) -> Booted {
 }
 
 impl Default for Text {
-    /// 64 MiB of states.
+    /// 64 MiB of retained data.
     fn default() -> Self {
         Self::with_limit(64 << 20)
     }
@@ -169,7 +174,7 @@ impl Text {
         Self::default()
     }
 
-    /// A Driver holding at most `limit` bytes of states.
+    /// A Driver with a `limit` byte budget for retained data.
     #[must_use]
     pub fn with_limit(limit: usize) -> Self {
         let decls = [
@@ -178,6 +183,7 @@ impl Text {
             history::decl(),
             publish::decl(),
             bytes::decl(),
+            refresh::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
         Self {
@@ -186,6 +192,8 @@ impl Text {
             state: RefCell::new(State::default()),
             limit,
             saves: RefCell::default(),
+            refreshes: RefCell::default(),
+            resident: RefCell::default(),
         }
     }
 
@@ -214,6 +222,9 @@ impl Text {
             return Ok(rd);
         }
         let home = home.ok_or(Error::Invalid)?;
+        if let Some(input) = resident::open(ctx, source)? {
+            return self.byte_buffer(ctx, home, source, input);
+        }
         let bytes = fetch(ctx, source)?;
         if bytes.len() > self.limit - self.state.borrow().held {
             return Err(Error::NoSpace);
@@ -242,11 +253,21 @@ impl Text {
         self.add(ctx, home, &name, BUFFER, &self.decls[1..], node)
     }
 
-    fn read(&self, rd: Rd, at: u64, len: usize) -> Result<Vec<u8>, Error> {
+    fn read(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        at: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let lazy = self.resident.borrow().contains_key(&rd);
+        if lazy {
+            return self.byte_read(ctx, rd, None, at, len);
+        }
         let state = self.state.borrow();
         match state.nodes.get(&rd) {
             Some(Node::Buffer { history, .. }) => {
-                Ok(part(history.draft(), at, len))
+                Ok(part(history.draft()?, at, len))
             }
             Some(Node::Pointer(source)) => {
                 Ok(part(&reovim_sdk::encode(source), at, len))
@@ -286,7 +307,7 @@ impl Text {
         bytes: &[u8],
     ) -> Result<usize, Error> {
         self.change(ctx, rd, |history, room| {
-            let draft = history.draft();
+            let draft = history.draft()?;
             let len = draft.len() as u64 - at.min(draft.len() as u64);
             let next = spliced(draft, at, len, bytes)?;
             Ok((bytes.len(), stored(history, room, "write", next)?))
@@ -303,7 +324,7 @@ impl Text {
             return Err(Error::Unsupported);
         };
         let source = source.ok_or(Error::Invalid)?;
-        let draft = history.draft().to_vec();
+        let draft = history.draft()?.to_vec();
         drop(state);
         store(ctx, source, &draft)?;
         let mut state = self.state.borrow_mut();
@@ -330,7 +351,7 @@ impl Text {
             return Err(Error::Unsupported);
         };
         let adopt = source.is_none() && !state.opened.contains_key(&target);
-        let draft = history.draft().to_vec();
+        let draft = history.draft()?.to_vec();
         drop(state);
         store(ctx, target, &draft)?;
         if !adopt {
@@ -353,10 +374,11 @@ impl Text {
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        f: impl FnOnce(&mut History) -> bool,
+        f: impl FnOnce(&mut History) -> Result<bool, Error>,
     ) -> Result<(), Error> {
+        self.validate_input(ctx, rd)?;
         let ok = |history: &mut History, _: usize| {
-            f(history).then_some(((), 0)).ok_or(Error::Invalid)
+            f(history)?.then_some(((), 0)).ok_or(Error::Invalid)
         };
         self.change(ctx, rd, ok)
     }
@@ -370,7 +392,7 @@ impl Text {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let [open, text, history, publish, bytes] = self.hashes;
+        let [open, text, history, publish, bytes, refresh] = self.hashes;
         match api {
             a if a == open => open::dispatch(self, ctx, rd, number, input),
             a if a == text => text::dispatch(self, ctx, rd, number, input),
@@ -381,6 +403,9 @@ impl Text {
                 publish::dispatch(self, ctx, rd, number, input)
             }
             a if a == bytes => bytes::dispatch(self, ctx, rd, number, input),
+            a if a == refresh => {
+                refresh::dispatch(self, ctx, rd, number, input)
+            }
             _ => Err(Error::Unsupported),
         }
     }
@@ -405,7 +430,7 @@ impl text::Api for Text {
     ) -> Result<(), Error> {
         self.change(ctx, rd, |history, room| {
             let text = edit.text.as_bytes();
-            let next = spliced(history.draft(), edit.at, edit.len, text)?;
+            let next = spliced(history.draft()?, edit.at, edit.len, text)?;
             Ok(((), stored(history, room, "replace", next)?))
         })
     }
@@ -484,6 +509,7 @@ impl Module for Text {
 
 impl Driver for Text {
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        self.refresh_opened(rd);
         Reply::ok(rd.0)
     }
 
@@ -494,10 +520,13 @@ impl Driver for Text {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if self.refreshes.borrow().contains_key(&Rd(h)) {
+            return self.refreshed(ctx, Rd(h), at, len).into();
+        }
         if self.saves.borrow().contains_key(&Rd(h)) {
             return self.saved(ctx, Rd(h), at, len).into();
         }
-        self.read(Rd(h), at, len).into()
+        self.read(ctx, Rd(h), at, len).into()
     }
 
     fn write(
@@ -511,9 +540,12 @@ impl Driver for Text {
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        if self.refreshes.borrow().contains_key(&Rd(h)) {
+            return self.close_refresh(ctx, Rd(h)).into();
+        }
         let save = self.saves.borrow_mut().remove(&Rd(h));
-        if let Some(save) = save {
-            let _ = reovim_sdk::ops::close(ctx, save.held);
+        if let Some(mut save) = save {
+            self.release_save(ctx, &mut save);
             return ctx.unregister(Rd(h)).into();
         }
         Reply::ok(())

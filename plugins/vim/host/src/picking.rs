@@ -16,14 +16,16 @@ use crate::Editor;
 
 #[derive(Default)]
 pub struct Picking {
-    choices: BTreeMap<u64, Choice>,
+    pub(super) choices: BTreeMap<u64, Choice>,
     pending: Option<Choice>,
     opening: Option<String>,
-    active: bool,
+    pub(super) active: bool,
+    pub(super) epoch: u64,
     job: Option<FileJob>,
 }
 
 struct FileJob {
+    epoch: u64,
     root: Rd,
     clock: Rd,
     from: String,
@@ -34,10 +36,11 @@ struct FileJob {
 
 const LOAD_DELAY: u64 = 20_000_000;
 
-enum Choice {
+pub enum Choice {
     File { root: Rd, path: String },
     Buffer(Rd),
     Command(String),
+    Match(crate::grepping::Location),
 }
 
 impl Editor {
@@ -48,13 +51,14 @@ impl Editor {
     ) -> Result<String, Error> {
         let active = self.picking.borrow().active;
         if active && !picker_open(ctx)? {
+            self.grepping.borrow_mut().stop();
             *self.picking.borrow_mut() = Picking::default();
         }
         if !matches!(
             args.source.as_str(),
-            "files" | "" | "buffers" | "commands"
+            "files" | "" | "buffers" | "commands" | "grep"
         ) {
-            self.fails("E: pick expects files, buffers or commands");
+            self.fails("E: pick expects files, buffers, commands or grep");
             return Ok(self.message());
         }
         let mut picking = self.picking.borrow_mut();
@@ -73,6 +77,9 @@ impl Editor {
         if matches!(source, "files" | "") {
             return self.pick_files(ctx);
         }
+        if source == "grep" {
+            return self.grep_open(ctx);
+        }
         let door = cell::resolve(ctx, ROOT, "/self/picker/open")?;
         let (prompt, entries, choices) = match source {
             "buffers" => self.pick_buffers(ctx)?,
@@ -87,11 +94,12 @@ impl Editor {
             items: entries,
         });
         ops::close(ctx, h)?;
-        if let Err(error) = result {
+        let epoch = result.inspect_err(|_| {
             self.picking.borrow_mut().choices.clear();
-            return Err(error);
-        }
-        self.picking.borrow_mut().active = true;
+        })?;
+        let mut picking = self.picking.borrow_mut();
+        picking.epoch = epoch;
+        picking.active = true;
         Ok(())
     }
 
@@ -107,12 +115,15 @@ impl Editor {
         let result = picker::Call(&mut ctx, h).start(picker::Start {
             owner: self.stay()?.cells.pick,
             prompt: "Files> ".into(),
+            live: false,
         });
         ops::close(ctx, h)?;
-        result?;
+        let epoch = result?;
         let mut picking = self.picking.borrow_mut();
         picking.active = true;
+        picking.epoch = epoch;
         picking.job = Some(FileJob {
+            epoch,
             root,
             clock,
             from: String::new(),
@@ -127,12 +138,20 @@ impl Editor {
         let job = self.picking.borrow_mut().job.take();
         let Some(mut job) = job else { return };
         let result = self.fill_page(ctx, &mut job);
-        if matches!(result, Ok(false)) && self.picking.borrow().active {
+        let current = self.file_job_current(job.epoch);
+        if matches!(result, Ok(false)) && current {
             self.picking.borrow_mut().job = Some(job);
         }
-        if let Err(error) = result {
+        if let Err(error) = result
+            && current
+        {
             self.abort_picker(ctx, error);
         }
+    }
+
+    fn file_job_current(&self, epoch: u64) -> bool {
+        let picking = self.picking.borrow();
+        picking.active && picking.epoch == epoch
     }
 
     fn fill_page(
@@ -157,6 +176,9 @@ impl Editor {
         });
         ops::close(ctx, h)?;
         let page = result?;
+        if !self.file_job_current(job.epoch) {
+            return Ok(true);
+        }
         let done = page.next.is_empty();
         let choices = page.items.iter().map(|item| {
             (item.id, Choice::File { root: job.root, path: item.text.clone() })
@@ -168,8 +190,10 @@ impl Editor {
         let h = ctx.open(door, Rights::WRITE)?;
         let result = picker::Call(&mut ctx, h).append(picker::Batch {
             owner,
+            epoch: job.epoch,
             items: page.items,
             done,
+            status: String::new(),
         });
         ops::close(ctx, h)?;
         result?;
@@ -178,16 +202,20 @@ impl Editor {
     }
 
     fn abort_picker(&self, mut ctx: &dyn Calls, error: Error) {
+        let epoch = self.picking.borrow().epoch;
         let mut result = || {
             let door = cell::resolve(ctx, ROOT, "/self/picker/open")?;
             let h = ctx.open(door, Rights::WRITE)?;
-            let result =
-                picker::Call(&mut ctx, h).cancel(self.stay()?.cells.pick);
+            let result = picker::Call(&mut ctx, h).cancel(picker::Cancel {
+                owner: self.stay()?.cells.pick,
+                epoch,
+            });
             ops::close(ctx, h)?;
             result
         };
         let _ = result();
         *self.picking.borrow_mut() = Picking::default();
+        self.grepping.borrow_mut().stop();
         self.fails(&format!("E: picker source refused: {error:?}"));
     }
 
@@ -216,6 +244,7 @@ impl Editor {
             }
             Some(Choice::Buffer(draft)) => self.pick_buffer(ctx, draft),
             Some(Choice::Command(name)) => self.pick_run(ctx, &name),
+            Some(Choice::Match(location)) => self.grep_choose(ctx, &location),
         };
         if let Err(error) = result {
             self.fails(&format!("E: picker choice refused: {error:?}"));
@@ -275,18 +304,56 @@ impl Editor {
 type Source = (&'static str, Vec<picker::Item>, BTreeMap<u64, Choice>);
 
 impl pick_owner::Api for Editor {
-    fn choose(&self, _: &dyn Calls, _: Rd, id: u64) -> Result<(), Error> {
+    fn choose(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        choice: pick_owner::Choice,
+    ) -> Result<(), Error> {
         let mut picking = self.picking.borrow_mut();
-        let action = picking.choices.remove(&id).ok_or(Error::Invalid)?;
+        if choice.epoch != picking.epoch {
+            return Ok(());
+        }
+        let action =
+            picking.choices.remove(&choice.id).ok_or(Error::Invalid)?;
         picking.choices.clear();
         picking.active = false;
         picking.job = None;
         picking.pending = Some(action);
+        self.grepping.borrow_mut().stop();
         Ok(())
     }
 
-    fn cancel(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
+    fn cancel(&self, _: &dyn Calls, _: Rd, epoch: u64) -> Result<(), Error> {
+        if epoch != self.picking.borrow().epoch {
+            return Ok(());
+        }
         *self.picking.borrow_mut() = Picking::default();
+        self.grepping.borrow_mut().stop();
+        Ok(())
+    }
+    fn query(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        query: pick_owner::Query,
+    ) -> Result<(), Error> {
+        let epoch = query.epoch;
+        if !self.grepping.borrow_mut().query(query) {
+            return Err(Error::Unsupported);
+        }
+        let mut picking = self.picking.borrow_mut();
+        picking.epoch = epoch;
+        picking.choices.clear();
+        Ok(())
+    }
+    fn preview(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        choice: pick_owner::Choice,
+    ) -> Result<(), Error> {
+        self.grepping.borrow_mut().preview(choice);
         Ok(())
     }
 }

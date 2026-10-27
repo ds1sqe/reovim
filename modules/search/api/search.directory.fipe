@@ -1,0 +1,27 @@
+##! Directory view details. Each finished skipped/failed file has one
+##! outcome, in scan order. `next` is zero at the current retained end;
+##! more outcomes may arrive until matches reaches EOF or a terminal
+##! error. Unknown source identities (lookup failure) use Rd(0).
+##! directory api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<search.directory>
+## The Outcome type.
+pub type Outcome {
+    ## The path field.
+    pub path: String,
+    ## The over field.
+    pub over: Rd<()>,
+    ## The reason field.
+    pub reason: U8,
+    ## The error field.
+    pub error: String,
+}
+## The Outcomes type.
+pub type Outcomes {
+    ## The items field.
+    pub items: Vec<Outcome>,
+    ## The next field.
+    pub next: U64,
+}
+## Needs READ.
+pub outcomes: (h: Rd<search.directory>) -> (first: U64) -> Outcomes

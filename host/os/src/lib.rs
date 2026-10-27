@@ -20,6 +20,7 @@ use alloc::vec::Vec;
 mod backend;
 
 pub mod job;
+pub mod process;
 
 /// Coalesced notifications that interrupt a host wait.
 pub mod wake {
@@ -106,6 +107,68 @@ pub struct Entry {
 pub mod fs {
     use super::{Entry, Error, Stat, Vec, backend};
 
+    /// A failed guarded source read.
+    ///
+    /// ```
+    /// use reovim_host::fs::SourceError;
+    /// assert!(matches!(SourceError::Stale, SourceError::Stale));
+    /// ```
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum SourceError {
+        /// The opened source changed in place.
+        Stale,
+        /// A native operation failed.
+        Host(Error),
+    }
+
+    /// An opened source identity, independent of later path replacement.
+    ///
+    /// ```no_run
+    /// let mut source = reovim_host::fs::Source::open("file")?;
+    /// let bytes = source.read(0, 16)?;
+    /// # Ok::<(), reovim_host::fs::SourceError>(())
+    /// ```
+    pub struct Source(backend::Source);
+
+    impl Source {
+        /// Open one regular file and capture its length without reading it.
+        /// Linux opens without blocking on a FIFO, validates the descriptor,
+        /// then restores blocking reads. Other backends keep their behavior.
+        ///
+        /// # Errors
+        /// Host errors, or Unsupported without a hosted backend.
+        /// See [`Source`] for an example.
+        pub fn open(path: &str) -> Result<Self, SourceError> {
+            backend::Source::open(path).map(Self)
+        }
+
+        /// The captured length; see [`Source`] for an example.
+        #[must_use]
+        pub fn len(&self) -> u64 {
+            self.0.len()
+        }
+
+        /// Whether the captured source is empty; see [`Source`].
+        #[must_use]
+        pub fn is_empty(&self) -> bool {
+            self.len() == 0
+        }
+
+        /// Read at most 65,536 bytes, fenced by descriptor metadata.
+        /// A changed source remains Stale on subsequent reads.
+        ///
+        /// # Errors
+        /// Stale on detected mutation, Host for native failures or an
+        /// oversized read. See [`Source`] for an example.
+        pub fn read(
+            &mut self,
+            at: u64,
+            len: usize,
+        ) -> Result<Vec<u8>, SourceError> {
+            self.0.read(at, len)
+        }
+    }
+
     /// An owned background replacement; dropping it never waits.
     ///
     /// ```no_run
@@ -144,6 +207,57 @@ pub mod fs {
         bytes: Vec<u8>,
     ) -> Result<Replacement, Error> {
         backend::start_replace(path, bytes).map(Replacement)
+    }
+
+    /// A bounded staged replacement; see [`start_staged`].
+    pub struct Staged(backend::Staged);
+
+    impl Staged {
+        /// Observe completion without waiting; see [`start_staged`].
+        pub fn poll(&mut self) -> Option<Result<(), Error>> {
+            self.0.poll()
+        }
+
+        /// Submit at most 65,536 ordered bytes; false consumes nothing.
+        /// See [`start_staged`].
+        ///
+        /// # Errors
+        /// Io for invalid offsets/lengths, a sealed stage or a failed worker;
+        /// Unsupported without a backend.
+        pub fn write(&mut self, at: u64, bytes: &[u8]) -> Result<bool, Error> {
+            self.0.write(at, bytes)
+        }
+
+        /// Seal the exact length; false means retry without sealing.
+        /// See [`start_staged`].
+        ///
+        /// # Errors
+        /// Io for an incomplete stage or failed worker; Unsupported without
+        /// a backend. An accepted seal continues after this observer closes.
+        pub fn seal(&mut self) -> Result<bool, Error> {
+            self.0.seal()
+        }
+    }
+
+    /// Start a bounded stream into the existing durable replacement owner.
+    ///
+    /// Linked targets and unavailable sibling temporaries are Unsupported;
+    /// this path never overwrites a retained source inode in place. Worker
+    /// queues reserve 256 KiB against the existing global write budget.
+    /// Dropping an unsealed stage cancels it; dropping never waits.
+    ///
+    /// ```no_run
+    /// let mut job = reovim_host::fs::start_staged("file", 3)?;
+    /// if job.write(0, b"new")? { let _sealed = job.seal()?; }
+    /// let _completion = job.poll();
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Io for writer admission/startup failure; Unsupported without a
+    /// backend. Destination failures arrive through poll.
+    pub fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
+        backend::start_staged(path, length).map(Staged)
     }
 
     /// The children of `dir`. Names that are not UTF-8 are skipped.
@@ -617,31 +731,6 @@ pub mod native {
     /// `Unsupported` when the file exports no such symbol.
     pub fn entry(library: &Library) -> Result<*const c_void, Error> {
         backend::symbol(&library.0)
-    }
-}
-
-/// The system clipboard, through the first tool found on PATH:
-/// `wl-paste`/`wl-copy`, `xclip`, `xsel`, `pbpaste`/`pbcopy`.
-pub mod clipboard {
-    use alloc::vec::Vec;
-
-    use super::{Error, backend};
-
-    /// What the clipboard holds.
-    ///
-    /// # Errors
-    /// `Unsupported` when no tool is found or without a backend; `Io`
-    /// when the tool fails.
-    pub fn read() -> Result<Vec<u8>, Error> {
-        backend::clipboard_read()
-    }
-
-    /// `bytes` onto the clipboard.
-    ///
-    /// # Errors
-    /// As [`read`].
-    pub fn write(bytes: &[u8]) -> Result<(), Error> {
-        backend::clipboard_write(bytes)
     }
 }
 

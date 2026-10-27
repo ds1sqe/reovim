@@ -1,0 +1,199 @@
+//! Source refresh preserves edits, History, leases and owner responsiveness.
+
+use super::Rig;
+use reovim_kernel_interface::{Error, Handle, Op, Out, Rd, Reply, Rights};
+use reovim_module_text::refresh;
+use reovim_sdk::{decode, encode};
+use std::time::{Duration, Instant};
+
+fn start(rig: &Rig, buffer: Handle, expected: u64) -> Handle {
+    let Reply::Ready(Ok(Out::Bytes(bytes))) =
+        rig.call(buffer, "refresh", 0, encode(&expected))
+    else {
+        panic!("refresh admission failed");
+    };
+    let rd: Rd = decode(&bytes).unwrap();
+    rig.open(rd, Rights::READ)
+}
+
+fn status(rig: &Rig, h: Handle) -> refresh::Status {
+    let Out::Bytes(bytes) = rig.ok(Op::Read { h, at: 0, len: 128 }) else {
+        panic!("refresh status was not bytes");
+    };
+    decode(&bytes).unwrap()
+}
+
+fn finish(rig: &Rig, h: Handle) -> refresh::Status {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let before = rig.source_reads.get();
+        let status = status(rig, h);
+        assert!(rig.source_reads.get() - before <= 16384);
+        if status.done {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "refresh did not settle");
+    }
+}
+
+#[test]
+fn clean_refresh_is_one_published_child_and_undo_restores_the_old_source() {
+    let rig = Rig::new("refresh-clean");
+    let source = rig.file("file", b"before\n");
+    let buffer = rig.buffer(source);
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    std::fs::write(rig.dir.0.join("file"), b"after\n").unwrap();
+    let before = rig.source_reads.get();
+    let job = start(&rig, h, 1);
+    assert_eq!(rig.source_reads.get(), before, "admission performs no read");
+    let status = finish(&rig, job);
+    assert_eq!((status.error.as_str(), status.changed), ("", true));
+    assert_eq!(rig.read(buffer), b"after\n");
+    let (nodes, head, published) = rig.tree(h);
+    assert_eq!((head, published), (status.revision, status.revision));
+    assert_eq!(nodes.last().unwrap(), &(status.revision, 1, "refresh".into()));
+    assert_eq!(
+        rig.call(h, "history", 2, encode(&())),
+        Reply::ok(Out::Bytes(vec![]))
+    );
+    assert_eq!(rig.read(buffer), b"before\n");
+    rig.ok(Op::Close { h: job });
+}
+
+#[test]
+fn dirty_unchanged_source_succeeds_and_changed_source_preserves_edits() {
+    let rig = Rig::new("refresh-dirty");
+    let source = rig.file("file", b"saved");
+    let buffer = rig.buffer(source);
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    assert_eq!(rig.replace(h, 0, 5, "unsaved"), Reply::ok(Out::Bytes(vec![])));
+    let unchanged = start(&rig, h, 2);
+    assert_eq!(
+        finish(&rig, unchanged),
+        refresh::Status {
+            done: true,
+            error: String::new(),
+            revision: 2,
+            changed: false,
+        }
+    );
+    std::fs::write(rig.dir.0.join("file"), b"external").unwrap();
+    let changed = start(&rig, h, 2);
+    let status = finish(&rig, changed);
+    assert_eq!((status.error.as_str(), status.changed), ("Stale", true));
+    assert_eq!(rig.read(buffer), b"unsaved");
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 1));
+    for h in [unchanged, changed] {
+        rig.ok(Op::Close { h });
+    }
+}
+
+#[test]
+fn deleted_source_and_edits_during_capture_keep_the_buffer() {
+    let rig = Rig::new("refresh-deleted-stale");
+    let source = rig.file("file", b"before");
+    let buffer = rig.buffer(source);
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    std::fs::remove_file(rig.dir.0.join("file")).unwrap();
+    let gone = start(&rig, h, 1);
+    assert_ne!(finish(&rig, gone).error, "");
+    assert_eq!(rig.read(buffer), b"before");
+    let source = rig.file("other", b"before");
+    let buffer = rig.buffer(source);
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    std::fs::write(rig.dir.0.join("other"), vec![b'x'; 40000]).unwrap();
+    let stale = start(&rig, h, 1);
+    assert!(!status(&rig, stale).done);
+    assert!(!status(&rig, stale).done);
+    assert_eq!(rig.replace(h, 0, 6, "typed"), Reply::ok(Out::Bytes(vec![])));
+    assert_eq!(finish(&rig, stale).error, "Stale");
+    assert_eq!(rig.read(buffer), b"typed");
+    for h in [gone, stale] {
+        rig.ok(Op::Close { h });
+    }
+}
+
+#[test]
+fn pending_source_returns_to_the_owner_and_saves_refuse_the_inflight_refresh() {
+    let rig = Rig::new("refresh-pending");
+    let source = rig.file("file", b"before");
+    let buffer = rig.buffer(source);
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    std::fs::write(rig.dir.0.join("file"), b"external").unwrap();
+    let job = start(&rig, h, 1);
+    assert!(!status(&rig, job).done); // Acquire the source lease.
+    rig.source_busy.set(true);
+    assert!(!status(&rig, job).done);
+    assert_eq!(
+        rig.call(h, "publish", 2, encode(&1_u64)),
+        Reply::err(Error::Busy)
+    );
+    assert_eq!(rig.replace(h, 0, 6, "typed"), Reply::ok(Out::Bytes(vec![])));
+    assert_eq!(rig.read(buffer), b"typed");
+    rig.source_busy.set(false);
+    assert_eq!(finish(&rig, job).error, "Stale");
+    rig.ok(Op::Close { h: job });
+}
+
+#[test]
+fn last_reader_cancels_and_releases_storage_and_a_second_reader_keeps_work() {
+    let rig = Rig::with_limit("refresh-cancel", 100_000);
+    let source = rig.file("file", b"before");
+    let buffer = rig.buffer(source);
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    std::fs::write(rig.dir.0.join("file"), vec![b'x'; 60000]).unwrap();
+    let job = start(&rig, h, 1);
+    assert!(!status(&rig, job).done);
+    assert!(!status(&rig, job).done);
+    rig.ok(Op::Close { h: job });
+    assert_eq!(rig.read(buffer), b"before");
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (1, 1));
+    let job = start(&rig, h, 1);
+    let Out::Info(info) = rig.ok(Op::Info { rd: buffer }) else {
+        panic!("missing Buffer");
+    };
+    assert!(info.apis.contains(&refresh::hash()));
+    let Out::Rds(children) = rig.ok(Op::Children { rd: buffer }) else {
+        panic!("missing jobs");
+    };
+    let root = *children
+        .iter()
+        .find(|&&rd| rd != rig.lookup(buffer, "source"))
+        .unwrap();
+    let second = rig.open(root, Rights::READ);
+    rig.ok(Op::Close { h: job });
+    assert_eq!(finish(&rig, second).error, "");
+    rig.ok(Op::Close { h: second });
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 2));
+}
+
+#[test]
+fn in_place_source_changes_are_stale_and_admission_rejects_wrong_heads() {
+    use std::os::unix::fs::FileExt;
+    let rig = Rig::new("refresh-source-fence");
+    let source = rig.file("file", b"before");
+    let buffer = rig.buffer(source);
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    assert_eq!(
+        rig.call(h, "refresh", 0, encode(&0_u64)),
+        Reply::err(Error::Invalid)
+    );
+    assert_eq!(
+        rig.call(h, "refresh", 0, encode(&2_u64)),
+        Reply::err(Error::Stale)
+    );
+    std::fs::write(rig.dir.0.join("file"), vec![b'x'; 40000]).unwrap();
+    let job = start(&rig, h, 1);
+    assert!(!status(&rig, job).done);
+    assert!(!status(&rig, job).done);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(rig.dir.0.join("file"))
+        .unwrap()
+        .write_all_at(b"changed", 30000)
+        .unwrap();
+    assert_eq!(finish(&rig, job).error, "Stale");
+    assert_eq!(rig.read(buffer), b"before");
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (1, 1));
+    rig.ok(Op::Close { h: job });
+}

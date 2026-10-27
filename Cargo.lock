@@ -140,6 +140,8 @@ dependencies = [
  "reovim-client-region",
  "reovim-client-sh",
  "reovim-client-tui",
+ "reovim-fs-api",
+ "reovim-git-api",
  "reovim-host",
  "reovim-kernel-abi",
  "reovim-kernel-interface",
@@ -147,7 +149,9 @@ dependencies = [
  "reovim-module-coreutils",
  "reovim-module-elf",
  "reovim-module-fs",
+ "reovim-module-git",
  "reovim-module-hex",
+ "reovim-module-mesh",
  "reovim-module-search",
  "reovim-module-sysutils",
  "reovim-module-text",
@@ -156,6 +160,7 @@ dependencies = [
  "reovim-plugin-diagnostics",
  "reovim-plugin-explorer",
  "reovim-plugin-fipe",
+ "reovim-plugin-git",
  "reovim-plugin-indent",
  "reovim-plugin-markdown",
  "reovim-plugin-minibuffer",
@@ -168,6 +173,7 @@ dependencies = [
  "reovim-plugin-whichkey",
  "reovim-rig",
  "reovim-sdk",
+ "reovim-search-api",
 ]
 
 [[package]]
@@ -249,6 +255,16 @@ dependencies = [
 name = "reovim-fs-api"
 version = "0.16.0-dev"
 dependencies = [
+ "reovim-kernel-interface",
+ "reovim-sdk",
+]
+
+[[package]]
+name = "reovim-git-api"
+version = "0.16.0-dev"
+dependencies = [
+ "fipe",
+ "reovim-kernel-interface",
  "reovim-sdk",
 ]
 
@@ -265,6 +281,7 @@ name = "reovim-host"
 version = "0.16.0-dev"
 dependencies = [
  "crossterm",
+ "reovim-kernel-interface",
 ]
 
 [[package]]
@@ -294,15 +311,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-mesh-api"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-kernel-interface",
+ "reovim-sdk",
+]
+
+[[package]]
 name = "reovim-module-coreutils"
 version = "0.16.0-dev"
 dependencies = [
  "reovim-client",
  "reovim-client-api",
  "reovim-kernel-interface",
+ "reovim-module-search",
  "reovim-pattern",
  "reovim-rig",
  "reovim-sdk",
+ "reovim-search-api",
 ]
 
 [[package]]
@@ -328,6 +355,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-module-git"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-fs-api",
+ "reovim-git-api",
+ "reovim-host",
+ "reovim-kernel-interface",
+ "reovim-kernel-runtime",
+ "reovim-module-fs",
+ "reovim-module-text",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-text-api",
+]
+
+[[package]]
 name = "reovim-module-hex"
 version = "0.16.0-dev"
 dependencies = [
@@ -339,12 +382,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-module-mesh"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-tui",
+ "reovim-kernel-interface",
+ "reovim-mesh-api",
+ "reovim-plugin-vim-host",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-text-api",
+]
+
+[[package]]
 name = "reovim-module-search"
 version = "0.16.0-dev"
 dependencies = [
  "reovim-client",
  "reovim-client-api",
+ "reovim-fs-api",
+ "reovim-host",
  "reovim-kernel-interface",
+ "reovim-module-fs",
  "reovim-pattern",
  "reovim-rig",
  "reovim-sdk",
@@ -445,13 +506,35 @@ dependencies = [
  "reovim-client-api",
  "reovim-client-sh",
  "reovim-client-tui",
+ "reovim-git-api",
  "reovim-kernel-interface",
+ "reovim-mesh-api",
  "reovim-module-coreutils",
  "reovim-module-sysutils",
  "reovim-plugin-diagnostics",
  "reovim-rig",
  "reovim-sdk",
  "reovim-search-api",
+ "reovim-text-api",
+]
+
+[[package]]
+name = "reovim-plugin-git"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-region",
+ "reovim-client-tui",
+ "reovim-git-api",
+ "reovim-host",
+ "reovim-kernel-interface",
+ "reovim-module-fs",
+ "reovim-module-git",
+ "reovim-plugin-picker",
+ "reovim-plugin-vim-host",
+ "reovim-rig",
+ "reovim-sdk",
  "reovim-text-api",
 ]
 
@@ -556,6 +639,7 @@ dependencies = [
  "reovim-client-sh",
  "reovim-client-tui",
  "reovim-kernel-interface",
+ "reovim-module-search",
  "reovim-plugin-bufferline",
  "reovim-plugin-minibuffer",
  "reovim-plugin-statusline",
@@ -573,6 +657,7 @@ dependencies = [
  "reovim-client-region",
  "reovim-client-tui",
  "reovim-kernel-interface",
+ "reovim-module-hex",
  "reovim-plugin-bufferline",
  "reovim-plugin-cli",
  "reovim-plugin-minibuffer",

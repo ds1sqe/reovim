@@ -230,3 +230,72 @@ fn focus_finishes_replace_mode_before_selecting_another_window() {
     vim.activate_window(Rd(1)).unwrap();
     assert_eq!(vim.position(), (0, 1));
 }
+
+#[test]
+fn paged_replacement_keeps_global_retained_positions_marks_and_jumps() {
+    use reovim_plugin_vim::{PageWant, Paging, Pos};
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), Some(Rd(30)), b"aaa\nbbb\n", 1, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    let want = PageWant { line: 101, want: 1, top: 101 };
+    vim.loaded_page(
+        Paging { first: 100, rows: 1000, stride: 4 },
+        b"aaa\nbbb\n",
+        &want,
+    )
+    .unwrap();
+    vim.copy_window(Rd(1), Rd(2)).unwrap();
+    let jumps = vim.window_jumps(Rd(1)).unwrap();
+    vim.activate_window(Rd(2)).unwrap();
+    vim.loaded_page(
+        Paging { first: 900, rows: 1000, stride: 4 },
+        b"ccc\nddd\n",
+        &PageWant { line: 901, want: 1, top: 901 },
+    )
+    .unwrap();
+    typed(&mut vim, "rZ");
+    assert_eq!(vim.window_view(Rd(1)).unwrap().cursor, 405);
+    assert_eq!(vim.window_view(Rd(1)).unwrap().top, 404);
+    assert_eq!(vim.window_jumps(Rd(1)).unwrap(), jumps);
+    assert!(
+        vim.window_marks(Rd(1))
+            .unwrap()
+            .iter()
+            .any(|(name, pos, _)| *name == '['
+                && *pos == Pos { line: 901, column: 1 })
+    );
+    assert_eq!(vim.window_position(Rd(1)), Err(Error::Busy));
+    assert_eq!(vim.activate_window(Rd(1)), Err(Error::Busy));
+    assert_eq!(vim.position(), (901, 1));
+}
+
+#[test]
+fn transient_pointer_page_updates_global_passive_position_without_recentering()
+{
+    use reovim_plugin_vim::{PageWant, Paging};
+    let mut vim = Vim::default();
+    vim.opened(Rd(20), None, b"aaa\nbbb\n", 1, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    vim.loaded_page(
+        Paging { first: 100, rows: 1000, stride: 4 },
+        b"aaa\nbbb\n",
+        &PageWant { line: 101, want: 1, top: 101 },
+    )
+    .unwrap();
+    vim.copy_window(Rd(1), Rd(2)).unwrap();
+    let prepared = Paging { first: 900, rows: 1000, stride: 4 }
+        .prepare(b"ccc\nddd\n", PageWant { line: 901, want: 2, top: 900 })
+        .unwrap();
+    vim.pointed_page(
+        Rd(2),
+        Position { cursor: 3606, top: 3600, want: 2 },
+        false,
+        prepared,
+    )
+    .unwrap();
+    assert_eq!(vim.window_view(Rd(2)).unwrap().cursor, 3606);
+    assert_eq!(vim.window_view(Rd(2)).unwrap().top, 3600);
+    assert_eq!(vim.position(), (101, 1));
+    assert_eq!(vim.origin(), 400);
+    assert_eq!(vim.text(), "aaa\nbbb\n");
+}

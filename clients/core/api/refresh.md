@@ -1,0 +1,36 @@
+# Draft source refresh
+
+`client.draft.refresh(expected)` admits a READ job without flushing pending
+edits. `expected` is the nonzero visible draft generation; zero is `Invalid`
+and a different generation is `Stale`. The draft must be an eager editable
+Text Buffer exposing [source refresh](../../../modules/text/api/refresh.md).
+Scratch drafts, read-only presentations and other providers refuse rather
+than invent source or overwrite semantics.
+
+Keep a READ handle and read the encoded `draft.Refresh` status to service
+bounded work. Each poll performs one Text job poll or captures at most 16 KiB
+of the resulting Buffer. At most 64 jobs and 64 MiB of temporary candidate
+bytes are retained per Client. Pressure refuses `NoSpace`. Closing the last
+reader cancels unfinished Client work and releases the Text observer; any
+already installed Text History child remains. Closing the draft cancels its
+jobs. A completed job is immutable and announces Modify.
+
+An unchanged source leaves pending edits intact and editable. A changed
+source reloads only a clean idle draft whose visible generation and cached
+History still match the captured values. Capture and installation also fence
+the server Buffer head. A clean draft can adopt a refresh installed by
+another Client; it does not assume its own Text job created the new head.
+
+Dirty or concurrently edited drafts keep their accepted bytes. If their
+source or server head changed, they are flagged externally changed and stale;
+subsequent sync, save and edits refuse `Stale` through the existing conflict
+path. A deleted/unreadable source also retains the draft and flags the failed
+refresh. Unsupported providers are left alone. `external` reports this
+unresolved state, which explicit `draft.reload` clears. An error is a Kernel
+Error name, empty on success; `generation` is the retained visible generation.
+An unchanged-source result whose draft moved is discarded as `Stale` without
+flagging a source conflict.
+
+Refresh never saves or resets History. Clients own conflict presentation;
+Text owns source capture and the one undoable published History child.
+Checkout is the first trigger; this declaration introduces no file watcher.

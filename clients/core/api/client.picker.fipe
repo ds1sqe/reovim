@@ -1,19 +1,13 @@
-##! The focusable picker; the owner supplies identities and actions.
-##! A children source snapshots immediate children in listing order;
-##! item ids there are child Rds. Sequence-producing owners normalize
-##! their output to Items and retain the id-to-value association.
-##! Duplicate ids are Invalid. Snapshots validate before focus; a
-##! second session is Busy. At most 16384 entries and 16 MiB encoded
-##! candidate bytes; overflow is NoSpace, never silent truncation.
-##! `start` opens a loading session. `append` preserves the query and
-##! selected id; `done` ends loading. Batch identity/aggregate refusal
-##! discards the stream and restores focus. Owners also call `cancel`
-##! after any transport/type refusal or source error. Query is 256 bytes.
-##! The Plugin reuses sh::Line and owns subsequence ranking; see
-##! `picker.md`. Choosing/cancelling calls the owner once after routing.
-##! Owner/source disappearance cancels and restores editing focus.
-##! These declarations do not install a picker provider.
-##! picker api, version 2.
+##! Focusable picker with owner-retained identities. Static sources keep
+##! local subsequence ranking. Live sources preserve producer order;
+##! query callbacks only queue work, never perform source I/O.
+##! Start returns a provider-global increasing epoch. Live query edits
+##! allocate a fresh epoch, disable selection and queue owner.query.
+##! Replace accepts that epoch; valid=false keeps last-valid rows
+##! disabled. Old batches/actions/previews are discarded quietly.
+##! Bounds: 16,384 entries, 16 MiB candidate data, query 256 bytes.
+##! Invalid identities/aggregate overflow cancel and restore focus.
+##! picker api, version 3.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.picker>
 ## The Start type.
@@ -22,15 +16,21 @@ pub type Start {
     pub owner: Rd<()>,
     ## The prompt field.
     pub prompt: String,
+    ## The live field.
+    pub live: Bool,
 }
 ## The Batch type.
 pub type Batch {
     ## The owner field.
     pub owner: Rd<()>,
+    ## The epoch field.
+    pub epoch: U64,
     ## The items field.
     pub items: Vec<Item>,
     ## The done field.
     pub done: Bool,
+    ## The status field.
+    pub status: String,
 }
 ## The Item type.
 pub type Item {
@@ -40,6 +40,39 @@ pub type Item {
     pub text: String,
     ## The doc field.
     pub doc: String,
+}
+## The Replacement type.
+pub type Replacement {
+    ## The owner field.
+    pub owner: Rd<()>,
+    ## The epoch field.
+    pub epoch: U64,
+    ## The items field.
+    pub items: Vec<Item>,
+    ## The done field.
+    pub done: Bool,
+    ## The valid field.
+    pub valid: Bool,
+    ## The status field.
+    pub status: String,
+}
+## The Preview type.
+pub type Preview {
+    ## The owner field.
+    pub owner: Rd<()>,
+    ## The epoch field.
+    pub epoch: U64,
+    ## The id field.
+    pub id: U64,
+    ## The text field.
+    pub text: String,
+}
+## The Cancel type.
+pub type Cancel {
+    ## The owner field.
+    pub owner: Rd<()>,
+    ## The epoch field.
+    pub epoch: U64,
 }
 ## The Open type.
 pub type Open {
@@ -60,12 +93,16 @@ pub type Items {
     pub items: Vec<Item>,
 }
 ## Needs WRITE.
-pub children: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (source: Rd<()>) -> (prompt: String) -> ()
+pub children: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (source: Rd<()>) -> (prompt: String) -> U64
 ## Needs WRITE.
-pub items: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (prompt: String) -> (items: Vec<Item>) -> ()
+pub items: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (prompt: String) -> (items: Vec<Item>) -> U64
 ## Needs WRITE.
-pub start: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (prompt: String) -> ()
+pub start: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (prompt: String) -> (live: Bool) -> U64
 ## Needs WRITE.
-pub append: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (items: Vec<Item>) -> (done: Bool) -> ()
+pub append: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (epoch: U64) -> (items: Vec<Item>) -> (done: Bool) -> (status: String) -> ()
 ## Needs WRITE.
-pub cancel: (h: Rd<client.picker>) -> (owner: Rd<()>) -> ()
+pub cancel: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (epoch: U64) -> ()
+## Needs WRITE.
+pub replace: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (epoch: U64) -> (items: Vec<Item>) -> (done: Bool) -> (valid: Bool) -> (status: String) -> ()
+## Needs WRITE.
+pub preview: (h: Rd<client.picker>) -> (owner: Rd<()>) -> (epoch: U64) -> (id: U64) -> (text: String) -> ()

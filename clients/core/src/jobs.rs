@@ -4,11 +4,12 @@
 //! [`Start`] once. No backend means Unsupported, never inline execution.
 
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
-use core::cell::{OnceCell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
 use reovim_client_api::{job, jobs};
 use reovim_kernel_interface::{
-    Calls, Driver, DriverId, Error, Flags, Hash, Kind, Rd, Reply, Rights,
+    Calls, Driver, DriverId, Error, Flags, Hash, Kind, ModuleId, Rd, Reply,
+    Rights,
 };
 
 /// A hosted completion that is safe to abandon without waiting.
@@ -18,7 +19,7 @@ use reovim_kernel_interface::{
 /// fn collect(work: &mut dyn Work) { let _ready = work.poll(); }
 /// ```
 pub trait Work {
-    /// Take a completion without waiting or advancing work.
+    /// Collect completion without waiting; bounded transport may be pumped.
     ///
     /// See the trait's example. None means still running.
     fn poll(&mut self) -> Option<Result<Vec<u8>, Error>>;
@@ -32,14 +33,21 @@ pub trait Work {
 /// ```
 pub type Start = Box<dyn Fn(&str, Vec<u8>) -> Result<Box<dyn Work>, Error>>;
 
-struct Running {
+pub(crate) struct Running {
     work: Box<dyn Work>,
     status: job::Status,
+    clipboard: bool,
+    warned: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Jobs {
     home: OnceCell<Rd>,
+    clipboard: RefCell<Option<crate::Clip>>,
+    module: Cell<Option<ModuleId>>,
+    legacy_read: Cell<Option<Rd>>,
+    clipboard_cursor: Cell<usize>,
+    legacy_writes: RefCell<Vec<Rd>>,
     start: RefCell<Option<Start>>,
     running: RefCell<BTreeMap<Rd, Running>>,
 }
@@ -94,6 +102,20 @@ impl jobs::Api for Jobs {
             &request.producer,
             request.input,
         )?;
+        self.record(ctx, work, false)
+    }
+}
+
+impl Jobs {
+    fn record(
+        &self,
+        ctx: &dyn Calls,
+        work: Box<dyn Work>,
+        clipboard: bool,
+    ) -> Result<Rd, Error> {
+        if self.running.borrow().len() >= 64 {
+            return Err(Error::NoSpace);
+        }
         let home = *self.home.get().ok_or(Error::Gone)?;
         let rd = ctx.register(DriverId(2), home, None)?;
         if let Err(error) = ctx.report(rd, Flags::READ, &[job::decl()]) {
@@ -104,6 +126,8 @@ impl jobs::Api for Jobs {
             rd,
             Running {
                 work,
+                clipboard,
+                warned: false,
                 status: job::Status {
                     done: false,
                     error: alloc::string::String::new(),
@@ -120,6 +144,9 @@ impl job::Api for Jobs {
         let (status, changed) = self.polled(rd)?;
         if changed {
             ctx.changed(rd, Kind::Modify)?;
+        }
+        if status.done {
+            self.warn(ctx, rd, &status.error);
         }
         Ok(status)
     }
@@ -176,3 +203,5 @@ impl Driver for Jobs {
         Reply::ok(())
     }
 }
+
+mod clipboard;

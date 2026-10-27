@@ -31,6 +31,14 @@ impl Candidates {
         Ok(candidates)
     }
 
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.labels.clear();
+        self.hits.clear();
+        self.ids.clear();
+        self.bytes = 4;
+    }
+
     pub fn append(&mut self, items: Vec<Item>) -> Result<(), Error> {
         let (mut ids, bytes) = validate(&items)?;
         let total = self.bytes + bytes - 4;

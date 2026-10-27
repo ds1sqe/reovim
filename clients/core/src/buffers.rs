@@ -41,6 +41,8 @@
 
 mod canonical;
 mod ownership;
+mod paging;
+mod refreshes;
 mod saves;
 mod syntax;
 
@@ -58,10 +60,13 @@ use reovim_kernel_interface::{
 };
 use reovim_sdk::{cell, encode, ops};
 use reovim_syntax_api::view;
-use reovim_text_api::{history, open as text_open, publish, readback, text};
+use reovim_text_api::{
+    bytes, history, open as text_open, pages, publish, readback, text,
+};
 
 use crate::Host;
 use crate::client::ROOT;
+use paging::presentation;
 use syntax::Syntax;
 
 /// This Driver's number in the `dev` Module.
@@ -79,6 +84,12 @@ const EDITS: usize = 256;
 /// it.
 const NODE: Flags = Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Conflict {
+    Concurrent,
+    External,
+}
+
 /// One draft: the Buffer it is over, and what has not gone down yet.
 struct Draft {
     /// The server Buffer, and the handle this Driver holds on it.
@@ -88,19 +99,31 @@ struct Draft {
     /// The draft; what the View is laid out on.
     bytes: Vec<u8>,
     generation: u64,
+    byte_source: bool,
+    paging: Option<paging::Paging>,
     /// The server's history as of the last flush. Its head is the
     /// revision the pending edits are taken against.
     tree: Option<history::Tree>,
     pending: Vec<text::Edit>,
     /// Set once a flush the server answered `Stale` was not sent
     /// again: cleared only by `reload`, with `pending`.
-    stale: bool,
+    stale: Option<Conflict>,
     readback: bool,
     corrections: Option<(u64, readback::Changed)>,
     syntax: Option<Box<Syntax>>,
 }
 
 impl Draft {
+    fn origin(&self) -> u64 {
+        self.paging.as_ref().map_or(0, paging::Paging::origin)
+    }
+
+    fn length(&self) -> u64 {
+        self.paging
+            .as_ref()
+            .map_or(self.bytes.len() as u64, |page| page.shape.length)
+    }
+
     fn published(&mut self, revision: u64) -> Result<(), Error> {
         self.tree.as_mut().ok_or(Error::Denied)?.published = revision;
         Ok(())
@@ -113,6 +136,26 @@ impl Draft {
             self.bytes = bytes;
             self.corrections = None;
         }
+        Ok(())
+    }
+
+    fn refreshed(
+        &mut self,
+        bytes: Vec<u8>,
+        paging: Option<paging::Paging>,
+    ) -> Result<(), Error> {
+        let moved = self
+            .paging
+            .as_ref()
+            .zip(paging.as_ref())
+            .is_some_and(|(before, after)| before.shape != after.shape);
+        if moved && self.bytes == bytes {
+            self.generation =
+                self.generation.checked_add(1).ok_or(Error::NoSpace)?;
+            self.corrections = None;
+        }
+        self.content(bytes)?;
+        self.paging = paging;
         Ok(())
     }
 
@@ -156,6 +199,7 @@ enum Node {
     List,
     Draft(Draft),
     Save(saves::Save),
+    Refresh(refreshes::Refresh),
     /// An `over` or a `source` child: a read gives the rd it names.
     Pointer(Rd),
     Tokens(Rd),
@@ -181,8 +225,8 @@ struct State {
 /// The drafts, and the list that makes them.
 pub struct Buffers {
     /// The list, the draft's apis, then the tokens child's declaration.
-    decls: [Decl; 7],
-    hashes: [Hash; 7],
+    decls: [Decl; 8],
+    hashes: [Hash; 8],
     host: Weak<Host>,
     state: RefCell<State>,
 }
@@ -197,6 +241,7 @@ impl Buffers {
             draft::decl(),
             readback::decl(),
             view::decl(),
+            pages::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
         Self { decls, hashes, host, state: RefCell::new(State::default()) }
@@ -261,8 +306,12 @@ impl Buffers {
         h: Handle,
     ) -> Result<Rd, Error> {
         let list = self.state.borrow().list.ok_or(Error::Invalid)?;
-        let bytes = ops::whole(ctx, h)?;
-        let versioned = ops::info(ctx, over)?.apis.contains(&history::hash());
+        let info = ops::info(ctx, over)?;
+        let byte_source = info.apis.contains(&bytes::hash())
+            && !info.apis.contains(&text::hash());
+        let paging = paging::admit(ctx, h, &info.apis)?;
+        let bytes = presentation(ctx, h, byte_source, paging.as_ref())?;
+        let versioned = info.apis.contains(&history::hash());
         let tree =
             versioned.then(|| history::Call(&mut ctx, h).tree()).transpose()?;
         let readback = ops::info(ctx, over)?.apis.contains(&readback::hash());
@@ -274,7 +323,7 @@ impl Buffers {
             s.made += 1;
             (s.made - 1).to_string()
         };
-        let syntax = if tree.is_some() {
+        let syntax = if tree.is_some() && !byte_source && paging.is_none() {
             Syntax::for_source(ctx, source, over, h)?.map(Box::new)
         } else {
             None
@@ -287,9 +336,11 @@ impl Buffers {
             source,
             bytes,
             generation: 1,
+            byte_source,
+            paging,
             tree,
             pending,
-            stale: false,
+            stale: None,
             readback,
             corrections: None,
             syntax,
@@ -298,6 +349,12 @@ impl Buffers {
         if !versioned {
             apis.retain(|d| d.hash() != history::hash());
         }
+        if byte_source {
+            apis.retain(|d| d.hash() != text::hash());
+        }
+        if self::paging::present(&draft) {
+            apis.push(self.decls[7].clone());
+        }
         let rd = self.add(ctx, list, &name, NODE, &apis, Node::Draft(draft))?;
         if has_syntax {
             self.add(
@@ -305,7 +362,7 @@ impl Buffers {
                 rd,
                 "tokens",
                 Flags::READ,
-                &self.decls[6..],
+                &self.decls[6..7],
                 Node::Tokens(rd),
             )?;
             self.add(
@@ -313,7 +370,7 @@ impl Buffers {
                 rd,
                 "syntax",
                 Flags::READ,
-                &self.decls[6..],
+                &self.decls[6..7],
                 Node::Syntax(rd),
             )?;
         }
@@ -353,7 +410,8 @@ impl Buffers {
             | Node::Syntax(_)
             | Node::Tokens(_)
             | Node::Owner { .. }
-            | Node::Save(_) => None,
+            | Node::Save(_)
+            | Node::Refresh(_) => None,
         };
         self.state.borrow().nodes.iter().find_map(same)
     }
@@ -407,10 +465,14 @@ impl Buffers {
         expected: u64,
         edits: &[text::Edit],
     ) -> Result<(), Error> {
-        if self.on(rd, |draft| draft.stale)? {
+        if self.on(rd, |draft| draft.stale.is_some())? {
             return Err(Error::Stale);
         }
+        if self.on(rd, |draft| draft.byte_source)? {
+            return Err(Error::Denied);
+        }
         self.on(rd, |draft| draft.revision())??;
+        self.paged_edits(ctx, rd, edits)?;
         let more = edits.len();
         if self.on(rd, |draft| draft.pending.len() + more > EDITS)? {
             self.flushed(ctx, rd)?;
@@ -424,9 +486,11 @@ impl Buffers {
         // as modules/text lands one `replace_many`.
         let mut next = draft.bytes.clone();
         for edit in edits {
-            canonical::edit_boundary(&next, edit, draft.readback)?;
+            let edit = paging::local(draft, edit)?;
+            canonical::edit_boundary(&next, &edit, draft.readback)?;
             next = spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
         }
+        paging::validate_body(draft.paging.as_ref(), &next)?;
         draft.content(next)?;
         draft.pending.extend_from_slice(edits);
         // The borrow is gone before the Modify: what a watcher does
@@ -442,7 +506,7 @@ impl Buffers {
     /// Empty syncs leave syntax and cached viewports alone: no source write
     /// needs acknowledgement. Every real flush refreshes before more edits.
     fn flushed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        if self.on(rd, |draft| draft.stale)? {
+        if self.on(rd, |draft| draft.stale.is_some())? {
             return Err(Error::Stale);
         }
         // Nothing of the borrow outlives the call: it goes down the
@@ -461,7 +525,7 @@ impl Buffers {
             // same way with no wire message, until `reload` takes the
             // server's head in their place.
             Err(Error::Stale) => {
-                self.on(rd, |draft| draft.stale = true)?;
+                self.on(rd, |draft| draft.stale = Some(Conflict::Concurrent))?;
                 self.syntax(rd, |syntax| syntax.retire(ctx))?;
                 Err(Error::Stale)
             }
@@ -519,15 +583,19 @@ impl Buffers {
         rd: Rd,
         h: Handle,
     ) -> Result<(), Error> {
-        let bytes = ops::whole(ctx, h)?;
+        let (byte_source, page) = self.on(rd, |draft| {
+            (draft.byte_source, draft.paging.as_ref().map(|page| page.first))
+        })?;
+        let paging = paging::reload(ctx, h, page)?;
+        let bytes = presentation(ctx, h, byte_source, paging.as_ref())?;
         let versioned = self.on(rd, |draft| draft.tree.is_some())?;
         let tree =
             versioned.then(|| history::Call(&mut ctx, h).tree()).transpose()?;
         self.on(rd, |draft| {
-            draft.content(bytes)?;
+            draft.refreshed(bytes, paging)?;
             draft.tree = tree;
             draft.pending.clear();
-            draft.stale = false;
+            draft.stale = None;
             Ok(())
         })??;
         self.syntax(rd, |syntax| syntax.retire(ctx))?;
@@ -586,7 +654,7 @@ impl Buffers {
                 rd,
                 "tokens",
                 Flags::READ,
-                &self.decls[6..],
+                &self.decls[6..7],
                 Node::Tokens(rd),
             )?;
             self.add(
@@ -594,7 +662,7 @@ impl Buffers {
                 rd,
                 "syntax",
                 Flags::READ,
-                &self.decls[6..],
+                &self.decls[6..7],
                 Node::Syntax(rd),
             )?;
         }
@@ -602,7 +670,18 @@ impl Buffers {
     }
 
     /// The draft's bytes, or the rd an `over` or a `source` names.
-    fn reading(&self, rd: Rd, at: u64, len: usize) -> Result<Vec<u8>, Error> {
+    fn reading(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        at: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let paged =
+            self.on(rd, |draft| draft.paging.is_some()).unwrap_or(false);
+        if paged {
+            return self.paged_bytes(ctx, rd, at, len);
+        }
         let s = self.state.borrow();
         match s.nodes.get(&rd) {
             Some(Node::Draft(draft)) => Ok(part(&draft.bytes, at, len)),
@@ -647,7 +726,8 @@ impl Buffers {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let [list, text, history, publish, draft, readback, view] = self.hashes;
+        let [list, text, history, publish, draft, readback, view, pages] =
+            self.hashes;
         match api {
             a if a == list => buffers::dispatch(self, ctx, rd, number, input),
             a if a == text => text::dispatch(self, ctx, rd, number, input),
@@ -662,6 +742,7 @@ impl Buffers {
                 readback::dispatch(self, ctx, rd, number, input)
             }
             a if a == view => view::dispatch(self, ctx, rd, number, input),
+            a if a == pages => pages::dispatch(self, ctx, rd, number, input),
             _ => Err(Error::Unsupported),
         }
     }
@@ -692,12 +773,13 @@ impl buffers::Api for Buffers {
         let h = self.handle(draft)?;
         let sent = self.flushed(ctx, draft);
         let saves = self.close_saves(ctx, draft);
+        let refreshes = self.close_refreshes(ctx, draft);
         self.syntax(draft, |syntax| syntax.retire(ctx))?;
         let below = ops::children(ctx, draft);
         self.forgotten(draft, below.as_deref().unwrap_or(&[]));
         let gone = ctx.unregister(draft);
         let closed = ops::close(ctx, h);
-        sent.and(saves).and(below).and(gone).and(closed)
+        sent.and(saves).and(refreshes).and(below).and(gone).and(closed)
     }
 }
 
@@ -789,6 +871,15 @@ impl publish::Api for Buffers {
 }
 
 impl draft::Api for Buffers {
+    fn refresh(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<Rd, Error> {
+        self.start_refresh(ctx, rd, expected)
+    }
+
     fn generation(&self, _: &dyn Calls, rd: Rd) -> Result<u64, Error> {
         self.on(rd, |draft| draft.generation)
     }
@@ -803,7 +894,7 @@ impl draft::Api for Buffers {
         if edits == 0 || edits > EDITS {
             return Err(Error::Invalid);
         }
-        if self.on(rd, |draft| draft.stale)? {
+        if self.on(rd, |draft| draft.stale.is_some())? {
             return Err(Error::Stale);
         }
         if self.on(rd, |draft| draft.pending.len() + edits > EDITS)? {
@@ -957,11 +1048,17 @@ impl Driver for Buffers {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if matches!(
+            self.state.borrow().nodes.get(&Rd(h)),
+            Some(Node::Refresh(_))
+        ) {
+            return self.source_refreshed(ctx, Rd(h), at, len).into();
+        }
         if matches!(self.state.borrow().nodes.get(&Rd(h)), Some(Node::Save(_)))
         {
             return self.saved(ctx, Rd(h), at, len).into();
         }
-        self.reading(Rd(h), at, len).into()
+        self.reading(ctx, Rd(h), at, len).into()
     }
 
     fn write(
@@ -975,6 +1072,12 @@ impl Driver for Buffers {
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        if matches!(
+            self.state.borrow().nodes.get(&Rd(h)),
+            Some(Node::Refresh(_))
+        ) {
+            return self.close_refresh(ctx, Rd(h)).into();
+        }
         if matches!(self.state.borrow().nodes.get(&Rd(h)), Some(Node::Save(_)))
         {
             return self.close_save(ctx, Rd(h)).into();
@@ -1019,9 +1122,10 @@ fn buffer(mut ctx: &dyn Calls, source: Option<Rd>) -> Result<Rd, Error> {
             return Ok(source);
         }
         let apis = info.apis;
-        if [text::hash(), history::hash(), publish::hash()]
+        if [history::hash(), publish::hash()]
             .iter()
             .all(|api| apis.contains(api))
+            && (apis.contains(&text::hash()) || apis.contains(&bytes::hash()))
         {
             return Ok(source);
         }

@@ -126,14 +126,6 @@ pub fn symbol(_: &Library) -> Result<*const core::ffi::c_void, Error> {
     Err(Error::Unsupported)
 }
 
-pub fn clipboard_read() -> Result<Vec<u8>, Error> {
-    Err(Error::Unsupported)
-}
-
-pub fn clipboard_write(_: &[u8]) -> Result<(), Error> {
-    Err(Error::Unsupported)
-}
-
 pub fn runtime() -> Result<String, Error> {
     Err(Error::Unsupported)
 }
@@ -199,5 +191,43 @@ pub fn metadata(_: &str) -> Result<Option<Stat>, Error> {
 }
 
 pub fn regular(_: &str) -> Result<Option<Stat>, Error> {
+    Err(Error::Unsupported)
+}
+
+pub struct Source;
+
+impl Source {
+    pub fn open(_: &str) -> Result<Self, crate::fs::SourceError> {
+        Err(crate::fs::SourceError::Host(Error::Unsupported))
+    }
+
+    pub const fn len(&self) -> u64 {
+        0
+    }
+
+    pub fn read(
+        &mut self,
+        _: u64,
+        _: usize,
+    ) -> Result<Vec<u8>, crate::fs::SourceError> {
+        Err(crate::fs::SourceError::Host(Error::Unsupported))
+    }
+}
+
+pub struct Staged;
+
+impl Staged {
+    pub const fn poll(&mut self) -> Option<Result<(), Error>> {
+        Some(Err(Error::Unsupported))
+    }
+    pub const fn write(&mut self, _: u64, _: &[u8]) -> Result<bool, Error> {
+        Err(Error::Unsupported)
+    }
+    pub const fn seal(&mut self) -> Result<bool, Error> {
+        Err(Error::Unsupported)
+    }
+}
+
+pub const fn start_staged(_: &str, _: u64) -> Result<Staged, Error> {
     Err(Error::Unsupported)
 }

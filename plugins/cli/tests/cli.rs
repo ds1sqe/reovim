@@ -298,6 +298,7 @@ fn tab_lists_several_under_the_line() {
         "ls",
         "cat",
         "grep",
+        "grep_dir",
         "stat",
         "tree",
         "pour",

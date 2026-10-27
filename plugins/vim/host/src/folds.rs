@@ -25,6 +25,10 @@ impl Editor {
         stay: &Stay,
     ) -> Result<(), Error> {
         let generation = draft::Call(&mut &*ctx, stay.h).generation()?;
+        if self.vim.borrow().window_page_wanted(stay.window)?.is_some() {
+            self.remember_fold_content(stay.draft, generation);
+            return Ok(());
+        }
         if stay.fold_content.get() != generation {
             let bytes = ops::whole(ctx, stay.h)?;
             self.tree_changed(ctx, stay.draft)?;

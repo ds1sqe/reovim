@@ -15,6 +15,8 @@
 ##! rules, negation, escapes, `*`, `**`, `?` and bracket classes.
 ##! Excluded directories are pruned; a descendant alone cannot restore
 ##! one. Other hidden paths are included; `.git` metadata is omitted.
+##! Only regular files are eligible; non-file/non-directory entries such
+##! as FIFOs and sockets are omitted by the host metadata classification.
 ##! Only regular ignore files are read, not symlinks. Git configuration,
 ##! global excludes, `info/exclude`, `.rgignore` and index/tracked state
 ##! are not consulted. There are no subprocess calls.
@@ -26,7 +28,8 @@
 ##! entries and returns at most 256 files (the wire bound is 2,048).
 ##! Newly entered rule scopes admit at most 1 MiB input and 4,096 rules
 ##! cumulatively. Matching has an 8,388,608 token-position work budget
-##! per page and refuses explicitly when exhausted.
+##! per page. Exhaustion returns a continuation before the unfinished
+##! entry; one entry exceeding a fresh page budget refuses NoSpace.
 ##!
 ##! Metadata-validated caches retain at most 65,536 directory names and
 ##! 16 MiB name/key/vector data; ignore inputs retain at most 1 MiB and

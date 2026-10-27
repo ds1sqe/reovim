@@ -65,6 +65,10 @@ fn committed_renderings_match() {
         reovim_client_api::folds::text("client"),
     );
     assert_eq!(
+        include_str!("../client.clipboard.fipe"),
+        reovim_client_api::clipboard::text("client"),
+    );
+    assert_eq!(
         include_str!("../client.execution.fipe"),
         reovim_client_api::execution::text("client"),
     );
@@ -228,4 +232,17 @@ fn timed_looks_keep_deadlines_and_requesting_window_identity() {
         window: reovim_kernel_interface::Rd(42),
     };
     assert_eq!(decode::<looks::Range>(&encode(&query)), Ok(query));
+}
+
+#[test]
+fn git_presentation_rendering_and_actions_stay_public() {
+    assert_eq!(
+        include_str!("../client.git.fipe"),
+        reovim_client_api::git::text("client")
+    );
+    let methods = reovim_client_api::git::decl().methods;
+    assert_eq!(methods[0].right, Rights::READ);
+    assert_eq!(methods[1].right, Rights::WRITE);
+    assert_eq!(methods[2].right, Rights::WRITE);
+    assert_eq!(methods[3].right, Rights::WRITE);
 }

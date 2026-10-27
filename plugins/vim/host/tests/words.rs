@@ -237,11 +237,20 @@ fn the_listing_is_every_full_name_and_every_abbreviation() {
         "FipeRepl",
         "DiagnosticNext",
         "DiagnosticPrevious",
+        "GitNextHunk",
+        "GitPreviousHunk",
+        "GitStageHunk",
+        "GitResetHunk",
+        "GitPreviewHunk",
+        "GitBlameLine",
+        "GitBranches",
+        "GitLog",
         "bind",
         "point",
         "goto",
         "search",
         "pick",
+        "sg",
     ];
     // Full names, in `declared`'s own order, and their
     // abbreviations beside them: nvim's own minimum for a name it

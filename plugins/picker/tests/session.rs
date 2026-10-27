@@ -4,6 +4,7 @@ use reovim_client::{
     Host,
     dev::{self, Clip},
 };
+use reovim_client_api::chrome::picker::Call as PickCall;
 use reovim_client_api::chrome::{pick_owner, picker, regions};
 use reovim_client_api::{Key, NONE, keyboard, origin, resolver, window};
 use reovim_kernel_interface::{
@@ -27,6 +28,8 @@ reovim_sdk::declare! {
 struct Owner {
     trace: RefCell<Vec<Option<u64>>>,
     fail: Cell<bool>,
+    queries: RefCell<Vec<pick_owner::Query>>,
+    previews: RefCell<Vec<pick_owner::Choice>>,
 }
 
 impl Module for Owner {
@@ -86,12 +89,35 @@ impl tree::Api for Owner {
 }
 
 impl pick_owner::Api for Owner {
-    fn choose(&self, _: &dyn Calls, _: Rd, id: u64) -> Result<(), Error> {
-        self.trace.borrow_mut().push(Some(id));
+    fn choose(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        choice: pick_owner::Choice,
+    ) -> Result<(), Error> {
+        self.trace.borrow_mut().push(Some(choice.id));
         if self.fail.get() { Err(Error::Denied) } else { Ok(()) }
     }
-    fn cancel(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
+    fn cancel(&self, _: &dyn Calls, _: Rd, _: u64) -> Result<(), Error> {
         self.trace.borrow_mut().push(None);
+        Ok(())
+    }
+    fn query(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        query: pick_owner::Query,
+    ) -> Result<(), Error> {
+        self.queries.borrow_mut().push(query);
+        Ok(())
+    }
+    fn preview(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        choice: pick_owner::Choice,
+    ) -> Result<(), Error> {
+        self.previews.borrow_mut().push(choice);
         Ok(())
     }
 }
@@ -100,6 +126,7 @@ struct Scene {
     _rig: Rig,
     host: Rc<Host>,
     owner: Rc<Owner>,
+    epoch: Cell<u64>,
 }
 
 impl Scene {
@@ -112,7 +139,7 @@ impl Scene {
         host.load("owner", owner.clone(), vec![owner.clone()]).unwrap();
         let plugin = reovim_plugin_picker::boot();
         host.load("picker", plugin.module, plugin.drivers).unwrap();
-        Self { _rig: rig, host, owner }
+        Self { _rig: rig, host, owner, epoch: Cell::new(0) }
     }
     fn at(&self, path: &str) -> Rd {
         cell::resolve(&self.host.own(), ROOT, path).unwrap()
@@ -127,7 +154,7 @@ impl Scene {
             items,
         });
         ops::shut(ctx, &[h]);
-        result
+        result.map(|epoch| self.epoch.set(epoch))
     }
     fn start(&self) -> Result<(), Error> {
         let own = self.host.own();
@@ -136,9 +163,10 @@ impl Scene {
         let result = picker::Call(&mut ctx, h).start(picker::Start {
             owner: self.at("/self/owner/pick"),
             prompt: "Find> ".into(),
+            live: false,
         });
         ops::shut(ctx, &[h]);
-        result
+        result.map(|epoch| self.epoch.set(epoch))
     }
 
     fn append(
@@ -151,8 +179,10 @@ impl Scene {
         let h = ctx.open(self.at("/self/picker/open"), Rights::WRITE)?;
         let result = picker::Call(&mut ctx, h).append(picker::Batch {
             owner: self.at("/self/owner/pick"),
+            epoch: self.epoch.get(),
             items,
             done,
+            status: String::new(),
         });
         ops::shut(ctx, &[h]);
         result
@@ -168,7 +198,7 @@ impl Scene {
             source: self.at("/self/owner/source"),
         });
         ops::shut(ctx, &[h]);
-        result
+        result.map(|epoch| self.epoch.set(epoch))
     }
     fn key(&self, key: Key) -> Result<bool, Error> {
         let own = self.host.own();
@@ -341,7 +371,7 @@ fn layout_scene(
     }
     let mut tui = reovim_client_tui::Tui::open(host.clone(), dev).unwrap();
     reovim_rig::frame(&mut tui);
-    (Scene { _rig: rig, host, owner }, editor, tui)
+    (Scene { _rig: rig, host, owner, epoch: Cell::new(0) }, editor, tui)
 }
 
 #[test]
@@ -550,4 +580,182 @@ fn attachment_float_refuses_tiling_without_changing_state() {
 #[test]
 fn attachment_float_refuses_editing_focus_without_changing_state() {
     bridge_refusal(false);
+}
+
+impl Scene {
+    fn live(&self) -> u64 {
+        self.picker(|call| {
+            call.start(picker::Start {
+                owner: self.at("/self/owner/pick"),
+                prompt: "Grep> ".into(),
+                live: true,
+            })
+        })
+        .unwrap()
+    }
+
+    fn picker<T>(
+        &self,
+        action: impl FnOnce(&mut PickCall<'_, &dyn Calls>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let own = self.host.own();
+        let mut ctx: &dyn Calls = &own;
+        let h = ctx.open(self.at("/self/picker/open"), Rights::WRITE)?;
+        let result = action(&mut picker::Call(&mut ctx, h));
+        ops::shut(ctx, &[h]);
+        result
+    }
+
+    fn replace(
+        &self,
+        epoch: u64,
+        items: Vec<picker::Item>,
+        valid: bool,
+    ) -> Result<(), Error> {
+        let status = if valid { "Found" } else { "Invalid pattern" };
+        self.picker(|call| {
+            call.replace(picker::Replacement {
+                owner: self.at("/self/owner/pick"),
+                epoch,
+                items,
+                valid,
+                done: false,
+                status: status.into(),
+            })
+        })
+    }
+
+    fn batch(&self, epoch: u64, items: Vec<picker::Item>) -> Result<(), Error> {
+        self.picker(|call| {
+            call.append(picker::Batch {
+                owner: self.at("/self/owner/pick"),
+                epoch,
+                items,
+                done: false,
+                status: "Searching".into(),
+            })
+        })
+    }
+
+    fn preview(&self, epoch: u64, id: u64, text: &str) -> Result<(), Error> {
+        self.picker(|call| {
+            call.preview(picker::Preview {
+                owner: self.at("/self/owner/pick"),
+                epoch,
+                id,
+                text: text.into(),
+            })
+        })
+    }
+
+    fn latest(&self) -> pick_owner::Query {
+        self.owner.queries.borrow().last().unwrap().clone()
+    }
+}
+
+#[test]
+fn live_epochs_drop_old_batches_cancel_and_preview_after_query_edits() {
+    let s = Scene::new("picker-live-epoch");
+    let first = s.live();
+    assert_eq!(
+        s.latest(),
+        pick_owner::Query { epoch: first, text: String::new() }
+    );
+    s.replace(first, vec![], true).unwrap();
+    s.batch(first, vec![item(1, "z-first"), item(2, "a-second")]).unwrap();
+    assert!(s.shown().contains("> z-first\n  a-second"), "producer order");
+    assert_eq!(
+        s.owner.previews.borrow().last(),
+        Some(&pick_owner::Choice { epoch: first, id: 1 })
+    );
+    s.key(Key::Char('q')).unwrap();
+    let query = s.latest();
+    assert_eq!(query.text, "q");
+    assert!(query.epoch > first);
+    assert!(s.shown().contains("z-first"), "last valid rows stay visible");
+    s.key(Key::Enter).unwrap();
+    assert_eq!(*s.owner.trace.borrow(), [], "stale selection is disabled");
+    s.batch(first, vec![item(3, "stale-row")]).unwrap();
+    s.picker(|call| {
+        call.cancel(picker::Cancel {
+            owner: s.at("/self/owner/pick"),
+            epoch: first,
+        })
+    })
+    .unwrap();
+    assert!(!s.shown().contains("stale-row"));
+    s.replace(query.epoch, vec![], false).unwrap();
+    assert!(s.shown().contains("Invalid pattern"));
+    assert!(s.shown().contains("z-first"));
+    s.key(Key::Enter).unwrap();
+    assert_eq!(*s.owner.trace.borrow(), []);
+    s.key(Key::Char('x')).unwrap();
+    let latest = s.latest();
+    s.replace(latest.epoch, vec![item(9, "new-result")], true).unwrap();
+    s.preview(first, 9, "stale-preview").unwrap();
+    s.preview(latest.epoch, 9, "line one\nline two\nline three\nline four")
+        .unwrap();
+    let shown = s.shown();
+    assert!(!shown.contains("stale-preview"));
+    assert!(shown.contains("new-result"));
+    s.key(Key::Enter).unwrap();
+    assert_eq!(*s.owner.trace.borrow(), [Some(9)]);
+    assert_eq!(s.shown(), "");
+}
+
+#[test]
+fn live_empty_query_clears_rows_and_reopen_never_reuses_an_epoch() {
+    let s = Scene::new("picker-live-empty");
+    let first = s.live();
+    s.key(Key::Char('x')).unwrap();
+    let epoch = s.latest().epoch;
+    s.replace(epoch, vec![item(1, "previous")], true).unwrap();
+    s.key(Key::Backspace).unwrap();
+    assert_eq!(s.latest().text, "");
+    assert!(!s.shown().contains("previous"));
+    s.key(Key::Esc).unwrap();
+    let reopened = s.live();
+    assert!(reopened > epoch && epoch > first);
+    s.batch(epoch, vec![item(2, "stale-after-reopen")]).unwrap();
+    assert!(!s.shown().contains("stale-after-reopen"));
+    s.key(Key::Esc).unwrap();
+    assert_eq!(*s.owner.trace.borrow(), [None, None]);
+}
+
+#[test]
+fn live_preview_tracks_selected_identity_and_clips_its_rows() {
+    let (s, editor, mut tui) = layout_scene("picker-live-preview");
+    let before = editor.position();
+    let epoch = s.live();
+    s.replace(epoch, vec![item(10, "first"), item(20, "second")], true)
+        .unwrap();
+    s.key(Key::Down).unwrap();
+    assert_eq!(
+        s.owner.previews.borrow().last(),
+        Some(&pick_owner::Choice { epoch, id: 20 })
+    );
+    s.preview(epoch, 10, "old identity").unwrap();
+    s.preview(epoch, 20, "one\ntwo\nthree\nfour").unwrap();
+    tui.tick().unwrap();
+    let view = tui.frame(80, 24).unwrap();
+    assert!(view.lines.iter().any(|line| line.contains("three")));
+    assert!(!view.lines.iter().any(|line| line.contains("four")));
+    assert!(!view.lines.iter().any(|line| line.contains("old identity")));
+    s.key(Key::Esc).unwrap();
+    assert_eq!(editor.position(), before);
+    assert_eq!(s.key(Key::Char('x')), Ok(false));
+}
+
+#[test]
+fn live_append_cannot_publish_before_the_query_has_a_valid_replacement() {
+    let s = Scene::new("picker-live-unaccepted");
+    s.live();
+    s.key(Key::Char('q')).unwrap();
+    assert_eq!(
+        s.batch(s.latest().epoch, vec![item(1, "unaccepted")]),
+        Err(Error::Invalid)
+    );
+    assert_eq!(s.shown(), "");
+    assert_eq!(s.key(Key::Char('x')), Ok(false));
+    assert_eq!(*s.owner.trace.borrow(), [None]);
 }

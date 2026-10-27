@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use common::{completed, one};
 use reovim_client::Host;
-use reovim_client_api::draft;
+use reovim_client_api::{draft, windows::windows};
 use reovim_client_tui::{Step, Tui};
 use reovim_kernel_interface::{Calls, Rd, Rights};
 use reovim_plugin_vim_host::Editor;
@@ -225,4 +225,314 @@ fn mounted_views_live_until_the_last_window_leaves_them() {
     assert!(ops::info(&ctx, view).is_err());
     assert_eq!(ops::bytes(&ctx, original).unwrap(), [160, 255, 65, 46]);
     assert_eq!(scene.editor.text(), "other\n");
+}
+
+impl Scene {
+    fn large(name: &str) -> Self {
+        Self::large_source(name, false)
+    }
+
+    fn large_source(name: &str, linked: bool) -> Self {
+        let rig = Rig::new(name);
+        rig.load("hex", reovim_module_hex::boot("")).unwrap();
+        std::fs::File::create(rig.dir().join("f"))
+            .unwrap()
+            .set_len(100_000_000)
+            .unwrap();
+        if linked {
+            std::fs::hard_link(rig.dir().join("f"), rig.dir().join("alias"))
+                .unwrap();
+        }
+        let host = rig.utilities();
+        let editor = Editor::new();
+        let mut tui = opened(
+            &host,
+            one(editor.clone()),
+            rig.clipping(),
+            "",
+            Some("f"),
+            None,
+        )
+        .unwrap();
+        tui.frame(80, 24).unwrap();
+        Self { rig, host, editor, tui }
+    }
+
+    fn source_byte(&self, at: u64) -> u8 {
+        use reovim_text_api::bytes;
+        let ctx = self.host.own();
+        let mut calls: &dyn Calls = &ctx;
+        let original = self.rd("/self/dev/buffers/0");
+        let over = ops::lookup(&ctx, original, "over").unwrap();
+        let source: Rd = decode(&ops::bytes(&ctx, over).unwrap()).unwrap();
+        let h = ctx.open(source, Rights::READ).unwrap();
+        let shape = bytes::Call(&mut calls, h).snapshot().unwrap();
+        let data = bytes::Call(&mut calls, h)
+            .read(bytes::Read { expected: shape.revision, at, len: 1 })
+            .unwrap();
+        ops::close(&ctx, h).unwrap();
+        data[0]
+    }
+}
+
+#[test]
+fn large_fixed_rows_keep_global_motions_edits_history_and_viewport() {
+    let mut scene = Scene::large("vim-large-hex");
+    assert_eq!(
+        scene.editor.text(),
+        "100000000 bytes; mount a view to inspect\n"
+    );
+    let original = scene.tui.over().unwrap();
+    scene.go(":mount hex<CR>");
+    assert!(scene.editor.text().starts_with("00000000: 0000"));
+    scene.go("3125001G10lrA");
+    assert!(
+        scene.editor.text().contains("02faf080: a000 0000"),
+        "text={:?}, message={:?}",
+        scene.editor.text(),
+        scene.editor.message()
+    );
+    assert_eq!(scene.source_byte(50_000_000), 160);
+    let frame = scene.tui.frame(80, 24).unwrap();
+    assert!(frame.status.contains("3125001:11"), "{}", frame.status);
+    scene.go("G0r0");
+    assert!(scene.editor.message().contains("refused"));
+    scene.go("10lrB");
+    assert_eq!(scene.source_byte(99_999_984), 176);
+    scene.go("u");
+    assert_eq!(scene.source_byte(99_999_984), 0);
+    scene.go("<C-r>");
+    assert_eq!(scene.source_byte(99_999_984), 176);
+    scene.go("gg");
+    assert!(scene.tui.frame(80, 24).unwrap().lines[0].contains("00000000:"));
+    scene.go("300j");
+    assert!(scene.tui.frame(80, 24).unwrap().status.contains("301:11"));
+    scene.go(":set number<CR>");
+    let frame = scene.tui.frame(100, 40).unwrap();
+    assert!(frame.lines.iter().any(|line| line.contains("301 ")));
+    scene.go("/");
+    assert!(scene.editor.message().contains("Unsupported"));
+    scene.go(":%s/0/1/g<CR>");
+    assert!(scene.editor.message().contains("Unsupported"));
+    scene.go(":umount<CR>");
+    assert_eq!(scene.tui.over(), Some(original));
+    assert_eq!(
+        scene.editor.text(),
+        "100000000 bytes; mount a view to inspect\n"
+    );
+}
+
+#[test]
+fn large_hex_writes_source_bytes_while_later_edits_remain_modified() {
+    use reovim_rig::{save_state, typed};
+    use reovim_text_api::history;
+    use std::os::unix::fs::FileExt;
+    let mut scene = Scene::large("vim-large-save");
+    scene.go(":mount hex<CR>3125001G10lrA");
+    let sequence = save_state(&scene.host).unwrap().sequence;
+    typed(&mut scene.tui, ":w<CR>");
+    assert_eq!(save_state(&scene.host).unwrap().phase, "running");
+    typed(&mut scene.tui, "jrB");
+    assert_eq!(scene.source_byte(50_000_016), 176);
+    reovim_rig::finish_write_since(&scene.host, &mut scene.tui, sequence);
+    assert_eq!(save_state(&scene.host).unwrap().phase, "done");
+    let file = std::fs::File::open(scene.rig.dir().join("f")).unwrap();
+    let mut saved = [0; 17];
+    file.read_exact_at(&mut saved, 50_000_000).unwrap();
+    assert_eq!(saved[0], 160);
+    assert_eq!(saved[16], 0, "later edit is not in the captured save");
+    let ctx = scene.host.own();
+    let mut calls: &dyn Calls = &ctx;
+    let h = ctx.open(scene.tui.over().unwrap(), Rights::READ).unwrap();
+    let tree = history::Call(&mut calls, h).tree().unwrap();
+    assert_ne!(tree.head, tree.published);
+    ops::close(&ctx, h).unwrap();
+    scene.go(":w<CR>");
+    let file = std::fs::File::open(scene.rig.dir().join("f")).unwrap();
+    file.read_exact_at(&mut saved, 50_000_000).unwrap();
+    assert_eq!(saved[16], 176);
+    scene.go("u");
+    assert_eq!(scene.source_byte(50_000_016), 0);
+    scene.go("<C-r>");
+    assert_eq!(scene.source_byte(50_000_016), 176);
+}
+
+#[test]
+fn large_hex_names_refusal_of_link_preserving_in_place_save() {
+    use std::os::unix::fs::FileExt;
+    let mut scene = Scene::large_source("vim-large-linked-save", true);
+    scene.go(":mount hex<CR>10lrA:w<CR>");
+    assert!(
+        scene
+            .editor
+            .message()
+            .contains("Streamed save requires atomic replacement"),
+        "{}",
+        scene.editor.message()
+    );
+    assert_eq!(scene.source_byte(0), 160);
+    let mut byte = [0];
+    std::fs::File::open(scene.rig.dir().join("alias"))
+        .unwrap()
+        .read_exact_at(&mut byte, 0)
+        .unwrap();
+    assert_eq!(byte, [0]);
+}
+
+#[test]
+fn distant_splits_keep_both_global_views_while_distant_window_is_focused() {
+    let mut scene = Scene::large("vim-large-splits");
+    let host = scene.host.clone();
+    scene.go(":mount hex<CR>");
+    let ctx = host.own();
+    scene.go("1001G");
+    let manager = scene.rd("/self/dev/windows");
+    let h = ctx.open(manager, Rights::READ | Rights::WRITE).unwrap();
+    let mut calls = &ctx as &dyn Calls;
+    let mut windows = reovim_client_api::windows::windows::Call(&mut calls, h);
+    let first = windows.current().unwrap().window;
+    let original_view: reovim_client_api::window::View = decode(
+        &ops::bytes(&ctx, cell::resolve(&ctx, first, "view").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let second = split(&mut windows);
+    scene.go("3125001G2");
+    let before = windows.current().unwrap();
+    assert_eq!(before.window, second);
+    assert_ne!(first, second);
+    let pending = scene.editor.state();
+    assert_eq!(pending.showcmd, "2");
+    let view = |window| {
+        let rd = cell::resolve(&ctx, window, "view").unwrap();
+        decode::<reovim_client_api::window::View>(
+            &ops::bytes(&ctx, rd).unwrap(),
+        )
+        .unwrap()
+    };
+    let first_view = view(first);
+    let second_view = view(second);
+    assert_eq!(first_view.cursor, 1000 * 68);
+    assert_eq!(first_view.top, original_view.top);
+    assert_eq!(first_view.over, second_view.over);
+    assert_eq!(second_view.cursor, 3_125_000 * 68);
+    assert!(second_view.top <= second_view.cursor);
+
+    let frame = scene.tui.frame(160, 24).unwrap();
+    assert!(frame.lines.iter().any(|line| line.contains("00003e80:")));
+    assert!(frame.lines.iter().any(|line| line.contains("02faf080:")));
+    assert_eq!(scene.editor.state(), pending);
+    assert_eq!(windows.current().unwrap(), before);
+    assert_eq!(view(first), first_view);
+    assert_eq!(view(second), second_view);
+    windows
+        .focus(reovim_client_api::windows::windows::Focus {
+            window: first,
+            direction: String::new(),
+        })
+        .unwrap();
+    assert_eq!(scene.editor.position(), (1000, 0));
+    let frame = scene.tui.frame(160, 24).unwrap();
+    assert!(frame.lines.iter().any(|line| line.contains("00003e80:")));
+    assert!(frame.lines.iter().any(|line| line.contains("02faf080:")));
+    scene.go("10lrA");
+    assert_eq!(scene.source_byte(16_000), 160);
+    scene.go("<C-w>w");
+    assert_eq!(windows.current().unwrap().window, second);
+    assert_eq!(scene.editor.position(), (3_125_000, 0));
+    scene.go("u");
+    assert_eq!(scene.source_byte(16_000), 0);
+    scene.go("<C-r>");
+    assert_eq!(scene.source_byte(16_000), 160);
+    scene.go("3125001G<C-w>w");
+    assert_eq!(windows.current().unwrap().window, first);
+    scene.go("3");
+    let focused = windows.current().unwrap();
+    let pending = scene.editor.state();
+    assert_eq!(pending.showcmd, "3");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(scene.rig.dir().join("f"))
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    assert!(
+        windows
+            .focus(reovim_client_api::windows::windows::Focus {
+                window: second,
+                direction: String::new(),
+            })
+            .is_err()
+    );
+    assert_eq!(windows.current().unwrap(), focused);
+    assert_eq!(scene.editor.state(), pending);
+    assert_eq!(scene.editor.position().0, 1000);
+    ops::close(&ctx, h).unwrap();
+}
+
+fn split(call: &mut windows::Call<'_, &dyn Calls>) -> Rd {
+    call.split(windows::Split {
+        window: reovim_client_api::NONE,
+        ask: reovim_client_api::open::Ask {
+            target: reovim_client_api::NONE,
+            plugin: String::new(),
+            name: String::new(),
+            line: 0,
+            locator: String::new(),
+        },
+        axis: 1,
+        before: false,
+        size: 0,
+    })
+    .unwrap()
+}
+
+#[test]
+fn paged_folds_are_explicitly_unsupported() {
+    let mut scene = Scene::large("vim-paged-fold-capability");
+    let host = scene.host.clone();
+    scene.go(":mount hex<CR>");
+    let ctx = host.own();
+    let window = scene.rd("/self/dev/windows/0");
+    let context: reovim_client_api::chrome::regions::Context = decode(
+        &ops::bytes(&ctx, cell::resolve(&ctx, window, "context").unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(context.folds, reovim_client_api::NONE);
+    scene.go(":set fdm=indent<CR>");
+    assert!(scene.editor.message().contains("Unsupported folds"));
+    scene.go("zc");
+    assert!(scene.editor.message().contains("Unsupported folds"));
+    scene.go("1001G<C-w>v3125001G");
+    let frame = scene.tui.frame(160, 24).unwrap();
+    assert!(frame.lines.iter().any(|line| line.contains("00003e80:")));
+    assert!(frame.lines.iter().any(|line| line.contains("02faf080:")));
+    let view_rd = cell::resolve(&ctx, window, "view").unwrap();
+    let before: reovim_client_api::window::View =
+        decode(&ops::bytes(&ctx, view_rd).unwrap()).unwrap();
+    let active = scene.editor.position();
+    scene
+        .tui
+        .pointer(reovim_client_api::windows::pointer::Event {
+            seq: 0,
+            when: 0,
+            source: ROOT,
+            window: ROOT,
+            mapping: 0,
+            row: 1,
+            col: 82,
+            action: 3,
+            button: 0,
+            modifiers: 0,
+            dy: 3,
+            dx: 0,
+            host_momentum: false,
+        })
+        .unwrap();
+    scene.tui.tick().unwrap();
+    let after: reovim_client_api::window::View =
+        decode(&ops::bytes(&ctx, view_rd).unwrap()).unwrap();
+    assert_eq!(after.top, before.top + 3 * 68);
+    assert_eq!(scene.editor.position(), active);
+    scene.tui.frame(100, 40).unwrap();
 }

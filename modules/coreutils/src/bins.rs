@@ -3,6 +3,7 @@
 
 pub mod cat;
 pub mod grep;
+pub mod grep_dir;
 pub mod ls;
 pub mod stat;
 pub mod tree;

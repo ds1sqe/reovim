@@ -102,8 +102,14 @@ fn a_new_relative_path_reserves_the_current_directory() {
 fn write_payload_pressure_lasts_until_the_reservation_is_released() {
     let held = file("budget-held");
     let next = file("budget-next");
-    let reservation =
-        super::reserved(&held, super::MAX_REPLACEMENT_BYTES).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let reservation = loop {
+        if let Ok(held) = super::reserved(&held, super::MAX_REPLACEMENT_BYTES) {
+            break held;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    };
     assert!(matches!(super::reserved(&next, 1), Err(Error::Io)));
     drop(reservation);
     assert!(super::reserved(&next, 1).is_ok());

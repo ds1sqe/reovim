@@ -14,6 +14,7 @@ mod ignore_glob;
 #[cfg(test)]
 mod ignore_tests;
 mod ignoring;
+mod native;
 mod scanning;
 
 use alloc::collections::BTreeMap;
@@ -23,7 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-pub use reovim_fs_api::{fs, scan};
+pub use reovim_fs_api::{fs, fs_native, scan};
 use reovim_host::fs as host;
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Hash, Kind, Module,
@@ -32,6 +33,7 @@ use reovim_kernel_interface::{
 use reovim_sdk::store;
 
 mod saves;
+mod sources;
 
 /// A directory: Container, WRITE for `create` and `mkdir`.
 const DIR: Flags = Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER);
@@ -54,6 +56,7 @@ pub struct Fs {
     by_path: RefCell<BTreeMap<String, Rd>>,
     listings: RefCell<scanning::Cache>,
     ignores: RefCell<ignoring::Cache>,
+    sources: RefCell<sources::Sources>,
 }
 
 /// `name` below `dir`, with one slash between even for a root of `/`.
@@ -84,8 +87,26 @@ const fn map(error: reovim_host::Error) -> Error {
 /// The fs Module over `root`, ready for `load`.
 #[must_use]
 pub fn boot(root: &str) -> Booted {
+    bound(root).0
+}
+
+/// Assemble FS together with its owned directory identity resolver.
+/// The resolver consults registered nodes only; it never probes the disk.
+///
+/// ```
+/// let (module, directory) = reovim_module_fs::bound("/");
+/// assert!(directory(reovim_kernel_interface::Rd(0)).is_err());
+/// assert!(!module.drivers.is_empty());
+/// ```
+#[must_use]
+pub fn bound(root: &str) -> (Booted, reovim_fs_api::Directory) {
     let fs = Rc::new(Fs::new(String::from(root)));
-    Booted { module: fs.clone(), drivers: alloc::vec![fs] }
+    let owner = fs.clone();
+    let directory = Rc::new(move |rd| {
+        let (path, dir) = owner.path(rd)?;
+        dir.then(|| path.into_bytes()).ok_or(Error::Unsupported)
+    });
+    (Booted { module: fs.clone(), drivers: alloc::vec![fs] }, directory)
 }
 
 impl Fs {
@@ -100,6 +121,7 @@ impl Fs {
             by_path: RefCell::new(BTreeMap::new()),
             listings: RefCell::new(scanning::Cache::default()),
             ignores: RefCell::new(ignoring::Cache::default()),
+            sources: RefCell::default(),
         }
     }
 
@@ -126,13 +148,15 @@ impl Fs {
             return Ok(rd);
         }
         let rd = ctx.register(DriverId(0), parent, Some(name))?;
-        let store = store::decl();
-        let (flags, apis): (Flags, &[Decl]) = if dir {
-            (DIR, &self.decls)
-        } else {
-            (FILE, core::slice::from_ref(&store))
-        };
-        ctx.report(rd, flags, apis)?;
+        let file_apis =
+            [store::decl(), reovim_sdk::source::decl(), store::staging::decl()];
+        let (flags, apis): (Flags, &[Decl]) =
+            if dir { (DIR, &self.decls) } else { (FILE, &file_apis) };
+        let mut apis = apis.to_vec();
+        if path == self.root {
+            apis.push(fs_native::decl());
+        }
+        ctx.report(rd, flags, &apis)?;
         self.by_path.borrow_mut().insert(path.clone(), rd);
         self.nodes.borrow_mut().insert(rd, Node { path, dir, seen: None });
         Ok(rd)
@@ -213,6 +237,9 @@ impl Fs {
         at: u64,
         bytes: &[u8],
     ) -> Result<usize, Error> {
+        if self.saves.borrow().contains_key(&rd) {
+            return self.staged_write(rd, at, bytes);
+        }
         let path = self.check(ctx, rd)?;
         self.idle(ctx, &path)?;
         // The whole file is replaced or left alone; a tail is written.
@@ -251,6 +278,7 @@ impl Fs {
 
 impl Module for Fs {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.sources.borrow_mut().home = Some(home);
         self.add(ctx, home, "root", self.root.clone(), true).map(|_| ())
     }
 }
@@ -260,8 +288,8 @@ impl Driver for Fs {
         self.child(ctx, rd, name).into()
     }
 
-    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
-        Reply::ok(rd.0)
+    fn open(&self, _: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
+        self.sources.borrow_mut().open(rd, rights).into()
     }
 
     fn read(
@@ -271,11 +299,18 @@ impl Driver for Fs {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
-        if self.saves.borrow().contains_key(&Rd(h)) {
-            return self.saved(ctx, Rd(h), at, len).into();
+        let rd = match self.sources.borrow().rd(h) {
+            Ok(rd) => rd,
+            Err(error) => return Reply::err(error),
+        };
+        if let Some(result) = self.sources.borrow_mut().read(rd, at, len) {
+            return result.into();
+        }
+        if self.saves.borrow().contains_key(&rd) {
+            return self.saved(ctx, rd, at, len).into();
         }
         let bytes = self
-            .check(ctx, Rd(h))
+            .check(ctx, rd)
             .and_then(|path| host::read(&path, at, len).map_err(map));
         bytes.into()
     }
@@ -287,12 +322,20 @@ impl Driver for Fs {
         at: u64,
         buf: &[u8],
     ) -> Reply<usize> {
-        self.write(ctx, Rd(h), at, buf).into()
+        self.sources
+            .borrow()
+            .rd(h)
+            .and_then(|rd| self.write(ctx, rd, at, buf))
+            .into()
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
-        if self.saves.borrow_mut().remove(&Rd(h)).is_some() {
-            return ctx.unregister(Rd(h)).into();
+        let (rd, retire) = match self.sources.borrow_mut().close(h) {
+            Ok(closed) => closed,
+            Err(error) => return Reply::err(error),
+        };
+        if retire || self.saves.borrow_mut().remove(&rd).is_some() {
+            return ctx.unregister(rd).into();
         }
         Reply::ok(())
     }
@@ -305,13 +348,32 @@ impl Driver for Fs {
         number: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        let rd = match self.sources.borrow().rd(h) {
+            Ok(rd) => rd,
+            Err(error) => return Reply::err(error),
+        };
+        if api == reovim_sdk::source::hash() {
+            return reovim_sdk::source::dispatch(self, ctx, rd, number, input)
+                .into();
+        }
+        if api == store::staging::hash() {
+            return store::staging::dispatch(self, ctx, rd, number, input)
+                .into();
+        }
+        if api == store::staged::hash() {
+            return store::staged::dispatch(self, ctx, rd, number, input)
+                .into();
+        }
         if api == store::hash() {
-            return store::dispatch(self, ctx, Rd(h), number, input).into();
+            return store::dispatch(self, ctx, rd, number, input).into();
+        }
+        if api == fs_native::hash() {
+            return fs_native::dispatch(self, ctx, rd, number, input).into();
         }
         if api == scan::hash() {
-            return scan::dispatch(self, ctx, Rd(h), number, input).into();
+            return scan::dispatch(self, ctx, rd, number, input).into();
         }
-        fs::dispatch(self, ctx, Rd(h), number, input).into()
+        fs::dispatch(self, ctx, rd, number, input).into()
     }
 }
 

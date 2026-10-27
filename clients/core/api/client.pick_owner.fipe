@@ -1,11 +1,29 @@
-##! Picker callbacks on the originating owner's resource.
-##! Identity is opaque for supplied Items and a child Rd for children.
-##! Revalidate the selected identity before acting. Callbacks queue the
-##! ordinary Command/open path after routing, with no borrowed state.
-##! pick_owner api, version 1.
+##! Owner callbacks run without borrowed picker state. Query/preview
+##! callbacks only queue work for later owner turns. Choose/cancel carry
+##! the session epoch; owners discard obsolete actions. Identity is an
+##! opaque supplied id or a child Rd, never parsed display text.
+##! pick_owner api, version 2.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.pick_owner>
+## The Choice type.
+pub type Choice {
+    ## The epoch field.
+    pub epoch: U64,
+    ## The id field.
+    pub id: U64,
+}
+## The Query type.
+pub type Query {
+    ## The epoch field.
+    pub epoch: U64,
+    ## The text field.
+    pub text: String,
+}
 ## Needs WRITE.
-pub choose: (h: Rd<client.pick_owner>) -> (id: U64) -> ()
+pub choose: (h: Rd<client.pick_owner>) -> (epoch: U64) -> (id: U64) -> ()
 ## Needs WRITE.
-pub cancel: (h: Rd<client.pick_owner>) -> ()
+pub cancel: (h: Rd<client.pick_owner>) -> (epoch: U64) -> ()
+## Needs WRITE.
+pub query: (h: Rd<client.pick_owner>) -> (epoch: U64) -> (text: String) -> ()
+## Needs WRITE.
+pub preview: (h: Rd<client.pick_owner>) -> (epoch: U64) -> (id: U64) -> ()

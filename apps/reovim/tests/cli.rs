@@ -152,7 +152,7 @@ fn a_line_says_what_it_could_not_do_and_help_needs_no_server() {
     let nowhere = server.dir.join("nowhere.sock");
     let nowhere = nowhere.to_str().unwrap();
     let cli = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_reovim"))
+        common::app(&server.dir)
             .args(["cli", "--socket", nowhere])
             .args(args)
             .output()
@@ -190,7 +190,7 @@ fn the_drivers_under_bin_come_of_linked_modules() {
         server.line(&["ls", "/bin"]),
         concat!(
             "capture\ncapture_follow\ncat\ndate\ndmesg\n",
-            "dmesg_follow\nfollow\ngrep\nkeys\nlog\nls\nstat\ntree\n",
+            "dmesg_follow\nfollow\ngrep\ngrep_dir\nkeys\nlog\nls\nstat\ntree\n",
             "uptime\nwatch"
         )
     );
@@ -259,7 +259,7 @@ fn a_cli_run_takes_its_session_with_it() {
 
     // A watcher in a run of its own, which the listing shows once it
     // has connected; then one more run for it to watch.
-    let watcher = Command::new(env!("CARGO_BIN_EXE_reovim"))
+    let watcher = common::app(&server.dir)
         .args(["cli", "--socket", &server.socket, "watch", "/session"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -287,7 +287,7 @@ fn a_cli_run_takes_its_session_with_it() {
 fn typed_lines_print_values_and_preserve_error_and_fault_tiers() {
     let server = Server::start("typed");
     let typed = |text: &str| {
-        Command::new(env!("CARGO_BIN_EXE_reovim"))
+        common::app(&server.dir)
             .args(["cli", "--socket", &server.socket, "-c", text])
             .output()
             .unwrap()
@@ -335,7 +335,7 @@ fn a_typed_stream_prints_and_cancels_on_sigint() {
     use std::io::BufRead;
     let server = Server::start("typed-stream");
     server.file("tail", b"ready\n");
-    let mut watcher = Command::new(env!("CARGO_BIN_EXE_reovim"))
+    let mut watcher = common::app(&server.dir)
         .args([
             "cli",
             "--socket",
@@ -381,13 +381,24 @@ fn argv_boundaries_and_the_last_piped_line_own_the_exit_tier() {
     ] {
         assert_eq!(server.cli(&["cat", path], b"").unwrap(), expected);
     }
+    for name in [":", "=", "$", "a|b", "back\\slash", "tab\tname", "line\nname"]
+    {
+        server.file(name, name.as_bytes());
+        let path = format!("/module/fs/root/{name}");
+        assert_eq!(server.cli(&["cat", &path], b"").unwrap(), name.as_bytes());
+    }
+    server.file("piped", b"");
+    let source = "/module/fs/root/a|b";
+    let target = "/module/fs/root/piped";
+    server.cli(&["cat", source, "|", "put", target], b"").unwrap();
+    assert_eq!(server.disk("piped"), b"a|b");
     assert_eq!(server.cli(&["'quoted'"], b"").unwrap(), b"'quoted'\n");
     for (script, tier, stdout) in [
         ("missing\n40 + 2\n", 0, &b"42\n"[..]),
         ("40 + 2\nmissing\n", 2, &b"42\n"[..]),
         ("bad: Result<I64, String> = Err \"failed\"\nbad\n", 1, &b""[..]),
     ] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_reovim"))
+        let mut child = common::app(&server.dir)
             .args(["cli", "--socket", &server.socket])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

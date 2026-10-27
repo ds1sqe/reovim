@@ -79,6 +79,18 @@ declare! {
 }
 
 declare! {
+    /// Guarded external-source refresh; see `modules/text/api/refresh.md`.
+    /// Start performs no source read. Retain a READ job handle and read
+    /// its encoded Status to advance one bounded step without waiting.
+    api refresh ver 1 {
+        0 start(expected: u64) -> Rd: WRITE;
+    }
+    record Status {
+        done: bool, error: utf8(16), revision: u64, changed: bool
+    }
+}
+
+declare! {
     /// `/module/NAME/open`: an independent derived view over a Buffer.
     /// Lease and invalidation rules: `modules/text/api/source-view.md`.
     api source_view ver 1 {
@@ -94,4 +106,24 @@ declare! {
     }
     record Changed { revision: u64, length: u64, edits: [Patch; 256] }
     record Patch { at: u64, text: utf8(65536) }
+}
+
+declare! {
+    #[allow(unused_imports)]
+    /// Optional fixed-row UTF-8 presentation, with bounded page reads.
+    ///
+    /// Generation is nonzero and scoped to this Resource, independently
+    /// of another Resource's History or content generation. Every row has
+    /// exactly stride bytes, including its final LF. Length is rows*stride.
+    /// Pages contain at most 256 rows and 65,536 UTF-8 bytes. Zero expected
+    /// is Invalid; a changed generation is Stale. First may equal rows for
+    /// an empty page, never exceed it. Consumers keep global byte positions
+    /// and retain bounded windows instead of reading the presentation whole.
+    api pages ver 1 {
+        0 snapshot() -> Shape: READ;
+        1 read(page: Page) -> Window: READ;
+    }
+    record Shape { generation: u64, length: u64, rows: u64, stride: u32 }
+    record Page { expected: u64, first: u64, count: u32 }
+    record Window { generation: u64, first: u64, text: utf8(65536) }
 }

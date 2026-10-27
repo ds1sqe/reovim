@@ -9,7 +9,10 @@ impl Vim {
     /// The line and column of `at`, in chars from 0.
     pub(crate) fn position_of(&self, at: usize) -> (usize, usize) {
         let before = &self.buffer_state.text[..at];
-        let line = before.matches('\n').count();
+        let line = self.buffer_state.paging.map_or_else(
+            || before.matches('\n').count(),
+            |page| page.first + at / page.stride,
+        );
         let column = before.rsplit('\n').next().unwrap_or("").chars().count();
         (line, column)
     }
@@ -33,12 +36,19 @@ impl Vim {
     /// empty line.
     #[must_use]
     pub fn line_count(&self) -> usize {
+        if let Some(page) = self.buffer_state.paging {
+            return page.rows.max(1);
+        }
         self.buffer_state.text.matches('\n').count() + 1
             - usize::from(self.buffer_state.text.ends_with('\n'))
     }
 
     /// Byte index where line `n` starts, if there is one.
     pub(crate) fn line_at(&self, n: usize) -> Option<usize> {
+        if let Some(page) = self.buffer_state.paging {
+            let at = n.checked_sub(page.first)?.checked_mul(page.stride)?;
+            return (at <= self.bound()).then_some(at);
+        }
         let mut at = 0;
         for _ in 0..n {
             at += self.buffer_state.text[at..].find('\n')? + 1;

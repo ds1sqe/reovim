@@ -70,3 +70,19 @@ fn canonical_readback_rendering_matches() {
         reovim_text_api::readback::text("text")
     );
 }
+
+#[test]
+fn fixed_row_pages_rendering_matches() {
+    assert_eq!(
+        include_str!("../text.pages.fipe"),
+        reovim_text_api::pages::text("text")
+    );
+}
+
+#[test]
+fn external_refresh_rendering_matches() {
+    assert_eq!(
+        include_str!("../text.refresh.fipe"),
+        reovim_text_api::refresh::text("text")
+    );
+}

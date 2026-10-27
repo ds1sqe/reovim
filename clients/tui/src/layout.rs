@@ -21,7 +21,7 @@ use reovim_kernel_interface::{
     Rights,
 };
 use reovim_sdk::{decode, ops};
-use reovim_text_api::history;
+use reovim_text_api::{history, pages};
 
 pub struct Layout {
     window: Rd,
@@ -192,6 +192,35 @@ impl rows::Api for Layout {
 }
 
 impl Layout {
+    fn move_text(
+        &self,
+        ctx: &dyn Calls,
+        draft: reovim_kernel_interface::Handle,
+        request: &rows::Move,
+        height: usize,
+    ) -> Result<(String, Option<super::paging::Window>), Error> {
+        let count =
+            super::at_of(request.delta.unsigned_abs()).saturating_add(height);
+        let paged = ops::info(ctx, request.over)?.apis.contains(&pages::hash());
+        let result = if paged {
+            let view = window::View {
+                over: request.over,
+                top: self.top.get() as u64,
+                cursor: request.at,
+                shape: 0,
+                spans: Vec::new(),
+                status: String::new(),
+            };
+            let (page, text) = super::paging::read(ctx, draft, &view, count)?;
+            (text, Some(page))
+        } else {
+            let text = String::from_utf8(ops::whole(ctx, draft)?)
+                .map_err(|_| Error::Invalid)?;
+            (text, None)
+        };
+        Ok(result)
+    }
+
     fn moved(
         &self,
         ctx: &mut &dyn Calls,
@@ -214,9 +243,11 @@ impl Layout {
         if current != request.head {
             return Err(Error::Stale);
         }
-        let text = String::from_utf8(ops::whole(*ctx, draft)?)
-            .map_err(|_| Error::Invalid)?;
-        let at = super::at_of(request.at);
+        let count = super::at_of(size.rows);
+        let (text, page) = self.move_text(*ctx, draft, request, count)?;
+        let origin = page.as_ref().map_or(0, |page| page.origin);
+        let at =
+            super::at_of(request.at).checked_sub(origin).ok_or(Error::Stale)?;
         if !text.is_char_boundary(at) {
             return Err(Error::Invalid);
         }
@@ -226,13 +257,14 @@ impl Layout {
         );
         let gutter = super::view_options::gutter_width(
             &values,
-            super::view_options::line_count(&text),
+            page.as_ref().map_or_else(
+                || super::view_options::line_count(&text),
+                |page| page.total,
+            ),
             columns,
             self.signs.get(),
         );
         let width = columns - gutter;
-        let count = super::at_of(request.delta.unsigned_abs())
-            .saturating_add(super::at_of(size.rows));
         let folds = crate::folds::read(
             *ctx,
             self.window,
@@ -242,7 +274,7 @@ impl Layout {
         )?;
         let range =
             crate::folds::surrounding(&text, at, count, count, &folds.items);
-        let hidden = conceal(*ctx, request.over, range, self.window)?;
+        let hidden = conceal(*ctx, request.over, range, self.window, origin)?;
         let virtuals =
             super::rows::read(*ctx, request.over, &text, range, self.window)?;
         let rows = super::rows::build(
@@ -267,7 +299,7 @@ impl Layout {
         let first = super::rows::top(
             &rows,
             cursor,
-            self.top.get(),
+            self.top.get().saturating_sub(origin),
             super::at_of(size.rows).max(1),
             super::at_of(values.scrolloff),
         );
@@ -285,8 +317,10 @@ impl Layout {
             return Err(Error::Stale);
         }
         Ok(rows::Position {
-            cursor: super::as64(cursor),
-            top: super::as64(super::rows::top_byte(&text, &rows[first])),
+            cursor: super::as64(cursor + origin),
+            top: super::as64(
+                super::rows::top_byte(&text, &rows[first]) + origin,
+            ),
             want: request
                 .want
                 .first()
@@ -314,6 +348,7 @@ pub fn conceal(
     draft: Rd,
     range: (usize, usize),
     window: Rd,
+    origin: usize,
 ) -> Result<Vec<(usize, usize)>, Error> {
     use reovim_client_api::looks;
     let name = ops::info(ctx, draft)?.name.ok_or(Error::Invalid)?;
@@ -323,8 +358,8 @@ pub fn conceal(
         let h = ctx.open(node, Rights::READ)?;
         let result = looks::Call(&mut &*ctx, h).runs(looks::Range {
             window,
-            from: super::as64(range.0),
-            to: super::as64(range.1),
+            from: super::as64(range.0 + origin),
+            to: super::as64(range.1 + origin),
         });
         let _ = ops::close(ctx, h);
         let items = result?.items;
@@ -338,8 +373,8 @@ pub fn conceal(
             .filter(|span| super::retained::alive(span.until, now))
         {
             runs.push(reovim_client_api::display::Run {
-                from: span.from,
-                to: span.to,
+                from: span.from.saturating_sub(origin as u64),
+                to: span.to.saturating_sub(origin as u64),
                 style: reovim_sdk::sgr::look(span.style),
             });
         }

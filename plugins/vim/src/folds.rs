@@ -253,6 +253,9 @@ impl Vim {
         } else {
             self.windows.get(&window).ok_or(Error::Gone)?
         };
+        if self.retained_buffer(state)?.paging.is_some() {
+            return Err(Error::Unsupported);
+        }
         if let Some(error) = state.folds.fault {
             return Err(error);
         }

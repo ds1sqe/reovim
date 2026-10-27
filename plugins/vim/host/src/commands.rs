@@ -76,6 +76,24 @@ fn execute(
     ) {
         return editor.notebook(ctx, name);
     }
+    if matches!(
+        name,
+        "GitNextHunk"
+            | "GitPreviousHunk"
+            | "GitStageHunk"
+            | "GitResetHunk"
+            | "GitPreviewHunk"
+            | "GitBlameLine"
+            | "GitBranches"
+            | "GitLog"
+    ) {
+        let count = match args.field("count") {
+            Some(Value::U64(count)) => *count,
+            None => 1,
+            _ => return Err(Error::Invalid),
+        };
+        return Ok(editor.git(ctx, name, count));
+    }
     if matches!(name, "DiagnosticNext" | "DiagnosticPrevious") {
         return editor.diagnostic(ctx, name == "DiagnosticPrevious");
     }
@@ -396,6 +414,7 @@ fn ex_args(name: &str, tail: &str) -> Result<Value, &'static str> {
             "backward" => Value::Bool(!prefix.is_empty()),
             "col" => Value::Bool(flagged(prefix, "--col", 'c')),
             "relative" => Value::Bool(flagged(prefix, "--relative", 'r')),
+            "yank" => Value::Bool(flagged(prefix, "--yank", 'y')),
             _ => Value::Utf8(tail.into()),
         };
         values.push((field.name.clone(), value));
@@ -408,11 +427,13 @@ fn ex_args(name: &str, tail: &str) -> Result<Value, &'static str> {
 
 fn point_flags(flags: &str) -> bool {
     flags.split_whitespace().all(|flag| {
-        matches!(flag, "--col" | "-col" | "--relative" | "-relative")
-            || flag.strip_prefix('-').is_some_and(|short| {
-                !short.is_empty()
-                    && short.chars().all(|ch| matches!(ch, 'c' | 'r'))
-            })
+        matches!(
+            flag,
+            "--col" | "-col" | "--relative" | "-relative" | "--yank" | "-yank"
+        ) || flag.strip_prefix('-').is_some_and(|short| {
+            !short.is_empty()
+                && short.chars().all(|ch| matches!(ch, 'c' | 'r' | 'y'))
+        })
     })
 }
 

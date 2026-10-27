@@ -109,6 +109,25 @@ impl Editor {
         Ok(context.mode == stay.cells.mode)
     }
 
+    fn activate_prepared(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        target: &Rc<Stay>,
+        old: &Rc<Stay>,
+        prepared: crate::paging::FocusPage,
+    ) -> Result<(), Error> {
+        prepared.validate(ctx, target.draft, target.h)?;
+        let current =
+            self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
+        if !Rc::ptr_eq(target, &current) || !Rc::ptr_eq(old, &self.stay()?) {
+            return Err(Error::Stale);
+        }
+        self.vim.borrow_mut().activate_page(window, prepared.page)?;
+        self.pair_clear(ctx);
+        Ok(())
+    }
+
     pub(super) fn read_context(
         &self,
         rd: Rd,
@@ -176,11 +195,34 @@ impl window_owner::Api for Editor {
             return Err(Error::Busy);
         }
         let old = self.stay()?;
-        self.pair_clear(ctx);
-        let effect = self.vim.borrow_mut().finish_window();
-        self.act(ctx, effect)?;
+        let want = self.vim.borrow().window_page_wanted(window)?;
+        let prepared = if let Some(want) = want {
+            self.sync(ctx)?;
+            let height = target.surface.region()?.size(ctx)?.rows;
+            Some(crate::paging::prepare_focus(
+                ctx,
+                target.draft,
+                target.h,
+                crate::count(height),
+                &want,
+            )?)
+        } else {
+            None
+        };
+        if prepared.is_none() {
+            self.pair_clear(ctx);
+        }
+        // Normal paged input stays captured until the prepared page is fenced.
+        if prepared.is_none() || self.vim.borrow().mode() != Mode::Normal {
+            let effect = self.vim.borrow_mut().finish_window();
+            self.act(ctx, effect)?;
+        }
         self.sync(ctx)?;
-        self.vim.borrow_mut().activate_window(window)?;
+        if let Some(prepared) = prepared {
+            self.activate_prepared(ctx, window, &target, &old, prepared)?;
+        } else {
+            self.vim.borrow_mut().activate_window(window)?;
+        }
         self.handover_inputs()?;
         self.stay.replace(Some(target));
         self.publish_fact(ctx, &old, old.cells.mode)?;

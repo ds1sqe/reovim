@@ -25,6 +25,8 @@ export XDG_RUNTIME_DIR="$DIR/run"
 unset NO_COLOR
 mkdir -p "$DIR/config"
 export XDG_CONFIG_HOME="$DIR/config"
+export XDG_DATA_HOME="$DIR/data"
+export XDG_CACHE_HOME="$DIR/cache"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=smoke GIT_AUTHOR_EMAIL=smoke@reovim
 export GIT_COMMITTER_NAME=smoke GIT_COMMITTER_EMAIL=smoke@reovim
@@ -63,6 +65,36 @@ fail() {
     printf 'smoke.sh: %s\n' "$1" >&2
     exit 1
 }
+
+# The default role must not depend on a desktop selection owner. These
+# executables still exercise the declared, asynchronous process path.
+case "${REOVIM_SMOKE_DESKTOP_CLIPBOARD:-0}" in
+    0)
+        mkdir -p "$DIR/clipboard-tools"
+        cat > "$DIR/clipboard-tools/wl-copy" <<'EOF'
+#!/bin/sh
+set -eu
+runtime="${XDG_RUNTIME_DIR:?}"
+mkdir -p "$runtime"
+pending="$runtime/clipboard-$$"
+cat > "$pending"
+mv "$pending" "$runtime/clipboard"
+EOF
+        cat > "$DIR/clipboard-tools/wl-paste" <<'EOF'
+#!/bin/sh
+set -eu
+cat "${XDG_RUNTIME_DIR:?}/clipboard"
+EOF
+        chmod +x "$DIR/clipboard-tools/wl-copy" \
+            "$DIR/clipboard-tools/wl-paste"
+        export PATH="$DIR/clipboard-tools:$PATH"
+        printf 'smoke.sh: isolated clipboard process fixtures\n'
+        ;;
+    1)
+        printf 'smoke.sh: manual desktop clipboard check enabled\n'
+        ;;
+    *) fail "REOVIM_SMOKE_DESKTOP_CLIPBOARD must be 0 or 1" ;;
+esac
 
 # A pane running `command` in `dir`, sized `cols`x`rows`; its exit code
 # lands in `$DIR/exit-$name`.
@@ -274,7 +306,7 @@ shown shell '^/ >'
 keys shell c d " " / m o d u l e Enter
 shown shell '^/module >'
 keys shell l s Enter
-shown shell 'coreutils  elf  fs  hex  search  sysutils  text'
+shown shell 'coreutils  elf  fs  git  hex  search  sysutils  text'
 # `|` puts one run's output into the next run's input; every stage but
 # the last writes for no screen, so `grep` matches a name and no escape.
 keys shell l s " " "|" " " g r e p " " '"' t e x t '"' Enter
@@ -693,6 +725,7 @@ dmesg
 dmesg_follow
 follow
 grep
+grep_dir
 keys
 log
 ls
@@ -1066,15 +1099,23 @@ keys bound : b i n d Space '<' L e a d e r '>' q Space q u i t Enter
 vim=/session/1/client/1/self/vim
 keymap="$("$BIN" cli cat "$vim/keymap")"
 wanted=$'bind <C-CR> "FipeRun" "Run code block"'
+wanted+=$'\nbind <Leader>/ "sg" "Search cwd"'
 wanted+=$'\nbind <Leader>fb "pick buffers" "Switch buffer"'
 wanted+=$'\nbind <Leader>ff "pick files" "Find file"'
+wanted+=$'\nbind <Leader>gb "GitBranches" "Git branches"'
+wanted+=$'\nbind <Leader>ghb "GitBlameLine" "Blame line"'
+wanted+=$'\nbind <Leader>ghp "GitPreviewHunk" "Preview hunk"'
+wanted+=$'\nbind <Leader>ghr "GitResetHunk" "Reset hunk"'
+wanted+=$'\nbind <Leader>ghs "GitStageHunk" "Stage hunk"'
+wanted+=$'\nbind <Leader>gl "GitLog" "Git log"'
 wanted+=$'\nbind <Leader>q quit\nbind <Leader>w write'
-wanted+=$'\nbind <Leader>y "point | { Ok t => Ok (t | put '
-wanted+=$'/self/dev/clipboard), Err e => Err e }" "Copy point to clipboard"'
+wanted+=$'\nbind <Leader>y "point -yank" "Copy point to clipboard"'
 wanted+=$'\nbind <M-x> "pick commands" "Run command"'
 wanted+=$'\nbind <S-CR> "FipeRunNext" "Run next code block"'
 wanted+=$'\nbind [d "DiagnosticPrevious" "Previous diagnostic"'
+wanted+=$'\nbind [h "GitPreviousHunk" "Previous Git hunk"'
 wanted+=$'\nbind ]d "DiagnosticNext" "Next diagnostic"'
+wanted+=$'\nbind ]h "GitNextHunk" "Next Git hunk"'
 [[ "$keymap" == "$wanted" ]] \
     || fail "the keymap holds $(tr '\n' ' ' <<< "$keymap")"
 [[ "$("$BIN" cli cat "$vim/options/leader")" == '<Space>' ]] \
@@ -1093,6 +1134,12 @@ keys bound Escape
 keys bound Space f b
 shown bound '^Buffers>'
 keys bound Escape
+keys bound Space / n e
+shown bound '^Grep> ne'
+shown bound '^> f:1:1'
+shown bound '^  f:1:1'
+keys bound Enter
+editing bound f
 keys bound M-x
 shown bound '^Commands>'
 keys bound n o h l s e a r c h Enter
@@ -1182,6 +1229,22 @@ ended game
 cmp -s "$DIR/tetromino/original" "$DIR/tetromino/f" \
     || fail "writing after the Fipe game changed the file"
 
+# Clipboard reads are fresh asynchronous jobs; Busy is retried, not data.
+clipboard_equals() {
+    local path="$1" expected="$2" socket="${3:-}" actual i
+    local -a args=(cli)
+    [[ -z "$socket" ]] || args+=(--socket "$socket")
+    args+=(cat "$path")
+    for ((i = 0; i < 400; i++)); do
+        if actual="$("$BIN" "${args[@]}" 2> "$DIR/clipboard-error")" \
+            && [[ "$actual" == "$expected" ]]; then
+            return
+        fi
+        sleep 0.01
+    done
+    fail "clipboard job did not produce the expected fixture value"
+}
+
 # --- the point, and <Leader>y that shares it -------------------------
 # `point` prints where the cursor or the selection is, in the grammar
 # a compiler, a grep and this editor all read. The key is a binding
@@ -1212,21 +1275,16 @@ holds "$DIR/point/out" "$DIR/point/README.md:12"
 keys point V 2 j Space p
 holds "$DIR/point/out" "$DIR/point/README.md:12-14"
 
-# The default `<Leader>y` is the same line into the clipboard cell,
-# which needs a tool on the machine's PATH.
+# The default point-copy binding retains an explicit clipboard job.
 tool=no
 for name in wl-copy xclip xsel pbcopy; do
     command -v "$name" > /dev/null 2>&1 && tool=yes
 done
 if [[ "$tool" == yes ]]; then
     keys point 1 2 G Space y
-    [[ "$("$BIN" cli cat "$pself/dev/clipboard")" \
-        == "$DIR/point/README.md:12" ]] \
-        || fail "the clipboard holds $("$BIN" cli cat "$pself/dev/clipboard")"
+    clipboard_equals "$pself/dev/clipboard" "$DIR/point/README.md:12"
     keys point V 2 j Space y
-    [[ "$("$BIN" cli cat "$pself/dev/clipboard")" \
-        == "$DIR/point/README.md:12-14" ]] \
-        || fail "the selection is $("$BIN" cli cat "$pself/dev/clipboard")"
+    clipboard_equals "$pself/dev/clipboard" "$DIR/point/README.md:12-14"
 else
     printf 'smoke.sh: no clipboard tool on PATH; <Leader>y not checked\n'
 fi
@@ -1316,6 +1374,8 @@ language_role() {
     keys lang-rust g g d i f
     keys lang-rust : w Enter
     shown lang-rust '^type Alias = Vec;$'
+    holds "$DIR/language/role.rs" \
+        "$(sed '/^    /d' "$source")"
     grep -q '^fn language_role() {' "$DIR/language/role.rs" \
         || fail 'dif removed the function instead of its body'
     if grep -qE 'let message|consume\(message\)' "$DIR/language/role.rs"
@@ -1324,6 +1384,7 @@ language_role() {
     fi
     language_capture lang-rust function-inner
     keys lang-rust u : w Enter
+    holds "$DIR/language/role.rs" "$(cat "$source")"
     cmp -s "$source" "$DIR/language/role.rs" \
         || fail 'undo did not restore the function body'
     keys lang-rust G '$' i '<'
@@ -1331,9 +1392,11 @@ language_role() {
     language_capture lang-rust owed-angle
     keys lang-rust '>' Escape : w Enter
     sed 's/Vec;/Vec<>;/' "$source" > "$DIR/language/paired.rs"
+    holds "$DIR/language/role.rs" "$(cat "$DIR/language/paired.rs")"
     cmp -s "$DIR/language/paired.rs" "$DIR/language/role.rs" \
         || fail 'the typed closer did not step over the owned angle'
     keys lang-rust u : w Enter
+    holds "$DIR/language/role.rs" "$(cat "$source")"
     cmp -s "$source" "$DIR/language/role.rs" \
         || fail 'one undo did not remove the generated pair'
     keys lang-rust : q Enter
@@ -1349,11 +1412,11 @@ language_role() {
     local tools="$DIR/language/clipboard-tools"
     local clipboard="$DIR/language/clipboard"
     mkdir -p "$tools"
-    printf '#!/bin/sh\ncat > "$REOVIM_SMOKE_CLIPBOARD"\n' > "$tools/wl-copy"
-    printf '#!/bin/sh\ncat "$REOVIM_SMOKE_CLIPBOARD"\n' > "$tools/wl-paste"
+    printf "#!/bin/sh\ncat > '%s'\n" "$clipboard" > "$tools/wl-copy"
+    printf "#!/bin/sh\ncat '%s'\n" "$clipboard" > "$tools/wl-paste"
     chmod +x "$tools/wl-copy" "$tools/wl-paste"
     : > "$clipboard"
-    command="PATH='$tools:$PATH' REOVIM_SMOKE_CLIPBOARD='$clipboard' $command"
+    command="PATH='$tools:$PATH' $command"
     start lang-md "$DIR/language" \
         "$command --socket $DIR/lang-md.sock README.md"
     editing lang-md README.md
@@ -1375,16 +1438,14 @@ language_role() {
     shown lang-md '^bold$'
     shown lang-md '^Language role$'
     holds "$clipboard" "$DIR/language/README.md:12"
-    local point
-    point="$("$BIN" cli --socket "$DIR/lang-md.sock" cat \
-        "$self/dev/clipboard")"
-    [[ "$point" == "$DIR/language/README.md:12" ]] \
-        || fail "the Markdown role copied $point"
+    local point="$DIR/language/README.md:12"
+    clipboard_equals "$self/dev/clipboard" "$point" "$DIR/lang-md.sock"
     [[ "$("$BIN" cli --socket "$DIR/lang-md.sock" cat "$self/vim/point")" \
         == "$point" ]] || fail 'the copied point differs from its cell'
     language_capture lang-md markdown-role
     keys lang-md : w Enter
     shown lang-md written bottom
+    holds "$DIR/language/README.md" "$(cat "$DIR/language/original.md")"
     cmp -s "$DIR/language/original.md" "$DIR/language/README.md" \
         || fail 'saving the decorated Markdown role changed its source'
     keys lang-md g g 7 j '$' i '<'
@@ -1399,6 +1460,7 @@ language_role() {
     keys lang-md '>' Escape : w Enter
     sed '/^```html$/,$s/^$/<p><\/p>/' "$DIR/language/original.md" \
         > "$DIR/language/paired.md"
+    holds "$DIR/language/README.md" "$(cat "$DIR/language/paired.md")"
     cmp -s "$DIR/language/paired.md" "$DIR/language/README.md" \
         || fail 'the injected HTML pair or Rust-fence undo was wrong'
     keys lang-md : q Enter
@@ -1507,7 +1569,7 @@ ended words
 # Vim's `:` line: evaluation Show renders plain data for no screen
 # at all, so neither the buffer's color nor anyone's width reaches the
 # target, where 01.8 left the escapes in.
-module_names=$'coreutils\nelf\nfs\nhex\nsearch\nsysutils\ntext'
+module_names=$'coreutils\nelf\nfs\ngit\nhex\nsearch\nsysutils\ntext'
 for host in "$DIR/f" "$DIR/shell/f" "$DIR/words/f"; do
     [[ "$(cat "$host")" == "$module_names" ]] \
         || fail "$host holds $(tr '\n' ' ' < "$host")"

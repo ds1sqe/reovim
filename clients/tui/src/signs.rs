@@ -12,8 +12,8 @@ impl Tui {
         let Some(laid) = &self.laid else { return Vec::new() };
         let range = looks::Range {
             window: self.pane.window,
-            from: crate::as64(from),
-            to: crate::as64(to),
+            from: crate::as64(from + self.origin()),
+            to: crate::as64(to + self.origin()),
         };
         let mut found = Vec::new();
         for &(rd, h) in &laid.looks {
@@ -36,8 +36,11 @@ impl Tui {
             Err(Error::Unsupported) => return,
             Err(error) => return crate::grumbled(&self.ctx(), rd, error),
         };
-        let line =
-            |at| view_options::line_at(self.text(), crate::at_of(at)) - 1;
+        let line = |at| {
+            view_options::line_at(self.text(), self.local_at(at))
+                + self.first_line()
+                - 1
+        };
         let first = line(range.from) as u64;
         let last = line(range.to) as u64;
         found.extend(

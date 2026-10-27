@@ -8,6 +8,10 @@ use super::{
 pub struct Chrome {
     root: Rd,
     manager: Rd,
+    context: Rd,
+    context_watch: Handle,
+    pending: Option<(Rd, Handle, Handle)>,
+    pending_text: String,
     clock: Rd,
     bars: Vec<Bar>,
     started: bool,
@@ -32,9 +36,17 @@ impl Chrome {
     pub(super) fn open(ctx: &dyn Calls, dev: Rd) -> Result<Self, Error> {
         let root = ops::lookup(ctx, dev, "regions")?;
         let _watching = ops::watch(ctx, root)?;
+        let context = reovim_sdk::cell::resolve(ctx, dev, "windows/0/context")?;
+        let context_watch = ops::watch(ctx, context)?;
+        let manager = ops::lookup(ctx, dev, "windows")?;
+        let _manager_watch = ops::watch(ctx, manager)?;
         Ok(Self {
             root,
-            manager: ops::lookup(ctx, dev, "windows")?,
+            manager,
+            context,
+            context_watch,
+            pending: None,
+            pending_text: String::new(),
             clock: ops::lookup(ctx, dev, "clock")?,
             bars: Vec::new(),
             started: false,
@@ -56,6 +68,7 @@ impl Chrome {
             self.bind(ctx)?;
         }
         moved |= self.tabs.update(ctx, events, self.has("bufferline"))?;
+        moved |= self.pending_input(ctx, events, first)?;
         let now = if self.bars.iter().any(|b| b.deadline != 0) {
             decode(&ops::bytes(ctx, self.clock)?)?
         } else {
@@ -66,6 +79,71 @@ impl Chrome {
             moved |= bar.update(ctx, now, refresh)?;
         }
         Ok(moved)
+    }
+
+    fn pending_input(
+        &mut self,
+        ctx: &dyn Calls,
+        events: &[Event],
+        first: bool,
+    ) -> Result<bool, Error> {
+        let focus = first || affected(events, self.manager);
+        if focus {
+            self.focus_context(ctx)?;
+        }
+        let rebound = focus || affected(events, self.context);
+        if rebound {
+            let context: reovim_client_api::chrome::regions::Context =
+                decode(&ops::bytes(ctx, self.context)?)?;
+            self.bind_pending(ctx, context.pending)?;
+        }
+        if !rebound
+            && !self.pending.is_some_and(|(rd, _, _)| affected(events, rd))
+        {
+            return Ok(false);
+        }
+        let text = match self.pending {
+            Some((_, h, _)) => String::from_utf8(ops::read(ctx, h, 0, CHUNK)?)
+                .map_err(|_| Error::Invalid)?,
+            None => String::new(),
+        };
+        let text = String::from(text.lines().next().unwrap_or(""));
+        let moved = text != self.pending_text;
+        self.pending_text = text;
+        Ok(moved)
+    }
+
+    fn focus_context(&mut self, ctx: &dyn Calls) -> Result<(), Error> {
+        let h = ctx.open(self.manager, Rights::READ)?;
+        let result =
+            reovim_client_api::windows::windows::Call(&mut &*ctx, h).current();
+        ops::close(ctx, h)?;
+        let context = ops::lookup(ctx, result?.window, "context")?;
+        if context != self.context {
+            let watching = ops::watch(ctx, context)?;
+            ops::close(ctx, self.context_watch)?;
+            self.context = context;
+            self.context_watch = watching;
+        }
+        Ok(())
+    }
+
+    fn bind_pending(&mut self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        if self.pending.is_some_and(|(before, _, _)| before == rd) {
+            return Ok(());
+        }
+        if let Some((_, h, watching)) = self.pending.take() {
+            ops::shut(ctx, &[h, watching]);
+        }
+        if rd == NONE {
+            return Ok(());
+        }
+        let h = ctx.open(rd, Rights::READ)?;
+        let watching = ops::watch(ctx, rd).inspect_err(|_| {
+            let _ = ops::close(ctx, h);
+        })?;
+        self.pending = Some((rd, h, watching));
+        Ok(())
     }
 
     fn bind(&mut self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -322,7 +400,11 @@ impl Chrome {
                 .iter()
                 .any(|bar| bar.role == "notification" && bar.shown.over != NONE)
         {
-            frame.status = self.line("notification", cols);
+            frame.status = notification_line(
+                &self.line("notification", cols),
+                &self.pending_text,
+                usize::from(cols),
+            );
         }
         let text_rows = usize::from(self.height(rows) + self.top(rows));
         let blank = painted_line("", &[], super::theme::normal(theme), cols);
@@ -625,5 +707,35 @@ fn read_deadline(
         reovim_client_api::chrome::whichkey::Call(&mut ctx, view).deadline()
     } else {
         reovim_client_api::chrome::notification::Call(&mut ctx, view).deadline()
+    }
+}
+
+fn affected(events: &[Event], rd: Rd) -> bool {
+    events.iter().any(|event| event.rd == rd || event.kind == Kind::Overflow)
+}
+
+fn notification_line(notice: &str, pending: &str, width: usize) -> String {
+    if pending.is_empty() {
+        return String::from(notice);
+    }
+    let pending = shown(pending, width);
+    let wanted =
+        pending.chars().fold(0, |cell, c| super::next_cell(cell, c, 8));
+    let mut line = shown(notice, width.saturating_sub(wanted + 1));
+    let used = line.chars().fold(0, |cell, c| super::next_cell(cell, c, 8));
+    line.extend(core::iter::repeat_n(' ', width.saturating_sub(used + wanted)));
+    line.push_str(&pending);
+    line
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::notification_line;
+    #[test]
+    fn pending_input_clips_notice_by_cells_and_keeps_narrow_rows_valid() {
+        assert_eq!(notification_line("writing", "22", 12), "writing   22");
+        assert_eq!(notification_line("漢字", "22", 6), "漢  22");
+        assert_eq!(notification_line("writing", "22", 1), "2");
+        assert_eq!(notification_line("writing", "", 12), "writing");
     }
 }

@@ -6,7 +6,7 @@ fn child() {
     use reovim_host::term;
 
     let root = std::env::var("REOVIM_SIGN_ROOT").unwrap();
-    let (kernel, _modules) = crate::server::boot(&root, &[])
+    let (kernel, _modules) = crate::server::boot(&root, &[], None)
         .unwrap_or_else(|error| panic!("{error}"));
     let client = crate::local::Local::client(&kernel, None).unwrap();
     let loaded =
@@ -28,6 +28,7 @@ fn child() {
         loaded,
         None,
         ("", &[file.into()]),
+        None,
         None,
         &mut || {
             if let Some(reads) = &reads {

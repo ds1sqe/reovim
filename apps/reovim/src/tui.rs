@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use reovim_client::dev::{self, Table, Want};
 use reovim_client::present::Stage;
-use reovim_client::{Calls, Clip, Error, Fault, Host};
+use reovim_client::{Calls, Error, Fault, Host};
 use reovim_client_api::{BAR, Key, display};
 use reovim_client_region::drafted;
 use reovim_client_tui::{Frame, Step, Tui};
-use reovim_host::{clipboard, term, wake};
+use reovim_host::{term, wake};
 use reovim_kernel_runtime::Kernel;
 use reovim_plugin_vim_host::Editor;
 use reovim_sdk::look;
@@ -68,27 +68,9 @@ fn table(vim: Rc<Editor>) -> Table {
     })
 }
 
-/// The clipboard of the machine this binary runs on, which is the one
-/// the person sits at: the host's tool behind two closures, the only
-/// std in the path from it to `/self/dev/clipboard`.
-fn clip() -> Clip {
-    Clip::new(
-        Box::new(|| clipboard::read().map_err(mapped)),
-        Box::new(|bytes| clipboard::write(bytes).map_err(mapped)),
-    )
-}
-
-/// Host failures as the tree's: no tool is `Unsupported`, a tool that
-/// failed is `Busy`.
-const fn mapped(error: reovim_host::Error) -> Error {
-    match error {
-        reovim_host::Error::NotFound | reovim_host::Error::Exists => {
-            Error::Invalid
-        }
-        reovim_host::Error::Denied => Error::Denied,
-        reovim_host::Error::Io => Error::Busy,
-        reovim_host::Error::Unsupported => Error::Unsupported,
-    }
+#[cfg(test)]
+fn clip() -> reovim_client::Clip {
+    crate::clipboard::clip(None)
 }
 
 /// `reovim tui`: a Client over the link, named so a cut link can be
@@ -103,9 +85,15 @@ pub fn remote(
     }
     let credential = format!("tui:{}", std::process::id()).into_bytes();
     let client = Remote::client(socket, credential)?;
-    run(crate::client::loaded(client)?, line, ("", files), None, &mut || {
-        Ok(None)
-    })
+    let (notifier, waiting) = wake::pair()?;
+    run(
+        crate::client::loaded(client)?,
+        line,
+        ("", files),
+        Some(&waiting),
+        Some(&notifier),
+        &mut || Ok(None),
+    )
 }
 
 /// Bare `reovim`: the server on this thread over `/`, listening at
@@ -118,13 +106,14 @@ pub fn bare(
     line: Option<usize>,
     files: &[String],
 ) -> Result<u8, Fail> {
-    let (kernel, _modules) =
-        crate::startup::during("server.boot", || boot("/", sys))?;
+    let (notifier, waiting) = wake::pair()?;
+    let (kernel, _modules) = crate::startup::during("server.boot", || {
+        boot("/", sys, Some(&notifier))
+    })?;
     // Before the terminal is taken: the hook `enter` installs wraps
     // this one, so a panic gives the terminal back, then says where
     // the core went.
     crate::dump::watch(&kernel);
-    let (notifier, waiting) = wake::pair()?;
     let links =
         Rc::new(RefCell::new(Links::listen(socket, Some(notifier.clone()))?));
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
@@ -142,9 +131,14 @@ pub fn bare(
     // log the `server` form prints on stderr.
     let entry = cell::resolve(&host.own(), ROOT, "/sys/log")?;
     ops::put(&host.own(), entry, format!("listen {socket}").into_bytes())?;
-    run(loaded, line, (&dir, &files), Some(&waiting), &mut || {
-        serve_bare(&links, &kernel, &notifier, &mut sink)
-    })
+    run(
+        loaded,
+        line,
+        (&dir, &files),
+        Some(&waiting),
+        Some(&notifier),
+        &mut || serve_bare(&links, &kernel, &notifier, &mut sink),
+    )
 }
 
 fn serve_bare(
@@ -168,6 +162,20 @@ fn serve_bare(
     Ok(None)
 }
 
+/// Application servicing retains this observer independently of regions.
+pub fn git_service(
+    host: &Host,
+) -> Result<
+    (Rc<reovim_plugin_git::Git>, reovim_kernel_interface::ModuleId),
+    Error,
+> {
+    let git = reovim_plugin_git::Git::new();
+    let booted = git.booted();
+    let module = host.load("git", booted.module, booted.drivers)?;
+    host.keeps("git");
+    Ok((git, module))
+}
+
 /// The loop in the host's terminal mode, left on every exit, a fault
 /// printed after; the exit code the tui asked for.
 fn run(
@@ -175,20 +183,26 @@ fn run(
     line: Option<usize>,
     (dir, files): (&str, &[String]),
     waiting: Option<&wake::Receiver>,
+    notifier: Option<&wake::Sender>,
     serve: Serve,
 ) -> Result<u8, Fail> {
     let host = loaded.host;
     host.bind_jobs(Box::new(|name, input| {
-        if name != "fipe" {
-            return Err(Error::Unsupported);
-        }
-        crate::jobs::start(reovim_plugin_fipe::analysis::check, input)
+        let producer: fn(Vec<u8>) -> Result<Vec<u8>, Error> = match name {
+            "fipe" => reovim_plugin_fipe::analysis::check,
+            "mesh.parse" => reovim_module_mesh::produce,
+            _ => return Err(Error::Unsupported),
+        };
+        crate::jobs::start(producer, input)
     }))?;
+    let mesh = reovim_module_mesh::boot("");
+    host.load("mesh", mesh.module, mesh.drivers)?;
     let mut producer = reovim_plugin_fipe::analysis::producer();
     producer.snapshots = &[reovim_plugin_diagnostics::SnapshotSource {
         name: "fipe.run",
         root: "/self/notebook",
     }];
+    let (git, git_module) = git_service(&host)?;
     let diagnostics =
         reovim_plugin_diagnostics::Diagnostics::new(vec![producer]);
     let service = diagnostics.booted();
@@ -217,7 +231,7 @@ fn run(
         dev::boot(
             &host,
             table(editor.clone()),
-            clip(),
+            crate::clipboard::clip(notifier.cloned()),
             dir,
             names.first().copied(),
             line,
@@ -240,6 +254,8 @@ fn run(
         &Services {
             diagnostics,
             diagnostic_module,
+            git,
+            git_module,
             fipe,
             fipe_module,
             notebook: loaded.notebook,
@@ -384,6 +400,8 @@ fn warned(ctx: &dyn Calls, text: &str) -> Result<(), Error> {
 }
 
 struct Services {
+    git: Rc<reovim_plugin_git::Git>,
+    git_module: reovim_kernel_interface::ModuleId,
     diagnostics: Rc<reovim_plugin_diagnostics::Diagnostics>,
     diagnostic_module: reovim_kernel_interface::ModuleId,
     fipe: Rc<reovim_plugin_fipe::Fipe>,
@@ -419,17 +437,30 @@ fn drive(
     let mut idle = Instant::now();
     let mut diagnostic_error = None;
     let mut queued = None;
+    let mut pick_slice = Duration::from_millis(4);
     loop {
+        let turn = Instant::now();
         let event = if queued.is_some() { queued.take() } else { serve()? };
         let event = if event.is_some() {
             event
         } else {
+            services.git.tick(
+                &host.calls(services.git_module),
+                reovim_host::clock::monotonic(),
+            )?;
             checks(
                 &services.diagnostics,
                 &host.calls(services.diagnostic_module),
                 &mut diagnostic_error,
             )?;
-            execution_event(tui, host, editor, services, waiting)?
+            execution_event(
+                tui,
+                host,
+                editor,
+                services,
+                waiting,
+                &mut pick_slice,
+            )?
         };
         let key = matches!(
             event,
@@ -467,6 +498,7 @@ fn drive(
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.
         host.serve();
+        let painted = matches!(step, Step::Changed);
         match step {
             Step::Same if key => host.unpresented(false),
             Step::Same => {}
@@ -479,6 +511,12 @@ fn drive(
                 host.unpresented(true);
                 return Ok(code);
             }
+        }
+        if key
+            && painted
+            && turn.elapsed() + pick_slice < Duration::from_millis(12)
+        {
+            picker_turn(editor, host, &mut pick_slice);
         }
         if quiet {
             prepare_idle(editor, &host.own(), idle.elapsed());
@@ -690,6 +728,7 @@ fn execution_event(
     editor: &Editor,
     services: &Services,
     waiting: Option<&wake::Receiver>,
+    pick_slice: &mut Duration,
 ) -> Result<Option<term::Event>, Fail> {
     let mut input = term::poll(0)?;
     let started = Instant::now();
@@ -714,6 +753,9 @@ fn execution_event(
     if input.is_none() {
         services.notebook.tick(&host.calls(services.notebook_module));
         editor.notebook_completed(&host.own());
+        if picker_turn(editor, host, pick_slice) {
+            return Ok(term::poll(0)?);
+        }
     }
     let wait = tui.wait_ms(if active { 1 } else { 20 })?;
     if input.is_some() {
@@ -724,6 +766,13 @@ fn execution_event(
             None => Ok(term::poll(wait)?),
         }
     }
+}
+
+fn picker_turn(editor: &Editor, host: &Host, measured: &mut Duration) -> bool {
+    let start = Instant::now();
+    let more = editor.pick_tick(&host.own());
+    *measured = start.elapsed();
+    more
 }
 
 #[cfg(test)]
@@ -773,7 +822,7 @@ mod tests {
             .join(format!("reovim-idle-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("file"), b"abc\n").unwrap();
-        let (kernel, _modules) = server::boot(dir.to_str().unwrap(), &[])
+        let (kernel, _modules) = server::boot(dir.to_str().unwrap(), &[], None)
             .unwrap_or_else(|error| panic!("{error}"));
         let host = client::over(Local::client(&kernel, None).unwrap())
             .unwrap_or_else(|error| panic!("{error}"));
@@ -851,7 +900,7 @@ mod tests {
         std::fs::create_dir(dir.join("d")).unwrap();
         let root = dir.to_str().unwrap();
 
-        let Ok((kernel, _modules)) = server::boot(root, &[]) else {
+        let Ok((kernel, _modules)) = server::boot(root, &[], None) else {
             panic!("the server did not boot")
         };
         let client = Local::client(&kernel, None).unwrap();
@@ -902,19 +951,18 @@ mod tests {
     /// its own does not. Behind a name that opened, the same file is
     /// skipped and said, as any other name the open refuses.
     #[test]
-    fn a_first_file_past_what_the_editor_holds_is_named() {
+    fn a_first_file_past_the_remaining_buffer_budget_is_named() {
         let dir = std::env::temp_dir()
             .join(format!("reovim-too-big-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("a"), "alpha").unwrap();
-        // Sparse: no byte of it is written, and the read of it is
-        // what a Buffer of 64 MiB refuses.
+        // This eager source exceeds the room left after alpha.
         let big = std::fs::File::create(dir.join("big")).unwrap();
-        big.set_len(65 << 20).unwrap();
+        big.set_len(64 << 20).unwrap();
         drop(big);
         let root = dir.to_str().unwrap();
 
-        let Ok((kernel, _modules)) = server::boot(root, &[]) else {
+        let Ok((kernel, _modules)) = server::boot(root, &[], None) else {
             panic!("the server did not boot")
         };
         let client = Local::client(&kernel, None).unwrap();
@@ -924,6 +972,7 @@ mod tests {
 
         let own = host.own();
         let ctx: &dyn Calls = &own;
+        let Ok(()) = drafts(ctx, &["a"]) else { panic!("alpha did not open") };
         let Err(fail) = drafts(ctx, &["big"]) else {
             panic!("a file the editor cannot hold was opened")
         };
@@ -957,7 +1006,7 @@ mod tests {
         std::fs::write(dir.join("a"), "plain\n").unwrap();
         let root = dir.to_str().unwrap();
 
-        let Ok((kernel, _modules)) = server::boot(root, &[]) else {
+        let Ok((kernel, _modules)) = server::boot(root, &[], None) else {
             panic!("the server did not boot")
         };
         let client = Local::client(&kernel, None).unwrap();

@@ -19,6 +19,8 @@ use reovim_sdk::{cell, decode, walk::ROOT};
 use crate::Fail;
 use crate::remote::Remote;
 
+mod command;
+
 /// Ctrl-L, as a shell answers it: the screen empty and the line drawn
 /// again at the top of it.
 const CLEAR: &[u8] = b"\x1b[2J\x1b[H";
@@ -39,7 +41,7 @@ pub fn run(socket: &str, line: &[String], color: bool) -> Result<(), Fail> {
     if !line.is_empty() {
         let text = match line {
             [flag, text] if flag == "-c" => text.clone(),
-            _ => argv(line),
+            _ => directory_grep(&ctx, line)?.unwrap_or_else(|| argv(line)),
         };
         return once(&ctx, &host, &text, color, Mode::Cooked);
     }
@@ -94,6 +96,9 @@ fn typed_stream(
     mode: Mode,
     color: bool,
 ) -> Result<(), Fail> {
+    if ops::info(ctx, rd)?.apis.contains(&reovim_sdk::command_stream::hash()) {
+        return command::follow(ctx, host, rd, mode, color);
+    }
     term::catch_interrupt();
     let mut open = Open::stream(ctx, rd)?;
     let (bytes, ended) = open.more(ctx)?;
@@ -145,11 +150,15 @@ impl Mode {
 
     /// Up to `TICK` milliseconds for Ctrl-C; false once it has come.
     fn wait(self) -> Result<bool, Fail> {
+        self.wait_for(TICK)
+    }
+
+    fn wait_for(self, millis: u64) -> Result<bool, Fail> {
         if self == Self::Cooked {
-            sleep(Duration::from_millis(TICK));
+            sleep(Duration::from_millis(millis));
             return Ok(!term::interrupted() && !term::stopped());
         }
-        let event = term::poll(TICK)?;
+        let event = term::poll(millis)?;
         let quit = term::Event::Key(term::Key::Ctrl('c'));
         Ok(!term::stopped() && event != Some(quit))
     }
@@ -186,22 +195,41 @@ fn once(
     })
 }
 
-/// Preserve argv words that contain whitespace or literal string bytes.
+/// Join argv as Fipe; a standalone `|` keeps its pipeline meaning.
+/// Quote words outside ASCII alphanumerics and `_./-`.
 fn argv(words: &[String]) -> String {
     words
         .iter()
         .map(|word| {
-            if word.is_empty()
-                || word.chars().any(char::is_whitespace)
-                || word.contains(['"', '\'', '\\'])
-            {
-                format!("{word:?}")
-            } else {
-                word.clone()
-            }
+            let bare = !word.is_empty()
+                && word.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || b"_./-".contains(&byte)
+                });
+            if word == "|" || bare { word.clone() } else { format!("{word:?}") }
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn directory_grep(
+    ctx: &dyn Calls,
+    words: &[String],
+) -> Result<Option<String>, Fail> {
+    let (pattern, directory, files) = match words {
+        [name, pattern, directory] if name == "grep" => {
+            (pattern, directory, false)
+        }
+        [name, flag, pattern, directory] if name == "grep" && flag == "-l" => {
+            (pattern, directory, true)
+        }
+        _ => return Ok(None),
+    };
+    let directory = command::directory(ctx, directory)
+        .map_err(|fail| Fail::Typed(2, fail.to_string()))?;
+    Ok(Some(format!(
+        "grep_dir {pattern:?} {directory:?}{}",
+        if files { " -files" } else { "" }
+    )))
 }
 
 /// A run still open, read on every tick: what the cell holds now is

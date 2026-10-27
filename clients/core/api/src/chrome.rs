@@ -166,44 +166,53 @@ declare! {
 }
 
 declare! {
-    /// The focusable picker; the owner supplies identities and actions.
-    /// A children source snapshots immediate children in listing order;
-    /// item ids there are child Rds. Sequence-producing owners normalize
-    /// their output to Items and retain the id-to-value association.
-    /// Duplicate ids are Invalid. Snapshots validate before focus; a
-    /// second session is Busy. At most 16384 entries and 16 MiB encoded
-    /// candidate bytes; overflow is NoSpace, never silent truncation.
-    /// `start` opens a loading session. `append` preserves the query and
-    /// selected id; `done` ends loading. Batch identity/aggregate refusal
-    /// discards the stream and restores focus. Owners also call `cancel`
-    /// after any transport/type refusal or source error. Query is 256 bytes.
-    /// The Plugin reuses sh::Line and owns subsequence ranking; see
-    /// `picker.md`. Choosing/cancelling calls the owner once after routing.
-    /// Owner/source disappearance cancels and restores editing focus.
-    /// These declarations do not install a picker provider.
-    api picker ver 2 {
-        0 children(args: Open) -> (): WRITE;
-        1 items(args: Items) -> (): WRITE;
-        2 start(args: Start) -> (): WRITE;
+    /// Focusable picker with owner-retained identities. Static sources keep
+    /// local subsequence ranking. Live sources preserve producer order;
+    /// query callbacks only queue work, never perform source I/O.
+    /// Start returns a provider-global increasing epoch. Live query edits
+    /// allocate a fresh epoch, disable selection and queue owner.query.
+    /// Replace accepts that epoch; valid=false keeps last-valid rows
+    /// disabled. Old batches/actions/previews are discarded quietly.
+    /// Bounds: 16,384 entries, 16 MiB candidate data, query 256 bytes.
+    /// Invalid identities/aggregate overflow cancel and restore focus.
+    api picker ver 3 {
+        0 children(args: Open) -> u64: WRITE;
+        1 items(args: Items) -> u64: WRITE;
+        2 start(args: Start) -> u64: WRITE;
         3 append(args: Batch) -> (): WRITE;
-        4 cancel(owner: Rd) -> (): WRITE;
+        4 cancel(args: Cancel) -> (): WRITE;
+        5 replace(args: Replacement) -> (): WRITE;
+        6 preview(args: Preview) -> (): WRITE;
     }
-    record Start { owner: Rd, prompt: utf8(64) }
-    record Batch { owner: Rd, items: [Item; 2048], done: bool }
+    record Start { owner: Rd, prompt: utf8(64), live: bool }
+    record Batch {
+        owner: Rd, epoch: u64, items: [Item; 2048], done: bool,
+        status: utf8(256)
+    }
+    record Replacement {
+        owner: Rd, epoch: u64, items: [Item; 2048], done: bool,
+        valid: bool, status: utf8(256)
+    }
+    record Preview { owner: Rd, epoch: u64, id: u64, text: utf8(4096) }
+    record Cancel { owner: Rd, epoch: u64 }
     record Open { owner: Rd, source: Rd, prompt: utf8(64) }
     record Items { owner: Rd, prompt: utf8(64), items: [Item; 16384] }
     record Item { id: u64, text: utf8(1024), doc: utf8(4096) }
 }
 
 declare! {
-    /// Picker callbacks on the originating owner's resource.
-    /// Identity is opaque for supplied Items and a child Rd for children.
-    /// Revalidate the selected identity before acting. Callbacks queue the
-    /// ordinary Command/open path after routing, with no borrowed state.
-    api pick_owner ver 1 {
-        0 choose(id: u64) -> (): WRITE;
-        1 cancel() -> (): WRITE;
+    /// Owner callbacks run without borrowed picker state. Query/preview
+    /// callbacks only queue work for later owner turns. Choose/cancel carry
+    /// the session epoch; owners discard obsolete actions. Identity is an
+    /// opaque supplied id or a child Rd, never parsed display text.
+    api pick_owner ver 2 {
+        0 choose(args: Choice) -> (): WRITE;
+        1 cancel(epoch: u64) -> (): WRITE;
+        2 query(args: Query) -> (): WRITE;
+        3 preview(args: Choice) -> (): WRITE;
     }
+    record Choice { epoch: u64, id: u64 }
+    record Query { epoch: u64, text: utf8(256) }
 }
 
 declare! {

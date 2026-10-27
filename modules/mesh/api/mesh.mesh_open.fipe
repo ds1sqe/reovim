@@ -1,0 +1,21 @@
+##! `/self/mesh/open`: derive a parsed view over a readable draft/2.
+##! Open returns an independent root; retain a READ root lease.
+##! Pump advances one bounded source capture or job poll/admission turn.
+##! No parse runs inline. Last root close retires its children and jobs.
+##! Capture is the owned mesh.parse input, not an editing operation.
+##! mesh_open api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<mesh.mesh_open>
+## The Capture type.
+pub type Capture {
+    ## The source field.
+    pub source: Rd<()>,
+    ## The generation field.
+    pub generation: U64,
+    ## The bytes field.
+    pub bytes: Vec<U8>,
+}
+## Needs WRITE.
+pub open: (h: Rd<mesh.mesh_open>) -> (source: Rd<()>) -> Rd<()>
+## Needs WRITE.
+pub pump: (h: Rd<mesh.mesh_open>) -> (view: Rd<()>) -> ()

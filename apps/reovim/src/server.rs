@@ -44,7 +44,11 @@ fn heap() -> Heap {
 pub fn boot(
     root: &str,
     sys: &[(String, String)],
+    wake: Option<&wake::Sender>,
 ) -> Result<(Rc<Kernel>, Vec<Booted>), Fail> {
+    let native =
+        std::path::absolute(root).map_err(|_| reovim_host::Error::Io)?;
+    let root = native.to_str().ok_or(Error::Unsupported)?;
     let kernel = crate::startup::during("kernel.new", || {
         Kernel::new(clock::now, heap, Limits::default())
     });
@@ -53,9 +57,11 @@ pub fn boot(
             .map_err(|error| Fail::Sys(name.clone(), value.clone(), error))?;
     }
     let mut booted = Vec::new();
+    let mut directory = None;
     for (name, boot) in MODULES {
-        let module =
-            crate::startup::named("kernel.construct/", name, || boot(root));
+        let module = crate::startup::named("kernel.construct/", name, || {
+            construct(root, name, *boot, &mut directory, wake)
+        })?;
         crate::startup::named("kernel.start/", name, || {
             kernel.load(name, module.module.clone(), module.drivers.clone())
         })?;
@@ -64,6 +70,28 @@ pub fn boot(
     let kernel = Rc::new(kernel);
     crate::startup::during("syntax.load", || crate::syntax::load(&kernel));
     Ok((kernel, booted))
+}
+
+fn construct(
+    root: &str,
+    name: &str,
+    boot: fn(&str) -> Booted,
+    directory: &mut Option<reovim_fs_api::Directory>,
+    wake: Option<&wake::Sender>,
+) -> Result<Booted, Error> {
+    match name {
+        "fs" => {
+            let (module, resolver) = reovim_module_fs::bound(root);
+            *directory = Some(resolver);
+            Ok(module)
+        }
+        "git" => Ok(crate::git::boot(
+            root,
+            directory.clone().ok_or(Error::Unsupported)?,
+            wake.cloned(),
+        )),
+        _ => Ok(boot(root)),
+    }
 }
 
 /// `/sys/<name>` written `value`, on a caller of the boot's own that
@@ -216,7 +244,7 @@ pub fn run(
     log: Option<&str>,
     sys: &[(String, String)],
 ) -> Result<(), Fail> {
-    let (kernel, _modules) = boot(root, sys)?;
+    let (kernel, _modules) = boot(root, sys, None)?;
     crate::dump::watch(&kernel);
     let mut links = Links::listen(socket, None)?;
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;

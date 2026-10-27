@@ -1,14 +1,13 @@
 //! The fs Driver on a fresh directory, through the real Kernel.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use reovim_host::clock;
 use reovim_kernel_interface::{
-    Driver, Error, Flags, Handle, Kind, Op, Out, Rd, Reply, Rights,
+    Error, Flags, Handle, Kind, Op, Out, Rd, Reply, Rights,
 };
 use reovim_kernel_runtime::{Heap, Kernel, Limits, ROOT};
-use reovim_module_fs::{Fs, fs};
+use reovim_module_fs::fs;
 use reovim_sdk::{decode, encode};
 
 /// A directory of its own for one test, removed on drop.
@@ -39,18 +38,18 @@ struct Rig {
     caller: reovim_kernel_interface::Caller,
     seq: std::cell::Cell<u64>,
     root: Rd,
+    directory: reovim_fs_api::Directory,
 }
 
 impl Rig {
     fn new(test: &str) -> Self {
         let dir = Dir::new(test);
         let kernel = Kernel::new(clock::now, Heap::default, Limits::default());
-        let fs = Rc::new(Fs::new(dir.0.to_str().unwrap().to_string()));
-        let driver: Rc<dyn Driver> = fs.clone();
-        kernel.load("fs", fs, vec![driver]).unwrap();
+        let (fs, directory) = reovim_module_fs::bound(dir.0.to_str().unwrap());
+        kernel.load("fs", fs.module, fs.drivers).unwrap();
         let caller = kernel.caller_new();
         let seq = std::cell::Cell::new(0);
-        let mut rig = Self { dir, kernel, caller, seq, root: ROOT };
+        let mut rig = Self { dir, kernel, caller, seq, root: ROOT, directory };
         let module = rig.lookup(ROOT, "module");
         let home = rig.lookup(module, "fs");
         rig.root = rig.lookup(home, "root");
@@ -339,4 +338,271 @@ fn a_background_replacement_reports_bytes_and_completion_then_releases() {
     assert_eq!(std::fs::read(rig.dir.path("f")).unwrap(), b"durable");
     rig.ok(Op::Close { h: held });
     assert_eq!(rig.err(Op::Info { rd: job }), Error::Invalid);
+}
+
+#[test]
+fn leased_source_pins_identity_bounds_reads_and_retires_last_reader() {
+    use reovim_sdk::source;
+
+    let rig = Rig::new("source-lease");
+    let path = rig.dir.path("source");
+    std::fs::write(&path, b"original bytes").unwrap();
+    let file = rig.lookup(rig.root, "source");
+    let h = rig.open(file, Rights::READ);
+    let Out::Bytes(wire) =
+        rig.ok(Op::Call { h, api: source::hash(), method: 0, input: vec![] })
+    else {
+        panic!("lease reply")
+    };
+    let lease: source::Lease = decode(&wire).unwrap();
+    assert_eq!(lease.length, b"original bytes".len() as u64);
+    let first = rig.open(lease.over, Rights::READ);
+    let second = rig.open(lease.over, Rights::READ);
+    assert_eq!(
+        rig.err(Op::Open { rd: lease.over, rights: Rights::empty() }),
+        Error::Denied
+    );
+    assert_eq!(rig.read(first), b"original bytes");
+    assert_eq!(
+        rig.err(Op::Read { h: first, at: 0, len: 65_537 }),
+        Error::NoSpace
+    );
+    assert_eq!(
+        rig.ok(Op::Read { h: first, at: u64::MAX, len: 1 }),
+        Out::Bytes(vec![])
+    );
+    let replacement = rig.dir.path("new");
+    std::fs::write(&replacement, b"replacement").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    assert_eq!(rig.read(first), b"original bytes");
+    rig.ok(Op::Close { h: first });
+    assert_eq!(rig.read(second), b"original bytes");
+    assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(rig.err(Op::Read { h, at: 0, len: 1 }), Error::Gone);
+    assert_eq!(rig.read(second), b"original bytes");
+    rig.ok(Op::Close { h: second });
+    assert_eq!(
+        rig.err(Op::Open { rd: lease.over, rights: Rights::READ }),
+        Error::Invalid
+    );
+}
+
+#[test]
+fn leased_source_detects_in_place_change_even_with_restored_mtime() {
+    use reovim_sdk::source;
+
+    let rig = Rig::new("source-stale");
+    let path = rig.dir.path("source");
+    std::fs::write(&path, b"before").unwrap();
+    let file = rig.lookup(rig.root, "source");
+    let h = rig.open(file, Rights::READ);
+    let Out::Bytes(wire) =
+        rig.ok(Op::Call { h, api: source::hash(), method: 0, input: vec![] })
+    else {
+        panic!("lease reply")
+    };
+    let lease: source::Lease = decode(&wire).unwrap();
+    let held = rig.open(lease.over, Rights::READ);
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::write(&path, b"after!").unwrap();
+    let native = std::fs::File::options().write(true).open(&path).unwrap();
+    native.set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+    assert_eq!(rig.err(Op::Read { h: held, at: 0, len: 6 }), Error::Stale);
+    assert_eq!(rig.err(Op::Read { h: held, at: 0, len: 0 }), Error::Stale);
+    rig.ok(Op::Close { h: held });
+}
+
+#[test]
+fn leased_large_source_reads_only_requested_positions() {
+    use reovim_sdk::source;
+    use std::io::{Seek, SeekFrom, Write};
+
+    let rig = Rig::new("source-large");
+    let path = rig.dir.path("large");
+    let mut native = std::fs::File::create(&path).unwrap();
+    native.set_len(100_000_000).unwrap();
+    native.write_all(b"start").unwrap();
+    native.seek(SeekFrom::Start(99_999_997)).unwrap();
+    native.write_all(b"end").unwrap();
+    let file = rig.lookup(rig.root, "large");
+    let h = rig.open(file, Rights::READ);
+    let Out::Bytes(wire) =
+        rig.ok(Op::Call { h, api: source::hash(), method: 0, input: vec![] })
+    else {
+        panic!("lease reply")
+    };
+    let lease: source::Lease = decode(&wire).unwrap();
+    let held = rig.open(lease.over, Rights::READ);
+    assert_eq!(lease.length, 100_000_000, "fixture extent");
+    assert_eq!(
+        rig.ok(Op::Read { h: held, at: 0, len: 5 }),
+        Out::Bytes(b"start".to_vec())
+    );
+    assert_eq!(
+        rig.ok(Op::Read { h: held, at: 50_000_000, len: 4 }),
+        Out::Bytes(vec![0; 4])
+    );
+    assert_eq!(
+        rig.ok(Op::Read { h: held, at: 99_999_997, len: 10 }),
+        Out::Bytes(b"end".to_vec())
+    );
+    rig.ok(Op::Close { h: held });
+}
+
+#[test]
+fn staged_jobs_guard_offsets_length_and_install_only_after_seal() {
+    use reovim_sdk::store;
+    let rig = Rig::new("staged");
+    let path = rig.dir.path("f");
+    std::fs::write(&path, b"before").unwrap();
+    let source = rig.lookup(rig.root, "f");
+    let h = rig.open(source, Rights::WRITE);
+    let Out::Bytes(wire) = rig.ok(Op::Call {
+        h,
+        api: store::staging::hash(),
+        method: 0,
+        input: encode(&6_u64),
+    }) else {
+        panic!("stage rd")
+    };
+    let job: Rd = decode(&wire).unwrap();
+    let held = rig.open(job, Rights::READ | Rights::WRITE);
+    assert_eq!(rig.write(held, b"abc"), 3);
+    assert_eq!(
+        rig.err(Op::Call {
+            h: held,
+            api: store::staged::hash(),
+            method: 0,
+            input: vec![],
+        }),
+        Error::Invalid
+    );
+    assert_eq!(
+        rig.err(Op::Write { h: held, at: 0, bytes: b"retry".to_vec() }),
+        Error::Invalid
+    );
+    assert_eq!(
+        rig.err(Op::Write { h: held, at: 3, bytes: b"overflow".to_vec() }),
+        Error::Invalid
+    );
+    assert_eq!(
+        rig.err(Op::Write { h, at: 0, bytes: b"overlap".to_vec() }),
+        Error::Busy
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"before");
+    rig.ok(Op::Write { h: held, at: 3, bytes: b"def".to_vec() });
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match rig.submit(Op::Call {
+            h: held,
+            api: store::staged::hash(),
+            method: 0,
+            input: vec![],
+        }) {
+            Reply::Ready(Ok(_)) => break,
+            Reply::Ready(Err(Error::Busy)) => std::thread::yield_now(),
+            other => panic!("seal: {other:?}"),
+        }
+        assert!(std::time::Instant::now() < deadline);
+    }
+    loop {
+        let status: store::Status = decode(&rig.read(held)).unwrap();
+        if status.done {
+            assert_eq!(status.error, "");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(std::fs::read(path).unwrap(), b"abcdef");
+    rig.ok(Op::Close { h: held });
+    assert_eq!(rig.err(Op::Info { rd: job }), Error::Invalid);
+}
+
+#[test]
+fn injected_directory_identity_uses_owned_nodes_without_disk_probing() {
+    let rig = Rig::new("directory-identity");
+    std::fs::create_dir(rig.dir.path("sub")).unwrap();
+    std::fs::write(rig.dir.path("file"), b"value").unwrap();
+    let sub = rig.lookup(rig.root, "sub");
+    let file = rig.lookup(rig.root, "file");
+    assert_eq!(
+        (rig.directory)(rig.root).unwrap(),
+        rig.dir.0.to_str().unwrap().as_bytes(),
+    );
+    std::fs::remove_dir(rig.dir.path("sub")).unwrap();
+    assert_eq!(
+        (rig.directory)(sub).unwrap(),
+        rig.dir.path("sub").to_str().unwrap().as_bytes(),
+    );
+    assert_eq!((rig.directory)(file), Err(Error::Unsupported));
+    assert_eq!((rig.directory)(Rd(u64::MAX)), Err(Error::Invalid));
+}
+
+#[test]
+fn native_lookup_maps_lexical_paths_inside_the_grant() {
+    use reovim_fs_api::fs_native;
+    let rig = Rig::new("native-lookup");
+    std::fs::create_dir(rig.dir.path("sub")).unwrap();
+    std::fs::write(rig.dir.path("note"), b"native").unwrap();
+    let h = rig.open(rig.root, Rights::READ);
+    let lookup = |path: &str| Op::Call {
+        h,
+        api: fs_native::hash(),
+        method: 0,
+        input: encode(&path.to_string()),
+    };
+    let native = rig.dir.0.to_str().unwrap();
+    let Out::Bytes(bytes) = rig.ok(lookup(&format!("{native}/sub/../note")))
+    else {
+        panic!("lookup result")
+    };
+    let note: Rd = decode(&bytes).unwrap();
+    assert_eq!(note, rig.lookup(rig.root, "note"));
+    let read = rig.open(note, Rights::READ);
+    assert_eq!(rig.read(read), b"native");
+    assert_eq!(rig.err(lookup(&format!("{native}/../outside"))), Error::Denied);
+    assert_eq!(rig.err(lookup(&format!("{native}-other/note"))), Error::Denied);
+    assert_eq!(rig.err(lookup("/../../outside")), Error::Denied);
+    assert_eq!(rig.err(lookup("relative")), Error::Invalid);
+    assert_eq!(rig.err(lookup(&format!("{native}/missing"))), Error::Gone);
+    let malformed = Op::Call {
+        h,
+        api: fs_native::hash(),
+        method: 0,
+        input: vec![1, 0, 0, 0, 255],
+    };
+    assert_eq!(rig.err(malformed), Error::Invalid);
+}
+
+#[test]
+fn native_lookup_parent_components_are_lexical_even_for_symlink_names() {
+    use reovim_fs_api::fs_native;
+    let rig = Rig::new("native-lexical-link");
+    std::os::unix::fs::symlink("/", rig.dir.path("link")).unwrap();
+    std::fs::write(rig.dir.path("note"), b"inside").unwrap();
+    let h = rig.open(rig.root, Rights::READ);
+    let native = rig.dir.0.to_str().unwrap();
+    let Out::Bytes(bytes) = rig.ok(Op::Call {
+        h,
+        api: fs_native::hash(),
+        method: 0,
+        input: encode(&format!("{native}/link/../note")),
+    }) else {
+        panic!("lookup result")
+    };
+    assert_eq!(decode::<Rd>(&bytes).unwrap(), rig.lookup(rig.root, "note"));
+    let sub = rig.lookup(rig.root, "link");
+    let child = rig.open(sub, Rights::READ);
+    assert_eq!(
+        rig.err(Op::Call {
+            h: child,
+            api: fs_native::hash(),
+            method: 0,
+            input: encode(&format!("{native}/note")),
+        }),
+        Error::Unsupported
+    );
 }

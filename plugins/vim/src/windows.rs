@@ -94,6 +94,9 @@ impl Vim {
         to: u64,
     ) -> Result<alloc::vec::Vec<reovim_client_api::folds::Closed>, Error> {
         let buffer = self.retained_buffer(self.retained_window(window)?)?;
+        if buffer.paging.is_some() {
+            return Err(Error::Unsupported);
+        }
         let start = usize::try_from(from).map_err(|_| Error::Invalid)?;
         let end = usize::try_from(to).map_err(|_| Error::Invalid)?;
         if start > end
@@ -202,10 +205,14 @@ impl Vim {
     /// See `window_options` for binding an identity.
     ///
     /// # Errors
-    /// Gone for an unknown context or retired Buffer.
+    /// Gone for an unknown context or retired Buffer; Busy when its
+    /// character column requires a nonresident paged row.
     pub fn window_position(&self, window: Rd) -> Result<(usize, usize), Error> {
         let state = self.retained_window(window)?;
         let buffer = self.retained_buffer(state)?;
+        if let Some(page) = buffer.paging {
+            return self.paged_window_position(window, page);
+        }
         let byte = if self.window_id == Some(window) {
             state.cursor
         } else {
@@ -215,6 +222,31 @@ impl Vim {
         Ok((
             text.matches('\n').count(),
             text.rsplit('\n').next().unwrap_or("").chars().count(),
+        ))
+    }
+
+    fn paged_window_position(
+        &self,
+        window: Rd,
+        page: crate::Paging,
+    ) -> Result<(usize, usize), Error> {
+        if self.window_id == Some(window) {
+            return Ok(self.position());
+        }
+        let state = self.retained_window(window)?;
+        let buffer = self.retained_buffer(state)?;
+        if !page.holds(state.position.line, buffer.text.len()) {
+            return Err(Error::Busy);
+        }
+        let local = crate::Pos {
+            line: state.position.line - page.first,
+            ..state.position
+        };
+        let byte = byte_in_text(&buffer.text, local);
+        let before = &buffer.text[..byte];
+        Ok((
+            state.position.line,
+            before.rsplit('\n').next().unwrap_or("").chars().count(),
         ))
     }
 
@@ -264,6 +296,18 @@ impl Vim {
             })
             .collect();
         Ok((state.jumps.at, list))
+    }
+
+    pub(crate) fn retained_position(
+        &self,
+        window: Rd,
+    ) -> Result<crate::Pos, Error> {
+        let state = self.retained_window(window)?;
+        Ok(if self.window_id == Some(window) {
+            self.pos_at(state.cursor)
+        } else {
+            state.position
+        })
     }
 
     pub(crate) fn retained_window(
@@ -319,33 +363,71 @@ impl Vim {
         }
         let inserting =
             active && matches!(self.mode, Mode::Insert | Mode::Replace);
-        let position = pointer_position(&buffer.text, position, inserting)?;
-        let cursor = crate::counted(position.cursor);
-        let top =
-            buffer.text[..crate::counted(position.top)].matches('\n').count();
-        let before = &buffer.text[..cursor];
-        let line = before.matches('\n').count();
-        let start = before.rfind('\n').map_or(0, |at| at + 1);
-        let place = crate::Pos { line, column: cursor - start };
         let tabstop =
             crate::counted(self.retained_window(window)?.view_options.tabstop);
-        let cells = buffer.text[start..cursor]
-            .chars()
-            .fold(0, |cell, c| crate::motion::next_cell(cell, c, tabstop));
-        let tab = !inserting && buffer.text[cursor..].starts_with('\t');
-        let want = if tab {
-            crate::motion::next_cell(cells, '\t', tabstop) - 1
-        } else {
-            cells
-        };
+        let point = pointer_place(
+            &buffer.text,
+            buffer.paging,
+            position,
+            inserting,
+            tabstop,
+        )?;
+        Ok(self.apply_pointer(window, point, click))
+    }
+
+    /// Apply a pointer position using a validated transient page.
+    /// Passive windows retain only global positions; their page is not cached.
+    /// The host must fence Resource identity and generation before this call.
+    ///
+    /// # Errors
+    /// Gone for a missing context, Invalid for malformed positions, Busy
+    /// while command input owns the active window.
+    pub fn pointed_page(
+        &mut self,
+        window: Rd,
+        position: reovim_client_api::chrome::rows::Position,
+        click: bool,
+        prepared: crate::PreparedPage,
+    ) -> Result<Effect, Error> {
+        let active = self.window_id == Some(window);
+        if active && self.mode == Mode::Command {
+            return Err(Error::Busy);
+        }
+        let state = self.retained_window(window)?;
+        if self.retained_buffer(state)?.paging.is_none() {
+            return Err(Error::Stale);
+        }
+        let tabstop = crate::counted(state.view_options.tabstop);
+        let point = pointer_place(
+            &prepared.text,
+            Some(prepared.page),
+            position,
+            false,
+            tabstop,
+        )?;
+        if active {
+            self.install_page(prepared);
+        }
+        Ok(self.apply_pointer(window, point, click))
+    }
+
+    fn apply_pointer(
+        &mut self,
+        window: Rd,
+        point: PointerPlace,
+        click: bool,
+    ) -> Effect {
+        let PointerPlace { cursor, top, place, want, row_top, row_want } =
+            point;
+        let active = self.window_id == Some(window);
         if !active {
-            let state = self.windows.get_mut(&window).ok_or(Error::Gone)?;
+            let state = self.windows.get_mut(&window).expect("checked window");
             state.position = place;
             state.cursor = cursor;
             state.top = top;
-            state.row_top = Some(crate::counted(position.top));
+            state.row_top = Some(row_top);
             state.want = want;
-            return Ok(Effect::Moved);
+            return Effect::Moved;
         }
         if click {
             self.leave_pointer_selection();
@@ -353,10 +435,10 @@ impl Vim {
         let effect = self.arrow(|vim| vim.go(cursor));
         self.window.position = place;
         self.window.top = top;
-        self.window.row_top = Some(crate::counted(position.top));
+        self.window.row_top = Some(row_top);
         self.window.want = want;
-        self.row_want = Some(position.want);
-        Ok(effect)
+        self.row_want = Some(row_want);
+        effect
     }
 
     fn leave_pointer_selection(&mut self) {
@@ -520,6 +602,13 @@ impl Vim {
         source: Option<Rd>,
         bytes: &[u8],
     ) -> Result<(), Error> {
+        // Attachment bytes are an initial projection, not the retained page.
+        if self
+            .retained_buffer_for(buffer)
+            .is_ok_and(|state| state.paging.is_some())
+        {
+            return Ok(());
+        }
         let text = alloc::string::String::from_utf8_lossy(bytes);
         if self.window.buffer == Some(buffer) {
             return (text == self.buffer_state.text)
@@ -613,24 +702,39 @@ impl Vim {
         if self.window_id == Some(window) {
             return Ok(());
         }
-        if !self.windows.contains_key(&window) {
-            return Err(Error::Gone);
+        self.check_activation(window)?;
+        let target = self.retained_window(window)?;
+        let buffer = self.retained_buffer(target)?;
+        let off_page = buffer.paging.is_some_and(|page| {
+            !page.holds(target.position.line, buffer.text.len())
+        });
+        if off_page {
+            return Err(Error::Busy);
         }
+        self.select_window(window);
+        self.window.cursor = self.byte_at(self.window.position);
+        self.resettled();
+        Ok(())
+    }
+
+    pub(crate) fn check_activation(&self, window: Rd) -> Result<(), Error> {
+        let target = self.retained_window(window)?;
         if matches!(self.mode, Mode::Insert | Mode::Replace | Mode::Command) {
             return Err(Error::Busy);
+        }
+        self.retained_buffer(target)?;
+        Ok(())
+    }
+
+    pub(crate) fn select_window(&mut self, window: Rd) {
+        if self.window_id == Some(window) {
+            return;
         }
         if matches!(self.mode, Mode::Visual(_)) {
             self.leave_visual();
         }
-        let next_buffer =
-            self.windows.get(&window).and_then(|state| state.buffer);
-        if next_buffer != self.window.buffer
-            && next_buffer.is_some_and(|rd| !self.buffers.contains_key(&rd))
-        {
-            return Err(Error::Gone);
-        }
         self.window.position = self.pos_at(self.window.cursor);
-        let next = self.windows.remove(&window).ok_or(Error::Gone)?;
+        let next = self.windows.remove(&window).expect("checked window");
         let old = core::mem::replace(&mut self.window, next);
         if old.buffer != self.window.buffer {
             self.switch_buffer(old.buffer);
@@ -639,9 +743,6 @@ impl Vim {
             self.windows.insert(id, old);
         }
         self.focus_seam();
-        self.window.cursor = self.byte_at(self.window.position);
-        self.resettled();
-        Ok(())
     }
 
     fn switch_buffer(&mut self, old: Option<Rd>) {
@@ -711,6 +812,17 @@ impl Vim {
                 .get(&state.buffer.ok_or(Error::Gone)?)
                 .ok_or(Error::Gone)?
         };
+        if let Some(page) = buffer.paging {
+            let position = self.retained_position(window)?;
+            return Ok(window::View {
+                over: state.buffer.unwrap_or(NONE),
+                cursor: (position.line * page.stride + position.column) as u64,
+                top: state.row_top.unwrap_or(state.top * page.stride) as u64,
+                shape: BLOCK,
+                spans: alloc::vec![],
+                status: alloc::string::String::new(),
+            });
+        }
         let top = if state.top == 0 {
             0
         } else {
@@ -796,6 +908,55 @@ fn moved_window(
             .window_position(crate::Pos { line: place.top, column: 0 }, edit)
             .line;
     }
+}
+
+#[derive(Clone, Copy)]
+struct PointerPlace {
+    cursor: usize,
+    top: usize,
+    place: crate::Pos,
+    want: usize,
+    row_top: usize,
+    row_want: u64,
+}
+
+fn pointer_place(
+    text: &str,
+    page: Option<crate::Paging>,
+    mut position: reovim_client_api::chrome::rows::Position,
+    inserting: bool,
+    tabstop: usize,
+) -> Result<PointerPlace, Error> {
+    let origin = page.map_or(0, |page| page.first * page.stride);
+    position.cursor =
+        position.cursor.checked_sub(origin as u64).ok_or(Error::Busy)?;
+    position.top =
+        position.top.checked_sub(origin as u64).ok_or(Error::Busy)?;
+    let position = pointer_position(text, position, inserting)?;
+    let cursor = crate::counted(position.cursor);
+    let top = text[..crate::counted(position.top)].matches('\n').count();
+    let before = &text[..cursor];
+    let line = before.matches('\n').count();
+    let start = before.rfind('\n').map_or(0, |at| at + 1);
+    let first = page.map_or(0, |page| page.first);
+    let place = crate::Pos { line: line + first, column: cursor - start };
+    let cells = text[start..cursor]
+        .chars()
+        .fold(0, |cell, c| crate::motion::next_cell(cell, c, tabstop));
+    let tab = !inserting && text[cursor..].starts_with('\t');
+    let want = if tab {
+        crate::motion::next_cell(cells, '\t', tabstop) - 1
+    } else {
+        cells
+    };
+    Ok(PointerPlace {
+        cursor,
+        top: top + first,
+        place,
+        want,
+        row_top: crate::counted(position.top) + origin,
+        row_want: position.want,
+    })
 }
 
 fn pointer_position(

@@ -28,6 +28,8 @@ mod marks;
 mod motion;
 mod object;
 mod operator;
+mod paging;
+pub use paging::{PageWant, Paging, PreparedPage};
 mod readback;
 mod replace;
 mod rows;
@@ -305,6 +307,8 @@ pub enum Effect {
     Tree(TreeWant),
     /// Resolve a wrapped screen-row motion, retaining pending policy.
     Rows(RowWant),
+    /// Read a fixed-row window before completing a logical motion.
+    Page(PageWant),
     /// A file mark or a jump list entry whose source is not the
     /// loaded Buffer's: the source to show here instead, and the
     /// position and how it lands, for the Plugin to read into
@@ -579,6 +583,7 @@ struct WindowState {
 #[derive(Debug, Default)]
 struct BufferState {
     text: String,
+    paging: Option<Paging>,
     lossy: bool,
     undone: Undone,
     last_visual: Option<Selection>,
@@ -1013,6 +1018,11 @@ impl Vim {
             self.pending = Pending::default();
             self.repeat.record.clear();
         }
+        if self.is_paged() {
+            // Fixed-row replacements preserve retained global byte anchors.
+            self.buffer_state.marks.index(&self.buffer_state.text);
+            return;
+        }
         self.move_windows(edit);
         self.window.folds.edited(
             &self.buffer_state.text,
@@ -1042,7 +1052,10 @@ impl Vim {
     /// `at` as a [`Pos`]: the line it is on, and its column, in
     /// bytes from that line's own start, as nvim's `col` reads.
     pub(crate) fn pos_at(&self, at: usize) -> Pos {
-        let line = self.buffer_state.text[..at].matches('\n').count();
+        let line = self.buffer_state.paging.map_or_else(
+            || self.buffer_state.text[..at].matches('\n').count(),
+            |page| page.first + at / page.stride,
+        );
         Pos { line, column: at - self.line_start(at) }
     }
 
@@ -1196,7 +1209,7 @@ impl Vim {
         match c {
             'g' | 'f' | 't' | 'F' | 'T' | '"' | '\'' | '`' | 'm' => Some(c),
             'i' | 'a' if operator => Some(c),
-            'Z' | 'r' | 'z' if !operator => Some(c),
+            'Z' | 'r' | 'z' | ']' | '[' if !operator => Some(c),
             _ => None,
         }
     }
@@ -1217,6 +1230,12 @@ impl Vim {
             ) => self.fold_control(c, n),
             ('z', Key::Char(c @ ('t' | 'z' | 'b'))) => {
                 self.align_command(c, count)
+            }
+            (']', Key::Char('h')) => {
+                self.ex(&alloc::format!("GitNextHunk {n}"))
+            }
+            ('[', Key::Char('h')) => {
+                self.ex(&alloc::format!("GitPreviousHunk {n}"))
             }
             ('g', Key::Char('u')) => self.operator(Operator::Lower, count),
             ('g', Key::Char('U')) => self.operator(Operator::Upper, count),
@@ -1896,7 +1915,11 @@ impl Vim {
     pub fn key(&mut self, input: Input) -> Effect {
         let past = input.released;
         let Some(key) = self.took(input) else { return Effect::Nothing };
-        self.processed(key, past)
+        if let Some(effect) = self.paged_key(key) {
+            return effect;
+        }
+        let effect = self.processed(key, past);
+        self.absolute_effect(effect)
     }
 
     /// Retain a host-handled key without its ordinary editing action.
@@ -2681,6 +2704,7 @@ impl Vim {
         line: u64,
         arrive: Option<Goto>,
     ) {
+        self.buffer_state.paging = None;
         self.row_wait = None;
         self.window.row_top = None;
         self.row_want = None;
@@ -2886,7 +2910,7 @@ impl Vim {
         let before = self.position();
         let mut effect = made(self);
         self.changing(before, &mut effect, false);
-        effect
+        self.absolute_effect(effect)
     }
 
     /// The one record a frame reads of the resolver: the mode, what a
@@ -2958,8 +2982,8 @@ impl Vim {
         };
         window::View {
             over: self.window.buffer.unwrap_or(NONE),
-            top: top as u64,
-            cursor: self.window.cursor as u64,
+            top: top.saturating_add(self.origin()) as u64,
+            cursor: (self.window.cursor + self.origin()) as u64,
             // Insert puts the cursor between chars, as nvim draws it;
             // every other mode is on one.
             shape: if self.mode == Mode::Insert { BAR } else { BLOCK },

@@ -2,6 +2,25 @@
 #![forbid(unsafe_code)]
 //! Filesystem operations declared independently of their native provider.
 
+extern crate alloc;
+
+/// Composition's FS-owned directory identity lookup; it performs no I/O.
+///
+/// This injected service is not a Resource capability or a pathname grant.
+/// Process grants validate its native cwd asynchronously before spawning.
+///
+/// ```
+/// let unavailable: reovim_fs_api::Directory = alloc::rc::Rc::new(|_| {
+///     Err(reovim_kernel_interface::Error::Unsupported)
+/// });
+/// # extern crate alloc;
+/// ```
+pub type Directory = alloc::rc::Rc<
+    dyn Fn(
+        reovim_kernel_interface::Rd,
+    ) -> Result<alloc::vec::Vec<u8>, reovim_kernel_interface::Error>,
+>;
+
 use reovim_sdk::declare;
 
 declare! {
@@ -32,6 +51,8 @@ declare! {
     /// rules, negation, escapes, `*`, `**`, `?` and bracket classes.
     /// Excluded directories are pruned; a descendant alone cannot restore
     /// one. Other hidden paths are included; `.git` metadata is omitted.
+    /// Only regular files are eligible; non-file/non-directory entries such
+    /// as FIFOs and sockets are omitted by the host metadata classification.
     /// Only regular ignore files are read, not symlinks. Git configuration,
     /// global excludes, `info/exclude`, `.rgignore` and index/tracked state
     /// are not consulted. There are no subprocess calls.
@@ -43,7 +64,8 @@ declare! {
     /// entries and returns at most 256 files (the wire bound is 2,048).
     /// Newly entered rule scopes admit at most 1 MiB input and 4,096 rules
     /// cumulatively. Matching has an 8,388,608 token-position work budget
-    /// per page and refuses explicitly when exhausted.
+    /// per page. Exhaustion returns a continuation before the unfinished
+    /// entry; one entry exceeding a fresh page budget refuses NoSpace.
     ///
     /// Metadata-validated caches retain at most 65,536 directory names and
     /// 16 MiB name/key/vector data; ignore inputs retain at most 1 MiB and
@@ -58,4 +80,16 @@ declare! {
     }
     record Scan { root: Rd, from: utf8(4096) }
     record Page { paths: [utf8(1024); 2048], next: utf8(4096) }
+}
+
+declare! {
+    /// The sole native-path entry, declared only on the filesystem root.
+    /// Map an absolute UTF-8 native path into this filesystem grant.
+    /// Resolve `.` and `..` lexically, without canonicalizing or following
+    /// symlinks for containment. Denied outside the root, Gone when absent
+    /// (the existing Fs mapping of host NotFound), Invalid for malformed
+    /// paths. Native details remain with Fs; its root is not published.
+    api fs_native ver 1 {
+        0 lookup(path: utf8(4096)) -> Rd: READ;
+    }
 }

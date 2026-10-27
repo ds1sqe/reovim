@@ -1,0 +1,48 @@
+##! `/self/git/N`: committed-revision Git presentation.
+##! Navigation never advances analysis. Pending queries return Busy;
+##! empty completed snapshots return Invalid. Lines are zero-based.
+##! Actions refuse Stale for pending draft edits or moved snapshots.
+##! Stage/reset admit asynchronous work; Plugin messages report results.
+##! Preview queues bounded reads and reports on the message surface.
+##! git api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.git>
+## The Move type.
+pub type Move {
+    ## The revision field.
+    pub revision: U64,
+    ## The line field.
+    pub line: U64,
+    ## The count field.
+    pub count: U64,
+    ## The backward field.
+    pub backward: Bool,
+}
+## The Destination type.
+pub type Destination {
+    ## The line field.
+    pub line: U64,
+    ## The message field.
+    pub message: String,
+}
+## The Selected type.
+pub type Selected {
+    ## The revision field.
+    pub revision: U64,
+    ## The line field.
+    pub line: U64,
+}
+## Needs READ.
+pub navigate: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> (count: U64) -> (backward: Bool) -> Destination
+## Needs WRITE.
+pub stage: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
+## Needs WRITE.
+pub reset: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
+## Needs WRITE.
+pub preview: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
+## Needs WRITE.
+pub blame: (h: Rd<client.git>) -> (revision: U64) -> (line: U64) -> ()
+## Needs WRITE.
+pub branches: (h: Rd<client.git>) -> ()
+## Needs WRITE.
+pub log: (h: Rd<client.git>) -> ()

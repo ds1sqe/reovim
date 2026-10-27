@@ -77,6 +77,7 @@
 
 extern crate alloc;
 
+mod clipboard;
 mod mount;
 mod pairs;
 mod readback;
@@ -89,9 +90,12 @@ mod commands;
 mod diagnostics;
 mod display_options;
 mod folds;
+mod git;
+mod grepping;
 mod hints;
 mod looks;
 mod notebook;
+mod paging;
 mod picking;
 mod pointer;
 mod prompts;
@@ -215,7 +219,8 @@ fn seeking(
     ops::close(ctx, h)?;
     match sought {
         Ok(()) => {
-            resought(stay, want);
+            let progress = cell::resolve(ctx, view, "progress")?;
+            resought(stay, want, progress);
             stay.searching.set(view);
             Ok(())
         }
@@ -229,9 +234,10 @@ fn seeking(
 
 /// A successful seek's own bookkeeping: the want it was sought for,
 /// and the list it started over reset to its own head.
-fn resought(stay: &Stay, want: &Want) {
+fn resought(stay: &Stay, want: &Want, progress: Rd) {
     if let Some(sought) = stay.sought.borrow_mut().as_mut() {
         sought.want = want.clone();
+        sought.progress = progress;
         sought.at = 0;
     }
 }
@@ -315,6 +321,8 @@ pub struct Editor {
     vim: RefCell<Vim>,
     file_running: Cell<bool>,
     writing: RefCell<Option<saves::Writing>>,
+    clipboard_read: RefCell<Option<(u64, Handle)>>,
+    clipboard_writes: RefCell<Vec<Handle>>,
     save_state: RefCell<reovim_client_api::saving::State>,
     stay: RefCell<Option<Rc<Stay>>>,
     stays: RefCell<BTreeMap<Rd, Rc<Stay>>>,
@@ -333,6 +341,7 @@ pub struct Editor {
     prompt_effect: RefCell<Option<Effect>>,
     listing: Cell<Option<u64>>,
     picking: RefCell<picking::Picking>,
+    grepping: RefCell<grepping::Grepping>,
     hints: RefCell<hints::Hints>,
     looks: RefCell<looks::Looks>,
     draft_names: RefCell<BTreeMap<Rd, String>>,
@@ -410,6 +419,7 @@ struct Stay {
     window: Rd,
     home: Rd,
     draft: Rd,
+    editable: bool,
     surface: Surface,
     /// The draft this stay is over, READ and WRITE: every read and
     /// write of the Buffer goes through it, and its close is the
@@ -729,6 +739,7 @@ impl Editor {
         let stay = Stay {
             mounted: Cell::new(None),
             modifiable: ops::info(ctx, buffer)?.apis.contains(&history::hash()),
+            editable: ops::info(ctx, buffer)?.apis.contains(&text::hash()),
             window,
             home,
             draft: buffer,
@@ -797,8 +808,17 @@ impl Editor {
         let fresh = self.root.get().is_none();
         let kept = fresh.then(|| kept_of(ctx, region)).transpose()?;
         let rows = count(region.size(ctx)?.rows);
-        let bytes = ops::bytes(ctx, buffer)?;
+        if ops::info(ctx, buffer)?
+            .apis
+            .contains(&reovim_text_api::pages::hash())
+        {
+            ctx.report(cells.folds, Flags::READ, &[])?;
+        }
         let h = ctx.open(buffer, rights)?;
+        let bytes =
+            paging::initial(ctx, buffer, h, rows).inspect_err(|_| {
+                let _ = ops::close(ctx, h);
+            })?;
         Ok(PreparedParts { h, buffer, cells, source, bytes, rows, ask, kept })
     }
 
@@ -844,6 +864,7 @@ impl Editor {
             vim.goto(&ask.locator);
         }
         drop(vim);
+        self.page_start(ctx, buffer)?;
         if let Some(kept) = kept {
             self.dir.replace(kept.dir);
             self.root.set(Some(kept.root));
@@ -886,6 +907,8 @@ impl Module for Editor {
         *self.looks.borrow_mut() = looks::Looks::default();
         self.pointer.set(None);
         self.writing.borrow_mut().take();
+        self.clipboard_read.borrow_mut().take();
+        self.clipboard_writes.borrow_mut().clear();
         let mut state = self.save_state.borrow_mut();
         state.phase = "idle".into();
         state.error.clear();
@@ -901,6 +924,7 @@ impl Module for Editor {
         self.messages
             .replace(reovim_client_region::messages::Stream::default());
         self.message_seq.set(0);
+        *self.grepping.borrow_mut() = grepping::Grepping::default();
         self.vim.borrow_mut().leave();
         let leaving = self
             .stay
@@ -1169,7 +1193,10 @@ impl Editor {
             vim.bindings()
         } else if rd == cells.point {
             let source = vim.window_source(stay.window).ok()?;
-            let line = vim.window_position(stay.window).ok()?.0;
+            let line = match vim.window_page_wanted(stay.window).ok()? {
+                Some(want) => want.line,
+                None => vim.window_position(stay.window).ok()?.0,
+            };
             let path = self.where_source(ctx, false, source).ok().flatten();
             let point = path.map_or_else(
                 || String::from(E32),
@@ -1266,6 +1293,7 @@ impl Editor {
 
     fn initialized_input(&self, ctx: &dyn Calls) -> Result<(), Error> {
         self.poll_save(ctx)?;
+        self.poll_clipboard(ctx)?;
         self.repl_resumed(ctx)?;
         self.defaults(ctx)?;
         let init = self.init.borrow_mut().take();
@@ -1344,6 +1372,7 @@ impl Editor {
         if cell::resolve(ctx, ROOT, "/self/picker/open").is_ok() {
             let mut vim = self.vim.borrow_mut();
             vim.bind_with_doc("<Leader>ff", "pick files", "Find file");
+            vim.bind_with_doc("<Leader>/", "sg", "Search cwd");
             vim.bind_with_doc("<Leader>fb", "pick buffers", "Switch buffer");
             vim.bind_with_doc("<M-x>", "pick commands", "Run command");
         }
@@ -1398,7 +1427,7 @@ impl Editor {
 
     /// Run a key without holding a queue borrow across Driver calls.
     fn step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
-        if self.stay()?.asked.get() || self.writing.borrow().is_some() {
+        if self.stay()?.asked.get() || self.save_waiting() {
             return Ok(false);
         }
         self.notebook_cut(ctx, 0)?;
@@ -1454,6 +1483,9 @@ impl Editor {
         if let Some(cut) = self.interrupting() {
             return self.cut_wait(ctx, cut);
         }
+        if self.clipboard_read.borrow().is_some() {
+            return Ok(false);
+        }
         let row = self.vim.borrow().row_wants();
         if let Some(want) = row {
             return self.row_waited(ctx, &want);
@@ -1484,6 +1516,9 @@ impl Editor {
         }
         // Search cancellation drains through its key, preserving later input.
         self.interrupted_inputs(ctx, cut)?;
+        if let Some((_, held)) = self.clipboard_read.borrow_mut().take() {
+            ops::shut(ctx, &[held]);
+        }
         self.vim.borrow_mut().interrupted();
         self.stay()?.searching.set(NONE);
         self.tail();
@@ -1702,6 +1737,9 @@ impl Editor {
     /// the bytes and a walk of the history both end with.
     fn reloaded(&self, ctx: &dyn Calls) -> Result<(), Error> {
         self.pair_clear(ctx);
+        if self.page_reload(ctx)? {
+            return Ok(());
+        }
         let bytes = ops::whole(ctx, self.handle()?)?;
         let edit = self.vim.borrow_mut().loaded_edit(&bytes);
         if let Some(edit) = edit {
@@ -1715,6 +1753,7 @@ impl Editor {
         let size = self.stay()?.surface.region()?.size(ctx)?;
         let rows = count(size.rows);
         self.vim.borrow_mut().resized(rows, count(size.cols));
+        self.page_resize(ctx)?;
         Ok(rows)
     }
 
@@ -1746,8 +1785,9 @@ impl Editor {
             return Ok(());
         }
         let asked = asked(&effect);
-        if !self.stay()?.modifiable
-            && matches!(asked, Some(EDIT | "undo" | "redo" | "write"))
+        if (!self.stay()?.modifiable
+            && matches!(asked, Some(EDIT | "undo" | "redo" | "write")))
+            || (!self.stay()?.editable && asked == Some(EDIT))
         {
             self.reloaded(ctx)?;
             self.fails(E21);
@@ -1782,6 +1822,7 @@ impl Editor {
             Effect::Search(want) => self.searching(ctx, want),
             Effect::Tree(want) => self.tree_read(ctx, &want),
             Effect::Rows(want) => self.row_read(ctx, &want),
+            Effect::Page(want) => self.page_read(ctx, &want),
             Effect::Quit(how) => self.quit(ctx, how),
             Effect::Switch(to) => self.switched(ctx, to),
             Effect::Close(name, bang) => self.closed(ctx, &name, bang),
@@ -2287,63 +2328,6 @@ impl Editor {
     fn fixing(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let edit = self.vim.borrow_mut().fixed_eol();
         edit.map_or(Ok(()), |edit| self.send(ctx, edit))
-    }
-
-    /// A put waiting for the clipboard: what it holds, answered to
-    /// the continuation the put asked with, and the put itself, which
-    /// is an effect like any other.
-    ///
-    /// Every end of the read answers, since the put is what waits: a
-    /// read the host cannot make `PASTED` is a `REFUSED` reply
-    /// carrying the error it met, and the engine words it and clears
-    /// the put. Leaving here without a reply — which is what `?` on
-    /// the read did — would leave the put waiting for the rest of the
-    /// stay, `State.waiting` never back at 0, the frame's sync
-    /// skipped and nothing typed afterwards reaching the server.
-    fn pasting(&self, ctx: &dyn Calls, continuation: u64) -> Result<(), Error> {
-        let (text, failed) = match self.clipboard(ctx) {
-            Ok(text) => (text, None),
-            Err(error) => (String::new(), Some(error)),
-        };
-        let answer = resolver::Reply {
-            continuation,
-            kind: if failed.is_none() { reply::PASTED } else { reply::REFUSED },
-            text,
-            error: failed.map_or(0, |error| error as u64),
-        };
-        let effect = self.vim.borrow_mut().reply(&answer);
-        self.act(ctx, effect)
-    }
-
-    /// What the clipboard holds, through its rd; the error the read
-    /// met otherwise, `Unsupported` where the Client serves no cell at
-    /// all, as a machine with no tool on PATH answers.
-    fn clipboard(&self, ctx: &dyn Calls) -> Result<String, Error> {
-        let rd = self.clip.get().ok_or(Error::Unsupported)?;
-        let bytes = ops::bytes(ctx, rd)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    }
-
-    /// What a `"+` yank left for the clipboard, written to its rd; no
-    /// cell or no tool is a message.
-    fn write_clipped(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let (text, clip) = (self.vim.borrow_mut().clipped(), self.clip.get());
-        let Some(text) = text else { return Ok(()) };
-        let unsupported = Err(Error::Unsupported);
-        let written =
-            clip.map_or(unsupported, |rd| ops::put(ctx, rd, text.into_bytes()));
-        match written {
-            Ok(_) => Ok(()),
-            Err(Error::Unsupported) => {
-                self.says("clipboard: no tool on PATH");
-                Ok(())
-            }
-            Err(Error::Busy) => {
-                self.says("clipboard: the tool failed");
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
     }
 
     /// Check this draft, then other source-backed drafts before exit.
@@ -3045,7 +3029,13 @@ fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
     Ok(tree.head != tree.published)
 }
 
-fn start_draft(mut ctx: &dyn Calls, h: Handle) -> Result<Rd, Error> {
+fn start_draft(mut ctx: &dyn Calls, h: Handle, rd: Rd) -> Result<Rd, Error> {
+    let apis = ops::info(ctx, rd)?.apis;
+    if apis.contains(&reovim_text_api::pages::hash())
+        || !apis.contains(&text::hash())
+    {
+        return publish::Call(&mut ctx, h).start_save(0);
+    }
     let bytes = ops::whole(ctx, h)?;
     if !bytes.is_empty() && !bytes.ends_with(b"\n") {
         text::Call(&mut ctx, h).replace(text::Edit {

@@ -65,6 +65,10 @@ pub fn dispatch(
         "goto" => vim.goto_command(ctx, rd, reovim_sdk::decode(input)?),
         "search" => vim.search_command(ctx, rd, reovim_sdk::decode(input)?),
         "pick" => vim.pick_command(ctx, reovim_sdk::decode(input)?),
+        "sg" => {
+            let _: plain::Args = reovim_sdk::decode(input)?;
+            vim.pick_command(ctx, picked::Args { source: "grep".into() })
+        }
         "mount" => {
             let args: reovim_plugin_vim::bins::mounted::Args =
                 reovim_sdk::decode(input)?;
@@ -262,7 +266,7 @@ impl Editor {
         _: Rd,
         args: point::Args,
     ) -> Result<String, Error> {
-        let point::Args { address, col, relative } = args;
+        let point::Args { address, col, relative, yank } = args;
         let range = match addressed(&self.vim, &address) {
             Ok(range) => range,
             Err(text) => return Ok(text),
@@ -276,6 +280,11 @@ impl Editor {
                 return Ok(message.into());
             }
         };
+        if yank {
+            self.says("");
+            self.start_clipboard_write(ctx, said)?;
+            return Ok(String::new());
+        }
         self.did(ctx, move |vim| {
             vim.say(said);
             Effect::Nothing
@@ -409,6 +418,9 @@ pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
         "search" => sought::Args::ty(),
         "pick" => picked::Args::ty(),
         "mount" => reovim_plugin_vim::bins::mounted::Args::ty(),
+        "GitNextHunk" | "GitPreviousHunk" => {
+            reovim_plugin_vim::bins::hunk_count::Args::ty()
+        }
         "quit" | "cli" | "qall" => bang::Args::ty(),
         _ => plain::Args::ty(),
     }
