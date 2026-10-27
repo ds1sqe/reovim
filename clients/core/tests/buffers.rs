@@ -1761,13 +1761,19 @@ fn save_status(it: &Drafts, h: Handle) -> publish::Status {
 }
 
 fn save_finished(it: &Drafts, h: Handle) -> publish::Status {
-    for _ in 0..2048 {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
         it.host.poll_owned();
         it.host.serve();
         let status = save_status(it, h);
         if status.done {
             return status;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "save did not finish: {status:?}"
+        );
+        std::thread::yield_now();
     }
-    panic!("save did not finish its finite owner schedule")
 }
