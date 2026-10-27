@@ -668,7 +668,7 @@ fn execution_event(
 }
 
 #[cfg(test)]
-mod history_tests;
+pub mod history_tests;
 
 #[cfg(test)]
 mod tests {

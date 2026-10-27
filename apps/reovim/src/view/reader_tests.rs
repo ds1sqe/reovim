@@ -1,24 +1,39 @@
 use super::*;
 use reovim_client::Carrier;
-use reovim_kernel_interface::Event;
 use reovim_kernel_interface::wire::{self, Message};
+use reovim_kernel_interface::{Event, Reply, Token};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-struct Held(Rc<RefCell<Vec<Op>>>);
+struct Held {
+    asked: Rc<RefCell<Vec<Op>>>,
+    queued: Option<Vec<u8>>,
+}
 
 impl Carrier for Held {
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
         let (seq, message) = wire::decode(bytes).unwrap();
-        let reply = match message {
-            Message::Connect { .. } => Reply::ok(Out::Rds(vec![Rd(1), Rd(2)])),
-            Message::Request(op) => {
-                self.0.borrow_mut().push(op.clone());
-                answer(&op)
-            }
-            _ => panic!("unexpected message"),
-        };
+        assert!(
+            matches!(message, Message::Connect { .. }),
+            "blocking viewer exchange"
+        );
+        let reply = Reply::ok(Out::Rds(vec![Rd(1), Rd(2)]));
         Ok(wire::encode(seq, &Message::Reply(reply)))
+    }
+
+    fn send_owned(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
+        assert!(self.queued.is_none());
+        self.queued = Some(bytes);
+        Ok(())
+    }
+
+    fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        let Some(bytes) = self.queued.take() else { return Ok(None) };
+        let (seq, Message::Request(op)) = wire::decode(&bytes).unwrap() else {
+            panic!("owned viewer request");
+        };
+        self.asked.borrow_mut().push(op.clone());
+        Ok(Some(wire::encode(seq, &Message::Reply(answer(&op)))))
     }
 }
 
@@ -30,26 +45,31 @@ const fn answer(op: &Op) -> Reply<Out> {
 }
 
 #[test]
-fn a_stalled_source_yields_and_cancels_without_waiting_for_it() {
+fn a_stalled_source_yields_without_entering_the_blocking_carrier() {
     let asked = Rc::new(RefCell::new(Vec::new()));
     let mut client = Client::connect(
-        Box::new(Held(asked.clone())),
+        Box::new(Held { asked: asked.clone(), queued: None }),
         Vec::new(),
         None,
         reovim_host::clock::monotonic,
     )
     .unwrap();
+    let _frame = client.frame_scope();
     let mut reader = Reader::new("/peer/display/0");
     assert!(!reader.step(&mut client).unwrap());
     assert!(reader.waiting());
+    assert!(asked.borrow().is_empty());
+    let request = reader.request;
+    for _ in 0..32 {
+        client.poll_owned();
+        assert!(!reader.step(&mut client).unwrap());
+        assert_eq!(reader.request, request);
+    }
     assert_eq!(
-        *asked.borrow(),
-        [Op::Lookup { rd: walk::ROOT, name: "peer".into() }]
+        asked.borrow().first(),
+        Some(&Op::Lookup { rd: walk::ROOT, name: "peer".into() })
     );
-    assert!(!reader.step(&mut client).unwrap());
     assert_eq!(asked.borrow().last(), Some(&Op::Ask { token: Token(7) }));
-    reader.close(&mut client);
-    assert_eq!(asked.borrow().last(), Some(&Op::Cancel { token: Token(7) }));
 }
 
 fn event(kind: Kind, rd: Rd) -> Out {

@@ -16,16 +16,15 @@ use reovim_rig::{Rig, opened, typed};
 use reovim_sdk::{decode, ops};
 use reovim_text_api::history;
 
-const CHILD: &str = "REOVIM_HISTORY_PTY_CHILD";
-const SOCKET: &str = "REOVIM_HISTORY_PTY_SOCKET";
-const ARTIFACTS: &str = "REOVIM_HISTORY_PTY_ARTIFACTS";
+pub const CHILD: &str = "REOVIM_HISTORY_PTY_CHILD";
+pub const SOCKET: &str = "REOVIM_HISTORY_PTY_SOCKET";
+pub const ARTIFACTS: &str = "REOVIM_HISTORY_PTY_ARTIFACTS";
 const TEST: &str = concat!(
     "tui::history_tests::",
     "terminal_backpressure_keeps_fifteen_hundred_keys"
 );
 const PASTE_TEST: &str =
     "tui::history_tests::an_idle_editor_receives_a_complete_eight_kib_paste";
-
 const PARTIAL_TEST: &str = concat!(
     "tui::history_tests::",
     "a_partial_unicode_scalar_does_not_wait_for_its_remaining_bytes"
@@ -221,7 +220,7 @@ fn terminal_backpressure_keeps_fifteen_hundred_keys() {
     std::fs::remove_file(socket).unwrap();
 }
 
-struct Session(String);
+pub struct Session(pub String);
 
 impl Session {
     fn command(&self) -> Command {
@@ -229,7 +228,7 @@ impl Session {
         command.args(["-L", &self.0]);
         command
     }
-    fn run(&self, args: &[&str]) {
+    pub fn run(&self, args: &[&str]) {
         let output = self.command().args(args).output().unwrap();
         assert!(
             output.status.success(),
@@ -237,7 +236,7 @@ impl Session {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    fn output(&self, args: &[&str]) -> Vec<u8> {
+    pub fn output(&self, args: &[&str]) -> Vec<u8> {
         let output = self.command().args(args).output().unwrap();
         assert!(output.status.success(), "tmux capture failed");
         output.stdout
@@ -250,7 +249,7 @@ impl Drop for Session {
     }
 }
 
-fn launch(session: &Session, socket: &Path, artifacts: &Path, test: &str) {
+pub fn launch(session: &Session, socket: &Path, artifacts: &Path, test: &str) {
     let executable = std::env::current_exe().unwrap();
     let stderr = artifacts.join("child-errors.log");
     let script = format!(

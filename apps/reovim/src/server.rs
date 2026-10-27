@@ -561,3 +561,7 @@ mod tests {
 #[cfg(test)]
 #[path = "server/worker_tests.rs"]
 mod worker_tests;
+
+#[cfg(test)]
+#[path = "server/view_tests.rs"]
+mod view_tests;

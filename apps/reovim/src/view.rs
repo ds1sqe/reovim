@@ -53,7 +53,8 @@ pub fn run(socket: &str, target: &str, color: bool) -> Result<(), Fail> {
     term::enter()?;
     let mut reader = Reader::new(target);
     let result = redraws(&host, &mut reader, color);
-    reader.close(&mut host.wire());
+    // This viewer owns its sole anonymous Client; Host drop ends its caller.
+    // Named or shared Clients must close their handles explicitly.
     let _ = term::leave();
     result
 }
@@ -71,8 +72,10 @@ fn redraws(host: &Host, reader: &mut Reader, color: bool) -> Result<(), Fail> {
 }
 
 fn turn(host: &Host, reader: &mut Reader, color: bool) -> Result<bool, Fail> {
+    let _frame = host.wire().frame_scope();
     let began = std::time::Instant::now();
     for _ in 0..crate::server::REMOTE_BATCH {
+        let _fault = host.poll_owned();
         if reader.step(&mut host.wire())? {
             draw(reader, color)?;
         }

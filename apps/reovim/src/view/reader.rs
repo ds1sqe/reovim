@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use reovim_client::{Client, Fault};
+use reovim_client::{Client, Fault, RequestId};
 use reovim_client_api::display;
 use reovim_kernel_interface::{
-    Error, Event, Handle, Kind, Op, Out, Rd, Reply, Rights, Token,
+    Error, Event, Handle, Kind, Op, Out, Rd, Rights,
 };
 use reovim_sdk::{decode, walk};
 
@@ -33,7 +33,7 @@ pub(super) struct Reader {
     target: String,
     known: BTreeMap<(Rd, String), Rd>,
     stage: Stage,
-    pending: Option<Token>,
+    request: Option<RequestId>,
     original: Option<Op>,
     text: Rd,
     cols: Rd,
@@ -53,7 +53,7 @@ impl Reader {
             target: target.trim_end_matches('/').into(),
             known: BTreeMap::new(),
             stage: Stage::Resolve(Part::Text),
-            pending: None,
+            request: None,
             original: None,
             text: walk::ROOT,
             cols: walk::ROOT,
@@ -77,27 +77,44 @@ impl Reader {
     }
 
     pub(super) const fn waiting(&self) -> bool {
-        self.pending.is_some() || matches!(self.stage, Stage::Events)
+        self.request.is_some() || matches!(self.stage, Stage::Events)
     }
 
     pub(super) fn step(&mut self, client: &mut Client) -> Result<bool, Fault> {
-        let op = if let Some(token) = self.pending {
-            Op::Ask { token }
-        } else {
-            let op = self.next();
-            self.original = Some(op.clone());
-            op
-        };
-        let reply = client.request_once(op)?;
-        match reply {
-            Reply::Pending(token) => self.pending = Some(token),
-            Reply::Ready(result) => return self.ready(result),
+        if let Some(id) = self.request {
+            return self.collect(client, id);
+        }
+        let op = self.next();
+        match client.submit_owned(op.clone()) {
+            Ok(id) => {
+                self.original = Some(op);
+                self.request = Some(id);
+            }
+            Err(Fault::Kernel(Error::Busy)) => {}
+            Err(fault) => return Err(fault),
         }
         Ok(false)
     }
 
+    fn collect(
+        &mut self,
+        client: &mut Client,
+        id: RequestId,
+    ) -> Result<bool, Fault> {
+        let Some(receipt) = client.take_completion(id) else {
+            return Ok(false);
+        };
+        self.request = None;
+        let result = match receipt.result {
+            Ok(out) => Ok(out),
+            Err(Fault::Kernel(error)) => Err(error),
+            Err(fault) => return Err(fault),
+        };
+        self.ready(result)
+    }
+
     fn ready(&mut self, result: Result<Out, Error>) -> Result<bool, Fault> {
-        self.pending = None;
+        self.request = None;
         match result {
             Ok(out) => return self.received(out),
             Err(Error::Gone | Error::Cancelled) if self.watch.is_some() => {
@@ -106,15 +123,6 @@ impl Reader {
             Err(error) => return Err(error.into()),
         }
         Ok(false)
-    }
-
-    pub(super) fn close(&mut self, client: &mut Client) {
-        if let Some(token) = self.pending.take() {
-            let _ = client.request_once(Op::Cancel { token });
-        }
-        for h in [self.opened.take(), self.watch.take()].into_iter().flatten() {
-            let _ = client.request_once(Op::Close { h });
-        }
     }
 
     fn resolve(&self, part: Part) -> Result<Rd, Op> {
