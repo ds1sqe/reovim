@@ -36,13 +36,20 @@ SESSION=""
 cleanup() {
     local code=$? i
     "${TMUX[@]}" kill-server 2>/dev/null || true
-    rm -rf -- "$DIR"
     for ((i = 0; i < 100; i++)); do
-        pgrep -f "^$BIN( |\$)" >/dev/null || exit "$code"
+        pgrep -f "^$BIN( |\$)" >/dev/null || break
         sleep 0.01
     done
-    printf 'parity.sh: an editor outlived the run\n' >&2
-    exit 1
+    if ((i == 100)); then
+        printf 'parity.sh: an editor outlived the run\n' >&2
+        code=1
+    fi
+    if [[ "$code" == 0 ]]; then
+        rm -rf -- "$DIR"
+    else
+        printf 'parity.sh: what the run left is under %s\n' "$DIR" >&2
+    fi
+    exit "$code"
 }
 trap cleanup EXIT
 
@@ -199,7 +206,21 @@ failed=0
 for case in "$@"; do
     case="${case%/}"
     [[ -d "$case" ]] || case="$CORPUS/$case"
-    run_case "$case" || failed=$((failed + 1))
+    run_case "$case" || {
+        work="$DIR/${case##*/}"
+        "${TMUX[@]}" capture-pane -e -p -t "$SESSION" \
+            > "$work/failed.ansi" 2>&1 || true
+        {
+            "${TMUX[@]}" display-message -p -t "$SESSION" \
+                'pid=#{pane_pid} dead=#{pane_dead} status=#{pane_dead_status}' \
+                || true
+            pids="$(pgrep -d, -f "^$BIN( |\$)" || true)"
+            if [[ -n "$pids" ]]; then
+                ps -L -p "$pids" -o pid,ppid,tid,stat,wchan:40,args || true
+            fi
+        } > "$work/failed.state" 2>&1 || true
+        failed=$((failed + 1))
+    }
 done
 total="$(ls -d "$CORPUS"/*/ | wc -l)"
 printf 'parity.sh: %s of %s cases differ from nvim\n' "$failed" "$total"
