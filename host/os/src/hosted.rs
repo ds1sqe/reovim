@@ -659,10 +659,32 @@ pub fn enter() -> Result<(), Error> {
     // Even modifyOtherKeys mode 2 with CSI-u encodes Alt distinctly but
     // leaves raw ESC x folded into Alt by crossterm, losing byte provenance.
     // Separating those encodings needs byte-level reading before crossterm.
-    if let Err(error) = screen(b"\x1b[?1049h\x1b[>1u") {
+    if let Err(error) =
+        nonwaiting_input().and_then(|()| screen(b"\x1b[?1049h\x1b[>1u"))
+    {
         let _ = leave();
         return Err(error.into());
     }
+    Ok(())
+}
+
+fn nonwaiting_input() -> io::Result<()> {
+    let stdin = rustix::stdio::stdin();
+    if rustix::termios::isatty(stdin) {
+        return configure_input(stdin);
+    }
+    let tty = File::options().read(true).write(true).open("/dev/tty")?;
+    configure_input(tty)
+}
+
+fn configure_input(fd: impl std::os::fd::AsFd) -> io::Result<()> {
+    use rustix::termios::{OptionalActions, SpecialCodeIndex};
+
+    let mut mode = rustix::termios::tcgetattr(&fd)?;
+    // Crossterm drains a partial scalar with another read on this same fd.
+    mode.special_codes[SpecialCodeIndex::VMIN] = 0;
+    mode.special_codes[SpecialCodeIndex::VTIME] = 0;
+    rustix::termios::tcsetattr(fd, OptionalActions::Now, &mode)?;
     Ok(())
 }
 

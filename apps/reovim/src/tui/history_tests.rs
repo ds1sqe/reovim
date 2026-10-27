@@ -26,6 +26,106 @@ const TEST: &str = concat!(
 const PASTE_TEST: &str =
     "tui::history_tests::an_idle_editor_receives_a_complete_eight_kib_paste";
 
+const PARTIAL_TEST: &str = concat!(
+    "tui::history_tests::",
+    "a_partial_unicode_scalar_does_not_wait_for_its_remaining_bytes"
+);
+
+#[test]
+fn a_partial_unicode_scalar_does_not_wait_for_its_remaining_bytes() {
+    if std::env::var_os(CHILD).is_some() {
+        partial_child();
+        return;
+    }
+    let root = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tmp/tcx/08-t2"
+    ));
+    let artifacts = root.join("partial-input-pty");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let socket = root.join(format!("partial-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let session = Session(format!("reovim-partial-{}", std::process::id()));
+    launch(&session, &socket, &artifacts, PARTIAL_TEST);
+    let mut control = accept(&listener);
+    control.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    marker(&mut control, b'B');
+    session.run(&["send-keys", "-t", "history", "-H", "e2"]);
+    control.write_all(b"R").unwrap();
+    let blocked = partial_probe(&mut control, &session);
+    marker(&mut control, b'U');
+    assert!(!blocked, "terminal poll waited for the held Unicode suffix");
+    std::fs::remove_file(socket).unwrap();
+}
+
+fn partial_probe(control: &mut UnixStream, session: &Session) -> bool {
+    let mut byte = [0];
+    let blocked = match control.read_exact(&mut byte) {
+        Ok(()) => {
+            assert_eq!(byte, [b'D']);
+            false
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            true
+        }
+        other => panic!("partial probe: {other:?}"),
+    };
+    session.run(&["send-keys", "-t", "history", "-H", "82", "ac"]);
+    if blocked {
+        marker(control, b'E');
+    }
+    blocked
+}
+
+fn partial_child() {
+    let mut control =
+        UnixStream::connect(std::env::var_os(SOCKET).unwrap()).unwrap();
+    term::enter().unwrap();
+    control.write_all(b"B").unwrap();
+    marker(&mut control, b'R');
+    let mut complete = false;
+    for _ in 0..8 {
+        if let Some(term::Event::Key(key)) =
+            super::terminal_input(true, 1, None).unwrap()
+        {
+            assert_eq!(key, term::Key::Char('€'));
+            complete = true;
+        }
+    }
+    control.write_all(if complete { b"E" } else { b"D" }).unwrap();
+    finish_scalar(complete);
+    for _ in 0..8 {
+        assert!(super::terminal_input(true, 1, None).unwrap().is_none());
+    }
+    term::leave().unwrap();
+    control.write_all(b"U").unwrap();
+}
+
+fn finish_scalar(complete: bool) {
+    if complete {
+        return;
+    }
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        assert!(
+            Instant::now() < end,
+            "complete Unicode scalar was not delivered"
+        );
+        if let Some(term::Event::Key(key)) =
+            super::terminal_input(true, 1, None).unwrap()
+        {
+            assert_eq!(key, term::Key::Char('€'));
+            break;
+        }
+    }
+}
+
 #[test]
 fn an_idle_editor_receives_a_complete_eight_kib_paste() {
     if std::env::var_os(CHILD).is_some() {

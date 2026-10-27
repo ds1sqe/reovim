@@ -296,6 +296,7 @@ version = "0.16.0-dev"
 dependencies = [
  "crossterm",
  "reovim-kernel-interface",
+ "rustix",
 ]
 
 [[package]]
