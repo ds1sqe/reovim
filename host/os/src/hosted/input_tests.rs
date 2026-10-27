@@ -69,8 +69,9 @@ fn stalled_consumer_keeps_decoded_escape_and_later_text_in_order() {
     shutdown(reader).unwrap();
 }
 
-fn full_fifo() -> (Reader, Vec<u8>, UnixStream) {
-    let (input, mut writer) = UnixStream::pair().unwrap();
+fn full_fifo() -> (Reader, Vec<u8>, std::io::PipeWriter) {
+    // Some kernels count consumed bytes in Unix socket FIONREAD.
+    let (input, mut writer) = std::io::pipe().unwrap();
     let fd: OwnedFd = input.try_clone().unwrap().into();
     let reader = spawn(File::from(fd), (80, 24)).unwrap();
     let bytes: Vec<_> = (0..EVENTS + 512)
