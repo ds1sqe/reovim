@@ -1371,6 +1371,8 @@ language_role() {
     keys lang-rust g g d i f
     keys lang-rust : w Enter
     shown lang-rust '^type Alias = Vec;$'
+    holds "$DIR/language/role.rs" \
+        "$(sed '/^    /d' "$source")"
     grep -q '^fn language_role() {' "$DIR/language/role.rs" \
         || fail 'dif removed the function instead of its body'
     if grep -qE 'let message|consume\(message\)' "$DIR/language/role.rs"
@@ -1379,6 +1381,7 @@ language_role() {
     fi
     language_capture lang-rust function-inner
     keys lang-rust u : w Enter
+    holds "$DIR/language/role.rs" "$(cat "$source")"
     cmp -s "$source" "$DIR/language/role.rs" \
         || fail 'undo did not restore the function body'
     keys lang-rust G '$' i '<'
@@ -1386,9 +1389,11 @@ language_role() {
     language_capture lang-rust owed-angle
     keys lang-rust '>' Escape : w Enter
     sed 's/Vec;/Vec<>;/' "$source" > "$DIR/language/paired.rs"
+    holds "$DIR/language/role.rs" "$(cat "$DIR/language/paired.rs")"
     cmp -s "$DIR/language/paired.rs" "$DIR/language/role.rs" \
         || fail 'the typed closer did not step over the owned angle'
     keys lang-rust u : w Enter
+    holds "$DIR/language/role.rs" "$(cat "$source")"
     cmp -s "$source" "$DIR/language/role.rs" \
         || fail 'one undo did not remove the generated pair'
     keys lang-rust : q Enter
@@ -1437,6 +1442,7 @@ language_role() {
     language_capture lang-md markdown-role
     keys lang-md : w Enter
     shown lang-md written bottom
+    holds "$DIR/language/README.md" "$(cat "$DIR/language/original.md")"
     cmp -s "$DIR/language/original.md" "$DIR/language/README.md" \
         || fail 'saving the decorated Markdown role changed its source'
     keys lang-md g g 7 j '$' i '<'
@@ -1451,6 +1457,7 @@ language_role() {
     keys lang-md '>' Escape : w Enter
     sed '/^```html$/,$s/^$/<p><\/p>/' "$DIR/language/original.md" \
         > "$DIR/language/paired.md"
+    holds "$DIR/language/README.md" "$(cat "$DIR/language/paired.md")"
     cmp -s "$DIR/language/paired.md" "$DIR/language/README.md" \
         || fail 'the injected HTML pair or Rust-fence undo was wrong'
     keys lang-md : q Enter
