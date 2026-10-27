@@ -565,3 +565,7 @@ mod worker_tests;
 #[cfg(test)]
 #[path = "server/view_tests.rs"]
 mod view_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "server/frame_tests.rs"]
+mod frame_tests;

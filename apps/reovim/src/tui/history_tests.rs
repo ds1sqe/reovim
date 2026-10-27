@@ -441,7 +441,7 @@ fn release(control: &mut UnixStream, rig: &Rig) {
     }
 }
 
-fn key(
+pub fn key(
     tui: &mut Tui,
     admitted: &mut Vec<Key>,
     event: Option<term::Event>,
@@ -456,7 +456,11 @@ fn key(
 
 fn paint(tui: &mut Tui, shape: &mut Option<u64>) {
     let frame = tui.frame(80, 24).unwrap();
-    assert!(super::handoff(&frame, 24, 80, shape, None, 24).is_ok());
+    painted(&frame, shape);
+}
+
+pub fn painted(frame: &reovim_client_tui::Frame, shape: &mut Option<u64>) {
+    assert!(super::handoff(frame, 24, 80, shape, None, 24).is_ok());
 }
 
 fn cap(
