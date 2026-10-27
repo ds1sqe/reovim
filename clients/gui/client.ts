@@ -63,7 +63,7 @@ export class Client {
   }
 
   private async exchanged(message: Message): Promise<Reply> {
-    const [seq, bytes] = this.endpoint.send(message);
+    const [seq, bytes] = this.send(message);
     let answer: Uint8Array;
     try {
       answer = await this.carrier.exchange(bytes);
@@ -83,7 +83,7 @@ export class Client {
     const connect: Message = {
       kind: 'connect', credential: this.credential, session: this.session,
     };
-    const [, bytes] = this.endpoint.send(connect);
+    const [, bytes] = this.send(connect);
     const received = this.endpoint.receive(await this.carrier.exchange(bytes));
     if (received?.[1].kind !== 'reply' || received[1].reply.kind !== 'ok') {
       throw new Fault('carrier');
@@ -101,6 +101,12 @@ export class Client {
 
   private request(op: Op): Promise<Out> {
     return this.exchange({ kind: 'request', op });
+  }
+
+  private send(message: Message): [bigint, Uint8Array] {
+    const sent = this.endpoint.sendBounded(message);
+    if (sent === undefined) throw new Fault('kernel', 'invalid');
+    return sent;
   }
 
   private async expect<K extends Out['kind']>(op: Op, kind: K): Promise<Extract<Out, { kind: K }>> {

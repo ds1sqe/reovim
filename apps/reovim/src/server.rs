@@ -3,11 +3,15 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::task::{Wake, Waker};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reovim_host::{clock, fs, link, mem, wake};
+use reovim_kernel_interface::wire::MAX_FRAME_BYTES;
 use reovim_kernel_interface::{Booted, Error, Op, Out, Reply, Rights};
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, Loader, ROOT};
 
@@ -17,13 +21,76 @@ use crate::log::Sink;
 
 /// Maximum messages before the terminal loop can handle input again.
 pub const REMOTE_BATCH: usize = 16;
+/// Two milliseconds reserves headroom inside the 16 ms frame bound.
+/// This bounds batches between calls; a provider call must itself yield.
+pub const REMOTE_BUDGET: Duration = Duration::from_millis(2);
+const MAX_LINKS: usize = 64;
 
-/// One message from a link, with where its answer goes. `bytes` is
-/// `None` when the link ended.
-struct Inbound {
-    link: u64,
-    bytes: Option<Vec<u8>>,
-    answer: Sender<Option<Vec<u8>>>,
+/// One retained request or a link's reliable final teardown.
+enum Inbound {
+    WorkerReady,
+    Request { link: u64, bytes: Vec<u8>, answer: SyncSender<Answer> },
+    Closed { link: u64, _lease: Lease },
+}
+
+enum Answer {
+    Send(Option<Vec<u8>>),
+    Close,
+}
+
+struct WorkerWake {
+    inbound: SyncSender<Inbound>,
+    pending: Arc<AtomicBool>,
+    terminal: Option<wake::Sender>,
+}
+
+impl Wake for WorkerWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if !self.pending.swap(true, Ordering::AcqRel)
+            && self.inbound.try_send(Inbound::WorkerReady).is_err()
+        {
+            self.pending.store(false, Ordering::Release);
+        }
+        if let Some(terminal) = &self.terminal {
+            let _ = terminal.notify();
+        }
+    }
+}
+
+fn worker_waker(
+    inbound: &SyncSender<Inbound>,
+    terminal: Option<wake::Sender>,
+) -> (Waker, Arc<AtomicBool>) {
+    let pending = Arc::new(AtomicBool::new(false));
+    let notify = WorkerWake {
+        inbound: inbound.clone(),
+        pending: pending.clone(),
+        terminal,
+    };
+    (Waker::from(Arc::new(notify)), pending)
+}
+
+struct Lease(Arc<AtomicUsize>);
+
+impl Lease {
+    fn take(active: &Arc<AtomicUsize>) -> Option<Self> {
+        let previous = active.fetch_add(1, Ordering::AcqRel);
+        if previous >= MAX_LINKS {
+            active.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Self(active.clone()))
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// The process heap as the host counts it, in the Kernel's own shape.
@@ -168,6 +235,7 @@ pub struct Links {
     connections: BTreeMap<u64, Connection>,
     files: Files,
     socket: String,
+    worker_pending: Arc<AtomicBool>,
 }
 
 /// The socket file is this process's while the links live, so it goes
@@ -185,10 +253,13 @@ impl Links {
     pub fn listen(
         socket: &str,
         wake: Option<wake::Sender>,
+        kernel: &Kernel,
     ) -> Result<Self, Fail> {
         let listener = link::listen(socket)?;
-        let (sender, inbound) = channel();
+        let (sender, inbound) = sync_channel(MAX_LINKS);
         let files = Files { wake: wake.clone() };
+        let (notifier, worker_pending) = worker_waker(&sender, wake.clone());
+        kernel.set_worker_waker(&notifier)?;
         thread::spawn(move || accept_loop(&listener, &sender, wake.as_ref()));
         let socket = socket.to_string();
         Ok(Self {
@@ -197,6 +268,7 @@ impl Links {
             connections: BTreeMap::new(),
             files,
             socket,
+            worker_pending,
         })
     }
 
@@ -215,30 +287,65 @@ impl Links {
     /// Serve one message if one arrives within `wait`, forever with
     /// `None`. True when something was served.
     pub fn step(&mut self, kernel: &Kernel, wait: Option<Duration>) -> bool {
+        kernel.poll_workers(REMOTE_BATCH);
         let item = self.queued.take().or_else(|| match wait {
             None => self.inbound.recv().ok(),
             Some(wait) => self.inbound.recv_timeout(wait).ok(),
         });
         let Some(item) = item else { return false };
-        let Some(bytes) = item.bytes else {
-            self.ended(kernel, item.link);
-            return true;
-        };
-        let end = self.connections.entry(item.link).or_default();
-        let _ = item.answer.send(end.handle(kernel, &bytes, &mut self.files));
+        self.received(kernel, item);
         true
     }
 
     /// Serve one bounded batch without waiting.
     pub fn drain(&mut self, kernel: &Kernel) {
-        let mut remaining = REMOTE_BATCH;
-        while remaining != 0 && self.step(kernel, Some(Duration::ZERO)) {
-            remaining -= 1;
+        self.drain_to(kernel, Instant::now() + REMOTE_BUDGET);
+    }
+
+    fn drain_to(&mut self, kernel: &Kernel, deadline: Instant) {
+        let mut served = 0;
+        while served < REMOTE_BATCH
+            && Instant::now() < deadline
+            && self.step(kernel, Some(Duration::ZERO))
+        {
+            served += 1;
         }
     }
 }
 
 impl Links {
+    fn received(&mut self, kernel: &Kernel, item: Inbound) {
+        match item {
+            Inbound::WorkerReady => {
+                self.worker_pending.store(false, Ordering::Release);
+                kernel.poll_workers(REMOTE_BATCH);
+            }
+            Inbound::Closed { link, .. } => self.ended(kernel, link),
+            Inbound::Request { link, bytes, answer } => {
+                self.request(kernel, link, &bytes, &answer);
+            }
+        }
+    }
+
+    fn request(
+        &mut self,
+        kernel: &Kernel,
+        link: u64,
+        bytes: &[u8],
+        sender: &SyncSender<Answer>,
+    ) {
+        let end = self.connections.entry(link).or_default();
+        let reply = end.handle(kernel, bytes, &mut self.files);
+        let oversized =
+            reply.as_ref().is_some_and(|r| r.len() > MAX_FRAME_BYTES);
+        let lost = end.service_fault().is_some();
+        let answer =
+            if oversized || lost { Answer::Close } else { Answer::Send(reply) };
+        if sender.try_send(answer).is_err() || oversized || lost {
+            self.ended(kernel, link);
+        }
+    }
+
     /// The link is gone: its connection ends.
     fn ended(&mut self, kernel: &Kernel, link: u64) {
         if let Some(mut end) = self.connections.remove(&link) {
@@ -257,7 +364,7 @@ pub fn run(
 ) -> Result<(), Fail> {
     let (kernel, _modules) = boot(root, sys, None)?;
     crate::dump::watch(&kernel);
-    let mut links = Links::listen(socket, None)?;
+    let mut links = Links::listen(socket, None, &kernel)?;
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
     eprintln!("reovim server: {socket} root {root}");
     loop {
@@ -270,45 +377,63 @@ pub fn run(
 
 fn accept_loop(
     listener: &link::Listener,
-    inbound: &Sender<Inbound>,
+    inbound: &SyncSender<Inbound>,
     wake: Option<&wake::Sender>,
 ) {
     let mut next = 1;
+    let active = Arc::new(AtomicUsize::new(0));
     while let Ok(end) = link::accept(listener) {
+        let Some(lease) = Lease::take(&active) else {
+            link::close(end);
+            continue;
+        };
         let id = next;
         next += 1;
         let inbound = inbound.clone();
         let wake = wake.cloned();
-        thread::spawn(move || io_loop(id, &end, &inbound, wake.as_ref()));
+        thread::spawn(move || io_loop(id, end, &inbound, wake.as_ref(), lease));
     }
 }
 
-/// Move messages in and answers out until the link or the server ends.
+/// One outstanding request and one reply; socket waits stay on this thread.
 fn io_loop(
     id: u64,
-    end: &link::Link,
-    inbound: &Sender<Inbound>,
+    end: link::Link,
+    inbound: &SyncSender<Inbound>,
     wake: Option<&wake::Sender>,
+    lease: Lease,
 ) {
-    let (answer, answers) = channel();
-    while let Ok(bytes) = link::recv(end) {
-        let item =
-            Inbound { link: id, bytes: Some(bytes), answer: answer.clone() };
-        if inbound.send(item).is_err() {
-            return;
+    while let Ok(bytes) = link::recv(&end, MAX_FRAME_BYTES) {
+        let (answer, answers) = sync_channel(1);
+        let item = Inbound::Request { link: id, bytes, answer };
+        if inbound.try_send(item).is_err() {
+            break;
         }
         if wake.is_some_and(|wake| wake.notify().is_err()) {
-            return;
+            break;
         }
-        match answers.recv() {
-            Ok(Some(reply)) if link::send(end, &reply).is_err() => break,
-            Ok(_) => {}
-            Err(_) => return,
+        if !answered(&end, answers.recv()) {
+            break;
         }
     }
-    let _ = inbound.send(Inbound { link: id, bytes: None, answer });
+    link::close(end);
+    // Only I/O may wait for teardown admission; dispatch never waits.
+    let _ = inbound.send(Inbound::Closed { link: id, _lease: lease });
     if let Some(wake) = wake {
         let _ = wake.notify();
+    }
+}
+
+fn answered(
+    end: &link::Link,
+    answer: Result<Answer, std::sync::mpsc::RecvError>,
+) -> bool {
+    match answer {
+        Ok(Answer::Send(Some(reply))) => {
+            link::send(end, &reply, MAX_FRAME_BYTES).is_ok()
+        }
+        Ok(Answer::Send(None)) => true,
+        Ok(Answer::Close) | Err(_) => false,
     }
 }
 
@@ -317,48 +442,174 @@ mod tests {
     use super::*;
     use reovim_kernel_interface::wire::{self, Message};
 
-    #[test]
-    fn observing_readiness_preserves_message_order_until_service() {
-        let kernel = Kernel::new(clock::now, heap, Limits::default());
-        let (inbound, receiver) = channel();
-        // An empty path cannot name a socket for this queue-only fixture.
-        let mut links = Links {
+    pub(super) fn mailbox(
+        capacity: usize,
+        kernel: &Kernel,
+    ) -> (SyncSender<Inbound>, Links) {
+        let (inbound, receiver) = sync_channel(capacity);
+        let (notifier, worker_pending) = worker_waker(&inbound, None);
+        kernel.set_worker_waker(&notifier).unwrap();
+        let links = Links {
             inbound: receiver,
             queued: None,
             connections: BTreeMap::new(),
             files: Files::default(),
             socket: String::new(),
+            worker_pending,
         };
-        assert!(!links.has_message());
-        let (answer, answers) = channel();
-        let messages = [
-            Message::Connect { credential: Vec::new(), session: None },
-            Message::Request(Op::Lookup { rd: ROOT, name: "sys".into() }),
-        ];
-        for (seq, message) in (1..).zip(&messages) {
+        (inbound, links)
+    }
+
+    fn request(
+        inbound: &SyncSender<Inbound>,
+        link: u64,
+        seq: u64,
+        message: &Message,
+    ) -> Receiver<Answer> {
+        let (answer, replies) = sync_channel(1);
+        assert!(
             inbound
-                .send(Inbound {
-                    link: 1,
-                    bytes: Some(wire::encode(seq, message)),
-                    answer: answer.clone(),
+                .try_send(Inbound::Request {
+                    link,
+                    bytes: wire::encode(seq, message),
+                    answer,
                 })
-                .unwrap();
-        }
+                .is_ok()
+        );
+        replies
+    }
+
+    fn reply(answer: Answer) -> (u64, Message) {
+        let Answer::Send(Some(bytes)) = answer else { panic!("no reply") };
+        wire::decode(&bytes).unwrap()
+    }
+
+    fn connect() -> Message {
+        Message::Connect { credential: Vec::new(), session: None }
+    }
+
+    #[test]
+    fn observing_readiness_preserves_message_order_until_service() {
+        let kernel = Kernel::new(clock::now, heap, Limits::default());
+        let (inbound, mut links) = mailbox(2, &kernel);
+        assert!(!links.has_message());
+        let first = request(&inbound, 1, 1, &connect());
+        let lookup =
+            Message::Request(Op::Lookup { rd: ROOT, name: "sys".into() });
+        let second = request(&inbound, 1, 2, &lookup);
         assert!(links.has_message());
         assert!(links.has_message());
         assert!(links.step(&kernel, Some(Duration::ZERO)));
-        let reply = answers.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(
-            wire::decode(&reply.unwrap()),
-            Some((1, Message::Reply(Reply::Ready(Ok(Out::Rds(_))))))
+            reply(first.recv().unwrap()),
+            (1, Message::Reply(Reply::Ready(Ok(Out::Rds(_)))))
         ));
-        assert!(links.has_message());
         assert!(links.step(&kernel, Some(Duration::ZERO)));
-        let reply = answers.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(
-            wire::decode(&reply.unwrap()),
-            Some((2, Message::Reply(Reply::Ready(Ok(Out::Rd(_))))))
+            reply(second.recv().unwrap()),
+            (2, Message::Reply(Reply::Ready(Ok(Out::Rd(_)))))
         ));
         assert!(!links.has_message());
     }
+
+    #[test]
+    fn an_expired_dispatch_budget_leaves_the_request_for_the_next_turn() {
+        let kernel = Kernel::new(clock::now, heap, Limits::default());
+        let (inbound, mut links) = mailbox(1, &kernel);
+        let answer = request(&inbound, 1, 1, &connect());
+        links.drain_to(&kernel, Instant::now());
+        assert!(matches!(
+            answer.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        assert!(links.connections.is_empty());
+        links.drain_to(&kernel, Instant::now() + Duration::from_secs(1));
+        assert!(matches!(
+            reply(answer.recv().unwrap()).1,
+            Message::Reply(Reply::Ready(Ok(Out::Rds(_))))
+        ));
+    }
+
+    #[test]
+    fn dispatch_count_yields_with_the_next_clients_request_intact() {
+        let kernel = Kernel::new(clock::now, heap, Limits::default());
+        let (inbound, mut links) = mailbox(REMOTE_BATCH + 1, &kernel);
+        let answers: Vec<_> = (0..=REMOTE_BATCH)
+            .map(|id| request(&inbound, id as u64, 1, &connect()))
+            .collect();
+        links.drain_to(&kernel, Instant::now() + Duration::from_secs(1));
+        assert!(matches!(
+            answers[REMOTE_BATCH].try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        for answer in &answers[..REMOTE_BATCH] {
+            assert!(matches!(
+                reply(answer.try_recv().unwrap()).1,
+                Message::Reply(Reply::Ready(Ok(Out::Rds(_))))
+            ));
+        }
+        links.drain_to(&kernel, Instant::now() + Duration::from_secs(1));
+        assert!(matches!(
+            reply(answers[REMOTE_BATCH].try_recv().unwrap()).1,
+            Message::Reply(Reply::Ready(Ok(Out::Rds(_))))
+        ));
+    }
+
+    #[test]
+    fn queue_overflow_closes_the_offending_socket_before_teardown_waits() {
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::net::UnixStream;
+        let name = std::env::temp_dir()
+            .join(format!("reovim-queue-overflow-{}.sock", std::process::id()));
+        let listener = link::listen(name.to_str().unwrap()).unwrap();
+        let mut peer = UnixStream::connect(&name).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let end = link::accept(&listener).unwrap();
+        std::fs::remove_file(name).unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let lease = Lease::take(&active).unwrap();
+        let kernel = Kernel::new(clock::now, heap, Limits::default());
+        let (inbound, mut links) = mailbox(1, &kernel);
+        let first = request(&inbound, 1, 1, &connect());
+        let worker = thread::spawn(move || {
+            io_loop(2, end, &inbound, None, lease);
+        });
+        let bytes = wire::encode(1, &connect());
+        peer.write_all(&u32::try_from(bytes.len()).unwrap().to_le_bytes())
+            .unwrap();
+        peer.write_all(&bytes).unwrap();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert!(links.step(&kernel, Some(Duration::ZERO)));
+        assert!(matches!(
+            reply(first.recv().unwrap()).1,
+            Message::Reply(Reply::Ready(Ok(Out::Rds(_))))
+        ));
+        assert!(links.step(&kernel, Some(Duration::from_secs(2))));
+        worker.join().unwrap();
+        assert!(links.connections.contains_key(&1));
+        assert!(!links.connections.contains_key(&2));
+        assert_eq!(active.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn partial_frame_link_admission_is_bounded_until_teardown() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let mut held: Vec<_> =
+            (0..MAX_LINKS).map(|_| Lease::take(&active).unwrap()).collect();
+        assert!(Lease::take(&active).is_none());
+        drop(held.pop());
+        assert!(Lease::take(&active).is_some());
+    }
 }
+
+#[cfg(test)]
+#[path = "server/worker_tests.rs"]
+mod worker_tests;
+
+#[cfg(test)]
+#[path = "server/view_tests.rs"]
+mod view_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "server/frame_tests.rs"]
+mod frame_tests;

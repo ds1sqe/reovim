@@ -250,7 +250,7 @@ fn git_presentation_rendering_and_actions_stay_public() {
 #[test]
 fn draft_union_retains_refresh_and_pending_composition_methods() {
     let decl = reovim_client_api::draft::decl();
-    assert_eq!(decl.ver, 4);
+    assert_eq!(decl.ver, 5);
     assert_eq!(
         (decl.methods[4].number, decl.methods[4].name.as_str()),
         (4, "refresh")

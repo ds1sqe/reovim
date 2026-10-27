@@ -66,9 +66,20 @@ struct Local {
     sent: Rc<Cell<u32>>,
     /// The bytes out and the bytes back, which `Link` is held against.
     moved: Rc<Cell<(u64, u64)>>,
+    queued: Option<Vec<u8>>,
 }
 
 impl Carrier for Local {
+    fn send_owned(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
+        assert!(self.queued.is_none());
+        self.queued = Some(bytes);
+        Ok(())
+    }
+
+    fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        self.queued.take().map(|bytes| self.exchange(&bytes)).transpose()
+    }
+
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
         self.sent.set(self.sent.get() + 1);
         let answer = self
@@ -130,8 +141,10 @@ impl Rig {
             asks: self.asks.clone(),
             sent: self.sent.clone(),
             moved: self.moved.clone(),
+            queued: None,
         };
-        Client::connect(Box::new(carrier), Vec::new(), clock::now).unwrap()
+        Client::connect(Box::new(carrier), Vec::new(), None, clock::now)
+            .unwrap()
     }
 }
 
@@ -506,6 +519,40 @@ fn one_cursor_and_one_sys_decls_over_both_sides() {
     assert!(events[0].seq < events[1].seq, "{events:?}");
     assert_eq!(next, events[1].seq);
     assert!(ops::since(ctx, next).unwrap().0.is_empty(), "the cursor moved");
+    ops::shut(ctx, &watched);
+}
+
+#[test]
+fn a_frame_reads_the_event_cache_without_a_blocking_exchange() {
+    let rig = Rig::new();
+    let (host, _) = over(&rig);
+    let calls = host.own();
+    let ctx: &dyn Calls = &calls;
+    let buffer = buffer(ctx);
+    let watched = ops::watch_all(ctx, &[buffer]).unwrap();
+    let (_, cursor) = ops::since(ctx, 0).unwrap();
+    wrote(ctx, buffer, b"changed");
+    let before = rig.sent.get();
+    let frame = host.wire().frame_scope();
+    assert_eq!(ops::since(ctx, cursor).unwrap().0, Vec::new());
+    assert_eq!(rig.sent.get(), before, "cache lookup sent a wire frame");
+    for _ in 0..24 {
+        assert_eq!(host.poll_owned(), None);
+        host.serve();
+        ops::since(ctx, cursor).unwrap();
+    }
+    let (events, after) = ops::since(ctx, cursor).unwrap();
+    let seen: Vec<_> =
+        events.iter().map(|event| (event.rd, event.kind)).collect();
+    assert_eq!(seen, [(buffer, Kind::Modify)]);
+    assert!(after > cursor);
+    for _ in 0..8 {
+        assert_eq!(host.poll_owned(), None);
+    }
+    let wire = host.wire();
+    assert_eq!(host.serve(), 0, "serving never reborrows a busy wire");
+    drop(wire);
+    drop(frame);
     ops::shut(ctx, &watched);
 }
 

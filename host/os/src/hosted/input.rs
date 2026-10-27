@@ -4,7 +4,7 @@ use alloc::string::String;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -31,6 +31,7 @@ struct Observed {
 
 struct Shared {
     events: Mutex<Receiver<Observed>>,
+    credit: WakeSender,
     failed: AtomicBool,
     closed: AtomicBool,
     ready: WakeReceiver,
@@ -48,7 +49,8 @@ pub(super) fn start() -> Result<(), Error> {
     if READER.lock().map_err(|_| Error::Io)?.is_some() {
         return Ok(());
     }
-    let file = File::open("/dev/tty")?;
+    let file = input_file()?;
+    super::configure_input(&file)?;
     let reader = spawn(file, crossterm::terminal::size()?)?;
     let Ok(mut installed) = READER.lock() else {
         let _ = shutdown(reader);
@@ -59,12 +61,21 @@ pub(super) fn start() -> Result<(), Error> {
     Ok(())
 }
 
+fn input_file() -> std::io::Result<File> {
+    let stdin = std::io::stdin();
+    if rustix::termios::isatty(stdin.as_fd()) {
+        return stdin.as_fd().try_clone_to_owned().map(File::from);
+    }
+    File::open("/dev/tty")
+}
+
 fn spawn(file: File, size: (u16, u16)) -> Result<Reader, Error> {
     let (send, receive) = mpsc::sync_channel(EVENTS);
     let (notify, ready) = wake_pair()?;
     let (wake, control) = wake_pair()?;
     let shared = Arc::new(Shared {
         events: Mutex::new(receive),
+        credit: wake.clone(),
         failed: AtomicBool::new(false),
         closed: AtomicBool::new(false),
         ready,
@@ -104,7 +115,7 @@ fn run(
     notify: &WakeSender,
     shared: &Shared,
 ) -> Result<(), Error> {
-    let result = read(file, stopped, control, send, notify, &shared.failed);
+    let result = read(file, stopped, control, send, notify);
     shared.failed.store(result.is_err(), Ordering::Release);
     shared.closed.store(matches!(result, Ok(true)), Ordering::Release);
     let notified = notify.notify();
@@ -117,11 +128,12 @@ fn read(
     control: &WakeReceiver,
     send: &SyncSender<Observed>,
     notify: &WakeSender,
-    failed: &AtomicBool,
 ) -> Result<bool, Error> {
     let mut decoder = decoder::Decoder::new();
     let mut bytes = [0; READ];
-    let mut emit = |key, at| enqueue(send, notify, failed, key, at);
+    let mut emit = |key, at| {
+        enqueue(send, notify, stopped, control, Observed { event: key, at })
+    };
     while !stopped.load(Ordering::Acquire) {
         decoder.expire(Instant::now(), &mut emit)?;
         let wait = decoder.deadline().map_or(u64::MAX, wait_ms);
@@ -177,7 +189,14 @@ fn read_bytes(
     };
     let at = Instant::now();
     if count == 0 {
-        return Ok(false);
+        if !rustix::termios::isatty(&*file) {
+            return Ok(false);
+        }
+        return match tty::ready(file.as_raw_fd(), 0, None) {
+            tty::Ready::Gone => Ok(false),
+            tty::Ready::Failed => Err(Error::Io),
+            _ => Ok(true),
+        };
     }
     decoder.feed(&bytes[..count], at, emit)?;
     Ok(true)
@@ -186,16 +205,24 @@ fn read_bytes(
 fn enqueue(
     send: &SyncSender<Observed>,
     notify: &WakeSender,
-    failed: &AtomicBool,
-    event: Event,
-    at: Instant,
+    stopped: &AtomicBool,
+    control: &WakeReceiver,
+    mut observed: Observed,
 ) -> Result<(), Error> {
-    if send.try_send(Observed { event, at }).is_err() {
-        failed.store(true, Ordering::Release);
-        let _ = notify.notify();
-        return Err(Error::Io);
+    while !stopped.load(Ordering::Acquire) {
+        observed = match send.try_send(observed) {
+            Ok(()) => return notify.notify(),
+            Err(mpsc::TrySendError::Full(observed)) => observed,
+            Err(mpsc::TrySendError::Disconnected(_)) => return Err(Error::Io),
+        };
+        if tty::ready(control.stream.as_raw_fd(), u64::MAX, None)
+            != tty::Ready::Input
+        {
+            return Err(Error::Io);
+        }
+        control.received()?;
     }
-    notify.notify()
+    Ok(())
 }
 
 pub(super) fn poll(
@@ -249,12 +276,12 @@ fn received(shared: &Shared) -> Result<Option<Event>, Error> {
     let event = match received {
         Ok(observed) => {
             debug_assert!(observed.at <= Instant::now());
+            shared.credit.notify()?;
             Some(observed.event)
         }
         Err(mpsc::TryRecvError::Empty) => None,
         Err(mpsc::TryRecvError::Disconnected) => return Err(Error::Io),
     };
-    // A concurrent overflow invalidates the prefix we just took too.
     if shared.failed.load(Ordering::Acquire) {
         return Err(Error::Io);
     }

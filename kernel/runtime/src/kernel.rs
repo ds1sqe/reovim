@@ -46,7 +46,8 @@ pub struct Limits {
     pub watch_ring: usize,
     /// Outstanding Pending replies per handle; past it `Busy`.
     pub pending_per_handle: usize,
-    /// Replies remembered per caller for a repeated sequence.
+    /// Reply window per caller; live claims stay pinned. One reserved
+    /// receipt keeps control/refusal replies replayable under full pressure.
     pub reply_window: usize,
     /// Entries kept in `/sys/log`.
     pub log_ring: usize,
@@ -112,6 +113,8 @@ impl Default for Limits {
 
 pub struct Loaded {
     pub name: String,
+    pub load_error: Option<Error>,
+    pub load_lost: bool,
     /// The Module while loaded; `None` after `unload`.
     pub module: Option<Rc<dyn Module>>,
     /// Global driver indexes, in `DriverId` order.
@@ -144,6 +147,8 @@ pub struct Slot {
 pub struct CallerState {
     pub module: Option<ModuleId>,
     pub last_seq: Option<u64>,
+    pub active: Option<u64>,
+    pub pinned: BTreeSet<u64>,
     pub window: VecDeque<(u64, Reply<Out>)>,
     pub watched: BTreeMap<Rd, usize>,
     /// What a connection presented; empty for a Module or an unnamed
@@ -163,11 +168,12 @@ pub struct CallerState {
 }
 
 pub struct State {
+    pub lost: BTreeSet<Caller>,
     /// The host's clock, so an entry stamps itself.
-    clock: fn() -> u64,
+    clock: u64,
     /// The host's count of the process heap; `/sys/info/mem` is this
     /// read.
-    heap: fn() -> Heap,
+    heap: Heap,
     /// The five parameters, the one place each is kept. The cells
     /// under `/sys/limit` read and write them here.
     pub limits: Limits,
@@ -195,13 +201,13 @@ pub struct State {
 }
 
 impl State {
-    pub fn now(&self) -> u64 {
-        (self.clock)()
+    pub const fn now(&self) -> u64 {
+        self.clock
     }
 
     /// What the host's allocator counts now.
-    pub fn heap(&self) -> Heap {
-        (self.heap)()
+    pub const fn heap(&self) -> Heap {
+        self.heap
     }
 
     /// One event on `rd`, and at `debug` one line saying so. The log's
@@ -284,7 +290,14 @@ impl State {
         let indexes = (first..self.drivers.len()).collect();
         let caller = self.new_caller(Some(id));
         let name = String::from(name);
-        self.modules.push(Loaded { name, module, drivers: indexes, caller });
+        self.modules.push(Loaded {
+            name,
+            module,
+            drivers: indexes,
+            caller,
+            load_error: None,
+            load_lost: false,
+        });
         Ok(id)
     }
 
@@ -313,7 +326,7 @@ impl State {
 
     /// Every rd the Module at `index` serves, its home included, gone
     /// with the events of `unregister`; its Drivers and caller dropped.
-    fn remove_module(&mut self, index: usize) {
+    pub fn remove_module(&mut self, index: usize) {
         let id = ModuleId(u32::try_from(index).unwrap_or(u32::MAX));
         let served = |owner: Owner| match owner {
             Owner::Driver { module, .. }
@@ -364,6 +377,7 @@ impl State {
     /// way, so a Session it is in stays for the `Connect` that adopts
     /// it.
     fn forget(&mut self, caller: Caller) {
+        self.lost.remove(&caller);
         for h in self.pending.caller_end(caller) {
             self.handles.remove(&h);
         }
@@ -395,6 +409,8 @@ impl State {
         let state = CallerState {
             module,
             last_seq: None,
+            active: None,
+            pinned: BTreeSet::new(),
             window: VecDeque::new(),
             watched: BTreeMap::new(),
             credential: Vec::new(),
@@ -477,9 +493,9 @@ impl Drop for Depth<'_> {
 pub struct Kernel {
     clock: fn() -> u64,
     heap: fn() -> Heap,
-    /// Ops standing inside ops. The Kernel is single-threaded, so the
-    /// re-entrant chain is the only chain this can be counting.
-    depth: Cell<u8>,
+    /// Current owner-turn depth; worker callbacks restore their saved chain.
+    pub(crate) depth: Cell<u8>,
+    pub(crate) workers: crate::execution::Workers,
     pub(crate) state: RefCell<State>,
 }
 
@@ -490,14 +506,18 @@ impl Kernel {
     /// difference of two of them and saturates. `heap` is the host's
     /// count of the process heap, which `/sys/info/mem` and the `heap=`
     /// on a trace line read. `limits` are the parameters the Kernel
-    /// starts with; `/sys/limit` holds them from then on.
+    /// starts with; `/sys/limit` holds them from then on. Clock and heap
+    /// callbacks must be bounded and nonwaiting; sampling precedes metadata
+    /// borrows. Facts and crash snapshots read those retained samples.
     #[must_use]
     pub fn new(clock: fn() -> u64, heap: fn() -> Heap, limits: Limits) -> Self {
+        let now = clock();
         let state = State {
-            clock,
-            heap,
+            lost: BTreeSet::new(),
+            clock: now,
+            heap: heap(),
             limits,
-            table: Table::new(clock()),
+            table: Table::new(now),
             decls: BTreeMap::new(),
             modules: Vec::new(),
             drivers: Vec::new(),
@@ -514,7 +534,21 @@ impl Kernel {
             next_client: 1,
         };
         let depth = Cell::new(0);
-        Self { clock, heap, depth, state: RefCell::new(state) }
+        Self {
+            clock,
+            heap,
+            depth,
+            workers: crate::execution::Workers::new(),
+            state: RefCell::new(state),
+        }
+    }
+
+    pub(crate) fn refresh(&self) {
+        let now = (self.clock)();
+        let heap = (self.heap)();
+        let mut s = self.state.borrow_mut();
+        s.clock = now;
+        s.heap = heap;
     }
 
     pub(crate) fn now(&self) -> u64 {
@@ -538,6 +572,7 @@ impl Kernel {
 
     /// One `kernel` entry, built only when the level keeps it.
     pub(crate) fn say(&self, level: u8, line: impl FnOnce() -> String) {
+        self.refresh();
         self.state.borrow_mut().say(level, line);
     }
 
@@ -581,6 +616,7 @@ impl Kernel {
         module: Rc<dyn Module>,
         drivers: Vec<Rc<dyn Driver>>,
     ) -> Result<ModuleId, Error> {
+        self.refresh();
         let now = self.now();
         let starter = module.clone();
         let (id, home) = match self.enter(now, name, module, drivers) {
@@ -609,6 +645,9 @@ impl Kernel {
         module: Rc<dyn Module>,
         drivers: Vec<Rc<dyn Driver>>,
     ) -> Result<(ModuleId, Rd), Error> {
+        if self.worker_retiring(name) {
+            return Err(Error::Busy);
+        }
         let mut s = self.state.borrow_mut();
         s.table.check_name(MODULES, Some(name))?;
         let id = s.row(name, Some(module), drivers)?;
@@ -635,6 +674,7 @@ impl Kernel {
         name: &str,
         drivers: Vec<Rc<dyn Driver>>,
     ) -> Result<ModuleId, Error> {
+        self.refresh();
         self.state.borrow_mut().row(name, None, drivers)
     }
 
@@ -645,6 +685,7 @@ impl Kernel {
     /// Nothing here may refuse and nothing is asked: a Driver that
     /// dies with its link is not the revocation 00-core.md forbids.
     pub fn ended(&self, module: ModuleId) {
+        self.refresh();
         let mut s = self.state.borrow_mut();
         let index = module.0 as usize;
         if index >= s.modules.len() {
@@ -671,6 +712,19 @@ impl Kernel {
     /// an rd it serves, or one it holds itself, is open. Nothing is
     /// revoked.
     pub fn unload(&self, name: &str) -> Result<(), Error> {
+        self.refresh();
+        let index = self
+            .state
+            .borrow()
+            .modules
+            .iter()
+            .position(|m| m.name == name && m.module.is_some())
+            .ok_or(Error::Invalid)?;
+        if self.worker_busy(ModuleId(
+            u32::try_from(index).map_err(|_| Error::Invalid)?,
+        )) {
+            return Err(Error::Busy);
+        }
         let (index, module) = self.state.borrow_mut().take_module(name)?;
         module.stop();
         self.state.borrow_mut().remove_module(index);
@@ -686,12 +740,14 @@ impl Kernel {
 
     /// A new connection-level caller.
     pub fn caller_new(&self) -> Caller {
+        self.refresh();
         self.state.borrow_mut().new_caller(None)
     }
 
     /// A new `/session/<id>`: a Kernel Container any Module may register
     /// under.
     pub fn session_new(&self) -> Rd {
+        self.refresh();
         let now = self.now();
         let mut s = self.state.borrow_mut();
         let id = s.next_session;
@@ -716,6 +772,7 @@ impl Kernel {
         session: Rd,
         credential: &[u8],
     ) -> Result<(Caller, Rd), Error> {
+        self.refresh();
         let now = self.now();
         let mut s = self.state.borrow_mut();
         let entry = s.table.get(session)?;
@@ -770,6 +827,7 @@ impl Kernel {
     /// and so none that could be adopted, the Kernel unregisters it
     /// with everything under it and `/session` sees the `Delete`.
     pub fn caller_end(&self, caller: Caller) {
+        self.refresh();
         self.disconnected(caller);
         let Some(handles) = self.state.borrow_mut().ending(caller) else {
             return;
@@ -803,7 +861,16 @@ impl Kernel {
     /// One request. A `seq` seen before is answered from memory and the
     /// op is not run; one older than the window is `Stale`.
     pub fn submit(&self, caller: Caller, seq: u64, op: Op) -> Reply<Out> {
-        self.once(caller, seq, || self.run(caller, op))
+        let pin = matches!(
+            op,
+            Op::Lookup { .. }
+                | Op::Open { .. }
+                | Op::Read { .. }
+                | Op::Write { .. }
+                | Op::Call { .. }
+                | Op::Children { .. }
+        );
+        self.once_claimed(caller, seq, pin, || self.run(caller, op))
     }
 
     /// `run` under the reply window: a `seq` seen before is answered
@@ -817,6 +884,17 @@ impl Kernel {
         seq: u64,
         run: impl FnOnce() -> Reply<Out>,
     ) -> Reply<Out> {
+        self.once_claimed(caller, seq, false, run)
+    }
+
+    fn once_claimed(
+        &self,
+        caller: Caller,
+        seq: u64,
+        pin: bool,
+        run: impl FnOnce() -> Reply<Out>,
+    ) -> Reply<Out> {
+        self.refresh();
         let now = self.now();
         if let Some(state) = self.state.borrow_mut().callers.get_mut(&caller) {
             state.heard = now;
@@ -826,8 +904,21 @@ impl Kernel {
             Ok(None) => {}
             Err(error) => return Reply::err(error),
         }
-        let reply = run();
-        self.remember(caller, seq, reply.clone());
+        // Claim before any executor publication. The owner cannot admit
+        // another wire turn until the stable initial reply is installed.
+        let mut s = self.state.borrow_mut();
+        let limit = s.limits.reply_window;
+        let State { callers, pending, .. } = &mut *s;
+        let Some(state) = callers.get_mut(&caller) else {
+            return Reply::err(Error::Invalid);
+        };
+        retain_live_claims(state, pending);
+        let full = state.pinned.len() >= limit;
+        state.last_seq = Some(seq);
+        state.active = Some(seq);
+        drop(s);
+        let reply = if pin && full { Reply::err(Error::Busy) } else { run() };
+        self.remember(caller, seq, reply.clone(), pin);
         reply
     }
 
@@ -842,21 +933,27 @@ impl Kernel {
         if let Some((_, reply)) = stored {
             return Ok(Some(reply.clone()));
         }
+        if state.active == Some(seq) {
+            return Err(Error::Busy);
+        }
         if state.last_seq.is_some_and(|last| seq <= last) {
             return Err(Error::Stale);
         }
         Ok(None)
     }
 
-    fn remember(&self, caller: Caller, seq: u64, reply: Reply<Out>) {
+    fn remember(&self, caller: Caller, seq: u64, reply: Reply<Out>, pin: bool) {
         let mut s = self.state.borrow_mut();
         let window = s.limits.reply_window;
-        let Some(state) = s.callers.get_mut(&caller) else { return };
-        state.last_seq = Some(seq);
-        state.window.push_back((seq, reply));
-        while state.window.len() > window {
-            state.window.pop_front();
+        let State { callers, pending, .. } = &mut *s;
+        let Some(state) = callers.get_mut(&caller) else { return };
+        state.active = None;
+        retain_live_claims(state, pending);
+        if pin && matches!(reply, Reply::Pending(_)) {
+            state.pinned.insert(seq);
         }
+        state.window.push_back((seq, reply));
+        trim_window(state, window);
     }
 
     /// The Driver at a global index, cloned out so no borrow is held
@@ -1147,4 +1244,32 @@ fn escaped(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+fn trim_window(state: &mut CallerState, window: usize) {
+    while state.window.len() > window {
+        let Some(at) = state
+            .window
+            .iter()
+            .position(|(seq, _)| !state.pinned.contains(seq))
+        else {
+            break;
+        };
+        // The newest reply owns the reserved receipt while all older
+        // records are live; a later control reply replaces this one.
+        if at + 1 == state.window.len() {
+            break;
+        }
+        state.window.remove(at);
+    }
+}
+
+fn retain_live_claims(state: &mut CallerState, pending: &Pending) {
+    state.pinned.retain(|seq| {
+        state.window.iter().any(|(at, reply)| {
+            *at == *seq
+                && matches!(reply,
+            Reply::Pending(token) if pending.waiting(*token))
+        })
+    });
 }

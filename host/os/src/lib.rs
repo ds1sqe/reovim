@@ -492,6 +492,27 @@ pub mod link {
 
     use super::{Error, backend};
 
+    /// A rejected frame or a failure of its transport.
+    ///
+    /// ```
+    /// use reovim_host::link::FrameError;
+    /// let io = FrameError::Host(reovim_host::Error::Io);
+    /// assert_ne!(FrameError::Invalid, io);
+    /// ```
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum FrameError {
+        /// A message exceeds the caller's frame bound.
+        Invalid,
+        /// A host operation failed.
+        Host(Error),
+    }
+
+    impl From<Error> for FrameError {
+        fn from(error: Error) -> Self {
+            Self::Host(error)
+        }
+    }
+
     /// One listening end.
     pub struct Listener(backend::Listener);
 
@@ -525,23 +546,44 @@ pub mod link {
     /// One whole message.
     ///
     /// # Errors
-    /// `Io` when the other end is gone.
-    pub fn send(link: &Link, bytes: &[u8]) -> Result<(), Error> {
-        backend::send(&link.0, bytes)
+    /// `Invalid` above `limit`, without sending or closing the link;
+    /// `Host(Io)` when the other end is gone.
+    pub fn send(
+        link: &Link,
+        bytes: &[u8],
+        limit: usize,
+    ) -> Result<(), FrameError> {
+        backend::send(&link.0, bytes, limit)
     }
 
     /// The next whole message, blocking.
     ///
     /// # Errors
-    /// `Io` when the other end is gone or sent something that is not a
-    /// message.
-    pub fn recv(link: &Link) -> Result<Vec<u8>, Error> {
-        backend::recv(&link.0)
+    /// `Invalid` closes an over-bound link before allocating its payload;
+    /// `Host(Io)` when the other end is gone or a message is torn.
+    pub fn recv(link: &Link, limit: usize) -> Result<Vec<u8>, FrameError> {
+        backend::recv(&link.0, limit)
     }
 
     /// End the link; the other end sees `Io`.
     pub fn close(link: Link) {
         backend::close(link.0);
+    }
+
+    /// Interrupt both directions, including a blocking receive on another
+    /// thread. This does not wait for that thread or consume its link.
+    ///
+    /// ```no_run
+    /// # fn run() -> Result<(), reovim_host::Error> {
+    /// let link = reovim_host::link::open("/tmp/editor.sock")?;
+    /// reovim_host::link::shutdown(&link)?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// `Io` if shutdown fails; `Unsupported` without a backend.
+    pub fn shutdown(link: &Link) -> Result<(), Error> {
+        backend::shutdown(&link.0)
     }
 }
 
@@ -813,3 +855,8 @@ mod empty_tests {
         assert_eq!(super::fs::read_all("init"), Err(super::Error::Unsupported));
     }
 }
+
+/// Context-bearing provider executors; separate from owned host jobs.
+/// See [`provider::owner`] for construction on a dedicated owner.
+#[cfg(feature = "std")]
+pub mod provider;

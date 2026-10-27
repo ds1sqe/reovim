@@ -62,6 +62,7 @@ reovim-module-sysutils = { path = "../../modules/sysutils" }
 
 [dev-dependencies]
 reovim-rig = { path = "../../clients/rig" }
+reovim-text-api = { path = "../../modules/text/api" }
 
 [lints]
 workspace = true

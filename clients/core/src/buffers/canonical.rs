@@ -6,7 +6,24 @@ use core::ops::Range;
 use reovim_kernel_interface::Error;
 use reovim_text_api::{history, pages, readback, text};
 
-use super::{Buffers, Calls, Conflict, Draft, Rd};
+use super::{Buffers, Calls, Conflict, Draft, Rc, Rd};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Geometry {
+    pub origin: u64,
+    pub length: u64,
+    pub stride: Option<u32>,
+}
+
+impl Geometry {
+    pub(super) fn of(draft: &Draft) -> Self {
+        Self {
+            origin: draft.origin(),
+            length: draft.length(),
+            stride: draft.paging.as_ref().map(|page| page.shape.stride),
+        }
+    }
+}
 
 fn index(at: u64) -> Result<usize, Error> {
     usize::try_from(at).map_err(|_| Error::Invalid)
@@ -33,11 +50,11 @@ pub(super) fn edit_boundary(
 }
 
 fn validate(
-    draft: &Draft,
+    bytes: &[u8],
+    geometry: Geometry,
     change: &readback::Changed,
 ) -> Result<Vec<Range<usize>>, Error> {
-    let bytes = &draft.bytes;
-    if change.length != draft.length() || change.revision == 0 {
+    if change.length != geometry.length || change.revision == 0 {
         return Err(Error::Invalid);
     }
     if change.edits.len() > 256 {
@@ -46,14 +63,21 @@ fn validate(
     let (mut previous, mut total) = (0, 0_usize);
     let mut ranges = Vec::new();
     for patch in &change.edits {
+        let end = patch
+            .at
+            .checked_add(patch.text.len() as u64)
+            .ok_or(Error::Invalid)?;
+        if end > geometry.length {
+            return Err(Error::Invalid);
+        }
         let local =
-            patch.at.checked_sub(draft.origin()).ok_or(Error::Invalid)?;
+            patch.at.checked_sub(geometry.origin).ok_or(Error::Invalid)?;
         let from = index(local)?;
         let to = from.checked_add(patch.text.len()).ok_or(Error::Invalid)?;
         if from < previous || !boundary(bytes, from) || !boundary(bytes, to) {
             return Err(Error::Invalid);
         }
-        fixed_patch(draft, patch)?;
+        fixed_patch(geometry, patch)?;
         total = total.checked_add(patch.text.len()).ok_or(Error::NoSpace)?;
         if total > 65_536 {
             return Err(Error::NoSpace);
@@ -64,9 +88,12 @@ fn validate(
     Ok(ranges)
 }
 
-fn fixed_patch(draft: &Draft, patch: &readback::Patch) -> Result<(), Error> {
-    let Some(page) = &draft.paging else { return Ok(()) };
-    let stride = u64::from(page.shape.stride);
+fn fixed_patch(
+    geometry: Geometry,
+    patch: &readback::Patch,
+) -> Result<(), Error> {
+    let Some(stride) = geometry.stride else { return Ok(()) };
+    let stride = u64::from(stride);
     if !patch.text.bytes().enumerate().all(|(index, byte)| {
         let last = (patch.at + index as u64) % stride == stride - 1;
         (byte == b'\n') == last
@@ -76,7 +103,7 @@ fn fixed_patch(draft: &Draft, patch: &readback::Patch) -> Result<(), Error> {
     Ok(())
 }
 
-fn corrected(
+pub(super) fn corrected(
     draft: &mut Draft,
     before: u64,
     tree: history::Tree,
@@ -85,18 +112,20 @@ fn corrected(
     if draft.generation != before || tree.head != change.revision {
         return Err(Error::Stale);
     }
-    let ranges = validate(draft, &change)?;
+    let ranges = validate(&draft.bytes, Geometry::of(draft), &change)?;
     let changed = different(&draft.bytes, &change, &ranges);
     let generation =
         before.checked_add(u64::from(changed)).ok_or(Error::NoSpace)?;
+    let bytes = Rc::make_mut(&mut draft.bytes);
     for (patch, range) in change.edits.iter().zip(ranges) {
-        draft.bytes[range].copy_from_slice(patch.text.as_bytes());
+        bytes[range].copy_from_slice(patch.text.as_bytes());
     }
     draft.generation = generation;
     change.revision = generation;
     draft.corrections = Some((before, change));
     draft.tree = Some(tree);
     draft.pending.clear();
+    draft.working = None;
     Ok(changed)
 }
 
@@ -110,6 +139,45 @@ fn different(
         .iter()
         .zip(ranges)
         .any(|(patch, range)| bytes[range.clone()] != *patch.text.as_bytes())
+}
+
+pub(super) fn unchanged(
+    bytes: &[u8],
+    geometry: Geometry,
+    change: &readback::Changed,
+) -> Result<bool, Error> {
+    Ok(!different(bytes, change, &validate(bytes, geometry, change)?))
+}
+
+pub(super) fn matches(
+    bytes: &[u8],
+    geometry: Geometry,
+    change: Option<&readback::Changed>,
+    at: usize,
+    found: &[u8],
+) -> Result<bool, Error> {
+    let end = at.checked_add(found.len()).ok_or(Error::Invalid)?;
+    let Some(expected) = bytes.get(at..end) else { return Err(Error::Invalid) };
+    let Some(change) = change else { return Ok(expected == found) };
+    let mut cursor = at;
+    for (patch, range) in
+        change.edits.iter().zip(validate(bytes, geometry, change)?)
+    {
+        let (from, to) = (range.start.max(at), range.end.min(end));
+        if from >= to {
+            continue;
+        }
+        if bytes[cursor..from] != found[cursor - at..from - at] {
+            return Ok(false);
+        }
+        let patch =
+            &patch.text.as_bytes()[from - range.start..to - range.start];
+        if patch != &found[from - at..to - at] {
+            return Ok(false);
+        }
+        cursor = to;
+    }
+    Ok(bytes[cursor..end] == found[cursor - at..])
 }
 
 impl Buffers {
@@ -163,7 +231,7 @@ fn shape_after(
     Ok(Some(shape))
 }
 
-fn corrected_shape(
+pub(super) fn corrected_shape(
     draft: &mut Draft,
     before: u64,
     tree: history::Tree,

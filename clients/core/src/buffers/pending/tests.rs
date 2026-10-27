@@ -1,5 +1,5 @@
 use super::{Draft, checked, composed, text};
-use alloc::vec;
+use alloc::{rc::Rc, vec};
 use reovim_kernel_interface::{Error, Handle, Rd};
 use reovim_text_api::{history, pages};
 
@@ -8,7 +8,7 @@ fn projected() -> Draft {
         over: Rd(1),
         h: Handle(1),
         source: None,
-        bytes: b"aaa\nbbb\n".to_vec(),
+        bytes: Rc::new(b"aaa\nbbb\n".to_vec()),
         generation: 7,
         byte_source: false,
         paging: Some(super::super::paging::Paging {
@@ -26,6 +26,14 @@ fn projected() -> Draft {
             len: 0,
             text: "aaa\nbbb\n".into(),
         }],
+        working: None,
+        flush: None,
+        queued: alloc::collections::VecDeque::new(),
+        freeze: super::super::Freeze::Idle,
+        flush_error: None,
+        flush_notice: None,
+        command: None,
+        raw: false,
         stale: None,
         readback: true,
         corrections: None,
@@ -43,7 +51,7 @@ fn pending_validation_maps_global_bytes_and_compaction_preserves_fixed_rows() {
     assert_eq!(checked(&draft, 7, &damage), Err(Error::Invalid));
     let growth = text::Edit { at: 204, len: 0, text: "(".into() };
     assert_eq!(checked(&draft, 7, &growth), Err(Error::Invalid));
-    assert_eq!(draft.bytes, b"aaa\nbbb\n");
+    assert_eq!(draft.bytes.as_slice(), b"aaa\nbbb\n");
     assert_eq!(draft.pending[0].text, "aaa\nbbb\n");
     assert_eq!(draft.generation, 7);
 }
@@ -55,6 +63,6 @@ fn pending_composition_refuses_byte_only_source_and_stale_generation() {
     assert_eq!(checked(&draft, 6, &edit), Err(Error::Stale));
     draft.byte_source = true;
     assert_eq!(checked(&draft, 7, &edit), Err(Error::Denied));
-    assert_eq!(draft.bytes, b"aaa\nbbb\n");
+    assert_eq!(draft.bytes.as_slice(), b"aaa\nbbb\n");
     assert_eq!(draft.pending[0].text, "aaa\nbbb\n");
 }

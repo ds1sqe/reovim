@@ -3,8 +3,6 @@
 #[test]
 #[ignore = "child entry; exercised by the native signs parent test"]
 fn child() {
-    use reovim_host::term;
-
     let root = std::env::var("REOVIM_SIGN_ROOT").unwrap();
     let (kernel, _modules) = crate::server::boot(&root, &[], None)
         .unwrap_or_else(|error| panic!("{error}"));
@@ -30,7 +28,7 @@ fn child() {
         ("", &[file.into()]),
         None,
         None,
-        &mut || {
+        &mut |admit| {
             if let Some(reads) = &reads {
                 sample_reads(
                     &root,
@@ -40,7 +38,7 @@ fn child() {
                     &mut settled,
                 );
             }
-            Ok(term::poll(0)?)
+            Ok(super::super::terminal_input(admit, 0, None)?)
         },
     )
     .unwrap_or_else(|error| panic!("{error}"));

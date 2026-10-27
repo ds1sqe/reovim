@@ -78,6 +78,7 @@
 extern crate alloc;
 
 mod clipboard;
+mod history_turn;
 mod mount;
 mod pairs;
 mod readback;
@@ -148,6 +149,10 @@ const READ: usize = 2048;
 /// How many reads one frame makes for a list nobody waits for, which
 /// is `hlsearch`'s. Four slices of 2^14 are 14 to 24 ms.
 const READS: usize = 4;
+
+// Stop source admission here. An existing macro tail retains its own BUDGET;
+// neither accepted macro keys nor typed keys are truncated to this bound.
+const PENDING_INPUTS: usize = 1024;
 
 /// One key a macro or a `.` feeds, as the record spells it: a code,
 /// carrying the press of the key that asked for it. The engine reads
@@ -323,6 +328,10 @@ pub struct Editor {
     writing: RefCell<Option<saves::Writing>>,
     clipboard_read: RefCell<Option<(u64, Handle)>>,
     clipboard_writes: RefCell<Vec<Handle>>,
+    flush_notice: Cell<Option<(Handle, u64)>>,
+    history: RefCell<Option<history_turn::History>>,
+    draining: Cell<bool>,
+    model_held: Cell<bool>,
     save_state: RefCell<reovim_client_api::saving::State>,
     stay: RefCell<Option<Rc<Stay>>>,
     stays: RefCell<BTreeMap<Rd, Rc<Stay>>>,
@@ -647,7 +656,7 @@ impl Editor {
         String::from(self.vim.borrow().said())
     }
 
-    /// Whether a motion is waiting on the search's list.
+    /// Whether a deferred operation or its ordered input drain needs turns.
     #[must_use]
     pub fn waiting(&self) -> bool {
         self.vim.borrow().waiting()
@@ -655,6 +664,14 @@ impl Editor {
             || self.stay().is_ok_and(|stay| {
                 self.vim.borrow().folds_pending(stay.window).unwrap_or(false)
             })
+            || self.history.borrow().is_some()
+            || self.draining.get()
+    }
+
+    /// Whether the bounded deferred-input owner can accept another key.
+    #[must_use]
+    pub fn input_room(&self) -> bool {
+        self.queue.borrow().len() < PENDING_INPUTS
     }
 
     /// Which match the cursor is on, of how many, where the list is
@@ -909,6 +926,8 @@ impl Module for Editor {
         self.writing.borrow_mut().take();
         self.clipboard_read.borrow_mut().take();
         self.clipboard_writes.borrow_mut().clear();
+        self.history.borrow_mut().take();
+        self.model_held.set(false);
         let mut state = self.save_state.borrow_mut();
         state.phase = "idle".into();
         state.error.clear();
@@ -1247,6 +1266,7 @@ impl Editor {
             && !self.stay()?.stale.get()
             && state.waiting == 0
             && self.pair_pending.get().is_none()
+            && self.history.borrow().is_none()
         {
             self.stale(ctx, Some(EDIT), |ctx| self.sync(ctx))?;
         }
@@ -1309,7 +1329,7 @@ impl Editor {
             keys.into_iter()
                 .try_for_each(|press| self.notebook_input(ctx, press))?;
         }
-        while !self.window_changed.replace(false) && self.step(ctx)? {}
+        self.queued(ctx)?;
         Ok(())
     }
 
@@ -1426,7 +1446,11 @@ impl Editor {
 
     /// Run a key without holding a queue borrow across Driver calls.
     fn step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
-        if self.stay()?.asked.get() || self.save_waiting() {
+        if self.stay()?.asked.get()
+            || self.save_waiting()
+            || self.history.borrow().is_some()
+            || self.model_held.get()
+        {
             return Ok(false);
         }
         self.notebook_cut(ctx, 0)?;
@@ -1652,12 +1676,29 @@ impl Editor {
         let h = self.handle()?;
         let mut call = draft::Call(&mut ctx, h);
         let before = call.generation()?;
-        call.sync()?;
+        let sent = call.sync();
+        if sent == Err(Error::NoSpace) && call.status()?.pending {
+            return Ok(());
+        }
+        sent?;
+        self.flush_message(h, &call.status()?);
         let after = call.generation()?;
         if after != before {
             self.canonical(ctx, h, before, after)?;
         }
         Ok(())
+    }
+
+    fn flush_message(&self, h: Handle, status: &draft::Status) {
+        if status.message.is_empty() || status.notice == 0 {
+            return;
+        }
+        let notice = (h, status.notice);
+        if self.flush_notice.get() == Some(notice) {
+            return;
+        }
+        self.flush_notice.set(Some(notice));
+        self.says(&status.message);
     }
 
     /// Every `Err` `done` may answer that the editor stands after,
@@ -1694,6 +1735,9 @@ impl Editor {
             self.says("Pair edit refused; accepted text retained");
             return Ok(());
         }
+        if error == Error::Busy && self.wait_for_model(ctx)? {
+            return Ok(());
+        }
         if error == Error::Denied && !self.stay()?.modifiable {
             self.reloaded(ctx)?;
             self.fails(E21);
@@ -1720,13 +1764,20 @@ impl Editor {
         self.balked(ctx, what)
     }
 
-    /// The Buffer had no room for what `what` would have made: the
-    /// draft takes the server's head in place of it, so the screen is
-    /// what went down; the row says which operation was refused, and
-    /// rings, which ends any replay; and nothing typed behind the
-    /// refusal runs, as at any other failed key.
+    fn keeps_pending(&self, mut ctx: &dyn Calls) -> Result<bool, Error> {
+        let status = draft::Call(&mut ctx, self.handle()?).status()?;
+        Ok(status.pending || status.uncertain || !status.error.is_empty())
+    }
+
+    /// An owned pending draft retains accepted local bytes. A synchronous
+    /// refusal takes the server head. The resolver reports the refusal and
+    /// ends its replay without repeating accepted edits.
     fn balked(&self, ctx: &dyn Calls, what: &str) -> Result<(), Error> {
-        self.reload(ctx, true)?;
+        if self.keeps_pending(ctx)? {
+            self.reloaded(ctx)?;
+        } else {
+            self.reload(ctx, true)?;
+        }
         let answer = resolver::Reply {
             continuation: 0,
             kind: reply::REFUSED,
@@ -2199,20 +2250,8 @@ impl Editor {
 
     /// Head one revision back or on, the text read again after it; the
     /// end of the history is a message.
-    fn walk(&self, mut ctx: &dyn Calls, back: bool) -> Result<(), Error> {
-        let h = self.handle()?;
-        let mut call = history::Call(&mut ctx, h);
-        let (moved, end) =
-            if back { (call.undo(), OLDEST) } else { (call.redo(), NEWEST) };
-        match moved {
-            Ok(()) => {}
-            Err(Error::Invalid) => {
-                self.fails(end);
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        }
-        self.reloaded(ctx)
+    fn walk(&self, ctx: &dyn Calls, back: bool) -> Result<(), Error> {
+        self.start_history(ctx, back)
     }
 
     /// A Buffer over nothing that was opened for a file says so on
@@ -3383,6 +3422,26 @@ fn local_draft(ctx: &dyn Calls, rd: Rd) -> Option<Rd> {
 #[cfg(test)]
 mod macro_queue_tests {
     use super::*;
+
+    #[test]
+    fn a_flush_notice_is_emitted_once_for_its_handle_and_generation() {
+        let editor = Editor::default();
+        let status = draft::Status {
+            pending: false,
+            uncertain: false,
+            error: String::new(),
+            notice: 42,
+            message: String::from("large raw change saved in 2 steps"),
+            held: false,
+        };
+        editor.flush_message(Handle(11), &status);
+        assert_eq!(editor.message(), status.message);
+        editor.says("next key");
+        editor.flush_message(Handle(11), &status);
+        assert_eq!(editor.message(), "next key");
+        editor.flush_message(Handle(12), &status);
+        assert_eq!(editor.message(), status.message);
+    }
 
     /// One key of `origin`, its press of no clock and no source: what
     /// the engine's own tests call `tapped`, which is the engine's and

@@ -283,7 +283,7 @@ impl Buffers {
                 .generation
                 .checked_add(u64::from(job.different))
                 .ok_or(Error::NoSpace)?;
-            d.bytes = core::mem::take(&mut job.candidate);
+            d.bytes = super::Rc::new(core::mem::take(&mut job.candidate));
             d.generation = generation;
             d.tree = Some(tree);
             d.pending.clear();

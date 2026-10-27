@@ -2,8 +2,10 @@
 //!
 //! A draft holds the bytes the screen is laid out on. An edit splices
 //! them and joins a pending revision, which is no wire message at all,
-//! and a `sync` sends what is pending as one `replace_many`, which is
-//! one state on the server and one undo step for the person.
+//! and a `sync` freezes a revision boundary. Owned frame writes advance
+//! on later turns, retaining accepted bytes and later boundaries in order.
+//! A fitting batch is one server state and one undo step; overflow spanning
+//! invalid source units may require several bounded raw transactions.
 //!
 //! Once the server refuses a flush because another Client's run
 //! landed in front of this one, the draft is stale: what was typed
@@ -40,6 +42,8 @@
 //! the wire from inside a slot the Host called.
 
 mod canonical;
+mod flushing;
+mod history_turn;
 mod ownership;
 mod paging;
 mod pending;
@@ -48,8 +52,8 @@ mod saves;
 mod syntax;
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
-use alloc::rc::Weak;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::rc::{Rc, Weak};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -57,7 +61,7 @@ use core::cell::RefCell;
 use reovim_client_api::{NONE, buffers, draft, part};
 use reovim_kernel_interface::{
     Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind, Rd, Reply,
-    Rights, spliced,
+    Rights, Token, spliced,
 };
 use reovim_sdk::{cell, encode, ops};
 use reovim_syntax_api::view;
@@ -67,6 +71,8 @@ use reovim_text_api::{
 
 use crate::Host;
 use crate::client::ROOT;
+use flushing::{Credit, Flush, Freeze, Working};
+use history_turn::Command;
 use paging::presentation;
 use syntax::Syntax;
 
@@ -76,10 +82,11 @@ const ME: DriverId = DriverId(1);
 /// Where a Buffer of the server's is made.
 const TEXT: &str = "/module/text/open";
 
-/// Edits a draft holds before one of them flushes the rest: the cap of
-/// `text::Many`, so the edit that would be the 257th goes down with
-/// the ones before it and a session longer than that is two states.
+/// The local edit log follows text.Many's cap. A full deferred queue
+/// retains an anchor and dirty interval instead of refusing more typing.
 const EDITS: usize = 256;
+// Reserve framing room inside the owned transport's 16 MiB request bound.
+const PENDING_BYTES: usize = 15 * 1024 * 1024;
 
 /// The list and a draft alike: what it holds, and what stands below
 /// it.
@@ -98,7 +105,7 @@ struct Draft {
     h: Handle,
     source: Option<Rd>,
     /// The draft; what the View is laid out on.
-    bytes: Vec<u8>,
+    bytes: Rc<Vec<u8>>,
     generation: u64,
     byte_source: bool,
     paging: Option<paging::Paging>,
@@ -106,15 +113,36 @@ struct Draft {
     /// revision the pending edits are taken against.
     tree: Option<history::Tree>,
     pending: Vec<text::Edit>,
+    working: Option<Working>,
     /// Set once a flush the server answered `Stale` was not sent
     /// again: cleared only by `reload`, with `pending`.
     stale: Option<Conflict>,
     readback: bool,
+    raw: bool,
     corrections: Option<(u64, readback::Changed)>,
     syntax: Option<Box<Syntax>>,
+    flush: Option<Box<Flush>>,
+    queued: VecDeque<Box<Flush>>,
+    freeze: Freeze,
+    flush_error: Option<Error>,
+    flush_notice: Option<Box<(u64, String)>>,
+    command: Option<Box<Command>>,
 }
 
 impl Draft {
+    fn local_changes(&self) -> bool {
+        !self.pending.is_empty()
+            || self.working.is_some()
+            || self.flush.is_some()
+            || !self.queued.is_empty()
+    }
+
+    const fn mark_conflict(&mut self, stale: bool) {
+        if stale && self.stale.is_none() {
+            self.stale = Some(Conflict::Concurrent);
+        }
+    }
+
     fn origin(&self) -> u64 {
         self.paging.as_ref().map_or(0, paging::Paging::origin)
     }
@@ -125,8 +153,42 @@ impl Draft {
             .map_or(self.bytes.len() as u64, |page| page.shape.length)
     }
 
+    fn over_budget(&self, edits: usize, bytes: usize) -> bool {
+        self.pending.len() + edits > EDITS
+            || self
+                .pending
+                .iter()
+                .map(|edit| edit.text.len())
+                .sum::<usize>()
+                .saturating_add(bytes)
+                > PENDING_BYTES
+    }
+
+    fn overflow(&mut self, edits: usize, bytes: usize) -> bool {
+        if !self.over_budget(edits, bytes) {
+            return false;
+        }
+        if let Some(log) = self.working.as_mut() {
+            log.overflow = true;
+        }
+        self.pending.clear();
+        true
+    }
+
+    fn base(&self) -> Result<&history::Tree, Error> {
+        self.queued
+            .back()
+            .or(self.flush.as_ref())
+            .map(|flush| &flush.predicted)
+            .or(self.tree.as_ref())
+            .ok_or(Error::Denied)
+    }
+
     fn published(&mut self, revision: u64) -> Result<(), Error> {
         self.tree.as_mut().ok_or(Error::Denied)?.published = revision;
+        for flush in self.flush.iter_mut().chain(self.queued.iter_mut()) {
+            flush.published(revision);
+        }
         Ok(())
     }
 
@@ -138,7 +200,7 @@ impl Draft {
             return Err(Error::Denied);
         }
         self.revision()?;
-        let mut next = self.bytes.clone();
+        let mut next = self.bytes.as_ref().clone();
         for edit in edits {
             let edit = paging::local(self, edit)?;
             canonical::edit_boundary(&next, &edit, self.readback)?;
@@ -148,11 +210,20 @@ impl Draft {
         Ok(next)
     }
 
+    fn published_tree(&mut self, tree: &history::Tree) -> Result<(), Error> {
+        let cached = self.tree.as_mut().ok_or(Error::Denied)?;
+        if !tree.nodes.iter().any(|node| node.id == cached.head) {
+            return Err(Error::Stale);
+        }
+        cached.nodes.clone_from(&tree.nodes);
+        self.published(tree.published)
+    }
+
     fn content(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
-        if self.bytes != bytes {
+        if *self.bytes != bytes {
             self.generation =
                 self.generation.checked_add(1).ok_or(Error::NoSpace)?;
-            self.bytes = bytes;
+            self.bytes = Rc::new(bytes);
             self.corrections = None;
         }
         Ok(())
@@ -168,7 +239,7 @@ impl Draft {
             .as_ref()
             .zip(paging.as_ref())
             .is_some_and(|(before, after)| before.shape != after.shape);
-        if moved && self.bytes == bytes {
+        if moved && *self.bytes == bytes {
             self.generation =
                 self.generation.checked_add(1).ok_or(Error::NoSpace)?;
             self.corrections = None;
@@ -185,8 +256,8 @@ impl Draft {
     /// its parent, so the one the flush will make is one past the
     /// last, which after an undo is not one past head.
     fn revision(&self) -> Result<u64, Error> {
-        let tree = self.tree.as_ref().ok_or(Error::Denied)?;
-        if self.pending.is_empty() {
+        let tree = self.base()?;
+        if self.pending.is_empty() && self.working.is_none() {
             Ok(tree.head)
         } else {
             Ok(tree.nodes.len() as u64 + 1)
@@ -198,8 +269,8 @@ impl Draft {
     /// from 1 in the order made, and it is what makes `head !=
     /// published` true while a person is typing.
     fn tree(&self) -> Result<history::Tree, Error> {
-        let mut tree = self.tree.clone().ok_or(Error::Denied)?;
-        if self.pending.is_empty() {
+        let mut tree = self.base()?.clone();
+        if self.pending.is_empty() && self.working.is_none() {
             return Ok(tree);
         }
         tree.nodes.push(history::Node {
@@ -239,6 +310,11 @@ struct State {
     retaining: Option<Rd>,
     leases: BTreeMap<u64, Rd>,
     next_lease: u64,
+    flush_cursor: Option<Rd>,
+    save_cursor: Option<Rd>,
+    frozen_credit: Credit,
+    next_command: u64,
+    commands: BTreeMap<Token, Rd>,
 }
 
 /// The drafts, and the list that makes them.
@@ -251,6 +327,15 @@ pub struct Buffers {
 }
 
 impl Buffers {
+    pub(crate) fn deferred_call(&self, rd: Rd, api: Hash, method: u16) -> bool {
+        api == history::hash()
+            && matches!(method, 2 | 3)
+            && matches!(
+                self.state.borrow().nodes.get(&rd),
+                Some(Node::Draft(_))
+            )
+    }
+
     pub(crate) fn new(host: Weak<Host>) -> Self {
         let decls = [
             buffers::decl(),
@@ -333,7 +418,8 @@ impl Buffers {
         let versioned = info.apis.contains(&history::hash());
         let tree =
             versioned.then(|| history::Call(&mut ctx, h).tree()).transpose()?;
-        let readback = ops::info(ctx, over)?.apis.contains(&readback::hash());
+        let readback = info.apis.contains(&readback::hash());
+        let raw = info.apis.contains(&reovim_text_api::bytes::hash());
         if readback {
             core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
         }
@@ -353,16 +439,24 @@ impl Buffers {
             over,
             h,
             source,
-            bytes,
+            bytes: Rc::new(bytes),
             generation: 1,
             byte_source,
             paging,
             tree,
             pending,
+            working: None,
             stale: None,
             readback,
+            raw,
             corrections: None,
             syntax,
+            flush: None,
+            queued: VecDeque::new(),
+            freeze: Freeze::Idle,
+            flush_error: None,
+            flush_notice: None,
+            command: None,
         };
         let mut apis = self.decls[1..5 + usize::from(readback)].to_vec();
         if !versioned {
@@ -413,11 +507,19 @@ impl Buffers {
     /// `close` forgets before the tree does.
     fn forgotten(&self, draft: Rd, below: &[Rd]) {
         let mut s = self.state.borrow_mut();
-        s.nodes.remove(&draft);
+        let requests = match s.nodes.remove(&draft) {
+            Some(Node::Draft(draft)) => {
+                s.frozen_credit.release_draft(&draft);
+                flushing::abandoned(&draft)
+            }
+            _ => Vec::new(),
+        };
         s.leases.retain(|_, owned| *owned != draft);
         for rd in below {
             s.nodes.remove(rd);
         }
+        drop(s);
+        self.abandon_requests(requests);
     }
 
     /// The draft over `over`, where this Client holds one.
@@ -484,6 +586,9 @@ impl Buffers {
         expected: u64,
         edits: &[text::Edit],
     ) -> Result<(), Error> {
+        if self.on(rd, |draft| draft.command.is_some())? {
+            return Err(Error::Busy);
+        }
         if self.on(rd, |draft| draft.stale.is_some())? {
             return Err(Error::Stale);
         }
@@ -493,9 +598,8 @@ impl Buffers {
         self.on(rd, |draft| draft.revision())??;
         self.paged_edits(ctx, rd, edits)?;
         let more = edits.len();
-        if self.on(rd, |draft| draft.pending.len() + more > EDITS)? {
-            self.flushed(ctx, rd)?;
-        }
+        let bytes = edits.iter().map(|edit| edit.text.len()).sum();
+        let overflow = self.reserve_pending(ctx, rd, more, bytes)?;
         let mut s = self.state.borrow_mut();
         let draft = drafted(&mut s, rd)?;
         if expected != 0 && expected != draft.revision()? {
@@ -504,13 +608,47 @@ impl Buffers {
         // The edits are all or nothing, so they land on a copy first,
         // as modules/text lands one `replace_many`.
         let next = draft.edited_bytes(edits)?;
+        let mut working = draft.working.clone();
+        for edit in edits {
+            let local = paging::local(draft, edit)?;
+            let at = usize::try_from(local.at).map_err(|_| Error::Invalid)?;
+            let log = working
+                .get_or_insert_with(|| Working::new(draft.bytes.clone(), at));
+            log.edit(local.at, local.len, local.text.len())?;
+        }
         draft.content(next)?;
-        draft.pending.extend_from_slice(edits);
+        draft.working = working;
+        if overflow && let Some(log) = draft.working.as_mut() {
+            log.overflow = true;
+        }
+        if !draft.working.as_ref().is_some_and(|log| log.overflow) {
+            draft.pending.extend_from_slice(edits);
+        }
+        if draft.freeze == Freeze::Paused {
+            draft.freeze = Freeze::Idle;
+        }
         // The borrow is gone before the Modify: what a watcher does
         // with it re-enters this Host.
         drop(s);
         self.syntax(rd, |syntax| syntax.feed(ctx, edits))?;
         ctx.changed(rd, Kind::Modify)
+    }
+
+    fn reserve_pending(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        edits: usize,
+        bytes: usize,
+    ) -> Result<bool, Error> {
+        if self.on(rd, |draft| !draft.over_budget(edits, bytes))? {
+            return Ok(false);
+        }
+        match self.flushed(ctx, rd) {
+            Ok(()) | Err(Error::NoSpace) => {}
+            Err(error) => return Err(error),
+        }
+        self.on(rd, |draft| draft.overflow(edits, bytes))
     }
 
     /// The pending revision as one `replace_many` on `over`. A draft
@@ -519,8 +657,18 @@ impl Buffers {
     /// Empty syncs leave syntax and cached viewports alone: no source write
     /// needs acknowledgement. Every real flush refreshes before more edits.
     fn flushed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.orphaned_history(ctx, rd)?;
         if self.on(rd, |draft| draft.stale.is_some())? {
             return Err(Error::Stale);
+        }
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        if host.in_frame()
+            || self.on(rd, |draft| {
+                draft.flush.is_some()
+                    || draft.working.as_ref().is_some_and(|log| log.overflow)
+            })?
+        {
+            return self.flush_owned(ctx, rd);
         }
         // Nothing of the borrow outlives the call: it goes down the
         // wire, and what it answers is put back in a borrow of its own.
@@ -570,6 +718,7 @@ impl Buffers {
         self.on(rd, |draft| {
             draft.tree = Some(draft.tree()?);
             draft.pending.clear();
+            draft.working = None;
             Ok(())
         })?
     }
@@ -608,9 +757,12 @@ impl Buffers {
             draft.refreshed(bytes, paging)?;
             draft.tree = tree;
             draft.pending.clear();
+            draft.working = None;
             draft.stale = None;
+            draft.flush_notice = None;
             Ok(())
         })??;
+        self.clear_flush(rd)?;
         self.syntax(rd, |syntax| syntax.retire(ctx))?;
         ctx.changed(rd, Kind::Modify)
     }
@@ -625,6 +777,9 @@ impl Buffers {
         rd: Rd,
         back: bool,
     ) -> Result<(), Error> {
+        if self.on(rd, |draft| draft.command.is_some())? {
+            return Err(Error::Busy);
+        }
         self.writable(rd)?;
         self.flushed(ctx, rd)?;
         let h = self.handle(rd)?;
@@ -652,15 +807,25 @@ impl Buffers {
         if ops::lookup(ctx, over, "source").is_err() {
             return Ok(());
         }
+        let h = self.handle(rd)?;
+        let syntax = Syntax::for_source(ctx, Some(target), over, h)?;
+        self.adopted_with(ctx, rd, target, revision, syntax)
+    }
+
+    fn adopted_with(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        target: Rd,
+        revision: u64,
+        syntax: Option<Syntax>,
+    ) -> Result<(), Error> {
         self.on(rd, |draft| draft.source = Some(target))?;
         self.on(rd, |draft| draft.published(revision))??;
         ctx.changed(rd, Kind::Modify)?;
         let pointer = Node::Pointer(target);
         self.add(ctx, rd, "source", Flags::READ, &[], pointer)?;
         self.sourced(ctx, rd)?;
-        let (over, h) = self.on(rd, |draft| (draft.over, draft.h))?;
-        let syntax =
-            Syntax::for_source(ctx, Some(target), over, h)?.map(Box::new);
         if syntax.is_some() {
             self.add(
                 ctx,
@@ -679,7 +844,7 @@ impl Buffers {
                 Node::Syntax(rd),
             )?;
         }
-        self.on(rd, |draft| draft.syntax = syntax)
+        self.on(rd, |draft| draft.syntax = syntax.map(Box::new))
     }
 
     /// The draft's bytes, or the rd an `over` or a `source` names.
@@ -785,6 +950,9 @@ impl buffers::Api for Buffers {
     fn close(&self, ctx: &dyn Calls, _: Rd, draft: Rd) -> Result<(), Error> {
         let h = self.handle(draft)?;
         let sent = self.flushed(ctx, draft);
+        if self.on(draft, |draft| draft.flush_status().pending)? {
+            return sent.and(Err(Error::Busy));
+        }
         let saves = self.close_saves(ctx, draft);
         let refreshes = self.close_refreshes(ctx, draft);
         self.syntax(draft, |syntax| syntax.retire(ctx))?;
@@ -907,6 +1075,14 @@ impl draft::Api for Buffers {
         )
     }
 
+    fn status(&self, _: &dyn Calls, rd: Rd) -> Result<draft::Status, Error> {
+        self.on(rd, |draft| draft.flush_status())
+    }
+
+    fn cancel(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.cancel_flush(ctx, rd)
+    }
+
     fn generation(&self, _: &dyn Calls, rd: Rd) -> Result<u64, Error> {
         self.on(rd, |draft| draft.generation)
     }
@@ -924,10 +1100,7 @@ impl draft::Api for Buffers {
         if self.on(rd, |draft| draft.stale.is_some())? {
             return Err(Error::Stale);
         }
-        if self.on(rd, |draft| draft.pending.len() + edits > EDITS)? {
-            self.flushed(ctx, rd)?;
-        }
-        Ok(())
+        self.reserve_pending(ctx, rd, edits, 0).map(|_| ())
     }
 
     fn sync(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
@@ -957,7 +1130,7 @@ impl Buffers {
         let host = self.host.upgrade().ok_or(Error::Gone)?;
         let mut answer = Err(Error::Unsupported);
         self.syntax(draft, |syntax| {
-            let bytes = || self.on(draft, |draft| draft.bytes.clone());
+            let bytes = || self.on(draft, |draft| draft.bytes.as_ref().clone());
             answer = syntax.exact(&mut ctx, &host, bytes, query);
         })?;
         answer
@@ -1038,7 +1211,7 @@ impl view::Api for Buffers {
         let host = self.host.upgrade().ok_or(Error::Gone)?;
         let mut answer = Err(Error::Unsupported);
         self.syntax(draft, |syntax| {
-            let bytes = || self.on(draft, |draft| draft.bytes.clone());
+            let bytes = || self.on(draft, |draft| draft.bytes.as_ref().clone());
             answer = syntax.tokens(ctx, &host, bytes, range);
         })?;
         answer
@@ -1064,8 +1237,8 @@ impl view::Api for Buffers {
 impl Driver for Buffers {
     /// The rd itself, as modules/text's Buffer does: nothing a draft
     /// holds is one handle's.
-    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
-        self.opened(rd).into()
+    fn open(&self, ctx: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        self.orphaned_history(ctx, rd).and_then(|()| self.opened(rd)).into()
     }
 
     fn read(
@@ -1125,6 +1298,12 @@ impl Driver for Buffers {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        if api == history::hash()
+            && matches!(method, 2 | 3)
+            && self.host.upgrade().is_some_and(|host| host.in_frame())
+        {
+            return self.start_history(ctx, Rd(h), method, input);
+        }
         self.called(ctx, Rd(h), api, method, input).into()
     }
 }

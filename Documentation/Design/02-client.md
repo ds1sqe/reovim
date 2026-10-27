@@ -154,3 +154,10 @@ execution cooperative.
 Every call carries the per-connection sequence from Reply. On reconnect
 the Client presents the credential, repeats unanswered sequences, and
 resumes each watch with `since(cursor)`.
+
+The Rust Client's owned requests retain their original sequence and Pending
+token across turns. Sending and trying a reply never wait for the remote end;
+explicit blocking helpers remain available outside a frame scope. Admission
+and retained completions are bounded. Cancellation proves withdrawal only
+before transport admission. After admission its receipt stays uncertain until
+the domain owner supplies readback; cancellation promises no rollback.

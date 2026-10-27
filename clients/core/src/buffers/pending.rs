@@ -4,6 +4,9 @@ use alloc::{string::String, vec::Vec};
 use super::{Buffers, Calls, Draft, Error, Kind, Rd, text};
 
 fn current(draft: &Draft, expected: u64) -> Result<(), Error> {
+    if draft.command.is_some() {
+        return Err(Error::Busy);
+    }
     if draft.stale.is_some() || draft.generation != expected {
         return Err(Error::Stale);
     }
@@ -62,7 +65,15 @@ impl Buffers {
         let draft = super::drafted(&mut state, rd)?;
         let next = checked(draft, expected, &edit)?;
         let last = draft.pending.len().checked_sub(1).ok_or(Error::Invalid)?;
+        let local = super::paging::local(draft, &edit)?;
+        let at = usize::try_from(local.at).map_err(|_| Error::Invalid)?;
+        let mut working = draft
+            .working
+            .clone()
+            .unwrap_or_else(|| super::Working::new(draft.bytes.clone(), at));
+        working.edit(local.at, local.len, local.text.len())?;
         draft.content(next)?;
+        draft.working = Some(working);
         draft.pending[last].text = merged;
         drop(state);
         self.syntax(rd, |syntax| {

@@ -16,7 +16,7 @@
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
-use alloc::rc::Rc;
+use alloc::rc::{Rc, Weak};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, RefMut};
@@ -27,8 +27,14 @@ use reovim_kernel_interface::{
     check_call, check_reply, part,
 };
 
-use crate::client::{Client, ROOT};
+use crate::buffers::Buffers;
+use crate::client::{Client, Completion, ROOT, RequestId};
 use crate::fault::Fault;
+
+mod pending;
+mod turns;
+use pending::Pending;
+use turns::Turns;
 
 /// The bottom of the Client's half of the rd space and of the handle
 /// space. An id at or above it is the Host's, every other one the
@@ -44,9 +50,8 @@ const RING: usize = 1024;
 /// Ops standing inside ops: the Kernel's `reentry` default.
 const REENTRY: u8 = 8;
 
-/// An op's answer. Nothing here is ever Pending: a local Driver's
-/// Pending is refused, and a wire Pending is waited out by
-/// `Tree::exchange` before the op comes back.
+/// A synchronous op's answer. Actual deferred local calls use submitted;
+/// the explicit blocking path waits for wire replies before returning.
 type Answer = Result<Out, Error>;
 
 /// Whether `id` is the Client's own.
@@ -482,6 +487,16 @@ pub struct Host {
     window_api: Hash,
     windows_api: Hash,
     window_owner_api: Hash,
+    drafts: RefCell<Option<DraftTurn>>,
+    turns: RefCell<Turns>,
+    pending: RefCell<Pending>,
+}
+
+struct DraftTurn {
+    buffers: Weak<Buffers>,
+    module: ModuleId,
+    requests: Vec<RequestId>,
+    abandoned: Vec<RequestId>,
 }
 
 impl Host {
@@ -556,6 +571,9 @@ impl Host {
             window_api: reovim_client_api::window::hash(),
             windows_api: reovim_client_api::windows::windows::hash(),
             window_owner_api: reovim_client_api::windows::window_owner::hash(),
+            drafts: RefCell::new(None),
+            turns: RefCell::default(),
+            pending: RefCell::default(),
         }
     }
 
@@ -599,6 +617,121 @@ impl Host {
         self.wire.borrow_mut()
     }
 
+    pub(crate) fn bind_drafts(&self, buffers: Weak<Buffers>, module: ModuleId) {
+        *self.drafts.borrow_mut() = Some(DraftTurn {
+            buffers,
+            module,
+            requests: Vec::new(),
+            abandoned: Vec::new(),
+        });
+    }
+
+    pub(crate) fn in_frame(&self) -> bool {
+        self.wire.borrow().in_frame()
+    }
+
+    pub(crate) fn draft_request(&self, op: Op) -> Result<RequestId, Error> {
+        if self.drafts.borrow().is_none() {
+            return Err(Error::Gone);
+        }
+        let id =
+            self.wire.borrow_mut().submit_owned(op).map_err(|f| refused(&f))?;
+        if let Some(drafts) = self.drafts.borrow_mut().as_mut() {
+            drafts.requests.push(id);
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn draft_completion(&self, id: RequestId) -> Option<Completion> {
+        let before = self.wire.borrow().event_cursor();
+        let receipt = self.wire.borrow_mut().take_completion(id)?;
+        if let Ok(Out::Events { events, .. }) = &receipt.result {
+            self.cache_events(events, before);
+        }
+        if let Some(drafts) = self.drafts.borrow_mut().as_mut() {
+            drafts.requests.retain(|request| *request != id);
+            drafts.abandoned.retain(|request| *request != id);
+        }
+        Some(receipt)
+    }
+
+    pub(crate) fn abandon_draft(&self, id: RequestId) {
+        let _ = self.cancel_draft(id);
+        if let Some(drafts) = self.drafts.borrow_mut().as_mut()
+            && !drafts.abandoned.contains(&id)
+        {
+            drafts.abandoned.push(id);
+        }
+    }
+
+    pub(crate) fn cancel_draft(&self, id: RequestId) -> Result<(), Error> {
+        self.wire.borrow_mut().cancel_owned(id).map_err(|f| refused(&f))
+    }
+
+    pub(crate) fn draft_uncertain(&self, id: RequestId) -> bool {
+        self.wire.borrow().request_uncertain(id)
+    }
+
+    pub(crate) fn draft_unavailable(&self) -> bool {
+        self.wire.borrow().owned_poisoned()
+    }
+
+    /// Advance one transport step, one save and one draft on the frame owner.
+    /// A current transport fault is returned without stopping draft progress.
+    /// It clears after reconnect; the app owns its visible error surface.
+    /// Canonical bytes are staged for the next draft sync, never installed
+    /// by this poll. A removed draft service drains its orphaned requests.
+    ///
+    /// ```no_run
+    /// # fn turn(host: &reovim_client::Host) {
+    /// let _fault = host.poll_owned();
+    /// # }
+    /// ```
+    pub fn poll_owned(&self) -> Option<Fault> {
+        let _frame = self.wire.borrow().frame_scope();
+        self.wire.borrow_mut().poll_owned();
+        let metadata = self.poll_metadata();
+        self.poll_drafts();
+        self.wire.borrow().owned_fault().or(metadata)
+    }
+
+    fn poll_drafts(&self) {
+        let binding = self
+            .drafts
+            .borrow()
+            .as_ref()
+            .map(|drafts| (drafts.buffers.clone(), drafts.module));
+        let Some((buffers, module)) = binding else { return };
+        if let Some(buffers) = buffers.upgrade() {
+            buffers.poll(&self.calls(module));
+            self.drain_abandoned();
+            return;
+        }
+        self.drain_draft();
+    }
+
+    fn drain_abandoned(&self) {
+        let id = self
+            .drafts
+            .borrow()
+            .as_ref()
+            .and_then(|drafts| drafts.abandoned.first().copied());
+        if let Some(id) = id {
+            let _ = self.draft_completion(id);
+        }
+    }
+
+    fn drain_draft(&self) {
+        let id = self
+            .drafts
+            .borrow()
+            .as_ref()
+            .and_then(|drafts| drafts.requests.first().copied());
+        let Some(id) = id else { return };
+        let _ = self.cancel_draft(id);
+        let _ = self.draft_completion(id);
+    }
+
     /// Every op a remote asked of this Client's tree, run here and
     /// answered, and then every change on an rd a remote watches
     /// announced; how many ops were run.
@@ -622,6 +755,10 @@ impl Host {
         let Ok(mut wire) = self.wire.try_borrow_mut() else {
             return 0;
         };
+        if wire.in_frame() {
+            drop(wire);
+            return self.serve_owned();
+        }
         let jobs = wire.take_served();
         drop(wire);
         self.jobs.step(self);
@@ -831,6 +968,7 @@ impl Host {
         for (root, parent) in s.roots_of(&mine) {
             s.unregister(root, parent);
         }
+        self.pending.borrow_mut().unloaded(id);
         s.drivers[id.0 as usize] = Vec::new();
         // The Module that name stood for is gone, so nothing is kept
         // under it and a later one may be unloaded by anybody.
@@ -1089,6 +1227,7 @@ impl Calls for HostCalls<'_> {
         let mut s = self.host.state.borrow_mut();
         let parent = s.owned(rd, self.module)?.parent;
         s.unregister(rd, parent);
+        self.host.pending.borrow_mut().missing(|rd| s.nodes.contains_key(&rd));
         Ok(())
     }
 
@@ -1106,10 +1245,8 @@ impl Calls for HostCalls<'_> {
         Ok(())
     }
 
-    /// Always `Invalid`: nothing is pending on one stack, so there is
-    /// no token to retire.
-    fn done(&self, _: Token, _: Outcome) -> Result<(), Error> {
-        Err(Error::Invalid)
+    fn done(&self, token: Token, outcome: Outcome) -> Result<(), Error> {
+        self.host.local_done(self.module, token, outcome)
     }
 
     fn open(&self, rd: Rd, rights: Rights) -> Result<Handle, Error> {
@@ -1120,7 +1257,7 @@ impl Calls for HostCalls<'_> {
     }
 
     fn submit(&self, op: Op) -> Reply<Out> {
-        Reply::Ready(self.host.run(self.module, op))
+        self.host.submitted(self.module, op)
     }
 }
 
@@ -1388,20 +1525,31 @@ fn call(
     if !local(h.0) {
         return host.sent(Op::Call { h, api, method, input });
     }
+    let (slot, module, d) = local_call(host, h, api, method, &input)?;
+    let calls = host.calls(module);
+    let out = ready(d.call(&calls, slot.cookie, api, method, &input))?;
+    check_reply(&host.state.borrow().decls, api, method, &out)?;
+    Ok(Out::Bytes(out))
+}
+
+fn local_call(
+    host: &Host,
+    h: Handle,
+    api: Hash,
+    method: u16,
+    input: &[u8],
+) -> Result<(Slot, ModuleId, Rc<dyn Driver>), Error> {
     let (slot, owner) = held(host, h, Rights::empty())?;
     {
         let s = host.state.borrow();
         let node = s.nodes.get(&slot.rd).ok_or(Error::Gone)?;
-        check_call(slot.rights, &node.apis, &s.decls, api, method, &input)?;
+        check_call(slot.rights, &node.apis, &s.decls, api, method, input)?;
     }
     let Owner::Driver { module, driver } = owner else {
         return Err(Error::Unsupported);
     };
     let d = host.driver(module, driver)?;
-    let calls = host.calls(module);
-    let out = ready(d.call(&calls, slot.cookie, api, method, &input))?;
-    check_reply(&host.state.borrow().decls, api, method, &out)?;
-    Ok(Out::Bytes(out))
+    Ok((slot, module, d))
 }
 
 fn watch(host: &Host, module: ModuleId, h: Handle, on: bool) -> Answer {
@@ -1433,6 +1581,7 @@ fn close(host: &Host, h: Handle) -> Answer {
         host.wire.borrow_mut().close(h).map_err(|f| refused(&f))?;
         return Ok(Out::Unit);
     }
+    host.pending.borrow_mut().closed(h);
     let slot = {
         let mut s = host.state.borrow_mut();
         s.handles.remove(&h).ok_or(Error::Invalid)?
@@ -1466,6 +1615,10 @@ fn since(host: &Host, module: ModuleId, cursor: u64) -> Answer {
 }
 
 fn drain(host: &Host) -> Result<(), Error> {
+    if host.in_frame() {
+        host.request_events();
+        return Ok(());
+    }
     let drained = host.wire.borrow_mut().since().map_err(|f| refused(&f))?;
     let mut s = host.state.borrow_mut();
     for event in drained {

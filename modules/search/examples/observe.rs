@@ -3,7 +3,9 @@
 
 use reovim_client::{Carrier, Client, Fault, Host};
 use reovim_host::{clock, link};
-use reovim_kernel_interface::{Calls, Error, Handle, Rights};
+use reovim_kernel_interface::{
+    Calls, Error, Handle, Rights, wire::MAX_FRAME_BYTES,
+};
 use reovim_sdk::{cell, ops, walk::ROOT};
 use reovim_search_api::{directory_progress, entries, search};
 use std::thread::sleep;
@@ -15,8 +17,9 @@ struct Remote {
 
 impl Carrier for Remote {
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
-        link::send(&self.link, bytes).map_err(|_| Fault::Carrier)?;
-        link::recv(&self.link).map_err(|_| Fault::Carrier)
+        link::send(&self.link, bytes, MAX_FRAME_BYTES)
+            .map_err(|_| Fault::Carrier)?;
+        link::recv(&self.link, MAX_FRAME_BYTES).map_err(|_| Fault::Carrier)
     }
 }
 
@@ -34,9 +37,13 @@ fn run() -> Result<(), String> {
     };
     let turns: u64 = turns.parse().map_err(|_| "invalid turn count")?;
     let link = link::open(socket).map_err(|error| format!("{error:?}"))?;
-    let client =
-        Client::connect(Box::new(Remote { link }), Vec::new(), clock::now)
-            .map_err(|error| format!("{error:?}"))?;
+    let client = Client::connect(
+        Box::new(Remote { link }),
+        Vec::new(),
+        None,
+        clock::now,
+    )
+    .map_err(|error| format!("{error:?}"))?;
     let host = Host::over(client, clock::now);
     observe(&host.own(), path, pattern, turns).map_err(|e| format!("{e:?}"))
 }

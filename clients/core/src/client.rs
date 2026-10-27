@@ -3,8 +3,10 @@
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use reovim_kernel_interface::wire::{Endpoint, Message};
 use reovim_kernel_interface::{
@@ -14,6 +16,10 @@ use reovim_kernel_interface::{
 use reovim_sdk::walk::Step;
 
 use crate::Fault;
+
+mod owned;
+use owned::Owned;
+pub use owned::{Completion, Delivery, FrameScope, RequestId};
 
 /// Known to every Client; everything else is `lookup`.
 pub const ROOT: Rd = Rd(0);
@@ -26,6 +32,34 @@ pub trait Carrier {
     /// # Errors
     /// `Carrier` when the other end is gone.
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault>;
+
+    /// Admit owned bytes without waiting or running a provider body.
+    /// On refusal no bytes were sent. A successful admission has exactly
+    /// one later result from [`Self::try_receive`].
+    ///
+    /// # Errors
+    /// `Busy` on bounded queue pressure, `Unsupported` by default.
+    fn send_owned(&mut self, _bytes: Vec<u8>) -> Result<(), Fault> {
+        Err(Error::Unsupported.into())
+    }
+
+    /// Take at most one available transport result, without waiting.
+    /// An integrated carrier may perform one owner metadata turn here.
+    ///
+    /// # Errors
+    /// A failed admitted exchange; delivery may be uncertain.
+    fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        Err(Error::Unsupported.into())
+    }
+
+    /// Queue a fresh link before the next owned send, without waiting.
+    /// Failure to open it is reported by that send's later result.
+    ///
+    /// # Errors
+    /// `Unsupported` by default, or bounded queue pressure.
+    fn reconnect_owned(&mut self) -> Result<(), Fault> {
+        Err(Error::Unsupported.into())
+    }
 
     /// A fresh link to the same end, after `Carrier`. None by default.
     ///
@@ -81,6 +115,8 @@ pub struct Tree {
     /// The host's monotonic tick in nanoseconds, as `Host` holds one:
     /// the Tree times its own round trips and nothing else.
     clock: fn() -> u64,
+    owned_busy: bool,
+    frame_depth: Rc<Cell<usize>>,
 }
 
 /// One connected Client: a `Tree`, the watch cursor it drains, and
@@ -91,10 +127,12 @@ pub struct Client {
     /// The ops of the last `Since` answers that have not been run;
     /// `Host::serve` is the only thing that takes them.
     served: Vec<(Token, Op)>,
+    owned: Owned,
 }
 
 impl Client {
-    /// The `Connect` exchange: a new Session, a client rd under it.
+    /// Connect to `session`, or create a Session with `None`.
+    /// Each new credential gets its own client rd in that Session.
     /// `clock` is the host's monotonic tick, which times what the link
     /// carries and is the one the Host is given.
     ///
@@ -104,6 +142,7 @@ impl Client {
     pub fn connect(
         carrier: Box<dyn Carrier>,
         credential: Vec<u8>,
+        session: Option<Rd>,
         clock: fn() -> u64,
     ) -> Result<Self, Fault> {
         let tree = Tree {
@@ -115,11 +154,18 @@ impl Client {
             handles: Vec::new(),
             link: Link::default(),
             clock,
+            owned_busy: false,
+            frame_depth: Rc::new(Cell::new(0)),
         };
-        let mut client = Self { tree, cursor: 0, served: Vec::new() };
+        let mut client = Self {
+            tree,
+            cursor: 0,
+            served: Vec::new(),
+            owned: Owned::default(),
+        };
         let connect = Message::Connect {
             credential: client.tree.credential.clone(),
-            session: None,
+            session,
         };
         let out = client.tree.exchange(&connect)?;
         client.tree.connected(&out)?;
@@ -129,6 +175,43 @@ impl Client {
     /// The tree itself, for whoever makes calls on it.
     pub const fn tree(&mut self) -> &mut Tree {
         &mut self.tree
+    }
+
+    /// Exchange one request, leaving a Pending token with the caller.
+    /// The Carrier may wait for its reply; this never follows Pending.
+    /// Opened handles and returned serving work retain normal ownership.
+    ///
+    /// ```no_run
+    /// use reovim_client::{Client, ROOT};
+    /// use reovim_kernel_interface::Op;
+    /// fn turn(client: &mut Client) -> Result<(), reovim_client::Fault> {
+    ///     let reply = client.request_once(Op::Info { rd: ROOT })?;
+    ///     if let reovim_kernel_interface::Reply::Pending(token) = reply {
+    ///         // A later turn may send Op::Ask { token } or Op::Cancel.
+    ///         let _ = token;
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// `Kernel(Invalid)` refuses an over-bound frame without sending it.
+    /// Otherwise as [`Tree::lookup`]; Ready errors remain in the reply.
+    pub fn request_once(&mut self, op: Op) -> Result<Reply<Out>, Fault> {
+        self.tree.blocking_allowed()?;
+        if let Op::Close { h } = &op {
+            self.tree.handles.retain(|open| open != h);
+        }
+        let mut reply = self.tree.exchanged(&Message::Request(op))?;
+        if let Reply::Ready(Ok(Out::Handle(h))) = &reply {
+            self.tree.handles.push(*h);
+        }
+        if let Reply::Ready(Ok(Out::Events { cursor, serve, .. })) = &mut reply
+        {
+            self.cursor = *cursor;
+            self.served.extend(core::mem::take(serve));
+        }
+        Ok(reply)
     }
 
     /// Events on the watched rds since the last call; the cursor moves
@@ -151,6 +234,21 @@ impl Client {
     /// What is left to serve, taken out.
     pub(crate) fn take_served(&mut self) -> Vec<(Token, Op)> {
         core::mem::take(&mut self.served)
+    }
+
+    pub(crate) fn next_served(&mut self) -> Option<(Token, Op)> {
+        (!self.served.is_empty()).then(|| self.served.remove(0))
+    }
+
+    pub(crate) const fn event_cursor(&self) -> u64 {
+        self.cursor
+    }
+
+    pub(crate) fn owned_events(&mut self) -> Result<RequestId, Fault> {
+        if !self.served.is_empty() {
+            return Err(Error::Busy.into());
+        }
+        self.submit_owned(Op::Since { cursor: self.cursor })
     }
 }
 
@@ -258,7 +356,8 @@ impl Tree {
 
     /// One wire exchange without following a pending token recursively.
     fn exchanged(&mut self, message: &Message) -> Result<Reply<Out>, Fault> {
-        let (seq, bytes) = self.endpoint.send(message);
+        self.blocking_allowed()?;
+        let (seq, bytes) = self.endpoint.send_bounded(message)?;
         let at = (self.clock)();
         let answer = match self.carrier.exchange(&bytes) {
             Ok(answer) => {
@@ -275,6 +374,14 @@ impl Tree {
         Ok(reply)
     }
 
+    fn blocking_allowed(&self) -> Result<(), Fault> {
+        debug_assert_eq!(self.frame_depth.get(), 0, "blocking frame exchange");
+        if self.owned_busy {
+            return Err(Error::Busy.into());
+        }
+        Ok(())
+    }
+
     /// The link is gone: a fresh one, `Connect` again with the same
     /// credential into the same Session, then everything unanswered
     /// again in order. The answer to `seq` comes back raw.
@@ -284,7 +391,7 @@ impl Tree {
             credential: self.credential.clone(),
             session: Some(self.session),
         };
-        let (_, bytes) = self.endpoint.send(&connect);
+        let (_, bytes) = self.endpoint.send_bounded(&connect)?;
         let answer = self.carrier.exchange(&bytes)?;
         match self.endpoint.receive(&answer) {
             Some((_, Message::Reply(Reply::Ready(Ok(out))))) => {
@@ -409,6 +516,7 @@ impl Tree {
     /// # Errors
     /// As [`Self::lookup`].
     pub fn close(&mut self, h: Handle) -> Result<(), Fault> {
+        self.blocking_allowed()?;
         // The Kernel drops the handle whatever it answers, and what it
         // refuses was never this caller's; either way it is not held
         // here any more.

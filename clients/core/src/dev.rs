@@ -365,6 +365,7 @@ pub fn boot(
     let module = host.load("dev", dev.clone(), drivers)?;
     host.jobs.bind_clipboard(clip);
     host.jobs.module(module);
+    host.bind_drafts(Rc::downgrade(&dev.buffers), module);
     // A Client with no devices reads no key and draws no frame, so the
     // name is nobody's to unload.
     host.keeps("dev");

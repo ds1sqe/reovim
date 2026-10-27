@@ -23,6 +23,9 @@ use crate::value;
 /// `ctx` is the Kernel as seen by the Driver's Module. The `u64` handle
 /// in `open` and after is the Driver's own value; the Kernel maps its
 /// `Handle` to it. A slot may block.
+/// An executor may serve same-chain callbacks while a resource call waits.
+/// Release private locks and borrows before calling another resource, and
+/// revalidate local state after the call returns.
 ///
 /// Any slot may answer `Pending`: the token is the Driver's own value,
 /// unique among its outstanding ones, and `done` names it again with
@@ -233,7 +236,8 @@ pub trait Calls {
     /// `Delete`.
     ///
     /// # Errors
-    /// `Denied` unless this Module serves `rd`.
+    /// `Denied` unless this Module serves `rd`. Executors refuse `Busy`
+    /// for the Resource currently served by that invocation.
     fn unregister(&self, rd: Rd) -> Result<(), Error>;
 
     /// After an accepted change: `Modify` or `Attrib`.
@@ -243,10 +247,42 @@ pub trait Calls {
     /// kind.
     fn changed(&self, rd: Rd, kind: Kind) -> Result<(), Error>;
 
+    /// Retire the served Resource after this slot returns, before its reply.
+    ///
+    /// This records one deferred unregister in the slot's reserved cell;
+    /// repeating the same rd is idempotent. Gone/Delete events precede reply
+    /// installation, including Pending binding and reported execution loss.
+    /// The provider's outcome is preserved subject to ordinary validation.
+    /// For example, a vanished file records `ctx.retire(rd)?` then returns
+    /// `Err(Error::Gone)`. Local Runtime Calls also defer until slot return.
+    /// # Errors
+    /// Denied outside this slot's served rd; Unsupported without a Runtime
+    /// invocation; normal ownership errors before the request is recorded.
+    fn retire(&self, _rd: Rd) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+
+    /// Reserve this slot's token before a possible early completion.
+    ///
+    /// Worker-scoped Calls reserve at most one unpublished token per slot,
+    /// owned by this provider incarnation. A sibling may then call `done`
+    /// before this slot returns Pending. Return this same token; reservation
+    /// ends on binding, slot retirement or provider retirement. Tokens remain
+    /// unique among reservations and outstanding replies. Local Calls need no
+    /// reservation for completion after Pending and may return Unsupported.
+    /// # Errors
+    /// `NoSpace` when reservation capacity is occupied; Invalid for a duplicate
+    /// token or a slot that cannot return Pending; Unsupported off a worker.
+    fn reserve(&self, _token: Token) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+
     /// Finish a Pending reply this Module's Driver gave.
     ///
     /// # Errors
-    /// `Invalid` when no such token is outstanding.
+    /// `Invalid` when no such token is outstanding or reserved. An early
+    /// completion requires [`Self::reserve`] before `done`; it is consumed
+    /// exactly once when the reserving slot publishes Pending.
     fn done(&self, token: Token, outcome: Outcome) -> Result<(), Error>;
 
     /// Open any Resource, own or not, as this Module.

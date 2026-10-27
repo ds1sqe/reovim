@@ -1,0 +1,440 @@
+//! Undo/redo stage an owner-fenced snapshot; collecting Ask installs it.
+
+use super::{
+    Box, Buffers, Calls, Draft, Error, Node, Rd, Vec, drafted, history,
+};
+use crate::{Completion, Delivery, Fault, Host, RequestId};
+use reovim_kernel_interface::{Kind, Op, Out, Reply, Token};
+use reovim_sdk::{decode, encode};
+
+const COMMANDS: usize = 16;
+mod projection;
+use projection::Projection;
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Flush,
+    Watch,
+    Move,
+    Baseline,
+    Tree,
+    Projection,
+    Read,
+    Fence,
+    ProjectionFence,
+    Events,
+    Unavailable,
+    Ready(Result<(), Error>),
+    Posted(Result<(), Error>),
+}
+
+pub(super) struct Command {
+    token: Token,
+    method: u16,
+    generation: u64,
+    stage: Stage,
+    request: Option<RequestId>,
+    bytes: Vec<u8>,
+    projection: Projection,
+    tree: Option<history::Tree>,
+    cursor: u64,
+    uncertain: bool,
+    error: Option<Error>,
+}
+
+impl Command {
+    fn operation(&self, h: super::Handle) -> Result<Op, Error> {
+        match self.stage {
+            Stage::Watch => Ok(Op::Watch { h, on: true }),
+            Stage::Move => Ok(Op::Call {
+                h,
+                api: history::hash(),
+                method: self.method,
+                input: Vec::new(),
+            }),
+            Stage::Baseline | Stage::Events => {
+                Ok(Op::Since { cursor: self.cursor })
+            }
+            Stage::Tree | Stage::Fence => Ok(Op::Call {
+                h,
+                api: history::hash(),
+                method: 0,
+                input: Vec::new(),
+            }),
+            Stage::Projection | Stage::ProjectionFence => {
+                Ok(self.projection.operation(h))
+            }
+            Stage::Read => Ok(self.projection.read(h, self.bytes.len())),
+            _ => Err(Error::Invalid),
+        }
+    }
+
+    pub(super) const fn pollable(&self) -> bool {
+        !matches!(self.stage, Stage::Posted(_))
+    }
+
+    pub(super) const fn request(&self) -> Option<RequestId> {
+        self.request
+    }
+
+    pub(super) const fn uncertain(&self) -> bool {
+        self.uncertain
+    }
+
+    fn failed(&mut self, error: Error) -> bool {
+        let snapshot = matches!(
+            self.stage,
+            Stage::Baseline
+                | Stage::Tree
+                | Stage::Projection
+                | Stage::Read
+                | Stage::Fence
+                | Stage::ProjectionFence
+                | Stage::Events
+        );
+        let error = if snapshot && error == Error::Invalid {
+            Error::Stale
+        } else {
+            error
+        };
+        self.stage = Stage::Ready(Err(error));
+        snapshot
+    }
+
+    fn received(
+        &mut self,
+        receipt: Completion,
+        source: Rd,
+    ) -> Result<(), Error> {
+        if matches!(self.stage, Stage::Move) {
+            self.uncertain |= receipt.delivery == Delivery::Uncertain;
+            self.error = receipt
+                .result
+                .map_err(|fault| refused(&fault))
+                .and_then(|out| decode::<()>(value(&out)?))
+                .err();
+            self.stage = Stage::Baseline;
+            return Ok(());
+        }
+        if !matches!(self.stage, Stage::Move)
+            && matches!(receipt.result, Err(Fault::Kernel(Error::Busy)))
+        {
+            return Ok(());
+        }
+        let out = receipt.result.map_err(|fault| refused(&fault))?;
+        match self.stage {
+            Stage::Watch => {
+                unit(&out)?;
+                self.stage = Stage::Move;
+            }
+            Stage::Baseline => self.baseline(&out)?,
+            Stage::Tree => self.tree(value(&out)?)?,
+            Stage::Projection => self.projected(value(&out)?)?,
+            Stage::ProjectionFence => {
+                self.projection.fence(value(&out)?)?;
+                self.stage = Stage::Events;
+            }
+            Stage::Read => self.read(value(&out)?)?,
+            Stage::Fence => self.fence(value(&out)?)?,
+            Stage::Events => self.events(out, source)?,
+            _ => return Err(Error::Invalid),
+        }
+        Ok(())
+    }
+
+    fn tree(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.tree = Some(decode(bytes)?);
+        self.stage = if self.projection.header() {
+            Stage::Projection
+        } else {
+            Stage::Read
+        };
+        Ok(())
+    }
+
+    fn projected(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.stage = match self.projection.received(bytes)? {
+            Some(bytes) => {
+                self.bytes = bytes;
+                Stage::Fence
+            }
+            None => Stage::Read,
+        };
+        Ok(())
+    }
+
+    const fn baseline(&mut self, out: &Out) -> Result<(), Error> {
+        let Out::Events { cursor, .. } = out else {
+            return Err(Error::Invalid);
+        };
+        self.cursor = *cursor;
+        self.stage = Stage::Tree;
+        Ok(())
+    }
+
+    fn read(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let complete =
+            self.projection.received_read(self.bytes.len(), bytes.len())?;
+        self.bytes.extend_from_slice(bytes);
+        if complete {
+            self.stage = Stage::Fence;
+        }
+        Ok(())
+    }
+
+    fn fence(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let tree: history::Tree = decode(bytes)?;
+        let before = self.tree.as_ref().ok_or(Error::Invalid)?;
+        if tree.head != before.head || tree.nodes != before.nodes {
+            return Err(Error::Stale);
+        }
+        self.tree = Some(tree);
+        self.stage = if self.projection.header() {
+            Stage::ProjectionFence
+        } else {
+            Stage::Events
+        };
+        Ok(())
+    }
+
+    fn events(&mut self, out: Out, source: Rd) -> Result<(), Error> {
+        let Out::Events { events, .. } = out else {
+            return Err(Error::Invalid);
+        };
+        let moved = events
+            .iter()
+            .any(|event| event.kind == Kind::Overflow || event.rd == source);
+        if moved {
+            return Err(Error::Stale);
+        }
+        self.stage = Stage::Ready(Ok(()));
+        Ok(())
+    }
+
+    fn install(&mut self, draft: &mut Draft) -> Result<(), Error> {
+        let Stage::Posted(result) = self.stage else { return Err(Error::Busy) };
+        result?;
+        if draft.generation != self.generation {
+            return Err(Error::Stale);
+        }
+        let tree = self.tree.take().ok_or(Error::Invalid)?;
+        self.projection.install(draft, core::mem::take(&mut self.bytes))?;
+        draft.tree = Some(tree);
+        draft.corrections = None;
+        draft.flush_error = None;
+        self.error
+            .or_else(|| self.uncertain.then_some(Error::Cancelled))
+            .map_or(Ok(()), Err)
+    }
+}
+
+fn unit(out: &Out) -> Result<(), Error> {
+    if *out == Out::Unit { Ok(()) } else { Err(Error::Invalid) }
+}
+
+fn value(out: &Out) -> Result<&[u8], Error> {
+    if let Out::Bytes(bytes) = out { Ok(bytes) } else { Err(Error::Invalid) }
+}
+
+const fn refused(fault: &Fault) -> Error {
+    match fault {
+        Fault::Kernel(error) => *error,
+        Fault::Carrier => Error::Busy,
+        Fault::Wire => Error::Invalid,
+    }
+}
+
+impl Buffers {
+    pub(super) fn start_history(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        method: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        self.begin_history(ctx, rd, method, input)
+            .map_or_else(Reply::err, Reply::Pending)
+    }
+
+    fn begin_history(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        method: u16,
+        input: &[u8],
+    ) -> Result<Token, Error> {
+        decode::<()>(input)?;
+        self.writable(rd)?;
+        self.saving_idle(ctx, rd)?;
+        let mut state = self.state.borrow_mut();
+        if state.commands.len() == COMMANDS {
+            return Err(Error::Busy);
+        }
+        let draft = drafted(&mut state, rd)?;
+        if draft.stale.is_some() {
+            return Err(Error::Stale);
+        }
+        if draft.command.is_some() {
+            return Err(Error::Busy);
+        }
+        let generation = draft.generation;
+        let projection = Projection::new(draft);
+        let next = state.next_command.checked_add(1).ok_or(Error::NoSpace)?;
+        state.next_command = next;
+        let token = Token(next);
+        drafted(&mut state, rd)?.command = Some(Box::new(Command {
+            token,
+            method,
+            generation,
+            stage: Stage::Flush,
+            request: None,
+            bytes: Vec::new(),
+            projection,
+            tree: None,
+            cursor: 0,
+            uncertain: false,
+            error: None,
+        }));
+        state.commands.insert(token, rd);
+        drop(state);
+        ctx.changed(rd, Kind::Attrib)?;
+        Ok(token)
+    }
+
+    pub(super) fn poll_history(&self, ctx: &dyn Calls, rd: Rd) -> bool {
+        let Some(mut command) =
+            self.on(rd, |draft| draft.command.take()).ok().flatten()
+        else {
+            return false;
+        };
+        let outcome = self.advance_history(ctx, rd, &mut command);
+        let changed = !matches!(outcome, Ok(false));
+        if let Err(error) = outcome {
+            let stale = command.failed(error);
+            let _ = self.on(rd, |draft| draft.mark_conflict(stale));
+        }
+        let _ = self.on(rd, |draft| draft.command = Some(command));
+        if changed {
+            let _ = ctx.changed(rd, Kind::Attrib);
+        }
+        changed
+    }
+
+    fn advance_history(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        command: &mut Command,
+    ) -> Result<bool, Error> {
+        if matches!(command.stage, Stage::Unavailable) {
+            return Ok(false);
+        }
+        if matches!(command.stage, Stage::Flush) {
+            return self.history_flushed(ctx, rd, command);
+        }
+        if let Stage::Ready(result) = command.stage {
+            let _ = ctx
+                .done(command.token, result.map(|()| Out::Bytes(encode(&()))));
+            command.stage = Stage::Posted(result);
+            return Ok(true);
+        }
+        if matches!(command.stage, Stage::Posted(_)) {
+            return Ok(false);
+        }
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        if let Some(id) = command.request {
+            return self.history_received(rd, command, &host, id);
+        }
+        let op = command.operation(self.handle(rd)?)?;
+        match host.draft_request(op) {
+            Ok(id) => {
+                command.request = Some(id);
+                Ok(true)
+            }
+            Err(Error::Busy) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn history_received(
+        &self,
+        rd: Rd,
+        command: &mut Command,
+        host: &Host,
+        id: RequestId,
+    ) -> Result<bool, Error> {
+        let Some(receipt) = host.draft_completion(id) else { return Ok(false) };
+        command.request = None;
+        if host.draft_unavailable() {
+            command.uncertain = true;
+            command.stage = Stage::Unavailable;
+            return Ok(true);
+        }
+        command.received(receipt, self.on(rd, |draft| draft.over)?)?;
+        Ok(true)
+    }
+
+    fn history_flushed(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        command: &mut Command,
+    ) -> Result<bool, Error> {
+        if let Some(error) = self.on(rd, |draft| draft.flush_error)? {
+            return Err(error);
+        }
+        match self.freeze_owned(ctx, rd) {
+            Ok(()) | Err(Error::NoSpace) => {}
+            Err(error) => return Err(error),
+        }
+        if !self.history_acknowledged(ctx, rd, command.generation)? {
+            return Ok(false);
+        }
+        command.stage = Stage::Watch;
+        Ok(true)
+    }
+
+    pub(crate) fn take_history(
+        &self,
+        ctx: &dyn Calls,
+        token: Token,
+    ) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        let rd = *state.commands.get(&token).ok_or(Error::Invalid)?;
+        let draft = drafted(&mut state, rd)?;
+        let mut command = draft.command.take().ok_or(Error::Invalid)?;
+        let result = command.install(draft);
+        if let Err(error) = result {
+            draft.mark_conflict(error == Error::Stale);
+        }
+        state.commands.remove(&token);
+        drop(state);
+        ctx.changed(rd, Kind::Modify)?;
+        result
+    }
+
+    pub(super) fn orphaned_history(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        let token = match self.state.borrow().nodes.get(&rd) {
+            Some(Node::Draft(draft)) => draft
+                .command
+                .as_ref()
+                .filter(|command| !command.pollable())
+                .map(|command| command.token),
+            _ => None,
+        };
+        let Some(token) = token else { return Ok(()) };
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        if !host.history_needed(token) {
+            self.take_history(ctx, token)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "history_turn_tests.rs"]
+pub(super) mod tests;

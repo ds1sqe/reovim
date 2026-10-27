@@ -848,6 +848,9 @@ impl Tui {
         if !paging::needed(held, &shape, view, height) {
             return Ok(());
         }
+        let changed = shape.generation != held.generation
+            || shape.rows != held.total as u64
+            || u64::from(shape.stride) != held.stride as u64;
         let (page, text) = paging::read(ctx, laid.h, view, height)?;
         if let Some(laid) = &mut self.laid {
             laid.line_count = page.total.max(1);
@@ -856,7 +859,8 @@ impl Tui {
             laid.utf8 = true;
             laid.paging = Some(page);
         }
-        self.moved = true;
+        // View/focus changes already announce viewport movement.
+        self.moved |= changed;
         Ok(())
     }
 

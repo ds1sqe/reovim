@@ -8,7 +8,9 @@
 ##! terminal Status. Only durable success publishes the captured
 ##! revision. Keep a reader open; closing releases the job without
 ##! undoing a started write. `error` is empty on success, otherwise
-##! one Kernel Error name. Synchronous methods retain their meaning.
+##! one Kernel Error name. `revision` is 0 until capture is confirmed,
+##! then stays the captured revision through completion or failure.
+##! Synchronous methods retain their meaning.
 ##! publish api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<text.publish>

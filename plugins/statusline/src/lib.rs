@@ -16,7 +16,7 @@ use core::cell::{OnceCell, RefCell};
 use core::fmt::Write as _;
 
 use reovim_client_api::chrome::regions::Context;
-use reovim_client_api::{BLOCK, NONE, open, window};
+use reovim_client_api::{BLOCK, NONE, draft, open, window};
 use reovim_client_region::{Region, Surface, drafted};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, Error, Flags, Handle, Module, Rd, Reply, Rights,
@@ -137,10 +137,14 @@ fn row(
         surface.watch(ctx, view.over)?;
     }
     let name = name(ctx, view.over, ask)?;
-    let versioned = view.over != NONE
-        && ops::info(ctx, view.over)?.apis.contains(&history::hash());
-    let (line, col, head, published) = if view.over == NONE {
-        (1, 1, 0, 0)
+    let apis = if view.over == NONE {
+        Vec::new()
+    } else {
+        ops::info(ctx, view.over)?.apis
+    };
+    let versioned = apis.contains(&history::hash());
+    let (line, col, head, published, flush) = if view.over == NONE {
+        (1, 1, 0, 0, String::new())
     } else {
         let h = ctx.open(view.over, Rights::READ)?;
         let position = position(ctx, view.over, h, view.cursor);
@@ -149,10 +153,11 @@ fn row(
         } else {
             Ok(None)
         };
+        let flush = flushing(ctx, h, apis.contains(&draft::hash()));
         ops::close(ctx, h)?;
         let (line, col) = position?;
         let (head, published) = tree?.map_or((0, 0), |t| (t.head, t.published));
-        (line, col, head, published)
+        (line, col, head, published, flush?)
     };
     let mark = if head == published { "" } else { "[+]" };
     let mut word = view.status.clone();
@@ -171,15 +176,44 @@ fn row(
     if mode != "command" {
         append(&mut word, &progress_word(ctx, surface, context.search)?);
     }
-    let revision = if versioned {
+    let mut revision = if versioned {
         format!("r{head}{mark}")
     } else if view.over != NONE {
         String::from("[readonly]")
     } else {
         String::new()
     };
+    append(&mut revision, &flush);
     Ok(format!("{name}  {line}:{col}  {revision}   {word}"))
 }
+
+fn flushing(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    draft: bool,
+) -> Result<String, Error> {
+    if !draft {
+        return Ok(String::new());
+    }
+    let status = draft::Call(&mut ctx, h).status()?;
+    Ok(flush_word(&status))
+}
+
+fn flush_word(status: &draft::Status) -> String {
+    let mut word = if status.uncertain {
+        String::from("[?]")
+    } else if status.pending {
+        String::from("[~]")
+    } else {
+        String::new()
+    };
+    append(&mut word, &status.error);
+    word
+}
+
+#[cfg(test)]
+#[path = "flush_tests.rs"]
+mod flush_tests;
 
 fn append(word: &mut String, extra: &str) {
     if extra.is_empty() {

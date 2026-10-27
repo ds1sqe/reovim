@@ -13,6 +13,9 @@ export const READ = 1;
 export const WRITE = 2;
 export const CONTAINER = 4;
 
+/** Mirrors kernel/interface/src/wire.rs::MAX_FRAME_BYTES; excludes framing. */
+export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+
 /** Every bit `Rights` spells: what a handle may do. */
 const RIGHTS = READ | WRITE;
 /** Every bit `Flags` spells: the shape a Driver reports. */
@@ -345,9 +348,19 @@ export class Endpoint {
   private outstanding: [bigint, Uint8Array][] = [];
 
   send(message: Message): [bigint, Uint8Array] {
+    return this.remember(encode(this.next, message));
+  }
+
+  /** Refuse oversize without advancing the sequence or retaining bytes. */
+  sendBounded(message: Message): [bigint, Uint8Array] | undefined {
+    const bytes = encode(this.next, message);
+    if (bytes.length > MAX_FRAME_BYTES) return undefined;
+    return this.remember(bytes);
+  }
+
+  private remember(bytes: Uint8Array): [bigint, Uint8Array] {
     const seq = this.next;
     this.next += 1n;
-    const bytes = encode(seq, message);
     this.outstanding.push([seq, bytes]);
     return [seq, bytes];
   }

@@ -10,6 +10,7 @@ extern crate alloc;
 pub mod codec;
 mod decl;
 mod driver;
+pub mod execution;
 mod op;
 pub mod process;
 mod render;

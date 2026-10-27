@@ -39,6 +39,14 @@ pub enum Message {
 /// apart from the rest without decoding the frame's body.
 pub const REPLY: u8 = 2;
 
+/// Largest encoded message admitted by hosted links, excluding framing.
+///
+/// ```
+/// use reovim_kernel_interface::wire::MAX_FRAME_BYTES;
+/// assert_eq!(MAX_FRAME_BYTES, 16 * 1024 * 1024);
+/// ```
+pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
 /// `seq` then the message.
 #[must_use]
 pub fn encode(seq: u64, message: &Message) -> Vec<u8> {
@@ -114,9 +122,37 @@ pub struct Endpoint {
 impl Endpoint {
     /// Encode with the next sequence and remember the bytes.
     pub fn send(&mut self, message: &Message) -> (u64, Vec<u8>) {
+        self.remember(encode(self.next, message))
+    }
+
+    /// Encode a hosted message without consuming a sequence on refusal.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::wire::{Endpoint, Message};
+    /// let mut endpoint = Endpoint::default();
+    /// let (seq, _) = endpoint.send_bounded(&Message::Connect {
+    ///     credential: Vec::new(), session: None,
+    /// })?;
+    /// assert_eq!(seq, 0);
+    /// # Ok::<(), reovim_kernel_interface::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `Invalid` above [`MAX_FRAME_BYTES`]; no bytes are retained or sent.
+    pub fn send_bounded(
+        &mut self,
+        message: &Message,
+    ) -> Result<(u64, Vec<u8>), Error> {
+        let bytes = encode(self.next, message);
+        if bytes.len() > MAX_FRAME_BYTES {
+            return Err(Error::Invalid);
+        }
+        Ok(self.remember(bytes))
+    }
+
+    fn remember(&mut self, bytes: Vec<u8>) -> (u64, Vec<u8>) {
         let seq = self.next;
         self.next += 1;
-        let bytes = encode(seq, message);
         self.outstanding.push((seq, bytes.clone()));
         (seq, bytes)
     }
@@ -134,6 +170,27 @@ impl Endpoint {
     #[must_use]
     pub fn unanswered(&self) -> &[(u64, Vec<u8>)] {
         &self.outstanding
+    }
+
+    /// Forget a frame only when its owner proves it was never sent.
+    /// Sent or uncertain frames must retain their original sequence.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::wire::{Endpoint, Message};
+    /// let mut endpoint = Endpoint::default();
+    /// let (seq, _) = endpoint.send(&Message::Connect {
+    ///     credential: Vec::new(), session: None,
+    /// });
+    /// assert!(endpoint.withdraw_unsent(seq));
+    /// assert!(endpoint.unanswered().is_empty());
+    /// ```
+    pub fn withdraw_unsent(&mut self, seq: u64) -> bool {
+        let Some(at) = self.outstanding.iter().position(|(s, _)| *s == seq)
+        else {
+            return false;
+        };
+        self.outstanding.remove(at);
+        true
     }
 }
 

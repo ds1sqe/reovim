@@ -51,7 +51,7 @@ pub fn reload(
     Ok(Some(Paging { shape, first }))
 }
 
-fn validate(shape: &pages::Shape) -> Result<(), Error> {
+pub(super) fn validate(shape: &pages::Shape) -> Result<(), Error> {
     if shape.generation == 0 || shape.stride == 0 {
         return Err(Error::Invalid);
     }
@@ -159,7 +159,7 @@ impl Buffers {
                 (
                     draft.paging.clone(),
                     draft.h,
-                    !draft.pending.is_empty(),
+                    draft.local_changes(),
                     draft.generation,
                     draft.bytes.len() as u64,
                 )
@@ -242,7 +242,7 @@ fn request(draft: &Draft, page: &pages::Page) -> Result<Request, Error> {
         generation: draft.generation,
         h: draft.h,
         cached: cached(draft, from, len),
-        pending: !draft.pending.is_empty(),
+        pending: draft.local_changes(),
     })
 }
 
@@ -318,7 +318,7 @@ impl Buffers {
                     page,
                     draft.h,
                     draft.generation,
-                    !draft.pending.is_empty(),
+                    draft.local_changes(),
                     cached(draft, at, len),
                 ))
             })??;
@@ -368,7 +368,7 @@ fn recentered(
     if draft.generation != generation {
         return Err(Error::Stale);
     }
-    draft.bytes = bytes;
+    draft.bytes = super::Rc::new(bytes);
     draft.paging = Some(page);
     Ok(())
 }
@@ -379,12 +379,12 @@ fn cache_page(
     first: u64,
     bytes: &[u8],
 ) -> Result<(), Error> {
-    if draft.generation != generation || !draft.pending.is_empty() {
+    if draft.generation != generation || draft.local_changes() {
         return Err(Error::Stale);
     }
     if !bytes.is_empty() {
         let page = draft.paging.as_mut().ok_or(Error::Stale)?;
-        draft.bytes = bytes.to_vec();
+        draft.bytes = super::Rc::new(bytes.to_vec());
         page.first = first;
     }
     Ok(())

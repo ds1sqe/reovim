@@ -70,6 +70,8 @@ pub qall: Result<(), String>
 pub wall: Result<(), String>
 ## Write every modified buffer and quit all editors.
 pub wqall: Result<(), String>
+## Cancel the current draft's pending flush without undoing local text.
+pub cancel: Result<String, String>
 ## Bind keys to a command line, or remove a binding with an empty line.
 pub bind: (keys: String = "") -> (line: String = "") ->
     (doc: String = "") -> Result<(), String>

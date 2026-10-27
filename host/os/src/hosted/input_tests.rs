@@ -1,3 +1,4 @@
+use alloc::format;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 use std::fs::{File, OpenOptions};
@@ -68,15 +69,54 @@ fn stalled_consumer_keeps_decoded_escape_and_later_text_in_order() {
     shutdown(reader).unwrap();
 }
 
+fn full_fifo() -> (Reader, Vec<u8>, UnixStream) {
+    let (input, mut writer) = UnixStream::pair().unwrap();
+    let fd: OwnedFd = input.try_clone().unwrap().into();
+    let reader = spawn(File::from(fd), (80, 24)).unwrap();
+    let bytes: Vec<_> = (0..EVENTS + 512)
+        .map(|at| b'a' + u8::try_from(at % 26).unwrap())
+        .collect();
+    writer.write_all(&bytes).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let pending =
+            usize::try_from(rustix::io::ioctl_fionread(&input).unwrap())
+                .unwrap();
+        if bytes.len() - pending > EVENTS {
+            assert!(pending > 0, "reader stops before draining the burst");
+            assert!(!reader.thread.is_finished());
+            return (reader, bytes, writer);
+        }
+        assert!(Instant::now() < deadline, "reader never reached full FIFO");
+        std::thread::yield_now();
+    }
+}
+
 #[test]
-fn full_fifo_latches_failure_before_a_queued_prefix_can_be_consumed() {
-    let (reader, mut writer) = pipe();
-    writer.write_all(&[b'x'; EVENTS + 1]).unwrap();
-    ended(&reader);
-    assert!(reader.shared.failed.load(Ordering::Acquire));
-    assert_eq!(received(&reader.shared), Err(Error::Io));
-    assert!(reader.shared.events.lock().unwrap().try_recv().is_ok());
-    assert_eq!(shutdown(reader), Err(Error::Io));
+fn full_fifo_retains_burst_order_until_consumer_credit() {
+    let (reader, input, _writer) = full_fifo();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut actual = Vec::new();
+    while actual.len() < input.len() && Instant::now() < deadline {
+        if let Some(event) = received(&reader.shared).unwrap() {
+            actual.push(event);
+        }
+    }
+    let expected: Vec<_> = input
+        .into_iter()
+        .map(|byte| Event::Key(Key::Char(char::from(byte))))
+        .collect();
+    assert_eq!(actual, expected);
+    assert!(!reader.shared.failed.load(Ordering::Acquire));
+    shutdown(reader).unwrap();
+}
+
+#[test]
+fn shutdown_interrupts_full_fifo_without_failure() {
+    let (reader, _input, _writer) = full_fifo();
+    let before = Instant::now();
+    shutdown(reader).unwrap();
+    assert!(before.elapsed() < Duration::from_secs(2));
 }
 
 #[test]
@@ -139,4 +179,59 @@ fn pointer_packets_and_unicode_use_the_same_real_reader() {
         ]
     );
     shutdown(reader).unwrap();
+}
+
+#[test]
+fn vmin_zero_empty_read_keeps_the_live_reader() {
+    const CHILD: &str = "REOVIM_INPUT_EMPTY_READ";
+    if let Ok(marker) = std::env::var(CHILD) {
+        crossterm::terminal::enable_raw_mode().unwrap();
+        let mut file = super::input_file().unwrap();
+        super::super::configure_input(&file).unwrap();
+        assert_eq!(rustix::io::ioctl_fionread(&file).unwrap(), 0);
+        let mut decoder = super::decoder::Decoder::new();
+        let mut bytes = [0; super::READ];
+        let open = super::read_bytes(
+            &mut file,
+            &mut bytes,
+            &mut decoder,
+            &mut |_, _| panic!("empty source emitted an event"),
+        )
+        .unwrap();
+        crossterm::terminal::disable_raw_mode().unwrap();
+        std::fs::write(marker, if open { "live" } else { "eof" }).unwrap();
+        return;
+    }
+    let name = format!("reovim-empty-read-{}", std::process::id());
+    let marker = std::env::temp_dir().join(format!("{name}.done"));
+    let command = format!(
+        concat!(
+            "'{}' --exact ",
+            "backend::input::tests::",
+            "vmin_zero_empty_read_keeps_the_live_reader ",
+            "--nocapture"
+        ),
+        std::env::current_exe().unwrap().display()
+    );
+    assert!(
+        std::process::Command::new("tmux")
+            .args(["-L", &name, "-f", "/dev/null", "new-session", "-d", "-e"])
+            .arg(format!("{CHILD}={}", marker.display()))
+            .arg(command)
+            .env_remove("NO_COLOR")
+            .env("SHELL", "/bin/bash")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let end = Instant::now() + Duration::from_secs(5);
+    while !marker.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = std::process::Command::new("tmux")
+        .args(["-L", &name, "kill-server"])
+        .stderr(std::process::Stdio::null())
+        .status();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "live");
+    std::fs::remove_file(marker).unwrap();
 }

@@ -13,3 +13,6 @@ reovim-kernel-interface = { path = "../interface" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+reovim-host = { path = "../../host/os", features = ["std"] }

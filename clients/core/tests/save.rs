@@ -155,3 +155,186 @@ fn a_save_keeps_large_existing_buffers_within_their_text_storage_budget() {
     assert_eq!(tree.head, tree.published);
     ops::close(&ctx, held).unwrap();
 }
+
+fn framed_job(host: &Host, h: Handle) -> (reovim_kernel_interface::Rd, Handle) {
+    let ctx = host.own();
+    let mut caller = &ctx as &dyn Calls;
+    let job = publish::Call(&mut caller, h).start_save(0).unwrap();
+    (job, ctx.open(job, Rights::READ).unwrap())
+}
+
+fn status(host: &Host, held: Handle) -> publish::Status {
+    decode(&ops::read(&host.own(), held, 0, 128).unwrap()).unwrap()
+}
+
+fn until(host: &Host, ready: impl Fn() -> bool) {
+    for _ in 0..2048 {
+        host.poll_owned();
+        host.serve();
+        if ready() {
+            return;
+        }
+    }
+    panic!("save did not reach its controlled completion");
+}
+
+#[test]
+fn a_framed_job_keeps_its_captured_revision_through_durable_failure() {
+    let (_rig, source, host, h) = fixture("save-framed-failure", b"before\n");
+    let _frame = host.wire().frame_scope();
+    edit(&host, h, "saved ");
+    let (_, held) = framed_job(&host, h);
+    assert_eq!(status(&host, held).revision, 0);
+    until(&host, || source.started() && status(&host, held).revision != 0);
+    let captured = status(&host, held);
+    assert!(!captured.done);
+    edit(&host, h, "later ");
+    source.complete(Err(Error::Denied));
+    until(&host, || status(&host, held).done);
+    let failed = status(&host, held);
+    assert_eq!(failed.revision, captured.revision);
+    assert_eq!(failed.error, "Denied");
+    assert_eq!(source.bytes(), b"before\n");
+    ops::close(&host.own(), held).unwrap();
+}
+
+#[test]
+fn closing_a_framed_job_does_not_undo_its_captured_write() {
+    let (_rig, source, host, h) = fixture("save-framed-close", b"before\n");
+    let _frame = host.wire().frame_scope();
+    edit(&host, h, "saved ");
+    let (job, held) = framed_job(&host, h);
+    until(&host, || source.started() && status(&host, held).revision != 0);
+    ops::close(&host.own(), held).unwrap();
+    assert!(ops::info(&host.own(), job).is_err());
+    for _ in 0..64 {
+        host.poll_owned();
+        host.serve();
+    }
+    source.complete(Ok(()));
+    assert_eq!(source.bytes(), b"saved before\n");
+    let (_, next) = framed_job(&host, h);
+    until(&host, || source.started());
+    source.complete(Ok(()));
+    until(&host, || status(&host, next).done);
+    assert_eq!(status(&host, next).error, "");
+    ops::close(&host.own(), next).unwrap();
+}
+
+#[test]
+fn an_existing_job_switches_to_cached_status_when_a_frame_begins() {
+    let (_rig, source, host, h) = fixture("save-enter-frame", b"before\n");
+    edit(&host, h, "saved ");
+    let (_, held) = framed_job(&host, h);
+    assert!(source.started());
+    let _frame = host.wire().frame_scope();
+    let captured = status(&host, held);
+    assert!(!captured.done);
+    assert_ne!(captured.revision, 0);
+    source.complete(Ok(()));
+    until(&host, || status(&host, held).done);
+    assert_eq!(status(&host, held).revision, captured.revision);
+    assert_eq!(source.bytes(), b"saved before\n");
+    ops::close(&host.own(), held).unwrap();
+}
+
+#[test]
+fn closing_before_capture_leaves_room_for_the_next_explicit_save() {
+    let (_rig, source, host, h) = fixture("save-close-admission", b"before\n");
+    let _frame = host.wire().frame_scope();
+    edit(&host, h, "saved ");
+    let (_, first) = framed_job(&host, h);
+    ops::close(&host.own(), first).unwrap();
+    assert!(!source.started());
+    let (_, next) = framed_job(&host, h);
+    until(&host, || source.started());
+    source.complete(Ok(()));
+    until(&host, || status(&host, next).done);
+    assert_eq!(status(&host, next).error, "");
+    assert_eq!(source.bytes(), b"saved before\n");
+    ops::close(&host.own(), next).unwrap();
+}
+
+#[test]
+fn a_peer_history_call_cannot_overtake_an_uncaptured_save() {
+    use reovim_kernel_interface::{Op, Reply};
+    let (_rig, source, host, h) = fixture("save-history-order", b"before\n");
+    let _frame = host.wire().frame_scope();
+    edit(&host, h, "saved ");
+    let (_, held) = framed_job(&host, h);
+    let undo =
+        Op::Call { h, api: history::hash(), method: 2, input: Vec::new() };
+    assert_eq!(host.own().submit(undo), Reply::err(Error::Busy));
+    until(&host, || source.started());
+    source.complete(Ok(()));
+    until(&host, || status(&host, held).done);
+    assert_eq!(source.bytes(), b"saved before\n");
+    ops::close(&host.own(), held).unwrap();
+}
+
+#[test]
+fn an_external_save_supersedes_b_without_changing_bs_status_revision() {
+    let (rig, source, host, h) =
+        fixture("save-external-publication", b"before\n");
+    let own = host.own();
+    let draft = cell::resolve(&own, ROOT, "/self/dev/buffers/0").unwrap();
+    let pointer = ops::lookup(&own, draft, "over").unwrap();
+    let over = decode(&ops::bytes(&own, pointer).unwrap()).unwrap();
+    let mut oracle = rig.client();
+    let _frame = host.wire().frame_scope();
+    edit(&host, h, "saved ");
+    let (_, held) = framed_job(&host, h);
+    until(&host, || source.started() && status(&host, held).revision != 0);
+    let captured = status(&host, held).revision;
+    source.complete(Ok(()));
+    let edit = text::Edit { at: 0, len: 0, text: "external ".into() };
+    oracle.call_by_name(over, "replace", reovim_sdk::encode(&edit)).unwrap();
+    oracle.call_by_name(over, "save", Vec::new()).unwrap();
+    let expected: history::Tree =
+        decode(&oracle.call_by_name(over, "tree", Vec::new()).unwrap())
+            .unwrap();
+    assert_ne!(expected.published, captured);
+    until(&host, || status(&host, held).done);
+    let done = status(&host, held);
+    assert_eq!(done.revision, captured);
+    assert_eq!(done.error, "");
+    let mut ctx = &own as &dyn Calls;
+    let actual = history::Call(&mut ctx, h).tree().unwrap();
+    assert_eq!(actual.published, expected.published);
+    assert!(actual.nodes.iter().any(|node| node.id == actual.published));
+    assert_eq!(actual.head, captured);
+    assert_ne!(actual.head, actual.published);
+    assert_eq!(source.bytes(), b"external saved before\n");
+    ops::close(&own, held).unwrap();
+}
+
+#[test]
+fn a_closed_observer_never_collects_publication_from_an_inflight_read() {
+    for phase in 0..16 {
+        closed_read(phase);
+    }
+}
+
+fn closed_read(phase: usize) {
+    let name = format!("save-close-read-{phase}");
+    let (_rig, source, host, h) = fixture(&name, b"before\n");
+    let _frame = host.wire().frame_scope();
+    edit(&host, h, "saved ");
+    let (_, held) = framed_job(&host, h);
+    until(&host, || source.started() && status(&host, held).revision != 0);
+    for _ in 0..phase {
+        host.poll_owned();
+        host.serve();
+    }
+    source.complete(Ok(()));
+    ops::close(&host.own(), held).unwrap();
+    for _ in 0..64 {
+        host.poll_owned();
+        host.serve();
+    }
+    let own = host.own();
+    let mut ctx = &own as &dyn Calls;
+    let tree = history::Call(&mut ctx, h).tree().unwrap();
+    assert_ne!(tree.head, tree.published, "uncollected phase {phase}");
+    assert_eq!(source.bytes(), b"saved before\n");
+}

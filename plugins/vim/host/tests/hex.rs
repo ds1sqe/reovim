@@ -7,7 +7,9 @@ use common::{completed, one};
 use reovim_client::Host;
 use reovim_client_api::{draft, windows::windows};
 use reovim_client_tui::{Step, Tui};
-use reovim_kernel_interface::{Calls, Rd, Rights};
+use reovim_kernel_interface::{
+    Booted, Calls, Driver, Error, Hash, Module, Rd, Reply, Rights,
+};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, opened};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
@@ -21,8 +23,12 @@ struct Scene {
 
 impl Scene {
     fn new(name: &str) -> Self {
+        Self::with_hex(name, reovim_module_hex::boot(""))
+    }
+
+    fn with_hex(name: &str, hex: Booted) -> Self {
         let rig = Rig::new(name);
-        rig.load("hex", reovim_module_hex::boot("")).unwrap();
+        rig.load("hex", hex).unwrap();
         rig.file("f", &[0, 255, 65, 46]);
         rig.file("other", b"other\n");
         let host = rig.utilities();
@@ -592,4 +598,250 @@ fn pending_replacement_preserves_global_page_admission_and_history() {
     history::Call(&mut calls, h).redo().unwrap();
     assert_eq!(scene.source_byte(16_000), 160);
     ops::close(&ctx, h).unwrap();
+}
+
+#[test]
+fn history_poll_does_not_install_a_canonical_flush_before_result_consumption() {
+    use reovim_kernel_interface::{Op, Reply};
+    use reovim_text_api::{history, text};
+    let mut scene = Scene::new("hex-owned-history-canonical");
+    scene.go(":mount hex<Enter>");
+    let ctx = scene.host.own();
+    let h = ctx
+        .open(scene.tui.over().unwrap(), Rights::READ | Rights::WRITE)
+        .unwrap();
+    let _frame = scene.host.wire().frame_scope();
+    let mut calls = &ctx as &dyn Calls;
+    let original = ops::whole(&ctx, h).unwrap();
+    text::Call(&mut calls, h)
+        .replace(text::Edit { at: 10, len: 1, text: "A".into() })
+        .unwrap();
+    let before = draft::Call(&mut calls, h).generation().unwrap();
+    let bytes = ops::whole(&ctx, h).unwrap();
+    let reply = ctx.submit(Op::Call {
+        h,
+        api: history::hash(),
+        method: 2,
+        input: Vec::new(),
+    });
+    let Reply::Pending(token) = reply else { panic!("history: {reply:?}") };
+    for _ in 0..512 {
+        scene.host.poll_owned();
+        scene.host.serve();
+    }
+    assert_eq!(draft::Call(&mut calls, h).generation().unwrap(), before);
+    assert_eq!(ops::whole(&ctx, h).unwrap(), bytes);
+    assert_eq!(
+        ctx.submit(Op::Ask { token }),
+        Reply::ok(reovim_kernel_interface::Out::Bytes(reovim_sdk::encode(&())))
+    );
+    assert_eq!(ops::whole(&ctx, h).unwrap(), original);
+}
+
+struct Oldest {
+    module: Rc<dyn Module>,
+    driver: Rc<dyn Driver>,
+    undo_calls: std::cell::Cell<usize>,
+}
+
+impl Module for Oldest {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.module.start(ctx, home)
+    }
+}
+
+impl Driver for Oldest {
+    fn open(&self, ctx: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
+        self.driver.open(ctx, rd, rights)
+    }
+
+    fn read(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        self.driver.read(ctx, h, at, len)
+    }
+
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        api: Hash,
+        method: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        if api == reovim_text_api::history::hash() && method == 2 {
+            self.undo_calls.set(self.undo_calls.get() + 1);
+            return Reply::err(Error::Invalid);
+        }
+        self.driver.call(ctx, h, api, method, input)
+    }
+
+    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        self.driver.close(ctx, h)
+    }
+}
+
+#[test]
+fn oldest_reports_its_error_after_adopting_the_canonical_model() {
+    let hex = reovim_module_hex::boot("");
+    let oldest = Rc::new(Oldest {
+        module: hex.module,
+        driver: hex.drivers[0].clone(),
+        undo_calls: std::cell::Cell::new(0),
+    });
+    let boot = Booted { module: oldest.clone(), drivers: vec![oldest.clone()] };
+    let mut scene = Scene::with_hex("hex-owned-oldest-canonical", boot);
+    scene.go(":mount hex<Enter>");
+    let _frame = scene.host.wire().frame_scope();
+    reovim_rig::typed(&mut scene.tui, "10lrAu");
+    assert!(scene.editor.waiting());
+    for _ in 0..512 {
+        scene.host.poll_owned();
+        scene.host.serve();
+        scene.tui.tick().unwrap();
+        scene.tui.frame(80, 24).unwrap();
+        if !scene.editor.waiting() {
+            break;
+        }
+    }
+    assert!(!scene.editor.waiting());
+    assert!(scene.editor.message().contains("oldest"));
+    assert_eq!(oldest.undo_calls.get(), 1, "the method is never retried");
+    assert!(scene.editor.text().starts_with("00000000: a0ff 412e"));
+    let ctx = scene.host.own();
+    assert_eq!(
+        ops::bytes(&ctx, scene.tui.over().unwrap()).unwrap(),
+        scene.editor.text().as_bytes()
+    );
+}
+
+#[test]
+fn held_far_window_flush_keeps_global_edits_through_focus_and_save() {
+    use reovim_client_api::windows::windows;
+    use reovim_rig::typed;
+    use reovim_text_api::bytes;
+    use std::os::unix::fs::FileExt;
+
+    let mut scene = Scene::large("held-far-window-union");
+    let source = scene.view();
+    let mut oracle = scene.rig.client();
+    let source_h = oracle.open(source, Rights::READ).unwrap();
+    scene.go(":mount hex<CR>1001G");
+    let host = scene.host.clone();
+    let ctx = host.own();
+    let manager = scene.rd("/self/dev/windows");
+    let h = ctx.open(manager, Rights::READ | Rights::WRITE).unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let mut windows = windows::Call(&mut calls, h);
+    let first = windows.current().unwrap().window;
+    let second = split(&mut windows);
+    scene.go("3125001G");
+    scene.rig.hold_flush(true);
+    typed(&mut scene.tui, "10lrA");
+    let mut executed = false;
+    for _ in 0..64 {
+        assert!(host.poll_owned().is_none());
+        let shape = bytes::Call(oracle.tree(), source_h).snapshot().unwrap();
+        let found = bytes::Call(oracle.tree(), source_h)
+            .read(bytes::Read {
+                expected: shape.revision,
+                at: 50_000_000,
+                len: 1,
+            })
+            .unwrap();
+        if found == [160] {
+            executed = true;
+            break;
+        }
+    }
+    assert!(executed, "the real provider executed the held write");
+    assert_eq!(windows.current().unwrap().window, second);
+    assert!(
+        scene
+            .tui
+            .frame(160, 24)
+            .unwrap()
+            .lines
+            .iter()
+            .any(|line| { line.contains("02faf080: a000") })
+    );
+    windows
+        .focus(windows::Focus { window: first, direction: String::new() })
+        .unwrap();
+    scene.rig.hold_flush(false);
+    for _ in 0..128 {
+        host.poll_owned();
+        host.serve();
+    }
+    typed(&mut scene.tui, "10lrB:w<CR>");
+    let mut quiet = false;
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        assert!(host.poll_owned().is_none());
+        host.serve();
+        let step = scene.tui.tick().unwrap();
+        scene.tui.frame(160, 24).unwrap();
+        let state = reovim_rig::save_state(&host).unwrap();
+        if state.phase == "done" && step == Step::Same {
+            assert!(state.error.is_empty());
+            quiet = true;
+            break;
+        }
+    }
+    assert!(
+        quiet,
+        "confirmed save reaches a quiet painted frame: {:?}",
+        reovim_rig::save_state(&host)
+    );
+    let over = scene.tui.over().unwrap();
+    let dh = ctx.open(over, Rights::READ).unwrap();
+    let state = draft::Call(&mut (&ctx as &dyn Calls), dh).status().unwrap();
+    assert!(!state.pending && !state.uncertain && !state.held);
+    assert!(state.error.is_empty());
+    ops::close(&ctx, dh).unwrap();
+
+    let file = std::fs::File::open(scene.rig.dir().join("f")).unwrap();
+    let mut value = [0];
+    file.read_exact_at(&mut value, 16_000).unwrap();
+    assert_eq!(value, [176]);
+    file.read_exact_at(&mut value, 50_000_000).unwrap();
+    assert_eq!(value, [160]);
+    assert_eq!(windows.current().unwrap().window, first);
+    idle_far_windows(&mut scene, &ctx, h, first, second);
+    ops::close(&ctx, h).unwrap();
+    oracle.close(source_h).unwrap();
+}
+
+fn idle_far_windows(
+    scene: &mut Scene,
+    ctx: &dyn Calls,
+    h: reovim_kernel_interface::Handle,
+    first: Rd,
+    second: Rd,
+) {
+    let mut windows = windows::Call(&mut &*ctx, h);
+    assert_eq!(windows.current().unwrap().window, first);
+    for _ in 0..8 {
+        assert_eq!(scene.tui.tick().unwrap(), Step::Same);
+        scene.tui.frame(160, 24).unwrap();
+    }
+    assert_eq!(reovim_rig::typed(&mut scene.tui, "j"), Step::Changed);
+    let first_paint = scene.tui.frame(160, 24).unwrap();
+    assert!(
+        first_paint.lines.iter().any(|line| line.contains("00003e80: b000"))
+    );
+    windows
+        .focus(windows::Focus { window: second, direction: String::new() })
+        .unwrap();
+    assert_eq!(scene.tui.tick().unwrap(), Step::Changed);
+    assert_eq!(reovim_rig::typed(&mut scene.tui, "j"), Step::Changed);
+    let second_paint = scene.tui.frame(160, 24).unwrap();
+    assert!(
+        second_paint.lines.iter().any(|line| line.contains("02faf080: a000"))
+    );
 }

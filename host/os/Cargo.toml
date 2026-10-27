@@ -8,20 +8,26 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[dependencies]
-reovim-kernel-interface = { path = "../../kernel/interface" }
-
 [features]
 default = []
-std = ["dep:crossterm"]
+std = ["dep:crossterm", "dep:rustix"]
 
-# The terminal of the std backend: raw mode, keys, size. The only
-# external crate, named here only.
+# The std backend owns raw terminal bounds and its single byte reader.
 [dependencies.crossterm]
 version = "=0.29.0"
 default-features = false
-features = ["events"]
+features = ["events", "use-dev-tty"]
 optional = true
+
+[dependencies.rustix]
+version = "=1.1.4"
+default-features = false
+features = ["std", "stdio", "termios"]
+optional = true
+
+[[test]]
+name = "terminal"
+required-features = ["std"]
 
 [[test]]
 name = "fs"
@@ -33,3 +39,6 @@ required-features = ["std"]
 
 [lints]
 workspace = true
+
+[dependencies.reovim-kernel-interface]
+path = "../../kernel/interface"

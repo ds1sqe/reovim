@@ -1,0 +1,534 @@
+//! Native PTY admission uses the same gate as the application loop.
+
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use reovim_client::{Calls, Host, Rights};
+use reovim_client_api::{Key, draft};
+use reovim_client_tui::{Step, Tui};
+use reovim_host::term;
+use reovim_plugin_vim_host::Editor;
+use reovim_rig::{Rig, opened, typed};
+use reovim_sdk::{decode, ops};
+use reovim_text_api::history;
+
+pub const CHILD: &str = "REOVIM_HISTORY_PTY_CHILD";
+pub const SOCKET: &str = "REOVIM_HISTORY_PTY_SOCKET";
+pub const ARTIFACTS: &str = "REOVIM_HISTORY_PTY_ARTIFACTS";
+const TEST: &str = concat!(
+    "tui::history_tests::",
+    "terminal_backpressure_keeps_fifteen_hundred_keys"
+);
+const PASTE_TEST: &str =
+    "tui::history_tests::an_idle_editor_receives_a_complete_eight_kib_paste";
+const PARTIAL_TEST: &str = concat!(
+    "tui::history_tests::",
+    "a_partial_unicode_scalar_does_not_wait_for_its_remaining_bytes"
+);
+
+#[test]
+fn a_partial_unicode_scalar_does_not_wait_for_its_remaining_bytes() {
+    if std::env::var_os(CHILD).is_some() {
+        partial_child();
+        return;
+    }
+    let root = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tmp/tcx/08-t2"
+    ));
+    let artifacts = root.join("partial-input-pty");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let socket = root.join(format!("partial-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let session = Session(format!("reovim-partial-{}", std::process::id()));
+    launch(&session, &socket, &artifacts, PARTIAL_TEST);
+    let mut control = accept(&listener);
+    control.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    marker(&mut control, b'B');
+    session.run(&["send-keys", "-t", "history", "-H", "e2"]);
+    control.write_all(b"R").unwrap();
+    let blocked = partial_probe(&mut control, &session);
+    marker(&mut control, b'U');
+    assert!(!blocked, "terminal poll waited for the held Unicode suffix");
+    std::fs::remove_file(socket).unwrap();
+}
+
+fn partial_probe(control: &mut UnixStream, session: &Session) -> bool {
+    let mut byte = [0];
+    let blocked = match control.read_exact(&mut byte) {
+        Ok(()) => {
+            assert_eq!(byte, [b'D']);
+            false
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            true
+        }
+        other => panic!("partial probe: {other:?}"),
+    };
+    session.run(&["send-keys", "-t", "history", "-H", "82", "ac"]);
+    if blocked {
+        marker(control, b'E');
+    }
+    blocked
+}
+
+fn partial_child() {
+    let mut control =
+        UnixStream::connect(std::env::var_os(SOCKET).unwrap()).unwrap();
+    term::enter().unwrap();
+    control.write_all(b"B").unwrap();
+    marker(&mut control, b'R');
+    let mut complete = false;
+    for _ in 0..8 {
+        if let Some(term::Event::Key(key)) =
+            super::terminal_input(true, 1, None).unwrap()
+        {
+            assert_eq!(key, term::Key::Char('€'));
+            complete = true;
+        }
+    }
+    control.write_all(if complete { b"E" } else { b"D" }).unwrap();
+    finish_scalar(complete);
+    for _ in 0..8 {
+        assert!(super::terminal_input(true, 1, None).unwrap().is_none());
+    }
+    term::leave().unwrap();
+    control.write_all(b"U").unwrap();
+}
+
+fn finish_scalar(complete: bool) {
+    if complete {
+        return;
+    }
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        assert!(
+            Instant::now() < end,
+            "complete Unicode scalar was not delivered"
+        );
+        if let Some(term::Event::Key(key)) =
+            super::terminal_input(true, 1, None).unwrap()
+        {
+            assert_eq!(key, term::Key::Char('€'));
+            break;
+        }
+    }
+}
+
+#[test]
+fn an_idle_editor_receives_a_complete_eight_kib_paste() {
+    if std::env::var_os(CHILD).is_some() {
+        paste_child();
+        return;
+    }
+    let root = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tmp/tcx/08-t2"
+    ));
+    let artifacts = root.join("idle-paste-pty");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let socket = root.join(format!("paste-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let session = Session(format!("reovim-paste-{}", std::process::id()));
+    launch(&session, &socket, &artifacts, PASTE_TEST);
+    let mut control = accept(&listener);
+    control.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    marker(&mut control, b'B');
+    session.run(&["resize-window", "-t", "history", "-x", "100", "-y", "30"]);
+    marker(&mut control, b'Z');
+    let payload = format!("i{}\x1b", "p".repeat(8192));
+    session.run(&["send-keys", "-t", "history", "-l", "--", &payload]);
+    marker(&mut control, b'D');
+    std::fs::remove_file(socket).unwrap();
+}
+
+fn paste_child() {
+    let mut control =
+        UnixStream::connect(std::env::var_os(SOCKET).unwrap()).unwrap();
+    term::enter().unwrap();
+    let mut app = editor_rig("idle-paste-pty-child");
+    assert!(super::terminal_input(true, 0, None).unwrap().is_none());
+    control.write_all(b"B").unwrap();
+    idle_resize();
+    control.write_all(b"Z").unwrap();
+    let mut admitted = Vec::new();
+    let end = Instant::now() + Duration::from_secs(30);
+    while admitted.len() < 8194 {
+        assert!(Instant::now() < end, "paste stalled at {}", admitted.len());
+        let event = super::terminal_input(true, 1, None).unwrap();
+        key(&mut app.tui, &mut admitted, event);
+    }
+    let expected = format!("{}before\n", "p".repeat(8192));
+    assert_eq!(source(&app).0, expected.as_bytes());
+    term::leave().unwrap();
+    control.write_all(b"D").unwrap();
+}
+
+fn idle_resize() {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < end, "idle resize was not delivered");
+        if matches!(
+            super::terminal_input(true, 1, None).unwrap(),
+            Some(term::Event::Resize)
+        ) {
+            assert_eq!(term::size().unwrap(), (100, 30));
+            return;
+        }
+    }
+}
+
+#[test]
+fn terminal_backpressure_keeps_fifteen_hundred_keys() {
+    if std::env::var_os(CHILD).is_some() {
+        child();
+        return;
+    }
+    let root = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tmp/tcx/08-t2"
+    ));
+    let artifacts = root.join("history-pty");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let socket = root.join(format!("history-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let session = Session(format!("reovim-history-{}", std::process::id()));
+    launch(&session, &socket, &artifacts, TEST);
+    let mut control = accept(&listener);
+    control.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    marker(&mut control, b'B');
+    let payload = payload();
+    session.run(&["send-keys", "-t", "history", "-l", "--", &payload]);
+    marker(&mut control, b'C');
+    let output = session.output(&["capture-pane", "-p", "-t", "history"]);
+    std::fs::write(artifacts.join("paused-screen.txt"), &output).unwrap();
+    assert!(String::from_utf8_lossy(&output).contains("1024 queued"));
+    control.write_all(b"R").unwrap();
+    marker(&mut control, b'D');
+    std::fs::remove_file(socket).unwrap();
+}
+
+pub struct Session(pub String);
+
+impl Session {
+    fn command(&self) -> Command {
+        let mut command = Command::new("tmux");
+        command.args(["-L", &self.0]);
+        command
+    }
+    pub fn run(&self, args: &[&str]) {
+        let output = self.command().args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "tmux: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    pub fn output(&self, args: &[&str]) -> Vec<u8> {
+        let output = self.command().args(args).output().unwrap();
+        assert!(output.status.success(), "tmux capture failed");
+        output.stdout
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.command().arg("kill-server").status();
+    }
+}
+
+pub fn launch(session: &Session, socket: &Path, artifacts: &Path, test: &str) {
+    let executable = std::env::current_exe().unwrap();
+    let stderr = artifacts.join("child-errors.log");
+    let script = format!(
+        concat!(
+            "exec /bin/bash -c 'exec \"$REOVIM_HISTORY_EXE\" ",
+            "--exact {} --nocapture 2>\"$REOVIM_HISTORY_ERRORS\"'"
+        ),
+        test
+    );
+    let output = session
+        .command()
+        .args([
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            "history",
+            "-x",
+            "80",
+            "-y",
+            "24",
+        ])
+        .args([
+            "-e",
+            &format!("{CHILD}=1"),
+            "-e",
+            &format!("{SOCKET}={}", socket.display()),
+            "-e",
+            &format!("{ARTIFACTS}={}", artifacts.display()),
+            "-e",
+            &format!("REOVIM_HISTORY_EXE={}", executable.display()),
+            "-e",
+            &format!("REOVIM_HISTORY_ERRORS={}", stderr.display()),
+            "-e",
+            "RUST_BACKTRACE=1",
+        ])
+        .arg(script)
+        .env_remove("NO_COLOR")
+        .env("SHELL", "/bin/bash")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "tmux: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = artifacts.join("terminal.log");
+    let quote = log.to_str().unwrap().replace('\'', "'\\''");
+    session.run(&["pipe-pane", "-t", "history", &format!("cat > '{quote}'")]);
+}
+
+fn accept(listener: &UnixListener) -> UnixStream {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("control accept: {error}"),
+        }
+        assert!(Instant::now() < end, "PTY child did not connect");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn marker(control: &mut UnixStream, expected: u8) {
+    let mut byte = [0];
+    control.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [expected]);
+}
+
+fn payload() -> String {
+    let mut text = String::from("0i");
+    text.extend(
+        (0..1497).map(|i| char::from(b'a' + u8::try_from(i % 26).unwrap())),
+    );
+    text.push('\x1b');
+    text
+}
+
+struct EditorRig {
+    rig: Rig,
+    host: Rc<Host>,
+    editor: Rc<Editor>,
+    tui: Tui,
+}
+
+fn editor_rig(name: &str) -> EditorRig {
+    let rig = Rig::new(name);
+    rig.file("file", b"before\n");
+    let host = rig.host();
+    let editor = Editor::new();
+    let used = editor.clone();
+    let table: reovim_client::dev::Table =
+        Box::new(move |_| Some(("vim".into(), used.booted())));
+    let mut tui =
+        opened(&host, table, rig.clipping(), "", Some("file"), None).unwrap();
+    tui.frame(80, 24).unwrap();
+    EditorRig { rig, host, editor, tui }
+}
+
+fn child() {
+    let mut control =
+        UnixStream::connect(std::env::var_os(SOCKET).unwrap()).unwrap();
+    control.set_nonblocking(true).unwrap();
+    let artifacts = PathBuf::from(std::env::var_os(ARTIFACTS).unwrap());
+    term::enter().unwrap();
+    let mut app = editor_rig("history-pty-child");
+    let host = app.host.clone();
+    let frame = host.wire().frame_scope();
+    app.rig.hold_flush(true);
+    typed(&mut app.tui, "A after<Esc>");
+    for _ in 0..8 {
+        host.poll_owned();
+    }
+    app.tui.key(Key::Char('u')).unwrap();
+    assert!(app.editor.waiting());
+    let draft_rd = app.tui.over().unwrap();
+    let h = host.own().open(draft_rd, Rights::READ).unwrap();
+    let mut shape = None;
+    paint(&mut app.tui, &mut shape);
+    control.write_all(b"B").unwrap();
+    let mut admitted = Vec::new();
+    let mut capped = false;
+    let mut queued = None;
+    let end = Instant::now() + Duration::from_secs(30);
+    while !finished(&host, h, &app.editor, &admitted) {
+        assert!(
+            Instant::now() < end,
+            concat!(
+                "PTY history did not settle: admitted={} capped={} ",
+                "room={} waiting={} message={:?}"
+            ),
+            admitted.len(),
+            capped,
+            app.editor.input_room(),
+            app.editor.waiting(),
+            app.editor.message()
+        );
+        release(&mut control, &app.rig);
+        host.poll_owned();
+        host.serve();
+        let event = super::pending_input(
+            &mut queued,
+            app.editor.input_room(),
+            &mut |admit| Ok(super::terminal_input(admit, 1, None)?),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let step = key(&mut app.tui, &mut admitted, event);
+        if step == Step::Changed {
+            paint(&mut app.tui, &mut shape);
+        }
+        if !capped && !app.editor.input_room() {
+            lookahead(&mut queued);
+        }
+        cap(&mut control, &app, &admitted, &mut capped);
+    }
+    assert!(capped);
+    let expected: Vec<_> = std::iter::once(Key::Char('0'))
+        .chain(std::iter::once(Key::Char('i')))
+        .chain(payload().chars().skip(2).take(1497).map(Key::Char))
+        .chain(std::iter::once(Key::Esc))
+        .collect();
+    assert_eq!(admitted, expected);
+    drop(frame);
+    let actual = source(&app);
+    let mut serial = editor_rig("history-pty-serial");
+    let keys = format!("A after<Esc>u0i{}<Esc>", &payload()[2..1499]);
+    typed(&mut serial.tui, &keys);
+    let oracle = source(&serial);
+    std::fs::write(artifacts.join("actual.txt"), &actual.0).unwrap();
+    std::fs::write(artifacts.join("serial.txt"), &oracle.0).unwrap();
+    std::fs::write(
+        artifacts.join("actual-history.txt"),
+        format!("{:#?}", actual.1),
+    )
+    .unwrap();
+    std::fs::write(
+        artifacts.join("serial-history.txt"),
+        format!("{:#?}", oracle.1),
+    )
+    .unwrap();
+    assert_eq!(actual, oracle);
+    term::leave().unwrap();
+    control.write_all(b"D").unwrap();
+}
+
+fn release(control: &mut UnixStream, rig: &Rig) {
+    let mut byte = [0];
+    match control.read(&mut byte) {
+        Ok(1) => {
+            assert_eq!(byte, [b'R']);
+            rig.hold_flush(false);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!("release control: {other:?}"),
+    }
+}
+
+pub fn key(
+    tui: &mut Tui,
+    admitted: &mut Vec<Key>,
+    event: Option<term::Event>,
+) -> Step {
+    if let Some(term::Event::Key(key)) = event {
+        let key = super::map(key);
+        admitted.push(key);
+        return tui.key(key).unwrap();
+    }
+    tui.tick().unwrap()
+}
+
+fn paint(tui: &mut Tui, shape: &mut Option<u64>) {
+    let frame = tui.frame(80, 24).unwrap();
+    painted(&frame, shape);
+}
+
+pub fn painted(frame: &reovim_client_tui::Frame, shape: &mut Option<u64>) {
+    assert!(super::handoff(frame, 24, 80, shape, None, 24).is_ok());
+}
+
+fn lookahead(queued: &mut Option<term::Event>) {
+    // A pointer batch may already own one terminal lookahead.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while queued.is_none() && Instant::now() < deadline {
+        *queued = term::poll(0).unwrap();
+    }
+    assert!(queued.is_some());
+    let event = super::pending_input(queued, false, &mut |admit| {
+        assert!(!admit);
+        Ok(super::terminal_input(admit, 0, None)?)
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(event.is_none());
+    assert!(queued.is_some(), "full queue retains admitted lookahead");
+    assert!(
+        super::next_pointer(&mut None, false)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .is_none()
+    );
+}
+
+fn cap(
+    control: &mut UnixStream,
+    app: &EditorRig,
+    admitted: &[Key],
+    capped: &mut bool,
+) {
+    if *capped || app.editor.input_room() {
+        return;
+    }
+    assert_eq!(admitted.len(), 1024, "named terminal admission bound");
+    assert!(app.editor.message().contains("1024 queued"));
+    assert_eq!(source(app).0, b"before after\n");
+    *capped = true;
+    control.write_all(b"C").unwrap();
+}
+
+fn finished(
+    host: &Host,
+    h: reovim_client::Handle,
+    editor: &Editor,
+    admitted: &[Key],
+) -> bool {
+    if admitted.len() != 1500 || editor.waiting() {
+        return false;
+    }
+    let calls = host.own();
+    let mut ctx: &dyn reovim_client::Calls = &calls;
+    !draft::Call(&mut ctx, h).status().unwrap().pending
+}
+
+fn source(app: &EditorRig) -> (Vec<u8>, history::Tree) {
+    let draft = app.tui.over().unwrap();
+    let over = ops::lookup(&app.host.own(), draft, "over").unwrap();
+    let over = decode(&ops::bytes(&app.host.own(), over).unwrap()).unwrap();
+    let mut client = app.rig.client();
+    let bytes = client.read_all(over).unwrap();
+    let h = client.open(over, Rights::READ).unwrap();
+    let tree = history::Call(client.tree(), h).tree().unwrap();
+    (bytes, tree)
+}

@@ -30,7 +30,7 @@ use crate::server::Links;
 
 /// What runs between keys: nothing over the link, the server's step in
 /// the bare form.
-type Serve<'a> = &'a mut dyn FnMut() -> Result<Option<term::Event>, Fail>;
+type Serve<'a> = &'a mut dyn FnMut(bool) -> Result<Option<term::Event>, Fail>;
 
 /// Which Plugin the binary makes for what a region is asked to show,
 /// and the name it is loaded under at `/self`: Vim by name and for a
@@ -84,7 +84,7 @@ pub fn remote(
         return Err(Fail::Cli("frame trace requires the bare editor".into()));
     }
     let credential = format!("tui:{}", std::process::id()).into_bytes();
-    let client = Remote::client(socket, credential)?;
+    let client = Remote::client(socket, credential, None)?;
     let (notifier, waiting) = wake::pair()?;
     run(
         crate::client::loaded(client)?,
@@ -92,7 +92,7 @@ pub fn remote(
         ("", files),
         Some(&waiting),
         Some(&notifier),
-        &mut || Ok(None),
+        &mut |_| Ok(None),
     )
 }
 
@@ -114,8 +114,11 @@ pub fn bare(
     // this one, so a panic gives the terminal back, then says where
     // the core went.
     crate::dump::watch(&kernel);
-    let links =
-        Rc::new(RefCell::new(Links::listen(socket, Some(notifier.clone()))?));
+    let links = Rc::new(RefCell::new(Links::listen(
+        socket,
+        Some(notifier.clone()),
+        &kernel,
+    )?));
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
     let dir = under("", &reovim_host::dirs::work()?);
     let files: Vec<String> =
@@ -137,7 +140,7 @@ pub fn bare(
         (&dir, &files),
         Some(&waiting),
         Some(&notifier),
-        &mut || serve_bare(&links, &kernel, &notifier, &mut sink),
+        &mut |admit| serve_bare(&links, &kernel, &notifier, &mut sink, admit),
     )
 }
 
@@ -146,19 +149,48 @@ fn serve_bare(
     kernel: &Kernel,
     notifier: &wake::Sender,
     sink: &mut Option<Sink>,
+    admit: bool,
 ) -> Result<Option<term::Event>, Fail> {
-    for _ in 0..crate::server::REMOTE_BATCH {
+    let input = serve_bare_to(
+        links,
+        kernel,
+        Instant::now() + crate::server::REMOTE_BUDGET,
+        || terminal_input(admit, 0, None),
+    )?;
+    if input.is_some() {
+        return Ok(input);
+    }
+    if links.borrow_mut().has_message() {
+        notifier.notify()?;
+    }
+    sink.as_mut().map_or(Ok(()), Sink::step)?;
+    Ok(input)
+}
+
+fn serve_bare_to(
+    links: &RefCell<Links>,
+    kernel: &Kernel,
+    deadline: Instant,
+    mut input: impl FnMut() -> Result<Option<term::Event>, reovim_host::Error>,
+) -> Result<Option<term::Event>, Fail> {
+    if let Some(input) = input()? {
+        return Ok(Some(input));
+    }
+    kernel.poll_workers(1);
+    for served in 0..crate::server::REMOTE_BATCH {
         if !links.borrow_mut().has_message() {
-            sink.as_mut().map_or(Ok(()), Sink::step)?;
             return Ok(None);
         }
-        if let Some(input) = term::poll(0)? {
+        if served != 0
+            && let Some(input) = input()?
+        {
             return Ok(Some(input));
+        }
+        if Instant::now() >= deadline {
+            break;
         }
         links.borrow_mut().step(kernel, Some(Duration::ZERO));
     }
-    notifier.notify()?;
-    sink.as_mut().map_or(Ok(()), Sink::step)?;
     Ok(None)
 }
 
@@ -410,6 +442,48 @@ struct Services {
     notebook_module: reovim_kernel_interface::ModuleId,
 }
 
+fn initialize(
+    tui: &mut Tui,
+    host: &Host,
+    editor: &Editor,
+) -> Result<Step, Fail> {
+    editor.hold_init(false);
+    let step = tui.tick()?;
+    host.serve();
+    Ok(step)
+}
+
+fn pending_input(
+    queued: &mut Option<term::Event>,
+    admit: bool,
+    serve: Serve,
+) -> Result<Option<term::Event>, Fail> {
+    if admit && queued.is_some() { Ok(queued.take()) } else { serve(admit) }
+}
+
+fn terminal_step(
+    tui: &mut Tui,
+    event: Option<term::Event>,
+    queued: &mut Option<term::Event>,
+    shape: &mut Option<u64>,
+    editor: &Editor,
+) -> Result<Step, Fail> {
+    match event {
+        Some(term::Event::Key(key)) => tui.key(map(key)).map_err(Into::into),
+        Some(term::Event::Pointer(point)) => {
+            pointer_step(tui, point, queued, editor)
+        }
+        // A resize is a reason to draw: `draw` reads the terminal
+        // again, so the frame the Plugin makes is the new shape's.
+        Some(term::Event::Resize) => {
+            *shape = None;
+            Ok(Step::Changed)
+        }
+        None if term::stopped() => Err(Fail::Signal),
+        None => tui.tick().map_err(Into::into),
+    }
+}
+
 fn drive(
     tui: &mut Tui,
     serve: Serve,
@@ -425,12 +499,12 @@ fn drive(
     let mode = std::env::var("REOVIM_PERF_PROBES").ok();
     let probes = matches!(mode.as_deref(), Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
-    draw(tui, &mut shape, host, probes, trace)?;
-    editor.hold_init(false);
-    let initialized = tui.tick()?;
-    host.serve();
-    match initialized {
-        Step::Changed => draw(tui, &mut shape, host, probes, trace)?,
+    let mut fault = None;
+    let mut drawn = draw(tui, &mut shape, host, probes, trace, fault.as_ref())?;
+    match initialize(tui, host, editor)? {
+        Step::Changed => {
+            drawn = draw(tui, &mut shape, host, probes, trace, fault.as_ref())?;
+        }
         Step::Quit(code) => return Ok(code),
         Step::Same => {}
     }
@@ -440,7 +514,11 @@ fn drive(
     let mut pick_slice = Duration::from_millis(4);
     loop {
         let turn = Instant::now();
-        let event = if queued.is_some() { queued.take() } else { serve()? };
+        let next_fault = host.poll_owned();
+        let fault_changed = next_fault != fault;
+        fault = next_fault;
+        let admit = editor.input_room();
+        let event = pending_input(&mut queued, admit, serve)?;
         let event = if event.is_some() {
             event
         } else {
@@ -462,6 +540,11 @@ fn drive(
                 &mut pick_slice,
             )?
         };
+        let event = if !admit && term::size()? != drawn {
+            Some(term::Event::Resize)
+        } else {
+            event
+        };
         let key = matches!(
             event,
             Some(term::Event::Key(_) | term::Event::Pointer(_))
@@ -471,22 +554,7 @@ fn drive(
         if !quiet {
             idle = Instant::now();
         }
-        let step: Result<Step, Fail> = match event {
-            Some(term::Event::Key(key)) => {
-                tui.key(map(key)).map_err(Into::into)
-            }
-            Some(term::Event::Pointer(point)) => {
-                pointer_step(tui, point, &mut queued)
-            }
-            // A resize is a reason to draw: `draw` reads the terminal
-            // again, so the frame the Plugin makes is the new shape's.
-            Some(term::Event::Resize) => {
-                shape = None;
-                Ok(Step::Changed)
-            }
-            None if term::stopped() => return Err(Fail::Signal),
-            None => tui.tick().map_err(Into::into),
-        };
+        let step = terminal_step(tui, event, &mut queued, &mut shape, editor);
         let step = match step {
             Ok(step) => step,
             Err(error) => {
@@ -498,14 +566,19 @@ fn drive(
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.
         host.serve();
+        let step = match step {
+            Step::Same if fault_changed => Step::Changed,
+            step => step,
+        };
         let painted = matches!(step, Step::Changed);
         match step {
             Step::Same if key => host.unpresented(false),
             Step::Same => {}
             Step::Changed => {
-                let result = draw(tui, &mut shape, host, probes, trace);
+                let result =
+                    draw(tui, &mut shape, host, probes, trace, fault.as_ref());
                 observed_input(host, key, admitted, result.is_err());
-                result?;
+                drawn = result?;
             }
             Step::Quit(code) => {
                 host.unpresented(true);
@@ -528,13 +601,14 @@ fn pointer_step(
     tui: &mut Tui,
     point: term::Pointer,
     queued: &mut Option<term::Event>,
+    editor: &Editor,
 ) -> Result<Step, Fail> {
     let mut next = Some(point);
     for index in 0..4 {
         let Some(point) = next.take() else { break };
         tui.pointer(pointer_event(point))?;
         if index < 3 {
-            next = next_pointer(queued)?;
+            next = next_pointer(queued, editor.input_room())?;
         }
     }
     tui.tick().map_err(Into::into)
@@ -542,8 +616,9 @@ fn pointer_step(
 
 fn next_pointer(
     queued: &mut Option<term::Event>,
+    admit: bool,
 ) -> Result<Option<term::Pointer>, Fail> {
-    match term::poll(0)? {
+    match terminal_input(admit, 0, None)? {
         Some(term::Event::Pointer(point)) => Ok(Some(point)),
         other => {
             *queued = other;
@@ -624,19 +699,22 @@ fn draw(
     host: &Host,
     probes: bool,
     trace: Option<crate::frame_trace::Trace>,
-) -> Result<(), Fail> {
+    fault: Option<&Fault>,
+) -> Result<(u16, u16), Fail> {
     let (cols, rows) = term::size()?;
     let traced = trace.map(|trace| trace.start(host)).transpose()?;
     let start = probes.then(Instant::now);
-    let frame =
-        crate::startup::during("frame.layout", || tui.frame(cols, rows));
+    let content_rows = rows.saturating_sub(u16::from(fault.is_some())).max(1);
+    let frame = crate::startup::during("frame.layout", || {
+        tui.frame(cols, content_rows)
+    });
     observed(host, Stage::Frame, start, frame.is_err());
     let frame = frame?;
     let traced =
         traced.map(crate::frame_trace::Started::constructed).transpose()?;
     let start = probes.then(Instant::now);
     let result = crate::startup::during("frame.handoff", || {
-        handoff(&frame, rows, cols, shape)
+        handoff(&frame, content_rows, cols, shape, fault, rows)
     });
     observed(host, Stage::Handoff, start, result.is_err());
     result?;
@@ -645,7 +723,7 @@ fn draw(
     if let Some(traced) = traced {
         traced.finish(host, tui)?;
     }
-    Ok(())
+    Ok((cols, rows))
 }
 
 fn handoff(
@@ -653,6 +731,8 @@ fn handoff(
     rows: u16,
     cols: u16,
     shape: &mut Option<u64>,
+    fault: Option<&Fault>,
+    terminal_rows: u16,
 ) -> Result<(), Fail> {
     let Frame { lines, cursor, shape: wanted, status, runs } = frame;
     let wanted = *wanted;
@@ -676,6 +756,14 @@ fn handoff(
     if rows > 1 && !full {
         let _ = write!(screen, "\x1b[2K\x1b[7m{status}\x1b[0m");
     }
+    if let Some(fault) = fault {
+        let text: String =
+            fault_text(fault).chars().take(usize::from(cols)).collect();
+        let _ = write!(
+            screen,
+            "\x1b[{terminal_rows};1H\x1b[2K\x1b[7m{text}\x1b[0m"
+        );
+    }
     let (row, col) = (cursor.0 + 1, cursor.1 + 1);
     let _ = write!(screen, "\x1b[{row};{col}H");
     if *shape != Some(wanted) {
@@ -685,6 +773,18 @@ fn handoff(
     }
     screen.push_str("\x1b[?25h");
     Ok(out(screen.as_bytes())?)
+}
+
+fn fault_text(fault: &Fault) -> String {
+    match fault {
+        Fault::Carrier => String::from("connection lost; local edits kept"),
+        Fault::Wire => {
+            String::from("invalid connection reply; local edits kept")
+        }
+        Fault::Kernel(error) => {
+            format!("{}; local edits kept", Fault::Kernel(*error))
+        }
+    }
 }
 
 /// `runs`, already looks and already bytes, as [`look::painted`] takes
@@ -722,6 +822,18 @@ const fn map(key: term::Key) -> Key {
     }
 }
 
+fn terminal_input(
+    admit: bool,
+    wait: u64,
+    wake: Option<&wake::Receiver>,
+) -> Result<Option<term::Event>, reovim_host::Error> {
+    if !admit {
+        std::thread::sleep(Duration::from_millis(wait.min(2)));
+        return Ok(None);
+    }
+    wake.map_or_else(|| term::poll(wait), |wake| term::poll_woken(wait, wake))
+}
+
 fn execution_event(
     tui: &Tui,
     host: &Host,
@@ -730,18 +842,19 @@ fn execution_event(
     waiting: Option<&wake::Receiver>,
     pick_slice: &mut Duration,
 ) -> Result<Option<term::Event>, Fail> {
-    let mut input = term::poll(0)?;
+    let mut input = terminal_input(editor.input_room(), 0, None)?;
     let started = Instant::now();
     let mut poll_error = None;
     let active =
         services.fipe.tick(&host.calls(services.fipe_module), || {
             if input.is_some()
                 || poll_error.is_some()
+                || !editor.input_room()
                 || started.elapsed() >= Duration::from_millis(2)
             {
                 return false;
             }
-            match term::poll(0) {
+            match terminal_input(editor.input_room(), 0, None) {
                 Ok(event) => input = event,
                 Err(error) => poll_error = Some(error),
             }
@@ -754,21 +867,19 @@ fn execution_event(
         services.notebook.tick(&host.calls(services.notebook_module));
         editor.notebook_completed(&host.own());
         if picker_turn(editor, host, pick_slice) {
-            return Ok(term::poll(0)?);
+            return Ok(terminal_input(editor.input_room(), 0, None)?);
         }
     }
     if input.is_none() {
-        input = term::poll(0)?;
+        input = terminal_input(editor.input_room(), 0, None)?;
     }
     let pairs = input.is_none() && editor.poll_pairs(&host.own())?;
-    let wait = tui.wait_ms(if active || pairs { 1 } else { 20 })?;
+    let wait =
+        tui.wait_ms(if active || pairs || editor.waiting() { 1 } else { 20 })?;
     if input.is_some() {
         Ok(input)
     } else {
-        match waiting {
-            Some(wake) => Ok(term::poll_woken(wait, wake)?),
-            None => Ok(term::poll(wait)?),
-        }
+        Ok(terminal_input(editor.input_room(), wait, waiting)?)
     }
 }
 
@@ -780,11 +891,77 @@ fn picker_turn(editor: &Editor, host: &Host, measured: &mut Duration) -> bool {
 }
 
 #[cfg(test)]
+pub mod history_tests;
+
+#[cfg(test)]
 mod tests {
     use reovim_client_api::display;
     use reovim_sdk::{look, sgr};
 
     use super::tupled;
+
+    #[test]
+    fn bare_input_is_polled_after_budget_with_a_request_still_queued() {
+        use crate::server::Links;
+        use reovim_host::{clock, link, term};
+        use reovim_kernel_interface::wire::{self, MAX_FRAME_BYTES, Message};
+        use reovim_kernel_interface::{Out, Reply};
+        use reovim_kernel_runtime::{Heap, Kernel, Limits};
+        use std::cell::{Cell, RefCell};
+        use std::time::{Duration, Instant};
+        let path = std::env::temp_dir()
+            .join(format!("reovim-bare-budget-{}.sock", std::process::id()));
+        let kernel = Kernel::new(clock::now, Heap::default, Limits::default());
+        let links = RefCell::new(
+            Links::listen(path.to_str().unwrap(), None, &kernel)
+                .unwrap_or_else(|error| panic!("{error}")),
+        );
+        let peer = link::open(path.to_str().unwrap()).unwrap();
+        let connect =
+            Message::Connect { credential: Vec::new(), session: None };
+        link::send(&peer, &wire::encode(1, &connect), MAX_FRAME_BYTES).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while !links.borrow_mut().has_message() {
+            assert!(Instant::now() < end, "request did not arrive");
+            std::thread::yield_now();
+        }
+        let polled = Cell::new(false);
+        let result =
+            super::serve_bare_to(&links, &kernel, Instant::now(), || {
+                polled.set(true);
+                Ok(None)
+            })
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(result.is_none());
+        assert!(polled.get());
+        assert!(links.borrow_mut().has_message());
+        let input = term::Event::Key(term::Key::Char('x'));
+        let result =
+            super::serve_bare_to(&links, &kernel, Instant::now(), || {
+                Ok(Some(input))
+            })
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(result, Some(input));
+        assert!(links.borrow_mut().has_message());
+        polled.set(false);
+        let result = super::serve_bare_to(
+            &links,
+            &kernel,
+            Instant::now() + Duration::from_secs(5),
+            || {
+                assert!(!polled.replace(true), "duplicate pre-service poll");
+                Ok(None)
+            },
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert!(result.is_none());
+        assert!(polled.get());
+        let bytes = link::recv(&peer, MAX_FRAME_BYTES).unwrap();
+        assert!(matches!(
+            wire::decode(&bytes),
+            Some((1, Message::Reply(Reply::Ready(Ok(Out::Rds(_))))))
+        ));
+    }
 
     /// A row's runs, already resolved to looks as `on_row` leaves
     /// them: what the app paints from, and no more.

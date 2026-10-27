@@ -28,14 +28,34 @@ struct Local {
     /// The Hosts of this rig that were there before this Client, and
     /// never its own, whose wire is in use while it waits.
     others: Vec<Weak<Host>>,
+    held: Rc<Cell<bool>>,
+    lost_history: Rc<Cell<bool>>,
+    queued: Option<Vec<u8>>,
+    ready: Option<Vec<u8>>,
+    gated: bool,
 }
 
 impl Carrier for Local {
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
-        self.sent.set(self.sent.get() + 1);
-        self.connection
-            .handle(&self.kernel, bytes, &mut NoLoader)
-            .ok_or(Fault::Wire)
+        self.handled(bytes)
+    }
+
+    fn send_owned(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
+        if self.queued.is_some() || self.ready.is_some() {
+            return Err(reovim_kernel_interface::Error::Busy.into());
+        }
+        self.queued = Some(bytes);
+        Ok(())
+    }
+
+    fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        if let Some(bytes) = self.queued.take() {
+            self.dispatch_owned(&bytes)?;
+        }
+        if self.held.get() && self.gated {
+            return Ok(None);
+        }
+        Ok(self.ready.take())
     }
 
     /// One turn of every Client that was here first, which is what
@@ -47,6 +67,41 @@ impl Carrier for Local {
             let _ = ops::since(&host.own(), 0);
             host.serve();
         }
+    }
+}
+
+fn flush_request(bytes: &[u8]) -> bool {
+    use reovim_kernel_interface::Op;
+    use reovim_kernel_interface::wire::{self, Message};
+    matches!(wire::decode(bytes), Some((_, Message::Request(
+        Op::Call { api, method: 1, .. }
+    ))) if api == reovim_module_text::text::hash())
+}
+
+fn history_request(bytes: &[u8]) -> bool {
+    use reovim_kernel_interface::Op;
+    use reovim_kernel_interface::wire::{self, Message};
+    matches!(wire::decode(bytes), Some((_, Message::Request(
+        Op::Call { api, method: 2 | 3, .. }
+    ))) if api == reovim_text_api::history::hash())
+}
+
+impl Local {
+    fn dispatch_owned(&mut self, bytes: &[u8]) -> Result<(), Fault> {
+        self.gated = flush_request(bytes);
+        self.ready = Some(self.handled(bytes)?);
+        if self.lost_history.get() && history_request(bytes) {
+            self.lost_history.set(false);
+            return Err(Fault::Carrier);
+        }
+        Ok(())
+    }
+
+    fn handled(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        self.sent.set(self.sent.get() + 1);
+        self.connection
+            .handle(&self.kernel, bytes, &mut NoLoader)
+            .ok_or(Fault::Wire)
     }
 }
 
@@ -62,6 +117,8 @@ pub struct Rig {
     /// Every Host this rig has made, in the order it made them: what a
     /// later Client's waits answer.
     hosts: RefCell<Vec<Weak<Host>>>,
+    held: Rc<Cell<bool>>,
+    lost_history: Rc<Cell<bool>>,
 }
 
 impl Rig {
@@ -116,7 +173,15 @@ impl Rig {
         let clipboard = Rc::new(RefCell::new(Vec::new()));
         let sent = Rc::new(Cell::new(0));
         let hosts = RefCell::new(Vec::new());
-        Self { dir, kernel: Rc::new(kernel), clipboard, sent, hosts }
+        Self {
+            dir,
+            kernel: Rc::new(kernel),
+            clipboard,
+            sent,
+            hosts,
+            held: Rc::default(),
+            lost_history: Rc::default(),
+        }
     }
 
     /// Load a server-side test fixture under `/module/<name>`.
@@ -178,6 +243,29 @@ impl Rig {
         )
     }
 
+    /// Hold owned `text.replace_many` replies at the carrier boundary.
+    /// An independent oracle Client remains available.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("owned-gate");
+    /// rig.hold_flush(true);
+    /// rig.hold_flush(false);
+    /// ```
+    pub fn hold_flush(&self, held: bool) {
+        self.held.set(held);
+    }
+
+    /// Lose the next owned undo/redo reply after provider entry.
+    /// The local Carrier cannot reconnect; independent Clients still work.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("lost-history");
+    /// rig.lose_history_reply();
+    /// ```
+    pub fn lose_history_reply(&self) {
+        self.lost_history.set(true);
+    }
+
     /// A connected Client of its own.
     ///
     /// # Panics
@@ -188,8 +276,19 @@ impl Rig {
         let kernel = self.kernel.clone();
         let sent = self.sent.clone();
         let others = self.hosts.borrow().clone();
-        let carrier = Local { kernel, connection, sent, others };
-        Client::connect(Box::new(carrier), Vec::new(), clock::now).unwrap()
+        let carrier = Local {
+            kernel,
+            connection,
+            sent,
+            others,
+            held: self.held.clone(),
+            lost_history: self.lost_history.clone(),
+            queued: None,
+            ready: None,
+            gated: false,
+        };
+        Client::connect(Box::new(carrier), Vec::new(), None, clock::now)
+            .unwrap()
     }
 
     /// A Client of its own behind the one door, which is what

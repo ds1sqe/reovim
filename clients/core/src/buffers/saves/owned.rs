@@ -1,0 +1,533 @@
+//! Save capture precedes later draft writes; every remote step is owned.
+
+use super::{
+    Box, Buffers, Calls, Error, Flags, Handle, Kind, ME, Node, Rd, Rights,
+    Save, String, decode, encode, publish,
+};
+use crate::buffers::syntax::Discovery;
+use crate::host::refused;
+use crate::{Completion, Host, RequestId};
+use core::ops::Bound::{Excluded, Unbounded};
+use reovim_kernel_interface::{Op, Out};
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Flush,
+    Capture,
+    Open,
+    Read,
+    Published,
+    Adopt,
+    Syntax,
+    Close,
+    Done,
+    Unavailable,
+}
+
+pub(super) struct Turn {
+    generation: u64,
+    revision: u64,
+    stage: Stage,
+    request: Option<RequestId>,
+    remote: Option<Rd>,
+    h: Option<Handle>,
+    status: Option<publish::Status>,
+    syntax: Option<Discovery>,
+    tree: Option<reovim_text_api::history::Tree>,
+}
+
+impl Turn {
+    const fn close(&mut self) {
+        self.stage = if self.h.is_some() {
+            Stage::Close
+        } else if self.remote.is_some() {
+            Stage::Open
+        } else {
+            Stage::Done
+        };
+    }
+
+    const fn opened(&mut self, out: &Out) -> Result<(), Error> {
+        let Out::Handle(h) = out else { return Err(Error::Invalid) };
+        self.h = Some(*h);
+        self.stage = Stage::Read;
+        Ok(())
+    }
+
+    fn closed(&mut self, out: &Out) -> Result<(), Error> {
+        if *out != Out::Unit {
+            return Err(Error::Invalid);
+        }
+        self.h = None;
+        self.remote = None;
+        self.stage = Stage::Done;
+        Ok(())
+    }
+
+    const fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            revision: 0,
+            stage: Stage::Flush,
+            request: None,
+            remote: None,
+            h: None,
+            status: None,
+            syntax: None,
+            tree: None,
+        }
+    }
+
+    const fn holds(&self, generation: u64) -> bool {
+        generation > self.generation
+            && matches!(self.stage, Stage::Flush | Stage::Capture)
+    }
+
+    const fn pollable(&self, closed: bool) -> bool {
+        !matches!(self.stage, Stage::Unavailable)
+            && (!matches!(self.stage, Stage::Done) || closed)
+    }
+}
+
+impl Buffers {
+    pub(super) fn own_save(&self, rd: Rd) {
+        if !self.host.upgrade().is_some_and(|host| host.in_frame()) {
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        let Some(Node::Save(save)) = state.nodes.get_mut(&rd) else { return };
+        let Some(h) = save.held.take() else { return };
+        let mut turn = Turn::new(0);
+        turn.revision = save.status.revision;
+        turn.h = Some(h);
+        turn.stage = if save.status.done { Stage::Done } else { Stage::Read };
+        save.turn = Some(Box::new(turn));
+    }
+
+    pub(super) fn start_owned_save(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        target: Option<Rd>,
+    ) -> Result<Rd, Error> {
+        self.freeze_owned(ctx, draft)?;
+        let generation = self.on(draft, |draft| draft.generation)?;
+        let job = ctx.register(ME, draft, None)?;
+        if let Err(error) = ctx.report(job, Flags::READ, &[]) {
+            let _ = ctx.unregister(job);
+            return Err(error);
+        }
+        let status =
+            publish::Status { done: false, error: String::new(), revision: 0 };
+        self.state.borrow_mut().nodes.insert(
+            job,
+            Node::Save(Save {
+                draft,
+                target,
+                held: None,
+                status,
+                turn: Some(Box::new(Turn::new(generation))),
+                closed: false,
+            }),
+        );
+        Ok(job)
+    }
+
+    pub(in crate::buffers) fn save_holds(
+        &self,
+        draft: Rd,
+        generation: u64,
+    ) -> bool {
+        self.state.borrow().nodes.values().any(|node| match node {
+            Node::Save(save) if save.draft == draft && !save.closed => {
+                save.turn.as_ref().is_some_and(|turn| turn.holds(generation))
+            }
+            _ => false,
+        })
+    }
+
+    pub(in crate::buffers) fn poll_owned_save(&self, ctx: &dyn Calls) {
+        let Some(rd) = self.next_owned_save() else { return };
+        let turn = match self.state.borrow_mut().nodes.get_mut(&rd) {
+            Some(Node::Save(save)) => save.turn.take(),
+            _ => None,
+        };
+        let Some(mut turn) = turn else { return };
+        let outcome = self.advance_save(ctx, rd, &mut turn);
+        if let Err(error) = outcome {
+            self.fail_owned_save(rd, error);
+            turn.stage = Stage::Done;
+        }
+        self.return_save_turn(ctx, rd, turn, !matches!(outcome, Ok(false)));
+    }
+
+    fn next_owned_save(&self) -> Option<Rd> {
+        let mut state = self.state.borrow_mut();
+        let after = state.save_cursor.map_or(Unbounded, Excluded);
+        let next = state
+            .nodes
+            .range((after, Unbounded))
+            .find_map(pollable)
+            .or_else(|| state.nodes.iter().find_map(pollable))?;
+        state.save_cursor = Some(next);
+        Some(next)
+    }
+
+    fn return_save_turn(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        turn: Box<Turn>,
+        changed: bool,
+    ) {
+        let mut state = self.state.borrow_mut();
+        let Some(Node::Save(save)) = state.nodes.get_mut(&rd) else { return };
+        let closed = save.closed;
+        if closed
+            && matches!(turn.stage, Stage::Done)
+            && turn.h.is_none()
+            && turn.remote.is_none()
+        {
+            state.nodes.remove(&rd);
+            return;
+        }
+        save.turn = Some(turn);
+        drop(state);
+        if changed && !closed {
+            let _ = ctx.changed(rd, Kind::Modify);
+        }
+    }
+
+    fn advance_save(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        turn: &mut Turn,
+    ) -> Result<bool, Error> {
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        if let Some(id) = turn.request {
+            return self.save_received(ctx, rd, turn, &host, id);
+        }
+        let (draft, target, closed) = self.save_subject(rd)?;
+        if closed {
+            turn.close();
+        }
+        if matches!(turn.stage, Stage::Done | Stage::Unavailable) {
+            return Ok(false);
+        }
+        if matches!(turn.stage, Stage::Flush) {
+            return self.capture_saved_revision(draft, turn);
+        }
+        let op = self.save_operation(draft, target, turn)?;
+        match host.draft_request(op) {
+            Ok(id) => {
+                turn.request = Some(id);
+                Ok(true)
+            }
+            Err(Error::Busy) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn save_subject(&self, rd: Rd) -> Result<(Rd, Option<Rd>, bool), Error> {
+        match self.state.borrow().nodes.get(&rd) {
+            Some(Node::Save(save)) => {
+                Ok((save.draft, save.target, save.closed))
+            }
+            _ => Err(Error::Gone),
+        }
+    }
+
+    fn capture_saved_revision(
+        &self,
+        draft: Rd,
+        turn: &mut Turn,
+    ) -> Result<bool, Error> {
+        let Some(revision) = self.save_head(draft, turn.generation)? else {
+            return Ok(false);
+        };
+        turn.revision = revision;
+        turn.stage = Stage::Capture;
+        Ok(true)
+    }
+
+    fn save_operation(
+        &self,
+        draft: Rd,
+        target: Option<Rd>,
+        turn: &Turn,
+    ) -> Result<Op, Error> {
+        match turn.stage {
+            Stage::Capture => Ok(Op::Call {
+                h: self.handle(draft)?,
+                api: publish::hash(),
+                method: if target.is_some() { 3 } else { 2 },
+                input: target.map_or_else(
+                    || encode(&turn.revision),
+                    |target| {
+                        encode(&publish::SaveAs {
+                            expected: turn.revision,
+                            target,
+                        })
+                    },
+                ),
+            }),
+            Stage::Open => Ok(Op::Open {
+                rd: turn.remote.ok_or(Error::Invalid)?,
+                rights: Rights::READ,
+            }),
+            Stage::Read => Ok(Op::Read {
+                h: turn.h.ok_or(Error::Invalid)?,
+                at: 0,
+                len: 128,
+            }),
+            Stage::Published => Ok(Op::Call {
+                h: self.handle(draft)?,
+                api: reovim_text_api::history::hash(),
+                method: 0,
+                input: alloc::vec::Vec::new(),
+            }),
+            Stage::Adopt => Ok(Op::Lookup {
+                rd: self.on(draft, |draft| draft.over)?,
+                name: String::from("source"),
+            }),
+            Stage::Syntax => {
+                turn.syntax.as_ref().ok_or(Error::Invalid)?.operation()
+            }
+            Stage::Close => Ok(Op::Close { h: turn.h.ok_or(Error::Invalid)? }),
+            _ => Err(Error::Invalid),
+        }
+    }
+
+    fn save_received(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        turn: &mut Turn,
+        host: &Host,
+        id: RequestId,
+    ) -> Result<bool, Error> {
+        let Some(receipt) = host.draft_completion(id) else { return Ok(false) };
+        turn.request = None;
+        if host.draft_unavailable() {
+            turn.stage = Stage::Unavailable;
+            return Ok(true);
+        }
+        self.accept_save_reply(ctx, rd, turn, receipt)?;
+        Ok(true)
+    }
+
+    fn accept_save_reply(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        turn: &mut Turn,
+        receipt: Completion,
+    ) -> Result<(), Error> {
+        if matches!(
+            turn.stage,
+            Stage::Read | Stage::Published | Stage::Adopt | Stage::Syntax
+        ) && matches!(receipt.result, Err(crate::Fault::Kernel(Error::Busy)))
+        {
+            return Ok(());
+        }
+        let result = receipt.result.map_err(|fault| refused(&fault));
+        if matches!(turn.stage, Stage::Close)
+            && matches!(result, Err(Error::Gone | Error::Invalid))
+        {
+            return turn.closed(&Out::Unit);
+        }
+        if matches!(turn.stage, Stage::Open)
+            && self.save_subject(rd)?.2
+            && matches!(result, Err(Error::Gone | Error::Invalid))
+        {
+            return turn.closed(&Out::Unit);
+        }
+        if matches!(turn.stage, Stage::Syntax) {
+            return self.save_syntax_received(ctx, rd, turn, result);
+        }
+        if matches!(turn.stage, Stage::Adopt)
+            && matches!(result, Err(Error::Invalid | Error::Gone))
+        {
+            return self.finish_owned_adoption(ctx, rd, turn);
+        }
+        let out = result?;
+        match turn.stage {
+            Stage::Capture => {
+                turn.remote = Some(decode(value(&out)?)?);
+                self.capture_observed(rd, turn.revision)?;
+                turn.stage = Stage::Open;
+            }
+            Stage::Open => turn.opened(&out)?,
+            Stage::Read => self.save_status_received(ctx, rd, turn, &out)?,
+            Stage::Published => {
+                self.save_published_received(ctx, rd, turn, &out)?;
+            }
+            Stage::Adopt => self.save_adoption_received(rd, turn, &out)?,
+            Stage::Close => turn.closed(&out)?,
+            _ => return Err(Error::Invalid),
+        }
+        Ok(())
+    }
+
+    fn save_status_received(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        turn: &mut Turn,
+        out: &Out,
+    ) -> Result<(), Error> {
+        let status: publish::Status = decode(value(out)?)?;
+        if status.revision != turn.revision {
+            return Err(Error::Invalid);
+        }
+        if !status.done {
+            return Ok(());
+        }
+        let (_, _, closed) = self.save_subject(rd)?;
+        if closed {
+            turn.close();
+            return Ok(());
+        }
+        if status.error.is_empty() {
+            turn.status = Some(status);
+            turn.stage = Stage::Published;
+            return Ok(());
+        }
+        self.finish_save(ctx, rd, status)?;
+        turn.stage = Stage::Done;
+        Ok(())
+    }
+
+    fn save_published_received(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        turn: &mut Turn,
+        out: &Out,
+    ) -> Result<(), Error> {
+        let tree: reovim_text_api::history::Tree = decode(value(out)?)?;
+        let (draft, target, closed) = self.save_subject(rd)?;
+        if closed {
+            turn.close();
+            return Ok(());
+        }
+        let source = self.on(draft, |draft| draft.source)?;
+        if target.is_none() || target == source {
+            self.on(draft, |draft| draft.published_tree(&tree))??;
+            ctx.changed(draft, Kind::Modify)?;
+        }
+        turn.tree = Some(tree);
+        if source.is_none() && target.is_some() {
+            turn.stage = Stage::Adopt;
+            return Ok(());
+        }
+        self.finish_owned_adoption(ctx, rd, turn)
+    }
+
+    fn save_adoption_received(
+        &self,
+        rd: Rd,
+        turn: &mut Turn,
+        out: &Out,
+    ) -> Result<(), Error> {
+        if !matches!(out, Out::Rd(_)) {
+            return Err(Error::Invalid);
+        }
+        let (draft, target, _) = self.save_subject(rd)?;
+        let (over, h) = self.on(draft, |draft| (draft.over, draft.h))?;
+        turn.syntax =
+            Some(Discovery::new(target.ok_or(Error::Invalid)?, over, h));
+        turn.stage = Stage::Syntax;
+        Ok(())
+    }
+
+    fn save_syntax_received(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        turn: &mut Turn,
+        result: Result<Out, Error>,
+    ) -> Result<(), Error> {
+        if !turn.syntax.as_mut().ok_or(Error::Invalid)?.received(result)? {
+            return Ok(());
+        }
+        let syntax = turn.syntax.take().ok_or(Error::Invalid)?.finish()?;
+        let (draft, target, closed) = self.save_subject(rd)?;
+        if !closed {
+            let tree = turn.tree.as_ref().ok_or(Error::Invalid)?;
+            self.adopted_with(
+                ctx,
+                draft,
+                target.ok_or(Error::Invalid)?,
+                tree.published,
+                syntax,
+            )?;
+            self.on(draft, |draft| draft.published_tree(tree))??;
+        }
+        self.finish_owned_adoption(ctx, rd, turn)
+    }
+
+    fn finish_owned_adoption(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        turn: &mut Turn,
+    ) -> Result<(), Error> {
+        let status = turn.status.take().ok_or(Error::Invalid)?;
+        turn.stage = Stage::Done;
+        if !self.save_subject(rd)?.2 {
+            self.save_finished(ctx, rd, status)?;
+        }
+        Ok(())
+    }
+
+    fn capture_observed(&self, rd: Rd, revision: u64) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        let Some(Node::Save(save)) = state.nodes.get_mut(&rd) else {
+            return Err(Error::Gone);
+        };
+        save.status.revision = revision;
+        Ok(())
+    }
+
+    fn fail_owned_save(&self, rd: Rd, error: Error) {
+        if let Some(Node::Save(save)) =
+            self.state.borrow_mut().nodes.get_mut(&rd)
+        {
+            save.status.done = true;
+            save.status.error = alloc::format!("{error:?}");
+        }
+    }
+
+    pub(super) fn close_owned_save(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<bool, Error> {
+        self.own_save(rd);
+        let mut state = self.state.borrow_mut();
+        let Some(Node::Save(save)) = state.nodes.get_mut(&rd) else {
+            return Ok(false);
+        };
+        if save.held.is_some() {
+            return Ok(false);
+        }
+        save.closed = true;
+        drop(state);
+        ctx.unregister(rd)?;
+        Ok(true)
+    }
+}
+
+fn pollable((rd, node): (&Rd, &Node)) -> Option<Rd> {
+    let Node::Save(save) = node else { return None };
+    save.turn
+        .as_ref()
+        .is_some_and(|turn| turn.pollable(save.closed))
+        .then_some(*rd)
+}
+
+fn value(out: &Out) -> Result<&[u8], Error> {
+    if let Out::Bytes(bytes) = out { Ok(bytes) } else { Err(Error::Invalid) }
+}

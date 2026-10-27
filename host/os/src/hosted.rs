@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -20,6 +21,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 
+use crate::link::FrameError;
 use crate::term::{Event, Key};
 use crate::{Entry, Error, Kind, Stat};
 
@@ -477,27 +479,38 @@ pub fn open(name: &str) -> Result<Link, Error> {
 }
 
 /// `u32` little-endian length, then the bytes.
-pub fn send(link: &Link, bytes: &[u8]) -> Result<(), Error> {
-    let len = u32::try_from(bytes.len()).map_err(|_| Error::Io)?;
+pub fn send(link: &Link, bytes: &[u8], limit: usize) -> Result<(), FrameError> {
+    if bytes.len() > limit {
+        return Err(FrameError::Invalid);
+    }
+    let len = u32::try_from(bytes.len()).map_err(|_| FrameError::Invalid)?;
     let mut stream = &link.0;
-    stream.write_all(&len.to_le_bytes())?;
-    stream.write_all(bytes)?;
+    stream.write_all(&len.to_le_bytes()).map_err(Error::from)?;
+    stream.write_all(bytes).map_err(Error::from)?;
     Ok(())
 }
 
-pub fn recv(link: &Link) -> Result<Vec<u8>, Error> {
+pub fn recv(link: &Link, limit: usize) -> Result<Vec<u8>, FrameError> {
     let mut stream = &link.0;
     let mut head = [0; 4];
-    stream.read_exact(&mut head)?;
-    let len =
-        usize::try_from(u32::from_le_bytes(head)).map_err(|_| Error::Io)?;
+    stream.read_exact(&mut head).map_err(Error::from)?;
+    let len = usize::try_from(u32::from_le_bytes(head))
+        .map_err(|_| FrameError::Invalid)?;
+    if len > limit {
+        let _ = stream.shutdown(Shutdown::Both);
+        return Err(FrameError::Invalid);
+    }
     let mut bytes = alloc::vec![0; len];
-    stream.read_exact(&mut bytes)?;
+    stream.read_exact(&mut bytes).map_err(Error::from)?;
     Ok(bytes)
 }
 
 pub fn close(link: Link) {
     drop(link);
+}
+
+pub fn shutdown(link: &Link) -> Result<(), Error> {
+    link.0.shutdown(Shutdown::Both).map_err(Error::from)
 }
 
 /// The dynamic loader: three libc calls.
@@ -613,12 +626,12 @@ static CATCHING: Once = Once::new();
 std::thread_local! {
     static PENDING_KEY: core::cell::Cell<Option<Key>> =
         const { core::cell::Cell::new(None) };
+
 }
 
 /// Raw mode on the alternate screen. The first call installs the
 /// panic hook and the signal handlers.
 pub fn enter() -> Result<(), Error> {
-    PENDING_KEY.with(|pending| pending.set(None));
     INSTALLED.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -642,6 +655,17 @@ pub fn enter() -> Result<(), Error> {
         let _ = leave();
         return Err(error.into());
     }
+    Ok(())
+}
+
+fn configure_input(fd: impl std::os::fd::AsFd) -> io::Result<()> {
+    use rustix::termios::{OptionalActions, SpecialCodeIndex};
+
+    let mut mode = rustix::termios::tcgetattr(&fd)?;
+    // A live readiness observation must never make the reader wait for bytes.
+    mode.special_codes[SpecialCodeIndex::VMIN] = 0;
+    mode.special_codes[SpecialCodeIndex::VTIME] = 0;
+    rustix::termios::tcsetattr(fd, OptionalActions::Now, &mode)?;
     Ok(())
 }
 

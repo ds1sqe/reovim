@@ -1,0 +1,167 @@
+//! One History continuation owns later input until result collection.
+
+use super::{Editor, NEWEST, OLDEST, String, W12, format};
+use reovim_kernel_interface::{Calls, Error, Handle, Op, Out, Reply, Token};
+use reovim_sdk::decode;
+use reovim_text_api::history;
+
+enum Stage {
+    Submit,
+    Waiting(Token),
+}
+
+/// One accepted History command and its unconsumed reply.
+pub struct History {
+    h: Handle,
+    back: bool,
+    stage: Stage,
+    deferred: bool,
+}
+
+impl History {
+    fn operation(&self) -> Op {
+        match self.stage {
+            Stage::Submit => Op::Call {
+                h: self.h,
+                api: history::hash(),
+                method: if self.back { 2 } else { 3 },
+                input: super::Vec::new(),
+            },
+            Stage::Waiting(token) => Op::Ask { token },
+        }
+    }
+
+    fn received(&mut self, reply: Reply<Out>) -> Option<Result<(), Error>> {
+        match reply {
+            Reply::Pending(token) => {
+                self.stage = Stage::Waiting(token);
+                self.deferred = true;
+                None
+            }
+            // This concrete provider refuses Busy before accepting a command.
+            Reply::Ready(Err(Error::Busy))
+                if matches!(self.stage, Stage::Submit) =>
+            {
+                self.deferred = true;
+                None
+            }
+            Reply::Ready(Ok(Out::Bytes(bytes))) => Some(decode(&bytes)),
+            Reply::Ready(Ok(_)) => Some(Err(Error::Invalid)),
+            Reply::Ready(Err(error)) => Some(Err(error)),
+        }
+    }
+}
+
+impl Editor {
+    pub(super) fn wait_for_model(
+        &self,
+        mut ctx: &dyn Calls,
+    ) -> Result<bool, Error> {
+        let status = reovim_client_api::draft::Call(&mut ctx, self.handle()?)
+            .status()?;
+        if status.held {
+            self.model_held.set(true);
+            self.draining.set(true);
+            self.history_waiting();
+            return Ok(true);
+        }
+        if !self.model_held.replace(false) {
+            return Ok(false);
+        }
+        self.reloaded(ctx)?;
+        let stale = status.error == "stale";
+        self.stay()?.stale.set(stale);
+        if stale {
+            self.fails(W12);
+        } else {
+            self.says("");
+        }
+        Ok(false)
+    }
+
+    pub(super) fn start_history(
+        &self,
+        ctx: &dyn Calls,
+        back: bool,
+    ) -> Result<(), Error> {
+        if self.history.borrow().is_some() {
+            return Err(Error::Busy);
+        }
+        self.history.replace(Some(History {
+            h: self.handle()?,
+            back,
+            stage: Stage::Submit,
+            deferred: false,
+        }));
+        self.poll_history(ctx).map(|_| ())
+    }
+
+    fn poll_history(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let Some(mut history) = self.history.borrow_mut().take() else {
+            return Ok(false);
+        };
+        let reply = ctx.submit(history.operation());
+        let Some(result) = history.received(reply) else {
+            self.history.replace(Some(history));
+            self.history_waiting();
+            return Ok(true);
+        };
+        self.draining.set(self.draining.get() || history.deferred);
+        self.finish_history(ctx, history.back, result)?;
+        Ok(false)
+    }
+
+    fn finish_history(
+        &self,
+        ctx: &dyn Calls,
+        back: bool,
+        result: Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.reloaded(ctx)?;
+        let end = if back { OLDEST } else { NEWEST };
+        if result == Err(Error::Invalid) {
+            self.fails(end);
+            return Ok(());
+        }
+        match result {
+            Ok(()) => self.says(""),
+            Err(Error::Stale) => {
+                self.stay()?.stale.set(true);
+                self.fails(W12);
+            }
+            Err(error) => self.fails(&format!("E: history: {error:?}")),
+        }
+        Ok(())
+    }
+
+    fn history_waiting(&self) {
+        let queued = self.queue.borrow().len();
+        let message = if queued == 0 {
+            String::from("waiting for write")
+        } else {
+            format!("waiting for write ({queued} queued)")
+        };
+        if self.message() != message {
+            self.says(&message);
+        }
+    }
+
+    pub(super) fn queued(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        if self.poll_history(ctx)? {
+            return Ok(());
+        }
+        if self.wait_for_model(ctx)? {
+            return Ok(());
+        }
+        if self.draining.get() {
+            self.step(ctx)?;
+            let drained = self.queue.borrow().is_empty()
+                && self.history.borrow().is_none()
+                && self.writing.borrow().is_none();
+            self.draining.set(!drained);
+            return Ok(());
+        }
+        while !self.window_changed.replace(false) && self.step(ctx)? {}
+        Ok(())
+    }
+}

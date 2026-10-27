@@ -33,6 +33,7 @@ impl Calls for ModuleCalls<'_> {
         parent: Rd,
         name: Option<&str>,
     ) -> Result<Rd, Error> {
+        self.kernel.refresh();
         let now = self.kernel.now();
         let mut s = self.kernel.state.borrow_mut();
         s.driver_index(self.module, driver)?;
@@ -45,6 +46,7 @@ impl Calls for ModuleCalls<'_> {
     }
 
     fn name(&self, rd: Rd, name: Option<&str>) -> Result<(), Error> {
+        self.kernel.refresh();
         let mut s = self.kernel.state.borrow_mut();
         let parent = owned(&s, rd, self.module)?.parent.ok_or(Error::Denied)?;
         s.table.rename(rd, name)?;
@@ -53,6 +55,7 @@ impl Calls for ModuleCalls<'_> {
     }
 
     fn report(&self, rd: Rd, flags: Flags, apis: &[Decl]) -> Result<(), Error> {
+        self.kernel.refresh();
         let now = self.kernel.now();
         let mut s = self.kernel.state.borrow_mut();
         owned(&s, rd, self.module)?;
@@ -70,6 +73,7 @@ impl Calls for ModuleCalls<'_> {
     }
 
     fn unregister(&self, rd: Rd) -> Result<(), Error> {
+        self.kernel.refresh();
         let mut s = self.kernel.state.borrow_mut();
         let parent = owned(&s, rd, self.module)?.parent.ok_or(Error::Denied)?;
         s.unregister(rd, parent);
@@ -77,6 +81,7 @@ impl Calls for ModuleCalls<'_> {
     }
 
     fn changed(&self, rd: Rd, kind: Kind) -> Result<(), Error> {
+        self.kernel.refresh();
         let now = self.kernel.now();
         let mut s = self.kernel.state.borrow_mut();
         owned(&s, rd, self.module)?;
@@ -90,7 +95,22 @@ impl Calls for ModuleCalls<'_> {
         Ok(())
     }
 
+    fn retire(&self, rd: Rd) -> Result<(), Error> {
+        let mut context = self.kernel.workers.context.get();
+        if context.depth == 0 || context.rd != Some(rd) {
+            return Err(Error::Denied);
+        }
+        if context.retirement == Some((self.module, rd)) {
+            return Ok(());
+        }
+        owned(&self.kernel.state.borrow(), rd, self.module)?;
+        context.retirement = Some((self.module, rd));
+        self.kernel.workers.context.set(context);
+        Ok(())
+    }
+
     fn done(&self, token: Token, outcome: Outcome) -> Result<(), Error> {
+        self.kernel.refresh();
         let mut s = self.kernel.state.borrow_mut();
         let outcome = match s.pending.cookie_of(self.module, token.0) {
             Some(h) => opened(&mut s, h, outcome),
