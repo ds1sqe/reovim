@@ -877,6 +877,16 @@ fn apis() -> Vec<Api> {
         reovim_git_api::result::decl(),
         reovim_git_api::result::text("git"),
     );
+    add(
+        "mesh",
+        reovim_mesh_api::mesh_open::decl(),
+        reovim_mesh_api::mesh_open::text("mesh"),
+    );
+    add(
+        "mesh",
+        reovim_mesh_api::mesh::decl(),
+        reovim_mesh_api::mesh::text("mesh"),
+    );
     add("text", text::open::decl(), text::open::text("text"));
     add("text", text::text::decl(), text::text::text("text"));
     add("text", text::history::decl(), text::history::text("text"));

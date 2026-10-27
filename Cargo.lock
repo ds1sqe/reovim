@@ -151,6 +151,7 @@ dependencies = [
  "reovim-module-fs",
  "reovim-module-git",
  "reovim-module-hex",
+ "reovim-module-mesh",
  "reovim-module-search",
  "reovim-module-sysutils",
  "reovim-module-text",
@@ -380,6 +381,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-module-mesh"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-client-api",
+ "reovim-client-tui",
+ "reovim-kernel-interface",
+ "reovim-mesh-api",
+ "reovim-plugin-vim-host",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-text-api",
+]
+
+[[package]]
 name = "reovim-module-search"
 version = "0.16.0-dev"
 dependencies = [
@@ -491,6 +507,7 @@ dependencies = [
  "reovim-client-tui",
  "reovim-git-api",
  "reovim-kernel-interface",
+ "reovim-mesh-api",
  "reovim-module-coreutils",
  "reovim-module-sysutils",
  "reovim-plugin-diagnostics",

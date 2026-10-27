@@ -169,11 +169,15 @@ fn run(
 ) -> Result<u8, Fail> {
     let host = loaded.host;
     host.bind_jobs(Box::new(|name, input| {
-        if name != "fipe" {
-            return Err(Error::Unsupported);
-        }
-        crate::jobs::start(reovim_plugin_fipe::analysis::check, input)
+        let producer: fn(Vec<u8>) -> Result<Vec<u8>, Error> = match name {
+            "fipe" => reovim_plugin_fipe::analysis::check,
+            "mesh.parse" => reovim_module_mesh::produce,
+            _ => return Err(Error::Unsupported),
+        };
+        crate::jobs::start(producer, input)
     }))?;
+    let mesh = reovim_module_mesh::boot("");
+    host.load("mesh", mesh.module, mesh.drivers)?;
     let mut producer = reovim_plugin_fipe::analysis::producer();
     producer.snapshots = &[reovim_plugin_diagnostics::SnapshotSource {
         name: "fipe.run",

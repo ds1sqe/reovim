@@ -53,6 +53,7 @@ reovim-module-text = { path = "../../modules/text" }
 reovim-fs-api = { path = "../../modules/fs/api" }
 reovim-module-git = { path = "../../modules/git" }
 reovim-module-fs = { path = "../../modules/fs" }
+reovim-module-mesh = { path = "../../modules/mesh" }
 reovim-module-search = { path = "../../modules/search" }
 reovim-search-api = { path = "../../modules/search/api" }
 reovim-sdk = { path = "../../sdk/rust" }
