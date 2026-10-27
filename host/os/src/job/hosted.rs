@@ -7,6 +7,22 @@ const BYTES: usize = 64 * 1024 * 1024;
 
 struct Admission(usize);
 
+struct Completion<T> {
+    sender: Option<mpsc::SyncSender<T>>,
+    admission: Option<Admission>,
+    wake: Option<crate::wake::Sender>,
+}
+
+impl<T> Drop for Completion<T> {
+    fn drop(&mut self) {
+        drop(self.admission.take());
+        drop(self.sender.take());
+        if let Some(wake) = &self.wake {
+            let _ = wake.notify();
+        }
+    }
+}
+
 impl Admission {
     fn new(bytes: usize) -> Result<Self, Error> {
         let mut running = RUNNING.lock().map_err(|_| Error::Io)?;
@@ -33,12 +49,24 @@ pub(super) fn start<T: Send + 'static>(
     bytes: usize,
     run: impl FnOnce() -> T + Send + 'static,
 ) -> Result<Job<T>, Error> {
+    start_woken(bytes, None, run)
+}
+
+pub(super) fn start_woken<T: Send + 'static>(
+    bytes: usize,
+    wake: Option<crate::wake::Sender>,
+    run: impl FnOnce() -> T + Send + 'static,
+) -> Result<Job<T>, Error> {
     let admitted = Admission::new(bytes)?;
     let (sender, receiver) = mpsc::sync_channel(1);
+    let completion =
+        Completion { sender: Some(sender), admission: Some(admitted), wake };
     std::thread::Builder::new().name("reovim-job".into()).spawn(move || {
+        let mut completion = completion;
         let value = run();
-        drop(admitted);
-        let _ = sender.send(value);
+        if let Some(sender) = completion.sender.take() {
+            let _ = sender.send(value);
+        }
     })?;
     Ok(Job { receiver })
 }

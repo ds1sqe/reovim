@@ -70,7 +70,8 @@ fn subprocess(name: &str, missing: bool) -> bool {
 
 pub fn native(rig: &Rig) {
     let path = std::env::var("REOVIM_SYNTAX_MODULE").unwrap();
-    let (name, module) = reovim_kernel_abi::load(&path).unwrap();
+    let (name, module) =
+        reovim_kernel_abi::load_with_jobs(&path, None).unwrap();
     rig.load(&name, module).unwrap();
 }
 

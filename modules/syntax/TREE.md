@@ -25,34 +25,34 @@ content into a second Buffer or creating History. Edits update retained trees
 and recompute injection groups; vanished children retire. Install a refreshed
 forest atomically at the view's generation. No partial forest becomes current.
 
-Cold open validates and allocates the source atomically, starting generation1
-unsettled with no tree. Cold query compilation runs on one hosted worker;
-it never calls the Kernel or Client, touches a view or blocks a read. Queries
-publish atomically, colours first; needed unready queries keep reads pending.
-Tokens contain no captures until the first complete
-forest is installed. An initial parsing failure is a sticky generation1 read
-error. No edited-empty-root tree is fabricated.
+Cold open validates and allocates source atomically: generation1, unsettled,
+no tree. Hosted composition binds the trusted native
+[owned-work capability](../../kernel/abi/include/reovim-work.h) to the shared
+Host executor. Query compilation and each forest job own their inputs;
+neither receives a Kernel or Client execution context. Compiled queries
+publish with release/acquire readiness. Token answers stay provisional while
+needed highlights are unready, even after the forest has completed.
 
-Reads share a per-view 4 ms parse slice, including injection matching and
-child parsing. After a slice, the named 8 ms monotonic frame window prevents
-another read from advancing that view; tokens remain unsettled and exact
-reads return `Busy`. Edits do not reset this window. Cancellation is
-cooperative:
-a parser slice can overshoot its deadline until the next progress callback.
-Keep the same parser, immutable input snapshot and old tree while resuming.
-Later edits never discard progress. Coalesce them into one conservative
-`TSInputEdit`; once the snapshot completes, shift its complete forest to
-current coordinates and parse the current snapshot incrementally. During
-continued editing that shifted forest supplies provisional colours; after
-input stops, bounded reads catch up to the exact current generation. The
-last complete forest is carried through every accepted edit by
-`ts_tree_edit`. Pending token answers use that shifted forest, carry the
-current generation and `settled: false`; syntax is provisional. Clients paint
-it, cache only settled answers and request another frame until settled.
-`node`, `objects` and `language` share the same slice window as tokens.
-They return exact data when settled, otherwise `Busy`. Repeated calls make
-progress without a TUI; an operator retains its request across frames until
-it succeeds, fails or is cancelled. No read forces an unbounded parse.
+Reads admit work, poll completion and publish a complete forest; they never
+parse or walk injection queries. Each job owns an immutable source snapshot,
+its parser and edited old-tree copies. Close/unload signals cancellation
+without joining; native code/data remains pinned through all job/control
+leases. Admission refusal is explicit, with no inline fallback. Completion
+wakes the hosted presentation owner.
+Later edits retain in-flight progress and coalesce into one conservative
+`TSInputEdit`. Once that snapshot completes, shift its complete forest to
+current coordinates and admit the current snapshot incrementally. During
+continued editing the shifted forest supplies provisional colours. Exact
+publication requires the current snapshot and no intervening fresh-parse
+invalidation. No partial forest becomes current. Pending token answers carry
+the current generation and `settled: false`; Clients paint them and cache
+only settled answers. Exact node, language, object, fold and indent reads
+return `Busy` until the current forest is ready. Owner polling works without
+a TUI and does not itself advance parsing.
+
+Foreground fold/decoration projections retain a 4 ms slice and 8 ms window.
+Snapshot preparation, adoption and viewport queries remain owner work; their
+input latency bounds require measurement.
 
 An edit validates text, span, generation and allocation synchronously, then
 accepts its text atomically. A failure discovered during deferred parsing is
@@ -66,8 +66,8 @@ re-evaluate the edit range widened to touched or shifted injection scopes;
 retain other matches,
 including separate matches of a combined pattern. Offset directives retain a
 conservative whole-view dependency. Cached records and range fragments are
-bounded to 4096 each per view and share the query work budget. Tokens evaluate
-only trees intersecting the requested viewport.
+bounded to 4096 each per view and share the query work budget. Tokens query
+only trees intersecting the viewport.
 
 Missing injected grammars leave the nearest parsed ancestor authoritative;
 a missing injection query contributes no children. Malformed or unsupported
@@ -131,7 +131,7 @@ same forest. Folds evaluate the pinned `folds.scm` through the existing
 query evaluator and synchronized Client syntax child. Indentation evaluates
 the pinned `indents.scm`. The [view declaration](api/src/lib.rs)
 owns their records, coordinates and bounds. Fold queries load lazily on the
-existing compiler worker; readiness yields `Busy` without blocking a read.
+shared Host executor; readiness yields `Busy` without blocking a read.
 The pinned bare `trim! @fold` removes trailing blank lines. Other trim forms
 and trimming repeated captures are refused; no unsupported directive is skipped.
 
@@ -145,7 +145,7 @@ not in this Module. This preserves query facts without baking a window's
 options or foldexpr's lossy start encoding into the syntax contract.
 
 Each view caches the whole candidate set for its current generation.
-Computation shares parsing's cooperative 4 ms / 8 ms window, retaining the
+Computation uses the foreground 4 ms / 8 ms projection window, retaining the
 query cursor and work budget across reads; until complete, `Busy` returns
 no partial result. Ready reads only filter the cache by viewport. An edit
 invalidates it; recomputation currently uses no incremental reuse. Capture

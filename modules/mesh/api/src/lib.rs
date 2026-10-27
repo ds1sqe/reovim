@@ -13,7 +13,7 @@ extern crate alloc;
 use reovim_sdk::declare;
 
 declare! {
-    /// `/self/mesh/open`: derive a parsed view over a readable draft/2.
+    /// `/self/mesh/open`: derive a parsed view over a readable draft/4.
     /// Open returns an independent root; retain a READ root lease.
     /// Pump advances one bounded source capture or job poll/admission turn.
     /// No parse runs inline. Last root close retires its children and jobs.

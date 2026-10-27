@@ -88,6 +88,12 @@ pub fn wake_pair() -> Result<(WakeSender, WakeReceiver), Error> {
     Err(Error::Unsupported)
 }
 
+impl WakeReceiver {
+    pub fn wait(&mut self, _: u64) -> Result<bool, Error> {
+        Err(Error::Unsupported)
+    }
+}
+
 impl WakeSender {
     pub fn notify(&self) -> Result<(), Error> {
         Err(Error::Unsupported)
@@ -122,7 +128,10 @@ pub fn load(_: &str) -> Result<Library, Error> {
     Err(Error::Unsupported)
 }
 
-pub fn symbol(_: &Library) -> Result<*const core::ffi::c_void, Error> {
+pub fn symbol(
+    _: &Library,
+    _: &core::ffi::CStr,
+) -> Result<*const core::ffi::c_void, Error> {
     Err(Error::Unsupported)
 }
 

@@ -7,7 +7,7 @@ pending unsaved changes; it is independent of server History. Mesh never
 syncs, edits, saves or owns a second History.
 
 `mesh_open/1.open(source) -> Rd` requires WRITE on `/self/mesh/open`.
-The source must be readable and offer Client draft/2 with a nonzero
+The source must be readable and offer Client draft/4 with a nonzero
 generation (zero denotes no accepted geometry). Each call creates
 an independent root with `source` and `parsed` READ children. Composition
 opens once and shares that root between picture and render consumers.

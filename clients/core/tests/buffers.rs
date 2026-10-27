@@ -711,3 +711,114 @@ fn content_generation_tracks_visible_edits_independently_of_history() {
 }
 
 mod refresh;
+fn pending_edit(
+    drafts: &Drafts,
+    draft: Draft,
+    generation: u64,
+    at: u64,
+    len: u64,
+    value: &str,
+) -> Result<(), Error> {
+    drafts.on(|ctx| {
+        draft::Call(ctx, draft.h).replace_pending(draft::PendingEdit {
+            expected_generation: generation,
+            at,
+            len,
+            text: value.into(),
+        })
+    })
+}
+
+#[test]
+fn late_suffix_and_long_scalar_run_share_the_pending_insertion() {
+    let rig = Rig::new("buffers-pending-pair");
+    let it = Drafts::over(&rig);
+    let draft = it.scratch();
+    for at in 0..255 {
+        it.edit(draft, at, 0, "x").unwrap();
+    }
+    it.reserve(draft, 2).unwrap();
+    it.edit(draft, 255, 0, "(").unwrap();
+    for index in 0..300 {
+        let generation =
+            it.on(|ctx| draft::Call(ctx, draft.h).generation()).unwrap();
+        pending_edit(&it, draft, generation, 256 + index * 2, 0, "é").unwrap();
+    }
+    let generation =
+        it.on(|ctx| draft::Call(ctx, draft.h).generation()).unwrap();
+    pending_edit(&it, draft, generation, 856, 0, ")").unwrap();
+    let inserted = format!("{}({})", "x".repeat(255), "é".repeat(300));
+    assert_eq!(it.bytes(draft.rd), inserted.as_bytes());
+    it.sync(draft).unwrap();
+    it.walk(draft, true).unwrap();
+    assert_eq!(it.bytes(draft.rd), "x".repeat(255).as_bytes());
+    it.walk(draft, false).unwrap();
+    assert_eq!(it.bytes(draft.rd), inserted.as_bytes());
+}
+
+#[test]
+fn refused_pending_edits_preserve_generation_content_and_undo() {
+    let rig = Rig::new("buffers-pending-fence");
+    let it = Drafts::over(&rig);
+    let draft = it.scratch();
+    it.edit(draft, 0, 0, "(é").unwrap();
+    let generation =
+        it.on(|ctx| draft::Call(ctx, draft.h).generation()).unwrap();
+    assert_eq!(
+        pending_edit(&it, draft, generation - 1, 3, 0, ")"),
+        Err(Error::Stale)
+    );
+    assert_eq!(
+        pending_edit(&it, draft, generation, 2, 0, ")"),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        pending_edit(&it, draft, generation, 99, 0, ")"),
+        Err(Error::Invalid)
+    );
+    assert_eq!(it.bytes(draft.rd), "(é".as_bytes());
+    assert_eq!(
+        it.on(|ctx| draft::Call(ctx, draft.h).generation()).unwrap(),
+        generation
+    );
+    pending_edit(&it, draft, generation, 3, 0, ")").unwrap();
+    it.sync(draft).unwrap();
+    it.walk(draft, true).unwrap();
+    assert_eq!(it.bytes(draft.rd), b"");
+}
+
+#[test]
+fn pending_edit_outside_the_last_insertion_uses_normal_edit_semantics() {
+    let rig = Rig::new("buffers-pending-outside");
+    let it = Drafts::over(&rig);
+    let draft = it.scratch();
+    it.edit(draft, 0, 0, "base").unwrap();
+    it.sync(draft).unwrap();
+    it.edit(draft, 4, 0, "tail").unwrap();
+    let generation =
+        it.on(|ctx| draft::Call(ctx, draft.h).generation()).unwrap();
+    pending_edit(&it, draft, generation, 0, 4, "head").unwrap();
+    assert_eq!(it.bytes(draft.rd), b"headtail");
+    it.sync(draft).unwrap();
+    it.walk(draft, true).unwrap();
+    assert_eq!(it.bytes(draft.rd), b"base");
+}
+
+#[test]
+fn pending_composition_refuses_oversized_text_before_changing_the_draft() {
+    let rig = Rig::new("buffers-pending-limit");
+    let it = Drafts::over(&rig);
+    let draft = it.scratch();
+    let source = "x".repeat(1 << 20);
+    it.edit(draft, 0, 0, &source).unwrap();
+    let generation =
+        it.on(|ctx| draft::Call(ctx, draft.h).generation()).unwrap();
+    assert_eq!(
+        pending_edit(&it, draft, generation, 1 << 20, 0, ")"),
+        Err(Error::NoSpace)
+    );
+    assert_eq!(it.bytes(draft.rd), source.as_bytes());
+    it.sync(draft).unwrap();
+    it.walk(draft, true).unwrap();
+    assert_eq!(it.bytes(draft.rd), b"");
+}

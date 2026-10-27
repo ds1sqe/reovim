@@ -18,7 +18,7 @@ required-features = ["std"]
 # On by default; the portable check turns it off so the workspace-wide
 # feature set stays no_std there.
 default = ["std"]
-std = ["reovim-host/std"]
+std = ["reovim-host/std", "reovim-kernel-abi/std"]
 
 [dependencies]
 reovim-git-api = { path = "../../modules/git/api" }

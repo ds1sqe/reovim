@@ -343,9 +343,16 @@ declare! {
     /// 1..=256 edits, returning `Invalid` outside that bound and `Stale`
     /// for a stale draft. It flushes the prior pending revision only
     /// when that many edits would not fit. This capacity checkpoint is
-    /// no lease; unrelated edits may consume room. A pair host reserves
-    /// two before its scalar so the scalar and its single suffix edit
-    /// stay on the same side of a capacity boundary.
+    /// no lease; unrelated edits may consume room.
+    /// `replace_pending` fences the visible generation before editing.
+    /// An edit wholly inside the last pending insertion, including an
+    /// append at its end, composes into that insertion before the capacity
+    /// check. Other spans use normal pending edit behavior. This keeps a
+    /// delayed pair suffix in its insertion's undo step without amending
+    /// committed History. Compacted text remains limited to 1 MiB;
+    /// exhaustion returns `NoSpace` before changing content. Compacted
+    /// spans require UTF-8 boundaries (`Invalid`); a generation mismatch
+    /// returns `Stale`.
     /// `generation` counts atomic visible content changes, including
     /// pending edits, undo, redo and reload. Reads preserve it; sync
     /// preserves it unless canonical content differs from the draft.
@@ -354,16 +361,36 @@ declare! {
     /// fence close/reopen additionally by the resolved draft rd.
     /// Explicit source refresh and its leased status are owned by
     /// `clients/core/api/refresh.md`; it never flushes pending edits.
-    /// Version 2 replaces Experimental version 1; callers rebuild.
-    api draft ver 2 {
+    /// Version 4 unifies Experimental refresh and pending composition.
+    /// Callers rebuild.
+    ///
+    /// ```no_run
+    /// use reovim_client_api::draft;
+    /// use reovim_kernel_interface::{Calls, Error, Handle};
+    /// fn append(mut ctx: &dyn Calls, h: Handle, at: u64)
+    ///     -> Result<(), Error>
+    /// {
+    ///     let mut call = draft::Call(&mut ctx, h);
+    ///     let generation = call.generation()?;
+    ///     call.replace_pending(draft::PendingEdit {
+    ///         expected_generation: generation,
+    ///         at, len: 0, text: ")".into(),
+    ///     })
+    /// }
+    /// ```
+    api draft ver 4 {
         0 sync() -> (): WRITE;
         1 reload() -> (): WRITE;
         2 reserve(edits: u32) -> (): WRITE;
         3 generation() -> u64: READ;
         4 refresh(expected: u64) -> Rd: WRITE;
+        5 replace_pending(change: PendingEdit) -> (): WRITE;
     }
     record Refresh {
         done: bool, error: utf8(16), generation: u64, external: bool
+    }
+    record PendingEdit {
+        expected_generation: u64, at: u64, len: u64, text: utf8(1 << 20)
     }
 }
 
@@ -900,34 +927,45 @@ mod tests {
 }
 
 declare! {
-    /// Optional Client insert pairing policy, served at `/self/pairs/resolve`.
-    /// The host calls `before` before accepting a scalar, then `after` once
-    /// the scalar is in its draft, including an owned step-over. The
-    /// after read can withdraw an angle once a call's closing key proves
-    /// a comparison. `Busy` retains that request across
-    /// frames. It never syncs History. `clear` retires provenance on movement,
-    /// unrelated commands, reload or cancellation. Decisions are UTF-8 byte
-    /// edits over that exact draft; the host validates them before applying.
-    /// `active` engages pairing's capacity checkpoint; false bypasses
-    /// pairing, including reserve calls, preserving ordinary undo.
-    /// A false `handled` leaves normal insertion unchanged. A handled reply
-    /// optionally replaces one span and always sets the insertion cursor.
+    /// Optional Client insert pairing policy at `/self/pairs/resolve`.
+    /// `before` handles known owned step-over without reading syntax.
+    /// After applying the scalar, `accepted` records its actual UTF-8
+    /// insertion or step-over and returns whether exact work is pending.
+    /// Neither operation waits for a tree. `active: false` bypasses pair
+    /// edits and capacity policy, preserving ordinary insertion behavior.
+    ///
+    /// Composition calls `poll` only with no input ready. It advances
+    /// bounded exact work and returns `Busy` until one decision is ready.
+    /// Queued scalars always dispatch; a non-scalar clears pending work
+    /// before normal handling. No call syncs History. `clear` also retires
+    /// ownership on movement, reload, disable or cancellation.
+    ///
+    /// Keys and decisions fence the draft's visible content generation,
+    /// independently of syntax view generations. A handled decision
+    /// optionally replaces one UTF-8 byte span and sets the insertion
+    /// cursor. A polled decision preserves the latest accepted cursor.
+    /// The host validates generation, spans and cursor before
+    /// applying it through draft `replace_pending`. Foreign edits,
+    /// including same-byte writes, invalidate pending provenance.
+    /// Version 2 replaces Experimental version 1; callers rebuild.
     ///
     /// ```ignore
     /// pairs.clear (pairs.at "/self/pairs/resolve") draft
     /// ```
-    api pairs ver 1 {
+    api pairs ver 2 {
         0 before(key: PairKey) -> PairDecision: READ;
-        1 after(key: PairKey) -> PairDecision: READ;
+        1 accepted(key: PairKey) -> bool: READ;
         2 clear(draft: Rd) -> (): READ;
+        3 poll(draft: Rd) -> PairDecision: READ;
     }
-    record PairKey { draft: Rd, at: u64, cursor: u64, scalar: u64 }
+    record PairKey {
+        draft: Rd, generation: u64, at: u64, cursor: u64, scalar: u64
+    }
     record PairDecision {
-        active: bool, handled: bool, edit: bool, at: u64, len: u64,
-        text: utf8(65536), cursor: u64
+        generation: u64, active: bool, handled: bool, edit: bool,
+        at: u64, len: u64, text: utf8(65536), cursor: u64
     }
 }
-
 declare! {
     /// `/self/vim/saving`: the current save batch, independent of message
     /// text. Raw READ and `state` return the same record and advance no job.

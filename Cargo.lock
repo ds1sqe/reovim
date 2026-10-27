@@ -690,6 +690,7 @@ dependencies = [
  "reovim-client-sh",
  "reovim-client-tui",
  "reovim-fs-api",
+ "reovim-host",
  "reovim-kernel-abi",
  "reovim-kernel-interface",
  "reovim-module-coreutils",

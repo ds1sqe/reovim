@@ -422,12 +422,37 @@ impl WakeSender {
 }
 
 impl WakeReceiver {
-    fn received(&self) -> Result<(), Error> {
-        let mut byte = [0];
-        let read = (&self.stream).read(&mut byte)?;
-        self.state.pending.store(false, Ordering::Release);
-        if read == 0 { Err(Error::Io) } else { Ok(()) }
+    pub fn wait(&mut self, ms: u64) -> Result<bool, Error> {
+        let began = Instant::now();
+        loop {
+            let elapsed =
+                u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+            match tty::ready(-1, ms.saturating_sub(elapsed), Some(self)) {
+                tty::Ready::Wake => return self.consume().map(|()| true),
+                tty::Ready::Idle if elapsed >= ms => return Ok(false),
+                tty::Ready::Idle => (),
+                _ => return Err(Error::Io),
+            }
+        }
     }
+
+    fn consume(&mut self) -> Result<(), Error> {
+        receive_notification(&mut self.stream, &self.state)
+    }
+
+    fn received(&self) -> Result<(), Error> {
+        receive_notification(&mut &self.stream, &self.state)
+    }
+}
+
+fn receive_notification(
+    reader: &mut impl Read,
+    state: &WakeState,
+) -> Result<(), Error> {
+    let mut byte = [0];
+    let read = reader.read(&mut byte)?;
+    state.pending.store(false, Ordering::Release);
+    if read == 0 { Err(Error::Io) } else { Ok(()) }
 }
 
 impl Drop for WakeReceiver {
@@ -494,6 +519,12 @@ mod dl {
     /// One `dlopen` handle.
     pub struct Library(*mut c_void);
 
+    // SAFETY: the immutable loader handle is MT-safe; its final owner closes
+    // it only after all users of its code and data have released their pin.
+    unsafe impl Send for Library {}
+    // SAFETY: as above; a library handle does not share a Module's state.
+    unsafe impl Sync for Library {}
+
     impl Drop for Library {
         fn drop(&mut self) {
             // SAFETY: `0` came from a successful `dlopen` and is closed
@@ -515,9 +546,12 @@ mod dl {
         Ok(Library(handle))
     }
 
-    pub fn symbol(library: &Library) -> Result<*const c_void, Error> {
+    pub fn symbol(
+        library: &Library,
+        name: &core::ffi::CStr,
+    ) -> Result<*const c_void, Error> {
         // SAFETY: the handle is live and the name NUL-terminated.
-        let symbol = unsafe { dlsym(library.0, c"rv_module_entry".as_ptr()) };
+        let symbol = unsafe { dlsym(library.0, name.as_ptr()) };
         if symbol.is_null() {
             return Err(Error::Unsupported);
         }

@@ -243,16 +243,21 @@ def visible_hints(editor, result):
     result["whichkey_success"] = not result["whichkey_over_limit"]
 
 
-def pane(binary, directory):
-    source, ignored_files = fixture(directory)
-    environment = dict(
+def recorded_environment(binary, source, ignored_files, mode):
+    return dict(
         binary=binary, binary_sha256=hashlib.sha256(
             Path(binary).read_bytes()).hexdigest(),
-        probes=os.environ.get("REOVIM_PERF_PROBES", "all"),
+        probe_mode=mode,
         source=str(source), loadavg=os.getloadavg(), cpus=os.cpu_count(),
         endpoint="before PTY write to complete requested cursor-show frame",
         limit_ns=m.LIMIT, fixture_files=10000,
         ignored_fixture_files=ignored_files)
+
+
+def pane(binary, directory):
+    source, ignored_files = fixture(directory)
+    mode = os.environ.setdefault("REOVIM_PERF_PROBES", "all")
+    environment = recorded_environment(binary, source, ignored_files, mode)
     (directory / "environment.json").write_text(
         json.dumps(environment, indent=2))
     previous = Path.cwd()

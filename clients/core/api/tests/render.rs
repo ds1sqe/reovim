@@ -246,3 +246,17 @@ fn git_presentation_rendering_and_actions_stay_public() {
     assert_eq!(methods[2].right, Rights::WRITE);
     assert_eq!(methods[3].right, Rights::WRITE);
 }
+
+#[test]
+fn draft_union_retains_refresh_and_pending_composition_methods() {
+    let decl = reovim_client_api::draft::decl();
+    assert_eq!(decl.ver, 4);
+    assert_eq!(
+        (decl.methods[4].number, decl.methods[4].name.as_str()),
+        (4, "refresh")
+    );
+    assert_eq!(
+        (decl.methods[5].number, decl.methods[5].name.as_str()),
+        (5, "replace_pending")
+    );
+}

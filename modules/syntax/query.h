@@ -16,6 +16,7 @@ struct query *query_indent_load(const rv_calls *, const char *, const char *,
 struct query *query_decoration_load(const rv_calls *, const char *, const char *,
                                     const TSLanguage *);
 void query_stop(void);
+void query_warnings(const rv_calls *);
 int query_status(struct query *, const rv_calls *);
 struct parsed;
 struct injection;

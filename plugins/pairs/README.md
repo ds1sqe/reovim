@@ -16,28 +16,47 @@ pair provider. Both keep the reference Vim behavior for the whole corpus.
 ## Contract and editing authority
 
 The [Client declaration](../../clients/core/api/src/lib.rs) owns `pairs`.
-The optional provider is `/self/pairs/resolve`. Vim's host records the key,
-asks `before` about owned step-over, accepts a declined scalar through its
-normal engine, then asks `after` with the accepted scalar's byte start and
-insertion cursor. The provider reads that exact draft and its READ syntax
-child, never a separate syntax view. Each handled answer is one checked
-replacement and insertion cursor. An active before reply makes the host call
-`draft.reserve(2)` before accepting the scalar: prior pending edits flush only
-when necessary, keeping the scalar and generated edit together across capacity
-boundaries. Disabled pairing skips reserve entirely. The host applies normal draft
-edits without syncing the insert revision. Undo removes the typed opener and
-its generated half together. Owned step-over also re-reads syntax, so a
-completed call can prove that a tentative angle must be withdrawn.
+The optional provider is `/self/pairs/resolve`. Vim's host asks `before`
+about known owned step-over, accepts a declined scalar through its engine,
+then calls `accepted` with the actual UTF-8 start, cursor and visible draft
+generation. These calls read no syntax. A first pending key may make one
+bounded exact attempt; subsequent queued scalars always dispatch immediately.
+The provider reads that draft's READ syntax child, never a separate view.
 
-An exact syntax read may return Busy. The host retains that accepted key's
-request across frames and queues subsequent scalar input in order. No frame
-spins or forces a synchronous parse. A queued non-scalar key, such as Backspace
-or movement, cancels pending generation and provenance, then runs normally.
-Accepted text remains until that command changes it. Escape or Ctrl-C cancels
-pending generation and leaves Insert while retaining accepted text. Stale or
-failed queries discard pending generated edits and keep accepted text. Every completed answer is
-fenced against the host's current draft bytes before application. Engine
-bookkeeping updates marks, undo and cursor for generated edits too.
+Composition calls `Editor::poll_pairs` when no input is ready. An exact
+syntax read may return Busy and keeps its shared parse slice/window limits.
+Each poll advances one accepted scalar against exact facts for the current
+generation. New input restarts partial replay. Completion returns one
+checked replacement and insertion cursor; the host fences generation again
+before applying it. Syntax view generations are not draft generations.
+Engine bookkeeping updates marks, undo and cursor for generated edits too.
+
+Pending opener anchors are private byte positions: the run's origin plus
+its UTF-8 prefix widths. Contiguous accepted input advances their right
+boundary. The retained run lets virtual owned step-over credit a typed
+closer before inserting any missing suffix. The existing policy handles
+nested pairs, quote promotion, tag names and tentative angle withdrawal;
+no authored closer becomes owned. Admission retains at most 64 opener
+candidates plus existing owned suffixes, and at most 1 MiB of accepted input.
+Resolving work still obeys the owned-suffix bound. Exhaustion cancels pair
+work while retaining the accepted text; input never waits for room.
+
+An active host reserves two draft edits before starting pair work. While
+work is pending it makes no further reservations. Active pair insertions
+and generated edits use draft `replace_pending`: edits inside the last
+uncommitted insertion compose before the capacity check. A full chunk falls
+back to an ordinary scalar edit; it does not cap the insert session. A late
+suffix retains the declared composition bound. This keeps a long
+scalar run and its late closer in one undo step. It never amends committed
+History or syncs an insert revision. Disabled pairing uses ordinary edits.
+The [draft declaration](../../clients/core/api/src/lib.rs) owns generation,
+capacity, composition and edit-size refusal semantics.
+
+A non-scalar key cancels pending generation and provenance before running
+normally. Escape or Ctrl-C leaves Insert while retaining accepted text.
+Foreign edits, stale or failed queries and malformed decisions discard
+pending pair work and retain accepted draft content. An edit refusal reads
+that accepted draft back into the engine, preserving its pending revision.
 
 ## Policy and provenance
 

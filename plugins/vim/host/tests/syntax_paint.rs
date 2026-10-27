@@ -1,5 +1,11 @@
 //! Native syntax -> Client cache -> Vim -> TUI colour-screen journeys.
 
+#[path = "syntax_background/mod.rs"]
+mod background;
+
+#[path = "syntax_background/binding.rs"]
+mod binding;
+
 #[path = "syntax_decorations/mod.rs"]
 mod decorations;
 #[path = "syntax_fences/mod.rs"]
@@ -115,8 +121,7 @@ fn observed_native_folds(
     decorations: &Rc<RefCell<Vec<view::Decorations>>>,
     busy: &Rc<Cell<(usize, bool)>>,
 ) -> Rc<RefCell<Vec<view::Range>>> {
-    let path = std::env::var("REOVIM_SYNTAX_MODULE").unwrap();
-    let (name, module) = reovim_kernel_abi::load(&path).unwrap();
+    let (name, module, _) = binding::load(None, std::convert::identity);
     let queries = Rc::new(RefCell::new(Vec::new()));
     let drivers = module
         .drivers
@@ -184,6 +189,7 @@ fn rust_and_live_insert() {
     assert_eq!(frame(&mut tui).lines[1], "fn named() {}");
     typed(&mut tui, "gg0vl");
     let selected = frame(&mut tui);
+    let selected = settle(&mut tui, selected);
     assert_eq!(
         style(&selected, 0, 0),
         sgr::capture("keyword") | sgr::look(sgr::SELECTION)
@@ -337,6 +343,11 @@ fn subprocess(name: &str, dir: &Path) {
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--include-ignored", "--nocapture"])
         .env("REOVIM_PAINT_CHILD", "1")
+        .env(
+            "REOVIM_PERF_PROBES",
+            std::env::var("REOVIM_PERF_PROBES")
+                .unwrap_or_else(|_| "all".into()),
+        )
         .env("REOVIM_SYNTAX_MODULE", dir.join("syntax.rvm"))
         .env("REOVIM_SYNTAX_PARSER_DIR", dir.join("site/parser"))
         .status()
@@ -752,18 +763,25 @@ fn tree_case(i: usize, name: &str, text: &str, keys: &str, expected: &str) {
     let rig = Rig::new(&format!("tree-object-{i}"));
     rig.file(name, text.as_bytes());
     native(&rig);
-    let (_, mut tui, vim) = editor(&rig, name);
+    let (host, mut tui, vim) = editor(&rig, name);
     typed(&mut tui, keys);
-    tree_line(&mut tui, &vim, 0, expected);
+    tree_line(&host, &mut tui, &vim, 0, expected);
 }
 
-fn tree_line(tui: &mut Tui, vim: &Editor, row: usize, expected: &str) {
+fn tree_line(
+    host: &Host,
+    tui: &mut Tui,
+    vim: &Editor,
+    row: usize,
+    expected: &str,
+) {
     let mut screen = frame(tui);
     for _ in 0..1000 {
         if !vim.waiting() && screen.lines[row] == expected {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
+        vim.poll_pairs(&host.own()).unwrap();
         tui.tick().unwrap();
         screen = frame(tui);
     }
@@ -1092,28 +1110,6 @@ fn cancel_tree(cancel: &str) {
 }
 
 #[test]
-fn native_library_drop_joins_an_active_query_compile() {
-    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
-        subprocess(
-            "native_library_drop_joins_an_active_query_compile",
-            &install(),
-        );
-        return;
-    }
-    for i in 0..3 {
-        let rig = Rig::new(&format!("tree-drop-{i}"));
-        rig.file("note.rs", b"fn first() {}\n");
-        native(&rig);
-        let (host, mut tui, _) = editor(&rig, "note.rs");
-        frame(&mut tui);
-        drop(tui);
-        drop(host);
-        // Dropping the Kernel can dlclose without Module::stop.
-        drop(rig);
-    }
-}
-
-#[test]
 fn native_macro_resumes_queued_keys_and_keeps_one_undo() {
     if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
         subprocess(
@@ -1132,15 +1128,15 @@ fn native_macro_resumes_queued_keys_and_keeps_one_undo() {
     text.push_str("```\n");
     rig.file("note.md", text.as_bytes());
     native(&rig);
-    let (_, mut tui, vim) = editor(&rig, "note.md");
+    let (host, mut tui, vim) = editor(&rig, "note.md");
     typed(&mut tui, "jqadifA // macro<Esc>q");
-    tree_line(&mut tui, &vim, 1, "fn target() {  } // macro");
+    tree_line(&host, &mut tui, &vim, 1, "fn target() {  } // macro");
     typed(&mut tui, "uu");
-    tree_line(&mut tui, &vim, 1, "fn target() { alpha(); }");
+    tree_line(&host, &mut tui, &vim, 1, "fn target() { alpha(); }");
     typed(&mut tui, "@a");
-    tree_line(&mut tui, &vim, 1, "fn target() {  } // macro");
+    tree_line(&host, &mut tui, &vim, 1, "fn target() {  } // macro");
     typed(&mut tui, "u");
-    tree_line(&mut tui, &vim, 1, "fn target() { alpha(); }");
+    tree_line(&host, &mut tui, &vim, 1, "fn target() { alpha(); }");
 }
 
 #[test]

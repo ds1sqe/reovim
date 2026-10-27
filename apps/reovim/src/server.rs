@@ -68,7 +68,9 @@ pub fn boot(
         booted.push(module);
     }
     let kernel = Rc::new(kernel);
-    crate::startup::during("syntax.load", || crate::syntax::load(&kernel));
+    crate::startup::during("syntax.load", || {
+        crate::syntax::load(&kernel, wake.cloned());
+    });
     Ok((kernel, booted))
 }
 
@@ -138,11 +140,15 @@ fn written(
 /// the `modules` table are the binary's and stay. The socket server
 /// serves it, and so does the Client inside the bare editor, so a load
 /// reaches the same ABI either way.
-pub struct Files;
+#[derive(Clone, Default)]
+pub struct Files {
+    pub wake: Option<wake::Sender>,
+}
 
 impl Loader for Files {
     fn load(&mut self, kernel: &Kernel, path: &str) -> Result<(), Error> {
-        let (name, booted) = reovim_kernel_abi::load(path)?;
+        let (name, booted) =
+            reovim_kernel_abi::load_with_jobs(path, self.wake.clone())?;
         kernel.load(&name, booted.module, booted.drivers).map(|_| ())
     }
 
@@ -182,13 +188,14 @@ impl Links {
     ) -> Result<Self, Fail> {
         let listener = link::listen(socket)?;
         let (sender, inbound) = channel();
+        let files = Files { wake: wake.clone() };
         thread::spawn(move || accept_loop(&listener, &sender, wake.as_ref()));
         let socket = socket.to_string();
         Ok(Self {
             inbound,
             queued: None,
             connections: BTreeMap::new(),
-            files: Files,
+            files,
             socket,
         })
     }
@@ -199,6 +206,10 @@ impl Links {
             self.queued = self.inbound.try_recv().ok();
         }
         self.queued.is_some()
+    }
+
+    pub fn files(&self) -> Files {
+        self.files.clone()
     }
 
     /// Serve one message if one arrives within `wait`, forever with
@@ -315,7 +326,7 @@ mod tests {
             inbound: receiver,
             queued: None,
             connections: BTreeMap::new(),
-            files: Files,
+            files: Files::default(),
             socket: String::new(),
         };
         assert!(!links.has_message());

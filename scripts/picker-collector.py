@@ -63,8 +63,10 @@ class Editor:
         self.samples = []
         self.signature = None
         self.shape = None
+        mode = os.environ.get("REOVIM_PERF_PROBES", "all")
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
+            os.environ["REOVIM_PERF_PROBES"] = mode
             os.environ["TERM"] = "xterm-256color"
             os.environ["XDG_CONFIG_HOME"] = str(directory / "config")
             os.environ["XDG_DATA_HOME"] = str(directory / "data")

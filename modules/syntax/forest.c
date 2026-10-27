@@ -1,5 +1,6 @@
 /* Atomic forests over one draft snapshot; unchanged child parses are retained. */
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <time.h>
 
@@ -10,6 +11,7 @@
 #include "forest.h"
 #include "query.h"
 #include "perf.h"
+#include "work.h"
 
 void forest_free(struct forest *forest) {
     unsigned i;
@@ -30,11 +32,15 @@ static uint64_t now(void) {
     return (uint64_t)time.tv_sec * 1000000000 + (uint64_t)time.tv_nsec;
 }
 
+static _Thread_local const atomic_int *running_cancel;
+
 int forest_expired(uint64_t deadline) {
+    if (running_cancel && atomic_load_explicit(running_cancel,
+                                               memory_order_acquire)) return 1;
     return deadline && now() >= deadline;
 }
 
-struct forest_job {
+struct forest_work {
     struct forest *next, *previous;
     unsigned char touched[FOREST_TREES + 1], complete[FOREST_TREES + 1];
     unsigned origins[FOREST_TREES + 1];
@@ -47,11 +53,18 @@ struct forest_job {
     const struct injection *match;
     uint64_t deadline;
     struct view snapshot;
+    atomic_int cancelled;
+};
+
+struct forest_job {
+    struct forest_work *work;
+    uint64_t token;
     TSInputEdit edit;
     int edited;
 };
 
-void forest_cancel(struct forest_job *job) {
+static void work_drop(void *data) {
+    struct forest_work *job = data;
     if (!job) return;
     if (job->parser) ts_parser_delete(job->parser);
     query_injections_cancel(job->query);
@@ -60,6 +73,18 @@ void forest_cancel(struct forest_job *job) {
     forest_free(job->next);
     free(job->snapshot.text);
     free(job);
+}
+
+void forest_cancel(struct forest_job *job) {
+    if (!job) return;
+    work_release(job->token);
+    work_drop(job->work);
+    free(job);
+}
+
+static void work_cancel(void *data) {
+    struct forest_work *job = data;
+    atomic_store_explicit(&job->cancelled, 1, memory_order_release);
 }
 
 static const char *input(void *payload, uint32_t at, TSPoint point,
@@ -71,11 +96,11 @@ static const char *input(void *payload, uint32_t at, TSPoint point,
 }
 
 static bool parse_progress(TSParseState *state) {
-    const struct forest_job *job = state->payload;
+    const struct forest_work *job = state->payload;
     return forest_expired(job->deadline);
 }
 
-static rv_reply parse(struct view *v, struct forest_job *job) {
+static rv_reply parse(struct view *v, struct forest_work *job) {
     struct parsed *node = &job->next->trees[job->index];
     unsigned origin = job->origins[job->index];
     const TSTree *old = job->previous && origin != UINT32_MAX
@@ -94,7 +119,9 @@ static rv_reply parse(struct view *v, struct forest_job *job) {
         (TSInput){v, input, TSInputEncodingUTF8, NULL},
         (TSParseOptions){job, parse_progress});
     perf_end(stage, start, v, 0);
-    if (!node->tree) return (rv_reply){job->deadline ? RV_PENDING : RV_NOSPACE, 0};
+    if (!node->tree)
+        return (rv_reply){forest_expired(job->deadline)
+                           ? RV_CANCELLED : RV_NOSPACE, 0};
     ts_parser_delete(job->parser); job->parser = NULL;
     return (rv_reply){RV_OK, 0};
 }
@@ -300,7 +327,7 @@ static int sort_matches(struct injection **head) {
     return 1;
 }
 
-static rv_reply start_matches(struct view *v, struct forest_job *job) {
+static rv_reply start_matches(struct view *v, struct forest_work *job) {
     struct parsed *node = &job->next->trees[job->index];
     struct parsed *old = job->previous && job->origins[job->index] != UINT32_MAX
         ? &job->previous->trees[job->origins[job->index]] : NULL;
@@ -325,7 +352,7 @@ static rv_reply start_matches(struct view *v, struct forest_job *job) {
                                    &job->budget, &job->query);
 }
 
-static rv_reply finish_matches(struct forest_job *job, struct injection *matches) {
+static rv_reply finish_matches(struct forest_work *job, struct injection *matches) {
     struct parsed *node = &job->next->trees[job->index];
     struct parsed *old = job->previous && job->origins[job->index] != UINT32_MAX
         ? &job->previous->trees[job->origins[job->index]] : NULL;
@@ -351,7 +378,7 @@ static rv_reply finish_matches(struct forest_job *job, struct injection *matches
         cache_bounds(job->next, node->injections) ? RV_OK : RV_NOSPACE, 0};
 }
 
-static rv_reply group_match(const rv_calls *k, struct forest_job *job) {
+static rv_reply group_match(const rv_calls *k, struct forest_work *job) {
     const struct injection *match = job->match;
     const struct grammar *grammar;
     struct injection *group = NULL, **tail = &job->groups;
@@ -504,7 +531,7 @@ static rv_reply retain_children(struct view *v, struct forest *next,
     return (rv_reply){RV_OK, 0};
 }
 
-static rv_reply child(struct view *v, const rv_calls *k, struct forest_job *job) {
+static rv_reply child(struct view *v, const rv_calls *k, struct forest_work *job) {
     struct forest *forest = job->next;
     struct parsed *node = &forest->trees[job->index], *child;
     struct injection *group = job->group;
@@ -545,22 +572,23 @@ static rv_reply child(struct view *v, const rv_calls *k, struct forest_job *job)
     return result;
 }
 
-static struct forest_job *start(struct view *v, const struct forest *old) {
-    struct forest_job *job = calloc(1, sizeof *job);
+static struct forest_work *start(struct view *v, const struct forest *old) {
+    struct forest_work *job = calloc(1, sizeof *job);
     if (!job) return NULL;
     job->snapshot = (struct view){.rd = v->rd, .language = v->language,
         .len = v->len, .generation = v->generation,
         .changed_from = v->changed_from, .changed_to = v->changed_to};
     job->snapshot.text = malloc(v->len ? v->len : 1);
-    if (!job->snapshot.text) { forest_cancel(job); return NULL; }
+    if (!job->snapshot.text) { work_drop(job); return NULL; }
     if (v->len) memcpy(job->snapshot.text, v->text, v->len);
+    atomic_init(&job->cancelled, 0);
     job->budget = QUERY_WORK;
     memset(job->origins, 255, sizeof job->origins);
     job->next = calloc(1, sizeof *job->next);
-    if (!job->next) { forest_cancel(job); return NULL; }
+    if (!job->next) { work_drop(job); return NULL; }
     if (old) {
         job->previous = edited(old, NULL, job->touched, &job->budget);
-        if (!job->previous) { forest_cancel(job); return NULL; }
+        if (!job->previous) { work_drop(job); return NULL; }
         job->origins[0] = 0;
     }
     job->next->count = 1;
@@ -568,7 +596,7 @@ static struct forest_job *start(struct view *v, const struct forest *old) {
     return job;
 }
 
-static rv_reply advance(struct view *v, const rv_calls *k, struct forest_job *job,
+static rv_reply advance(struct view *v, const rv_calls *k, struct forest_work *job,
                           uint64_t deadline) {
     rv_reply result = {RV_OK, 0};
     job->deadline = deadline;
@@ -632,7 +660,8 @@ static int same_text(const struct view *v, const struct view *snapshot) {
 }
 
 static rv_reply finished_snapshot(struct view *v) {
-    struct forest_job *job = v->pending;
+    struct forest_job *pending = v->pending;
+    struct forest_work *job = pending->work;
     struct forest *forest = NULL;
     rv_reply result = {RV_OK, 0};
     int same = same_text(v, &job->snapshot);
@@ -641,11 +670,11 @@ static rv_reply finished_snapshot(struct view *v) {
     if (same) {
         forest = job->next; job->next = NULL;
     } else {
-        if (!job->edited) return (rv_reply){RV_INVALID, 0};
-        result = forest_shift(job->next, &job->edit, &forest);
+        if (!pending->edited) return (rv_reply){RV_INVALID, 0};
+        result = forest_shift(job->next, &pending->edit, &forest);
         if (result.status != RV_OK) return result;
-        v->changed_from = job->edit.start_byte;
-        v->changed_to = job->edit.new_end_byte;
+        v->changed_from = pending->edit.start_byte;
+        v->changed_to = pending->edit.new_end_byte;
     }
     query_folds_cancel(v);
     query_decorations_invalidate(v);
@@ -655,30 +684,67 @@ static rv_reply finished_snapshot(struct view *v) {
     return result;
 }
 
-static rv_reply continue_until(struct view *v, const rv_calls *k,
-                                  uint64_t deadline) {
-    while (v->unsettled && !forest_expired(deadline)) {
-        rv_reply result;
-        int superseded;
-        if (!v->pending) {
-            v->pending = start(v, v->fresh ? NULL : v->forest);
-            if (!v->pending) { v->parse_error = RV_NOSPACE; break; }
-            v->fresh = 0;
-        }
-        result = advance(&v->pending->snapshot, k, v->pending, deadline);
-        if (result.status == RV_PENDING) return (rv_reply){RV_OK, 0};
-        superseded = v->pending->edited;
-        if (result.status == RV_OK) {
-            result = finished_snapshot(v);
-            superseded = 0;
-        }
-        forest_cancel(v->pending); v->pending = NULL;
-        /* A failure of older text must not poison a newer edited snapshot. */
-        if (result.status != RV_OK && !superseded) {
-            v->parse_error = result.status; break;
-        }
+static rv_reply work_run(void *data) {
+    struct forest_work *job = data;
+    running_cancel = &job->cancelled;
+    uint64_t measured = perf_begin(PERF_FOREST);
+    rv_reply result = advance(&job->snapshot, NULL, job, 0);
+    if (atomic_load_explicit(&job->cancelled, memory_order_acquire))
+        result.status = RV_CANCELLED;
+    perf_end(PERF_FOREST, measured, &job->snapshot,
+              result.status != RV_OK && result.status != RV_PENDING);
+    running_cancel = NULL;
+    return result;
+}
+
+static int work_ready(struct forest_work *job, const rv_calls *k) {
+    if (job->stage != 0 || job->index == job->next->count) return 1;
+    struct parsed *node = &job->next->trees[job->index];
+    return !node->tree || query_status(node->grammar->injections, k) != RV_PENDING;
+}
+
+static rv_reply admitted(struct view *v, const rv_calls *k) {
+    struct forest_job *pending = v->pending;
+    if (!pending) {
+        pending = calloc(1, sizeof *pending);
+        if (!pending) return (rv_reply){RV_NOSPACE, 0};
+        pending->work = start(v, v->fresh ? NULL : v->forest);
+        if (!pending->work) { free(pending); return (rv_reply){RV_NOSPACE, 0}; }
+        v->pending = pending; v->fresh = 0;
     }
-    return (rv_reply){v->parse_error ? v->parse_error : RV_OK, 0};
+    if (pending->token || !work_ready(pending->work, k))
+        return (rv_reply){RV_OK, 0};
+    rv_owned_work work = {pending->work,
+        pending->work->snapshot.len + sizeof *pending->work,
+        work_run, work_cancel, work_drop};
+    rv_reply result = work_start(&work);
+    if (result.status == RV_OK) {
+        pending->token = result.value;
+        pending->work = NULL;
+    }
+    return result;
+}
+
+static rv_reply observed(struct view *v, const rv_calls *k) {
+    struct forest_job *pending = v->pending;
+    if (!pending || !pending->token) return admitted(v, k);
+    rv_owned_work work;
+    rv_reply result = work_poll(pending->token, &work);
+    if (!work.run && result.status == RV_PENDING) return (rv_reply){RV_OK, 0};
+    pending->token = 0;
+    pending->work = work.data;
+    if (work.run && result.status == RV_PENDING) return admitted(v, k);
+    int superseded = pending->edited;
+    if (work.run && result.status == RV_OK) {
+        result = finished_snapshot(v);
+        superseded = 0;
+    }
+    forest_cancel(pending); v->pending = NULL;
+    if (result.status != RV_OK && !superseded) {
+        v->parse_error = result.status;
+        return result;
+    }
+    return v->unsettled ? admitted(v, k) : (rv_reply){RV_OK, 0};
 }
 
 uint64_t forest_window(struct view *v) {
@@ -695,20 +761,9 @@ rv_reply forest_pause(struct view *v) {
 }
 
 rv_reply forest_continue(struct view *v, const rv_calls *k) {
-    uint64_t deadline, measured;
-    rv_reply result;
     if (v->parse_error) return (rv_reply){v->parse_error, 0};
     if (!v->unsettled) return (rv_reply){RV_OK, 0};
-    deadline = forest_window(v);
-    if (deadline == UINT64_MAX) return (rv_reply){RV_UNSUPPORTED, 0};
-    /* Tokens and exact reads share one view's frame-length window. */
-    if (!deadline) return (rv_reply){RV_OK, 0};
-    measured = perf_begin(PERF_SLICE);
-    result = continue_until(v, k, deadline);
-    rv_reply paused = forest_pause(v);
-    if (paused.status != RV_OK) return paused;
-    perf_end(PERF_SLICE, measured, v, result.status != RV_OK);
-    return result;
+    return observed(v, k);
 }
 
 const struct parsed *forest_at(const struct view *v, uint32_t at) {

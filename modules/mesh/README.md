@@ -3,7 +3,7 @@
 The portable Module is loaded by TUI composition at `/self/mesh`.
 [The API contract](api/README.md) owns its format, source identity,
 publication, work admission and root-lease behavior. It derives from
-Client draft/2, including pending edits, and owns no editing History.
+Client draft/4, including pending edits, and owns no editing History.
 
 `produce` is the pure `mesh.parse` producer, bound by app composition to
 existing client.jobs and the hosted owned-job adapter. It receives an

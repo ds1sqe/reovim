@@ -536,3 +536,60 @@ fn paged_folds_are_explicitly_unsupported() {
     assert_eq!(scene.editor.position(), active);
     scene.tui.frame(100, 40).unwrap();
 }
+
+#[test]
+fn pending_replacement_preserves_global_page_admission_and_history() {
+    use reovim_kernel_interface::Error;
+    use reovim_text_api::history;
+    let mut scene = Scene::large("pending-global-page");
+    let host = scene.host.clone();
+    let ctx = host.own();
+    let original = scene.tui.over().unwrap();
+    let h = ctx.open(original, Rights::READ | Rights::WRITE).unwrap();
+    let mut calls = &ctx as &dyn Calls;
+    let generation = draft::Call(&mut calls, h).generation().unwrap();
+    let edit = draft::PendingEdit {
+        expected_generation: generation,
+        at: 0,
+        len: 1,
+        text: "A".into(),
+    };
+    assert_eq!(
+        draft::Call(&mut calls, h).replace_pending(edit),
+        Err(Error::Denied)
+    );
+    assert_eq!(draft::Call(&mut calls, h).generation().unwrap(), generation);
+    ops::close(&ctx, h).unwrap();
+    scene.go(":mount hex<CR>1001G");
+    let rd = scene.tui.over().unwrap();
+    let h = ctx.open(rd, Rights::READ | Rights::WRITE).unwrap();
+    let generation = draft::Call(&mut calls, h).generation().unwrap();
+    for (at, len, text) in [(1000 * 68 + 67, 1, "!"), (1000 * 68 + 10, 0, "A")]
+    {
+        assert_eq!(
+            draft::Call(&mut calls, h).replace_pending(draft::PendingEdit {
+                expected_generation: generation,
+                at,
+                len,
+                text: text.into(),
+            }),
+            Err(Error::Invalid)
+        );
+    }
+    assert_eq!(draft::Call(&mut calls, h).generation().unwrap(), generation);
+    draft::Call(&mut calls, h)
+        .replace_pending(draft::PendingEdit {
+            expected_generation: generation,
+            at: 1000 * 68 + 10,
+            len: 1,
+            text: "A".into(),
+        })
+        .unwrap();
+    draft::Call(&mut calls, h).sync().unwrap();
+    assert_eq!(scene.source_byte(16_000), 160);
+    history::Call(&mut calls, h).undo().unwrap();
+    assert_eq!(scene.source_byte(16_000), 0);
+    history::Call(&mut calls, h).redo().unwrap();
+    assert_eq!(scene.source_byte(16_000), 160);
+    ops::close(&ctx, h).unwrap();
+}

@@ -42,6 +42,7 @@
 mod canonical;
 mod ownership;
 mod paging;
+mod pending;
 mod refreshes;
 mod saves;
 mod syntax;
@@ -127,6 +128,24 @@ impl Draft {
     fn published(&mut self, revision: u64) -> Result<(), Error> {
         self.tree.as_mut().ok_or(Error::Denied)?.published = revision;
         Ok(())
+    }
+
+    fn edited_bytes(&self, edits: &[text::Edit]) -> Result<Vec<u8>, Error> {
+        if self.stale.is_some() {
+            return Err(Error::Stale);
+        }
+        if self.byte_source {
+            return Err(Error::Denied);
+        }
+        self.revision()?;
+        let mut next = self.bytes.clone();
+        for edit in edits {
+            let edit = paging::local(self, edit)?;
+            canonical::edit_boundary(&next, &edit, self.readback)?;
+            next = spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
+        }
+        paging::validate_body(self.paging.as_ref(), &next)?;
+        Ok(next)
     }
 
     fn content(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
@@ -484,13 +503,7 @@ impl Buffers {
         }
         // The edits are all or nothing, so they land on a copy first,
         // as modules/text lands one `replace_many`.
-        let mut next = draft.bytes.clone();
-        for edit in edits {
-            let edit = paging::local(draft, edit)?;
-            canonical::edit_boundary(&next, &edit, draft.readback)?;
-            next = spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
-        }
-        paging::validate_body(draft.paging.as_ref(), &next)?;
+        let next = draft.edited_bytes(edits)?;
         draft.content(next)?;
         draft.pending.extend_from_slice(edits);
         // The borrow is gone before the Modify: what a watcher does
@@ -878,6 +891,20 @@ impl draft::Api for Buffers {
         expected: u64,
     ) -> Result<Rd, Error> {
         self.start_refresh(ctx, rd, expected)
+    }
+
+    fn replace_pending(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        change: draft::PendingEdit,
+    ) -> Result<(), Error> {
+        self.pending_replace(
+            ctx,
+            rd,
+            change.expected_generation,
+            text::Edit { at: change.at, len: change.len, text: change.text },
+        )
     }
 
     fn generation(&self, _: &dyn Calls, rd: Rd) -> Result<u64, Error> {

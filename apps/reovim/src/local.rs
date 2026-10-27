@@ -30,8 +30,11 @@ impl Local {
     ) -> Result<Client, Fault> {
         let kernel = kernel.clone();
         let links = links.cloned();
+        let files = links
+            .as_ref()
+            .map_or_else(Files::default, |links| links.borrow().files());
         let local =
-            Self { kernel, connection: Connection::new(), files: Files, links };
+            Self { kernel, connection: Connection::new(), files, links };
         Client::connect(Box::new(local), Vec::new(), clock::now)
     }
 }

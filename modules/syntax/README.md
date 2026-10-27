@@ -68,7 +68,7 @@ libraries stay loaded until module unload; no process or network is started.
 
 Each accepted call returns an independent unnamed view offering the declared
 view API. Open reads and validates UTF-8 source bytes and starts generation
-1 unsettled, with no tree. Reads begin parsing in bounded slices. The view
+1 unsettled, with no tree. Reads admit and poll background parsing. The view
 keeps its source Rd; it opens a
 READ source handle for the initial snapshot, then holds one while the view
 itself is open. Closing the last view handle releases the source and retires
@@ -85,13 +85,13 @@ exact syntax is available; later keys stay queued in order.
 parser kinds and byte ranges in that tree, innermost first, including
 anonymous, ERROR and MISSING nodes under the [view contract](api/src/lib.rs).
 `edit` accepts a generation-checked UTF-8 overlay without writing the source
-or creating History. Parsing continues in cooperative 4 ms slices on token
-reads; provisional answers carry `settled: false`. Exact reads advance one
-shared 4 ms slice, at most once per 8 ms window, and return `Busy` until
-settled. In-flight input is immutable;
-new edits retain its progress and shift the completed forest to current
-bytes. Deferred failures stay visible for that generation until another edit
-or reopen. [TREE.md](TREE.md) owns the pending forest and Client rules. Every
+or creating History. Parsing runs through the shared hosted job capability;
+reads admit, poll and publish, keeping provisional tokens `settled: false`.
+Exact reads return `Busy` until the current forest is ready. In-flight input
+is immutable; later edits retain its progress and shift the completed forest
+to current bytes. Deferred failures remain visible for that generation until
+another edit or reopen. [TREE.md](TREE.md) owns lifetime, publication and
+Client rules. Every
 query/edit polls source changes: unchanged baseline
 bytes preserve an overlay, source bytes matching the visible text acknowledge
 it, and divergence makes the view sticky `Stale`. Without an overlay, changed
@@ -102,15 +102,14 @@ parses fresh. If source events arrive during a snapshot, the view makes at most
 three attempts, then returns `Busy` while retaining the previous state. Watches
 close with handles. Ordinary reads/writes remain `Unsupported`.
 
-One module-owned worker reads query files and compiles each language/kind
-once, shared by all views. First requests queue highlights, injections and
-textobjects in that order. It touches no view and calls no Kernel or Client
-callback. A release/acquire ready flag publishes each complete query; callers
-never inspect partially compiled state. Until needed queries are ready,
-tokens remain unsettled and exact reads return `Busy`. Errors are retained
-and logged once on the caller's next relevant read. Unload abandons queued
-work and joins the active compile before freeing queries or grammar libraries;
-no thread survives the module.
+Shared jobs compile queries once per language/kind without a live view or
+execution context. Release/acquire readiness publishes complete queries;
+unready highlights keep tokens provisional even after forest completion.
+Exact projections return `Busy`; completion wakes the owner. Errors log once
+on the next relevant read. Unload cancels observation without joining;
+native code/data stays pinned through the final worker/cancellation lease.
+The trusted [binding](../../kernel/abi/include/reovim-work.h) owns lifetime
+rules outside the wire ABI.
 
 `injections.scm` supplies child languages and included ranges. Forest refresh
 and edits atomically replace the snapshot, retaining unchanged child parses
@@ -215,16 +214,14 @@ remembered until draft reload/close: one missing-parser warning per draft.
 
 ## Live timing cells
 
-`cat /module/syntax/perf` reads the hosted module's fresh_parse,
-incremental_parse, query and slice counters. Each exposes attempts, failures,
-timed, total_ns, last_ns, max_ns, view and generation. Query probes also retain
-the last successful token answer's settled flag and generation. Parsing
-includes parser setup
-and destruction. Query observations include each injection evaluation
-(predicates and range grouping) and each token answer (all tree captures,
-sorting and encoding). Token timing excludes its preceding refresh; injection
-queries during refresh have their own observations. View/generation describe state at observation,
-so initial parsing precedes assignment of its view rd and first generation.
+`cat /module/syntax/perf` reads fresh_parse, incremental_parse, query, slice
+and forest_job counters: attempts, failures, timed, total_ns, last_ns, max_ns,
+view and generation. Token probes retain actual settled state and generation.
+Parsing includes worker parser setup/destruction. forest_job covers background
+forest execution; slice covers foreground fold/decoration projections.
+Query covers injection evaluation and token captures/sorting/encoding;
+it excludes preceding refresh. Background and foreground totals overlap and
+must not be added as frame CPU. View/generation name the observed snapshot.
 
 `cat /self/dev/present` reads the Client's frame, handoff and input counters
 with the same timing fields. Frame covers layout/display publication; handoff
@@ -237,13 +234,13 @@ Failures count attempts, without claiming a successful presentation.
 Counters saturate. Reads starting at offset zero capture a per-handle snapshot;
 later chunks retain it. The syntax cell permits sixteen concurrent handles
 and 4096 bytes per snapshot; exhaustion returns NoSpace. Module reload resets
-its counters. Native timing uses CLOCK_MONOTONIC; clock_failures is explicit.
-The hosted adapter uses Instant. Neither path logs or allocates to observe.
-The existing link and debug-log clocks remain unchanged.
+its counters. Native uses CLOCK_MONOTONIC with explicit clock_failures;
+hosted uses Instant. Neither logs or allocates to observe. Shared syntax
+counters use a metadata mutex; disabled probes avoid it.
 
 `REOVIM_PERF_PROBES=off` disables stage clocks and bookkeeping; the collector
 still measures endpoints and checks functional outcomes. `parse`, `query`,
-`present` select individual probes; unset or `all` selects all. Disabled stages
+`present` select individual probes; `all` selects all. Unset means off. Disabled stages
 record no observations: zero counters then mean unavailable data, not zero
 work. The portable adapter API also accepts untimed observations explicitly.
 

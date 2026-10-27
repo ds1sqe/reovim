@@ -30,7 +30,7 @@ pub mod wake {
     #[derive(Clone)]
     pub struct Sender(backend::WakeSender);
 
-    /// The receiving side for [`super::term::poll_woken`].
+    /// Consume notifications directly or through [`super::term::poll_woken`].
     pub struct Receiver(pub(super) backend::WakeReceiver);
 
     /// Create a latched notification pair.
@@ -52,6 +52,21 @@ pub mod wake {
     #[test]
     fn no_host_has_no_notification_pair() {
         assert!(matches!(pair(), Err(Error::Unsupported)));
+        let mut receiver = Receiver(backend::WakeReceiver);
+        assert_eq!(receiver.wait(0), Err(Error::Unsupported));
+    }
+
+    impl Receiver {
+        /// Wait synchronously for and consume one coalesced notification.
+        /// Returns false only after the timeout; zero checks without waiting.
+        /// Use from an idle owner, never to join work on a presentation path.
+        /// No terminal reader is required and no work runs in this call.
+        ///
+        /// # Errors
+        /// `Io` for a closed or failed notifier; `Unsupported` without a host.
+        pub fn wait(&mut self, ms: u64) -> Result<bool, Error> {
+            self.0.wait(ms)
+        }
     }
 
     impl Sender {
@@ -730,7 +745,25 @@ pub mod native {
     /// # Errors
     /// `Unsupported` when the file exports no such symbol.
     pub fn entry(library: &Library) -> Result<*const c_void, Error> {
-        backend::symbol(&library.0)
+        symbol(library, c"rv_module_entry")
+    }
+
+    /// A named, trusted native entry; the library must outlive its use.
+    ///
+    /// ```no_run
+    /// let library = reovim_host::native::load("module.rvm")?;
+    /// let _entry = reovim_host::native::symbol(&library,
+    ///     c"rv_module_bind_jobs")?;
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `Unsupported` when the symbol or native backend is absent.
+    pub fn symbol(
+        library: &Library,
+        name: &core::ffi::CStr,
+    ) -> Result<*const c_void, Error> {
+        backend::symbol(&library.0, name)
     }
 }
 

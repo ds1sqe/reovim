@@ -26,7 +26,7 @@ use crate::Fail;
 use crate::local::Local;
 use crate::log::Sink;
 use crate::remote::Remote;
-use crate::server::{Links, boot};
+use crate::server::Links;
 
 /// What runs between keys: nothing over the link, the server's step in
 /// the bare form.
@@ -108,7 +108,7 @@ pub fn bare(
 ) -> Result<u8, Fail> {
     let (notifier, waiting) = wake::pair()?;
     let (kernel, _modules) = crate::startup::during("server.boot", || {
-        boot("/", sys, Some(&notifier))
+        crate::server::boot("/", sys, Some(&notifier))
     })?;
     // Before the terminal is taken: the hook `enter` installs wraps
     // this one, so a panic gives the terminal back, then says where
@@ -423,7 +423,7 @@ fn drive(
     let mut shape = None;
     term::capture_pointer(true)?;
     let mode = std::env::var("REOVIM_PERF_PROBES").ok();
-    let probes = matches!(mode.as_deref(), None | Some("all" | "present"));
+    let probes = matches!(mode.as_deref(), Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
     draw(tui, &mut shape, host, probes, trace)?;
     editor.hold_init(false);
@@ -757,7 +757,11 @@ fn execution_event(
             return Ok(term::poll(0)?);
         }
     }
-    let wait = tui.wait_ms(if active { 1 } else { 20 })?;
+    if input.is_none() {
+        input = term::poll(0)?;
+    }
+    let pairs = input.is_none() && editor.poll_pairs(&host.own())?;
+    let wait = tui.wait_ms(if active || pairs { 1 } else { 20 })?;
     if input.is_some() {
         Ok(input)
     } else {

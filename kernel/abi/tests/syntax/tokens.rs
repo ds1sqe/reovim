@@ -322,3 +322,31 @@ fn timing(rig: &Rig, endpoint: Rd, source: Rd) {
     rig.close(h);
     replace(rig, source, &text, "");
 }
+
+pub fn capture_kind_bound(path: &std::path::Path, parser: &std::path::Path) {
+    let root = super::root();
+    let binary = path.with_file_name("token-bound");
+    let status = std::process::Command::new("cc")
+        .args(["-std=c11", "-D_POSIX_C_SOURCE=200809L", "-pthread"])
+        .args(["-Wall", "-Wextra", "-Werror"])
+        .arg("-I")
+        .arg(root.join("kernel/abi/include"))
+        .arg("-I")
+        .arg(root.join("modules/syntax/vendor/tree-sitter/include"))
+        .arg(root.join("modules/syntax/tests/tokens.c"))
+        .arg(path)
+        .arg("-ldl")
+        .arg("-o")
+        .arg(&binary)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        std::process::Command::new(&binary)
+            .arg(parser.join("rust.so"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::remove_file(binary).unwrap();
+}
