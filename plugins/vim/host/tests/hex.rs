@@ -788,7 +788,7 @@ fn held_far_window_flush_keeps_global_edits_through_focus_and_save() {
         scene.tui.frame(160, 24).unwrap();
         let state = reovim_rig::save_state(&host).unwrap();
         if state.phase == "done" && step == Step::Same {
-            assert!(state.error.is_empty());
+            assert_eq!(state.error, "");
             quiet = true;
             break;
         }
@@ -802,7 +802,7 @@ fn held_far_window_flush_keeps_global_edits_through_focus_and_save() {
     let dh = ctx.open(over, Rights::READ).unwrap();
     let state = draft::Call(&mut (&ctx as &dyn Calls), dh).status().unwrap();
     assert!(!state.pending && !state.uncertain && !state.held);
-    assert!(state.error.is_empty());
+    assert_eq!(state.error, "");
     ops::close(&ctx, dh).unwrap();
 
     let file = std::fs::File::open(scene.rig.dir().join("f")).unwrap();
