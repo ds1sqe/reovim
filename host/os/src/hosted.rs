@@ -614,15 +614,33 @@ static CATCHING: Once = Once::new();
 std::thread_local! {
     static PENDING_KEY: core::cell::Cell<Option<Key>> =
         const { core::cell::Cell::new(None) };
-    static EMPTY_POLL: core::cell::Cell<Option<(u16, u16)>> =
-        const { core::cell::Cell::new(None) };
+    static INPUT_POLL: core::cell::Cell<InputPoll> =
+        const {
+            let initial = InputPoll { empty: None, observed: None };
+            core::cell::Cell::new(initial)
+        };
+}
+
+#[derive(Clone, Copy)]
+struct InputPoll {
+    empty: Option<(u16, u16)>,
+    observed: Option<(u16, u16)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InputReady {
+    Empty,
+    Event,
+    Resize,
 }
 
 /// Raw mode on the alternate screen. The first call installs the
 /// panic hook and the signal handlers.
 pub fn enter() -> Result<(), Error> {
     PENDING_KEY.with(|pending| pending.set(None));
-    EMPTY_POLL.with(|empty| empty.set(None));
+    INPUT_POLL.with(|poll| {
+        poll.set(InputPoll { empty: None, observed: terminal::size().ok() });
+    });
     INSTALLED.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -842,14 +860,10 @@ fn poll_with(
     if let Some(key) = PENDING_KEY.with(core::cell::Cell::take) {
         return Ok(Some(Event::Key(key)));
     }
-    if !input_ready()? {
-        match tty::ready(0, ms, wake) {
-            tty::Ready::Gone => STOP.store(true, Ordering::Relaxed),
-            tty::Ready::Wake => wake.ok_or(Error::Io)?.received()?,
-            tty::Ready::Input => EMPTY_POLL.with(|empty| empty.set(None)),
-            tty::Ready::Idle => {}
-        }
-        return Ok(None);
+    match input_ready()? {
+        InputReady::Empty => return wait_input(ms, wake),
+        InputReady::Resize => return Ok(Some(Event::Resize)),
+        InputReady::Event => {}
     }
     match event::read()? {
         event::Event::Key(key) => Ok(decode(key).map(Event::Key)),
@@ -860,16 +874,51 @@ fn poll_with(
     }
 }
 
-fn input_ready() -> Result<bool, Error> {
-    let empty = EMPTY_POLL.with(core::cell::Cell::get);
-    if empty.is_some_and(|size| terminal::size().ok() == Some(size)) {
-        return Ok(false);
+fn wait_input(
+    ms: u64,
+    wake: Option<&WakeReceiver>,
+) -> Result<Option<Event>, Error> {
+    match tty::ready(0, ms, wake) {
+        tty::Ready::Gone => STOP.store(true, Ordering::Relaxed),
+        tty::Ready::Wake => wake.ok_or(Error::Io)?.received()?,
+        tty::Ready::Input => INPUT_POLL.with(|poll| {
+            poll.set(InputPoll { empty: None, ..poll.get() });
+        }),
+        tty::Ready::Idle => {}
+    }
+    Ok(None)
+}
+
+fn input_ready() -> Result<InputReady, Error> {
+    let mut state = INPUT_POLL.with(core::cell::Cell::get);
+    let result = input_ready_from(
+        &mut state,
+        || terminal::size().ok(),
+        || Ok(event::poll(Duration::from_millis(1))?),
+    );
+    INPUT_POLL.with(|poll| poll.set(state));
+    result
+}
+
+fn input_ready_from(
+    state: &mut InputPoll,
+    mut size: impl FnMut() -> Option<(u16, u16)>,
+    poll: impl FnOnce() -> Result<bool, Error>,
+) -> Result<InputReady, Error> {
+    let current = size();
+    let resized =
+        state.observed.zip(current).is_some_and(|(old, new)| old != new);
+    state.observed = current;
+    if resized {
+        return Ok(InputReady::Resize);
+    }
+    if state.empty.is_some_and(|empty| current == Some(empty)) {
+        return Ok(InputReady::Empty);
     }
     // ZERO skips the parser; cache empty probes to avoid spinning each turn.
-    let ready = event::poll(Duration::from_millis(1))?;
-    let size = if ready { None } else { terminal::size().ok() };
-    EMPTY_POLL.with(|empty| empty.set(size));
-    Ok(ready)
+    let ready = poll()?;
+    state.empty = if ready { None } else { size() };
+    Ok(if ready { InputReady::Event } else { InputReady::Empty })
 }
 
 pub fn size() -> Result<(u16, u16), Error> {
@@ -944,6 +993,32 @@ mod wake_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resize_between_empty_poll_and_snapshot_is_still_delivered() {
+        use super::{InputPoll, InputReady, input_ready_from};
+        use core::cell::Cell;
+        let shape = Cell::new((80, 24));
+        let mut state = InputPoll { empty: None, observed: Some(shape.get()) };
+        assert_eq!(state.observed, Some((80, 24)));
+        let first = input_ready_from(
+            &mut state,
+            || Some(shape.get()),
+            || {
+                shape.set((100, 30));
+                Ok(false)
+            },
+        )
+        .unwrap();
+        assert_eq!(first, InputReady::Empty);
+        assert_eq!(state.empty, Some((100, 30)));
+        let next = input_ready_from(
+            &mut state,
+            || Some(shape.get()),
+            || panic!("resize must not depend on another crossterm probe"),
+        )
+        .unwrap();
+        assert_eq!(next, InputReady::Resize);
+    }
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::decode;
