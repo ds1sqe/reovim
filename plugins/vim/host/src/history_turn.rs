@@ -118,12 +118,12 @@ impl Editor {
         back: bool,
         result: Result<(), Error>,
     ) -> Result<(), Error> {
+        self.reloaded(ctx)?;
         let end = if back { OLDEST } else { NEWEST };
         if result == Err(Error::Invalid) {
             self.fails(end);
             return Ok(());
         }
-        self.reloaded(ctx)?;
         match result {
             Ok(()) => self.says(""),
             Err(Error::Stale) => {

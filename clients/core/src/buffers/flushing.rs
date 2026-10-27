@@ -305,6 +305,37 @@ impl Flush {
     }
 }
 
+fn history_ack(
+    state: &mut State,
+    rd: Rd,
+    generation: u64,
+) -> Result<bool, Error> {
+    let State { nodes, frozen_credit, .. } = state;
+    let Some(Node::Draft(draft)) = nodes.get_mut(&rd) else {
+        return Err(Error::Gone);
+    };
+    let Some(flush) = draft.flush.as_ref() else {
+        return Ok(draft.pending.is_empty() && draft.working.is_none());
+    };
+    if !matches!(flush.stage, Stage::Ready) {
+        return Ok(false);
+    }
+    let identical = flush.metadata_ready()?;
+    if !identical && flush.generation != generation {
+        return Err(Error::Stale);
+    }
+    let flush = draft.flush.take().ok_or(Error::Invalid)?;
+    frozen_credit.release(&flush);
+    flush.notice(draft);
+    draft.tree = flush.tree;
+    draft.flush = draft.queued.pop_front();
+    draft.flush_error = None;
+    Ok(draft.flush.is_none()
+        && draft.queued.is_empty()
+        && draft.pending.is_empty()
+        && draft.working.is_none())
+}
+
 fn expected_base_len(tree: &history::Tree) -> Result<usize, Error> {
     tree.nodes.len().checked_sub(1).ok_or(Error::Invalid)
 }
@@ -378,6 +409,39 @@ impl Buffers {
             ctx.changed(rd, Kind::Attrib)?;
         }
         Ok(())
+    }
+
+    pub(super) fn freeze_owned(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        let State { nodes, frozen_credit, .. } = &mut *state;
+        let Some(Node::Draft(draft)) = nodes.get_mut(&rd) else {
+            return Err(Error::Invalid);
+        };
+        let changed = freeze_draft(draft, frozen_credit)?;
+        drop(state);
+        if changed {
+            ctx.changed(rd, Kind::Attrib)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn history_acknowledged(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        generation: u64,
+    ) -> Result<bool, Error> {
+        let mut state = self.state.borrow_mut();
+        let done = history_ack(&mut state, rd, generation)?;
+        drop(state);
+        if done {
+            ctx.changed(rd, Kind::Attrib)?;
+        }
+        Ok(done)
     }
 
     pub(crate) fn poll(&self, ctx: &dyn Calls) {
@@ -550,6 +614,13 @@ fn prepare_draft(
             credit.release(&flush);
             draft.flush = draft.queued.pop_front();
         }
+    }
+    freeze_draft(draft, credit)
+}
+
+fn freeze_draft(draft: &mut Draft, credit: &mut Credit) -> Result<bool, Error> {
+    if draft.freeze == Freeze::Paused {
+        return Err(Error::Cancelled);
     }
     if draft.stale {
         return Err(Error::Stale);

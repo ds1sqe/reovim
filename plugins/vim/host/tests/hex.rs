@@ -7,7 +7,9 @@ use common::{completed, one};
 use reovim_client::Host;
 use reovim_client_api::draft;
 use reovim_client_tui::{Step, Tui};
-use reovim_kernel_interface::{Calls, Rd, Rights};
+use reovim_kernel_interface::{
+    Booted, Calls, Driver, Error, Hash, Module, Rd, Reply, Rights,
+};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, opened};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
@@ -21,8 +23,12 @@ struct Scene {
 
 impl Scene {
     fn new(name: &str) -> Self {
+        Self::with_hex(name, reovim_module_hex::boot(""))
+    }
+
+    fn with_hex(name: &str, hex: Booted) -> Self {
         let rig = Rig::new(name);
-        rig.load("hex", reovim_module_hex::boot("")).unwrap();
+        rig.load("hex", hex).unwrap();
         rig.file("f", &[0, 255, 65, 46]);
         rig.file("other", b"other\n");
         let host = rig.utilities();
@@ -177,5 +183,124 @@ fn canonical_corrections_use_client_generation_tokens() {
     assert_eq!(
         readback::Call(&mut calls, h).changed(after),
         Err(reovim_kernel_interface::Error::Stale)
+    );
+}
+
+#[test]
+fn history_poll_does_not_install_a_canonical_flush_before_result_consumption() {
+    use reovim_kernel_interface::{Op, Reply};
+    use reovim_text_api::{history, text};
+    let mut scene = Scene::new("hex-owned-history-canonical");
+    scene.go(":mount hex<Enter>");
+    let ctx = scene.host.own();
+    let h = ctx
+        .open(scene.tui.over().unwrap(), Rights::READ | Rights::WRITE)
+        .unwrap();
+    let _frame = scene.host.wire().frame_scope();
+    let mut calls = &ctx as &dyn Calls;
+    let original = ops::whole(&ctx, h).unwrap();
+    text::Call(&mut calls, h)
+        .replace(text::Edit { at: 10, len: 1, text: "A".into() })
+        .unwrap();
+    let before = draft::Call(&mut calls, h).generation().unwrap();
+    let bytes = ops::whole(&ctx, h).unwrap();
+    let reply = ctx.submit(Op::Call {
+        h,
+        api: history::hash(),
+        method: 2,
+        input: Vec::new(),
+    });
+    let Reply::Pending(token) = reply else { panic!("history: {reply:?}") };
+    for _ in 0..512 {
+        scene.host.poll_owned();
+        scene.host.serve();
+    }
+    assert_eq!(draft::Call(&mut calls, h).generation().unwrap(), before);
+    assert_eq!(ops::whole(&ctx, h).unwrap(), bytes);
+    assert_eq!(
+        ctx.submit(Op::Ask { token }),
+        Reply::ok(reovim_kernel_interface::Out::Bytes(reovim_sdk::encode(&())))
+    );
+    assert_eq!(ops::whole(&ctx, h).unwrap(), original);
+}
+
+struct Oldest {
+    module: Rc<dyn Module>,
+    driver: Rc<dyn Driver>,
+    undo_calls: std::cell::Cell<usize>,
+}
+
+impl Module for Oldest {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.module.start(ctx, home)
+    }
+}
+
+impl Driver for Oldest {
+    fn open(&self, ctx: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
+        self.driver.open(ctx, rd, rights)
+    }
+
+    fn read(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        self.driver.read(ctx, h, at, len)
+    }
+
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        api: Hash,
+        method: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        if api == reovim_text_api::history::hash() && method == 2 {
+            self.undo_calls.set(self.undo_calls.get() + 1);
+            return Reply::err(Error::Invalid);
+        }
+        self.driver.call(ctx, h, api, method, input)
+    }
+
+    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        self.driver.close(ctx, h)
+    }
+}
+
+#[test]
+fn oldest_reports_its_error_after_adopting_the_canonical_model() {
+    let hex = reovim_module_hex::boot("");
+    let oldest = Rc::new(Oldest {
+        module: hex.module,
+        driver: hex.drivers[0].clone(),
+        undo_calls: std::cell::Cell::new(0),
+    });
+    let boot = Booted { module: oldest.clone(), drivers: vec![oldest.clone()] };
+    let mut scene = Scene::with_hex("hex-owned-oldest-canonical", boot);
+    scene.go(":mount hex<Enter>");
+    let _frame = scene.host.wire().frame_scope();
+    reovim_rig::typed(&mut scene.tui, "10lrAu");
+    assert!(scene.editor.waiting());
+    for _ in 0..512 {
+        scene.host.poll_owned();
+        scene.host.serve();
+        scene.tui.tick().unwrap();
+        scene.tui.frame(80, 24).unwrap();
+        if !scene.editor.waiting() {
+            break;
+        }
+    }
+    assert!(!scene.editor.waiting());
+    assert!(scene.editor.message().contains("oldest"));
+    assert_eq!(oldest.undo_calls.get(), 1, "the method is never retried");
+    assert!(scene.editor.text().starts_with("00000000: a0ff 412e"));
+    let ctx = scene.host.own();
+    assert_eq!(
+        ops::bytes(&ctx, scene.tui.over().unwrap()).unwrap(),
+        scene.editor.text().as_bytes()
     );
 }

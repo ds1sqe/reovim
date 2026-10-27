@@ -35,6 +35,7 @@ pub(super) struct Command {
     tree: Option<history::Tree>,
     cursor: u64,
     uncertain: bool,
+    error: Option<Error>,
 }
 
 impl Command {
@@ -98,17 +99,19 @@ impl Command {
         receipt: Completion,
         source: Rd,
     ) -> Result<(), Error> {
+        if matches!(self.stage, Stage::Move) {
+            self.uncertain |= receipt.delivery == Delivery::Uncertain;
+            self.error = receipt
+                .result
+                .map_err(|fault| refused(&fault))
+                .and_then(|out| decode::<()>(value(&out)?))
+                .err();
+            self.stage = Stage::Baseline;
+            return Ok(());
+        }
         if !matches!(self.stage, Stage::Move)
             && matches!(receipt.result, Err(Fault::Kernel(Error::Busy)))
         {
-            return Ok(());
-        }
-        if matches!(self.stage, Stage::Move)
-            && receipt.delivery == Delivery::Uncertain
-            && receipt.result.is_err()
-        {
-            self.uncertain = true;
-            self.stage = Stage::Baseline;
             return Ok(());
         }
         let out = receipt.result.map_err(|fault| refused(&fault))?;
@@ -116,10 +119,6 @@ impl Command {
             Stage::Watch => {
                 unit(&out)?;
                 self.stage = Stage::Move;
-            }
-            Stage::Move => {
-                decode::<()>(value(&out)?)?;
-                self.stage = Stage::Baseline;
             }
             Stage::Baseline => self.baseline(&out)?,
             Stage::Tree => {
@@ -195,7 +194,9 @@ impl Command {
         draft.tree = Some(tree);
         draft.corrections = None;
         draft.flush_error = None;
-        if self.uncertain { Err(Error::Cancelled) } else { Ok(()) }
+        self.error
+            .or_else(|| self.uncertain.then_some(Error::Cancelled))
+            .map_or(Ok(()), Err)
     }
 }
 
@@ -261,6 +262,7 @@ impl Buffers {
             tree: None,
             cursor: 0,
             uncertain: false,
+            error: None,
         }));
         state.commands.insert(token, rd);
         drop(state);
@@ -350,16 +352,11 @@ impl Buffers {
         if let Some(error) = self.on(rd, |draft| draft.flush_error)? {
             return Err(error);
         }
-        match self.flush_owned(ctx, rd) {
+        match self.freeze_owned(ctx, rd) {
             Ok(()) | Err(Error::NoSpace) => {}
             Err(error) => return Err(error),
         }
-        let waiting = self.on(rd, |draft| {
-            draft.flush.is_some()
-                || !draft.queued.is_empty()
-                || draft.working.is_some()
-        })?;
-        if waiting {
+        if !self.history_acknowledged(ctx, rd, command.generation)? {
             return Ok(false);
         }
         command.stage = Stage::Watch;

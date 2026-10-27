@@ -25,6 +25,7 @@ fn an_uncertain_undo_installs_fenced_readback_and_reports_uncertainty() {
         tree: None,
         cursor: 0,
         uncertain: false,
+        error: None,
     };
     command
         .received(
@@ -107,6 +108,7 @@ fn a_bad_readback_is_stale_and_never_reports_the_oldest_revision() {
         tree: None,
         cursor: 0,
         uncertain: false,
+        error: None,
     };
     assert!(!command.failed(Error::Invalid));
     assert!(matches!(command.stage, Stage::Ready(Err(Error::Invalid))));
