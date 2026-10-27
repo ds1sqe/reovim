@@ -138,6 +138,11 @@ impl Editor {
                 return Err(error);
             }
         };
+        if matches!(content, Content::Buffer) {
+            let captured: publish::Status =
+                decode(&ops::read(ctx, held, 0, 128)?)?;
+            self.draining.set(self.draining.get() || captured.revision == 0);
+        }
         self.writing.replace(Some(Writing {
             held,
             content,

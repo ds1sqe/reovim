@@ -61,7 +61,7 @@ impl Editor {
             .status()?;
         if status.held {
             self.model_held.set(true);
-            self.history_draining.set(true);
+            self.draining.set(true);
             self.history_waiting();
             return Ok(true);
         }
@@ -106,8 +106,7 @@ impl Editor {
             self.history_waiting();
             return Ok(true);
         };
-        self.history_draining
-            .set(self.history_draining.get() || history.deferred);
+        self.draining.set(self.draining.get() || history.deferred);
         self.finish_history(ctx, history.back, result)?;
         Ok(false)
     }
@@ -147,18 +146,19 @@ impl Editor {
         }
     }
 
-    pub(super) fn queued_history(&self, ctx: &dyn Calls) -> Result<(), Error> {
+    pub(super) fn queued(&self, ctx: &dyn Calls) -> Result<(), Error> {
         if self.poll_history(ctx)? {
             return Ok(());
         }
         if self.wait_for_model(ctx)? {
             return Ok(());
         }
-        if self.history_draining.get() {
+        if self.draining.get() {
             self.step(ctx)?;
             let drained = self.queue.borrow().is_empty()
-                && self.history.borrow().is_none();
-            self.history_draining.set(!drained);
+                && self.history.borrow().is_none()
+                && self.writing.borrow().is_none();
+            self.draining.set(!drained);
             return Ok(());
         }
         while self.step(ctx)? {}

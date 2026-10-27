@@ -1,18 +1,22 @@
 //! Client save jobs reconcile the captured server revision into the draft.
 
 use super::{
-    Buffers, Calls, Error, Flags, Handle, Kind, ME, Node, Rd, Rights, String,
-    Vec, encode, ops, part, publish,
+    Box, Buffers, Calls, Error, Flags, Handle, Kind, ME, Node, Rd, Rights,
+    String, Vec, encode, ops, part, publish,
 };
 use reovim_sdk::decode;
+
+mod owned;
 
 const MAX_SAVES: usize = 64;
 
 pub struct Save {
     draft: Rd,
     target: Option<Rd>,
-    held: Handle,
+    held: Option<Handle>,
     status: publish::Status,
+    turn: Option<Box<owned::Turn>>,
+    closed: bool,
 }
 
 impl Buffers {
@@ -28,7 +32,9 @@ impl Buffers {
             .iter()
             .filter_map(|(rd, node)| match node {
                 Node::Save(save)
-                    if save.draft == draft && !save.status.done =>
+                    if save.draft == draft
+                        && !save.status.done
+                        && !save.closed =>
                 {
                     Some(*rd)
                 }
@@ -40,7 +46,9 @@ impl Buffers {
         }
         let running =
             self.state.borrow().nodes.values().any(|node| match node {
-                Node::Save(save) => save.draft == draft && !save.status.done,
+                Node::Save(save) => {
+                    save.draft == draft && !save.status.done && !save.closed
+                }
                 _ => false,
             });
         if running {
@@ -56,6 +64,9 @@ impl Buffers {
         expected: u64,
         target: Option<Rd>,
     ) -> Result<Rd, Error> {
+        if self.on(rd, |draft| draft.command.is_some())? {
+            return Err(Error::Busy);
+        }
         if self.disposable(ctx, rd) {
             return Err(Error::Unsupported);
         }
@@ -75,6 +86,9 @@ impl Buffers {
             return Err(Error::NoSpace);
         }
         self.writable(rd)?;
+        if self.host.upgrade().is_some_and(|host| host.in_frame()) {
+            return self.start_owned_save(ctx, rd, target);
+        }
         self.flushed(ctx, rd)?;
         let job = ctx.register(ME, rd, None)?;
         let started = self.begin_save(ctx, job, rd, revision, target);
@@ -87,10 +101,17 @@ impl Buffers {
         };
         let status =
             publish::Status { done: false, error: String::new(), revision };
-        self.state
-            .borrow_mut()
-            .nodes
-            .insert(job, Node::Save(Save { draft: rd, target, held, status }));
+        self.state.borrow_mut().nodes.insert(
+            job,
+            Node::Save(Save {
+                draft: rd,
+                target,
+                held: Some(held),
+                status,
+                turn: None,
+                closed: false,
+            }),
+        );
         Ok(job)
     }
 
@@ -122,11 +143,14 @@ impl Buffers {
         at: u64,
         len: usize,
     ) -> Result<Vec<u8>, Error> {
+        self.own_save(rd);
         let (held, done) = match self.state.borrow().nodes.get(&rd) {
-            Some(Node::Save(save)) => (save.held, save.status.done),
+            Some(Node::Save(save)) if !save.closed => {
+                (save.held, save.status.done)
+            }
             _ => return Err(Error::Gone),
         };
-        if !done {
+        if let Some(held) = held.filter(|_| !done) {
             let status: publish::Status =
                 decode(&ops::read(ctx, held, 0, 128)?)?;
             self.finish_if_done(ctx, rd, status)?;
@@ -170,6 +194,15 @@ impl Buffers {
         {
             status.error = alloc::format!("{error:?}");
         }
+        self.save_finished(ctx, rd, status)
+    }
+
+    fn save_finished(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        status: publish::Status,
+    ) -> Result<(), Error> {
         if let Some(Node::Save(save)) =
             self.state.borrow_mut().nodes.get_mut(&rd)
         {
@@ -235,9 +268,12 @@ impl Buffers {
         ctx: &dyn Calls,
         rd: Rd,
     ) -> Result<(), Error> {
+        if self.close_owned_save(ctx, rd)? {
+            return Ok(());
+        }
         let save = self.state.borrow_mut().nodes.remove(&rd);
-        if let Some(Node::Save(save)) = save {
-            let _ = ops::close(ctx, save.held);
+        if let Some(Node::Save(Save { held: Some(held), .. })) = save {
+            let _ = ops::close(ctx, held);
         }
         ctx.unregister(rd)
     }

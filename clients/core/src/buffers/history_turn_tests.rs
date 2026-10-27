@@ -72,7 +72,7 @@ fn an_uncertain_undo_installs_fenced_readback_and_reports_uncertainty() {
     assert_eq!(draft.generation, generation + 1);
 }
 
-fn candidate(tree: history::Tree) -> Draft {
+pub(in crate::buffers) fn candidate(tree: history::Tree) -> Draft {
     Draft {
         over: Rd(1),
         h: Handle(1),

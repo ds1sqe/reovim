@@ -12,7 +12,9 @@ use reovim_text_api::{history, text};
 use crate::Host;
 use crate::client::ROOT;
 
+mod discovery;
 mod filetypes;
+pub(in crate::buffers) use discovery::Discovery;
 
 /// At most eight queried viewports, all tied to one visible generation.
 const VIEWPORTS: usize = 8;
@@ -49,11 +51,20 @@ impl Syntax {
             Err(error) => return Err(error),
         };
         ops::ready(ctx.submit(Op::Watch { h, on: true }))?;
-        Ok(Some(Self {
+        Ok(Some(Self::new(endpoint, over, h, language.to_string())))
+    }
+
+    const fn new(
+        endpoint: Rd,
+        source: Rd,
+        source_handle: Handle,
+        language: String,
+    ) -> Self {
+        Self {
             endpoint,
-            source: over,
-            source_handle: h,
-            language: language.to_string(),
+            source,
+            source_handle,
+            language,
             handle: None,
             rd: None,
             generation: 0,
@@ -61,7 +72,7 @@ impl Syntax {
             cache: Vec::new(),
             refused: None,
             failed: None,
-        }))
+        }
     }
 
     pub(super) fn retire(&mut self, ctx: &dyn Calls) {

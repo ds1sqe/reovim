@@ -314,7 +314,7 @@ pub struct Editor {
     writing: RefCell<Option<saves::Writing>>,
     flush_notice: Cell<Option<(Handle, u64)>>,
     history: RefCell<Option<history_turn::History>>,
-    history_draining: Cell<bool>,
+    draining: Cell<bool>,
     model_held: Cell<bool>,
     save_state: RefCell<reovim_client_api::saving::State>,
     stay: RefCell<Option<Rc<Stay>>>,
@@ -566,7 +566,7 @@ impl Editor {
         self.vim.borrow().waiting()
             || self.pair_pending.borrow().is_some()
             || self.history.borrow().is_some()
-            || self.history_draining.get()
+            || self.draining.get()
     }
 
     /// Whether the native input source may admit another key. At the
@@ -982,7 +982,7 @@ impl Editor {
             keys.into_iter()
                 .try_for_each(|press| self.notebook_input(ctx, press))?;
         }
-        self.queued_history(ctx)?;
+        self.queued(ctx)?;
         self.fill_picker(ctx);
         self.ensure_prompt(ctx)?;
         self.wanted(ctx)?;

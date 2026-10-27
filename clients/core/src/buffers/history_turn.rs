@@ -237,6 +237,7 @@ impl Buffers {
     ) -> Result<Token, Error> {
         decode::<()>(input)?;
         self.writable(rd)?;
+        self.saving_idle(ctx, rd)?;
         let mut state = self.state.borrow_mut();
         if state.commands.len() == COMMANDS {
             return Err(Error::Busy);
@@ -406,4 +407,4 @@ impl Buffers {
 
 #[cfg(test)]
 #[path = "history_turn_tests.rs"]
-mod tests;
+pub(super) mod tests;

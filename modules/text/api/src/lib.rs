@@ -53,7 +53,9 @@ declare! {
     /// terminal Status. Only durable success publishes the captured
     /// revision. Keep a reader open; closing releases the job without
     /// undoing a started write. `error` is empty on success, otherwise
-    /// one Kernel Error name. Synchronous methods retain their meaning.
+    /// one Kernel Error name. `revision` is 0 until capture is confirmed,
+    /// then stays the captured revision through completion or failure.
+    /// Synchronous methods retain their meaning.
     api publish ver 1 {
         0 save() -> (): WRITE;
         1 save_as(target: Rd) -> (): WRITE;

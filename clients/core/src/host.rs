@@ -623,7 +623,7 @@ impl Host {
         self.wire.borrow().owned_poisoned()
     }
 
-    /// Advance one transport step and one draft receipt on the frame owner.
+    /// Advance one transport step, one save and one draft on the frame owner.
     /// A current transport fault is returned without stopping draft progress.
     /// It clears after reconnect; the app owns its visible error surface.
     /// Canonical bytes are staged for the next draft sync, never installed

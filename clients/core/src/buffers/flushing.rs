@@ -15,6 +15,9 @@ use crate::{Completion, Delivery, Host, RequestId};
 mod compose;
 mod credit;
 pub(super) use credit::Credit;
+#[cfg(test)]
+#[path = "flushing/publication_tests.rs"]
+mod publication_tests;
 mod reconcile;
 pub(super) use compose::Working;
 use compose::{Composer, Image, Write};
@@ -44,6 +47,7 @@ enum Stage {
     Composing,
     Submit,
     Waiting(RequestId),
+    Refresh(RequestId),
     Ready,
     Failed(Error),
     Uncertain,
@@ -74,6 +78,21 @@ pub(super) struct Flush {
 }
 
 impl Flush {
+    pub(in crate::buffers) const fn published(&mut self, revision: u64) {
+        self.predicted.published = revision;
+        if let Some(tree) = self.tree.as_mut() {
+            tree.published = revision;
+        }
+        if let Stage::Waiting(id) = self.stage
+            && matches!(
+                self.part,
+                Part::History | Part::ReconcileHistory | Part::ReconcileFence
+            )
+        {
+            self.stage = Stage::Refresh(id);
+        }
+    }
+
     fn new(draft: &mut Draft) -> Result<Self, Error> {
         let expected = draft.base()?.head;
         let predicted = draft.tree()?;
@@ -186,6 +205,10 @@ impl Flush {
         if self.part == Part::Send {
             self.transport_unknown = false;
             return self.sent(receipt, readback);
+        }
+        if matches!(self.stage, Stage::Refresh(_)) {
+            self.stage = Stage::Submit;
+            return Ok(());
         }
         let bytes = result(&receipt)?;
         match self.part {
@@ -336,6 +359,37 @@ fn history_ack(
         && draft.working.is_none())
 }
 
+fn draft_capture_head(
+    draft: &Draft,
+    generation: u64,
+) -> Result<Option<u64>, Error> {
+    if let Some(error) = draft.flush_error {
+        return Err(error);
+    }
+    draft.flush.as_ref().map_or_else(
+        || Ok(Some(draft.tree.as_ref().ok_or(Error::Denied)?.head)),
+        |flush| capture_head(draft, flush, generation),
+    )
+}
+
+fn capture_head(
+    draft: &Draft,
+    flush: &Flush,
+    generation: u64,
+) -> Result<Option<u64>, Error> {
+    if flush.generation > generation {
+        return Ok(Some(draft.tree.as_ref().ok_or(Error::Denied)?.head));
+    }
+    if !matches!(flush.stage, Stage::Ready) {
+        return Ok(None);
+    }
+    let identical = flush.metadata_ready()?;
+    if flush.generation == generation {
+        return Ok(Some(flush.tree.as_ref().ok_or(Error::Invalid)?.head));
+    }
+    if identical { Ok(None) } else { Err(Error::Stale) }
+}
+
 fn expected_base_len(tree: &history::Tree) -> Result<usize, Error> {
     tree.nodes.len().checked_sub(1).ok_or(Error::Invalid)
 }
@@ -444,7 +498,16 @@ impl Buffers {
         Ok(done)
     }
 
+    pub(in crate::buffers) fn save_head(
+        &self,
+        rd: Rd,
+        generation: u64,
+    ) -> Result<Option<u64>, Error> {
+        self.on(rd, |draft| draft_capture_head(draft, generation))?
+    }
+
     pub(crate) fn poll(&self, ctx: &dyn Calls) {
+        self.poll_owned_save(ctx);
         let Some(rd) = self.next_flush() else { return };
         if self.poll_history(ctx, rd) {
             return;
@@ -486,6 +549,9 @@ impl Buffers {
     }
 
     fn advance_flush(&self, rd: Rd, flush: &mut Flush) -> Result<bool, Error> {
+        if self.save_holds(rd, flush.generation) {
+            return Ok(false);
+        }
         let host = self.host.upgrade().ok_or(Error::Gone)?;
         if matches!(flush.stage, Stage::Uncertain) {
             flush.part = Part::ReconcileHistory;
@@ -495,7 +561,9 @@ impl Buffers {
         if matches!(flush.stage, Stage::Submit) {
             return flush.submit(&host, self.handle(rd)?);
         }
-        let Stage::Waiting(id) = flush.stage else { return Ok(false) };
+        let (Stage::Waiting(id) | Stage::Refresh(id)) = flush.stage else {
+            return Ok(false);
+        };
         let uncertain = flush.part == Part::Send && host.draft_uncertain(id);
         let changed = uncertain != flush.transport_unknown;
         flush.transport_unknown = uncertain;
@@ -526,8 +594,9 @@ pub(super) fn abandoned(draft: &Draft) -> Vec<RequestId> {
         .flush
         .iter()
         .chain(draft.queued.iter())
-        .filter_map(|flush| {
-            if let Stage::Waiting(id) = flush.stage { Some(id) } else { None }
+        .filter_map(|flush| match flush.stage {
+            Stage::Waiting(id) | Stage::Refresh(id) => Some(id),
+            _ => None,
         })
         .chain(command)
         .collect()
@@ -585,7 +654,11 @@ fn pollable((rd, node): (&Rd, &Node)) -> Option<Rd> {
     let flush = draft.flush.as_ref()?;
     matches!(
         flush.stage,
-        Stage::Composing | Stage::Submit | Stage::Waiting(_) | Stage::Uncertain
+        Stage::Composing
+            | Stage::Submit
+            | Stage::Waiting(_)
+            | Stage::Refresh(_)
+            | Stage::Uncertain
     )
     .then_some(*rd)
 }

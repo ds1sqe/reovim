@@ -1551,3 +1551,105 @@ fn content_generation_tracks_visible_edits_independently_of_history() {
     drafts.reload(draft).unwrap();
     assert!(generation() > pending);
 }
+
+#[test]
+fn a_framed_save_captures_frozen_b_before_later_c_flushes() {
+    let rig = Rig::new("buffers-owned-save");
+    rig.file("note", b"A");
+    let it = Drafts::over(&rig);
+    let mut oracle = rig.client();
+    let note = oracle.resolve("/module/fs/root/note").unwrap();
+    let draft = it.open(note);
+    let _frame = it.host.wire().frame_scope();
+    rig.hold_flush(true);
+    it.edit(draft, 1, 0, "B").unwrap();
+    it.sync(draft).unwrap();
+    for _ in 0..8 {
+        it.host.poll_owned();
+    }
+    let first = save_started(&it, draft);
+    let waiting = save_status(&it, first);
+    assert!(!waiting.done);
+    assert_eq!(waiting.revision, 0, "capture is not proved yet");
+    it.edit(draft, 2, 0, "C").unwrap();
+    it.sync(draft).unwrap();
+    rig.hold_flush(false);
+    let first_status = save_finished(&it, first);
+    assert!(first_status.error.is_empty(), "{first_status:?}");
+    assert_eq!(rig.disk("note"), b"AB");
+    assert_eq!(it.bytes(draft.rd), b"ABC");
+    let tree = it.tree(draft);
+    assert_ne!(tree.head, tree.published, "C is still unsaved");
+    assert_eq!(tree.published, first_status.revision);
+    ops::close(&it.calls(), first).unwrap();
+    let second = save_started(&it, draft);
+    let second_status = save_finished(&it, second);
+    assert!(second_status.error.is_empty(), "{second_status:?}");
+    assert_eq!(rig.disk("note"), b"ABC");
+    let tree = it.tree(draft);
+    assert_eq!(tree.head, tree.published);
+    assert_eq!(tree.published, second_status.revision);
+    ops::close(&it.calls(), second).unwrap();
+}
+
+fn save_started(it: &Drafts, draft: Draft) -> Handle {
+    let job = it.on(|ctx| publish::Call(ctx, draft.h).start_save(0)).unwrap();
+    it.calls().open(job, Rights::READ).unwrap()
+}
+
+#[test]
+fn a_framed_scratch_save_as_adopts_its_source_and_syntax_metadata() {
+    framed_save_as(true);
+}
+
+#[test]
+fn a_framed_scratch_save_as_without_syntax_still_adopts_its_source() {
+    framed_save_as(false);
+}
+
+fn framed_save_as(syntax: bool) {
+    let name = format!("buffers-owned-save-as-{syntax}");
+    let rig = Rig::new(&name);
+    rig.file("new.rs", b"");
+    if syntax {
+        rig.load("syntax", reovim_rig::syntax::boot()).unwrap();
+    }
+    let it = Drafts::over(&rig);
+    let draft = it.scratch();
+    let mut oracle = rig.client();
+    let target = oracle.resolve("/module/fs/root/new.rs").unwrap();
+    let _frame = it.host.wire().frame_scope();
+    it.edit(draft, 0, 0, "alpha").unwrap();
+    let job = it
+        .on(|ctx| {
+            publish::Call(ctx, draft.h)
+                .start_save_as(publish::SaveAs { expected: 0, target })
+        })
+        .unwrap();
+    let h = it.calls().open(job, Rights::READ).unwrap();
+    let status = save_finished(&it, h);
+    assert!(status.error.is_empty(), "{status:?}");
+    assert_eq!(rig.disk("new.rs"), b"alpha");
+    assert_eq!(it.points(draft, "source"), target);
+    assert_eq!(ops::lookup(&it.calls(), draft.rd, "syntax").is_ok(), syntax);
+    assert_eq!(ops::lookup(&it.calls(), draft.rd, "tokens").is_ok(), syntax);
+    assert!(ops::lookup(&it.calls(), draft.rd, "owner").is_err());
+    assert_eq!(it.tree(draft).published, status.revision);
+    ops::close(&it.calls(), h).unwrap();
+}
+
+fn save_status(it: &Drafts, h: Handle) -> publish::Status {
+    decode(&ops::read(&it.calls(), h, 0, 128).unwrap()).unwrap()
+}
+
+fn save_finished(it: &Drafts, h: Handle) -> publish::Status {
+    for _ in 0..2048 {
+        it.host.poll_owned();
+        it.host.serve();
+        let status = save_status(it, h);
+        if status.done {
+            return status;
+        }
+    }
+    panic!("save did not finish its finite owner schedule")
+}

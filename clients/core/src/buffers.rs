@@ -149,7 +149,19 @@ impl Draft {
 
     fn published(&mut self, revision: u64) -> Result<(), Error> {
         self.tree.as_mut().ok_or(Error::Denied)?.published = revision;
+        for flush in self.flush.iter_mut().chain(self.queued.iter_mut()) {
+            flush.published(revision);
+        }
         Ok(())
+    }
+
+    fn published_tree(&mut self, tree: &history::Tree) -> Result<(), Error> {
+        let cached = self.tree.as_mut().ok_or(Error::Denied)?;
+        if !tree.nodes.iter().any(|node| node.id == cached.head) {
+            return Err(Error::Stale);
+        }
+        cached.nodes.clone_from(&tree.nodes);
+        self.published(tree.published)
     }
 
     fn content(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
@@ -223,6 +235,7 @@ struct State {
     leases: BTreeMap<u64, Rd>,
     next_lease: u64,
     flush_cursor: Option<Rd>,
+    save_cursor: Option<Rd>,
     frozen_credit: Credit,
     next_command: u64,
     commands: BTreeMap<Token, Rd>,
@@ -698,15 +711,25 @@ impl Buffers {
         if ops::lookup(ctx, over, "source").is_err() {
             return Ok(());
         }
+        let h = self.handle(rd)?;
+        let syntax = Syntax::for_source(ctx, Some(target), over, h)?;
+        self.adopted_with(ctx, rd, target, revision, syntax)
+    }
+
+    fn adopted_with(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        target: Rd,
+        revision: u64,
+        syntax: Option<Syntax>,
+    ) -> Result<(), Error> {
         self.on(rd, |draft| draft.source = Some(target))?;
         self.on(rd, |draft| draft.published(revision))??;
         ctx.changed(rd, Kind::Modify)?;
         let pointer = Node::Pointer(target);
         self.add(ctx, rd, "source", Flags::READ, &[], pointer)?;
         self.sourced(ctx, rd)?;
-        let (over, h) = self.on(rd, |draft| (draft.over, draft.h))?;
-        let syntax =
-            Syntax::for_source(ctx, Some(target), over, h)?.map(Box::new);
         if syntax.is_some() {
             self.add(
                 ctx,
@@ -725,7 +748,7 @@ impl Buffers {
                 Node::Syntax(rd),
             )?;
         }
-        self.on(rd, |draft| draft.syntax = syntax)
+        self.on(rd, |draft| draft.syntax = syntax.map(Box::new))
     }
 
     /// The draft's bytes, or the rd an `over` or a `source` names.

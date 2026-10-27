@@ -8,6 +8,73 @@ use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, opened, typed};
 
 #[test]
+fn a_write_behind_held_b_keeps_later_c_for_the_next_write() {
+    let rig = Rig::new("vim-owned-save-capture");
+    rig.file("file", b"before\n");
+    let host = rig.utilities();
+    let editor = Editor::new();
+    let mut tui = opened(
+        &host,
+        one(editor.clone()),
+        rig.clipping(),
+        "",
+        Some("file"),
+        None,
+    )
+    .unwrap();
+    tui.frame(80, 24).unwrap();
+    let _frame = host.wire().frame_scope();
+    rig.hold_flush(true);
+    typed(&mut tui, "AB<Esc>");
+    for _ in 0..8 {
+        host.poll_owned();
+    }
+    for key in reovim_plugin_vim::notation::keys(":w<CR>AC<Esc>").unwrap() {
+        let result = tui.key(key);
+        assert!(result.is_ok(), "{key:?}: {result:?}: {}", editor.message());
+    }
+    assert!(editor.waiting());
+    assert_eq!(rig.disk("file"), b"before\n");
+    rig.hold_flush(false);
+    saved(&host, &editor, &mut tui);
+    assert_eq!(rig.disk("file"), b"beforeB\n");
+    assert_eq!(editor.text(), "beforeBC\n");
+    let own = host.own();
+    let h = reovim_client::Calls::open(
+        &own,
+        tui.over().unwrap(),
+        reovim_client::Rights::READ,
+    )
+    .unwrap();
+    let mut ctx = &own as &dyn reovim_client::Calls;
+    let first = reovim_text_api::history::Call(&mut ctx, h).tree().unwrap();
+    assert_ne!(first.head, first.published);
+    typed(&mut tui, ":w<CR>");
+    saved(&host, &editor, &mut tui);
+    assert_eq!(rig.disk("file"), b"beforeBC\n");
+    let second = reovim_text_api::history::Call(&mut ctx, h).tree().unwrap();
+    assert_eq!(second.head, second.published);
+    reovim_sdk::ops::close(&own, h).unwrap();
+}
+
+fn saved(
+    host: &reovim_client::Host,
+    editor: &Editor,
+    tui: &mut reovim_client_tui::Tui,
+) {
+    for _ in 0..1024 {
+        host.poll_owned();
+        host.serve();
+        tui.tick().unwrap();
+        tui.frame(80, 24).unwrap();
+        if !editor.waiting() {
+            return;
+        }
+    }
+    panic!("owned write did not finish: {}", editor.message());
+}
+
+#[test]
 fn a_pending_undo_keeps_later_keys_and_consumes_one_per_frame() {
     let rig = Rig::new("vim-owned-history");
     rig.file("file", b"before\n");
