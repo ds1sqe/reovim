@@ -147,7 +147,7 @@ keys() {
 # the code is handed back in a variable and read from there.
 ENDED=
 ended() {
-    local name="$1" i
+    local name="$1" i pids
     for ((i = 0; i < 200; i++)); do
         if [[ -s "$DIR/exit-$name" ]]; then
             ENDED="$(cat "$DIR/exit-$name")"
@@ -155,6 +155,17 @@ ended() {
         fi
         sleep 0.01
     done
+    "${TMUX[@]}" capture-pane -e -p -t "$name" \
+        > "$DIR/$name-failed.ansi" 2>&1 || true
+    {
+        "${TMUX[@]}" display-message -p -t "$name" \
+            'pid=#{pane_pid} dead=#{pane_dead} status=#{pane_dead_status}' \
+            || true
+        pids="$(pgrep -d, -f "^$BIN( |\$)" || true)"
+        if [[ -n "$pids" ]]; then
+            ps -L -p "$pids" -o pid,ppid,tid,stat,wchan:40,args || true
+        fi
+    } > "$DIR/$name-failed.state" 2>&1 || true
     fail "$name did not end"
 }
 
