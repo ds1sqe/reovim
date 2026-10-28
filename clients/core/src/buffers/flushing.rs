@@ -357,8 +357,7 @@ impl Flush {
             return Err(Error::Stale);
         }
         let Some(change) = self.corrections.clone() else {
-            draft.tree = Some(tree);
-            return Ok(());
+            return install_metadata(draft, tree, self.page_shape.clone());
         };
         if change.revision != tree.head {
             return Err(Error::Stale);
@@ -368,8 +367,7 @@ impl Flush {
                 || !draft.pending.is_empty()
                 || !draft.queued.is_empty())
         {
-            draft.tree = Some(tree);
-            return Ok(());
+            return install_metadata(draft, tree, self.page_shape.clone());
         }
         if draft.working.is_some()
             || !draft.pending.is_empty()
@@ -418,6 +416,19 @@ impl Flush {
     }
 }
 
+fn install_metadata(
+    draft: &mut Draft,
+    tree: history::Tree,
+    shape: Option<pages::Shape>,
+) -> Result<(), Error> {
+    super::paging::same_shape(draft, shape.as_ref())?;
+    draft.tree = Some(tree);
+    if let (Some(page), Some(shape)) = (&mut draft.paging, shape) {
+        page.shape = shape;
+    }
+    Ok(())
+}
+
 fn history_ack(
     state: &mut State,
     rd: Rd,
@@ -437,10 +448,12 @@ fn history_ack(
     if !identical && flush.generation != generation {
         return Err(Error::Stale);
     }
+    let tree = flush.tree.clone().ok_or(Error::Invalid)?;
+    let shape = flush.page_shape.clone();
+    install_metadata(draft, tree, shape)?;
     let flush = draft.flush.take().ok_or(Error::Invalid)?;
     frozen_credit.release(&flush);
     flush.notice(draft);
-    draft.tree = flush.tree;
     draft.flush = draft.queued.pop_front();
     draft.flush_error = None;
     Ok(draft.flush.is_none()
@@ -715,12 +728,18 @@ fn finish_turn(
     let Some(Node::Draft(draft)) = nodes.get_mut(&rd) else {
         return Err(Error::Invalid);
     };
-    let ready = outcome.and_then(|_| flush.metadata_ready());
+    let ready = outcome.and_then(|_| {
+        if !flush.metadata_ready()? {
+            return Ok(false);
+        }
+        let tree = flush.tree.clone().ok_or(Error::Invalid)?;
+        install_metadata(draft, tree, flush.page_shape.clone())?;
+        Ok(true)
+    });
     if ready == Ok(true) {
         // Canonical byte changes wait for sync's generation observation.
         frozen_credit.release(&flush);
         flush.notice(draft);
-        draft.tree = flush.tree;
         draft.flush = draft.queued.pop_front();
         draft.flush_error = None;
         if draft.freeze == Freeze::Waiting {

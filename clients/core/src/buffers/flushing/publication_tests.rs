@@ -64,3 +64,155 @@ fn receipt(tree: &history::Tree) -> Completion {
         result: Ok(Out::Bytes(encode(tree))),
     }
 }
+
+const PAGED: Rd = Rd(42);
+
+#[derive(Clone, Copy, Debug)]
+enum CompletionOwner {
+    Turn,
+    History,
+    Install,
+    Corrected,
+}
+
+fn paged_completion() -> State {
+    let tree = history::Tree {
+        nodes: alloc::vec![history::Node {
+            id: 2,
+            parent: 0,
+            label: "base".into(),
+        }],
+        head: 2,
+        published: 1,
+    };
+    let mut draft = super::super::history_turn::tests::candidate(tree.clone());
+    draft.bytes = Rc::new(b"a\n".to_vec());
+    draft.paging = Some(super::super::paging::Paging {
+        shape: pages::Shape {
+            generation: 1,
+            length: 2000,
+            rows: 1000,
+            stride: 2,
+        },
+        first: 0,
+    });
+    let mut flush = Box::new(Flush::new(&mut draft).unwrap());
+    flush.tree = Some(history::Tree { published: 2, ..tree });
+    flush.page_shape = Some(pages::Shape {
+        generation: 2,
+        length: 2000,
+        rows: 1000,
+        stride: 2,
+    });
+    flush.stage = Stage::Ready;
+    draft.paging.as_mut().unwrap().first = 500;
+    draft.pending.push(text::Edit { at: 1000, len: 1, text: "b".into() });
+    let mut state = State::default();
+    state.frozen_credit.retain(&flush);
+    draft.flush = Some(flush);
+    state.nodes.insert(PAGED, Node::Draft(draft));
+    state
+}
+
+fn candidate(state: &mut State) -> &mut Draft {
+    let Some(Node::Draft(draft)) = state.nodes.get_mut(&PAGED) else {
+        panic!("paged draft");
+    };
+    draft
+}
+
+fn complete(state: &mut State, owner: CompletionOwner) -> Result<(), Error> {
+    match owner {
+        CompletionOwner::Turn => {
+            let flush = candidate(state).flush.take().unwrap();
+            finish_turn(state, PAGED, flush, Ok(true))
+        }
+        CompletionOwner::History => history_ack(state, PAGED, 7).map(|_| ()),
+        CompletionOwner::Install | CompletionOwner::Corrected => {
+            let draft = candidate(state);
+            let mut flush = draft.flush.take().unwrap();
+            if matches!(owner, CompletionOwner::Corrected) {
+                flush.corrections = Some(readback::Changed {
+                    revision: 2,
+                    length: 2000,
+                    edits: Vec::new(),
+                });
+            }
+            let result = flush.install(draft);
+            draft.flush = Some(flush);
+            result
+        }
+    }
+}
+
+#[test]
+fn metadata_completions_install_provider_generation_and_keep_later_edits() {
+    for owner in [
+        CompletionOwner::Turn,
+        CompletionOwner::History,
+        CompletionOwner::Install,
+        CompletionOwner::Corrected,
+    ] {
+        let mut state = paged_completion();
+        let later = Box::new(Flush::new(candidate(&mut state)).unwrap());
+        state.frozen_credit.retain(&later);
+        let draft = candidate(&mut state);
+        draft.queued.push_back(later);
+        draft.pending.push(text::Edit { at: 1001, len: 1, text: "c".into() });
+        complete(&mut state, owner).unwrap();
+        let draft = candidate(&mut state);
+        let page = draft.paging.as_ref().unwrap();
+        assert_eq!(page.shape.generation, 2, "{owner:?}");
+        assert_eq!(page.first, 500, "{owner:?}");
+        assert_eq!(draft.generation, 7, "{owner:?}");
+        assert_eq!(draft.tree.as_ref().unwrap().published, 2, "{owner:?}");
+        assert_eq!(draft.bytes.as_slice(), b"a\n", "{owner:?}");
+        assert_eq!(draft.pending[0].text, "c", "{owner:?}");
+        let later = match owner {
+            CompletionOwner::Turn | CompletionOwner::History => {
+                draft.flush.as_ref().unwrap()
+            }
+            CompletionOwner::Install | CompletionOwner::Corrected => {
+                draft.queued.front().unwrap()
+            }
+        };
+        assert_eq!(later.edits[0].text, "b", "{owner:?}");
+    }
+}
+
+#[test]
+fn invalid_metadata_keeps_the_flush_and_its_credit() {
+    for owner in [
+        CompletionOwner::Turn,
+        CompletionOwner::History,
+        CompletionOwner::Install,
+        CompletionOwner::Corrected,
+    ] {
+        let mut state = paged_completion();
+        let draft = candidate(&mut state);
+        let shape = draft.flush.as_mut().unwrap().page_shape.as_mut().unwrap();
+        shape.rows = 999;
+        shape.length = 1998;
+        let result = complete(&mut state, owner);
+        if matches!(owner, CompletionOwner::Turn) {
+            result.unwrap();
+        } else {
+            assert_eq!(result, Err(Error::Stale));
+        }
+        let draft = candidate(&mut state);
+        assert!(draft.flush.is_some(), "{owner:?}");
+        assert_eq!(draft.tree.as_ref().unwrap().published, 1, "{owner:?}");
+        assert_eq!(draft.paging.as_ref().unwrap().shape.generation, 1);
+        assert_eq!(draft.paging.as_ref().unwrap().first, 500);
+        assert_eq!(draft.pending[0].text, "b");
+        assert_eq!(draft.bytes.as_slice(), b"a\n");
+        if matches!(owner, CompletionOwner::Turn) {
+            assert_eq!(draft.flush_error, Some(Error::Stale));
+        }
+        let State { nodes, frozen_credit, .. } = &mut state;
+        let Some(Node::Draft(draft)) = nodes.get(&PAGED) else {
+            panic!("paged draft");
+        };
+        frozen_credit.release(draft.flush.as_ref().unwrap());
+    }
+}
