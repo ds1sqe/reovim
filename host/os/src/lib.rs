@@ -27,6 +27,7 @@ pub mod wake {
     use super::{Error, backend};
 
     /// A cloneable, nonblocking notifier. Notifications are not counted.
+    /// Dropping the last sender closes the notification side.
     #[derive(Clone)]
     pub struct Sender(backend::WakeSender);
 

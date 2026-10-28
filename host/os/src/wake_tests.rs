@@ -138,3 +138,39 @@ fn direct_completion_wait_publishes_the_result_before_returning() {
     assert_eq!(receiver.wait(2000), Ok(true));
     assert_eq!(job.poll().unwrap(), Some("ready"));
 }
+
+#[test]
+fn last_typed_sender_closes_despite_an_incidental_descriptor() {
+    let (sender, mut receiver) = wake_pair().unwrap();
+    let incidental = sender.writer.stream.try_clone().unwrap();
+    let second = sender.clone();
+    sender.notify().unwrap();
+    drop(second);
+    drop(sender);
+    let notification = receiver.wait(0);
+    let readiness = tty::ready(-1, 0, Some(&receiver));
+    let closed = receiver.wait(0);
+    drop(incidental);
+    let after_close = receiver.wait(0);
+    assert_eq!(notification, Ok(true));
+    assert_eq!(after_close, Err(Error::Io));
+    assert_eq!(
+        closed,
+        Err(Error::Io),
+        "typed-close={closed:?}, retained-fd-ready={readiness:?}, \
+         after-fd-close={after_close:?}"
+    );
+}
+
+#[test]
+fn dropping_one_public_sender_clone_keeps_notifications_open() {
+    let (sender, mut receiver) = crate::wake::pair().unwrap();
+    let remaining = sender.clone();
+    drop(sender);
+    assert_eq!(receiver.wait(0), Ok(false));
+    remaining.notify().unwrap();
+    assert_eq!(receiver.wait(0), Ok(true));
+    assert_eq!(receiver.wait(0), Ok(false));
+    drop(remaining);
+    assert_eq!(receiver.wait(0), Err(Error::Io));
+}

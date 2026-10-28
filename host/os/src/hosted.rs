@@ -379,8 +379,19 @@ pub struct Link(UnixStream);
 
 #[derive(Clone)]
 pub struct WakeSender {
-    stream: Arc<UnixStream>,
+    writer: Arc<WakeWriter>,
     state: Arc<WakeState>,
+}
+
+struct WakeWriter {
+    stream: UnixStream,
+}
+
+impl Drop for WakeWriter {
+    fn drop(&mut self) {
+        // A child may retain an incidental descriptor after typed owners leave.
+        let _ = self.stream.shutdown(std::net::Shutdown::Write);
+    }
 }
 
 pub struct WakeReceiver {
@@ -402,7 +413,10 @@ pub fn wake_pair() -> Result<(WakeSender, WakeReceiver), Error> {
         closed: AtomicBool::new(false),
     });
     Ok((
-        WakeSender { stream: Arc::new(send), state: state.clone() },
+        WakeSender {
+            writer: Arc::new(WakeWriter { stream: send }),
+            state: state.clone(),
+        },
         WakeReceiver { stream: recv, state },
     ))
 }
@@ -415,7 +429,7 @@ impl WakeSender {
         if self.state.pending.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        if let Err(error) = (&*self.stream).write_all(&[1]) {
+        if let Err(error) = (&self.writer.stream).write_all(&[1]) {
             self.state.pending.store(false, Ordering::Release);
             return Err(error.into());
         }
