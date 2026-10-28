@@ -438,3 +438,287 @@ fn syntax_and_tokens_share_the_draft_generation_and_private_edit_path() {
     );
     ops::close(ctx, h).unwrap();
 }
+
+#[test]
+fn out_of_source_tokens_are_rejected_before_publication_and_cache() {
+    let reply = reovim_sdk::encode(&view::Tokens {
+        generation: 1,
+        items: vec![word(0, 9)],
+        settled: true,
+    });
+    let (rig, draft) =
+        reply_draft("tokens-malformed-source-span", 0, reply, b"one two\n");
+    let initial = draft.tokens(0, 8);
+    let sent = rig.sent();
+    let contained = draft.tokens(1, 2);
+    let cached = rig.sent() == sent;
+    assert_eq!(ops::whole(&draft.host.own(), draft.h).unwrap(), b"one two\n");
+    assert!(
+        matches!(initial, Err(Error::Invalid))
+            && matches!(contained, Err(Error::Invalid)),
+        "initial={initial:?}, contained={contained:?}, cached={cached}"
+    );
+}
+
+struct SyntaxReply {
+    inner: reovim_kernel_interface::Booted,
+    method: u16,
+    bytes: Vec<u8>,
+}
+
+impl reovim_kernel_interface::Module for SyntaxReply {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        self.inner.module.start(ctx, home)
+    }
+}
+
+impl reovim_kernel_interface::Driver for SyntaxReply {
+    fn open(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        rights: Rights,
+    ) -> reovim_kernel_interface::Reply<u64> {
+        self.inner.drivers[0].open(ctx, rd, rights)
+    }
+
+    fn close(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+    ) -> reovim_kernel_interface::Reply<()> {
+        self.inner.drivers[0].close(ctx, h)
+    }
+
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        api: reovim_kernel_interface::Hash,
+        method: u16,
+        input: &[u8],
+    ) -> reovim_kernel_interface::Reply<Vec<u8>> {
+        if api == view::hash() && method == self.method {
+            return reovim_kernel_interface::Reply::ok(self.bytes.clone());
+        }
+        self.inner.drivers[0].call(ctx, h, api, method, input)
+    }
+}
+
+fn reply_draft(
+    name: &str,
+    method: u16,
+    bytes: Vec<u8>,
+    source: &[u8],
+) -> (Rig, Draft) {
+    let rig = Rig::new(name);
+    rig.file("note.rs", source);
+    let reply = Rc::new(SyntaxReply { inner: syntax::boot(), method, bytes });
+    rig.load(
+        "syntax",
+        reovim_kernel_interface::Booted {
+            module: reply.clone(),
+            drivers: vec![reply],
+        },
+    )
+    .unwrap();
+    let draft = Draft::open(&rig, "note.rs");
+    (rig, draft)
+}
+
+fn span_replies(at: u64, len: u64, generation: u64) -> [(u16, Vec<u8>); 4] {
+    use reovim_sdk::encode;
+    [
+        (
+            0,
+            encode(&view::Tokens {
+                generation,
+                items: vec![word(at, len)],
+                settled: true,
+            }),
+        ),
+        (
+            4,
+            encode(&view::Objects {
+                generation,
+                items: vec![view::Object { at, len, kind: "word".into() }],
+            }),
+        ),
+        (
+            5,
+            encode(&view::Folds {
+                generation,
+                items: vec![view::Fold { at, len }],
+            }),
+        ),
+        (
+            7,
+            encode(&view::Decorations {
+                generation,
+                items: vec![view::Decoration { at, len, kind: "word".into() }],
+                settled: true,
+            }),
+        ),
+    ]
+}
+
+fn query_spans(
+    draft: &Draft,
+    method: u16,
+    range: view::Range,
+) -> Result<Vec<(u64, u64)>, Error> {
+    let own = draft.host.own();
+    let rd = ops::lookup(&own, draft.rd, "syntax").unwrap();
+    let h = own.open(rd, Rights::READ).unwrap();
+    let mut ctx: &dyn Calls = &own;
+    let mut call = view::Call(&mut ctx, h);
+    let answer = match method {
+        0 => call.tokens(range).map(|answer| {
+            answer.items.into_iter().map(|item| (item.at, item.len)).collect()
+        }),
+        4 => call.objects(range).map(|answer| {
+            answer.items.into_iter().map(|item| (item.at, item.len)).collect()
+        }),
+        5 => call.folds(range).map(|answer| {
+            answer.items.into_iter().map(|item| (item.at, item.len)).collect()
+        }),
+        7 => call.decorations(range).map(|answer| {
+            answer.items.into_iter().map(|item| (item.at, item.len)).collect()
+        }),
+        _ => panic!("unexpected span method"),
+    };
+    ops::close(&own, h).unwrap();
+    answer
+}
+
+#[test]
+fn geometry_families_reject_overflow_source_and_viewport_violations() {
+    for (at, len, from, to) in
+        [(u64::MAX, 2, 1, 3), (0, 9, 1, 3), (6, 1, 1, 3), (0, 8, 2, 2)]
+    {
+        for (method, reply) in span_replies(at, len, 1) {
+            let (_rig, draft) =
+                reply_draft("reply-spans", method, reply, b"one two\n");
+            assert_eq!(
+                query_spans(&draft, method, view::Range { from, to }),
+                Err(Error::Invalid),
+                "method={method}, span=({at},{len})"
+            );
+            assert_eq!(
+                ops::whole(&draft.host.own(), draft.h).unwrap(),
+                b"one two\n"
+            );
+        }
+    }
+}
+
+#[test]
+fn whole_spans_crossing_the_viewport_are_kept_and_tokens_cache_them() {
+    for (method, reply) in span_replies(0, 8, 1) {
+        let (rig, draft) =
+            reply_draft("reply-whole", method, reply, b"one two\n");
+        assert_eq!(
+            query_spans(&draft, method, view::Range { from: 2, to: 4 }),
+            Ok(vec![(0, 8)])
+        );
+        if method == 0 {
+            let sent = rig.sent();
+            assert_eq!(draft.tokens(3, 4).unwrap().items, [word(0, 8)]);
+            assert_eq!(draft.tokens(3, 3).unwrap().items, []);
+            assert_eq!(rig.sent(), sent);
+        }
+    }
+}
+
+#[test]
+fn stale_generation_takes_precedence_over_bad_geometry() {
+    for (method, reply) in span_replies(0, 9, 2) {
+        let (_rig, draft) =
+            reply_draft("reply-stale", method, reply, b"one two\n");
+        assert_eq!(
+            query_spans(&draft, method, view::Range { from: 0, to: 8 }),
+            Err(Error::Stale),
+            "method={method}"
+        );
+    }
+}
+
+fn node_reply(at: u64, len: u64, missing: bool) -> view::Node {
+    view::Node {
+        at,
+        len,
+        missing,
+        kind: "node".into(),
+        children: vec![],
+        before: view::Expected { available: false, symbols: vec![] },
+        after: view::Expected { available: false, symbols: vec![] },
+    }
+}
+
+fn query_node(draft: &Draft, at: u64) -> Result<view::Nodes, Error> {
+    let own = draft.host.own();
+    let rd = ops::lookup(&own, draft.rd, "syntax").unwrap();
+    let h = own.open(rd, Rights::READ).unwrap();
+    let result = view::Call(&mut (&own as &dyn Calls), h).node(at);
+    ops::close(&own, h).unwrap();
+    result
+}
+
+#[test]
+fn node_selection_and_child_geometry_are_checked_at_the_public_boundary() {
+    let mut child_outside = node_reply(1, 6, false);
+    child_outside.children.push(view::Child {
+        at: 0,
+        len: 2,
+        missing: false,
+        kind: "child".into(),
+    });
+    for (items, at) in [
+        (vec![child_outside], 3),
+        (vec![node_reply(0, 2, false)], 2),
+        (vec![node_reply(0, 5, false), node_reply(2, 6, false)], 3),
+    ] {
+        let reply = view::Nodes { generation: 1, items };
+        let (_rig, draft) = reply_draft(
+            "reply-node",
+            1,
+            reovim_sdk::encode(&reply),
+            b"one two\n",
+        );
+        assert_eq!(query_node(&draft, at), Err(Error::Invalid));
+    }
+}
+
+#[test]
+fn eof_and_missing_zero_length_nodes_keep_their_public_meaning() {
+    for (source, item, at) in [
+        (b"one two\n".as_slice(), node_reply(0, 8, false), 8),
+        (b"".as_slice(), node_reply(0, 0, false), 0),
+        (b"one two\n".as_slice(), node_reply(3, 0, true), 3),
+    ] {
+        let reply = view::Nodes { generation: 1, items: vec![item] };
+        let (_rig, draft) =
+            reply_draft("reply-eof", 1, reovim_sdk::encode(&reply), source);
+        assert_eq!(query_node(&draft, at), Ok(reply));
+    }
+}
+
+#[test]
+fn negative_indentation_advice_is_preserved() {
+    for columns in [-1, -4, i64::MIN] {
+        let reply = view::Indent { generation: 1, columns };
+        let (_rig, draft) = reply_draft(
+            "reply-indent",
+            6,
+            reovim_sdk::encode(&reply),
+            b"one two\n",
+        );
+        let own = draft.host.own();
+        let rd = ops::lookup(&own, draft.rd, "syntax").unwrap();
+        let h = own.open(rd, Rights::READ).unwrap();
+        let result = view::Call(&mut (&own as &dyn Calls), h)
+            .indent(view::IndentAt { line: 0, width: 4, tabstop: 8 });
+        ops::close(&own, h).unwrap();
+        assert_eq!(result, Ok(reply));
+    }
+}

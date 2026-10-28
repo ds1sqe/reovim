@@ -14,6 +14,7 @@ use crate::client::ROOT;
 
 mod discovery;
 mod filetypes;
+pub(super) mod geometry;
 pub(in crate::buffers) use discovery::Discovery;
 
 /// At most eight queried viewports, all tied to one visible generation.
@@ -239,7 +240,16 @@ impl Syntax {
         if range.to > bytes.len() as u64 {
             return Err(Error::Invalid);
         }
-        let tokens = match self.queried(ctx, &bytes, range.clone()) {
+        let result =
+            self.queried(ctx, &bytes, range.clone()).and_then(|tokens| {
+                geometry::spans(
+                    tokens.items.iter().map(|item| (item.at, item.len)),
+                    &range,
+                    bytes.len() as u64,
+                )?;
+                Ok(tokens)
+            });
+        let tokens = match result {
             Ok(tokens) => tokens,
             Err(error @ (Error::NoSpace | Error::Unsupported)) => {
                 self.failed = Some((self.generation, error));

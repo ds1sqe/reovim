@@ -74,7 +74,7 @@ use crate::client::ROOT;
 use flushing::{Credit, Flush, Freeze, Working};
 use history_turn::Command;
 use paging::presentation;
-use syntax::Syntax;
+use syntax::{Syntax, geometry};
 
 /// This Driver's number in the `dev` Module.
 const ME: DriverId = DriverId(1);
@@ -1122,18 +1122,19 @@ impl Buffers {
         mut ctx: &dyn Calls,
         rd: Rd,
         query: impl FnOnce(&mut &dyn Calls, Handle) -> Result<(u64, T), Error>,
-    ) -> Result<T, Error> {
+    ) -> Result<(T, u64), Error> {
         let draft = match self.state.borrow().nodes.get(&rd) {
             Some(Node::Syntax(draft)) => *draft,
             _ => return Err(Error::Unsupported),
         };
+        let length = self.on(draft, |draft| draft.length())?;
         let host = self.host.upgrade().ok_or(Error::Gone)?;
         let mut answer = Err(Error::Unsupported);
         self.syntax(draft, |syntax| {
             let bytes = || self.on(draft, |draft| draft.bytes.as_ref().clone());
             answer = syntax.exact(&mut ctx, &host, bytes, query);
         })?;
-        answer
+        answer.map(|answer| (answer, length))
     }
 }
 
@@ -1144,10 +1145,16 @@ impl view::Api for Buffers {
         rd: Rd,
         range: view::Range,
     ) -> Result<view::Decorations, Error> {
-        self.exact(ctx, rd, |ctx, h| {
-            let answer = view::Call(ctx, h).decorations(range)?;
+        let (answer, length) = self.exact(ctx, rd, |ctx, h| {
+            let answer = view::Call(ctx, h).decorations(range.clone())?;
             Ok((answer.generation, answer))
-        })
+        })?;
+        geometry::spans(
+            answer.items.iter().map(|item| (item.at, item.len)),
+            &range,
+            length,
+        )?;
+        Ok(answer)
     }
 
     fn folds(
@@ -1156,10 +1163,16 @@ impl view::Api for Buffers {
         rd: Rd,
         range: view::Range,
     ) -> Result<view::Folds, Error> {
-        self.exact(ctx, rd, |ctx, h| {
-            let answer = view::Call(ctx, h).folds(range)?;
+        let (answer, length) = self.exact(ctx, rd, |ctx, h| {
+            let answer = view::Call(ctx, h).folds(range.clone())?;
             Ok((answer.generation, answer))
-        })
+        })?;
+        geometry::spans(
+            answer.items.iter().map(|item| (item.at, item.len)),
+            &range,
+            length,
+        )?;
+        Ok(answer)
     }
 
     fn indent(
@@ -1172,6 +1185,7 @@ impl view::Api for Buffers {
             let answer = view::Call(ctx, h).indent(args)?;
             Ok((answer.generation, answer))
         })
+        .map(|(answer, _)| answer)
     }
 
     fn language(
@@ -1184,6 +1198,7 @@ impl view::Api for Buffers {
             let answer = view::Call(ctx, h).language(at)?;
             Ok((answer.generation, answer))
         })
+        .map(|(answer, _)| answer)
     }
 
     fn objects(
@@ -1192,10 +1207,16 @@ impl view::Api for Buffers {
         rd: Rd,
         range: view::Range,
     ) -> Result<view::Objects, Error> {
-        self.exact(ctx, rd, |ctx, h| {
-            let answer = view::Call(ctx, h).objects(range)?;
+        let (answer, length) = self.exact(ctx, rd, |ctx, h| {
+            let answer = view::Call(ctx, h).objects(range.clone())?;
             Ok((answer.generation, answer))
-        })
+        })?;
+        geometry::spans(
+            answer.items.iter().map(|item| (item.at, item.len)),
+            &range,
+            length,
+        )?;
+        Ok(answer)
     }
 
     fn tokens(
@@ -1223,10 +1244,12 @@ impl view::Api for Buffers {
         rd: Rd,
         at: u64,
     ) -> Result<view::Nodes, Error> {
-        self.exact(ctx, rd, |ctx, h| {
+        let (answer, length) = self.exact(ctx, rd, |ctx, h| {
             let answer = view::Call(ctx, h).node(at)?;
             Ok((answer.generation, answer))
-        })
+        })?;
+        geometry::nodes(&answer.items, at, length)?;
+        Ok(answer)
     }
 
     fn edit(&self, _: &dyn Calls, _: Rd, _: view::Edit) -> Result<u64, Error> {
