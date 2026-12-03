@@ -31,8 +31,8 @@ pub fn dispatch(
     input: &[u8],
 ) -> Result<String, Error> {
     match canonical(&named(ctx, rd)?) {
-        "wq" | "xit" | "cquit" | "nohlsearch" | "buffers" | "messages"
-        | "bnext" | "bprevious" | "wall" | "wqall" | "cancel" => {
+        "wq" | "xit" | "cquit" | "nohlsearch" | "buffers" | "jumps"
+        | "messages" | "bnext" | "bprevious" | "wall" | "wqall" | "cancel" => {
             vim.plain(ctx, rd, reovim_sdk::decode(input)?)
         }
         "quit" | "cli" | "qall" => {
@@ -93,6 +93,7 @@ impl Editor {
             "cquit" => self.did(ctx, |_| Effect::Quit(Quit::Abort)),
             "nohlsearch" => self.did(ctx, Vim::nohlsearch),
             "cancel" => self.cancel_write(ctx),
+            "jumps" => self.jump_output(ctx),
             "buffers" => self.did(ctx, |_| Effect::List),
             "messages" => {
                 let rd = reovim_sdk::cell::resolve(

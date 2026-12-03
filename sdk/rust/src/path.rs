@@ -31,6 +31,29 @@ pub fn under(dir: &str, path: &str) -> String {
     parts.join("/")
 }
 
+/// Expand a leading home component in a path typed in this filesystem.
+///
+/// ```
+/// use reovim_sdk::path::expand_home;
+/// assert_eq!(expand_home("~/x:1", Some("/users/a")), "/users/a/x:1");
+/// ```
+#[must_use]
+pub fn expand_home<'a>(
+    name: &'a str,
+    home: Option<&str>,
+) -> alloc::borrow::Cow<'a, str> {
+    let Some(home) = home.filter(|home| home.starts_with('/')) else {
+        return name.into();
+    };
+    if name == "~" {
+        return String::from(home).into();
+    }
+    name.strip_prefix("~/").map_or_else(
+        || name.into(),
+        |tail| format!("{}/{tail}", home.trim_end_matches('/')).into(),
+    )
+}
+
 /// `PATH:LOCATOR` as a name and the rest after it, at the first `:`
 /// with something on either side of it; a name with none is itself
 /// and no locator.

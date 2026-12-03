@@ -31,10 +31,12 @@ mod operator;
 mod paging;
 pub use paging::{PageWant, Paging, PreparedPage};
 mod readback;
+mod references;
 mod replace;
 mod rows;
 mod scrolling;
 mod search;
+pub use references::heading_line;
 pub mod tab_command;
 mod tree;
 mod view_options;
@@ -283,6 +285,10 @@ pub enum Effect {
     /// The record carries no locator: whether a `PATH:LOCATOR` is
     /// one name or two is settled over the tree, which is the host's.
     Open(Open),
+    /// Follow the position named at the cursor, as in normal-mode `gd`.
+    GoToPosition,
+    /// Edit the reference at the cursor, as in normal-mode `gF`.
+    FileAtCursor,
     /// `:e` with no name: the Buffer read again. `true` for `:e!`,
     /// which drops what has not gone down whatever it is; without it
     /// a stale draft says W12 instead and reads nothing.
@@ -1241,7 +1247,8 @@ impl Vim {
             ('g', Key::Char('U')) => self.operator(Operator::Upper, count),
             ('g', Key::Char('~')) => self.operator(Operator::Toggle, count),
             ('g', Key::Char('v')) => self.reselect(),
-            ('g', Key::Char('F')) => self.file_under_cursor(),
+            ('g', Key::Char('F')) => Effect::FileAtCursor,
+            ('g', Key::Char('d')) => Effect::GoToPosition,
             ('g', Key::Char('t' | 'T')) => {
                 self.pending.operator = None;
                 self.repeat.record.clear();
@@ -2356,14 +2363,14 @@ impl Vim {
 
     /// The cursor where `locator` names, in the grammar [`Self::point`]
     /// writes: `LINE`, `LINE:COL`, `FROM-TO` and `LINE:COL-LINE:COL`,
-    /// a range landing at its start. A line past the last is the last,
+    /// line ranges selecting whole lines with the cursor on the first.
+    /// A column range lands at its start. A line past the last is the last,
     /// as `+N` is, and the landing is a jump, as `G`'s is.
     ///
     /// A locator this view cannot read belongs to another domain
     /// (`px12,34` for a canvas, `t1m23.4s` for media): it is said back
     /// and nothing moves. No registry tells them apart — text's own
-    /// begins with a digit and every other one with the letter that
-    /// names it.
+    /// accepts numbered positions and Markdown heading fragments.
     ///
     /// ```
     /// let mut vim = reovim_plugin_vim::Vim::default();
@@ -2372,11 +2379,38 @@ impl Vim {
     /// assert_eq!(vim.point(Some("/a"), true, None), Ok("/a:2:3".into()));
     /// ```
     pub fn goto(&mut self, locator: &str) -> Effect {
-        let Some((line, column)) = placed(locator) else {
-            return self
-                .error(&alloc::format!("E: invalid locator: {locator}"));
+        self.place_reference(locator, true)
+    }
+
+    /// Apply a locator after crossing files. The departure recorded the jump.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.loaded(b"a\nb\n");
+    /// vim.open_locator("2");
+    /// assert_eq!(vim.position(), (1, 0));
+    /// ```
+    pub fn open_locator(&mut self, locator: &str) -> Effect {
+        self.place_reference(locator, false)
+    }
+
+    fn place_reference(&mut self, locator: &str, record: bool) -> Effect {
+        let (line, column, last) = match self.reference_place(locator) {
+            Ok(place) => place,
+            Err(message) => {
+                return self.error(&alloc::format!("{message}: {locator}"));
+            }
         };
-        self.set_previous();
+        if record {
+            self.set_previous();
+        }
+        if let Some(last) = last {
+            self.tree_selected = None;
+            self.mode = Mode::Visual(Visual::Line);
+            self.window.anchor = self.at_line(last);
+            self.begin(self.at_line(line));
+            return Effect::Moved;
+        }
         let Some(column) = column else {
             self.begin(self.at_line(line));
             return Effect::Moved;
@@ -2386,6 +2420,18 @@ impl Vim {
         self.clamp();
         self.window.want = self.wanted();
         Effect::Moved
+    }
+
+    fn reference_place(
+        &self,
+        locator: &str,
+    ) -> Result<(usize, Option<usize>, Option<usize>), &'static str> {
+        if let Some(slug) = locator.strip_prefix('#') {
+            return heading_line(self.text(), slug)
+                .map(|line| (line, None, None))
+                .ok_or("Heading not found");
+        }
+        placed(locator).ok_or("E: invalid locator")
     }
 
     /// KEYS bound to LINE, which `/self/vim/bin/bind` runs: no LINE
@@ -3043,19 +3089,22 @@ const fn is_digit(key: Key) -> bool {
 }
 
 /// The place a locator names: the line, and the column where it holds
-/// one, both counted from 1. A range is its start, and an end this
-/// view cannot read makes the whole no locator of its own, so
-/// `12-zz` is refused where `12-14` lands.
-fn placed(locator: &str) -> Option<(usize, Option<usize>)> {
+/// one, both counted from 1, plus the end of a linewise range.
+/// Both ends must be positions, so `12-zz` is refused.
+fn placed(locator: &str) -> Option<(usize, Option<usize>, Option<usize>)> {
     let (from, to) = match locator.split_once('-') {
         Some((from, to)) => (from, Some(to)),
         None => (locator, None),
     };
     let at = numbered(from)?;
-    if let Some(to) = to {
-        numbered(to)?;
-    }
-    Some(at)
+    let last = match to {
+        Some(to) => {
+            let (end, col) = numbered(to)?;
+            (at.1.is_none() && col.is_none()).then_some(end)
+        }
+        None => None,
+    };
+    Some((at.0, at.1, last))
 }
 
 /// One end of a locator: `LINE`, or `LINE:COL`, digits alone.

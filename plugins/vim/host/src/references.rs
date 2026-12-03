@@ -1,0 +1,351 @@
+//! Document navigation in the window that owns the jump.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use core::fmt::Write as _;
+
+use reovim_client_api::reference;
+use reovim_kernel_interface::{Calls, Error, Rd};
+use reovim_plugin_vim::heading_line;
+use reovim_sdk::{cell, ops, path};
+
+use crate::Editor;
+
+pub fn resolve_reference<'a>(
+    ctx: &dyn Calls,
+    from: Rd,
+    name: &'a str,
+) -> Result<Option<(Rd, &'a str)>, Error> {
+    match cell::resolve(ctx, from, name) {
+        Ok(target) => return Ok(Some((target, ""))),
+        Err(Error::Gone) => (),
+        Err(error) => return Err(error),
+    }
+    let (path, Some(locator)) = reference::split(name) else { return Ok(None) };
+    match cell::resolve(ctx, from, path) {
+        Ok(target) => Ok(Some((target, locator))),
+        Err(Error::Gone) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+enum Reference {
+    Link(String),
+    Plain(String),
+    Jump(String),
+    Missing(String),
+}
+
+impl Editor {
+    /// Supply the absolute home directory of the filesystem being edited.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// editor.set_home_directory(Some("/home/reader".into()));
+    /// ```
+    pub fn set_home_directory(&self, home: Option<String>) {
+        self.home_directory.replace(home.filter(|h| h.starts_with('/')));
+    }
+
+    pub(super) fn go_to_position(
+        &self,
+        ctx: &dyn Calls,
+        file_key: bool,
+    ) -> Result<(), Error> {
+        if !self.follow_document(ctx, file_key)? {
+            self.fails(no_reference(file_key));
+        }
+        Ok(())
+    }
+
+    fn follow_document(
+        &self,
+        ctx: &dyn Calls,
+        file_key: bool,
+    ) -> Result<bool, Error> {
+        let origin = self.output_origin()?;
+        let window = origin.unwrap_or(self.stay()?.window);
+        if !self.stays.borrow().contains_key(&window) {
+            self.fails("The window that opened this listing has closed");
+            return Ok(true);
+        }
+        let Some(target) = self.cursor_reference(ctx, file_key)? else {
+            return Ok(false);
+        };
+        self.visit_reference(ctx, origin, window, &target, file_key)
+    }
+
+    fn cursor_reference(
+        &self,
+        ctx: &dyn Calls,
+        file_key: bool,
+    ) -> Result<Option<Reference>, Error> {
+        let vim = self.vim.borrow();
+        if let Some(jump) = self.jump_reference(vim.position().0)? {
+            return Ok(Some(Reference::Jump(jump)));
+        }
+        let stay = self.stay()?;
+        let name = self.wherever(ctx, false)?.or_else(|| stay.name.clone());
+        if name.as_deref().is_some_and(reference::markdown)
+            && let Some(link) = vim.link_at_cursor()
+        {
+            return Ok(Some(match link {
+                Ok(name) => Reference::Link(name.into()),
+                Err(label) => Reference::Missing(label.into()),
+            }));
+        }
+        Ok(vim.plain_reference(file_key).map(|p| Reference::Plain(p.into())))
+    }
+
+    fn visit_reference(
+        &self,
+        ctx: &dyn Calls,
+        origin: Option<Rd>,
+        window: Rd,
+        reference: &Reference,
+        file_key: bool,
+    ) -> Result<bool, Error> {
+        let (target, strict) = match reference {
+            Reference::Link(name) | Reference::Jump(name) => (name, true),
+            Reference::Plain(name) => (name, !file_key),
+            Reference::Missing(label) => {
+                self.missing_file(label);
+                return Ok(true);
+            }
+        };
+        if strict
+            && (target.starts_with("https://") || target.starts_with("http://"))
+        {
+            self.says(&format!("Web link: {target}"));
+            return Ok(true);
+        }
+        let source = self.vim.borrow().window_source(window)?;
+        let home = self.home_directory.borrow();
+        let name = path::expand_home(target, home.as_deref());
+        if matches!(reference, Reference::Jump(_))
+            && source.is_none()
+            && let Some(line) = self.own_jump_line(window, &name)?
+        {
+            self.return_to_origin(ctx, origin)?;
+            self.vim.borrow_mut().goto(line);
+            return Ok(true);
+        }
+        if matches!(reference, Reference::Link(_)) && name.starts_with('#') {
+            self.vim.borrow_mut().goto(&name);
+            return Ok(true);
+        }
+        let resolved = self.document_target(ctx, source, &name, strict)?;
+        if let Some((rd, locator)) = resolved {
+            self.open_reference(ctx, rd, locator, false, origin)?;
+            return Ok(true);
+        }
+        if !strict {
+            self.return_to_origin(ctx, origin)?;
+            self.edited(ctx, &name, false)?;
+            return Ok(true);
+        }
+        if matches!(reference, Reference::Plain(_))
+            && !target.contains(['/', '.', ':', '~', '#'])
+        {
+            return Ok(false);
+        }
+        self.missing_file(target);
+        Ok(true)
+    }
+
+    fn own_jump_line<'a>(
+        &self,
+        window: Rd,
+        name: &'a str,
+    ) -> Result<Option<&'a str>, Error> {
+        let stays = self.stays.borrow();
+        let origin = stays.get(&window).ok_or(Error::Gone)?;
+        let line = match name.rsplit_once(':') {
+            Some((path, line))
+                if Some(path.trim_start_matches('/'))
+                    == origin.name.as_deref() =>
+            {
+                line
+            }
+            Some(_) => return Ok(None),
+            None => name,
+        };
+        Ok(line.parse::<usize>().is_ok().then_some(line))
+    }
+
+    pub(super) fn open_reference(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        locator: &str,
+        bang: bool,
+        origin: Option<Rd>,
+    ) -> Result<(), Error> {
+        let Some(slug) = locator.strip_prefix('#') else {
+            self.return_to_origin(ctx, origin)?;
+            return self.opening(ctx, rd, bang, locator);
+        };
+        let Some(line) = self.find_heading(ctx, rd, slug)? else {
+            self.fails(&format!("Heading not found: {locator}"));
+            return Ok(());
+        };
+        self.return_to_origin(ctx, origin)?;
+        self.opening(ctx, rd, bang, &line.to_string())
+    }
+
+    fn document_target<'a>(
+        &self,
+        ctx: &dyn Calls,
+        source: Option<Rd>,
+        name: &'a str,
+        relative_to_file: bool,
+    ) -> Result<Option<(Rd, &'a str)>, Error> {
+        let (dir, rest) = self.from(name);
+        let parent = source
+            .filter(|_| relative_to_file && !name.starts_with('/'))
+            .map(|rd| ops::parent(ctx, rd))
+            .transpose()?;
+        if let Some(parent) = parent.filter(|&parent| parent != dir)
+            && let Some(found) = resolve_reference(ctx, parent, rest)?
+        {
+            return Ok(Some(found));
+        }
+        resolve_reference(ctx, dir, rest)
+    }
+
+    fn missing_file(&self, name: &str) {
+        self.fails(&format!("E447: Can't find file \"{name}\" in path"));
+    }
+
+    fn return_to_origin(
+        &self,
+        ctx: &dyn Calls,
+        origin: Option<Rd>,
+    ) -> Result<(), Error> {
+        origin.map_or(Ok(()), |origin| self.close_output(ctx, origin))
+    }
+
+    fn find_heading(
+        &self,
+        ctx: &dyn Calls,
+        source: Rd,
+        slug: &str,
+    ) -> Result<Option<usize>, Error> {
+        let vim = self.vim.borrow();
+        if vim.source() == Some(source) {
+            return Ok(heading_line(vim.text(), slug));
+        }
+        drop(vim);
+        let draft = self.listed(ctx)?.into_iter().find(|d| d.source == source);
+        let rd = draft.map_or(source, |d| d.draft);
+        let bytes = ops::bytes(ctx, rd)?;
+        Ok(heading_line(&String::from_utf8_lossy(&bytes), slug))
+    }
+
+    pub(super) fn jump_output(&self, ctx: &dyn Calls) -> Result<String, Error> {
+        let window = self.output_origin()?.unwrap_or(self.stay()?.window);
+        let (at, places) = self.vim.borrow().jump_listing(window)?;
+        let drafts = self.listed(ctx)?;
+        let stays = self.stays.borrow();
+        let current = stays.get(&window).ok_or(Error::Gone)?;
+        let unsourced = current.name.as_deref().map(crate::rooted);
+        let mut out = String::new();
+        for (i, (pos, source)) in places.into_iter().enumerate() {
+            let name = self.where_source(ctx, false, source)?;
+            let name = name.as_deref().or(unsourced.as_deref());
+            let rd = jump_draft(&drafts, source, current.draft);
+            let row = self.jump_line(ctx, rd, pos.line)?;
+            let home = self.home_directory.borrow();
+            write_jump(
+                &mut out,
+                at.abs_diff(i),
+                name,
+                home.as_deref(),
+                pos.line + 1,
+                &row,
+            );
+        }
+        Ok(out)
+    }
+
+    fn jump_line(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        line: usize,
+    ) -> Result<String, Error> {
+        if let Some(row) = self.vim.borrow().draft_line(draft, line) {
+            return Ok(row.into());
+        }
+        let mut ctx = ctx;
+        let h = ctx.open(draft, reovim_kernel_interface::Rights::READ)?;
+        let mut call = reovim_text_api::pages::Call(&mut ctx, h);
+        let row = page_line(&mut call, line);
+        ops::close(ctx, h)?;
+        row
+    }
+
+    fn jump_reference(&self, row: usize) -> Result<Option<String>, Error> {
+        let stay = self.stay()?;
+        if self.output_origin()?.is_none()
+            || stay.name.as_deref() != Some(":jumps")
+        {
+            return Ok(None);
+        }
+        let vim = self.vim.borrow();
+        let name =
+            vim.text().lines().nth(row).and_then(|l| l.split('\t').nth(1));
+        Ok(name.map(String::from))
+    }
+}
+
+fn page_line(
+    call: &mut reovim_text_api::pages::Call<'_, &dyn Calls>,
+    line: usize,
+) -> Result<String, Error> {
+    use reovim_text_api::pages::Page;
+    let shape = call.snapshot()?;
+    let row = call.read(Page {
+        expected: shape.generation,
+        first: line as u64,
+        count: 1,
+    })?;
+    Ok(row.text.trim_end_matches('\n').into())
+}
+
+fn jump_draft(drafts: &[crate::Listed], source: Option<Rd>, here: Rd) -> Rd {
+    source.map_or(here, |src| {
+        drafts.iter().find(|d| d.source == src).map_or(src, |d| d.draft)
+    })
+}
+
+fn write_jump(
+    out: &mut String,
+    distance: usize,
+    name: Option<&str>,
+    home: Option<&str>,
+    line: usize,
+    row: &str,
+) {
+    let mark = if distance == 0 { '>' } else { ' ' };
+    let path =
+        name.map_or_else(String::new, |n| format!("{}:", abbreviated(n, home)));
+    let _ = writeln!(out, "{mark}{distance}\t{path}{line}\t{row}");
+}
+
+const fn no_reference(file_key: bool) -> &'static str {
+    if file_key {
+        "E446: No file name under cursor"
+    } else {
+        "Nothing to go to"
+    }
+}
+
+fn abbreviated(name: &str, home: Option<&str>) -> String {
+    let tail =
+        home.and_then(|home| name.strip_prefix(home.trim_end_matches('/')));
+    match tail {
+        Some(tail) if tail.starts_with('/') => format!("~{tail}"),
+        _ => name.into(),
+    }
+}

@@ -35,7 +35,11 @@ impl Editor {
         let mut lines = text.lines();
         let first = lines.next().unwrap_or_default();
         let more = lines.count();
-        let row = if more == 0 {
+        let (_, name, _, _) = reovim_plugin_vim::ex_parts(line);
+        let jumps = name == "jumps" && !failed;
+        let row = if jumps && !bound {
+            String::new()
+        } else if more == 0 {
             String::from(first)
         } else if bound {
             format!("{first}  (+{more} lines)")
@@ -48,13 +52,12 @@ impl Editor {
             self.says(&row);
         }
         let (seq, level, _) = self.vim.borrow().notice();
-        let (_, name, _, _) = reovim_plugin_vim::ex_parts(line);
         let history =
             !failed && reovim_plugin_vim::bins::canonical(name) == "messages";
         if history {
             self.listing.set(Some(seq));
         }
-        if more != 0 && !bound {
+        if (more != 0 || jumps) && !bound {
             self.show_output(&format!(":{line}"), text)?;
         } else if more != 0 && !history {
             let (_, rest) = text.split_once('\n').ok_or(Error::Invalid)?;
@@ -217,6 +220,10 @@ impl Editor {
         {
             return Ok(None);
         }
+        self.output_origin()
+    }
+
+    pub(super) fn output_origin(&self) -> Result<Option<Rd>, Error> {
         let window = self.stay()?.window;
         Ok(self
             .outputs

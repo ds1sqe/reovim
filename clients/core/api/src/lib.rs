@@ -16,6 +16,7 @@ pub mod chrome;
 pub mod folds;
 pub mod notation;
 mod outcome;
+pub mod reference;
 pub mod windows;
 
 use reovim_kernel_interface::Rd;

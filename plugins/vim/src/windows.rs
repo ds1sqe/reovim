@@ -298,6 +298,52 @@ impl Vim {
         Ok((state.jumps.at, list))
     }
 
+    /// Text of a retained logical line, or None for a nonresident page.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.opened(Rd(1), None, b"a\nb\n", 10, 0, None);
+    /// assert_eq!(vim.draft_line(Rd(1), 1), Some("b"));
+    /// ```
+    #[must_use]
+    pub fn draft_line(&self, draft: Rd, line: usize) -> Option<&str> {
+        let state = self.retained_buffer_for(draft).ok()?;
+        let first = state.paging.map_or(0, |page| page.first);
+        let row = line.checked_sub(first)?;
+        let text = state.text.lines().nth(row);
+        if state.paging.is_some() { text } else { Some(text.unwrap_or("")) }
+    }
+
+    /// Places reachable with Ctrl-O/I, including this window's live cursor.
+    /// Unlike the raw jumps cell this snapshot omits redundant departures.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let vim = reovim_plugin_vim::Vim::default();
+    /// assert!(vim.jump_listing(Rd(1)).is_err());
+    /// ```
+    ///
+    /// # Errors
+    /// Gone if the window has closed.
+    pub fn jump_listing(
+        &self,
+        window: Rd,
+    ) -> Result<(usize, JumpPlaces), Error> {
+        let state = self.retained_window(window)?;
+        let here = crate::Jump {
+            pos: self.retained_position(window)?,
+            source: state.source,
+        };
+        let mut jumps = state.jumps.clone();
+        jumps.clean(here);
+        if jumps.at == jumps.list.len() {
+            jumps.list.push(here);
+        }
+        let list = jumps.list.iter().map(|j| (j.pos, j.source)).collect();
+        Ok((jumps.at, list))
+    }
+
     pub(crate) fn retained_position(
         &self,
         window: Rd,

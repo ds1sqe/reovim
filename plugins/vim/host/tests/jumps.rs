@@ -265,3 +265,58 @@ fn the_jumps_cell_lists_the_list() {
     assert!(rows[2].starts_with(" 4 0 "), "a's line 4, pushed fresh by leave");
     assert!(rows[2].ends_with("/a"));
 }
+
+#[test]
+fn jumps_lists_distances_and_follows_each_row_in_the_origin_window() {
+    let rig = Rig::new("jumps-output");
+    rig.file("a file", b"a1\na2\n");
+    rig.file("b", b"b1\nb2\n");
+    let editor = Editor::new();
+    editor.set_home_directory(Some("/".into()));
+    let host = rig.utilities();
+    let mut tui = opened(
+        &host,
+        one(editor.clone()),
+        Clip::none(),
+        "",
+        Some("a file"),
+        None,
+    )
+    .unwrap();
+    typed(&mut tui, "j:e b:2<CR>");
+    typed(&mut tui, ":jumps<CR>");
+    assert_eq!(
+        editor.text().trim_end(),
+        " 2\t~/a file:1\ta1\n 1\t~/a file:2\ta2\n>0\t~/b:2\tb2",
+    );
+    typed(&mut tui, "j$gd");
+    assert_eq!(cat(&host, "point").trim(), "/a file:2");
+    assert_eq!(editor.text(), "a1\na2\n");
+    typed(&mut tui, "<C-o>");
+    assert_eq!(cat(&host, "point").trim(), "/b:2");
+    typed(&mut tui, ":jumps<CR>");
+    assert!(editor.text().contains(">0\t~/b:2\tb2"));
+    typed(&mut tui, "GgF");
+    assert_eq!(cat(&host, "point").trim(), "/a file:2");
+}
+
+#[test]
+fn a_single_jump_in_a_new_draft_opens_in_its_own_window() {
+    let rig = Rig::new("jumps-one");
+    let editor = Editor::new();
+    let host = rig.utilities();
+    let mut tui = opened(
+        &host,
+        one(editor.clone()),
+        Clip::none(),
+        "",
+        Some("new.md"),
+        None,
+    )
+    .unwrap();
+    typed(&mut tui, "iunsaved<Esc>:jumps<CR>");
+    assert_eq!(editor.text().trim_end(), ">0\t/new.md:1\tunsaved");
+    typed(&mut tui, "gF");
+    assert_eq!(editor.text(), "unsaved");
+    assert!(!rig.dir().join("new.md").exists());
+}

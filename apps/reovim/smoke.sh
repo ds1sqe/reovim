@@ -1340,6 +1340,18 @@ keys locator : q a ! Enter
 ended locator
 [[ "$ENDED" == 0 ]] || fail "the locator pane did not quit"
 
+# A quoted home reference reaches the editor exactly as typed.
+start range "$DIR" "HOME='$DIR/locator' $BIN '~/README.md:12-14'"
+editing range README.md
+shown range 'README.md  12:1'
+[[ "$("$BIN" cli cat "$lself/vim/mode")" == 'visual line' ]] \
+    || fail "the range did not open in linewise Visual"
+keys range : p o i n t Enter
+shown range "$DIR/locator/README.md:12-14"
+keys range : q Enter
+ended range
+[[ "$ENDED" == 0 ]] || fail "the range pane did not quit"
+
 # --- a README: the looks a Markdown draft is drawn in ----------------
 # plugins/markdown serves looks over every `.md` draft this Client
 # holds, and the tui composes them: the construct in the theme's look

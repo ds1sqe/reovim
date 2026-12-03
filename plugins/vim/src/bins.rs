@@ -190,7 +190,7 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 60] {
+pub fn declared() -> [(&'static str, Decl); 61] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
@@ -223,6 +223,7 @@ pub fn declared() -> [(&'static str, Decl); 60] {
         ("buffer", numbered::decl()),
         ("buffers", plain.clone()),
         ("messages", plain.clone()),
+        ("jumps", plain.clone()),
         ("bnext", plain.clone()),
         ("bprevious", plain.clone()),
         ("bdelete", numbered::decl()),
@@ -316,6 +317,7 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
             | "buffer"
             | "buffers"
             | "messages"
+            | "jumps"
             | "bnext"
             | "bprevious"
             | "point"

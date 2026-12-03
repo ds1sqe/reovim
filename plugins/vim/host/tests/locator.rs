@@ -2,7 +2,7 @@
 //!
 //! The locator is the view's, not the app's and not the tree's: text's
 //! own grammar is `LINE`, `LINE:COL`, `FROM-TO` and
-//! `LINE:COL-LINE:COL`, a range landing at its start, and anything
+//! `LINE:COL-LINE:COL`, a line range selecting whole lines, and anything
 //! else is another domain's, which this view says it cannot read.
 
 mod common;
@@ -69,9 +69,10 @@ fn goto_lands_on_a_line_and_a_column() {
     typed(&mut tui, ":goto 12:5<CR>");
     assert_eq!(at(&mut tui), "/README.md:12:5");
 
-    // A range is a place too: it lands at its start.
+    // The line range enters Visual. A column range lands at its start.
     typed(&mut tui, ":goto 12-14<CR>");
-    assert_eq!(at(&mut tui), "/README.md:12:1");
+    assert_eq!(common::cat(&host, "mode"), "visual line\n");
+    assert_eq!(at(&mut tui), "/README.md:12-14");
     typed(&mut tui, ":goto 12:5-14:3<CR>");
     assert_eq!(at(&mut tui), "/README.md:12:5");
 
@@ -180,4 +181,110 @@ fn the_ask_carries_the_locator() {
     let mut tui = Tui::open(host, dev).unwrap();
     assert_eq!(frame(&mut tui).cursor.0, 11, "the first frame at line 12");
     assert_eq!(at(&mut tui), "/README.md:12:1");
+}
+
+#[test]
+fn plain_references_use_the_source_directory_then_cwd_in_any_file() {
+    let rig = Rig::new("locator-plain");
+    std::fs::create_dir(rig.dir().join("sub")).unwrap();
+    rig.file("sub/source.rs", b"`note:2:2`.\nroot:3.\n[no](note)\n");
+    rig.file("sub/note", b"s1\ns2\n");
+    rig.file("note", b"wrong\n");
+    rig.file("root", b"r1\nr2\nr3\n");
+    let host = rig.utilities();
+    let mut tui =
+        opened(&host, table(), Clip::none(), "", Some("sub/source.rs"), None)
+            .unwrap();
+    typed(&mut tui, "gd");
+    assert_eq!(at(&mut tui), "/sub/note:2:2");
+    typed(&mut tui, "<C-o>jgd");
+    assert_eq!(at(&mut tui), "/root:3:1");
+    typed(&mut tui, "<C-o>jlgd");
+    assert_eq!(said(&mut tui), "Nothing to go to");
+    assert_eq!(at(&mut tui), "/sub/source.rs:3:2");
+}
+
+#[test]
+fn home_line_ranges_select_the_same_lines_from_each_editor_door() {
+    let rig = Rig::new("locator-home-range");
+    std::fs::create_dir(rig.dir().join("home")).unwrap();
+    rig.file("home/file.md", &twenty());
+    rig.file("read", b"~/file.md:3-5.\n");
+    let host = rig.utilities();
+    let editor = Editor::new();
+    editor.set_home_directory(Some("/home".into()));
+    let mut tui = opened(
+        &host,
+        common::one(editor),
+        Clip::none(),
+        "",
+        Some("read"),
+        None,
+    )
+    .unwrap();
+    for keys in [":e ~/file.md:3-5<CR>", "gd", "gF"] {
+        typed(&mut tui, keys);
+        assert_eq!(common::cat(&host, "mode"), "visual line\n", "{keys}");
+        assert_eq!(common::cat(&host, "point").trim(), "/home/file.md:3");
+        assert_eq!(at(&mut tui), "/home/file.md:3-5", "{keys}");
+        typed(&mut tui, ":e read<CR>");
+    }
+}
+
+#[test]
+fn markdown_links_jump_between_files_and_headings_without_a_parser() {
+    let rig = Rig::new("locator-links");
+    std::fs::create_dir(rig.dir().join("dir")).unwrap();
+    rig.file("dir/a.markdown", b"[lab][REF]\n[ref]: b.md#b-1\n");
+    rig.file("dir/b.md", b"# B!\n# B\n[here](#local)\n# Local\n");
+    let host = rig.utilities();
+    let mut tui =
+        opened(&host, table(), Clip::none(), "", Some("dir/a.markdown"), None)
+            .unwrap();
+    typed(&mut tui, "$gd");
+    assert_eq!(at(&mut tui), "/dir/b.md:2:1");
+    typed(&mut tui, "jlgF");
+    assert_eq!(at(&mut tui), "/dir/b.md:4:1");
+    typed(&mut tui, "<C-o>");
+    assert_eq!(at(&mut tui), "/dir/b.md:3:2");
+    typed(&mut tui, "<C-o>");
+    assert_eq!(at(&mut tui), "/dir/a.markdown:1:10");
+    typed(&mut tui, "<Tab><Tab>");
+    assert_eq!(at(&mut tui), "/dir/b.md:4:1");
+    typed(&mut tui, ":e dir/b.md#b-1<CR>");
+    assert_eq!(at(&mut tui), "/dir/b.md:2:1");
+}
+
+#[test]
+fn failed_document_moves_preserve_buffer_cursor_and_jump_history() {
+    let rig = Rig::new("locator-misses");
+    let text = concat!(
+        "[x](missing.md)\n[y](b.md#absent)\n",
+        "https://site.io\nword\nabsent.txt\n",
+    );
+    rig.file("a.md", text.as_bytes());
+    rig.file("b.md", b"# Present\n");
+    let host = rig.utilities();
+    let mut tui =
+        opened(&host, table(), Clip::none(), "", Some("a.md"), None).unwrap();
+    let buffers = listed(&host, "/self/dev/buffers");
+    for (key, message) in [
+        ("gF", "E447: Can't find file \"missing.md\" in path"),
+        ("gd", "Heading not found: #absent"),
+        ("gd", "Web link: https://site.io"),
+        ("gd", "Nothing to go to"),
+        ("gd", "E447: Can't find file \"absent.txt\" in path"),
+    ] {
+        let before = common::cat(&host, "point");
+        let jumps = common::cat(&host, "jumps");
+        typed(&mut tui, key);
+        assert_eq!(said(&mut tui), message);
+        assert_eq!(common::cat(&host, "point"), before);
+        assert_eq!(common::cat(&host, "jumps"), jumps);
+        assert_eq!(listed(&host, "/self/dev/buffers"), buffers);
+        typed(&mut tui, "j");
+    }
+    assert!(!rig.dir().join("missing.md").exists());
+    typed(&mut tui, "gF");
+    assert_eq!(said(&mut tui), "\"absent.txt\" [New]");
 }

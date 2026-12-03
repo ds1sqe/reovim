@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use reovim_client::dev::{self, Table, Want};
 use reovim_client::present::Stage;
 use reovim_client::{Calls, Error, Fault, Host};
+use reovim_client_api::reference::split;
 use reovim_client_api::{BAR, Key, display};
 use reovim_client_region::drafted;
 use reovim_client_tui::{Frame, Step, Tui};
@@ -18,7 +19,7 @@ use reovim_host::{term, wake};
 use reovim_kernel_runtime::Kernel;
 use reovim_plugin_vim_host::Editor;
 use reovim_sdk::look;
-use reovim_sdk::path::{split, under};
+use reovim_sdk::path::{expand_home, under};
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, ops};
 
@@ -89,7 +90,7 @@ pub fn remote(
     run(
         crate::client::loaded(client)?,
         line,
-        ("", files),
+        ("", None, files),
         Some(&waiting),
         Some(&notifier),
         &mut |_| Ok(None),
@@ -121,8 +122,11 @@ pub fn bare(
     )?));
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
     let dir = under("", &reovim_host::dirs::work()?);
-    let files: Vec<String> =
-        files.iter().map(|file| under(&dir, file)).collect();
+    let home = std::env::var("HOME").ok().filter(|p| p.starts_with('/'));
+    let files: Vec<String> = files
+        .iter()
+        .map(|file| under(&dir, &expand_home(file, home.as_deref())))
+        .collect();
     let client = crate::startup::during("client.connect", || {
         Local::client(&kernel, Some(&links))
     })?;
@@ -137,7 +141,7 @@ pub fn bare(
     run(
         loaded,
         line,
-        (&dir, &files),
+        (&dir, home, &files),
         Some(&waiting),
         Some(&notifier),
         &mut |admit| serve_bare(&links, &kernel, &notifier, &mut sink, admit),
@@ -213,7 +217,7 @@ pub fn git_service(
 fn run(
     loaded: crate::client::Loaded,
     line: Option<usize>,
-    (dir, files): (&str, &[String]),
+    (dir, home, files): (&str, Option<String>, &[String]),
     waiting: Option<&wake::Receiver>,
     notifier: Option<&wake::Sender>,
     serve: Serve,
@@ -249,6 +253,7 @@ fn run(
         captured_config(&host.own())
     })?;
     let editor = init.map_or_else(Editor::new, Editor::with_init);
+    editor.set_home_directory(home);
     editor.observe_startup(crate::startup::observer());
     editor.hold_init(true);
     let line = line.map(|line| u64::try_from(line).unwrap_or(u64::MAX));
@@ -1183,6 +1188,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("README.md"), "one\n").unwrap();
         std::fs::write(dir.join("a:b"), "colon\n").unwrap();
+        std::fs::write(dir.join("README.md#real"), "hash\n").unwrap();
         // `a` too, so `a:b` is a name the split could take apart.
         std::fs::write(dir.join("a"), "plain\n").unwrap();
         let root = dir.to_str().unwrap();
@@ -1195,6 +1201,8 @@ mod tests {
         let own = host.own();
         let ctx: &dyn Calls = &own;
 
+        assert_eq!(located(ctx, "README.md#intro"), ("README.md", "#intro"));
+        assert_eq!(located(ctx, "README.md#real"), ("README.md#real", ""));
         assert_eq!(located(ctx, "README.md:12"), ("README.md", "12"));
         assert_eq!(located(ctx, "README.md:12:5"), ("README.md", "12:5"));
         assert_eq!(located(ctx, "a:b"), ("a:b", ""), "the whole name wins");

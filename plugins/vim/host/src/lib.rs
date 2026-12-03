@@ -101,6 +101,8 @@ mod paging;
 mod picking;
 mod pointer;
 mod prompts;
+mod references;
+use references::resolve_reference;
 mod repl;
 mod rows;
 mod syntax_folds;
@@ -383,6 +385,7 @@ pub struct Editor {
     /// first `start` has found them.
     root: Cell<Option<Rd>>,
     cwd: Cell<Option<Rd>>,
+    home_directory: RefCell<Option<String>>,
     /// Where a line of the shell's typed on the `:` line stands: the
     /// mirror of the directory the Client started in, which `:cd`
     /// moves and `:pwd` says.
@@ -881,7 +884,7 @@ impl Editor {
         vim.opened(buffer, source, &bytes, rows, ask.line, arrive);
         vim.bind_window(window)?;
         if !ask.locator.is_empty() {
-            vim.goto(&ask.locator);
+            vim.open_locator(&ask.locator);
         }
         drop(vim);
         self.page_start(ctx, buffer)?;
@@ -1908,6 +1911,8 @@ impl Editor {
                 let name = (!open.path.is_empty()).then_some(open.path);
                 self.explore(ctx, name.as_deref(), open.bang)
             }
+            Effect::GoToPosition => self.go_to_position(ctx, false),
+            Effect::FileAtCursor => self.go_to_position(ctx, true),
             Effect::Open(open) => self.edited(ctx, &open.path, open.bang),
             Effect::Reload(bang) => self.reload(ctx, bang),
             Effect::Command(command) => self.run_line(ctx, &command.line, true),
@@ -2742,34 +2747,20 @@ impl Editor {
         if name == "#" {
             return self.switched(ctx, Switch::Alternate);
         }
-        let (from, rest) = self.from(name);
-        match cell::resolve(ctx, from, rest) {
-            Ok(target) => self.opening(ctx, target, bang, ""),
-            Err(Error::Gone) => self.located(ctx, name, bang),
+        let home = self.home_directory.borrow();
+        let name = path::expand_home(name, home.as_deref());
+        let (from, rest) = self.from(&name);
+        match resolve_reference(ctx, from, rest) {
+            Ok(Some((target, locator))) => {
+                self.open_reference(ctx, target, locator, bang, None)
+            }
+            Ok(None) => self.edit_missing(ctx, &name, bang),
             Err(Error::Unsupported) => {
                 self.fails(&format!("{E345} \"{name}\" in path"));
                 Ok(())
             }
             Err(error) => Err(error),
         }
-    }
-
-    /// The whole name was no file: `PATH:LOCATOR` when a file of the
-    /// path is one, else the name is the new file it asks for.
-    fn located(
-        &self,
-        ctx: &dyn Calls,
-        name: &str,
-        bang: bool,
-    ) -> Result<(), Error> {
-        let (path, Some(locator)) = path::split(name) else {
-            return self.edit_missing(ctx, name, bang);
-        };
-        let (from, rest) = self.from(path);
-        let Ok(target) = cell::resolve(ctx, from, rest) else {
-            return self.edit_missing(ctx, name, bang);
-        };
-        self.opening(ctx, target, bang, locator)
     }
 
     /// The region over `target`, landing where `locator` says. The
@@ -2783,10 +2774,10 @@ impl Editor {
         bang: bool,
         locator: &str,
     ) -> Result<(), Error> {
-        if !self.shown(ctx, target, "", bang, "", locator)?
-            && !locator.is_empty()
-        {
+        if self.vim.borrow().source() == Some(target) && !locator.is_empty() {
             self.vim.borrow_mut().goto(locator);
+        } else {
+            self.shown(ctx, target, "", bang, "", locator)?;
         }
         Ok(())
     }

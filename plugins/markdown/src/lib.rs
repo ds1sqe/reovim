@@ -42,9 +42,6 @@ const ME: DriverId = DriverId(0);
 /// Where the drafts a Client holds stand.
 const DRAFTS: &str = "/self/dev/buffers";
 
-/// What a draft's source is named for this Plugin to decorate it.
-const SUFFIXES: [&str; 2] = [".md", ".markdown"];
-
 /// The Plugin, ready for a Client to load.
 #[must_use]
 pub fn boot() -> Booted {
@@ -200,7 +197,7 @@ fn ours(ctx: &dyn Calls, draft: Rd) -> bool {
     let Ok(source) = decode::<Rd>(&held) else { return false };
     let Ok(info) = ops::info(ctx, source) else { return false };
     let name = info.name.unwrap_or_default();
-    SUFFIXES.iter().any(|end| name.ends_with(end))
+    reovim_client_api::reference::markdown(&name)
 }
 
 /// Widen to the source lines the drawer asks to present.

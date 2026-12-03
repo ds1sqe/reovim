@@ -81,7 +81,7 @@ impl Jumps {
     /// last entry names `here`'s own source and line too, that entry
     /// — `here` already standing there, not a jump of its own — is
     /// dropped as well.
-    fn clean(&mut self, here: Jump) {
+    pub(crate) fn clean(&mut self, here: Jump) {
         while let Some(i) = self.repeated() {
             self.list.remove(i);
             self.at -= usize::from(i < self.at);
