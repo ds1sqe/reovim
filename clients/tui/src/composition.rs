@@ -25,9 +25,11 @@ impl Tui {
         let (areas, edges) = self.tiled()?;
         let mut targets = Vec::new();
         if areas.len() == 1 {
+            let focused = self.pane.window == areas[0].window;
             self.select(areas[0].window)?;
             self.lay()?;
-            let frame = self.laid_out(cols, height.saturating_add(1))?;
+            let frame =
+                self.laid_out(cols, height.saturating_add(1), focused)?;
             self.pointer_tile(areas[0].clone(), &mut targets);
             return Ok((frame, targets, edges));
         }
@@ -45,6 +47,7 @@ impl Tui {
             let frame = self.laid_out(
                 cell(crate::at_of(area.cols)),
                 cell(crate::at_of(area.rows)).saturating_add(1),
+                area.window == current,
             )?;
             self.pointer_tile(area.clone(), &mut targets);
             pieces.push(Piece { area, frame });

@@ -240,7 +240,9 @@ fn name(ctx: &dyn Calls, draft: Rd, ask: &open::Ask) -> Result<String, Error> {
         match ops::lookup(ctx, draft, "source") {
             Ok(rd) => {
                 let source = decode(&ops::bytes(ctx, rd)?)?;
-                return Ok(ops::info(ctx, source)?.name.unwrap_or_default());
+                return Ok(ops::info(ctx, source)?
+                    .name
+                    .unwrap_or_else(|| ask.name.clone()));
             }
             Err(Error::Invalid) => {}
             Err(error) => return Err(error),

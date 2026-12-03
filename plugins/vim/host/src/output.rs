@@ -1,0 +1,300 @@
+//! Read-only command output in ordinary Vim windows.
+
+use alloc::format;
+use alloc::string::String;
+use reovim_client_api::windows::windows;
+use reovim_kernel_interface::{Calls, Error, Flags, Rd};
+
+use crate::{
+    DRIVER, Editor, Input, Key, Mode, NONE, drafted, encode, open, ops,
+};
+
+pub struct Listing {
+    origin: Rd,
+    name: String,
+    text: String,
+    error: bool,
+}
+
+pub struct Output {
+    pub(super) text: String,
+    origin: Rd,
+    draft: Rd,
+    pane: Option<(Rd, Rd)>,
+}
+
+impl Editor {
+    pub(super) fn command_output(
+        &self,
+        ctx: &dyn Calls,
+        line: &str,
+        text: String,
+        bound: bool,
+        failed: bool,
+    ) -> Result<(), Error> {
+        let mut lines = text.lines();
+        let first = lines.next().unwrap_or_default();
+        let more = lines.count();
+        let row = if more == 0 {
+            String::from(first)
+        } else if bound {
+            format!("{first}  (+{more} lines)")
+        } else {
+            String::new()
+        };
+        if failed {
+            self.fails(&row);
+        } else {
+            self.says(&row);
+        }
+        let (seq, level, _) = self.vim.borrow().notice();
+        let (_, name, _, _) = reovim_plugin_vim::ex_parts(line);
+        let history =
+            !failed && reovim_plugin_vim::bins::canonical(name) == "messages";
+        if history {
+            self.listing.set(Some(seq));
+        }
+        if more != 0 && !bound {
+            self.show_output(&format!(":{line}"), text)?;
+        } else if more != 0 && !history {
+            let (_, rest) = text.split_once('\n').ok_or(Error::Invalid)?;
+            let notice = format!("{row}\n{rest}");
+            let notice = notice.strip_suffix('\n').unwrap_or(&notice);
+            self.messages.borrow().push(ctx, level, notice)?;
+            self.message_seq.set(seq);
+        }
+        Ok(())
+    }
+
+    /// Display a snapshot in a named, read-only bottom window.
+    pub(super) fn show_output(
+        &self,
+        name: &str,
+        text: String,
+    ) -> Result<(), Error> {
+        let error = self.vim.borrow().notice().1 == 3;
+        self.pending_output.borrow_mut().push_back(Listing {
+            origin: self.stay()?.window,
+            // open::Ask bounds its display name in UTF-8 bytes.
+            name: name[..name.floor_char_boundary(4096)].into(),
+            text,
+            error,
+        });
+        Ok(())
+    }
+
+    // The Vim Driver owns registration of the immutable source. A Rust
+    // caller of Editor::line can be the Client, so present on Vim's turn.
+    pub(super) fn present_output(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let next = self.pending_output.borrow_mut().pop_front();
+        let Some(mut listing) = next else { return Ok(()) };
+        let replaced = self
+            .windows_call(ctx, |call| self.replace_output(call, &mut listing));
+        match replaced {
+            Ok(true) => {
+                // Measure the origin after the drawer has resized it.
+                self.pending_output.borrow_mut().push_front(listing);
+                return Ok(());
+            }
+            Err(Error::Gone) => {
+                self.fails("The window that opened this listing has closed");
+                return Ok(());
+            }
+            Ok(false) => (),
+            Err(error) => return Err(error),
+        }
+        let Listing { origin, name, text, error } = listing;
+        if error {
+            let notice = text.strip_suffix('\n').unwrap_or(&text);
+            self.messages.borrow().push(ctx, 3, notice)?;
+        }
+        match self.open_output(ctx, origin, &name, text) {
+            Err(Error::Busy) => {
+                self.fails(
+                    "E36: Not enough room for output; enlarge the window",
+                );
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    fn replace_output(
+        &self,
+        call: &mut windows::Call<'_, &dyn Calls>,
+        listing: &mut Listing,
+    ) -> Result<bool, Error> {
+        let tab = call.inspect(listing.origin)?.tab;
+        let previous = self.outputs.borrow().values().find_map(|out| {
+            let (owner_tab, window) = out.pane?;
+            (owner_tab == tab).then_some((window, out.origin))
+        });
+        let Some((old, origin)) = previous else { return Ok(false) };
+        // :only can have removed the origin. Closing the sole remaining
+        // listing would then remove the tab itself.
+        if listing.origin == old && !self.stays.borrow().contains_key(&origin) {
+            return Err(Error::Gone);
+        }
+        if listing.origin == old {
+            listing.origin = origin;
+        }
+        call.close(old)?;
+        Ok(true)
+    }
+
+    fn open_output(
+        &self,
+        ctx: &dyn Calls,
+        origin: Rd,
+        name: &str,
+        text: String,
+    ) -> Result<(), Error> {
+        let stay =
+            self.stays.borrow().get(&origin).cloned().ok_or(Error::Gone)?;
+        let rows = stay.surface.region()?.size(ctx)?.rows;
+        let size = (text.lines().count() as u64).min((rows / 3).max(1));
+        let parent = self.home.get().ok_or(Error::Closed)?;
+        let source = ctx.register(DRIVER, parent, None)?;
+        if let Err(error) = ctx.report(source, Flags::READ, &[]) {
+            ctx.unregister(source)?;
+            return Err(error);
+        }
+        self.outputs
+            .borrow_mut()
+            .insert(source, Output { text, origin, draft: NONE, pane: None });
+        let result = self.split_output(ctx, source, stay.window, name, size);
+        if result.is_err() {
+            self.retire_output(ctx, source)?;
+        }
+        result
+    }
+
+    fn split_output(
+        &self,
+        ctx: &dyn Calls,
+        source: Rd,
+        window: Rd,
+        name: &str,
+        size: u64,
+    ) -> Result<(), Error> {
+        let draft = drafted(ctx, Some(source))?;
+        self.outputs.borrow_mut().get_mut(&source).ok_or(Error::Gone)?.draft =
+            draft;
+        let owner = ops::lookup(ctx, draft, "owner")?;
+        ops::put(ctx, owner, encode(&source))?;
+        let ask = open::Ask {
+            target: draft,
+            plugin: "vim".into(),
+            name: name.into(),
+            line: 0,
+            locator: String::new(),
+        };
+        let pane = self.windows_call(ctx, |call| {
+            let tab = call.current()?.tab;
+            let opened = call.split(windows::Split {
+                window,
+                ask,
+                axis: 2,
+                before: false,
+                size,
+            })?;
+            Ok((tab, opened))
+        })?;
+        self.outputs.borrow_mut().get_mut(&source).ok_or(Error::Gone)?.pane =
+            Some(pane);
+        Ok(())
+    }
+
+    pub(super) fn dismiss_output(
+        &self,
+        key: &Input,
+    ) -> Result<Option<Rd>, Error> {
+        if self.vim.borrow().mode() != Mode::Normal
+            || !matches!(
+                Key::of(key.press.key),
+                Some(Key::Char('q') | Key::Esc)
+            )
+        {
+            return Ok(None);
+        }
+        let window = self.stay()?.window;
+        Ok(self
+            .outputs
+            .borrow()
+            .values()
+            .find(|output| output.pane.is_some_and(|(_, rd)| rd == window))
+            .map(|output| output.origin))
+    }
+
+    pub(super) fn close_output(
+        &self,
+        ctx: &dyn Calls,
+        origin: Rd,
+    ) -> Result<(), Error> {
+        self.windows_call(ctx, |call| close_and_focus(call, origin))
+    }
+
+    pub(super) fn output_unshown(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        draft: Rd,
+    ) -> Result<(), Error> {
+        let mut outputs = self.outputs.borrow_mut();
+        let Some((&source, output)) =
+            outputs.iter_mut().find(|(_, output)| output.draft == draft)
+        else {
+            return Ok(());
+        };
+        let stays = self.stays.borrow();
+        if stays.get(&window).is_some_and(|stay| stay.draft == draft) {
+            return Ok(());
+        }
+        output.pane = output.pane.filter(|(_, rd)| *rd != window);
+        if stays.values().any(|stay| stay.draft == draft) {
+            return Ok(());
+        }
+        drop(stays);
+        drop(outputs);
+        self.retire_output(ctx, source)
+    }
+
+    fn retire_output(&self, ctx: &dyn Calls, source: Rd) -> Result<(), Error> {
+        let draft = self.outputs.borrow().get(&source).map(|o| o.draft);
+        let Some(draft) = draft else { return Ok(()) };
+        if draft != NONE {
+            let closed = crate::window_commands::close_fresh(ctx, draft);
+            already_closed(closed)?;
+            self.draft_names.borrow_mut().remove(&draft);
+            self.vim.borrow_mut().retired(draft, source);
+        }
+        self.outputs.borrow_mut().remove(&source);
+        ctx.unregister(source)
+    }
+}
+
+// :bdelete can already have closed the outgoing draft during rebinding.
+const fn already_closed(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Err(Error::Gone | Error::Invalid) => Ok(()),
+        result => crate::closed_draft(result),
+    }
+}
+
+fn close_and_focus(
+    call: &mut windows::Call<'_, &dyn Calls>,
+    origin: Rd,
+) -> Result<(), Error> {
+    let current = call.current()?;
+    call.close(current.window)?;
+    let next = call.current()?;
+    if next.window != origin
+        && call.inspect(origin).is_ok_and(|w| w.tab == next.tab)
+    {
+        call.focus(windows::Focus {
+            window: origin,
+            direction: String::new(),
+        })?;
+    }
+    Ok(())
+}

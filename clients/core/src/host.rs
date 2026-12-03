@@ -912,13 +912,17 @@ impl Host {
         }
     }
 
+    pub(crate) fn serving_module(&self, rd: Rd) -> Option<ModuleId> {
+        match self.state.borrow().nodes.get(&rd)?.owner {
+            Owner::Home(id) | Owner::Driver { module: id, .. } => Some(id),
+            Owner::Container | Owner::Decl(_) => None,
+        }
+    }
+
     /// Hold a resource for the Plugin serving `owner`, using its normal
     /// unload/close lifecycle. Providers use a dedicated lease cookie.
     pub(crate) fn hold(&self, owner: Rd, rd: Rd) -> Result<Handle, Error> {
-        let module = match self.state.borrow().node(owner)?.owner {
-            Owner::Home(module) | Owner::Driver { module, .. } => module,
-            Owner::Container | Owner::Decl(_) => return Err(Error::Invalid),
-        };
+        let module = self.serving_module(owner).ok_or(Error::Invalid)?;
         match open(self, module, rd, Rights::READ)? {
             Out::Handle(h) => Ok(h),
             _ => Err(Error::Invalid),

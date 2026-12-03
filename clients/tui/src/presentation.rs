@@ -14,6 +14,7 @@ impl Tui {
         &self,
         cols: u16,
         height: u16,
+        focused: bool,
     ) -> Result<Frame, Error> {
         let Some(view) = self.pane.shown.as_ref() else {
             return self.empty_frame(cols);
@@ -73,10 +74,11 @@ impl Tui {
             height,
             at_of(self.pane.options.values.scrolloff),
         );
-        self.pane
-            .layout
-            .top
-            .set(rows::top_byte(text, &rows[first]) + self.origin());
+        let top = rows::top_byte(text, &rows[first]);
+        self.pane.layout.painted_top(
+            top + self.origin(),
+            focused && !self.chrome.focused(),
+        );
         let mut layers = decorations;
         if snapshot.prepared {
             layers.extend(snapshot.tokens);
@@ -89,7 +91,6 @@ impl Tui {
             shape: view.shape,
             ..Frame::default()
         };
-        let top = rows::top_byte(text, &rows[first]);
         let mapping = draw_rows(
             self,
             &mut frame,

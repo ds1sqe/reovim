@@ -12,6 +12,7 @@ mod share;
 mod tabs_reference;
 
 use std::cell::{Cell, RefCell};
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use reovim_client::{Host, dev};
@@ -254,6 +255,12 @@ impl Windows {
         let ctx = self.host.own();
         let rd = cell::resolve(&ctx, window, "view").unwrap();
         decode(&ops::bytes(&ctx, rd).unwrap()).unwrap()
+    }
+
+    fn rows(&self, window: Rd) -> u64 {
+        let ctx = self.host.own();
+        let rd = ops::lookup(&ctx, window, "size").unwrap();
+        decode::<window::Size>(&ops::bytes(&ctx, rd).unwrap()).unwrap().rows
     }
 
     fn focus(&self, window: Rd) {
@@ -1540,4 +1547,252 @@ fn prepared_insert_resolver_keeps_early_keys_after_window_and_tab_changes() {
     let source = it.view(it.api(read_current).unwrap().window).over;
     assert_eq!(ops::bytes(&it.host.own(), source).unwrap(), b"y");
     assert_eq!(it.editor.state().mode, reovim_client_api::mode::NORMAL);
+}
+
+fn long_file(it: &Windows) {
+    let mut lines = String::new();
+    for n in 1..=90 {
+        writeln!(lines, "origin-{n}").unwrap();
+    }
+    it.rig.file("long", lines.as_bytes());
+}
+
+#[test]
+fn a_smaller_passive_pane_keeps_the_top_from_its_last_focused_frame() {
+    let (it, mut tui) = Windows::with_tui("window-passive-top");
+    long_file(&it);
+    common::completed(&it.host, &mut tui, ":e long<CR>80G");
+    let before = tui.frame(80, 23).unwrap().lines[0].clone();
+    let window = it
+        .api(|call| {
+            call.split(windows::Split {
+                window: it.first,
+                ask: empty(),
+                axis: 2,
+                before: true,
+                size: 5,
+            })
+        })
+        .unwrap();
+    let smaller = tui.frame(80, 23).unwrap();
+    // Five new rows and the separator precede the smaller original.
+    assert_ne!(smaller.lines[6].trim_end(), before.trim_end());
+    it.api(|call| call.close(window)).unwrap();
+    assert_eq!(tui.frame(80, 23).unwrap().lines[0], before);
+
+    common::completed(&it.host, &mut tui, ":split<CR>");
+    let split = tui.frame(80, 23).unwrap();
+    let new = it.api(read_current).unwrap().window;
+    let boundary = usize::try_from(it.rows(new)).unwrap() + 1;
+    let passive = split.lines[boundary].trim_end();
+    common::completed(&it.host, &mut tui, "<C-w>w");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(tui.frame(80, 23).unwrap().lines[boundary].trim_end(), passive);
+}
+
+#[test]
+fn output_is_unlisted_and_file_navigation_skips_it_in_both_directions() {
+    let (it, mut tui) = Windows::with_tui("window-output-unlisted");
+    let first = it.view(it.first).over;
+    common::completed(&it.host, &mut tui, ":e b<CR>");
+    let second = it.view(it.first).over;
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    let output = it.api(read_current).unwrap().window;
+    let draft = it.view(output).over;
+    let ctx = it.host.own();
+    assert!(!reovim_client_region::bufferlist::listed(&ctx, draft).unwrap());
+    let buffers = common::command(&ctx, "buffers", vec![]);
+    let paths: Vec<_> = buffers
+        .lines()
+        .map(|line| line.split_whitespace().last().unwrap())
+        .collect();
+    assert_eq!(paths, ["a", "b"]);
+    common::completed(&it.host, &mut tui, "<C-w>k:bnext<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.view(it.first).over, first);
+    common::completed(&it.host, &mut tui, ":bprevious<CR>");
+    assert_eq!(it.view(it.first).over, second);
+    assert_eq!(it.view(output).over, draft);
+}
+
+#[test]
+fn only_the_output_window_dismisses_a_shared_readonly_buffer() {
+    let (it, mut tui) = Windows::with_tui("window-output-shared");
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    let output = it.api(read_current).unwrap().window;
+    let draft = it.view(output).over;
+    let copy = it.split();
+    assert_eq!(it.view(copy).over, draft);
+    for key in ["<Esc>", "q", "<Esc>"] {
+        common::completed(&it.host, &mut tui, key);
+        assert_eq!(it.api(read_current).unwrap().window, copy);
+    }
+    it.focus(output);
+    common::completed(&it.host, &mut tui, "q");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.view(copy).over, draft);
+    it.api(|call| call.close(copy)).unwrap();
+    assert!(ops::info(&it.host.own(), draft).is_err());
+}
+
+#[test]
+fn output_replaces_the_previous_listing_from_the_file_or_listing() {
+    let (it, mut tui) = Windows::with_tui("window-output-replace");
+    common::completed(&it.host, &mut tui, ":e b<CR>:ls<CR>");
+    let mut previous = it.api(read_current).unwrap().window;
+    for command in ["<C-w>k:buffers<CR>", ":ls<CR>"] {
+        common::completed(&it.host, &mut tui, command);
+        tui.frame(80, 23).unwrap();
+        let next = it.api(read_current).unwrap().window;
+        assert_ne!(next, it.first);
+        assert!(ops::info(&it.host.own(), previous).is_err());
+        previous = next;
+    }
+    assert_eq!(it.editor.text().lines().collect::<Vec<_>>(), ["a", "b", "dir"]);
+    common::completed(&it.host, &mut tui, "<Esc>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.editor.text(), "other\n");
+}
+
+#[test]
+fn a_listing_whose_origin_closed_keeps_its_tab() {
+    let (it, mut tui) = Windows::with_tui("window-output-gone");
+    common::completed(&it.host, &mut tui, ":tabnew b<CR>:ls<CR>");
+    let old = it.api(read_current).unwrap();
+    common::completed(&it.host, &mut tui, ":only<CR>:ls<CR>");
+    let current = it.api(read_current).unwrap();
+    assert_eq!((current.tab, current.window), (old.tab, old.window));
+    assert_eq!(
+        it.editor.message(),
+        "The window that opened this listing has closed"
+    );
+}
+
+#[test]
+fn output_windows_in_other_tabs_survive_replacement() {
+    let (it, mut tui) = Windows::with_tui("window-output-tabs");
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    let old = it.api(read_current).unwrap().window;
+    let draft = it.view(old).over;
+    common::completed(&it.host, &mut tui, ":tabnew a<CR>");
+    let file = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    let replaced = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    tui.frame(80, 23).unwrap();
+    let next = it.api(read_current).unwrap().window;
+    assert_ne!(next, file);
+    assert_ne!(next, old);
+    assert!(ops::info(&it.host.own(), replaced).is_err());
+    assert!(ops::info(&it.host.own(), draft).is_ok());
+    common::completed(&it.host, &mut tui, "q:tabprevious<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, old);
+    assert_eq!(it.view(old).over, draft);
+}
+
+#[test]
+fn command_output_is_readonly_and_both_keys_restore_the_invoking_view() {
+    let (it, mut tui) = Windows::with_tui("window-output-close");
+    long_file(&it);
+    let origin = it.split();
+    common::completed(&it.host, &mut tui, ":e long<CR>80Gll");
+    let first_row = tui.frame(80, 23).unwrap().lines[0].clone();
+    let before = it.view(origin);
+    assert!(before.top > 0 && before.cursor > before.top);
+    for key in ["q", "<Esc>"] {
+        common::completed(&it.host, &mut tui, ":ls /module/fs/root");
+        tui.frame(80, 23).unwrap();
+        common::completed(&it.host, &mut tui, "<CR>");
+        tui.frame(80, 23).unwrap();
+        let output = it.api(read_current).unwrap().window;
+        assert_ne!(output, origin);
+        let name = ":ls /module/fs/root";
+        let status = tui.frame(80, 23).unwrap().status;
+        assert!(status.starts_with(name), "{status}");
+        assert_eq!(it.rows(output), 4);
+        let draft = it.view(output).over;
+        let ctx = it.host.own();
+        let source: Rd = decode(
+            &ops::bytes(&ctx, ops::lookup(&ctx, draft, "source").unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            it.editor.text().lines().collect::<Vec<_>>(),
+            ["a", "b", "dir", "long"]
+        );
+        common::completed(&it.host, &mut tui, "x");
+        assert!(it.editor.message().starts_with("E21:"));
+        assert_eq!(
+            it.editor.text().lines().collect::<Vec<_>>(),
+            ["a", "b", "dir", "long"]
+        );
+        common::completed(&it.host, &mut tui, key);
+        assert_eq!(it.api(read_current).unwrap().window, origin);
+        assert_eq!(tui.frame(80, 23).unwrap().lines[0], first_row);
+        let after = it.view(origin);
+        assert_eq!(
+            (after.over, after.cursor, after.top),
+            (before.over, before.cursor, before.top)
+        );
+        assert!(ops::info(&ctx, draft).is_err());
+        assert!(ops::info(&ctx, source).is_err());
+    }
+}
+
+#[test]
+fn output_height_is_capped_and_the_last_line_remains_scrollable() {
+    let (it, mut tui) = Windows::with_tui("window-output-size");
+    let mut text = String::new();
+    for n in 1..=80 {
+        writeln!(text, "line-{n}").unwrap();
+    }
+    it.rig.file("many", text.as_bytes());
+    let cap = it.rows(it.first) / 3;
+    common::completed(&it.host, &mut tui, ":cat many<CR>");
+    let frame = tui.frame(80, 23).unwrap();
+    let output = it.api(read_current).unwrap().window;
+    assert_eq!(it.rows(output), cap);
+    assert_eq!(
+        it.editor.text().lines().collect::<Vec<_>>(),
+        text.lines().collect::<Vec<_>>()
+    );
+    assert!(frame.lines.iter().any(|row| row.starts_with("line-1 ")));
+    common::completed(&it.host, &mut tui, "G");
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines.iter().any(|row| row.starts_with("line-80")));
+    common::completed(&it.host, &mut tui, ":cat many<CR>");
+    tui.frame(80, 23).unwrap();
+    let replacement = it.api(read_current).unwrap().window;
+    assert_ne!(output, replacement);
+    assert!(ops::info(&it.host.own(), output).is_err());
+    assert_eq!(it.rows(replacement), cap);
+}
+
+#[test]
+fn a_multiline_source_error_keeps_both_diagnostics_and_their_severity() {
+    let (it, mut tui) = Windows::with_tui("window-output-error");
+    it.rig.file("bad", b"missingfirst\nmissingsecond\n");
+    common::completed(&it.host, &mut tui, ":source bad<CR>");
+    let diagnostics = it.editor.text();
+    assert!(
+        diagnostics
+            .contains("/bad:1:1: E492: Not an editor command: missingfirst")
+    );
+    assert!(
+        diagnostics
+            .contains("/bad:2:1: E492: Not an editor command: missingsecond")
+    );
+    let ctx = it.host.own();
+    let stream = cell::resolve(&ctx, ROOT, "/self/vim/messages").unwrap();
+    let entries = reovim_client_region::messages::parse(
+        &ops::bytes(&ctx, stream).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.level == 3
+                && entry.text == diagnostics.trim_end())
+    );
 }

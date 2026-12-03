@@ -323,10 +323,17 @@ fn a_line_of_the_shells_runs_where_the_buffer_is() {
         status.split_once("r1   ").map(|(_, said)| said.to_string()).unwrap()
     };
 
-    // `:ls` lists the directory the file is in, and only its first
-    // line is said: the rest waits for the cli buffer.
+    // The listing opens below the file. A single path stays on the row.
     assert_eq!(typed(&host, &mut tui, ":ls<CR>"), Step::Changed);
-    assert_eq!(said(&mut tui), "alpha");
+    let shown = tui.frame(80, 24).unwrap().lines;
+    assert!(
+        shown.windows(4).any(|rows| rows
+            .iter()
+            .map(|r| r.trim_end())
+            .eq(["alpha", "note", "other", "sub"])),
+        "{shown:?}"
+    );
+    typed(&host, &mut tui, "q");
     assert_eq!(typed(&host, &mut tui, ":pwd<CR>"), Step::Changed);
     assert_eq!(said(&mut tui), "/module/fs/root/d");
 
@@ -357,12 +364,19 @@ fn a_following_line_is_read_once_and_its_cell_closed() {
     let rig = work("words-follow");
     let seen = Seen::default();
     let (host, mut tui) = over(&rig, &seen);
-    // `-f` follows: the status row says what the cell held at the one
+    // The output Buffer holds what the cell yielded at the one
     // read, a Plugin having no tick to read it again, and the cell is
     // closed after it, which ends the follow.
     assert_eq!(typed(&host, &mut tui, ":follow note<CR>"), Step::Changed);
-    let status = tui.frame(80, 24).unwrap().status;
-    assert_eq!(status.split_once("r1   ").map(|(_, said)| said), Some("one"));
+    let draft = tui.over().unwrap();
+    assert_eq!(ops::bytes(&host.own(), draft).unwrap(), b"one\ntwo\n");
+    typed(&host, &mut tui, "q");
+    rig.file("d/stream.fipe", b"follow note\n");
+    typed(&host, &mut tui, ":source stream.fipe<CR>");
+    assert_eq!(
+        ops::bytes(&host.own(), tui.over().unwrap()).unwrap(),
+        b"one\ntwo\n"
+    );
     let mut other = rig.client();
     let cat = other.resolve("/bin/cat").unwrap();
     assert_eq!(other.children(cat), Ok(Vec::new()), "no cell was left");

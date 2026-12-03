@@ -265,6 +265,19 @@ fn fixed_eol_reaches_marked_so_dd_of_that_line_takes_its_mark() {
 }
 
 #[test]
+fn colon_borrows_a_row_without_scrolling_the_file() {
+    let mut vim = on("one\ntwo\nthree\nfour\nfive");
+    typed(&mut vim, "G");
+    let origin = vim.view(3);
+    assert_eq!(origin.top, "one\ntwo\n".len() as u64);
+    typed(&mut vim, ":");
+    assert_eq!(vim.view(2).top, origin.top);
+    assert_eq!(vim.mode(), Mode::Command);
+    typed(&mut vim, "<Esc>");
+    assert_eq!(vim.view(3).top, origin.top);
+}
+
+#[test]
 fn a_view_keeps_the_cursor_in_the_region() {
     let mut vim = on("1\n2\n3\n4\n5 is long");
     typed(&mut vim, "4j$");

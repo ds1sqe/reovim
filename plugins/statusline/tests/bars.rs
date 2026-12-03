@@ -150,6 +150,27 @@ fn ownership_is_write_once_and_owner_unload_closes_the_scratch() {
 }
 
 #[test]
+fn a_readonly_local_source_can_be_claimed_only_for_its_own_plugin() {
+    let (_rig, host, _editor, _tui) = scene("chrome-owner-source", b"a\n");
+    let ctx = host.own();
+    let source = at(&ctx, "/self/minibuffer/text");
+    let draft = drafted(&ctx, Some(source)).unwrap();
+    let cell = ops::lookup(&ctx, draft, "owner").unwrap();
+    let listed =
+        || reovim_client_region::bufferlist::listed(&ctx, draft).unwrap();
+    assert!(listed());
+    let other = at(&ctx, "/self/vim");
+    assert_eq!(ops::put(&ctx, cell, encode(&other)), Err(Error::Denied));
+    assert!(listed());
+    let owner = at(&ctx, "/self/minibuffer");
+    ops::put(&ctx, cell, encode(&owner)).unwrap();
+    assert!(!listed());
+    assert_eq!(ops::put(&ctx, cell, encode(&owner)), Err(Error::Busy));
+    host.unload("minibuffer").unwrap();
+    assert!(ops::info(&ctx, draft).is_err());
+}
+
+#[test]
 fn cli_and_repl_transcripts_never_join_the_bufferline() {
     let (_rig, _host, _editor, mut tui) = scene("chrome-transcripts", b"abc\n");
     typed(&mut tui, ":cli<CR>");

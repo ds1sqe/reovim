@@ -28,6 +28,7 @@ pub struct Layout {
     pub local: Cell<bool>,
     pub drawn_cursor: Cell<Option<(u64, u64)>>,
     pub top: Cell<usize>,
+    focused_top: Cell<usize>,
     pub editing: Cell<bool>,
     pub signs: Cell<bool>,
     hint: Cell<(Rd, u64)>,
@@ -39,10 +40,18 @@ pub struct Layout {
 impl Layout {
     pub fn initial(&self, view: &window::View) -> usize {
         let hint = (view.over, view.top);
-        if self.hint.replace(hint) == hint {
-            self.top.get()
-        } else {
-            super::at_of(view.top)
+        if self.hint.replace(hint) != hint {
+            self.focused_top.set(super::at_of(view.top));
+        }
+        self.focused_top.get()
+    }
+
+    pub fn painted_top(&self, top: usize, focused: bool) {
+        // A smaller passive pane may reveal its cursor without scrolling
+        // the viewport the user will return to.
+        self.top.set(top);
+        if focused {
+            self.focused_top.set(top);
         }
     }
 }
@@ -100,6 +109,7 @@ impl Layouts {
             local: Cell::new(false),
             drawn_cursor: Cell::new(None),
             top: Cell::new(0),
+            focused_top: Cell::new(0),
             editing: Cell::new(true),
             signs: Cell::new(false),
             hint: Cell::new((NONE, u64::MAX)),

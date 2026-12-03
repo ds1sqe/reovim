@@ -1,8 +1,8 @@
 //! Minibuffer ownership and input capture before focus dispatch.
 
 use super::{
-    Calls, Editor, Error, Input, Mode, ROOT, Rd, Rights, TYPED, canonical_only,
-    cell, minibuffer, ops, options, prompt, regions, sh,
+    Calls, Editor, Effect, Error, Input, Mode, ROOT, Rd, Rights, TYPED,
+    canonical_only, cell, minibuffer, ops, options, prompt, regions, sh,
 };
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -97,6 +97,19 @@ impl Editor {
             return;
         }
         self.fails(&message);
+    }
+
+    pub(super) fn perform_prompt(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let effect = self.prompt_effect.borrow_mut().take();
+        match effect {
+            Some(Effect::Command(command)) => {
+                let result =
+                    self.stale(ctx, None, |ctx| self.line(ctx, &command.line));
+                self.finish_effect(ctx, result)
+            }
+            Some(effect) => self.performed(ctx, effect),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn ensure_prompt(

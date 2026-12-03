@@ -173,15 +173,24 @@ impl Editor {
     /// ```
     ///
     /// # Errors
-    /// Tree, executor and output-cell failures propagate. Vim refusals are
-    /// shown in the status row with their original words.
+    /// Tree, executor and output-cell failures propagate. The next frame
+    /// displays multi-line output in a read-only window.
     pub fn line(&self, ctx: &dyn Calls, line: &str) -> Result<(), Error> {
+        self.run_line(ctx, line, false)
+    }
+
+    pub(super) fn run_line(
+        &self,
+        ctx: &dyn Calls,
+        line: &str,
+        bound: bool,
+    ) -> Result<(), Error> {
         use reovim_client_api::exec;
         use reovim_kernel_interface::Rights;
         let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(line);
         let name = canonical(name);
         if name == "source" && range.is_empty() && !bang {
-            return self.sourced(ctx, tail);
+            return self.sourced(ctx, tail, line, bound);
         }
         let own = declared().iter().any(|(full, _)| *full == name);
         let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
@@ -206,43 +215,24 @@ impl Editor {
         });
         ops::close(ctx, h)?;
         let mut result: exec::LineResult = decode(&ops::bytes(ctx, output?)?)?;
-        if result.stream != ROOT {
-            let mut stream =
-                reovim_sdk::cell::Open::stream(ctx, result.stream)?;
-            let (bytes, _) = stream.more(ctx)?;
-            stream.close(ctx)?;
-            result.output.extend(bytes);
-        }
-        result.output = reovim_sdk::sgr::plain(&result.output);
-        if result.diagnostics.starts_with("/self/vim:1:1: unknown name") {
-            self.fails(&alloc::format!("{E492} {line}"));
-        } else if name == "load"
-            && result.tier == 2
-            && result.fault.trim_end().ends_with("host: client.load: Busy")
-        {
-            self.fails("module is still in use; :load again shortly");
-        } else if result.tier == 2 {
-            self.fails(&alloc::format!(
-                "{}{}",
-                result.diagnostics,
-                result.fault
-            ));
-        } else if result.tier == 1 {
-            let message = String::from_utf8_lossy(&result.output);
-            self.fails(&crate::said_of(&message, true));
-        } else if own && name == "point" {
-            let message = String::from_utf8_lossy(&result.output);
-            self.says(&crate::said_of(&message, true));
-        } else if own {
-            let message = self.vim.borrow_mut().saying();
-            self.says(&crate::said_of(&message, true));
-        } else {
-            let message = String::from_utf8_lossy(&result.output);
-            self.says(&crate::said_of(&message, false));
-        }
-        if own && name == "messages" && result.tier == 0 {
-            self.listing.set(Some(self.vim.borrow().notice().0));
-        }
+        finish_output(ctx, &mut result, true)?;
+        let failed = result.tier != 0;
+        let text =
+            if result.diagnostics.starts_with("/self/vim:1:1: unknown name") {
+                alloc::format!("{E492} {line}")
+            } else if name == "load"
+                && result.tier == 2
+                && result.fault.trim_end().ends_with("host: client.load: Busy")
+            {
+                "module is still in use; :load again shortly".into()
+            } else if result.tier == 2 {
+                alloc::format!("{}{}", result.diagnostics, result.fault)
+            } else if !failed && own && name != "point" {
+                self.vim.borrow_mut().saying()
+            } else {
+                String::from_utf8_lossy(&result.output).into_owned()
+            };
+        self.command_output(ctx, line, text, bound, failed)?;
         self.refresh_shell(ctx)?;
         Ok(())
     }
@@ -252,6 +242,7 @@ impl Editor {
         ctx: &dyn Calls,
         label: &str,
         text: &str,
+        read_output: bool,
     ) -> Result<reovim_client_api::exec::LineResult, Error> {
         use reovim_client_api::exec;
         use reovim_kernel_interface::Rights;
@@ -269,14 +260,9 @@ impl Editor {
         self.file_running.set(false);
         ops::close(ctx, h)?;
         let mut result: exec::LineResult = decode(&ops::bytes(ctx, result?)?)?;
-        result.output = reovim_sdk::sgr::plain(&result.output);
+        finish_output(ctx, &mut result, read_output)?;
         result.diagnostics = ex_diagnostics(label, text, &result.diagnostics);
         self.refresh_shell(ctx)?;
-        if result.stream != ROOT {
-            let mut stream =
-                reovim_sdk::cell::Open::stream(ctx, result.stream)?;
-            stream.close(ctx)?;
-        }
         Ok(result)
     }
 
@@ -288,27 +274,26 @@ impl Editor {
         Ok(())
     }
 
-    fn sourced(&self, ctx: &dyn Calls, path: &str) -> Result<(), Error> {
+    fn sourced(
+        &self,
+        ctx: &dyn Calls,
+        path: &str,
+        line: &str,
+        bound: bool,
+    ) -> Result<(), Error> {
         let target = self.at(ctx, path)?.ok_or(Error::Gone)?;
         let label = ops::where_is(ctx, target)?;
         let text = String::from_utf8(ops::bytes(ctx, target)?)
             .map_err(|_| Error::Invalid)?;
-        let result = self.unit(ctx, &label, &text)?;
-        if result.tier == 0 {
-            self.says(&crate::said_of(
-                &String::from_utf8_lossy(&result.output),
-                false,
-            ));
-        } else {
+        let result = self.unit(ctx, &label, &text, true)?;
+        let failed = result.tier != 0;
+        let text = if failed {
             let failures = failure_text(&label, &result.values);
-            self.fails(&alloc::format!(
-                "{}{}{}",
-                result.diagnostics,
-                failures,
-                result.fault
-            ));
-        }
-        Ok(())
+            alloc::format!("{}{}{}", result.diagnostics, failures, result.fault)
+        } else {
+            String::from_utf8_lossy(&result.output).into_owned()
+        };
+        self.command_output(ctx, line, text, bound, failed)
     }
 
     pub(super) fn ex_command(
@@ -333,6 +318,22 @@ impl Editor {
         let _ = execute(self, ctx, rd, name, (range, bang), &args)?;
         Ok(())
     }
+}
+
+fn finish_output(
+    ctx: &dyn Calls,
+    result: &mut reovim_client_api::exec::LineResult,
+    read: bool,
+) -> Result<(), Error> {
+    if result.stream != ROOT {
+        let mut stream = cell::Open::stream(ctx, result.stream)?;
+        if read {
+            result.output.extend(stream.more(ctx)?.0);
+        }
+        stream.close(ctx)?;
+    }
+    result.output = reovim_sdk::sgr::plain(&result.output);
+    Ok(())
 }
 
 fn cut(name: &str, tail: &str) -> String {

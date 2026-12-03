@@ -178,7 +178,8 @@ impl window_owner::Api for Editor {
         self.stays.borrow_mut().remove(&window);
         let discarded = Self::discard_stay(ctx, &stay);
         let transcript = self.repl_unshown(ctx);
-        discarded.and(transcript)
+        let output = self.output_unshown(ctx, window, stay.draft);
+        discarded.and(transcript).and(output)
     }
 
     fn activate(
@@ -266,6 +267,7 @@ impl window_owner::Api for Editor {
         }
         self.stays.borrow_mut().insert(window, stay);
         self.retire_stay(ctx, &old);
+        self.output_unshown(ctx, window, old.draft)?;
         self.repl_unshown(ctx)?;
         Ok(view)
     }

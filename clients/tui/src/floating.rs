@@ -186,6 +186,7 @@ impl crate::Tui {
             let source = self.laid_out(
                 crate::cell(crate::at_of(area.cols)),
                 crate::cell(crate::at_of(area.rows)).saturating_add(1),
+                area.window == keyboard,
             )?;
             let base = self.chrome.float_base(area.window, &self.theme.values);
             let inner = area.clone();

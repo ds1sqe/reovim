@@ -890,6 +890,7 @@ editing marks a
 keys marks m a G "'" a
 keys marks : c a t Space / s e l f / v i m / m a r k s Enter
 shown marks 'a 1 0$'
+keys marks q
 keys marks : q Enter
 ended marks
 [[ "$ENDED" == 0 ]] || fail "the marks pane did not quit"
@@ -914,6 +915,7 @@ keys jumps C-i
 shown jumps 'a  1:1'
 keys jumps : c a t Space / s e l f / v i m / j u m p s Enter
 shown jumps ' 5 0'
+keys jumps q
 keys jumps : q Enter
 ended jumps
 [[ "$ENDED" == 0 ]] || fail "the jumps pane did not quit"
@@ -1009,6 +1011,7 @@ keys several x : b n Enter
 editing several b
 keys several : b u f f e r s Enter
 shown several '0 #+'
+keys several q
 keys several : q Enter
 shown several 'E162:' bottom
 editing several a
@@ -1031,11 +1034,11 @@ refused="$("$BIN" cli cat "$buffers/0/source" 2>&1 >/dev/null)" \
     || fail "the kept draft does not answer"
 keys several : c l i Enter
 keys several l s " " / s e l f / d e v / b u f f e r s Enter
-shown several '^1  2  3  4  5$'
+shown several '^1  2  3  4  6$'
 # The cli buffer came after the listing this shell took: the Client
 # says a name came under `buffers`, so the mirror lists it too.
 listed="$("$BIN" cli ls "$buffers")"
-[[ "$listed" == $'1\n2\n3\n4\n5' ]] \
+[[ "$listed" == $'1\n2\n3\n4\n6' ]] \
     || fail "after :cli the listing is $(tr '\n' ' ' <<< "$listed")"
 keys several C-d
 editing several b
@@ -1548,8 +1551,7 @@ cmp -s "$DIR/md/README.md" "$DIR/md/was" || fail ":w moved the bytes"
 # --- the : line uses the declared line service -----------------------
 # Non-Vim heads run through exec.line at /self/vim, from the directory
 # the file is in: `:ls`
-# lists that directory and `:pwd` says where it stands, the first line
-# of what it printed as a temporary notification.
+# lists that directory in a bottom window and `:pwd` says where it stands.
 mkdir -p "$DIR/words"
 echo a > "$DIR/words/alpha"
 echo one > "$DIR/words/note"
@@ -1561,7 +1563,11 @@ shown words 'spaced'
 [[ "$("$BIN" cli cat "/module/fs/root$DIR/words/my file")" == spaced ]] \
     || fail "process cli did not read a quoted path"
 keys words : l s Enter
-shown words "^alpha" bottom
+shown words "^alpha$"
+shown words "^my file$"
+shown words "^note$"
+keys words q
+editing words note
 keys words : p w d Enter
 shown words "^/module/fs/root$DIR/words$" bottom
 : > "$DIR/words/f"

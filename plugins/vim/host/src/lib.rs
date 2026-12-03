@@ -96,6 +96,7 @@ mod grepping;
 mod hints;
 mod looks;
 mod notebook;
+mod output;
 mod paging;
 mod picking;
 mod pointer;
@@ -123,7 +124,7 @@ use reovim_client_api::resolver::Input;
 use reovim_client_api::{
     NONE, buffers, draft, open, origin, part, reply, resolver, saving,
 };
-use reovim_client_region::{Region, Surface, count, drafted};
+use reovim_client_region::{Region, Surface, bufferlist, count, drafted};
 use reovim_client_sh::{self as sh, Shell};
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Module,
@@ -349,6 +350,8 @@ pub struct Editor {
     prompt_open: Cell<bool>,
     prompt_effect: RefCell<Option<Effect>>,
     listing: Cell<Option<u64>>,
+    outputs: RefCell<BTreeMap<Rd, output::Output>>,
+    pending_output: RefCell<VecDeque<output::Listing>>,
     picking: RefCell<picking::Picking>,
     grepping: RefCell<grepping::Grepping>,
     hints: RefCell<hints::Hints>,
@@ -938,6 +941,8 @@ impl Module for Editor {
         self.prompt_effect.borrow_mut().take();
         *self.picking.borrow_mut() = picking::Picking::default();
         self.stays.borrow_mut().clear();
+        self.outputs.borrow_mut().clear();
+        self.pending_output.borrow_mut().clear();
         self.legacy.borrow_mut().take();
         self.legacy_facts.borrow_mut().clear();
         self.messages
@@ -972,6 +977,9 @@ impl Driver for Editor {
         len: usize,
     ) -> Reply<Vec<u8>> {
         let rd = Rd(h);
+        if let Some(output) = self.outputs.borrow().get(&rd) {
+            return Reply::ok(part(output.text.as_bytes(), at, len));
+        }
         if let Some(read) = self.messages.borrow().read(rd, at, len) {
             return read.into();
         }
@@ -1234,6 +1242,7 @@ impl Editor {
     fn framed(&self, ctx: &dyn Calls) -> Result<Vec<u8>, Error> {
         let origin_window = self.stay()?.window;
         let rows = self.sized(ctx)?;
+        self.present_output(ctx)?;
         self.stay()?.reads.set(0);
         self.stay()?.tree_busy.set(false);
         let pairs = cell::resolve(ctx, ROOT, "/self/pairs/resolve").ok();
@@ -1419,7 +1428,7 @@ impl Editor {
     /// Check and run one captured unit, retaining the opening message.
     fn began(&self, ctx: &dyn Calls, text: &str) -> Result<bool, Error> {
         let opening = self.vim.borrow_mut().saying();
-        let result = self.unit(ctx, "init", text);
+        let result = self.unit(ctx, "init", text, false);
         self.vim.borrow_mut().say(opening);
         let result = result?;
         for value in &result.values {
@@ -1474,8 +1483,10 @@ impl Editor {
         }
         let result = if self.routed(ctx, queued.clone())? {
             self.acknowledged(ctx, &queued)?;
-            let effect = self.prompt_effect.borrow_mut().take();
-            effect.map_or(Ok(()), |effect| self.performed(ctx, effect))
+            self.perform_prompt(ctx)
+        } else if let Some(origin) = self.dismiss_output(&queued)? {
+            self.acknowledged(ctx, &queued)?;
+            self.close_output(ctx, origin)
         } else if let Some(action) = self.repl_key(ctx, &queued)? {
             self.acknowledged(ctx, &queued)?;
             self.vim.borrow_mut().consumed(queued);
@@ -1487,6 +1498,7 @@ impl Editor {
         };
         self.vim.borrow_mut().unfed();
         result?;
+        self.present_output(ctx)?;
         self.picked(ctx);
         self.ensure_prompt(ctx)?;
         self.publish_message(ctx)?;
@@ -1568,8 +1580,15 @@ impl Editor {
     /// One effect performed as a key's is, with the clipboard after
     /// it; a failure leaves nothing queued behind it.
     fn performed(&self, ctx: &dyn Calls, effect: Effect) -> Result<(), Error> {
-        let result =
-            self.act(ctx, effect).and_then(|()| self.write_clipped(ctx));
+        self.finish_effect(ctx, self.act(ctx, effect))
+    }
+
+    fn finish_effect(
+        &self,
+        ctx: &dyn Calls,
+        result: Result<(), Error>,
+    ) -> Result<(), Error> {
+        let result = result.and_then(|()| self.write_clipped(ctx));
         if result.is_err() {
             self.clear_inputs(ctx)?;
             self.vim.borrow_mut().unheld();
@@ -1891,7 +1910,7 @@ impl Editor {
             }
             Effect::Open(open) => self.edited(ctx, &open.path, open.bang),
             Effect::Reload(bang) => self.reload(ctx, bang),
-            Effect::Command(command) => self.ran(ctx, &command.line),
+            Effect::Command(command) => self.run_line(ctx, &command.line, true),
             Effect::Cli(bang) => self.cli(ctx, bang),
             // The empty name, as `edited` uses: the Client's table
             // answers by the rd's shape, there being no second Vim to
@@ -2192,11 +2211,7 @@ impl Editor {
     /// shell is handed to run, and to complete over PATH, as any
     /// other.
     ///
-    /// The one lookup a `:` line's first token pays in this host,
-    /// whichever door reads the line: whether the line is Vim's own,
-    /// which is [`Self::ran`]'s row (a listing goes in whole only for
-    /// Vim's own), and what its name is written out, which is
-    /// [`Self::completing`]'s, are one answer and carried from here.
+    /// Completion offers the canonical spelling of each Vim command.
     ///
     /// No prefix is read here or anywhere in the host: `token` is
     /// already whole, one abbreviation among [`abbreviated`]'s own or
@@ -2444,7 +2459,8 @@ impl Editor {
         let mut listed = Vec::new();
         for draft in ops::children(ctx, list)? {
             let child = match ops::lookup(ctx, draft, "source") {
-                Ok(child) => child,
+                Ok(child) if bufferlist::listed(ctx, draft)? => child,
+                Ok(_) => continue,
                 Err(error) if missing(error) => continue,
                 Err(error) => return Err(error),
             };
@@ -2898,11 +2914,6 @@ impl Editor {
         Ok(true)
     }
 
-    /// Run the typed line at the Vim surface.
-    fn ran(&self, ctx: &dyn Calls, line: &str) -> Result<(), Error> {
-        self.line(ctx, line)
-    }
-
     /// Where `:cd` left the Shell, taken as the directory Vim works
     /// in too, which is what nvim's `:cd` does: `:w NAME`, `:edit
     /// NAME` and `:explore NAME` resolve there from now on, and Tab
@@ -3286,19 +3297,6 @@ fn jumps_listed(ctx: &dyn Calls, vim: &Vim, window: Rd) -> Option<String> {
 /// As `Op::Info`; `Unsupported` for an rd with no name.
 pub fn named(ctx: &dyn Calls, rd: Rd) -> Result<String, Error> {
     ops::info(ctx, rd)?.name.ok_or(Error::Unsupported)
-}
-
-/// A `ran` run's own output cell, `out`, read for the row: every line
-/// joined, what Vim itself would have said needing more than its
-/// first, as `:buffers` does; the shell's own line, a first token none
-/// of Vim's own names, shows only its own first, a row having nowhere
-/// to put a listing whole.
-fn said_of(out: &str, whole: bool) -> String {
-    if whole {
-        out.lines().collect::<Vec<_>>().join("  ")
-    } else {
-        String::from(out.lines().next().unwrap_or_default())
-    }
 }
 
 /// `candidates` without one of Vim's own abbreviations: Tab offers

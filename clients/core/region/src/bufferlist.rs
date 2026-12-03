@@ -34,10 +34,11 @@ pub fn entry(
     if source.is_none() && draft != active && !modified(ctx, draft)? {
         return Ok(None);
     }
+    let intended = if draft == active { ask.name.as_str() } else { "" };
     let name = if let Some(source) = source {
-        ops::info(ctx, source)?.name.unwrap_or_default()
-    } else if draft == active && !ask.name.is_empty() {
-        ask.name.rsplit('/').next().unwrap_or("[No Name]").into()
+        ops::info(ctx, source)?.name.unwrap_or_else(|| intended.into())
+    } else if !intended.is_empty() {
+        intended.rsplit('/').next().unwrap_or("[No Name]").into()
     } else {
         "[No Name]".into()
     };

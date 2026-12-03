@@ -172,8 +172,9 @@ fn a_colon_line_is_a_shell_line() {
     // Vim's to read at all.
     let (_rig, mut tui, host) = over("ex-run-pipe");
     assert_eq!(typed(&host, &mut tui, ":ls /module<CR>"), Step::Changed);
-    let listed = said(&mut tui);
-    assert!(listed.contains("coreutils"), "{listed}");
+    let shown = lines(&mut tui);
+    assert!(shown.iter().any(|row| row.trim_end() == "coreutils"), "{shown:?}");
+    typed(&host, &mut tui, "q");
     assert_eq!(
         typed(&host, &mut tui, ":ls /module | grep \"coreutils\"<CR>"),
         Step::Changed

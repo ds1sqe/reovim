@@ -781,7 +781,9 @@ impl Tui {
     /// it was opened with, else `[No Name]`.
     fn named(&mut self) -> Result<String, Error> {
         if let Some(source) = self.source()? {
-            return name_of(&self.ctx(), source);
+            return Ok(ops::info(&self.ctx(), source)?
+                .name
+                .unwrap_or_else(|| self.pane.ask.name.clone()));
         }
         if self.pane.ask.target != NONE
             && !ops::info(&self.ctx(), self.pane.ask.target)?

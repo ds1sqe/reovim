@@ -30,9 +30,12 @@
 //! A source-less draft's `owner` cell is an encoded Rd, initially NONE.
 //! Claiming it once binds the draft to that Plugin's unload lifecycle;
 //! later writes are Busy. Claimed drafts are disposable and cannot save
-//! as a source. Source-backed drafts have no owner cell; a normal scratch
-//! gaining a source loses its unclaimed owner cell. The bufferline omits
-//! claimed drafts, including transcripts and its own presentation text.
+//! as a source. Drafts over read-only local Plugin sources also have this
+//! cell and require an owner from the source's Plugin. Other source-backed
+//! drafts have no owner cell; a normal scratch gaining a source loses its
+//! unclaimed owner cell. The bufferline omits claimed drafts, including
+//! transcripts and its own presentation text. Buffer listings and cycling
+//! also omit claimed command output.
 //!
 //! This is the second Driver of the `dev` Module and holds none of
 //! what `Dev` holds: a draft needs `ctx` and nothing else, the server
@@ -297,6 +300,7 @@ enum Node {
     Owner {
         draft: Rd,
         owner: Rd,
+        lease: Option<(u64, Handle)>,
     },
 }
 
@@ -487,25 +491,13 @@ impl Buffers {
                 Node::Syntax(rd),
             )?;
         }
-        self.add(ctx, rd, "over", Flags::READ, &[], Node::Pointer(over))?;
-        let Some(source) = source else {
-            self.add(
-                ctx,
-                rd,
-                "owner",
-                Flags::READ.union(Flags::WRITE),
-                &[],
-                Node::Owner { draft: rd, owner: NONE },
-            )?;
-            return Ok(rd);
-        };
-        self.add(ctx, rd, "source", Flags::READ, &[], Node::Pointer(source))?;
+        self.attach_identity(ctx, rd, over, source, info.flags)?;
         Ok(rd)
     }
 
     /// The draft and the children below it, out of the table: what
     /// `close` forgets before the tree does.
-    fn forgotten(&self, draft: Rd, below: &[Rd]) {
+    fn forgotten(&self, draft: Rd, below: &[Rd]) -> Option<Handle> {
         let mut s = self.state.borrow_mut();
         let requests = match s.nodes.remove(&draft) {
             Some(Node::Draft(draft)) => {
@@ -514,12 +506,10 @@ impl Buffers {
             }
             _ => Vec::new(),
         };
-        s.leases.retain(|_, owned| *owned != draft);
-        for rd in below {
-            s.nodes.remove(rd);
-        }
+        let held = ownership::remove_children(&mut s, below);
         drop(s);
         self.abandon_requests(requests);
+        held
     }
 
     /// The draft over `over`, where this Client holds one.
@@ -957,10 +947,16 @@ impl buffers::Api for Buffers {
         let refreshes = self.close_refreshes(ctx, draft);
         self.syntax(draft, |syntax| syntax.retire(ctx))?;
         let below = ops::children(ctx, draft);
-        self.forgotten(draft, below.as_deref().unwrap_or(&[]));
+        let lease = self.forgotten(draft, below.as_deref().unwrap_or(&[]));
+        let released = lease.map_or(Ok(()), |h| ops::close(ctx, h));
         let gone = ctx.unregister(draft);
         let closed = ops::close(ctx, h);
-        sent.and(saves).and(refreshes).and(below).and(gone).and(closed)
+        sent.and(saves)
+            .and(refreshes)
+            .and(below)
+            .and(released)
+            .and(gone)
+            .and(closed)
     }
 }
 

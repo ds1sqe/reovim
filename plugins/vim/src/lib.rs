@@ -2953,7 +2953,10 @@ impl Vim {
     #[must_use]
     pub fn view(&mut self, rows: usize) -> window::View {
         self.window.rows = rows;
-        self.scrolled(rows);
+        // The colon prompt borrows display rows without moving in the file.
+        if self.mode != Mode::Command || self.prompt.at != ':' {
+            self.scrolled(rows);
+        }
         let height = rows.max(1);
         // A `/` or `?` line opened from visual draws its selection
         // still, stretched to the entry the preview shows.

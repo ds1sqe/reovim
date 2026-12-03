@@ -105,10 +105,11 @@ fn line_service_runs_every_argument_shape_at_the_vim_surface() {
     tui.tick().unwrap();
     assert_eq!(editor.text(), "other\n");
     command(&editor, &host, &mut tui, "buffers");
-    let listing = said(&mut tui);
+    let listing = editor.text();
     assert!(listing.contains("file"), "{listing}");
     assert!(listing.contains("other"), "{listing}");
-    assert!(!listing.contains('\n'), "{listing}");
+    assert!(listing.lines().any(|row| row.ends_with("other")));
+    typed(&host, &mut tui, "q");
     success(&host, "buffer \"0\"");
     tui.tick().unwrap();
     assert_eq!(editor.text(), "c d\na z\n");

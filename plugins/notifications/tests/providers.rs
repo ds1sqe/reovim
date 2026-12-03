@@ -138,7 +138,7 @@ fn large_history_returns_full_command_output_with_a_bounded_view_word() {
     assert!(retained.contains("entry-0 "));
     assert!(retained.contains("entry-19 "));
     typed(&mut tui, ":messages<CR>");
-    assert!(editor.message().contains("entry-19 "));
+    assert_eq!(editor.text().trim_end(), retained.trim_end());
     let rd = cell::resolve(&ctx, ROOT, "/self/dev/windows/0/current").unwrap();
     let view: reovim_client_api::window::View =
         reovim_sdk::decode(&ops::bytes(&ctx, rd).unwrap()).unwrap();
@@ -150,4 +150,57 @@ fn large_history_returns_full_command_output_with_a_bounded_view_word() {
         retained.trim_end()
     );
     assert_eq!(history(&host), retained);
+}
+
+#[test]
+fn a_binding_reports_the_count_and_keeps_its_later_lines_in_messages() {
+    let (rig, host, editor, mut tui) = scene("notify-bound", true);
+    rig.file("other", b"");
+    rig.file("third", b"");
+    typed(&mut tui, ":e other<CR>:e third<CR>:bind z buffers<CR>z");
+    let status = frame(&mut tui).status;
+    assert_eq!(status.split_once("    ").unwrap().1, "one  (+2 lines)");
+    assert_eq!(editor.text(), "");
+    let retained = history(&host);
+    assert!(retained.lines().any(|row| row.ends_with("#  other")));
+    assert!(retained.lines().any(|row| row.ends_with("%  third")));
+    typed(&mut tui, ":messages<CR>");
+    assert_eq!(editor.text().trim_end(), retained.trim_end());
+    assert_eq!(history(&host), retained);
+}
+
+#[test]
+fn a_bound_list_counts_every_line_before_history_truncation() {
+    let (_rig, host, editor, mut tui) = scene("notify-bound-long", true);
+    let help =
+        reovim_rig::bins::line(&host.own(), "/self/vim", "help").unwrap();
+    let help = String::from_utf8(help.output).unwrap();
+    let mut lines = help.lines();
+    let first = lines.next().unwrap();
+    let expected = format!("{first}  (+{} lines)", lines.count());
+    typed(&mut tui, ":bind z help<CR>z");
+    assert_eq!(tui.frame(160, 24).unwrap().status, expected);
+    typed(&mut tui, ":messages<CR>");
+    assert!(editor.text().ends_with(" [truncated]\n"), "{}", editor.text());
+    assert_eq!(editor.text().trim_end(), history(&host).trim_end());
+}
+
+#[test]
+fn typed_listings_show_their_window_without_a_notice_or_bufferline_entry() {
+    let (rig, host, editor, mut tui) = scene("notify-listing", true);
+    rig.file("other", b"other\n");
+    typed(&mut tui, ":e other<CR>");
+    NOW.set(4_000_000_000);
+    tui.tick().unwrap();
+    let before = history(&host);
+    typed(&mut tui, ":buffers<CR>");
+    let shown = frame(&mut tui);
+    assert!(editor.text().lines().any(|row| row.ends_with("other")));
+    assert!(
+        shown.status.starts_with(":buffers  1:1  [readonly]"),
+        "{}",
+        shown.status
+    );
+    assert_eq!(shown.lines[0].trim_end(), "one  other");
+    assert_eq!(history(&host), before);
 }

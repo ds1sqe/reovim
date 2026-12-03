@@ -365,10 +365,14 @@ fn bd_bang_of_a_stale_draft_closes_it() {
 }
 
 #[test]
-fn buffers_lists_a_line_a_buffer_and_the_row_joins_them() {
+fn buffers_lists_a_line_per_buffer_in_the_output_window() {
     let mut s = Scene::new("buffers-list", Some("a"));
     s.go(":e b<CR>x:buffers<CR>");
-    assert_eq!(said(&mut s.tui), "0 #  a  1 %+ b");
+    assert_eq!(
+        s.editor.text().lines().collect::<Vec<_>>(),
+        ["0 #  a", "1 %+ b"]
+    );
+    s.go("q");
     let ctx = s.host.own();
     assert_eq!(common::command(&ctx, "buffers", vec![]), "0 #  a\n1 %+ b\n");
 }

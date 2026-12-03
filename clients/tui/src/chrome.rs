@@ -247,7 +247,7 @@ impl Chrome {
         self.has("statusline") || self.has("bufferline")
     }
 
-    fn focused(&self) -> bool {
+    pub(super) fn focused(&self) -> bool {
         self.bars
             .iter()
             .any(|bar| bar.role == "minibuffer" && bar.shown.over != NONE)

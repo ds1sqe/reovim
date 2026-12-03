@@ -63,9 +63,12 @@ head differs from published). Mark View.over active; keep no duplicate list.
 A source-less inactive name is `[No Name]`; only the active ask supplies an
 intended absent filename. Source-less drafts expose an encoded-Rd owner cell,
 initially NONE, write-once to a Plugin-owned Rd; further writes are Busy.
-Owner unload closes the draft. Non-NONE owners identify disposable transcripts
-and bar text excluded from the list. Source-backed drafts have no owner cell;
-owned drafts cannot acquire a saved source.
+Owner unload closes the draft. Drafts over read-only local Plugin sources
+also expose this cell and require an owner from the source's Plugin.
+Non-NONE owners identify drafts excluded from the list and Buffer cycling,
+including disposable transcripts, command output and bar text. Other
+source-backed drafts have no owner cell; owned drafts cannot acquire a saved
+source.
 
 ## Progress
 
@@ -240,7 +243,9 @@ oldest entries. Fade changes visibility, not history. Vim's `:messages`
 (or `:mes`) reads that cell through the existing Command output path,
 like `:buffers`; its listing is not appended as another notification.
 The command returns the full history; its View word retains the existing
-4096-byte display bound.
+4096-byte display bound. Typed multi-line listings appear only in their
+output window. Multi-line errors also enter history at error severity.
+A binding's counted first line and remaining output form one entry.
 
 ## Compatibility and evidence
 
