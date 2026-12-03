@@ -2,11 +2,11 @@
 
 use alloc::format;
 use alloc::string::String;
-use reovim_client_api::windows::windows;
+use reovim_client_api::windows::{tabs, windows};
 use reovim_kernel_interface::{Calls, Error, Flags, Rd};
 
 use crate::{
-    DRIVER, Editor, Input, Key, Mode, NONE, drafted, encode, open, ops,
+    DRIVER, Editor, Input, Key, Mode, NONE, decode, drafted, encode, open, ops,
 };
 
 pub struct Listing {
@@ -19,6 +19,7 @@ pub struct Listing {
 pub struct Output {
     pub(super) text: String,
     origin: Rd,
+    origin_buffer: Rd,
     draft: Rd,
     pane: Option<(Rd, Rd)>,
 }
@@ -162,9 +163,16 @@ impl Editor {
             ctx.unregister(source)?;
             return Err(error);
         }
-        self.outputs
-            .borrow_mut()
-            .insert(source, Output { text, origin, draft: NONE, pane: None });
+        self.outputs.borrow_mut().insert(
+            source,
+            Output {
+                text,
+                origin,
+                origin_buffer: stay.draft,
+                draft: NONE,
+                pane: None,
+            },
+        );
         let result = self.split_output(ctx, source, stay.window, name, size);
         if result.is_err() {
             self.retire_output(ctx, source)?;
@@ -212,11 +220,15 @@ impl Editor {
         &self,
         key: &Input,
     ) -> Result<Option<Rd>, Error> {
-        if self.vim.borrow().mode() != Mode::Normal
+        let vim = self.vim.borrow();
+        if vim.mode() != Mode::Normal
             || !matches!(
                 Key::of(key.press.key),
                 Some(Key::Char('q') | Key::Esc)
             )
+            || vim.recording().is_some()
+            || !vim.showcmd().is_empty()
+            || !vim.binding_state().0.is_empty()
         {
             return Ok(None);
         }
@@ -238,7 +250,57 @@ impl Editor {
         ctx: &dyn Calls,
         origin: Rd,
     ) -> Result<(), Error> {
-        self.windows_call(ctx, |call| close_and_focus(call, origin))
+        self.windows_call(ctx, |call| self.close_and_focus(ctx, call, origin))
+    }
+
+    fn close_and_focus(
+        &self,
+        ctx: &dyn Calls,
+        call: &mut windows::Call<'_, &dyn Calls>,
+        origin: Rd,
+    ) -> Result<(), Error> {
+        let current = call.current()?;
+        let tab: tabs::Tab = decode(&ops::bytes(ctx, current.tab)?)?;
+        if call.node(tab.root)?.window == current.window {
+            return self.restore_output_buffer(ctx);
+        }
+        call.close(current.window)?;
+        let next = call.current()?;
+        if next.window != origin
+            && call.inspect(origin).is_ok_and(|w| w.tab == next.tab)
+        {
+            call.focus(windows::Focus {
+                window: origin,
+                direction: String::new(),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn restore_output_buffer(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let source = self.vim.borrow().source().ok_or(Error::Gone)?;
+        let origin = self
+            .outputs
+            .borrow()
+            .get(&source)
+            .ok_or(Error::Gone)?
+            .origin_buffer;
+        let target = match ops::info(ctx, origin) {
+            Ok(_) => origin,
+            Err(error) if crate::missing(error) => {
+                let files = self.listed(ctx)?;
+                let alternate = self.vim.borrow().alternate();
+                files
+                    .iter()
+                    .find(|file| Some(file.source) == alternate)
+                    .or_else(|| files.last())
+                    .map_or(NONE, |file| file.draft)
+            }
+            Err(error) => return Err(error),
+        };
+        let name =
+            self.draft_names.borrow().get(&target).cloned().unwrap_or_default();
+        self.shown(ctx, target, "vim", true, &name, "").map(drop)
     }
 
     pub(super) fn output_unshown(
@@ -286,22 +348,4 @@ const fn already_closed(result: Result<(), Error>) -> Result<(), Error> {
         Err(Error::Gone | Error::Invalid) => Ok(()),
         result => crate::closed_draft(result),
     }
-}
-
-fn close_and_focus(
-    call: &mut windows::Call<'_, &dyn Calls>,
-    origin: Rd,
-) -> Result<(), Error> {
-    let current = call.current()?;
-    call.close(current.window)?;
-    let next = call.current()?;
-    if next.window != origin
-        && call.inspect(origin).is_ok_and(|w| w.tab == next.tab)
-    {
-        call.focus(windows::Focus {
-            window: origin,
-            direction: String::new(),
-        })?;
-    }
-    Ok(())
 }

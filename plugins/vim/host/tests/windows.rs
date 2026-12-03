@@ -4,6 +4,8 @@ mod common;
 mod floats;
 #[path = "windows/mode.rs"]
 mod mode;
+#[path = "windows/output.rs"]
+mod output;
 #[path = "windows/scroll.rs"]
 mod scroll;
 #[path = "windows/scroll_reference.rs"]

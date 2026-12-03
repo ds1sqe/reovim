@@ -1630,6 +1630,17 @@ shown words "^my file$"
 shown words "^note$"
 keys words q
 editing words note
+keys words ':help | put ../help-expected' Enter
+keys words : h e l p Enter
+shown words '^DiagnosticNext  *Move to the next current diagnostic'
+keys words '"' z y G
+help_rows="$("$BIN" cli cat /session/1/client/1/self/vim/registers/z)"
+[[ "$help_rows" == "$(cat "$DIR/help-expected")" ]] \
+    || fail ":help lost rows in the listing"
+keys words G
+shown words '^xit  *Write the current draft if needed and quit\.'
+keys words q
+shown words '^note  1:1  r[0-9][0-9]*' bottom
 keys words : p w d Enter
 shown words "^/module/fs/root$DIR/words$" bottom
 : > "$DIR/words/f"

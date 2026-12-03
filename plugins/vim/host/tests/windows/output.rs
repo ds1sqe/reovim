@@ -1,0 +1,116 @@
+//! Output dismissal through the same keyboard and layout as file windows.
+use super::{Windows, common, ops, read_current};
+
+fn only_output(name: &str, setup: &str, only: &str, key: &str) {
+    let (it, mut tui) = Windows::with_tui(name);
+    common::completed(&it.host, &mut tui, setup);
+    tui.frame(80, 23).unwrap();
+    let origin = it.api(read_current).unwrap();
+    let file = it.view(origin.window).over;
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    let output = it.api(read_current).unwrap().window;
+    assert_ne!(output, origin.window);
+    let listing = it.view(output).over;
+    common::completed(&it.host, &mut tui, only);
+    assert!(it.api(|call| call.inspect(origin.window)).is_err());
+    common::completed(&it.host, &mut tui, key);
+    tui.frame(80, 23).unwrap();
+    let after = it.api(read_current).unwrap();
+    assert_eq!((after.tab, after.window), (origin.tab, output));
+    let root = it.tabs(|call| call.inspect(after.tab)).unwrap().root;
+    assert_eq!(it.api(|call| call.node(root)).unwrap().window, output);
+    assert_eq!(it.view(output).over, file);
+    assert!(ops::info(&it.host.own(), listing).is_err());
+}
+
+#[test]
+fn q_restores_the_file_in_the_last_tile_of_the_last_tab() {
+    only_output("sole-tile", ":e b<CR>", "<C-w>o", "q");
+}
+
+#[test]
+fn q_restores_the_file_in_the_last_tile_with_another_tab_open() {
+    only_output("sole-second-tab", ":tabnew b<CR>", ":only<CR>", "q");
+}
+
+#[test]
+fn escape_restores_the_file_after_window_mode_keeps_only_the_output() {
+    only_output("sole-window-mode", ":e b<CR>", "<Space>wo<Esc>", "<Esc>");
+}
+
+#[test]
+fn pending_output_keys_finish_the_vim_command() {
+    for (command, cursor, pending) in [
+        ("fq", 6, ""),
+        ("tq", 5, ""),
+        ("G$mqgg'q", 10, ""),
+        ("G$mqgg`q", 15, ""),
+        ("\"q", 0, "\"q"),
+        ("@q", 1, ""),
+        ("d<Esc>", 0, ""),
+        (",q", 8, ""),
+    ] {
+        let (it, mut tui) = Windows::with_tui("output-pending");
+        it.rig.file("rows", b"start q\n  last q\n");
+        common::completed(&it.host, &mut tui, ":bind ,q 2<CR>qqlq");
+        common::completed(&it.host, &mut tui, ":cat rows<CR>");
+        let output = it.api(read_current).unwrap().window;
+        common::completed(&it.host, &mut tui, command);
+        let window = it.api(read_current).unwrap().window;
+        assert_eq!(window, output, "{command}");
+        assert_eq!(it.view(window).cursor, cursor, "{command}");
+        assert_eq!(common::cat(&it.host, "pending"), pending, "{command}");
+    }
+}
+
+#[test]
+fn q_in_output_stops_a_recording_started_in_the_file() {
+    let (it, mut tui) = Windows::with_tui("output-recording");
+    common::completed(&it.host, &mut tui, ":ls<CR><C-w>kqa<C-w>j");
+    let output = it.api(read_current).unwrap().window;
+    assert_ne!(output, it.first);
+    assert_eq!(common::cat(&it.host, "recording"), "a\n");
+    common::completed(&it.host, &mut tui, "q");
+    assert_eq!(it.api(read_current).unwrap().window, output);
+    assert_eq!(common::cat(&it.host, "recording"), "");
+    common::completed(&it.host, &mut tui, "q");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+}
+
+#[test]
+fn a_deleted_origin_buffer_uses_the_alternate_then_last_listed_file() {
+    for reopen in [true, false] {
+        let (it, mut tui) = Windows::with_tui("output-deleted-file");
+        let original = it.view(it.first).over;
+        common::completed(&it.host, &mut tui, ":ls<CR><C-w>o:bd 0<CR>");
+        let ctx = it.host.own();
+        assert!(ops::info(&ctx, original).is_err());
+        let alternate = reopen.then(|| {
+            reovim_client_region::drafted(&ctx, Some(it.source("a"))).unwrap()
+        });
+        let last =
+            reovim_client_region::drafted(&ctx, Some(it.source("b"))).unwrap();
+        let output = it.api(read_current).unwrap().window;
+        common::completed(&it.host, &mut tui, "q");
+        tui.frame(80, 23).unwrap();
+        assert_eq!(it.view(output).over, alternate.unwrap_or(last));
+    }
+}
+
+#[test]
+fn dismissing_output_without_a_file_opens_a_fresh_unnamed_buffer() {
+    let (it, mut tui) = Windows::with_tui("output-no-files");
+    let original = it.view(it.first).over;
+    common::completed(&it.host, &mut tui, ":ls<CR><C-w>o:bd 0<CR>");
+    let output = it.api(read_current).unwrap();
+    let listing = it.view(output.window).over;
+    assert!(ops::info(&it.host.own(), original).is_err());
+    common::completed(&it.host, &mut tui, "q");
+    let status = tui.frame(80, 23).unwrap().status;
+    assert!(status.starts_with("[No Name]"), "{status}");
+    let current = it.api(read_current).unwrap();
+    assert_eq!((current.tab, current.window), (output.tab, output.window));
+    assert!(ops::info(&it.host.own(), listing).is_err());
+    common::completed(&it.host, &mut tui, "ifresh<Esc>");
+    assert_eq!(it.editor.text(), "fresh");
+}
