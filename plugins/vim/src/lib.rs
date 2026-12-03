@@ -2322,45 +2322,17 @@ impl Vim {
         self.ex(line)
     }
 
-    /// Where the cursor or the selection is, as a compiler, a grep or
-    /// this editor reads it: `PATH:LOCATOR`.
-    ///
-    /// `path` is the file the Buffer is over, absolute or from where
-    /// the editor stands, which is the Plugin's to resolve; a Buffer
-    /// over nothing has none. `range` is the `:` line's, and says the
-    /// locator is a selection's.
-    ///
-    /// ```
-    /// let mut vim = reovim_plugin_vim::Vim::default();
-    /// vim.loaded(b"one\ntwo\n");
-    /// let point = vim.point(Some("/a"), false, None);
-    /// assert_eq!(point, Ok(String::from("/a:1")));
-    /// assert_eq!(vim.point(None, false, None), Err("E32: No file name"));
-    /// ```
-    ///
-    /// # Errors
-    /// `E32: No file name` for a Buffer over nothing.
-    pub fn point(
-        &self,
-        path: Option<&str>,
-        col: bool,
-        range: Option<(usize, usize)>,
-    ) -> Result<String, &'static str> {
-        let path = path.ok_or(E32)?;
-        Ok(reovim_client_api::reference::format(
-            path,
-            None,
-            self.locator(col, range),
-        ))
-    }
-
     /// The locator of the text view: `LINE`, `LINE:COL` under `col`,
     /// `FIRST-LAST` for several lines. With `col`, character and block
     /// selections report their corners in 1-based byte columns.
     ///
     /// ```
-    /// let vim = reovim_plugin_vim::Vim::default();
+    /// let mut vim = reovim_plugin_vim::Vim::default();
     /// assert_eq!(vim.locator(false, None), "1");
+    /// vim.loaded(b"one\ntwo\n");
+    /// vim.goto("2:3");
+    /// assert_eq!(vim.locator(false, None), "2");
+    /// assert_eq!(vim.locator(true, None), "2:3");
     /// ```
     #[must_use]
     pub fn locator(&self, col: bool, range: Option<(usize, usize)>) -> String {
@@ -2391,7 +2363,7 @@ impl Vim {
         alloc::format!("{}:{}", at.line + 1, at.column + 1)
     }
 
-    /// The cursor where `locator` names, in the grammar [`Self::point`]
+    /// The cursor where `locator` names, in the grammar [`Self::locator`]
     /// writes: `LINE`, `LINE:COL`, `FROM-TO` and `LINE:COL-LINE:COL`,
     /// line ranges selecting whole lines with the cursor on the first.
     /// A column range lands at its start. A line past the last is the last,
@@ -2406,7 +2378,7 @@ impl Vim {
     /// let mut vim = reovim_plugin_vim::Vim::default();
     /// vim.loaded(b"one\ntwo\n");
     /// vim.goto("2:3");
-    /// assert_eq!(vim.point(Some("/a"), true, None), Ok("/a:2:3".into()));
+    /// assert_eq!(vim.position(), (1, 2));
     /// ```
     pub fn goto(&mut self, locator: &str) -> Effect {
         self.place_reference(locator, true)

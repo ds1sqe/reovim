@@ -1414,6 +1414,28 @@ keys range : q Enter
 ended range
 [[ "$ENDED" == 0 ]] || fail "the range pane did not quit"
 
+# Copy three lines under HOME and follow the reference pasted from Vim's
+# unnamed register. The editor's empty PATH has no clipboard executable.
+mkdir "$DIR/no-tools"
+: > "$DIR/locator/paste.md"
+start copy "$DIR/locator" "HOME='$DIR/locator' PATH='$DIR/no-tools' \
+    $BIN README.md"
+editing copy README.md
+keys copy j V 2 j Space y
+keys copy : e Space paste.md Enter
+editing copy paste.md
+keys copy p
+shown copy '~/README.md:2-4'
+keys copy 0 g F
+shown copy 'README.md  2:1  r'
+[[ "$("$BIN" cli cat "$lself/vim/mode")" == 'visual line' ]] \
+    || fail "the copied range did not reopen in linewise Visual"
+[[ "$("$BIN" cli cat "$lself/vim/point")" == '~/README.md:2-4' ]] \
+    || fail "the reopened selection differs from the copied lines"
+keys copy Escape : q a ! Enter
+ended copy
+[[ "$ENDED" == 0 ]] || fail "the reference-copy pane did not quit"
+
 # --- a README: the looks a Markdown draft is drawn in ----------------
 # plugins/markdown serves looks over every `.md` draft this Client
 # holds, and the tui composes them: the construct in the theme's look
