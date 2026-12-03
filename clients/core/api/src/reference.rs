@@ -2,6 +2,26 @@
 //!
 //! `split("notes.md#intro")` gives the path and its heading locator.
 
+use alloc::format;
+use alloc::string::String;
+use core::fmt::Display;
+
+/// Write a path and locator with the edited filesystem's home abbreviated.
+///
+/// ```
+/// use reovim_client_api::reference::format;
+/// assert_eq!(format("/home/me/a", Some("/home/me"), 3), "~/a:3");
+/// ```
+#[must_use]
+pub fn format(name: &str, home: Option<&str>, locator: impl Display) -> String {
+    let tail =
+        home.and_then(|home| name.strip_prefix(home.trim_end_matches('/')));
+    match tail {
+        Some(tail) if tail.starts_with('/') => format!("~{tail}:{locator}"),
+        _ => format!("{name}:{locator}"),
+    }
+}
+
 /// Whether a file name selects Markdown, even without a syntax provider.
 ///
 /// ```

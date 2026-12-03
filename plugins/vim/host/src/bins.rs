@@ -12,7 +12,7 @@ use reovim_plugin_vim::bins::{
     opened, option, picked, plain, point, scheme, sought, subst, tab_count,
     tab_target,
 };
-use reovim_plugin_vim::{Effect, Quit, Switch, Vim, asked};
+use reovim_plugin_vim::{Effect, Kind, Quit, Register, Switch, Vim, asked};
 
 use crate::{E140, Editor, named};
 
@@ -267,42 +267,72 @@ impl Editor {
 }
 
 impl Editor {
-    /// `:[range]point [-c] [-r]`: one line, the point, printed and
-    /// nothing else. A range is a selection's, as `binding` and the
-    /// `:` prompt both set it from the marks `<` and `>`.
-    ///
-    /// The address is resolved ahead of `did`, which `pointed`
-    /// itself must stand outside of for `ctx`'s own calls; an address
-    /// that fails remains an error value with its original message.
+    /// Resolve the address before writing either copy destination. A
+    /// clipboard failure leaves the reference available for a local put.
     fn point(
         &self,
         ctx: &dyn Calls,
         _: Rd,
         args: point::Args,
     ) -> Result<String, Error> {
-        let point::Args { address, col, relative, yank } = args;
+        let point::Args { address, col, relative, yank, text } = args;
         let range = match addressed(&self.vim, &address) {
             Ok(range) => range,
             Err(text) => return Ok(text),
         };
-        let path = self.wherever(ctx, relative)?;
-        let point = self.vim.borrow().point(path.as_deref(), col, range);
-        let said = match point {
-            Ok(point) => point,
+        let Some(path) = self.wherever(ctx, relative)? else {
+            self.fails(crate::E32);
+            return Ok(crate::E32.into());
+        };
+        let locator = self.vim.borrow().locator(col, range);
+        let point = reovim_client_api::reference::format(
+            &path,
+            self.home_directory.borrow().as_deref(),
+            locator,
+        );
+        if !text && !yank {
+            return Ok(point);
+        }
+        let contents = if text {
+            self.quoted_point(&path, &point, range)
+        } else {
+            Ok((point.clone(), point))
+        };
+        let (payload, row) = match contents {
+            Ok(contents) => contents,
             Err(message) => {
                 self.fails(message);
                 return Ok(message.into());
             }
         };
-        if yank {
-            self.says("");
-            self.start_clipboard_write(ctx, said)?;
-            return Ok(String::new());
+        if !yank {
+            self.says(&payload);
+            return Ok(payload);
         }
-        self.did(ctx, move |vim| {
-            vim.say(said);
-            Effect::Nothing
-        })
+        let kind = if text { Kind::Line } else { Kind::Char };
+        let register = Register { text: payload, kind };
+        self.did(ctx, |vim| vim.yank_point(register, address == "'<,'>"))?;
+        self.says(&row);
+        self.write_clipped(ctx)?;
+        Ok(self.message())
+    }
+
+    fn quoted_point(
+        &self,
+        path: &str,
+        point: &str,
+        range: Option<(usize, usize)>,
+    ) -> Result<(String, String), &'static str> {
+        let (first, last) = range.ok_or("Select lines to copy")?;
+        let language = reovim_client_api::filetypes::language(path);
+        let payload = self.vim.borrow().fenced_point(
+            point,
+            (first, last),
+            language.unwrap_or(""),
+        )?;
+        let n = last - first + 1;
+        let unit = if n == 1 { "line" } else { "lines" };
+        Ok((payload, alloc::format!("{point} ({n} {unit})")))
     }
 }
 

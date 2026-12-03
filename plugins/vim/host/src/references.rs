@@ -9,7 +9,7 @@ use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_plugin_vim::heading_line;
 use reovim_sdk::{cell, ops, path};
 
-use crate::Editor;
+use crate::{E32, Editor, Mode, Stay, Vim};
 
 pub fn resolve_reference<'a>(
     ctx: &dyn Calls,
@@ -45,6 +45,36 @@ impl Editor {
     /// ```
     pub fn set_home_directory(&self, home: Option<String>) {
         self.home_directory.replace(home.filter(|h| h.starts_with('/')));
+    }
+
+    pub(super) fn window_point(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        vim: &Vim,
+        active: bool,
+    ) -> Result<String, Error> {
+        let source = vim.window_source(stay.window)?;
+        let Some(path) =
+            self.where_source(ctx, false, source, stay.name.as_deref())?
+        else {
+            return Ok(format!("{E32}\n"));
+        };
+        let locator = if active && matches!(vim.mode(), Mode::Visual(_)) {
+            vim.locator(false, None)
+        } else {
+            let line = match vim.window_page_wanted(stay.window)? {
+                Some(want) => want.line,
+                None => vim.window_position(stay.window)?.0,
+            };
+            (line + 1).to_string()
+        };
+        let point = reference::format(
+            &path,
+            self.home_directory.borrow().as_deref(),
+            locator,
+        );
+        Ok(format!("{point}\n"))
     }
 
     pub(super) fn go_to_position(
@@ -84,8 +114,7 @@ impl Editor {
         if let Some(jump) = self.jump_reference(vim.position().0)? {
             return Ok(Some(Reference::Jump(jump)));
         }
-        let stay = self.stay()?;
-        let name = self.wherever(ctx, false)?.or_else(|| stay.name.clone());
+        let name = self.wherever(ctx, false)?;
         if name.as_deref().is_some_and(reference::markdown)
             && let Some(link) = vim.link_at_cursor()
         {
@@ -248,18 +277,17 @@ impl Editor {
         let drafts = self.listed(ctx)?;
         let stays = self.stays.borrow();
         let current = stays.get(&window).ok_or(Error::Gone)?;
-        let unsourced = current.name.as_deref().map(crate::rooted);
         let mut out = String::new();
         for (i, (pos, source)) in places.into_iter().enumerate() {
-            let name = self.where_source(ctx, false, source)?;
-            let name = name.as_deref().or(unsourced.as_deref());
+            let name =
+                self.where_source(ctx, false, source, current.name.as_deref())?;
             let rd = jump_draft(&drafts, source, current.draft);
             let row = self.jump_line(ctx, rd, pos.line)?;
             let home = self.home_directory.borrow();
             write_jump(
                 &mut out,
                 at.abs_diff(i),
-                name,
+                name.as_deref(),
                 home.as_deref(),
                 pos.line + 1,
                 &row,
@@ -328,9 +356,11 @@ fn write_jump(
     row: &str,
 ) {
     let mark = if distance == 0 { '>' } else { ' ' };
-    let path =
-        name.map_or_else(String::new, |n| format!("{}:", abbreviated(n, home)));
-    let _ = writeln!(out, "{mark}{distance}\t{path}{line}\t{row}");
+    let point = name.map_or_else(
+        || line.to_string(),
+        |name| reference::format(name, home, line),
+    );
+    let _ = writeln!(out, "{mark}{distance}\t{point}\t{row}");
 }
 
 const fn no_reference(file_key: bool) -> &'static str {
@@ -338,14 +368,5 @@ const fn no_reference(file_key: bool) -> &'static str {
         "E446: No file name under cursor"
     } else {
         "Nothing to go to"
-    }
-}
-
-fn abbreviated(name: &str, home: Option<&str>) -> String {
-    let tail =
-        home.and_then(|home| name.strip_prefix(home.trim_end_matches('/')));
-    match tail {
-        Some(tail) if tail.starts_with('/') => format!("~{tail}"),
-        _ => name.into(),
     }
 }

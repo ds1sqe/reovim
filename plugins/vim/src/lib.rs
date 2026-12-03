@@ -729,6 +729,27 @@ pub(crate) fn tapped(key: Key, origin: u64) -> Input {
     keyed(key, origin, &Press { key: 0, when: 0, source: NONE })
 }
 
+fn selection_locator(col: bool, kind: Visual, lo: Pos, hi: Pos) -> String {
+    if !col || kind == Visual::Line {
+        return line_locator(lo.line, hi.line);
+    }
+    alloc::format!(
+        "{}:{}-{}:{}",
+        lo.line + 1,
+        lo.column + 1,
+        hi.line + 1,
+        hi.column + 1
+    )
+}
+
+fn line_locator(from: usize, to: usize) -> String {
+    if from == to {
+        alloc::format!("{}", from + 1)
+    } else {
+        alloc::format!("{}-{}", from + 1, to + 1)
+    }
+}
+
 /// The key a press names, or none for a code no `Key` stands for:
 /// the engine's one reading of a code, at its entry and of the keys
 /// it kept from one.
@@ -2320,40 +2341,43 @@ impl Vim {
         range: Option<(usize, usize)>,
     ) -> Result<String, &'static str> {
         let path = path.ok_or(E32)?;
-        Ok(alloc::format!("{path}:{}", self.locator(col, range)))
+        Ok(reovim_client_api::reference::format(
+            path,
+            None,
+            self.locator(col, range),
+        ))
     }
 
     /// The locator of the text view: `LINE`, `LINE:COL` under `col`,
-    /// `FROM-TO` for a linewise selection and `LINE:COL-LINE:COL` for
-    /// a charwise or block one, the corners in text order. Lines and
-    /// columns count from 1 and a column is bytes, as nvim's `line()`
-    /// and `col()` say them.
-    fn locator(&self, col: bool, range: Option<(usize, usize)>) -> String {
+    /// `FIRST-LAST` for several lines. With `col`, character and block
+    /// selections report their corners in 1-based byte columns.
+    ///
+    /// ```
+    /// let vim = reovim_plugin_vim::Vim::default();
+    /// assert_eq!(vim.locator(false, None), "1");
+    /// ```
+    #[must_use]
+    pub fn locator(&self, col: bool, range: Option<(usize, usize)>) -> String {
         let Some((from, to)) = range else { return self.here(col) };
-        let ends = self
-            .buffer_state
-            .marks
-            .local
-            .get(&'<')
-            .zip(self.buffer_state.marks.local.get(&'>'));
-        let kind = self.buffer_state.last_visual.map(|last| last.kind);
-        match (kind, ends) {
-            (Some(Visual::Char | Visual::Block), Some((lo, hi))) => {
-                alloc::format!(
-                    "{}:{}-{}:{}",
-                    lo.line + 1,
-                    lo.column + 1,
-                    hi.line + 1,
-                    hi.column + 1
-                )
-            }
-            _ => alloc::format!("{}-{}", from + 1, to + 1),
+        if col
+            && let Some(last) = self.buffer_state.last_visual
+            && let Some(&lo) = self.buffer_state.marks.local.get(&'<')
+            && let Some(&hi) = self.buffer_state.marks.local.get(&'>')
+            && (from, to) == (lo.line, hi.line)
+        {
+            return selection_locator(col, last.kind, lo, hi);
         }
+        line_locator(from, to)
     }
 
     /// Where the cursor is: its line, and its column beside it under
     /// `col`.
     fn here(&self, col: bool) -> String {
+        if let Mode::Visual(kind) = self.mode {
+            let lo = self.pos_at(self.window.anchor.min(self.window.cursor));
+            let hi = self.pos_at(self.window.anchor.max(self.window.cursor));
+            return selection_locator(col, kind, lo, hi);
+        }
         let at = self.pos_at(self.window.cursor);
         if !col {
             return alloc::format!("{}", at.line + 1);

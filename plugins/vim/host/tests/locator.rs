@@ -225,8 +225,8 @@ fn home_line_ranges_select_the_same_lines_from_each_editor_door() {
     for keys in [":e ~/file.md:3-5<CR>", "gd", "gF"] {
         typed(&mut tui, keys);
         assert_eq!(common::cat(&host, "mode"), "visual line\n", "{keys}");
-        assert_eq!(common::cat(&host, "point").trim(), "/home/file.md:3");
-        assert_eq!(at(&mut tui), "/home/file.md:3-5", "{keys}");
+        assert_eq!(common::cat(&host, "point").trim(), "~/file.md:3-5");
+        assert_eq!(at(&mut tui), "~/file.md:3-5", "{keys}");
         typed(&mut tui, ":e read<CR>");
     }
 }

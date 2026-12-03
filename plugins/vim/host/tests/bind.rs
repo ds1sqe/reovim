@@ -141,6 +141,8 @@ fn a_bad_notation_is_said_and_nothing_bound() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>Y \"point -yank -text\" ",
+            "\"Copy reference and text\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -163,6 +165,8 @@ fn a_bad_notation_is_said_and_nothing_bound() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>Y \"point -yank -text\" ",
+            "\"Copy reference and text\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -253,6 +257,8 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>Y \"point -yank -text\" ",
+            "\"Copy reference and text\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -284,6 +290,8 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>Y \"point -yank -text\" ",
+            "\"Copy reference and text\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -399,6 +407,8 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
         script,
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>Y \"point -yank -text\" ",
+            "\"Copy reference and text\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -433,6 +443,8 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>Y \"point -yank -text\" ",
+            "\"Copy reference and text\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -749,6 +761,8 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>Y \"point -yank -text\" ",
+            "\"Copy reference and text\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -771,6 +785,8 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
         cat(&host, "keymap"),
         concat!(
             "bind <C-CR> \"FipeRun\" \"Run code block\"\n",
+            "bind <Leader>Y \"point -yank -text\" ",
+            "\"Copy reference and text\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",

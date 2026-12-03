@@ -1222,17 +1222,7 @@ impl Editor {
         } else if rd == cells.keymap {
             vim.bindings()
         } else if rd == cells.point {
-            let source = vim.window_source(stay.window).ok()?;
-            let line = match vim.window_page_wanted(stay.window).ok()? {
-                Some(want) => want.line,
-                None => vim.window_position(stay.window).ok()?.0,
-            };
-            let path = self.where_source(ctx, false, source).ok().flatten();
-            let point = path.map_or_else(
-                || String::from(E32),
-                |path| format!("{path}:{}", line + 1),
-            );
-            format!("{point}\n")
+            self.window_point(ctx, stay, &vim, active).ok()?
         } else {
             vim.stored(*cells.registers.get(&rd)?)
         };
@@ -2153,7 +2143,12 @@ impl Editor {
         ctx: &dyn Calls,
         relative: bool,
     ) -> Result<Option<String>, Error> {
-        self.where_source(ctx, relative, self.vim.borrow().source())
+        self.where_source(
+            ctx,
+            relative,
+            self.vim.borrow().source(),
+            self.stay()?.name.as_deref(),
+        )
     }
 
     fn where_source(
@@ -2161,17 +2156,21 @@ impl Editor {
         ctx: &dyn Calls,
         relative: bool,
         source: Option<Rd>,
+        name: Option<&str>,
     ) -> Result<Option<String>, Error> {
         let (root, cwd) =
             (self.root.get().unwrap_or(ROOT), self.cwd.get().unwrap_or(ROOT));
-        let Some(source) = source else { return Ok(None) };
         let root = ops::where_is(ctx, root)?;
         let under = |rd| -> Result<String, Error> {
             let at = ops::where_is(ctx, rd)?;
             let rest = at.strip_prefix(&root).unwrap_or(&at);
             Ok(rooted(rest.trim_start_matches('/')))
         };
-        let path = under(source)?;
+        let path = match (source, name) {
+            (Some(source), _) => under(source)?,
+            (None, Some(name)) => rooted(name),
+            (None, None) => return Ok(None),
+        };
         if !relative {
             return Ok(Some(path));
         }

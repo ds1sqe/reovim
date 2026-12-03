@@ -4,9 +4,69 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 
-use crate::Vim;
+use crate::{Effect, Mode, Register, Vim};
 
 impl Vim {
+    /// Add the whole addressed lines of the current draft in a Markdown fence.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.loaded(b"abc");
+    /// assert_eq!(vim.fenced_point("a:1", (0, 0), "").unwrap(),
+    ///            "a:1\n```\nabc\n```");
+    /// ```
+    ///
+    /// # Errors
+    /// A nonresident line cannot be quoted from the current draft window.
+    pub fn fenced_point(
+        &self,
+        point: &str,
+        (first, last): (usize, usize),
+        language: &str,
+    ) -> Result<String, &'static str> {
+        let unavailable = "Selected lines are unavailable";
+        let start = self.line_at(first).ok_or(unavailable)?;
+        let end = self.line_end(self.line_at(last).ok_or(unavailable)?);
+        let text = self.text().get(start..end).ok_or(unavailable)?;
+        let longest = text
+            .lines()
+            .map(|row| {
+                row.trim_start()
+                    .bytes()
+                    .take_while(|&byte| byte == b'`')
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        let fence = "`".repeat(3.max(longest + 1));
+        Ok(format!("{point}\n{fence}{language}\n{text}\n{fence}"))
+    }
+
+    /// Store a reference for local puts and send its text to the clipboard.
+    /// A visual address restores the cursor to the start of the selection.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Kind, Register, Vim};
+    /// let mut vim = Vim::default();
+    /// let point = Register { text: "a:1".into(), kind: Kind::Char };
+    /// vim.yank_point(point, false);
+    /// assert_eq!(vim.stored('"'), "a:1");
+    /// ```
+    pub fn yank_point(&mut self, register: Register, visual: bool) -> Effect {
+        if visual {
+            self.reselect();
+        }
+        if visual && let Mode::Visual(kind) = self.mode {
+            let start = self.selection_start(kind);
+            self.leave_visual();
+            self.go_clamped(start);
+            self.window.want = self.wanted();
+        }
+        self.clipboard = Some(register.text.clone());
+        self.register = Some(register);
+        Effect::Moved
+    }
+
     /// Markdown destination under the cursor, or its unresolved label.
     ///
     /// ```

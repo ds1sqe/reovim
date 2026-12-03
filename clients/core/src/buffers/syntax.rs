@@ -13,7 +13,7 @@ use crate::Host;
 use crate::client::ROOT;
 
 mod discovery;
-mod filetypes;
+use reovim_client_api::filetypes::language;
 pub(super) mod geometry;
 pub(in crate::buffers) use discovery::Discovery;
 
@@ -370,13 +370,6 @@ impl Syntax {
             settled: true,
         })
     }
-}
-
-fn language(name: &str) -> Option<&'static str> {
-    let extension = name.rsplit_once('.')?.1;
-    filetypes::EXTENSIONS
-        .iter()
-        .find_map(|&(ext, language)| (ext == extension).then_some(language))
 }
 
 fn chunk_end(text: &str) -> usize {

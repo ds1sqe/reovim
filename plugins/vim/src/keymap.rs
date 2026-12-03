@@ -73,6 +73,14 @@ impl Default for Keymap {
             String::from("<Leader>y"),
             binding("<Leader>y", "point -yank", "Copy point to clipboard"),
         );
+        map.insert(
+            String::from("<Leader>Y"),
+            binding(
+                "<Leader>Y",
+                "point -yank -text",
+                "Copy reference and text",
+            ),
+        );
         // Legacy ESC x and Alt-x share bytes, so buffered Escape then x
         // can open the CLI. Even with extended Alt encoding, crossterm
         // folds raw ESC x into Alt; separating them needs byte-level input
@@ -352,6 +360,8 @@ mod tests {
             vim.keymap.text(),
             concat!(
                 "bind <Enter> quit\n",
+                "bind <Leader>Y \"point -yank -text\" ",
+                "\"Copy reference and text\"\n",
                 "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
                 "bind <M-x> \"cli\" \"Open CLI\"\n",
             ),

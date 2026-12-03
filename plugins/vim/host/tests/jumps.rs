@@ -290,14 +290,14 @@ fn jumps_lists_distances_and_follows_each_row_in_the_origin_window() {
         " 2\t~/a file:1\ta1\n 1\t~/a file:2\ta2\n>0\t~/b:2\tb2",
     );
     typed(&mut tui, "j$gd");
-    assert_eq!(cat(&host, "point").trim(), "/a file:2");
+    assert_eq!(cat(&host, "point").trim(), "~/a file:2");
     assert_eq!(editor.text(), "a1\na2\n");
     typed(&mut tui, "<C-o>");
-    assert_eq!(cat(&host, "point").trim(), "/b:2");
+    assert_eq!(cat(&host, "point").trim(), "~/b:2");
     typed(&mut tui, ":jumps<CR>");
     assert!(editor.text().contains(">0\t~/b:2\tb2"));
     typed(&mut tui, "GgF");
-    assert_eq!(cat(&host, "point").trim(), "/a file:2");
+    assert_eq!(cat(&host, "point").trim(), "~/a file:2");
 }
 
 #[test]

@@ -1,3 +1,5 @@
+//! Filename rules shared by syntax views and reference copies.
+//!
 //! Literal extensions from Neovim v0.12.6 runtime/lua/vim/filetype.lua
 //! (Apache-2.0), restricted to modules/syntax/parsers.tsv. Filetypes sh,
 //! cs, tex and React map to their parser names. Content-sensitive c, h,
@@ -5,7 +7,21 @@
 //! use extension-only policy;
 //! fipe is the local addition. Embedded grammars have no file extension.
 
-pub(super) const EXTENSIONS: &[(&str, &str)] = &[
+/// Syntax language selected for a source filename, before parser discovery.
+///
+/// ```
+/// use reovim_client_api::filetypes::language;
+/// assert_eq!(language("a.md"), Some("markdown"));
+/// ```
+#[must_use]
+pub fn language(name: &str) -> Option<&'static str> {
+    let extension = name.rsplit_once('.')?.1;
+    EXTENSIONS
+        .iter()
+        .find_map(|&(ext, lang)| (ext == extension).then_some(lang))
+}
+
+const EXTENSIONS: &[(&str, &str)] = &[
     ("C", "cpp"),
     ("H", "cpp"),
     ("aux", "latex"),

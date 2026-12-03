@@ -421,6 +421,9 @@ fn ex_args(name: &str, tail: &str) -> Result<Value, &'static str> {
             "col" => Value::Bool(flagged(prefix, "--col", 'c')),
             "relative" => Value::Bool(flagged(prefix, "--relative", 'r')),
             "yank" => Value::Bool(flagged(prefix, "--yank", 'y')),
+            "text" if name == "point" => {
+                Value::Bool(flagged(prefix, "--text", 't'))
+            }
             _ => Value::Utf8(tail.into()),
         };
         values.push((field.name.clone(), value));
@@ -431,15 +434,17 @@ fn ex_args(name: &str, tail: &str) -> Result<Value, &'static str> {
     Ok(Value::Record(values))
 }
 
+fn short_point_flags(flag: &str) -> Option<&str> {
+    flag.strip_prefix('-').filter(|word| {
+        !word.is_empty() && word.chars().all(|c| "cryt".contains(c))
+    })
+}
+
 fn point_flags(flags: &str) -> bool {
     flags.split_whitespace().all(|flag| {
-        matches!(
-            flag,
-            "--col" | "-col" | "--relative" | "-relative" | "--yank" | "-yank"
-        ) || flag.strip_prefix('-').is_some_and(|short| {
-            !short.is_empty()
-                && short.chars().all(|ch| matches!(ch, 'c' | 'r' | 'y'))
-        })
+        let long = flag.strip_prefix("--").or_else(|| flag.strip_prefix('-'));
+        matches!(long, Some("col" | "relative" | "yank" | "text"))
+            || short_point_flags(flag).is_some()
     })
 }
 
@@ -447,9 +452,7 @@ fn flagged(flags: &str, long: &str, short: char) -> bool {
     flags.split_whitespace().any(|flag| {
         flag == long
             || flag.strip_prefix('-') == long.strip_prefix("--")
-            || flag.starts_with('-')
-                && !flag.starts_with("--")
-                && flag.contains(short)
+            || short_point_flags(flag).is_some_and(|word| word.contains(short))
     })
 }
 

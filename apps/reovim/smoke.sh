@@ -1114,6 +1114,7 @@ vim=/session/1/client/1/self/vim
 keymap="$("$BIN" cli cat "$vim/keymap")"
 wanted=$'bind <C-CR> "FipeRun" "Run code block"'
 wanted+=$'\nbind <Leader>/ "sg" "Search cwd"'
+wanted+=$'\nbind <Leader>Y "point -yank -text" "Copy reference and text"'
 wanted+=$'\nbind <Leader>fb "pick buffers" "Switch buffer"'
 wanted+=$'\nbind <Leader>ff "pick files" "Find file"'
 wanted+=$'\nbind <Leader>gb "GitBranches" "Git branches"'
@@ -1347,7 +1348,7 @@ shown range 'README.md  12:1'
 [[ "$("$BIN" cli cat "$lself/vim/mode")" == 'visual line' ]] \
     || fail "the range did not open in linewise Visual"
 keys range : p o i n t Enter
-shown range "$DIR/locator/README.md:12-14"
+shown range '~/README.md:12-14'
 keys range : q Enter
 ended range
 [[ "$ENDED" == 0 ]] || fail "the range pane did not quit"
