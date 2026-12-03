@@ -58,7 +58,7 @@ pub delete: (register: String = "") -> Result<(), String>
 pub buffer: (name: String = "") -> Result<String, String>
 ## List the open buffers.
 pub buffers: Result<String, String>
-## List jumps in the current window.
+## List jumps in the current window. Enter opens the selected jump.
 pub jumps: Result<String, String>
 ## List retained notifications.
 pub messages: Result<String, String>

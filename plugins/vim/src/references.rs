@@ -101,7 +101,7 @@ impl Vim {
 }
 
 fn plain(line: &str, col: usize, seek: bool) -> Option<&str> {
-    if !seek && let Some(url) = web_link(line, col) {
+    if let Some(url) = web_link(line, col) {
         return Some(url);
     }
     let held = |c: char| c.is_alphanumeric() || "/.-_+,#$%~=:".contains(c);
@@ -114,6 +114,11 @@ fn plain(line: &str, col: usize, seek: bool) -> Option<&str> {
         return None;
     }
     at += next;
+    if at != col
+        && let Some(url) = web_link(line, at)
+    {
+        return Some(url);
+    }
     let start = line[..at].trim_end_matches(held).len();
     let stop = line[at..].find(|c| !held(c)).map_or(line.len(), |n| at + n);
     let name = line[start..stop].trim_end_matches(['.', ',', ':']);

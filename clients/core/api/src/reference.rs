@@ -29,7 +29,7 @@ pub fn format(name: &str, home: Option<&str>, locator: impl Display) -> String {
 /// ```
 #[must_use]
 pub fn markdown(name: &str) -> bool {
-    [".md", ".markdown"].iter().any(|end| name.ends_with(end))
+    crate::filetypes::language(name) == Some("markdown")
 }
 
 /// Split a reference after lookup of its whole spelling has missed.

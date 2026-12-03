@@ -9,7 +9,34 @@ use crate::{
     DRIVER, Editor, Input, Key, Mode, NONE, decode, drafted, encode, open, ops,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ListingKind {
+    Text,
+    Jumps,
+}
+
+pub enum OutputKey {
+    Close(Rd),
+    TakeJump,
+}
+
+impl OutputKey {
+    pub(super) fn apply(
+        self,
+        editor: &Editor,
+        ctx: &dyn Calls,
+    ) -> Result<(), Error> {
+        match self {
+            Self::Close(origin) => editor.close_output(ctx, origin),
+            Self::TakeJump => {
+                editor.performed(ctx, crate::Effect::GoToPosition)
+            }
+        }
+    }
+}
+
 pub struct Listing {
+    kind: ListingKind,
     origin: Rd,
     name: String,
     text: String,
@@ -17,6 +44,7 @@ pub struct Listing {
 }
 
 pub struct Output {
+    kind: ListingKind,
     pub(super) text: String,
     origin: Rd,
     origin_buffer: Rd,
@@ -37,8 +65,13 @@ impl Editor {
         let first = lines.next().unwrap_or_default();
         let more = lines.count();
         let (_, name, _, _) = reovim_plugin_vim::ex_parts(line);
-        let jumps = name == "jumps" && !failed;
-        let row = if jumps && !bound {
+        let name = reovim_plugin_vim::bins::canonical(name);
+        let kind = if name == "jumps" && !failed {
+            ListingKind::Jumps
+        } else {
+            ListingKind::Text
+        };
+        let row = if kind == ListingKind::Jumps && !bound {
             String::new()
         } else if more == 0 {
             String::from(first)
@@ -53,13 +86,12 @@ impl Editor {
             self.says(&row);
         }
         let (seq, level, _) = self.vim.borrow().notice();
-        let history =
-            !failed && reovim_plugin_vim::bins::canonical(name) == "messages";
+        let history = !failed && name == "messages";
         if history {
             self.listing.set(Some(seq));
         }
-        if (more != 0 || jumps) && !bound {
-            self.show_output(&format!(":{line}"), text)?;
+        if (more != 0 || kind == ListingKind::Jumps) && !bound {
+            self.show_output(&format!(":{line}"), text, kind)?;
         } else if more != 0 && !history {
             let (_, rest) = text.split_once('\n').ok_or(Error::Invalid)?;
             let notice = format!("{row}\n{rest}");
@@ -71,13 +103,15 @@ impl Editor {
     }
 
     /// Display a snapshot in a named, read-only bottom window.
-    pub(super) fn show_output(
+    fn show_output(
         &self,
         name: &str,
         text: String,
+        kind: ListingKind,
     ) -> Result<(), Error> {
         let error = self.vim.borrow().notice().1 == 3;
         self.pending_output.borrow_mut().push_back(Listing {
+            kind,
             origin: self.stay()?.window,
             // open::Ask bounds its display name in UTF-8 bytes.
             name: name[..name.floor_char_boundary(4096)].into(),
@@ -107,12 +141,12 @@ impl Editor {
             Ok(false) => (),
             Err(error) => return Err(error),
         }
-        let Listing { origin, name, text, error } = listing;
-        if error {
-            let notice = text.strip_suffix('\n').unwrap_or(&text);
+        if listing.error {
+            let text = &listing.text;
+            let notice = text.strip_suffix('\n').unwrap_or(text);
             self.messages.borrow().push(ctx, 3, notice)?;
         }
-        match self.open_output(ctx, origin, &name, text) {
+        match self.open_output(ctx, listing) {
             Err(Error::Busy) => {
                 self.fails(
                     "E36: Not enough room for output; enlarge the window",
@@ -149,10 +183,9 @@ impl Editor {
     fn open_output(
         &self,
         ctx: &dyn Calls,
-        origin: Rd,
-        name: &str,
-        text: String,
+        listing: Listing,
     ) -> Result<(), Error> {
+        let Listing { origin, name, text, kind, .. } = listing;
         let stay =
             self.stays.borrow().get(&origin).cloned().ok_or(Error::Gone)?;
         let rows = stay.surface.region()?.size(ctx)?.rows;
@@ -166,6 +199,7 @@ impl Editor {
         self.outputs.borrow_mut().insert(
             source,
             Output {
+                kind,
                 text,
                 origin,
                 origin_buffer: stay.draft,
@@ -173,7 +207,7 @@ impl Editor {
                 pane: None,
             },
         );
-        let result = self.split_output(ctx, source, stay.window, name, size);
+        let result = self.split_output(ctx, source, stay.window, &name, size);
         if result.is_err() {
             self.retire_output(ctx, source)?;
         }
@@ -216,33 +250,41 @@ impl Editor {
         Ok(())
     }
 
-    pub(super) fn dismiss_output(
+    pub(super) fn output_key(
         &self,
         key: &Input,
-    ) -> Result<Option<Rd>, Error> {
+    ) -> Result<Option<OutputKey>, Error> {
+        let key = Key::of(key.press.key);
         let vim = self.vim.borrow();
         if vim.mode() != Mode::Normal
-            || !matches!(
-                Key::of(key.press.key),
-                Some(Key::Char('q') | Key::Esc)
-            )
+            || !matches!(key, Some(Key::Char('q') | Key::Esc | Key::Enter))
             || vim.recording().is_some()
             || !vim.showcmd().is_empty()
             || !vim.binding_state().0.is_empty()
         {
             return Ok(None);
         }
-        self.output_origin()
+        Ok(match (key, self.active_output()?) {
+            (Some(Key::Enter), Some((_, ListingKind::Jumps))) => {
+                Some(OutputKey::TakeJump)
+            }
+            (Some(Key::Esc | Key::Char('q')), Some((origin, _))) => {
+                Some(OutputKey::Close(origin))
+            }
+            _ => None,
+        })
     }
 
-    pub(super) fn output_origin(&self) -> Result<Option<Rd>, Error> {
+    pub(super) fn active_output(
+        &self,
+    ) -> Result<Option<(Rd, ListingKind)>, Error> {
         let window = self.stay()?.window;
         Ok(self
             .outputs
             .borrow()
             .values()
             .find(|output| output.pane.is_some_and(|(_, rd)| rd == window))
-            .map(|output| output.origin))
+            .map(|output| (output.origin, output.kind)))
     }
 
     pub(super) fn close_output(

@@ -114,3 +114,34 @@ fn dismissing_output_without_a_file_opens_a_fresh_unnamed_buffer() {
     common::completed(&it.host, &mut tui, "ifresh<Esc>");
     assert_eq!(it.editor.text(), "fresh");
 }
+
+#[test]
+fn enter_takes_the_jump_in_the_origin_and_closes_the_listing() {
+    let (it, mut tui) = Windows::with_tui("output-take-jump");
+    common::completed(&it.host, &mut tui, "j:e b<CR>:jumps<CR>");
+    let listing = it.api(read_current).unwrap().window;
+    assert_ne!(listing, it.first);
+    common::completed(&it.host, &mut tui, "j$<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert!(it.api(|call| call.inspect(listing)).is_err());
+    assert_eq!(common::cat(&it.host, "point").trim(), "/a:2");
+}
+
+#[test]
+fn a_padded_jumps_command_still_opens_a_jump_listing() {
+    let (it, mut tui) = Windows::with_tui("output-padded-jumps");
+    common::completed(&it.host, &mut tui, "j:e b<CR>:  jumps<CR>");
+    common::completed(&it.host, &mut tui, "j$<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(common::cat(&it.host, "point").trim(), "/a:2");
+}
+
+#[test]
+fn enter_in_plain_output_keeps_its_vim_binding() {
+    let (it, mut tui) = Windows::with_tui("output-plain-enter");
+    common::completed(&it.host, &mut tui, ":bind <lt>Enter> 2<CR>:cat a<CR>");
+    let listing = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, "<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, listing);
+    assert_eq!(it.view(listing).cursor, 6);
+}

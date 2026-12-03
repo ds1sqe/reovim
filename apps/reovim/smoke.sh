@@ -1390,6 +1390,18 @@ keys locator : q a ! Enter
 ended locator
 [[ "$ENDED" == 0 ]] || fail "the locator pane did not quit"
 
+# Follow a plain Markdown citation and return to its source line.
+printf '%s\n' 'Read next:' '`other.md:3`' > "$DIR/locator/cite.md"
+start cite "$DIR/locator" "$BIN cite.md"
+editing cite cite.md
+keys cite j g d
+shown cite 'other.md  3:1  r'
+keys cite C-o
+shown cite 'cite.md  2:1  r'
+keys cite : q Enter
+ended cite
+[[ "$ENDED" == 0 ]] || fail "the citation pane did not quit"
+
 # A quoted home reference reaches the editor exactly as typed.
 start range "$DIR" "HOME='$DIR/locator' $BIN '~/README.md:12-14'"
 editing range README.md

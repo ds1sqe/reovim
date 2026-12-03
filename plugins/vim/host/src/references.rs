@@ -9,6 +9,7 @@ use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_plugin_vim::heading_line;
 use reovim_sdk::{cell, ops, path};
 
+use crate::output::ListingKind;
 use crate::{E32, Editor, Mode, Stay, Vim};
 
 pub fn resolve_reference<'a>(
@@ -93,13 +94,14 @@ impl Editor {
         ctx: &dyn Calls,
         file_key: bool,
     ) -> Result<bool, Error> {
-        let origin = self.output_origin()?;
+        let output = self.active_output()?;
+        let (origin, kind) = output.unzip();
         let window = origin.unwrap_or(self.stay()?.window);
         if !self.stays.borrow().contains_key(&window) {
             self.fails("The window that opened this listing has closed");
             return Ok(true);
         }
-        let Some(target) = self.cursor_reference(ctx, file_key)? else {
+        let Some(target) = self.cursor_reference(ctx, file_key, kind)? else {
             return Ok(false);
         };
         self.visit_reference(ctx, origin, window, &target, file_key)
@@ -109,10 +111,13 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         file_key: bool,
+        kind: Option<ListingKind>,
     ) -> Result<Option<Reference>, Error> {
         let vim = self.vim.borrow();
-        if let Some(jump) = self.jump_reference(vim.position().0)? {
-            return Ok(Some(Reference::Jump(jump)));
+        if kind == Some(ListingKind::Jumps) {
+            let row = vim.text().lines().nth(vim.position().0);
+            let name = row.and_then(|row| row.split('\t').nth(1));
+            return Ok(name.map(|name| Reference::Jump(name.into())));
         }
         let name = self.wherever(ctx, false)?;
         if name.as_deref().is_some_and(reference::markdown)
@@ -142,9 +147,7 @@ impl Editor {
                 return Ok(true);
             }
         };
-        if strict
-            && (target.starts_with("https://") || target.starts_with("http://"))
-        {
+        if target.starts_with("https://") || target.starts_with("http://") {
             self.says(&format!("Web link: {target}"));
             return Ok(true);
         }
@@ -165,7 +168,7 @@ impl Editor {
         }
         let resolved = self.document_target(ctx, source, &name, strict)?;
         if let Some((rd, locator)) = resolved {
-            self.open_reference(ctx, rd, locator, false, origin)?;
+            self.open_reference(ctx, rd, locator, origin)?;
             return Ok(true);
         }
         if !strict {
@@ -202,24 +205,23 @@ impl Editor {
         Ok(line.parse::<usize>().is_ok().then_some(line))
     }
 
-    pub(super) fn open_reference(
+    fn open_reference(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
         locator: &str,
-        bang: bool,
         origin: Option<Rd>,
     ) -> Result<(), Error> {
         let Some(slug) = locator.strip_prefix('#') else {
             self.return_to_origin(ctx, origin)?;
-            return self.opening(ctx, rd, bang, locator);
+            return self.opening(ctx, rd, false, locator);
         };
         let Some(line) = self.find_heading(ctx, rd, slug)? else {
             self.fails(&format!("Heading not found: {locator}"));
             return Ok(());
         };
         self.return_to_origin(ctx, origin)?;
-        self.opening(ctx, rd, bang, &line.to_string())
+        self.opening(ctx, rd, false, &line.to_string())
     }
 
     fn document_target<'a>(
@@ -272,7 +274,8 @@ impl Editor {
     }
 
     pub(super) fn jump_output(&self, ctx: &dyn Calls) -> Result<String, Error> {
-        let window = self.output_origin()?.unwrap_or(self.stay()?.window);
+        let window =
+            self.active_output()?.map_or(self.stay()?.window, |(rd, _)| rd);
         let (at, places) = self.vim.borrow().jump_listing(window)?;
         let drafts = self.listed(ctx)?;
         let stays = self.stays.borrow();
@@ -311,19 +314,6 @@ impl Editor {
         let row = page_line(&mut call, line);
         ops::close(ctx, h)?;
         row
-    }
-
-    fn jump_reference(&self, row: usize) -> Result<Option<String>, Error> {
-        let stay = self.stay()?;
-        if self.output_origin()?.is_none()
-            || stay.name.as_deref() != Some(":jumps")
-        {
-            return Ok(None);
-        }
-        let vim = self.vim.borrow();
-        let name =
-            vim.text().lines().nth(row).and_then(|l| l.split('\t').nth(1));
-        Ok(name.map(String::from))
     }
 }
 

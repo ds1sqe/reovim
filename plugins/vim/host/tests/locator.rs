@@ -259,7 +259,7 @@ fn markdown_links_jump_between_files_and_headings_without_a_parser() {
 fn failed_document_moves_preserve_buffer_cursor_and_jump_history() {
     let rig = Rig::new("locator-misses");
     let text = concat!(
-        "[x](missing.md)\n[y](b.md#absent)\n",
+        "[x](missing.md)\n[y](b.md#absent)\n[z](b.md#absent)\n",
         "https://site.io\nword\nabsent.txt\n",
     );
     rig.file("a.md", text.as_bytes());
@@ -271,6 +271,7 @@ fn failed_document_moves_preserve_buffer_cursor_and_jump_history() {
     for (key, message) in [
         ("gF", "E447: Can't find file \"missing.md\" in path"),
         ("gd", "Heading not found: #absent"),
+        ("gF", "Heading not found: #absent"),
         ("gd", "Web link: https://site.io"),
         ("gd", "Nothing to go to"),
         ("gd", "E447: Can't find file \"absent.txt\" in path"),
@@ -287,4 +288,29 @@ fn failed_document_moves_preserve_buffer_cursor_and_jump_history() {
     assert!(!rig.dir().join("missing.md").exists());
     typed(&mut tui, "gF");
     assert_eq!(said(&mut tui), "\"absent.txt\" [New]");
+}
+
+#[test]
+fn file_at_cursor_reports_the_whole_web_link_and_creates_no_buffer() {
+    let rig = Rig::new("locator-web");
+    rig.file("urls", b"http://site.io/a?q=1&b=2\nhttps://site.io/b\n");
+    let host = rig.utilities();
+    let mut tui =
+        opened(&host, table(), Clip::none(), "", Some("urls"), None).unwrap();
+    let buffers = listed(&host, "/self/dev/buffers");
+    for (keys, url) in
+        [("$gF", "http://site.io/a?q=1&b=2"), ("j0gF", "https://site.io/b")]
+    {
+        typed(&mut tui, keys);
+        assert_eq!(said(&mut tui), format!("Web link: {url}"));
+        assert_eq!(listed(&host, "/self/dev/buffers"), buffers);
+    }
+}
+
+#[test]
+fn edit_opens_the_file_even_when_its_heading_is_missing() {
+    let (_rig, mut tui, _host) = over("locator-edit-missing-heading");
+    typed(&mut tui, ":e other.md#missing<CR>");
+    assert_eq!(said(&mut tui), "Heading not found: #missing");
+    assert_eq!(at(&mut tui), "/other.md:1:1");
 }

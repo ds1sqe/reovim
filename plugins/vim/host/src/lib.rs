@@ -1477,9 +1477,9 @@ impl Editor {
         let result = if self.routed(ctx, queued.clone())? {
             self.acknowledged(ctx, &queued)?;
             self.perform_prompt(ctx)
-        } else if let Some(origin) = self.dismiss_output(&queued)? {
+        } else if let Some(action) = self.output_key(&queued)? {
             self.acknowledged(ctx, &queued)?;
-            self.close_output(ctx, origin)
+            action.apply(self, ctx)
         } else if let Some(action) = self.repl_key(ctx, &queued)? {
             self.acknowledged(ctx, &queued)?;
             self.vim.borrow_mut().consumed(queued);
@@ -2751,7 +2751,7 @@ impl Editor {
         let (from, rest) = self.from(&name);
         match resolve_reference(ctx, from, rest) {
             Ok(Some((target, locator))) => {
-                self.open_reference(ctx, target, locator, bang, None)
+                self.opening(ctx, target, bang, locator)
             }
             Ok(None) => self.edit_missing(ctx, &name, bang),
             Err(Error::Unsupported) => {
