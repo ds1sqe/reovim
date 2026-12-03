@@ -724,7 +724,7 @@ impl Vim {
         if self.mode == Mode::Command {
             return Effect::Nothing;
         }
-        if self.mode == Mode::Normal {
+        if matches!(self.mode, Mode::Normal | Mode::Window) {
             self.focus_seam();
             return Effect::Moved;
         }
@@ -732,10 +732,26 @@ impl Vim {
             Mode::Insert => vim.leave_insert(),
             Mode::Replace => vim.leave_replace(),
             Mode::Visual(_) => vim.leave_visual(),
-            Mode::Command | Mode::Normal => Effect::Moved,
+            Mode::Command | Mode::Normal | Mode::Window => Effect::Moved,
         });
         self.focus_seam();
         effect
+    }
+
+    /// Start a fresh insertion in the window selected by a quick focus move.
+    /// Paged views retain their restricted Normal input.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Mode, Vim};
+    /// let mut vim = Vim::default();
+    /// vim.resume_window_insert();
+    /// assert_eq!(vim.mode(), Mode::Insert);
+    /// ```
+    pub fn resume_window_insert(&mut self) {
+        if self.mode == Mode::Normal && !self.is_paged() {
+            self.repeat.record.push(crate::Key::Char('i'));
+            self.enter_insert();
+        }
     }
 
     /// Select a retained context without reopening a Buffer or Plugin.

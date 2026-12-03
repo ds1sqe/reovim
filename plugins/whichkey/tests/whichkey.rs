@@ -110,7 +110,7 @@ impl Scene {
 #[test]
 fn waits_then_shows_docs_without_moving_the_editing_cursor() {
     let mut s = Scene::new("whichkey-delay");
-    typed(&mut s.tui, "\\");
+    typed(&mut s.tui, "<Space>");
     assert_eq!(s.shown(), "");
     let due = s.deadline();
     assert_eq!(due, 1_500_000_000);
@@ -133,7 +133,7 @@ fn waits_then_shows_docs_without_moving_the_editing_cursor() {
 #[test]
 fn changed_prefix_restarts_and_quick_complete_sequence_stays_hidden() {
     let mut s = Scene::new("whichkey-restart");
-    typed(&mut s.tui, "\\");
+    typed(&mut s.tui, "<Space>");
     NOW.set(1_300_000_000);
     typed(&mut s.tui, "f");
     assert_eq!(s.deadline(), 1_800_000_000);
@@ -152,7 +152,7 @@ fn changed_prefix_restarts_and_quick_complete_sequence_stays_hidden() {
 #[test]
 fn metadata_fallback_and_tiny_geometry_keep_the_editing_row() {
     let mut s = Scene::new("whichkey-fallback");
-    typed(&mut s.tui, "\\");
+    typed(&mut s.tui, "<Space>");
     let hints = s.hints();
     let write = hints.bindings.iter().find(|b| b.keys == "<Leader>w").unwrap();
     assert_eq!(write.line, "write");
@@ -169,7 +169,7 @@ fn metadata_fallback_and_tiny_geometry_keep_the_editing_row() {
 #[test]
 fn changing_owner_hides_hints_until_the_editor_returns() {
     let mut s = Scene::new("whichkey-owner-gone");
-    typed(&mut s.tui, "\\");
+    typed(&mut s.tui, "<Space>");
     NOW.set(s.deadline());
     s.tui.tick().unwrap();
     assert!(s.shown().contains("Clear search"));
@@ -184,7 +184,7 @@ fn changing_owner_hides_hints_until_the_editor_returns() {
         .unwrap();
     s.tui.tick().unwrap();
     assert_eq!(s.shown(), "");
-    typed(&mut s.tui, "\\");
+    typed(&mut s.tui, "<Space>");
     NOW.set(s.deadline());
     s.tui.tick().unwrap();
     assert!(s.shown().contains("Clear search"));
@@ -193,7 +193,7 @@ fn changing_owner_hides_hints_until_the_editor_returns() {
 #[test]
 fn deadline_uses_cached_hints_without_a_server_round_trip() {
     let mut s = Scene::new("whichkey-idle-wire");
-    typed(&mut s.tui, "\\");
+    typed(&mut s.tui, "<Space>");
     let until = s.deadline();
     NOW.set(until - 1);
     let before = s.rig.sent();
@@ -232,14 +232,14 @@ fn passive_role_refuses_focus_and_only_forwards_its_own_deadline() {
 #[test]
 fn a_prefix_completed_and_restarted_in_one_frame_gets_a_new_delay() {
     let mut s = Scene::new("whichkey-same-frame-restart");
-    typed(&mut s.tui, "\\");
+    typed(&mut s.tui, "<Space>");
     assert_eq!(s.deadline(), 1_500_000_000);
     NOW.set(1_300_000_000);
     let ctx = s.host.own();
     let keyboard =
         cell::resolve(&ctx, ROOT, "/self/dev/input/keyboard").unwrap();
     let bytes =
-        [reovim_client_api::Key::Char('z'), reovim_client_api::Key::Char('\\')]
+        [reovim_client_api::Key::Char('z'), reovim_client_api::Key::Char(' ')]
             .into_iter()
             .flat_map(|key| key.code().to_le_bytes())
             .collect();
@@ -256,7 +256,7 @@ fn hints_follow_a_split_context_and_return_after_it_closes() {
     let mut s = Scene::new("whichkey-window-focus");
     typed(&mut s.tui, "<C-w>v");
     s.tui.frame(80, 24).unwrap();
-    typed(&mut s.tui, "\\");
+    typed(&mut s.tui, "<Space>");
     let due = s.deadline();
     assert!(due > NOW.get());
     NOW.set(due);
@@ -264,7 +264,7 @@ fn hints_follow_a_split_context_and_return_after_it_closes() {
     assert!(s.shown().contains("Clear search"));
     typed(&mut s.tui, "<Esc><C-w>W<C-w>c");
     s.tui.frame(80, 24).unwrap();
-    typed(&mut s.tui, "\\");
+    typed(&mut s.tui, "<Space>");
     let due = s.deadline();
     assert!(due > NOW.get());
     NOW.set(due);

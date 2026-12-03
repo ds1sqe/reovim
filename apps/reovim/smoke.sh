@@ -1093,6 +1093,53 @@ keys rc-empty : q Enter
 ended rc-empty
 [[ "$ENDED" == 0 ]] || fail "the isolated config pane did not quit"
 
+# Window mode keeps the keyboard across splits, swaps and close.
+mkdir "$DIR/tiles"
+printf 'tile-start\nsecond\n' > "$DIR/tiles/plan.md"
+start tiles "$DIR/tiles" "$BIN plan.md"
+editing tiles plan.md
+tile_cursor() {
+    "${TMUX[@]}" display -p -t tiles '#{cursor_x} #{cursor_y}'
+}
+keys tiles Space w
+shown tiles 'WINDOW'
+keys tiles '|'
+shown tiles 'tile-start.*tile-start'
+read -r right top < <(tile_cursor)
+(( right >= 40 )) || fail "split did not focus the right tile"
+keys tiles l
+[[ "$(tile_cursor)" == "$right $top" ]] || fail "l moved past the right edge"
+keys tiles '-'
+shown tiles '^ *│tile-start'
+read -r col bottom < <(tile_cursor)
+(( col == right && bottom > top )) || fail "split did not focus below"
+keys tiles j
+[[ "$(tile_cursor)" == "$right $bottom" ]] || fail "j moved past the bottom"
+keys tiles H '='
+read -r left row < <(tile_cursor)
+(( left < right && row == top )) || fail "swap did not carry focus left"
+pane="$("${TMUX[@]}" capture-pane -p -t tiles)"
+grep -q 'tile-start.*tile-start' <<< "$pane" || fail "top tiles missing"
+grep -q '^ *│tile-start' <<< "$pane" || fail "lower right tile missing"
+keys tiles c Escape
+pane="$("${TMUX[@]}" capture-pane -p -t tiles)"
+[[ "$pane" != *WINDOW* ]] || fail "Escape left window mode active"
+mapfile -t starts < <(grep 'tile-start' <<< "$pane")
+[[ "${#starts[@]}" == 2 && "${starts[0]}" == "${starts[1]}" &&
+    "${starts[0]}" != *tile-start*tile-start* ]] \
+    || fail "closing the left tile did not leave two full-width rows"
+keys tiles Space w '|' Escape
+keys tiles j i X BSpace C-h L
+shown tiles 'Ltile-start'
+read -r col row < <(tile_cursor)
+(( col < right && row == top )) || fail "insert did not continue on the left"
+shown tiles 'INSERT'
+keys tiles Escape : w Enter
+holds "$DIR/tiles/plan.md" $'Ltile-start\nsecond'
+keys tiles : q a Enter
+ended tiles
+[[ "$ENDED" == 0 ]] || fail "window mode pane did not quit"
+
 # --- a leader bound by init, one bound live, and M-x ------------------
 # The keymap is data: `init` sets the leader and makes a binding, the
 # `:` line makes another while the editor runs, and the keymap cell is
@@ -1186,6 +1233,8 @@ EOF
 {
     printf 'load -l /module/fs/root%s\n' "$GAME_SOURCE"
     printf 'load -l /module/fs/root%s/tetromino/runaway.fipe\n' "$DIR"
+    # Space is the game's immediate drop, so give the leader its own key.
+    printf '%s\n' 'set leader=\'
     printf 'bind g tetromino.start ()\n'
     printf 'bind h tetromino.play "left"\n'
     printf 'bind l tetromino.play "right"\n'
@@ -1461,7 +1510,7 @@ language_role() {
     grep -qF $'\033[1mbold' "$screen" || fail 'the role text is not bold'
     keys lang-md 1 1 G
     shown lang-md '^\*\*bold\*\*$'
-    keys lang-md 1 2 G '\' y
+    keys lang-md 1 2 G Space y
     shown lang-md '^bold$'
     shown lang-md '^Language role$'
     holds "$clipboard" "$DIR/language/README.md:12"
@@ -1608,8 +1657,8 @@ done
 # --- Tab on the : line: the name expanded, its usage line, the menu --
 # A token only one declared name begins is expanded to that name and
 # the usage line its declaration gives stands in the status row. `:w`
-# is five names — Vim's own `write`, `wq`, `wall` and `wqall`, then
-# `watch` under `/bin` — so it is the wildmenu instead, `write` current
+# matches several names, with Vim's commands before `watch` under `/bin`.
+# The wildmenu opens with `write` current
 # and the line holding it; Tab walks to the next. Enter on the expanded
 # line runs it, which writes.
 start tab "$DIR/words" "$BIN note"
@@ -1619,9 +1668,9 @@ shown tab "^:write   write \[path\]" bottom
 keys tab Escape : q u Tab
 shown tab "^:quit   quit" bottom
 keys tab Escape i x Escape : w Tab
-shown tab "^:write   \[write\]  wq  wall  wqall  watch" bottom
+shown tab "^:write   \[write\]  wq  windowmode  wall  wqall  watch" bottom
 keys tab Tab
-shown tab "^:wq   write  \[wq\]  wall  wqall  watch" bottom
+shown tab "^:wq   write  \[wq\]  windowmode  wall  wqall  watch" bottom
 keys tab Escape : w Tab Enter
 editing tab note
 keys tab : q Enter

@@ -91,7 +91,7 @@ impl Scene {
 #[test]
 fn files_binding_narrows_and_opens_through_the_owner_method() {
     let mut s = Scene::new("picker-vim-files", "");
-    typed(&mut s.tui, "\\ff");
+    typed(&mut s.tui, "<Space>ff");
     assert!(s.picker().contains("[loading "));
     s.loaded();
     assert!(s.picker().contains("alpha"), "{}", s.editor.message());
@@ -111,7 +111,7 @@ fn buffer_picker_returns_to_the_exact_modified_scratch_draft() {
     typed(&mut s.tui, "ikept scratch<Esc>");
     let scratch = s.draft();
     s.command("edit! beta");
-    typed(&mut s.tui, "\\fb");
+    typed(&mut s.tui, "<Space>fb");
     assert!(s.picker().contains("[No Name]"));
     typed(&mut s.tui, "No Name<CR>");
     frame(&mut s.tui);
@@ -149,7 +149,7 @@ fn required_arguments_open_the_shared_prompt_and_user_init_overrides() {
 #[test]
 fn cancellation_and_source_failure_stop_the_pending_file_job() {
     let mut s = Scene::new("picker-vim-cancel-loading", "");
-    typed(&mut s.tui, "\\ff<Esc>");
+    typed(&mut s.tui, "<Space>ff<Esc>");
     std::thread::sleep(std::time::Duration::from_millis(30));
     s.tui.tick().unwrap();
     frame(&mut s.tui);
@@ -158,7 +158,7 @@ fn cancellation_and_source_failure_stop_the_pending_file_job() {
     assert_eq!(s.editor.text(), "Xalpha file\n");
 
     let mut s = Scene::new("picker-vim-source-failure", "");
-    typed(&mut s.tui, "\\ff");
+    typed(&mut s.tui, "<Space>ff");
     std::fs::remove_dir_all(s.rig.dir()).unwrap();
     s.loaded();
     assert_eq!(s.picker(), "");
@@ -170,7 +170,7 @@ fn cancellation_and_source_failure_stop_the_pending_file_job() {
 #[test]
 fn a_file_that_became_a_directory_is_refused_at_choice() {
     let mut s = Scene::new("picker-vim-file-revalidation", "");
-    typed(&mut s.tui, "\\ff");
+    typed(&mut s.tui, "<Space>ff");
     s.loaded();
     typed(&mut s.tui, "bet");
     std::fs::remove_file(s.rig.dir().join("beta")).unwrap();
@@ -211,7 +211,7 @@ impl Scene {
     fn grep(&mut self) {
         self.rig.load("search", reovim_module_search::boot("")).unwrap();
         self.rig.file("beta", b"header\nxx needle here\nneedle end\n");
-        typed(&mut self.tui, "\\/");
+        typed(&mut self.tui, "<Space>/");
         assert!(
             self.picker().starts_with("Grep> "),
             "{} / {}",

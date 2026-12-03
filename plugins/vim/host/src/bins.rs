@@ -31,10 +31,9 @@ pub fn dispatch(
     input: &[u8],
 ) -> Result<String, Error> {
     match canonical(&named(ctx, rd)?) {
-        "wq" | "xit" | "cquit" | "nohlsearch" | "buffers" | "jumps"
-        | "messages" | "bnext" | "bprevious" | "wall" | "wqall" | "cancel" => {
-            vim.plain(ctx, rd, reovim_sdk::decode(input)?)
-        }
+        "windowmode" | "wq" | "xit" | "cquit" | "nohlsearch" | "buffers"
+        | "jumps" | "messages" | "bnext" | "bprevious" | "wall" | "wqall"
+        | "cancel" => vim.plain(ctx, rd, reovim_sdk::decode(input)?),
         "quit" | "cli" | "qall" => {
             vim.bang(ctx, rd, &reovim_sdk::decode(input)?)
         }
@@ -90,6 +89,7 @@ impl Editor {
     ) -> Result<String, Error> {
         match canonical(&named(ctx, rd)?) {
             "wq" | "xit" => self.did(ctx, |_| Effect::Quit(Quit::Write)),
+            "windowmode" => self.did(ctx, Vim::enter_window_mode),
             "cquit" => self.did(ctx, |_| Effect::Quit(Quit::Abort)),
             "nohlsearch" => self.did(ctx, Vim::nohlsearch),
             "cancel" => self.cancel_write(ctx),
@@ -519,7 +519,7 @@ impl Editor {
         let axis = if matches!(name, "vsplit" | "vnew") { 1 } else { 2 };
         let command =
             if args.path.is_empty() && matches!(name, "split" | "vsplit") {
-                WindowCommand::Split { axis, size }
+                WindowCommand::Split { axis, size, before: true }
             } else {
                 WindowCommand::Open { axis, size, path: args.path }
             };

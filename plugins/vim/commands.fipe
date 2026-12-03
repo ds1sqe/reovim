@@ -16,6 +16,8 @@ pub set: (options: String = "") -> Result<String, String>
 pub colorscheme: (name: String = "") -> Result<String, String>
 ## Stop highlighting the last search.
 pub nohlsearch: Result<(), String>
+## Enter window mode to navigate and arrange tiles until Escape.
+pub windowmode: Result<(), String>
 ## Split the current window over the same Buffer or a named file.
 pub split: (path: String = "") -> Result<(), String>
 ## Split into columns over the same Buffer or a named file.

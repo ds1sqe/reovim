@@ -6,9 +6,10 @@ the Kernel supports other state models through the same editing mechanisms.
 
 The first product is the TUI Markdown source editor: coloured headings,
 bold text, concealed markers off the cursor's line, and fenced Rust syntax
-colours over a tinted background. `<Leader>y` copies a file-and-line
-reference that `reovim README.md:12` opens at the shared line. Visual
-`<Leader>y` copies the selected line range and `<Leader>Y` includes the text.
+colours over a tinted background. Space is the default leader.
+`<Leader>w` enters window mode. `<Leader>y` copies a file-and-line reference
+that `reovim README.md:12` opens at the shared line. Visual `<Leader>y` copies
+the selected line range and `<Leader>Y` includes the text.
 
 ## Design
 

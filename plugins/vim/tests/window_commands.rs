@@ -13,7 +13,11 @@ fn window_prefix_retains_and_multiplies_both_counts() {
         let mut vim = Vim::default();
         assert_eq!(
             typed(&mut vim, keys),
-            Effect::Window(WindowCommand::Split { axis: 2, size }),
+            Effect::Window(WindowCommand::Split {
+                axis: 2,
+                size,
+                before: true
+            }),
             "{keys}"
         );
     }
@@ -64,5 +68,62 @@ fn tab_keys_keep_absolute_forward_and_relative_backward_counts() {
             Effect::Tab(TabCommand::Cycle { backward, count }),
             "{keys}"
         );
+    }
+}
+
+#[test]
+fn window_table_persists_until_escape() {
+    use reovim_plugin_vim::Mode;
+    let mut vim = Vim::default();
+    vim.enter_window_mode();
+    assert_eq!(Mode::of(vim.state().mode), Mode::Window);
+    assert_eq!(vim.status(), "-- WINDOW --");
+    for (key, direction) in
+        [("h", "left"), ("j", "down"), ("k", "up"), ("l", "right")]
+    {
+        let focus = WindowCommand::Focus { direction, count: 0 };
+        assert_eq!(typed(&mut vim, key), Effect::Window(focus));
+        let swap = WindowCommand::Swap { direction };
+        assert_eq!(typed(&mut vim, &key.to_uppercase()), Effect::Window(swap));
+    }
+    for (key, command) in [
+        ("|", WindowCommand::Split { axis: 1, before: false, size: 0 }),
+        ("-", WindowCommand::Split { axis: 2, before: false, size: 0 }),
+        ("m", WindowCommand::Fit { axis: 0, size: 0 }),
+        ("=", WindowCommand::Equalize),
+        ("c", WindowCommand::Close { index: 0, quit: false }),
+        ("o", WindowCommand::Only(0)),
+    ] {
+        assert_eq!(typed(&mut vim, key), Effect::Window(command));
+    }
+    for key in ["q", "n", "p", "i", ":", "<M-x>"] {
+        assert_eq!(typed(&mut vim, key), Effect::Nothing);
+        assert_eq!(vim.mode(), Mode::Window);
+    }
+    typed(&mut vim, "<Esc>");
+    assert_eq!(vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn control_directions_move_one_window_but_operator_motions_still_edit() {
+    use reovim_plugin_vim::Mode;
+    let mut vim = Vim::default();
+    vim.loaded(b"first\nsecond\nthird\n");
+    for mode in [Mode::Normal, Mode::Insert] {
+        for (key, direction) in [
+            ("<C-h>", "left"),
+            ("<C-j>", "down"),
+            ("<C-k>", "up"),
+            ("<C-l>", "right"),
+        ] {
+            let command = WindowCommand::Focus { direction, count: 1 };
+            assert_eq!(typed(&mut vim, key), Effect::Window(command));
+            assert_eq!(vim.mode(), mode);
+        }
+        if mode == Mode::Normal {
+            typed(&mut vim, "d<C-j>");
+            assert_eq!(vim.text(), "third\n");
+            typed(&mut vim, "i");
+        }
     }
 }

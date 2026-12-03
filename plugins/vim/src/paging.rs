@@ -333,6 +333,7 @@ impl Vim {
                 | "quit"
                 | "mount"
                 | "umount"
+                | "windowmode"
                 | "stat"
                 | "set"
         );

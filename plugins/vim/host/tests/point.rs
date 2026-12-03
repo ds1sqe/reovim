@@ -148,19 +148,19 @@ fn a_draft_has_no_file_name() {
 #[test]
 fn leader_y_puts_the_point_on_the_clipboard() {
     let (rig, mut tui, host) = over("point-leader-y", Rig::clipping);
-    typed(&mut tui, "11G\\y");
+    typed(&mut tui, "11G<Space>y");
     assert_eq!(rig.clipboard(), b"/README.md:11");
     assert_eq!(said(&mut tui), "/README.md:11");
 
     // The same key from visual: the binding leaves visual, the line
     // runs over `'<,'>`, and the mode is normal after it.
-    typed(&mut tui, "12GV2j\\y");
+    typed(&mut tui, "12GV2j<Space>y");
     assert_eq!(rig.clipboard(), b"/README.md:12-14");
     assert_eq!(cat(&host, "mode"), "normal\n");
 
     // And the key from normal mode carries none of it: the range is
     // the selection the line came from, not the marks it left behind.
-    typed(&mut tui, "11G\\y");
+    typed(&mut tui, "11G<Space>y");
     assert_eq!(rig.clipboard(), b"/README.md:11");
 }
 
@@ -179,6 +179,7 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
             "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
+            "bind <Leader>w \"windowmode\" \"Window mode\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
@@ -204,6 +205,7 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
             "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
+            "bind <Leader>w \"windowmode\" \"Window mode\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
             "k\"\n",
@@ -214,8 +216,8 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
         ),
     );
 
-    // `\` is itself again and `y` is the operator it always was.
-    typed(&mut tui, "11G\\yy");
+    // Space is itself again and `y` is the operator it always was.
+    typed(&mut tui, "11G<Space>yy");
     assert_eq!(rig.clipboard(), b"", "nothing reached the machine");
     assert_eq!(cat(&host, "registers/\""), "line-11\n");
 }
@@ -230,7 +232,7 @@ fn the_default_copy_binding_preserves_point_errors_without_writing() {
     let mut tui = opened(&host, table, rig.clipping(), "", None, None).unwrap();
     typed(&mut tui, "ikeep<Esc>yy");
     rig.clip(b"previous clipboard");
-    for keys in ["\\y", "V\\y", "V\\Y", "\\Y"] {
+    for keys in ["<Space>y", "V<Space>y", "V<Space>Y", "<Space>Y"] {
         typed(&mut tui, keys);
         assert_eq!(said(&mut tui), "E32: No file name");
         assert_eq!(rig.clipboard(), b"previous clipboard");
@@ -249,7 +251,7 @@ fn all_selection_shapes_copy_lines_and_land_where_yank_lands() {
     ] {
         typed(&mut tui, keys);
         assert_eq!(cat(&host, "point").trim(), reference, "{keys}");
-        typed(&mut tui, "\\y");
+        typed(&mut tui, "<Space>y");
         assert_eq!(rig.clipboard(), reference.as_bytes(), "{keys}");
         assert_eq!(cat(&host, "registers/\""), reference);
         assert_eq!(said(&mut tui), reference);
@@ -277,18 +279,18 @@ fn pasted_home_references_reopen_the_copied_range_and_cursor_line() {
         None,
     )
     .unwrap();
-    typed(&mut tui, "3GV2j\\y");
+    typed(&mut tui, "3GV2j<Space>y");
     assert_eq!(rig.clipboard(), b"~/notes.md:3-5");
     typed(&mut tui, ":e dest<CR>p0gF");
     assert_eq!(cat(&host, "mode"), "visual line\n");
     assert_eq!(cat(&host, "point").trim(), "~/notes.md:3-5");
-    typed(&mut tui, "<Esc>7G\\y");
+    typed(&mut tui, "<Esc>7G<Space>y");
     assert_eq!(rig.clipboard(), b"~/notes.md:7");
     typed(&mut tui, ":e dest<CR>o<Esc>p0gd");
     assert_eq!(cat(&host, "mode"), "normal\n");
     assert_eq!(cat(&host, "point").trim(), "~/notes.md:7");
 
-    typed(&mut tui, ":e /home-other.md<CR>iunsaved<Esc>V\\Y");
+    typed(&mut tui, ":e /home-other.md<CR>iunsaved<Esc>V<Space>Y");
     assert_eq!(rig.clipboard(), b"/home-other.md:1\n```markdown\nunsaved\n```");
     assert_eq!(cat(&host, "point").trim(), "/home-other.md:1");
 }
@@ -301,17 +303,17 @@ fn fenced_copies_take_whole_draft_lines_and_the_file_language() {
         "/README.md:3-5\n```markdown\nline-03!\nline-04\nline-05\n```";
     for keys in ["3G2lv2jl", "3G2l<C-v>2jl", "5GV2k"] {
         typed(&mut tui, keys);
-        typed(&mut tui, "\\Y");
+        typed(&mut tui, "<Space>Y");
         assert_eq!(rig.clipboard(), expected.as_bytes());
         assert_eq!(cat(&host, "registers/\""), format!("{expected}\n"));
         assert_eq!(cat(&host, "mode"), "normal\n");
         assert_eq!(said(&mut tui), "/README.md:3-5 (3 lines)");
     }
     rig.file("plain", b"```");
-    typed(&mut tui, ":e plain<CR>V\\Y");
+    typed(&mut tui, ":e plain<CR>V<Space>Y");
     assert_eq!(rig.clipboard(), b"/plain:1\n````\n```\n````");
     assert_eq!(said(&mut tui), "/plain:1 (1 line)");
-    typed(&mut tui, "\\Y");
+    typed(&mut tui, "<Space>Y");
     assert_eq!(said(&mut tui), "Select lines to copy");
     assert_eq!(rig.clipboard(), b"/plain:1\n````\n```\n````");
     assert_eq!(cat(&host, "registers/\""), "/plain:1\n````\n```\n````\n");
@@ -320,7 +322,7 @@ fn fenced_copies_take_whole_draft_lines_and_the_file_language() {
 #[test]
 fn clipboard_failure_preserves_the_local_reference() {
     let (_rig, mut tui, host) = plain("point-no-clipboard");
-    typed(&mut tui, "12G\\y");
+    typed(&mut tui, "12G<Space>y");
     assert_eq!(said(&mut tui), "clipboard: no tool on PATH");
     assert_eq!(cat(&host, "registers/\""), "/README.md:12");
 }
@@ -329,7 +331,7 @@ fn clipboard_failure_preserves_the_local_reference() {
 fn fenced_puts_go_above_or_below_the_whole_destination_line() {
     let (rig, mut tui, _host) = over("point-linewise-put", Rig::clipping);
     rig.file("dest", b"before\nkeep this line\nafter\n");
-    typed(&mut tui, "2GVj\\Y:e dest<CR>2G4lp");
+    typed(&mut tui, "2GVj<Space>Y:e dest<CR>2G4lp");
     let block = ["/README.md:2-3", "```markdown", "line-02", "line-03", "```"];
     let rows = reovim_rig::lines(&mut tui);
     assert_eq!(&rows[..2], &["before", "keep this line"]);
@@ -341,7 +343,7 @@ fn fenced_puts_go_above_or_below_the_whole_destination_line() {
     assert_eq!(&rows[1..6], &block);
     assert_eq!(&rows[6..8], &["keep this line", "after"]);
 
-    typed(&mut tui, "u2G\\y04lp");
+    typed(&mut tui, "u2G<Space>y04lp");
     let rows = reovim_rig::lines(&mut tui);
     assert_eq!(&rows[..3], &["before", "keep /dest:2this line", "after"]);
 }

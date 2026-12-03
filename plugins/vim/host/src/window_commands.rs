@@ -4,8 +4,8 @@ use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use reovim_client_api::windows::{tabs, windows};
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
-use reovim_plugin_vim::Quit;
 use reovim_plugin_vim::window_command::WindowCommand;
+use reovim_plugin_vim::{Mode, Quit};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
 use crate::Editor;
@@ -55,7 +55,7 @@ impl Editor {
         command: &WindowCommand,
     ) -> Result<(), Error> {
         match command {
-            WindowCommand::Split { axis, size } => {
+            WindowCommand::Split { axis, size, before } => {
                 let ask = crate::open::Ask {
                     target: crate::NONE,
                     plugin: alloc::string::String::new(),
@@ -67,7 +67,7 @@ impl Editor {
                     window: crate::NONE,
                     ask,
                     axis: *axis,
-                    before: true,
+                    before: *before,
                     size: u64::try_from(*size).unwrap_or(u64::MAX),
                 });
                 self.window_split_result(result)
@@ -86,8 +86,13 @@ impl Editor {
                 cycle(ctx, call, *backward, *index)
             }
             WindowCommand::Focus { direction, count } => {
-                focus_many(ctx, call, direction, *count)
+                self.window_focus(ctx, call, direction, *count)
             }
+            WindowCommand::Swap { direction } => call.swap(windows::Focus {
+                window: crate::NONE,
+                direction: (*direction).into(),
+            }),
+            WindowCommand::Fit { axis: 0, size: 0 } => toggle_fit(call),
             WindowCommand::Resize { axis, amount } => {
                 call.resize(resized(*axis, *amount))
             }
@@ -98,6 +103,22 @@ impl Editor {
             }),
             WindowCommand::Equalize => call.equalize(crate::NONE),
         }
+    }
+
+    fn window_focus(
+        &self,
+        ctx: &dyn Calls,
+        call: &mut windows::Call<'_, &dyn Calls>,
+        direction: &str,
+        count: usize,
+    ) -> Result<(), Error> {
+        let inserting = self.vim.borrow().mode() == Mode::Insert;
+        let origin = self.stay()?.window;
+        focus_many(ctx, call, direction, count)?;
+        if inserting && self.stay()?.window != origin {
+            self.vim.borrow_mut().resume_window_insert();
+        }
+        Ok(())
     }
 
     fn window_split_result(
@@ -134,6 +155,16 @@ impl Editor {
             Ok(())
         }
     }
+}
+
+fn toggle_fit(call: &mut windows::Call<'_, &dyn Calls>) -> Result<(), Error> {
+    let current = call.current()?;
+    call.fit(windows::Fit { window: current.window, axis: 0, size: 0 })?;
+    // Geometry returns only changed weights. At maximum, Fit keeps revision.
+    if call.current()?.revision == current.revision {
+        call.equalize(current.tab)?;
+    }
+    Ok(())
 }
 
 fn indexed(

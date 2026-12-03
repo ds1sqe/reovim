@@ -112,7 +112,7 @@ fn bind_fills_two_fields_and_w_is_unchanged() {
     let (rig, mut tui, host, _seen) = three("bind-two-fields");
     typed(&host, &mut tui, ":bind <lt>Leader>w write my file<CR>");
     assert_eq!(said(&mut tui), "");
-    typed(&host, &mut tui, "x\\w");
+    typed(&host, &mut tui, "x<Space>w");
     assert_eq!(rig.disk("my file"), b"ne\ntwo\nthree\n");
 
     // A name with one positional still takes the rest of the line
@@ -149,6 +149,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
+            "bind <Leader>w \"windowmode\" \"Window mode\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
@@ -173,6 +174,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
+            "bind <Leader>w \"windowmode\" \"Window mode\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
@@ -216,18 +218,18 @@ fn help_bind_says_its_form() {
 fn leader_before_and_after_a_set() {
     let (rig, mut tui, host, _seen) = three("bind-leader");
     typed(&host, &mut tui, ":bind <lt>Leader>w write my file<CR>");
-    typed(&host, &mut tui, ":set leader=<lt>Space><CR>");
+    typed(&host, &mut tui, ":set leader=\\<CR>");
     assert_eq!(said(&mut tui), "");
-    assert_eq!(cat(&host, "options/leader"), "<Space>\n");
+    assert_eq!(cat(&host, "options/leader"), "\\\n");
 
-    // The binding was made under `\` and answers the leader as it is
+    // The binding was made under Space and answers the leader as it is
     // now: the leader is read at the key.
-    typed(&host, &mut tui, "x w");
+    typed(&host, &mut tui, "x\\w");
     assert_eq!(rig.disk("my file"), b"ne\ntwo\nthree\n");
 
     typed(&host, &mut tui, ":set leader=<lt>Nope><CR>");
     assert_eq!(said(&mut tui), "E474: Invalid argument: leader=<Nope>");
-    assert_eq!(cat(&host, "options/leader"), "<Space>\n", "still the space");
+    assert_eq!(cat(&host, "options/leader"), "\\\n", "still backslash");
 
     // A leader is a value, and a switch is not: `leader` with none,
     // `noleader`, and a value for a switch are each E474, while a
@@ -243,7 +245,7 @@ fn leader_before_and_after_a_set() {
         typed(&host, &mut tui, &format!(":set {arg}<CR>"));
         assert_eq!(said(&mut tui), message, "{arg}");
     }
-    assert_eq!(cat(&host, "options/leader"), "<Space>\n", "still the space");
+    assert_eq!(cat(&host, "options/leader"), "\\\n", "still backslash");
 }
 
 #[test]
@@ -386,9 +388,9 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
     typed(&host, &mut tui, ":set hls<CR>");
     assert_eq!(cat(&host, "options/hlsearch"), "1\n");
     assert_eq!(cat(&host, "options/vi"), "0\n");
-    assert_eq!(cat(&host, "options/leader"), "\\\n");
-    typed(&host, &mut tui, ":set leader=<lt>Space><CR>");
     assert_eq!(cat(&host, "options/leader"), "<Space>\n");
+    typed(&host, &mut tui, ":set leader=\\<CR>");
+    assert_eq!(cat(&host, "options/leader"), "\\\n");
 
     // No cell is a writer: `set` is, and a redirect into one is
     // refused by the tree with the option left where it stood.
@@ -437,7 +439,7 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
         Box::new(move |_| Some((String::from("vim"), vim.booted())));
     let mut tui =
         opened(&host, table, Clip::none(), "", Some("note"), None).unwrap();
-    typed(&host, &mut tui, "x\\w");
+    typed(&host, &mut tui, "x<Space>w");
     assert_eq!(second.disk("note"), b"ne\ntwo\nthree\n");
     assert_eq!(
         cat(&host, "keymap"),
@@ -769,6 +771,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
             "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
+            "bind <Leader>w \"windowmode\" \"Window mode\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
@@ -793,6 +796,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
             "bind <Leader>ghr \"GitResetHunk\" \"Reset hunk\"\n",
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
+            "bind <Leader>w \"windowmode\" \"Window mode\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
@@ -812,13 +816,13 @@ fn a_bind_line_of_init_works() {
     rig.file("note", b"one\ntwo\nthree\n");
     let host = rig.utilities();
     let vim = Editor::with_init(String::from(
-        "set leader=<Space>\nbind <Leader>w write\n",
+        "set leader=\\\nbind <Leader>w write\n",
     ));
     let table: Table =
         Box::new(move |_| Some((String::from("vim"), vim.booted())));
     let mut tui =
         opened(&host, table, Clip::none(), "", Some("note"), None).unwrap();
-    typed(&host, &mut tui, "x w");
+    typed(&host, &mut tui, "x\\w");
     assert_eq!(rig.disk("note"), b"ne\ntwo\nthree\n");
 }
 

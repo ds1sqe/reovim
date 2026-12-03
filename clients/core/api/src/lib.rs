@@ -515,6 +515,12 @@ pub mod mode {
     /// assert_eq!(reovim_client_api::mode::REPLACE, 6);
     /// ```
     pub const REPLACE: u64 = 6;
+    /// Window navigation and layout commands.
+    ///
+    /// ```
+    /// assert_eq!(reovim_client_api::mode::WINDOW, 7);
+    /// ```
+    pub const WINDOW: u64 = 7;
 }
 
 /// The nine a span may mean, the sdk's own theme: [`SELECTION`] and

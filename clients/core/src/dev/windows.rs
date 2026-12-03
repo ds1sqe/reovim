@@ -372,6 +372,15 @@ impl windows::Api for Dev {
         self.model_change(|| self.focus_request(ctx, request))
     }
 
+    fn swap(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: windows::Focus,
+    ) -> Result<(), Error> {
+        self.model_change(|| self.swap_window(ctx, request))
+    }
+
     fn resize(
         &self,
         ctx: &dyn Calls,
@@ -833,7 +842,7 @@ impl Dev {
     }
     fn focus_request(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         request: windows::Focus,
     ) -> Result<Rd, Error> {
         let window = self.window_id(request.window)?;
@@ -841,12 +850,7 @@ impl Dev {
             request.direction.as_str(),
             "left" | "right" | "up" | "down"
         ) {
-            let (h, tree) = self.geometry_tree(ctx)?;
-            geometry::Call(&mut ctx, h).neighbour(geometry::Neighbour {
-                tree,
-                window,
-                direction: request.direction,
-            })?
+            self.neighbour(ctx, window, request.direction)?
         } else {
             self.state.borrow().model.traversal(window, &request.direction)?
         };
@@ -854,6 +858,48 @@ impl Dev {
         self.focusable(target)?;
         self.focus_window(ctx, target)
     }
+    fn neighbour(
+        &self,
+        mut ctx: &dyn Calls,
+        window: Rd,
+        direction: String,
+    ) -> Result<Rd, Error> {
+        let (h, tree) = self.geometry_tree(ctx)?;
+        geometry::Call(&mut ctx, h).neighbour(geometry::Neighbour {
+            tree,
+            window,
+            direction,
+        })
+    }
+
+    fn swap_window(
+        &self,
+        ctx: &dyn Calls,
+        request: windows::Focus,
+    ) -> Result<(), Error> {
+        let window = self.window_id(request.window)?;
+        if !matches!(
+            request.direction.as_str(),
+            "left" | "right" | "up" | "down"
+        ) {
+            return Err(Error::Invalid);
+        }
+        let other = self.neighbour(ctx, window, request.direction)?;
+        self.window_id(other)?;
+        let mut state = self.state.borrow_mut();
+        let model = &mut state.model;
+        let a = model.leaf(window)?;
+        let b = model.leaf(other)?;
+        if a == b {
+            return Ok(());
+        }
+        model.nodes.get_mut(&a).expect("validated leaf").window = other;
+        model.nodes.get_mut(&b).expect("validated leaf").window = window;
+        model.revision += 1;
+        drop(state);
+        self.notify_windows(ctx)
+    }
+
     fn share_node(
         &self,
         ctx: &dyn Calls,
@@ -901,19 +947,25 @@ impl Dev {
         request: &windows::Fit,
     ) -> Result<(), Error> {
         let window = self.window_id(request.window)?;
-        if !matches!(request.axis, 1 | 2) {
+        if !matches!((request.axis, request.size), (0, 0) | (1 | 2, _)) {
             return Err(Error::Invalid);
         }
         let (h, tree) = self.geometry_tree(ctx)?;
-        let weights = geometry_weights(|after| {
-            geometry::Call(&mut ctx, h).fit(geometry::Fit {
-                tree: tree.clone(),
-                window,
-                axis: request.axis,
-                size: request.size,
-                after,
-            })
-        })?;
+        let mut call = geometry::Call(&mut ctx, h);
+        let fit = geometry::Fit {
+            tree,
+            window,
+            axis: request.axis.max(1),
+            size: request.size,
+            after: NONE,
+        };
+        let mut weights = fit_weights(&mut call, &fit)?;
+        if request.axis == 0 {
+            weights.extend(fit_weights(
+                &mut call,
+                &geometry::Fit { axis: 2, ..fit },
+            )?);
+        }
         self.state.borrow_mut().model.weights(weights)?;
         self.notify_windows(ctx)
     }
@@ -941,6 +993,15 @@ impl Dev {
         drop(s);
         self.notify_windows(ctx)
     }
+}
+
+fn fit_weights(
+    call: &mut geometry::Call<'_, &dyn Calls>,
+    request: &geometry::Fit,
+) -> Result<Vec<geometry::Weight>, Error> {
+    geometry_weights(|after| {
+        call.fit(geometry::Fit { after, ..request.clone() })
+    })
 }
 
 pub(super) fn geometry_weights(

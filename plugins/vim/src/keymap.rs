@@ -64,9 +64,7 @@ pub struct Keymap {
 }
 
 impl Default for Keymap {
-    /// `<Leader>y` hands the point to the clipboard and `<M-x>`
-    /// opens the cli buffer; the leader is `\`, as Vim's `mapleader`
-    /// has it. `bind KEYS` may take either binding away.
+    /// Leader bindings follow the configured key, initially Space.
     fn default() -> Self {
         let mut map = BTreeMap::new();
         map.insert(
@@ -81,12 +79,16 @@ impl Default for Keymap {
                 "Copy reference and text",
             ),
         );
+        map.insert(
+            String::from("<Leader>w"),
+            binding("<Leader>w", "windowmode", "Window mode"),
+        );
         // Legacy ESC x and Alt-x share bytes, so buffered Escape then x
         // can open the CLI. Even with extended Alt encoding, crossterm
         // folds raw ESC x into Alt; separating them needs byte-level input
         // before crossterm, not a timeout after bytes have coalesced.
         map.insert(String::from("<M-x>"), binding("<M-x>", "cli", "Open CLI"));
-        Self { map, leader: String::from("\\"), revision: 0 }
+        Self { map, leader: String::from("<Space>"), revision: 0 }
     }
 }
 
@@ -308,10 +310,10 @@ mod tests {
     fn leader_is_read_at_the_call() {
         let mut keymap = map(&[("<Leader>w", "write")]);
         let write = Fact::Exact(String::from("write"));
-        assert_eq!(keymap.fact(&keys("\\w").unwrap()), write);
-        keymap.leader = String::from("<Space>");
         assert_eq!(keymap.fact(&keys("<Space>w").unwrap()), write);
-        assert_eq!(keymap.fact(&keys("\\w").unwrap()), Fact::None);
+        keymap.leader = String::from("\\");
+        assert_eq!(keymap.fact(&keys("\\w").unwrap()), write);
+        assert_eq!(keymap.fact(&keys("<Space>w").unwrap()), Fact::None);
     }
 
     #[test]
@@ -362,6 +364,7 @@ mod tests {
                 "bind <Enter> quit\n",
                 "bind <Leader>Y \"point -yank -text\" ",
                 "\"Copy reference and text\"\n",
+                "bind <Leader>w \"windowmode\" \"Window mode\"\n",
                 "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
                 "bind <M-x> \"cli\" \"Open CLI\"\n",
             ),

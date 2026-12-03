@@ -1,13 +1,13 @@
 //! Semantic window commands decoded by Vim, performed by its host.
 
-use crate::{Effect, Key, Pending, Vim};
+use crate::{Effect, Key, Mode, Pending, Vim};
 use alloc::string::String;
 
 /// A window operation. Zero counts retain the command's default meaning.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowCommand {
     /// Split the active window; axis 1 is columns, 2 rows.
-    Split { axis: u8, size: usize },
+    Split { axis: u8, size: usize, before: bool },
     /// Split over a named path; an empty path creates an unnamed Buffer.
     Open { axis: u8, size: usize, path: String },
     /// Close the indexed window (zero is current); quit permits last exit.
@@ -18,30 +18,59 @@ pub enum WindowCommand {
     Cycle { backward: bool, index: usize },
     /// Move through neighbours; recent selects the last accessed window.
     Focus { direction: &'static str, count: usize },
+    /// Exchange the current tile with its directional neighbour.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::window_command::WindowCommand;
+    /// let _left = WindowCommand::Swap { direction: "left" };
+    /// ```
+    Swap { direction: &'static str },
     /// Grow or shrink allocated cells along one axis.
     Resize { axis: u8, amount: i64 },
-    /// Set allocated cells; zero requests the maximum.
+    /// Set allocated cells; zero requests the maximum. Axis 0 toggles
+    /// both axes between maximum and equal shares.
     Fit { axis: u8, size: usize },
     /// Equalize the active tab's layout.
     Equalize,
 }
 
 impl WindowCommand {
+    fn in_mode(key: Key) -> Option<Self> {
+        Some(match key {
+            Key::Char('|' | '-') => Self::Split {
+                axis: if key == Key::Char('|') { 1 } else { 2 },
+                before: false,
+                size: 0,
+            },
+            Key::Char(c) if c.is_ascii_uppercase() => {
+                Self::Swap { direction: direction(c)? }
+            }
+            Key::Char('m') => Self::Fit { axis: 0, size: 0 },
+            Key::Char('h' | 'j' | 'k' | 'l' | 'c' | 'o' | '=') => {
+                return Self::of(key, 0);
+            }
+            _ => return None,
+        })
+    }
+
     fn of(key: Key, count: usize) -> Option<Self> {
         let amount = i64::try_from(count.max(1)).unwrap_or(i64::MAX);
         Some(match key {
-            Key::Char('s') => Self::Split { axis: 2, size: count },
-            Key::Char('v') => Self::Split { axis: 1, size: count },
+            Key::Char('s') => {
+                Self::Split { axis: 2, size: count, before: true }
+            }
+            Key::Char('v') => {
+                Self::Split { axis: 1, size: count, before: true }
+            }
             Key::Char('c') => Self::Close { index: count, quit: false },
             Key::Char('q') => Self::Close { index: count, quit: true },
             Key::Char('o') => Self::Only(count),
             Key::Char('w' | 'W') | Key::Ctrl('w') => {
                 Self::Cycle { backward: key == Key::Char('W'), index: count }
             }
-            Key::Char('h') => Self::Focus { direction: "left", count },
-            Key::Char('j') => Self::Focus { direction: "down", count },
-            Key::Char('k') => Self::Focus { direction: "up", count },
-            Key::Char('l') => Self::Focus { direction: "right", count },
+            Key::Char(c @ ('h' | 'j' | 'k' | 'l')) => {
+                Self::Focus { direction: direction(c)?, count }
+            }
             Key::Char('p') => Self::Focus { direction: "recent", count: 1 },
             Key::Char('=') => Self::Equalize,
             Key::Char('+') => Self::Resize { axis: 2, amount },
@@ -55,7 +84,50 @@ impl WindowCommand {
     }
 }
 
+const fn direction(c: char) -> Option<&'static str> {
+    Some(match c.to_ascii_lowercase() {
+        'h' => "left",
+        'j' => "down",
+        'k' => "up",
+        'l' => "right",
+        _ => return None,
+    })
+}
+
 impl Vim {
+    pub(super) fn quick_focus(&self, key: Key) -> Option<WindowCommand> {
+        let Key::Ctrl(c) = key else { return None };
+        // A register line end decodes to Ctrl-j, even in a linewise yank.
+        if c == 'j' && self.taken.as_ref()?.origin != crate::origin::TYPED {
+            return None;
+        }
+        Some(WindowCommand::Focus { direction: direction(c)?, count: 1 })
+    }
+
+    /// Enter persistent window navigation from Normal.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Mode, Vim};
+    /// let mut vim = Vim::default();
+    /// vim.enter_window_mode();
+    /// assert_eq!(vim.mode(), Mode::Window);
+    /// ```
+    pub const fn enter_window_mode(&mut self) -> Effect {
+        if matches!(self.mode, Mode::Normal) {
+            self.mode = Mode::Window;
+            return Effect::Moved;
+        }
+        Effect::Nothing
+    }
+
+    pub(super) fn window_key(&mut self, key: Key) -> Effect {
+        if key == Key::Esc {
+            self.mode = Mode::Normal;
+            return Effect::Moved;
+        }
+        WindowCommand::in_mode(key).map_or(Effect::Nothing, Effect::Window)
+    }
+
     pub(crate) const fn window_prefix(&mut self, count: usize) -> Effect {
         self.pending.key = Some('\u{17}');
         self.pending.window_count = count;

@@ -279,7 +279,7 @@ fn marks_follow_esc_and_navigation_counts_wrap_without_writing_disk() {
     ops::close(ctx, h).unwrap();
     typed(&mut scene.tui, "<Esc>");
     scene.settle();
-    typed(&mut scene.tui, "\\ghs");
+    typed(&mut scene.tui, "<Space>ghs");
     scene.wait_request(b"file", "");
     assert_eq!(scene.requests.borrow()[0].bytes, b"XONE\nkeep\nthree\n");
     assert_eq!(scene.rig.disk("file"), b"ONE\nkeep\nTHREE\n");
@@ -308,7 +308,7 @@ fn reset_updates_the_clean_draft_and_one_undo_restores_the_hunk() {
     let mut scene =
         Scene::new("git-reset-draft", b"one\nkeep\nthree", b"ONE\nkeep\nTHREE");
     scene.settle();
-    typed(&mut scene.tui, "]h\\ghr");
+    typed(&mut scene.tui, "]h<Space>ghr");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         scene.tick();
@@ -337,7 +337,7 @@ fn preview_reads_only_the_selected_hunk_and_unload_retires_results() {
     let mut scene =
         Scene::new("git-preview", b"one\nkeep\nthree\n", b"ONE\nkeep\nTHREE\n");
     scene.settle();
-    typed(&mut scene.tui, "]h\\ghp");
+    typed(&mut scene.tui, "]h<Space>ghp");
     let host = scene.host.clone();
     let own = host.own();
     let messages = cell::resolve(&own, ROOT, "/self/git/messages").unwrap();
@@ -414,7 +414,7 @@ fn each_file_selects_its_enclosing_repository_and_nonrepositories_are_quiet() {
     rig.file("two/file", b"new-two\n");
     let mut scene = Scene::over(rig, "one/nested/file");
     scene.settle();
-    typed(&mut scene.tui, "\\ghs");
+    typed(&mut scene.tui, "<Space>ghs");
     scene.wait_request(b"nested/file", "one");
     assert_eq!(scene.requests.borrow()[0].path, b"nested/file");
     assert_eq!(
@@ -423,7 +423,7 @@ fn each_file_selects_its_enclosing_repository_and_nonrepositories_are_quiet() {
     );
     typed(&mut scene.tui, ":e two/file<CR>");
     scene.settle();
-    typed(&mut scene.tui, "\\ghs");
+    typed(&mut scene.tui, "<Space>ghs");
     scene.wait_request(b"file", "two");
     assert_eq!(scene.requests.borrow()[1].path, b"file");
     assert_eq!(
@@ -515,7 +515,7 @@ fn blame_binding_reports_native_metadata_and_uncommitted_lines() {
     let id = String::from_utf8(git(&rig, &["rev-parse", "HEAD"])).unwrap();
     rig.file("file", b"first\nchanged\n");
     let mut scene = Scene::over(rig, "file");
-    typed(&mut scene.tui, "\\ghb");
+    typed(&mut scene.tui, "<Space>ghb");
     scene.until("blame first", |s| {
         s.notices().iter().any(|text| {
             text.contains("Native Author") && text.contains("native summary")
@@ -527,7 +527,7 @@ fn blame_binding_reports_native_metadata_and_uncommitted_lines() {
     assert!(first.contains(&id[..8]), "{first}");
     assert!(first.contains("ago"), "{first}");
     assert!(first.starts_with("file:1:"), "{first}");
-    typed(&mut scene.tui, "G\\ghb");
+    typed(&mut scene.tui, "G<Space>ghb");
     scene.until("blame uncommitted", |s| {
         s.notices().iter().any(|text| text == "file:2: Not committed yet")
     });
@@ -543,7 +543,7 @@ fn log_pages_filter_and_open_a_readonly_commit_through_public_chrome() {
         commit(&rig, &format!("entry-{n:03}"));
     }
     let mut scene = Scene::over(rig, "file");
-    typed(&mut scene.tui, "\\gl");
+    typed(&mut scene.tui, "<Space>gl");
     assert!(
         scene.picker().contains("[loading "),
         "{} {:?}",
@@ -577,7 +577,7 @@ fn branch_picker_marks_current_and_cancel_preserves_the_draft() {
     commit(&rig, "initial");
     git(&rig, &["branch", "other"]);
     let mut scene = Scene::over(rig, "file");
-    typed(&mut scene.tui, "iKept <Esc>\\gb");
+    typed(&mut scene.tui, "iKept <Esc><Space>gb");
     scene.until("branches", |s| !s.picker().contains("[loading "));
     assert!(
         scene.picker().contains("* heads/main"),
@@ -631,7 +631,7 @@ fn moved_draft_discards_pending_blame_and_owner_unload_closes_menu() {
     });
     assert!(!scene.notices().iter().any(|text| text.contains("Native Author")));
     assert_eq!(scene.editor.text(), "typed first\n");
-    typed(&mut scene.tui, "<Esc>\\gl");
+    typed(&mut scene.tui, "<Esc><Space>gl");
     assert!(scene.picker().contains("[loading "));
     scene.host.unload("git").unwrap();
     scene.tui.tick().unwrap();

@@ -65,9 +65,9 @@ own shape needs; a name that reads an address takes it as text and
 resolves it through the engine's one resolver, so a range is read in
 one place and the shell learns no line number.
 
-A mode is the Client's. Normal, Insert, Command and the visual ones
-are numbers in `State.mode`, which the api's own `mode` module names,
-read by the Client that draws the frame and by `/self/vim/mode`,
+A mode is the Client's. Normal, Insert, Replace, Command, Window and the
+visual ones are numbers in `State.mode`, which the api's own `mode` module
+names, read by the Client that draws the frame and by `/self/vim/mode`,
 which spells the name back. `:` is the change to Command mode and
 nothing more; the line typed after it is composed there. No mode
 reaches the Kernel, a Module or a Driver.

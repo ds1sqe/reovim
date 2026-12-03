@@ -389,6 +389,12 @@ pub enum Mode {
     Replace,
     Command,
     Visual(Visual),
+    /// Navigate and arrange windows until Escape.
+    ///
+    /// ```
+    /// assert_eq!(reovim_plugin_vim::Mode::Window.name(), "window");
+    /// ```
+    Window,
 }
 
 impl Mode {
@@ -402,6 +408,7 @@ impl Mode {
             Self::Normal => mode::NORMAL,
             Self::Insert => mode::INSERT,
             Self::Replace => mode::REPLACE,
+            Self::Window => mode::WINDOW,
             Self::Command => mode::COMMAND,
             Self::Visual(Visual::Char) => mode::VISUAL,
             Self::Visual(Visual::Line) => mode::VISUAL_LINE,
@@ -416,6 +423,7 @@ impl Mode {
         match code {
             mode::INSERT => Self::Insert,
             mode::REPLACE => Self::Replace,
+            mode::WINDOW => Self::Window,
             mode::COMMAND => Self::Command,
             mode::VISUAL => Self::Visual(Visual::Char),
             mode::VISUAL_LINE => Self::Visual(Visual::Line),
@@ -433,6 +441,7 @@ impl Mode {
             Self::Normal => "normal",
             Self::Insert => "insert",
             Self::Replace => "replace",
+            Self::Window => "window",
             Self::Command => "command",
             Self::Visual(Visual::Char) => "visual",
             Self::Visual(Visual::Line) => "visual line",
@@ -1944,9 +1953,6 @@ impl Vim {
     pub fn key(&mut self, input: Input) -> Effect {
         let past = input.released;
         let Some(key) = self.took(input) else { return Effect::Nothing };
-        if let Some(effect) = self.paged_key(key) {
-            return effect;
-        }
         let effect = self.processed(key, past);
         self.absolute_effect(effect)
     }
@@ -2547,6 +2553,22 @@ impl Vim {
     /// in every mode — insert, visual, the `:` line, and normal, of
     /// which its help says nothing.
     fn acted(&mut self, key: Key) -> Effect {
+        if self.mode == Mode::Window {
+            return self.window_key(key);
+        }
+        if matches!(self.mode, Mode::Normal | Mode::Insert)
+            && self.pending.operator.is_none()
+            && self.pending.key.is_none()
+            && let Some(command) = self.quick_focus(key)
+        {
+            self.pending = Pending::default();
+            let effect = Effect::Window(command);
+            self.settle(&effect);
+            return effect;
+        }
+        if let Some(effect) = self.paged_key(key) {
+            return effect;
+        }
         if self.scripted && matches!(self.mode, Mode::Insert | Mode::Replace) {
             self.resolving = Some(key);
             return self.taken.clone().map_or(Effect::Nothing, Effect::Resolve);
@@ -2590,7 +2612,7 @@ impl Vim {
                 Some(outcome) => self.inserted(outcome),
                 None => self.insert(key),
             },
-            Mode::Command => Effect::Nothing,
+            Mode::Command | Mode::Window => Effect::Nothing,
             Mode::Visual(kind) => {
                 let effect = self.visual(kind, key);
                 self.settle(&effect);
@@ -3089,6 +3111,7 @@ impl Vim {
             Mode::Normal => String::new(),
             Mode::Insert => String::from("-- INSERT --"),
             Mode::Replace => String::from("-- REPLACE --"),
+            Mode::Window => String::from("-- WINDOW --"),
             Mode::Visual(Visual::Char) => String::from("-- VISUAL --"),
             Mode::Visual(Visual::Line) => String::from("-- VISUAL LINE --"),
             Mode::Visual(Visual::Block) => String::from("-- VISUAL BLOCK --"),

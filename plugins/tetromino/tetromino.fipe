@@ -1,5 +1,6 @@
 ##! A falling-block game over the current Buffer; it edits no bytes.
-##! Load with `load -l plugins/tetromino/tetromino.fipe`, then bind
+##! Load with `load -l plugins/tetromino/tetromino.fipe`. Use a leader
+##! other than Space (for example `set leader=\`), then bind
 ##! h/l/k/j/<Space>/q to `tetromino.play` with a quoted action string.
 ##! Run `tetromino.start ()` to begin. Every move is also one gravity step.
 ##! State lives in `/self/env`'s `tetromino.state` because a loaded

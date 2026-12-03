@@ -247,7 +247,7 @@ impl Vim {
         let to = self.at_screen_column(start, self.window.want);
         match self.mode {
             Mode::Insert | Mode::Replace | Mode::Visual(_) => self.go(to),
-            Mode::Normal | Mode::Command => self.go_clamped(to),
+            Mode::Normal | Mode::Window | Mode::Command => self.go_clamped(to),
         }
     }
 

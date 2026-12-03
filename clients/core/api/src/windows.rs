@@ -23,6 +23,9 @@ declare! {
     /// Focus direction is empty for the named window, or left/right/up/
     /// down/next/previous/first/last/recent. NONE means current. Recent
     /// selects the tab's last accessed window; previous is tree traversal.
+    /// Swap exchanges tile positions with a directional neighbour. At an
+    /// edge it leaves the layout unchanged. Focus keeps its window.
+    /// Fit with axis and size zero maximizes both dimensions.
     /// Resize changes allocated cells, not Buffer state; equalize and
     /// zoom are layout intents. Zoom toggles and preserves the split tree.
     /// Float.anchor NONE anchors to the tab's editing area; otherwise it
@@ -73,6 +76,7 @@ declare! {
         16 placement(window: Rd) -> Placement: READ;
         17 share(request: Share) -> (): WRITE;
         18 facts(window: Rd) -> Facts: READ;
+        19 swap(request: Focus) -> (): WRITE;
     }
     record Facts {
         over: Rd, generation: u64, cursor: u64, line: u64,
