@@ -81,7 +81,7 @@ impl Default for Keymap {
         );
         map.insert(
             String::from("<Leader>w"),
-            binding("<Leader>w", "windowmode", "Window mode"),
+            binding("<Leader>w", "WindowMode", "Window mode"),
         );
         // Legacy ESC x and Alt-x share bytes, so buffered Escape then x
         // can open the CLI. Even with extended Alt encoding, crossterm
@@ -364,7 +364,7 @@ mod tests {
                 "bind <Enter> quit\n",
                 "bind <Leader>Y \"point -yank -text\" ",
                 "\"Copy reference and text\"\n",
-                "bind <Leader>w \"windowmode\" \"Window mode\"\n",
+                "bind <Leader>w \"WindowMode\" \"Window mode\"\n",
                 "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
                 "bind <M-x> \"cli\" \"Open CLI\"\n",
             ),

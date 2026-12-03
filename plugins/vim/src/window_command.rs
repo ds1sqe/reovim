@@ -27,9 +27,15 @@ pub enum WindowCommand {
     Swap { direction: &'static str },
     /// Grow or shrink allocated cells along one axis.
     Resize { axis: u8, amount: i64 },
-    /// Set allocated cells; zero requests the maximum. Axis 0 toggles
-    /// both axes between maximum and equal shares.
+    /// Set allocated cells. Size zero requests the maximum.
     Fit { axis: u8, size: usize },
+    /// Maximize both axes, or equalize the tab if already maximal.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Effect, window_command::WindowCommand};
+    /// let maximize_key = Effect::Window(WindowCommand::MaximizeOrEqualize);
+    /// ```
+    MaximizeOrEqualize,
     /// Equalize the active tab's layout.
     Equalize,
 }
@@ -45,7 +51,7 @@ impl WindowCommand {
             Key::Char(c) if c.is_ascii_uppercase() => {
                 Self::Swap { direction: direction(c)? }
             }
-            Key::Char('m') => Self::Fit { axis: 0, size: 0 },
+            Key::Char('m') => Self::MaximizeOrEqualize,
             Key::Char('h' | 'j' | 'k' | 'l' | 'c' | 'o' | '=') => {
                 return Self::of(key, 0);
             }
@@ -121,11 +127,18 @@ impl Vim {
     }
 
     pub(super) fn window_key(&mut self, key: Key) -> Effect {
-        if key == Key::Esc {
-            self.mode = Mode::Normal;
-            return Effect::Moved;
+        match key {
+            Key::Esc => {
+                self.mode = Mode::Normal;
+                Effect::Moved
+            }
+            Key::Alt(c) => {
+                self.let_alt_go(c);
+                Effect::Nothing
+            }
+            _ => WindowCommand::in_mode(key)
+                .map_or(Effect::Nothing, Effect::Window),
         }
-        WindowCommand::in_mode(key).map_or(Effect::Nothing, Effect::Window)
     }
 
     pub(crate) const fn window_prefix(&mut self, count: usize) -> Effect {

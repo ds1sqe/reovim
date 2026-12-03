@@ -1103,6 +1103,11 @@ tile_cursor() {
 }
 keys tiles Space w
 shown tiles 'WINDOW'
+# A terminal can send Escape and j together as Alt-j.
+keys tiles M-j
+shown tiles 'plan.md  2:1  r'
+keys tiles g g Space w
+shown tiles 'WINDOW'
 keys tiles '|'
 shown tiles 'tile-start.*tile-start'
 read -r right top < <(tile_cursor)
@@ -1141,17 +1146,16 @@ ended tiles
 [[ "$ENDED" == 0 ]] || fail "window mode pane did not quit"
 
 # --- a leader bound by init, one bound live, and M-x ------------------
-# The keymap is data: `init` sets the leader and makes a binding, the
-# `:` line makes another while the editor runs, and the keymap cell is
-# a script of both. The terminal must give ALT and the char in one read
-# for `M-x`, which `cli keys` cannot.
+# The init replaces the default Space leader with backslash and binds write.
+# A live binding adds quit. The keymap cell lists both. The terminal sends
+# ALT and the char in one read for `M-x`, which `cli keys` cannot.
 mkdir -p "$DIR/bound" "$DIR/bound-home/reovim"
 printf 'one\n' > "$DIR/bound/f"
-printf 'set leader=<Space>\nbind <Leader>w write\n' \
+printf '%s\n' 'set leader=\' 'bind <Leader>w write' \
     > "$DIR/bound-home/reovim/init"
 start bound "$DIR/bound" "XDG_CONFIG_HOME='$DIR/bound-home' $BIN f"
 editing bound f
-keys bound x Space w
+keys bound x '\' w
 holds "$DIR/bound/f" 'ne'
 
 # The same `bind`, typed live. `<` and `>` are the notation's own and
@@ -1180,23 +1184,23 @@ wanted+=$'\nbind ]d "DiagnosticNext" "Next diagnostic"'
 wanted+=$'\nbind ]h "GitNextHunk" "Next Git hunk"'
 [[ "$keymap" == "$wanted" ]] \
     || fail "the keymap holds $(tr '\n' ' ' <<< "$keymap")"
-[[ "$("$BIN" cli cat "$vim/options/leader")" == '<Space>' ]] \
+[[ "$("$BIN" cli cat "$vim/options/leader")" == '\' ]] \
     || fail "the leader is $("$BIN" cli cat "$vim/options/leader")"
 
 # Default pickers follow the configured leader. M-x chooses a declared
 # command; the explicit cli command retains command-buffer completion.
-keys bound Space
+keys bound '\'
 shown bound 'Find file'
 keys bound Escape
 [[ "$("${TMUX[@]}" capture-pane -p -t bound)" != *'Find file'* ]] \
     || fail "which-key outlived its prefix"
-keys bound Space f f
+keys bound '\' f f
 shown bound '^Files>'
 keys bound Escape
-keys bound Space f b
+keys bound '\' f b
 shown bound '^Buffers>'
 keys bound Escape
-keys bound Space / n e
+keys bound '\' / n e
 shown bound '^Grep> ne'
 shown bound '^> f:1:1'
 shown bound '^  f:1:1'
@@ -1213,7 +1217,7 @@ shown bound 'cat'
 shown bound 'ls'
 keys bound C-d
 editing bound f
-keys bound Space q
+keys bound '\' q
 ended bound
 [[ "$ENDED" == 0 ]] || fail "the bound pane did not quit"
 
@@ -1313,14 +1317,14 @@ clipboard_equals() {
 # `point` prints where the cursor or the selection is, in the grammar
 # a compiler, a grep and this editor all read. The key is a binding
 # like any other: an error-preserving point match writes the clipboard.
-# The leader here is the Space this pane's init set,
+# This pane's init sets the leader to backslash,
 # and `<Leader>p` shows the same road to a file, which every machine
 # has where a clipboard tool is not always there.
 mkdir -p "$DIR/point"
 seq -f 'line-%02g' 20 > "$DIR/point/README.md"
 mkdir -p "$DIR/point-home/reovim"
 {
-    printf 'set leader=<Space>\n'
+    printf '%s\n' 'set leader=\'
     printf 'bind <Leader>p point | { Ok t => Ok (t | put '
     printf '/module/fs/root%s/point/out), Err e => Err e }\n' "$DIR"
 } > "$DIR/point-home/reovim/init"
@@ -1334,9 +1338,9 @@ keys point 1 2 G
 
 # A binding from normal mode, and one from visual, whose line runs
 # over `'<,'>` as nvim's `:` from a selection does.
-keys point Space p
+keys point '\' p
 holds "$DIR/point/out" "$DIR/point/README.md:12"
-keys point V 2 j Space p
+keys point V 2 j '\' p
 holds "$DIR/point/out" "$DIR/point/README.md:12-14"
 
 # The default point-copy binding retains an explicit clipboard job.
@@ -1345,9 +1349,9 @@ for name in wl-copy xclip xsel pbcopy; do
     command -v "$name" > /dev/null 2>&1 && tool=yes
 done
 if [[ "$tool" == yes ]]; then
-    keys point 1 2 G Space y
+    keys point 1 2 G '\' y
     clipboard_equals "$pself/dev/clipboard" "$DIR/point/README.md:12"
-    keys point V 2 j Space y
+    keys point V 2 j '\' y
     clipboard_equals "$pself/dev/clipboard" "$DIR/point/README.md:12-14"
 else
     printf 'smoke.sh: no clipboard tool on PATH; <Leader>y not checked\n'
@@ -1713,9 +1717,9 @@ shown tab "^:write   write \[path\]" bottom
 keys tab Escape : q u Tab
 shown tab "^:quit   quit" bottom
 keys tab Escape i x Escape : w Tab
-shown tab "^:write   \[write\]  wq  windowmode  wall  wqall  watch" bottom
+shown tab "^:write   \[write\]  wq  wall  wqall  watch" bottom
 keys tab Tab
-shown tab "^:wq   write  \[wq\]  windowmode  wall  wqall  watch" bottom
+shown tab "^:wq   write  \[wq\]  wall  wqall  watch" bottom
 keys tab Escape : w Tab Enter
 editing tab note
 keys tab : q Enter

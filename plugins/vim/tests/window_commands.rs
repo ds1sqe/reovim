@@ -89,19 +89,39 @@ fn window_table_persists_until_escape() {
     for (key, command) in [
         ("|", WindowCommand::Split { axis: 1, before: false, size: 0 }),
         ("-", WindowCommand::Split { axis: 2, before: false, size: 0 }),
-        ("m", WindowCommand::Fit { axis: 0, size: 0 }),
+        ("m", WindowCommand::MaximizeOrEqualize),
         ("=", WindowCommand::Equalize),
         ("c", WindowCommand::Close { index: 0, quit: false }),
         ("o", WindowCommand::Only(0)),
     ] {
         assert_eq!(typed(&mut vim, key), Effect::Window(command));
     }
-    for key in ["q", "n", "p", "i", ":", "<M-x>"] {
+    for key in ["q", "n", "p", "i", ":"] {
         assert_eq!(typed(&mut vim, key), Effect::Nothing);
         assert_eq!(vim.mode(), Mode::Window);
     }
     typed(&mut vim, "<Esc>");
     assert_eq!(vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn window_alt_x_leaves_and_deletes_in_normal_mode() {
+    use reovim_plugin_vim::Mode;
+    let mut vim = common::on("first\nsecond\n");
+    vim.enter_window_mode();
+    typed(&mut vim, "<M-x>");
+    assert_eq!(vim.mode(), Mode::Normal);
+    assert_eq!(vim.text(), "irst\nsecond\n");
+}
+
+#[test]
+fn window_alt_j_leaves_and_moves_down_in_normal_mode() {
+    use reovim_plugin_vim::Mode;
+    let mut vim = common::on("first\nsecond\n");
+    vim.enter_window_mode();
+    typed(&mut vim, "<M-j>");
+    assert_eq!(vim.mode(), Mode::Normal);
+    assert_eq!(vim.position(), (1, 0));
 }
 
 #[test]

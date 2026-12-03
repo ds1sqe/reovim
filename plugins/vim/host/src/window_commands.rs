@@ -92,7 +92,7 @@ impl Editor {
                 window: crate::NONE,
                 direction: (*direction).into(),
             }),
-            WindowCommand::Fit { axis: 0, size: 0 } => toggle_fit(call),
+            WindowCommand::MaximizeOrEqualize => toggle_fit(call),
             WindowCommand::Resize { axis, amount } => {
                 call.resize(resized(*axis, *amount))
             }

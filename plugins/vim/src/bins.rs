@@ -248,7 +248,7 @@ pub fn declared() -> [(&'static str, Decl); 62] {
         ("GitBranches", plain.clone()),
         ("GitLog", plain),
         // Reovim's own, none of nvim's: no abbreviation of any.
-        ("windowmode", plain::decl()),
+        ("WindowMode", plain::decl()),
         ("cancel", plain::decl()),
         ("bind", bound::decl()),
         ("point", point::decl()),
