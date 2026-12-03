@@ -372,7 +372,11 @@ pub fn conceal(
             to: super::as64(range.1 + origin),
         });
         let _ = ops::close(ctx, h);
-        let items = result?.items;
+        let Ok(answer) = result.inspect_err(|e| super::grumbled(ctx, node, *e))
+        else {
+            continue;
+        };
+        let items = answer.items;
         let now = if items.iter().any(|span| span.until != 0) {
             super::retained::now(ctx)?
         } else {

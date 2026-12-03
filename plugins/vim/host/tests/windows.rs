@@ -2,6 +2,8 @@
 mod common;
 #[path = "windows/floats.rs"]
 mod floats;
+#[path = "windows/mode.rs"]
+mod mode;
 #[path = "windows/scroll.rs"]
 mod scroll;
 #[path = "windows/scroll_reference.rs"]

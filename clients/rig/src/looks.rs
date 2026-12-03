@@ -18,7 +18,7 @@ pub fn signs(
     name: &str,
     marks: Vec<looks::Sign>,
 ) -> Result<(), Error> {
-    load(host, name, marks, Vec::new()).map(drop)
+    load(host, name, marks, Vec::new(), false).map(drop)
 }
 
 /// Load retained virtual items through the normal looks declaration.
@@ -30,7 +30,7 @@ pub fn virtuals(
     name: &str,
     items: Vec<looks::Virtual>,
 ) -> Result<(), Error> {
-    load(host, name, Vec::new(), items).map(drop)
+    load(host, name, Vec::new(), items, false).map(drop)
 }
 
 fn load(
@@ -38,9 +38,11 @@ fn load(
     name: &str,
     marks: Vec<looks::Sign>,
     items: Vec<looks::Virtual>,
+    pending: bool,
 ) -> Result<Rc<Cell<u64>>, Error> {
     let reads = Rc::new(Cell::new(0));
-    let provider = Rc::new(Looks { marks, items, reads: reads.clone() });
+    let provider =
+        Rc::new(Looks { marks, items, pending, reads: reads.clone() });
     host.load(name, provider.clone(), vec![provider])?;
     Ok(reads)
 }
@@ -50,10 +52,20 @@ fn load(
 /// # Errors
 /// Returns the Host's module admission failure.
 pub fn counted(host: &Host, name: &str) -> Result<Rc<Cell<u64>>, Error> {
-    load(host, name, Vec::new(), Vec::new())
+    load(host, name, Vec::new(), Vec::new(), false)
+}
+
+/// Load a looks provider awaiting decorations in every viewport.
+/// For example, `pending(&host, "pending-looks")?` makes runs return Busy.
+///
+/// # Errors
+/// Returns the Host's module admission failure.
+pub fn pending(host: &Host, name: &str) -> Result<(), Error> {
+    load(host, name, Vec::new(), Vec::new(), true).map(drop)
 }
 
 struct Looks {
+    pending: bool,
     reads: Rc<Cell<u64>>,
     marks: Vec<looks::Sign>,
     items: Vec<looks::Virtual>,
@@ -106,6 +118,9 @@ impl looks::Api for Looks {
         _: Rd,
         _: looks::Range,
     ) -> Result<looks::Runs, Error> {
+        if self.pending {
+            return Err(Error::Busy);
+        }
         Ok(looks::Runs { items: Vec::new(), settled: true })
     }
 
