@@ -1668,6 +1668,12 @@ shown words "^my file$"
 shown words "^note$"
 keys words q
 editing words note
+keys words q a : l s Enter
+shown words '^alpha$'
+keys words Escape
+shown words '^note  1:1  r[0-9][0-9]* .*recording @a' bottom
+keys words q
+shown words '^note  1:1  r[0-9][0-9]* *$' bottom
 keys words ':help | put ../help-expected' Enter
 keys words : h e l p Enter
 shown words '^DiagnosticNext  *Move to the next current diagnostic'

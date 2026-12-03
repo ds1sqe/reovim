@@ -2504,8 +2504,10 @@ impl Editor {
             Switch::Alternate => self.alternate(),
             Switch::Named(name) if name == "#" => self.alternate(),
             Switch::Named(name) => self.by_name(&list, &name),
-            Switch::Next => neighbour(&list, current, false),
-            Switch::Previous => neighbour(&list, current, true),
+            Switch::Next | Switch::Previous => {
+                let previous = matches!(to, Switch::Previous);
+                neighbour(&list, current, previous).map(|item| item.source)
+            }
         };
         source.map_or(Ok(()), |source| {
             self.shown(ctx, source, "", false, "", "").map(drop)
@@ -2605,11 +2607,8 @@ impl Editor {
             return Ok(());
         }
         let alternate = self.vim.borrow().alternate();
-        let to = list
-            .iter()
-            .find(|item| Some(item.source) == alternate)
+        let to = replacement(list, Some(draft), alternate)
             .map(|item| item.source)
-            .or_else(|| neighbour(list, Some(draft), false))
             .filter(|to| Some(*to) != source)
             .unwrap_or(NONE);
         if self.shown(ctx, to, "", true, "", "")? && !self.is_repl() {
@@ -3048,11 +3047,21 @@ impl Listed {
     }
 }
 
+fn replacement(
+    list: &[Listed],
+    current: Option<Rd>,
+    alternate: Option<Rd>,
+) -> Option<&Listed> {
+    list.iter()
+        .find(|item| Some(item.source) == alternate)
+        .or_else(|| neighbour(list, current, false))
+}
+
 fn neighbour(
     list: &[Listed],
     current: Option<Rd>,
     previous: bool,
-) -> Option<Rd> {
+) -> Option<&Listed> {
     let at = list.iter().position(|item| Some(item.draft) == current);
     let len = list.len();
     if len == 0 {
@@ -3064,7 +3073,7 @@ fn neighbour(
         (None, false) => 0,
         (None, true) => len - 1,
     };
-    Some(list[index].source)
+    Some(&list[index])
 }
 
 fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {

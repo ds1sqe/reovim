@@ -188,7 +188,7 @@ fn indexed_in(current: Rd, all: &[Rd], index: usize) -> Result<Rd, Error> {
         .ok_or(Error::Gone)
 }
 
-fn ordered(
+pub fn ordered(
     ctx: &dyn Calls,
     call: &mut windows::Call<'_, &dyn Calls>,
 ) -> Result<Vec<Rd>, Error> {

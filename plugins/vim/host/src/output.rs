@@ -2,11 +2,11 @@
 
 use alloc::format;
 use alloc::string::String;
-use reovim_client_api::windows::{tabs, windows};
+use reovim_client_api::windows::windows;
 use reovim_kernel_interface::{Calls, Error, Flags, Rd};
 
 use crate::{
-    DRIVER, Editor, Input, Key, Mode, NONE, decode, drafted, encode, open, ops,
+    DRIVER, Editor, Input, Key, Mode, NONE, drafted, encode, open, ops,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -258,7 +258,7 @@ impl Editor {
         let vim = self.vim.borrow();
         if vim.mode() != Mode::Normal
             || !matches!(key, Some(Key::Char('q') | Key::Esc | Key::Enter))
-            || vim.recording().is_some()
+            || (key == Some(Key::Char('q')) && vim.recording().is_some())
             || !vim.showcmd().is_empty()
             || !vim.binding_state().0.is_empty()
         {
@@ -302,8 +302,9 @@ impl Editor {
         origin: Rd,
     ) -> Result<(), Error> {
         let current = call.current()?;
-        let tab: tabs::Tab = decode(&ops::bytes(ctx, current.tab)?)?;
-        if call.node(tab.root)?.window == current.window {
+        if crate::window_commands::ordered(ctx, call)?.as_slice()
+            == [current.window]
+        {
             return self.restore_output_buffer(ctx);
         }
         call.close(current.window)?;
@@ -332,10 +333,10 @@ impl Editor {
             Err(error) if crate::missing(error) => {
                 let files = self.listed(ctx)?;
                 let alternate = self.vim.borrow().alternate();
-                files
-                    .iter()
-                    .find(|file| Some(file.source) == alternate)
-                    .or_else(|| files.last())
+                // Client drafts are listed in increasing allocation order.
+                // The origin is gone, so step from its surviving predecessor.
+                let before = files.iter().rfind(|file| file.draft < origin);
+                crate::replacement(&files, before.map(|f| f.draft), alternate)
                     .map_or(NONE, |file| file.draft)
             }
             Err(error) => return Err(error),

@@ -32,8 +32,15 @@ pub enum WindowCommand {
     /// Maximize both axes, or equalize the tab if already maximal.
     ///
     /// ```
-    /// use reovim_plugin_vim::{Effect, window_command::WindowCommand};
-    /// let maximize_key = Effect::Window(WindowCommand::MaximizeOrEqualize);
+    /// use reovim_client_api::{NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Effect, Key, Vim, keyed};
+    /// use reovim_plugin_vim::window_command::WindowCommand;
+    /// let mut vim = Vim::default();
+    /// vim.enter_window_mode();
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// let m = keyed(Key::Char('m'), origin::TYPED, &press);
+    /// let maximize = Effect::Window(WindowCommand::MaximizeOrEqualize);
+    /// assert_eq!(vim.key(m), maximize);
     /// ```
     MaximizeOrEqualize,
     /// Equalize the active tab's layout.

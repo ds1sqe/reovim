@@ -78,7 +78,51 @@ fn q_in_output_stops_a_recording_started_in_the_file() {
 }
 
 #[test]
-fn a_deleted_origin_buffer_uses_the_alternate_then_last_listed_file() {
+fn escape_closes_output_while_the_file_macro_keeps_recording() {
+    let (it, mut tui) = Windows::with_tui("output-recording-escape");
+    common::completed(&it.host, &mut tui, "qa:ls<CR>");
+    let output = it.api(read_current).unwrap().window;
+    assert_ne!(output, it.first);
+    common::completed(&it.host, &mut tui, "<Esc>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert!(it.api(|call| call.inspect(output)).is_err());
+    assert_eq!(common::cat(&it.host, "recording"), "a\n");
+    common::completed(&it.host, &mut tui, "q");
+    assert_eq!(common::cat(&it.host, "recording"), "");
+    assert_eq!(common::cat(&it.host, "registers/a"), ":ls\r\x1b");
+}
+
+#[test]
+fn deleting_the_listing_origin_selects_the_same_neighbour_as_bdelete() {
+    for listing in [false, true] {
+        let (it, mut tui) = Windows::with_tui("output-origin-neighbour");
+        it.rig.file("c", b"next\n");
+        it.rig.file("d", b"last\n");
+        it.rig.file("temporary", b"alternate\n");
+        // Remove b's alternate while keeping a listed on its left.
+        common::completed(&it.host, &mut tui, ":e temporary<CR>:e b<CR>");
+        common::completed(&it.host, &mut tui, ":bd 1<CR>");
+        let origin = it.view(it.first).over;
+        let ctx = it.host.own();
+        let draft = |name| {
+            reovim_client_region::drafted(&ctx, Some(it.source(name))).unwrap()
+        };
+        let next = draft("c");
+        draft("d");
+        if listing {
+            common::completed(&it.host, &mut tui, ":ls<CR><C-w>o:bd 2<CR>q");
+        } else {
+            common::completed(&it.host, &mut tui, ":bd<CR>");
+        }
+        tui.frame(80, 23).unwrap();
+        let current = it.api(read_current).unwrap().window;
+        assert!(ops::info(&ctx, origin).is_err());
+        assert_eq!(it.view(current).over, next, "listing = {listing}");
+    }
+}
+
+#[test]
+fn a_deleted_origin_buffer_uses_the_alternate_then_next_listed_file() {
     for reopen in [true, false] {
         let (it, mut tui) = Windows::with_tui("output-deleted-file");
         let original = it.view(it.first).over;
@@ -88,12 +132,12 @@ fn a_deleted_origin_buffer_uses_the_alternate_then_last_listed_file() {
         let alternate = reopen.then(|| {
             reovim_client_region::drafted(&ctx, Some(it.source("a"))).unwrap()
         });
-        let last =
+        let next =
             reovim_client_region::drafted(&ctx, Some(it.source("b"))).unwrap();
         let output = it.api(read_current).unwrap().window;
         common::completed(&it.host, &mut tui, "q");
         tui.frame(80, 23).unwrap();
-        assert_eq!(it.view(output).over, alternate.unwrap_or(last));
+        assert_eq!(it.view(output).over, alternate.unwrap_or(next));
     }
 }
 
