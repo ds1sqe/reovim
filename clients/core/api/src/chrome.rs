@@ -259,7 +259,7 @@ declare! {
     /// validation, scope and geometry are owned by `view-options.md`.
     /// Values.break_words is the user-facing linebreak option cell.
     /// Defaults preserve the existing editing journey.
-    api view_options ver 4 {
+    api view_options ver 5 {
         0 snapshot() -> Values: READ;
     }
     record Values {
@@ -269,7 +269,7 @@ declare! {
         list: bool, listchars: Listchars, signcolumn: utf8(8),
         foldlevel: u64, foldcolumn: u64, tabstop: u64, shiftwidth: u64,
         foldmethod: utf8(8), foldignore: utf8(256),
-        align_continuations: bool, continuation_mark: utf8(4)
+        align_continuations: bool, continuation_mark: utf8(4), side_margin: u64
     }
     record Listchars {
         space: Blank, trail: Blank, tab: Blank, lf: Blank, crlf: Blank
@@ -342,6 +342,7 @@ impl Default for view_options::Values {
             syntax: true,
             colorcolumn: alloc::vec::Vec::new(),
             scrolloff: 0,
+            side_margin: 8,
             list: false,
             listchars: view_options::Listchars {
                 space: blank("·"),

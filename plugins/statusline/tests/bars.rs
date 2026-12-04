@@ -48,7 +48,7 @@ fn plugins_own_the_row_and_current_buffer_mark() {
     assert_eq!(first.lines[0].trim_end(), "*one");
     assert_eq!(first.lines[1], "first");
     assert_eq!(first.cursor, (1, 0));
-    assert_eq!(first.status, "one  1:1  r1   ");
+    assert_eq!(first.status, "one  1:1  r1 All   ");
     typed(&mut tui, "iX");
     let inserted = frame(&mut tui);
     assert!(inserted.status.contains("[+]"), "{}", inserted.status);
@@ -328,4 +328,24 @@ fn fixed_row_status_uses_global_positions_with_chrome_and_resize() {
     typed(&mut tui, ":set number<CR>gg");
     let first = frame(&mut tui);
     assert!(first.lines.iter().any(|line| line.contains("00000000:")));
+}
+
+#[test]
+fn ruler_counts_source_lines_above_and_below_the_painted_window() {
+    let text = "twenty columns exactly and more\n".repeat(8);
+    let (_rig, _, _, mut tui) = scene("ruler-boundaries", text.as_bytes());
+    for (keys, height, ruler) in
+        [("", 10, "All"), ("", 8, "Top"), ("2Gzt", 8, "50%"), ("G", 8, "Bot")]
+    {
+        typed(&mut tui, keys);
+        let f = tui.frame(20, height).unwrap();
+        assert!(
+            f.status.split_whitespace().any(|w| w == ruler),
+            "{keys} {height}: {:?}",
+            f.status
+        );
+    }
+    typed(&mut tui, "gg:set wrap<CR>");
+    let f = tui.frame(20, 10).unwrap();
+    assert!(f.status.contains("Top"), "{:?}", f.status);
 }

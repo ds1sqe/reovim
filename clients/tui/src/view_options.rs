@@ -257,6 +257,9 @@ pub fn checked(
     {
         return Err(Error::Invalid);
     }
+    if values.side_margin > u64::from(u32::MAX) {
+        return Err(Error::Invalid);
+    }
     if !(1..=256).contains(&values.tabstop) || values.shiftwidth > 256 {
         return Err(Error::Invalid);
     }

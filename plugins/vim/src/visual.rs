@@ -170,6 +170,9 @@ impl Vim {
         }
         let n = count.max(1);
         match (first, key) {
+            ('z', Key::Char(c @ ('l' | 'h' | 's' | 'e'))) => {
+                return self.side_command(c, count);
+            }
             ('z', Key::Char(c @ ('t' | 'z' | 'b'))) => {
                 return self.align_command(c, count);
             }

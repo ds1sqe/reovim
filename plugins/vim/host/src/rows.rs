@@ -64,11 +64,19 @@ impl Editor {
         };
         let window = self.stay()?.window;
         let layout = cell::resolve(ctx, window, "layout")?;
-        let h = ctx.open(layout, Rights::READ)?;
+        let rights = if matches!(
+            want.scroll,
+            Some(Scroll::Side | Scroll::Start | Scroll::End)
+        ) {
+            Rights::READ.union(Rights::WRITE)
+        } else {
+            Rights::READ
+        };
+        let h = ctx.open(layout, rights)?;
         let request = rows::Move {
             over,
             head,
-            at: want.at as u64,
+            at: (want.at + self.vim.borrow().origin()) as u64,
             delta: want.delta,
             want: want.want.into_iter().collect(),
         };
@@ -104,6 +112,24 @@ fn scroll_position(
         return Ok(position);
     }
     let metrics = pointer_rows::Call(&mut ctx, h).metrics()?;
+    if matches!(kind, Scroll::Side | Scroll::Start | Scroll::End) {
+        if metrics.stamp.over != request.over
+            || metrics.stamp.head != request.head
+        {
+            return Err(Error::Stale);
+        }
+        let align = match kind {
+            Scroll::Start => 1,
+            Scroll::End => 2,
+            _ => 0,
+        };
+        return pointer_rows::Call(&mut ctx, h).pan(pointer_rows::Pan {
+            stamp: metrics.stamp,
+            delta: request.delta,
+            align,
+            vertical: 0,
+        });
+    }
     let landed = if kind == Scroll::Half {
         let mut call = rows::Call(&mut ctx, h);
         let landed = call.advance(request.clone())?;

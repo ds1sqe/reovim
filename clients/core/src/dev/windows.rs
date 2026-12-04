@@ -65,7 +65,7 @@ impl Dev {
             root,
             "layout",
             (
-                one,
+                one.union(Flags::WRITE),
                 &[
                     rows::decl(),
                     reovim_client_api::windows::pointer_rows::decl(),

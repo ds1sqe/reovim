@@ -207,3 +207,24 @@ fn inline_cells_keep_colorcolumn_on_source_columns() {
             .any(|r| r.from == 13 && r.to == 14 && r.style == style)
     );
 }
+
+#[test]
+fn overflow_marks_surround_shifted_inline_overlay_and_eol_cells() {
+    let first = "0123456789 ABCDEFGH";
+    let source = format!("{first}\nabcd\n");
+    let (_rig, host, _, mut tui) = scene("overflow-virtual", source.as_bytes());
+    let mut overlay = item(0, Virtual::OVERLAY, "!");
+    overlay.column = 10;
+    let items = vec![
+        overlay,
+        item(11, Virtual::COL, "[i]"),
+        item(first.len() as u64 + 1, Virtual::EOL, "note"),
+    ];
+    reovim_rig::looks::virtuals(&host, "virtuals", items).unwrap();
+    typed(&mut tui, ":set siso=0<CR>");
+    assert_eq!(tui.frame(10, 6).unwrap().lines[1], "abcd note");
+    typed(&mut tui, "5zl");
+    let f = tui.frame(10, 6).unwrap();
+    assert_eq!(f.lines[0], "‹6789![i]›");
+    assert_eq!(f.lines[1], "‹ote");
+}

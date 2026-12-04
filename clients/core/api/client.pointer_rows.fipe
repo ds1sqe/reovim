@@ -17,7 +17,10 @@
 ##! the editing owner alone decides and applies the toggle.
 ##! Facts is the immutable committed presentation snapshot consumed by
 ##! windows.facts. The manager supplies its actual focused flag.
-##! pointer_rows api, version 2.
+##! Pan shifts by signed display cells (align 0), or places the cursor
+##! near the start/end (1/2). The drawer owns the new left column.
+##! Painted returns last-drawn metrics without revalidating live input.
+##! pointer_rows api, version 3.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.pointer_rows>
 use client.folds
@@ -47,6 +50,17 @@ pub type Scroll {
     pub stamp: Stamp,
     ## The delta field.
     pub delta: I64,
+}
+## The Pan type.
+pub type Pan {
+    ## The stamp field.
+    pub stamp: Stamp,
+    ## The delta field.
+    pub delta: I64,
+    ## The align field.
+    pub align: U8,
+    ## The vertical field.
+    pub vertical: I64,
 }
 ## The Seek type.
 pub type Seek {
@@ -78,3 +92,7 @@ pub metrics: (h: Rd<client.pointer_rows>) -> Metrics
 pub fold: (h: Rd<client.pointer_rows>) -> (stamp: Stamp) -> (row: I64) -> (col: I64) -> client.folds.Closed
 ## Needs READ.
 pub facts: (h: Rd<client.pointer_rows>) -> client.windows.Facts
+## Needs WRITE.
+pub pan: (h: Rd<client.pointer_rows>) -> (stamp: Stamp) -> (delta: I64) -> (align: U8) -> (vertical: I64) -> client.rows.Position
+## Needs READ.
+pub painted: (h: Rd<client.pointer_rows>) -> Metrics

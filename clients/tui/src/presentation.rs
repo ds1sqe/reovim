@@ -227,6 +227,7 @@ impl Tui {
             first: self.first_line(),
             gutter,
             top,
+            left: self.pane.layout.left.get(),
             rows,
             folds,
         })
@@ -283,6 +284,7 @@ fn paint_row(
     width: usize,
     served: &[display::Run],
     current: usize,
+    clip: rows::horizontal::Clip,
 ) {
     let values = &tui.pane.options.values;
     let theme = &tui.theme.values;
@@ -304,8 +306,22 @@ fn paint_row(
     text.extend(core::iter::repeat_n(' ', row.indent - usize::from(marked)));
     let mut column = row.indent;
     let mut virtuals = false;
-    for glyph in row.painted.as_deref().unwrap_or(&row.glyphs) {
-        if column + glyph.width > width {
+    let glyphs = row.painted.as_deref().unwrap_or(&row.glyphs);
+    let start = clip.text_start();
+    let from = glyphs.partition_point(|g| g.cell < start);
+    let limit = width - usize::from(clip.last);
+    if clip.first {
+        text.push('‹');
+        styles.push(look::over(background, theme.look(sgr::DIM)));
+        column += 1;
+    }
+    if from > 0 && glyphs[from - 1].cell + glyphs[from - 1].width > start {
+        text.push(' ');
+        styles.push(background);
+        column += 1;
+    }
+    for glyph in &glyphs[from..] {
+        if column + glyph.width > limit {
             break;
         }
         virtuals |= glyph.origin != rows::Origin::Source;
@@ -335,6 +351,12 @@ fn paint_row(
         ));
         column += glyph.width;
     }
+    if clip.last {
+        text.extend(core::iter::repeat_n(' ', limit.saturating_sub(column)));
+        styles.resize(limit, background);
+        text.push('›');
+        styles.push(look::over(background, theme.look(sgr::DIM)));
+    }
     let columns = if row.placement.is_none() && (!virtuals || row.addressable) {
         values.colorcolumn.as_slice()
     } else {
@@ -344,8 +366,12 @@ fn paint_row(
         || !columns.is_empty()
         || crate::theme::colored_background(normal)
     {
-        let start =
-            padding_column(tui, row, styles.len() - row.indent, virtuals);
+        let start = padding_column(
+            tui,
+            row,
+            styles.len() - row.indent + clip.left,
+            virtuals,
+        );
         pad(&mut text, &mut styles, (width, start), background, columns, theme);
     }
     let ending = if styles.len() < width && row.placement.is_none() {
@@ -441,21 +467,41 @@ fn draw_rows(
     let cursor = boundary(tui.text(), tui.local_at(view.cursor));
     let current = view_options::line_at(tui.text(), cursor);
     let cursor_row = rows::containing(&rows, cursor);
-    let fold_width =
-        view_options::fold_width(&tui.pane.options.values, width + gutter);
+    let options = &tui.pane.options.values;
+    let tab = view.shape != BAR && tui.text()[cursor..].starts_with('\t');
+    let span = rows[cursor_row].cursor_span(cursor, tab);
+    let left = if options.wrap {
+        0
+    } else {
+        rows::horizontal::follow(
+            &rows[cursor_row],
+            span,
+            tui.pane.layout.left.get(),
+            width,
+            at_of(options.side_margin),
+        )
+    };
+    tui.pane.layout.left.set(left);
+    let fold_width = view_options::fold_width(options, width + gutter);
     for (index, row) in rows.into_iter().enumerate().skip(first).take(height) {
         if frame.lines.len() >= height {
             break;
         }
         let on = frame.lines.len();
-        paint_row(tui, frame, &row, width, served, current);
+        let clip = if options.wrap {
+            rows::horizontal::Clip::default()
+        } else {
+            rows::horizontal::Clip::new(
+                &row,
+                left,
+                width,
+                (cursor_row == index).then_some(span),
+            )
+        };
+        paint_row(tui, frame, &row, width, served, current, clip);
         if cursor_row == index {
-            let tab =
-                view.shape != BAR && tui.text()[cursor..].starts_with('\t');
-            frame.cursor = (
-                cell(on),
-                cell(rows::column(&row, cursor, tab).min(width - 1)),
-            );
+            frame.cursor =
+                (cell(on), cell(span.0.saturating_sub(left).min(width - 1)));
         }
         let sign_width = usize::from(tui.pane.layout.signs.get());
         let line = (row.line + tui.first_line()).saturating_sub(1) as u64;

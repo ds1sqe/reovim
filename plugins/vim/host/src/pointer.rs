@@ -128,7 +128,12 @@ impl Editor {
         event: &pointer::Event,
     ) -> Result<Position, Error> {
         let layout = cell::resolve(ctx, stay.window, "layout")?;
-        let h = ctx.open(layout, Rights::READ)?;
+        let rights = if event.action == 3 && event.dx != 0 {
+            Rights::READ.union(Rights::WRITE)
+        } else {
+            Rights::READ
+        };
+        let h = ctx.open(layout, rights)?;
         let result =
             position(&mut pointer_rows::Call(&mut ctx, h), stay, event);
         let closed = ops::close(ctx, h);
@@ -143,8 +148,7 @@ fn merge_wheel(a: &pointer::Event, b: &pointer::Event) -> bool {
         && a.mapping == b.mapping
         && a.modifiers == b.modifiers
         && a.host_momentum == b.host_momentum
-        && a.dx == 0
-        && b.dx == 0
+        && a.dx.signum() == b.dx.signum()
         && a.dy.signum() == b.dy.signum()
 }
 
@@ -156,6 +160,7 @@ fn append(events: &mut alloc::vec::Vec<pointer::Event>, event: pointer::Event) {
     if let Some(last) = events.last_mut()
         && merge_wheel(last, &event)
     {
+        last.dx = last.dx.saturating_add(event.dx);
         last.dy = last.dy.saturating_add(event.dy);
         return;
     }
@@ -173,6 +178,12 @@ fn position(
             stamp,
             row: event.row,
             col: event.col,
+        }),
+        3 if event.dx != 0 => call.pan(pointer_rows::Pan {
+            stamp,
+            delta: event.dx,
+            align: 0,
+            vertical: event.dy,
         }),
         3 => call.scroll(pointer_rows::Scroll { stamp, delta: event.dy }),
         4 => call.seek(pointer_rows::Seek {

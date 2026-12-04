@@ -87,9 +87,20 @@ pub(super) fn project(
     let on = crate::rows::containing(&rows, cursor);
     let row = on.saturating_sub(first);
     let block = view.shape != BAR && text[cursor..].starts_with('\t');
-    let col = crate::rows::column(&rows[on], cursor, block)
-        .min(columns - gutter - 1)
-        + gutter;
+    let span = rows[on].cursor_span(cursor, block);
+    let width = columns - gutter;
+    let left = if values.wrap {
+        0
+    } else {
+        crate::rows::horizontal::follow(
+            &rows[on],
+            span,
+            layout.map_or(0, |l| l.left.get()),
+            width,
+            crate::at_of(values.side_margin),
+        )
+    };
+    let col = span.0.saturating_sub(left).min(width - 1) + gutter;
     Ok((crate::as64(row.min(height - 1)), crate::as64(col)))
 }
 

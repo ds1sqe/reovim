@@ -42,6 +42,7 @@ struct Statusline {
     buffer: OnceCell<(Rd, Handle)>,
     cells: OnceCell<Cells>,
     text: RefCell<String>,
+    parts: RefCell<Option<(String, String)>>,
 }
 
 struct Cells {
@@ -89,16 +90,7 @@ impl Statusline {
             self.surface.watch(ctx, rd)?;
         }
         let bytes = ops::bytes(ctx, current)?;
-        let word = if !self.surface.changed(ctx)? {
-            self.text.borrow().clone()
-        } else if bytes.is_empty() {
-            String::new()
-        } else {
-            let view: window::View = decode(&bytes)?;
-            let ask: open::Ask = decode(&ops::bytes(ctx, ask)?)?;
-            let context: Context = decode(&ops::bytes(ctx, context)?)?;
-            row(ctx, &self.surface, &view, &ask, &context)?
-        };
+        let word = self.words(ctx, window, &bytes, ask, context)?;
         let &(buffer, h) = self.buffer.get().ok_or(Error::Closed)?;
         if *self.text.borrow() != word {
             let edit = text::Edit {
@@ -118,6 +110,66 @@ impl Statusline {
             status: String::new(),
         }))
     }
+    fn words(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        bytes: &[u8],
+        ask: Rd,
+        context: Rd,
+    ) -> Result<String, Error> {
+        if bytes.is_empty() {
+            return Ok(String::new());
+        }
+        let view: window::View = decode(bytes)?;
+        if self.surface.changed(ctx)? {
+            let ask: open::Ask = decode(&ops::bytes(ctx, ask)?)?;
+            let context: Context = decode(&ops::bytes(ctx, context)?)?;
+            self.parts.replace(Some(row(
+                ctx,
+                &self.surface,
+                &view,
+                &ask,
+                &context,
+            )?));
+        }
+        let parts = self.parts.borrow();
+        let (summary, mode) = parts.as_ref().ok_or(Error::Busy)?;
+        let mut line = summary.clone();
+        append(&mut line, &ruler(ctx, window, view.over)?);
+        Ok(format!("{line}   {mode}"))
+    }
+}
+
+fn ruler(mut ctx: &dyn Calls, window: Rd, over: Rd) -> Result<String, Error> {
+    let rd = ops::lookup(ctx, window, "layout")?;
+    let h = ctx.open(rd, Rights::READ)?;
+    let result =
+        reovim_client_api::windows::pointer_rows::Call(&mut ctx, h).painted();
+    ops::close(ctx, h)?;
+    match result {
+        Ok(m) if m.stamp.over == over => Ok(relative(&m)),
+        Ok(_) | Err(Error::Busy | Error::Unsupported) => Ok(String::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn relative(
+    metrics: &reovim_client_api::windows::pointer_rows::Metrics,
+) -> String {
+    let below = metrics
+        .total
+        .saturating_sub(metrics.top)
+        .saturating_sub(metrics.visible);
+    match (metrics.top, below) {
+        (0, 0) => "All".into(),
+        (0, _) => "Top".into(),
+        (_, 0) => "Bot".into(),
+        (above, below) => alloc::format!(
+            "{}%",
+            u128::from(above) * 100 / (u128::from(above) + u128::from(below))
+        ),
+    }
 }
 
 fn row(
@@ -126,7 +178,7 @@ fn row(
     view: &window::View,
     ask: &open::Ask,
     context: &Context,
-) -> Result<String, Error> {
+) -> Result<(String, String), Error> {
     for rd in [context.mode, context.pending, context.recording, context.search]
     {
         if rd != NONE {
@@ -184,7 +236,7 @@ fn row(
         String::new()
     };
     append(&mut revision, &flush);
-    Ok(format!("{name}  {line}:{col}  {revision}   {word}"))
+    Ok((format!("{name}  {line}:{col}  {revision}"), word))
 }
 
 fn flushing(

@@ -11,9 +11,17 @@ use reovim_sdk::{cell, ops, walk::ROOT};
 use std::rc::Rc;
 
 fn scene(name: &str, text: &[u8]) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
+    scene_with(name, text, Rig::utilities)
+}
+
+fn scene_with(
+    name: &str,
+    text: &[u8],
+    open: fn(&Rig) -> Rc<Host>,
+) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
     let rig = Rig::new(name);
     rig.file("one", text);
-    let host = rig.utilities();
+    let host = open(&rig);
     let editor = Editor::new();
     let vim = editor.clone();
     let table: Table = Box::new(move |want| match want {
@@ -476,3 +484,6 @@ fn prose_marker_moves_to_the_number_column_or_can_be_cleared() {
     typed(&mut tui, ":set nobreakindent<CR>");
     assert_eq!(tui.frame(7, 8).unwrap().lines[1], "def ghi");
 }
+
+#[path = "view_options/overflow.rs"]
+mod overflow;

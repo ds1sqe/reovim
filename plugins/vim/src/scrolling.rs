@@ -59,6 +59,20 @@ impl Vim {
         )
     }
 
+    pub(crate) fn side_command(&mut self, key: char, count: usize) -> Effect {
+        if self.window.view_options.wrap {
+            return Effect::Nothing;
+        }
+        let n = i64::try_from(count.max(1)).unwrap_or(i64::MAX);
+        let kind = match key {
+            's' => Scroll::Start,
+            'e' => Scroll::End,
+            _ => Scroll::Side,
+        };
+        let delta = if key == 'h' { -n } else { n };
+        self.scroll_request(kind, self.window.cursor, delta)
+    }
+
     fn scroll_request(
         &mut self,
         kind: Scroll,

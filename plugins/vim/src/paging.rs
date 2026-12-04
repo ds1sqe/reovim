@@ -347,6 +347,11 @@ impl Vim {
         if self.buffer_state.paging.is_none() || self.mode == Mode::Command {
             return None;
         }
+        if self.pending.key == Some('z')
+            && matches!(key, Key::Char('l' | 'h' | 's' | 'e'))
+        {
+            return None;
+        }
         if self.pending.key == Some('z') {
             self.pending = Pending::default();
             return Some(self.error("Unsupported folds in a paged view"));

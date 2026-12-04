@@ -162,6 +162,7 @@ pub static OPTIONS: &[OptionSpec] = &[
         Vim::set_columns
     ),
     value!("scrolloff", "so", scrolloff, set_scrolloff),
+    value!("sidescrolloff", "siso", side_margin, set_side_margin),
     flag!("list", "", list),
     view!(
         "listchars",

@@ -17,28 +17,19 @@ provides picker/which-key placement; their region and input APIs stay the same.
 The declarations do not add a second shell, search or line editor.
 ## Facts the bars read
 
-Each editing window has a READ `context` cell, encoded as
-`regions::Context` holds mode, pending, recording, search, keymap, options
-and folds. These are
-source Rds, NONE if unsupported. A mode source is UTF-8 mode text;
-pending is showcmd text; recording is a register name or empty; search
-is an encoded Rd of a search whose fill is in progress, or NONE.
-It names the search when filling starts and becomes NONE on completion,
-cancellation or replacement. Each change emits Modify. A Plugin may keep
-a separate held-view source for highlighting after cancellation.
-Optional keymap/options Rds name supporting declared providers, otherwise NONE.
-The optional [folds](folds.md) Rd names the editing owner's per-window
-closed-interval snapshot; NONE means unsupported.
-Bindings changing
-emit Modify on context; values changing emit Modify on their source.
-The host binds these sources from the current Plugin's optional children
-named mode, pending, recording and searching. Bars read these facts without
-a concrete resolver type or Plugin name. The plain READ `current` cell
-beside context snapshots the last completed window::View and emits Modify
-on change; bars read current, never the effectful view cell. View.status
-holds the originating Plugin's transient word or search count. With a
-notification region, ordinary messages use its stream instead; command
-output such as a history listing still uses the existing output path.
+Each editing window's READ `regions::Context` names sources for mode,
+pending, recording, search, keymap, options and [folds](folds.md).
+Unsupported sources are NONE. Mode is UTF-8 text, pending is showcmd text,
+and recording is a register name or empty. Search encodes the active fill's
+Rd, returning to NONE on completion, cancellation or replacement. A Plugin
+may retain a separate highlighting view after cancellation. Keymap and
+options name their declared providers. Folds names closed window intervals.
+Binding changes emit Modify on context, value changes on their source.
+The host binds the editing Plugin's optional mode, pending, recording and
+searching children. Bars read these facts and the READ `current` cell,
+which emits Modify on a new completed window::View. Reading runs no input.
+View.status holds transient text or a search count. Notifications receive
+ordinary messages when attached. Command output follows its own output path.
 The drawer drains wire events before any Plugin reads its subscriptions.
 Local-only subscribers use that merged cache; a subscriber with a remote
 watch may drain the wire itself. Local events produced during the frame
@@ -46,16 +37,15 @@ are merged before chrome reads, keeping text and revision in one frame.
 A frame over a server resource that performed wire traffic drains again
 for its own remote effects; local drafts announce their changes locally.
 
-Use the window's existing `window::View.over` for its active draft and
-`cursor` for its position. Name resolution follows source Info.name,
-ask target Info.name, basename of ask.name, then `[No Name]`. A draft's
-`history.tree` supplies head and published; `[+]` means they differ.
-Pending local edits use the draft's predicted head, not the server's.
-Read-only drafts have no History and show `[readonly]` in place of `rN`;
-they are never modified drafts.
-Statusline text retains `name  line:column  rN[+]` and the existing
-mode, recording, showcmd, progress and search-count words. Hosts without
-a notification region retain the transient-message fallback.
+`window::View.over` names the draft and cursor gives its position. Names
+resolve in order from source Info.name, ask target Info.name, basename of
+ask.name and `[No Name]`. History.tree supplies head and published. Pending
+local edits use their predicted head. A different published head adds [+].
+Read-only drafts show [readonly] without a revision or modified mark.
+After `name  line:column  rN[+]` and flush status, the statusline Plugin
+shows All, Top, Bot or the percentage of offscreen source lines above the
+window. Mode, recording, showcmd, progress and search counts follow. Hosts
+without a notification region retain the transient-message fallback.
 
 The bufferline enumerates `/self/dev/buffers` in listing order. Labels include
 source-backed drafts, or source-less drafts when active or modified (History

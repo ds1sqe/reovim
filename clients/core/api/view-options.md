@@ -65,6 +65,7 @@ cursorline. No periodic source polling or Kernel settings mechanism is added.
 | cursorline | bool | false | cursor source line background |
 | colorcolumn | [u64;64] | [] | unique 1-based columns <=u32::MAX |
 | scrolloff | u64 | 0 | <=u32::MAX; effective min(value,rows/2) |
+| sidescrolloff (siso) | u64 | 8 | <=u32::MAX; horizontal context in text cells |
 | list | bool | false | enable configured blank rendering |
 | listchars | Listchars | below | three modes for each blank kind |
 | signcolumn | utf8(8) | auto | auto, yes, no, number |
@@ -174,13 +175,18 @@ no silent logical fallback when wrap or folds require projected geometry.
 After a direct draft change, the normal editing-owner turn must prepare its
 [fold snapshot](folds.md) before row reads can succeed; a current head alone
 is insufficient. Reads return Stale until ready and never advance the owner.
+With wrap off the drawer retains a left display column per editing window.
+It follows the cursor with sidescrolloff cells of context where space permits.
+A cut edge displays a dim ‹ or › in its text cell. A partial wide glyph
+leaves a blank. At narrow widths the cursor glyph takes precedence.
+Wrapping or rebinding the window clears the left column.
 With wrap off, no closed folds and no mapping provider, retain today's path. The resolver applies the returned
 position and owns motion/operator/selection semantics.
 
 Client composition calls window.layout(provider) once at assembly. The Host
 refuses this method for every Plugin caller; ordinary paint/clear retain
 their existing WRITE rights. Dev owns the layout child and forwards its
-rows.advance to the bound READ provider. A second binding is Busy; a provider
+rows.advance to the bound provider. A second binding is Busy; a provider
 without the rows declaration is Invalid; unbound advance is Unsupported.
 The provider is installed by Tui::open and retained for the Client lifetime.
 

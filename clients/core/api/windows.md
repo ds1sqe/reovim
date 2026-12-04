@@ -171,7 +171,7 @@ Seek row is a nonnegative logical source row, col zero, with live window and
 mapping. TUI emits it during scrollbar press/drag; Plugins call pointer_rows.seek
 and apply Position; Stale drops without fallback. Other coordinates are signed
 region-local cells. TUI owns separators and scrollbar hit zones, not text hits.
-The companion pointer_rows v2 is on the same row provider as rows v1:
+The companion pointer_rows v3 is on the same row provider as rows v1:
 hit/scroll/seek return Position; the Plugin applies it and owns selections.
 Stamp fences Buffer/revision/projection; mismatch is Stale. Old clicks never
 use new mappings. Gutters map to line starts, inline virtual cells to anchors;
@@ -181,8 +181,8 @@ address source blocks; Above rows precede the top line, excess clipped above.
 No top inside a virtual block; motion skips/clamps targets in its direction.
 Fold(Hit) resolves a displayed fold-column +/- cell to its exact Closed
 candidate, Unsupported elsewhere, with the same fences. Only its owner toggles.
-Scroll is display-row intent; seek is logical-row intent, clamped to bounds.
-Horizontal wheel is retained without viewport state or byte fallback.
+Scroll takes display rows and seek takes bounded logical rows. Wheel dx and zl/zh/zs/ze pan (WRITE) the stamped nowrap layout and return
+the source cursor to apply. Painted reads last-drawn logical row metrics.
 
 ## Floating and canvas regions
 

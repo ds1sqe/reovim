@@ -90,8 +90,14 @@ fn pointer_projection_retains_revision_and_signed_region_cells() {
     assert_eq!(decode::<pointer_rows::Hit>(&encode(&hit)), Ok(hit));
     let decl = pointer_rows::decl();
     for method in &decl.methods {
-        assert_eq!(method.right, Rights::READ);
+        let right =
+            if method.name == "pan" { Rights::WRITE } else { Rights::READ };
+        assert_eq!(method.right, right, "{}", method.name);
     }
+    assert_eq!(decl.methods[6].name, "pan");
+    assert_eq!(decl.methods[6].input, pointer_rows::Pan::ty());
+    assert_eq!(decl.methods[7].name, "painted");
+    assert_eq!(decl.methods[7].output, pointer_rows::Metrics::ty());
     assert_eq!(
         decl.methods[0].output,
         reovim_client_api::chrome::rows::Position::ty()

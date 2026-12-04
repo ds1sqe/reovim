@@ -370,13 +370,12 @@ fn a_view_is_laid_out_over_the_tui_s_own_text() {
     ];
     assert_eq!(frame.runs[1], runs, "a wide char is two bytes, one look each");
 
-    // The top line is the line the top byte is on; a narrow region
-    // leaves the rest out.
+    // The right mark leaves one cell of the second wide glyph exposed.
     let mut shown = view(12, "");
     shown.top = 5;
     assert_eq!(press(&mut tui, &stub, Act::Show(shown)), Ok(Step::Changed));
     let frame = tui.frame(4, 3).unwrap();
-    assert_lines(&frame, &["한글", "last"]);
+    assert_lines(&frame, &["한 ›", "last"]);
     assert_eq!(frame.cursor, (1, 0));
 }
 

@@ -171,7 +171,7 @@ pub fn border(
 }
 
 impl crate::Tui {
-    pub(super) fn compose_floats(
+    pub(super) fn compose_chrome_and_floats(
         &mut self,
         frame: &mut Frame,
         cols: u16,
@@ -180,6 +180,7 @@ impl crate::Tui {
     ) -> Result<(), Error> {
         let focused = self.geometry.focused(&self.ctx())?.window;
         let keyboard = self.chrome.keyboard_float().unwrap_or(focused);
+        let mut floats = Vec::new();
         for area in self.float_areas()? {
             self.select(area.window)?;
             self.lay()?;
@@ -192,32 +193,41 @@ impl crate::Tui {
             let inner = area.clone();
             let (area, source) =
                 decorate(&self.ctx(), area, source, cols, rows, base)?;
-            paint(frame, &source, &area, (cols, rows), base);
-            focus_frame(frame, &source, &area, focused, keyboard);
             let border = inner.col - area.col;
             self.pointer_float(inner, border, targets)?;
+            floats.push((area, source, base));
+        }
+        if let Some((_, source, _)) =
+            floats.iter().find(|f| f.0.window == focused)
+        {
+            frame.status.clone_from(&source.status);
         }
         self.select(focused)?;
+        self.refresh_ruler(frame, cols)?;
+        if rows == 1 {
+            frame.status.clear();
+        }
+        self.chrome.compose(frame, cols, rows, &self.theme.values);
+        paint_floats(frame, floats, (cols, rows), keyboard);
         Ok(())
     }
 }
 
-fn focus_frame(
+fn paint_floats(
     frame: &mut Frame,
-    source: &Frame,
-    area: &Rect,
-    focused: Rd,
+    floats: Vec<(Rect, Frame, u64)>,
+    size: (u16, u16),
     keyboard: Rd,
 ) {
-    if area.window == keyboard {
-        frame.cursor = (
-            crate::cell(crate::at_of(area.row)) + source.cursor.0,
-            crate::cell(crate::at_of(area.col)) + source.cursor.1,
-        );
-        frame.shape = source.shape;
-    }
-    if area.window == focused {
-        frame.status.clone_from(&source.status);
+    for (area, source, base) in floats {
+        paint(frame, &source, &area, size, base);
+        if area.window == keyboard {
+            frame.cursor = (
+                crate::cell(crate::at_of(area.row)) + source.cursor.0,
+                crate::cell(crate::at_of(area.col)) + source.cursor.1,
+            );
+            frame.shape = source.shape;
+        }
     }
 }
 

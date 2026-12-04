@@ -5,6 +5,29 @@ use super::{
     String, Vec, decode, encode, ops, shown, window,
 };
 
+impl super::Tui {
+    pub(super) fn refresh_ruler(
+        &mut self,
+        frame: &mut Frame,
+        cols: u16,
+    ) -> Result<(), Error> {
+        if !self.chrome.has("statusline") {
+            return Ok(());
+        }
+        let range = |m: reovim_client_api::windows::pointer_rows::Metrics| {
+            (m.stamp.over, m.top, m.visible, m.total)
+        };
+        let prior = self.pointer_metrics(self.pane.window).map(range);
+        let current = self.pane.layout.painted_metrics().map(range);
+        if prior != current {
+            let host = self.host.clone();
+            self.chrome.refresh_status(&host.own())?;
+        }
+        frame.status = self.chrome.line("statusline", cols);
+        Ok(())
+    }
+}
+
 pub struct Chrome {
     root: Rd,
     manager: Rd,
@@ -79,6 +102,17 @@ impl Chrome {
             moved |= bar.update(ctx, now, refresh)?;
         }
         Ok(moved)
+    }
+
+    pub(super) fn refresh_status(
+        &mut self,
+        ctx: &dyn Calls,
+    ) -> Result<(), Error> {
+        if let Some(bar) = self.bars.iter_mut().find(|b| b.role == "statusline")
+        {
+            bar.read(ctx)?;
+        }
+        Ok(())
     }
 
     fn pending_input(

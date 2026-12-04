@@ -26,9 +26,11 @@ fn boolean_forms_share_the_value_and_feedback() {
 
 #[test]
 fn choices_and_numbers_query_assign_and_reset() {
-    for (name, default, new) in
-        [("signcolumn", "auto", "yes"), ("scrolloff", "0", "3")]
-    {
+    for (name, default, new) in [
+        ("signcolumn", "auto", "yes"),
+        ("scrolloff", "0", "3"),
+        ("sidescrolloff", "8", "0"),
+    ] {
         let mut vim = Vim::default();
         for (word, value) in [
             (name.into(), default),

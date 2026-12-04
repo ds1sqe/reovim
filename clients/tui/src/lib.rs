@@ -468,17 +468,13 @@ impl Tui {
         }
         let (mut frame, mut targets, edges) =
             self.compose_panes(cols, height)?;
-        if rows == 1 {
-            frame.status.clear();
-        }
         if self.chrome.top(rows) > 0 {
             let line = self.chrome.top_line(cols, &self.theme.values);
             frame.lines.insert(0, line.text);
             frame.runs.insert(0, line.runs);
             frame.cursor.0 += 1;
         }
-        self.chrome.compose(&mut frame, cols, rows, &self.theme.values);
-        self.compose_floats(&mut frame, cols, rows, &mut targets)?;
+        self.compose_chrome_and_floats(&mut frame, cols, rows, &mut targets)?;
         self.pointer_areas(targets, edges);
         self.drew(&frame, rows)?;
         self.kinetic_drawn()?;

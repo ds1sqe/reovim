@@ -137,6 +137,26 @@ impl scrolling::Api for Dev {
 }
 
 impl pointer_rows::Api for Dev {
+    fn pan(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        request: pointer_rows::Pan,
+    ) -> Result<rows::Position, Error> {
+        let position = pointer_rows::Call(&mut ctx, self.layout_provider(rd)?)
+            .pan(request)?;
+        ctx.changed(reovim_sdk::ops::parent(ctx, rd)?, Kind::Modify)?;
+        Ok(position)
+    }
+
+    fn painted(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<pointer_rows::Metrics, Error> {
+        pointer_rows::Call(&mut ctx, self.layout_provider(rd)?).painted()
+    }
+
     fn facts(
         &self,
         mut ctx: &dyn Calls,

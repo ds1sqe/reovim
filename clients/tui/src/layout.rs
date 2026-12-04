@@ -28,6 +28,7 @@ pub struct Layout {
     pub local: Cell<bool>,
     pub drawn_cursor: Cell<Option<(u64, u64)>>,
     pub top: Cell<usize>,
+    pub left: Cell<usize>,
     focused_top: Cell<usize>,
     pub editing: Cell<bool>,
     pub signs: Cell<bool>,
@@ -40,6 +41,9 @@ pub struct Layout {
 impl Layout {
     pub fn initial(&self, view: &window::View) -> usize {
         let hint = (view.over, view.top);
+        if self.hint.get().0 != view.over {
+            self.left.set(0);
+        }
         if self.hint.replace(hint) != hint {
             self.focused_top.set(super::at_of(view.top));
         }
@@ -100,7 +104,9 @@ impl Layouts {
         )?;
         let apis =
             [rows::decl(), reovim_client_api::windows::pointer_rows::decl()];
-        if let Err(error) = ctx.report(rd, Flags::READ, &apis) {
+        if let Err(error) =
+            ctx.report(rd, Flags::READ.union(Flags::WRITE), &apis)
+        {
             ctx.unregister(rd)?;
             return Err(error);
         }
@@ -109,6 +115,7 @@ impl Layouts {
             local: Cell::new(false),
             drawn_cursor: Cell::new(None),
             top: Cell::new(0),
+            left: Cell::new(0),
             focused_top: Cell::new(0),
             editing: Cell::new(true),
             signs: Cell::new(false),

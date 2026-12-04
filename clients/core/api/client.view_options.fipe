@@ -9,7 +9,7 @@
 ##! validation, scope and geometry are owned by `view-options.md`.
 ##! Values.break_words is the user-facing linebreak option cell.
 ##! Defaults preserve the existing editing journey.
-##! view_options api, version 4.
+##! view_options api, version 5.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.view_options>
 ## The Values type.
@@ -56,6 +56,8 @@ pub type Values {
     pub align_continuations: Bool,
     ## The continuation_mark field.
     pub continuation_mark: String,
+    ## The side_margin field.
+    pub side_margin: U64,
 }
 ## The Listchars type.
 pub type Listchars {

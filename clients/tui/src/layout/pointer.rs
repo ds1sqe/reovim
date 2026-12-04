@@ -25,6 +25,7 @@ pub struct Projection {
     pub first: usize,
     pub gutter: usize,
     pub top: usize,
+    pub left: usize,
     pub rows: Vec<Option<crate::rows::Row>>,
     pub folds: crate::folds::Snapshot,
 }
@@ -60,6 +61,7 @@ impl Projection {
             && self.scrollbar == other.scrollbar
             && Rc::ptr_eq(&self.text, &other.text)
             && self.gutter == other.gutter
+            && self.left == other.left
             && self.top == other.top
             && self.origin == other.origin
             && self.first == other.first
@@ -131,6 +133,13 @@ impl Projection {
         }
     }
 
+    fn width(&self) -> usize {
+        crate::view_options::content_columns(
+            crate::at_of(self.size.cols),
+            self.scrollbar,
+        ) - self.gutter
+    }
+
     fn want(&self) -> usize {
         let cursor = crate::at_of(self.view.cursor).saturating_sub(self.origin);
         let on = self
@@ -158,8 +167,25 @@ impl Projection {
             .get(row)
             .and_then(Option::as_ref)
             .ok_or(Error::Invalid)?;
-        let want = col.saturating_sub(self.gutter);
-        let cursor = crate::rows::hit(row, want).ok_or(Error::Invalid)?;
+        let width = cols - self.gutter;
+        let cursor = crate::at_of(self.view.cursor) - self.origin;
+        let span = crate::rows::includes(row, cursor).then(|| {
+            row.cursor_span(
+                cursor,
+                self.view.shape != BAR && self.text[cursor..].starts_with('\t'),
+            )
+        });
+        let clip = if self.values.wrap {
+            crate::rows::horizontal::Clip::default()
+        } else {
+            crate::rows::horizontal::Clip::new(row, self.left, width, span)
+        };
+        let (cursor, want) = if col < self.gutter {
+            (crate::rows::hit(row, 0).ok_or(Error::Invalid)?, 0)
+        } else {
+            let col = col - self.gutter;
+            (clip.hit(row, col, width).ok_or(Error::Invalid)?, clip.left + col)
+        };
         Ok(rows::Position {
             cursor: crate::as64(cursor + self.origin),
             top: crate::as64(self.top + self.origin),
@@ -273,7 +299,9 @@ impl Layout {
             Option::as_ref,
         )
         .map_err(|_| Error::Busy)?;
-        if stamp.is_some_and(|stamp| stamp != &projection.stamp) {
+        if self.left.get() != projection.left
+            || stamp.is_some_and(|stamp| stamp != &projection.stamp)
+        {
             return Err(Error::Stale);
         }
         projection.validate(ctx, self.window, self.editing.get())?;
@@ -282,6 +310,82 @@ impl Layout {
 }
 
 impl pointer_rows::Api for Layout {
+    fn painted(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+    ) -> Result<pointer_rows::Metrics, Error> {
+        self.painted_metrics().ok_or(Error::Busy)
+    }
+
+    fn pan(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: pointer_rows::Pan,
+    ) -> Result<rows::Position, Error> {
+        let p = self.projected(ctx, Some(&request.stamp))?;
+        let mut position = if request.vertical == 0 {
+            rows::Position {
+                cursor: p.view.cursor,
+                top: crate::as64(p.origin + p.top),
+                want: crate::as64(p.want()),
+            }
+        } else {
+            p.moved(ctx, self.window, p.top, request.vertical)?
+        };
+        if request.align > 2 {
+            return Err(Error::Invalid);
+        }
+        if p.values.wrap {
+            return Ok(position);
+        }
+        let at = crate::at_of(position.cursor) - p.origin;
+        let row =
+            p.rows.iter().flatten().rfind(|r| crate::rows::includes(r, at));
+        let owned;
+        let row = if let Some(row) = row {
+            row
+        } else {
+            let range = crate::rows::surrounding(&p.text, at, 0, 0);
+            let items = crate::rows::read(
+                ctx,
+                p.view.over,
+                &p.text,
+                range,
+                self.window,
+            )?;
+            owned = crate::rows::build(
+                &p.text,
+                p.width(),
+                &p.values,
+                &[],
+                at,
+                range,
+                (&items, &p.folds.items),
+            );
+            &owned[crate::rows::containing(&owned, at)]
+        };
+        let tab = p.view.shape != BAR && p.text[at..].starts_with('\t');
+        let (left, cursor) = crate::rows::horizontal::pan(
+            row,
+            at,
+            tab,
+            p.width(),
+            p.left,
+            crate::at_of(p.values.side_margin),
+            &request,
+        );
+        position.cursor = crate::as64(cursor + p.origin);
+        position.want = crate::as64(crate::rows::column(
+            row,
+            cursor,
+            p.view.shape != BAR && p.text[cursor..].starts_with('\t'),
+        ));
+        self.left.set(left);
+        Ok(position)
+    }
+
     fn facts(
         &self,
         ctx: &dyn Calls,

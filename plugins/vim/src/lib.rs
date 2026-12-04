@@ -1267,6 +1267,9 @@ impl Vim {
                 'z',
                 Key::Char(c @ ('c' | 'o' | 'a' | 'R' | 'M' | 'j' | 'k' | 'v')),
             ) => self.fold_control(c, n),
+            ('z', Key::Char(c @ ('l' | 'h' | 's' | 'e'))) => {
+                self.side_command(c, count)
+            }
             ('z', Key::Char(c @ ('t' | 'z' | 'b'))) => {
                 self.align_command(c, count)
             }

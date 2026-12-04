@@ -91,7 +91,7 @@ fn a_second_clients_edit_changes_text_and_revision_in_the_same_frame() {
     let mut tui = Tui::open(host, dev).unwrap();
     let before = tui.frame(80, 24).unwrap();
     assert_eq!(before.lines[0], "before");
-    assert_eq!(before.status, "one  1:1  r1   ");
+    assert_eq!(before.status, "one  1:1  r1 All   ");
     assert!(!shared.modified.get(), "no server edit has happened yet");
     let h = other.open(buffer, Rights::WRITE).unwrap();
     text::Call(other.tree(), h)
@@ -105,5 +105,5 @@ fn a_second_clients_edit_changes_text_and_revision_in_the_same_frame() {
         "Plugin Since saw the server event this tick"
     );
     assert_eq!(after.lines[0], "after");
-    assert_eq!(after.status, "one  1:1  r2[+]   ");
+    assert_eq!(after.status, "one  1:1  r2[+] All   ");
 }

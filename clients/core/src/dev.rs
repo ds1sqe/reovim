@@ -1215,10 +1215,20 @@ impl window::Api for Dev {
         if self.state.borrow().pane(window)?.layout.is_some() {
             return Err(Error::Busy);
         }
-        if !ops::info(ctx, provider)?.apis.contains(&rows::decl().hash()) {
+        let info = ops::info(ctx, provider)?;
+        if !info.apis.contains(&rows::decl().hash()) {
             return Err(Error::Invalid);
         }
-        let h = ctx.open(provider, Rights::READ)?;
+        let rights = if info.flags.contains(Flags::WRITE)
+            && info
+                .apis
+                .contains(&reovim_client_api::windows::pointer_rows::hash())
+        {
+            Rights::READ.union(Rights::WRITE)
+        } else {
+            Rights::READ
+        };
+        let h = ctx.open(provider, rights)?;
         self.state.borrow_mut().pane_mut(window)?.layout = Some(h);
         Ok(())
     }

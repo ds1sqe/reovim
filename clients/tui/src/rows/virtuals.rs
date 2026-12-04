@@ -122,11 +122,12 @@ fn append(
         attrs: 0,
         blank: c.is_whitespace(),
         column,
+        cell: column,
         ending: false,
         origin,
     };
     if c == '\t' {
-        out.extend(core::iter::repeat_n(glyph, width));
+        out.extend((0..width).map(|i| Glyph { cell: column + i, ..glyph }));
     } else {
         out.push(glyph);
     }
@@ -302,8 +303,15 @@ pub(super) fn overlay(
     for item in items.iter().filter(|v| v.placement == Virtual::OVERLAY) {
         let mut column = 0;
         for row in rows.iter_mut() {
-            overlay_row(row, item, text, width - row.indent, column);
-            column += row.glyphs.iter().map(|g| g.width).sum::<usize>();
+            let cells = row.extent().saturating_sub(row.indent);
+            overlay_row(
+                row,
+                item,
+                text,
+                (width - row.indent).max(cells),
+                column,
+            );
+            column += cells;
         }
     }
 }
@@ -332,17 +340,16 @@ fn overlay_row(
 }
 
 fn blank_index(row: &Row, column: usize, text: &str) -> Option<usize> {
-    let mut end = 0;
-    let index = row.glyphs.iter().position(|g| {
-        let start = end;
-        end += g.width;
-        start == column
-    });
-    let Some(index) = index else {
-        return (row.last && column >= end)
-            .then(|| row.glyphs.len() + column - end);
+    let cell = row.indent + column;
+    let index = row.glyphs.partition_point(|g| g.cell < cell);
+    let Some(glyph) = row.glyphs.get(index) else {
+        let end = row.extent().max(row.indent);
+        return (row.last && cell >= end)
+            .then(|| row.glyphs.len() + (cell - end));
     };
-    let glyph = &row.glyphs[index];
+    if glyph.cell != cell {
+        return None;
+    }
     (glyph.origin == Origin::Source
         && glyph.c == ' '
         && glyph.width == 1
@@ -360,7 +367,7 @@ fn blank_padding(
     if !row.last {
         return;
     }
-    let mut end = glyphs.iter().map(|g| g.width).sum::<usize>();
+    let mut end = glyphs.last().map_or(0, |g| g.cell + g.width - row.indent);
     while end <= column && end < width {
         glyphs.push(Glyph {
             at: row.end,
@@ -370,6 +377,7 @@ fn blank_padding(
             attrs: 0,
             blank: true,
             column: start + end,
+            cell: row.indent + end,
             ending: true,
             origin: Origin::Source,
         });

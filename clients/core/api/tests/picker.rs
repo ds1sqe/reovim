@@ -187,6 +187,7 @@ fn option_values_keep_types_and_three_blank_presentations() {
         syntax: true,
         colorcolumn: vec![80, 120],
         scrolloff: 0,
+        side_margin: 8,
         list: false,
         listchars: view_options::Listchars {
             space: blank(0, "·"),

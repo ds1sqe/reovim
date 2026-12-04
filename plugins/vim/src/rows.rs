@@ -41,6 +41,16 @@ pub enum Scroll {
     Align,
     /// Align the bottom with scrolloff limited by the end of the Buffer.
     Bottom(u64),
+    /// Shift the text window by display cells, or align to its start/end.
+    /// ```
+    /// use reovim_plugin_vim::Scroll;
+    /// assert_ne!(Scroll::Side, Scroll::Start);
+    /// ```
+    Side,
+    /// Place the cursor near the first visible column.
+    Start,
+    /// Place the cursor near the last visible column.
+    End,
 }
 
 #[derive(Debug)]
@@ -131,7 +141,7 @@ impl Vim {
     /// let reply = Position { cursor: 0, top: 0, want: 0 };
     /// assert_eq!(vim.row_found(1, reply), Effect::Nothing);
     /// ```
-    pub fn row_found(&mut self, epoch: u64, position: Position) -> Effect {
+    pub fn row_found(&mut self, epoch: u64, mut position: Position) -> Effect {
         let Some(waiting) = self.row_wait.take() else {
             return Effect::Nothing;
         };
@@ -139,6 +149,17 @@ impl Vim {
             self.row_wait = Some(waiting);
             return Effect::Nothing;
         }
+        let origin = self.origin() as u64;
+        let Some(cursor) = position.cursor.checked_sub(origin) else {
+            self.interrupted();
+            return Effect::Nothing;
+        };
+        let Some(top) = position.top.checked_sub(origin) else {
+            self.interrupted();
+            return Effect::Nothing;
+        };
+        position.cursor = cursor;
+        position.top = top;
         let at = usize::try_from(position.cursor).unwrap_or(usize::MAX);
         if self.window.cursor != waiting.origin
             || !self.buffer_state.text.is_char_boundary(at)
@@ -180,10 +201,7 @@ impl Vim {
     }
 
     fn row_apply(&mut self, position: &Position) -> Effect {
-        self.window.top = self.buffer_state.text
-            [..crate::counted(position.top)]
-            .matches('\n')
-            .count();
+        self.window.top = self.pos_at(crate::counted(position.top)).line;
         self.window.row_top = Some(crate::counted(position.top));
         self.row_want = Some(position.want);
         let effect = self.go_clamped(crate::counted(position.cursor));

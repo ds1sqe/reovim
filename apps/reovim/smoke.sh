@@ -1820,7 +1820,7 @@ shown words '^alpha$'
 keys words Escape
 shown words '^note  1:1  r[0-9][0-9]* .*recording @a' bottom
 keys words q
-shown words '^note  1:1  r[0-9][0-9]* *$' bottom
+shown words '^note  1:1  r[0-9][0-9]* All *$' bottom
 keys words ':help | put ../help-expected' Enter
 keys words : h e l p Enter
 shown words '^DiagnosticNext  *Move to the next current diagnostic'
@@ -1836,7 +1836,7 @@ keys words : p w d Enter
 shown words "^/module/fs/root$DIR/words$" bottom
 : > "$DIR/words/f"
 keys words : l s " " / m o d u l e " " "|" " " p u t " " f Enter
-shown words "note  1:1  r1 *$"
+shown words "note  1:1  r1 All *$"
 # The process cli's turn at the same line, while this editor holds the
 # socket it reaches.
 : > "$DIR/f"
@@ -2030,6 +2030,32 @@ keys numbered : q ! Enter
 ended numbered
 [[ "$ENDED" == 0 ]] || fail "the numbered-register editor did not quit"
 
+# A 300-cell plan line in a real 60-column window.
+mkdir -p "$DIR/overflow"
+awk 'BEGIN {
+    printf "START"
+    for (i = 1; i <= 292; i++) printf "x"
+    print "END"
+    for (i = 2; i <= 100; i++) print "Plan item " i
+}' > "$DIR/overflow/plan"
+sized overflow "$DIR/overflow" 60 12 "$BIN plan"
+editing overflow plan
+shown overflow '^STARTx*›'
+shown overflow 'plan  1:1  r[0-9][0-9]* Top' bottom
+keys overflow '$'
+shown overflow '^‹x*END'
+shown overflow 'plan  1:300  r' bottom
+keys overflow 0
+shown overflow '^STARTx*›'
+shown overflow 'plan  1:1  r' bottom
+keys overflow 5 0 G
+shown overflow 'plan  50:1  r[0-9][0-9]* [0-9][0-9]*%' bottom
+keys overflow G
+shown overflow 'plan  100:1  r[0-9][0-9]* Bot' bottom
+keys overflow : q Enter
+ended overflow
+[[ "$ENDED" == 0 ]] || fail "the overflow editor did not quit"
+
 # --- a long search goes on a slice a frame, and says how far ---------
 # A file far past what one slice covers: the row counts up with no key
 # typed, the screen stays live under it, and `<C-c>` ends the wait
@@ -2054,7 +2080,7 @@ for key in z z z q; do
     shown long "^/$line\$" bottom
 done
 keys long Enter
-long_complete='^big  645001:1  r[0-9][0-9]*  */zzzq  \[1/1\] *$'
+long_complete='^big  645001:1  r[0-9][0-9]* Bot  */zzzq  \[1/1\] *$'
 # Wait for Enter's outcome; completion may win before the row is observed.
 shown long "%\|$long_complete" bottom
 first="$(lastrow)"
@@ -2077,7 +2103,8 @@ second="$(lastrow)"
 [[ "$first" != "$second" ]] || grep -q "$long_complete" <<< "$second" \
     || fail "the row never moved: $first"
 keys long C-c
-shown long '^big  \(1\|645001\):1  r[0-9][0-9]* *$' bottom
+r='r[0-9][0-9]*'
+shown long "^big  \(1:1  $r Top\|645001:1  $r Bot\) *$" bottom
 [[ "$(lastrow)" != *%* ]] || fail "the row outlived it: $(lastrow)"
 keys long : q Enter
 ended long

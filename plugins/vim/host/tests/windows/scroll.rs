@@ -447,3 +447,24 @@ fn long_text() -> String {
         text
     })
 }
+
+#[test]
+fn sideways_wheel_preserves_focus_and_other_window_offset() {
+    let (it, mut tui) = Windows::with_tui("side-wheel-split");
+    let text = format!("{}END\n", "0123456789".repeat(10));
+    it.rig.file("wide", text.as_bytes());
+    common::completed(&it.host, &mut tui, ":edit wide<CR>:set siso=0<CR>");
+    let active = it.split();
+    tui.tick().unwrap();
+    tui.frame(80, 23).unwrap();
+    let mut wheel = packet(0, 2, 3, 0);
+    wheel.dx = 11;
+    tui.pointer(wheel).unwrap();
+    tui.tick().unwrap();
+    let shown = tui.frame(80, 23).unwrap();
+    assert!(shown.lines[0].starts_with("‹23456789"), "{shown:?}");
+    assert!(shown.lines[0].contains("│0123456789"), "{shown:?}");
+    assert_eq!(it.api(read_current).unwrap().window, active);
+    assert_eq!(it.view(active).cursor, 0);
+    assert_eq!(it.view(it.first).cursor, 12);
+}

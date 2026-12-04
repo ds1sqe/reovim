@@ -845,3 +845,15 @@ fn idle_far_windows(
         second_paint.lines.iter().any(|line| line.contains("02faf080: a000"))
     );
 }
+
+#[test]
+fn horizontal_commands_on_a_distant_page_use_global_source_bytes() {
+    let mut scene = Scene::large("sideways-paged");
+    scene.go(":mount hex<CR>:set siso=0<CR>1500G0");
+    scene.tui.frame(20, 6).unwrap();
+    scene.go("5zl");
+    let frame = scene.tui.frame(20, 6).unwrap();
+    assert_eq!(scene.editor.position(), (1499, 6));
+    let line = &frame.lines[usize::from(frame.cursor.0)];
+    assert!(line.starts_with('‹') && line.ends_with('›'), "{frame:?}");
+}

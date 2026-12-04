@@ -5,6 +5,7 @@ use reovim_client_api::chrome::view_options::{Blank, Values};
 use reovim_client_api::looks::Virtual;
 use reovim_sdk::look;
 
+pub mod horizontal;
 mod virtuals;
 pub use virtuals::read;
 
@@ -26,6 +27,7 @@ pub struct Glyph {
     pub attrs: u64,
     pub blank: bool,
     pub column: usize,
+    pub cell: usize,
     pub ending: bool,
     pub origin: Origin,
 }
@@ -227,7 +229,7 @@ fn line_rows(
             line,
             first,
             last,
-            glyphs: held.to_vec(),
+            glyphs: indexed(held, prefix),
             placement: None,
             folded: 0,
             addressable: held
@@ -244,6 +246,18 @@ fn line_rows(
         first = false;
     }
     caret_row(rows, width, indent, options);
+}
+
+fn indexed(glyphs: &[Glyph], mut cell: usize) -> Vec<Glyph> {
+    glyphs
+        .iter()
+        .cloned()
+        .map(|mut glyph| {
+            glyph.cell = cell;
+            cell += glyph.width;
+            glyph
+        })
+        .collect()
 }
 
 fn caret_row(
@@ -356,6 +370,7 @@ fn expanded(source: &str, at: usize, options: &Values) -> Vec<Glyph> {
                 attrs: 0,
                 blank: c.is_whitespace(),
                 column,
+                cell: column,
                 ending: false,
                 origin: Origin::Source,
             });
@@ -402,6 +417,7 @@ fn blanks(
             attrs,
             blank: true,
             column,
+            cell: column,
             ending,
             origin: Origin::Source,
         }));
@@ -417,6 +433,7 @@ fn blanks(
             attrs,
             blank: true,
             column: column + i,
+            cell: column + i,
             ending,
             origin: Origin::Source,
         });
@@ -658,6 +675,7 @@ fn summary(
             attrs: 0,
             blank: false,
             column: cells,
+            cell: cells,
             ending: false,
             origin: Origin::Fold,
         });

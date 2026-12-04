@@ -116,6 +116,12 @@ impl Vim {
         true
     }
 
+    pub(super) fn set_side_margin(&mut self, value: &str) -> bool {
+        let Ok(value) = value.parse::<u32>() else { return false };
+        self.window.view_options.side_margin = u64::from(value);
+        true
+    }
+
     pub(super) fn set_columns(&mut self, value: &str) -> bool {
         let Some(columns) = columns(value) else { return false };
         self.window.view_options.colorcolumn = columns;
