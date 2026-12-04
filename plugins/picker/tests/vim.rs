@@ -20,6 +20,10 @@ struct Scene {
 
 impl Scene {
     fn new(name: &str, init: &str) -> Self {
+        Self::with_picker(name, init, true)
+    }
+
+    fn with_picker(name: &str, init: &str, picker: bool) -> Self {
         let rig = Rig::new(name);
         rig.file("alpha", b"alpha file\n");
         rig.file("beta", b"beta file\n");
@@ -36,12 +40,12 @@ impl Scene {
             "",
         )
         .unwrap();
-        for (name, plugin) in [
-            ("picker", reovim_plugin_picker::boot()),
-            ("minibuffer", reovim_plugin_minibuffer::boot()),
-        ] {
-            host.load(name, plugin.module, plugin.drivers).unwrap();
+        if picker {
+            let plugin = reovim_plugin_picker::boot();
+            host.load("picker", plugin.module, plugin.drivers).unwrap();
         }
+        let plugin = reovim_plugin_minibuffer::boot();
+        host.load("minibuffer", plugin.module, plugin.drivers).unwrap();
         let mut tui = Tui::open(host.clone(), dev).unwrap();
         frame(&mut tui);
         Self { rig, host, editor, tui }
@@ -424,4 +428,63 @@ fn directory_cli_and_live_picker_share_dfs_byte_rows() {
     let expected = ["alpha:1:5", "alpha:1:12", "beta:2:4", "beta:3:1"];
     let positions = expected.map(|row| picker.find(row).unwrap());
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{picker}");
+}
+
+#[test]
+fn buffer_list_binding_selects_the_filtered_buffer() {
+    let mut s = Scene::new("picker-buffer-list-binding", "");
+    s.command("edit beta");
+    typed(&mut s.tui, "<Space>bl");
+    let list = s.picker();
+    assert!(list.contains("alpha") && list.contains("beta"), "{list}");
+    typed(&mut s.tui, "alpha<CR>");
+    assert_eq!(s.editor.text(), "alpha file\n");
+}
+
+#[test]
+fn grouped_grep_finds_a_word_in_another_buffer() {
+    let mut s = Scene::new("picker-grouped-grep", "");
+    s.rig.load("search", reovim_module_search::boot("")).unwrap();
+    typed(&mut s.tui, "<Space>sgbeta");
+    s.grep_loaded();
+    assert!(s.picker().contains("beta:1:1"), "{}", s.picker());
+    typed(&mut s.tui, "<CR>");
+    assert_eq!(s.editor.text(), "beta file\n");
+}
+
+#[test]
+fn command_search_shows_live_keys_aliases_arguments_and_docs() {
+    let mut s = Scene::new("picker-commands-live-keys", "");
+    typed(&mut s.tui, "<Space>sCquit");
+    let rows = s.picker();
+    assert!(rows.contains(":qa  <Leader>qa  Quit all"), "{rows}");
+    typed(&mut s.tui, "<Esc>");
+    s.command("bind gx \"edit beta\" \"Visit beta\"");
+    typed(&mut s.tui, "<Space>sCgx");
+    let rows = s.picker();
+    assert!(rows.contains(":edit beta  gx  Visit beta"), "{rows}");
+    typed(&mut s.tui, "<CR>");
+    assert_eq!(s.editor.text(), "beta file\n");
+    s.command("bind gx");
+    typed(&mut s.tui, "<Space>sCgx");
+    assert!(!s.picker().contains(":edit beta  gx"));
+}
+
+#[test]
+fn every_installed_default_names_a_command() {
+    for picker in [false, true] {
+        let s = Scene::with_picker("picker-default-commands", "", picker);
+        let ctx = s.host.own();
+        let rd = cell::resolve(&ctx, ROOT, "/self/vim/keymap").unwrap();
+        let map = String::from_utf8(ops::bytes(&ctx, rd).unwrap()).unwrap();
+        let names = reovim_rig::listed(&s.host, "/self/vim/bin");
+        for binding in map.lines() {
+            let name = binding.split_whitespace().nth(2).unwrap();
+            let name = name.trim_matches('"');
+            assert!(names.iter().any(|n| n == name), "{binding}");
+        }
+        let alt = if picker { "pick commands" } else { "cli" };
+        assert!(map.contains(&format!("bind <M-x> \"{alt}\"")));
+        assert_eq!(map.contains("bind <Leader>fb "), picker);
+    }
 }

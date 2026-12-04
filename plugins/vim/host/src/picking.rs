@@ -1,5 +1,7 @@
 //! Vim owns source values; picker callbacks only queue ordinary actions.
 
+mod commands;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -39,7 +41,7 @@ const LOAD_DELAY: u64 = 20_000_000;
 pub enum Choice {
     File { root: Rd, path: String },
     Buffer(Rd),
-    Command(String),
+    Command { name: String, line: String },
     Match(crate::grepping::Location),
 }
 
@@ -83,7 +85,9 @@ impl Editor {
         let door = cell::resolve(ctx, ROOT, "/self/picker/open")?;
         let (prompt, entries, choices) = match source {
             "buffers" => self.pick_buffers(ctx)?,
-            "commands" => pick_commands(ctx)?,
+            "commands" => {
+                commands::source(&metadata(ctx)?, &self.vim.borrow())?
+            }
             _ => return Err(Error::Invalid),
         };
         self.picking.borrow_mut().choices = choices;
@@ -243,7 +247,9 @@ impl Editor {
                 self.pick_file(ctx, root, &path)
             }
             Some(Choice::Buffer(draft)) => self.pick_buffer(ctx, draft),
-            Some(Choice::Command(name)) => self.pick_run(ctx, &name),
+            Some(Choice::Command { name, line }) => {
+                self.pick_run(ctx, &name, &line)
+            }
             Some(Choice::Match(location)) => self.grep_choose(ctx, &location),
         };
         if let Err(error) = result {
@@ -288,16 +294,21 @@ impl Editor {
         Ok(())
     }
 
-    fn pick_run(&self, ctx: &dyn Calls, name: &str) -> Result<(), Error> {
+    fn pick_run(
+        &self,
+        ctx: &dyn Calls,
+        name: &str,
+        line: &str,
+    ) -> Result<(), Error> {
         let command = metadata(ctx)?
             .into_iter()
             .find(|command| command.name == name)
             .ok_or(Error::Gone)?;
-        if command.form.contains('<') {
-            self.vim.borrow_mut().command_prompt(format!("{name} "));
+        if command.form.contains('<') && !line.contains(char::is_whitespace) {
+            self.vim.borrow_mut().command_prompt(format!("{line} "));
             return Ok(());
         }
-        self.line(ctx, name)
+        self.line(ctx, line)
     }
 }
 
@@ -434,18 +445,6 @@ pub fn metadata(mut ctx: &dyn Calls) -> Result<Vec<exec::Command>, Error> {
     let result = ops::bytes(ctx, output)
         .and_then(|bytes| decode::<exec::Metadata>(&bytes));
     result.map(|metadata| metadata.commands)
-}
-
-fn pick_commands(ctx: &dyn Calls) -> Result<Source, Error> {
-    let mut entries = Vec::new();
-    let mut bytes = 4;
-    let mut choices = BTreeMap::new();
-    for (index, command) in metadata(ctx)?.into_iter().enumerate() {
-        let id = index as u64;
-        push(&mut entries, &mut bytes, id, command.name.clone(), command.doc)?;
-        choices.insert(id, Choice::Command(command.name));
-    }
-    Ok(("Commands> ", entries, choices))
 }
 
 fn buffer_source(

@@ -642,3 +642,41 @@ fn repeated_leading_slashes_still_mean_the_mirror_root() {
     s.go("ix<Esc>:w<CR>");
     assert_eq!(s.rig.disk("absolute"), b"x\n");
 }
+
+#[test]
+fn default_next_buffer_key_advances() {
+    let mut s = Scene::new("buffers-default-next", Some("a"));
+    s.preload("b");
+    s.preload("c");
+    s.go("]b");
+    assert_eq!(lines(&mut s.tui)[0], "ghi");
+}
+
+#[test]
+fn default_previous_buffer_key_wraps_back() {
+    let mut s = Scene::new("buffers-default-previous", Some("a"));
+    s.preload("b");
+    s.preload("c");
+    s.go("[b");
+    assert_eq!(lines(&mut s.tui)[0], "mno");
+}
+
+#[test]
+fn default_close_buffer_key_removes_the_draft() {
+    let mut s = Scene::new("buffers-default-close", Some("a"));
+    let a = s.draft("0");
+    s.preload("b");
+    s.go("<Space>bd");
+    assert_eq!(ops::info(&s.host.own(), a), Err(Error::Invalid));
+    assert_eq!(lines(&mut s.tui)[0], "ghi");
+}
+
+#[test]
+fn default_quit_all_key_leaves_both_splits() {
+    let mut s = Scene::new("buffers-default-quit", Some("a"));
+    s.go(":split b<CR>");
+    let screen = lines(&mut s.tui);
+    assert!(screen.iter().any(|line| line.trim_end() == "abc"));
+    assert!(screen.iter().any(|line| line.trim_end() == "ghi"));
+    assert_eq!(s.go("<Space>qa"), Step::Quit(0));
+}

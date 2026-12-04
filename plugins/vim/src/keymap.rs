@@ -223,6 +223,18 @@ fn quote(out: &mut String, text: &str) {
 }
 
 impl crate::Vim {
+    /// Live key bindings in keymap order, including user replacements.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.bind("gx", "edit other");
+    /// assert!(vim.key_bindings().any(|b| b.keys == "gx"
+    ///     && b.line == "edit other"));
+    /// ```
+    pub fn key_bindings(&self) -> impl Iterator<Item = &Binding> {
+        self.keymap.map.values()
+    }
+
     /// Actual held keys and binding generation for event publication.
     #[must_use]
     pub fn binding_state(&self) -> (Vec<Key>, u64) {

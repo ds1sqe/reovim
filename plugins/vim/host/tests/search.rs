@@ -1162,3 +1162,12 @@ fn ctrl_c_cancels_while_the_provider_is_gated_before_its_next_slice() {
     assert_eq!(vim.position(), (0, 1), "release never revives its motion");
     assert!(!said(&mut tui).contains('%'));
 }
+
+#[test]
+fn bracket_buffer_binding_leaves_search_patterns_intact() {
+    let (_rig, host, vim, mut tui) =
+        over("search-bound-bracket", b"a1 b2 c3\n");
+    assert!(cat(&host, "keymap").contains("bind [b \"bprevious\""));
+    typed(&mut tui, "/[bc][0-9]<CR>x");
+    assert_eq!(vim.text(), "a1 2 c3\n");
+}

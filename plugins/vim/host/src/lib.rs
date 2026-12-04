@@ -1390,18 +1390,15 @@ impl Editor {
             return Ok(());
         }
         self.initialized.set(true);
-        if cell::resolve(ctx, ROOT, "/self/picker/open").is_ok() {
-            let mut vim = self.vim.borrow_mut();
-            vim.bind_with_doc("<Leader>ff", "pick files", "Find file");
-            vim.bind_with_doc("<Leader>/", "sg", "Search cwd");
-            vim.bind_with_doc("<Leader>fb", "pick buffers", "Switch buffer");
-            vim.bind_with_doc("<M-x>", "pick commands", "Run command");
-        }
-        let result = self.observed_init(
-            ctx,
-            "vim.defaults",
-            include_str!("../init.fipe"),
-        );
+        let script = if cell::resolve(ctx, ROOT, "/self/picker/open").is_ok() {
+            concat!(
+                include_str!("../init.fipe"),
+                include_str!("../picker.fipe")
+            )
+        } else {
+            include_str!("../init.fipe")
+        };
+        let result = self.observed_init(ctx, "vim.defaults", script);
         self.initialized.set(matches!(result, Ok(true)));
         if !result? {
             return Err(Error::Invalid);

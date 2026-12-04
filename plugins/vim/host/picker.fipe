@@ -1,0 +1,7 @@
+bind <Leader>ff "pick files" "Find file"
+bind <Leader>/ "sg" "Search cwd"
+bind <Leader>fb "pick buffers" "Switch buffer"
+bind <M-x> "pick commands" "Run command"
+bind <Leader>bl "pick buffers" "List buffers"
+bind <Leader>sg "sg" "Search file contents"
+bind <Leader>sC "pick commands" "Find command"

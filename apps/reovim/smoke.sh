@@ -1160,12 +1160,14 @@ holds "$DIR/bound/f" 'ne'
 
 # The same `bind`, typed live. `<` and `>` are the notation's own and
 # no key name of tmux's.
-keys bound : b i n d Space '<' L e a d e r '>' q Space q u i t Enter
+keys bound : b i n d Space '<' L e a d e r '>' z Space q u i t Enter
 vim=/session/1/client/1/self/vim
 keymap="$("$BIN" cli cat "$vim/keymap")"
 wanted=$'bind <C-CR> "FipeRun" "Run code block"'
 wanted+=$'\nbind <Leader>/ "sg" "Search cwd"'
 wanted+=$'\nbind <Leader>Y "point -yank -text" "Copy reference and text"'
+wanted+=$'\nbind <Leader>bd "bd" "Close buffer"'
+wanted+=$'\nbind <Leader>bl "pick buffers" "List buffers"'
 wanted+=$'\nbind <Leader>fb "pick buffers" "Switch buffer"'
 wanted+=$'\nbind <Leader>ff "pick files" "Find file"'
 wanted+=$'\nbind <Leader>gb "GitBranches" "Git branches"'
@@ -1174,12 +1176,18 @@ wanted+=$'\nbind <Leader>ghp "GitPreviewHunk" "Preview hunk"'
 wanted+=$'\nbind <Leader>ghr "GitResetHunk" "Reset hunk"'
 wanted+=$'\nbind <Leader>ghs "GitStageHunk" "Stage hunk"'
 wanted+=$'\nbind <Leader>gl "GitLog" "Git log"'
-wanted+=$'\nbind <Leader>q quit\nbind <Leader>w write'
+wanted+=$'\nbind <Leader>qa "qa" "Quit all"'
+wanted+=$'\nbind <Leader>sC "pick commands" "Find command"'
+wanted+=$'\nbind <Leader>sg "sg" "Search file contents"'
+wanted+=$'\nbind <Leader>w write'
 wanted+=$'\nbind <Leader>y "point -yank" "Copy point to clipboard"'
+wanted+=$'\nbind <Leader>z quit'
 wanted+=$'\nbind <M-x> "pick commands" "Run command"'
 wanted+=$'\nbind <S-CR> "FipeRunNext" "Run next code block"'
+wanted+=$'\nbind [b "bprevious" "Previous buffer"'
 wanted+=$'\nbind [d "DiagnosticPrevious" "Previous diagnostic"'
 wanted+=$'\nbind [h "GitPreviousHunk" "Previous Git hunk"'
+wanted+=$'\nbind ]b "bnext" "Next buffer"'
 wanted+=$'\nbind ]d "DiagnosticNext" "Next diagnostic"'
 wanted+=$'\nbind ]h "GitNextHunk" "Next Git hunk"'
 [[ "$keymap" == "$wanted" ]] \
@@ -1217,9 +1225,46 @@ shown bound 'cat'
 shown bound 'ls'
 keys bound C-d
 editing bound f
-keys bound '\' q
+keys bound '\' z
 ended bound
 [[ "$ENDED" == 0 ]] || fail "the bound pane did not quit"
+
+# --- finding two plans, switching buffers and discovering how to quit ---
+mkdir -p "$DIR/plans"
+printf 'Plan the launch\n' > "$DIR/plans/launch.md"
+printf 'Finish the checklist\n' > "$DIR/plans/review.md"
+start plans "$DIR/plans" "$BIN review.md"
+editing plans review.md
+keys plans Space f f
+shown plans '^Files>'
+keys plans l a u n c h
+shown plans '^> launch.md'
+keys plans Enter
+editing plans launch.md
+keys plans Space / c h e c k l i s t
+shown plans '^> review.md:1:12'
+keys plans Enter
+editing plans review.md
+keys plans Space b l
+shown plans '^Buffers>'
+shown plans '^..launch.md$'
+shown plans '^..review.md$'
+keys plans l a u n c h Enter
+editing plans launch.md
+keys plans ']' b
+editing plans review.md
+keys plans '[' b
+editing plans launch.md
+keys plans Space b d
+editing plans review.md
+keys plans Space b l l a u n c h
+shown plans 'No matches'
+keys plans Escape Space s C q u i t
+shown plans '^Commands> quit'
+shown plans ':qa  <Leader>qa  Quit all'
+keys plans Escape Space q a
+ended plans
+[[ "$ENDED" == 0 ]] || fail "quit all did not close the plan editor"
 
 # --- a Fipe game over a Buffer and a runaway bound resolver -----------
 mkdir -p "$DIR/tetromino" "$DIR/tetromino-home/reovim"
