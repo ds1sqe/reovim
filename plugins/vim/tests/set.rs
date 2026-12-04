@@ -29,6 +29,7 @@ fn choices_and_numbers_query_assign_and_reset() {
     for (name, default, new) in [
         ("signcolumn", "auto", "yes"),
         ("scrolloff", "0", "3"),
+        ("timeoutlen", "1000", "0"),
         ("sidescrolloff", "8", "0"),
     ] {
         let mut vim = Vim::default();

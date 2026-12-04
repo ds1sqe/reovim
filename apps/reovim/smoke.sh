@@ -1160,7 +1160,7 @@ holds "$DIR/bound/f" 'ne'
 
 # The same `bind`, typed live. `<` and `>` are the notation's own and
 # no key name of tmux's.
-keys bound : b i n d Space '<' L e a d e r '>' z Space q u i t Enter
+keys bound : b i n d Space '<' L e a d e r '>' q Space q u i t Enter
 vim=/session/1/client/1/self/vim
 keymap="$("$BIN" cli cat "$vim/keymap")"
 wanted=$'bind <C-CR> "FipeRun" "Run code block"'
@@ -1176,6 +1176,7 @@ wanted+=$'\nbind <Leader>ghp "GitPreviewHunk" "Preview hunk"'
 wanted+=$'\nbind <Leader>ghr "GitResetHunk" "Reset hunk"'
 wanted+=$'\nbind <Leader>ghs "GitStageHunk" "Stage hunk"'
 wanted+=$'\nbind <Leader>gl "GitLog" "Git log"'
+wanted+=$'\nbind <Leader>q quit'
 wanted+=$'\nbind <Leader>qa "qa" "Quit all"'
 wanted+=$'\nbind <Leader>sC "pick commands" "Find command"'
 wanted+=$'\nbind <Leader>sg "sg" "Search file contents"'
@@ -1190,7 +1191,6 @@ wanted+=$'\nbind <Leader>tw "set wrap!" "Toggle wrap"'
 wanted+=$'\nbind <Leader>uo "options" "Options list"'
 wanted+=$'\nbind <Leader>w write'
 wanted+=$'\nbind <Leader>y "point -yank" "Copy point to clipboard"'
-wanted+=$'\nbind <Leader>z quit'
 wanted+=$'\nbind <M-x> "pick commands" "Run command"'
 wanted+=$'\nbind <S-CR> "FipeRunNext" "Run next code block"'
 wanted+=$'\nbind [b "bprevious" "Previous buffer"'
@@ -1234,15 +1234,16 @@ shown bound 'cat'
 shown bound 'ls'
 keys bound C-d
 editing bound f
-keys bound '\' z
+keys bound '\' q
 ended bound
 [[ "$ENDED" == 0 ]] || fail "the bound pane did not quit"
 
 # --- finding two plans, switching buffers and discovering how to quit ---
-mkdir -p "$DIR/plans"
+mkdir -p "$DIR/plans" "$DIR/plans-home/reovim"
 printf 'Plan the launch\n' > "$DIR/plans/launch.md"
-printf 'Finish the checklist\n' > "$DIR/plans/review.md"
-start plans "$DIR/plans" "$BIN review.md"
+printf 'Finish the checklist\nReview changes\n' > "$DIR/plans/review.md"
+printf '%s\n' 'bind <Leader>q "2"' > "$DIR/plans-home/reovim/init"
+start plans "$DIR/plans" "XDG_CONFIG_HOME='$DIR/plans-home' $BIN review.md"
 editing plans review.md
 keys plans Space f f
 shown plans '^Files>'
@@ -1271,7 +1272,13 @@ shown plans 'No matches'
 keys plans Escape Space s C q u i t
 shown plans '^Commands> quit'
 shown plans ':qa  <Leader>qa  Quit all'
-keys plans Escape Space q a
+keys plans Escape g g 0 Space q
+shown plans 'review.md  2:1  r'
+keys plans g g 0 Space q x
+shown plans '^[+ ]*eview changes'
+keys plans : w Enter
+holds "$DIR/plans/review.md" $'Finish the checklist\neview changes'
+keys plans Space q a
 ended plans
 [[ "$ENDED" == 0 ]] || fail "quit all did not close the plan editor"
 

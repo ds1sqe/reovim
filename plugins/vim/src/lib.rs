@@ -2271,14 +2271,17 @@ impl Vim {
             .iter()
             .filter_map(|input| key_of(&input.press))
             .collect();
+        self.held.shorter = None;
         match self.keymap.fact(&keys) {
             Fact::Exact(line) => {
                 self.held.keys.clear();
                 Some(self.binding(&line))
             }
-            // No timeout: the next key settles it, a macro's too, and
-            // nothing settles where the fed keys run out.
-            Fact::Longer(_) | Fact::Prefix => Some(Effect::Nothing),
+            fact @ Fact::Longer(_) => {
+                self.arm_binding(fact);
+                Some(Effect::Nothing)
+            }
+            Fact::Prefix => Some(Effect::Nothing),
             Fact::None if keys.len() == 1 => {
                 self.held.keys.clear();
                 None
@@ -2483,6 +2486,7 @@ impl Vim {
         {
             return self.error("E: keymap refused: NoSpace");
         }
+        self.refresh_held_binding();
         Effect::Moved
     }
 
@@ -2490,6 +2494,7 @@ impl Vim {
     /// where there was none. There is no `unbind` of its own.
     fn unbound(&mut self, keys: &[Key]) -> Effect {
         if self.keymap.unbind(keys) {
+            self.refresh_held_binding();
             return Effect::Moved;
         }
         self.error("E31: No such mapping")

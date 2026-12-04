@@ -10,6 +10,7 @@ use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, Stub, typed};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
 use std::cell::Cell;
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 thread_local! { static NOW: Cell<u64> = const { Cell::new(1_000_000_000) }; }
@@ -319,4 +320,19 @@ fn default_toggle_keys_show_and_apply_both_transitions() {
             assert!(frame.status.contains(&feedback), "{}", frame.status);
         }
     }
+}
+
+#[test]
+fn ambiguous_prefix_shows_its_own_line_among_many_continuations() {
+    let mut init = String::from("bind <Space>q \"2\" \"Short binding\"\n");
+    for key in 'a'..='j' {
+        writeln!(init, "bind <Leader>q{key} 3").unwrap();
+    }
+    let mut s = Scene::with_editor("whichkey-exact", Editor::with_init(init));
+    typed(&mut s.tui, "<Space>q");
+    NOW.set(s.deadline());
+    s.tui.tick().unwrap();
+    let shown = s.shown();
+    assert!(shown.lines().any(|l| l == "<Space>q  Short binding"), "{shown}");
+    assert!(shown.lines().any(|l| l.starts_with("<Leader>qa  ")), "{shown}");
 }

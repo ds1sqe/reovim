@@ -157,15 +157,21 @@ uses the simple command's metadata first line, then the bound line.
 Which-key reads Context.keymap through this declaration, never parses the
 replay script or names a concrete editing Plugin. It shows continuations
 after 500 ms of the current held prefix, using the Host clock in chrome.md.
-A changed prefix restarts the delay; clear/owner loss hides immediately.
-This is presentation only: no automatic binding execution or held-key
-release. Exact-with-longer, replay, origin and macro semantics stay owned
-by the resolver.
+A changed prefix restarts the delay. Clearing it or losing its owner hides
+the hints immediately. The exact binding appears first so it stays visible
+when continuations fill the drawer.
 
-Its View declares `whichkey.deadline() -> u64` READ, 0 meaning none. The
-drawer caches it, shortens its normal poll wait and reads the View when
-due; real Modify events independently refresh state. Only this declared
-READ api is forwarded for the role. No periodic Plugin tick/source polling.
+The which-key View declares `whichkey.deadline() -> u64` READ, 0 meaning none.
+The drawer caches it, shortens its normal poll wait and reads the View when
+due. Modify events independently refresh the hints. The role forwards only
+this READ API. The drawer uses the cached deadline between events.
+
+Vim owns binding resolution. When typed keys match a complete binding and
+also begin a longer one, Vim waits up to `timeoutlen` milliseconds (default
+1000). A continuation that arrives before the deadline extends the sequence.
+A mismatch or expiry runs the shorter binding first. The next key can then
+start a new mapping. A pure prefix or unfinished macro still waits for input.
+Vim checks expiry on its existing active editor turn.
 
 ## Commands and explorer
 

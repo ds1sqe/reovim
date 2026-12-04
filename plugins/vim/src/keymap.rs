@@ -10,11 +10,11 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use reovim_client_api::resolver::Input;
 use reovim_client_api::{
     chrome::keymap::{Binding, Hints},
     notation,
 };
+use reovim_client_api::{origin::TYPED, resolver::Input};
 
 use crate::Key;
 
@@ -24,7 +24,7 @@ pub enum Fact {
     /// They are a binding, and no longer binding begins with them.
     Exact(String),
     /// They are a binding, and a longer one begins with them too: the
-    /// line waits here until the next key settles which it is.
+    /// line waits for a continuation or the binding deadline.
     Longer(String),
     /// They are no binding, but a longer one begins with them.
     Prefix,
@@ -42,6 +42,7 @@ pub struct Held {
     /// The inputs held while the map may still answer for them, each
     /// the `Press` its key was taken with and whose key it is.
     pub(crate) keys: Vec<Input>,
+    pub(crate) shorter: Option<String>,
     /// The inputs the map answered for none of, which the host's
     /// queue runs again. They keep the origin they were taken with,
     /// and leave here marked `released`, so the queue alone says both
@@ -61,9 +62,12 @@ pub struct Keymap {
     pub(crate) revision: u64,
     /// What `<Leader>` stands for, as typed.
     pub(crate) leader: String,
+    pub(crate) timeout_ms: u32,
 }
 
 pub const DEFAULT_LEADER: &str = "<Space>";
+
+pub const DEFAULT_TIMEOUT_MS: u32 = 1000;
 
 impl Default for Keymap {
     /// Leader bindings follow the configured key, initially Space.
@@ -90,7 +94,12 @@ impl Default for Keymap {
         // folds raw ESC x into Alt; separating them needs byte-level input
         // before crossterm, not a timeout after bytes have coalesced.
         map.insert(String::from("<M-x>"), binding("<M-x>", "cli", "Open CLI"));
-        Self { map, leader: String::from(DEFAULT_LEADER), revision: 0 }
+        Self {
+            map,
+            leader: String::from(DEFAULT_LEADER),
+            revision: 0,
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+        }
     }
 }
 
@@ -237,6 +246,77 @@ impl crate::Vim {
         self.keymap.map.values()
     }
 
+    /// Monotonic nanoseconds when the shorter typed binding becomes due.
+    /// A pure prefix has no deadline. See [`Self::settle_binding`].
+    ///
+    /// ```
+    /// let vim = reovim_plugin_vim::Vim::default();
+    /// assert_eq!(vim.binding_deadline(), None);
+    /// ```
+    #[must_use]
+    pub fn binding_deadline(&self) -> Option<u64> {
+        self.held.shorter.as_ref()?;
+        let last = self.held.keys.last()?;
+        Some(
+            last.press
+                .when
+                .saturating_add(u64::from(self.keymap.timeout_ms) * 1_000_000),
+        )
+    }
+
+    /// Resolve a waiting binding before consuming the next input. Pass
+    /// its arrival time, or the host clock on an idle turn. A mismatch
+    /// stays in the caller's queue so it can begin another mapping.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Vim, keyed};
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"plan\n");
+    /// vim.bind("x", "set wrap");
+    /// vim.bind("xx", "quit");
+    /// let p = Press { key: 0, when: 100, source: NONE };
+    /// vim.key(keyed(Key::Char('x'), origin::TYPED, &p));
+    /// assert_eq!(vim.binding_deadline(), Some(1_000_000_100));
+    /// assert!(vim.settle_binding(1_000_000_099, None).is_none());
+    /// assert!(vim.settle_binding(1_000_000_100, None).is_some());
+    /// assert_eq!(vim.binding_deadline(), None);
+    /// ```
+    pub fn settle_binding(
+        &mut self,
+        when: u64,
+        next: Option<Key>,
+    ) -> Option<crate::Effect> {
+        if when < self.binding_deadline()? && self.continues_binding(next?) {
+            return None;
+        }
+        let line = self.held.shorter.take()?;
+        self.held.keys.clear();
+        let effect = self.binding(&line);
+        Some(self.absolute_effect(effect))
+    }
+
+    fn continues_binding(&self, next: Key) -> bool {
+        let mut keys = self.binding_state().0;
+        keys.push(next);
+        self.keymap.fact(&keys) != Fact::None
+    }
+
+    pub(super) fn refresh_held_binding(&mut self) {
+        if !self.held.keys.is_empty() {
+            let keys = self.binding_state().0;
+            self.arm_binding(self.keymap.fact(&keys));
+        }
+    }
+
+    pub(super) fn arm_binding(&mut self, fact: Fact) {
+        let typed = self.held.keys.iter().all(|input| input.origin == TYPED);
+        self.held.shorter = match fact {
+            Fact::Longer(line) if typed => Some(line),
+            _ => None,
+        };
+    }
+
     /// Actual held keys and binding generation for event publication.
     #[must_use]
     pub fn binding_state(&self) -> (Vec<Key>, u64) {
@@ -276,17 +356,26 @@ impl crate::Vim {
             prefix.truncate(prefix.floor_char_boundary(4093));
             prefix.push_str("...");
         }
-        let bindings = self
-            .keymap
-            .map
-            .iter()
-            .filter_map(|(bound, value)| {
-                let read = self.keymap.read(bound)?;
-                read.starts_with(&keys).then(|| value.clone())
-            })
-            .collect();
+        let bindings = matching_hints(&self.keymap, &keys);
         Hints { prefix, since, bindings }
     }
+}
+
+fn matching_hints(keymap: &Keymap, keys: &[Key]) -> Vec<Binding> {
+    let mut bindings = Vec::new();
+    let mut exact = None;
+    for binding in keymap.map.values() {
+        let Some(read) = keymap.read(&binding.keys) else { continue };
+        if read == keys {
+            exact.get_or_insert(binding);
+        } else if read.starts_with(keys) {
+            bindings.push(binding.clone());
+        }
+    }
+    if let Some(binding) = exact {
+        bindings.insert(0, binding.clone());
+    }
+    bindings
 }
 
 #[cfg(test)]

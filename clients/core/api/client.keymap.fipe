@@ -3,7 +3,7 @@
 ##! resolution order. Empty prefix yields no hints. Prefix is display
 ##! text, visibly truncated if needed; it is never executable identity.
 ##! `since` is Host monotonic ns, zero when no prefix is held. Prefix,
-##! binding and Leader changes emit Modify. Timeout never resolves keys.
+##! binding and Leader changes emit Modify. Hints are passive.
 ##! The map holds at most 4096 bindings and 4 MiB encoded binding data.
 ##! Doc is the optional third bind argument; empty docs use command
 ##! metadata's first line, then the bound line. There is one bind door.

@@ -6,7 +6,6 @@ use alloc::vec::Vec;
 use reovim_client_api::Key;
 use reovim_client_api::chrome::keymap;
 use reovim_kernel_interface::{Calls, Error, Kind, Rd};
-use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
 #[derive(Default)]
 pub struct Hints {
@@ -99,8 +98,7 @@ fn began(ctx: &dyn Calls, empty: bool) -> Result<u64, Error> {
     if empty {
         return Ok(0);
     }
-    let clock = cell::resolve(ctx, ROOT, "/self/dev/clock")?;
-    Ok(decode::<u64>(&ops::bytes(ctx, clock)?)?.max(1))
+    Ok(crate::clock_now(ctx)?.max(1))
 }
 
 fn description<'a>(

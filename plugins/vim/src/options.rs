@@ -39,6 +39,7 @@ enum Owner {
     Search(fn(&mut Options) -> &mut bool),
     View(View),
     Leader,
+    Timeout,
     Client(&'static str),
 }
 
@@ -137,6 +138,12 @@ pub static OPTIONS: &[OptionSpec] = &[
         short: "",
         kind: Kind::Value,
         owner: Owner::Leader,
+    },
+    OptionSpec {
+        name: "timeoutlen",
+        short: "tm",
+        kind: Kind::Value,
+        owner: Owner::Timeout,
     },
     flag!("number", "nu", number),
     flag!("relativenumber", "rnu", relativenumber),
@@ -285,6 +292,7 @@ impl OptionSpec {
                 let mut options = vim.search.options;
                 Some(bit(*field(&mut options)).into())
             }
+            Owner::Timeout => Some(vim.keymap.timeout_ms.to_string()),
             Owner::Leader => Some(vim.keymap.leader.clone()),
             Owner::Client(_) => None,
         }
@@ -294,6 +302,7 @@ impl OptionSpec {
         match &self.owner {
             Owner::View(view) => (view.read)(&Values::default()),
             Owner::Search(field) => bit(*field(&mut Options::default())).into(),
+            Owner::Timeout => crate::keymap::DEFAULT_TIMEOUT_MS.to_string(),
             Owner::Leader => crate::keymap::DEFAULT_LEADER.into(),
             Owner::Client(value) => (*value).into(),
         }
@@ -305,9 +314,13 @@ impl OptionSpec {
             Owner::Search(field) => {
                 *field(&mut vim.search.options) = value == "1";
             }
+            Owner::Timeout if let Ok(ms) = value.parse() => {
+                vim.keymap.timeout_ms = ms;
+            }
             Owner::Leader if vim.keymap.read(value).is_some() => {
                 vim.keymap.leader = value.into();
                 vim.keymap.revision = vim.keymap.revision.wrapping_add(1);
+                vim.refresh_held_binding();
             }
             _ => return false,
         }
@@ -616,6 +629,7 @@ pub struct Opening(Saved);
 enum Saved {
     Search(fn(&mut Options) -> &mut bool, bool),
     Leader(String),
+    Timeout(u32),
     View(alloc::boxed::Box<ViewOpening>),
 }
 
@@ -644,6 +658,7 @@ impl Vim {
                 let mut options = self.search.options;
                 Saved::Search(*field, *field(&mut options))
             }
+            Owner::Timeout => Saved::Timeout(self.keymap.timeout_ms),
             Owner::Leader => Saved::Leader(self.keymap.leader.clone()),
             Owner::View(view) => {
                 let target = self.retained_window(window)?;
@@ -708,9 +723,11 @@ impl Vim {
     pub fn restore_option(&mut self, opening: Opening) {
         match opening.0 {
             Saved::Search(field, old) => *field(&mut self.search.options) = old,
+            Saved::Timeout(ms) => self.keymap.timeout_ms = ms,
             Saved::Leader(old) if self.keymap.leader != old => {
                 self.keymap.leader = old;
                 self.keymap.revision = self.keymap.revision.wrapping_add(1);
+                self.refresh_held_binding();
             }
             Saved::Leader(_) => (),
             Saved::View(old) => {

@@ -7,6 +7,8 @@
 //! the unbound Alt alone, which nvim and we type alike.
 
 mod common;
+#[path = "bind/timeout.rs"]
+mod timeout;
 use common::completed as typed;
 
 use std::rc::Rc;
@@ -377,6 +379,7 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "hlsearch",
             "vi",
             "leader",
+            "timeoutlen",
             "number",
             "relativenumber",
             "wrap",

@@ -1485,6 +1485,37 @@ impl Editor {
         if self.vim.borrow().waiting() {
             return self.waited(ctx);
         }
+        if let Some(effect) = self.settled_binding(ctx)? {
+            self.performed(ctx, effect)?;
+        } else if !self.run_input(ctx)? {
+            return Ok(false);
+        }
+        self.present_output(ctx)?;
+        self.picked(ctx);
+        self.ensure_prompt(ctx)?;
+        self.publish_message(ctx)?;
+        self.observe_hints(ctx)?;
+        self.tail();
+        Ok(true)
+    }
+
+    fn settled_binding(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<Option<Effect>, Error> {
+        if self.vim.borrow().binding_deadline().is_none() {
+            return Ok(None);
+        }
+        let press = self.queue.borrow().front().map(|i| i.press.clone());
+        let when = match &press {
+            Some(press) => press.when,
+            None => clock_now(ctx)?,
+        };
+        let next = press.and_then(|p| Key::of(p.key));
+        Ok(self.vim.borrow_mut().settle_binding(when, next))
+    }
+
+    fn run_input(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let Some(queued) = self.queue.borrow_mut().pop_front() else {
             return Ok(false);
         };
@@ -1510,14 +1541,7 @@ impl Editor {
             self.performed(ctx, effect)
         };
         self.vim.borrow_mut().unfed();
-        result?;
-        self.present_output(ctx)?;
-        self.picked(ctx);
-        self.ensure_prompt(ctx)?;
-        self.publish_message(ctx)?;
-        self.observe_hints(ctx)?;
-        self.tail();
-        Ok(true)
+        result.map(|()| true)
     }
 
     /// One turn of a frame while a search waits: the key that ends it,
@@ -3413,6 +3437,11 @@ fn logged_unit(ctx: &dyn Calls, diagnostic: &str) -> Result<(), Error> {
 fn logged(ctx: &dyn Calls, level: u8, text: &str) -> Result<(), Error> {
     let log = cell::resolve(ctx, ROOT, "/sys/log")?;
     ops::put(ctx, log, format!("<{level}>{text}").into_bytes()).map(|_| ())
+}
+
+fn clock_now(ctx: &dyn Calls) -> Result<u64, Error> {
+    let clock = cell::resolve(ctx, ROOT, "/self/dev/clock")?;
+    decode(&ops::bytes(ctx, clock)?)
 }
 
 fn startup_observed<T>(
