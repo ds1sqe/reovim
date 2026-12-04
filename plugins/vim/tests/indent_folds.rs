@@ -260,7 +260,7 @@ fn source_options_cancel_work_and_oversized_indexes_report_once() {
     vim.set("fdm=unknown");
     assert_eq!(vim.view_options().foldmethod, "indent");
     vim.set("fdm?");
-    assert!(vim.notice().2.contains("foldmethod=indent"));
+    assert!(vim.notice().2.contains("foldmethod: indent"));
     vim.set("fdi& fdm&");
     assert_eq!(vim.view_options().foldmethod, "marker");
     assert_eq!(vim.view_options().foldignore, "#");

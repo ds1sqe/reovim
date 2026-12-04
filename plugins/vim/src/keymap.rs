@@ -63,6 +63,8 @@ pub struct Keymap {
     pub(crate) leader: String,
 }
 
+pub const DEFAULT_LEADER: &str = "<Space>";
+
 impl Default for Keymap {
     /// Leader bindings follow the configured key, initially Space.
     fn default() -> Self {
@@ -88,7 +90,7 @@ impl Default for Keymap {
         // folds raw ESC x into Alt; separating them needs byte-level input
         // before crossterm, not a timeout after bytes have coalesced.
         map.insert(String::from("<M-x>"), binding("<M-x>", "cli", "Open CLI"));
-        Self { map, leader: String::from("<Space>"), revision: 0 }
+        Self { map, leader: String::from(DEFAULT_LEADER), revision: 0 }
     }
 }
 

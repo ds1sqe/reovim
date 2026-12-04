@@ -321,7 +321,7 @@ fn sign_number_mode_keeps_unmarked_labels_and_source_gutter_hits() {
         assert_eq!(editor.position(), (1, 0), "{options}");
     }
     typed(&mut tui, ":set scl=number<CR>:set scl?<CR>");
-    assert!(reovim_rig::said(&mut tui).contains("signcolumn=number"));
+    assert!(reovim_rig::said(&mut tui).contains("signcolumn: number"));
     typed(&mut tui, ":set scl&<CR>");
     assert_eq!(snapshot(&host).signcolumn, "auto");
     let rd = cell::resolve(&host.own(), ROOT, "/self/vim/options/signcolumn")

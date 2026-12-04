@@ -165,7 +165,7 @@ fn set_completes_the_options_and_their_no_forms() {
         concat!(
             ":set noignorecase   [noignorecase]  nosmartcase  nohlsearch  novi",
             "  nonumber  norelativenumber  nowrap  nolinebreak",
-            "  nocursorline  nolist  noindentguides  noscrollbar  nokinetic"
+            "  nocursorline  noindentguides  nolist  noscrollbar  nokinetic"
         )
     );
     typed(&mut tui, "<Esc>");
@@ -173,7 +173,7 @@ fn set_completes_the_options_and_their_no_forms() {
 
     // The completed option is the one that runs: E518 would say so.
     typed(&mut tui, ":set hl<Tab><CR>");
-    assert_eq!(said(&mut tui), "");
+    assert_eq!(said(&mut tui), "hlsearch: on");
 }
 
 #[test]

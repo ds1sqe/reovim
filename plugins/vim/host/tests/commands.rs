@@ -116,7 +116,7 @@ fn file_substitution_options_and_binding_keep_their_text() {
     assert_eq!(editor.text(), "c d\ntwo\na b\n");
     assert_eq!(
         value(&host, "set", &[("options", text("ic hls"))]),
-        ok(text(""))
+        ok(text("ignorecase: on, hlsearch: on"))
     );
     assert_eq!(common::cat(&host, "options/ignorecase"), "1\n");
     assert_eq!(

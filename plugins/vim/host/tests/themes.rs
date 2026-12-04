@@ -92,6 +92,10 @@ fn init_data_and_unknown_meanings_use_the_public_setter_and_message_stream() {
     typed(&mut tui, ":source theme.fipe<CR>");
     assert_eq!(current(&host).name, "custom", "{}", frame(&mut tui).status);
     let accepted = current(&host);
+    typed(&mut tui, ":options<CR>jx");
+    assert_ne!(current(&host), accepted);
+    typed(&mut tui, "<Esc>");
+    assert_eq!(current(&host), accepted);
     typed(&mut tui, ":use client.theme<CR>");
     typed(
         &mut tui,

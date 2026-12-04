@@ -1,9 +1,12 @@
-//! Client-owned display options accessed through their shared cells.
+//! Shared set-word execution and the adapters for Client-owned settings.
 
-use alloc::string::String;
-use reovim_kernel_interface::{Calls, Error};
-use reovim_plugin_vim::Effect;
-use reovim_sdk::{cell, ops, walk::ROOT};
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use reovim_client_api::{chrome::theme, windows::scrolling};
+use reovim_kernel_interface::{Calls, Error, Handle, Kind, Rights};
+use reovim_plugin_vim::options::{self, OptionSpec};
+use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
 use crate::Editor;
 
@@ -11,135 +14,178 @@ impl Editor {
     pub(super) fn set_options(
         &self,
         ctx: &dyn Calls,
-        options: &str,
+        words: &str,
     ) -> Result<String, Error> {
-        self.did(ctx, |_| Effect::Nothing)?;
-        for word in options.split_whitespace() {
-            self.set_option_word(ctx, word)?;
+        let origin = self.preview_origin()?;
+        if origin.is_some_and(|rd| !self.stays.borrow().contains_key(&rd)) {
+            self.fails("The window that opened this listing has closed");
+            return Ok(self.message());
         }
-        self.publish_hints(ctx)?;
-        self.publish_options(ctx)?;
-        Ok(self.vim.borrow_mut().saying())
-    }
-
-    fn set_option_word(
-        &self,
-        ctx: &dyn Calls,
-        word: &str,
-    ) -> Result<(), Error> {
-        if self.vim.borrow().ringing() || self.display_option(ctx, word)? {
-            return Ok(());
-        }
-        let effect = self.vim.borrow_mut().set(word);
-        self.act(ctx, effect)
-    }
-
-    fn display_option(
-        &self,
-        ctx: &dyn Calls,
-        word: &str,
-    ) -> Result<bool, Error> {
-        if self.scrollbar_option(ctx, word)?
-            || self.kinetic_option(ctx, word)?
+        let mut rows = Vec::new();
+        let mut failed = None;
+        let mut words = words.split_whitespace();
+        while failed.is_none()
+            && let Some(word) = words.next()
         {
-            return Ok(true);
-        }
-        let (name, value) =
-            word.split_once('=').map_or((word, None), |(n, v)| (n, Some(v)));
-        let reset = matches!(name, "showtabline&" | "stal&");
-        if !matches!(
-            name,
-            "showtabline"
-                | "showtabline?"
-                | "stal"
-                | "stal?"
-                | "showtabline&"
-                | "stal&"
-        ) {
-            return Ok(false);
-        }
-        let rd = cell::resolve(
-            ctx,
-            ROOT,
-            "/self/dev/display/0/options/showtabline",
-        )?;
-        if let Some(value) = value.or_else(|| reset.then_some("1")) {
-            return self.set_tabline(ctx, rd, word, value).map(|()| true);
-        }
-        let value = String::from_utf8(ops::bytes(ctx, rd)?)
-            .map_err(|_| Error::Invalid)?;
-        self.says(&alloc::format!("  showtabline={}", value.trim()));
-        Ok(true)
-    }
-
-    fn scrollbar_option(
-        &self,
-        ctx: &dyn Calls,
-        word: &str,
-    ) -> Result<bool, Error> {
-        let value = match word {
-            "scrollbar" | "scrollbar&" => Some("1"),
-            "noscrollbar" => Some("0"),
-            "scrollbar?" => None,
-            _ => return Ok(false),
-        };
-        let rd =
-            cell::resolve(ctx, ROOT, "/self/dev/display/0/options/scrollbar")?;
-        if let Some(value) = value {
-            ops::put(ctx, rd, value.as_bytes().to_vec())?;
-            return Ok(true);
-        }
-        let value = ops::bytes(ctx, rd)?;
-        let off = if value.trim_ascii() == b"0" { "no" } else { "" };
-        self.says(&alloc::format!("  {off}scrollbar"));
-        Ok(true)
-    }
-
-    fn kinetic_option(
-        &self,
-        ctx: &dyn Calls,
-        word: &str,
-    ) -> Result<bool, Error> {
-        use reovim_client_api::windows::scrolling;
-        use reovim_kernel_interface::Rights;
-        let value = match word {
-            "kinetic" => Some(true),
-            "nokinetic" | "kinetic&" => Some(false),
-            "kinetic?" => None,
-            _ => return Ok(false),
-        };
-        let rd = cell::resolve(ctx, ROOT, "/self/dev/scrolling")?;
-        let h = ctx.open(rd, Rights::READ.union(Rights::WRITE))?;
-        let mut calls = ctx;
-        let mut call = scrolling::Call(&mut calls, h);
-        let result = match value {
-            Some(value) => call.configure(value).map(|()| value),
-            None => call.kinetic(),
-        };
-        let closed = ops::close(ctx, h);
-        let enabled = result?;
-        closed?;
-        let shown = if enabled { "  kinetic" } else { "  nokinetic" };
-        if value.is_none() {
-            self.says(shown);
-        }
-        Ok(true)
-    }
-
-    fn set_tabline(
-        &self,
-        ctx: &dyn Calls,
-        rd: reovim_kernel_interface::Rd,
-        word: &str,
-        value: &str,
-    ) -> Result<(), Error> {
-        match ops::put(ctx, rd, value.as_bytes().to_vec()) {
-            Ok(_) => Ok(()),
-            Err(Error::Invalid) => {
-                self.fails(&alloc::format!("E474: Invalid argument: {word}"));
-                Ok(())
+            match self.option_word(ctx, origin, word)? {
+                Ok(Some(row)) => rows.push(row),
+                Ok(None) => (),
+                Err(error) => failed = Some(error),
             }
-            Err(error) => Err(error),
+        }
+        if let Some(origin) = origin {
+            self.redraw_options(ctx, origin)?;
+        }
+        self.publish_options(ctx)?;
+        self.publish_hints(ctx)?;
+        if failed.is_some() && !self.initializing.get() {
+            self.messages.borrow().push(ctx, 6, &rows.join(", "))?;
+        }
+        if let Some(error) = failed {
+            self.fails(&error);
+            return Ok(error);
+        }
+        Ok(if self.initializing.get() {
+            String::new()
+        } else {
+            rows.join(", ")
+        })
+    }
+
+    fn option_word(
+        &self,
+        ctx: &dyn Calls,
+        origin: Option<reovim_kernel_interface::Rd>,
+        word: &str,
+    ) -> Result<Result<Option<String>, String>, Error> {
+        let parsed = match options::parse(word) {
+            Ok(Some(parsed)) => parsed,
+            Ok(None) => return Ok(Ok(None)),
+            Err(message) => return Ok(Err(message)),
+        };
+        let spec = parsed.spec;
+        if !spec.client_owned() {
+            let mut vim = self.vim.borrow_mut();
+            let target = origin.unwrap_or(self.stay()?.window);
+            let result = vim.preview_option(target, parsed)?;
+            return Ok(result.map(Some));
+        }
+        let before = client_value(ctx, spec.name)?;
+        let Some(value) = parsed.value(&before) else {
+            return Ok(Ok(Some(spec.feedback(&before, false))));
+        };
+        let result = write_client(ctx, spec.name, &value);
+        if spec.name == "colorscheme"
+            && matches!(result, Err(Error::Invalid | Error::Gone))
+        {
+            return Ok(Err(format!(
+                "E185: Cannot find color scheme '{}'",
+                value.escape_debug()
+            )));
+        }
+        if result == Err(Error::Invalid) {
+            return Ok(Err(format!("E474: Invalid argument: {word}")));
+        }
+        result?;
+        let after = client_value(ctx, spec.name)?;
+        if before != after {
+            self.client_option_changed(ctx, spec)?;
+        }
+        Ok(Ok(Some(spec.feedback(&after, before == after))))
+    }
+
+    pub(super) fn client_option_changed(
+        &self,
+        ctx: &dyn Calls,
+        spec: &OptionSpec,
+    ) -> Result<(), Error> {
+        let legacy = self.legacy.borrow();
+        let stays = self.stays.borrow();
+        let cells = stays.values().map(|s| &s.cells).chain(legacy.iter());
+        for cells in cells {
+            let (rd, _) = cells
+                .options
+                .iter()
+                .find(|(_, s)| s.name == spec.name)
+                .ok_or(Error::Invalid)?;
+            ctx.changed(*rd, Kind::Modify)?;
+            ctx.changed(cells.options_root, Kind::Modify)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn client_value(ctx: &dyn Calls, name: &str) -> Result<String, Error> {
+    match name {
+        "colorscheme" => Ok(current_theme(ctx)?.name),
+        "kinetic" => {
+            at(ctx, "/self/dev/scrolling", Rights::READ, |mut c, h| {
+                scrolling::Call(&mut c, h)
+                    .kinetic()
+                    .map(|on| u8::from(on).to_string())
+            })
+        }
+        _ => {
+            let rd = display_cell(ctx, name)?;
+            let raw = ops::bytes(ctx, rd)?;
+            let value =
+                core::str::from_utf8(&raw).map_err(|_| Error::Invalid)?;
+            Ok(value.trim_end().into())
         }
     }
+}
+
+pub fn write_client(
+    ctx: &dyn Calls,
+    name: &str,
+    value: &str,
+) -> Result<(), Error> {
+    match name {
+        "colorscheme" => {
+            let rd = cell::resolve(ctx, ROOT, "/self/dev/theme")?;
+            let preset = ops::lookup(ctx, rd, value)?;
+            install_theme(ctx, decode(&ops::bytes(ctx, preset)?)?)
+        }
+        "kinetic" => {
+            at(ctx, "/self/dev/scrolling", Rights::WRITE, |mut c, h| {
+                scrolling::Call(&mut c, h).configure(value == "1")
+            })
+        }
+        _ => ops::put(ctx, display_cell(ctx, name)?, value.as_bytes().to_vec())
+            .map(drop),
+    }
+}
+
+fn display_cell(
+    ctx: &dyn Calls,
+    name: &str,
+) -> Result<reovim_kernel_interface::Rd, Error> {
+    cell::resolve(ctx, ROOT, &format!("/self/dev/display/0/options/{name}"))
+}
+
+pub fn current_theme(ctx: &dyn Calls) -> Result<theme::Theme, Error> {
+    at(ctx, "/self/dev/theme", Rights::READ, |mut c, h| {
+        theme::Call(&mut c, h).current()
+    })
+}
+
+pub fn install_theme(
+    ctx: &dyn Calls,
+    theme: theme::Theme,
+) -> Result<(), Error> {
+    at(ctx, "/self/dev/theme", Rights::WRITE, |mut c, h| {
+        theme::Call(&mut c, h).set(theme)
+    })
+}
+
+fn at<T>(
+    ctx: &dyn Calls,
+    path: &str,
+    rights: Rights,
+    call: impl FnOnce(&dyn Calls, Handle) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let h = ctx.open(cell::resolve(ctx, ROOT, path)?, rights)?;
+    let result = call(ctx, h);
+    ops::close(ctx, h)?;
+    result
 }

@@ -5,6 +5,21 @@ numbering and presentation option cells; the TUI draws them and provides
 the source-row service. [Chrome](chrome.md)
 owns context/region lifecycle; [picker](picker.md) owns keymap bindings.
 
+## Changing options in Vim
+
+`:set wrap` turns wrapping on. `:set nowrap` turns it off. `:set wrap!`
+and `:set invwrap` toggle it. `:set wrap?` reports its value and
+`:set wrap&` restores the built-in default. A value option accepts
+`NAME=VALUE`. Its bare name also queries it. Bindings that run a single
+toggle show its current and next values in which-key.
+
+`:options` and `<Leader>uo` open a read-only list below the file. Move to
+an option with ordinary Vim motions or search. Press `x` to toggle a
+boolean, cycle the colour scheme, or edit a value on the command line.
+Submitting that line previews the value in the original window. Escape
+inside the prompt cancels typing. In the list, Enter keeps the preview.
+Escape, `q`, or closing the list another way restores the opening settings.
+
 ## Cells and mutation
 
 The editing Plugin owns `/self/vim/options` today. Its existing five cells

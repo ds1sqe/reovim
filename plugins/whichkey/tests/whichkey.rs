@@ -42,7 +42,8 @@ impl Scene {
                 r#"bind <Leader>ff "nohlsearch" "Clear again""#,
                 "\n",
                 "bind <Leader>w write\n",
-                "bind <Leader>z no_such_command\n"
+                "bind <Leader>z no_such_command\n",
+                r#"bind <Leader>tw "se invwrap" "Toggle wrap""#
             )
             .into(),
         );
@@ -270,4 +271,20 @@ fn hints_follow_a_split_context_and_return_after_it_closes() {
     NOW.set(due);
     s.tui.tick().unwrap();
     assert!(s.shown().contains("Clear search"));
+}
+
+#[test]
+fn a_bound_toggle_previews_then_reports_its_new_state() {
+    let mut s = Scene::new("whichkey-toggle");
+    for (preview, feedback) in
+        [("wrap  off → on", "wrap: on"), ("wrap  on → off", "wrap: off")]
+    {
+        typed(&mut s.tui, "<Space>t");
+        NOW.set(s.deadline());
+        s.tui.tick().unwrap();
+        assert!(s.shown().contains(preview), "{}", s.shown());
+        typed(&mut s.tui, "w");
+        let frame = s.tui.frame(80, 24).unwrap();
+        assert!(frame.status.contains(feedback), "{}", frame.status);
+    }
 }

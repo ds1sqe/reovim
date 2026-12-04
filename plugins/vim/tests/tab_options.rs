@@ -54,9 +54,9 @@ fn option_validation_queries_defaults_and_window_copies_are_coherent() {
         assert_eq!(vim.view_options().shiftwidth, 2);
     }
     vim.set("ts?");
-    assert!(vim.notice().2.contains("tabstop=4"));
+    assert!(vim.notice().2.contains("tabstop: 4"));
     vim.set("sw?");
-    assert!(vim.notice().2.contains("shiftwidth=2"));
+    assert!(vim.notice().2.contains("shiftwidth: 2"));
     vim.copy_window(Rd(1), Rd(2)).unwrap();
     vim.set("ts& sw&");
     assert_eq!(vim.view_options().tabstop, 8);

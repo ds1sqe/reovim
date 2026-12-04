@@ -206,7 +206,7 @@ fn kinetic_scrolling_is_opt_in_bounded_and_cancelled_by_a_key() {
     let (it, mut tui) = Windows::with_tui("pointer-kinetic-policy");
     it.rig.file("long", long_text().as_bytes());
     common::completed(&it.host, &mut tui, ":edit long<CR>:set kinetic?<CR>");
-    assert!(tui.frame(80, 23).unwrap().status.contains("nokinetic"));
+    assert!(tui.frame(80, 23).unwrap().status.contains("kinetic: off"));
     tui.pointer(packet(1, 2, 3, 8)).unwrap();
     tui.tick().unwrap();
     tui.frame(80, 23).unwrap();
@@ -230,7 +230,7 @@ fn kinetic_scrolling_is_opt_in_bounded_and_cancelled_by_a_key() {
     assert_eq!(it.view(it.first).top, decayed);
     assert_eq!(tui.wait_ms(100).unwrap(), 100);
     common::completed(&it.host, &mut tui, ":set kinetic& kinetic?<CR>");
-    assert!(tui.frame(80, 23).unwrap().status.contains("nokinetic"));
+    assert!(tui.frame(80, 23).unwrap().status.contains("kinetic: off"));
 }
 
 #[test]
@@ -400,11 +400,11 @@ fn scrollbar_setting_query_and_reset_share_the_client_cell() {
     common::completed(&it.host, &mut tui, ":set noscrollbar<CR>");
     assert_eq!(ops::bytes(&ctx, option).unwrap(), b"0\n");
     common::completed(&it.host, &mut tui, ":set scrollbar?<CR>");
-    assert!(tui.frame(80, 23).unwrap().status.contains("noscrollbar"));
+    assert!(tui.frame(80, 23).unwrap().status.contains("scrollbar: off"));
     common::completed(&it.host, &mut tui, ":set scrollbar&<CR>");
     assert_eq!(ops::bytes(&ctx, option).unwrap(), b"1\n");
     common::completed(&it.host, &mut tui, ":set scrollbar?<CR>");
-    assert!(tui.frame(80, 23).unwrap().status.contains("  scrollbar"));
+    assert!(tui.frame(80, 23).unwrap().status.contains("scrollbar: on"));
     assert!(
         reovim_plugin_vim::options("noscroll")
             .iter()

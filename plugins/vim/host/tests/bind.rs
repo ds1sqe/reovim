@@ -151,6 +151,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
             "bind <Leader>qa \"qa\" \"Quit all\"\n",
+            "bind <Leader>uo \"options\" \"Options list\"\n",
             "bind <Leader>w \"WindowMode\" \"Window mode\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
@@ -180,6 +181,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
             "bind <Leader>qa \"qa\" \"Quit all\"\n",
+            "bind <Leader>uo \"options\" \"Options list\"\n",
             "bind <Leader>w \"WindowMode\" \"Window mode\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
@@ -227,7 +229,7 @@ fn leader_before_and_after_a_set() {
     let (rig, mut tui, host, _seen) = three("bind-leader");
     typed(&host, &mut tui, ":bind <lt>Leader>w write my file<CR>");
     typed(&host, &mut tui, ":set leader=\\<CR>");
-    assert_eq!(said(&mut tui), "");
+    assert_eq!(said(&mut tui), "leader: \\");
     assert_eq!(cat(&host, "options/leader"), "\\\n");
 
     // The binding was made under Space and answers the leader as it is
@@ -239,11 +241,9 @@ fn leader_before_and_after_a_set() {
     assert_eq!(said(&mut tui), "E474: Invalid argument: leader=<Nope>");
     assert_eq!(cat(&host, "options/leader"), "\\\n", "still backslash");
 
-    // A leader is a value, and a switch is not: `leader` with none,
-    // `noleader`, and a value for a switch are each E474, while a
-    // name that is no option at all is E518 with the whole argument.
+    // A bare leader queries its value. Invalid forms keep it intact.
     for (arg, message) in [
-        ("leader", "E474: Invalid argument: leader"),
+        ("leader", "leader: \\"),
         ("noleader", "E474: Invalid argument: noleader"),
         ("leader=", "E474: Invalid argument: leader="),
         ("ic=1", "E474: Invalid argument: ic=1"),
@@ -277,6 +277,7 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
             "bind <Leader>qa \"qa\" \"Quit all\"\n",
+            "bind <Leader>uo \"options\" \"Options list\"\n",
             "bind <Leader>w write\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
@@ -314,6 +315,7 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
             "bind <Leader>qa \"qa\" \"Quit all\"\n",
+            "bind <Leader>uo \"options\" \"Options list\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
@@ -387,7 +389,11 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "tabstop",
             "shiftwidth",
             "foldmethod",
-            "foldignore"
+            "foldignore",
+            "scrollbar",
+            "kinetic",
+            "showtabline",
+            "colorscheme",
         ]
     );
 
@@ -435,6 +441,7 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
             "bind <Leader>qa \"qa\" \"Quit all\"\n",
+            "bind <Leader>uo \"options\" \"Options list\"\n",
             "bind <Leader>w write\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <S-CR> \"FipeRunNext\" \"Run next code bloc",
@@ -475,6 +482,7 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
             "bind <Leader>qa \"qa\" \"Quit all\"\n",
+            "bind <Leader>uo \"options\" \"Options list\"\n",
             "bind <Leader>w write\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
@@ -797,6 +805,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
             "bind <Leader>qa \"qa\" \"Quit all\"\n",
+            "bind <Leader>uo \"options\" \"Options list\"\n",
             "bind <Leader>w \"WindowMode\" \"Window mode\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",
@@ -826,6 +835,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
             "bind <Leader>ghs \"GitStageHunk\" \"Stage hunk\"\n",
             "bind <Leader>gl \"GitLog\" \"Git log\"\n",
             "bind <Leader>qa \"qa\" \"Quit all\"\n",
+            "bind <Leader>uo \"options\" \"Options list\"\n",
             "bind <Leader>w \"WindowMode\" \"Window mode\"\n",
             "bind <Leader>y \"point -yank\" \"Copy point to clipboard\"\n",
             "bind <M-x> \"cli\" \"Open CLI\"\n",

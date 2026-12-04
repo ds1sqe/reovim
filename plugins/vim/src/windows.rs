@@ -176,22 +176,6 @@ impl Vim {
             .ok_or(Error::Gone)
     }
 
-    /// Text option facts for the same context as `window_options`.
-    /// Unknown option names return None; see its binding example.
-    ///
-    /// # Errors
-    /// Gone for an unknown window context.
-    pub fn window_shown(
-        &self,
-        window: Rd,
-        name: &str,
-    ) -> Result<Option<alloc::string::String>, Error> {
-        Ok(crate::view_options::shown_values(
-            self.window_options(window)?,
-            name,
-        ))
-    }
-
     /// The window's source, shared independently of the focused context.
     /// See `window_options` for binding an identity.
     ///
@@ -1135,5 +1119,33 @@ impl crate::WindowState {
         {
             place.folds.edited(text, edit, &place.options);
         }
+    }
+}
+
+impl Vim {
+    // A preview operates on the origin's Buffer and window without a focus
+    // transition, which would discard the listing's pending Vim state.
+    pub(crate) fn with_option_window<T>(
+        &mut self,
+        window: Rd,
+        apply: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T, Error> {
+        if self.window_id == Some(window) {
+            return Ok(apply(self));
+        }
+        let mut origin = self.windows.remove(&window).ok_or(Error::Gone)?;
+        let rows = (self.row_wait.take(), self.row_want.take());
+        core::mem::swap(&mut self.window, &mut origin);
+        if self.window.buffer != origin.buffer {
+            self.switch_buffer(origin.buffer);
+        }
+        let value = apply(self);
+        core::mem::swap(&mut self.window, &mut origin);
+        if self.window.buffer != origin.buffer {
+            self.switch_buffer(origin.buffer);
+        }
+        (self.row_wait, self.row_want) = rows;
+        self.windows.insert(window, origin);
+        Ok(value)
     }
 }

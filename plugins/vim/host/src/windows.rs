@@ -49,7 +49,13 @@ impl Editor {
             cells.keymap,
         ];
         let mut options_changed = false;
-        for rd in ids.into_iter().chain(cells.options.keys().copied()) {
+        for rd in ids.into_iter().chain(
+            cells
+                .options
+                .iter()
+                .filter(|(_, s)| !s.client_owned())
+                .map(|(rd, _)| *rd),
+        ) {
             options_changed |= self.legacy_fact(ctx, &stay, &cells, rd)?
                 && cells.options.contains_key(&rd);
         }

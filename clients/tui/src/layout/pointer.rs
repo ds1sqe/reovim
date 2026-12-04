@@ -29,11 +29,30 @@ pub struct Projection {
     pub folds: crate::folds::Snapshot,
 }
 
+// A message can disappear on a count key before its motion uses the
+// painted projection. Only the source view fields affect that mapping.
+fn same_view_mapping(a: &window::View, b: &window::View) -> bool {
+    let window::View { over, top, cursor, shape, spans, status: _ } = a;
+    let window::View {
+        over: other_over,
+        top: other_top,
+        cursor: other_cursor,
+        shape: other_shape,
+        spans: other_spans,
+        status: _,
+    } = b;
+    over == other_over
+        && top == other_top
+        && cursor == other_cursor
+        && shape == other_shape
+        && spans == other_spans
+}
+
 impl Projection {
     fn same_mapping(&self, other: &Self) -> bool {
         self.stamp.over == other.stamp.over
             && self.stamp.head == other.stamp.head
-            && self.view == other.view
+            && same_view_mapping(&self.view, &other.view)
             && self.generation == other.generation
             && self.size == other.size
             && self.options == other.options
@@ -71,7 +90,7 @@ impl Projection {
                 ctx,
                 self.scrollbar_rd,
             )?)?;
-        if self.view != view
+        if !same_view_mapping(&self.view, &view)
             || self.size != size
             || self.options != context.options
             || self.tracked && self.folds.source != context.folds

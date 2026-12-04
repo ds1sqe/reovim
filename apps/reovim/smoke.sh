@@ -1179,6 +1179,7 @@ wanted+=$'\nbind <Leader>gl "GitLog" "Git log"'
 wanted+=$'\nbind <Leader>qa "qa" "Quit all"'
 wanted+=$'\nbind <Leader>sC "pick commands" "Find command"'
 wanted+=$'\nbind <Leader>sg "sg" "Search file contents"'
+wanted+=$'\nbind <Leader>uo "options" "Options list"'
 wanted+=$'\nbind <Leader>w write'
 wanted+=$'\nbind <Leader>y "point -yank" "Copy point to clipboard"'
 wanted+=$'\nbind <Leader>z quit'
@@ -1265,6 +1266,35 @@ shown plans ':qa  <Leader>qa  Quit all'
 keys plans Escape Space q a
 ended plans
 [[ "$ENDED" == 0 ]] || fail "quit all did not close the plan editor"
+
+# The last word of the plan's long first line can only appear with wrap.
+# The number beside the second heading belongs to the file behind the list.
+printf '%s%080d%s\n%s\n' '# Roadmap ' 0 ' NEXT-MILESTONE' '## Tasks' \
+    > "$DIR/plans/preview.md"
+start preview "$DIR/plans" "$BIN preview.md"
+editing preview preview.md
+for finish in Escape Enter; do
+    keys preview Space u o
+    shown preview 'colorscheme: default'
+    keys preview / '^wrap' Enter x
+    shown preview 'NEXT-MILESTONE'
+    keys preview / '^number' Enter x
+    shown preview '2  *## Tasks'
+    keys preview "$finish"
+    if [[ "$finish" == Escape ]]; then
+        shown preview 'Options restored' bottom
+        shown preview '^[+ ]*## Tasks'
+        text="$("${TMUX[@]}" capture-pane -p -t preview)"
+        [[ "$text" != *NEXT-MILESTONE* ]] || fail 'Escape kept wrap'
+    else
+        shown preview 'Options kept' bottom
+        shown preview '2  *## Tasks'
+        shown preview 'NEXT-MILESTONE'
+    fi
+done
+keys preview : q Enter
+ended preview
+[[ "$ENDED" == 0 ]] || fail 'the options preview changed the plan'
 
 # --- a Fipe game over a Buffer and a runaway bound resolver -----------
 mkdir -p "$DIR/tetromino" "$DIR/tetromino-home/reovim"

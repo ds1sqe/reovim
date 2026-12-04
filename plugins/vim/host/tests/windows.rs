@@ -4,6 +4,8 @@ mod common;
 mod floats;
 #[path = "windows/mode.rs"]
 mod mode;
+#[path = "windows/options.rs"]
+mod option_list;
 #[path = "windows/output.rs"]
 mod output;
 #[path = "windows/scroll.rs"]
@@ -1459,7 +1461,7 @@ fn default_tabline_uses_shared_showtabline_and_nvim_labels() {
     assert_eq!(ops::bytes(&ctx, option).unwrap(), b"2\n");
     assert!(tui.frame(80, 23).unwrap().status.contains("E474"));
     common::completed(&it.host, &mut tui, ":set showtabline?<CR>");
-    assert!(tui.frame(80, 23).unwrap().status.contains("showtabline=2"));
+    assert!(tui.frame(80, 23).unwrap().status.contains("showtabline: 2"));
     common::completed(&it.host, &mut tui, ":set showtabline&<CR>");
     assert_eq!(ops::bytes(&ctx, option).unwrap(), b"1\n");
     assert!(!tui.frame(80, 23).unwrap().lines[0].starts_with(" 2+ b "));

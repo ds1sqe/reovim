@@ -13,11 +13,15 @@ use crate::{
 pub enum ListingKind {
     Text,
     Jumps,
+    Options,
 }
 
 pub enum OutputKey {
     Close(Rd),
     TakeJump,
+    EditOption(Rd),
+    KeepOptions(Rd),
+    RestoreOptions(Rd),
 }
 
 impl OutputKey {
@@ -28,6 +32,13 @@ impl OutputKey {
     ) -> Result<(), Error> {
         match self {
             Self::Close(origin) => editor.close_output(ctx, origin),
+            Self::EditOption(origin) => editor.edit_option(ctx, origin),
+            Self::KeepOptions(origin) => editor.keep_options(ctx, origin),
+            Self::RestoreOptions(origin) => {
+                editor.close_output(ctx, origin)?;
+                editor.says("Options restored");
+                Ok(())
+            }
             Self::TakeJump => {
                 editor.performed(ctx, crate::Effect::GoToPosition)
             }
@@ -44,6 +55,7 @@ pub struct Listing {
 }
 
 pub struct Output {
+    pub(super) preview: Option<crate::options_list::Preview>,
     kind: ListingKind,
     pub(super) text: String,
     origin: Rd,
@@ -103,7 +115,7 @@ impl Editor {
     }
 
     /// Display a snapshot in a named, read-only bottom window.
-    fn show_output(
+    pub(super) fn show_output(
         &self,
         name: &str,
         text: String,
@@ -185,7 +197,13 @@ impl Editor {
         ctx: &dyn Calls,
         listing: Listing,
     ) -> Result<(), Error> {
-        let Listing { origin, name, text, kind, .. } = listing;
+        let Listing { origin, name, mut text, kind, .. } = listing;
+        let preview = if kind == ListingKind::Options {
+            text = self.options_text(ctx, origin)?;
+            Some(self.opening_preview(ctx, origin)?)
+        } else {
+            None
+        };
         let stay =
             self.stays.borrow().get(&origin).cloned().ok_or(Error::Gone)?;
         let rows = stay.surface.region()?.size(ctx)?.rows;
@@ -199,6 +217,7 @@ impl Editor {
         self.outputs.borrow_mut().insert(
             source,
             Output {
+                preview,
                 kind,
                 text,
                 origin,
@@ -257,17 +276,36 @@ impl Editor {
         let key = Key::of(key.press.key);
         let vim = self.vim.borrow();
         if vim.mode() != Mode::Normal
-            || !matches!(key, Some(Key::Char('q') | Key::Esc | Key::Enter))
+            || !matches!(
+                key,
+                Some(Key::Char('q' | 'x') | Key::Esc | Key::Enter)
+            )
             || (key == Some(Key::Char('q')) && vim.recording().is_some())
             || !vim.showcmd().is_empty()
             || !vim.binding_state().0.is_empty()
         {
             return Ok(None);
         }
-        Ok(match (key, self.active_output()?) {
+        let active = self.active_output()?;
+        if vim.recording().is_some()
+            && active.is_some_and(|(_, k)| k == ListingKind::Options)
+        {
+            return Ok(None);
+        }
+        Ok(match (key, active) {
+            (Some(Key::Char('x')), Some((rd, ListingKind::Options))) => {
+                Some(OutputKey::EditOption(rd))
+            }
+            (Some(Key::Enter), Some((rd, ListingKind::Options))) => {
+                Some(OutputKey::KeepOptions(rd))
+            }
             (Some(Key::Enter), Some((_, ListingKind::Jumps))) => {
                 Some(OutputKey::TakeJump)
             }
+            (
+                Some(Key::Esc | Key::Char('q')),
+                Some((rd, ListingKind::Options)),
+            ) => Some(OutputKey::RestoreOptions(rd)),
             (Some(Key::Esc | Key::Char('q')), Some((origin, _))) => {
                 Some(OutputKey::Close(origin))
             }
@@ -362,12 +400,19 @@ impl Editor {
         if stays.get(&window).is_some_and(|stay| stay.draft == draft) {
             return Ok(());
         }
+        let closing = output.pane.is_some_and(|(_, rd)| rd == window);
+        let preview = closing.then(|| output.preview.take()).flatten();
+        let origin = output.origin;
         output.pane = output.pane.filter(|(_, rd)| *rd != window);
-        if stays.values().any(|stay| stay.draft == draft) {
-            return Ok(());
-        }
+        let retained = stays.values().any(|stay| stay.draft == draft);
         drop(stays);
         drop(outputs);
+        if let Some(preview) = preview {
+            self.restore_preview(ctx, origin, preview)?;
+        }
+        if retained {
+            return Ok(());
+        }
         self.retire_output(ctx, source)
     }
 

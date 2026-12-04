@@ -57,11 +57,36 @@ impl keymap::Api for Editor {
         } else {
             Vec::new()
         };
-        for binding in hints.bindings.iter_mut().filter(|b| b.doc.is_empty()) {
-            let doc = description(&commands, &binding.line);
-            binding.doc = String::from(&doc[..doc.floor_char_boundary(256)]);
+        for binding in &mut hints.bindings {
+            self.describe_binding(ctx, binding, &commands)?;
         }
         Ok(hints)
+    }
+}
+
+impl Editor {
+    fn describe_binding(
+        &self,
+        ctx: &dyn Calls,
+        binding: &mut keymap::Binding,
+        commands: &[reovim_client_api::exec::Command],
+    ) -> Result<(), Error> {
+        if let Some(word) = toggle(&binding.line) {
+            let spec = word.spec;
+            let window = self.preview_origin()?.unwrap_or(self.stay()?.window);
+            let raw = self.option_value(ctx, window, spec)?;
+            let next = word.value(&raw).ok_or(Error::Invalid)?;
+            let next = spec.display(&next);
+            binding.doc = alloc::format!(
+                "{}  {} → {next}",
+                spec.name,
+                spec.display(&raw)
+            );
+        } else if binding.doc.is_empty() {
+            let doc = description(commands, &binding.line);
+            binding.doc = String::from(&doc[..doc.floor_char_boundary(256)]);
+        }
+        Ok(())
     }
 }
 
@@ -83,4 +108,14 @@ fn description<'a>(
         .and_then(|c| c.doc.lines().next())
         .filter(|s| !s.is_empty())
         .unwrap_or(line)
+}
+
+fn toggle(line: &str) -> Option<reovim_plugin_vim::options::Word<'_>> {
+    use reovim_plugin_vim::{bins::canonical, ex_parts, options};
+    let (range, name, bang, word) = ex_parts(line);
+    if !range.is_empty() || bang || canonical(name) != "set" {
+        return None;
+    }
+    let parsed = options::parse(word).ok()??;
+    parsed.toggles().then_some(parsed)
 }

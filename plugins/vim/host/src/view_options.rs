@@ -4,13 +4,23 @@ use crate::{DRIVER, Editor};
 use alloc::collections::BTreeMap;
 use reovim_client_api::chrome::view_options::{self, Values};
 use reovim_kernel_interface::{Calls, Error, Flags, Kind, Rd};
+use reovim_plugin_vim::options::{OPTIONS, OptionSpec};
 
 impl Editor {
     pub(super) fn publish_options(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let stay = self.stay()?;
+        self.publish_window_options(ctx, self.stay()?.as_ref())
+    }
+
+    pub(super) fn publish_window_options(
+        &self,
+        ctx: &dyn Calls,
+        stay: &crate::Stay,
+    ) -> Result<(), Error> {
         let mut changed = false;
-        for rd in stay.cells.options.keys() {
-            changed |= self.publish_fact(ctx, &stay, *rd)?;
+        for (rd, _) in
+            stay.cells.options.iter().filter(|(_, s)| !s.client_owned())
+        {
+            changed |= self.publish_fact(ctx, stay, *rd)?;
         }
         if changed {
             ctx.changed(stay.cells.options_root, Kind::Modify)?;
@@ -36,7 +46,7 @@ impl view_options::Api for Editor {
 pub fn registered(
     ctx: &dyn Calls,
     home: Rd,
-) -> Result<(Rd, BTreeMap<Rd, &'static str>), Error> {
+) -> Result<(Rd, BTreeMap<Rd, &'static OptionSpec>), Error> {
     let root = ctx.register(DRIVER, home, Some("options"))?;
     ctx.report(
         root,
@@ -44,33 +54,10 @@ pub fn registered(
         &[view_options::decl()],
     )?;
     let mut cells = BTreeMap::new();
-    for name in [
-        "ignorecase",
-        "smartcase",
-        "hlsearch",
-        "vi",
-        "leader",
-        "number",
-        "relativenumber",
-        "wrap",
-        "linebreak",
-        "cursorline",
-        "indentguides",
-        "colorcolumn",
-        "scrolloff",
-        "list",
-        "listchars",
-        "signcolumn",
-        "foldlevel",
-        "foldcolumn",
-        "tabstop",
-        "shiftwidth",
-        "foldmethod",
-        "foldignore",
-    ] {
-        let rd = ctx.register(DRIVER, root, Some(name))?;
+    for spec in OPTIONS {
+        let rd = ctx.register(DRIVER, root, Some(spec.name))?;
         ctx.report(rd, Flags::READ, &[])?;
-        cells.insert(rd, name);
+        cells.insert(rd, spec);
     }
     Ok((root, cells))
 }

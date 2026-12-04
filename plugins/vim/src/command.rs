@@ -1,7 +1,7 @@
 //! The command line: `:` and what a person types after it, and the
 //! `/` and `?` prompts that share it.
 
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use reovim_pattern::{Pattern, Spent, expand};
@@ -460,156 +460,11 @@ impl Vim {
         }
     }
 
-    /// `:set` with its arguments, which `/self/vim/bin/set` runs: the
-    /// search and view options, `no` off, long or short names,
-    /// `incsearch` taken and left as nvim has it; E518 for the rest.
-    ///
-    /// The arguments are the rest of the line, whitespace and all, so
-    /// they are split here and not by the shell.
-    pub fn set(&mut self, args: &str) -> Effect {
-        let before = self.window.view_options.clone();
-        args.split_whitespace().all(|arg| self.set_default(arg));
-        if self.window.view_options != before {
-            self.reflowed();
-        }
-        Effect::Moved
-    }
-
-    fn set_default(&mut self, arg: &str) -> bool {
-        let accepted = self.set_one(arg);
-        if accepted {
-            self.default_option(arg);
-        }
-        accepted
-    }
-
     /// `:nohlsearch`, which `/self/vim/bin/nohlsearch` runs: the marks
     /// of the last search stop being drawn until the next one.
     pub const fn nohlsearch(&mut self) -> Effect {
         self.search.stale = true;
         Effect::Moved
-    }
-
-    /// One `:set` argument; false with E518 for one not known.
-    ///
-    /// `NAME=VALUE` is read first, as nvim reads it: `leader` takes a
-    /// VALUE the notation spells at least one key with, kept as
-    /// typed, and a switch takes no value at all. `leader` with no
-    /// value, and `noleader`, are E474 the same way.
-    fn set_one(&mut self, arg: &str) -> bool {
-        let name = arg.split(['=', '?', '&']).next().unwrap_or(arg);
-        if self.is_paged()
-            && matches!(
-                name,
-                "fdm"
-                    | "foldmethod"
-                    | "fdl"
-                    | "foldlevel"
-                    | "fdc"
-                    | "foldcolumn"
-                    | "fdi"
-                    | "foldignore"
-            )
-        {
-            self.error("Unsupported folds in a paged view");
-            return false;
-        }
-        if self.signcolumn_word(arg) {
-            return true;
-        }
-        if let Some((name, value)) = arg.split_once('=') {
-            return self.set_value(arg, name, value);
-        }
-        let (name, on) =
-            arg.strip_prefix("no").map_or((arg, true), |n| (n, false));
-        if matches!(name, "is" | "incsearch") {
-            return true;
-        }
-        if name == "leader" {
-            self.refused(arg);
-            return false;
-        }
-        let Some(option) = self.option(name) else {
-            self.error(&alloc::format!("E518: Unknown option: {arg}"));
-            return false;
-        };
-        *option = on;
-        true
-    }
-
-    /// `NAME=VALUE`: the leader as it was typed, E474 for a name that
-    /// takes no value, E518 for one that is no option at all.
-    fn set_value(&mut self, arg: &str, name: &str, value: &str) -> bool {
-        if name == "leader" && self.keymap.read(value).is_some() {
-            self.keymap.leader = String::from(value);
-            self.keymap.revision = self.keymap.revision.wrapping_add(1);
-            return true;
-        }
-        if name == "leader" {
-            self.refused(arg);
-            return false;
-        }
-        if let Some(accepted) = self.view_value(name, value) {
-            return self.view_accepted(arg, accepted);
-        }
-        let bare = name.strip_prefix("no").unwrap_or(name);
-        if matches!(bare, "is" | "incsearch") || self.option(bare).is_some() {
-            self.refused(arg);
-            return false;
-        }
-        self.error(&alloc::format!("E518: Unknown option: {arg}"));
-        false
-    }
-
-    /// What `/self/vim/options/NAME` reads: a switch
-    /// as `0` or `1`, the leader as `set leader` took it, and a
-    /// newline. `None` for a name that is none of them.
-    ///
-    /// The long names alone: a cell is the option's one reading, not
-    /// the `:set` spelling, which takes the short forms too.
-    #[must_use]
-    pub fn shown(&self, name: &str) -> Option<String> {
-        if let Some(value) = self.view_shown(name) {
-            return Some(value);
-        }
-        let options = &self.search.options;
-        let on = match name {
-            "ignorecase" => options.ignorecase,
-            "smartcase" => options.smartcase,
-            "hlsearch" => options.hlsearch,
-            "vi" => options.vi,
-            "number" => self.window.view_options.number,
-            "relativenumber" => self.window.view_options.relativenumber,
-            "leader" => {
-                return Some(alloc::format!("{}\n", self.keymap.leader));
-            }
-            _ => return None,
-        };
-        Some(alloc::format!("{}\n", u8::from(on)))
-    }
-
-    /// The option `name` names.
-    fn option(&mut self, name: &str) -> Option<&mut bool> {
-        let options = &mut self.search.options;
-        let option = match name {
-            "ic" | "ignorecase" => &mut options.ignorecase,
-            "scs" | "smartcase" => &mut options.smartcase,
-            "hls" | "hlsearch" => &mut options.hlsearch,
-            "nu" | "number" => &mut self.window.view_options.number,
-            "rnu" | "relativenumber" => {
-                &mut self.window.view_options.relativenumber
-            }
-            "wrap" => &mut self.window.view_options.wrap,
-            "lbr" | "linebreak" => &mut self.window.view_options.break_words,
-            "cul" | "cursorline" => &mut self.window.view_options.cursorline,
-            "list" => &mut self.window.view_options.list,
-            "indentguides" => &mut self.window.view_options.indentguides,
-            // No short form, and no `compatible`: that is Vim's own
-            // option with Vim's own meaning, which this is not.
-            "vi" => &mut options.vi,
-            _ => return None,
-        };
-        Some(option)
     }
 
     /// What a `:s` looks for and what it puts, and the record of it
@@ -767,38 +622,6 @@ pub fn ex_parts(line: &str) -> (&str, &str, bool, &str) {
     let (range, rest) = address_span(line.trim());
     let Typed { name, bang, arg } = typed(rest.trim());
     (range, name, bang, arg)
-}
-
-/// The options `:set` takes, as Tab writes them out: the long name of
-/// each, which [`Vim::option`] knows by this and, where there is one,
-/// by its short form. The short forms are not offered, a completion
-/// that left `hls` on the line having written nothing out, and neither
-/// is `incsearch`, which is taken and does nothing.
-const OPTIONS: &[&str] = &[
-    "ignorecase",
-    "smartcase",
-    "hlsearch",
-    "vi",
-    "number",
-    "relativenumber",
-    "wrap",
-    "linebreak",
-    "cursorline",
-    "list",
-    "indentguides",
-    "scrollbar",
-    "kinetic",
-];
-
-/// The option names that begin as `word` does, the plain ones before
-/// the `no` forms that turn each off.
-pub fn options(word: &str) -> Vec<String> {
-    let off = OPTIONS.iter().map(|name| alloc::format!("no{name}"));
-    let values =
-        ["colorcolumn", "scrolloff", "listchars", "showtabline", "signcolumn"];
-    let all =
-        OPTIONS.iter().chain(values.iter()).map(ToString::to_string).chain(off);
-    all.filter(|name| name.starts_with(word)).collect()
 }
 
 /// A `:` line past its range, as Vim's own rule reads it: `name[!] arg`,

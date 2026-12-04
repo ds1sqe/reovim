@@ -37,6 +37,7 @@ mod rows;
 mod scrolling;
 mod search;
 pub use references::heading_line;
+pub mod options;
 pub mod tab_command;
 mod tree;
 mod view_options;
@@ -50,11 +51,12 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub use command::{ex_parts, options};
+pub use command::ex_parts;
 pub use folds::FoldStep;
 pub use macros::BUDGET;
 pub use marks::Pos;
 pub use operator::Motion;
+pub use options::completions as options;
 pub use reovim_client_api::{Key, notation};
 pub use rows::{RowWant, Scroll};
 /// How far the search Module's fill got, which the host hands over

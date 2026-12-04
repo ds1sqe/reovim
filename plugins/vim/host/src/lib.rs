@@ -96,6 +96,7 @@ mod grepping;
 mod hints;
 mod looks;
 mod notebook;
+mod options_list;
 mod output;
 mod paging;
 mod picking;
@@ -370,6 +371,7 @@ pub struct Editor {
     /// Captured startup lines, taken once at the first Vim frame.
     init: RefCell<Option<String>>,
     initialized: Cell<bool>,
+    initializing: Cell<bool>,
     init_held: Cell<bool>,
     startup: Cell<Option<StartupObserver>>,
     repl: RefCell<Option<repl::Repl>>,
@@ -509,7 +511,7 @@ struct Cells {
     recording: Rd,
     /// One rd per option, by its name: a reading of the engine's own
     /// field, `set` being the one writer.
-    options: BTreeMap<Rd, &'static str>,
+    options: BTreeMap<Rd, &'static reovim_plugin_vim::options::OptionSpec>,
     options_root: Rd,
     folds: Rd,
     /// `/self/vim/keymap`'s own rd.
@@ -1188,7 +1190,7 @@ impl Editor {
             return Some(encode(&view));
         }
         let vim = self.vim.borrow();
-        if cells.options.get(&rd) == Some(&"listchars") {
+        if cells.options.get(&rd).is_some_and(|s| s.name == "listchars") {
             return Some(encode(
                 &vim.window_options(stay.window).ok()?.listchars,
             ));
@@ -1215,10 +1217,8 @@ impl Editor {
             jumps_listed(ctx, &vim, stay.window)?
         } else if rd == cells.recording {
             vim.recording().map_or_else(String::new, |n| format!("{n}\n"))
-        } else if let Some(name) = cells.options.get(&rd) {
-            vim.window_shown(stay.window, name)
-                .ok()?
-                .or_else(|| vim.shown(name))?
+        } else if let Some(spec) = cells.options.get(&rd) {
+            format!("{}\n", self.option_value(ctx, stay.window, spec).ok()?)
         } else if rd == cells.keymap {
             vim.bindings()
         } else if rd == cells.point {
@@ -1418,7 +1418,9 @@ impl Editor {
     /// Check and run one captured unit, retaining the opening message.
     fn began(&self, ctx: &dyn Calls, text: &str) -> Result<bool, Error> {
         let opening = self.vim.borrow_mut().saying();
+        self.initializing.set(true);
         let result = self.unit(ctx, "init", text, false);
+        self.initializing.set(false);
         self.vim.borrow_mut().say(opening);
         let result = result?;
         for value in &result.values {

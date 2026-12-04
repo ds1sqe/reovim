@@ -296,9 +296,9 @@ fn fold_options_validate_reset_and_keep_explicit_overrides() {
         assert_eq!(vim.view_options().foldcolumn, 2);
     }
     vim.set("fdl?");
-    assert!(vim.notice().2.contains("foldlevel=0"));
+    assert!(vim.notice().2.contains("foldlevel: 0"));
     vim.set("fdc?");
-    assert!(vim.notice().2.contains("foldcolumn=2"));
+    assert!(vim.notice().2.contains("foldcolumn: 2"));
     vim.set("fdl& fdc&");
     assert_eq!(vim.view_options().foldlevel, 99);
     assert_eq!(vim.view_options().foldcolumn, 0);

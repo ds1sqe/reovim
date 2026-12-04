@@ -33,7 +33,9 @@ pub fn dispatch(
     match canonical(&named(ctx, rd)?) {
         "WindowMode" | "wq" | "xit" | "cquit" | "nohlsearch" | "buffers"
         | "jumps" | "messages" | "bnext" | "bprevious" | "wall" | "wqall"
-        | "cancel" => vim.plain(ctx, rd, reovim_sdk::decode(input)?),
+        | "cancel" | "options" => {
+            vim.plain(ctx, rd, reovim_sdk::decode(input)?)
+        }
         "quit" | "cli" | "qall" => {
             vim.bang(ctx, rd, &reovim_sdk::decode(input)?)
         }
@@ -93,6 +95,14 @@ impl Editor {
             "cquit" => self.did(ctx, |_| Effect::Quit(Quit::Abort)),
             "nohlsearch" => self.did(ctx, Vim::nohlsearch),
             "cancel" => self.cancel_write(ctx),
+            "options" => {
+                self.show_output(
+                    ":options",
+                    String::new(),
+                    crate::output::ListingKind::Options,
+                )?;
+                Ok(String::new())
+            }
             "jumps" => self.jump_output(ctx),
             "buffers" => self.did(ctx, |_| Effect::List),
             "messages" => {
@@ -473,33 +483,20 @@ pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
 impl Editor {
     fn colorscheme(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         args: &scheme::Args,
     ) -> Result<String, Error> {
-        use reovim_client_api::chrome::theme;
-        use reovim_kernel_interface::Rights;
-        use reovim_sdk::{cell, decode, ops, walk::ROOT};
-
-        let rd = cell::resolve(ctx, ROOT, "/self/dev/theme")?;
-        let h = ctx.open(rd, Rights::READ.union(Rights::WRITE))?;
         if args.name.is_empty() {
-            let result = theme::Call(&mut ctx, h).current();
-            ops::close(ctx, h)?;
-            return Ok(result?.name);
+            return Ok(crate::display_options::current_theme(ctx)?.name);
         }
-        let result = ops::lookup(ctx, rd, &args.name)
-            .and_then(|preset| ops::bytes(ctx, preset))
-            .and_then(|bytes| decode::<theme::Theme>(&bytes))
-            .and_then(|value| theme::Call(&mut ctx, h).set(value));
-        ops::close(ctx, h)?;
-        if result.is_err() {
+        if args.name.chars().any(char::is_whitespace) {
             self.fails(&alloc::format!(
                 "E185: Cannot find color scheme '{}'",
-                args.name.escape_debug(),
+                args.name.escape_debug()
             ));
             return Ok(self.message());
         }
-        Ok(String::new())
+        self.set_options(ctx, &alloc::format!("colorscheme={}", args.name))
     }
 }
 
