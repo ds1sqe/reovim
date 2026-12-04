@@ -326,6 +326,7 @@ pub struct Buffers {
     /// The list, the draft's apis, then the tokens child's declaration.
     decls: [Decl; 8],
     hashes: [Hash; 8],
+    notices: Rc<syntax::Notices>,
     host: Weak<Host>,
     state: RefCell<State>,
 }
@@ -352,7 +353,13 @@ impl Buffers {
             pages::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
-        Self { decls, hashes, host, state: RefCell::new(State::default()) }
+        Self {
+            decls,
+            hashes,
+            host,
+            state: RefCell::new(State::default()),
+            notices: Rc::default(),
+        }
     }
 
     /// `/self/dev/buffers` under `home`, which the Module's `start`
@@ -433,7 +440,8 @@ impl Buffers {
             (s.made - 1).to_string()
         };
         let syntax = if tree.is_some() && !byte_source && paging.is_none() {
-            Syntax::for_source(ctx, source, over, h)?.map(Box::new)
+            Syntax::for_source(ctx, source, over, h, &self.notices)?
+                .map(Box::new)
         } else {
             None
         };
@@ -798,7 +806,8 @@ impl Buffers {
             return Ok(());
         }
         let h = self.handle(rd)?;
-        let syntax = Syntax::for_source(ctx, Some(target), over, h)?;
+        let syntax =
+            Syntax::for_source(ctx, Some(target), over, h, &self.notices)?;
         self.adopted_with(ctx, rd, target, revision, syntax)
     }
 
@@ -1267,6 +1276,9 @@ impl Driver for Buffers {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
+        if let Some(answer) = self.notices.stream.read(Rd(h), at, len) {
+            return answer.into();
+        }
         if matches!(
             self.state.borrow().nodes.get(&Rd(h)),
             Some(Node::Refresh(_))

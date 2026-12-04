@@ -1,8 +1,11 @@
 //! Both READ children share one view. Cache hits are fresh up to
 //! the last event the Client polled; they never poll the server themselves.
 
-use alloc::string::{String, ToString};
+use alloc::collections::BTreeSet;
+use alloc::rc::Rc;
+use alloc::string::ToString;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use reovim_kernel_interface::{Calls, Error, Handle, Kind, Op, Rd, Rights};
 use reovim_sdk::{cell, ops};
@@ -17,6 +20,34 @@ use reovim_client_api::filetypes::language;
 pub(super) mod geometry;
 pub(in crate::buffers) use discovery::Discovery;
 
+#[derive(Default)]
+pub(super) struct Notices {
+    pub(super) stream: reovim_client_region::messages::Stream,
+    said: RefCell<BTreeSet<&'static str>>,
+}
+
+impl Notices {
+    fn missing(&self, ctx: &dyn Calls, language: &'static str, reason: &str) {
+        if self.said.borrow().contains(language) {
+            return;
+        }
+        let first = self.said.borrow().is_empty();
+        if first && self.start(ctx).is_err() {
+            return;
+        }
+        self.said.borrow_mut().insert(language);
+        let message = alloc::format!(
+            "{reason} for {language}: scripts/syntax-install.sh {language}"
+        );
+        let _ = self.stream.push(ctx, 6, &message);
+    }
+
+    fn start(&self, ctx: &dyn Calls) -> Result<Rd, Error> {
+        let home = cell::resolve(ctx, ROOT, "/self/dev")?;
+        self.stream.start_on(ctx, home, super::ME)
+    }
+}
+
 /// At most eight queried viewports, all tied to one visible generation.
 const VIEWPORTS: usize = 8;
 
@@ -24,13 +55,14 @@ pub(super) struct Syntax {
     endpoint: Rd,
     source: Rd,
     source_handle: Handle,
-    language: String,
+    language: &'static str,
+    notices: Rc<Notices>,
     handle: Option<Handle>,
     rd: Option<Rd>,
     generation: u64,
     cursor: u64,
     cache: Vec<(view::Range, view::Tokens)>,
-    refused: Option<Error>,
+    refused: bool,
     failed: Option<(u64, Error)>,
 }
 
@@ -40,6 +72,7 @@ impl Syntax {
         source: Option<Rd>,
         over: Rd,
         h: Handle,
+        notices: &Rc<Notices>,
     ) -> Result<Option<Self>, Error> {
         let Some(source) = source else { return Ok(None) };
         let name = ops::info(ctx, source)?.name.unwrap_or_default();
@@ -47,31 +80,34 @@ impl Syntax {
         let endpoint = match cell::resolve(ctx, ROOT, "/module/syntax/open") {
             Ok(rd) => rd,
             Err(Error::Invalid | Error::Gone | Error::Unsupported) => {
+                notices.missing(ctx, language, "syntax module missing");
                 return Ok(None);
             }
             Err(error) => return Err(error),
         };
         ops::ready(ctx.submit(Op::Watch { h, on: true }))?;
-        Ok(Some(Self::new(endpoint, over, h, language.to_string())))
+        Ok(Some(Self::new(endpoint, over, h, language, notices.clone())))
     }
 
     const fn new(
         endpoint: Rd,
         source: Rd,
         source_handle: Handle,
-        language: String,
+        language: &'static str,
+        notices: Rc<Notices>,
     ) -> Self {
         Self {
             endpoint,
             source,
             source_handle,
             language,
+            notices,
             handle: None,
             rd: None,
             generation: 0,
             cursor: 0,
             cache: Vec::new(),
-            refused: None,
+            refused: false,
             failed: None,
         }
     }
@@ -86,23 +122,29 @@ impl Syntax {
     }
 
     pub(super) const fn retry(&mut self) {
-        self.refused = None;
+        self.refused = false;
     }
 
     fn open(&mut self, mut ctx: &dyn Calls, bytes: &[u8]) -> Result<(), Error> {
-        if let Some(error) = self.refused {
-            return Err(error);
+        if self.refused {
+            return Err(Error::Invalid);
         }
         let h = ctx.open(self.endpoint, Rights::WRITE)?;
         let args = syntax::Open {
             source: self.source,
-            language: self.language.clone(),
+            language: self.language.into(),
         };
         let opened = syntax::Call(&mut ctx, h).open(args);
         let _ = ops::close(ctx, h);
-        self.refused = opened.as_ref().err().copied().filter(|error| {
-            matches!(error, Error::Invalid | Error::Unsupported)
-        });
+        if opened == Err(Error::Unsupported) {
+            self.notices.missing(ctx, self.language, "no usable parser");
+        }
+        self.refused =
+            matches!(opened, Err(Error::Invalid | Error::Unsupported));
+        if self.refused {
+            // Draft consumers use Invalid for an unavailable syntax view.
+            return Err(Error::Invalid);
+        }
         let rd = opened?;
         let h = ctx.open(rd, Rights::READ.union(Rights::WRITE))?;
         self.handle = Some(h);

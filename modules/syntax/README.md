@@ -6,7 +6,11 @@ runtime and the module. Bash, a hosted C11 `cc` and the system dynamic loader
 are required. This build performs no downloads or parser generation.
 Only the runtime source is vendored; `vendor/NOTICE` owns its provenance.
 
-Install the payload and the milestone parsers in one step:
+From the Reovim checkout, run `scripts/syntax-install.sh rust` for Rust.
+Rerun it after an editor update to get client-scoped notices. It installs the
+payload, pinned parser and queries in `$XDG_DATA_HOME/reovim` (default
+`~/.local/share/reovim`). Restart the matching editor. The `reovim` on your
+PATH may be another build. Full checks use these parsers.
 
 ```sh
 scripts/syntax-install.sh \
@@ -22,11 +26,11 @@ to run `tree-sitter generate` before the same cc build; an absent CLI fails
 with an explanation. Parser libraries contain only their language entry and
 external-scanner exports; each holds no tree-sitter runtime.
 
-The editor optionally loads `REOVIM_SYNTAX_MODULE`, or
-`$XDG_DATA_HOME/reovim/lib/syntax.rvm`, falling back to
-`$HOME/.local/share/reovim/lib/syntax.rvm`. The installer builds the payload at
-that same path. A missing payload is silent; a present unusable one writes one
-warning to `/sys/log` and editing continues. Startup never installs anything.
+The installer and editor use `REOVIM_SYNTAX_MODULE` or the data directory's
+`reovim/lib/syntax.rvm`. An unusable payload logs its failure to `/sys/log`.
+Opening a recognized file without the module or its parser shows the install
+command once per language in the row and `:messages`. Missing injections
+appear in history, with the command if pinned. Installation is manual.
 
 `REOVIM_SYNTAX_PARSER_DIR` selects the parser directory
 at module load. Its default is `$XDG_DATA_HOME/reovim/site/parser`, or
@@ -60,11 +64,10 @@ Cache access is serialized with `flock`; installing also needs curl and tar.
 A language name is an ASCII key matching `[a-z][a-z0-9_]*`, at most 64 bytes.
 Invalid names return `Invalid` without loading or warning. There is no compiled
 language list: on first open the module loads `<name>.so` from its parser
-directory, resolves `tree_sitter_<name>` and checks its tree-sitter ABI. A missing,
-unloadable or incompatible parser returns `Invalid` and writes one warning
-to `/sys/log`, naming the language/path and installation command. Read it
-with `dmesg`. Failed loads may be retried after installation. Successful
-libraries stay loaded until module unload; no process or network is started.
+directory and checks the `tree_sitter_<name>` symbol and ABI. A missing or
+unusable parser returns `Unsupported`. Read its path and install command in
+`dmesg`. Retry after installation. Loaded libraries stay until module unload.
+The loader starts no process and makes no network requests.
 
 Each accepted call returns an independent unnamed view offering the declared
 view API. Open reads and validates UTF-8 source bytes and starts generation
@@ -209,8 +212,8 @@ The SDK theme resolves capture names through dotted parents; unknown names
 and spell/conceal metadata draw nothing. Plugin looks and tokens compose by
 increasing priority, with Plugin looks first on ties and lexical capture
 order retained. View spans paint above both; conceal attributes accumulate.
-Syntax failures leave editing usable. Invalid/Unsupported parser opens are
-remembered until draft reload/close: one missing-parser warning per draft.
+Editing continues after a syntax failure. The draft remembers a refused
+parser open until reload or close.
 
 ## Live timing cells
 

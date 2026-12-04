@@ -14,6 +14,8 @@ mod fences;
 mod folds;
 #[path = "syntax_indent/mod.rs"]
 mod indent;
+#[path = "syntax_notices/mod.rs"]
+mod notices;
 #[path = "syntax_pairs/mod.rs"]
 mod pairs;
 #[path = "syntax_role/mod.rs"]

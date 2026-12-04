@@ -83,12 +83,19 @@ static void log_warning(const rv_calls *k, const char *text) {
     k->submit(k->ctx, (rv_bytes){request, 18}, &reply);
 }
 
-static void warning(const rv_calls *k, const char *name, const char *path) {
+static rv_reply missing_parser(const rv_calls *k, const char *name,
+                               const char *path, int injected) {
     char text[8192];
-    snprintf(text, sizeof text,
-        "<4>syntax: no usable parser for %s at %s; "
-        "run scripts/syntax-install.sh %s", name, path, name);
+    if (injected) {
+        snprintf(text, sizeof text,
+            "<4>syntax: no usable injected parser for %s at %s", name, path);
+    } else {
+        snprintf(text, sizeof text,
+            "<4>syntax.open: no usable parser for %s at %s; "
+            "run scripts/syntax-install.sh %s", name, path, name);
+    }
     log_warning(k, text);
+    return (rv_reply){injected ? RV_INVALID : RV_UNSUPPORTED, 0};
 }
 
 void syntax_query_warning(const rv_calls *k, const char *name,
@@ -214,11 +221,11 @@ static void grammar_warnings(const rv_calls *k) {
     pthread_mutex_unlock(&grammar_lock);
     if (!*name) return;
     snprintf(path, sizeof path, "%s/%s.so", parser_dir, name);
-    warning(k, name, path);
+    missing_parser(k, name, path, 1);
 }
 
 static rv_reply load_language(const rv_calls *k, const char *name,
-                              const struct grammar **result) {
+                              int injected, const struct grammar **result) {
     struct language *loaded;
     const TSLanguage *(*entry)(void);
     const TSLanguage *data;
@@ -231,8 +238,7 @@ static rv_reply load_language(const rv_calls *k, const char *name,
     snprintf(symbol, sizeof symbol, "tree_sitter_%s", name);
     library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!library) {
-        warning(k, name, path);
-        return (rv_reply){RV_INVALID, 0};
+        return missing_parser(k, name, path, injected);
     }
     entry = (const TSLanguage *(*)(void))dlsym(library, symbol);
     parser = ts_parser_new();
@@ -244,8 +250,7 @@ static rv_reply load_language(const rv_calls *k, const char *name,
     if (!data || !ts_parser_set_language(parser, data)) {
         ts_parser_delete(parser);
         dlclose(library);
-        warning(k, name, path);
-        return (rv_reply){RV_INVALID, 0};
+        return missing_parser(k, name, path, injected);
     }
     ts_parser_delete(parser);
     loaded = malloc(sizeof *loaded);
@@ -304,7 +309,7 @@ rv_reply grammar_load(const rv_calls *k, const char *name, int optional,
         if (absent) return (rv_reply){RV_INVALID, 0};
         if (full) return (rv_reply){RV_NOSPACE, 0};
     }
-    result = load_language(k, name, out);
+    result = load_language(k, name, optional, out);
     if (optional && result.status == RV_INVALID) {
         pthread_mutex_lock(&grammar_lock);
         for (i = 0; i < missing_count; ++i)
@@ -338,7 +343,7 @@ static rv_reply language(const rv_calls *k, rv_bytes in,
     }
     memcpy(name, in.ptr + 12, len);
     name[len] = 0;
-    return load_language(k, name, result);
+    return load_language(k, name, 0, result);
 }
 
 static rv_reply call(void *ctx, const rv_calls *k, uint64_t h, rv_hash api,

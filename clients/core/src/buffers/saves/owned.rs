@@ -452,10 +452,11 @@ impl Buffers {
         if !turn.syntax.as_mut().ok_or(Error::Invalid)?.received(result)? {
             return Ok(());
         }
-        let syntax = turn.syntax.take().ok_or(Error::Invalid)?.finish()?;
+        let discovery = turn.syntax.take().ok_or(Error::Invalid)?;
         let (draft, target, closed) = self.save_subject(rd)?;
         if !closed {
             let tree = turn.tree.as_ref().ok_or(Error::Invalid)?;
+            let syntax = discovery.finish(ctx, &self.notices)?;
             self.adopted_with(
                 ctx,
                 draft,

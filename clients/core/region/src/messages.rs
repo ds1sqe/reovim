@@ -39,8 +39,37 @@ impl Stream {
     /// # Errors
     /// Registration/report failure, or Busy if already started.
     pub fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<Rd, Error> {
-        let rd = ctx.register(DriverId(0), home, Some("messages"))?;
-        ctx.report(rd, Flags::READ, &[messages::decl()])?;
+        self.start_on(ctx, home, DriverId(0))
+    }
+
+    /// Register the stream on a Module's selected Driver.
+    ///
+    /// ```no_run
+    /// # use reovim_client_region::messages::Stream;
+    /// # use reovim_kernel_interface::{Calls, DriverId, Error, Rd};
+    /// fn install(c: &dyn Calls, home: Rd) -> Result<(), Error> {
+    ///     let s = Stream::default();
+    ///     let rd = s.start_on(c, home, DriverId(1))?;
+    ///     assert_eq!(s.read(rd, 1, 64), Some(Ok(Vec::new())));
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Registration/report failure, or Busy if already started.
+    pub fn start_on(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+        driver: DriverId,
+    ) -> Result<Rd, Error> {
+        if self.rd.get().is_some() {
+            return Err(Error::Busy);
+        }
+        let rd = ctx.register(driver, home, Some("messages"))?;
+        ctx.report(rd, Flags::READ, &[messages::decl()]).inspect_err(|_| {
+            let _ = ctx.unregister(rd);
+        })?;
         self.rd.set(rd).map_err(|_| Error::Busy)?;
         Ok(rd)
     }

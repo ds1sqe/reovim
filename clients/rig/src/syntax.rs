@@ -130,8 +130,17 @@ impl syntax::Api for Syntax {
         rd: Rd,
         args: syntax::Open,
     ) -> Result<Rd, Error> {
-        if Some(rd) != self.0.borrow().open || args.language != "rust" {
+        let mut name = args.language.bytes();
+        if Some(rd) != self.0.borrow().open
+            || !name.next().is_some_and(|c| c.is_ascii_lowercase())
+            || !name.all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'
+            })
+        {
             return Err(Error::Invalid);
+        }
+        if args.language != "rust" {
+            return Err(Error::Unsupported);
         }
         let h = ctx.open(args.source, Rights::READ)?;
         self.opened(ctx, h).inspect_err(|_| {

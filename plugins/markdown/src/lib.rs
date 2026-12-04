@@ -132,11 +132,17 @@ impl api::Api for Loaded {
         args: api::Range,
     ) -> Result<api::Runs, Error> {
         let draft = self.draft(rd)?;
+        let syntax = match ops::lookup(ctx, draft, "syntax") {
+            Ok(rd) => rd,
+            Err(Error::Invalid | Error::Unsupported) => {
+                return Ok(api::Runs { items: Vec::new(), settled: true });
+            }
+            Err(error) => return Err(error),
+        };
         let conceal = conceal(ctx, args.window)?;
         let bytes = ops::bytes(ctx, draft)?;
         let text = core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
         let visible = viewport(&bytes, &args)?;
-        let syntax = ops::lookup(ctx, draft, "syntax")?;
         let h = ctx.open(syntax, Rights::READ)?;
         let mut calls = ctx;
         let answer = view::Call(&mut calls, h).decorations(view::Range {
@@ -228,7 +234,11 @@ fn conceal(ctx: &dyn Calls, window: Rd) -> Result<bool, Error> {
     if window == NONE {
         return Ok(true);
     }
-    let rd = ops::lookup(ctx, window, "context")?;
+    let rd = match ops::lookup(ctx, window, "context") {
+        Ok(rd) => rd,
+        Err(Error::Invalid | Error::Unsupported) => return Ok(true),
+        Err(error) => return Err(error),
+    };
     let context: regions::Context = decode(&ops::bytes(ctx, rd)?)?;
     if context.options == NONE {
         return Ok(true);

@@ -59,7 +59,8 @@ declare! {
 
     /// `/module/syntax/open`: open a derived view over a server text
     /// Buffer, never its filesystem source or a Client's mirrored draft.
-    /// `language` is an exact supported name; unknown names are `Invalid`.
+    /// A malformed language name is `Invalid`. A well-formed name without
+    /// a usable parser is `Unsupported`.
     /// Each open makes an independent generation-1 unsettled view.
     /// Shared hosted jobs compile queries without callbacks or live view
     /// access. Reads admit and poll background parsing; tokens are empty until

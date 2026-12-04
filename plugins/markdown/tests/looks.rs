@@ -336,3 +336,36 @@ fn conceal_matches_the_drawn_text_and_pointer_mapping() {
         }
     }
 }
+
+#[test]
+fn missing_payload_returns_settled_empty_decorations() {
+    use reovim_kernel_interface::{Calls, Rights};
+
+    let rig = Rig::new("md-no-payload");
+    rig.file("plan.md", b"# Plan\n");
+    let host = rig.utilities();
+    loaded(&host);
+    let mut tui =
+        opened(&host, table(), Clip::none(), "", Some("plan.md"), None)
+            .unwrap();
+    assert_eq!(frame(&mut tui).lines[0], "# Plan");
+    let ctx = host.own();
+    let rd = cell::resolve(&ctx, ROOT, "/self/markdown/0/looks").unwrap();
+    let h = ctx.open(rd, Rights::READ).unwrap();
+    let range =
+        looks::Range { window: reovim_client_api::NONE, from: 0, to: 6 };
+    let mut caller: &dyn Calls = &ctx;
+    let answer = looks::Call(&mut caller, h).runs(range);
+    ops::close(&ctx, h).unwrap();
+    assert_eq!(answer.unwrap(), looks::Runs { items: vec![], settled: true });
+}
+
+#[test]
+fn markdown_without_window_context_uses_default_conceal() {
+    if common::parent("markdown_without_window_context_uses_default_conceal") {
+        return;
+    }
+    let range = looks::Range { window: ROOT, from: 0, to: 7 };
+    let items = common::read("# Plan\n", &range);
+    assert!(items.iter().any(|item| item.style == sgr::MARKER), "{items:?}");
+}

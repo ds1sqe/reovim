@@ -22,6 +22,7 @@ reovim-text-api = { path = "../../../modules/text/api" }
 reovim-syntax-api = { path = "../../../modules/syntax/api" }
 
 [dev-dependencies]
+reovim-plugin-notifications = { path = "../../notifications" }
 reovim-plugin-bufferline = { path = "../../bufferline" }
 reovim-plugin-cli = { path = "../../cli" }
 reovim-host = { path = "../../../host/os", features = ["std"] }

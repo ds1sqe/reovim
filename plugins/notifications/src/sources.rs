@@ -144,55 +144,63 @@ fn drain(
         if bytes.is_empty() {
             return Ok(());
         }
-        let entries = entries(&bytes, source.log)?;
         let before = source.next;
-        for entry in entries {
-            admit(source, state, &entry, now)?;
-        }
+        batch(source, state, &bytes, now)?;
         if source.next == before {
             return Err(Error::Invalid);
         }
     }
 }
 
-fn entries(
-    bytes: &[u8],
-    kernel_log: bool,
-) -> Result<Vec<messages::Message>, Error> {
-    if !kernel_log {
-        return reovim_client_region::messages::parse(bytes);
-    }
-    Ok(log::parse(bytes)
-        .into_iter()
-        .map(|e| messages::Message {
-            seq: e.seq,
-            level: e.level,
-            text: e.text(),
-        })
-        .collect())
-}
-
-fn admit(
+fn batch(
     source: &mut Source,
     state: &mut State,
-    entry: &messages::Message,
+    bytes: &[u8],
     now: u64,
 ) -> Result<(), Error> {
-    if entry.seq < source.next {
-        return Ok(());
+    if source.log {
+        return log_batch(source, state, bytes, now);
     }
-    if entry.seq > source.next {
+    for entry in reovim_client_region::messages::parse(bytes)? {
+        if advance(source, state, entry.seq, now)? {
+            state.admit(&source.name, entry.level, &entry.text, now);
+        }
+    }
+    Ok(())
+}
+
+fn log_batch(
+    source: &mut Source,
+    state: &mut State,
+    bytes: &[u8],
+    now: u64,
+) -> Result<(), Error> {
+    for entry in log::parse(bytes) {
+        if advance(source, state, entry.seq, now)? && entry.level <= 4 {
+            state.log_notice(&source.name, &entry, now);
+        }
+    }
+    Ok(())
+}
+
+fn advance(
+    source: &mut Source,
+    state: &mut State,
+    seq: u64,
+    now: u64,
+) -> Result<bool, Error> {
+    if seq < source.next {
+        return Ok(false);
+    }
+    if seq > source.next {
         let text = format!(
             "{}: messages {}..{} were lost",
             source.name,
             source.next,
-            entry.seq - 1
+            seq - 1
         );
         state.admit(&source.name, 4, &text, now);
     }
-    source.next = entry.seq.checked_add(1).ok_or(Error::NoSpace)?;
-    if !source.log || entry.level <= 4 {
-        state.admit(&source.name, entry.level, &entry.text, now);
-    }
-    Ok(())
+    source.next = seq.checked_add(1).ok_or(Error::NoSpace)?;
+    Ok(true)
 }

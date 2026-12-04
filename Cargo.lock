@@ -738,6 +738,7 @@ dependencies = [
  "reovim-plugin-markdown",
  "reovim-plugin-minibuffer",
  "reovim-plugin-notebook",
+ "reovim-plugin-notifications",
  "reovim-plugin-pairs",
  "reovim-plugin-vim",
  "reovim-rig",

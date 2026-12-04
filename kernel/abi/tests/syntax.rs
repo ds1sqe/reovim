@@ -299,7 +299,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
     let args = syntax::Open { source, language: "unknown".into() };
     assert_eq!(
         rig.call(h, syntax::hash(), 0, encode(&args)),
-        Err(Error::Invalid)
+        Err(Error::Unsupported)
     );
     assert_eq!(rig.call(h, syntax::hash(), 0, vec![]), Err(Error::Invalid));
     // Leave one view unopened to exercise module-stop cleanup.
@@ -345,7 +345,7 @@ fn missing_parser(rig: &Rig, endpoint: Rd, source: Rd) {
     let args = syntax::Open { source, language: "rust".into() };
     assert_eq!(
         rig.call(h, syntax::hash(), 0, encode(&args)),
-        Err(Error::Invalid)
+        Err(Error::Unsupported)
     );
     rig.close(h);
     let entries = warnings(rig);
@@ -353,7 +353,9 @@ fn missing_parser(rig: &Rig, endpoint: Rd, source: Rd) {
         .iter()
         .find(|entry| {
             entry.level == 4
-                && entry.text().contains("syntax: no usable parser")
+                && entry
+                    .text()
+                    .starts_with("syntax.open: no usable parser for rust at ")
         })
         .expect("parser warning in dmesg");
     assert!(warning.text().contains("rust"));

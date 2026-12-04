@@ -190,6 +190,10 @@ fn refusals() {
     let mut bridge = Bridge::open(&host);
     assert_eq!(
         open(&host.own(), bridge.source, "unknown"),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(
+        open(&host.own(), bridge.source, "../rust"),
         Err(Error::Invalid)
     );
     let original = bridge.tokens(0, 7).unwrap();

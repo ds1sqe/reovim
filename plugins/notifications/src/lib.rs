@@ -9,8 +9,9 @@
 extern crate alloc;
 
 mod sources;
+mod syntax;
 
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeSet, VecDeque};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -65,6 +66,7 @@ struct State {
     visible: String,
     until: u64,
     history: VecDeque<String>,
+    missing_injections: BTreeSet<String>,
     generation: u64,
     history_bytes: usize,
 }
@@ -244,6 +246,10 @@ impl State {
         let line = &line[..line.floor_char_boundary(4096)];
         self.visible = String::from(line);
         self.until = now.saturating_add(3_000_000_000);
+        self.remember(source, level, &text);
+    }
+
+    fn remember(&mut self, source: &str, level: u8, text: &str) {
         let mut entry = format!(
             "{source} [{}] ",
             reovim_sdk::log::LEVELS[usize::from(level.min(7))]

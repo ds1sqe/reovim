@@ -1,6 +1,6 @@
 //! Source metadata and optional syntax endpoint, one owned reply at a time.
 
-use super::{Error, Handle, Op, Rd, String, Syntax, language};
+use super::{Error, Handle, Notices, Op, Rd, Syntax, language};
 use reovim_kernel_interface::Out;
 
 enum Stage {
@@ -14,7 +14,7 @@ pub(in crate::buffers) struct Discovery {
     source: Rd,
     over: Rd,
     h: Handle,
-    language: Option<String>,
+    language: Option<&'static str>,
     endpoint: Option<Rd>,
     stage: Stage,
 }
@@ -62,8 +62,7 @@ impl Discovery {
         }
         match (&self.stage, result?) {
             (Stage::Info, Out::Info(info)) => {
-                self.language =
-                    info.name.as_deref().and_then(language).map(String::from);
+                self.language = info.name.as_deref().and_then(language);
                 self.stage = self
                     .language
                     .as_ref()
@@ -85,12 +84,19 @@ impl Discovery {
         }
     }
 
-    pub(in crate::buffers) fn finish(self) -> Result<Option<Syntax>, Error> {
+    pub(in crate::buffers) fn finish(
+        self,
+        ctx: &dyn reovim_kernel_interface::Calls,
+        notices: &alloc::rc::Rc<Notices>,
+    ) -> Result<Option<Syntax>, Error> {
         if !matches!(self.stage, Stage::Done) {
             return Err(Error::Busy);
         }
+        if let (None, Some(language)) = (self.endpoint, self.language) {
+            notices.missing(ctx, language, "syntax module missing");
+        }
         Ok(self.endpoint.zip(self.language).map(|(endpoint, language)| {
-            Syntax::new(endpoint, self.over, self.h, language)
+            Syntax::new(endpoint, self.over, self.h, language, notices.clone())
         }))
     }
 }

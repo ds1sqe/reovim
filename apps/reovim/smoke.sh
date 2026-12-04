@@ -1551,6 +1551,24 @@ ended copy
 # holds, and the tui composes them: the construct in the theme's look
 # and its markers concealed off the cursor's line, back on it. Nothing
 # of the file moves, so `:w` writes the bytes that were read.
+# Neither an install hint nor a missing decoration can consume a key.
+mkdir -p "$DIR/syntax-missing/data"
+printf 'fn main() {}\n' > "$DIR/syntax-missing/main.rs"
+printf '# Plan\n' > "$DIR/syntax-missing/plan.md"
+plain="env -u REOVIM_SYNTAX_MODULE -u REOVIM_SYNTAX_PARSER_DIR"
+plain+=" XDG_DATA_HOME='$DIR/syntax-missing/data' $BIN"
+start bare "$DIR/syntax-missing" "$plain main.rs"
+shown bare 'syntax module missing for rust: scripts/syntax-install.sh rust'
+keys bare Space w '|' Escape : e Space p l a n . m d Enter
+shown bare 'syntax module missing for markdown: scripts/syntax-install.sh'
+keys bare C-h Space w l Escape A '!' Escape : w Enter
+holds "$DIR/syntax-missing/plan.md" '# Plan!'
+keys bare C-h A '!' Escape : w Enter
+holds "$DIR/syntax-missing/main.rs" 'fn main() {}!'
+keys bare : q a Enter
+ended bare
+[[ "$ENDED" == 0 ]] || fail 'the Markdown pane without syntax did not quit'
+
 # --- the Language role, over the installed native syntax payload -----
 language_capture() {
     local name="$1" phase="$2" file="$DIR/language/$1-$2"
