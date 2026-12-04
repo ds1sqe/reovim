@@ -2,7 +2,7 @@
 // Node's own WebSocket client; the page is served.
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +15,6 @@ const root = new URL('../../', import.meta.url).pathname;
 const bin = join(root, 'target/debug/reovim');
 
 test('a WebSocket reaches the server through the bridge', async () => {
-  if (!existsSync(bin)) execFileSync('cargo', ['build', '-p', 'reovim'], { cwd: root, stdio: 'inherit' });
   const dir = mkdtempSync(join(tmpdir(), 'reovim-web-'));
   const socket = join(dir, 's');
   writeFileSync(join(dir, 'note'), 'first\n');

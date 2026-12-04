@@ -15,5 +15,7 @@ echo "web/check.sh: Node $node_pin; TypeScript $ts_pin"
 rm -rf target/browser
 tsc -p apps/web/tsconfig.json
 cp apps/web/package.json target/browser/package.json
+# The runner owns the shared server build for both test files.
+cargo build -p reovim
 node --test sdk/typescript/wire-tests.mjs clients/gui/client-tests.mjs \
     apps/web/bridge-tests.mjs
