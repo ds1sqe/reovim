@@ -49,7 +49,7 @@ impl Tui {
             margin,
             &folds.items,
         );
-        self.prepare_facts(cols, width, height, range, &folds, &[]);
+        self.prepare_facts(cols, width, height, range, &folds, Vec::new());
         let snapshot =
             self.presentation(cols, (width, height), range, look_range, folds)?;
         let signs = crate::signs::selected(snapshot.signs);
@@ -58,11 +58,13 @@ impl Tui {
         }
         let gutter = self.gutter(width, !signs.is_empty());
         let decorations = decorated(self, snapshot.runs);
+        let mut hidden = rows::hidden(decorations.iter().map(|(_, run)| run));
+        hidden.extend(rows::hidden_spans(&view.spans, self.origin()));
         let rows = rows::build(
             text,
             width - gutter,
             &self.pane.options.values,
-            &rows::hidden(decorations.iter().map(|(_, run)| run)),
+            &hidden,
             cursor,
             range,
             (&snapshot.lines, &snapshot.folds.items),
@@ -160,15 +162,16 @@ impl Tui {
         height: usize,
         range: (usize, usize),
         folds: &crate::folds::Snapshot,
-        hidden: &[(usize, usize)],
+        mut hidden: Vec<(usize, usize)>,
     ) {
         let Some(view) = self.pane.shown.as_ref() else { return };
+        hidden.extend(rows::hidden_spans(&view.spans, self.origin()));
         let gutter = self.gutter(width, self.pane.layout.signs.get());
         let rows = rows::build(
             self.text(),
             width - gutter,
             &self.pane.options.values,
-            hidden,
+            &hidden,
             self.local_at(view.cursor),
             range,
             (&[], &folds.items),
@@ -488,7 +491,8 @@ fn draw_rows(
             break;
         }
         let on = frame.lines.len();
-        let clip = if options.wrap {
+        let clip = if options.wrap && row.placement.is_none() && row.folded == 0
+        {
             rows::horizontal::Clip::default()
         } else {
             rows::horizontal::Clip::new(

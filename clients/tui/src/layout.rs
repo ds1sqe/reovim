@@ -245,12 +245,7 @@ impl Layout {
         request: &rows::Move,
     ) -> Result<rows::Position, Error> {
         let zero = self.window;
-        let current = ops::bytes(*ctx, ops::lookup(*ctx, zero, "current")?)?;
-        if !current.is_empty()
-            && decode::<window::View>(&current)?.over != request.over
-        {
-            return Err(Error::Stale);
-        }
+        let spans = current_spans(*ctx, zero, request.over)?;
         let size: window::Size =
             decode(&ops::bytes(*ctx, ops::lookup(*ctx, zero, "size")?)?)?;
         let context: regions::Context =
@@ -289,9 +284,15 @@ impl Layout {
             request.head,
             Some(&text),
         )?;
+        let reach = if page.is_some() {
+            count.saturating_add(super::at_of(request.delta.unsigned_abs()))
+        } else {
+            count
+        };
         let range =
-            crate::folds::surrounding(&text, at, count, count, &folds.items);
-        let hidden = conceal(*ctx, request.over, range, self.window, origin)?;
+            crate::folds::surrounding(&text, at, reach, reach, &folds.items);
+        let hidden =
+            conceal(*ctx, request.over, range, self.window, origin, &spans)?;
         let virtuals =
             super::rows::read(*ctx, request.over, &text, range, self.window)?;
         let rows = super::rows::build(
@@ -303,16 +304,8 @@ impl Layout {
             range,
             (&virtuals, &folds.items),
         );
-        let on = super::rows::containing(&rows, at);
-        let want = request.want.first().map_or_else(
-            || {
-                let tab = text[at..].starts_with('\t');
-                super::rows::column(&rows[on], at, tab)
-            },
-            |&want| super::at_of(want),
-        );
-        let target = super::rows::advanced(&rows, at, request.delta);
-        let cursor = super::rows::position(&rows[target], want);
+        let (cursor, want) =
+            move_cursor(&rows, &text, at, request, page.as_ref())?;
         let first = super::rows::top(
             &rows,
             cursor,
@@ -347,6 +340,43 @@ impl Layout {
     }
 }
 
+fn move_cursor(
+    rows: &[super::rows::Row],
+    text: &str,
+    at: usize,
+    request: &rows::Move,
+    page: Option<&super::paging::Window>,
+) -> Result<(usize, usize), Error> {
+    let on = super::rows::containing(rows, at);
+    let want = request.want.first().map_or_else(
+        || super::rows::column(&rows[on], at, text[at..].starts_with('\t')),
+        |&want| super::at_of(want),
+    );
+    let edge = match page {
+        None => true,
+        Some(p) if request.delta < 0 => p.first == 0,
+        Some(p) => p.first + p.rows == p.total,
+    };
+    let target = super::rows::advance(rows, at, request.delta, edge)?;
+    Ok((super::rows::position(&rows[target], want), want))
+}
+
+fn current_spans(
+    ctx: &dyn Calls,
+    window: Rd,
+    over: Rd,
+) -> Result<Vec<window::Span>, Error> {
+    let bytes = ops::bytes(ctx, ops::lookup(ctx, window, "current")?)?;
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let view: window::View = decode(&bytes)?;
+    if view.over != over {
+        return Err(Error::Stale);
+    }
+    Ok(view.spans)
+}
+
 pub fn values(
     mut ctx: &dyn Calls,
     rd: Rd,
@@ -366,6 +396,7 @@ pub fn conceal(
     range: (usize, usize),
     window: Rd,
     origin: usize,
+    spans: &[window::Span],
 ) -> Result<Vec<(usize, usize)>, Error> {
     use reovim_client_api::looks;
     let name = ops::info(ctx, draft)?.name.ok_or(Error::Invalid)?;
@@ -400,7 +431,9 @@ pub fn conceal(
             });
         }
     }
-    Ok(super::rows::hidden(runs.iter()))
+    let mut hidden = super::rows::hidden(runs.iter());
+    hidden.extend(super::rows::hidden_spans(spans, origin));
+    Ok(hidden)
 }
 
 pub fn revision(

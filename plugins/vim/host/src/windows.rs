@@ -182,10 +182,11 @@ impl window_owner::Api for Editor {
         }
         self.vim.borrow_mut().close_window(window)?;
         self.stays.borrow_mut().remove(&window);
+        let restore = self.restore_origin_preview(ctx, window);
         let discarded = Self::discard_stay(ctx, &stay);
         let transcript = self.repl_unshown(ctx);
         let output = self.output_unshown(ctx, window, stay.draft);
-        discarded.and(transcript).and(output)
+        restore.and(discarded).and(transcript).and(output)
     }
 
     fn activate(

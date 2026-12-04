@@ -1290,9 +1290,9 @@ fn virtual_rows_clip_and_keep_source_cursor_visible() {
         .extend((0..8).map(|_| virtual_line(3, "clipped", sgr::GREEN)));
     press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
     let frame = tui.frame(6, 4).unwrap();
-    assert_lines(&frame, &["one", "answer", "second"]);
+    assert_lines(&frame, &["one", "answe›", "second"]);
     assert_eq!(frame.cursor, (0, 0));
-    assert_eq!(frame.runs[1], [drawn(0, 6, sgr::GREEN)]);
+    assert_eq!(frame.runs[1], [drawn(0, 5, sgr::GREEN), drawn(5, 8, sgr::DIM)]);
     let ctx = host.own();
     let layout =
         cell::resolve(&ctx, ROOT, "/self/dev/windows/0/layout").unwrap();
@@ -1647,3 +1647,15 @@ fn every_virtual_placement_orders_eof_items_and_retires_both_providers() {
 
 #[path = "tui/expiry.rs"]
 mod expiry;
+
+#[test]
+fn concealed_view_spans_do_not_reserve_cells_at_the_right_edge() {
+    let rig = Rig::new("concealed-view-width");
+    rig.file("note", b"plain\n**bold** tail\n");
+    let (mut tui, stub) = over(&rig, Some("note"));
+    let mut shown = view(0, "");
+    shown.spans = vec![span(6, 8, sgr::MARKER), span(12, 14, sgr::MARKER)];
+    press(&mut tui, &stub, Act::Show(shown)).unwrap();
+    assert_eq!(tui.frame(9, 8).unwrap().lines[1], "bold tail");
+    assert_eq!(tui.frame(8, 8).unwrap().lines[1], "bold ta›");
+}

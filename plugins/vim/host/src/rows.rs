@@ -40,6 +40,11 @@ impl Editor {
         }
         let position = match result {
             Ok(position) => position,
+            Err(Error::NoSpace) if self.vim.borrow().is_paged() => {
+                self.vim.borrow_mut().interrupted();
+                self.fails("Screen-row target is outside the resident page");
+                return Ok(());
+            }
             Err(error) => {
                 self.vim.borrow_mut().interrupted();
                 self.fails("Screen-row mapping unavailable");

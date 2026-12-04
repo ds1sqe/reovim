@@ -212,8 +212,14 @@ impl Projection {
             count,
             &self.folds.items,
         );
-        let hidden =
-            super::conceal(ctx, self.stamp.over, range, window, self.origin)?;
+        let hidden = super::conceal(
+            ctx,
+            self.stamp.over,
+            range,
+            window,
+            self.origin,
+            &self.view.spans,
+        )?;
         let cols = crate::view_options::content_columns(
             crate::at_of(self.size.cols),
             self.scrollbar,
@@ -229,8 +235,13 @@ impl Projection {
             range,
             (&virtuals, &self.folds.items),
         );
-        let first = crate::rows::advanced(&rows, top, delta);
-        let first = first.min(rows.len() - 1);
+        let reaches_edge = if delta < 0 {
+            self.first == 0
+        } else {
+            let last = rows.last().expect("row mapping contains the cursor");
+            self.first + last.line + last.folded.saturating_sub(1) >= self.total
+        };
+        let first = crate::rows::advance(&rows, top, delta, reaches_edge)?;
         let last = first.saturating_add(height - 1).min(rows.len() - 1);
         let low =
             if first == 0 { 0 } else { first.saturating_add(margin).min(last) };

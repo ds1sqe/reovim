@@ -50,7 +50,7 @@ impl Clip {
         cursor: Option<(usize, usize)>,
     ) -> Self {
         if row.placement.is_some() || row.folded != 0 {
-            return Self::default();
+            return Self { last: row.extent() > width, ..Self::default() };
         }
         let extent = row.extent();
         let edge = left + width - 1;

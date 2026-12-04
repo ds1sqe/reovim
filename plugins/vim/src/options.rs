@@ -350,6 +350,16 @@ pub struct Word<'a> {
 }
 
 impl Word<'_> {
+    /// Whether the word writes a value.
+    /// ```
+    /// use reovim_plugin_vim::options::parse;
+    /// assert!(!parse("wrap?").unwrap().unwrap().writes());
+    /// ```
+    #[must_use]
+    pub const fn writes(self) -> bool {
+        !matches!(self.change, Change::Query)
+    }
+
     /// Whether the word selects the next state.
     ///
     /// ```
@@ -555,34 +565,6 @@ impl Vim {
         Effect::Moved
     }
 
-    /// Text facts for window-local settings. Session options have no
-    /// window-local fact.
-    ///
-    /// ```
-    /// use reovim_kernel_interface::Rd;
-    /// let mut vim = reovim_plugin_vim::Vim::default();
-    /// vim.bind_window(Rd(1)).unwrap();
-    /// assert_eq!(vim.window_shown(Rd(1), "wrap").unwrap().as_deref(),
-    ///            Some("0\n"));
-    /// ```
-    ///
-    /// # Errors
-    /// Gone when the window is no longer attached.
-    pub fn window_shown(
-        &self,
-        window: crate::Rd,
-        name: &str,
-    ) -> Result<Option<String>, crate::Error> {
-        let values = self.window_options(window)?;
-        let Some(spec) = named(name).filter(|s| s.name == name) else {
-            return Ok(None);
-        };
-        if let Owner::View(view) = &spec.owner {
-            return Ok(Some(format!("{}\n", (view.read)(values))));
-        }
-        Ok(None)
-    }
-
     /// Text cell contents under the canonical option name.
     ///
     /// ```
@@ -616,46 +598,72 @@ pub fn completions(word: &str) -> Vec<String> {
         .collect()
 }
 
-/// Vim-owned settings retained when a preview starts.
+/// The previous value of one Vim option, retained during a preview.
 ///
 /// ```
 /// use reovim_kernel_interface::Rd;
-/// let mut vim = reovim_plugin_vim::Vim::default();
+/// use reovim_plugin_vim::{Vim, options::parse};
+/// let mut vim = Vim::default();
 /// vim.bind_window(Rd(1)).unwrap();
-/// let opening = vim.opening_options(Rd(1)).unwrap();
-/// vim.set("wrap");
-/// vim.restore_options(opening);
-/// assert!(!vim.view_options().wrap);
+/// let word = parse("wrap").unwrap().unwrap();
+/// let old = vim.opening_option(Rd(1), word.spec).unwrap();
+/// vim.set("wrap nu");
+/// vim.restore_option(old);
+/// assert!(!vim.view_options().wrap && vim.view_options().number);
 /// ```
-pub struct Opening {
+pub struct Opening(Saved);
+
+enum Saved {
+    Search(fn(&mut Options) -> &mut bool, bool),
+    Leader(String),
+    View(alloc::boxed::Box<ViewOpening>),
+}
+
+struct ViewOpening {
+    name: &'static str,
+    view: &'static View,
     window: crate::Rd,
     buffer: Option<crate::Rd>,
-    view: Values,
-    wrapping: Wrapping,
+    local: Values,
     defaults: Values,
-    search: Options,
-    leader: String,
+    wrapping: Wrapping,
 }
 
 impl Vim {
-    /// Capture the target window and its inherited defaults. See [`Opening`].
+    /// Capture one option before a preview write. See [`Opening`].
     ///
     /// # Errors
-    /// Gone if the window is no longer attached.
-    pub fn opening_options(
+    /// Gone for an unknown window, Invalid for a Client option.
+    pub fn opening_option(
         &self,
         window: crate::Rd,
+        spec: &'static OptionSpec,
     ) -> Result<Opening, crate::Error> {
-        let target = self.retained_window(window)?;
-        Ok(Opening {
-            window,
-            buffer: target.buffer,
-            view: target.view_options.clone(),
-            wrapping: target.wrapping,
-            defaults: self.view_defaults.clone(),
-            search: self.search.options,
-            leader: self.keymap.leader.clone(),
-        })
+        let saved = match &spec.owner {
+            Owner::Search(field) => {
+                let mut options = self.search.options;
+                Saved::Search(*field, *field(&mut options))
+            }
+            Owner::Leader => Saved::Leader(self.keymap.leader.clone()),
+            Owner::View(view) => {
+                let target = self.retained_window(window)?;
+                let mut local = Values::default();
+                let mut defaults = Values::default();
+                (view.inherit)(&target.view_options, &mut local);
+                (view.inherit)(&self.view_defaults, &mut defaults);
+                Saved::View(alloc::boxed::Box::new(ViewOpening {
+                    name: spec.name,
+                    view,
+                    window,
+                    buffer: target.buffer,
+                    local,
+                    defaults,
+                    wrapping: target.wrapping,
+                }))
+            }
+            Owner::Client(_) => return Err(crate::Error::Invalid),
+        };
+        Ok(Opening(saved))
     }
 
     /// Apply one parsed word to a retained window while a list has focus.
@@ -696,37 +704,46 @@ impl Vim {
         self.apply_option(word, true)
     }
 
-    /// Restore the defaults and surviving window as in [`Opening`].
-    pub fn restore_options(&mut self, opening: Opening) {
-        self.search.options = opening.search;
-        if self.keymap.leader != opening.leader {
-            self.keymap.leader = opening.leader;
-            self.keymap.revision = self.keymap.revision.wrapping_add(1);
+    /// Restore the previewed option and its inherited default. See [`Opening`].
+    pub fn restore_option(&mut self, opening: Opening) {
+        match opening.0 {
+            Saved::Search(field, old) => *field(&mut self.search.options) = old,
+            Saved::Leader(old) if self.keymap.leader != old => {
+                self.keymap.leader = old;
+                self.keymap.revision = self.keymap.revision.wrapping_add(1);
+            }
+            Saved::Leader(_) => (),
+            Saved::View(old) => {
+                (old.view.inherit)(&old.defaults, &mut self.view_defaults);
+                let _ = self
+                    .with_option_window(old.window, |v| v.restore_local(&old));
+            }
         }
-        self.view_defaults = opening.defaults;
-        let _ = self.with_option_window(opening.window, |vim| {
-            vim.window.wrapping.wrap = opening.wrapping.wrap;
-            vim.window.wrapping.words = opening.wrapping.words;
-            vim.restore_buffer_options(opening.buffer, opening.view);
-        });
     }
 
-    fn restore_buffer_options(
-        &mut self,
-        buffer: Option<crate::Rd>,
-        view: Values,
-    ) {
-        if self.window.buffer == buffer {
-            self.restore_view_options(view);
+    fn restore_local(&mut self, old: &ViewOpening) {
+        let view = old.view;
+        let name = old.name;
+        match name {
+            "wrap" => self.window.wrapping.wrap = old.wrapping.wrap,
+            "linebreak" => self.window.wrapping.words = old.wrapping.words,
+            _ => (),
+        }
+        if self.window.buffer == old.buffer {
+            let mut values = self.window.view_options.clone();
+            (view.inherit)(&old.local, &mut values);
+            self.restore_view_options(values);
             return;
         }
-        self.window
-            .wrapping
-            .resolve(&mut self.window.view_options, &self.view_defaults);
         if let Some(place) =
-            buffer.and_then(|rd| self.window.remembered.get_mut(&rd))
+            old.buffer.and_then(|rd| self.window.remembered.get_mut(&rd))
         {
-            place.options = view;
+            (view.inherit)(&old.local, &mut place.options);
+        }
+        if matches!(name, "wrap" | "linebreak") {
+            self.window
+                .wrapping
+                .resolve(&mut self.window.view_options, &self.view_defaults);
         }
     }
 

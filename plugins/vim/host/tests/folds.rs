@@ -538,3 +538,12 @@ fn close_all_and_open_all_keep_source_cursor_and_projected_scrolloff() {
     assert!((2..5).contains(&usize::from(open.cursor.0)));
     assert_eq!(editor.text(), text);
 }
+
+#[test]
+fn a_clipped_fold_summary_marks_its_last_cell() {
+    let (_rig, _host, _, mut tui) = scene("fold-overflow");
+    typed(&mut tui, "zc");
+    assert_eq!(tui.frame(8, 8).unwrap().lines[0], "+--3 li›");
+    typed(&mut tui, ":set wrap<CR>");
+    assert_eq!(tui.frame(8, 8).unwrap().lines[0], "+--3 li›");
+}

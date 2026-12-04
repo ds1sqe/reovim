@@ -200,7 +200,7 @@ impl Editor {
         let Listing { origin, name, mut text, kind, .. } = listing;
         let preview = if kind == ListingKind::Options {
             text = self.options_text(ctx, origin)?;
-            Some(self.opening_preview(ctx, origin)?)
+            Some(crate::options_list::Preview::default())
         } else {
             None
         };
@@ -287,11 +287,6 @@ impl Editor {
             return Ok(None);
         }
         let active = self.active_output()?;
-        if vim.recording().is_some()
-            && active.is_some_and(|(_, k)| k == ListingKind::Options)
-        {
-            return Ok(None);
-        }
         Ok(match (key, active) {
             (Some(Key::Char('x')), Some((rd, ListingKind::Options))) => {
                 Some(OutputKey::EditOption(rd))
@@ -382,6 +377,23 @@ impl Editor {
         let name =
             self.draft_names.borrow().get(&target).cloned().unwrap_or_default();
         self.shown(ctx, target, "vim", true, &name, "").map(drop)
+    }
+
+    pub(super) fn restore_origin_preview(
+        &self,
+        ctx: &dyn Calls,
+        origin: Rd,
+    ) -> Result<(), Error> {
+        let preview = self
+            .outputs
+            .borrow_mut()
+            .values_mut()
+            .find(|out| out.origin == origin && out.preview.is_some())
+            .and_then(|out| out.preview.take());
+        if let Some(preview) = preview {
+            self.restore_preview(ctx, origin, preview)?;
+        }
+        Ok(())
     }
 
     pub(super) fn output_unshown(

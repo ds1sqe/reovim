@@ -43,8 +43,14 @@ pub enum Scroll {
     Bottom(u64),
     /// Shift the text window by display cells, or align to its start/end.
     /// ```
-    /// use reovim_plugin_vim::Scroll;
-    /// assert_ne!(Scroll::Side, Scroll::Start);
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Effect, Scroll, Vim, keyed};
+    /// let mut vim = Vim::default();
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// let mut key = |c| vim.key(keyed(Key::Char(c), origin::TYPED, &press));
+    /// key('z');
+    /// let Effect::Rows(move_by) = key('l') else { panic!("expected pan") };
+    /// assert_eq!((move_by.scroll, move_by.delta), (Some(Scroll::Side), 1));
     /// ```
     Side,
     /// Place the cursor near the first visible column.
@@ -150,16 +156,18 @@ impl Vim {
             return Effect::Nothing;
         }
         let origin = self.origin() as u64;
-        let Some(cursor) = position.cursor.checked_sub(origin) else {
+        let end = origin + self.buffer_state.text.len() as u64;
+        let resident = origin..=end;
+        if self.is_paged()
+            && !(resident.contains(&position.cursor)
+                && resident.contains(&position.top))
+        {
             self.interrupted();
-            return Effect::Nothing;
-        };
-        let Some(top) = position.top.checked_sub(origin) else {
-            self.interrupted();
-            return Effect::Nothing;
-        };
-        position.cursor = cursor;
-        position.top = top;
+            return self
+                .error("Screen-row target is outside the resident page");
+        }
+        position.cursor -= origin;
+        position.top -= origin;
         let at = usize::try_from(position.cursor).unwrap_or(usize::MAX);
         if self.window.cursor != waiting.origin
             || !self.buffer_state.text.is_char_boundary(at)
@@ -195,14 +203,15 @@ impl Vim {
 
     pub(crate) fn row_move(&mut self, down: bool, n: usize) -> Effect {
         let Some(position) = self.row_answer.take() else {
-            return self.repeat(n, |vim| vim.vertical(down));
+            return self.verticals(down, n);
         };
         self.row_apply(&position)
     }
 
     fn row_apply(&mut self, position: &Position) -> Effect {
         self.window.top = self.pos_at(crate::counted(position.top)).line;
-        self.window.row_top = Some(crate::counted(position.top));
+        self.window.row_top =
+            Some(self.origin() + crate::counted(position.top));
         self.row_want = Some(position.want);
         let effect = self.go_clamped(crate::counted(position.cursor));
         self.window.want =

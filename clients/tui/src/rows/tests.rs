@@ -246,8 +246,10 @@ fn a_closed_fold_is_one_unwrapped_row_with_header_mapping_and_no_virtuals() {
     );
     assert_eq!(
         rows[0].glyphs.iter().map(|g| g.c).collect::<String>(),
-        "+--3 lin"
+        "+--3 line"
     );
+    let clip = super::horizontal::Clip::new(&rows[0], 0, 8, None);
+    assert!(clip.last);
     assert_eq!(rows[0].folded, 3);
     assert!(
         rows[1]

@@ -65,10 +65,10 @@ fn cancelling_a_preview_preserves_independent_window_defaults() {
     vim.copy_window(Rd(1), Rd(2)).unwrap();
     vim.activate_window(Rd(2)).unwrap();
     vim.set("wrap");
-    let opening = vim.opening_options(Rd(1)).unwrap();
     let word = parse("nowrap").unwrap().unwrap();
+    let opening = vim.opening_option(Rd(1), word.spec).unwrap();
     vim.preview_option(Rd(1), word).unwrap().unwrap();
-    vim.restore_options(opening);
+    vim.restore_option(opening);
     vim.prepare_window(WindowStart {
         window: Rd(3),
         origin: None,
@@ -96,11 +96,10 @@ fn prose_overrides_survive_splits_and_cancelled_previews() {
     vim.init_option(parse("nowrap").unwrap().unwrap()).unwrap();
     assert!(vim.view_options().wrap);
 
-    let before = vim.opening_options(window).unwrap();
-    vim.preview_option(window, parse("nowrap").unwrap().unwrap())
-        .unwrap()
-        .unwrap();
-    vim.restore_options(before);
+    let word = parse("nowrap").unwrap().unwrap();
+    let before = vim.opening_option(window, word.spec).unwrap();
+    vim.preview_option(window, word).unwrap().unwrap();
+    vim.restore_option(before);
     vim.window_prose(window, false).unwrap();
     assert!(!vim.view_options().wrap);
     vim.window_prose(window, true).unwrap();
@@ -125,7 +124,7 @@ fn continuation_mark_accepts_one_cell_or_empty() {
         assert_eq!(vim.view_options().continuation_mark, ":");
     }
     vim.set("showbreak=");
-    assert!(vim.view_options().continuation_mark.is_empty());
+    assert_eq!(vim.view_options().continuation_mark, "");
     vim.set("showbreak&");
     assert_eq!(vim.view_options().continuation_mark, "↪");
 }

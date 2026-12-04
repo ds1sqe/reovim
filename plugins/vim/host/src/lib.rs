@@ -3741,6 +3741,30 @@ mod macro_queue_tests {
     }
 
     #[test]
+    fn unavailable_setting_keeps_its_row_and_its_bindings_help() {
+        use reovim_client_api::chrome::keymap::Api;
+        let (_rig, editor, host, mut tui) = scene("unavailable-option");
+        let ctx = host.own();
+        let kinetic = cell::resolve(&ctx, ROOT, "/self/dev/scrolling").unwrap();
+        let refused = Refused {
+            calls: &ctx,
+            info: None,
+            opening: Some(kinetic),
+            lookup: None,
+        };
+        let origin = editor.stay().unwrap().window;
+        let text = editor.options_text(&refused, origin).unwrap();
+        assert!(text.lines().any(|line| line == "kinetic: unavailable"));
+        assert!(text.lines().any(|line| line == "wrap: off"));
+        editor.vim.borrow_mut().bind_with_doc(",k", "set kinetic!", "Glide");
+        editor.vim.borrow_mut().bind_with_doc(",w", "set wrap!", "Wrap");
+        reovim_rig::typed(&mut tui, ",");
+        let hints = editor.current(&refused, origin).unwrap();
+        assert!(hints.bindings.iter().any(|b| b.doc == "Glide"));
+        assert!(hints.bindings.iter().any(|b| b.doc == "wrap  off → on"));
+    }
+
+    #[test]
     fn window_facts_do_not_depend_on_live_focus_queries() {
         let (_rig, editor, host, _tui) = scene("fact-focus-query");
         let ctx = host.own();

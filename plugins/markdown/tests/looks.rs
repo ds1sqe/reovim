@@ -369,3 +369,15 @@ fn markdown_without_window_context_uses_default_conceal() {
     let items = common::read("# Plan\n", &range);
     assert!(items.iter().any(|item| item.style == sgr::MARKER), "{items:?}");
 }
+
+#[test]
+fn nowrap_overflow_counts_only_visible_markdown_cells() {
+    if common::parent("nowrap_overflow_counts_only_visible_markdown_cells") {
+        return;
+    }
+    let mut s = over("md-concealed-extent", "**bold** tail");
+    s.go(":set nowrap noscrollbar<CR>");
+    assert_eq!(s.lines()[1], "bold tail");
+    assert_eq!(s.tui.frame(9, 8).unwrap().lines[1], "bold tail");
+    assert_eq!(s.tui.frame(8, 8).unwrap().lines[1], "bold ta›");
+}

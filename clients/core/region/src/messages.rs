@@ -44,15 +44,28 @@ impl Stream {
 
     /// Register the stream on a Module's selected Driver.
     ///
-    /// ```no_run
+    /// ```
+    /// # use std::rc::Rc;
     /// # use reovim_client_region::messages::Stream;
-    /// # use reovim_kernel_interface::{Calls, DriverId, Error, Rd};
-    /// fn install(c: &dyn Calls, home: Rd) -> Result<(), Error> {
-    ///     let s = Stream::default();
-    ///     let rd = s.start_on(c, home, DriverId(1))?;
-    ///     assert_eq!(s.read(rd, 1, 64), Some(Ok(Vec::new())));
-    ///     Ok(())
+    /// # use reovim_kernel_interface::{Calls, Driver, DriverId, Error};
+    /// # use reovim_kernel_interface::{Module, Rd};
+    /// # use reovim_kernel_runtime::{Heap, Kernel, Limits};
+    /// struct Notices;
+    /// impl Driver for Notices {}
+    /// impl Module for Notices {
+    ///     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+    ///         let stream = Stream::default();
+    ///         let rd = stream.start_on(ctx, home, DriverId(1))?;
+    ///         let child = reovim_sdk::ops::lookup(ctx, home, "messages")?;
+    ///         assert_eq!(child, rd);
+    ///         let again = stream.start_on(ctx, home, DriverId(1));
+    ///         assert_eq!(again, Err(Error::Busy));
+    ///         Ok(())
+    ///     }
     /// }
+    /// let kernel = Kernel::new(|| 0, Heap::default, Limits::default());
+    /// let driver: Rc<dyn Driver> = Rc::new(Notices);
+    /// kernel.load("notices", Rc::new(Notices), vec![driver; 2]).unwrap();
     /// ```
     ///
     /// # Errors

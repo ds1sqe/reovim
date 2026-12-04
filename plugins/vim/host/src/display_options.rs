@@ -4,11 +4,11 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use reovim_client_api::{chrome::theme, windows::scrolling};
-use reovim_kernel_interface::{Calls, Error, Handle, Kind, Rights};
+use reovim_kernel_interface::{Calls, Error, Handle, Kind, Rd, Rights};
 use reovim_plugin_vim::options::{self, OptionSpec};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
-use crate::Editor;
+use crate::{Editor, options_list::Previous};
 
 impl Editor {
     pub(super) fn set_options(
@@ -64,16 +64,56 @@ impl Editor {
             Err(message) => return Ok(Err(message)),
         };
         let spec = parsed.spec;
+        let preview = if origin.is_some() && parsed.writes() {
+            self.unpreviewed(spec)?
+        } else {
+            None
+        };
         if !spec.client_owned() && self.initializing.get() {
             return Ok(self.vim.borrow_mut().init_option(parsed).map(Some));
         }
         if !spec.client_owned() {
             let target = origin.unwrap_or(self.stay()?.window);
-            let result =
-                self.vim.borrow_mut().preview_option(target, parsed)?;
-            return Ok(result.map(Some));
+            return self.vim_option_word(target, parsed, preview);
         }
-        let before = client_value(ctx, spec.name)?;
+        self.client_word(ctx, parsed, word, preview)
+    }
+
+    fn vim_option_word(
+        &self,
+        target: Rd,
+        word: options::Word<'_>,
+        preview: Option<Rd>,
+    ) -> Result<Result<Option<String>, String>, Error> {
+        let spec = word.spec;
+        let old = preview
+            .map(|_| self.vim.borrow().opening_option(target, spec))
+            .transpose()?;
+        let result = self.vim.borrow_mut().preview_option(target, word)?;
+        if result.is_ok()
+            && let Some((source, old)) = preview.zip(old)
+        {
+            self.remember_option(source, spec, Previous::Vim(old))?;
+        }
+        Ok(result.map(Some))
+    }
+
+    fn client_word(
+        &self,
+        ctx: &dyn Calls,
+        parsed: options::Word<'_>,
+        word: &str,
+        preview: Option<Rd>,
+    ) -> Result<Result<Option<String>, String>, Error> {
+        let spec = parsed.spec;
+        let theme = (preview.is_some() && spec.name == "colorscheme")
+            .then(|| current_theme(ctx))
+            .transpose()?;
+        let before = if let Some(theme) = &theme {
+            theme.name.clone()
+        } else {
+            client_value(ctx, spec.name)?
+        };
         let Some(value) = requested(ctx, parsed, &before)? else {
             return Ok(Ok(Some(spec.feedback(&before, false))));
         };
@@ -90,6 +130,13 @@ impl Editor {
             return Ok(Err(format!("E474: Invalid argument: {word}")));
         }
         result?;
+        if let Some(source) = preview {
+            let old = theme.map_or_else(
+                || Previous::Client(before.clone()),
+                Previous::Theme,
+            );
+            self.remember_option(source, spec, old)?;
+        }
         let after = client_value(ctx, spec.name)?;
         if before != after {
             self.client_option_changed(ctx, spec)?;

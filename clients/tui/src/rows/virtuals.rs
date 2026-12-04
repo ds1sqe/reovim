@@ -97,11 +97,16 @@ fn glyphs(
         } else {
             crate::width(c)
         };
-        if *column - start + cells > width {
+        let cut = *column - start + cells > width;
+        if cut && origin != Origin::Virtual {
             break;
         }
         append(&mut out, item, origin, c, cells, *column);
         *column += cells;
+        // Keep the first cut glyph so a whole row has a measurable edge.
+        if cut {
+            break;
+        }
     }
     out
 }

@@ -116,8 +116,8 @@ fn every_placement_keeps_unicode_tabs_and_wrap_geometry() {
     for (placement, expected, cursor) in [
         (Virtual::COL, vec!["한   ", "↪   ", "↪界ab", "cd"], (2, 3)),
         (Virtual::EOL, vec!["ab 한", "cd"], (0, 0)),
-        (Virtual::ABOVE, vec!["한", "ab", "cd"], (1, 0)),
-        (Virtual::BELOW, vec!["ab", "한", "cd"], (0, 0)),
+        (Virtual::ABOVE, vec!["한  ›", "ab", "cd"], (1, 0)),
+        (Virtual::BELOW, vec!["ab", "한  ›", "cd"], (0, 0)),
     ] {
         let (_rig, host, editor, mut tui) =
             scene(&format!("virtual-wrap-{placement}"), b"ab\ncd\n");
@@ -227,4 +227,19 @@ fn overflow_marks_surround_shifted_inline_overlay_and_eol_cells() {
     let f = tui.frame(10, 6).unwrap();
     assert_eq!(f.lines[0], "‹6789![i]›");
     assert_eq!(f.lines[1], "‹ote");
+}
+
+#[test]
+fn whole_virtual_rows_mark_only_overflow_and_keep_their_start() {
+    let (_, host, _, mut tui) = scene("virtual-overflow", b"0123456789ABC\n");
+    let items = vec![
+        item(0, Virtual::ABOVE, "abcdefghijk"),
+        item(0, Virtual::BELOW, "12345678"),
+    ];
+    reovim_rig::looks::virtuals(&host, "virtuals", items).unwrap();
+    tui.tick().unwrap();
+    typed(&mut tui, "$");
+    let shown = tui.frame(8, 8).unwrap();
+    assert_eq!(shown.lines[0], "abcdefg›");
+    assert_eq!(shown.lines[2], "12345678");
 }

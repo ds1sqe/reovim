@@ -857,3 +857,46 @@ fn horizontal_commands_on_a_distant_page_use_global_source_bytes() {
     let line = &frame.lines[usize::from(frame.cursor.0)];
     assert!(line.starts_with('‹') && line.ends_with('›'), "{frame:?}");
 }
+
+#[test]
+fn screen_rows_and_alignment_on_a_distant_page_use_global_positions() {
+    let mut scene = Scene::large("paged-screen-rows");
+    scene.go(":mount hex<CR>:set wrap showbreak= nobri noscrollbar<CR>1500G0");
+    scene.tui.frame(20, 8).unwrap();
+    scene.go("gj");
+    assert_eq!(scene.editor.position(), (1499, 20));
+    scene.go("gk");
+    assert_eq!(scene.editor.position(), (1499, 0));
+    scene.go("zt");
+    let aligned = scene.tui.frame(20, 8).unwrap();
+    assert_eq!(aligned.cursor, (0, 0));
+    assert!(aligned.lines[0].starts_with("00005db0:"));
+    scene.go("<C-e>");
+    assert_eq!(scene.editor.position(), (1499, 20));
+    let scrolled = scene.tui.frame(20, 8).unwrap();
+    assert_eq!(scrolled.cursor, (0, 0), "{scrolled:?}");
+    assert_eq!(scrolled.lines[0], aligned.lines[1]);
+    scene.go("<C-y>");
+    let back = scene.tui.frame(20, 8).unwrap();
+    assert_eq!(back.lines[0], aligned.lines[0], "{back:?}");
+    assert_eq!(back.cursor, (1, 0));
+    scene.go("gkzz");
+    assert_eq!(scene.tui.frame(20, 8).unwrap().cursor, (3, 0));
+    scene.go("zb");
+    assert_eq!(scene.tui.frame(20, 8).unwrap().cursor, (6, 0));
+    scene.go(":set nowrap<CR>500gj");
+    assert_eq!(scene.editor.position(), (1999, 0));
+    scene.go("500gk");
+    assert_eq!(scene.editor.position(), (1499, 0));
+    scene.go(":set wrap<CR>");
+    for keys in ["1zt", "4000gk", "4000<C-y>"] {
+        scene.tui.frame(20, 8).unwrap();
+        scene.go(keys);
+        assert_eq!(scene.editor.position(), (1499, 0), "{keys}");
+        assert_eq!(
+            scene.editor.message(),
+            "Screen-row target is outside the resident page",
+            "{keys}"
+        );
+    }
+}

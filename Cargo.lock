@@ -244,6 +244,7 @@ version = "0.16.0-dev"
 dependencies = [
  "reovim-client-api",
  "reovim-kernel-interface",
+ "reovim-kernel-runtime",
  "reovim-sdk",
  "reovim-text-api",
 ]

@@ -149,7 +149,7 @@ impl Tui {
             .map(|run| (crate::at_of(run.from), crate::at_of(run.to)))
             .collect();
         if !hidden.is_empty() {
-            self.prepare_facts(cols, size.0, size.1, range, folds, &hidden);
+            self.prepare_facts(cols, size.0, size.1, range, folds, hidden);
         }
     }
 

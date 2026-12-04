@@ -213,7 +213,7 @@ impl Editor {
             return Ok(());
         }
         if let Some(target) = write.target {
-            self.vim.borrow_mut().sourced(target);
+            self.saved_source(ctx, target)?;
         }
         self.says("written");
         self.publish_message(ctx)?;
@@ -241,6 +241,23 @@ impl Editor {
             && self.save_state.borrow().phase == "running"
         {
             self.save_finished(ctx, String::new())?;
+        }
+        Ok(())
+    }
+
+    fn saved_source(&self, ctx: &dyn Calls, target: Rd) -> Result<(), Error> {
+        if self.vim.borrow().source().is_some() {
+            return Ok(());
+        }
+        let prose = ops::info(ctx, target)?
+            .name
+            .as_deref()
+            .is_some_and(reovim_client_api::filetypes::prose);
+        self.vim.borrow_mut().sourced(target);
+        let draft = self.stay()?.draft;
+        for stay in self.stays.borrow().values().filter(|s| s.draft == draft) {
+            self.vim.borrow_mut().window_prose(stay.window, prose)?;
+            self.publish_window_options(ctx, stay)?;
         }
         Ok(())
     }

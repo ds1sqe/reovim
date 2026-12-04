@@ -482,7 +482,17 @@ pub fn source(rows: &[Row], index: usize, forward: bool) -> usize {
     }
 }
 
-pub fn advanced(rows: &[Row], at: usize, delta: i64) -> usize {
+#[cfg(test)]
+fn advanced(rows: &[Row], at: usize, delta: i64) -> usize {
+    advance(rows, at, delta, true).unwrap()
+}
+
+pub fn advance(
+    rows: &[Row],
+    at: usize,
+    delta: i64,
+    reaches_edge: bool,
+) -> Result<usize, reovim_kernel_interface::Error> {
     let motion: Vec<_> = rows
         .iter()
         .enumerate()
@@ -500,8 +510,16 @@ pub fn advanced(rows: &[Row], at: usize, delta: i64) -> usize {
     } else {
         isize::MAX
     });
-    let target = on.saturating_add_signed(amount).min(motion.len() - 1);
-    source(rows, motion[target], delta >= 0)
+    let target = on.checked_add_signed(amount).filter(|&i| i < motion.len());
+    let target = match target {
+        Some(i) => i,
+        None if !reaches_edge => {
+            return Err(reovim_kernel_interface::Error::NoSpace);
+        }
+        None if amount < 0 => 0,
+        None => motion.len() - 1,
+    };
+    Ok(source(rows, motion[target], delta >= 0))
 }
 
 pub fn position(row: &Row, column: usize) -> usize {
@@ -609,6 +627,18 @@ const fn blank_char(mode: u8, i: usize, first: char, rest: char) -> char {
     if i == 0 { first } else { rest }
 }
 
+pub fn hidden_spans(
+    spans: &[reovim_client_api::window::Span],
+    origin: usize,
+) -> impl Iterator<Item = (usize, usize)> + '_ {
+    spans.iter().filter(|s| s.style == reovim_sdk::sgr::MARKER).map(move |s| {
+        (
+            crate::at_of(s.from).saturating_sub(origin),
+            crate::at_of(s.to).saturating_sub(origin),
+        )
+    })
+}
+
 fn retain_visible(glyphs: &mut Vec<Glyph>, hidden: &[(usize, usize)]) {
     glyphs.retain(|g| {
         !hidden.iter().any(|&(from, to)| from <= g.at && g.at < to)
@@ -659,11 +689,12 @@ fn summary(
     );
     let mut cells = 0;
     glyphs.retain_mut(|glyph| {
+        let visible = cells <= width;
         cells += glyph.width;
         glyph.at = at;
         glyph.origin = Origin::Fold;
         glyph.meaning = reovim_sdk::sgr::FOLDED;
-        cells <= width
+        visible
     });
     cells = glyphs.iter().map(|g| g.width).sum();
     while cells < width {

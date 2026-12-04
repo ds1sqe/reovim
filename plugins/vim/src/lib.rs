@@ -2948,8 +2948,13 @@ impl Vim {
     /// made while it had none is `rd`'s now, so it is still tracked
     /// once this Buffer is left and later found again by name.
     pub fn sourced(&mut self, rd: Rd) {
-        self.window.jumps.named(rd);
-        self.window.source = self.window.source.or(Some(rd));
+        let draft = self.window.buffer;
+        let windows = self.windows.values_mut().filter(|w| w.buffer == draft);
+        let shown = core::iter::once(&mut self.window).chain(windows);
+        for window in shown.filter(|w| w.source.is_none()) {
+            window.jumps.named(rd);
+            window.source = Some(rd);
+        }
     }
 
     /// The byte line `n` starts at, counted from 1 and clamped to the
@@ -3048,7 +3053,7 @@ impl Vim {
         let mut spans: Vec<window::Span> =
             marks.into_iter().map(span(MATCH)).collect();
         spans.extend(selected.into_iter().map(span(SELECTION)));
-        let top = self.line_at(self.window.top).unwrap_or(0);
+        let top = self.line_at(self.window.top).unwrap_or(0) + self.origin();
         let top = if self.window.view_options.wrap {
             self.window.row_top.unwrap_or(top)
         } else {
@@ -3056,7 +3061,7 @@ impl Vim {
         };
         window::View {
             over: self.window.buffer.unwrap_or(NONE),
-            top: top.saturating_add(self.origin()) as u64,
+            top: top as u64,
             cursor: (self.window.cursor + self.origin()) as u64,
             // Insert puts the cursor between chars, as nvim draws it;
             // every other mode is on one.

@@ -39,11 +39,17 @@ impl Vim {
             'z' => (height - 1) / 2,
             _ => height.saturating_sub(1),
         };
+        let line =
+            count.saturating_sub(1).min(self.line_count().saturating_sub(1));
+        if count != 0 && self.is_paged() && self.line_at(line).is_none() {
+            return self
+                .error("Screen-row target is outside the resident page");
+        }
         let at = if count == 0 {
             self.window.cursor
         } else {
             self.byte_at(crate::Pos {
-                line: count - 1,
+                line,
                 column: self.pos_at(self.window.cursor).column,
             })
         };

@@ -348,7 +348,7 @@ impl Vim {
             return None;
         }
         if self.pending.key == Some('z')
-            && matches!(key, Key::Char('l' | 'h' | 's' | 'e'))
+            && matches!(key, Key::Char('l' | 'h' | 's' | 'e' | 't' | 'z' | 'b'))
         {
             return None;
         }
@@ -377,9 +377,12 @@ impl Vim {
                         | 'u'
                         | ':'
                 )
-                | Key::Ctrl('r' | 'w')
+                | Key::Ctrl('r' | 'w' | 'e' | 'y')
         );
-        if allowed && (self.pending.key != Some('g') || key == Key::Char('g')) {
+        if allowed
+            && (self.pending.key != Some('g')
+                || matches!(key, Key::Char('g' | 'j' | 'k')))
+        {
             return None;
         }
         self.pending = Pending::default();

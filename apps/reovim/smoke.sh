@@ -1346,6 +1346,20 @@ for finish in Escape Enter; do
         shown preview 'NEXT-MILESTONE'
     fi
 done
+keys preview : 'set nowrap noic' Enter : options Enter C-w w : 'set ic' Enter
+keys preview C-w w / '^wrap' Enter x
+shown preview 'NEXT-MILESTONE'
+keys preview Escape
+shown preview 'Options restored' bottom
+[[ "$("$BIN" cli cat "$vim/options/wrap")" == 0 ]] || fail 'wrap was kept'
+[[ "$("$BIN" cli cat "$vim/options/ignorecase")" == 1 ]] || fail 'ic was lost'
+keys preview q a : options Enter
+shown preview 'colorscheme: default'
+keys preview Escape
+shown preview 'Options restored' bottom
+[[ "$("$BIN" cli cat "$vim/recording")" == a ]] || fail 'recording stopped'
+keys preview q
+[[ -z "$("$BIN" cli cat "$vim/recording")" ]] || fail 'recording continued'
 keys preview : q Enter
 ended preview
 [[ "$ENDED" == 0 ]] || fail 'the options preview changed the plan'

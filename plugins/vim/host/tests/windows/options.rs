@@ -139,3 +139,75 @@ fn escape_from_the_last_tile_restores_the_file_and_options() {
     assert_eq!(it.view(window).over, file);
     assert_eq!(all_values(&it), original);
 }
+
+#[test]
+fn rollback_preserves_changes_from_the_file_and_new_window_defaults() {
+    let (it, mut tui) = options_scene("options-outside");
+    let mut go = |keys| {
+        common::completed(&it.host, &mut tui, keys);
+    };
+    go(":options<CR><C-w>w:set ic nu so=3<CR>:colorscheme alternate<CR>");
+    go("<C-w>w:set so=5 wrap! wrap! wrap!<CR><Esc>");
+    assert_eq!(common::cat(&it.host, "options/ignorecase"), "1\n");
+    assert_eq!(common::cat(&it.host, "options/colorscheme"), "alternate\n");
+    let origin = super::options(&it, it.first);
+    assert!(origin.number);
+    assert!(!origin.wrap);
+    assert_eq!(origin.scrolloff, 3);
+    go(":new<CR>");
+    let inherited = super::options(&it, it.api(read_current).unwrap().window);
+    assert!(inherited.number);
+    assert!(!inherited.wrap);
+    assert_eq!(inherited.scrolloff, 3);
+}
+
+#[test]
+fn replacing_options_starts_a_fresh_preview_after_rollback() {
+    for replacement in [":options<CR>", "<C-w>w:options<CR>"] {
+        let (it, mut tui) = options_scene("options-replaced");
+        common::completed(&it.host, &mut tui, ":options<CR>Gx");
+        common::completed(&it.host, &mut tui, replacement);
+        assert!(!super::options(&it, it.first).wrap);
+        common::completed(&it.host, &mut tui, "Gx<Esc>");
+        assert!(!super::options(&it, it.first).wrap);
+    }
+}
+
+#[test]
+fn recording_leaves_listing_actions_available_except_for_q() {
+    let (it, mut tui) = options_scene("options-recording");
+    let mut go = |keys| {
+        common::completed(&it.host, &mut tui, keys);
+    };
+    go("qa:options<CR>Gx");
+    assert!(super::options(&it, it.first).wrap);
+    go("<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    for cmd in [":options<CR>", ":ls<CR>", ":jumps<CR>"] {
+        go(cmd);
+        assert_ne!(it.api(read_current).unwrap().window, it.first);
+        go("<Esc>");
+        assert_eq!(it.api(read_current).unwrap().window, it.first);
+        assert_eq!(common::cat(&it.host, "recording"), "a\n");
+    }
+    go(":options<CR>q");
+    assert_ne!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(common::cat(&it.host, "recording"), "");
+}
+
+#[test]
+fn named_write_applies_prose_to_each_view_of_the_draft() {
+    let (it, mut tui) = options_scene("named-write-prose");
+    common::completed(&it.host, &mut tui, ":new<CR>:set nowrap<CR>");
+    let first = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, ":split<CR>:set wrap<CR>");
+    let second = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, ":w notes.md<CR>");
+    let passive = super::options(&it, first);
+    let active = super::options(&it, second);
+    assert_eq!((passive.wrap, passive.break_words), (false, true));
+    assert_eq!((active.wrap, active.break_words), (true, true));
+    common::completed(&it.host, &mut tui, "<C-w>w:w copy.rs<CR>");
+    assert!(super::options(&it, first).break_words);
+    assert!(super::options(&it, second).break_words);
+}

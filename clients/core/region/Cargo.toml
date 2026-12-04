@@ -15,5 +15,8 @@ reovim-sdk = { path = "../../../sdk/rust" }
 
 reovim-text-api = { path = "../../../modules/text/api" }
 
+[dev-dependencies]
+reovim-kernel-runtime = { path = "../../../kernel/runtime" }
+
 [lints]
 workspace = true

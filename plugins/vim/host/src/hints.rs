@@ -71,21 +71,25 @@ impl Editor {
         binding: &mut keymap::Binding,
         commands: &[reovim_client_api::exec::Command],
     ) -> Result<(), Error> {
-        if let Some(word) = toggle(&binding.line) {
-            let spec = word.spec;
-            let window = self.preview_origin()?.unwrap_or(self.stay()?.window);
-            let raw = self.option_value(ctx, window, spec)?;
-            let next = crate::display_options::requested(ctx, word, &raw)?
-                .ok_or(Error::Invalid)?;
-            let next = spec.display(&next);
-            binding.doc = alloc::format!(
-                "{}  {} → {next}",
-                spec.name,
-                spec.display(&raw)
-            );
-        } else if binding.doc.is_empty() {
+        if binding.doc.is_empty() {
             let doc = description(commands, &binding.line);
             binding.doc = String::from(&doc[..doc.floor_char_boundary(256)]);
+        }
+        let Some(word) = toggle(&binding.line) else { return Ok(()) };
+        let window = self.preview_origin()?.unwrap_or(self.stay()?.window);
+        let spec = word.spec;
+        let Ok(raw) = self.option_value(ctx, window, spec) else {
+            return Ok(());
+        };
+        if let Ok(Some(next)) =
+            crate::display_options::requested(ctx, word, &raw)
+        {
+            binding.doc = alloc::format!(
+                "{}  {} → {}",
+                spec.name,
+                spec.display(&raw),
+                spec.display(&next)
+            );
         }
         Ok(())
     }

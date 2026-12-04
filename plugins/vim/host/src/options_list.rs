@@ -7,10 +7,13 @@ use reovim_plugin_vim::options::{OPTIONS, Opening, OptionSpec};
 
 use crate::{Editor, display_options, output::ListingKind};
 
-pub struct Preview {
-    vim: Opening,
-    theme: theme::Theme,
-    display: Vec<(&'static OptionSpec, String)>,
+#[derive(Default)]
+pub struct Preview(Vec<(&'static OptionSpec, Previous)>);
+
+pub enum Previous {
+    Vim(Opening),
+    Theme(theme::Theme),
+    Client(String),
 }
 
 fn ordered() -> Vec<&'static OptionSpec> {
@@ -20,21 +23,33 @@ fn ordered() -> Vec<&'static OptionSpec> {
 }
 
 impl Editor {
-    pub(super) fn opening_preview(
+    pub(super) fn unpreviewed(
         &self,
-        ctx: &dyn Calls,
-        origin: Rd,
-    ) -> Result<Preview, Error> {
-        let display = OPTIONS
-            .iter()
-            .filter(|s| s.client_owned() && s.name != "colorscheme")
-            .map(|s| Ok((s, display_options::client_value(ctx, s.name)?)))
-            .collect::<Result<_, Error>>()?;
-        Ok(Preview {
-            vim: self.vim.borrow().opening_options(origin)?,
-            theme: display_options::current_theme(ctx)?,
-            display,
-        })
+        spec: &OptionSpec,
+    ) -> Result<Option<Rd>, Error> {
+        let source = self.vim.borrow().source().ok_or(Error::Gone)?;
+        let outputs = self.outputs.borrow();
+        let preview = outputs
+            .get(&source)
+            .and_then(|out| out.preview.as_ref())
+            .ok_or(Error::Gone)?;
+        Ok((!preview.0.iter().any(|(s, _)| s.name == spec.name))
+            .then_some(source))
+    }
+
+    pub(super) fn remember_option(
+        &self,
+        source: Rd,
+        spec: &'static OptionSpec,
+        previous: Previous,
+    ) -> Result<(), Error> {
+        let mut outputs = self.outputs.borrow_mut();
+        let preview = outputs
+            .get_mut(&source)
+            .and_then(|out| out.preview.as_mut())
+            .ok_or(Error::Gone)?;
+        preview.0.push((spec, previous));
+        Ok(())
     }
 
     pub(super) fn restore_preview(
@@ -43,14 +58,34 @@ impl Editor {
         origin: Rd,
         preview: Preview,
     ) -> Result<(), Error> {
-        self.vim.borrow_mut().restore_options(preview.vim);
-        for (spec, old) in preview.display {
-            self.restore_client_value(ctx, spec, &old)?;
+        let mut result = Ok(());
+        for (spec, old) in preview.0 {
+            let restored = self.restore_value(ctx, spec, old);
+            result = result.and(restored);
         }
-        if display_options::current_theme(ctx)? != preview.theme {
-            display_options::install_theme(ctx, preview.theme)?;
+        let published = self.publish_origin(ctx, origin);
+        result.and(published)
+    }
+
+    fn restore_value(
+        &self,
+        ctx: &dyn Calls,
+        spec: &OptionSpec,
+        old: Previous,
+    ) -> Result<(), Error> {
+        match old {
+            Previous::Vim(value) => {
+                self.vim.borrow_mut().restore_option(value);
+                Ok(())
+            }
+            Previous::Theme(theme) => {
+                display_options::install_theme(ctx, theme)?;
+                self.client_option_changed(ctx, spec)
+            }
+            Previous::Client(value) => {
+                self.restore_client_value(ctx, spec, &value)
+            }
         }
-        self.publish_origin(ctx, origin)
     }
 
     fn restore_client_value(
@@ -80,11 +115,25 @@ impl Editor {
     ) -> Result<String, Error> {
         let mut text = String::new();
         for spec in ordered() {
-            let value = self.option_value(ctx, origin, spec)?;
-            text.push_str(&spec.feedback(&value, false));
+            text.push_str(&self.option_row(ctx, origin, spec)?);
             text.push('\n');
         }
         Ok(text)
+    }
+
+    fn option_row(
+        &self,
+        ctx: &dyn Calls,
+        origin: Rd,
+        spec: &OptionSpec,
+    ) -> Result<String, Error> {
+        match self.option_value(ctx, origin, spec) {
+            Ok(value) => Ok(spec.feedback(&value, false)),
+            Err(_) if spec.client_owned() => {
+                Ok(format!("{}: unavailable", spec.name))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn option_value(
@@ -111,10 +160,17 @@ impl Editor {
         let row = self.vim.borrow().position().0;
         let options = ordered();
         let Some(spec) = options.get(row) else { return Ok(()) };
+        let value = match self.option_value(ctx, origin, spec) {
+            Ok(value) => value,
+            Err(_) if spec.client_owned() => {
+                self.fails(&format!("{}: unavailable", spec.name));
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         let word = if spec.can_toggle() {
             format!("{}!", spec.name)
         } else {
-            let value = self.option_value(ctx, origin, spec)?;
             let text = format!("set {}={value}", spec.name);
             let effect = self.vim.borrow_mut().command_prompt(text);
             return self.performed(ctx, effect);
