@@ -313,8 +313,15 @@ fn owned_child_helper() -> ! {
 }
 
 fn terminated(pid: u32) -> bool {
+    // A procfs file opened before exit can report ESRCH on read.
+    const ESRCH: i32 = 3;
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(ESRCH) =>
+        {
+            true
+        }
         Err(error) => panic!("child state: {error}"),
         Ok(stat) => {
             let state = stat.rsplit_once(") ").unwrap().1;
