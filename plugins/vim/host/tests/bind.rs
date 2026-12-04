@@ -381,6 +381,8 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "relativenumber",
             "wrap",
             "linebreak",
+            "breakindent",
+            "showbreak",
             "cursorline",
             "indentguides",
             "conceal",
@@ -403,6 +405,8 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
         ]
     );
 
+    assert_eq!(cat(&host, "options/breakindent"), "1\n");
+    assert_eq!(cat(&host, "options/showbreak"), "↪\n");
     assert_eq!(cat(&host, "options/indentguides"), "1\n");
     typed(&host, &mut tui, ":set noindentguides<CR>");
     assert_eq!(cat(&host, "options/indentguides"), "0\n");

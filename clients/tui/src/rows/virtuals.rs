@@ -140,6 +140,7 @@ fn whole(
     tabstop: usize,
 ) -> Row {
     Row {
+        indent: 0,
         painted: None,
         at,
         end: at,
@@ -212,7 +213,8 @@ fn below(
 
 fn eol(row: &mut Row, items: &[&Virtual], width: usize, tabstop: usize) {
     let source = row.glyphs.len();
-    let mut column: usize = row.glyphs.iter().map(|g| g.width).sum();
+    let mut column =
+        row.indent + row.glyphs.iter().map(|g| g.width).sum::<usize>();
     for item in items.iter().filter(|v| v.placement == Virtual::EOL) {
         if column >= width {
             break;
@@ -300,7 +302,7 @@ pub(super) fn overlay(
     for item in items.iter().filter(|v| v.placement == Virtual::OVERLAY) {
         let mut column = 0;
         for row in rows.iter_mut() {
-            overlay_row(row, item, text, width, column);
+            overlay_row(row, item, text, width - row.indent, column);
             column += row.glyphs.iter().map(|g| g.width).sum::<usize>();
         }
     }

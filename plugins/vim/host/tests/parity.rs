@@ -109,7 +109,7 @@ fn replay(case: &Path) -> Result<u64, String> {
     for other in &others {
         rig.file(other, &read(&format!("in.{other}"))?);
     }
-    let vim = Editor::new();
+    let vim = Editor::with_init("set nobreakindent showbreak=".into());
     let one = vim.clone();
     let table: Table =
         Box::new(move |_| Some((String::from("vim"), one.booted())));

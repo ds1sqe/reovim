@@ -346,7 +346,7 @@ fn pointer_hits_follow_wide_glyphs_tabs_wrap_and_gutters() {
     common::completed(&it.host, &mut tui, ":set wrap<CR>");
     tui.frame(8, 6).unwrap();
     let metrics = mapped(&it, read_metrics).unwrap();
-    let wrapped = pointer_rows::Hit { stamp: metrics.stamp, row: 1, col: 1 };
+    let wrapped = pointer_rows::Hit { stamp: metrics.stamp, row: 1, col: 2 };
     assert_eq!(mapped(&it, |call| call.hit(wrapped)).unwrap().cursor, 5);
     common::completed(&it.host, &mut tui, ":set nowrap nu<CR>");
     tui.frame(80, 23).unwrap();

@@ -1275,12 +1275,35 @@ keys plans Escape Space q a
 ended plans
 [[ "$ENDED" == 0 ]] || fail "quit all did not close the plan editor"
 
+# Prose fits at 60 columns on open; a long code line stays on one row.
+paragraph='Read the release plan and review every pending change'
+item='- Check the release notes and record each verified result'
+printf '%s %s\n%s %s\n' "$paragraph" 'before final approval.' \
+    "$item" 'within the report.' > "$DIR/plans/wrapping.md"
+sized prose "$DIR/plans" 60 12 "$BIN wrapping.md"
+editing prose wrapping.md
+shown prose "^$paragraph"
+shown prose '^↪before final approval[.]'
+shown prose "^$item"
+shown prose '^↪ within the report[.]'
+printf '%s %s\n%s\n' "$paragraph" 'CODE-END' 'next source line' \
+    > "$DIR/plans/wrapping.rs"
+keys prose : 'e wrapping.rs' Enter
+editing prose wrapping.rs
+shown prose '^next source line'
+text="$("${TMUX[@]}" capture-pane -p -t prose)"
+[[ "$text" != *CODE-END* ]] || fail 'code wrapped on open'
+keys prose : q Enter
+ended prose
+[[ "$ENDED" == 0 ]] || fail 'the prose window did not quit'
+
 # The last word of the plan's long first line can only appear with wrap.
 # The number beside the second heading belongs to the file behind the list.
 printf '%s%080d%s\n%s\n' '# Roadmap ' 0 ' NEXT-MILESTONE' '## Tasks' \
     > "$DIR/plans/preview.md"
 start preview "$DIR/plans" "$BIN preview.md"
 editing preview preview.md
+keys preview : "set nowrap" Enter
 # The message and option cell must agree after each press on the plan.
 toggle_pair() {
     local key="$1" name="$2" opening="$3" changed="$4" value label actual

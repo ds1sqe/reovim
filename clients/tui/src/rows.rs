@@ -37,6 +37,7 @@ pub struct Row {
     pub line: usize,
     pub first: bool,
     pub last: bool,
+    pub indent: usize,
     pub glyphs: Vec<Glyph>,
     pub painted: Option<Vec<Glyph>>,
     pub placement: Option<u8>,
@@ -99,7 +100,8 @@ pub fn build(
             crate::at_of(options.tabstop),
         );
         let start = rows.len();
-        line_rows(&mut rows, &glyphs, (at, end, line), width, options);
+        let indent = continuation_indent(source, at, &glyphs, options);
+        line_rows(&mut rows, &glyphs, (at, end, line), width, indent, options);
         virtuals::overlay(&mut rows[start..], &items, text, width);
         virtuals::decorate(
             &mut rows,
@@ -129,7 +131,7 @@ pub fn build(
             crate::at_of(options.tabstop),
         );
         let start = rows.len();
-        line_rows(&mut rows, &glyphs, (from, from, first), width, options);
+        line_rows(&mut rows, &glyphs, (from, from, first), width, 0, options);
         virtuals::overlay(&mut rows[start..], &items, text, width);
         virtuals::decorate(
             &mut rows,
@@ -143,11 +145,57 @@ pub fn build(
     rows
 }
 
+pub fn text_mark(values: &Values) -> &str {
+    if values.number || values.relativenumber {
+        ""
+    } else {
+        &values.continuation_mark
+    }
+}
+
+fn continuation_indent(
+    source: &str,
+    at: usize,
+    glyphs: &[Glyph],
+    options: &Values,
+) -> usize {
+    if !options.wrap {
+        return 0;
+    }
+    let mark = !text_mark(options).is_empty();
+    if !options.align_continuations {
+        return usize::from(mark);
+    }
+    let mut rest = source.trim_start_matches([' ', '\t']);
+    while let Some(after) = rest.strip_prefix('>').or_else(|| list_body(rest)) {
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+    let start = at + source.len() - rest.len();
+    glyphs
+        .iter()
+        .take_while(|g| g.at < start)
+        .map(|g| g.width)
+        .sum::<usize>()
+        .max(usize::from(mark))
+}
+
+fn list_body(text: &str) -> Option<&str> {
+    let after = text.strip_prefix(['-', '*', '+']).or_else(|| {
+        let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.len() == text.len() {
+            return None;
+        }
+        rest.strip_prefix(['.', ')'])
+    })?;
+    after.starts_with([' ', '\t']).then_some(after)
+}
+
 fn line_rows(
     rows: &mut Vec<Row>,
     glyphs: &[Glyph],
     (at, end, line): (usize, usize, usize),
     width: usize,
+    indent: usize,
     options: &Values,
 ) {
     let has_source =
@@ -155,7 +203,13 @@ fn line_rows(
     let mut rest = glyphs;
     let mut first = true;
     loop {
-        let take = fit(rest, width, options);
+        let prefix = if first {
+            0
+        } else {
+            indent
+                .min(width.saturating_sub(rest.first().map_or(1, |g| g.width)))
+        };
+        let take = fit(rest, width - prefix, options);
         let held = &rest[..take];
         let start =
             if first { at } else { held.first().map_or(at, |glyph| glyph.at) };
@@ -166,6 +220,7 @@ fn line_rows(
             rest.get(take).map_or(end, |glyph| glyph.at)
         };
         rows.push(Row {
+            indent: prefix,
             painted: None,
             at: start,
             end: stop.max(start),
@@ -188,15 +243,21 @@ fn line_rows(
         }
         first = false;
     }
-    caret_row(rows, width, options);
+    caret_row(rows, width, indent, options);
 }
 
-fn caret_row(rows: &mut Vec<Row>, width: usize, options: &Values) {
+fn caret_row(
+    rows: &mut Vec<Row>,
+    width: usize,
+    indent: usize,
+    options: &Values,
+) {
     let row = rows.last_mut().expect("a source line has a row");
     let Some(last) = row.glyphs.last() else { return };
     if !options.wrap
         || last.origin != Origin::Inline
-        || row.glyphs.iter().map(|g| g.width).sum::<usize>() < width
+        || row.glyphs.iter().map(|g| g.width).sum::<usize>()
+            < width - row.indent
     {
         return;
     }
@@ -205,6 +266,7 @@ fn caret_row(rows: &mut Vec<Row>, width: usize, options: &Values) {
     row.addressable =
         row.glyphs.iter().any(|g| g.origin == Origin::Source && !g.ending);
     rows.push(Row {
+        indent: indent.min(width.saturating_sub(1)),
         painted: None,
         at,
         end: at,
@@ -371,7 +433,7 @@ pub fn column(row: &Row, at: usize, block: bool) -> usize {
     if row.folded > 0 {
         return 0;
     }
-    let mut column = 0;
+    let mut column = row.indent;
     for glyph in &row.glyphs {
         let stop = match glyph.origin {
             Origin::Source => glyph.at >= at && (!block || glyph.at > at),
@@ -429,7 +491,7 @@ pub fn position(row: &Row, column: usize) -> usize {
     if row.folded > 0 {
         return row.at;
     }
-    let mut cells = 0;
+    let mut cells = row.indent;
     let mut at = None;
     for glyph in &row.glyphs {
         if matches!(glyph.origin, Origin::Eol | Origin::Virtual) {
@@ -463,7 +525,7 @@ pub fn hit(row: &Row, column: usize) -> Option<usize> {
     if row.placement.is_some() {
         return None;
     }
-    let mut cells = 0;
+    let mut cells = row.indent;
     for glyph in &row.glyphs {
         cells += glyph.width;
         if cells > column {
@@ -602,6 +664,7 @@ fn summary(
         cells += 1;
     }
     Row {
+        indent: 0,
         painted: None,
         at,
         end: crate::at_of(fold.to),

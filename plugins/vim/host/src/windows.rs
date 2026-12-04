@@ -260,6 +260,7 @@ impl window_owner::Api for Editor {
         }
         let view = stay.cells.view;
         let active = self.stay()?.window == window;
+        let prose = prepared.prose;
         let result = if active {
             self.rebind_active(ctx, prepared, &old)
         } else {
@@ -271,9 +272,11 @@ impl window_owner::Api for Editor {
             Self::discard_stay(ctx, &stay)?;
             return Err(error);
         }
-        self.stays.borrow_mut().insert(window, stay);
+        self.keep_stay(stay);
         self.retire_stay(ctx, &old);
         self.output_unshown(ctx, window, old.draft)?;
+        // Dismissing an options preview can restore the session defaults.
+        self.vim.borrow_mut().window_prose(window, prose)?;
         self.repl_unshown(ctx)?;
         Ok(view)
     }
@@ -307,29 +310,33 @@ impl Editor {
         home: Rd,
         request: &window_owner::Attach,
     ) -> Result<Rd, Error> {
-        if self.stays.borrow().is_empty() {
-            self.starting(ctx, home, request.window)?;
-            let stay = self.stay()?;
-            let view = stay.cells.view;
-            self.stays.borrow_mut().insert(request.window, stay);
-            return Ok(view);
-        }
+        let first = self.stays.borrow().is_empty();
         let origin = (request.origin != NONE).then_some(request.origin);
         let prepared = self.prepare_stay(ctx, home, request.window, origin)?;
+        let prose = prepared.prose;
         let stay = prepared.stay.clone();
-        if let Err(error) = self.looks_for(ctx, stay.draft) {
-            Self::discard_stay(ctx, &stay)?;
-            return Err(error);
-        }
         let view = stay.cells.view;
-        let start = passive_start(&prepared, origin);
-        let prepared = self.vim.borrow_mut().prepare_window(start);
-        if let Err(error) = prepared {
+        if first {
+            self.install_stay(ctx, prepared)?;
+        } else if let Err(error) =
+            self.looks_for(ctx, stay.draft).and_then(|()| {
+                let start = passive_start(&prepared, origin);
+                self.vim.borrow_mut().prepare_window(start)
+            })
+        {
             Self::discard_stay(ctx, &stay)?;
             return Err(error);
         }
-        self.stays.borrow_mut().insert(request.window, stay);
+        self.vim.borrow_mut().window_prose(stay.window, prose)?;
+        self.keep_stay(stay);
         Ok(view)
+    }
+
+    fn keep_stay(&self, stay: Rc<Stay>) {
+        if let Some(name) = &stay.name {
+            self.draft_names.borrow_mut().insert(stay.draft, name.clone());
+        }
+        self.stays.borrow_mut().insert(stay.window, stay);
     }
 
     fn rebind_active(

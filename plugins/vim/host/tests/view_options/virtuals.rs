@@ -114,7 +114,7 @@ fn screen_motion_and_half_page_count_virtual_height_without_entering_rows() {
 #[test]
 fn every_placement_keeps_unicode_tabs_and_wrap_geometry() {
     for (placement, expected, cursor) in [
-        (Virtual::COL, vec!["한   ", "   界", "ab", "cd"], (2, 0)),
+        (Virtual::COL, vec!["한   ", "↪   ", "↪界ab", "cd"], (2, 3)),
         (Virtual::EOL, vec!["ab 한", "cd"], (0, 0)),
         (Virtual::ABOVE, vec!["한", "ab", "cd"], (1, 0)),
         (Virtual::BELOW, vec!["ab", "한", "cd"], (0, 0)),

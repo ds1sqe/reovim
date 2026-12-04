@@ -142,6 +142,8 @@ pub static OPTIONS: &[OptionSpec] = &[
     flag!("relativenumber", "rnu", relativenumber),
     flag!("wrap", "", wrap),
     flag!("linebreak", "lbr", break_words),
+    flag!("breakindent", "bri", align_continuations),
+    value!("showbreak", "sbr", continuation_mark, set_showbreak),
     flag!("cursorline", "cul", cursorline),
     flag!("indentguides", "", indentguides),
     flag!("conceal", "", hide_markers),
@@ -434,17 +436,81 @@ fn invalid(word: &str) -> String {
     format!("E474: Invalid argument: {word}")
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Wrapping {
+    prose: bool,
+    wrap: Option<bool>,
+    words: Option<bool>,
+}
+
+impl Wrapping {
+    fn changed(&mut self, name: &str, view: &mut Values, init: bool) {
+        let (choice, value) = match name {
+            "wrap" => (&mut self.wrap, &mut view.wrap),
+            "linebreak" => (&mut self.words, &mut view.break_words),
+            _ => return,
+        };
+        if init {
+            *value = choice.unwrap_or(self.prose || *value);
+        } else {
+            *choice = Some(*value);
+        }
+    }
+
+    fn resolve(self, view: &mut Values, defaults: &Values) {
+        view.wrap = self.wrap.unwrap_or(self.prose || defaults.wrap);
+        view.break_words =
+            self.words.unwrap_or(self.prose || defaults.break_words);
+    }
+}
+
 impl Vim {
+    /// Apply filename defaults after installing a window's Buffer.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// vim.window_prose(Rd(1), true).unwrap();
+    /// assert!(vim.view_options().wrap);
+    /// ```
+    ///
+    /// # Errors
+    /// Gone for an unknown window.
+    pub fn window_prose(
+        &mut self,
+        window: crate::Rd,
+        prose: bool,
+    ) -> Result<(), crate::Error> {
+        let state = if self.window_id == Some(window) {
+            &mut self.window
+        } else {
+            self.windows.get_mut(&window).ok_or(crate::Error::Gone)?
+        };
+        state.wrapping.prose = prose;
+        state.wrapping.resolve(&mut state.view_options, &self.view_defaults);
+        Ok(())
+    }
+
     /// Apply one parsed Vim-owned option using its owner's validation.
     ///
     /// # Errors
     /// The Vim diagnostic when the operation or value is refused.
-    fn apply_option(&mut self, word: Word<'_>) -> Result<String, String> {
+    fn apply_option(
+        &mut self,
+        word: Word<'_>,
+        init: bool,
+    ) -> Result<String, String> {
         let spec = word.spec;
         if self.is_paged() && spec.name.starts_with("fold") {
             return Err("Unsupported folds in a paged view".into());
         }
-        let before = spec.read(self).ok_or_else(|| invalid(word.spelling))?;
+        let before = match (&spec.owner, spec.name, init) {
+            (Owner::View(view), "wrap" | "linebreak", true) => {
+                (view.read)(&self.view_defaults)
+            }
+            _ => spec.read(self).ok_or_else(|| invalid(word.spelling))?,
+        };
         let next = word
             .value(&before, |_, _| Err(crate::Error::Unsupported))
             .map_err(|_| invalid(word.spelling))?;
@@ -452,6 +518,13 @@ impl Vim {
             && !spec.write(self, value, word.change == Change::Reset)
         {
             return Err(invalid(word.spelling));
+        }
+        if next.is_some() {
+            self.window.wrapping.changed(
+                spec.name,
+                &mut self.window.view_options,
+                init,
+            );
         }
         let after = spec.read(self).unwrap_or_default();
         Ok(spec.feedback(&after, next.is_some() && before == after))
@@ -469,7 +542,7 @@ impl Vim {
             .filter_map(|word| {
                 parse(word)
                     .transpose()
-                    .map(|w| w.and_then(|w| self.apply_option(w)))
+                    .map(|w| w.and_then(|w| self.apply_option(w, false)))
             })
             .collect();
         match rows {
@@ -557,6 +630,7 @@ pub struct Opening {
     window: crate::Rd,
     buffer: Option<crate::Rd>,
     view: Values,
+    wrapping: Wrapping,
     defaults: Values,
     search: Options,
     leader: String,
@@ -576,6 +650,7 @@ impl Vim {
             window,
             buffer: target.buffer,
             view: target.view_options.clone(),
+            wrapping: target.wrapping,
             defaults: self.view_defaults.clone(),
             search: self.search.options,
             leader: self.keymap.leader.clone(),
@@ -602,7 +677,22 @@ impl Vim {
         window: crate::Rd,
         word: Word<'_>,
     ) -> Result<Result<String, String>, crate::Error> {
-        self.with_option_window(window, |vim| vim.apply_option(word))
+        self.with_option_window(window, |vim| vim.apply_option(word, false))
+    }
+
+    /// Apply an init word to defaults while honoring the file in view.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Vim, options::parse};
+    /// let mut vim = Vim::default();
+    /// vim.init_option(parse("wrap").unwrap().unwrap()).unwrap();
+    /// assert!(vim.view_options().wrap);
+    /// ```
+    ///
+    /// # Errors
+    /// The Vim diagnostic when the value is refused.
+    pub fn init_option(&mut self, word: Word<'_>) -> Result<String, String> {
+        self.apply_option(word, true)
     }
 
     /// Restore the defaults and surviving window as in [`Opening`].
@@ -614,6 +704,8 @@ impl Vim {
         }
         self.view_defaults = opening.defaults;
         let _ = self.with_option_window(opening.window, |vim| {
+            vim.window.wrapping.wrap = opening.wrapping.wrap;
+            vim.window.wrapping.words = opening.wrapping.words;
             vim.restore_buffer_options(opening.buffer, opening.view);
         });
     }
@@ -625,7 +717,12 @@ impl Vim {
     ) {
         if self.window.buffer == buffer {
             self.restore_view_options(view);
-        } else if let Some(place) =
+            return;
+        }
+        self.window
+            .wrapping
+            .resolve(&mut self.window.view_options, &self.view_defaults);
+        if let Some(place) =
             buffer.and_then(|rd| self.window.remembered.get_mut(&rd))
         {
             place.options = view;

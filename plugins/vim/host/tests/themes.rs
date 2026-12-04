@@ -78,7 +78,7 @@ fn an_unknown_scheme_preserves_the_theme_and_reports_the_refusal() {
 
 #[test]
 fn init_data_and_unknown_meanings_use_the_public_setter_and_message_stream() {
-    let (rig, host, _editor, mut tui) = scene("theme-data");
+    let (rig, host, editor, mut tui) = scene("theme-data");
     rig.file(
         "theme.fipe",
         concat!(
@@ -92,7 +92,14 @@ fn init_data_and_unknown_meanings_use_the_public_setter_and_message_stream() {
     typed(&mut tui, ":source theme.fipe<CR>");
     assert_eq!(current(&host).name, "custom", "{}", frame(&mut tui).status);
     let accepted = current(&host);
-    typed(&mut tui, ":options<CR>jx");
+    typed(&mut tui, ":options<CR>");
+    let scheme = editor
+        .text()
+        .lines()
+        .position(|line| line.starts_with("colorscheme: "))
+        .expect("colorscheme is listed")
+        + 1;
+    typed(&mut tui, &format!("{scheme}Gx"));
     assert_ne!(current(&host), accepted);
     typed(&mut tui, "<Esc>");
     assert_eq!(current(&host), accepted);

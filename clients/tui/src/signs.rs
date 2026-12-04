@@ -1,7 +1,7 @@
 //! Retained gutter marks; providers never execute Git during drawing.
 
 use alloc::{collections::BTreeMap, format, vec::Vec};
-use reovim_client_api::{looks, width};
+use reovim_client_api::{looks, single_cell};
 use reovim_kernel_interface::{Calls, Error, Handle, Rd};
 use reovim_sdk::sgr;
 
@@ -68,9 +68,7 @@ fn merge(found: &mut BTreeMap<u64, looks::Sign>, signs: Vec<looks::Sign>) {
 }
 
 fn valid(sign: &looks::Sign) -> bool {
-    let mut chars = sign.glyph.chars();
-    chars.next().is_some_and(|c| !c.is_control() && width(c) == 1)
-        && chars.next().is_none()
+    single_cell(&sign.glyph)
 }
 
 pub fn in_number(

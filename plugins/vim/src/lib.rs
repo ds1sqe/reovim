@@ -587,6 +587,7 @@ struct WindowState {
     row_top: Option<usize>,
     scroll: usize,
     view_options: reovim_client_api::chrome::view_options::Values,
+    wrapping: options::Wrapping,
     left: Option<Rd>,
     alt: Option<Rd>,
     want: usize,

@@ -252,6 +252,11 @@ pub fn fold_width(values: &view_options::Values, cols: usize) -> usize {
 pub fn checked(
     values: view_options::Values,
 ) -> Result<view_options::Values, Error> {
+    if !values.continuation_mark.is_empty()
+        && !reovim_client_api::single_cell(&values.continuation_mark)
+    {
+        return Err(Error::Invalid);
+    }
     if !(1..=256).contains(&values.tabstop) || values.shiftwidth > 256 {
         return Err(Error::Invalid);
     }

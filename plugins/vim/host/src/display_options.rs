@@ -64,10 +64,13 @@ impl Editor {
             Err(message) => return Ok(Err(message)),
         };
         let spec = parsed.spec;
+        if !spec.client_owned() && self.initializing.get() {
+            return Ok(self.vim.borrow_mut().init_option(parsed).map(Some));
+        }
         if !spec.client_owned() {
-            let mut vim = self.vim.borrow_mut();
             let target = origin.unwrap_or(self.stay()?.window);
-            let result = vim.preview_option(target, parsed)?;
+            let result =
+                self.vim.borrow_mut().preview_option(target, parsed)?;
             return Ok(result.map(Some));
         }
         let before = client_value(ctx, spec.name)?;

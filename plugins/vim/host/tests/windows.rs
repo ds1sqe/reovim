@@ -996,12 +996,12 @@ fn queued_screen_motion_uses_the_new_split_width() {
         "size={size:?} cursor={:?}",
         frame.cursor
     );
-    assert_eq!(frame.cursor, (1, 0));
+    assert_eq!(frame.cursor, (1, 1));
     common::completed(&it.host, &mut tui, "gg0");
     queued(&it, "20<C-w>|gj");
     tui.tick().unwrap();
     assert_eq!(it.view(active).cursor, 20);
-    assert_eq!(tui.frame(80, 23).unwrap().cursor, (1, 0));
+    assert_eq!(tui.frame(80, 23).unwrap().cursor, (1, 1));
 }
 
 #[test]

@@ -293,9 +293,16 @@ fn paint_row(
         normal,
         if cursorline { theme.look(sgr::CURSORLINE) } else { 0 },
     );
+    let mark = rows::text_mark(values);
+    let marked = row.indent > 0 && !mark.is_empty();
     let mut text = String::new();
-    let mut styles = Vec::new();
-    let mut column = 0;
+    let mut styles = alloc::vec![background; row.indent];
+    if marked {
+        text.push_str(mark);
+        styles[0] = look::over(background, theme.look(sgr::DIM));
+    }
+    text.extend(core::iter::repeat_n(' ', row.indent - usize::from(marked)));
+    let mut column = row.indent;
     let mut virtuals = false;
     for glyph in row.painted.as_deref().unwrap_or(&row.glyphs) {
         if column + glyph.width > width {
@@ -337,7 +344,8 @@ fn paint_row(
         || !columns.is_empty()
         || crate::theme::colored_background(normal)
     {
-        let start = padding_column(tui, row, styles.len(), virtuals);
+        let start =
+            padding_column(tui, row, styles.len() - row.indent, virtuals);
         pad(&mut text, &mut styles, (width, start), background, columns, theme);
     }
     let ending = if styles.len() < width && row.placement.is_none() {
@@ -494,7 +502,18 @@ fn number(
         );
         return;
     }
-    view_options::empty_gutters(frame, on, gutter, &tui.theme.values);
+    let mark = &tui.pane.options.values.continuation_mark;
+    if gutter > 0 && row.placement.is_none() && !mark.is_empty() {
+        let left = gutter.saturating_sub(2);
+        let label = alloc::format!(
+            "{}{mark}{}",
+            " ".repeat(left),
+            " ".repeat(gutter - left - 1)
+        );
+        view_options::prefix(frame, on, &label, sgr::DIM, &tui.theme.values);
+    } else {
+        view_options::empty_gutters(frame, on, gutter, &tui.theme.values);
+    }
 }
 
 pub fn source_range(

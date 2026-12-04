@@ -46,12 +46,12 @@ fn wrap_and_screen_motion_share_width_and_gutter() {
     assert_eq!(tui.frame(80, 24).unwrap().lines[0], "a".repeat(80));
     typed(&mut tui, "gj");
     assert_eq!(editor.position(), (0, 80));
-    assert_eq!(frame(&mut tui).cursor, (1, 0));
+    assert_eq!(frame(&mut tui).cursor, (1, 1));
     typed(&mut tui, "gjgk");
     assert_eq!(editor.position(), (0, 80));
     typed(&mut tui, "gg0:set nu<CR>gj");
     assert_eq!(editor.position(), (0, 76));
-    assert_eq!(frame(&mut tui).lines[1], format!("    {}", "a".repeat(76)));
+    assert_eq!(frame(&mut tui).lines[1], format!("  ↪ {}", "a".repeat(76)));
     assert_eq!(frame(&mut tui).cursor, (1, 4));
     typed(&mut tui, "gg0:set nowrap<CR>gj");
     assert_eq!(editor.position(), (1, 0));
@@ -63,13 +63,13 @@ fn linebreak_prefers_whitespace_and_resizes() {
         scene("linebreak", b"one two three four\n");
     typed(&mut tui, ":set wrap linebreak<CR>");
     assert_eq!(
-        tui.frame(10, 6).unwrap().lines[..2],
-        ["one two ", "three four"]
+        tui.frame(10, 6).unwrap().lines[..3],
+        ["one two ", "↪three ", "↪four"]
     );
     typed(&mut tui, ":set nolinebreak<CR>");
     assert_eq!(
         tui.frame(10, 6).unwrap().lines[..2],
-        ["one two th", "ree four"]
+        ["one two th", "↪ree four"]
     );
 }
 
@@ -119,7 +119,7 @@ fn screen_motion_preserves_operator_kind_and_utf8() {
     assert_eq!(editor.register().unwrap().kind, reovim_plugin_vim::Kind::Char);
     typed(&mut tui, "u0vgj");
     assert_eq!(editor.position(), (0, 40));
-    assert_eq!(frame(&mut tui).cursor, (1, 0));
+    assert_eq!(frame(&mut tui).cursor, (1, 1));
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn colorcolumn_uses_source_columns_across_wrap_rows() {
     assert!(
         shown.runs[1]
             .iter()
-            .any(|run| run.style == style && run.from == 0 && run.to == 1)
+            .any(|run| run.style == style && run.from == 3 && run.to == 4)
     );
 }
 
@@ -206,7 +206,7 @@ fn logical_motion_uses_new_source_column_after_a_screen_motion() {
     let source = format!("{}\n{}\n", "a".repeat(300), "b".repeat(300));
     let (_rig, _host, editor, mut tui) =
         scene("row-source-intent", source.as_bytes());
-    typed(&mut tui, ":set wrap<CR>gjj");
+    typed(&mut tui, ":set wrap showbreak= nobreakindent<CR>gjj");
     assert_eq!(editor.position(), (1, 80));
     typed(&mut tui, "gg0gjAq<Esc>gj");
     assert_eq!(editor.position(), (1, 60));
@@ -220,7 +220,7 @@ fn resize_and_gutter_changes_infer_the_new_screen_column() {
     assert_eq!(editor.position(), (0, 80));
     tui.frame(90, 24).unwrap();
     typed(&mut tui, "gj");
-    assert_eq!(editor.position(), (0, 170));
+    assert_eq!(editor.position(), (0, 169));
     typed(&mut tui, "gg0gj:set nu<CR>gj");
     assert_eq!(editor.position(), (0, 176));
 }
@@ -250,7 +250,7 @@ fn wrapped_screen_motion_uses_the_drawn_sign_column() {
     assert_eq!(first.lines[0], format!(" {}", "a".repeat(79)));
     typed(&mut tui, "gj");
     assert_eq!(editor.position(), (0, 79));
-    assert_eq!(frame(&mut tui).cursor, (1, 1));
+    assert_eq!(frame(&mut tui).cursor, (1, 2));
 }
 
 fn competing_signs(host: &Host) {
@@ -338,7 +338,7 @@ fn sign_number_wrap_and_one_column_keep_text_and_cursor_geometry() {
     typed(&mut tui, ":set nu wrap scl=number<CR>");
     let shown = tui.frame(12, 8).unwrap();
     assert_eq!(shown.lines[0], format!("  1 {}", "a".repeat(8)));
-    assert_eq!(shown.lines[1], format!("    {}", "a".repeat(8)));
+    assert_eq!(shown.lines[1], format!("  ↪ {}", "a".repeat(8)));
     typed(&mut tui, "gj");
     assert_eq!(editor.position(), (0, 8));
     assert_eq!(tui.frame(12, 8).unwrap().cursor, (1, 4));
@@ -406,4 +406,73 @@ fn different_window_tabstops_have_independent_cursor_and_pointer_geometry() {
         ops::close(&own, h).unwrap();
     }
     assert_eq!(editor.text(), "\talpha\n");
+}
+
+#[test]
+fn prose_options_follow_the_file_until_the_window_sets_each_one() {
+    let (rig, host, editor, mut tui) = scene("prose-stays", b"start\n");
+    for name in ["first.md", "COMMIT_EDITMSG", "code.rs", "second.md"] {
+        rig.file(name, name.as_bytes());
+    }
+    for (name, wrap) in
+        [("first.md", true), ("code.rs", false), ("COMMIT_EDITMSG", true)]
+    {
+        typed(&mut tui, &format!(":e {name}<CR>"));
+        reovim_rig::finish_write(&host, &mut tui);
+        let shown = frame(&mut tui);
+        assert_eq!(editor.text(), name, "{:?}", shown.status);
+        let opts = snapshot(&host);
+        assert_eq!((opts.wrap, opts.break_words), (wrap, wrap), "{name}");
+    }
+    typed(&mut tui, ":e first.md<CR>:set nowrap<CR>:e second.md<CR>");
+    reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(editor.text(), "second.md");
+    let opts = snapshot(&host);
+    assert_eq!((opts.wrap, opts.break_words), (false, true));
+    typed(&mut tui, "<Space>tw:e code.rs<CR>");
+    reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(editor.text(), "code.rs");
+    let opts = snapshot(&host);
+    assert_eq!((opts.wrap, opts.break_words), (true, false));
+}
+
+#[test]
+fn prose_continuations_align_and_the_cursor_lands_on_source() {
+    for (source, column) in [
+        ("  abc def ghi", 2),
+        ("- abc def ghi", 2),
+        ("* abc def ghi", 2),
+        ("> abc def ghi", 2),
+        ("  1. abc def ghi", 5),
+        ("> > - abc def ghi", 6),
+        ("\tabc def ghi", 4),
+    ] {
+        let (_rig, _, editor, mut tui) = scene("prose-rows", source.as_bytes());
+        typed(&mut tui, ":set wrap linebreak ts=4 noindentguides<CR>");
+        let width = column + 5;
+        let f = tui.frame(width, 8).unwrap();
+        let indent = " ".repeat(usize::from(column - 1));
+        assert_eq!(f.lines[1], format!("↪{indent}def "), "{source}");
+        assert!(f.runs[1].iter().any(|r| r.from == 0
+            && r.to == "↪".len() as u64
+            && r.style == reovim_sdk::look::DIM));
+        let opening = editor.position();
+        typed(&mut tui, "gj");
+        assert_eq!(editor.position(), (0, source.find("def").unwrap()));
+        assert_eq!(tui.frame(width, 8).unwrap().cursor, (1, column));
+        typed(&mut tui, "gk");
+        assert_eq!(editor.position(), opening);
+    }
+}
+
+#[test]
+fn prose_marker_moves_to_the_number_column_or_can_be_cleared() {
+    let (_rig, _, _, mut tui) = scene("prose-mark", b"- abc def ghi");
+    typed(&mut tui, ":set wrap linebreak number<CR>");
+    let f = tui.frame(11, 8).unwrap();
+    assert_eq!(f.lines[1], "  ↪   def ");
+    typed(&mut tui, ":set showbreak= nonumber<CR>");
+    assert_eq!(tui.frame(7, 8).unwrap().lines[1], "  def ");
+    typed(&mut tui, ":set nobreakindent<CR>");
+    assert_eq!(tui.frame(7, 8).unwrap().lines[1], "def ghi");
 }

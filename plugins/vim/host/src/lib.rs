@@ -415,6 +415,7 @@ struct PreparedParts {
     rows: usize,
     ask: open::Ask,
     kept: Option<Kept>,
+    prose: bool,
 }
 
 struct PreparedStay {
@@ -424,6 +425,7 @@ struct PreparedStay {
     rows: usize,
     ask: open::Ask,
     kept: Option<Kept>,
+    prose: bool,
 }
 
 /// What one stay at the Plugin is: the region this Vim holds for it,
@@ -753,14 +755,23 @@ impl Editor {
         let surface = Surface::default();
         let view = surface.start_at(ctx, home, window)?;
         let prepared = self.prepare_parts(ctx, home, origin, &surface, view);
-        let PreparedParts { h, buffer, cells, source, bytes, rows, ask, kept } =
-            match prepared {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    let _ = surface.close(ctx);
-                    return Err(error);
-                }
-            };
+        let PreparedParts {
+            h,
+            buffer,
+            cells,
+            source,
+            bytes,
+            rows,
+            ask,
+            kept,
+            prose,
+        } = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let _ = surface.close(ctx);
+                return Err(error);
+            }
+        };
         let stay = Stay {
             mounted: Cell::new(None),
             modifiable: ops::info(ctx, buffer)?.apis.contains(&history::hash()),
@@ -793,7 +804,7 @@ impl Editor {
                 return Err(error);
             }
         }
-        Ok(PreparedStay { stay, source, bytes, rows, ask, kept })
+        Ok(PreparedStay { stay, source, bytes, rows, ask, kept, prose })
     }
 
     fn prepare_parts(
@@ -829,6 +840,18 @@ impl Editor {
                 Err(error) => return Err(error),
             };
         }
+        let prose = if let Some(source) = source {
+            ops::info(ctx, source)?
+                .name
+                .as_deref()
+                .is_some_and(reovim_client_api::filetypes::prose)
+        } else {
+            let names = self.draft_names.borrow();
+            let name = (!ask.name.is_empty())
+                .then_some(ask.name.as_str())
+                .or_else(|| names.get(&buffer).map(String::as_str));
+            name.is_some_and(reovim_client_api::filetypes::prose)
+        };
         let rights = Rights::READ.union(Rights::WRITE);
         let fresh = self.root.get().is_none();
         let kept = fresh.then(|| kept_of(ctx, region)).transpose()?;
@@ -844,17 +867,17 @@ impl Editor {
             paging::initial(ctx, buffer, h, rows).inspect_err(|_| {
                 let _ = ops::close(ctx, h);
             })?;
-        Ok(PreparedParts { h, buffer, cells, source, bytes, rows, ask, kept })
-    }
-
-    fn starting(
-        &self,
-        ctx: &dyn Calls,
-        home: Rd,
-        window: Rd,
-    ) -> Result<(), Error> {
-        let prepared = self.prepare_stay(ctx, home, window, None)?;
-        self.install_stay(ctx, prepared)
+        Ok(PreparedParts {
+            h,
+            buffer,
+            cells,
+            source,
+            bytes,
+            rows,
+            ask,
+            kept,
+            prose,
+        })
     }
 
     fn install_stay(
@@ -862,7 +885,8 @@ impl Editor {
         ctx: &dyn Calls,
         prepared: PreparedStay,
     ) -> Result<(), Error> {
-        let PreparedStay { stay, source, bytes, rows, ask, kept } = prepared;
+        let PreparedStay { stay, source, bytes, rows, ask, kept, .. } =
+            prepared;
         let window = stay.window;
         let buffer = stay.draft;
         let greeting = self.greeting.borrow_mut().take();
@@ -877,9 +901,6 @@ impl Editor {
             ops::close(ctx, h)?;
             closed_draft(closed)?;
             self.vim.borrow_mut().forgot(draft, source);
-        }
-        if !ask.name.is_empty() {
-            self.draft_names.borrow_mut().insert(buffer, ask.name.clone());
         }
         *self.stay.borrow_mut() = Some(stay);
         let mut vim = self.vim.borrow_mut();

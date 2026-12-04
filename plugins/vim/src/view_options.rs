@@ -22,6 +22,14 @@ impl Vim {
         &self.window.view_options
     }
 
+    pub(super) fn set_showbreak(&mut self, value: &str) -> bool {
+        if !value.is_empty() && !reovim_client_api::single_cell(value) {
+            return false;
+        }
+        self.window.view_options.continuation_mark = value.into();
+        true
+    }
+
     pub(super) fn set_foldmethod(&mut self, value: &str) -> bool {
         if !matches!(value, "marker" | "indent" | "syntax") {
             return false;

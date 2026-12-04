@@ -81,3 +81,49 @@ fn cancelling_a_preview_preserves_independent_window_defaults() {
     assert!(vim.window_options(Rd(2)).unwrap().wrap);
     assert!(vim.window_options(Rd(3)).unwrap().wrap);
 }
+
+#[test]
+fn prose_overrides_survive_splits_and_cancelled_previews() {
+    use reovim_kernel_interface::Rd;
+    use reovim_plugin_vim::options::parse;
+
+    let mut vim = Vim::default();
+    let window = Rd(1);
+    vim.bind_window(window).unwrap();
+    vim.window_prose(window, true).unwrap();
+    vim.init_option(parse("nowrap").unwrap().unwrap()).unwrap();
+    assert!(vim.view_options().wrap);
+
+    let before = vim.opening_options(window).unwrap();
+    vim.preview_option(window, parse("nowrap").unwrap().unwrap())
+        .unwrap()
+        .unwrap();
+    vim.restore_options(before);
+    vim.window_prose(window, false).unwrap();
+    assert!(!vim.view_options().wrap);
+    vim.window_prose(window, true).unwrap();
+    assert!(vim.view_options().wrap);
+
+    vim.set("wrap! nolinebreak");
+    vim.copy_window(window, Rd(2)).unwrap();
+    vim.window_prose(Rd(2), true).unwrap();
+    let split = vim.window_options(Rd(2)).unwrap();
+    assert!(!split.wrap && !split.break_words);
+}
+
+#[test]
+fn continuation_mark_accepts_one_cell_or_empty() {
+    let mut vim = Vim::default();
+    vim.set("sbr=: bri!");
+    assert_eq!(vim.view_options().continuation_mark, ":");
+    assert!(!vim.view_options().align_continuations);
+    for invalid in ["showbreak=xy", "sbr=界", "sbr=\u{7}"] {
+        vim.set(invalid);
+        assert!(vim.said().starts_with("E474:"));
+        assert_eq!(vim.view_options().continuation_mark, ":");
+    }
+    vim.set("showbreak=");
+    assert!(vim.view_options().continuation_mark.is_empty());
+    vim.set("showbreak&");
+    assert_eq!(vim.view_options().continuation_mark, "↪");
+}

@@ -27,8 +27,14 @@ Escape, `q`, or closing the list another way restores the opening settings.
 The editing Plugin owns `/self/vim/options` today. Its existing five cells
 retain their read-only text encoding and existing writers: set/init owns
 options, bind owns bindings. New view options use that same owner rule.
-Values are window-local and retained across Buffer stays. Copy/override
-precedence follows the [window contract](windows.md).
+Values are window-local and retained across Buffer stays. On opening Markdown
+or a Git commit, merge, tag, notes or edit-description message, wrap and
+linebreak default to on. Other files use the session defaults. Setting either
+option interactively overrides that option for the window across Buffer stays
+and updates its session default. Splitting copies those overrides. Init sets
+the session defaults for non-prose files. Use `:set nowrap` or `<Leader>tw`
+to turn wrapping off in a prose window. This choice lasts for that window.
+Copy/override precedence follows the [window contract](windows.md).
 
 Context.options points to a source offering `view_options.snapshot()` READ.
 It returns coherent Values. Actual accepted changes emit Modify on both
@@ -51,6 +57,8 @@ cursorline. No periodic source polling or Kernel settings mechanism is added.
 | relativenumber | bool | false | current absolute if number, else 0 |
 | wrap | bool | false | wrap at usable editing width |
 | linebreak | bool | false | whitespace breaks when wrap is on |
+| breakindent | bool | true | align continued text under its source indent or list/quote body |
+| showbreak | utf8(4) | ↪ | empty or one printable scalar of display width one |
 | indentguides | bool | true | blank-cell indent guides, per window |
 | conceal | bool | true | hide Markdown markers off the cursor line |
 | syntax | bool | true | paint syntax tokens in the window |
@@ -78,7 +86,7 @@ Signs reserve one cell before the number gutter: yes always, auto when a
 provider returns a mark for the prospective source viewport, no never.
 The highest priority valid Sign wins per source line; ties preserve provider
 discovery order. Only the first wrapped row has its mark. Virtual and wrap
-continuation rows retain blank columns. Row motion uses the last drawn sign
+continuation rows retain blank sign columns. Row motion uses the last drawn sign
 geometry. Glyphs are one non-control width-one scalar and look is a theme
 meaning. Sign records never enter Buffer bytes. In number mode a sign replaces its source line's number label without
 another column; unmarked lines retain numbers. Without number or relative
@@ -143,8 +151,14 @@ window tab stops, conceal and virtual-row rules. `j/k` remain logical-line motio
 `gj/gk` use source-bearing wrapped rows, retain wanted screen column and
 preserve the resolver's operator/selection motion kind. Skip non-source
 virtual rows; never land inside UTF-8. Linebreak prefers the last whitespace
-fit, otherwise hard-wraps a long word. A wide scalar still advances when
-the usable width is one cell. Kernel has no text/screen coordinates.
+fit, otherwise hard-wraps a long word. A continuation displays showbreak
+in the dim role where a number would appear, or in the first text cell.
+Breakindent measures visible indentation, including tab stops and nested
+list or quote prefixes. The mark shares that indent. Both leave room for
+source text. Screen columns and pointer hits include the prefix. A hit in
+the prefix lands at the start of the continued text. A wide scalar still
+advances when the usable width is one cell. Kernel has no text/screen
+coordinates.
 
 The editing window's layout child offers `rows.advance(Move) -> Position`
 READ. This is the row-move operation; `advance` avoids Rust's move keyword.

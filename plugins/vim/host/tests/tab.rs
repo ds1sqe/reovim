@@ -158,13 +158,17 @@ fn set_completes_the_options_and_their_no_forms() {
     assert_eq!(after(&mut tui, ":se hl<Tab>"), ":set hlsearch ");
     assert_eq!(after(&mut tui, ":set ig<Tab>"), ":set ignorecase ");
     assert_eq!(after(&mut tui, ":set ind<Tab>"), ":set indentguides ");
-    assert_eq!(after(&mut tui, ":set show<Tab>"), ":set showtabline ");
+    assert_eq!(
+        after(&mut tui, ":set show<Tab>"),
+        ":set showbreak   [showbreak]  showtabline"
+    );
+    assert_eq!(after(&mut tui, ":set showt<Tab>"), ":set showtabline ");
     assert_eq!(after(&mut tui, ":set noshow<Tab>"), ":set noshow");
     assert_eq!(
         said_after(&mut tui, ":set no<Tab>"),
         concat!(
             ":set noignorecase   [noignorecase]  nosmartcase  nohlsearch  novi",
-            "  nonumber  norelativenumber  nowrap  nolinebreak",
+            "  nonumber  norelativenumber  nowrap  nolinebreak  nobreakindent",
             "  nocursorline  noindentguides  noconceal  nosyntax",
             "  nolist  noscrollbar  nokinetic"
         )

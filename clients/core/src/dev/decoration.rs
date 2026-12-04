@@ -1,7 +1,7 @@
 //! Validated floating presentation, separate from Buffer state.
 
 use super::{Calls, Dev, Error, Kind, Rd};
-use reovim_client_api::width;
+use reovim_client_api::single_cell;
 use reovim_client_api::windows::window_looks;
 
 pub(super) struct Decoration<'a> {
@@ -63,15 +63,9 @@ fn validate(value: &window_looks::Decoration) -> Result<(), Error> {
         return Err(Error::Invalid);
     }
     if value.title.chars().any(char::is_control)
-        || value.border.iter().any(|glyph| !single(glyph))
+        || value.border.iter().any(|glyph| !single_cell(glyph))
     {
         return Err(Error::Invalid);
     }
     Ok(())
-}
-
-fn single(glyph: &str) -> bool {
-    let mut chars = glyph.chars();
-    chars.next().is_some_and(|c| !c.is_control() && width(c) == 1)
-        && chars.next().is_none()
 }

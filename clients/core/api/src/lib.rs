@@ -570,6 +570,20 @@ pub const fn width(c: char) -> usize {
     if wide { 2 } else { 1 }
 }
 
+/// Whether a mark is a single printable scalar occupying one display cell.
+///
+/// ```
+/// use reovim_client_api::single_cell;
+/// assert!(single_cell("↪"));
+/// assert!(!single_cell("界"));
+/// ```
+#[must_use]
+pub fn single_cell(mark: &str) -> bool {
+    let mut chars = mark.chars();
+    chars.next().is_some_and(|c| !c.is_control() && width(c) == 1)
+        && chars.next().is_none()
+}
+
 /// The cell [`display::Screen`]'s own cursor stands at, in its
 /// `row`'s own text: the same width [`width`] counts every char in.
 ///

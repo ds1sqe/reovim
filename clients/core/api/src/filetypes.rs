@@ -21,6 +21,28 @@ pub fn language(name: &str) -> Option<&'static str> {
         .find_map(|&(ext, lang)| (ext == extension).then_some(lang))
 }
 
+/// Whether a window should use prose wrapping for this filename.
+///
+/// ```
+/// use reovim_client_api::filetypes::prose;
+/// assert!(prose(".git/COMMIT_EDITMSG"));
+/// assert!(prose("plan.markdown"));
+/// assert!(!prose("main.rs"));
+/// ```
+#[must_use]
+pub fn prose(name: &str) -> bool {
+    let basename = name.rsplit('/').next().unwrap_or(name);
+    language(basename) == Some("markdown")
+        || matches!(
+            basename,
+            "COMMIT_EDITMSG"
+                | "MERGE_MSG"
+                | "TAG_EDITMSG"
+                | "NOTES_EDITMSG"
+                | "EDIT_DESCRIPTION"
+        )
+}
+
 const EXTENSIONS: &[(&str, &str)] = &[
     ("C", "cpp"),
     ("H", "cpp"),

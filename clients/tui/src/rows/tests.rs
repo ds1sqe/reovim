@@ -73,7 +73,11 @@ fn end_markers_do_not_create_an_extra_motion_row() {
 #[test]
 fn a_boundary_anchor_belongs_to_the_following_source_row_once() {
     let text = alloc::format!("{}\nnext\n", "a".repeat(160));
-    let values = Values { wrap: true, ..Values::default() };
+    let values = Values {
+        wrap: true,
+        continuation_mark: String::new(),
+        ..Values::default()
+    };
     let virtuals = [Virtual {
         column: 0,
         until: 0,
@@ -131,7 +135,11 @@ fn inline_and_source_tabs_share_display_stops_and_eol_is_not_source() {
 #[test]
 fn inline_wrap_keeps_the_anchor_after_cells_and_motion_on_source() {
     let text = "ab\n";
-    let values = Values { wrap: true, ..Values::default() };
+    let values = Values {
+        wrap: true,
+        continuation_mark: String::new(),
+        ..Values::default()
+    };
     let rows = build(
         text,
         3,
@@ -178,7 +186,11 @@ fn virtual_blocks_count_height_but_only_source_is_a_motion_destination() {
 #[test]
 fn inline_eof_at_a_wrapped_edge_keeps_an_addressable_cursor_after_it() {
     let text = "a\n";
-    let values = Values { wrap: true, ..Values::default() };
+    let values = Values {
+        wrap: true,
+        continuation_mark: String::new(),
+        ..Values::default()
+    };
     let rows = build(
         text,
         3,
@@ -307,11 +319,10 @@ fn overlays_keep_tab_hits_wrap_and_source_cursor_geometry() {
         "  │ │"
     );
     assert_eq!(
-        shown[1]
-            .painted
-            .as_ref()
-            .unwrap()
+        shown[1..]
             .iter()
+            .take_while(|row| row.line == shown[0].line)
+            .flat_map(|row| row.painted.as_ref().unwrap().iter())
             .map(|g| g.c)
             .collect::<String>(),
         "│text"
@@ -381,4 +392,15 @@ fn overlays_use_display_columns_after_inline_cells_and_keep_eol_text() {
     );
     assert_eq!(hit(&rows[0], 2), Some(1));
     assert_eq!(column(&rows[0], 0, false), 1);
+}
+
+#[test]
+fn prose_indent_hits_source_after_a_concealed_marker() {
+    let text = "> - abc def ghi\nnext\n";
+    let values = Values { wrap: true, break_words: true, ..Values::default() };
+    let rows =
+        build(text, 8, &values, &[(0, 2)], 16, (0, text.len()), (&[], &[]));
+    assert_eq!(column(&rows[1], 8, false), 2);
+    assert_eq!(hit(&rows[1], 0), Some(8));
+    assert_eq!(hit(&rows[1], 3), Some(9));
 }

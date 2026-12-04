@@ -179,6 +179,8 @@ fn option_values_keep_types_and_three_blank_presentations() {
         relativenumber: false,
         wrap: false,
         break_words: false,
+        align_continuations: true,
+        continuation_mark: "↪".into(),
         cursorline: false,
         indentguides: true,
         hide_markers: false,

@@ -82,7 +82,7 @@ fn scroll_commands_keep_wrapped_row_tops_inside_a_logical_line() {
     common::completed(
         &it.host,
         &mut tui,
-        ":set noscrollbar wrap<CR>:edit long<CR>",
+        ":set noscrollbar wrap showbreak= nobreakindent<CR>:edit long<CR>",
     );
     tui.frame(8, 6).unwrap();
     for (command, top, cursor) in [
