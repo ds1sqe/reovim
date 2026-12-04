@@ -20,7 +20,10 @@ an option with ordinary Vim motions or search. Press `x` to toggle a
 boolean, cycle the colour scheme, or edit a value on the command line.
 Submitting that line previews the value in the original window. Escape
 inside the prompt cancels typing. In the list, Enter keeps the preview.
-Escape, `q`, or closing the list another way restores the opening settings.
+Escape, `q`, or closing the list another way restores each previewed
+setting while it still holds the value the preview wrote. The window and
+its inherited defaults are compared independently. If the origin closes,
+`:set` in the remaining list applies to the current window.
 
 ## Cells and mutation
 

@@ -193,6 +193,10 @@ fn recording_leaves_listing_actions_available_except_for_q() {
     go(":options<CR>q");
     assert_ne!(it.api(read_current).unwrap().window, it.first);
     assert_eq!(common::cat(&it.host, "recording"), "");
+    assert_eq!(
+        common::cat(&it.host, "registers/a"),
+        ":options\rGx\r:options\r\x1b:ls\r\x1b:jumps\r\x1b:options\r"
+    );
 }
 
 #[test]
@@ -210,4 +214,33 @@ fn named_write_applies_prose_to_each_view_of_the_draft() {
     common::completed(&it.host, &mut tui, "<C-w>w:w copy.rs<CR>");
     assert!(super::options(&it, first).break_words);
     assert!(super::options(&it, second).break_words);
+}
+
+#[test]
+fn later_writes_survive_preview_rollback_in_the_origin_and_defaults() {
+    let (it, mut tui) = options_scene("options-later-writes");
+    let mut go = |keys| common::completed(&it.host, &mut tui, keys);
+    go(":options<CR>:set so=4 so=5<CR><C-w>w:set so=3<CR><C-w>w<Esc>");
+    assert_eq!(super::options(&it, it.first).scrolloff, 3);
+    go(":new<CR>");
+    assert_eq!(common::cat(&it.host, "options/scrolloff"), "3\n");
+}
+
+#[test]
+fn rollback_keeps_later_client_and_search_option_writes() {
+    let (it, mut tui) = options_scene("options-client-later");
+    let mut go = |keys| common::completed(&it.host, &mut tui, keys);
+    go(":set nokinetic noic<CR>:options<CR>:set kinetic! kinetic! ic! ic!<CR>");
+    go("<C-w>w:set kinetic ic<CR><C-w>w<Esc>");
+    assert_eq!(common::cat(&it.host, "options/kinetic"), "1\n");
+    assert_eq!(common::cat(&it.host, "options/ignorecase"), "1\n");
+}
+
+#[test]
+fn orphaned_options_list_accepts_plain_set() {
+    let (it, mut tui) = options_scene("options-orphaned");
+    common::completed(&it.host, &mut tui, ":options<CR><C-w>w:q<CR>");
+    common::completed(&it.host, &mut tui, ":set so=7 kinetic<CR>");
+    assert_eq!(common::cat(&it.host, "options/scrolloff"), "7\n");
+    assert_eq!(common::cat(&it.host, "options/kinetic"), "1\n");
 }

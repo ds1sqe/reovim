@@ -1802,3 +1802,31 @@ fn a_multiline_source_error_keeps_both_diagnostics_and_their_severity() {
                 && entry.text == diagnostics.trim_end())
     );
 }
+
+#[test]
+fn changing_to_a_different_owner_settles_the_original_binding() {
+    let (it, mut tui) = Windows::with_tui("binding-other-owner");
+    common::completed(&it.host, &mut tui, "<C-w>v:cli!<CR>");
+    let cli = it.api(read_current).unwrap().window;
+    it.focus(it.first);
+    let ctx = it.host.own();
+    it.editor.line(&ctx, "bind <Leader>q set nu").unwrap();
+    common::completed(&it.host, &mut tui, ":set tm=4294967295<CR><Space>q");
+    it.focus(cli);
+    assert!(options(&it, it.first).number);
+}
+
+#[test]
+fn window_command_refused_during_handover_leaves_the_new_window_usable() {
+    let (it, mut tui) = Windows::with_tui("binding-window-reentry");
+    let original = it.split();
+    it.editor.line(&it.host.own(), "bind <Leader>q split").unwrap();
+    common::completed(&it.host, &mut tui, ":set tm=4294967295<CR><Space>q");
+    it.focus(it.first);
+    tui.tick().unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert!(tui.frame(80, 23).unwrap().status.contains("E36"));
+    assert_eq!(it.view(original).cursor, 0);
+    common::completed(&it.host, &mut tui, "aX<Esc>");
+    assert!(it.editor.text().starts_with("aXlpha"));
+}

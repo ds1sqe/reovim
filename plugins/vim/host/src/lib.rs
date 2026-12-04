@@ -529,6 +529,12 @@ struct Cells {
     insert: Rd,
 }
 
+#[derive(Clone, Copy)]
+enum BindingTurn {
+    Keyboard,
+    Interrupted,
+}
+
 impl Editor {
     /// Bind bounded startup observations without changing initialization.
     ///
@@ -1485,9 +1491,9 @@ impl Editor {
         if self.vim.borrow().waiting() {
             return self.waited(ctx);
         }
-        if let Some(effect) = self.settled_binding(ctx)? {
-            self.performed(ctx, effect)?;
-        } else if !self.run_input(ctx)? {
+        if !self.settle_input(ctx, BindingTurn::Keyboard)?
+            && !self.run_input(ctx)?
+        {
             return Ok(false);
         }
         self.present_output(ctx)?;
@@ -1499,20 +1505,30 @@ impl Editor {
         Ok(true)
     }
 
-    fn settled_binding(
+    fn settle_input(
         &self,
         ctx: &dyn Calls,
-    ) -> Result<Option<Effect>, Error> {
+        turn: BindingTurn,
+    ) -> Result<bool, Error> {
         if self.vim.borrow().binding_deadline().is_none() {
-            return Ok(None);
+            return Ok(false);
         }
-        let press = self.queue.borrow().front().map(|i| i.press.clone());
-        let when = match &press {
-            Some(press) => press.when,
-            None => clock_now(ctx)?,
+        let effect = match turn {
+            BindingTurn::Interrupted => self.vim.borrow_mut().finish_binding(),
+            BindingTurn::Keyboard => {
+                let press =
+                    self.queue.borrow().front().map(|i| i.press.clone());
+                let when = match &press {
+                    Some(press) => press.when,
+                    None => clock_now(ctx)?,
+                };
+                let next = press.and_then(|p| Key::of(p.key));
+                self.vim.borrow_mut().settle_binding(when, next)
+            }
         };
-        let next = press.and_then(|p| Key::of(p.key));
-        Ok(self.vim.borrow_mut().settle_binding(when, next))
+        let Some(effect) = effect else { return Ok(false) };
+        self.performed(ctx, effect)?;
+        Ok(true)
     }
 
     fn run_input(&self, ctx: &dyn Calls) -> Result<bool, Error> {
@@ -2500,12 +2516,21 @@ impl Editor {
     /// List only drafts that expose an actual source identity: one
     /// whose `source` is not there ([`missing`]) is passed over.
     fn listed(&self, ctx: &dyn Calls) -> Result<Vec<Listed>, Error> {
+        self.listed_except(ctx, None)
+    }
+
+    fn listed_except(
+        &self,
+        ctx: &dyn Calls,
+        except: Option<Rd>,
+    ) -> Result<Vec<Listed>, Error> {
         let (root, dir) =
             (self.root.get().unwrap_or(ROOT), self.dir.borrow().clone());
         let root = format!("{}/", ops::where_is(ctx, root)?);
         let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
         let mut listed = Vec::new();
-        for draft in ops::children(ctx, list)? {
+        let drafts = ops::children(ctx, list)?;
+        for draft in drafts.into_iter().filter(|rd| Some(*rd) != except) {
             let child = match ops::lookup(ctx, draft, "source") {
                 Ok(child) if bufferlist::listed(ctx, draft)? => child,
                 Ok(_) => continue,
@@ -2584,7 +2609,8 @@ impl Editor {
             return Ok(true);
         }
         let current = self.vim.borrow().buffer();
-        let Some(other) = other_unsaved(ctx, self.listed(ctx)?, current)?
+        let Some(other) =
+            other_unsaved(ctx, self.listed_except(ctx, current)?)?
         else {
             return Ok(false);
         };
@@ -3062,9 +3088,8 @@ const fn closed_draft(result: Result<(), Error>) -> Result<(), Error> {
 fn other_unsaved(
     ctx: &dyn Calls,
     listed: Vec<Listed>,
-    current: Option<Rd>,
 ) -> Result<Option<Listed>, Error> {
-    for item in listed.into_iter().filter(|item| Some(item.draft) != current) {
+    for item in listed {
         if unsaved_draft(ctx, item.draft)? {
             return Ok(Some(item));
         }
@@ -3767,6 +3792,84 @@ mod macro_queue_tests {
                 other => self.calls.submit(other),
             }
         }
+    }
+
+    #[test]
+    fn successful_write_finishes_even_if_prose_lookup_fails() {
+        check_prose_failure("write-prose-denied", "", "w notes.md");
+    }
+
+    #[test]
+    fn successful_write_quits_even_if_prose_lookup_fails() {
+        check_prose_failure("quit-prose-denied", ":edit notes.md<CR>", "wq");
+    }
+
+    #[test]
+    fn successful_write_continues_the_batch_even_if_prose_lookup_fails() {
+        check_prose_failure("all-prose-denied", ":edit notes.md<CR>", "wall");
+    }
+
+    fn check_prose_failure(name: &str, open: &str, command: &str) {
+        extern crate std;
+        use reovim_client_region::messages;
+        let rig = reovim_rig::Rig::new(name);
+        rig.file("other", b"other\n");
+        let host = rig.utilities();
+        let editor = Editor::new();
+        let plugin = editor.clone();
+        let table: reovim_client::dev::Table =
+            alloc::boxed::Box::new(move |_| {
+                Some(("vim".into(), plugin.booted()))
+            });
+        let dev = reovim_client::dev::boot(
+            &host,
+            table,
+            reovim_client::dev::Clip::none(),
+            "",
+            None,
+            None,
+            "",
+        )
+        .unwrap();
+        let boot = editor.booted();
+        let module = host.load("vim", boot.module, boot.drivers).unwrap();
+        let mini = reovim_plugin_minibuffer::boot();
+        host.load("minibuffer", mini.module, mini.drivers).unwrap();
+        let mut tui = reovim_client_tui::Tui::open(host.clone(), dev).unwrap();
+        tui.frame(80, 24).unwrap();
+        let ctx = host.calls(module);
+        reovim_rig::typed(&mut tui, open);
+        reovim_rig::typed(&mut tui, "idraft<Esc>");
+        if command == "wall" {
+            reovim_rig::typed(&mut tui, ":split other<CR>ix<Esc><C-w>w");
+        }
+        editor.line(&ctx, command).unwrap();
+        let target = editor.at(&ctx, "notes.md").unwrap().unwrap();
+        let refused = Refused {
+            calls: &ctx,
+            info: Some(target),
+            opening: None,
+            lookup: None,
+        };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while editor.writing.borrow().is_some() {
+            assert!(std::time::Instant::now() < end);
+            ops::since(&host.own(), 0).unwrap();
+            editor.poll_save(&refused).unwrap();
+            std::thread::yield_now();
+        }
+        assert_eq!(rig.disk("notes.md"), b"draft\n");
+        assert_eq!(editor.vim.borrow().source(), Some(target));
+        assert_eq!(editor.save_state.borrow().phase, "done");
+        assert_eq!(editor.stay().unwrap().asked.get(), command == "wq");
+        if command == "wall" {
+            assert_eq!(rig.disk("other"), b"xother\n");
+        }
+        let rd = cell::resolve(&ctx, ROOT, "/self/vim/messages").unwrap();
+        let notices = messages::parse(&ops::bytes(&ctx, rd).unwrap()).unwrap();
+        assert!(notices.windows(2).any(|pair| {
+            pair[0].text == "written" && pair[1].text.contains("Denied")
+        }));
     }
 
     #[test]

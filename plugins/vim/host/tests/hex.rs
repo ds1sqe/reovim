@@ -517,28 +517,34 @@ fn paged_folds_are_explicitly_unsupported() {
     let before: reovim_client_api::window::View =
         decode(&ops::bytes(&ctx, view_rd).unwrap()).unwrap();
     let active = scene.editor.position();
-    scene
-        .tui
-        .pointer(reovim_client_api::windows::pointer::Event {
-            seq: 0,
-            when: 0,
-            source: ROOT,
-            window: ROOT,
-            mapping: 0,
-            row: 1,
-            col: 82,
-            action: 3,
-            button: 0,
-            modifiers: 0,
-            dy: 3,
-            dx: 0,
-            host_momentum: false,
-        })
-        .unwrap();
+    let mut wheel = reovim_client_api::windows::pointer::Event {
+        seq: 0,
+        when: 0,
+        source: ROOT,
+        window: ROOT,
+        mapping: 0,
+        row: 1,
+        col: 82,
+        action: 3,
+        button: 0,
+        modifiers: 0,
+        dy: 3,
+        dx: 0,
+        host_momentum: false,
+    };
+    scene.tui.pointer(wheel.clone()).unwrap();
     scene.tui.tick().unwrap();
     let after: reovim_client_api::window::View =
         decode(&ops::bytes(&ctx, view_rd).unwrap()).unwrap();
     assert_eq!(after.top, before.top + 3 * 68);
+    assert_eq!(scene.editor.position(), active);
+    scene.tui.frame(160, 24).unwrap();
+    wheel.dy = -4000;
+    scene.tui.pointer(wheel).unwrap();
+    scene.tui.tick().unwrap();
+    let refused: reovim_client_api::window::View =
+        decode(&ops::bytes(&ctx, view_rd).unwrap()).unwrap();
+    assert_eq!((refused.top, refused.cursor), (after.top, after.cursor));
     assert_eq!(scene.editor.position(), active);
     scene.tui.frame(100, 40).unwrap();
 }

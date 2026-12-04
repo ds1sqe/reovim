@@ -168,6 +168,7 @@ impl window_owner::Api for Editor {
     }
 
     fn detach(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<(), Error> {
+        self.settle_window_input(ctx, window)?;
         self.check_window_job(window)?;
         let stay =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
@@ -195,6 +196,7 @@ impl window_owner::Api for Editor {
         _: Rd,
         window: Rd,
     ) -> Result<(), Error> {
+        self.settle_input(ctx, crate::BindingTurn::Interrupted)?;
         let target =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
         if self.vim.borrow().mode() == Mode::Command
@@ -241,6 +243,7 @@ impl window_owner::Api for Editor {
     }
 
     fn show(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<Rd, Error> {
+        self.settle_window_input(ctx, window)?;
         self.check_window_job(window)?;
         let old =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
@@ -296,6 +299,17 @@ impl window_owner::Api for Editor {
 }
 
 impl Editor {
+    fn settle_window_input(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+    ) -> Result<(), Error> {
+        if self.stay().is_ok_and(|active| active.window == window) {
+            self.settle_input(ctx, crate::BindingTurn::Interrupted)?;
+        }
+        Ok(())
+    }
+
     fn check_window_job(&self, window: Rd) -> Result<(), Error> {
         if self.stay().is_ok_and(|stay| stay.window == window)
             && self.writing.borrow().is_some()

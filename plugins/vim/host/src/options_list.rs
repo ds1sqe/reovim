@@ -5,10 +5,16 @@ use reovim_client_api::{chrome::theme, draft};
 use reovim_kernel_interface::{Calls, Error, Kind, Rd};
 use reovim_plugin_vim::options::{OPTIONS, Opening, OptionSpec};
 
-use crate::{Editor, display_options, output::ListingKind};
+use crate::{Editor, display_options};
 
 #[derive(Default)]
-pub struct Preview(Vec<(&'static OptionSpec, Previous)>);
+pub struct Preview(Vec<Previewed>);
+
+struct Previewed {
+    spec: &'static OptionSpec,
+    previous: Previous,
+    written: Previous,
+}
 
 pub enum Previous {
     Vim(Opening),
@@ -23,32 +29,25 @@ fn ordered() -> Vec<&'static OptionSpec> {
 }
 
 impl Editor {
-    pub(super) fn unpreviewed(
-        &self,
-        spec: &OptionSpec,
-    ) -> Result<Option<Rd>, Error> {
-        let source = self.vim.borrow().source().ok_or(Error::Gone)?;
-        let outputs = self.outputs.borrow();
-        let preview = outputs
-            .get(&source)
-            .and_then(|out| out.preview.as_ref())
-            .ok_or(Error::Gone)?;
-        Ok((!preview.0.iter().any(|(s, _)| s.name == spec.name))
-            .then_some(source))
-    }
-
     pub(super) fn remember_option(
         &self,
         source: Rd,
         spec: &'static OptionSpec,
         previous: Previous,
+        written: Previous,
     ) -> Result<(), Error> {
         let mut outputs = self.outputs.borrow_mut();
         let preview = outputs
             .get_mut(&source)
             .and_then(|out| out.preview.as_mut())
             .ok_or(Error::Gone)?;
-        preview.0.push((spec, previous));
+        if let Some(entry) =
+            preview.0.iter_mut().find(|e| e.spec.name == spec.name)
+        {
+            entry.written = written;
+        } else {
+            preview.0.push(Previewed { spec, previous, written });
+        }
         Ok(())
     }
 
@@ -59,8 +58,8 @@ impl Editor {
         preview: Preview,
     ) -> Result<(), Error> {
         let mut result = Ok(());
-        for (spec, old) in preview.0 {
-            let restored = self.restore_value(ctx, spec, old);
+        for entry in preview.0 {
+            let restored = self.restore_value(ctx, entry);
             result = result.and(restored);
         }
         let published = self.publish_origin(ctx, origin);
@@ -70,33 +69,29 @@ impl Editor {
     fn restore_value(
         &self,
         ctx: &dyn Calls,
-        spec: &OptionSpec,
-        old: Previous,
+        entry: Previewed,
     ) -> Result<(), Error> {
-        match old {
-            Previous::Vim(value) => {
-                self.vim.borrow_mut().restore_option(value);
-                Ok(())
+        use Previous::{Client, Theme, Vim};
+        let spec = entry.spec;
+        match (entry.previous, entry.written) {
+            (Vim(old), Vim(written)) => {
+                self.vim.borrow_mut().restore_option(old, written);
             }
-            Previous::Theme(theme) => {
-                display_options::install_theme(ctx, theme)?;
-                self.client_option_changed(ctx, spec)
+            (Theme(old), Theme(written))
+                if display_options::current_theme(ctx)? == written =>
+            {
+                display_options::install_theme(ctx, old)?;
+                self.client_option_changed(ctx, spec)?;
             }
-            Previous::Client(value) => {
-                self.restore_client_value(ctx, spec, &value)
+            (Client(old), Client(written))
+                if old != written
+                    && display_options::client_value(ctx, spec.name)?
+                        == written =>
+            {
+                display_options::write_client(ctx, spec.name, &old)?;
+                self.client_option_changed(ctx, spec)?;
             }
-        }
-    }
-
-    fn restore_client_value(
-        &self,
-        ctx: &dyn Calls,
-        spec: &OptionSpec,
-        old: &str,
-    ) -> Result<(), Error> {
-        if display_options::client_value(ctx, spec.name)? != old {
-            display_options::write_client(ctx, spec.name, old)?;
-            self.client_option_changed(ctx, spec)?;
+            _ => (),
         }
         Ok(())
     }
@@ -182,12 +177,6 @@ impl Editor {
             self.says(&message);
         }
         Ok(())
-    }
-
-    pub(super) fn preview_origin(&self) -> Result<Option<Rd>, Error> {
-        Ok(self.active_output()?.and_then(|(rd, kind)| {
-            (kind == ListingKind::Options).then_some(rd)
-        }))
     }
 
     pub(super) fn redraw_options(

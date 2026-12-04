@@ -18,6 +18,7 @@ struct View {
     read: fn(&Values) -> String,
     write: fn(&mut Vim, &str) -> bool,
     inherit: fn(&Values, &mut Values),
+    same: fn(&Values, &Values) -> bool,
 }
 
 impl View {
@@ -79,6 +80,7 @@ macro_rules! view {
                 read: $read,
                 write: $write,
                 inherit: |v, d| d.$field.clone_from(&v.$field),
+                same: |left, right| left.$field == right.$field,
             }),
         }
     };
@@ -621,7 +623,8 @@ pub fn completions(word: &str) -> Vec<String> {
 /// let word = parse("wrap").unwrap().unwrap();
 /// let old = vim.opening_option(Rd(1), word.spec).unwrap();
 /// vim.set("wrap nu");
-/// vim.restore_option(old);
+/// let written = vim.opening_option(Rd(1), word.spec).unwrap();
+/// vim.restore_option(old, written);
 /// assert!(!vim.view_options().wrap && vim.view_options().number);
 /// ```
 pub struct Opening(Saved);
@@ -719,45 +722,72 @@ impl Vim {
         self.apply_option(word, true)
     }
 
-    /// Restore the previewed option and its inherited default. See [`Opening`].
-    pub fn restore_option(&mut self, opening: Opening) {
-        match opening.0 {
-            Saved::Search(field, old) => *field(&mut self.search.options) = old,
-            Saved::Timeout(ms) => self.keymap.timeout_ms = ms,
-            Saved::Leader(old) if self.keymap.leader != old => {
+    /// Restore fields that still hold the preview's last write.
+    /// Both snapshots belong to the same option. See [`Opening`].
+    pub fn restore_option(&mut self, opening: Opening, written: Opening) {
+        match (opening.0, written.0) {
+            (Saved::Search(field, old), Saved::Search(_, last))
+                if *field(&mut self.search.options) == last =>
+            {
+                *field(&mut self.search.options) = old;
+            }
+            (Saved::Timeout(old), Saved::Timeout(last))
+                if self.keymap.timeout_ms == last =>
+            {
+                self.keymap.timeout_ms = old;
+            }
+            (Saved::Leader(old), Saved::Leader(last))
+                if self.keymap.leader == last && old != last =>
+            {
                 self.keymap.leader = old;
                 self.keymap.revision = self.keymap.revision.wrapping_add(1);
                 self.refresh_held_binding();
             }
-            Saved::Leader(_) => (),
-            Saved::View(old) => {
-                (old.view.inherit)(&old.defaults, &mut self.view_defaults);
-                let _ = self
-                    .with_option_window(old.window, |v| v.restore_local(&old));
+            (Saved::View(old), Saved::View(last)) => {
+                self.restore_view(&old, &last);
             }
+            _ => (),
         }
     }
 
-    fn restore_local(&mut self, old: &ViewOpening) {
+    fn restore_view(&mut self, old: &ViewOpening, last: &ViewOpening) {
+        if (old.view.same)(&last.defaults, &self.view_defaults) {
+            (old.view.inherit)(&old.defaults, &mut self.view_defaults);
+        }
+        let _ = self.with_option_window(old.window, |v| {
+            v.restore_local(old, last);
+        });
+    }
+
+    fn restore_local(&mut self, old: &ViewOpening, last: &ViewOpening) {
         let view = old.view;
-        let name = old.name;
-        match name {
-            "wrap" => self.window.wrapping.wrap = old.wrapping.wrap,
-            "linebreak" => self.window.wrapping.words = old.wrapping.words,
+        let wrapping = &mut self.window.wrapping;
+        match old.name {
+            "wrap" if wrapping.wrap == last.wrapping.wrap => {
+                wrapping.wrap = old.wrapping.wrap;
+            }
+            "linebreak" if wrapping.words == last.wrapping.words => {
+                wrapping.words = old.wrapping.words;
+            }
             _ => (),
         }
-        if self.window.buffer == old.buffer {
+        if self.window.buffer == old.buffer
+            && (view.same)(&self.window.view_options, &last.local)
+        {
             let mut values = self.window.view_options.clone();
             (view.inherit)(&old.local, &mut values);
             self.restore_view_options(values);
+        }
+        if self.window.buffer == old.buffer {
             return;
         }
         if let Some(place) =
             old.buffer.and_then(|rd| self.window.remembered.get_mut(&rd))
+            && (view.same)(&place.options, &last.local)
         {
             (view.inherit)(&old.local, &mut place.options);
         }
-        if matches!(name, "wrap" | "linebreak") {
+        if matches!(old.name, "wrap" | "linebreak") {
             self.window
                 .wrapping
                 .resolve(&mut self.window.view_options, &self.view_defaults);

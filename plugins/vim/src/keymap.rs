@@ -287,9 +287,23 @@ impl crate::Vim {
         when: u64,
         next: Option<Key>,
     ) -> Option<crate::Effect> {
-        if when < self.binding_deadline()? && self.continues_binding(next?) {
+        let deadline = self.binding_deadline()?;
+        if (when < deadline || (self.keymap.timeout_ms == 0 && next.is_some()))
+            && self.continues_binding(next?)
+        {
             return None;
         }
+        self.finish_binding()
+    }
+
+    /// Run the waiting mapping before an input or focus handover.
+    /// Vim's modal prefixes and replayed keys have no timed binding.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// assert_eq!(vim.finish_binding(), None);
+    /// ```
+    pub fn finish_binding(&mut self) -> Option<crate::Effect> {
         let line = self.held.shorter.take()?;
         self.held.keys.clear();
         let effect = self.binding(&line);

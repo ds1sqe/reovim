@@ -169,8 +169,9 @@ this READ API. The drawer uses the cached deadline between events.
 Vim owns binding resolution. When typed keys match a complete binding and
 also begin a longer one, Vim waits up to `timeoutlen` milliseconds (default
 1000). A continuation that arrives before the deadline extends the sequence.
-A mismatch or expiry runs the shorter binding first. The next key can then
-start a new mapping. A pure prefix or unfinished macro still waits for input.
+At zero, Vim decodes continuations already queued in the same read.
+A mismatch, pointer input, focus handover or expiry runs the shorter binding
+in its original window and mode first. The next key can start a new mapping. A pure prefix or unfinished macro still waits for input.
 Vim checks expiry on its existing active editor turn.
 
 ## Commands and explorer

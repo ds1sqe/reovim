@@ -69,7 +69,8 @@ fn cancelling_a_preview_preserves_independent_window_defaults() {
     let word = parse("nowrap").unwrap().unwrap();
     let opening = vim.opening_option(Rd(1), word.spec).unwrap();
     vim.preview_option(Rd(1), word).unwrap().unwrap();
-    vim.restore_option(opening);
+    let written = vim.opening_option(Rd(1), word.spec).unwrap();
+    vim.restore_option(opening, written);
     vim.prepare_window(WindowStart {
         window: Rd(3),
         origin: None,
@@ -83,6 +84,35 @@ fn cancelling_a_preview_preserves_independent_window_defaults() {
     assert!(!vim.window_options(Rd(1)).unwrap().wrap);
     assert!(vim.window_options(Rd(2)).unwrap().wrap);
     assert!(vim.window_options(Rd(3)).unwrap().wrap);
+}
+
+#[test]
+fn a_newer_default_survives_while_the_previewed_window_rolls_back() {
+    use reovim_kernel_interface::Rd;
+    use reovim_plugin_vim::{options::parse, windows::WindowStart};
+    let mut vim = Vim::default();
+    vim.opened(Rd(11), None, b"one\n", 20, 0, None);
+    vim.bind_window(Rd(1)).unwrap();
+    vim.copy_window(Rd(1), Rd(2)).unwrap();
+    let word = parse("so=5").unwrap().unwrap();
+    let opening = vim.opening_option(Rd(1), word.spec).unwrap();
+    vim.preview_option(Rd(1), word).unwrap().unwrap();
+    let written = vim.opening_option(Rd(1), word.spec).unwrap();
+    vim.activate_window(Rd(2)).unwrap();
+    vim.set("so=3");
+    vim.restore_option(opening, written);
+    vim.prepare_window(WindowStart {
+        window: Rd(3),
+        origin: None,
+        buffer: Rd(12),
+        source: None,
+        bytes: b"new\n",
+        rows: 20,
+        line: 0,
+    })
+    .unwrap();
+    assert_eq!(vim.window_options(Rd(1)).unwrap().scrolloff, 0);
+    assert_eq!(vim.window_options(Rd(3)).unwrap().scrolloff, 3);
 }
 
 #[test]
@@ -100,7 +130,8 @@ fn prose_overrides_survive_splits_and_cancelled_previews() {
     let word = parse("nowrap").unwrap().unwrap();
     let before = vim.opening_option(window, word.spec).unwrap();
     vim.preview_option(window, word).unwrap().unwrap();
-    vim.restore_option(before);
+    let written = vim.opening_option(window, word.spec).unwrap();
+    vim.restore_option(before, written);
     vim.window_prose(window, false).unwrap();
     assert!(!vim.view_options().wrap);
     vim.window_prose(window, true).unwrap();

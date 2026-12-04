@@ -308,6 +308,16 @@ impl Editor {
         })
     }
 
+    pub(super) fn preview_origin(&self) -> Result<Option<Rd>, Error> {
+        let window = self.stay()?.window;
+        let Some(source) = self.vim.borrow().source() else { return Ok(None) };
+        Ok(self.outputs.borrow().get(&source).and_then(|output| {
+            (output.preview.is_some()
+                && output.pane.is_some_and(|(_, pane)| pane == window))
+            .then_some(output.origin)
+        }))
+    }
+
     pub(super) fn active_output(
         &self,
     ) -> Result<Option<(Rd, ListingKind)>, Error> {

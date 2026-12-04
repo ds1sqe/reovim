@@ -17,10 +17,6 @@ impl Editor {
         words: &str,
     ) -> Result<String, Error> {
         let origin = self.preview_origin()?;
-        if origin.is_some_and(|rd| !self.stays.borrow().contains_key(&rd)) {
-            self.fails("The window that opened this listing has closed");
-            return Ok(self.message());
-        }
         let mut rows = Vec::new();
         let mut failed = None;
         let mut words = words.split_whitespace();
@@ -65,7 +61,7 @@ impl Editor {
         };
         let spec = parsed.spec;
         let preview = if origin.is_some() && parsed.writes() {
-            self.unpreviewed(spec)?
+            self.vim.borrow().source()
         } else {
             None
         };
@@ -93,7 +89,13 @@ impl Editor {
         if result.is_ok()
             && let Some((source, old)) = preview.zip(old)
         {
-            self.remember_option(source, spec, Previous::Vim(old))?;
+            let after = self.vim.borrow().opening_option(target, spec)?;
+            self.remember_option(
+                source,
+                spec,
+                Previous::Vim(old),
+                Previous::Vim(after),
+            )?;
         }
         Ok(result.map(Some))
     }
@@ -130,14 +132,15 @@ impl Editor {
             return Ok(Err(format!("E474: Invalid argument: {word}")));
         }
         result?;
-        if let Some(source) = preview {
-            let old = theme.map_or_else(
-                || Previous::Client(before.clone()),
-                Previous::Theme,
-            );
-            self.remember_option(source, spec, old)?;
-        }
         let after = client_value(ctx, spec.name)?;
+        if let Some(source) = preview {
+            use Previous::{Client, Theme};
+            let (old, written) = match theme {
+                Some(old) => (Theme(old), Theme(current_theme(ctx)?)),
+                None => (Client(before.clone()), Client(after.clone())),
+            };
+            self.remember_option(source, spec, old, written)?;
+        }
         if before != after {
             self.client_option_changed(ctx, spec)?;
         }

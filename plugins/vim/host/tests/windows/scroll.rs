@@ -468,3 +468,19 @@ fn sideways_wheel_preserves_focus_and_other_window_offset() {
     assert_eq!(it.view(active).cursor, 0);
     assert_eq!(it.view(it.first).cursor, 12);
 }
+
+#[test]
+fn click_settles_a_typed_binding_in_its_original_window() {
+    for col in [2, 60] {
+        let (it, mut tui) = Windows::with_tui("pointer-binding");
+        let other = it.split();
+        common::completed(&it.host, &mut tui, ":set tm=4294967295<CR>");
+        it.editor.line(&it.host.own(), "bind <Leader>q set nu").unwrap();
+        common::completed(&it.host, &mut tui, "<Space>q");
+        tui.frame(80, 23).unwrap();
+        tui.pointer(packet(1, col, 1, 0)).unwrap();
+        tui.tick().unwrap();
+        assert!(super::options(&it, other).number, "click at {col}");
+        assert!(!super::options(&it, it.first).number);
+    }
+}

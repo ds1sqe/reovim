@@ -1234,7 +1234,7 @@ shown bound 'cat'
 shown bound 'ls'
 keys bound C-d
 editing bound f
-keys bound '\' q
+keys bound : 'set tm=1' Enter '\' q
 ended bound
 [[ "$ENDED" == 0 ]] || fail "the bound pane did not quit"
 
@@ -1272,13 +1272,22 @@ shown plans 'No matches'
 keys plans Escape Space s C q u i t
 shown plans '^Commands> quit'
 shown plans ':qa  <Leader>qa  Quit all'
-keys plans Escape g g 0 Space q
+keys plans Escape : 'set tm=1' Enter g g 0 Space q
 shown plans 'review.md  2:1  r'
-keys plans g g 0 Space q x
+keys plans : 'set tm=4294967295' Enter g g 0 Space q x
 shown plans '^[+ ]*eview changes'
 keys plans : w Enter
 holds "$DIR/plans/review.md" $'Finish the checklist\neview changes'
-keys plans Space q a
+# The binding belongs to the left split, where it was typed.
+keys plans : 'vsplit launch.md' Enter : 'bind <Leader>q set nu' Enter
+editing plans launch.md
+keys plans Space q
+"${TMUX[@]}" send-keys -t plans -l $'\e[<0;60;3M\e[<0;60;3m'
+keys plans : 'set nu?' Enter
+shown plans 'number: off' bottom
+keys plans C-w w : 'set nu?' Enter
+shown plans 'number: on' bottom
+"$BIN" cli -c "keys \"$board\" \"<Space>qa\""
 ended plans
 [[ "$ENDED" == 0 ]] || fail "quit all did not close the plan editor"
 
@@ -1360,6 +1369,9 @@ keys preview Escape
 shown preview 'Options restored' bottom
 [[ "$("$BIN" cli cat "$vim/options/wrap")" == 0 ]] || fail 'wrap was kept'
 [[ "$("$BIN" cli cat "$vim/options/ignorecase")" == 1 ]] || fail 'ic was lost'
+keys preview : options Enter : 'set so=5' Enter C-w w : 'set so=3' Enter
+keys preview C-w w Escape : 'set so?' Enter
+shown preview 'scrolloff: 3' bottom
 keys preview q a : options Enter
 shown preview 'colorscheme: default'
 keys preview Escape

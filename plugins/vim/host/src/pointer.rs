@@ -34,6 +34,7 @@ impl Editor {
         ctx: &dyn Calls,
         event: &pointer::Event,
     ) -> Result<(), Error> {
+        self.settle_input(ctx, crate::BindingTurn::Interrupted)?;
         if !matches!((event.action, event.button), (1, 1) | (3 | 4, 0)) {
             return Ok(());
         }
@@ -47,6 +48,7 @@ impl Editor {
                 | Error::Gone
                 | Error::Invalid
                 | Error::Busy
+                | Error::NoSpace
                 | Error::Unsupported
                 | Error::Closed,
             ) => Ok(()),

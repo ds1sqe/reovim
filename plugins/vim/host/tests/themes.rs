@@ -155,3 +155,24 @@ fn a_scheme_key_follows_its_hint_through_installed_presets() {
     }
     ops::close(ctx, held).unwrap();
 }
+
+#[test]
+fn closing_options_keeps_a_later_palette_with_the_same_name() {
+    let (rig, host, _editor, mut tui) = scene("theme-after-preview");
+    rig.file(
+        "palette.fipe",
+        concat!(
+            "use client.theme\n",
+            "theme.set (theme.at /self/dev/theme) \"alternate\" [\n",
+            "    theme.Entry { name: \"number\", style: 1 }\n",
+            "] []\n",
+        )
+        .as_bytes(),
+    );
+    typed(&mut tui, ":options<CR>:colorscheme alternate<CR><C-w>w");
+    typed(&mut tui, ":source palette.fipe<CR>");
+    let changed = current(&host);
+    assert_eq!(changed.name, "alternate");
+    typed(&mut tui, "<C-w>w<Esc>");
+    assert_eq!(current(&host), changed);
+}

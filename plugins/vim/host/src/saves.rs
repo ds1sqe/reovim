@@ -212,12 +212,29 @@ impl Editor {
             self.publish_message(ctx)?;
             return Ok(());
         }
-        if let Some(target) = write.target {
-            self.saved_source(ctx, target)?;
-        }
+        let prose =
+            write.target.map_or(Ok(()), |rd| self.saved_source(ctx, rd));
         self.says("written");
-        self.publish_message(ctx)?;
-        if !continue_all(self, ctx, write.remaining)? {
+        let mut reported = self.publish_message(ctx);
+        if let Err(error) = prose {
+            self.fails(&format!("Applying prose options: {error:?}"));
+            let diagnostic = self.publish_message(ctx);
+            reported = reported.and(diagnostic);
+        }
+        self.continue_save(ctx, write).and(reported)
+    }
+
+    fn continue_save(
+        &self,
+        ctx: &dyn Calls,
+        write: Writing,
+    ) -> Result<(), Error> {
+        let continued = continue_all(self, ctx, write.remaining);
+        if let Err(error) = continued {
+            self.save_finished(ctx, format!("{error:?}"))?;
+            return Err(error);
+        }
+        if !continued? {
             self.save_refused(ctx)?;
             self.vim.borrow_mut().unpicked();
             return Ok(());
@@ -228,8 +245,8 @@ impl Editor {
             return Ok(());
         }
         if let Some(how) = write.quit {
-            self.save_finished(ctx, String::new())?;
-            return self.finish_quit(ctx, how);
+            let finished = self.save_finished(ctx, String::new());
+            return self.finish_quit(ctx, how).and(finished);
         }
         if write.global
             && let Err(error) = self.global_lines(ctx)
@@ -249,11 +266,11 @@ impl Editor {
         if self.vim.borrow().source().is_some() {
             return Ok(());
         }
+        self.vim.borrow_mut().sourced(target);
         let prose = ops::info(ctx, target)?
             .name
             .as_deref()
             .is_some_and(reovim_client_api::filetypes::prose);
-        self.vim.borrow_mut().sourced(target);
         let draft = self.stay()?.draft;
         for stay in self.stays.borrow().values().filter(|s| s.draft == draft) {
             self.vim.borrow_mut().window_prose(stay.window, prose)?;
