@@ -7,6 +7,13 @@ use reovim_client_api::chrome::view_options::Values;
 
 use crate::{Effect, Vim, search::Options};
 
+#[derive(Clone, Copy)]
+enum Kind {
+    Boolean,
+    Value,
+    Presets(&'static str),
+}
+
 struct View {
     read: fn(&Values) -> String,
     write: fn(&mut Vim, &str) -> bool,
@@ -45,7 +52,7 @@ pub struct OptionSpec {
     /// Canonical name used for cells and feedback.
     pub name: &'static str,
     short: &'static str,
-    boolean: bool,
+    kind: Kind,
     owner: Owner,
 }
 
@@ -54,19 +61,19 @@ macro_rules! search {
         OptionSpec {
             name: stringify!($field),
             short: $short,
-            boolean: true,
+            kind: Kind::Boolean,
             owner: Owner::Search(|s| &mut s.$field),
         }
     };
 }
 
 macro_rules! view {
-    ($name:literal, $short:literal, $field:ident, $bool:expr,
+    ($name:literal, $short:literal, $field:ident, $kind:expr,
      $read:expr, $write:expr) => {
         OptionSpec {
             name: $name,
             short: $short,
-            boolean: $bool,
+            kind: $kind,
             owner: Owner::View(View {
                 read: $read,
                 write: $write,
@@ -82,7 +89,7 @@ macro_rules! flag {
             $name,
             $short,
             $field,
-            true,
+            Kind::Boolean,
             |v| bit(v.$field).into(),
             |vim, value| {
                 vim.window.view_options.$field = value == "1";
@@ -98,7 +105,7 @@ macro_rules! value {
             $name,
             $short,
             $field,
-            false,
+            Kind::Value,
             |v| v.$field.to_string(),
             Vim::$setter
         )
@@ -108,10 +115,10 @@ macro_rules! value {
 const fn client(
     name: &'static str,
     short: &'static str,
-    boolean: bool,
+    kind: Kind,
     default: &'static str,
 ) -> OptionSpec {
-    OptionSpec { name, short, boolean, owner: Owner::Client(default) }
+    OptionSpec { name, short, kind, owner: Owner::Client(default) }
 }
 
 /// Options in cell registration order. Compatibility no-ops have no cell.
@@ -128,7 +135,7 @@ pub static OPTIONS: &[OptionSpec] = &[
     OptionSpec {
         name: "leader",
         short: "",
-        boolean: false,
+        kind: Kind::Value,
         owner: Owner::Leader,
     },
     flag!("number", "nu", number),
@@ -137,11 +144,13 @@ pub static OPTIONS: &[OptionSpec] = &[
     flag!("linebreak", "lbr", break_words),
     flag!("cursorline", "cul", cursorline),
     flag!("indentguides", "", indentguides),
+    flag!("conceal", "", hide_markers),
+    flag!("syntax", "", syntax),
     view!(
         "colorcolumn",
         "cc",
         colorcolumn,
-        false,
+        Kind::Value,
         |v| v
             .colorcolumn
             .iter()
@@ -156,7 +165,7 @@ pub static OPTIONS: &[OptionSpec] = &[
         "listchars",
         "lcs",
         listchars,
-        false,
+        Kind::Value,
         |v| crate::view_options::blanks_text(&v.listchars),
         Vim::set_blanks
     ),
@@ -167,10 +176,10 @@ pub static OPTIONS: &[OptionSpec] = &[
     value!("shiftwidth", "sw", shiftwidth, set_shiftwidth),
     value!("foldmethod", "fdm", foldmethod, set_foldmethod),
     value!("foldignore", "fdi", foldignore, set_foldignore),
-    client("scrollbar", "", true, "1"),
-    client("kinetic", "", true, "0"),
-    client("showtabline", "stal", false, "1"),
-    client("colorscheme", "", false, "default"),
+    client("scrollbar", "", Kind::Boolean, "1"),
+    client("kinetic", "", Kind::Boolean, "0"),
+    client("showtabline", "stal", Kind::Value, "1"),
+    client("colorscheme", "", Kind::Presets("/self/dev/theme"), "default"),
 ];
 
 const fn bit(value: bool) -> &'static str {
@@ -186,7 +195,18 @@ impl OptionSpec {
     /// ```
     #[must_use]
     pub const fn boolean(&self) -> bool {
-        self.boolean
+        matches!(self.kind, Kind::Boolean)
+    }
+
+    /// Whether `NAME!` has a declared successor.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::options::parse;
+    /// assert!(parse("colorscheme?").unwrap().unwrap().spec.can_toggle());
+    /// ```
+    #[must_use]
+    pub const fn can_toggle(&self) -> bool {
+        !matches!(self.kind, Kind::Value)
     }
 
     /// Whether the Client owns the live setting.
@@ -223,7 +243,7 @@ impl OptionSpec {
     /// ```
     #[must_use]
     pub fn display<'a>(&self, raw: &'a str) -> &'a str {
-        if !self.boolean {
+        if !self.boolean() {
             return raw;
         }
         if raw == "1" { "on" } else { "off" }
@@ -306,7 +326,7 @@ enum Change<'a> {
     Query,
     /// Replace with the supplied value.
     Set(&'a str),
-    /// Invert a boolean.
+    /// Invert a boolean or advance to the next preset.
     Toggle,
     /// Restore the declared default.
     Reset,
@@ -327,7 +347,7 @@ pub struct Word<'a> {
 }
 
 impl Word<'_> {
-    /// True for either spelling of a boolean inversion.
+    /// Whether the word selects the next state.
     ///
     /// ```
     /// use reovim_plugin_vim::options::parse;
@@ -343,16 +363,27 @@ impl Word<'_> {
     /// ```
     /// use reovim_plugin_vim::options::parse;
     /// let word = parse("wrap!").unwrap().unwrap();
-    /// assert_eq!(word.value("1").as_deref(), Some("0"));
+    /// let next = word.value("1", |_, _| unreachable!()).unwrap();
+    /// assert_eq!(next.as_deref(), Some("0"));
     /// ```
-    #[must_use]
-    pub fn value(self, current: &str) -> Option<String> {
-        match self.change {
+    ///
+    /// # Errors
+    /// Propagates the preset lookup error for a cycling value option.
+    pub fn value(
+        self,
+        current: &str,
+        next_preset: impl FnOnce(&str, &str) -> Result<String, crate::Error>,
+    ) -> Result<Option<String>, crate::Error> {
+        Ok(match self.change {
             Change::Query => None,
             Change::Set(value) => Some(value.into()),
-            Change::Toggle => Some(bit(current != "1").into()),
+            Change::Toggle => match self.spec.kind {
+                Kind::Boolean => Some(bit(current != "1").into()),
+                Kind::Presets(path) => Some(next_preset(path, current)?),
+                Kind::Value => return Err(crate::Error::Invalid),
+            },
             Change::Reset => Some(self.spec.default_value()),
-        }
+        })
     }
 }
 
@@ -386,13 +417,14 @@ pub fn parse(word: &str) -> Result<Option<Word<'_>>, String> {
     let spec =
         named(name).ok_or_else(|| format!("E518: Unknown option: {word}"))?;
     let change = match (prefix, suffix, value) {
-        ("", "", Some(value)) if !spec.boolean => Change::Set(value),
+        ("", "", Some(value)) if !spec.boolean() => Change::Set(value),
         ("", "?", None) => Change::Query,
         ("", "&", None) => Change::Reset,
-        ("", "", None) if !spec.boolean => Change::Query,
+        ("", "", None) if !spec.boolean() => Change::Query,
         ("", "", None) => Change::Set("1"),
-        ("no", "", None) if spec.boolean => Change::Set("0"),
-        ("inv", "", None) | ("", "!", None) if spec.boolean => Change::Toggle,
+        ("no", "", None) if spec.boolean() => Change::Set("0"),
+        ("inv", "", None) if spec.boolean() => Change::Toggle,
+        ("", "!", None) if spec.can_toggle() => Change::Toggle,
         _ => return Err(invalid(word)),
     };
     Ok(Some(Word { spec, change, spelling: word }))
@@ -413,7 +445,9 @@ impl Vim {
             return Err("Unsupported folds in a paged view".into());
         }
         let before = spec.read(self).ok_or_else(|| invalid(word.spelling))?;
-        let next = word.value(&before);
+        let next = word
+            .value(&before, |_, _| Err(crate::Error::Unsupported))
+            .map_err(|_| invalid(word.spelling))?;
         if let Some(value) = &next
             && !spec.write(self, value, word.change == Change::Reset)
         {
@@ -501,7 +535,7 @@ pub fn completions(word: &str) -> Vec<String> {
         .flat_map(|prefix| {
             OPTIONS
                 .iter()
-                .filter(move |s| prefix.is_empty() || s.boolean)
+                .filter(move |s| prefix.is_empty() || s.boolean())
                 .map(move |s| format!("{prefix}{}", s.name))
         })
         .filter(|name| name.starts_with(word))

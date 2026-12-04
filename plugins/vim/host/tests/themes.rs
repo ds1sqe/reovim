@@ -116,3 +116,35 @@ fn init_data_and_unknown_meanings_use_the_public_setter_and_message_stream() {
     }));
     assert_eq!(source(&host), b"unchanged\nnext\n");
 }
+
+#[test]
+fn a_scheme_key_follows_its_hint_through_installed_presets() {
+    use reovim_client_api::chrome::keymap;
+    let (_rig, host, _editor, mut tui) = scene("scheme-key");
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let root = cell::resolve(ctx, ROOT, "/self/dev/theme").unwrap();
+    let held = ctx.open(root, Rights::WRITE).unwrap();
+    let mut custom = current(&host);
+    custom.name = "custom".into();
+    theme::Call(&mut ctx, held).set(custom).unwrap();
+    ops::close(ctx, held).unwrap();
+    let map = cell::resolve(ctx, ROOT, "/self/vim/keymap").unwrap();
+    let held = ctx.open(map, Rights::READ).unwrap();
+    let installed: Vec<_> = ops::children(ctx, root)
+        .unwrap()
+        .into_iter()
+        .map(|rd| ops::info(ctx, rd).unwrap().name.unwrap())
+        .collect();
+    for next in installed.iter().chain(installed.first()) {
+        let before = current(&host).name;
+        typed(&mut tui, "<Space>t");
+        let hints = keymap::Call(&mut ctx, held).current().unwrap();
+        let key = hints.bindings.iter().find(|b| b.keys == "<Leader>tb");
+        let expected = format!("colorscheme  {before} → {next}");
+        assert_eq!(key.unwrap().doc, expected);
+        typed(&mut tui, "b");
+        assert_eq!(current(&host).name, *next);
+    }
+    ops::close(ctx, held).unwrap();
+}

@@ -1,0 +1,8 @@
+bind <Leader>tL "set relativenumber!" "Toggle relative numbers"
+bind <Leader>tT "set syntax!" "Toggle syntax highlighting"
+bind <Leader>tb "set colorscheme!" "Cycle color scheme"
+bind <Leader>tc "set conceal!" "Toggle Markdown markers"
+bind <Leader>tg "set indentguides!" "Toggle indent guides"
+bind <Leader>th "set hlsearch!" "Toggle search highlights"
+bind <Leader>tl "set number!" "Toggle line numbers"
+bind <Leader>tw "set wrap!" "Toggle wrap"

@@ -12,6 +12,7 @@ pub fn looks(
     text: &str,
     visible: Range<usize>,
     captures: &[Decoration],
+    conceal: bool,
 ) -> Result<Vec<Look>, Error> {
     let mut markers = Vec::new();
     for capture in captures {
@@ -31,10 +32,12 @@ pub fn looks(
         let range = range.start.max(visible.start)..range.end.min(visible.end);
         styled(text, range, style, &markers, &mut found)?;
     }
-    for marker in markers {
-        let range =
-            marker.start.max(visible.start)..marker.end.min(visible.end);
-        styled(text, range, sgr::MARKER, &[], &mut found)?;
+    if conceal {
+        for marker in markers {
+            let range =
+                marker.start.max(visible.start)..marker.end.min(visible.end);
+            styled(text, range, sgr::MARKER, &[], &mut found)?;
+        }
     }
     found.sort_by_key(|look| (look.from, look.priority));
     Ok(found)

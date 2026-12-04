@@ -1179,6 +1179,14 @@ wanted+=$'\nbind <Leader>gl "GitLog" "Git log"'
 wanted+=$'\nbind <Leader>qa "qa" "Quit all"'
 wanted+=$'\nbind <Leader>sC "pick commands" "Find command"'
 wanted+=$'\nbind <Leader>sg "sg" "Search file contents"'
+wanted+=$'\nbind <Leader>tL "set relativenumber!" "Toggle relative numbers"'
+wanted+=$'\nbind <Leader>tT "set syntax!" "Toggle syntax highlighting"'
+wanted+=$'\nbind <Leader>tb "set colorscheme!" "Cycle color scheme"'
+wanted+=$'\nbind <Leader>tc "set conceal!" "Toggle Markdown markers"'
+wanted+=$'\nbind <Leader>tg "set indentguides!" "Toggle indent guides"'
+wanted+=$'\nbind <Leader>th "set hlsearch!" "Toggle search highlights"'
+wanted+=$'\nbind <Leader>tl "set number!" "Toggle line numbers"'
+wanted+=$'\nbind <Leader>tw "set wrap!" "Toggle wrap"'
 wanted+=$'\nbind <Leader>uo "options" "Options list"'
 wanted+=$'\nbind <Leader>w write'
 wanted+=$'\nbind <Leader>y "point -yank" "Copy point to clipboard"'
@@ -1273,6 +1281,29 @@ printf '%s%080d%s\n%s\n' '# Roadmap ' 0 ' NEXT-MILESTONE' '## Tasks' \
     > "$DIR/plans/preview.md"
 start preview "$DIR/plans" "$BIN preview.md"
 editing preview preview.md
+# The message and option cell must agree after each press on the plan.
+toggle_pair() {
+    local key="$1" name="$2" opening="$3" changed="$4" value label actual
+    for value in "$changed" "$opening"; do
+        case "$value" in
+            0) label=off ;;
+            1) label=on ;;
+            *) label="$value" ;;
+        esac
+        keys preview Space t "$key"
+        shown preview "$name: $label" bottom
+        actual="$("$BIN" cli cat "$vim/options/$name")"
+        [[ "$actual" == "$value" ]] || fail "$name held $actual after t$key"
+    done
+}
+toggle_pair w wrap 0 1
+toggle_pair l number 0 1
+toggle_pair L relativenumber 0 1
+toggle_pair g indentguides 1 0
+toggle_pair h hlsearch 0 1
+toggle_pair b colorscheme default alternate
+toggle_pair c conceal 1 0
+toggle_pair T syntax 1 0
 for finish in Escape Enter; do
     keys preview Space u o
     shown preview 'colorscheme: default'

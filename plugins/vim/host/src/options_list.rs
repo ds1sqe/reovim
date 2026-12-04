@@ -4,7 +4,6 @@ use alloc::{format, string::String, vec::Vec};
 use reovim_client_api::{chrome::theme, draft};
 use reovim_kernel_interface::{Calls, Error, Kind, Rd};
 use reovim_plugin_vim::options::{OPTIONS, Opening, OptionSpec};
-use reovim_sdk::{cell, ops, walk::ROOT};
 
 use crate::{Editor, display_options, output::ListingKind};
 
@@ -112,12 +111,10 @@ impl Editor {
         let row = self.vim.borrow().position().0;
         let options = ordered();
         let Some(spec) = options.get(row) else { return Ok(()) };
-        let value = self.option_value(ctx, origin, spec)?;
-        let word = if spec.boolean() {
+        let word = if spec.can_toggle() {
             format!("{}!", spec.name)
-        } else if spec.name == "colorscheme" {
-            format!("colorscheme={}", next_scheme(ctx, &value)?)
         } else {
+            let value = self.option_value(ctx, origin, spec)?;
             let text = format!("set {}={value}", spec.name);
             let effect = self.vim.borrow_mut().command_prompt(text);
             return self.performed(ctx, effect);
@@ -179,19 +176,4 @@ impl Editor {
         self.says("Options kept");
         Ok(())
     }
-}
-
-fn next_scheme(ctx: &dyn Calls, current: &str) -> Result<String, Error> {
-    let root = cell::resolve(ctx, ROOT, "/self/dev/theme")?;
-    let mut names = Vec::new();
-    for rd in ops::children(ctx, root)? {
-        names.push(crate::named(ctx, rd)?);
-    }
-    let first = names.first().ok_or(Error::Gone)?;
-    let next = names
-        .iter()
-        .position(|s| s == current)
-        .and_then(|i| names.get(i + 1))
-        .unwrap_or(first);
-    Ok(next.clone())
 }

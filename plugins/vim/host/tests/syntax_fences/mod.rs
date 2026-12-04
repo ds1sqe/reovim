@@ -257,3 +257,49 @@ fn native_high_priority_plugin_ink_wins_and_markers_stay_concealed() {
     assert_eq!(screen.lines[2], "");
     assert_eq!(rig.disk("layers.md"), source);
 }
+
+#[test]
+fn syntax_disables_token_paint_and_keeps_fence_decorations() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        subprocess(
+            "fences::syntax_disables_token_paint_and_keeps_fence_decorations",
+            &install(),
+        );
+        return;
+    }
+    let rig = Rig::new("syntax-option");
+    let source = b"```rust\nfn main() {}\n```\n";
+    rig.file("plan.md", source);
+    native(&rig);
+    let host = rig.utilities();
+    let vim = reovim_plugin_vim_host::Editor::new();
+    let table: reovim_client::dev::Table =
+        Box::new(move |_| Some(("vim".into(), vim.booted())));
+    let mut tui = reovim_rig::opened(
+        &host,
+        table,
+        reovim_client::dev::Clip::none(),
+        "",
+        Some("plan.md"),
+        None,
+    )
+    .unwrap();
+    let markdown = reovim_plugin_markdown::boot();
+    host.load("markdown", markdown.module, markdown.drivers).unwrap();
+    let screen = frame(&mut tui);
+    let opening = settle(&mut tui, screen);
+    let keyword = style(&opening, 1, 0);
+    for (word, enabled) in [("nosyntax", false), ("syntax", true)] {
+        typed(&mut tui, &format!(":set {word}<CR>"));
+        let screen = frame(&mut tui);
+        let screen = settle(&mut tui, screen);
+        assert_eq!(screen.lines[2], "");
+        assert_eq!(style(&screen, 1, 0) == keyword, enabled);
+        assert!(
+            captures(&host, &tui, source.len() as u64)
+                .items
+                .iter()
+                .any(|c| c.kind == "keyword.function")
+        );
+    }
+}

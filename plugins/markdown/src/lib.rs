@@ -27,7 +27,11 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use reovim_client_api::looks as api;
+use reovim_client_api::{
+    NONE,
+    chrome::{regions, view_options},
+    looks as api,
+};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Flags, Hash, Module, Rd, Reply,
     Rights,
@@ -128,6 +132,7 @@ impl api::Api for Loaded {
         args: api::Range,
     ) -> Result<api::Runs, Error> {
         let draft = self.draft(rd)?;
+        let conceal = conceal(ctx, args.window)?;
         let bytes = ops::bytes(ctx, draft)?;
         let text = core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
         let visible = viewport(&bytes, &args)?;
@@ -141,7 +146,7 @@ impl api::Api for Loaded {
         let _ = ops::close(ctx, h);
         let answer = answer?;
         Ok(api::Runs {
-            items: looks::looks(text, visible, &answer.items)?,
+            items: looks::looks(text, visible, &answer.items, conceal)?,
             settled: answer.settled,
         })
     }
@@ -217,4 +222,19 @@ fn viewport(
         .position(|&b| b == b'\n')
         .map_or(bytes.len(), |at| to + at);
     Ok(start..end)
+}
+
+fn conceal(ctx: &dyn Calls, window: Rd) -> Result<bool, Error> {
+    if window == NONE {
+        return Ok(true);
+    }
+    let rd = ops::lookup(ctx, window, "context")?;
+    let context: regions::Context = decode(&ops::bytes(ctx, rd)?)?;
+    if context.options == NONE {
+        return Ok(true);
+    }
+    let h = ctx.open(context.options, Rights::READ)?;
+    let result = view_options::Call(&mut &*ctx, h).snapshot();
+    ops::close(ctx, h)?;
+    Ok(result?.hide_markers)
 }

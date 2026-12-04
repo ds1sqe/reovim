@@ -11,7 +11,9 @@ owns context/region lifecycle; [picker](picker.md) owns keymap bindings.
 and `:set invwrap` toggle it. `:set wrap?` reports its value and
 `:set wrap&` restores the built-in default. A value option accepts
 `NAME=VALUE`. Its bare name also queries it. Bindings that run a single
-toggle show its current and next values in which-key.
+toggle show its current and next values in which-key. `:set colorscheme!`
+cycles the installed presets. A custom current scheme starts at the first
+preset.
 
 `:options` and `<Leader>uo` open a read-only list below the file. Move to
 an option with ordinary Vim motions or search. Press `x` to toggle a
@@ -40,7 +42,8 @@ newline. colorcolumn is comma-separated text; listchars is encoded
 Listchars. The snapshot carries typed values independent of those text
 formats. Values.break_words reads the unchanged linebreak option cell:
 linebreak and list share a shorthand letter, which Fipe spec 03 refuses.
-No periodic source polling or Kernel settings mechanism is added.
+Values.hide_markers carries conceal so its Fipe shorthand is distinct from
+cursorline. No periodic source polling or Kernel settings mechanism is added.
 
 | Name | Logical type | Default | Validation / meaning |
 | --- | --- | --- | --- |
@@ -49,6 +52,8 @@ No periodic source polling or Kernel settings mechanism is added.
 | wrap | bool | false | wrap at usable editing width |
 | linebreak | bool | false | whitespace breaks when wrap is on |
 | indentguides | bool | true | blank-cell indent guides, per window |
+| conceal | bool | true | hide Markdown markers off the cursor line |
+| syntax | bool | true | paint syntax tokens in the window |
 | cursorline | bool | false | cursor source line background |
 | colorcolumn | [u64;64] | [] | unique 1-based columns <=u32::MAX |
 | scrolloff | u64 | 0 | <=u32::MAX; effective min(value,rows/2) |

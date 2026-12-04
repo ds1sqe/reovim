@@ -14,6 +14,9 @@ fn boolean_forms_share_the_value_and_feedback() {
         ("nowrap", "wrap: off"),
         ("wrap&", "wrap: already off"),
         ("nu wrap", "number: on, wrap: on"),
+        ("syntax=rust", "E474: Invalid argument: syntax=rust"),
+        ("invcolorscheme", "E474: Invalid argument: invcolorscheme"),
+        ("nocolorscheme", "E474: Invalid argument: nocolorscheme"),
         ("wrap=1", "E474: Invalid argument: wrap=1"),
     ] {
         vim.set(word);

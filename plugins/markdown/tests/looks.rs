@@ -299,3 +299,40 @@ fn missing_markdown_grammar_leaves_plain_source() {
     assert_eq!(scene.lines()[1], "**bold**!");
     assert_eq!(scene.runs(1), []);
 }
+
+#[test]
+fn conceal_matches_the_drawn_text_and_pointer_mapping() {
+    if common::parent("conceal_matches_the_drawn_text_and_pointer_mapping") {
+        return;
+    }
+    let mut s = over("md-conceal-pointer", "# Two words");
+    for (set, line, col) in
+        [("noconceal", "# Two words", 1), ("conceal", "Two words", 3)]
+    {
+        s.go(&format!("gg:set {set}<CR>"));
+        assert_eq!(s.lines()[1], line);
+        s.tui
+            .pointer(reovim_client_api::windows::pointer::Event {
+                seq: 0,
+                when: 0,
+                source: reovim_client_api::NONE,
+                window: reovim_client_api::NONE,
+                mapping: 0,
+                row: 1,
+                col: 1,
+                action: 1,
+                button: 1,
+                modifiers: 0,
+                dy: 0,
+                dx: 0,
+                host_momentum: false,
+            })
+            .unwrap();
+        s.tui.tick().unwrap();
+        assert_eq!(common::settled(&mut s.tui).cursor, (1, col));
+        for (key, col) in [("$", 10), ("0", 0), ("w", 2)] {
+            s.go(key);
+            assert_eq!(common::settled(&mut s.tui).cursor, (1, col));
+        }
+    }
+}

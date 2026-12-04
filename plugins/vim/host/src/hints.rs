@@ -75,7 +75,8 @@ impl Editor {
             let spec = word.spec;
             let window = self.preview_origin()?.unwrap_or(self.stay()?.window);
             let raw = self.option_value(ctx, window, spec)?;
-            let next = word.value(&raw).ok_or(Error::Invalid)?;
+            let next = crate::display_options::requested(ctx, word, &raw)?
+                .ok_or(Error::Invalid)?;
             let next = spec.display(&next);
             binding.doc = alloc::format!(
                 "{}  {} → {next}",

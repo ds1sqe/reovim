@@ -25,16 +25,6 @@ struct Scene {
 
 impl Scene {
     fn new(name: &str) -> Self {
-        NOW.set(1_000_000_000);
-        let rig = Rig::new(name);
-        rig.file("one", b"first\nsecond\n");
-        let host = Rc::new(Host::over(rig.client(), clock));
-        for (name, plugin) in [
-            ("term", reovim_sdk::env::surface()),
-            ("fipe", reovim_plugin_fipe::boot()),
-        ] {
-            host.load(name, plugin.module, plugin.drivers).unwrap();
-        }
         let editor = Editor::with_init(
             concat!(
                 r#"bind <Leader>f "nohlsearch" "Clear search""#,
@@ -47,6 +37,20 @@ impl Scene {
             )
             .into(),
         );
+        Self::with_editor(name, editor)
+    }
+
+    fn with_editor(name: &str, editor: Rc<Editor>) -> Self {
+        NOW.set(1_000_000_000);
+        let rig = Rig::new(name);
+        rig.file("one", b"first\nsecond\n");
+        let host = Rc::new(Host::over(rig.client(), clock));
+        for (name, plugin) in [
+            ("term", reovim_sdk::env::surface()),
+            ("fipe", reovim_plugin_fipe::boot()),
+        ] {
+            host.load(name, plugin.module, plugin.drivers).unwrap();
+        }
         let dev = dev::boot(
             &host,
             Box::new(move |want| match want {
@@ -286,5 +290,33 @@ fn a_bound_toggle_previews_then_reports_its_new_state() {
         typed(&mut s.tui, "w");
         let frame = s.tui.frame(80, 24).unwrap();
         assert!(frame.status.contains(feedback), "{}", frame.status);
+    }
+}
+
+#[test]
+fn default_toggle_keys_show_and_apply_both_transitions() {
+    let mut s = Scene::with_editor("default-toggle-keys", Editor::new());
+    for (key, name, opening, changed) in [
+        ("w", "wrap", "off", "on"),
+        ("l", "number", "off", "on"),
+        ("L", "relativenumber", "off", "on"),
+        ("g", "indentguides", "on", "off"),
+        ("h", "hlsearch", "off", "on"),
+        ("b", "colorscheme", "default", "alternate"),
+        ("c", "conceal", "on", "off"),
+        ("T", "syntax", "on", "off"),
+    ] {
+        for (before, after) in [(opening, changed), (changed, opening)] {
+            typed(&mut s.tui, "<Space>t");
+            NOW.set(s.deadline());
+            s.tui.tick().unwrap();
+            let label = format!("<Leader>t{key}  {name}");
+            let preview = format!("{label}  {before} → {after}");
+            assert!(s.shown().lines().any(|l| l == preview), "{}", s.shown());
+            typed(&mut s.tui, key);
+            let frame = s.tui.frame(80, 24).unwrap();
+            let feedback = format!("{name}: {after}");
+            assert!(frame.status.contains(&feedback), "{}", frame.status);
+        }
     }
 }

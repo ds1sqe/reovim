@@ -259,12 +259,12 @@ declare! {
     /// validation, scope and geometry are owned by `view-options.md`.
     /// Values.break_words is the user-facing linebreak option cell.
     /// Defaults preserve the existing editing journey.
-    api view_options ver 2 {
+    api view_options ver 3 {
         0 snapshot() -> Values: READ;
     }
     record Values {
         number: bool, relativenumber: bool, wrap: bool, break_words: bool,
-        cursorline: bool, indentguides: bool,
+        cursorline: bool, indentguides: bool, hide_markers: bool, syntax: bool,
         colorcolumn: [u64; 64], scrolloff: u64,
         list: bool, listchars: Listchars, signcolumn: utf8(8),
         foldlevel: u64, foldcolumn: u64, tabstop: u64, shiftwidth: u64,
@@ -335,6 +335,8 @@ impl Default for view_options::Values {
             break_words: false,
             cursorline: false,
             indentguides: true,
+            hide_markers: true,
+            syntax: true,
             colorcolumn: alloc::vec::Vec::new(),
             scrolloff: 0,
             list: false,

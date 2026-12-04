@@ -181,6 +181,8 @@ fn option_values_keep_types_and_three_blank_presentations() {
         break_words: false,
         cursorline: false,
         indentguides: true,
+        hide_markers: false,
+        syntax: true,
         colorcolumn: vec![80, 120],
         scrolloff: 0,
         list: false,

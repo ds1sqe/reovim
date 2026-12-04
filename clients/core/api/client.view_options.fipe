@@ -9,7 +9,7 @@
 ##! validation, scope and geometry are owned by `view-options.md`.
 ##! Values.break_words is the user-facing linebreak option cell.
 ##! Defaults preserve the existing editing journey.
-##! view_options api, version 2.
+##! view_options api, version 3.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.view_options>
 ## The Values type.
@@ -26,6 +26,10 @@ pub type Values {
     pub cursorline: Bool,
     ## The indentguides field.
     pub indentguides: Bool,
+    ## The hide_markers field.
+    pub hide_markers: Bool,
+    ## The syntax field.
+    pub syntax: Bool,
     ## The colorcolumn field.
     pub colorcolumn: Vec<U64>,
     ## The scrolloff field.

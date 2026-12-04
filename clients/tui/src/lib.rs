@@ -873,6 +873,9 @@ impl Tui {
     /// Ask the Client cache only after the visible text has been refreshed.
     /// Captures live for this frame; generation checks belong to the cache.
     fn tokens(&self, bytes: &[(usize, usize)]) -> Vec<(u64, display::Run)> {
+        if !self.pane.options.values.syntax {
+            return Vec::new();
+        }
         let Some(laid) = &self.laid else { return Vec::new() };
         let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
             return Vec::new();

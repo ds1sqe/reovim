@@ -165,7 +165,8 @@ fn set_completes_the_options_and_their_no_forms() {
         concat!(
             ":set noignorecase   [noignorecase]  nosmartcase  nohlsearch  novi",
             "  nonumber  norelativenumber  nowrap  nolinebreak",
-            "  nocursorline  noindentguides  nolist  noscrollbar  nokinetic"
+            "  nocursorline  noindentguides  noconceal  nosyntax",
+            "  nolist  noscrollbar  nokinetic"
         )
     );
     typed(&mut tui, "<Esc>");

@@ -71,7 +71,7 @@ impl Editor {
             return Ok(result.map(Some));
         }
         let before = client_value(ctx, spec.name)?;
-        let Some(value) = parsed.value(&before) else {
+        let Some(value) = requested(ctx, parsed, &before)? else {
             return Ok(Ok(Some(spec.feedback(&before, false))));
         };
         let result = write_client(ctx, spec.name, &value);
@@ -188,4 +188,59 @@ fn at<T>(
     let result = call(ctx, h);
     ops::close(ctx, h)?;
     result
+}
+
+pub fn requested(
+    ctx: &dyn Calls,
+    word: options::Word<'_>,
+    current: &str,
+) -> Result<Option<String>, Error> {
+    word.value(current, |path, current| next_preset(ctx, path, current))
+}
+
+fn next_preset(
+    ctx: &dyn Calls,
+    path: &str,
+    current: &str,
+) -> Result<String, Error> {
+    let root = cell::resolve(ctx, ROOT, path)?;
+    let mut names = Vec::new();
+    for rd in ops::children(ctx, root)? {
+        names.push(crate::named(ctx, rd)?);
+    }
+    let first = names.first().ok_or(Error::Gone)?;
+    let next = names
+        .iter()
+        .position(|s| s == current)
+        .and_then(|i| names.get(i + 1))
+        .unwrap_or(first);
+    Ok(next.clone())
+}
+
+#[test]
+fn scheme_successors_follow_all_registered_presets() {
+    use reovim_kernel_interface::{DriverId, Flags};
+    let rig = reovim_rig::Rig::new("scheme-successors");
+    let host = rig.host();
+    let ctx = host.own();
+    let node = |parent, name, flags| {
+        let rd = ctx.register(DriverId(0), parent, Some(name)).unwrap();
+        ctx.report(rd, flags, &[]).unwrap();
+        rd
+    };
+    let directory = Flags::READ.union(Flags::CONTAINER);
+    let dev = node(reovim_client::SELF, "dev", directory);
+    let themes = node(dev, "theme", directory);
+    for name in ["default", "alternate", "sepia"] {
+        node(themes, name, Flags::READ);
+    }
+    let cycle = options::parse("colorscheme!").unwrap().unwrap();
+    for (from, to) in [
+        ("custom", "default"),
+        ("default", "alternate"),
+        ("alternate", "sepia"),
+        ("sepia", "default"),
+    ] {
+        assert_eq!(requested(&ctx, cycle, from).unwrap().as_deref(), Some(to));
+    }
 }
