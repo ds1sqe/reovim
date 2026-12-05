@@ -1,0 +1,39 @@
+##! Read immutable format warnings from one loaded language. Unknown
+##! personal-list directives each produce one `ignored-directive` warning
+##! with a one-based physical line number, in source order. Base-only and
+##! clean personal loads have none. `first` is a zero-based record offset;
+##! equal to the warning count returns empty/end, larger or unrepresentable
+##! offsets are Invalid. Each page has at most 32 warnings; `next=0` means
+##! end, otherwise pass `next` as the following `first`.
+##!
+##! Retrieve the first warning for a list starting with an unknown header:
+##!
+##! ```no_run
+##! use reovim_spell_api::spell_format::Call;
+##! # use reovim_kernel_interface::{Calls, Error, Handle};
+##! # fn check(mut ctx: &dyn Calls, language: Handle) -> Result<(), Error> {
+##! let page = Call(&mut ctx, language).warnings(0)?;
+##! let warning = &page.items[0];
+##! assert_eq!((warning.line, warning.code.as_str()),
+##!            (1, "ignored-directive"));
+##! # Ok(()) }
+##! ```
+##! spell_format api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<spell.spell_format>
+## The Warning type.
+pub type Warning {
+    ## The line field.
+    pub line: U64,
+    ## The code field.
+    pub code: String,
+}
+## The Warnings type.
+pub type Warnings {
+    ## The items field.
+    pub items: Vec<Warning>,
+    ## The next field.
+    pub next: U64,
+}
+## Needs READ.
+pub warnings: (h: Rd<spell.spell_format>) -> (first: U64) -> Warnings

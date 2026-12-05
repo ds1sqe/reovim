@@ -1,0 +1,31 @@
+##! Check and suggest using one already loaded language. Words have at
+##! most 360 UTF-8 bytes; a larger wire input is Invalid rather than
+##! reported misspelled. At most 16 suggestions are returned, each at
+##! most 360 bytes. `truncated` reports any omitted suggestion.
+##!
+##! On a READ handle for a language containing `receive`:
+##!
+##! ```no_run
+##! use reovim_spell_api::spell::Call;
+##! # use reovim_kernel_interface::{Calls, Error, Handle};
+##! # fn check(mut ctx: &dyn Calls, language: Handle) -> Result<(), Error> {
+##! let mut words = Call(&mut ctx, language);
+##! assert!(words.check("receive".into())?);
+##! let fixes = words.suggest("recieve".into())?;
+##! assert!(fixes.items.iter().any(|word| word == "receive"));
+##! # Ok(()) }
+##! ```
+##! spell api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<spell.spell>
+## The Suggestions type.
+pub type Suggestions {
+    ## The items field.
+    pub items: Vec<String>,
+    ## The truncated field.
+    pub truncated: Bool,
+}
+## Needs READ.
+pub check: (h: Rd<spell.spell>) -> (word: String) -> Bool
+## Needs READ.
+pub suggest: (h: Rd<spell.spell>) -> (word: String) -> Suggestions

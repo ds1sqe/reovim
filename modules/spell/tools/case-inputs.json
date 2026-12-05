@@ -1,0 +1,87 @@
+{
+  "retrieved_utc": "2026-10-29T05:24:03.169228+00:00",
+  "pins": {
+    "neovim/neovim": {
+      "tag": "v0.12.6",
+      "commit": "779c36969e31080503be2dfccbcc3f999e289606"
+    },
+    "JuliaStrings/utf8proc": {
+      "tag": "v2.12.0",
+      "commit": "79cdd5ab40c79afa559f689ffc13b76812dee1ac"
+    }
+  },
+  "files": [
+    {
+      "path": "inputs/neovim-v0.12.6/LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/neovim/neovim/779c36969e31080503be2dfccbcc3f999e289606/LICENSE.txt",
+      "bytes": 16332,
+      "sha256": "de23202ef9a51f5e654034190539739a4abece5505f2ce75e780791106707011"
+    },
+    {
+      "path": "inputs/neovim-v0.12.6/src/nvim/spell.c",
+      "url": "https://raw.githubusercontent.com/neovim/neovim/779c36969e31080503be2dfccbcc3f999e289606/src/nvim/spell.c",
+      "bytes": 111011,
+      "sha256": "2dd69f75fbf47b066ccc1255674d70a881b4a3e4d4c57d3d2216de158558c407"
+    },
+    {
+      "path": "inputs/neovim-v0.12.6/src/nvim/mbyte.c",
+      "url": "https://raw.githubusercontent.com/neovim/neovim/779c36969e31080503be2dfccbcc3f999e289606/src/nvim/mbyte.c",
+      "bytes": 93849,
+      "sha256": "37f119fe706884bafcd60cc361923571cc98ea254a91eba0efebb5712a1b8bd9"
+    },
+    {
+      "path": "inputs/neovim-v0.12.6/src/nvim/mbyte.h",
+      "url": "https://raw.githubusercontent.com/neovim/neovim/779c36969e31080503be2dfccbcc3f999e289606/src/nvim/mbyte.h",
+      "bytes": 3892,
+      "sha256": "b335d61c6c605d12c775085847418580e936cf5984738fdf041d90898be97cbf"
+    },
+    {
+      "path": "inputs/neovim-v0.12.6/src/nvim/arabic.c",
+      "url": "https://raw.githubusercontent.com/neovim/neovim/779c36969e31080503be2dfccbcc3f999e289606/src/nvim/arabic.c",
+      "bytes": 9156,
+      "sha256": "3db49d530e437720149d5d9474efc9fce7a18940d4153487b0be616d03204dcf"
+    },
+    {
+      "path": "inputs/utf8proc-v2.12.0/LICENSE.md",
+      "url": "https://raw.githubusercontent.com/JuliaStrings/utf8proc/79cdd5ab40c79afa559f689ffc13b76812dee1ac/LICENSE.md",
+      "bytes": 5125,
+      "sha256": "3b510150d34f248a221bb88e1d811238d6c6c18b51231822c42974c39bb07256"
+    },
+    {
+      "path": "inputs/utf8proc-v2.12.0/utf8proc.c",
+      "url": "https://raw.githubusercontent.com/JuliaStrings/utf8proc/79cdd5ab40c79afa559f689ffc13b76812dee1ac/utf8proc.c",
+      "bytes": 33831,
+      "sha256": "f38438eb986ba7eedad0f2e820a70fae1aaf05197364ba0381a5e84775099ef8"
+    },
+    {
+      "path": "inputs/utf8proc-v2.12.0/utf8proc.h",
+      "url": "https://raw.githubusercontent.com/JuliaStrings/utf8proc/79cdd5ab40c79afa559f689ffc13b76812dee1ac/utf8proc.h",
+      "bytes": 34834,
+      "sha256": "08da85e820efaa3613500946c26b2dc427a07f76001ed7c16bc90f298b814c35"
+    },
+    {
+      "path": "inputs/utf8proc-v2.12.0/utf8proc_data.c",
+      "url": "https://raw.githubusercontent.com/JuliaStrings/utf8proc/79cdd5ab40c79afa559f689ffc13b76812dee1ac/utf8proc_data.c",
+      "bytes": 2409012,
+      "sha256": "b4911d4162d216afa612317a9b981851e15d672f4d93b25f3a1eb986f8c0aedb"
+    },
+    {
+      "path": "inputs/utf8proc-v2.12.0/data/data_generator.jl",
+      "url": "https://raw.githubusercontent.com/JuliaStrings/utf8proc/79cdd5ab40c79afa559f689ffc13b76812dee1ac/data/data_generator.jl",
+      "bytes": 18758,
+      "sha256": "87091281fdf0e4f151f5d041a517c197d77696eec290914cbb6299ae20c61d53"
+    },
+    {
+      "path": "inputs/unicode-18.0.0/GraphemeBreakTest.txt",
+      "url": "https://www.unicode.org/Public/18.0.0/ucd/auxiliary/GraphemeBreakTest.txt",
+      "bytes": 137090,
+      "sha256": "b0cf047ee94485bbdc846de2b902f5f8a815f6b674f9d04223cddadd91c9df31"
+    },
+    {
+      "path": "inputs/unicode-18.0.0/LICENSE.txt",
+      "url": "https://www.unicode.org/license.txt",
+      "bytes": 1995,
+      "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"
+    }
+  ]
+}

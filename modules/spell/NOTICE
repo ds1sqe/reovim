@@ -1,0 +1,43 @@
+Spell dependency origins
+
+The locked code dependencies include:
+- spellbook 0.4.2, https://github.com/helix-editor/spellbook, MPL-2.0:
+  licenses/spellbook-0.4.2-MPL-2.0
+- hashbrown 0.16.0, https://github.com/rust-lang/hashbrown,
+  MIT OR Apache-2.0: licenses/hashbrown-0.16.0-MIT and
+  licenses/hashbrown-0.16.0-Apache-2.0
+- foldhash 0.2.0, https://github.com/orlp/foldhash, Zlib:
+  licenses/foldhash-0.2.0-Zlib
+
+These are the original license texts from the respective published packages.
+Dictionaries used for testing are not packaged here; their data notices are
+separate. Dependency distribution and source availability remain under review.
+
+Private personal-word matching, case and grapheme handling
+
+Modified Rust translations and property projections of:
+- Neovim 0.12.6, commit 779c36969e31080503be2dfccbcc3f999e289606,
+  src/nvim/spell.c, spell_defs.h, spellfile.c, mbyte.c, mbyte.h
+  and arabic.c.
+  Copyright Neovim contributors. Original Apache-2.0 and Vim terms:
+  licenses/neovim-0.12.6-Apache-2.0-Vim
+- utf8proc 2.12.0, commit 79cdd5ab40c79afa559f689ffc13b76812dee1ac,
+  utf8proc.c, utf8proc.h, utf8proc_data.c and data/data_generator.jl.
+  Copyright 2014-2021 Steven G. Johnson, Jiahao Chen, Peter Colberg,
+  Tony Kelman, Scott P. Jones, Jonas Fonseca and other contributors; original utf8proc copyright
+  2009, 2013 Public Software Group e. V., Berlin, Germany.
+  MIT and Unicode data terms: licenses/utf8proc-2.12.0-MIT-Unicode
+- Unicode 18.0.0 GraphemeBreakTest conformance data, copyright 1991-2026
+  Unicode, Inc. Unicode License V3: licenses/Unicode-18.0.0
+
+The matching and case code is translated and reduced to a fixed private
+spelling profile.
+The generated constants are modified projections, not the original database.
+These constants do not introduce a runtime dependency on Neovim or utf8proc.
+Original license texts and attribution are retained above; repository-wide
+terms do not replace their upstream conditions.
+
+utf8proc.c source-header copyright and permission notice is retained as a
+separate original text under licenses, including its contributor names.
+Neovim multibyte extensions credit Sung-Hoon Baek; Arabic code credits
+Nadim Shaikli, Isam Bayazidi, Ali Gholami Rudi and Ameretat Reith.

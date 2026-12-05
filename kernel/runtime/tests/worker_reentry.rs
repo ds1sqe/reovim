@@ -1,5 +1,6 @@
 //! Owner callbacks borrow their chain's execution credit, not another root.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
@@ -8,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use reovim_host::provider;
 use reovim_kernel_interface::{
-    Booted, Calls, Driver, DriverId, Error, Flags, Module, Op, Out, Rd, Reply,
-    Rights,
+    Booted, Calls, Driver, DriverId, Error, Flags, Handle, Module, Op, Out, Rd,
+    Reply, Rights, Token,
 };
 use reovim_kernel_runtime::{Heap, Kernel, Limits};
 
@@ -109,6 +110,123 @@ fn request(
         !matches!(reply, Reply::Pending(_))
     });
     reply
+}
+
+#[derive(Default)]
+struct DeferredOpen {
+    own: Cell<Option<Rd>>,
+    opens: Cell<usize>,
+    closed: RefCell<Vec<u64>>,
+}
+
+impl Module for DeferredOpen {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        let rd = ctx.register(DriverId(0), home, Some("value"))?;
+        ctx.report(rd, Flags::READ, &[])?;
+        self.own.set(Some(rd));
+        Ok(())
+    }
+}
+
+impl Driver for DeferredOpen {
+    fn open(&self, _: &dyn Calls, _: Rd, _: Rights) -> Reply<u64> {
+        self.opens.set(self.opens.get() + 1);
+        Reply::Pending(Token(1))
+    }
+
+    fn close(&self, _: &dyn Calls, cookie: u64) -> Reply<()> {
+        self.closed.borrow_mut().push(cookie);
+        Reply::ok(())
+    }
+}
+
+struct OpenProbe {
+    target: Rd,
+    own: Arc<AtomicU64>,
+}
+
+impl Module for OpenProbe {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        let rd = ctx.register(DriverId(0), home, Some("probe"))?;
+        ctx.report(rd, Flags::READ, &[])?;
+        self.own.store(rd.0, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl Driver for OpenProbe {
+    fn open(&self, _: &dyn Calls, _: Rd, _: Rights) -> Reply<u64> {
+        Reply::ok(1)
+    }
+
+    fn read(
+        &self,
+        ctx: &dyn Calls,
+        _: u64,
+        _: u64,
+        _: usize,
+    ) -> Reply<Vec<u8>> {
+        let h = match ctx.open(self.target, Rights::READ) {
+            Err(error) => return Reply::err(error),
+            Ok(h) => h,
+        };
+        let _ = ctx.submit(Op::Close { h });
+        Reply::ok(b"opened".to_vec())
+    }
+
+    fn close(&self, _: &dyn Calls, _: u64) -> Reply<()> {
+        Reply::ok(())
+    }
+}
+
+#[test]
+fn owned_port_awaits_nested_open_and_closes_its_cookie() {
+    let kernel = Kernel::new(|| 1, Heap::default, Limits::default());
+    let slow = Rc::new(DeferredOpen::default());
+    let id = kernel.load("deferred", slow.clone(), vec![slow.clone()]).unwrap();
+    let target = slow.own.get().unwrap();
+    let own = Arc::new(AtomicU64::new(0));
+    let visible = own.clone();
+    let endpoint = provider::owner(move || {
+        let probe = Rc::new(OpenProbe { target, own });
+        Booted { module: probe.clone(), drivers: vec![probe] }
+    })
+    .unwrap();
+    let provider = kernel.load_provider("probe", 1, endpoint).unwrap();
+    pump(&kernel, || kernel.provider_ready(provider).unwrap());
+    let caller = kernel.caller_new();
+    let mut seq = 0;
+    let rd = Rd(visible.load(Ordering::Acquire));
+    let Reply::Ready(Ok(Out::Handle(h))) = request(
+        &kernel,
+        caller,
+        &mut seq,
+        Op::Open { rd, rights: Rights::READ },
+    ) else {
+        panic!("probe open")
+    };
+    seq += 1;
+    let mut reply = kernel.submit(caller, seq, Op::Read { h, at: 0, len: 64 });
+    assert!(matches!(reply, Reply::Pending(_)));
+    pump(&kernel, || slow.opens.get() == 1);
+    kernel.calls(id).done(Token(1), Ok(Out::Handle(Handle(7)))).unwrap();
+    pump(&kernel, || {
+        let Reply::Pending(token) = reply else { return true };
+        seq += 1;
+        reply = kernel.submit(caller, seq, Op::Ask { token });
+        !matches!(reply, Reply::Pending(_))
+    });
+    assert_eq!(reply, Reply::ok(Out::Bytes(b"opened".to_vec())));
+    assert_eq!(*slow.closed.borrow(), vec![7]);
+    assert_eq!(kernel.unload("deferred"), Ok(()));
+    assert_eq!(
+        request(&kernel, caller, &mut seq, Op::Close { h }),
+        Reply::ok(Out::Unit)
+    );
+    kernel.caller_end(caller);
+    pump(&kernel, || !kernel.workers_active());
+    assert_eq!(kernel.unload("probe"), Ok(()));
+    pump(&kernel, || !kernel.workers_active());
 }
 
 #[test]

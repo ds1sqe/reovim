@@ -62,7 +62,7 @@ impl Executor {
         self.queue(event);
         kernel.poll_workers(16);
     }
-    pub fn permit(&self, kernel: &Kernel, invocation: u64) {
+    pub fn enter(&self, kernel: &Kernel, invocation: u64) -> Reply<Out> {
         let answer = Arc::new(Mutex::new(None));
         self.event(
             kernel,
@@ -72,7 +72,10 @@ impl Executor {
                 reply: Box::new(Response(answer.clone())),
             },
         );
-        assert_eq!(*answer.lock().unwrap(), Some(Reply::ok(Out::Unit)));
+        answer.lock().unwrap().take().expect("enter answer")
+    }
+    pub fn permit(&self, kernel: &Kernel, invocation: u64) {
+        assert_eq!(self.enter(kernel, invocation), Reply::ok(Out::Unit));
     }
     pub fn call(
         &self,

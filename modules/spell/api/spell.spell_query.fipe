@@ -1,0 +1,49 @@
+##! Classify and suggest one word for an explicit personal-list region.
+##! An empty region selects the union. A nonempty region is two lowercase
+##! ASCII letters; an unknown region uses the union and reports
+##! `region_known=false`. `kind` is good, rare, local or bad. A base-only
+##! language reports only good or bad because Hunspell check is Boolean.
+##! Word and suggestion bounds are the same as spell/1.
+##!
+##! For a personal list with `/regions=usca` and `localword/1`:
+##!
+##! ```no_run
+##! use reovim_spell_api::spell_query::{Call, Query};
+##! # use reovim_kernel_interface::{Calls, Error, Handle};
+##! # fn check(mut ctx: &dyn Calls, language: Handle) -> Result<(), Error> {
+##! let query = Query { word: "localword".into(), region: "ca".into() };
+##! let found = Call(&mut ctx, language).classify(query)?;
+##! assert!(found.region_known);
+##! assert_eq!(found.kind, "local");
+##! # Ok(()) }
+##! ```
+##! spell_query api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<spell.spell_query>
+## The Query type.
+pub type Query {
+    ## The word field.
+    pub word: String,
+    ## The region field.
+    pub region: String,
+}
+## The Classified type.
+pub type Classified {
+    ## The kind field.
+    pub kind: String,
+    ## The region_known field.
+    pub region_known: Bool,
+}
+## The QuerySuggestions type.
+pub type QuerySuggestions {
+    ## The items field.
+    pub items: Vec<String>,
+    ## The truncated field.
+    pub truncated: Bool,
+    ## The region_known field.
+    pub region_known: Bool,
+}
+## Needs READ.
+pub classify: (h: Rd<spell.spell_query>) -> (word: String) -> (region: String) -> Classified
+## Needs READ.
+pub suggest: (h: Rd<spell.spell_query>) -> (word: String) -> (region: String) -> QuerySuggestions

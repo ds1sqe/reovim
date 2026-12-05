@@ -30,6 +30,7 @@ pub mod path;
 pub mod progress;
 pub mod sgr;
 pub mod source;
+pub mod source2;
 pub mod store;
 mod typed;
 pub mod walk;

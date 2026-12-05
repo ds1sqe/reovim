@@ -148,8 +148,12 @@ impl Fs {
             return Ok(rd);
         }
         let rd = ctx.register(DriverId(0), parent, Some(name))?;
-        let file_apis =
-            [store::decl(), reovim_sdk::source::decl(), store::staging::decl()];
+        let file_apis = [
+            store::decl(),
+            reovim_sdk::source::decl(),
+            reovim_sdk::source2::decl(),
+            store::staging::decl(),
+        ];
         let (flags, apis): (Flags, &[Decl]) =
             if dir { (DIR, &self.decls) } else { (FILE, &file_apis) };
         let mut apis = apis.to_vec();
@@ -330,14 +334,25 @@ impl Driver for Fs {
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
-        let (rd, retire) = match self.sources.borrow_mut().close(h) {
+        let closed = match self.sources.borrow_mut().close(h) {
             Ok(closed) => closed,
             Err(error) => return Reply::err(error),
         };
-        if retire || self.saves.borrow_mut().remove(&rd).is_some() {
-            return ctx.unregister(rd).into();
+        let legacy = matches!(closed.retirement, sources::Retirement::Legacy);
+        let saved =
+            !legacy && self.saves.borrow_mut().remove(&closed.rd).is_some();
+        let mut result = if legacy || saved {
+            ctx.unregister(closed.rd)
+        } else if matches!(closed.retirement, sources::Retirement::Served) {
+            ctx.retire(closed.rd)
+        } else {
+            Ok(())
+        };
+        for over in closed.unused {
+            let retired = ctx.unregister(over);
+            result = result.and(retired);
         }
-        Reply::ok(())
+        result.into()
     }
 
     fn call(
@@ -355,6 +370,13 @@ impl Driver for Fs {
         if api == reovim_sdk::source::hash() {
             return reovim_sdk::source::dispatch(self, ctx, rd, number, input)
                 .into();
+        }
+        if api == reovim_sdk::source2::hash() {
+            let issuer = sources::Issuing { fs: self, cookie: h };
+            return reovim_sdk::source2::dispatch(
+                &issuer, ctx, rd, number, input,
+            )
+            .into();
         }
         if api == store::staging::hash() {
             return store::staging::dispatch(self, ctx, rd, number, input)

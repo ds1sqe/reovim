@@ -28,6 +28,10 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("failed fs fixture: {}", self.0.display());
+            return;
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -146,6 +150,26 @@ fn rd_of(reply: Reply<Out>) -> Rd {
         Reply::Ready(Ok(Out::Bytes(bytes))) => decode(&bytes).unwrap(),
         other => panic!("{other:?}"),
     }
+}
+
+fn lease2(rig: &Rig, issuer: Handle) -> reovim_sdk::source2::Lease {
+    let Out::Bytes(wire) = rig.ok(Op::Call {
+        h: issuer,
+        api: reovim_sdk::source2::hash(),
+        method: 0,
+        input: vec![],
+    }) else {
+        panic!("source/2 lease reply")
+    };
+    decode(&wire).unwrap()
+}
+
+fn gone(rig: &Rig, over: Rd) {
+    assert_eq!(rig.err(Op::Info { rd: over }), Error::Invalid);
+    assert_eq!(
+        rig.err(Op::Open { rd: over, rights: Rights::READ }),
+        Error::Invalid
+    );
 }
 
 #[test]
@@ -386,6 +410,120 @@ fn leased_source_pins_identity_bounds_reads_and_retires_last_reader() {
         rig.err(Op::Open { rd: lease.over, rights: Rights::READ }),
         Error::Invalid
     );
+}
+
+#[test]
+fn source_versions_coexist_and_source1_survives_issuer_close() {
+    use reovim_sdk::{source, source2};
+
+    let rig = Rig::new("source-versions");
+    std::fs::write(rig.dir.path("word"), b"receive").unwrap();
+    let file = rig.lookup(rig.root, "word");
+    let Out::Info(info) = rig.ok(Op::Info { rd: file }) else {
+        panic!("file info")
+    };
+    assert_ne!(source::hash(), source2::hash());
+    assert!(info.apis.contains(&source::hash()));
+    assert!(info.apis.contains(&source2::hash()));
+
+    let issuer = rig.open(file, Rights::READ);
+    let Out::Bytes(wire) = rig.ok(Op::Call {
+        h: issuer,
+        api: source::hash(),
+        method: 0,
+        input: vec![],
+    }) else {
+        panic!("source/1 lease reply")
+    };
+    let lease: source::Lease = decode(&wire).unwrap();
+    assert_eq!(lease.length, 7);
+    rig.ok(Op::Close { h: issuer });
+    let held = rig.open(lease.over, Rights::READ);
+    assert_eq!(rig.read(held), b"receive");
+    rig.ok(Op::Close { h: held });
+    gone(&rig, lease.over);
+}
+
+#[test]
+fn source2_issuer_close_retires_only_its_unused_lease() {
+    let rig = Rig::new("source2-issuers");
+    std::fs::write(rig.dir.path("word"), b"receive").unwrap();
+    let file = rig.lookup(rig.root, "word");
+    let first_issuer = rig.open(file, Rights::READ);
+    let second_issuer = rig.open(file, Rights::READ);
+    let first = lease2(&rig, first_issuer);
+    let second = lease2(&rig, second_issuer);
+    assert_ne!(first.over, second.over);
+    assert_eq!(first.length, 7);
+    assert_eq!(second.length, 7);
+
+    rig.ok(Op::Close { h: first_issuer });
+    gone(&rig, first.over);
+    assert_eq!(rig.flags(second.over), Flags::READ);
+    let reader = rig.open(second.over, Rights::READ);
+    assert_eq!(rig.read(reader), b"receive");
+    rig.ok(Op::Close { h: second_issuer });
+    assert_eq!(rig.read(reader), b"receive");
+    rig.ok(Op::Close { h: reader });
+    gone(&rig, second.over);
+}
+
+#[test]
+fn source2_readers_keep_claimed_bytes_until_the_last_close() {
+    let rig = Rig::new("source2-readers");
+    std::fs::write(rig.dir.path("word"), b"playing").unwrap();
+    let file = rig.lookup(rig.root, "word");
+    let issuer = rig.open(file, Rights::READ);
+    let lease = lease2(&rig, issuer);
+    let first = rig.open(lease.over, Rights::READ);
+    let second = rig.open(lease.over, Rights::READ);
+    rig.ok(Op::Close { h: issuer });
+
+    assert_eq!(rig.read(first), b"playing");
+    rig.ok(Op::Close { h: first });
+    assert_eq!(rig.read(second), b"playing");
+    assert_eq!(rig.flags(lease.over), Flags::READ);
+    rig.ok(Op::Close { h: second });
+    gone(&rig, lease.over);
+}
+
+#[test]
+fn source2_denied_first_open_leaves_lease_with_issuer() {
+    let rig = Rig::new("source2-denied");
+    std::fs::write(rig.dir.path("word"), b"receive").unwrap();
+    let file = rig.lookup(rig.root, "word");
+    let issuer = rig.open(file, Rights::READ);
+    let lease = lease2(&rig, issuer);
+    assert_eq!(
+        rig.err(Op::Open { rd: lease.over, rights: Rights::WRITE }),
+        Error::Denied
+    );
+    assert_eq!(rig.flags(lease.over), Flags::READ);
+    rig.ok(Op::Close { h: issuer });
+    gone(&rig, lease.over);
+}
+
+#[test]
+fn source2_unused_closes_reuse_the_native_lease_budget() {
+    const LEASE_LIMIT: usize = 64;
+
+    let rig = Rig::new("source2-budget");
+    std::fs::write(rig.dir.path("word"), b"receive").unwrap();
+    let file = rig.lookup(rig.root, "word");
+    for _ in 0..=LEASE_LIMIT {
+        let issuer = rig.open(file, Rights::READ);
+        let lease = lease2(&rig, issuer);
+        assert_eq!(lease.length, 7);
+        rig.ok(Op::Close { h: issuer });
+        gone(&rig, lease.over);
+    }
+    let issuer = rig.open(file, Rights::READ);
+    let lease = lease2(&rig, issuer);
+    let held = rig.open(lease.over, Rights::READ);
+    rig.ok(Op::Close { h: issuer });
+    assert_eq!(rig.read(held), b"receive");
+    rig.ok(Op::Close { h: held });
+    gone(&rig, lease.over);
 }
 
 #[test]

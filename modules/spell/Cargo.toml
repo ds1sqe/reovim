@@ -1,0 +1,23 @@
+[package]
+name = "reovim-module-spell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+reovim-kernel-interface = { path = "../../kernel/interface" }
+reovim-sdk = { path = "../../sdk/rust" }
+reovim-spell-api = { path = "api" }
+spellbook = "=0.4.2"
+
+[dev-dependencies]
+reovim-host = { path = "../../host/os", features = ["std"] }
+reovim-rig = { path = "../../clients/rig" }
+reovim-client = { path = "../../clients/core" }
+
+[lints]
+workspace = true

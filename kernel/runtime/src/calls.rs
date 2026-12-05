@@ -8,7 +8,23 @@ use reovim_kernel_interface::{
 };
 
 use crate::kernel::{Kernel, State};
+use crate::pending::Opening;
 use crate::table::{APIS, CONTAINER, DECLS, Node, Owner};
+
+fn orphaned_open(
+    state: &State,
+    opening: Option<Opening>,
+    outcome: &Outcome,
+) -> Option<(Opening, Handle)> {
+    match (opening, outcome) {
+        (Some(opening), Ok(Out::Handle(cookie)))
+            if !state.handles.contains_key(&opening.handle) =>
+        {
+            Some((opening, *cookie))
+        }
+        _ => None,
+    }
+}
 
 /// What a Module holds to speak to the Kernel.
 pub struct ModuleCalls<'k> {
@@ -112,8 +128,10 @@ impl Calls for ModuleCalls<'_> {
     fn done(&self, token: Token, outcome: Outcome) -> Result<(), Error> {
         self.kernel.refresh();
         let mut s = self.kernel.state.borrow_mut();
-        let outcome = match s.pending.cookie_of(self.module, token.0) {
-            Some(h) => opened(&mut s, h, outcome),
+        let opening = s.pending.opening_of(self.module, token.0);
+        let orphan = orphaned_open(&s, opening, &outcome);
+        let outcome = match opening {
+            Some(opening) => opened(&mut s, opening.handle, outcome),
             None => outcome,
         };
         // A listing the Driver has now made is what its rd's cache
@@ -126,15 +144,21 @@ impl Calls for ModuleCalls<'_> {
             entry.listed = true;
         }
         let State { pending, decls, .. } = &mut *s;
-        let handle = pending.done(self.module, token.0, outcome, decls)?;
-        if let Some(slot) = handle.and_then(|h| s.handles.get_mut(&h)) {
+        let result = pending.done(self.module, token.0, outcome, decls);
+        if let Ok(Some(h)) = result.as_ref()
+            && let Some(slot) = s.handles.get_mut(h)
+        {
             slot.pending = slot.pending.saturating_sub(1);
         }
-        Ok(())
+        drop(s);
+        if let Some((opening, cookie)) = orphan {
+            self.kernel.close_late(self.module, opening, cookie);
+        }
+        result.map(|_| ())
     }
 
     fn open(&self, rd: Rd, rights: Rights) -> Result<Handle, Error> {
-        match self.submit(Op::Open { rd, rights }) {
+        match self.kernel.immediate_open(self.caller(), rd, rights) {
             Reply::Ready(Ok(Out::Handle(handle))) => Ok(handle),
             Reply::Ready(Err(error)) => Err(error),
             Reply::Ready(Ok(_)) | Reply::Pending(_) => Err(Error::Unsupported),

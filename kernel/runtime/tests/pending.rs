@@ -20,9 +20,14 @@ use reovim_kernel_runtime::{Limits, SYS};
 struct Slow {
     dir: Cell<Option<Rd>>,
     next: Cell<u64>,
+    ready_zero: Cell<bool>,
+    zero_live: Cell<bool>,
     /// The cookie each `read` was asked through.
     reads: RefCell<Vec<u64>>,
     closed: RefCell<Vec<u64>>,
+    retire_on_close: Cell<Option<Reply<()>>>,
+    reenter_close: Cell<bool>,
+    did_reenter: Cell<bool>,
 }
 
 impl Slow {
@@ -52,16 +57,40 @@ impl Driver for Slow {
     }
 
     fn open(&self, _: &dyn Calls, _: Rd, _: Rights) -> Reply<u64> {
+        if self.ready_zero.replace(false) {
+            self.zero_live.set(true);
+            return Reply::ok(0);
+        }
         self.later()
     }
 
     fn read(&self, _: &dyn Calls, h: u64, _: u64, _: usize) -> Reply<Vec<u8>> {
+        if h == 0 {
+            return self
+                .zero_live
+                .get()
+                .then(|| b"alive".to_vec())
+                .ok_or(Error::Closed)
+                .into();
+        }
         self.reads.borrow_mut().push(h);
         self.later()
     }
 
-    fn close(&self, _: &dyn Calls, h: u64) -> Reply<()> {
+    fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        if self.reenter_close.get() {
+            let rd = ctx.register(DriverId(0), self.dir(), None).unwrap();
+            ctx.unregister(rd).unwrap();
+            self.did_reenter.set(true);
+        }
+        if h == 0 {
+            self.zero_live.set(false);
+        }
         self.closed.borrow_mut().push(h);
+        if let Some(reply) = self.retire_on_close.take() {
+            assert_eq!(ctx.retire(self.dir()), Ok(()));
+            return reply;
+        }
         Reply::ok(())
     }
 }
@@ -240,8 +269,9 @@ fn an_open_closed_before_its_done_is_gone() {
     let (rig, slow) = fresh();
     let (h, token) = opening(&rig, slow.dir());
     assert_eq!(rig.ok(Op::Close { h }), Out::Unit);
-    assert_eq!(*slow.closed.borrow(), vec![0], "no cookie to close on");
+    assert!(slow.closed.borrow().is_empty(), "no cookie to close yet");
     rig.done(Ok(Out::Handle(Handle(7))));
+    assert_eq!(*slow.closed.borrow(), vec![7], "late cookie closed once");
     assert_eq!(rig.err(Op::Ask { token }), Error::Gone);
 }
 
@@ -253,6 +283,133 @@ fn an_open_cancelled_before_its_done_leaves_no_handle() {
     rig.done(Ok(Out::Handle(Handle(7))));
     assert_eq!(rig.err(Op::Ask { token }), Error::Cancelled);
     assert_eq!(rig.err(Op::Read { h, at: 0, len: 4 }), Error::Invalid);
+}
+
+#[test]
+fn module_calls_open_refusal_abandons_the_unreturned_handle() {
+    let (rig, slow) = fresh();
+    assert_eq!(
+        rig.calls().open(slow.dir(), Rights::READ),
+        Err(Error::Unsupported)
+    );
+    let core = rig.core();
+    assert!(!core.contains("pending token="), "unclaimable answer: {core}");
+    // The Driver may still finish after the convenience call has refused it.
+    let _ = rig.calls().done(Token(1), Ok(Out::Handle(Handle(7))));
+    assert_eq!(rig.kernel.unload("s"), Ok(()));
+}
+
+#[test]
+fn last_reader_retires_on_explicit_and_late_close() {
+    for reply in
+        [Reply::ok(()), Reply::Pending(Token(2)), Reply::err(Error::Gone)]
+    {
+        retiring_close(false, reply.clone());
+        retiring_close(true, reply);
+    }
+}
+
+fn retiring_close(cancel: bool, reply: Reply<()>) {
+    let (rig, slow) = fresh();
+    let rd = slow.dir();
+    let (h, token) = opening(&rig, rd);
+    slow.retire_on_close.set(Some(reply));
+    let cookie = Ok(Out::Handle(Handle(7)));
+    if cancel {
+        rig.ok(Op::Cancel { token });
+        assert_eq!(rig.err(Op::Ask { token }), Error::Cancelled);
+        assert_eq!(rig.calls().done(Token(1), cookie), Err(Error::Invalid));
+    } else {
+        rig.done(cookie);
+        assert_eq!(rig.ok(Op::Ask { token }), Out::Handle(h));
+        assert_eq!(rig.ok(Op::Close { h }), Out::Unit);
+    }
+    assert_eq!(*slow.closed.borrow(), vec![7]);
+    assert_eq!(rig.err(Op::Info { rd }), Error::Invalid);
+}
+
+#[test]
+fn cancelled_open_collects_a_late_cookie_after_ask() {
+    let (rig, slow) = fresh();
+    let (h, token) = opening(&rig, slow.dir());
+    assert_eq!(rig.ok(Op::Cancel { token }), Out::Unit);
+    assert_eq!(rig.err(Op::Ask { token }), Error::Cancelled);
+    slow.reenter_close.set(true);
+    assert_eq!(
+        rig.calls().done(Token(1), Ok(Out::Handle(Handle(7)))),
+        Err(Error::Invalid)
+    );
+    assert_eq!(*slow.closed.borrow(), vec![7], "late cookie closed once");
+    assert!(slow.did_reenter.get(), "close reentered Kernel calls");
+    assert_eq!(
+        rig.calls().done(Token(1), Ok(Out::Handle(Handle(7)))),
+        Err(Error::Invalid)
+    );
+    assert_eq!(*slow.closed.borrow(), vec![7], "duplicate did not close");
+    assert_eq!(rig.err(Op::Read { h, at: 0, len: 1 }), Error::Invalid);
+    assert_eq!(rig.kernel.unload("s"), Ok(()));
+}
+
+#[test]
+fn cancelled_open_closes_a_late_cookie_before_ask() {
+    let (rig, slow) = fresh();
+    let (_, token) = opening(&rig, slow.dir());
+    assert_eq!(rig.ok(Op::Cancel { token }), Out::Unit);
+    assert_eq!(rig.calls().done(Token(1), Ok(Out::Handle(Handle(7)))), Ok(()));
+    assert_eq!(*slow.closed.borrow(), vec![7]);
+    assert_eq!(rig.err(Op::Ask { token }), Error::Cancelled);
+    assert_eq!(rig.kernel.unload("s"), Ok(()));
+}
+
+#[test]
+fn ended_caller_closes_a_late_open_cookie() {
+    let (rig, slow) = fresh();
+    let (h, token) = opening(&rig, slow.dir());
+    rig.kernel.caller_end(rig.caller);
+    assert_eq!(
+        rig.calls().done(Token(1), Ok(Out::Handle(Handle(7)))),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        *slow.closed.borrow(),
+        vec![7],
+        "late cookie closed once after caller end"
+    );
+    let next = rig.kernel.caller_new();
+    assert_eq!(by(&rig, next, 1, Op::Ask { token }), Err(Error::Invalid));
+    assert_eq!(
+        by(&rig, next, 2, Op::Read { h, at: 0, len: 1 }),
+        Err(Error::Invalid)
+    );
+    assert_eq!(rig.kernel.unload("s"), Ok(()));
+}
+
+#[test]
+fn ending_pending_open_never_closes_another_callers_zero_cookie() {
+    let (rig, slow) = fresh();
+    slow.ready_zero.set(true);
+    let a = rig.open(slow.dir(), Rights::READ);
+    let read_a = || rig.ok(Op::Read { h: a, at: 0, len: 5 });
+    assert_eq!(read_a(), Out::Bytes(b"alive".to_vec()));
+
+    let b = rig.kernel.caller_new();
+    let open = Op::Open { rd: slow.dir(), rights: Rights::READ };
+    let Reply::Pending(_) = rig.kernel.submit(b, 1, open) else {
+        panic!("B open must be Pending")
+    };
+    rig.kernel.caller_end(b);
+    assert_eq!(read_a(), Out::Bytes(b"alive".to_vec()));
+    assert!(slow.closed.borrow().is_empty(), "B has no cookie yet");
+
+    assert_eq!(
+        rig.calls().done(Token(1), Ok(Out::Handle(Handle(7)))),
+        Err(Error::Invalid)
+    );
+    assert_eq!(*slow.closed.borrow(), vec![7], "B cookie closed once");
+    assert_eq!(read_a(), Out::Bytes(b"alive".to_vec()));
+    assert_eq!(rig.ok(Op::Close { h: a }), Out::Unit);
+    assert_eq!(*slow.closed.borrow(), vec![7, 0], "A closes its own cookie");
+    assert_eq!(rig.kernel.unload("s"), Ok(()));
 }
 
 #[test]

@@ -406,7 +406,10 @@ fn namespace_matches(found: &str, wanted: &str, exported: bool) -> bool {
     found == wanted
         || exported
             && found.strip_suffix(wanted).is_some_and(|home| {
-                matches!(home, "client." | "text." | "search." | "sdk.")
+                matches!(
+                    home,
+                    "client." | "text." | "search." | "spell." | "sdk."
+                )
             })
 }
 

@@ -1,6 +1,78 @@
 mod worker_schedules;
 use worker_schedules::*;
 
+use std::rc::Rc;
+
+use reovim_kernel_interface::{Calls, Module};
+
+struct Consumer;
+
+impl Module for Consumer {
+    fn start(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[test]
+fn immediate_owned_open_is_cancelled_before_entering() {
+    let kernel = Kernel::new(|| 1, Heap::default, Limits::default());
+    let (p, rd) = provider(&kernel, "p", Affinity::Parallel);
+    let consumer = kernel.load("consumer", Rc::new(Consumer), vec![]).unwrap();
+    assert_eq!(
+        kernel.calls(consumer).open(rd, Rights::READ),
+        Err(Error::Unsupported)
+    );
+    let opening = p.next();
+    assert!(matches!(
+        opening.work,
+        ProviderWork::Slot { op: Op::Open { .. }, .. }
+    ));
+    assert_eq!(p.enter(&kernel, opening.id), Reply::err(Error::Cancelled));
+    p.finish(&kernel, opening.id, Reply::err(Error::Cancelled));
+    assert!(p.work.lock().unwrap().is_empty(), "no native cookie or Close");
+    assert!(!kernel.workers_active());
+    assert_eq!(kernel.unload("consumer"), Ok(()));
+    assert_eq!(kernel.unload("p"), Ok(()));
+    let stop = p.next();
+    assert!(matches!(stop.work, ProviderWork::Stop));
+    p.permit(&kernel, stop.id);
+    p.finish(&kernel, stop.id, Reply::ok(Out::Unit));
+    assert!(!kernel.workers_active());
+}
+
+#[test]
+fn entered_open_after_cancelled_ask_reserves_one_close() {
+    let kernel = Kernel::new(|| 1, Heap::default, Limits::default());
+    let (p, rd) = provider(&kernel, "p", Affinity::Parallel);
+    let mut client = Client::new(&kernel);
+    let Reply::Pending(token) =
+        client.submit(&kernel, Op::Open { rd, rights: Rights::READ })
+    else {
+        panic!("open")
+    };
+    let opening = p.next();
+    p.permit(&kernel, opening.id);
+    assert_eq!(
+        client.submit(&kernel, Op::Cancel { token }),
+        Reply::ok(Out::Unit)
+    );
+    assert_eq!(
+        client.submit(&kernel, Op::Ask { token }),
+        Reply::err(Error::Cancelled)
+    );
+    p.finish(&kernel, opening.id, Reply::ok(Out::Handle(Handle(11))));
+    kernel.poll_workers(16);
+    let close = p.next();
+    assert!(matches!(
+        close.work,
+        ProviderWork::Slot { op: Op::Close { h: Handle(11) }, .. }
+    ));
+    p.permit(&kernel, close.id);
+    p.finish(&kernel, close.id, Reply::ok(Out::Unit));
+    assert!(p.work.lock().unwrap().is_empty(), "only one close");
+    assert_eq!(kernel.unload("p"), Ok(()));
+}
+
 #[test]
 fn cleanup_close_survives_a_temporary_endpoint_refusal() {
     let kernel = Kernel::new(|| 1, Heap::default, Limits::default());

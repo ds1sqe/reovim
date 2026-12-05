@@ -1,0 +1,31 @@
+##! Load authorized UTF-8 Hunspell sources. The returned Resource is
+##! `/module/spell/<lang>`. A duplicate name is Busy; malformed data is
+##! Invalid; a source changing during load is Stale. No failure publishes
+##! a partial language. Language names start with an ASCII letter, then
+##! contain only ASCII letters, digits, `_` or `-`, at most 16 bytes.
+##!
+##! With a WRITE handle to the opener and authorized dictionary Resources:
+##!
+##! ```no_run
+##! use reovim_spell_api::spell_open::{Call, Load};
+##! # use reovim_kernel_interface::{Calls, Error, Handle, Rd};
+##! # fn load(mut ctx: &dyn Calls, opener: Handle, aff: Rd, dic: Rd)
+##! # -> Result<Rd, Error> {
+##! let pair = Load { lang: "en".into(), aff, dic };
+##! Call(&mut ctx, opener).load(pair)
+##! # }
+##! ```
+##! spell_open api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<spell.spell_open>
+## The Load type.
+pub type Load {
+    ## The lang field.
+    pub lang: String,
+    ## The aff field.
+    pub aff: Rd<()>,
+    ## The dic field.
+    pub dic: Rd<()>,
+}
+## Needs WRITE.
+pub load: (h: Rd<spell.spell_open>) -> (lang: String) -> (aff: Rd<()>) -> (dic: Rd<()>) -> Rd<()>

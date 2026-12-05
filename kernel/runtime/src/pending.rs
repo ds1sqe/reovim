@@ -52,10 +52,23 @@ impl Wait {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Opening {
+    pub handle: Handle,
+    pub driver: usize,
+    pub context: crate::execution::Context,
+}
+
 pub struct Pending {
     by_token: BTreeMap<Token, Wait>,
-    by_driver: BTreeMap<(ModuleId, u64), Token>,
+    by_driver: BTreeMap<(ModuleId, u64), Producer>,
     next: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Producer {
+    token: Token,
+    opening: Option<Opening>,
 }
 
 impl Pending {
@@ -71,7 +84,7 @@ impl Pending {
         caller: Caller,
         handle: Option<Handle>,
     ) -> Result<Token, Error> {
-        self.begin(module, own, Wait::new(caller, handle))
+        self.begin(module, own, Wait::new(caller, handle), None)
     }
 
     /// Remember the output contract on a call's newly opened wait.
@@ -93,11 +106,11 @@ impl Pending {
         module: ModuleId,
         own: u64,
         caller: Caller,
-        handle: Handle,
+        opening: Opening,
     ) -> Result<Token, Error> {
-        let mut wait = Wait::new(caller, Some(handle));
+        let mut wait = Wait::new(caller, Some(opening.handle));
         wait.opening = true;
-        self.begin(module, own, wait)
+        self.begin(module, own, wait, Some(opening))
     }
 
     /// The same for the `children` of `rd`, whose `done` is the
@@ -111,7 +124,7 @@ impl Pending {
     ) -> Result<Token, Error> {
         let mut wait = Wait::new(caller, None);
         wait.listing = Some(rd);
-        self.begin(module, own, wait)
+        self.begin(module, own, wait, None)
     }
 
     fn begin(
@@ -119,13 +132,14 @@ impl Pending {
         module: ModuleId,
         own: u64,
         wait: Wait,
+        opening: Option<Opening>,
     ) -> Result<Token, Error> {
         if self.by_driver.contains_key(&(module, own)) {
             return Err(Error::Invalid);
         }
         let token = Token(self.next);
         self.next += 1;
-        self.by_driver.insert((module, own), token);
+        self.by_driver.insert((module, own), Producer { token, opening });
         self.by_token.insert(token, wait);
         Ok(token)
     }
@@ -134,17 +148,21 @@ impl Pending {
     /// every other wait: what tells a `done` carrying a cookie from a
     /// `done` carrying the caller's own answer.
     pub fn cookie_of(&self, module: ModuleId, own: u64) -> Option<Handle> {
-        let token = self.by_driver.get(&(module, own))?;
-        let wait = self.by_token.get(token)?;
-        if wait.opening { wait.handle } else { None }
+        self.opening_of(module, own).map(|opening| opening.handle)
+    }
+
+    /// The opening's handle, served Driver and dispatch context, kept after
+    /// its caller has collected or abandoned the answer.
+    pub fn opening_of(&self, module: ModuleId, own: u64) -> Option<Opening> {
+        self.by_driver.get(&(module, own))?.opening
     }
 
     /// The Container an outstanding listing of `module` is of, and
     /// `None` for every other wait: what tells a `done` that fills a
     /// cache from one that does not.
     pub fn listed_of(&self, module: ModuleId, own: u64) -> Option<Rd> {
-        let token = self.by_driver.get(&(module, own))?;
-        self.by_token.get(token)?.listing
+        let producer = self.by_driver.get(&(module, own))?;
+        self.by_token.get(&producer.token)?.listing
     }
 
     /// The Driver finished; returns the handle the wait counted against.
@@ -155,8 +173,9 @@ impl Pending {
         outcome: Outcome,
         decls: &BTreeMap<Hash, Decl>,
     ) -> Result<Option<Handle>, Error> {
-        let token =
+        let producer =
             self.by_driver.remove(&(module, own)).ok_or(Error::Invalid)?;
+        let token = producer.token;
         let wait = self.by_token.get_mut(&token).ok_or(Error::Invalid)?;
         if matches!(wait.state, State::Waiting) {
             wait.state = State::Done(checked(outcome, wait.call, decls));
@@ -198,9 +217,8 @@ impl Pending {
     }
 
     /// Mark a waiting token; a finished one is left alone. Answers the
-    /// handle of an `open` that was still waiting, whose cookie will
-    /// now never land. `Denied` to any caller but the one the wait is
-    /// owed to: another caller may not drop this answer.
+    /// handle of an `open` that was still waiting; producer provenance
+    /// remains for a later cookie. `Denied` to anyone else.
     pub fn cancel(
         &mut self,
         caller: Caller,
@@ -232,8 +250,12 @@ impl Pending {
         let of_it = |(m, _): &&(ModuleId, u64)| *m == module;
         let mine: Vec<(ModuleId, u64)> =
             self.by_driver.keys().filter(of_it).copied().collect();
-        let gone: Vec<Token> =
-            mine.iter().filter_map(|key| self.by_driver.remove(key)).collect();
+        let gone: Vec<Token> = mine
+            .iter()
+            .filter_map(|key| {
+                self.by_driver.remove(key).map(|producer| producer.token)
+            })
+            .collect();
         for token in gone {
             self.stop(token);
         }
@@ -242,8 +264,8 @@ impl Pending {
     /// The caller owed these answers is gone: no `Ask` will ever come
     /// for them, so the waits go rather than stand in the table for
     /// ever. Answers the handles of its `open`s that were still
-    /// waiting, whose cookies will never land, as a `Cancel` of one
-    /// does.
+    /// waiting, as a `Cancel` does, but retains their producer entries
+    /// to close any cookie that arrives later.
     pub fn caller_end(&mut self, caller: Caller) -> Vec<Handle> {
         let mine: BTreeSet<Token> = self
             .by_token
@@ -251,7 +273,9 @@ impl Pending {
             .filter(|(_, wait)| wait.caller == caller)
             .map(|(token, _)| *token)
             .collect();
-        self.by_driver.retain(|_, token| !mine.contains(token));
+        self.by_driver.retain(|_, producer| {
+            producer.opening.is_some() || !mine.contains(&producer.token)
+        });
         mine.iter()
             .filter_map(|token| self.by_token.remove(token))
             .filter(|wait| wait.opening && matches!(wait.state, State::Waiting))

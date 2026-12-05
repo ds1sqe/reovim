@@ -10,12 +10,15 @@ use reovim_kernel_interface::{
 
 use reovim_kernel_interface::Kind;
 
+use crate::execution::Context;
 use crate::kernel::{Kernel, Slot, State, core, fact, rw};
 use crate::log::{self, DEBUG, NOTICE, WARN, level_of};
+use crate::pending::Opening;
 use crate::table::{Node, Owner, momentary, untraced};
 
 /// An op's answer; `Err` becomes `Ready(Err)` at the caller.
 type Answer = Result<Reply<Out>, Error>;
+type Trace = (String, u64, u64);
 
 impl Kernel {
     /// Run one op as `caller`, outside the reply window.
@@ -27,6 +30,25 @@ impl Kernel {
     /// At `debug` the op is one traced line, its outcome and its own
     /// round trip in it.
     pub(crate) fn run(&self, caller: Caller, op: Op) -> Reply<Out> {
+        self.run_with(caller, op, false)
+    }
+
+    /// A synchronous Module Open abandons Pending in its admitted frame.
+    pub(crate) fn immediate_open(
+        &self,
+        caller: Caller,
+        rd: Rd,
+        rights: Rights,
+    ) -> Reply<Out> {
+        self.run_with(caller, Op::Open { rd, rights }, true)
+    }
+
+    fn run_with(
+        &self,
+        caller: Caller,
+        op: Op,
+        immediate_open: bool,
+    ) -> Reply<Out> {
         self.refresh();
         let Some(_depth) = self.deeper() else {
             return Reply::err(too_deep(self, caller));
@@ -35,7 +57,7 @@ impl Kernel {
         let Some(chain) = call_chain(self, before) else {
             return Reply::err(Error::NoSpace);
         };
-        self.workers.context.set(crate::execution::Context {
+        let frame = Context {
             chain,
             depth: self.depth(),
             caller: Some(caller),
@@ -47,7 +69,77 @@ impl Kernel {
             handle: operation_handle(&op),
             rd: operation_resource(self, &op),
             retirement: None,
+        };
+        self.in_frame(before, frame, || {
+            self.dispatch(caller, op, immediate_open)
+        })
+    }
+
+    fn in_frame(
+        &self,
+        before: Context,
+        frame: Context,
+        slot: impl FnOnce() -> (Answer, Option<Trace>),
+    ) -> Reply<Out> {
+        self.workers.context.set(frame);
+        let (answer, trace) = slot();
+        if let Some((module, rd)) = self.workers.context.get().retirement {
+            self.retire_returned(module, rd);
+        }
+        if let Some((words, at, before)) = trace {
+            let took = self.now().saturating_sub(at);
+            let end = outcome(&answer);
+            let heap = grew(before, self.heap().live);
+            let line =
+                || alloc::format!("{words} {end} took={took} heap={heap}");
+            self.say(DEBUG, line);
+        }
+        self.workers.context.set(before);
+        answer.unwrap_or_else(Reply::err)
+    }
+
+    /// Finish an already admitted open, even if its caller has left.
+    pub(super) fn close_late(
+        &self,
+        module: ModuleId,
+        opening: Opening,
+        cookie: Handle,
+    ) {
+        let before = self.workers.context.get();
+        let mut frame = Context {
+            handle: Some(opening.handle),
+            retirement: None,
+            ..opening.context
+        };
+        if before.depth != 0 {
+            frame.chain = before.chain;
+            frame.root_caller = before.root_caller;
+            frame.depth = before.depth.saturating_add(1);
+        }
+        let depth = self.depth.replace(frame.depth);
+        self.in_frame(before, frame, || {
+            (Ok(self.close_cookie(module, opening.driver, cookie.0)), None)
         });
+        self.depth.set(depth);
+    }
+
+    fn close_cookie(
+        &self,
+        module: ModuleId,
+        driver: usize,
+        cookie: u64,
+    ) -> Reply<Out> {
+        // The handle is gone whatever the Driver says.
+        let _ = self.driver(driver).close(&self.calls(module), cookie);
+        Reply::ok(Out::Unit)
+    }
+
+    fn dispatch(
+        &self,
+        caller: Caller,
+        op: Op,
+        immediate_open: bool,
+    ) -> (Answer, Option<Trace>) {
         let trace = tracing(self, caller, &op);
         let answer = match op {
             Op::Lookup { rd, name } => lookup(self, caller, rd, &name),
@@ -79,19 +171,12 @@ impl Kernel {
             // takes both before dispatch ever sees them.
             Op::Done { .. } | Op::Changed { .. } => Err(Error::Unsupported),
         };
-        if let Some((module, rd)) = self.workers.context.get().retirement {
-            self.retire_returned(module, rd);
-        }
-        if let Some((words, at, before)) = trace {
-            let took = self.now().saturating_sub(at);
-            let end = outcome(&answer);
-            let heap = grew(before, self.heap().live);
-            let line =
-                || alloc::format!("{words} {end} took={took} heap={heap}");
-            self.say(DEBUG, line);
-        }
-        self.workers.context.set(before);
-        answer.unwrap_or_else(Reply::err)
+        let answer = if immediate_open {
+            abandon_open(self, caller, answer)
+        } else {
+            answer
+        };
+        (answer, trace)
     }
 
     /// The slot for `h` if `caller` owns it, its rd still exists and it
@@ -122,11 +207,24 @@ impl Kernel {
     }
 }
 
+fn abandon_open(k: &Kernel, caller: Caller, answer: Answer) -> Answer {
+    let Ok(Reply::Pending(token)) = answer else { return answer };
+    let Reply::Ready(Ok(Out::Unit)) = cancel(k, caller, token)? else {
+        return Err(Error::Invalid);
+    };
+    match k.state.borrow_mut().pending.ask(caller, token)? {
+        Reply::Ready(Err(Error::Cancelled)) => {
+            Ok(Reply::err(Error::Unsupported))
+        }
+        _ => Err(Error::Invalid),
+    }
+}
+
 /// The op begun, in the trace's words, at the instant it began and
 /// with the live heap it began on, or `None` when nothing is traced.
 /// The heap is read only here, as the clock is: what the level turns
 /// off costs nothing.
-fn tracing(k: &Kernel, caller: Caller, op: &Op) -> Option<(String, u64, u64)> {
+fn tracing(k: &Kernel, caller: Caller, op: &Op) -> Option<Trace> {
     if !k.logs(DEBUG) {
         return None;
     }
@@ -309,8 +407,10 @@ fn open(k: &Kernel, caller: Caller, rd: Rd, rights: Rights) -> Answer {
     let token = match own {
         None => None,
         Some(own) => {
-            let (module, _) = served.ok_or(Error::Unsupported)?;
-            Some(s.pending.opening(module, own, caller, h)?)
+            let (module, driver) = served.ok_or(Error::Unsupported)?;
+            let opening =
+                Opening { handle: h, driver, context: k.workers.context.get() };
+            Some(s.pending.opening(module, own, caller, opening)?)
         }
     };
     s.next_handle += 1;
@@ -476,9 +576,8 @@ fn close(k: &Kernel, caller: Caller, h: Handle) -> Answer {
         if slot.watching {
             let _ = k.driver(index).watch(&calls, slot.rd, false);
         }
-        // The handle is gone whatever the Driver says.
-        if !slot.opening || !k.is_worker(module) {
-            let _ = k.driver(index).close(&calls, slot.cookie);
+        if !slot.opening {
+            return Ok(k.close_cookie(module, index, slot.cookie));
         }
     }
     Ok(Reply::ok(Out::Unit))
@@ -580,10 +679,10 @@ fn finish<T>(
     Ok(Reply::Pending(token))
 }
 
-/// No vtable slot carries a cancel; a later `done` is dropped. The
-/// slot an `open` that was still waiting made goes with the token,
-/// its cookie being one nothing will ever deliver. A token another
-/// caller holds is `Denied` and nothing moves.
+/// No vtable slot carries a cancel; a later `done` cannot answer this
+/// caller. A waiting `open` loses its handle, while producer provenance
+/// remains to close a cookie that arrives later. Another caller's token
+/// is `Denied` and nothing moves.
 fn cancel(k: &Kernel, caller: Caller, token: Token) -> Answer {
     let mut s = k.state.borrow_mut();
     if let Some(h) = s.pending.cancel(caller, token)? {
@@ -809,3 +908,6 @@ fn call_chain(
     kernel.workers.next_chain.set(chain.checked_add(1)?);
     Some(chain)
 }
+
+#[cfg(test)]
+mod tests;

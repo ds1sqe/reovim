@@ -949,6 +949,7 @@ fn apis() -> Vec<Api> {
         reovim_search_api::search::decl(),
         reovim_search_api::search::text("search"),
     );
+    spell_apis(&mut add);
     chrome_apis(&mut add);
     add("client", client::keyboard::decl(), client::keyboard::text("client"));
     add(
@@ -1000,6 +1001,23 @@ fn apis() -> Vec<Api> {
     add("client", client::analysis::decl(), client::analysis::text("client"));
     add("sdk", reovim_sdk::env::env::decl(), reovim_sdk::env::env::text("sdk"));
     apis
+}
+
+fn spell_apis(add: &mut impl FnMut(&'static str, Decl, String)) {
+    use reovim_spell_api as spell;
+    add("spell", spell::spell_open::decl(), spell::spell_open::text("spell"));
+    add(
+        "spell",
+        spell::spell_personal::decl(),
+        spell::spell_personal::text("spell"),
+    );
+    add("spell", spell::spell::decl(), spell::spell::text("spell"));
+    add("spell", spell::spell_query::decl(), spell::spell_query::text("spell"));
+    add(
+        "spell",
+        spell::spell_format::decl(),
+        spell::spell_format::text("spell"),
+    );
 }
 
 fn chrome_apis(add: &mut impl FnMut(&'static str, Decl, String)) {

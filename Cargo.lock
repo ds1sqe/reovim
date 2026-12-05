@@ -67,6 +67,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1133be9b574797fcca5f77ec20ac6b332ea44df1deed10c8d4e18b1a595b5985"
 
 [[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
+name = "hashbrown"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5419bdc4f6a9207fbeba6d11b604d481addf78ecd10c11ad51e76c2f6482748d"
+
+[[package]]
 name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -183,6 +195,7 @@ dependencies = [
  "reovim-module-hex",
  "reovim-module-mesh",
  "reovim-module-search",
+ "reovim-module-spell",
  "reovim-module-sysutils",
  "reovim-module-text",
  "reovim-plugin-bufferline",
@@ -204,6 +217,7 @@ dependencies = [
  "reovim-rig",
  "reovim-sdk",
  "reovim-search-api",
+ "reovim-spell-api",
  "reovim-text-api",
 ]
 
@@ -447,6 +461,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-module-spell"
+version = "0.16.0-dev"
+dependencies = [
+ "reovim-client",
+ "reovim-host",
+ "reovim-kernel-interface",
+ "reovim-rig",
+ "reovim-sdk",
+ "reovim-spell-api",
+ "spellbook",
+]
+
+[[package]]
 name = "reovim-module-sysutils"
 version = "0.16.0-dev"
 dependencies = [
@@ -549,6 +576,7 @@ dependencies = [
  "reovim-rig",
  "reovim-sdk",
  "reovim-search-api",
+ "reovim-spell-api",
  "reovim-text-api",
 ]
 
@@ -808,6 +836,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reovim-spell-api"
+version = "0.16.0-dev"
+dependencies = [
+ "fipe",
+ "reovim-kernel-interface",
+ "reovim-sdk",
+]
+
+[[package]]
 name = "reovim-syntax-api"
 version = "0.16.0-dev"
 dependencies = [
@@ -876,6 +913,16 @@ name = "smallvec"
 version = "1.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba467056f1b547ed52077911161fc86985becbc60e8e1857c8a144dab0def891"
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash",
+ "hashbrown",
+]
 
 [[package]]
 name = "syn"

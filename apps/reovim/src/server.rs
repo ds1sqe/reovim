@@ -10,9 +10,11 @@ use std::task::{Wake, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use reovim_host::{clock, fs, link, mem, wake};
+use reovim_host::{clock, fs, link, mem, provider, wake};
 use reovim_kernel_interface::wire::MAX_FRAME_BYTES;
-use reovim_kernel_interface::{Booted, Error, Op, Out, Reply, Rights};
+use reovim_kernel_interface::{
+    Booted, Error, ModuleId, Op, Out, Reply, Rights,
+};
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, Loader, ROOT};
 
 use crate::Fail;
@@ -126,6 +128,10 @@ pub fn boot(
     let mut booted = Vec::new();
     let mut directory = None;
     for (name, boot) in MODULES {
+        if *name == "spell" {
+            start_spell(&kernel, root, name, *boot)?;
+            continue;
+        }
         let module = crate::startup::named("kernel.construct/", name, || {
             construct(root, name, *boot, &mut directory, wake)
         })?;
@@ -139,6 +145,32 @@ pub fn boot(
         crate::syntax::load(&kernel, wake.cloned());
     });
     Ok((kernel, booted))
+}
+
+fn start_spell(
+    kernel: &Kernel,
+    root: &str,
+    name: &str,
+    make: fn(&str) -> Booted,
+) -> Result<(), Error> {
+    let root = root.to_string();
+    let endpoint = crate::startup::named("provider.owner/", name, || {
+        provider::owner(move || make(&root))
+    })?;
+    crate::startup::named("kernel.start/", name, || {
+        let id = kernel.load_provider(name, 1, endpoint)?;
+        provider_started(kernel, id)
+    })
+}
+
+fn provider_started(kernel: &Kernel, module: ModuleId) -> Result<(), Error> {
+    loop {
+        kernel.poll_workers(REMOTE_BATCH);
+        if kernel.provider_ready(module)? {
+            return Ok(());
+        }
+        thread::yield_now();
+    }
 }
 
 fn construct(
@@ -605,6 +637,10 @@ mod tests {
 #[cfg(test)]
 #[path = "server/worker_tests.rs"]
 mod worker_tests;
+
+#[cfg(test)]
+#[path = "server/spell_tests.rs"]
+mod spell_tests;
 
 #[cfg(test)]
 #[path = "server/view_tests.rs"]
