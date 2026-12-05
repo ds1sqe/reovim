@@ -30,10 +30,12 @@ Opening focuses the tool. Directional motion and cycling can enter and
 leave docked tools. The frontmost modal contains keyboard and pointer input.
 Closing a focused tool selects its live origin or a surviving file window.
 Closing an unfocused tool preserves the active window. A file retains its
-own buffer, cursor and scroll while a tool is open.
+own buffer, cursor and scroll while a tool is open. Opening another buffer
+from a tool focuses its file origin, or the first file tile if the origin
+has closed. A float closes. A dock keeps its buffer and title.
 
-File splits, close, only, equalize, fit, resize, swap and zoom operate on
-the file tree. Vim refuses structural window commands issued from a tool.
-Dismiss through the tool's own command or close its window explicitly.
+Vim's ordinary window-close commands dismiss a tool. Deleting the current
+listing buffer also dismisses its window. Split, only, equalize, fit, resize,
+swap and zoom operate on file tiles and are refused when issued from a tool.
 Retiring a tab retires its tools. Low-level floats and chrome attachments
 retain their placement and input contracts in windows.md.

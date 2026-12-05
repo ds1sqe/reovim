@@ -76,8 +76,7 @@ impl Editor {
             WindowCommand::Focus { .. } | WindowCommand::Cycle { .. }
         ) && tool_window(call)?
         {
-            self.fails("Not available in a tool window");
-            return Ok(());
+            return self.tool_command(call, command);
         }
         match command {
             WindowCommand::Split { axis, size, before } => {
@@ -128,6 +127,18 @@ impl Editor {
             }),
             WindowCommand::Equalize => call.equalize(crate::NONE),
         }
+    }
+
+    fn tool_command(
+        &self,
+        call: &mut windows::Call<'_, &dyn Calls>,
+        command: &WindowCommand,
+    ) -> Result<(), Error> {
+        if matches!(command, WindowCommand::Close { index: 0, .. }) {
+            return call.close(crate::NONE);
+        }
+        self.fails("Not available in a tool window");
+        Ok(())
     }
 
     fn window_focus(

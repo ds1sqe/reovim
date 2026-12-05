@@ -2670,6 +2670,9 @@ impl Editor {
         let own = name.is_empty()
             || named(ctx, current)? == name
             || selected.is_some_and(|item| item.draft == current);
+        if own && self.active_output()?.is_some() {
+            return self.close_output(ctx);
+        }
         let (draft, source) = match (own, selected) {
             (true, _) => (current, self.vim.borrow().source()),
             (false, Some(item)) => (item.draft, Some(item.source)),
@@ -2719,7 +2722,11 @@ impl Editor {
             .map(|item| item.source)
             .filter(|to| Some(*to) != source)
             .unwrap_or(NONE);
-        if self.shown(ctx, to, "", true, "", "")? && !self.is_repl() {
+        // Output owns its draft until its final view is detached.
+        let output =
+            source.is_some_and(|s| self.outputs.borrow().contains_key(&s));
+        if self.shown(ctx, to, "", true, "", "")? && !self.is_repl() && !output
+        {
             self.closing.set(Some((draft, source)));
         }
         Ok(())

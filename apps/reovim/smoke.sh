@@ -1324,7 +1324,7 @@ grep -q 'review line.*plan line\|plan line.*review line' <<< "$panel" \
     || fail 'the file tiles vanished above the listing'
 grep -q '^plan[.]md *$' <<< "$panel" \
     || fail 'the listing does not span both file windows'
-keys places q
+keys places C-w c
 shown places 'review.md  40:1' bottom
 [[ "$(places_view)" == "$before" && "$(places_point)" == "$point" ]] \
     || fail 'dismissing the listing changed the file viewport or cursor'
@@ -1343,7 +1343,17 @@ ink="$("$BIN" cli --socket "$places_sock" --color capture \
     || fail 'the tabline behind the float lost its dim attribute'
 keys places Escape
 shown places 'review.md  40:1' bottom
-keys places : qa Enter
+keys places i UNSAVED Escape : ls Enter
+shown places '^.\{12\}:ls'
+keys places : bd Enter
+shown places 'UNSAVEDreview line 40'
+keys places : bd Enter
+shown places 'E89: No write' bottom
+keys places : ls Enter
+shown places '^.\{12\}:ls'
+keys places : 'e plan.md' Enter
+shown places 'plan.md  1:1' bottom
+keys places : 'qa!' Enter
 ended places
 [[ "$ENDED" == 0 ]] || fail 'the placed-window editor did not quit'
 

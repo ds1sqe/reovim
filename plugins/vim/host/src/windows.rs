@@ -205,6 +205,10 @@ impl window_owner::Api for Editor {
             return Err(Error::Busy);
         }
         let old = self.stay()?;
+        let tool_asked = old.asked.get()
+            && self.windows_call(ctx, |c| {
+                Ok(!c.inspect(old.window)?.place.is_empty())
+            })?;
         let want = self.vim.borrow().window_page_wanted(window)?;
         let prepared = if let Some(want) = want {
             self.sync(ctx)?;
@@ -234,6 +238,11 @@ impl window_owner::Api for Editor {
             self.vim.borrow_mut().activate_window(window)?;
         }
         self.handover_inputs()?;
+        // A tool can open a file in another window and stay attached.
+        if tool_asked {
+            old.asked.set(false);
+            old.leaving.set(false);
+        }
         self.stay.replace(Some(target));
         self.publish_fact(ctx, &old, old.cells.mode)?;
         self.publish_fact(ctx, &old, old.cells.pending)?;

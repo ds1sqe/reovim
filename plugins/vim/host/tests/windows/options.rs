@@ -100,7 +100,7 @@ fn every_boolean_cell_supports_on_off_toggle_query_and_reset() {
 
 #[test]
 fn closing_or_replacing_a_preview_restores_its_options() {
-    for keys in ["q", ":q<CR>", ":ls<CR>"] {
+    for keys in ["q", ":q<CR>", ":close<CR>", ":ls<CR>"] {
         let (it, mut tui) = options_scene("options-close");
         let original = all_values(&it);
         common::completed(&it.host, &mut tui, ":options<CR>Gx");

@@ -21,6 +21,28 @@ impl Dev {
         Ok((modal != NONE).then_some(modal))
     }
 
+    pub(in crate::dev) fn show_destination(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+    ) -> Result<Rd, Error> {
+        let state = self.state.borrow();
+        let Some(place) = &state.pane(window)?.place else {
+            return Ok(window);
+        };
+        let dismiss = place.place == "float";
+        drop(state);
+        let mut target = self.after_window_close(window, false)?;
+        while self.state.borrow().pane(target)?.place.is_some() {
+            target = self.after_window_close(target, false)?;
+        }
+        self.focus_window(ctx, target)?;
+        if dismiss {
+            self.close_window(ctx, window)?;
+        }
+        Ok(target)
+    }
+
     pub(super) fn open_place(
         &self,
         ctx: &dyn Calls,

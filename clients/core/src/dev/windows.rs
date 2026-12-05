@@ -870,6 +870,7 @@ impl Dev {
         request: &windows::Show,
     ) -> Result<(), Error> {
         let window = self.window_id(request.window)?;
+        let window = self.show_destination(ctx, window)?;
         let keys = self.state.borrow().input_start(window)?;
         self.given(ctx, window, &request.ask, true, keys)?;
         self.notify_windows(ctx)

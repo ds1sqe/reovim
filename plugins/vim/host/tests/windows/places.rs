@@ -201,7 +201,6 @@ fn structural_keys_refuse_tools_and_file_commands_preserve_docks() {
     let bottom = it.api(read_current).unwrap().window;
     for keys in [
         "<C-w>v",
-        "<C-w>c",
         "<C-w>=",
         "<C-w>|",
         ":only<CR>",
@@ -229,6 +228,11 @@ fn structural_keys_refuse_tools_and_file_commands_preserve_docks() {
         assert_eq!(it.api(|c| c.inspect(bottom)).unwrap().place, "bottom");
     }
     assert!(it.api(|c| c.inspect(peer)).is_err());
+    for (tool, keys) in [(bottom, "<C-w>c"), (side, "<C-w>q")] {
+        it.focus(tool);
+        common::completed(&it.host, &mut tui, keys);
+        assert!(it.api(|c| c.inspect(tool)).is_err(), "{keys}");
+    }
 }
 
 #[test]
@@ -295,4 +299,90 @@ fn returning_from_bottom_keeps_later_origin_motion_and_scroll() {
     assert_eq!(it.api(read_current).unwrap().window, it.first);
     let restored = it.view(it.first);
     assert_eq!((restored.top, restored.cursor), (changed.top, changed.cursor));
+}
+
+#[test]
+fn deleting_a_listing_preserves_the_unsaved_file_in_its_tab() {
+    for (place, listing, setup) in [
+        ("bottom", "ls", ""),
+        ("float", "ls", ":tabnew a<CR>"),
+        ("float", "options", ":vsplit<CR>"),
+        ("bottom", "options", ":tabnew a<CR>:vsplit<CR>"),
+    ] {
+        let (it, mut tui) = Windows::with_tui("bdelete-listing");
+        let keys = format!("{setup}:set output={place}<CR>iX<Esc>");
+        common::completed(&it.host, &mut tui, &keys);
+        let origin = it.api(read_current).unwrap();
+        common::completed(&it.host, &mut tui, &format!(":{listing}<CR>"));
+        let tool = it.api(read_current).unwrap().window;
+        assert_ne!(tool, origin.window);
+        common::completed(&it.host, &mut tui, ":bd<CR>");
+        let focus = it.api(read_current).unwrap();
+        assert_eq!((focus.tab, focus.window), (origin.tab, origin.window));
+        assert!(it.api(|c| c.inspect(tool)).is_err());
+        assert_eq!(it.editor.text(), "Xalpha\nbeta\ngamma\ndelta\n");
+        common::completed(&it.host, &mut tui, ":bd<CR>");
+        assert!(it.editor.message().starts_with("E89:"));
+    }
+}
+
+#[test]
+fn buffer_changes_from_a_listing_land_in_its_file_tile() {
+    for (place, command, orphaned) in [
+        ("bottom", ":e b<CR>", false),
+        ("float", ":e b<CR>", true),
+        ("bottom", ":b 1<CR>", true),
+        ("float", ":b 1<CR>", false),
+        ("bottom", ":e missing<CR>", false),
+        ("bottom", "<C-o>", false),
+    ] {
+        let (it, mut tui) = Windows::with_tui("file-from-listing");
+        let keys =
+            format!(":e b<CR>:e a<CR>:vsplit<CR>:set output={place}<CR>");
+        common::completed(&it.host, &mut tui, &keys);
+        let origin = it.api(read_current).unwrap().window;
+        common::completed(&it.host, &mut tui, ":ls<CR>");
+        let tool = it.api(read_current).unwrap().window;
+        let listing = it.view(tool).over;
+        if orphaned {
+            it.api(|c| c.close(origin)).unwrap();
+        }
+        common::completed(&it.host, &mut tui, command);
+        let target = if orphaned { it.first } else { origin };
+        assert_eq!(it.api(read_current).unwrap().window, target, "{command}");
+        let text = if command.contains("missing") { "" } else { "other\n" };
+        assert_eq!(it.editor.text(), text);
+        if place == "float" {
+            assert!(it.api(|c| c.inspect(tool)).is_err());
+            continue;
+        }
+        let info = it.api(|c| c.inspect(tool)).unwrap();
+        assert_eq!((info.over, info.title.as_str()), (listing, ":ls"));
+        it.focus(tool);
+        common::completed(&it.host, &mut tui, "q");
+        assert_eq!(it.api(read_current).unwrap().window, target);
+    }
+}
+
+#[test]
+fn showing_a_file_from_the_side_uses_the_tools_origin() {
+    let (it, _tui) = Windows::with_tui("show-from-side");
+    let side = place(&it, "side", 2).unwrap();
+    let tool = it.view(side).over;
+    it.api(|c| {
+        c.show(windows::Show {
+            window: side,
+            ask: open::Ask { target: it.source("b"), ..empty() },
+        })
+    })
+    .unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.editor.text(), "other\n");
+    let info = it.api(|c| c.inspect(side)).unwrap();
+    assert_eq!((info.over, info.title.as_str()), (tool, "side"));
+    it.focus(side);
+    it.api(|c| c.show(windows::Show { window: side, ask: empty() })).unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.editor.text(), "");
+    assert_eq!(it.view(side).over, tool);
 }

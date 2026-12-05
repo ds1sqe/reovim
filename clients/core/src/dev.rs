@@ -634,6 +634,13 @@ impl Dev {
         step: bool,
         keys: InputStart,
     ) -> Result<(), Error> {
+        let target = self.show_destination(ctx, window)?;
+        let keys = if target == window {
+            keys
+        } else {
+            self.state.borrow().input_start(target)?
+        };
+        let window = target;
         let stood = {
             let s = self.state.borrow();
             (s.pane(window)?.ask.clone(), s.pane(window)?.before.clone())
