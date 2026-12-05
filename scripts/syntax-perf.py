@@ -8,7 +8,7 @@ REOVIM_PERF_PROBES=all|off|parse|query|present selects detailed probes.
 REOVIM_PERF_NUMBERS=1 enables absolute and relative source line numbers.
 REOVIM_PERF_WRAP=1 enables wrapping over the existing 40 KiB fixture.
 REOVIM_PERF_WINDOWS=4 opens four views of that Buffer in a 2x2 grid.
-The workload measures inserts, scrolling, saves, minibuffer and incsearch.
+The workload measures splits, inserts, scrolling, saves and prompt input.
 REOVIM_PERF_WORKLOAD=fipe measures 1k-line typing with analysis running.
 REOVIM_PERF_WORKLOAD=runtime measures typing during a stepped pure loop.
 REOVIM_PERF_FIPE_OBSERVE=1 traces eight pairs (not qualification; 90 s cap).
@@ -51,6 +51,17 @@ def source_frame(frame):
             b"*fixture.rs", b"*fixture.md", b"*fixture.fipe"):
         return rest
     return frame
+
+
+def split_fixture(frame):
+    rows = ANSI.sub(b"", source_frame(frame)).split(b"\r\n")
+    divider = ("─" * 80).encode()
+    if divider not in rows:
+        return False
+    at = rows.index(divider)
+    def fixture_top(lines):
+        return [text_columns(row) for row in lines[:2]] == [b"f", b"#![no_std]"]
+    return fixture_top(rows[:at]) and fixture_top(rows[at + 1:])
 
 
 def save_written(frame):
@@ -410,6 +421,8 @@ class Editor:
             self.signature = signature
             current = (expected is None or source_text(
                 frame, self.numbered).startswith(expected))
+            if attempt.get("operation") == "open_split":
+                current = split_fixture(frame)
             if not identical and current:
                 return frame
             prior = duplicates if identical else background
@@ -674,6 +687,20 @@ class Editor:
             self.samples.append(attempt)
 
 
+def split_workload(editor, directory):
+    for index in range(24):
+        for key in b":split":
+            editor.key(bytes([key]))
+        frame = editor.key(b"\r", "open_split", measured=True)
+        assert split_fixture(frame)
+        if index == 0:
+            (directory / "split.ansi").write_bytes(frame)
+        for key in b":q\r":
+            frame = editor.key(bytes([key]))
+        assert not split_fixture(frame)
+        assert source_text(frame, False).startswith(b"f\r\n#![no_std]\r\n")
+
+
 def minibuffer_workload(editor, directory):
     editor.key(b"\x1b")
     buffer = "/session/1/client/1/self/dev/buffers/0"
@@ -857,6 +884,7 @@ def pane(binary, directory):
     original = fixture()
     (directory / "fixture.rs").write_bytes(original)
     record_environment(binary, directory, original, baseline, {
+        "open_split": 0 if baseline else 24,
         "insert_pairs": 200, "scroll": 200, "save": 100,
         "burst_pairs": 100, "idle_seconds": .25,
         "minibuffer_pairs": 0 if baseline else 200,
@@ -867,6 +895,8 @@ def pane(binary, directory):
     try:
         editor = Editor(binary, directory, baseline)
         editor.start()
+        if not baseline:
+            split_workload(editor, directory)
         if os.environ.get("REOVIM_PERF_WINDOWS") == "4":
             for keys in (b"\x17v", b"\x17s", b"\x17l", b"\x17s"):
                 window_frame = editor.key(keys)
@@ -938,6 +968,7 @@ def pane(binary, directory):
             editor.burst()
         operations = ["insert", "backspace", "scroll", "save"]
         if not baseline:
+            operations.append("open_split")
             minibuffer_workload(editor, directory)
             operations += ["minibuffer_insert", "minibuffer_backspace",
                            "incsearch_insert", "incsearch_backspace"]
@@ -1227,6 +1258,12 @@ def main():
                     pass
                 else:
                     raise AssertionError("worker observation hid a real error")
+        top = b"f\r\n#![no_std]\r\n"
+        divider = ("─" * 80 + "\r\n").encode()
+        assert split_fixture(top + divider + top)
+        assert not split_fixture(top + divider + b"another buffer")
+        assert not split_fixture(b"another buffer\r\n" + divider + top)
+        assert not split_fixture(top + top)
         assert save_written(b"body\r\nwritten" + END)
         assert not save_written(b"written\r\nwriting" + END)
         assert distribution(range(1, 101)) == {

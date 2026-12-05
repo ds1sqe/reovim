@@ -27,7 +27,9 @@ impl Editor {
         )?;
         let view = ctx.register(DRIVER, home, Some("view"))?;
         ctx.report(view, Flags::READ, &[])?;
-        self.legacy.replace(Some(Rc::new(registered(ctx, home, view, false)?)));
+        let cells = registered(ctx, home, view, false)?;
+        cells.bin.publish(ctx, &self.commands, "")?;
+        self.legacy.replace(Some(Rc::new(cells)));
         self.messages.borrow().start(ctx, home)?;
         self.home.set(Some(home));
         self.window_owner.set(Some(windows));

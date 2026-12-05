@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use reovim_kernel_interface::{Calls, Error, Rd, Ty};
-use reovim_plugin_vim::bins::{canonical, declared};
+use reovim_plugin_vim::bins::canonical;
 use reovim_sdk::dynamic::{self, Value};
 use reovim_sdk::{cell, decode, env, ops, walk::ROOT};
 
@@ -19,10 +19,8 @@ pub fn dispatch(
 ) -> Result<Vec<u8>, Error> {
     let name = named(ctx, rd)?;
     let name = canonical(&name);
-    let (_, declaration) = declared()
-        .into_iter()
-        .find(|(full, _)| *full == name)
-        .ok_or(Error::Unsupported)?;
+    let declaration =
+        editor.commands.declaration(name).ok_or(Error::Unsupported)?;
     let method = &declaration.methods[0];
     let request = dynamic::decode(&method.input, input)?;
     let Some(Value::Utf8(surface)) = request.field("surface") else {
@@ -192,7 +190,7 @@ impl Editor {
         if name == "source" && range.is_empty() && !bang {
             return self.sourced(ctx, tail, line, bound);
         }
-        let own = declared().iter().any(|(full, _)| *full == name);
+        let own = self.commands.declaration(name).is_some();
         let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
         let mut caller = ctx;
         self.env.put(env::Set { key: "range".into(), value: range.into() });
@@ -255,7 +253,7 @@ impl Editor {
         let result = exec::Call(&mut caller, h).line(exec::Line {
             surface: "/self/vim".into(),
             label: label.into(),
-            text: prepare(text),
+            text: prepare(&self.commands, text),
         });
         self.file_running.set(false);
         ops::close(ctx, h)?;
@@ -303,7 +301,7 @@ impl Editor {
     ) -> Result<(), Error> {
         let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(line);
         let name = canonical(name);
-        if !declared().iter().any(|(full, _)| *full == name) {
+        if self.commands.declaration(name).is_none() {
             self.fails(&alloc::format!("{E492} {line}"));
             return Ok(());
         }
@@ -314,7 +312,7 @@ impl Editor {
                 return Ok(());
             }
         };
-        let rd = ops::lookup(ctx, self.stay()?.cells.bin, name)?;
+        let rd = ops::lookup(ctx, self.command_bin()?, name)?;
         let _ = execute(self, ctx, rd, name, (range, bang), &args)?;
         Ok(())
     }
@@ -457,20 +455,24 @@ fn flagged(flags: &str, long: &str, short: char) -> bool {
 }
 
 /// The surface cuts words; the executor checks the resulting unit once.
-fn prepare(text: &str) -> String {
+fn prepare(commands: &crate::command_tree::Commands, text: &str) -> String {
     let mut prepared = String::new();
     for line in text.lines() {
-        prepare_line(&mut prepared, line);
+        prepare_line(commands, &mut prepared, line);
         prepared.push('\n');
     }
     prepared
 }
 
-fn prepare_line(prepared: &mut String, line: &str) {
+fn prepare_line(
+    commands: &crate::command_tree::Commands,
+    prepared: &mut String,
+    line: &str,
+) {
     let trimmed = line.trim();
     let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(trimmed);
     let name = canonical(name);
-    if trimmed.starts_with('#') || !declared().iter().any(|(n, _)| *n == name) {
+    if trimmed.starts_with('#') || commands.declaration(name).is_none() {
         prepared.push_str(line);
         return;
     }

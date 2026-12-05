@@ -109,7 +109,23 @@ impl Tui {
     }
 
     pub(super) fn focused_view(&mut self) -> Result<(), Error> {
-        while !self.focused_pass()? {}
+        while !self.focused_pass()? {
+            self.resize_after_prompt()?;
+        }
+        Ok(())
+    }
+
+    fn resize_after_prompt(&mut self) -> Result<(), Error> {
+        // The command may have closed the prompt and opened a window in
+        // the same read. Size the new view before its first read.
+        let host = self.host.clone();
+        if self.chrome.refresh_open_prompt(&host.own())? {
+            self.moved = true;
+            let (cols, rows) = self.size;
+            self.main_rows = self.chrome.height(rows);
+            self.geometry.size(cols, self.main_rows);
+            self.chrome.size(&host.own(), cols, rows)?;
+        }
         Ok(())
     }
 

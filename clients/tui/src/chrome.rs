@@ -104,6 +104,17 @@ impl Chrome {
         Ok(moved)
     }
 
+    pub(super) fn refresh_open_prompt(
+        &mut self,
+        ctx: &dyn Calls,
+    ) -> Result<bool, Error> {
+        let panel = self
+            .bars
+            .iter_mut()
+            .find(|bar| bar.role == "minibuffer" && bar.shown.over != NONE);
+        panel.map_or(Ok(false), |bar| bar.read(ctx))
+    }
+
     pub(super) fn refresh_status(
         &mut self,
         ctx: &dyn Calls,

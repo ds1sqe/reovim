@@ -87,6 +87,7 @@ mod saves;
 mod tree;
 
 mod bins;
+mod command_tree;
 mod commands;
 mod diagnostics;
 mod display_options;
@@ -139,7 +140,7 @@ use reovim_sdk::{cell, decode, encode, ops, progress};
 use reovim_search_api::{ENTRY, entries, search};
 use reovim_text_api::{history, publish, text};
 
-use reovim_plugin_vim::bins::{abbreviated, canonical, declared};
+use reovim_plugin_vim::bins::canonical;
 use reovim_plugin_vim::{
     BUDGET, E32, Edit, Effect, Filled, Goto, Key, Mode, Quit, Register, Switch,
     Vim, Want, options,
@@ -327,6 +328,7 @@ const DRIVER: DriverId = DriverId(0);
 /// `Rc` clone of it never outlives an op, so no read finds it held.
 #[derive(Default)]
 pub struct Editor {
+    commands: command_tree::Commands,
     env: reovim_sdk::env::Store,
     vim: RefCell<Vim>,
     file_running: Cell<bool>,
@@ -525,9 +527,8 @@ struct Cells {
     /// `/self/vim/search`: the rd of the view Vim holds, or `NONE`.
     search: Rd,
     searching: Rd,
-    /// `/self/vim/bin`, whose listing is the order a `:` line resolves
-    /// a name in.
-    bin: Rd,
+    /// Window-local command names, or the permanent bin on the Plugin home.
+    bin: command_tree::Bin,
     insert: Rd,
 }
 
@@ -997,6 +998,10 @@ impl Module for Editor {
 }
 
 impl Driver for Editor {
+    fn lookup(&self, ctx: &dyn Calls, rd: Rd, name: &str) -> Reply<Rd> {
+        self.window_bin_lookup(ctx, rd, name).into()
+    }
+
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
         Reply::ok(self.mount_cookie(rd).unwrap_or_else(|| self.repl_opened(rd)))
     }
@@ -2310,7 +2315,7 @@ impl Editor {
         if token.is_empty() {
             return Ok(None);
         }
-        if ops::lookup(ctx, self.stay()?.cells.bin, token).is_err() {
+        if ops::lookup(ctx, self.command_bin()?, token).is_err() {
             return Ok(None);
         }
         Ok(Some(canonical(token)))
@@ -3301,25 +3306,7 @@ fn registered(
             reovim_plugin_vim::bins::pick_source::decl(),
         ],
     )?;
-    let bin = read(home, "bin", held)?;
-    let full = declared();
-    for (name, decl) in &full {
-        let mut legacy = decl.clone();
-        legacy.methods.retain(|method| method.number == 0);
-        node(bin, name, held, &[legacy, decl.clone()])?;
-    }
-    // Every abbreviation nvim takes, the same declaration as the full
-    // name it stands for: the shell's PATH lookup is exact, so each
-    // is its own node and not a prefix resolved at the call.
-    for (short, canon) in abbreviated() {
-        let (_, decl) = full
-            .iter()
-            .find(|(name, _)| *name == canon)
-            .expect("an abbreviation stands for a name `declared` also has");
-        let mut legacy = decl.clone();
-        legacy.methods.retain(|method| method.number == 0);
-        node(bin, short, held, &[legacy, decl.clone()])?;
-    }
+    let bin = command_tree::Bin::new(read(home, "bin", held)?);
     let resolve = read(home, "resolve", held)?;
     let insert = read(resolve, "insert.fipe", one)?;
     Ok(Cells {

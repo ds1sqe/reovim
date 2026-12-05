@@ -32,11 +32,9 @@ acknowledgement; keyboard v1 stays unchanged. Core routes unacknowledged
 presses at focus changes. Only the active region's primary subscription
 controls that boundary; key, clock and source are not admission identity.
 
-A window binds View, Size, regions::Context, view_options and rows facts.
-Options resolve window/Buffer-local state against session defaults.
-Composition binds each Plugin context. One Buffer watch fans changes out to
-all contexts. Window/tab close preserves Buffer text and History; explicit
-Buffer close remains separate.
+Composition binds View, Size, regions::Context, view_options and rows facts.
+Window/Buffer options resolve against session defaults. Contexts share one
+Buffer watch. Window/tab close preserves Buffer text and History.
 
 ## Committed presentation facts
 
@@ -125,9 +123,11 @@ Buffer Rd. A READ `snapshot` sibling gives a fresh passive `window::View`
 without processing input, changing modal state or consuming queued keys.
 Geometry projects its cursor through the same rows/options used to paint;
 last-completed window.current remains the fallback for legacy Plugins.
-Root Plugin facts remain aliases for the active session context.
-Legacy Plugins without this companion retain single-window support; a second
-attachment is refused before changing that Plugin's state.
+Root Plugin facts alias the active context. Vim dispatches via `/self/vim/bin`.
+A lookup under `/self/vim/windows/<context>/bin` creates names through the
+requested command in declaration order. Listing creates the remaining names.
+A bin watch observes their Create events. Closing the context retires them.
+A legacy Plugin refuses a second attachment before its state changes.
 
 Composition alone binds `windows.geometry` once. The READ geometry provider
 resolves a revisioned tree and editing-area bounds into rectangles, neighbours,

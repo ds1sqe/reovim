@@ -1412,6 +1412,31 @@ keys preview : q Enter
 ended preview
 [[ "$ENDED" == 0 ]] || fail 'the options preview changed the plan'
 
+# A surviving split still publishes commands through its own path.
+start splitpub "$DIR/plans" "$BIN preview.md"
+editing splitpub preview.md
+first="$("$BIN" cli ls "$vim/windows")"
+keys splitpub : split Enter
+shown splitpub '────────'
+keys splitpub C-w w : q Enter : 'set number?' Enter
+shown splitpub 'number: off' bottom
+survivor="$("$BIN" cli ls "$vim/windows")"
+[[ "$survivor" != "$first" && "$survivor" =~ ^[0-9]+$ ]] \
+    || fail "closing the original left contexts $survivor"
+[[ "$("$BIN" cli cat "$vim/windows/$survivor/options/number")" == 0 ]] \
+    || fail "the surviving split lost its number option"
+keys splitpub : new Enter
+shown splitpub '\[No Name\]  1:1' bottom
+keys splitpub : options Enter
+shown splitpub 'colorscheme: default'
+keys splitpub : q Enter
+shown splitpub '\[No Name\]  1:1' bottom
+keys splitpub : q Enter
+editing splitpub preview.md
+keys splitpub : q Enter
+ended splitpub
+[[ "$ENDED" == 0 ]] || fail "the surviving split did not quit"
+
 # --- a Fipe game over a Buffer and a runaway bound resolver -----------
 mkdir -p "$DIR/tetromino" "$DIR/tetromino-home/reovim"
 printf 'buffer stays\n' > "$DIR/tetromino/f"

@@ -30,6 +30,11 @@ option cells and captures the gutter before running the same workload.
 `REOVIM_PERF_WRAP=1` enables wrap, verifies the option cell and captures the
 wrapped view before measuring that unchanged 40 KiB workload.
 
+The standard run also opens and closes 24 horizontal splits in its 40 KiB
+Rust fixture before changing the layout or editing. Each `open_split`
+sample runs from the Enter after `:split` to the first PTY frame showing
+the fixture above and below the divider. The same 16 ms limit applies.
+
 Set `REOVIM_PERF_FENCED=1` for the fixed 40 KiB Markdown Rust-fence
 workload: ten warm-up pairs, then 400 measured insert/backspace keys.
 It uses the same PTY endpoint, observers, raw records and hard wall/service

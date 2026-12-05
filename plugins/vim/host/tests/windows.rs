@@ -8,6 +8,8 @@ mod mode;
 mod option_list;
 #[path = "windows/output.rs"]
 mod output;
+#[path = "windows/publication.rs"]
+mod publication;
 #[path = "windows/scroll.rs"]
 mod scroll;
 #[path = "windows/scroll_reference.rs"]
