@@ -19,7 +19,7 @@
 ##! Bind once through windows.geometry using Client composition alone.
 ##! Modal identifies the frontmost input-capturing placed window,
 ##! or NONE. Resolution uses the same bounds as painting.
-##! geometry api, version 1.
+##! geometry api, version 2.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.geometry>
 use client.window

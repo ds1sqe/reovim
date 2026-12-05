@@ -1450,15 +1450,18 @@ shown preview 'Options restored' bottom
 [[ "$("$BIN" cli cat "$vim/options/wrap")" == 0 ]] || fail 'wrap was kept'
 [[ "$("$BIN" cli cat "$vim/options/ignorecase")" == 1 ]] || fail 'ic was lost'
 keys preview : options Enter : 'set so=5' Enter C-w w : 'set so=3' Enter
+shown preview 'scrolloff: 3' bottom
 keys preview C-w w Escape
 shown preview 'Options restored' bottom
-keys preview : 'set so?' Enter
-shown preview 'scrolloff: 3' bottom
+keys preview : 'set so? ic?' Enter
+shown preview 'scrolloff: 3, ignorecase: on' bottom
 keys preview : options Enter : 'set tm=500' Enter C-w w : 'set tm=200' Enter
-keys preview C-w w : 'set tm=300' Enter Escape
+keys preview C-w w : 'set tm=300' Enter
+shown preview 'timeoutlen: 300' bottom
+keys preview Escape
 shown preview 'Options restored' bottom
-keys preview : 'set tm?' Enter
-shown preview 'timeoutlen: 200' bottom
+keys preview : 'set tm? ic?' Enter
+shown preview 'timeoutlen: 200, ignorecase: on' bottom
 keys preview q a : options Enter
 shown preview 'colorscheme: default'
 keys preview Escape

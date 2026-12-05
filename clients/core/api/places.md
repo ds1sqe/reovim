@@ -32,7 +32,8 @@ Closing a focused tool selects its live origin or a surviving file window.
 Closing an unfocused tool preserves the active window. A file retains its
 own buffer, cursor and scroll while a tool is open. Opening another buffer
 from a tool focuses its file origin, or the first file tile if the origin
-has closed. A float closes. A dock keeps its buffer and title.
+has closed. A float closes, including a side tool displayed as a modal float.
+A dock keeps its buffer and title.
 
 Vim's ordinary window-close commands dismiss a tool. Deleting the current
 listing buffer also dismisses its window. Split, only, equalize, fit, resize,

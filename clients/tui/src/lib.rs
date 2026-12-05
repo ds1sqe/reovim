@@ -427,11 +427,12 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn frame(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
-        self.frame_now(cols, rows)
+        self.prepare_frame(cols, rows)
+            .and_then(|()| self.frame_now(cols, rows))
             .or_else(|error| self.fold_pending_frame(error, cols, rows))
     }
 
-    fn frame_now(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
+    fn prepare_frame(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
         self.timing.set(self.timing_clock.map(|_| FrameTiming::default()));
         if !self.expiring {
             self.syntax_pending.set(false);
@@ -449,7 +450,11 @@ impl Tui {
         self.geometry.size(cols, height, rows);
         let host = self.host.clone();
         self.chrome.size(&host.own(), cols, rows)?;
-        if (cols, rows) != self.size
+        let resized = (cols, rows) != self.size;
+        if resized {
+            self.focus_resized_modal()?;
+        }
+        if resized
             || height != self.main_rows
             || self.geometry.focused(&self.ctx())?.revision != self.revision
         {
@@ -466,8 +471,12 @@ impl Tui {
             ops::write(&self.ctx(), self.cells.rows, 0, line(rows))?;
             ops::write(&self.ctx(), self.cells.cols, 0, line(cols))?;
         }
+        Ok(())
+    }
+
+    fn frame_now(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
         let (mut frame, mut targets, edges) =
-            self.compose_panes(cols, height)?;
+            self.compose_panes(cols, self.main_rows)?;
         if self.chrome.top(rows) > 0 {
             let line = self.chrome.top_line(cols, &self.theme.values);
             frame.lines.insert(0, line.text);

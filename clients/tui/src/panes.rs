@@ -233,20 +233,24 @@ impl Tui {
         Ok(areas)
     }
 
+    pub(super) fn focus_resized_modal(&self) -> Result<(), Error> {
+        let ctx = self.ctx();
+        let current = self.geometry.focused(&ctx)?;
+        let modal = self.geometry.modal_window(&ctx, current.revision)?;
+        if modal == NONE || modal == current.window {
+            return Ok(());
+        }
+        let mut calls: &dyn Calls = &ctx;
+        let result = windows::Call(&mut calls, self.cells.windows)
+            .focus(windows::Focus { window: modal, direction: String::new() });
+        match result {
+            Ok(_) | Err(Error::Busy | Error::Denied) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) fn size_panes(&mut self) -> Result<bool, Error> {
-        let current = self.geometry.focused(&self.ctx())?;
-        let focused = current.window;
-        let modal =
-            self.geometry.modal_window(&self.ctx(), current.revision)?;
-        let focused = if modal != NONE && modal != focused {
-            let ctx = self.ctx();
-            let mut calls: &dyn Calls = &ctx;
-            windows::Call(&mut calls, self.cells.windows).focus(
-                windows::Focus { window: modal, direction: String::new() },
-            )?
-        } else {
-            focused
-        };
+        let focused = self.geometry.focused(&self.ctx())?.window;
         let mut changed = false;
         for area in self.visible_areas()? {
             self.select(area.window)?;

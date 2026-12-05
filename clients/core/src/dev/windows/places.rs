@@ -30,8 +30,11 @@ impl Dev {
         let Some(place) = &state.pane(window)?.place else {
             return Ok(window);
         };
-        let dismiss = place.place == "float";
+        let floating = place.place == "float";
+        let side = place.place == "side";
         drop(state);
+        let dismiss =
+            floating || side && self.modal_place(ctx)? == Some(window);
         let mut target = self.after_window_close(window, false)?;
         while self.state.borrow().pane(target)?.place.is_some() {
             target = self.after_window_close(target, false)?;

@@ -8,8 +8,7 @@ Plugins own window contexts; TUI owns presentation and pointer routing.
 A window is a Client-owned region Resource over a Buffer rd, never another
 Buffer. Its Plugin produces a grid View or a canvas display source. A tab is
 an ordered Resource containing a tiled layout, [tool windows](places.md)
-and floating windows. A layout
-node is a Resource: a leaf refers to a window; a branch divides two children.
+and floating windows. A layout leaf names a window; a branch has two children.
 Identity is Rd; a tabline position or child name is not identity.
 
 Core owns the logical split tree, fractions, focus/recent/zoom and identities.
@@ -50,7 +49,7 @@ unsettled runs: geometry can collect runs before facts commit.
 
 ## Manager and layout
 
-`/self/dev/windows` offers windows v2 and enumerates live window Resources.
+`/self/dev/windows` offers windows v3 and enumerates live window Resources.
 Each retains window v2 and ask/size/view/current/context/layout/keyboard
 bindings; `Window.layout` is its row provider, not the split-tree node.
 Attachment returns the registered window Core is preparing while an attachment
@@ -209,8 +208,7 @@ window; only changing border presence advances the layout revision. Title is
 left aligned and clipped inside the upper border. Float sizes describe content;
 a border occupies outer cells and disappears when fewer than three rows or
 columns fit. Tiling stops painting decoration. TUI clips floats to the screen
-and paints them after chrome in z order; they may cover bars. This is private
-screen geometry: geometry v1 retains its tiled editing-area frame unchanged.
+and paints them over chrome in z order. Geometry v2 uses editing-area cells.
 
 Picker and which-key keep [regions v3](chrome.md#region-attachment), input and
 deadlines. Each attachment owns a real float, exposed by a READ encoded-Rd

@@ -1,10 +1,9 @@
 # Syntax module and installed parsers
 
-Run `modules/syntax/build [OUTPUT]` from the repository root. It builds
-`target/syntax.rvm` by default, containing the pinned tree-sitter 0.27.1
-runtime and the module. Bash, a hosted C11 `cc` and the system dynamic loader
-are required. This build performs no downloads or parser generation.
-Only the runtime source is vendored; `vendor/NOTICE` owns its provenance.
+From the repository root, `modules/syntax/build [OUTPUT]` bundles the module
+and tree-sitter 0.27.1 into `target/syntax.rvm` by default. It requires Bash,
+a hosted C11 `cc` and the system dynamic loader. Only the runtime is vendored
+(see `vendor/NOTICE`). The build needs no downloads or parser generation.
 
 From the Reovim checkout, run `scripts/syntax-install.sh rust` for Rust.
 Rerun it after an editor update to get client-scoped notices. It installs the

@@ -13,8 +13,6 @@ use super::{
     format, ops, publish, rooted, start_draft,
 };
 
-const FOCUS_REFUSED: &str = "Window switch refused during write";
-
 #[derive(Clone, Copy)]
 enum Content {
     Buffer,
@@ -26,16 +24,19 @@ pub struct Writing {
     content: Content,
     remaining: VecDeque<Rd>,
     target: Option<Rd>,
-    focus_refused: bool,
+    refusal: Option<&'static str>,
     pub(super) quit: Option<Quit>,
     pub(super) global: bool,
 }
 
 impl Editor {
-    pub(super) fn check_focus_write(&self) -> Result<(), Error> {
+    pub(super) fn check_window_write(
+        &self,
+        refusal: &'static str,
+    ) -> Result<(), Error> {
         if let Some(write) = self.writing.borrow_mut().as_mut() {
-            write.focus_refused = true;
-            self.says(FOCUS_REFUSED);
+            write.refusal = Some(refusal);
+            self.says(refusal);
             return Err(Error::Busy);
         }
         Ok(())
@@ -187,7 +188,7 @@ impl Editor {
             content,
             target,
             remaining: VecDeque::new(),
-            focus_refused: false,
+            refusal: None,
             quit: None,
             global: false,
         }));
@@ -233,8 +234,8 @@ impl Editor {
             self.fails(&format!("Applying prose options: {error:?}"));
             let diagnostic = self.publish_message(ctx);
             reported = reported.and(diagnostic);
-        } else if write.focus_refused {
-            self.says(FOCUS_REFUSED);
+        } else if let Some(refusal) = write.refusal {
+            self.says(refusal);
         }
         self.continue_save(ctx, write).and(reported)
     }
@@ -257,7 +258,7 @@ impl Editor {
         if let Some(next) = self.writing.borrow_mut().as_mut() {
             next.quit = write.quit;
             next.global = write.global;
-            next.focus_refused = write.focus_refused;
+            next.refusal = write.refusal;
             return Ok(());
         }
         if let Some(how) = write.quit {

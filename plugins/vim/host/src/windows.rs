@@ -200,7 +200,7 @@ impl window_owner::Api for Editor {
         self.settle_input(ctx, crate::BindingTurn::Handover)?;
         let target =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
-        self.check_focus_write()?;
+        self.check_window_write("Window switch refused during write")?;
         if self.vim.borrow().mode() == Mode::Command {
             return Err(Error::Busy);
         }
@@ -319,7 +319,9 @@ impl Editor {
     ) -> Result<(), Error> {
         if self.stay().is_ok_and(|active| active.window == window) {
             self.settle_input(ctx, crate::BindingTurn::Handover)?;
-            self.check_focus_write()?;
+            self.check_window_write(
+                "E565: Buffer change refused during write",
+            )?;
         }
         Ok(())
     }

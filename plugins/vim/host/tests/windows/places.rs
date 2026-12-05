@@ -386,3 +386,75 @@ fn showing_a_file_from_the_side_uses_the_tools_origin() {
     assert_eq!(it.editor.text(), "");
     assert_eq!(it.view(side).over, tool);
 }
+
+#[test]
+fn resizing_to_a_modal_side_tool_preserves_a_pending_command() {
+    let (it, mut tui) = Windows::with_tui("side-command");
+    let side = place(&it, "side", 2).unwrap();
+    it.focus(it.first);
+    tui.frame(100, 30).unwrap();
+    common::completed(&it.host, &mut tui, ":set");
+    let frame = tui.frame(59, 20).unwrap();
+    assert!(frame.lines.iter().any(|line| line.trim() == "side"));
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    common::completed(&it.host, &mut tui, " nu<CR>");
+    assert!(super::options(&it, it.first).number);
+    assert!(!super::options(&it, side).number);
+}
+
+#[test]
+fn swapping_a_file_toward_a_tool_explains_the_refusal() {
+    let (it, mut tui) = Windows::with_tui("swap-toward-tool");
+    common::completed(&it.host, &mut tui, ":ls<CR><C-w>k<Space>wmJ");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.editor.message(), "Not available in a tool window");
+}
+
+#[test]
+fn opening_a_file_dismisses_a_side_tool_displayed_as_a_float() {
+    let (it, mut tui) = Windows::with_tui("open-from-modal-side");
+    let side = place(&it, "side", 2).unwrap();
+    let frame = tui.frame(59, 20).unwrap();
+    assert_eq!(frame.lines[0].trim_end(), "side");
+    it.api(|c| {
+        c.show(windows::Show {
+            window: side,
+            ask: open::Ask { target: it.source("b"), ..empty() },
+        })
+    })
+    .unwrap();
+    assert!(it.api(|c| c.inspect(side)).is_err());
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.editor.text(), "other\n");
+}
+
+#[test]
+fn resizing_to_a_modal_side_tool_keeps_a_write_in_its_file() {
+    let (it, mut tui) = Windows::with_tui("side-write");
+    let source = super::SaveSource::new(b"before\n");
+    it.rig.load("controlled", source.booted()).unwrap();
+    let target = reovim_sdk::cell::resolve(
+        &it.host.own(),
+        reovim_sdk::walk::ROOT,
+        "/module/controlled/file",
+    )
+    .unwrap();
+    it.api(|c| {
+        c.show(windows::Show {
+            window: it.first,
+            ask: open::Ask { target, plugin: "vim".into(), ..empty() },
+        })
+    })
+    .unwrap();
+    place(&it, "side", 1).unwrap();
+    it.focus(it.first);
+    tui.frame(100, 30).unwrap();
+    reovim_rig::typed(&mut tui, "ix<Esc>:w<CR>");
+    assert!(source.started());
+    let frame = tui.frame(59, 20).unwrap();
+    assert_eq!(frame.lines[0].trim_end(), "side");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    source.complete(Ok(()));
+    common::settled(&it.host, &mut tui);
+    assert_eq!(source.bytes(), b"xbefore\n");
+}

@@ -937,8 +937,10 @@ impl Dev {
         let other = self.neighbour(ctx, window, request.direction)?;
         self.window_id(other)?;
         let mut state = self.state.borrow_mut();
-        if state.pane(other)?.place.is_some() {
-            return Ok(());
+        if state.pane(window)?.place.is_some()
+            || state.pane(other)?.place.is_some()
+        {
+            return Err(Error::Denied);
         }
         let model = &mut state.model;
         let a = model.leaf(window)?;

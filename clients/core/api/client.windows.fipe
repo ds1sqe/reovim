@@ -4,12 +4,14 @@
 ##! Buffer; they do not clone its text or History. Axis 1 is columns,
 ##! 2 rows; before places the new window before its sibling. NONE in
 ##! Split.ask.target inherits the source window's Buffer and Plugin.
-##! Show replaces one window's binding using the existing open Ask.
+##! Show replaces a window's binding with the open Ask. A placed
+##! tool directs the Ask to its file origin.
 ##! Focus direction is empty for the named window, or left/right/up/
 ##! down/next/previous/first/last/recent. NONE means current. Recent
 ##! selects the tab's last accessed window; previous is tree traversal.
 ##! Swap exchanges tile positions with a directional neighbour. At an
-##! edge it leaves the layout unchanged. Focus keeps its window.
+##! edge it leaves the layout unchanged. A swap involving a placed
+##! tool returns Denied. Focus keeps its window.
 ##! Fit with axis and size zero maximizes both dimensions.
 ##! Resize changes allocated cells, not Buffer state; equalize and
 ##! zoom are layout intents. Zoom toggles and preserves the split tree.
@@ -25,7 +27,7 @@
 ##! registered window Core is preparing during attachment, or the focused
 ##! window otherwise; current always retains actual layout/focus facts.
 ##! Placement returns revision and Float intent; tiled windows are Invalid.
-##! Screen clipping belongs to TUI; geometry v1 remains tiled geometry.
+##! Screen clipping belongs to TUI; geometry uses the editing area.
 ##! Share changes one live split in the current tab, never descendants.
 ##! Revision must match current(); require 0 < share < total. TUI owns
 ##! cell/minimum calculations and supplies its current content-cell total.
@@ -44,7 +46,7 @@
 ##! pointer-hit geometry. A missing snapshot returns Busy; changed text,
 ##! options, View or folds are Stale. Too many visible segments is NoSpace,
 ##! never a truncated final answer.
-##! windows api, version 2.
+##! windows api, version 3.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.windows>
 use client.open

@@ -19,12 +19,14 @@ declare! {
     /// Buffer; they do not clone its text or History. Axis 1 is columns,
     /// 2 rows; before places the new window before its sibling. NONE in
     /// Split.ask.target inherits the source window's Buffer and Plugin.
-    /// Show replaces one window's binding using the existing open Ask.
+    /// Show replaces a window's binding with the open Ask. A placed
+    /// tool directs the Ask to its file origin.
     /// Focus direction is empty for the named window, or left/right/up/
     /// down/next/previous/first/last/recent. NONE means current. Recent
     /// selects the tab's last accessed window; previous is tree traversal.
     /// Swap exchanges tile positions with a directional neighbour. At an
-    /// edge it leaves the layout unchanged. Focus keeps its window.
+    /// edge it leaves the layout unchanged. A swap involving a placed
+    /// tool returns Denied. Focus keeps its window.
     /// Fit with axis and size zero maximizes both dimensions.
     /// Resize changes allocated cells, not Buffer state; equalize and
     /// zoom are layout intents. Zoom toggles and preserves the split tree.
@@ -40,7 +42,7 @@ declare! {
     /// registered window Core is preparing during attachment, or the focused
     /// window otherwise; current always retains actual layout/focus facts.
     /// Placement returns revision and Float intent; tiled windows are Invalid.
-    /// Screen clipping belongs to TUI; geometry v1 remains tiled geometry.
+    /// Screen clipping belongs to TUI; geometry uses the editing area.
     /// Share changes one live split in the current tab, never descendants.
     /// Revision must match current(); require 0 < share < total. TUI owns
     /// cell/minimum calculations and supplies its current content-cell total.
@@ -59,7 +61,7 @@ declare! {
     /// pointer-hit geometry. A missing snapshot returns Busy; changed text,
     /// options, View or folds are Stale. Too many visible segments is NoSpace,
     /// never a truncated final answer.
-    api windows ver 2 {
+    api windows ver 3 {
         0 split(request: Split) -> Rd: WRITE;
         1 show(request: Show) -> (): WRITE;
         2 close(window: Rd) -> (): WRITE;
@@ -290,7 +292,7 @@ declare! {
     /// Bind once through windows.geometry using Client composition alone.
     /// Modal identifies the frontmost input-capturing placed window,
     /// or NONE. Resolution uses the same bounds as painting.
-    api geometry ver 1 {
+    api geometry ver 2 {
         0 allocate(request: Page) -> Rects: READ;
         1 neighbour(request: Neighbour) -> Rd: READ;
         2 hit(request: Hit) -> Rd: READ;

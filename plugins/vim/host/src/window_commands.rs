@@ -10,6 +10,8 @@ use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
 use crate::Editor;
 
+const TOOL_WINDOW: &str = "Not available in a tool window";
+
 impl Editor {
     pub(super) fn window_command(
         &self,
@@ -19,6 +21,12 @@ impl Editor {
         let result = self.windows_call(ctx, |call| {
             self.window_operation(ctx, call, command)
         });
+        if matches!(command, WindowCommand::Swap { .. })
+            && result == Err(Error::Denied)
+        {
+            self.fails(TOOL_WINDOW);
+            return Ok(());
+        }
         self.window_result(result, ())
     }
 
@@ -137,7 +145,7 @@ impl Editor {
         if matches!(command, WindowCommand::Close { index: 0, .. }) {
             return call.close(crate::NONE);
         }
-        self.fails("Not available in a tool window");
+        self.fails(TOOL_WINDOW);
         Ok(())
     }
 
