@@ -219,18 +219,14 @@ impl Editor {
         self.reloaded(ctx)
     }
 
-    pub(super) fn keep_options(
-        &self,
-        ctx: &dyn Calls,
-        origin: Rd,
-    ) -> Result<(), Error> {
+    pub(super) fn keep_options(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let source = self.vim.borrow().source().ok_or(Error::Gone)?;
         let preview = self
             .outputs
             .borrow_mut()
             .get_mut(&source)
             .and_then(|out| out.preview.take());
-        let result = self.close_output(ctx, origin);
+        let result = self.close_output(ctx);
         if result.is_err()
             && let Some(out) = self.outputs.borrow_mut().get_mut(&source)
         {

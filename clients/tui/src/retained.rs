@@ -83,6 +83,7 @@ impl Tui {
         range: (usize, usize),
         signs: (usize, usize),
         folds: crate::folds::Snapshot,
+        prepared: &mut Vec<crate::rows::Row>,
     ) -> Result<Snapshot, Error> {
         let laid = self.laid.as_ref().ok_or(Error::Gone)?;
         let key = Key {
@@ -100,7 +101,14 @@ impl Tui {
             && let Some(snapshot) = self.pane.presentation.borrow().as_ref()
             && snapshot.key.same(&key)
         {
-            self.concealed_facts(cols, size, range, &folds, &snapshot.runs);
+            self.concealed_facts(
+                cols,
+                size,
+                range,
+                &folds,
+                &snapshot.runs,
+                prepared,
+            );
             return Ok(snapshot.clone());
         }
         let bytes = self.pane.layout.token_bytes();
@@ -116,7 +124,7 @@ impl Tui {
                         && self.text().as_bytes()[signs.1 - 1] == b'\n',
                 ),
         )]);
-        self.concealed_facts(cols, size, range, &folds, &runs);
+        self.concealed_facts(cols, size, range, &folds, &runs, prepared);
         let mut snapshot = Snapshot {
             key,
             runs,
@@ -127,6 +135,8 @@ impl Tui {
             folds,
         };
         if snapshot.deadline().is_some() {
+            // The refreshed and expired looks can change row concealment.
+            prepared.clear();
             snapshot.runs = self.looks(&bytes);
             snapshot.tokens =
                 self.timed(Timed::Tokens, || self.tokens(&bytes)).0;
@@ -145,6 +155,7 @@ impl Tui {
         range: (usize, usize),
         folds: &crate::folds::Snapshot,
         runs: &[looks::Look],
+        prepared: &mut Vec<crate::rows::Row>,
     ) {
         let hidden: Vec<_> = runs
             .iter()
@@ -155,7 +166,7 @@ impl Tui {
             .map(|run| (crate::at_of(run.from), crate::at_of(run.to)))
             .collect();
         if !hidden.is_empty() {
-            self.prepare_facts(cols, size.0, size.1, range, folds, hidden);
+            *prepared = self.prepare_facts(cols, size, range, folds, hidden);
         }
     }
 

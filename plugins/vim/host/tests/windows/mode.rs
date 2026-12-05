@@ -79,16 +79,17 @@ fn insert_focus_commits_to_each_buffer_and_backspace_deletes() {
 }
 
 #[test]
-fn output_tiles_can_be_maximized_and_kept_alone() {
+fn tool_windows_keep_their_allocation_through_window_mode_commands() {
     let (it, mut tui) = Windows::with_tui("window-mode-output");
     let output = press(&it, &mut tui, ":ls<CR>");
     let listing = it.view(output).over;
     let usual = size(&it, output);
     assert_eq!(press(&it, &mut tui, "<Space>wm"), output);
-    assert!(size(&it, output).rows > usual.rows);
+    assert_eq!(size(&it, output), usual);
+    assert_eq!(it.editor.message(), "Not available in a tool window");
     assert_eq!(press(&it, &mut tui, "mo<Esc>"), output);
     assert_eq!(it.view(output).over, listing);
-    assert!(it.api(|call| call.inspect(it.first)).is_err());
+    assert!(it.api(|call| call.inspect(it.first)).is_ok());
     assert_eq!(mode(&it), b"normal\n");
 }
 

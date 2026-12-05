@@ -678,6 +678,7 @@ pub struct Vim {
     /// The bindings and the leader, which no swap of the region
     /// touches: a binding an `init` made outlives every Buffer.
     keymap: Keymap,
+    float_output: bool,
     /// The unnamed register, `None` until something fills it; an
     /// empty yank fills it, an empty delete does not.
     register: Option<Register>,

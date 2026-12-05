@@ -12,29 +12,29 @@ fn only_output(name: &str, setup: &str, only: &str, key: &str) {
     assert_ne!(output, origin.window);
     let listing = it.view(output).over;
     common::completed(&it.host, &mut tui, only);
-    assert!(it.api(|call| call.inspect(origin.window)).is_err());
+    assert_eq!(it.view(origin.window).over, file);
     common::completed(&it.host, &mut tui, key);
     tui.frame(80, 23).unwrap();
     let after = it.api(read_current).unwrap();
-    assert_eq!((after.tab, after.window), (origin.tab, output));
+    assert_eq!((after.tab, after.window), (origin.tab, origin.window));
     let root = it.tabs(|call| call.inspect(after.tab)).unwrap().root;
-    assert_eq!(it.api(|call| call.node(root)).unwrap().window, output);
-    assert_eq!(it.view(output).over, file);
+    assert_eq!(it.api(|call| call.node(root)).unwrap().window, origin.window);
+    assert_eq!(it.view(origin.window).over, file);
     assert!(ops::info(&it.host.own(), listing).is_err());
 }
 
 #[test]
-fn q_restores_the_file_in_the_last_tile_of_the_last_tab() {
+fn q_returns_to_the_last_file_tile_of_the_last_tab() {
     only_output("sole-tile", ":e b<CR>", "<C-w>o", "q");
 }
 
 #[test]
-fn q_restores_the_file_in_the_last_tile_with_another_tab_open() {
+fn q_returns_to_the_last_file_tile_with_another_tab_open() {
     only_output("sole-second-tab", ":tabnew b<CR>", ":only<CR>", "q");
 }
 
 #[test]
-fn escape_restores_the_file_after_window_mode_keeps_only_the_output() {
+fn escape_returns_to_the_file_after_window_mode_refuses_only() {
     only_output("sole-window-mode", ":e b<CR>", "<Space>wo<Esc>", "<Esc>");
 }
 
@@ -123,21 +123,27 @@ fn deleting_the_listing_origin_selects_the_same_neighbour_as_bdelete() {
 
 #[test]
 fn a_deleted_origin_buffer_uses_the_alternate_then_next_listed_file() {
-    for reopen in [true, false] {
+    for alternate in [true, false] {
         let (it, mut tui) = Windows::with_tui("output-deleted-file");
-        let original = it.view(it.first).over;
-        common::completed(&it.host, &mut tui, ":ls<CR><C-w>o:bd 0<CR>");
         let ctx = it.host.own();
+        let draft = |name| {
+            reovim_client_region::drafted(&ctx, Some(it.source(name))).unwrap()
+        };
+        let first = it.view(it.first).over;
+        let next = draft("b");
+        let (original, replacement, number) = if alternate {
+            common::completed(&it.host, &mut tui, ":e b<CR>");
+            (next, first, "1")
+        } else {
+            (first, next, "0")
+        };
+        common::completed(&it.host, &mut tui, ":ls<CR>");
+        let listing = it.api(read_current).unwrap().window;
+        common::completed(&it.host, &mut tui, &format!(":bd {number}<CR>"));
         assert!(ops::info(&ctx, original).is_err());
-        let alternate = reopen.then(|| {
-            reovim_client_region::drafted(&ctx, Some(it.source("a"))).unwrap()
-        });
-        let next =
-            reovim_client_region::drafted(&ctx, Some(it.source("b"))).unwrap();
-        let output = it.api(read_current).unwrap().window;
+        assert_eq!(it.api(read_current).unwrap().window, listing);
         common::completed(&it.host, &mut tui, "q");
-        tui.frame(80, 23).unwrap();
-        assert_eq!(it.view(output).over, alternate.unwrap_or(next));
+        assert_eq!(it.view(it.first).over, replacement);
     }
 }
 
@@ -153,7 +159,7 @@ fn dismissing_output_without_a_file_opens_a_fresh_unnamed_buffer() {
     let status = tui.frame(80, 23).unwrap().status;
     assert!(status.starts_with("[No Name]"), "{status}");
     let current = it.api(read_current).unwrap();
-    assert_eq!((current.tab, current.window), (output.tab, output.window));
+    assert_eq!((current.tab, current.window), (output.tab, it.first));
     assert!(ops::info(&it.host.own(), listing).is_err());
     common::completed(&it.host, &mut tui, "ifresh<Esc>");
     assert_eq!(it.editor.text(), "fresh");
@@ -188,4 +194,20 @@ fn enter_in_plain_output_keeps_its_vim_binding() {
     common::completed(&it.host, &mut tui, "<CR>");
     assert_eq!(it.api(read_current).unwrap().window, listing);
     assert_eq!(it.view(listing).cursor, 6);
+}
+
+#[test]
+fn listing_title_spans_the_file_split_and_dismissal_keeps_its_origin() {
+    let (it, mut tui) = Windows::with_tui("placed-list");
+    common::completed(&it.host, &mut tui, ":vsplit b<CR>");
+    let origin = it.api(read_current).unwrap().window;
+    let view = it.view(origin);
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    let frame = tui.frame(80, 23).unwrap();
+    let title = frame.lines.iter().position(|row| row.trim_end() == ":ls");
+    assert!(title.is_some(), "{:?}", frame.lines);
+    common::completed(&it.host, &mut tui, "q");
+    assert_eq!(it.api(read_current).unwrap().window, origin);
+    assert_eq!(it.view(origin).cursor, view.cursor);
+    assert_eq!(it.view(origin).top, view.top);
 }

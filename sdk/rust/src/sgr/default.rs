@@ -82,7 +82,9 @@ pub(super) fn meaning(id: u64) -> Option<u64> {
         }
         super::HEADING => look::BOLD | look::fg(look::DEFAULT),
         super::EMPHASIS => look::ITALIC,
-        super::STRONG | super::NUMBER_CURRENT => look::BOLD,
+        super::STRONG | super::NUMBER_CURRENT | super::PANEL_TITLE => {
+            look::BOLD
+        }
         super::CODE | super::QUOTE | super::RULE | super::FENCE => {
             look::fg(look::rgb(140, 248, 247))
         }
@@ -104,6 +106,9 @@ pub(super) fn meaning(id: u64) -> Option<u64> {
         }
         super::NOTIFICATION | super::WHICHKEY => {
             look::fg(look::DEFAULT) | look::bg(look::rgb(7, 8, 13))
+        }
+        super::PANEL_BACKGROUND => {
+            look::fg(look::rgb(214, 216, 222)) | look::bg(look::rgb(16, 17, 22))
         }
         super::PICKER => {
             look::fg(look::DEFAULT) | look::bg(look::rgb(44, 46, 51))

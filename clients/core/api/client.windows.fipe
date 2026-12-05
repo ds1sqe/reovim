@@ -29,6 +29,9 @@
 ##! Share changes one live split in the current tab, never descendants.
 ##! Revision must match current(); require 0 < share < total. TUI owns
 ##! cell/minimum calculations and supplies its current content-cell total.
+##! Place opens an ordinary window outside the file tree. Ask.name
+##! is its title; place is side, bottom or float. Content_lines is
+##! the number of source lines. TUI chooses geometry at each size.
 ##! See windows.md.
 ##! Facts reads committed Client View and pre-decoration source geometry
 ##! without executing its Plugin. Generation is draft content generation,
@@ -89,6 +92,17 @@ pub type Split {
     pub before: Bool,
     ## The size field.
     pub size: U64,
+}
+## The Place type.
+pub type Place {
+    ## The origin field.
+    pub origin: Rd<()>,
+    ## The ask field.
+    pub ask: client.open.Ask,
+    ## The place field.
+    pub place: String,
+    ## The content_lines field.
+    pub content_lines: U64,
 }
 ## The Show type.
 pub type Show {
@@ -192,6 +206,12 @@ pub type Window {
     pub kind: U8,
     ## The floating field.
     pub floating: Bool,
+    ## The place field.
+    pub place: String,
+    ## The title field.
+    pub title: String,
+    ## The content_lines field.
+    pub content_lines: U64,
 }
 ## The Node type.
 pub type Node {
@@ -250,3 +270,5 @@ pub share: (h: Rd<client.windows>) -> (revision: U64) -> (node: Rd<()>) -> (shar
 pub facts: (h: Rd<client.windows>) -> (window: Rd<()>) -> Facts
 ## Needs WRITE.
 pub swap: (h: Rd<client.windows>) -> (window: Rd<()>) -> (direction: String) -> ()
+## Needs WRITE.
+pub place: (h: Rd<client.windows>) -> (origin: Rd<()>) -> (ask: client.open.Ask) -> (place: String) -> (content_lines: U64) -> Rd<()>

@@ -30,29 +30,16 @@ impl Tui {
         let requested_top =
             self.pane.layout.initial(view).saturating_sub(self.origin());
         let folds = self.fold_snapshot()?;
-        let scrolloff = at_of(self.pane.options.values.scrolloff);
-        let margin = scrolloff.min(height / 2);
-        let look_height =
-            if self.pane.options.values.wrap { height * 2 } else { height };
-        let look_range = source_range(
-            text,
-            requested_top,
-            cursor,
-            look_height,
-            margin,
-            &folds.items,
-        );
-        let range = source_range(
-            text,
-            requested_top,
-            cursor,
-            height * 2,
-            margin,
-            &folds.items,
-        );
-        self.prepare_facts(cols, width, height, range, &folds, Vec::new());
-        let snapshot =
-            self.presentation(cols, (width, height), range, look_range, folds)?;
+        let (range, look_range) =
+            self.source_ranges(requested_top, cursor, height, &folds.items);
+        let facts_gutter = self.gutter(width, self.pane.layout.signs.get());
+        let (snapshot, prepared) = self.source_geometry(
+            cols,
+            (width, height),
+            range,
+            look_range,
+            folds,
+        )?;
         let signs = crate::signs::selected(snapshot.signs);
         if !self.expiring {
             snapshot.folds.validate(&self.ctx())?;
@@ -61,16 +48,31 @@ impl Tui {
         let decorations = decorated(self, snapshot.runs);
         let mut hidden = rows::hidden(decorations.iter().map(|(_, run)| run));
         hidden.extend(rows::hidden_spans(&view.spans, self.origin()));
-        let rows = rows::build(
-            text,
-            width - gutter,
-            &self.pane.options.values,
-            &hidden,
+        // Source facts already projected these rows with the latest conceal.
+        // Virtual cells, new signs or expired spans require fresh geometry.
+        let rows = if facts_gutter == gutter
+            && snapshot.lines.is_empty()
+            && !prepared.is_empty()
+        {
+            prepared
+        } else {
+            rows::build(
+                text,
+                width - gutter,
+                &self.pane.options.values,
+                &hidden,
+                cursor,
+                range,
+                (&snapshot.lines, &snapshot.folds.items),
+            )
+        };
+        let first = rows::top(
+            &rows,
             cursor,
-            range,
-            (&snapshot.lines, &snapshot.folds.items),
+            requested_top,
+            height,
+            at_of(self.pane.options.values.scrolloff),
         );
-        let first = rows::top(&rows, cursor, requested_top, height, scrolloff);
         let top = rows::top_byte(text, &rows[first]);
         self.pane.layout.painted_top(
             top + self.origin(),
@@ -162,16 +164,60 @@ impl Tui {
         self.timed(Timed::Tokens, || self.tokens(&bytes)).0
     }
 
+    fn source_ranges(
+        &self,
+        requested_top: usize,
+        cursor: usize,
+        height: usize,
+        folds: &[reovim_client_api::folds::Closed],
+    ) -> ((usize, usize), (usize, usize)) {
+        let margin = at_of(self.pane.options.values.scrolloff).min(height / 2);
+        let source = |rows| {
+            source_range(
+                self.text(),
+                requested_top,
+                cursor,
+                rows,
+                margin,
+                folds,
+            )
+        };
+        let range = source(height * 2);
+        let look_range =
+            if self.pane.options.values.wrap { range } else { source(height) };
+        (range, look_range)
+    }
+
+    fn source_geometry(
+        &self,
+        cols: u16,
+        size: (usize, usize),
+        range: (usize, usize),
+        look_range: (usize, usize),
+        folds: crate::folds::Snapshot,
+    ) -> Result<(crate::retained::Snapshot, Vec<rows::Row>), Error> {
+        let mut prepared =
+            self.prepare_facts(cols, size, range, &folds, Vec::new());
+        let snapshot = self.presentation(
+            cols,
+            size,
+            range,
+            look_range,
+            folds,
+            &mut prepared,
+        )?;
+        Ok((snapshot, prepared))
+    }
+
     pub(super) fn prepare_facts(
         &self,
         cols: u16,
-        width: usize,
-        height: usize,
+        (width, height): (usize, usize),
         range: (usize, usize),
         folds: &crate::folds::Snapshot,
         mut hidden: Vec<(usize, usize)>,
-    ) {
-        let Some(view) = self.pane.shown.as_ref() else { return };
+    ) -> Vec<rows::Row> {
+        let Some(view) = self.pane.shown.as_ref() else { return Vec::new() };
         hidden.extend(rows::hidden_spans(&view.spans, self.origin()));
         let gutter = self.gutter(width, self.pane.layout.signs.get());
         let rows = rows::build(
@@ -192,12 +238,13 @@ impl Tui {
         );
         let top = rows::top_byte(self.text(), &rows[first]);
         let mapping =
-            rows.into_iter().skip(first).take(height).map(Some).collect();
+            rows.iter().skip(first).take(height).cloned().map(Some).collect();
         if let Some(projection) =
             self.projection(mapping, (cols, height), gutter, top, folds.clone())
         {
             self.pane.layout.prepare(projection);
         }
+        rows
     }
 
     fn projection(
@@ -300,7 +347,10 @@ fn paint_row(
     let theme = &tui.theme.values;
     let cursorline =
         values.cursorline && row.line == current && row.placement.is_none();
-    let normal = crate::theme::normal(theme);
+    let mut normal = crate::theme::normal(theme);
+    if tui.geometry.panel(tui.pane.window) {
+        normal = look::over(normal, theme.look(sgr::PANEL_BACKGROUND));
+    }
     let background = look::over(
         normal,
         if cursorline { theme.look(sgr::CURSORLINE) } else { 0 },

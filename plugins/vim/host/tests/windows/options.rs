@@ -100,7 +100,7 @@ fn every_boolean_cell_supports_on_off_toggle_query_and_reset() {
 
 #[test]
 fn closing_or_replacing_a_preview_restores_its_options() {
-    for keys in ["q", ":close<CR>", ":ls<CR>"] {
+    for keys in ["q", ":q<CR>", ":ls<CR>"] {
         let (it, mut tui) = options_scene("options-close");
         let original = all_values(&it);
         common::completed(&it.host, &mut tui, ":options<CR>Gx");
@@ -239,7 +239,9 @@ fn rollback_keeps_later_client_and_search_option_writes() {
 #[test]
 fn orphaned_options_list_accepts_plain_set() {
     let (it, mut tui) = options_scene("options-orphaned");
-    common::completed(&it.host, &mut tui, ":options<CR><C-w>w:q<CR>");
+    let origin = it.split();
+    common::completed(&it.host, &mut tui, ":options<CR>");
+    it.api(|call| call.close(origin)).unwrap();
     common::completed(&it.host, &mut tui, ":set so=7 kinetic<CR>");
     assert_eq!(common::cat(&it.host, "options/scrolloff"), "7\n");
     assert_eq!(common::cat(&it.host, "options/kinetic"), "1\n");

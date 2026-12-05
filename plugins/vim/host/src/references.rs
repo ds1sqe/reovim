@@ -253,7 +253,7 @@ impl Editor {
         ctx: &dyn Calls,
         origin: Option<Rd>,
     ) -> Result<(), Error> {
-        origin.map_or(Ok(()), |origin| self.close_output(ctx, origin))
+        origin.map_or(Ok(()), |_| self.close_output(ctx))
     }
 
     fn find_heading(

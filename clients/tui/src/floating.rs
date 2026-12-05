@@ -170,6 +170,13 @@ pub fn border(
     u64::from(!decoration.border.is_empty() && size.cols >= 3 && size.rows >= 3)
 }
 
+struct Layer {
+    area: Rect,
+    source: Frame,
+    base: u64,
+    anchor: Rd,
+}
+
 impl crate::Tui {
     pub(super) fn compose_chrome_and_floats(
         &mut self,
@@ -178,8 +185,11 @@ impl crate::Tui {
         rows: u16,
         targets: &mut Vec<crate::pointer::Area>,
     ) -> Result<(), Error> {
-        let focused = self.geometry.focused(&self.ctx())?.window;
+        let current = self.geometry.focused(&self.ctx())?;
+        let focused = current.window;
         let keyboard = self.chrome.keyboard_float().unwrap_or(focused);
+        let modal =
+            self.geometry.modal_window(&self.ctx(), current.revision)?;
         let mut floats = Vec::new();
         for area in self.float_areas()? {
             self.select(area.window)?;
@@ -189,18 +199,12 @@ impl crate::Tui {
                 crate::cell(crate::at_of(area.rows)).saturating_add(1),
                 area.window == keyboard,
             )?;
-            let base = self.chrome.float_base(area.window, &self.theme.values);
-            let inner = area.clone();
-            let (area, source) =
-                decorate(&self.ctx(), area, source, cols, rows, base)?;
-            let border = inner.col - area.col;
-            self.pointer_float(inner, border, targets)?;
-            floats.push((area, source, base));
+            let drawn =
+                self.float_frame(area, source, (cols, rows), targets)?;
+            floats.push(drawn);
         }
-        if let Some((_, source, _)) =
-            floats.iter().find(|f| f.0.window == focused)
-        {
-            frame.status.clone_from(&source.status);
+        if let Some(layer) = floats.iter().find(|f| f.area.window == focused) {
+            frame.status.clone_from(&layer.source.status);
         }
         self.select(focused)?;
         self.refresh_ruler(frame, cols)?;
@@ -208,18 +212,79 @@ impl crate::Tui {
             frame.status.clear();
         }
         self.chrome.compose(frame, cols, rows, &self.theme.values);
-        paint_floats(frame, floats, (cols, rows), keyboard);
+        if modal != reovim_client_api::NONE {
+            // Chrome hints and the modal's own attached views sit above it.
+            floats.sort_by_key(|layer| match layer.area.window {
+                rd if rd == modal => 1,
+                rd if layer.anchor == modal || self.chrome.is_float(rd) => 2,
+                _ => 0,
+            });
+        }
+        paint_floats(
+            frame,
+            floats,
+            (cols, rows),
+            keyboard,
+            modal,
+            self.theme.values.look(crate::sgr::DIM),
+        );
         Ok(())
+    }
+
+    fn float_frame(
+        &self,
+        area: Rect,
+        source: Frame,
+        (cols, rows): (u16, u16),
+        targets: &mut Vec<crate::pointer::Area>,
+    ) -> Result<Layer, Error> {
+        let theme = &self.theme.values;
+        if let Some(title) = self.geometry.tool_title(area.window) {
+            self.pointer_panel(area.clone(), targets);
+            let base = look::over(
+                crate::theme::normal(theme),
+                theme.look(crate::sgr::PANEL_BACKGROUND),
+            );
+            let title = styled(
+                crate::shown(&title, crate::at_of(area.cols)),
+                look::over(base, theme.look(crate::sgr::PANEL_TITLE)),
+            );
+            let mut source = source;
+            source.lines.insert(0, title.text);
+            source.runs.insert(0, title.runs);
+            source.cursor.0 = source.cursor.0.saturating_add(1);
+            let mut outer = area;
+            outer.rows += 1;
+            outer.row -= 1;
+            return Ok(Layer {
+                area: outer,
+                source,
+                base,
+                anchor: reovim_client_api::NONE,
+            });
+        }
+        let base = self.chrome.float_base(area.window, theme);
+        let inner = area.clone();
+        let (area, source) =
+            decorate(&self.ctx(), area, source, cols, rows, base)?;
+        let border = inner.col - area.col;
+        let anchor = self.pointer_float(inner, border, targets)?;
+        Ok(Layer { area, source, base, anchor })
     }
 }
 
 fn paint_floats(
     frame: &mut Frame,
-    floats: Vec<(Rect, Frame, u64)>,
+    floats: Vec<Layer>,
     size: (u16, u16),
     keyboard: Rd,
+    modal: Rd,
+    dim: u64,
 ) {
-    for (area, source, base) in floats {
+    for Layer { area, source, base, .. } in floats {
+        if area.window == modal {
+            dim_frame(frame, size.0, dim);
+        }
         paint(frame, &source, &area, size, base);
         if area.window == keyboard {
             frame.cursor = (
@@ -228,6 +293,17 @@ fn paint_floats(
             );
             frame.shape = source.shape;
         }
+    }
+}
+
+fn dim_frame(frame: &mut Frame, cols: u16, dim: u64) {
+    for (text, runs) in frame.lines.iter_mut().zip(&mut frame.runs) {
+        // Screen consumers read disjoint runs. Resolve the extra layer
+        // here, including unstyled gaps and trailing cells.
+        runs.push(display::Run { from: 0, to: u64::MAX, style: dim });
+        let line = crate::composition::pane_line(text, runs, cols, 0);
+        *text = line.text;
+        *runs = line.runs;
     }
 }
 
@@ -254,9 +330,7 @@ fn paint_row(
     base: u64,
 ) {
     let row = crate::at_of(area.row) + local;
-    let Some(text) = frame.lines.get_mut(row) else { return };
-    let mut line =
-        crate::composition::pane_line(text, &frame.runs[row], cols, 0);
+    let Some(behind) = frame.lines.get(row) else { return };
     let text = source.lines.get(local).map_or("", String::as_str);
     let runs = source.runs.get(local).map_or(&[][..], Vec::as_slice);
     let above = crate::composition::pane_line(
@@ -265,6 +339,13 @@ fn paint_row(
         crate::cell(crate::at_of(area.cols)),
         base,
     );
+    if area.col == 0 && area.cols == u64::from(cols) {
+        frame.lines[row] = above.text;
+        frame.runs[row] = above.runs;
+        return;
+    }
+    let mut line =
+        crate::composition::pane_line(behind, &frame.runs[row], cols, 0);
     overlay(&mut line, &above, crate::at_of(area.col));
     frame.lines[row] = line.text;
     frame.runs[row] = line.runs;

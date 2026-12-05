@@ -59,6 +59,9 @@ impl Dev {
         mut request: windows::Float,
     ) -> Result<(), Error> {
         request.window = self.window_id(request.window)?;
+        if self.state.borrow().pane(request.window)?.place.is_some() {
+            return Err(Error::Invalid);
+        }
         self.validate_float(&request)?;
         let tiled =
             !self.state.borrow().model.floats.contains_key(&request.window);

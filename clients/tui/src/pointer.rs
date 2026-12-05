@@ -5,7 +5,7 @@ use reovim_client_api::NONE;
 use reovim_client_api::windows::{
     geometry::Rect, pointer as wire, pointer_rows, windows,
 };
-use reovim_kernel_interface::Calls;
+use reovim_kernel_interface::{Calls, Rd};
 
 #[derive(Default)]
 pub struct Pointer {
@@ -19,6 +19,8 @@ pub struct Pointer {
 pub struct Area {
     rect: Rect,
     metrics: pointer_rows::Metrics,
+    anchor: Rd,
+    top: u64,
     border: u64,
     focusable: bool,
     mouse: bool,
@@ -37,7 +39,7 @@ impl Area {
         else {
             return false;
         };
-        let start = self.rect.row.saturating_sub(self.border);
+        let start = self.top;
         let left = self.rect.col.saturating_sub(self.border);
         row >= start
             && row
@@ -88,11 +90,20 @@ impl Tui {
         if event.action == 1 {
             self.kinetic.clear();
         }
-        if self.pointer_edge(&event)? {
+        let current = self.geometry.focused(&self.ctx())?;
+        let modal =
+            self.geometry.modal_window(&self.ctx(), current.revision)?;
+        if modal != NONE {
+            self.confine_capture(modal);
+        }
+        if modal == NONE && self.pointer_edge(&event)? {
             return Ok(());
         }
         let captured = self.pointing.capture.clone();
-        let area = self.pointer_target(&event, captured.as_ref());
+        let area = self.pointer_target(&event, captured.as_ref(), modal);
+        if modal != NONE && area.is_none() {
+            return Ok(());
+        }
         let result = self.pointer_event(&mut event, area, captured.as_ref());
         if matches!(result, Err(Error::Gone | Error::Closed)) {
             self.pointing.capture = None;
@@ -102,10 +113,27 @@ impl Tui {
         Ok(())
     }
 
+    fn confine_capture(&mut self, modal: Rd) {
+        self.pointing.edge = None;
+        let Some(held) = self.pointing.capture.as_ref() else { return };
+        let visible = self.pointing.areas.iter().any(|area| {
+            area.rect.window == held.area.rect.window
+                && (area.rect.window == modal || area.anchor == modal)
+        });
+        if !visible {
+            self.pointing.capture = None;
+        }
+    }
+
+    pub(super) fn pointer_panel(&self, rect: Rect, areas: &mut Vec<Area>) {
+        self.pointer_area(rect, 0, (true, true), NONE, areas);
+    }
+
     fn pointer_target(
         &self,
         event: &wire::Event,
         captured: Option<&Capture>,
+        modal: Rd,
     ) -> Option<Area> {
         if let Some(captured) =
             captured.filter(|_| matches!(event.action, 0 | 2))
@@ -121,6 +149,11 @@ impl Tui {
             .areas
             .iter()
             .rev()
+            .filter(|area| {
+                modal == NONE
+                    || area.rect.window == modal
+                    || area.anchor == modal
+            })
             .find(|area| area.mouse && area.contains(event.row, event.col))
             .cloned()
     }
@@ -197,7 +230,7 @@ impl Tui {
 
     pub(super) fn pointer_tile(&self, mut rect: Rect, areas: &mut Vec<Area>) {
         rect.row += u64::from(self.chrome.top(self.size.1));
-        self.pointer_area(rect, 0, true, true, areas);
+        self.pointer_area(rect, 0, (true, true), NONE, areas);
     }
 
     pub(super) fn pointer_float(
@@ -205,7 +238,7 @@ impl Tui {
         rect: Rect,
         border: u64,
         areas: &mut Vec<Area>,
-    ) -> Result<(), Error> {
+    ) -> Result<Rd, Error> {
         let ctx = self.ctx();
         let mut calls: &dyn Calls = &ctx;
         let request = windows::Call(&mut calls, self.cells.windows)
@@ -214,11 +247,11 @@ impl Tui {
         self.pointer_area(
             rect,
             border,
-            request.focusable,
-            request.mouse,
+            (request.focusable, request.mouse),
+            request.anchor,
             areas,
         );
-        Ok(())
+        Ok(request.anchor)
     }
 
     pub(super) fn pointer_areas(
@@ -321,15 +354,19 @@ impl Tui {
         &self,
         rect: Rect,
         border: u64,
-        focusable: bool,
-        mouse: bool,
+        (focusable, mouse): (bool, bool),
+        anchor: Rd,
         areas: &mut Vec<Area>,
     ) {
         let Some(layout) = self.layouts.get(rect.window) else { return };
         let Some(metrics) = layout.painted_metrics() else { return };
         areas.push(Area {
+            top: rect.row.saturating_sub(
+                border + u64::from(self.geometry.panel(rect.window)),
+            ),
             rect,
             metrics,
+            anchor,
             border,
             focusable,
             mouse,

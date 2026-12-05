@@ -7,7 +7,8 @@ Plugins own window contexts; TUI owns presentation and pointer routing.
 
 A window is a Client-owned region Resource over a Buffer rd, never another
 Buffer. Its Plugin produces a grid View or a canvas display source. A tab is
-an ordered Resource containing a tiled layout and floating windows. A layout
+an ordered Resource containing a tiled layout, [tool windows](places.md)
+and floating windows. A layout
 node is a Resource: a leaf refers to a window; a branch divides two children.
 Identity is Rd; a tabline position or child name is not identity.
 
@@ -18,7 +19,6 @@ intent, never compute screen rectangles. Kernel sees Resources and declared
 operations, never text positions, tabs, viewports or input policy.
 
 Vim state ownership:
-
 - Window: cursor, top, desired column, local viewport options, remembered
   per-Buffer view, alternate Buffer, jumplist, closed folds and Visual state.
 - Buffer: text, History, local marks, changelist and last Visual marks.

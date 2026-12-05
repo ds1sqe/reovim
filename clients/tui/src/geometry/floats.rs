@@ -66,6 +66,10 @@ fn collect(
     {
         return Ok(());
     }
+    let places = provider.places(ctx, tree.revision)?;
+    if tree.size.cols < 100 && places.is_panel(placement.request.anchor) {
+        return Ok(());
+    }
     pending.push(placement.request);
     Ok(())
 }

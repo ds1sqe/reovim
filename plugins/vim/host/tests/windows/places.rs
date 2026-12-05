@@ -1,0 +1,298 @@
+//! Tool windows share the Client's geometry and input routing.
+
+use super::{Windows, common, empty, read_current, windows};
+use reovim_client_api::{open, window};
+use reovim_kernel_interface::{Error, Rd};
+use reovim_sdk::{decode, look, ops};
+
+fn place(it: &Windows, name: &str, lines: u64) -> Result<Rd, Error> {
+    it.api(|c| {
+        c.place(windows::Place {
+            origin: it.first,
+            ask: open::Ask {
+                target: it.view(it.first).over,
+                name: name.into(),
+                plugin: "vim".into(),
+                ..empty()
+            },
+            place: name.into(),
+            content_lines: lines,
+        })
+    })
+}
+
+fn size(it: &Windows, window: Rd) -> window::Size {
+    let ctx = it.host.own();
+    decode(
+        &ops::bytes(&ctx, ops::lookup(&ctx, window, "size").unwrap()).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn side_and_bottom_share_the_tab_and_resize_at_their_breakpoints() {
+    let (it, mut tui) = Windows::with_tui("side-bottom");
+    let side = place(&it, "side", 1).unwrap();
+    let bottom = place(&it, "bottom", 2).unwrap();
+    assert_eq!(place(&it, "side", 1), Err(Error::Busy));
+    assert_eq!(place(&it, "bottom", 1), Err(Error::Busy));
+    let frame = tui.frame(100, 30).unwrap();
+    assert_eq!(size(&it, side).cols, 40);
+    assert_eq!(size(&it, bottom), window::Size { cols: 100, rows: 2 });
+    assert!(frame.lines.iter().any(|line| line.starts_with("side ")));
+    assert!(frame.lines.iter().any(|line| line.trim_end() == "bottom"));
+    assert_eq!(size(&it, it.first).cols, 60);
+    it.focus(it.first);
+    let frame = tui.frame(59, 20).unwrap();
+    assert_eq!(frame.lines[0].trim_end(), "side");
+    assert_eq!(size(&it, side), window::Size { cols: 59, rows: 19 });
+    assert_eq!(it.api(read_current).unwrap().window, side);
+    it.focus(it.first);
+    assert_eq!(it.api(read_current).unwrap().window, side);
+    tui.frame(60, 20).unwrap();
+    assert_eq!(size(&it, side).cols, 40);
+    it.focus(it.first);
+    it.api(|c| c.close(side)).unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    tui.frame(60, 20).unwrap();
+    assert_eq!(size(&it, it.first).cols, 60);
+}
+
+#[test]
+fn modal_output_dims_the_file_and_contains_pointer_and_key_input() {
+    let (it, mut tui) = Windows::with_tui("modal-output");
+    common::completed(&it.host, &mut tui, ":set output=float<CR>");
+    assert_eq!(it.editor.message(), "output: float");
+    tui.pointer(super::scroll::packet(1, 2, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    let origin = it.view(it.first);
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    let modal = it.api(read_current).unwrap().window;
+    let frame = tui.frame(100, 30).unwrap();
+    assert_eq!(size(&it, modal), window::Size { cols: 80, rows: 23 });
+    assert_eq!(&frame.lines[3][10..13], ":ls");
+    assert!(frame.runs[0].iter().any(|r| r.style & look::DIM != 0));
+    assert!(frame.runs[3].iter().any(|r| {
+        r.from <= 10
+            && 10 < r.to
+            && r.style & look::BOLD != 0
+            && r.style & look::DIM == 0
+    }));
+    for (action, dy) in [(0, 0), (2, 0), (1, 0), (3, 4)] {
+        tui.pointer(super::scroll::packet(0, 1, action, dy)).unwrap();
+        tui.tick().unwrap();
+    }
+    common::completed(&it.host, &mut tui, "<C-w>wj");
+    assert_eq!(it.api(read_current).unwrap().window, modal);
+    assert_eq!(it.view(it.first).cursor, origin.cursor);
+    assert_eq!(it.view(it.first).top, origin.top);
+    let frame = tui.frame(59, 12).unwrap();
+    assert_eq!(frame.lines[0].trim_end(), ":ls");
+    assert_eq!(size(&it, modal), window::Size { cols: 59, rows: 11 });
+    common::completed(&it.host, &mut tui, "<Esc>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    let frame = tui.frame(100, 30).unwrap();
+    assert!(frame.runs[0].iter().all(|r| r.style & look::DIM == 0));
+}
+
+#[test]
+fn closing_an_unfocused_tool_keeps_the_users_new_view_and_focus() {
+    let (it, mut tui) = Windows::with_tui("close-unfocused");
+    let second = it.split();
+    it.focus(it.first);
+    let side = place(&it, "side", 1).unwrap();
+    it.focus(it.first);
+    common::completed(&it.host, &mut tui, "G$");
+    let changed = it.view(it.first);
+    it.focus(second);
+    it.api(|c| c.close(side)).unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, second);
+    assert_eq!(it.view(it.first).cursor, changed.cursor);
+    assert_eq!(it.view(it.first).top, changed.top);
+}
+
+#[test]
+fn an_attached_preview_loses_its_cells_below_one_hundred_columns() {
+    let (it, mut tui) = Windows::with_tui("place-preview");
+    let view = it.split();
+    let modal = place(&it, "float", 1).unwrap();
+    it.api(|c| {
+        c.floating(windows::Float {
+            window: view,
+            anchor: modal,
+            at: 0,
+            corner: 0,
+            row: 2,
+            col: 3,
+            width: 10,
+            height: 3,
+            z: 50,
+            focusable: false,
+            mouse: true,
+        })
+    })
+    .unwrap();
+    it.api(|c| {
+        c.show(windows::Show {
+            window: view,
+            ask: open::Ask {
+                target: it.source("b"),
+                plugin: "vim".into(),
+                ..empty()
+            },
+        })
+    })
+    .unwrap();
+    let wide = tui.frame(100, 22).unwrap();
+    assert!(wide.lines.iter().any(|line| line.contains("other")));
+    let narrow = tui.frame(99, 22).unwrap();
+    assert!(narrow.lines.iter().all(|line| !line.contains("other")));
+    assert_eq!(it.api(read_current).unwrap().window, modal);
+}
+
+#[test]
+fn named_bdelete_from_a_third_window_closes_both_old_file_tiles() {
+    let (it, mut tui) = Windows::with_tui("bdelete-shown");
+    let old = it.view(it.first).over;
+    let second = it.split();
+    common::completed(&it.host, &mut tui, ":vsplit b<CR>");
+    let kept = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, ":bd a<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, kept);
+    assert_eq!(it.editor.text(), "other\n");
+    assert!(it.api(|c| c.inspect(it.first)).is_err());
+    assert!(it.api(|c| c.inspect(second)).is_err());
+    assert!(ops::info(&it.host.own(), old).is_err());
+}
+
+#[test]
+fn bdelete_preflights_a_parked_vim_binding_before_closing_any_tile() {
+    let (it, mut tui) = Windows::with_tui("bdelete-parked");
+    let old = it.view(it.first).over;
+    let parked = it.split();
+    it.api(|c| {
+        c.show(windows::Show {
+            window: parked,
+            ask: open::Ask { plugin: "cli".into(), ..empty() },
+        })
+    })
+    .unwrap();
+    it.focus(it.first);
+    common::completed(&it.host, &mut tui, ":vsplit b<CR>");
+    let kept = it.api(read_current).unwrap().window;
+    let cli = it.api(|c| c.inspect(parked)).unwrap().view;
+    common::completed(&it.host, &mut tui, ":bd! 0<CR>");
+    assert_eq!(it.editor.message(), "E516: No buffers were deleted: bd! 0");
+    assert_eq!(it.api(read_current).unwrap().window, kept);
+    assert_eq!(it.view(it.first).over, old);
+    assert_eq!(it.api(|c| c.inspect(parked)).unwrap().view, cli);
+    assert_eq!(
+        ops::bytes(&it.host.own(), old).unwrap(),
+        b"alpha\nbeta\ngamma\ndelta\n"
+    );
+}
+
+#[test]
+fn structural_keys_refuse_tools_and_file_commands_preserve_docks() {
+    let (it, mut tui) = Windows::with_tui("place-commands");
+    let peer = it.split();
+    let side = place(&it, "side", 1).unwrap();
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    let bottom = it.api(read_current).unwrap().window;
+    for keys in [
+        "<C-w>v",
+        "<C-w>c",
+        "<C-w>=",
+        "<C-w>|",
+        ":only<CR>",
+        "<Space>wm",
+        "H",
+        "J",
+        "K",
+        "L",
+        "o",
+    ] {
+        common::completed(&it.host, &mut tui, keys);
+        assert_eq!(
+            it.editor.message(),
+            "Not available in a tool window",
+            "{keys}"
+        );
+        assert_eq!(it.api(read_current).unwrap().window, bottom);
+        assert!(it.api(|c| c.inspect(peer)).is_ok());
+    }
+    common::completed(&it.host, &mut tui, "<Esc>");
+    it.focus(it.first);
+    for keys in ["<C-w>=", "<Space>wm", "HJKL", "o<Esc>"] {
+        common::completed(&it.host, &mut tui, keys);
+        assert_eq!(it.api(|c| c.inspect(side)).unwrap().place, "side");
+        assert_eq!(it.api(|c| c.inspect(bottom)).unwrap().place, "bottom");
+    }
+    assert!(it.api(|c| c.inspect(peer)).is_err());
+}
+
+#[test]
+fn schemes_paint_the_panel_body_and_its_title_in_each_listing() {
+    let (it, mut tui) = Windows::with_tui("place-theme");
+    let notices = reovim_plugin_notifications::boot();
+    it.host.load("notifications", notices.module, notices.drivers).unwrap();
+    common::completed(&it.host, &mut tui, ":e b<CR>:set nu<CR>:set nonu<CR>");
+    for command in [":ls", ":jumps", ":options", ":messages"] {
+        common::completed(&it.host, &mut tui, &format!("{command}<CR>"));
+        let frame = tui.frame(100, 30).unwrap();
+        let title = frame
+            .lines
+            .iter()
+            .position(|row| row.trim() == command)
+            .unwrap_or_else(|| panic!("{command}: {:?}", frame.lines));
+        let bg = look::bg(look::rgb(16, 17, 22));
+        assert!(frame.runs[title].iter().any(|r| {
+            r.from == 0
+                && r.style & look::BOLD != 0
+                && r.style & look::bg(u32::MAX) == bg
+        }));
+        common::completed(&it.host, &mut tui, "q");
+    }
+    common::completed(&it.host, &mut tui, ":colorscheme alternate<CR>:ls<CR>");
+    let frame = tui.frame(100, 30).unwrap();
+    let row = frame.lines.iter().position(|row| row.trim() == ":ls").unwrap();
+    let panel = look::bg(look::rgb(14, 18, 27));
+    assert!(
+        frame.runs[row + 1]
+            .iter()
+            .any(|r| { r.from == 0 && r.style & look::bg(u32::MAX) == panel })
+    );
+}
+
+#[test]
+fn output_has_option_feedback_completion_preview_and_reset() {
+    let (it, mut tui) = Windows::with_tui("output-option");
+    common::completed(&it.host, &mut tui, ":set output=f<Tab><CR>");
+    assert_eq!(it.editor.message(), "output: float");
+    common::completed(&it.host, &mut tui, ":options<CR>");
+    let output = it.api(read_current).unwrap().window;
+    assert_eq!(it.api(|c| c.inspect(output)).unwrap().place, "float");
+    assert!(it.editor.text().lines().any(|row| row == "output: float"));
+    common::completed(&it.host, &mut tui, ":set output=bottom<CR>q");
+    common::completed(&it.host, &mut tui, ":set output?<CR>");
+    assert_eq!(it.editor.message(), "output: float");
+    common::completed(&it.host, &mut tui, ":set output&<CR>");
+    assert_eq!(it.editor.message(), "output: bottom");
+    common::completed(&it.host, &mut tui, ":set output=invalid<CR>");
+    assert_eq!(it.editor.message(), "E474: Invalid argument: output=invalid");
+}
+
+#[test]
+fn returning_from_bottom_keeps_later_origin_motion_and_scroll() {
+    let (it, mut tui) = Windows::with_tui("place-origin-moved");
+    super::long_file(&it);
+    common::completed(&it.host, &mut tui, ":e long<CR>:ls<CR>");
+    let output = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, "<C-w>k70Gzt");
+    let changed = it.view(it.first);
+    it.focus(output);
+    common::completed(&it.host, &mut tui, "q");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    let restored = it.view(it.first);
+    assert_eq!((restored.top, restored.cursor), (changed.top, changed.cursor));
+}

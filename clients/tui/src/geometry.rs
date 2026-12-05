@@ -2,6 +2,7 @@
 
 mod cursor;
 mod floats;
+mod places;
 mod tree;
 
 #[derive(Clone)]
@@ -32,7 +33,9 @@ pub struct Geometry {
     rd: Cell<Rd>,
     manager: Rd,
     size: Cell<(u64, u64)>,
+    screen_rows: Cell<u64>,
     layouts: Rc<crate::layout::Layouts>,
+    places: RefCell<Option<Rc<places::Places>>>,
     cached: RefCell<Option<Allocation>>,
 }
 
@@ -54,7 +57,9 @@ impl Geometry {
             rd: Cell::new(NONE),
             manager,
             size: Cell::new((80, 23)),
+            screen_rows: Cell::new(24),
             layouts,
+            places: RefCell::default(),
             cached: RefCell::new(None),
         });
         host.load(
@@ -74,7 +79,12 @@ impl Geometry {
         Ok(provider)
     }
 
-    pub fn size(&self, cols: u16, rows: u16) {
+    pub fn size(&self, cols: u16, rows: u16, screen_rows: u16) {
+        if self.screen_rows.replace(u64::from(screen_rows))
+            != u64::from(screen_rows)
+        {
+            self.cached.borrow_mut().take();
+        }
         self.size.set((u64::from(cols.max(1)), u64::from(rows.max(1))));
     }
 
@@ -115,23 +125,30 @@ impl Geometry {
             return Ok(allocation.rectangles.clone());
         }
         let tree = self.tree(ctx, request)?;
-        let areas = if request.zoom == NONE {
-            tree.allocate(&request.size)?.windows
+        let places = self.places(ctx, request.revision)?;
+        let size = places.files(&request.size, self.screen_rows.get());
+        let mut areas = if request.zoom == NONE {
+            tree.allocate(&size)?.windows
         } else {
             tree.leaf(request.zoom)?;
             alloc::vec![geometry::Rect {
                 window: request.zoom,
                 row: 0,
                 col: 0,
-                rows: request.size.rows,
-                cols: request.size.cols,
+                rows: size.rows,
+                cols: size.cols,
             }]
         };
-        let edges = if request.zoom == NONE {
-            tree.edges(&request.size, request.revision)?
+        let mut edges = if request.zoom == NONE {
+            tree.edges(&size, request.revision)?
         } else {
             Vec::new()
         };
+        for area in
+            areas.iter_mut().chain(edges.iter_mut().map(|e| &mut e.rect))
+        {
+            area.col += places.offset(&request.size);
+        }
         self.cached.replace(Some(Allocation {
             key: request.clone(),
             rectangles: areas.clone(),
@@ -168,6 +185,8 @@ impl Geometry {
         for area in &mut rectangles {
             area.row += u64::from(top);
         }
+        let places = self.places(ctx, request.revision)?;
+        rectangles.extend(places.areas(&request.size, &screen, u64::from(top)));
         floats::append(
             self,
             ctx,
@@ -259,6 +278,15 @@ impl Driver for Geometry {
 }
 
 impl geometry::Api for Geometry {
+    fn modal(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        tree: geometry::Tree,
+    ) -> Result<Rd, Error> {
+        Ok(self.places(ctx, tree.revision)?.modal(tree.size.cols))
+    }
+
     fn bounds(&self, _: &dyn Calls, _: Rd) -> Result<window::Size, Error> {
         let (cols, rows) = self.size.get();
         Ok(window::Size { cols, rows })
@@ -282,7 +310,20 @@ impl geometry::Api for Geometry {
         request: geometry::Neighbour,
     ) -> Result<Rd, Error> {
         let tree = self.tree(ctx, &request.tree)?;
-        let rects = tree.allocate(&request.tree.size)?.windows;
+        let places = self.places(ctx, request.tree.revision)?;
+        let mut rects = tree
+            .allocate(
+                &places.files(&request.tree.size, self.screen_rows.get()),
+            )?
+            .windows;
+        for area in &mut rects {
+            area.col += places.offset(&request.tree.size);
+        }
+        let screen = window::Size {
+            cols: request.tree.size.cols,
+            rows: self.screen_rows.get(),
+        };
+        rects.extend(places.areas(&request.tree.size, &screen, 0));
         let source = rects
             .iter()
             .find(|rect| rect.window == request.window)
@@ -315,8 +356,11 @@ impl geometry::Api for Geometry {
         _: Rd,
         request: geometry::Split,
     ) -> Result<geometry::Weights, Error> {
+        let size = self
+            .places(ctx, request.tree.revision)?
+            .files(&request.tree.size, self.screen_rows.get());
         let tree = self.tree(ctx, &request.tree)?;
-        weights_page(&tree.split(&request.tree.size, &request)?, request.after)
+        weights_page(&tree.split(&size, &request)?, request.after)
     }
 
     fn resize(
@@ -325,8 +369,11 @@ impl geometry::Api for Geometry {
         _: Rd,
         request: geometry::Resize,
     ) -> Result<geometry::Weights, Error> {
+        let size = self
+            .places(ctx, request.tree.revision)?
+            .files(&request.tree.size, self.screen_rows.get());
         let mut tree = self.tree(ctx, &request.tree)?;
-        weights_page(&tree.resize(&request.tree.size, &request)?, request.after)
+        weights_page(&tree.resize(&size, &request)?, request.after)
     }
 
     fn fit(
@@ -335,14 +382,12 @@ impl geometry::Api for Geometry {
         _: Rd,
         request: geometry::Fit,
     ) -> Result<geometry::Weights, Error> {
+        let size = self
+            .places(ctx, request.tree.revision)?
+            .files(&request.tree.size, self.screen_rows.get());
         let tree = self.tree(ctx, &request.tree)?;
         weights_page(
-            &tree.fit(
-                &request.tree.size,
-                request.window,
-                request.axis,
-                request.size,
-            )?,
+            &tree.fit(&size, request.window, request.axis, request.size)?,
             request.after,
         )
     }
@@ -353,12 +398,12 @@ impl geometry::Api for Geometry {
         _: Rd,
         request: geometry::Equalize,
     ) -> Result<geometry::Weights, Error> {
+        let size = self
+            .places(ctx, request.tree.revision)?
+            .files(&request.tree.size, self.screen_rows.get());
         let tree = self.tree(ctx, &request.tree)?;
         let focused = self.manager_call(ctx, current)?.window;
-        weights_page(
-            &tree.equalize(&request.tree.size, focused)?,
-            request.after,
-        )
+        weights_page(&tree.equalize(&size, focused)?, request.after)
     }
 }
 

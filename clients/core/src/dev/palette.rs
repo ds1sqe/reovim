@@ -56,6 +56,7 @@ pub(super) fn preset(alternate: bool) -> theme::Theme {
                 look::fg(look::rgb(190, 235, 210))
                     | look::bg(look::rgb(25, 45, 40))
             ),
+            entry("panel.background", look::bg(look::rgb(14, 18, 27))),
             entry("number", look::fg(look::rgb(120, 180, 220))),
             entry(
                 "number.current",

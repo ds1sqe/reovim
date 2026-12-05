@@ -8,6 +8,8 @@ mod mode;
 mod option_list;
 #[path = "windows/output.rs"]
 mod output;
+#[path = "windows/places.rs"]
+mod places;
 #[path = "windows/publication.rs"]
 mod publication;
 #[path = "windows/scroll.rs"]
@@ -89,6 +91,15 @@ impl Driver for Fitting {
 }
 
 impl geometry::Api for Fitting {
+    fn modal(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        _: geometry::Tree,
+    ) -> Result<Rd, Error> {
+        Ok(NONE)
+    }
+
     fn equalize(
         &self,
         _: &dyn Calls,
@@ -1634,7 +1645,22 @@ fn only_the_output_window_dismisses_a_shared_readonly_buffer() {
     common::completed(&it.host, &mut tui, ":ls<CR>");
     let output = it.api(read_current).unwrap().window;
     let draft = it.view(output).over;
-    let copy = it.split();
+    it.focus(it.first);
+    let copy = it
+        .api(|call| {
+            call.split(windows::Split {
+                window: it.first,
+                ask: open::Ask {
+                    target: draft,
+                    plugin: "vim".into(),
+                    ..empty()
+                },
+                axis: 1,
+                before: false,
+                size: 0,
+            })
+        })
+        .unwrap();
     assert_eq!(it.view(copy).over, draft);
     for key in ["<Esc>", "q", "<Esc>"] {
         common::completed(&it.host, &mut tui, key);
@@ -1670,9 +1696,12 @@ fn output_replaces_the_previous_listing_from_the_file_or_listing() {
 #[test]
 fn a_listing_whose_origin_closed_keeps_its_tab() {
     let (it, mut tui) = Windows::with_tui("window-output-gone");
-    common::completed(&it.host, &mut tui, ":tabnew b<CR>:ls<CR>");
+    common::completed(&it.host, &mut tui, ":tabnew b<CR>:vsplit<CR>");
+    let origin = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, ":ls<CR>");
     let old = it.api(read_current).unwrap();
-    common::completed(&it.host, &mut tui, ":only<CR>:ls<CR>");
+    it.api(|call| call.close(origin)).unwrap();
+    common::completed(&it.host, &mut tui, ":ls<CR>");
     let current = it.api(read_current).unwrap();
     assert_eq!((current.tab, current.window), (old.tab, old.window));
     assert_eq!(
@@ -1761,11 +1790,11 @@ fn output_height_is_capped_and_the_last_line_remains_scrollable() {
         writeln!(text, "line-{n}").unwrap();
     }
     it.rig.file("many", text.as_bytes());
-    let cap = it.rows(it.first) / 3;
+    let cap = 23 / 3;
     common::completed(&it.host, &mut tui, ":cat many<CR>");
     let frame = tui.frame(80, 23).unwrap();
     let output = it.api(read_current).unwrap().window;
-    assert_eq!(it.rows(output), cap);
+    assert_eq!(it.rows(output) + 1, cap);
     assert_eq!(
         it.editor.text().lines().collect::<Vec<_>>(),
         text.lines().collect::<Vec<_>>()
@@ -1779,7 +1808,7 @@ fn output_height_is_capped_and_the_last_line_remains_scrollable() {
     let replacement = it.api(read_current).unwrap().window;
     assert_ne!(output, replacement);
     assert!(ops::info(&it.host.own(), output).is_err());
-    assert_eq!(it.rows(replacement), cap);
+    assert_eq!(it.rows(replacement) + 1, cap);
 }
 
 #[test]

@@ -234,7 +234,7 @@ oldest entries. Fade changes visibility, not history. Vim's `:messages`
 like `:buffers`; its listing is not appended as another notification.
 The command returns the full history; its View word retains the existing
 4096-byte display bound. Typed multi-line listings appear only in their
-output window. Multi-line errors also enter history at error severity.
+[output window](places.md). Multi-line errors also enter history at error severity.
 A binding's counted first line and remaining output form one entry.
 
 ## Compatibility and evidence

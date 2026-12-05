@@ -17,6 +17,8 @@
 ##! Fit size 0 means maximum. Invalid
 ##! axes/directions/trees are Invalid; unsupported sizes are Busy.
 ##! Bind once through windows.geometry using Client composition alone.
+##! Modal identifies the frontmost input-capturing placed window,
+##! or NONE. Resolution uses the same bounds as painting.
 ##! geometry api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.geometry>
@@ -157,3 +159,5 @@ pub split: (h: Rd<client.geometry>) -> (tree: Tree) -> (window: Rd<()>) -> (axis
 pub bounds: (h: Rd<client.geometry>) -> client.window.Size
 ## Needs READ.
 pub equalize: (h: Rd<client.geometry>) -> (tree: Tree) -> (after: Rd<()>) -> Weights
+## Needs READ.
+pub modal: (h: Rd<client.geometry>) -> (root: Rd<()>) -> (revision: U64) -> (zoom: Rd<()>) -> (size: client.window.Size) -> Rd<()>

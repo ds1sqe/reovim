@@ -71,6 +71,14 @@ impl Editor {
         call: &mut windows::Call<'_, &dyn Calls>,
         command: &WindowCommand,
     ) -> Result<(), Error> {
+        if !matches!(
+            command,
+            WindowCommand::Focus { .. } | WindowCommand::Cycle { .. }
+        ) && tool_window(call)?
+        {
+            self.fails("Not available in a tool window");
+            return Ok(());
+        }
         match command {
             WindowCommand::Split { axis, size, before } => {
                 let ask = crate::open::Ask {
@@ -182,6 +190,13 @@ fn toggle_fit(call: &mut windows::Call<'_, &dyn Calls>) -> Result<(), Error> {
         call.equalize(current.tab)?;
     }
     Ok(())
+}
+
+fn tool_window(
+    call: &mut windows::Call<'_, &dyn Calls>,
+) -> Result<bool, Error> {
+    let current = call.inspect(crate::NONE)?;
+    Ok(current.floating || !current.place.is_empty())
 }
 
 fn indexed(
@@ -411,7 +426,10 @@ fn close_if_split(
     ctx: &dyn Calls,
     call: &mut windows::Call<'_, &dyn Calls>,
 ) -> Result<bool, Error> {
-    if ordered(ctx, call)?.len() == 1 && !multiple_tabs(ctx)? {
+    if !tool_window(call)?
+        && ordered(ctx, call)?.len() == 1
+        && !multiple_tabs(ctx)?
+    {
         return Ok(false);
     }
     let current = call.current()?.window;

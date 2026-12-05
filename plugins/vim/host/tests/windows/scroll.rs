@@ -5,7 +5,7 @@ use reovim_client_api::windows::pointer_rows;
 use reovim_kernel_interface::{Calls, Error, Rights};
 use std::fmt::Write;
 
-fn packet(
+pub fn packet(
     row: i64,
     col: i64,
     action: u8,

@@ -4,6 +4,7 @@ use crate::{
     BTreeSet, Error, FIRST, Host, NONE, Pane, PaneCells, Rd, Rights, String,
     Tui, UNNAMED, Vec, cell, layout, open, ops,
 };
+use reovim_client_api::windows::windows;
 use reovim_kernel_interface::Calls;
 
 impl Pane {
@@ -123,7 +124,7 @@ impl Tui {
             self.moved = true;
             let (cols, rows) = self.size;
             self.main_rows = self.chrome.height(rows);
-            self.geometry.size(cols, self.main_rows);
+            self.geometry.size(cols, self.main_rows, rows);
             self.chrome.size(&host.own(), cols, rows)?;
         }
         Ok(())
@@ -233,7 +234,19 @@ impl Tui {
     }
 
     pub(super) fn size_panes(&mut self) -> Result<bool, Error> {
-        let focused = self.geometry.focused(&self.ctx())?.window;
+        let current = self.geometry.focused(&self.ctx())?;
+        let focused = current.window;
+        let modal =
+            self.geometry.modal_window(&self.ctx(), current.revision)?;
+        let focused = if modal != NONE && modal != focused {
+            let ctx = self.ctx();
+            let mut calls: &dyn Calls = &ctx;
+            windows::Call(&mut calls, self.cells.windows).focus(
+                windows::Focus { window: modal, direction: String::new() },
+            )?
+        } else {
+            focused
+        };
         let mut changed = false;
         for area in self.visible_areas()? {
             self.select(area.window)?;

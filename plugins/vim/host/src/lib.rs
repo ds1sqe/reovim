@@ -86,6 +86,7 @@ mod resolve;
 mod saves;
 mod tree;
 
+mod bdelete;
 mod bins;
 mod command_tree;
 mod commands;
@@ -358,6 +359,7 @@ pub struct Editor {
     prompt_effect: RefCell<Option<Effect>>,
     listing: Cell<Option<u64>>,
     outputs: RefCell<BTreeMap<Rd, output::Output>>,
+    delete_command: RefCell<Option<String>>,
     pending_output: RefCell<VecDeque<output::Listing>>,
     picking: RefCell<picking::Picking>,
     grepping: RefCell<grepping::Grepping>,
@@ -2663,8 +2665,11 @@ impl Editor {
         }
         let current = self.vim.borrow().buffer().ok_or(Error::Closed)?;
         let list = self.listed(ctx)?;
-        let own = name.is_empty() || named(ctx, current)? == name;
-        let selected = list.iter().find(|item| item.name == name);
+        let selected =
+            list.iter().find(|item| item.name == name || item.path == name);
+        let own = name.is_empty()
+            || named(ctx, current)? == name
+            || selected.is_some_and(|item| item.draft == current);
         let (draft, source) = match (own, selected) {
             (true, _) => (current, self.vim.borrow().source()),
             (false, Some(item)) => (item.draft, Some(item.source)),
@@ -2679,6 +2684,12 @@ impl Editor {
                  (add ! to override)",
                 named(ctx, draft)?
             ));
+            return Ok(());
+        }
+        let typed = self.delete_command.borrow().clone().unwrap_or_else(|| {
+            format!("bdelete{} {name}", if bang { "!" } else { "" })
+        });
+        if !self.release_draft_windows(ctx, draft, &list, typed.trim_end())? {
             return Ok(());
         }
         if own {

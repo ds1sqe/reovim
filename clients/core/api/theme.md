@@ -54,6 +54,7 @@ IDs 25–28 belong to diagnostics; region identities begin at 29.
 | bufferline, bufferline.current | nvim TabLine, TabLineSel |
 | minibuffer | nvim MsgArea |
 | picker | nvim Pmenu |
+| panel.background, panel.title | [placed tool windows](places.md) |
 | notification, whichkey | nvim NormalFloat |
 
 No inactive status or floating border is invented without a region that

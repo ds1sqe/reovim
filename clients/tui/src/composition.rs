@@ -24,7 +24,10 @@ impl Tui {
     > {
         let (areas, edges) = self.tiled()?;
         let mut targets = Vec::new();
-        if areas.len() == 1 {
+        if areas.len() == 1
+            && areas[0].cols == u64::from(cols)
+            && areas[0].rows == u64::from(height)
+        {
             let focused = self.pane.window == areas[0].window;
             self.select(areas[0].window)?;
             self.lay()?;

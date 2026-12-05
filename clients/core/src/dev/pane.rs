@@ -28,6 +28,7 @@ pub(super) struct InputStart {
 
 pub(super) struct Pane {
     pub(super) tab: Rd,
+    pub(super) place: Option<reovim_client_api::windows::windows::Place>,
     pub(super) bar: Option<Rd>,
     pub(super) decoration: reovim_client_api::windows::window_looks::Decoration,
     pub(super) size: window::Size,
@@ -49,6 +50,7 @@ impl Pane {
     pub(super) const fn new(ask: open::Ask) -> Self {
         Self {
             tab: NONE,
+            place: None,
             bar: None,
             decoration: reovim_client_api::windows::window_looks::Decoration {
                 border: Vec::new(),

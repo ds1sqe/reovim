@@ -168,6 +168,8 @@ fn meaning(name: &str) -> Option<u64> {
         "minibuffer" => super::MINIBUFFER,
         "notification" => super::NOTIFICATION,
         "picker" => super::PICKER,
+        "panel.background" => super::PANEL_BACKGROUND,
+        "panel.title" => super::PANEL_TITLE,
         "whichkey" => super::WHICHKEY,
         _ => return None,
     })

@@ -1,5 +1,7 @@
 //! Window resources and logical manager operations; geometry is supplied.
 
+mod places;
+
 use super::{
     Calls, Dev, DriverId, Error, Flags, Handle, Held, Kind, NONE, Pane,
     PanePart, Rd, RefCell, Rights, State, String, Vec, decode, format, open,
@@ -342,6 +344,17 @@ impl windows::Api for Dev {
             layout: pane_cell(&s, window, PanePart::Layout)?,
             kind: 0,
             floating: s.model.floats.contains_key(&window),
+            place: pane
+                .place
+                .as_ref()
+                .map(|p| p.place.clone())
+                .unwrap_or_default(),
+            title: pane
+                .place
+                .as_ref()
+                .map(|p| p.ask.name.clone())
+                .unwrap_or_default(),
+            content_lines: pane.place.as_ref().map_or(0, |p| p.content_lines),
         })
     }
 
@@ -414,6 +427,15 @@ impl windows::Api for Dev {
 
     fn zoom(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<(), Error> {
         self.model_change(|| self.zoom_window(ctx, window))
+    }
+
+    fn place(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: windows::Place,
+    ) -> Result<Rd, Error> {
+        self.model_change(|| self.open_place(ctx, request))
     }
 
     fn split(
@@ -578,6 +600,9 @@ impl Dev {
             return Err(Error::Busy);
         }
         let pane = s.pane(origin)?;
+        if pane.place.is_some() {
+            return Err(Error::Invalid);
+        }
         let region = pane.region.as_ref().ok_or(Error::Closed)?;
         let owner = region.owner.ok_or(Error::Unsupported)?;
         if !request.plugin.is_empty() && request.plugin != region.name {
@@ -671,7 +696,11 @@ impl Dev {
 
     fn close_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
         let window = self.window_id(window)?;
-        let tiled = !self.state.borrow().model.floats.contains_key(&window);
+        let tiled = {
+            let state = self.state.borrow();
+            state.pane(window)?.place.is_none()
+                && !state.model.floats.contains_key(&window)
+        };
         if tiled && self.state.borrow().model.ordered().len() == 1 {
             let tab = self.state.borrow().model.tab;
             return self.close_tab(ctx, tab);
@@ -696,7 +725,10 @@ impl Dev {
     fn after_window_close(&self, window: Rd, tiled: bool) -> Result<Rd, Error> {
         let state = self.state.borrow();
         if !tiled {
-            return Ok(state.model.ordered()[0]);
+            let origin = state.pane(window)?.place.as_ref().map(|p| p.origin);
+            return Ok(origin
+                .filter(|rd| state.panes.contains_key(rd))
+                .unwrap_or_else(|| state.model.ordered()[0]));
         }
         let leaf = state.model.leaf(window)?;
         let parent = state.model.parent(leaf).ok_or(Error::Busy)?;
@@ -707,7 +739,9 @@ impl Dev {
 
     fn only_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
         let window = self.window_id(window)?;
-        if self.state.borrow().model.floats.contains_key(&window) {
+        if self.state.borrow().pane(window)?.place.is_some()
+            || self.state.borrow().model.floats.contains_key(&window)
+        {
             return Err(Error::Invalid);
         }
         let (others, nodes, root) = {
@@ -846,18 +880,33 @@ impl Dev {
         request: windows::Focus,
     ) -> Result<Rd, Error> {
         let window = self.window_id(request.window)?;
+        if let Some(modal) = self.modal_place(ctx)? {
+            return self.focus_window(ctx, modal);
+        }
         let target = if matches!(
             request.direction.as_str(),
             "left" | "right" | "up" | "down"
         ) {
             self.neighbour(ctx, window, request.direction)?
         } else {
-            self.state.borrow().model.traversal(window, &request.direction)?
+            self.traverse(window, &request.direction)?
         };
         self.window_id(target)?;
         self.focusable(target)?;
         self.focus_window(ctx, target)
     }
+    fn traverse(&self, window: Rd, direction: &str) -> Result<Rd, Error> {
+        let state = self.state.borrow();
+        let docks = state
+            .panes
+            .iter()
+            .filter(|(_, pane)| {
+                pane.tab == state.model.tab && pane.place.is_some()
+            })
+            .map(|(&rd, _)| rd);
+        state.model.traversal(window, direction, docks)
+    }
+
     fn neighbour(
         &self,
         mut ctx: &dyn Calls,
@@ -887,6 +936,9 @@ impl Dev {
         let other = self.neighbour(ctx, window, request.direction)?;
         self.window_id(other)?;
         let mut state = self.state.borrow_mut();
+        if state.pane(other)?.place.is_some() {
+            return Ok(());
+        }
         let model = &mut state.model;
         let a = model.leaf(window)?;
         let b = model.leaf(other)?;
@@ -983,7 +1035,9 @@ impl Dev {
     }
     fn zoom_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
         let window = self.window_id(window)?;
-        if self.state.borrow().model.floats.contains_key(&window) {
+        if self.state.borrow().model.floats.contains_key(&window)
+            || self.state.borrow().pane(window)?.place.is_some()
+        {
             return Err(Error::Invalid);
         }
         let mut s = self.state.borrow_mut();

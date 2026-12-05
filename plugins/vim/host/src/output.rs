@@ -17,11 +17,11 @@ pub enum ListingKind {
 }
 
 pub enum OutputKey {
-    Close(Rd),
+    Close,
     TakeJump,
     EditOption(Rd),
-    KeepOptions(Rd),
-    RestoreOptions(Rd),
+    KeepOptions,
+    RestoreOptions,
 }
 
 impl OutputKey {
@@ -31,11 +31,11 @@ impl OutputKey {
         ctx: &dyn Calls,
     ) -> Result<(), Error> {
         match self {
-            Self::Close(origin) => editor.close_output(ctx, origin),
+            Self::Close => editor.close_output(ctx),
             Self::EditOption(origin) => editor.edit_option(ctx, origin),
-            Self::KeepOptions(origin) => editor.keep_options(ctx, origin),
-            Self::RestoreOptions(origin) => {
-                editor.close_output(ctx, origin)?;
+            Self::KeepOptions => editor.keep_options(ctx),
+            Self::RestoreOptions => {
+                editor.close_output(ctx)?;
                 editor.says("Options restored");
                 Ok(())
             }
@@ -59,7 +59,6 @@ pub struct Output {
     kind: ListingKind,
     pub(super) text: String,
     origin: Rd,
-    origin_buffer: Rd,
     draft: Rd,
     pane: Option<(Rd, Rd)>,
 }
@@ -142,7 +141,7 @@ impl Editor {
             .windows_call(ctx, |call| self.replace_output(call, &mut listing));
         match replaced {
             Ok(true) => {
-                // Measure the origin after the drawer has resized it.
+                // Finish retiring the old source before attaching the next.
                 self.pending_output.borrow_mut().push_front(listing);
                 return Ok(());
             }
@@ -180,8 +179,7 @@ impl Editor {
             (owner_tab == tab).then_some((window, out.origin))
         });
         let Some((old, origin)) = previous else { return Ok(false) };
-        // :only can have removed the origin. Closing the sole remaining
-        // listing would then remove the tab itself.
+        // Preserve the open listing when its original file has closed.
         if listing.origin == old && !self.stays.borrow().contains_key(&origin) {
             return Err(Error::Gone);
         }
@@ -206,8 +204,7 @@ impl Editor {
         };
         let stay =
             self.stays.borrow().get(&origin).cloned().ok_or(Error::Gone)?;
-        let rows = stay.surface.region()?.size(ctx)?.rows;
-        let size = (text.lines().count() as u64).min((rows / 3).max(1));
+        let lines = text.lines().count() as u64;
         let parent = self.home.get().ok_or(Error::Closed)?;
         let source = ctx.register(DRIVER, parent, None)?;
         if let Err(error) = ctx.report(source, Flags::READ, &[]) {
@@ -216,30 +213,22 @@ impl Editor {
         }
         self.outputs.borrow_mut().insert(
             source,
-            Output {
-                preview,
-                kind,
-                text,
-                origin,
-                origin_buffer: stay.draft,
-                draft: NONE,
-                pane: None,
-            },
+            Output { preview, kind, text, origin, draft: NONE, pane: None },
         );
-        let result = self.split_output(ctx, source, stay.window, &name, size);
+        let result = self.place_output(ctx, source, stay.window, &name, lines);
         if result.is_err() {
             self.retire_output(ctx, source)?;
         }
         result
     }
 
-    fn split_output(
+    fn place_output(
         &self,
         ctx: &dyn Calls,
         source: Rd,
         window: Rd,
         name: &str,
-        size: u64,
+        lines: u64,
     ) -> Result<(), Error> {
         let draft = drafted(ctx, Some(source))?;
         self.outputs.borrow_mut().get_mut(&source).ok_or(Error::Gone)?.draft =
@@ -255,12 +244,12 @@ impl Editor {
         };
         let pane = self.windows_call(ctx, |call| {
             let tab = call.current()?.tab;
-            let opened = call.split(windows::Split {
-                window,
+            let place = self.vim.borrow().output_place().into();
+            let opened = call.place(windows::Place {
+                origin: window,
                 ask,
-                axis: 2,
-                before: false,
-                size,
+                place,
+                content_lines: lines,
             })?;
             Ok((tab, opened))
         })?;
@@ -291,18 +280,18 @@ impl Editor {
             (Some(Key::Char('x')), Some((rd, ListingKind::Options))) => {
                 Some(OutputKey::EditOption(rd))
             }
-            (Some(Key::Enter), Some((rd, ListingKind::Options))) => {
-                Some(OutputKey::KeepOptions(rd))
+            (Some(Key::Enter), Some((_, ListingKind::Options))) => {
+                Some(OutputKey::KeepOptions)
             }
             (Some(Key::Enter), Some((_, ListingKind::Jumps))) => {
                 Some(OutputKey::TakeJump)
             }
             (
                 Some(Key::Esc | Key::Char('q')),
-                Some((rd, ListingKind::Options)),
-            ) => Some(OutputKey::RestoreOptions(rd)),
-            (Some(Key::Esc | Key::Char('q')), Some((origin, _))) => {
-                Some(OutputKey::Close(origin))
+                Some((_, ListingKind::Options)),
+            ) => Some(OutputKey::RestoreOptions),
+            (Some(Key::Esc | Key::Char('q')), Some(_)) => {
+                Some(OutputKey::Close)
             }
             _ => None,
         })
@@ -330,63 +319,8 @@ impl Editor {
             .map(|output| (output.origin, output.kind)))
     }
 
-    pub(super) fn close_output(
-        &self,
-        ctx: &dyn Calls,
-        origin: Rd,
-    ) -> Result<(), Error> {
-        self.windows_call(ctx, |call| self.close_and_focus(ctx, call, origin))
-    }
-
-    fn close_and_focus(
-        &self,
-        ctx: &dyn Calls,
-        call: &mut windows::Call<'_, &dyn Calls>,
-        origin: Rd,
-    ) -> Result<(), Error> {
-        let current = call.current()?;
-        if crate::window_commands::ordered(ctx, call)?.as_slice()
-            == [current.window]
-        {
-            return self.restore_output_buffer(ctx);
-        }
-        call.close(current.window)?;
-        let next = call.current()?;
-        if next.window != origin
-            && call.inspect(origin).is_ok_and(|w| w.tab == next.tab)
-        {
-            call.focus(windows::Focus {
-                window: origin,
-                direction: String::new(),
-            })?;
-        }
-        Ok(())
-    }
-
-    fn restore_output_buffer(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let source = self.vim.borrow().source().ok_or(Error::Gone)?;
-        let origin = self
-            .outputs
-            .borrow()
-            .get(&source)
-            .ok_or(Error::Gone)?
-            .origin_buffer;
-        let target = match ops::info(ctx, origin) {
-            Ok(_) => origin,
-            Err(error) if crate::missing(error) => {
-                let files = self.listed(ctx)?;
-                let alternate = self.vim.borrow().alternate();
-                // Client drafts are listed in increasing allocation order.
-                // The origin is gone, so step from its surviving predecessor.
-                let before = files.iter().rfind(|file| file.draft < origin);
-                crate::replacement(&files, before.map(|f| f.draft), alternate)
-                    .map_or(NONE, |file| file.draft)
-            }
-            Err(error) => return Err(error),
-        };
-        let name =
-            self.draft_names.borrow().get(&target).cloned().unwrap_or_default();
-        self.shown(ctx, target, "vim", true, &name, "").map(drop)
+    pub(super) fn close_output(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.windows_call(ctx, |call| call.close(NONE))
     }
 
     pub(super) fn restore_origin_preview(

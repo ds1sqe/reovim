@@ -41,6 +41,7 @@ enum Owner {
     View(View),
     Leader,
     Timeout,
+    Output,
     Client(&'static str),
 }
 
@@ -193,6 +194,12 @@ pub static OPTIONS: &[OptionSpec] = &[
     client("kinetic", "", Kind::Boolean, "0"),
     client("showtabline", "stal", Kind::Value, "1"),
     client("colorscheme", "", Kind::Presets("/self/dev/theme"), "default"),
+    OptionSpec {
+        name: "output",
+        short: "",
+        kind: Kind::Value,
+        owner: Owner::Output,
+    },
 ];
 
 const fn bit(value: bool) -> &'static str {
@@ -295,6 +302,7 @@ impl OptionSpec {
                 let mut options = vim.search.options;
                 Some(bit(*field(&mut options)).into())
             }
+            Owner::Output => Some(vim.output_place().into()),
             Owner::Timeout => Some(vim.keymap.timeout_ms.to_string()),
             Owner::Leader => Some(vim.keymap.leader.clone()),
             Owner::Client(_) => None,
@@ -305,6 +313,7 @@ impl OptionSpec {
         match &self.owner {
             Owner::View(view) => (view.read)(&Values::default()),
             Owner::Search(field) => bit(*field(&mut Options::default())).into(),
+            Owner::Output => "bottom".into(),
             Owner::Timeout => crate::keymap::DEFAULT_TIMEOUT_MS.to_string(),
             Owner::Leader => crate::keymap::DEFAULT_LEADER.into(),
             Owner::Client(value) => (*value).into(),
@@ -316,6 +325,9 @@ impl OptionSpec {
             Owner::View(view) => return view.apply(vim, value, reset),
             Owner::Search(field) => {
                 *field(&mut vim.search.options) = value == "1";
+            }
+            Owner::Output if matches!(value, "bottom" | "float") => {
+                vim.float_output = value == "float";
             }
             Owner::Timeout if let Ok(ms) = value.parse() => {
                 vim.keymap.timeout_ms = ms;
@@ -492,6 +504,18 @@ impl Wrapping {
 }
 
 impl Vim {
+    /// The requested place for the next command listing.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.set("output=float");
+    /// assert_eq!(vim.output_place(), "float");
+    /// ```
+    #[must_use]
+    pub const fn output_place(&self) -> &'static str {
+        if self.float_output { "float" } else { "bottom" }
+    }
+
     /// Apply filename defaults after installing a window's Buffer.
     ///
     /// ```
@@ -602,6 +626,13 @@ impl Vim {
 /// ```
 #[must_use]
 pub fn completions(word: &str) -> Vec<String> {
+    if word.starts_with("output=") {
+        return ["output=bottom", "output=float"]
+            .into_iter()
+            .filter(|name| name.starts_with(word))
+            .map(String::from)
+            .collect();
+    }
     ["", "no", "inv"]
         .into_iter()
         .flat_map(|prefix| {
@@ -634,6 +665,7 @@ enum Saved {
     Search(fn(&mut Options) -> &mut bool, bool),
     Leader(String),
     Timeout(u32),
+    Output(bool),
     View(alloc::boxed::Box<ViewOpening>),
 }
 
@@ -678,6 +710,11 @@ impl Opening {
                 Saved::Timeout(last),
                 Saved::Timeout(live),
             ) if *last != live => *old = live,
+            (Saved::Output(old), Saved::Output(last), Saved::Output(live))
+                if *last != live =>
+            {
+                *old = live;
+            }
             (Saved::Leader(old), Saved::Leader(last), Saved::Leader(live))
                 if *last != live =>
             {
@@ -729,6 +766,7 @@ impl Vim {
                 let mut options = self.search.options;
                 Saved::Search(*field, *field(&mut options))
             }
+            Owner::Output => Saved::Output(self.float_output),
             Owner::Timeout => Saved::Timeout(self.keymap.timeout_ms),
             Owner::Leader => Saved::Leader(self.keymap.leader.clone()),
             Owner::View(view) => {
@@ -798,6 +836,11 @@ impl Vim {
                 if *field(&mut self.search.options) == last =>
             {
                 *field(&mut self.search.options) = old;
+            }
+            (Saved::Output(old), Saved::Output(last))
+                if self.float_output == last =>
+            {
+                self.float_output = old;
             }
             (Saved::Timeout(old), Saved::Timeout(last))
                 if self.keymap.timeout_ms == last =>

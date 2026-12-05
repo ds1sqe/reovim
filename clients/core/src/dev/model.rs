@@ -157,11 +157,13 @@ impl Model {
         &self,
         window: Rd,
         direction: &str,
+        docks: impl Iterator<Item = Rd>,
     ) -> Result<Rd, Error> {
         if direction.is_empty() {
             return Ok(window);
         }
-        let order = self.ordered();
+        let mut order = self.ordered();
+        order.extend(docks);
         if direction == "recent" {
             return Ok(self.live_recent(&order));
         }

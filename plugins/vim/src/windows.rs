@@ -340,6 +340,21 @@ impl Vim {
         })
     }
 
+    /// The source selected by the alternate-buffer command in this window.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// assert_eq!(vim.window_alternate(Rd(1)), Ok(None));
+    /// ```
+    ///
+    /// # Errors
+    /// Gone when the window has no Vim context.
+    pub fn window_alternate(&self, window: Rd) -> Result<Option<Rd>, Error> {
+        Ok(self.retained_window(window)?.alt)
+    }
+
     pub(crate) fn retained_window(
         &self,
         window: Rd,

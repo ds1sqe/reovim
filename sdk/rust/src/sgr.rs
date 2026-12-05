@@ -201,6 +201,22 @@ pub const RAINBOW5: u64 = 44;
 /// ```
 pub const RAINBOW6: u64 = 45;
 
+/// Text and background of placed tool windows.
+///
+/// ```
+/// use reovim_sdk::{look, sgr};
+/// let panel = sgr::look(sgr::PANEL_BACKGROUND);
+/// assert_eq!(panel & look::bg(u32::MAX), look::bg(look::rgb(16, 17, 22)));
+/// ```
+pub const PANEL_BACKGROUND: u64 = 46;
+/// Title text layered over a tool panel.
+///
+/// ```
+/// use reovim_sdk::{look, sgr};
+/// assert_eq!(sgr::look(sgr::PANEL_TITLE), look::BOLD);
+/// ```
+pub const PANEL_TITLE: u64 = 47;
+
 /// The seven a Driver may write, in [`style`]'s search order.
 const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];
 

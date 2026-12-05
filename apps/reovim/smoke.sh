@@ -1299,6 +1299,54 @@ shown plans 'number: on' bottom
 ended plans
 [[ "$ENDED" == 0 ]] || fail "quit all did not close the plan editor"
 
+# Two file tiles retain their viewport behind both output placements.
+mkdir -p "$DIR/places"
+for name in plan review; do
+    seq -f "$name line %02g" 70 > "$DIR/places/$name.md"
+done
+places_sock="$DIR/places.sock"
+sized places "$DIR/places" 120 30 "$BIN --socket $places_sock plan.md"
+editing places plan.md
+keys places : 'vsplit review.md' Enter 4 0 G 0
+shown places 'review.md  40:1' bottom
+places_view() {
+    "${TMUX[@]}" capture-pane -p -t places | head -n -1
+}
+places_point() {
+    "${TMUX[@]}" display-message -p -t places '#{cursor_x} #{cursor_y}'
+}
+before="$(places_view)"
+point="$(places_point)"
+keys places : ls Enter
+shown places '^:ls *$'
+panel="$(places_view)"
+grep -q 'review line.*plan line\|plan line.*review line' <<< "$panel" \
+    || fail 'the file tiles vanished above the listing'
+grep -q '^plan[.]md *$' <<< "$panel" \
+    || fail 'the listing does not span both file windows'
+keys places q
+shown places 'review.md  40:1' bottom
+[[ "$(places_view)" == "$before" && "$(places_point)" == "$point" ]] \
+    || fail 'dismissing the listing changed the file viewport or cursor'
+keys places : 'set output=float' Enter
+shown places 'output: float' bottom
+keys places : ls Enter
+shown places '^.\{12\}:ls'
+float="$(places_view)"
+[[ "$(sed -n '4p' <<< "$float")" =~ ^.{12}:ls ]] \
+    || fail 'the output float is off centre'
+ink="$("$BIN" cli --socket "$places_sock" --color capture \
+    /session/1/client/1/self/dev/display/0/text)"
+[[ "$ink" == *$'\e[2mplan line'* || "$ink" == *$'\e[2mreview line'* ]] \
+    || fail 'the captured file behind the float lacks the dim attribute'
+[[ "${ink%%$'\n'*}" == *$'\e[2;'*'plan.md'* ]] \
+    || fail 'the tabline behind the float lost its dim attribute'
+keys places Escape
+shown places 'review.md  40:1' bottom
+keys places : qa Enter
+ended places
+[[ "$ENDED" == 0 ]] || fail 'the placed-window editor did not quit'
+
 mkdir -p "$DIR/save-home/reovim"
 printf '%s\n' 'bind <Leader>s write' 'bind <Leader>sa wall' \
     > "$DIR/save-home/reovim/init"

@@ -206,11 +206,16 @@ impl Editor {
             line.into()
         };
         let h = ctx.open(service, Rights::WRITE)?;
+        let old = (name == "bdelete")
+            .then(|| self.delete_command.replace(Some(String::from(line))));
         let output = exec::Call(&mut caller, h).line(exec::Line {
             label: String::new(),
             surface: "/self/vim".into(),
             text,
         });
+        if let Some(old) = old {
+            self.delete_command.replace(old);
+        }
         ops::close(ctx, h)?;
         let mut result: exec::LineResult = decode(&ops::bytes(ctx, output?)?)?;
         finish_output(ctx, &mut result, true)?;

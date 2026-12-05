@@ -44,6 +44,9 @@ declare! {
     /// Share changes one live split in the current tab, never descendants.
     /// Revision must match current(); require 0 < share < total. TUI owns
     /// cell/minimum calculations and supplies its current content-cell total.
+    /// Place opens an ordinary window outside the file tree. Ask.name
+    /// is its title; place is side, bottom or float. Content_lines is
+    /// the number of source lines. TUI chooses geometry at each size.
     /// See windows.md.
     /// Facts reads committed Client View and pre-decoration source geometry
     /// without executing its Plugin. Generation is draft content generation,
@@ -77,6 +80,7 @@ declare! {
         17 share(request: Share) -> (): WRITE;
         18 facts(window: Rd) -> Facts: READ;
         19 swap(request: Focus) -> (): WRITE;
+        20 place(request: Place) -> Rd: WRITE;
     }
     record Facts {
         over: Rd, generation: u64, cursor: u64, line: u64,
@@ -86,6 +90,9 @@ declare! {
     }
     record Segment { from: u64, to: u64, line: u64 }
     record Split { window: Rd, ask: Ask, axis: u8, before: bool, size: u64 }
+    record Place {
+        origin: Rd, ask: Ask, place: utf8(6), content_lines: u64
+    }
     record Show { window: Rd, ask: Ask }
     record Focus { window: Rd, direction: utf8(8) }
     record Resize { window: Rd, cols: i64, rows: i64 }
@@ -100,7 +107,8 @@ declare! {
     record Current { revision: u64, tab: Rd, window: Rd }
     record Window {
         revision: u64, tab: Rd, over: Rd, view: Rd, context: Rd,
-        layout: Rd, kind: u8, floating: bool
+        layout: Rd, kind: u8, floating: bool,
+        place: utf8(6), title: utf8(4096), content_lines: u64
     }
     record Node {
         revision: u64, axis: u8, window: Rd,
@@ -280,6 +288,8 @@ declare! {
     /// Fit size 0 means maximum. Invalid
     /// axes/directions/trees are Invalid; unsupported sizes are Busy.
     /// Bind once through windows.geometry using Client composition alone.
+    /// Modal identifies the frontmost input-capturing placed window,
+    /// or NONE. Resolution uses the same bounds as painting.
     api geometry ver 1 {
         0 allocate(request: Page) -> Rects: READ;
         1 neighbour(request: Neighbour) -> Rd: READ;
@@ -289,6 +299,7 @@ declare! {
         5 split(request: Split) -> Weights: READ;
         6 bounds() -> Size: READ;
         7 equalize(request: Equalize) -> Weights: READ;
+        8 modal(tree: Tree) -> Rd: READ;
     }
     record Tree { root: Rd, revision: u64, zoom: Rd, size: Size }
     record Page { tree: Tree, after: Rd }

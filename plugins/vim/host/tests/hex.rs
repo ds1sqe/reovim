@@ -906,3 +906,60 @@ fn screen_rows_and_alignment_on_a_distant_page_use_global_positions() {
         );
     }
 }
+
+#[test]
+fn a_float_over_a_distant_page_observes_a_pending_near_edit() {
+    let mut scene = Scene::large("float-far-page");
+    scene.go(":mount hex<CR>1001G");
+    let host = scene.host.clone();
+    let ctx = host.own();
+    let h = ctx
+        .open(scene.rd("/self/dev/windows"), Rights::READ | Rights::WRITE)
+        .unwrap();
+    let mut calls: &dyn Calls = &ctx;
+    let mut manager = windows::Call(&mut calls, h);
+    let near = manager.current().unwrap().window;
+    let far = split(&mut manager);
+    scene.go("3125001G");
+    manager
+        .floating(windows::Float {
+            window: far,
+            anchor: near,
+            at: 0,
+            corner: 0,
+            row: 4,
+            col: 3,
+            width: 50,
+            height: 7,
+            z: 50,
+            focusable: true,
+            mouse: true,
+        })
+        .unwrap();
+    manager
+        .focus(windows::Focus { window: near, direction: String::new() })
+        .unwrap();
+    scene.tui.tick().unwrap();
+    let frame = scene.tui.frame(160, 24).unwrap();
+    assert!(frame.lines.iter().any(|row| row.contains("02faf080:")));
+    let h_draft = ctx
+        .open(scene.tui.over().unwrap(), Rights::READ | Rights::WRITE)
+        .unwrap();
+    let mut draft = draft::Call(&mut calls, h_draft);
+    let generation = draft.generation().unwrap();
+    draft
+        .replace_pending(draft::PendingEdit {
+            expected_generation: generation,
+            at: 68_010,
+            len: 1,
+            text: "D".into(),
+        })
+        .unwrap();
+    // This provider explicitly refuses a different page during a local edit.
+    assert_eq!(
+        scene.tui.frame(160, 24).unwrap_err(),
+        reovim_kernel_interface::Error::Busy
+    );
+    ops::close(&ctx, h_draft).unwrap();
+    ops::close(&ctx, h).unwrap();
+}
