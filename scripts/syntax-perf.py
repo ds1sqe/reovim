@@ -59,15 +59,21 @@ def save_written(frame):
 
 
 def source_text(frame, numbered):
-    plain = ANSI.sub(b"", source_frame(frame))
+    lines = ANSI.sub(b"", source_frame(frame)).split(b"\r\n")
     if os.environ.get("REOVIM_PERF_WINDOWS") == "4":
-        plain = b"\r\n".join(
-            line.split("│".encode(), 1)[0].rstrip(b" ")
-            for line in plain.split(b"\r\n"))
+        lines = [line.split("│".encode(), 1)[0].rstrip(b" ") for line in lines]
+    plain = b"\r\n".join(text_columns(line) for line in lines)
     if numbered:
         assert re.match(rb"[ 0-9]{4} ", plain), plain[:120]
         return plain[5:]
     return plain
+
+
+def text_columns(line):
+    for cell in ("┃".encode(), "│".encode()):
+        if line.endswith(cell):
+            return line[:-len(cell)].rstrip(b" ")
+    return line
 
 
 def distribution(samples):
@@ -794,7 +800,7 @@ def fenced_pane(binary, directory):
                     (b"n", "insert", b"fn"), (b"\x7f", "backspace", b"f")):
                 frame = editor.key(key, operation, measured=index >= 10)
                 line = fenced_line(frame)
-                assert ANSI.sub(b"", line).strip() == text, line
+                assert text_columns(ANSI.sub(b"", line)).strip() == text, line
                 assert fence_keyword(line) == (text == b"fn"), line
                 if index == 10:
                     (directory / (operation + ".ansi")).write_bytes(frame)
@@ -1236,8 +1242,12 @@ def main():
         assert source_frame(b"fn\r\nstatus") == b"fn\r\nstatus"
         assert source_text(b"\x1b[33m   1 \x1b[0mfn\r\n", True) == b"fn\r\n"
         assert source_text(b"fn\r\n", False) == b"fn\r\n"
+        row = "f    ┃\r\nleft│right    │\r\n".encode()
+        assert source_text(row, False) == "f\r\nleft│right\r\n".encode()
         with patch.dict(os.environ, {"REOVIM_PERF_WINDOWS": "4"}):
             row = "fn    │fn    \r\nf     │f     \r\n".encode()
+            assert source_text(row, False) == b"fn\r\nf\r\n"
+            row = "fn   ┃│fn   ┃\r\nf    ││f    │\r\n".encode()
             assert source_text(row, False) == b"fn\r\nf\r\n"
         assert ANSI.sub(b"", b"\x1b[H\x1b[1;39mfn\x1b[0m") == b"fn"
         assert stage_distributions([], "insert")["present.input"] == {

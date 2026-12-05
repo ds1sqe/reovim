@@ -79,9 +79,13 @@ class Editor(m.Editor):
             self.signature = self.semantic(self.frame())
 
     def query_present(self, expected):
-        lines = self.signature[0].split(b"\r\n")
-        return expected in [line.split(b"  [loading ", 1)[0]
-                            for line in lines]
+        plain, (row, column), _ = self.signature
+        line = plain.split(b"\r\n")[int(row) - 1]
+        # The one-line fixture can have a Git addition sign before its text.
+        if column == b"2":
+            line = line.removeprefix(b"+")
+        text = line.split(b"  [loading ", 1)[0]
+        return text.startswith(expected) and not text[len(expected):].strip(b" ")
 
     def key(self, key, operation="setup", measured=False, expected=None):
         attempt = dict(operation=operation, key_hex=key.hex(),
@@ -203,7 +207,7 @@ def journeys(editor):
     editor.capture("narrowed")
     editor.key(b"\r", expected=b"file 9999")
     editor.capture("chosen")
-    editor.key(b"\\fb", expected=b"Buffers> ")
+    editor.key(b" fb", expected=b"Buffers> ")
     editor.capture("buffers")
     editor.text(b"fixture.rs", b"Buffers> ")
     editor.key(b"\r", expected=b"file 0")
@@ -217,7 +221,7 @@ def journeys(editor):
 
 def visible_hints(editor, result):
     for index in range(210):
-        editor.key(b"\\", "whichkey-prefix")
+        editor.key(b" ", "whichkey-prefix")
         deadline = time.monotonic() + 2
         while b"Find file" not in editor.signature[0]:
             if time.monotonic() > deadline:
@@ -268,7 +272,7 @@ def pane(binary, directory):
         editor = Editor(binary, directory)
         editor.start()
         result["calibration_ns"] = m.distribution(m.calibration())
-        opened = editor.key(b"\\ff", "open-10000", expected=b"Files> ")
+        opened = editor.key(b" ff", "open-10000", expected=b"Files> ")
         result["open_10000_ns"] = editor.samples[-1]["endpoint_ns"]
         (directory / "files.ansi").write_bytes(opened)
         editor.capture("files")
