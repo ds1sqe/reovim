@@ -277,10 +277,11 @@ class Editor:
             attempt.setdefault("before_input_frames", []).append(prior)
 
     def frame_times(self, attempt, started):
-        arrivals = attempt.setdefault("frame_arrivals_ns", [
-            *sorted([*attempt.get("preceding_identical_frames_ns", []),
-                     *attempt.get("preceding_background_frames_ns", [])]),
-            self.received - started])
+        arrivals = attempt.setdefault("frame_arrivals_ns",
+                                      [self.received - started])
+        arrivals.extend(attempt.get("preceding_identical_frames_ns", []))
+        arrivals.extend(attempt.get("preceding_background_frames_ns", []))
+        arrivals.sort()
         durations = attempt.setdefault("frames_ns", [
             value - (arrivals[i - 1] if i else 0)
             for i, value in enumerate(arrivals)])
@@ -348,8 +349,8 @@ class Editor:
         attempt["settled_wall_ns"] = arrivals[-1]
         attempt["continuation_service_observed"] = (
             not self.baseline and self.active["present.frame"])
-        attempt["settle_frames"] = len(durations) if observed else None
-        attempt["drained_frames"] = len(durations)
+        attempt["settle_frames"] = len(arrivals) if observed else None
+        attempt["drained_frames"] = len(arrivals)
         if observed:
             attempt["settled_generation"] = counters["syntax.token.generation"]
         return frame, counters
@@ -384,8 +385,9 @@ class Editor:
         os.write(sys.stdout.fileno(), chunk)
         self.queue_output(chunk, received)
 
-    def frame(self):
-        deadline = time.monotonic() + 5
+    def frame(self, deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + 5
         while END not in self.pending:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -402,7 +404,7 @@ class Editor:
         background = attempt.setdefault("preceding_background_frames_ns", [])
         deadline = time.monotonic() + 5
         while True:
-            frame = self.frame()
+            frame = self.frame(deadline)
             signature = self.semantic(frame)
             identical = signature == self.signature
             self.signature = signature
@@ -632,12 +634,13 @@ class Editor:
             started = time.perf_counter_ns()
             assert os.write(self.fd, b"n\x7f") == 2
             for expected in (b"fn\r\n", b"f\r\n"):
-                frame = self.changed_frame(started, attempt)
+                frame = self.changed_frame(started, attempt, expected)
                 attempt["frames_ns"].append(self.received - started)
                 assert source_text(frame, self.numbered).startswith(expected), frame[:160]
             attempt["endpoint_ns"] = attempt["frames_ns"][-1]
             attempt["frame_arrivals_ns"] = attempt.pop("frames_ns")
             arrivals = attempt["frame_arrivals_ns"]
+            # Sample the two key answers before settlement merges other frames.
             attempt["frames_ns"] = [arrivals[0], arrivals[1] - arrivals[0]]
             self.previous = None
             frame, after = self.settled_frames(frame, attempt, started)
@@ -1339,7 +1342,7 @@ def main():
             observer.frame_sequence = 0
             observer.received = 100
             observer.pending, observer.frame_arrivals = b"", deque()
-            observer.frame = lambda: Editor.frame(observer)
+            del observer.frame
             observer.queue_output(
                 b"\x1b[Hone\x1b[1;1H" + END
                 + b"\x1b[Htwo\x1b[1;2H" + END, 200)
@@ -1365,6 +1368,26 @@ def main():
             observer.settled_frames(b"", preceding, 0)
             assert preceding["frame_arrivals_ns"] == [100, 200, 300]
             assert preceding["frame_services_ns"] == [18, 30, 42]
+            from io import StringIO
+            observer.frame_sequence = 0
+            observer.numbered = False
+            cursor = b"\x1b[1;2H" + END
+            observer.signature = observer.semantic(b"f\r\nwritten" + cursor)
+            observer.queue_output(b"f\r\nINSERT" + cursor, 1100)
+            observer.queue_output(b"fn\r\nINSERT" + cursor, 1300)
+            observer.queue_output(b"f\r\nINSERT" + cursor, 1600)
+            observer.attempts, observer.samples = StringIO(), []
+            with (patch.object(observer, "before_input", return_value=None),
+                  patch.object(time, "perf_counter_ns", return_value=1000),
+                  patch.object(os, "write", return_value=2)):
+                observer.burst()
+            burst = observer.samples[-1]
+            assert burst["preceding_background_frames_ns"] == [100]
+            assert burst["frames_ns"] == [300, 300]
+            assert burst["endpoint_ns"] == 600
+            assert burst["frame_arrivals_ns"] == [100, 300, 600]
+            assert burst["frame_services_ns"] == [18, 30, 42]
+            assert burst["drained_frames"] == observer.frame_sequence == 3
             snapshot["present.frame.attempts"] = 2
             observer.counters = lambda: snapshot
             observer.frame = next_frame
