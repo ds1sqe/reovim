@@ -5,6 +5,7 @@ use reovim_client::present::FrameTrace;
 use reovim_client::{Host, Rd};
 use reovim_client_tui::{FrameTiming, Tui};
 use reovim_host::clock;
+use reovim_kernel_interface::Error;
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, ops};
 
@@ -58,17 +59,7 @@ impl Trace {
         let perf = cell::resolve(&host.own(), ROOT, "/module/syntax/perf")?;
         let trace = Self { perf };
         trace.slices(host)?;
-        let draft = tui.over().ok_or_else(|| {
-            Fail::Cli("frame trace requires a Markdown draft".into())
-        })?;
-        let own = host.own();
-        let name = ops::info(&own, draft)?.name.ok_or_else(|| {
-            Fail::Cli("frame trace requires a named draft".into())
-        })?;
-        let home = cell::resolve(&own, ROOT, "/self/markdown")?;
-        let decoration = ops::lookup(&own, home, &name)?;
-        let looks = ops::lookup(&own, decoration, "looks")?;
-        tui.trace_frames(stamp, looks);
+        tui.trace_frames(stamp, markdown_looks(host, tui.over())?);
         Ok(Some(trace))
     }
 
@@ -93,6 +84,19 @@ impl Trace {
         let observer = checked_stamp()?;
         let slices = self.slices(host)?;
         Ok(Started { trace: self, observer, slices, frame: checked_stamp()? })
+    }
+}
+
+fn markdown_looks(host: &Host, draft: Option<Rd>) -> Result<Rd, Error> {
+    let Some(draft) = draft else { return Ok(Rd::NONE) };
+    let own = host.own();
+    let Some(name) = ops::info(&own, draft)?.name else { return Ok(Rd::NONE) };
+    let decoration = cell::resolve(&own, ROOT, "/self/markdown")
+        .and_then(|home| ops::lookup(&own, home, &name));
+    match decoration {
+        Ok(rd) => ops::lookup(&own, rd, "looks"),
+        Err(Error::Invalid) => Ok(Rd::NONE),
+        Err(error) => Err(error),
     }
 }
 
