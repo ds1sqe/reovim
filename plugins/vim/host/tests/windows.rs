@@ -1190,12 +1190,17 @@ fn only_refuses_a_pending_save_before_retiring_any_window() {
     common::command(&ctx, "write", vec![("path", Value::Utf8(String::new()))]);
     assert!(source.started());
     let before = it.api(read_current).unwrap();
+    let message = it.editor.message();
     assert_eq!(it.api(|call| call.only(kept)), Err(Error::Busy));
+    assert_eq!(it.editor.message(), message);
     assert_eq!(it.api(read_current).unwrap(), before);
     let writer = it.api(|call| call.inspect(it.first)).unwrap();
     let keep = it.api(|call| call.inspect(kept)).unwrap();
     let refused = common::try_command(&ctx, "/self/other", "only", vec![]);
-    assert_eq!(refused, Err(Error::Busy));
+    assert_eq!(
+        refused.unwrap(),
+        "E565: Not allowed to change text or change window"
+    );
     assert_eq!(it.api(read_current).unwrap(), before);
     assert_eq!(it.api(|call| call.inspect(it.first)).unwrap(), writer);
     assert_eq!(it.api(|call| call.inspect(kept)).unwrap(), keep);
@@ -1829,4 +1834,42 @@ fn window_command_refused_during_handover_leaves_the_new_window_usable() {
     assert_eq!(it.view(original).cursor, 0);
     common::completed(&it.host, &mut tui, "aX<Esc>");
     assert!(it.editor.text().starts_with("aXlpha"));
+}
+
+fn assert_handover_refusal(command: &str, expected: &str) {
+    let (it, mut tui) =
+        Windows::with_tui(&format!("binding-handover-{command}"));
+    it.split();
+    let binding = format!("bind <Leader>q {command}");
+    it.editor.line(&it.host.own(), &binding).unwrap();
+    common::completed(&it.host, &mut tui, ":set tm=4294967295<CR><Space>q");
+    it.focus(it.first);
+    tui.tick().unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    let row = tui.frame(80, 23).unwrap().status;
+    assert!(row.contains(expected), "{command}: {row}");
+}
+
+#[test]
+fn handover_refusal_for_a_window_binding() {
+    assert_handover_refusal(
+        "close",
+        "E565: Not allowed to change text or change window",
+    );
+}
+
+#[test]
+fn handover_refusal_for_a_tab_binding() {
+    assert_handover_refusal(
+        "tabnew b",
+        "E565: Not allowed to change text or change window",
+    );
+}
+
+#[test]
+fn handover_refusal_for_a_buffer_binding() {
+    assert_handover_refusal(
+        "edit b",
+        "E788: Not allowed to edit another buffer now",
+    );
 }

@@ -44,7 +44,7 @@ impl Editor {
         ops::close(ctx, h)?;
         let after = self.windows_call(ctx, read_current)?;
         self.remember_tab(&before, &after);
-        result
+        self.window_result(result, ())
     }
 
     fn remember_tab(

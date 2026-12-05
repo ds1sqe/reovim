@@ -484,3 +484,96 @@ fn click_settles_a_typed_binding_in_its_original_window() {
         assert!(!super::options(&it, it.first).number);
     }
 }
+
+#[test]
+fn click_during_a_bound_write_explains_why_focus_stayed() {
+    let (it, mut tui) = Windows::with_tui("pointer-bound-write");
+    let original = it.split();
+    let ctx = it.host.own();
+    it.editor.line(&ctx, "bind <Leader>s write").unwrap();
+    it.editor.line(&ctx, "bind <Leader>sa wall").unwrap();
+    common::completed(&it.host, &mut tui, ":set tm=4294967295<CR>ix<Esc>");
+    common::completed(&it.host, &mut tui, "<Space>s");
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(1, 2, 1, 0)).unwrap();
+    common::settled(&it.host, &mut tui);
+    assert_eq!(it.rig.disk("a"), b"xalpha\nbeta\ngamma\ndelta\n");
+    assert_eq!(it.api(read_current).unwrap().window, original);
+    let row = tui.frame(80, 23).unwrap().status;
+    assert!(row.contains("Window switch refused during write"), "{row}");
+    let stream = cell::resolve(&ctx, ROOT, "/self/vim/messages").unwrap();
+    let entries = reovim_client_region::messages::parse(
+        &ops::bytes(&ctx, stream).unwrap(),
+    )
+    .unwrap();
+    assert!(entries.iter().any(|entry| entry.text == "written"));
+}
+
+#[test]
+fn click_ends_a_pure_leader_prefix_before_q_in_the_second_window() {
+    let (it, mut tui) = Windows::with_tui("pointer-pure-prefix");
+    it.split();
+    bind_leader_q(&it);
+    common::completed(&it.host, &mut tui, "<Space>");
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(1, 2, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    common::completed(&it.host, &mut tui, "q");
+    assert!(!super::options(&it, it.first).number);
+    common::completed(&it.host, &mut tui, "a");
+    assert_eq!(common::cat(&it.host, "recording"), "a\n");
+}
+
+fn bind_leader_q(it: &Windows) {
+    let ctx = it.host.own();
+    it.editor.line(&ctx, "bind <Leader>qa").unwrap();
+    it.editor.line(&ctx, "bind <Leader>q set nu").unwrap();
+}
+
+#[test]
+fn click_ends_a_pure_leader_prefix_on_the_scrollbar() {
+    let (it, mut tui) = Windows::with_tui("pointer-scrollbar-prefix");
+    it.rig.file("long", long_text().as_bytes());
+    bind_leader_q(&it);
+    common::completed(&it.host, &mut tui, ":edit long<CR><Space>");
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(10, 79, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    assert!(it.view(it.first).top > 0);
+    common::completed(&it.host, &mut tui, "q");
+    assert!(!super::options(&it, it.first).number);
+    common::completed(&it.host, &mut tui, "a");
+    assert_eq!(common::cat(&it.host, "recording"), "a\n");
+}
+
+#[test]
+fn click_during_plain_write_keeps_focus_and_a_save_error_takes_priority() {
+    let (it, mut tui) = Windows::with_tui("pointer-plain-write");
+    let controlled = super::SaveSource::new(b"before\n");
+    it.rig.load("controlled", controlled.booted()).unwrap();
+    let target =
+        cell::resolve(&it.host.own(), ROOT, "/module/controlled/file").unwrap();
+    it.api(|call| {
+        call.show(super::windows::Show {
+            window: it.first,
+            ask: super::open::Ask {
+                target,
+                plugin: "vim".into(),
+                ..super::empty()
+            },
+        })
+    })
+    .unwrap();
+    let original = it.split();
+    common::completed(&it.host, &mut tui, "ix<Esc>");
+    tui.frame(80, 23).unwrap();
+    reovim_rig::typed(&mut tui, ":w<CR>");
+    assert!(controlled.started());
+    tui.pointer(packet(1, 2, 1, 0)).unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, original);
+    assert_eq!(it.editor.message(), "Window switch refused during write");
+    controlled.complete(Err(Error::Denied));
+    common::settled(&it.host, &mut tui);
+    assert!(it.editor.message().starts_with("E45:"), "{}", it.editor.message());
+}

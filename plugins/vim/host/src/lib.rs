@@ -299,6 +299,7 @@ const E140: &str = "E140: Use ! to write partial buffer";
 const E481: &str = "E481: No range allowed";
 /// What a `:` line says of an unknown command head.
 const E492: &str = "E492: Not an editor command:";
+const E788: &str = "E788: Not allowed to edit another buffer now";
 /// What `:explore` says to a name that is not on disk: Vim's word for
 /// a directory it cannot find, the name as the person typed it.
 const E344: &str = "E344: Can't find directory";
@@ -347,6 +348,7 @@ pub struct Editor {
     message_seq: Cell<u64>,
     queue: RefCell<VecDeque<Input>>,
     window_changed: Cell<bool>,
+    settling_handover: Cell<bool>,
     pointer: Cell<Option<Handle>>,
     previous_tab: Cell<Option<Rd>>,
     recorded: RefCell<Vec<u64>>,
@@ -533,6 +535,7 @@ struct Cells {
 enum BindingTurn {
     Keyboard,
     Interrupted,
+    Handover,
 }
 
 impl Editor {
@@ -1510,11 +1513,15 @@ impl Editor {
         ctx: &dyn Calls,
         turn: BindingTurn,
     ) -> Result<bool, Error> {
-        if self.vim.borrow().binding_deadline().is_none() {
-            return Ok(false);
-        }
         let effect = match turn {
-            BindingTurn::Interrupted => self.vim.borrow_mut().finish_binding(),
+            BindingTurn::Interrupted | BindingTurn::Handover => {
+                self.vim.borrow_mut().finish_binding()
+            }
+            BindingTurn::Keyboard
+                if self.vim.borrow().binding_deadline().is_none() =>
+            {
+                return Ok(false);
+            }
             BindingTurn::Keyboard => {
                 let press =
                     self.queue.borrow().front().map(|i| i.press.clone());
@@ -1527,8 +1534,13 @@ impl Editor {
             }
         };
         let Some(effect) = effect else { return Ok(false) };
-        self.performed(ctx, effect)?;
-        Ok(true)
+        let prior = self.settling_handover.replace(
+            self.settling_handover.get()
+                || matches!(turn, BindingTurn::Handover),
+        );
+        let result = self.performed(ctx, effect);
+        self.settling_handover.set(prior);
+        result.map(|()| true)
     }
 
     fn run_input(&self, ctx: &dyn Calls) -> Result<bool, Error> {
@@ -1923,7 +1935,12 @@ impl Editor {
             self.clear_inputs(ctx)?;
             return Ok(());
         }
-        self.stale(ctx, asked, |ctx| match effect {
+        let changing_buffer = self.settling_handover.get()
+            && matches!(
+                effect,
+                Effect::Switch(_) | Effect::Open(_) | Effect::Close(_, _)
+            );
+        let result = self.stale(ctx, asked, |ctx| match effect {
             Effect::Window(command) => self.window_command(ctx, &command),
             Effect::Tab(command) => self.tab_command(ctx, &command),
             Effect::Nothing | Effect::Moved => Ok(()),
@@ -1971,7 +1988,12 @@ impl Editor {
             // answers by the rd's shape, there being no second Vim to
             // ask for by name; see `arrive` for the rest.
             Effect::Goto(goto) => self.arriving(ctx, goto),
-        })
+        });
+        if result == Err(Error::Busy) && changing_buffer {
+            self.fails(E788);
+            return Ok(());
+        }
+        result
     }
 
     /// The bridge: the view `want` names, read until the engine is
@@ -2938,6 +2960,11 @@ impl Editor {
             return Ok(false);
         }
         if Some(target) == self.vim.borrow().source() && plugin.is_empty() {
+            return Ok(false);
+        }
+        // An open request is queued on the focused pane for a later frame.
+        if self.settling_handover.get() {
+            self.fails(E788);
             return Ok(false);
         }
         let mounted = self.mount_contains(ctx, target)?;

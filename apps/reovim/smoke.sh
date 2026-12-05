@@ -469,13 +469,21 @@ rows_match() {
     got="$("$BIN" cli cat "$screen/info/rows")"
     [[ "$got" == "$want" ]] || fail "display rows is $got, not the pane's $want"
 }
-[[ "$(captured)" == "$("${TMUX[@]}" capture-pane -p -t new)" ]] \
-    || fail "the capture is not the pane: $(captured)"
+capture_matches_pane() {
+    local editor pane
+    editor="$(captured)"
+    pane="$("${TMUX[@]}" capture-pane -p -t new)"
+    [[ "$editor" == "$pane" ]] || fail "capture:
+$editor
+tmux pane:
+$pane"
+}
+shown new '^note  1:5  r[0-9][0-9]*\[+\] All *$' bottom
+capture_matches_pane
 rows_match
 "$BIN" cli -c "keys \"$board\" \"ihello<Esc>\""
 shown new hello
-[[ "$(captured)" == "$("${TMUX[@]}" capture-pane -p -t new)" ]] \
-    || fail "the capture after keys is not the pane: $(captured)"
+capture_matches_pane
 # `<Space>` in the notation is a space. What `M-x` does is the bind
 # journey's, below: it must be the terminal that gives ALT and the
 # char in one read, which `keys` cannot.
@@ -1291,6 +1299,20 @@ shown plans 'number: on' bottom
 ended plans
 [[ "$ENDED" == 0 ]] || fail "quit all did not close the plan editor"
 
+mkdir -p "$DIR/save-home/reovim"
+printf '%s\n' 'bind <Leader>s write' 'bind <Leader>sa wall' \
+    > "$DIR/save-home/reovim/init"
+printf 'original\n' > "$DIR/plans/save.txt"
+start saveclick "$DIR/plans" "XDG_CONFIG_HOME='$DIR/save-home' $BIN save.txt"
+editing saveclick save.txt
+keys saveclick : 'set tm=4294967295' Enter : vsplit Enter i x Escape Space s
+"${TMUX[@]}" send-keys -t saveclick -l $'\e[<0;60;3M\e[<0;60;3m'
+holds "$DIR/plans/save.txt" xoriginal
+shown saveclick 'Window switch refused during write' bottom
+keys saveclick : qa Enter
+ended saveclick
+[[ "$ENDED" == 0 ]] || fail 'the saved splits did not close'
+
 # Prose fits at 60 columns on open; a long code line stays on one row.
 paragraph='Read the release plan and review every pending change'
 item='- Check the release notes and record each verified result'
@@ -1370,8 +1392,15 @@ shown preview 'Options restored' bottom
 [[ "$("$BIN" cli cat "$vim/options/wrap")" == 0 ]] || fail 'wrap was kept'
 [[ "$("$BIN" cli cat "$vim/options/ignorecase")" == 1 ]] || fail 'ic was lost'
 keys preview : options Enter : 'set so=5' Enter C-w w : 'set so=3' Enter
-keys preview C-w w Escape : 'set so?' Enter
+keys preview C-w w Escape
+shown preview 'Options restored' bottom
+keys preview : 'set so?' Enter
 shown preview 'scrolloff: 3' bottom
+keys preview : options Enter : 'set tm=500' Enter C-w w : 'set tm=200' Enter
+keys preview C-w w : 'set tm=300' Enter Escape
+shown preview 'Options restored' bottom
+keys preview : 'set tm?' Enter
+shown preview 'timeoutlen: 200' bottom
 keys preview q a : options Enter
 shown preview 'colorscheme: default'
 keys preview Escape

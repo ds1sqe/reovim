@@ -171,7 +171,9 @@ also begin a longer one, Vim waits up to `timeoutlen` milliseconds (default
 1000). A continuation that arrives before the deadline extends the sequence.
 At zero, Vim decodes continuations already queued in the same read.
 A mismatch, pointer input, focus handover or expiry runs the shorter binding
-in its original window and mode first. The next key can start a new mapping. A pure prefix or unfinished macro still waits for input.
+in its original window and mode first. The next key can start a new mapping.
+Pointer input and focus handover discard a pure prefix in its original
+window. A pure prefix or unfinished macro has no timeout.
 Vim checks expiry on its existing active editor turn.
 
 ## Commands and explorer

@@ -22,6 +22,25 @@ pub enum Previous {
     Client(String),
 }
 
+impl Previewed {
+    fn record(&mut self, previous: Previous, written: Previous) {
+        use Previous::{Client, Theme, Vim};
+        match (&mut self.previous, &self.written, previous) {
+            (Vim(old), Vim(last), Vim(live)) => {
+                old.keep_changes(last, live);
+            }
+            (Client(old), Client(last), Client(live)) if *last != live => {
+                *old = live;
+            }
+            (Theme(old), Theme(last), Theme(live)) if *last != live => {
+                *old = live;
+            }
+            _ => (),
+        }
+        self.written = written;
+    }
+}
+
 fn ordered() -> Vec<&'static OptionSpec> {
     let mut options: Vec<_> = OPTIONS.iter().collect();
     options.sort_unstable_by_key(|o| o.name);
@@ -44,7 +63,7 @@ impl Editor {
         if let Some(entry) =
             preview.0.iter_mut().find(|e| e.spec.name == spec.name)
         {
-            entry.written = written;
+            entry.record(previous, written);
         } else {
             preview.0.push(Previewed { spec, previous, written });
         }

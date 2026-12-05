@@ -13,6 +13,8 @@ use super::{
     format, ops, publish, rooted, start_draft,
 };
 
+const FOCUS_REFUSED: &str = "Window switch refused during write";
+
 #[derive(Clone, Copy)]
 enum Content {
     Buffer,
@@ -24,11 +26,21 @@ pub struct Writing {
     content: Content,
     remaining: VecDeque<Rd>,
     target: Option<Rd>,
+    focus_refused: bool,
     pub(super) quit: Option<Quit>,
     pub(super) global: bool,
 }
 
 impl Editor {
+    pub(super) fn check_focus_write(&self) -> Result<(), Error> {
+        if let Some(write) = self.writing.borrow_mut().as_mut() {
+            write.focus_refused = true;
+            self.says(FOCUS_REFUSED);
+            return Err(Error::Busy);
+        }
+        Ok(())
+    }
+
     pub(super) fn reset_finished_save(&self) {
         let mut state = self.save_state.borrow_mut();
         if state.phase != "running" {
@@ -175,6 +187,7 @@ impl Editor {
             content,
             target,
             remaining: VecDeque::new(),
+            focus_refused: false,
             quit: None,
             global: false,
         }));
@@ -220,6 +233,8 @@ impl Editor {
             self.fails(&format!("Applying prose options: {error:?}"));
             let diagnostic = self.publish_message(ctx);
             reported = reported.and(diagnostic);
+        } else if write.focus_refused {
+            self.says(FOCUS_REFUSED);
         }
         self.continue_save(ctx, write).and(reported)
     }
@@ -242,6 +257,7 @@ impl Editor {
         if let Some(next) = self.writing.borrow_mut().as_mut() {
             next.quit = write.quit;
             next.global = write.global;
+            next.focus_refused = write.focus_refused;
             return Ok(());
         }
         if let Some(how) = write.quit {

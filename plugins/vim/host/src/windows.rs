@@ -168,8 +168,7 @@ impl window_owner::Api for Editor {
     }
 
     fn detach(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<(), Error> {
-        self.settle_window_input(ctx, window)?;
-        self.check_window_job(window)?;
+        self.prepare_window_change(ctx, window)?;
         let stay =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
         let next = self
@@ -196,12 +195,11 @@ impl window_owner::Api for Editor {
         _: Rd,
         window: Rd,
     ) -> Result<(), Error> {
-        self.settle_input(ctx, crate::BindingTurn::Interrupted)?;
+        self.settle_input(ctx, crate::BindingTurn::Handover)?;
         let target =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
-        if self.vim.borrow().mode() == Mode::Command
-            || self.writing.borrow().is_some()
-        {
+        self.check_focus_write()?;
+        if self.vim.borrow().mode() == Mode::Command {
             return Err(Error::Busy);
         }
         let old = self.stay()?;
@@ -243,8 +241,7 @@ impl window_owner::Api for Editor {
     }
 
     fn show(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<Rd, Error> {
-        self.settle_window_input(ctx, window)?;
-        self.check_window_job(window)?;
+        self.prepare_window_change(ctx, window)?;
         let old =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
         let home = self.context_home(ctx)?;
@@ -294,27 +291,24 @@ impl window_owner::Api for Editor {
         if !self.stays.borrow().contains_key(&window) {
             return Err(Error::Gone);
         }
-        self.check_window_job(window)
+        if self.stay().is_ok_and(|stay| stay.window == window)
+            && self.writing.borrow().is_some()
+        {
+            return Err(Error::Busy);
+        }
+        Ok(())
     }
 }
 
 impl Editor {
-    fn settle_window_input(
+    fn prepare_window_change(
         &self,
         ctx: &dyn Calls,
         window: Rd,
     ) -> Result<(), Error> {
         if self.stay().is_ok_and(|active| active.window == window) {
-            self.settle_input(ctx, crate::BindingTurn::Interrupted)?;
-        }
-        Ok(())
-    }
-
-    fn check_window_job(&self, window: Rd) -> Result<(), Error> {
-        if self.stay().is_ok_and(|stay| stay.window == window)
-            && self.writing.borrow().is_some()
-        {
-            return Err(Error::Busy);
+            self.settle_input(ctx, crate::BindingTurn::Handover)?;
+            self.check_focus_write()?;
         }
         Ok(())
     }

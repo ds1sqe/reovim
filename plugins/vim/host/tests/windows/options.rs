@@ -244,3 +244,40 @@ fn orphaned_options_list_accepts_plain_set() {
     assert_eq!(common::cat(&it.host, "options/scrolloff"), "7\n");
     assert_eq!(common::cat(&it.host, "options/kinetic"), "1\n");
 }
+
+#[test]
+fn repeated_preview_restores_the_intervening_timeoutlen() {
+    let (it, mut tui) = options_scene("options-repeated-timeoutlen");
+    let mut go = |keys| common::completed(&it.host, &mut tui, keys);
+    go(":options<CR>:set tm=500<CR><C-w>w:set tm=200<CR>");
+    go("<C-w>w:set tm=300<CR><Esc>:set tm?<CR>");
+    assert_eq!(it.editor.message(), "timeoutlen: 200");
+}
+
+#[test]
+fn repeated_preview_restores_intervening_scrolloff_and_its_default() {
+    let (it, mut tui) = options_scene("options-repeated-scrolloff");
+    let mut go = |keys| common::completed(&it.host, &mut tui, keys);
+    go(":options<CR>:set so=5<CR><C-w>w:set so=3<CR>");
+    go("<C-w>w:set so=7<CR><Esc>");
+    let origin = super::options(&it, it.first).scrolloff;
+    go(":new<CR>");
+    let new = it.api(read_current).unwrap().window;
+    assert_eq!((origin, super::options(&it, new).scrolloff), (3, 3));
+}
+
+#[test]
+fn repeated_preview_keeps_a_default_changed_in_a_different_split() {
+    let (it, mut tui) = options_scene("options-default-between-previews");
+    let origin = it.split();
+    common::completed(&it.host, &mut tui, ":options<CR>:set so=5<CR>");
+    let list = it.api(read_current).unwrap().window;
+    it.focus(it.first);
+    common::completed(&it.host, &mut tui, ":set so=3<CR>");
+    it.focus(list);
+    common::completed(&it.host, &mut tui, ":set so=7<CR><Esc>");
+    assert_eq!(super::options(&it, origin).scrolloff, 0);
+    // A tab has no split origin, so it inherits the session defaults.
+    common::completed(&it.host, &mut tui, ":tabnew<CR>");
+    assert_eq!(common::cat(&it.host, "options/scrolloff"), "3\n");
+}

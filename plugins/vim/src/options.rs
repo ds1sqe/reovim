@@ -647,6 +647,73 @@ struct ViewOpening {
     wrapping: Wrapping,
 }
 
+impl Opening {
+    /// Keep outside changes made between two previews of this option.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// use reovim_plugin_vim::{Vim, options::parse};
+    /// let mut vim = Vim::default();
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// let spec = parse("tm?").unwrap().unwrap().spec;
+    /// let value = |v: &Vim| v.opening_option(Rd(1), spec).unwrap();
+    /// let mut old = value(&vim);
+    /// vim.set("tm=500");
+    /// let last = value(&vim);
+    /// vim.set("tm=200");
+    /// old.keep_changes(&last, value(&vim));
+    /// vim.set("tm=300");
+    /// vim.restore_option(old, value(&vim));
+    /// assert_eq!(vim.shown("timeoutlen").as_deref(), Some("200\n"));
+    /// ```
+    pub fn keep_changes(&mut self, last: &Self, live: Self) {
+        match (&mut self.0, &last.0, live.0) {
+            (
+                Saved::Search(_, old),
+                Saved::Search(_, last),
+                Saved::Search(_, live),
+            ) if *last != live => *old = live,
+            (
+                Saved::Timeout(old),
+                Saved::Timeout(last),
+                Saved::Timeout(live),
+            ) if *last != live => *old = live,
+            (Saved::Leader(old), Saved::Leader(last), Saved::Leader(live))
+                if *last != live =>
+            {
+                *old = live;
+            }
+            (Saved::View(old), Saved::View(last), Saved::View(live)) => {
+                old.keep_changes(last, *live);
+            }
+            _ => (),
+        }
+    }
+}
+
+impl ViewOpening {
+    fn keep_changes(&mut self, last: &Self, live: Self) {
+        if self.buffer != live.buffer
+            || !(self.view.same)(&last.local, &live.local)
+        {
+            self.buffer = live.buffer;
+            self.local = live.local;
+        }
+        if !(self.view.same)(&last.defaults, &live.defaults) {
+            self.defaults = live.defaults;
+        }
+        match self.name {
+            "wrap" if live.wrapping.wrap != last.wrapping.wrap => {
+                self.wrapping.wrap = live.wrapping.wrap;
+            }
+            "linebreak" if live.wrapping.words != last.wrapping.words => {
+                self.wrapping.words = live.wrapping.words;
+            }
+            _ => (),
+        }
+    }
+}
+
 impl Vim {
     /// Capture one option before a preview write. See [`Opening`].
     ///

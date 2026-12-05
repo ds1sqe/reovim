@@ -296,7 +296,7 @@ impl crate::Vim {
         self.finish_binding()
     }
 
-    /// Run the waiting mapping before an input or focus handover.
+    /// End a binding prefix on interruption, running its shorter mapping.
     /// Vim's modal prefixes and replayed keys have no timed binding.
     ///
     /// ```
@@ -304,8 +304,8 @@ impl crate::Vim {
     /// assert_eq!(vim.finish_binding(), None);
     /// ```
     pub fn finish_binding(&mut self) -> Option<crate::Effect> {
-        let line = self.held.shorter.take()?;
         self.held.keys.clear();
+        let line = self.held.shorter.take()?;
         let effect = self.binding(&line);
         Some(self.absolute_effect(effect))
     }

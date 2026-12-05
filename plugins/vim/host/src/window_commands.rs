@@ -16,11 +16,28 @@ impl Editor {
         ctx: &dyn Calls,
         command: &WindowCommand,
     ) -> Result<(), Error> {
-        self.windows_call(ctx, |call| self.window_operation(ctx, call, command))
+        let result = self.windows_call(ctx, |call| {
+            self.window_operation(ctx, call, command)
+        });
+        self.window_result(result, ())
     }
 
     pub(super) fn close_split(&self, ctx: &dyn Calls) -> Result<bool, Error> {
-        self.windows_call(ctx, |call| close_if_split(ctx, call))
+        let result = self.windows_call(ctx, |call| close_if_split(ctx, call));
+        // A refused close must consume :quit without exiting the editor.
+        self.window_result(result, true)
+    }
+
+    pub(super) fn window_result<T>(
+        &self,
+        result: Result<T, Error>,
+        refused: T,
+    ) -> Result<T, Error> {
+        if matches!(result, Err(Error::Busy)) {
+            self.fails("E565: Not allowed to change text or change window");
+            return Ok(refused);
+        }
+        result
     }
 
     pub(super) fn windows_call<T, F>(
