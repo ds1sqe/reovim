@@ -28,9 +28,10 @@ external-scanner exports; each holds no tree-sitter runtime.
 
 The installer and editor use `REOVIM_SYNTAX_MODULE` or the data directory's
 `reovim/lib/syntax.rvm`. An unusable payload logs its failure to `/sys/log`.
-Opening a recognized file without the module or its parser shows the install
-command once per language in the row and `:messages`. Missing injections
-appear in history, with the command if pinned. Installation is manual.
+Opening a recognized file without the module or its parser shows a notice once
+per session and language in the row and `:messages`. Pinned languages include
+the install command. Missing injected parsers appear in `dmesg` at info level.
+Installation is manual.
 
 `REOVIM_SYNTAX_PARSER_DIR` selects the parser directory
 at module load. Its default is `$XDG_DATA_HOME/reovim/site/parser`, or
@@ -118,7 +119,7 @@ rules outside the wire ABI.
 and edits atomically replace the snapshot, retaining unchanged child parses
 and query matches. Changed tree ranges and cached query-root scopes determine
 which matches are refreshed; offsets retain conservative dependencies.
-Missing injected parsers leave the host tree usable, with one warning per
+Missing injected parsers leave the host tree usable, with one info entry per
 missing name; missing injection queries mean no children. Unsupported injection
 syntax refuses the forest. Depth, tree, range and shared work limits are in
 [the tree contract](TREE.md); exhaustion preserves the previous snapshot.

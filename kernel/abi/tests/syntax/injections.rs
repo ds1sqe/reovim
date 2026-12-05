@@ -151,11 +151,11 @@ fn missing_and_macro(rig: &Rig, endpoint: Rd, source: Rd) {
     let text = "```not_installed\nplain\n```\n";
     replace(rig, source, "", text);
     let h = opened(rig, endpoint, source, "markdown");
-    let before = super::warnings(rig);
+    let before = super::log_entries(rig);
     let at = text.find("plain").unwrap();
     assert_eq!(language(rig, h, at).unwrap().name, "markdown");
     assert_eq!(language(rig, h, at).unwrap().name, "markdown");
-    assert_eq!(super::warnings(rig), before);
+    assert_eq!(super::log_entries(rig), before);
     assert!(
         tokens(rig, h, 0, text.len() as u64)
             .unwrap()

@@ -93,7 +93,7 @@ captures overlapping child content, and applies the declaration's global
 ordering and result bound. Intersect each child capture with its included
 ranges before viewport filtering; return whole resulting fragments. This
 matches Neovim's highlighter and contributes no child tokens in gaps. Highlighting remains Client presentation policy.
-Warnings for unavailable children must be bounded; input starts no installer,
+Diagnostics for unavailable children must be bounded; input starts no installer,
 process or network request. At most 256 distinct unavailable injected grammar
 names are memoized per module lifetime; further unknown names return `NoSpace`.
 An explicit root open can retry a failed parser after installation; a successful

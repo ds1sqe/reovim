@@ -56,7 +56,7 @@ static uint64_t lookup(const rv_calls *k, uint64_t parent, const char *name) {
     return rd;
 }
 
-static void log_warning(const rv_calls *k, const char *text) {
+static void log_entry(const rv_calls *k, const char *text) {
     if (!k) return;
     uint8_t request[8192 + 30] = {0};
     rv_bytes reply;
@@ -88,13 +88,13 @@ static rv_reply missing_parser(const rv_calls *k, const char *name,
     char text[8192];
     if (injected) {
         snprintf(text, sizeof text,
-            "<4>syntax: no usable injected parser for %s at %s", name, path);
+            "<6>syntax: no usable injected parser for %s at %s", name, path);
     } else {
         snprintf(text, sizeof text,
-            "<4>syntax.open: no usable parser for %s at %s; "
+            "<6>syntax.open: no usable parser for %s at %s; "
             "run scripts/syntax-install.sh %s", name, path, name);
     }
-    log_warning(k, text);
+    log_entry(k, text);
     return (rv_reply){injected ? RV_INVALID : RV_UNSUPPORTED, 0};
 }
 
@@ -103,7 +103,7 @@ void syntax_query_warning(const rv_calls *k, const char *name,
     char text[8192];
     snprintf(text, sizeof text,
         "<4>syntax: %s for %s refused: %s", kind, name, reason);
-    log_warning(k, text);
+    log_entry(k, text);
 }
 
 static rv_reply directory(void) {

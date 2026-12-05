@@ -284,13 +284,13 @@ fn viewport_cache() {
     colour(&first, 0, "fn", "keyword");
 }
 
-fn warnings(host: &Host) -> Vec<log::Entry> {
+fn log_entries(host: &Host) -> Vec<log::Entry> {
     let ctx = host.own();
     let rd = cell::resolve(&ctx, ROOT, "/sys/log").unwrap();
     let h = ctx.open(rd, Rights::READ).unwrap();
     let bytes = ops::read(&ctx, h, 1, 1 << 20).unwrap();
     ops::close(&ctx, h).unwrap();
-    log::parse(&bytes).into_iter().filter(|e| e.level == 4).collect()
+    log::parse(&bytes)
 }
 
 fn missing_parser_and_module() {
@@ -302,9 +302,12 @@ fn missing_parser_and_module() {
     typed(&mut tui, "A // edit");
     assert_eq!(frame(&mut tui).runs[0], []);
     assert_eq!(frame(&mut tui).runs[0], []);
-    let entries = warnings(&host);
-    assert_eq!(entries.len(), 1, "one missing-parser diagnostic");
-    assert!(entries[0].text().contains("no usable parser for go"));
+    let entries = log_entries(&host);
+    let mut missing = entries
+        .iter()
+        .filter(|entry| entry.text().contains("no usable parser for go"));
+    assert_eq!(missing.next().expect("Go parser diagnostic").level, 6);
+    assert!(missing.next().is_none(), "one missing-parser diagnostic");
     typed(&mut tui, "<Esc>u");
     assert_eq!(frame(&mut tui).lines[0], "package main");
     let rig = Rig::new("syntax-absent-screen");
@@ -458,10 +461,11 @@ fn failed_screen() {
         frame(&mut tui);
     }
     assert_eq!(queries.borrow().len(), before, "failed generation memoized");
-    let failures = warnings(&host)
+    let failures = log_entries(&host)
         .into_iter()
         .filter(|entry| {
-            entry.text().contains("syntax source=")
+            entry.level == 4
+                && entry.text().contains("syntax source=")
                 && entry.text().contains("NoSpace")
         })
         .count();

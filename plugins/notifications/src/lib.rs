@@ -9,9 +9,8 @@
 extern crate alloc;
 
 mod sources;
-mod syntax;
 
-use alloc::collections::{BTreeSet, VecDeque};
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -66,7 +65,6 @@ struct State {
     visible: String,
     until: u64,
     history: VecDeque<String>,
-    missing_injections: BTreeSet<String>,
     generation: u64,
     history_bytes: usize,
 }

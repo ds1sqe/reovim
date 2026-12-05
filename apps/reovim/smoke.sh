@@ -1602,19 +1602,24 @@ keys copy Escape : q a ! Enter
 ended copy
 [[ "$ENDED" == 0 ]] || fail "the reference-copy pane did not quit"
 
-# --- a README: the looks a Markdown draft is drawn in ----------------
-# plugins/markdown serves looks over every `.md` draft this Client
-# holds, and the tui composes them: the construct in the theme's look
-# and its markers concealed off the cursor's line, back on it. Nothing
-# of the file moves, so `:w` writes the bytes that were read.
+# --- missing syntax module or parser --------------------------------
 # Neither an install hint nor a missing decoration can consume a key.
+syntax_history() {
+    local pane="$1" message="$2" history
+    history="$("$BIN" cli cat "$lself/notifications/history")"
+    [[ "$(grep -Fxc "dev [info] $message" <<< "$history")" == 1 ]] || \
+        fail "$pane expected one syntax notice: $history"
+    [[ "$history" != *"syntax.open:"* ]] || fail "$pane raw warning: $history"
+}
 mkdir -p "$DIR/syntax-missing/data"
 printf 'fn main() {}\n' > "$DIR/syntax-missing/main.rs"
 printf '# Plan\n' > "$DIR/syntax-missing/plan.md"
 plain="env -u REOVIM_SYNTAX_MODULE -u REOVIM_SYNTAX_PARSER_DIR"
 plain+=" XDG_DATA_HOME='$DIR/syntax-missing/data' $BIN"
 start bare "$DIR/syntax-missing" "$plain main.rs"
-shown bare 'syntax module missing for rust: scripts/syntax-install.sh rust'
+hint='syntax module missing for rust: scripts/syntax-install.sh rust'
+shown bare "$hint"
+syntax_history bare "$hint"
 keys bare Space w '|' Escape : e Space p l a n . m d Enter
 shown bare 'syntax module missing for markdown: scripts/syntax-install.sh'
 keys bare C-h Space w l Escape A '!' Escape : w Enter
@@ -1624,6 +1629,26 @@ holds "$DIR/syntax-missing/main.rs" 'fn main() {}!'
 keys bare : q a Enter
 ended bare
 [[ "$ENDED" == 0 ]] || fail 'the Markdown pane without syntax did not quit'
+
+# Load just the module from the private data directory. The Rust parser
+# path stays in dmesg; opening a second Rust file must not repeat the hint.
+site="$DIR/syntax-missing/data/reovim"
+mkdir -p "$site/lib"
+cp "${REOVIM_SYNTAX_MODULE:-$ROOT/target/syntax.rvm}" "$site/lib/syntax.rvm"
+printf 'fn second() {}\n' > "$DIR/syntax-missing/second.rs"
+start grammar "$DIR/syntax-missing" "$plain main.rs"
+hint='no usable parser for rust: scripts/syntax-install.sh rust'
+shown grammar "$hint"
+syntax_history grammar "$hint"
+keys grammar : e Space s e c o n d . r s Enter
+shown grammar 'fn second() {}'
+syntax_history grammar "$hint"
+diagnostics="$("$BIN" cli dmesg -t -l info)"
+[[ "$diagnostics" == *"$site/site/parser/rust.so"* ]] || \
+    fail 'missing parser path absent from the info log'
+keys grammar : q a Enter
+ended grammar
+[[ "$ENDED" == 0 ]] || fail 'the pane without a Rust grammar did not quit'
 
 # --- the Language role, over the installed native syntax payload -----
 language_capture() {

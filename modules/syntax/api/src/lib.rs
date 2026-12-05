@@ -12,6 +12,22 @@ extern crate alloc;
 
 use reovim_sdk::declare;
 
+/// Whether the syntax installer has a pinned parser for this language.
+///
+/// ```
+/// use reovim_syntax_api::is_pinned;
+/// assert!(is_pinned("rust"));
+/// assert!(!is_pinned("made_up_language"));
+/// assert!(!is_pinned("@queries"));
+/// ```
+#[must_use]
+pub fn is_pinned(language: &str) -> bool {
+    include_str!("../../parsers.tsv").lines().any(|row| {
+        !row.starts_with(['#', '@'])
+            && row.split_once('\t').is_some_and(|(name, _)| name == language)
+    })
+}
+
 /// Maximum source bytes; positions must fit the parser's `u32` offsets.
 ///
 /// ```

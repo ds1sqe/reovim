@@ -1,4 +1,5 @@
 use super::*;
+use reovim_kernel_interface::Error;
 
 fn open(rig: &Rig, file: &str) -> (Rc<Host>, Tui) {
     let host = rig.utilities();
@@ -47,6 +48,7 @@ fn files(rig: &Rig, reason: &str) {
         }
     }
     let log = history(&host);
+    assert!(!log.contains("syntax.open:"), "{log}");
     for lang in ["rust", "python"] {
         assert_eq!(log.matches(&message(reason, lang)).count(), 1, "{log}");
     }
@@ -105,14 +107,71 @@ fn absent_injection() {
     assert!(!first.status.contains("parser"), "{}", first.status);
     typed(&mut tui, ":e next.rs<CR>");
     assert!(!draw(&mut tui).status.contains("parser"));
-    let log = history(&host);
-    let notice = "syntax: no usable injected parser for comment\n";
-    assert_eq!(log.matches(notice).count(), 1, "{log}");
-    assert!(!log.contains("install.sh comment"));
+    assert!(!history(&host).contains("parser"));
     typed(&mut tui, ":e plan.md<CR>");
     assert!(!draw(&mut tui).status.contains("parser"));
-    let log = history(&host);
-    let pinned = "syntax: no usable injected parser for go: \
-                  scripts/syntax-install.sh go";
-    assert_eq!(log.matches(pinned).count(), 1, "{log}");
+    assert!(!history(&host).contains("parser"));
+    for name in ["comment", "go"] {
+        let text = format!("syntax: no usable injected parser for {name} at ");
+        assert!(log_entries(&host).iter().any(|entry| {
+            entry.level == 6 && entry.text().starts_with(&text)
+        }));
+    }
+}
+
+struct Refused(&'static [u8], Error);
+
+impl Driver for Refused {
+    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        Reply::ok(rd.0)
+    }
+
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        _: u64,
+        api: Hash,
+        method: u16,
+        _: &[u8],
+    ) -> Reply<Vec<u8>> {
+        assert_eq!((api, method), (reovim_syntax_api::syntax::hash(), 0));
+        let log = cell::resolve(ctx, ROOT, "/sys/log").unwrap();
+        ops::put(ctx, log, self.0.to_vec()).unwrap();
+        Reply::err(self.1)
+    }
+}
+
+fn refused(rig: &Rig, driver: Refused) {
+    let mut syntax = reovim_rig::syntax::boot();
+    syntax.drivers = vec![Rc::new(driver)];
+    rig.load("syntax", syntax).unwrap();
+}
+
+#[test]
+fn changed_log_wording_keeps_the_typed_notice_once_per_session_and_language() {
+    let rig = Rig::new("notice-reworded");
+    let log = b"<6>fixture grammar lookup failed";
+    refused(&rig, Refused(log, Error::Unsupported));
+    files(&rig, "no usable parser");
+    let (second, mut tui) = open(&rig, "one.rs");
+    let hint = message("no usable parser", "rust");
+    assert_eq!(draw(&mut tui).status, hint);
+    assert_eq!(history(&second).matches(&hint).count(), 1);
+    let text = "fixture grammar lookup failed";
+    assert!(log_entries(&second).iter().any(|entry| entry.text() == text));
+    assert!(!history(&second).contains(text));
+}
+
+#[test]
+fn an_older_payload_keeps_its_warning_on_the_row_and_in_history() {
+    let rig = Rig::new("notice-old-payload");
+    let log = b"<4>syntax: no usable parser for rust at /parser/rust.so; \
+                run scripts/syntax-install.sh rust";
+    refused(&rig, Refused(log, Error::Invalid));
+    rig.file("one.rs", b"fn one() {}");
+    let (host, mut tui) = open(&rig, "one.rs");
+    let text = std::str::from_utf8(&log[3..]).unwrap();
+    draw(&mut tui);
+    assert_eq!(tui.frame(120, 24).unwrap().status, text);
+    assert!(history(&host).contains(&format!("/sys/log [warn] {text}\n")));
 }

@@ -314,7 +314,7 @@ fn loaded_round(rig: &Rig, path: &Path, source: Rd, missing: bool) {
     released(&weak);
 }
 
-fn warnings(rig: &Rig) -> Vec<reovim_sdk::log::Entry> {
+fn log_entries(rig: &Rig) -> Vec<reovim_sdk::log::Entry> {
     let h = rig.open(rig.resolve("/sys/log").unwrap(), Rights::READ);
     let Out::Bytes(bytes) =
         rig.submit(Op::Read { h, at: 1, len: 1 << 20 }).unwrap()
@@ -323,13 +323,14 @@ fn warnings(rig: &Rig) -> Vec<reovim_sdk::log::Entry> {
     };
     rig.close(h);
     reovim_sdk::log::parse(&bytes)
-        .into_iter()
-        .filter(|entry| entry.level == 4)
-        .collect()
+}
+
+fn warnings(rig: &Rig) -> Vec<reovim_sdk::log::Entry> {
+    log_entries(rig).into_iter().filter(|entry| entry.level == 4).collect()
 }
 
 fn invalid_names(rig: &Rig, h: Handle, source: Rd) {
-    let before = warnings(rig);
+    let before = log_entries(rig);
     for language in ["../x", "A", "rust/x", "Rust", "rust\0", "", "rust "] {
         let args = syntax::Open { source, language: language.into() };
         assert_eq!(
@@ -337,7 +338,7 @@ fn invalid_names(rig: &Rig, h: Handle, source: Rd) {
             Err(Error::Invalid)
         );
     }
-    assert_eq!(warnings(rig), before, "invalid names do not try loading");
+    assert_eq!(log_entries(rig), before, "invalid names do not try loading");
 }
 
 fn missing_parser(rig: &Rig, endpoint: Rd, source: Rd) {
@@ -348,20 +349,20 @@ fn missing_parser(rig: &Rig, endpoint: Rd, source: Rd) {
         Err(Error::Unsupported)
     );
     rig.close(h);
-    let entries = warnings(rig);
-    let warning = entries
+    let entries = log_entries(rig);
+    let diagnostic = entries
         .iter()
         .find(|entry| {
-            entry.level == 4
-                && entry
-                    .text()
-                    .starts_with("syntax.open: no usable parser for rust at ")
+            entry
+                .text()
+                .starts_with("syntax.open: no usable parser for rust at ")
         })
-        .expect("parser warning in dmesg");
-    assert!(warning.text().contains("rust"));
-    assert!(warning.text().contains("scripts/syntax-install.sh rust"));
+        .expect("parser diagnostic in dmesg");
+    assert_eq!(diagnostic.level, 6);
+    assert!(diagnostic.text().contains("rust"));
+    assert!(diagnostic.text().contains("scripts/syntax-install.sh rust"));
     let dir = std::env::var("REOVIM_SYNTAX_TEST_EXPECT_DIR").unwrap();
-    assert!(warning.text().contains(&format!("{dir}/rust.so")));
+    assert!(diagnostic.text().contains(&format!("{dir}/rust.so")));
 }
 
 fn child(path: &Path, missing: bool) {

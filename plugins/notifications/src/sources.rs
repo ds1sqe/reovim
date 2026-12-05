@@ -177,7 +177,7 @@ fn log_batch(
 ) -> Result<(), Error> {
     for entry in log::parse(bytes) {
         if advance(source, state, entry.seq, now)? && entry.level <= 4 {
-            state.log_notice(&source.name, &entry, now);
+            state.admit(&source.name, entry.level, &entry.text(), now);
         }
     }
     Ok(())

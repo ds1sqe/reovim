@@ -36,9 +36,7 @@ impl Notices {
             return;
         }
         self.said.borrow_mut().insert(language);
-        let message = alloc::format!(
-            "{reason} for {language}: scripts/syntax-install.sh {language}"
-        );
+        let message = missing_message(reason, language);
         let _ = self.stream.push(ctx, 6, &message);
     }
 
@@ -46,6 +44,23 @@ impl Notices {
         let home = cell::resolve(ctx, ROOT, "/self/dev")?;
         self.stream.start_on(ctx, home, super::ME)
     }
+}
+
+fn missing_message(reason: &str, language: &str) -> alloc::string::String {
+    let mut message = alloc::format!("{reason} for {language}");
+    if reovim_syntax_api::is_pinned(language) {
+        message.push_str(": scripts/syntax-install.sh ");
+        message.push_str(language);
+    }
+    message
+}
+
+#[test]
+fn an_unpinned_language_gets_no_install_hint() {
+    assert_eq!(
+        missing_message("no usable parser", "unlisted"),
+        "no usable parser for unlisted"
+    );
 }
 
 /// At most eight queried viewports, all tied to one visible generation.
