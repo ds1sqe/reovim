@@ -167,7 +167,10 @@ fn advice(
     });
     ops::close(ctx, h)?;
     let answer = answer?;
-    if answer.generation != facts.generation {
+    let draft = ctx.open(facts.over, Rights::READ)?;
+    let generation = draft::Call(&mut &*ctx, draft).generation();
+    ops::close(ctx, draft)?;
+    if generation? != facts.generation {
         return Err(Error::Stale);
     }
     Ok(u64::try_from(answer.columns).ok())

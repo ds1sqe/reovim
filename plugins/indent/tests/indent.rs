@@ -12,6 +12,11 @@ use std::rc::Rc;
 
 fn scene(name: &str, text: &[u8]) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
     let rig = Rig::new(name);
+    let (host, editor, tui) = open_scene(&rig, text);
+    (rig, host, editor, tui)
+}
+
+fn open_scene(rig: &Rig, text: &[u8]) -> (Rc<Host>, Rc<Editor>, Tui) {
     rig.file("one.rs", text);
     let host = rig.utilities();
     let plugin = reovim_plugin_indent::boot();
@@ -21,7 +26,7 @@ fn scene(name: &str, text: &[u8]) -> (Rig, Rc<Host>, Rc<Editor>, Tui) {
     let table: Table = Box::new(move |_| Some(("vim".into(), held.booted())));
     let tui =
         opened(&host, table, Clip::none(), "", Some("one.rs"), None).unwrap();
-    (rig, host, editor, tui)
+    (host, editor, tui)
 }
 
 fn facts(host: &Host, window: Rd) -> Result<windows::Facts, Error> {
@@ -45,6 +50,19 @@ fn lines(
         .lines(looks::Range { from: 0, to: len, window });
     ops::close(&own, h)?;
     result
+}
+
+#[test]
+fn indent_advice_settles_at_the_view_edge_after_undo_and_redo() {
+    let rig = Rig::new("indent-undo-redo");
+    rig.load("syntax", reovim_rig::syntax::boot()).unwrap();
+    let (_, _, mut tui) = open_scene(&rig, b"head\n    \nnext\n");
+    typed(&mut tui, ":set sw=2<CR>A!<Esc>u<C-r>");
+    let shown = tui.frame(80, 3).unwrap();
+    assert_eq!(shown.lines[0], "head!");
+    assert_eq!(shown.lines[1].trim_end(), "│ │");
+    assert_eq!(tui.frame(80, 3).unwrap().lines, shown.lines);
+    assert_eq!(tui.tick().unwrap(), reovim_client_tui::Step::Same);
 }
 
 #[test]
