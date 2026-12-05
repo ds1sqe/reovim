@@ -52,7 +52,8 @@ Listchars. The snapshot carries typed values independent of those text
 formats. Values.break_words reads the unchanged linebreak option cell:
 linebreak and list share a shorthand letter, which Fipe spec 03 refuses.
 Values.hide_markers carries conceal so its Fipe shorthand is distinct from
-cursorline. No periodic source polling or Kernel settings mechanism is added.
+cursorline. Values.paint_brackets carries the rainbowbrackets option.
+No periodic source polling or Kernel settings mechanism is added.
 
 | Name | Logical type | Default | Validation / meaning |
 | --- | --- | --- | --- |
@@ -63,6 +64,7 @@ cursorline. No periodic source polling or Kernel settings mechanism is added.
 | breakindent | bool | true | align continued text under its source indent or list/quote body |
 | showbreak | utf8(4) | ↪ | empty or one printable scalar of display width one |
 | indentguides | bool | true | blank-cell indent guides, per window |
+| rainbowbrackets | bool | true | syntax bracket nesting colors, per window |
 | conceal | bool | true | hide Markdown markers off the cursor line |
 | syntax | bool | true | paint syntax tokens in the window |
 | cursorline | bool | false | cursor source line background |
@@ -78,6 +80,10 @@ cursorline. No periodic source polling or Kernel settings mechanism is added.
 | shiftwidth | u64 | 8 | 0..256 shift cells; 0 uses tabstop |
 | foldmethod | utf8(8) | marker | marker, indent or syntax |
 | foldignore | utf8(256) | # | no control characters; indent source only |
+
+Rainbow uses the installed parser for the file's language. For Rust, run
+`scripts/syntax-install.sh rust` from the checkout and restart the matching
+editor. See the [parser installation guide](../../../modules/syntax/README.md).
 
 Defaults preserve the existing parity journey. Number gutter width is
 max(4, digits + 1), including the separator, where digits is the decimal

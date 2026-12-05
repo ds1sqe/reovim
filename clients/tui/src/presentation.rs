@@ -30,7 +30,8 @@ impl Tui {
         let requested_top =
             self.pane.layout.initial(view).saturating_sub(self.origin());
         let folds = self.fold_snapshot()?;
-        let margin = at_of(self.pane.options.values.scrolloff).min(height / 2);
+        let scrolloff = at_of(self.pane.options.values.scrolloff);
+        let margin = scrolloff.min(height / 2);
         let look_height =
             if self.pane.options.values.wrap { height * 2 } else { height };
         let look_range = source_range(
@@ -69,24 +70,20 @@ impl Tui {
             range,
             (&snapshot.lines, &snapshot.folds.items),
         );
-        let first = rows::top(
-            &rows,
-            cursor,
-            requested_top,
-            height,
-            at_of(self.pane.options.values.scrolloff),
-        );
+        let first = rows::top(&rows, cursor, requested_top, height, scrolloff);
         let top = rows::top_byte(text, &rows[first]);
         self.pane.layout.painted_top(
             top + self.origin(),
             focused && !self.chrome.focused(),
         );
         let mut layers = decorations;
-        if snapshot.prepared {
-            layers.extend(snapshot.tokens);
-        } else {
-            layers.extend(self.row_tokens(&rows, first, height));
-        }
+        layers.extend(self.row_tokens(
+            &rows,
+            first,
+            height,
+            snapshot.tokens,
+            snapshot.token_range,
+        ));
         let served = served_layers(self, layers, &view.spans);
         let mut frame = Frame {
             status: self.status_row(cols, cursor, &view.status),
@@ -145,6 +142,8 @@ impl Tui {
         rows: &[rows::Row],
         first: usize,
         height: usize,
+        cached: Vec<(u64, display::Run)>,
+        cached_range: Option<(usize, usize)>,
     ) -> Vec<(u64, display::Run)> {
         let bytes: Vec<_> = rows[first..]
             .iter()
@@ -152,7 +151,15 @@ impl Tui {
             .filter(|row| row.placement.is_none() && row.folded == 0)
             .map(|row| (row.at, row.end))
             .collect();
-        self.timed(Timed::Tokens, || self.tokens(&bytes))
+        let range = crate::token_range(self.text(), &bytes);
+        if self.expiring
+            || cached_range.is_some_and(|cached| {
+                range.0 >= cached.0 && range.1 <= cached.1
+            })
+        {
+            return cached;
+        }
+        self.timed(Timed::Tokens, || self.tokens(&bytes)).0
     }
 
     pub(super) fn prepare_facts(

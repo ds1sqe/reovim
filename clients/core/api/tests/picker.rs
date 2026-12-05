@@ -174,6 +174,7 @@ fn blank(mode: u8, glyph: &str) -> view_options::Blank {
 
 #[test]
 fn option_values_keep_types_and_three_blank_presentations() {
+    assert_eq!(view_options::decl().ver, 6);
     let value = view_options::Values {
         number: false,
         relativenumber: false,
@@ -183,6 +184,7 @@ fn option_values_keep_types_and_three_blank_presentations() {
         continuation_mark: "↪".into(),
         cursorline: false,
         indentguides: true,
+        paint_brackets: true,
         hide_markers: false,
         syntax: true,
         colorcolumn: vec![80, 120],

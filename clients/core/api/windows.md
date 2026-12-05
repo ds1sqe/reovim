@@ -47,6 +47,8 @@ Only HIDDEN runs refresh source geometry; this is not pointer geometry.
 Core supplies focus; cursor/top are bytes, line is zero-based, generation
 identifies Buffer content. Missing snapshots return Busy; changed View/options/folds/
 source are Stale; too many segments is NoSpace.
+When windows.facts returns Busy/Stale, looks.runs providers return empty
+unsettled runs: geometry can collect runs before facts commit.
 
 ## Manager and layout
 

@@ -155,6 +155,7 @@ pub static OPTIONS: &[OptionSpec] = &[
     value!("showbreak", "sbr", continuation_mark, set_showbreak),
     flag!("cursorline", "cul", cursorline),
     flag!("indentguides", "", indentguides),
+    flag!("rainbowbrackets", "", paint_brackets),
     flag!("conceal", "", hide_markers),
     flag!("syntax", "", syntax),
     view!(

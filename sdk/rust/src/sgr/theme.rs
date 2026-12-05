@@ -129,6 +129,12 @@ fn meaning(name: &str) -> Option<u64> {
         "incsearch" => super::INCSEARCH,
         "folded" => super::FOLDED,
         "foldcolumn" => super::FOLD_COLUMN,
+        "rainbow1" => super::RAINBOW1,
+        "rainbow2" => super::RAINBOW2,
+        "rainbow3" => super::RAINBOW3,
+        "rainbow4" => super::RAINBOW4,
+        "rainbow5" => super::RAINBOW5,
+        "rainbow6" => super::RAINBOW6,
         "blue" => super::BLUE,
         "green" => super::GREEN,
         "red" => super::RED,
@@ -228,5 +234,30 @@ mod tests {
         ] {
             assert!(Theme::new(&[], &entries).is_err());
         }
+    }
+}
+
+#[test]
+fn rainbow_slots_are_semantic_theme_data_with_closed_names() {
+    use crate::{look, sgr};
+    let entries = [
+        ("rainbow1", sgr::RAINBOW1, look::rgb(122, 162, 247)),
+        ("rainbow2", sgr::RAINBOW2, look::rgb(187, 154, 247)),
+        ("rainbow3", sgr::RAINBOW3, look::rgb(125, 207, 255)),
+        ("rainbow4", sgr::RAINBOW4, look::rgb(158, 206, 106)),
+        ("rainbow5", sgr::RAINBOW5, look::rgb(255, 158, 100)),
+        ("rainbow6", sgr::RAINBOW6, look::rgb(224, 175, 104)),
+    ];
+    for (name, meaning, color) in entries {
+        assert_eq!(sgr::Theme::default().look(meaning), look::fg(color));
+        let custom = sgr::Theme::new(&[(name, look::ITALIC)], &[]).unwrap();
+        assert_eq!(custom.look(meaning), look::ITALIC);
+        assert_eq!(sgr::Theme::default().look(meaning), look::fg(color));
+    }
+    for unknown in ["rainbow0", "rainbow7", "rainbow01"] {
+        assert_eq!(
+            sgr::Theme::new(&[(unknown, 0)], &[]).unwrap_err(),
+            reovim_kernel_interface::Error::Invalid
+        );
     }
 }

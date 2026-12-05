@@ -142,7 +142,7 @@ fn native_markdown_tokens_stay_inside_the_visible_viewport() {
     tui.tick().unwrap();
     small_frame(&mut tui);
     let visible = source.lines().take(5).collect::<Vec<_>>().join("\n");
-    let first = view::Range { from: 0, to: visible.len() as u64 };
+    let first = view::Range { from: 0, to: visible.len() as u64 + 1 };
     assert!(!queries.borrow().is_empty());
     assert!(queries.borrow().iter().all(|range| range == &first));
     queries.borrow_mut().clear();
@@ -150,7 +150,7 @@ fn native_markdown_tokens_stay_inside_the_visible_viewport() {
     let screen = small_frame(&mut tui);
     let from = source.find(&screen.lines[0]).unwrap();
     let last = &screen.lines[4];
-    let to = source.find(last).unwrap() + last.len();
+    let to = source.find(last).unwrap() + last.len() + 1;
     let wanted = view::Range { from: from as u64, to: to as u64 };
     assert!(!queries.borrow().is_empty());
     assert!(queries.borrow().iter().all(|range| range == &wanted));

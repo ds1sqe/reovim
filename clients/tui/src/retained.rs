@@ -53,7 +53,7 @@ pub struct Snapshot {
     pub lines: Vec<looks::Virtual>,
     pub signs: Vec<looks::Sign>,
     pub tokens: Vec<(u64, display::Run)>,
-    pub prepared: bool,
+    pub token_range: Option<(usize, usize)>,
     pub folds: crate::folds::Snapshot,
 }
 
@@ -103,6 +103,10 @@ impl Tui {
             self.concealed_facts(cols, size, range, &folds, &snapshot.runs);
             return Ok(snapshot.clone());
         }
+        let bytes = self.pane.layout.token_bytes();
+        let token_range = crate::token_range(self.text(), &bytes);
+        let (tokens, settled) =
+            self.timed(Timed::Tokens, || self.tokens(&bytes));
         let bytes = [range];
         let runs = self.looks(&[(
             signs.0,
@@ -118,14 +122,16 @@ impl Tui {
             runs,
             lines: self.lines(&bytes),
             signs: self.signs(signs),
-            tokens: Vec::new(),
-            prepared: false,
+            tokens,
+            token_range: settled.then_some(token_range),
             folds,
         };
         if snapshot.deadline().is_some() {
             snapshot.runs = self.looks(&bytes);
-            snapshot.tokens = self.timed(Timed::Tokens, || self.tokens(&bytes));
-            snapshot.prepared = true;
+            snapshot.tokens =
+                self.timed(Timed::Tokens, || self.tokens(&bytes)).0;
+            snapshot.token_range =
+                Some(crate::token_range(self.text(), &bytes));
             snapshot.expire(self.chrome.now(&self.ctx())?);
         }
         self.pane.presentation.replace(Some(snapshot.clone()));

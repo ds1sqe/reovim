@@ -1,0 +1,25 @@
+[package]
+name = "reovim-plugin-rainbow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+reovim-client-api = { path = "../../clients/core/api" }
+reovim-kernel-interface = { path = "../../kernel/interface" }
+reovim-sdk = { path = "../../sdk/rust" }
+reovim-syntax-api = { path = "../../modules/syntax/api" }
+
+[dev-dependencies]
+reovim-kernel-abi = { path = "../../kernel/abi", features = ["std"] }
+reovim-client = { path = "../../clients/core" }
+reovim-client-tui = { path = "../../clients/tui" }
+reovim-plugin-vim-host = { path = "../../plugins/vim/host" }
+reovim-rig = { path = "../../clients/rig" }
+
+[lints]
+workspace = true

@@ -26,7 +26,7 @@ mkdir -p "$DIR/config/reovim"
 printf '"false" | put /self/pairs/pairs\n' > "$DIR/config/reovim/init"
 printf '"0" | put /self/dev/display/0/options/scrollbar\n' \
     >> "$DIR/config/reovim/init"
-printf 'set noindentguides nobreakindent showbreak=\n' \
+printf 'set noindentguides norainbowbrackets nobreakindent showbreak=\n' \
     >> "$DIR/config/reovim/init"
 # The session of the case under way, one per case on one server.
 SESSION=""

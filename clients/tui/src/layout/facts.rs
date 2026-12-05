@@ -6,6 +6,18 @@ use reovim_client_api::windows::windows::{Facts, Segment};
 use reovim_kernel_interface::Error;
 
 impl Layout {
+    pub(crate) fn token_bytes(&self) -> Vec<(usize, usize)> {
+        self.facts.borrow().as_ref().map_or_else(Vec::new, |projection| {
+            projection
+                .rows
+                .iter()
+                .flatten()
+                .filter(|row| row.folded == 0)
+                .map(|row| (row.at, row.end))
+                .collect()
+        })
+    }
+
     pub(crate) fn prepare(&self, projection: Projection) {
         self.facts.replace(Some(projection));
     }

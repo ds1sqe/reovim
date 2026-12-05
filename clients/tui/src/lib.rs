@@ -868,29 +868,35 @@ impl Tui {
 
     /// Ask the Client cache only after the visible text has been refreshed.
     /// Captures live for this frame; generation checks belong to the cache.
-    fn tokens(&self, bytes: &[(usize, usize)]) -> Vec<(u64, display::Run)> {
+    fn tokens(
+        &self,
+        bytes: &[(usize, usize)],
+    ) -> (Vec<(u64, display::Run)>, bool) {
         if !self.pane.options.values.syntax {
-            return Vec::new();
+            return (Vec::new(), true);
         }
-        let Some(laid) = &self.laid else { return Vec::new() };
-        let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
-            return Vec::new();
-        };
+        let Some(laid) = &self.laid else { return (Vec::new(), false) };
+        if bytes.is_empty() {
+            return (Vec::new(), false);
+        }
         let ctx = self.ctx();
         let Ok(rd) = ops::lookup(&ctx, laid.rd, "tokens") else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
-        let Ok(h) = ctx.open(rd, Rights::READ) else { return Vec::new() };
+        let Ok(h) = ctx.open(rd, Rights::READ) else {
+            return (Vec::new(), false);
+        };
+        let (from, to) = token_range(self.text(), bytes);
         let range = syntax::Range {
-            from: as64(first.0 + self.origin()),
-            to: as64(last.1 + self.origin()),
+            from: as64(from + self.origin()),
+            to: as64(to + self.origin()),
         };
         let mut calls: &dyn Calls = &ctx;
         let answer = syntax::Call(&mut calls, h).tokens(range);
         let _ = ops::close(&ctx, h);
-        let Ok(tokens) = answer else { return Vec::new() };
+        let Ok(tokens) = answer else { return (Vec::new(), false) };
         self.syntax_pending.set(self.syntax_pending.get() || !tokens.settled);
-        tokens
+        let runs = tokens
             .items
             .iter()
             .filter_map(|capture| token(capture, &self.theme.values))
@@ -899,7 +905,8 @@ impl Tui {
                 run.to = run.to.checked_sub(self.origin() as u64)?;
                 Some((priority, run))
             })
-            .collect()
+            .collect();
+        (runs, tokens.settled)
     }
 
     /// The looks every Plugin serves over the laid rd for the bytes the
@@ -1061,6 +1068,20 @@ impl Tui {
             column + 1
         )
     }
+}
+
+/// Whole logical lines cover clipped/wrapped facts and their final LF.
+fn token_range(text: &str, bytes: &[(usize, usize)]) -> (usize, usize) {
+    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
+        return (0, 0);
+    };
+    let from = text[..first.0].rfind('\n').map_or(0, |at| at + 1);
+    let end = last.1;
+    if end > last.0 && text.as_bytes().get(end - 1) == Some(&b'\n') {
+        return (from, end);
+    }
+    let to = text[end..].find('\n').map_or(text.len(), |at| end + at + 1);
+    (from, to)
 }
 
 fn grumbled(ctx: &dyn Calls, rd: Rd, error: Error) {
@@ -1355,6 +1376,16 @@ fn local_looks(runs: Vec<looks::Look>, origin: usize) -> Vec<looks::Look> {
 #[cfg(test)]
 mod timing_tests {
     use super::{FrameTiming, Timed, timing_added};
+
+    #[test]
+    fn token_ranges_cover_blank_wrapped_and_newline_terminated_rows() {
+        let text = "\none two\nlast";
+        assert_eq!(super::token_range(text, &[(0, 0)]), (0, 1));
+        assert_eq!(super::token_range(text, &[(3, 5)]), (1, 9));
+        assert_eq!(super::token_range(text, &[(1, 9)]), (1, 9));
+        assert_eq!(super::token_range(text, &[(10, 11)]), (9, 13));
+        assert_eq!(super::token_range("", &[(0, 0)]), (0, 0));
+    }
 
     #[test]
     fn nested_service_timings_accumulate_and_fail_closed() {

@@ -1,5 +1,6 @@
 //! Default RGB looks captured from nvim v0.12.6 with `nvim_get_hl`.
 //! Normal foreground/background use the terminal default fields.
+//! Rainbow slots use the Tokyonight night palette.
 
 use crate::look;
 
@@ -108,6 +109,12 @@ pub(super) fn meaning(id: u64) -> Option<u64> {
             look::fg(look::DEFAULT) | look::bg(look::rgb(44, 46, 51))
         }
         super::MARKER => look::HIDDEN,
+        super::RAINBOW1 => look::fg(look::rgb(122, 162, 247)),
+        super::RAINBOW2 => look::fg(look::rgb(187, 154, 247)),
+        super::RAINBOW3 => look::fg(look::rgb(125, 207, 255)),
+        super::RAINBOW4 => look::fg(look::rgb(158, 206, 106)),
+        super::RAINBOW5 => look::fg(look::rgb(255, 158, 100)),
+        super::RAINBOW6 => look::fg(look::rgb(224, 175, 104)),
         _ => return None,
     })
 }

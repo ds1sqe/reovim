@@ -274,7 +274,9 @@ fn viewport_cache() {
         queries.borrow()
     );
     let asked = queries.borrow()[0].clone();
-    assert_eq!(asked.to - asked.from, 5 * 13 - 1);
+    let from = usize::try_from(asked.from).unwrap();
+    let to = usize::try_from(asked.to).unwrap();
+    assert_eq!(&text[from..to], "fn main() {}\n".repeat(5));
     colour(&next, 0, "fn", "keyword");
     typed(&mut tui, "gg");
     let first = tui.frame(80, 6).unwrap();

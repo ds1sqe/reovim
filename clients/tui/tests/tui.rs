@@ -1659,3 +1659,6 @@ fn concealed_view_spans_do_not_reserve_cells_at_the_right_edge() {
     assert_eq!(tui.frame(9, 8).unwrap().lines[1], "bold tail");
     assert_eq!(tui.frame(8, 8).unwrap().lines[1], "bold ta›");
 }
+
+#[path = "tui/token_order.rs"]
+mod token_order;

@@ -69,6 +69,11 @@ pub fn loaded(client: Client) -> Result<Loaded, Fail> {
     let indent =
         crate::startup::during("construct.indent", reovim_plugin_indent::boot);
     host.load("indent", indent.module, indent.drivers)?;
+    let rainbow = crate::startup::during(
+        "construct.rainbow",
+        reovim_plugin_rainbow::boot,
+    );
+    host.load("rainbow", rainbow.module, rainbow.drivers)?;
     let notebook = crate::startup::during(
         "construct.notebook",
         reovim_plugin_notebook::Notebook::new,

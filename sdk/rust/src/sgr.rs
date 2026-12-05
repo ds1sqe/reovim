@@ -159,6 +159,48 @@ pub const FOLDED: u64 = 38;
 /// ```
 pub const FOLD_COLUMN: u64 = 39;
 
+/// Nesting palette slot 1, resolved by the Client theme.
+///
+/// ```
+/// assert_ne!(reovim_sdk::sgr::look(reovim_sdk::sgr::RAINBOW1), 0);
+/// ```
+pub const RAINBOW1: u64 = 40;
+
+/// Nesting palette slot 2, resolved by the Client theme.
+///
+/// ```
+/// assert_ne!(reovim_sdk::sgr::look(reovim_sdk::sgr::RAINBOW2), 0);
+/// ```
+pub const RAINBOW2: u64 = 41;
+
+/// Nesting palette slot 3, resolved by the Client theme.
+///
+/// ```
+/// assert_ne!(reovim_sdk::sgr::look(reovim_sdk::sgr::RAINBOW3), 0);
+/// ```
+pub const RAINBOW3: u64 = 42;
+
+/// Nesting palette slot 4, resolved by the Client theme.
+///
+/// ```
+/// assert_ne!(reovim_sdk::sgr::look(reovim_sdk::sgr::RAINBOW4), 0);
+/// ```
+pub const RAINBOW4: u64 = 43;
+
+/// Nesting palette slot 5, resolved by the Client theme.
+///
+/// ```
+/// assert_ne!(reovim_sdk::sgr::look(reovim_sdk::sgr::RAINBOW5), 0);
+/// ```
+pub const RAINBOW5: u64 = 44;
+
+/// Nesting palette slot 6, resolved by the Client theme.
+///
+/// ```
+/// assert_ne!(reovim_sdk::sgr::look(reovim_sdk::sgr::RAINBOW6), 0);
+/// ```
+pub const RAINBOW6: u64 = 45;
+
 /// The seven a Driver may write, in [`style`]'s search order.
 const DRIVEN: [u64; 7] = [BLUE, GREEN, RED, RED_BOLD, BOLD, YELLOW, DIM];
 

@@ -41,6 +41,7 @@ IDs 25–28 belong to diagnostics; region identities begin at 29.
 | selection, match, incsearch | nvim Visual, Search, IncSearch |
 | folded | nvim Folded, closed fold summary and fill |
 | foldcolumn | nvim FoldColumn, fold gutter |
+| rainbow1..rainbow6 | Tokyonight night: blue, magenta, cyan, green, orange, yellow |
 | blue, green, red, red_bold, bold, yellow, dim | fixed Driver ANSI meanings |
 | heading, emphasis, strong | nvim Title, @markup.italic, @markup.strong |
 | code, quote, rule, link, fence | nvim @markup.raw, @markup.quote, @markup.environment, @markup.link, @markup.raw.block |
@@ -62,7 +63,10 @@ groups may not contain whitespace or controls. Unknown
 unmapped roots resolve to no look; explicit custom capture entries may
 supply one. Metadata none/spell/nospell/conceal remains unset.
 
-Default RGB values/attributes come from nvim v0.12.6 `nvim_get_hl`, retained
+Rainbow slots use the Tokyonight night palette; they remain semantic meanings
+that a Client theme may override independently. Unknown slot names are invalid.
+
+Other default RGB values/attributes come from nvim v0.12.6 `nvim_get_hl`, retained
 in [the capture](../../../sdk/rust/tests/fixtures/default-theme.json).
 Diagnostic groups retain their captured attributes and sp colours in the
 fixture; this nvim build reports underline for these four groups.
