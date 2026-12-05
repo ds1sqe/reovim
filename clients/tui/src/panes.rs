@@ -233,18 +233,21 @@ impl Tui {
         Ok(areas)
     }
 
-    pub(super) fn focus_resized_modal(&self) -> Result<(), Error> {
+    pub(super) fn focus_modal(
+        &self,
+        current: &windows::Current,
+    ) -> Result<bool, Error> {
         let ctx = self.ctx();
-        let current = self.geometry.focused(&ctx)?;
         let modal = self.geometry.modal_window(&ctx, current.revision)?;
         if modal == NONE || modal == current.window {
-            return Ok(());
+            return Ok(false);
         }
         let mut calls: &dyn Calls = &ctx;
         let result = windows::Call(&mut calls, self.cells.windows)
             .focus(windows::Focus { window: modal, direction: String::new() });
         match result {
-            Ok(_) | Err(Error::Busy | Error::Denied) => Ok(()),
+            Ok(window) => Ok(window != current.window),
+            Err(Error::Busy | Error::Denied) => Ok(false),
             Err(error) => Err(error),
         }
     }

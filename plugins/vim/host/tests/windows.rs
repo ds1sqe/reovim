@@ -656,7 +656,7 @@ fn pending_save_keeps_its_input_context_until_completion() {
     );
     it.editor.line(&it.host.own(), "edit b").unwrap();
     it.view(second);
-    let refused = "E565: Buffer change refused during write";
+    let refused = "E788: Not allowed to edit another buffer now";
     assert_eq!(it.editor.message(), refused);
     assert_eq!(it.api(|call| call.close(second)), Err(Error::Busy));
     assert_eq!(it.api(read_current).unwrap(), before);

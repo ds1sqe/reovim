@@ -9,8 +9,12 @@ use super::{Binding, close_draft, output::live};
 use crate::{Editor, NONE, unsaved_draft};
 
 impl Editor {
-    fn repl_origin(&self, ctx: &dyn Calls) -> Result<Option<Binding>, Error> {
-        if !self.is_repl() {
+    fn repl_origin(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<Option<Binding>, Error> {
+        if !self.repl_buffer(draft) {
             return Ok(None);
         }
         let binding =
@@ -33,7 +37,17 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
     ) -> Result<bool, Error> {
-        let Some(binding) = self.repl_origin(ctx)? else { return Ok(false) };
+        let Some(binding) = self.repl_origin(ctx, self.stay()?.draft)? else {
+            return Ok(false);
+        };
+        self.return_to_binding(ctx, &binding)
+    }
+
+    fn return_to_binding(
+        &self,
+        ctx: &dyn Calls,
+        binding: &Binding,
+    ) -> Result<bool, Error> {
         self.returning.set(Some(binding.rd));
         let result = self.shown(ctx, NONE, "vim", true, &binding.name, "");
         if !matches!(result, Ok(true)) {
@@ -45,9 +59,12 @@ impl Editor {
     pub(crate) fn repl_guard_origin(
         &self,
         ctx: &dyn Calls,
+        draft: Rd,
         follow: bool,
     ) -> Result<bool, Error> {
-        let Some(binding) = self.repl_origin(ctx)? else { return Ok(false) };
+        let Some(binding) = self.repl_origin(ctx, draft)? else {
+            return Ok(false);
+        };
         if !unsaved_draft(ctx, binding.rd)? {
             return Ok(false);
         }
@@ -55,7 +72,7 @@ impl Editor {
         let message =
             format!("E162: No write since last change for buffer \"{number}\"");
         self.fails(&message);
-        if follow && self.repl_return_origin(ctx)? {
+        if follow && self.return_to_binding(ctx, &binding)? {
             self.greeting.replace(Some(message));
         }
         Ok(true)
@@ -67,7 +84,9 @@ impl Editor {
         name: &str,
         bang: bool,
     ) -> Result<bool, Error> {
-        let Some(binding) = self.repl_origin(ctx)? else { return Ok(false) };
+        let Some(binding) = self.repl_origin(ctx, self.stay()?.draft)? else {
+            return Ok(false);
+        };
         let number = ops::info(ctx, binding.rd)?.name.ok_or(Error::Invalid)?;
         if name != number {
             return Ok(false);

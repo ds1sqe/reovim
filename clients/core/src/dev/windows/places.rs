@@ -21,6 +21,13 @@ impl Dev {
         Ok((modal != NONE).then_some(modal))
     }
 
+    pub(super) fn file_destination(&self, mut window: Rd) -> Result<Rd, Error> {
+        while self.state.borrow().pane(window)?.place.is_some() {
+            window = self.after_window_close(window, false)?;
+        }
+        Ok(window)
+    }
+
     pub(in crate::dev) fn show_destination(
         &self,
         ctx: &dyn Calls,
@@ -35,10 +42,7 @@ impl Dev {
         drop(state);
         let dismiss =
             floating || side && self.modal_place(ctx)? == Some(window);
-        let mut target = self.after_window_close(window, false)?;
-        while self.state.borrow().pane(target)?.place.is_some() {
-            target = self.after_window_close(target, false)?;
-        }
+        let target = self.file_destination(window)?;
         self.focus_window(ctx, target)?;
         if dismiss {
             self.close_window(ctx, window)?;

@@ -20,7 +20,8 @@ declare! {
     /// 2 rows; before places the new window before its sibling. NONE in
     /// Split.ask.target inherits the source window's Buffer and Plugin.
     /// Show replaces a window's binding with the open Ask. A placed
-    /// tool directs the Ask to its file origin.
+    /// tool directs the Ask to its file origin. Destination reads that window
+    /// before a Plugin authorizes a change.
     /// Focus direction is empty for the named window, or left/right/up/
     /// down/next/previous/first/last/recent. NONE means current. Recent
     /// selects the tab's last accessed window; previous is tree traversal.
@@ -61,7 +62,7 @@ declare! {
     /// pointer-hit geometry. A missing snapshot returns Busy; changed text,
     /// options, View or folds are Stale. Too many visible segments is NoSpace,
     /// never a truncated final answer.
-    api windows ver 3 {
+    api windows ver 4 {
         0 split(request: Split) -> Rd: WRITE;
         1 show(request: Show) -> (): WRITE;
         2 close(window: Rd) -> (): WRITE;
@@ -83,6 +84,7 @@ declare! {
         18 facts(window: Rd) -> Facts: READ;
         19 swap(request: Focus) -> (): WRITE;
         20 place(request: Place) -> Rd: WRITE;
+        21 destination(window: Rd) -> Rd: READ;
     }
     record Facts {
         over: Rd, generation: u64, cursor: u64, line: u64,

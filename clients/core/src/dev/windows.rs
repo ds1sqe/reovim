@@ -305,6 +305,15 @@ impl windows::Api for Dev {
         self.model_change(|| self.bind_geometry(ctx, provider))
     }
 
+    fn destination(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        window: Rd,
+    ) -> Result<Rd, Error> {
+        self.file_destination(self.window_id(window)?)
+    }
+
     fn attachment(&self, _: &dyn Calls, _: Rd) -> Result<Rd, Error> {
         let state = self.state.borrow();
         Ok(state

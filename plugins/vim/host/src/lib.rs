@@ -1660,10 +1660,16 @@ impl Editor {
         ctx: &dyn Calls,
         result: Result<(), Error>,
     ) -> Result<(), Error> {
+        let unsupported = result == Err(Error::Unsupported);
         let result = result.and_then(|()| self.write_clipped(ctx));
         if result.is_err() {
             self.clear_inputs(ctx)?;
             self.vim.borrow_mut().unheld();
+        }
+        if unsupported {
+            self.reloaded(ctx)?;
+            self.fails("Command not supported");
+            return Ok(());
         }
         result
     }
@@ -1945,7 +1951,7 @@ impl Editor {
         let changing_buffer = self.settling_handover.get()
             && matches!(
                 effect,
-                Effect::Switch(_) | Effect::Open(_) | Effect::Close(_, _)
+                Effect::Switch(..) | Effect::Open(_) | Effect::Close(_, _)
             );
         let result = self.stale(ctx, asked, |ctx| match effect {
             Effect::Window(command) => self.window_command(ctx, &command),
@@ -1977,7 +1983,7 @@ impl Editor {
             Effect::Rows(want) => self.row_read(ctx, &want),
             Effect::Page(want) => self.page_read(ctx, &want),
             Effect::Quit(how) => self.quit(ctx, how),
-            Effect::Switch(to) => self.switched(ctx, to),
+            Effect::Switch(to, bang) => self.switched(ctx, to, bang),
             Effect::Close(name, bang) => self.closed(ctx, &name, bang),
             Effect::List => self.list(ctx),
             Effect::SaveAll => self.save_all(ctx).map(drop),
@@ -2497,6 +2503,9 @@ impl Editor {
             Quit::WriteAll => return self.quit_written_all(ctx),
             _ => {}
         }
+        if how == Quit::Write && self.active_output()?.is_some() {
+            return self.close_output(ctx);
+        }
         if matches!(how, Quit::Ask | Quit::Force) && self.close_split(ctx)? {
             return Ok(());
         }
@@ -2515,7 +2524,7 @@ impl Editor {
         if how == Quit::Write && self.close_split(ctx)? {
             return Ok(());
         }
-        if self.guard_others(ctx, true)? {
+        if self.guard_quit(ctx)? {
             return Ok(());
         }
         self.ended(ctx, 0)
@@ -2595,12 +2604,20 @@ impl Editor {
         Ok(())
     }
 
-    fn switched(&self, ctx: &dyn Calls, to: Switch) -> Result<(), Error> {
-        let current = self.vim.borrow().buffer();
+    fn switched(
+        &self,
+        ctx: &dyn Calls,
+        to: Switch,
+        bang: bool,
+    ) -> Result<(), Error> {
+        let destination = self.show_stay(ctx)?;
+        let current = Some(destination.draft);
         let list = self.listed(ctx)?;
         let source = match to {
-            Switch::Alternate => self.alternate(),
-            Switch::Named(name) if name == "#" => self.alternate(),
+            Switch::Alternate => self.alternate(destination.window)?,
+            Switch::Named(name) if name == "#" => {
+                self.alternate(destination.window)?
+            }
             Switch::Named(name) => self.by_name(&list, &name),
             Switch::Next | Switch::Previous => {
                 let previous = matches!(to, Switch::Previous);
@@ -2608,16 +2625,16 @@ impl Editor {
             }
         };
         source.map_or(Ok(()), |source| {
-            self.shown(ctx, source, "", false, "", "").map(drop)
+            self.shown(ctx, source, "", bang, "", "").map(drop)
         })
     }
 
-    fn alternate(&self) -> Option<Rd> {
-        let alternate = self.vim.borrow().alternate();
+    fn alternate(&self, window: Rd) -> Result<Option<Rd>, Error> {
+        let alternate = self.vim.borrow().window_alternate(window)?;
         if alternate.is_none() {
             self.fails("E23: No alternate file");
         }
-        alternate
+        Ok(alternate)
     }
 
     fn by_name(&self, list: &[Listed], name: &str) -> Option<Rd> {
@@ -2628,18 +2645,21 @@ impl Editor {
         found.map(|item| item.source)
     }
 
+    fn guard_quit(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let current = self.stay()?.draft;
+        Ok(self.repl_guard_origin(ctx, current, true)?
+            || self.guard_others(ctx, current, true)?)
+    }
+
     /// A quit follows the unsaved draft; a Container door stays put.
     fn guard_others(
         &self,
         ctx: &dyn Calls,
+        current: Rd,
         follow: bool,
     ) -> Result<bool, Error> {
-        if self.repl_guard_origin(ctx, follow)? {
-            return Ok(true);
-        }
-        let current = self.vim.borrow().buffer();
         let Some(other) =
-            other_unsaved(ctx, self.listed_except(ctx, current)?)?
+            other_unsaved(ctx, self.listed_except(ctx, Some(current))?)?
         else {
             return Ok(false);
         };
@@ -2858,7 +2878,7 @@ impl Editor {
         bang: bool,
     ) -> Result<(), Error> {
         if name == "#" {
-            return self.switched(ctx, Switch::Alternate);
+            return self.switched(ctx, Switch::Alternate, bang);
         }
         let home = self.home_directory.borrow();
         let name = path::expand_home(name, home.as_deref());
@@ -2977,12 +2997,12 @@ impl Editor {
         name: &str,
         locator: &str,
     ) -> Result<bool, Error> {
-        if self.returning.get().is_none()
-            && self.repl_guard_origin(ctx, true)?
+        let stay = self.stay()?;
+        let destination = self.show_stay(ctx)?;
+        if stay.window == destination.window
+            && Some(target) == self.vim.borrow().source()
+            && plugin.is_empty()
         {
-            return Ok(false);
-        }
-        if Some(target) == self.vim.borrow().source() && plugin.is_empty() {
             return Ok(false);
         }
         // An open request is queued on the focused pane for a later frame.
@@ -2994,15 +3014,9 @@ impl Editor {
         let plugin = if mounted && plugin.is_empty() { "vim" } else { plugin };
         let file = target == NONE
             || !ops::info(ctx, target)?.flags.contains(Flags::CONTAINER);
-        let unnamed = self.vim.borrow().source().is_none();
-        if !bang && (unnamed || !file) && self.unsaved(ctx)? {
-            self.fails(E37);
+        if !self.can_leave_for(ctx, &destination, file, bang)? {
             return Ok(false);
         }
-        if !bang && !file && self.guard_others(ctx, false)? {
-            return Ok(false);
-        }
-        let stay = self.stay()?;
         stay.surface.region()?.asks(
             ctx,
             open::Ask {
@@ -3021,6 +3035,35 @@ impl Editor {
             stay.leaving.set(true);
         }
         Ok(true)
+    }
+
+    fn show_stay(&self, ctx: &dyn Calls) -> Result<Rc<Stay>, Error> {
+        let stay = self.stay()?;
+        let target = self.windows_call(ctx, |c| c.destination(stay.window))?;
+        Ok(self.stays.borrow().get(&target).cloned().unwrap_or(stay))
+    }
+
+    fn can_leave_for(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        file: bool,
+        bang: bool,
+    ) -> Result<bool, Error> {
+        if self.returning.get().is_none()
+            && self.repl_guard_origin(ctx, stay.draft, true)?
+        {
+            return Ok(false);
+        }
+        if bang {
+            return Ok(true);
+        }
+        let unnamed = self.vim.borrow().window_source(stay.window)?.is_none();
+        if (unnamed || !file) && self.unsaved_stay(ctx, stay)? {
+            self.fails(E37);
+            return Ok(false);
+        }
+        Ok(file || !self.guard_others(ctx, stay.draft, false)?)
     }
 
     /// Where `:cd` left the Shell, taken as the directory Vim works
@@ -3119,11 +3162,19 @@ impl Editor {
     }
 
     /// Whether the Buffer holds what its source has not.
-    fn unsaved(&self, mut ctx: &dyn Calls) -> Result<bool, Error> {
-        if self.is_repl() || !self.stay()?.modifiable {
+    fn unsaved(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        self.unsaved_stay(ctx, self.stay()?.as_ref())
+    }
+
+    fn unsaved_stay(
+        &self,
+        mut ctx: &dyn Calls,
+        stay: &Stay,
+    ) -> Result<bool, Error> {
+        if self.repl_buffer(stay.draft) || !stay.modifiable {
             return Ok(false);
         }
-        let revisions = history::Call(&mut ctx, self.handle()?).tree()?;
+        let revisions = history::Call(&mut ctx, stay.h).tree()?;
         Ok(revisions.head != revisions.published)
     }
 }

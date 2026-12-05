@@ -49,7 +49,7 @@ unsettled runs: geometry can collect runs before facts commit.
 
 ## Manager and layout
 
-`/self/dev/windows` offers windows v3 and enumerates live window Resources.
+`/self/dev/windows` offers windows v4 and enumerates live window Resources.
 Each retains window v2 and ask/size/view/current/context/layout/keyboard
 bindings; `Window.layout` is its row provider, not the split-tree node.
 Attachment returns the registered window Core is preparing while an attachment

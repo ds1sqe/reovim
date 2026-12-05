@@ -28,14 +28,17 @@ restores its still-current writes on dismissal. Enter accepts the preview.
 
 Opening focuses the tool. Directional motion and cycling can enter and
 leave docked tools. The frontmost modal contains keyboard and pointer input.
+If Vim must finish a command or write first, each frame retries focus.
 Closing a focused tool selects its live origin or a surviving file window.
 Closing an unfocused tool preserves the active window. A file retains its
 own buffer, cursor and scroll while a tool is open. Opening another buffer
 from a tool focuses its file origin, or the first file tile if the origin
 has closed. A float closes, including a side tool displayed as a modal float.
-A dock keeps its buffer and title.
+A dock keeps its buffer and title. Vim checks the destination before leaving
+its buffer. A refusal keeps the tool focused and displays the error there.
 
-Vim's ordinary window-close commands dismiss a tool. Deleting the current
+Vim's ordinary window-close commands dismiss a tool. In a listing,
+`ZZ`, `:x` and `:wq` dismiss it without writing. Deleting the current
 listing buffer also dismisses its window. Split, only, equalize, fit, resize,
 swap and zoom operate on file tiles and are refused when issued from a tool.
 Retiring a tab retires its tools. Low-level floats and chrome attachments

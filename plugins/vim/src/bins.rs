@@ -227,8 +227,8 @@ pub fn declared() -> [(&'static str, Decl); 63] {
         ("buffers", plain.clone()),
         ("messages", plain.clone()),
         ("jumps", plain.clone()),
-        ("bnext", plain.clone()),
-        ("bprevious", plain.clone()),
+        ("bnext", bang.clone()),
+        ("bprevious", bang.clone()),
         ("bdelete", numbered::decl()),
         ("qall", bang),
         ("wall", plain.clone()),
@@ -290,7 +290,9 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         "GitNextHunk" | "GitPreviousHunk" => {
             <hunk_count::Args as reovim_sdk::Typed>::ty()
         }
-        "quit" | "cli" | "qall" => <bang::Args as reovim_sdk::Typed>::ty(),
+        "quit" | "cli" | "qall" | "bnext" | "bprevious" => {
+            <bang::Args as reovim_sdk::Typed>::ty()
+        }
         _ => <plain::Args as reovim_sdk::Typed>::ty(),
     };
     let Ty::Record(_, fields) = &input else {

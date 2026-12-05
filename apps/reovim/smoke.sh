@@ -1353,6 +1353,16 @@ keys places : ls Enter
 shown places '^.\{12\}:ls'
 keys places : 'e plan.md' Enter
 shown places 'plan.md  1:1' bottom
+keys places : new Enter i KEEP-UNNAMED Escape : ls Enter
+shown places '^.\{12\}:ls'
+keys places : 'e review.md' Enter
+shown places 'E37: No write' bottom
+grep -q '^.\{12\}:ls' <<< "$(places_view)" \
+    || fail 'a refused buffer change dismissed the listing'
+keys places Z Z
+shown places '\[No Name\]' bottom
+grep -q 'KEEP-UNNAMED' <<< "$(places_view)" \
+    || fail 'write-quit in the listing lost the unnamed draft'
 keys places : 'qa!' Enter
 ended places
 [[ "$ENDED" == 0 ]] || fail 'the placed-window editor did not quit'

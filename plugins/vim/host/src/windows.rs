@@ -7,6 +7,8 @@ use super::{
 use reovim_client_api::windows::window_owner;
 use reovim_kernel_interface::Kind;
 
+const WINDOW_WRITE: &str = "Window switch refused during write";
+
 impl Editor {
     pub(super) fn start_windows(
         &self,
@@ -170,7 +172,7 @@ impl window_owner::Api for Editor {
     }
 
     fn detach(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<(), Error> {
-        self.prepare_window_change(ctx, window)?;
+        self.prepare_window_change(ctx, window, WINDOW_WRITE)?;
         let stay =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
         let next = self
@@ -200,7 +202,7 @@ impl window_owner::Api for Editor {
         self.settle_input(ctx, crate::BindingTurn::Handover)?;
         let target =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
-        self.check_window_write("Window switch refused during write")?;
+        self.check_window_write(WINDOW_WRITE)?;
         if self.vim.borrow().mode() == Mode::Command {
             return Err(Error::Busy);
         }
@@ -252,7 +254,7 @@ impl window_owner::Api for Editor {
     }
 
     fn show(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<Rd, Error> {
-        self.prepare_window_change(ctx, window)?;
+        self.prepare_window_change(ctx, window, super::E788)?;
         let old =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
         let home = self.context_home(ctx)?;
@@ -316,12 +318,11 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         window: Rd,
+        refusal: &'static str,
     ) -> Result<(), Error> {
         if self.stay().is_ok_and(|active| active.window == window) {
             self.settle_input(ctx, crate::BindingTurn::Handover)?;
-            self.check_window_write(
-                "E565: Buffer change refused during write",
-            )?;
+            self.check_window_write(refusal)?;
         }
         Ok(())
     }

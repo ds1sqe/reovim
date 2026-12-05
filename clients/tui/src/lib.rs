@@ -451,12 +451,12 @@ impl Tui {
         let host = self.host.clone();
         self.chrome.size(&host.own(), cols, rows)?;
         let resized = (cols, rows) != self.size;
-        if resized {
-            self.focus_resized_modal()?;
-        }
+        let current = self.geometry.focused(&self.ctx())?;
+        let refocused = self.focus_modal(&current)?;
         if resized
             || height != self.main_rows
-            || self.geometry.focused(&self.ctx())?.revision != self.revision
+            || current.revision != self.revision
+            || refocused
         {
             self.size = (cols, rows);
             self.main_rows = height;

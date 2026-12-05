@@ -5,7 +5,8 @@
 ##! 2 rows; before places the new window before its sibling. NONE in
 ##! Split.ask.target inherits the source window's Buffer and Plugin.
 ##! Show replaces a window's binding with the open Ask. A placed
-##! tool directs the Ask to its file origin.
+##! tool directs the Ask to its file origin. Destination reads that window
+##! before a Plugin authorizes a change.
 ##! Focus direction is empty for the named window, or left/right/up/
 ##! down/next/previous/first/last/recent. NONE means current. Recent
 ##! selects the tab's last accessed window; previous is tree traversal.
@@ -46,7 +47,7 @@
 ##! pointer-hit geometry. A missing snapshot returns Busy; changed text,
 ##! options, View or folds are Stale. Too many visible segments is NoSpace,
 ##! never a truncated final answer.
-##! windows api, version 3.
+##! windows api, version 4.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.windows>
 use client.open
@@ -274,3 +275,5 @@ pub facts: (h: Rd<client.windows>) -> (window: Rd<()>) -> Facts
 pub swap: (h: Rd<client.windows>) -> (window: Rd<()>) -> (direction: String) -> ()
 ## Needs WRITE.
 pub place: (h: Rd<client.windows>) -> (origin: Rd<()>) -> (ask: client.open.Ask) -> (place: String) -> (content_lines: U64) -> Rd<()>
+## Needs READ.
+pub destination: (h: Rd<client.windows>) -> (window: Rd<()>) -> Rd<()>

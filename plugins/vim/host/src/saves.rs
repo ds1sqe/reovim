@@ -354,7 +354,7 @@ impl Editor {
         if how == Quit::Write && self.close_split(ctx)? {
             return Ok(());
         }
-        if !self.guard_others(ctx, true)? {
+        if !self.guard_quit(ctx)? {
             self.ended(ctx, 0)?;
         }
         Ok(())

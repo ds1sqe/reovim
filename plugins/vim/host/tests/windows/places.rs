@@ -390,7 +390,21 @@ fn showing_a_file_from_the_side_uses_the_tools_origin() {
 #[test]
 fn resizing_to_a_modal_side_tool_preserves_a_pending_command() {
     let (it, mut tui) = Windows::with_tui("side-command");
-    let side = place(&it, "side", 2).unwrap();
+    let side = it
+        .api(|c| {
+            c.place(windows::Place {
+                origin: it.first,
+                ask: open::Ask {
+                    target: it.source("b"),
+                    name: "side".into(),
+                    plugin: "vim".into(),
+                    ..empty()
+                },
+                place: "side".into(),
+                content_lines: 2,
+            })
+        })
+        .unwrap();
     it.focus(it.first);
     tui.frame(100, 30).unwrap();
     common::completed(&it.host, &mut tui, ":set");
@@ -400,6 +414,14 @@ fn resizing_to_a_modal_side_tool_preserves_a_pending_command() {
     common::completed(&it.host, &mut tui, " nu<CR>");
     assert!(super::options(&it, it.first).number);
     assert!(!super::options(&it, side).number);
+    let frame = tui.frame(59, 20).unwrap();
+    assert_eq!(frame.lines[0].trim_end(), "side");
+    let before = ops::bytes(&it.host.own(), it.view(it.first).over).unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, side);
+    common::completed(&it.host, &mut tui, "x");
+    let after = ops::bytes(&it.host.own(), it.view(it.first).over).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(it.editor.text(), "ther\n");
 }
 
 #[test]
@@ -446,7 +468,7 @@ fn resizing_to_a_modal_side_tool_keeps_a_write_in_its_file() {
         })
     })
     .unwrap();
-    place(&it, "side", 1).unwrap();
+    let side = place(&it, "side", 1).unwrap();
     it.focus(it.first);
     tui.frame(100, 30).unwrap();
     reovim_rig::typed(&mut tui, "ix<Esc>:w<CR>");
@@ -457,4 +479,135 @@ fn resizing_to_a_modal_side_tool_keeps_a_write_in_its_file() {
     source.complete(Ok(()));
     common::settled(&it.host, &mut tui);
     assert_eq!(source.bytes(), b"xbefore\n");
+    tui.frame(59, 20).unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, side);
+}
+
+#[test]
+fn redirected_changes_preserve_a_modified_unnamed_origin() {
+    let routes = [
+        ":e b<CR>", ":b 1<CR>", ":bn<CR>", ":bp<CR>", "<C-o>", "<C-^>",
+        ":e #<CR>", "<CR>",
+    ];
+    for keys in routes {
+        let (it, mut tui) = Windows::with_tui("redirect-unsaved");
+        common::completed(&it.host, &mut tui, ":e b<CR>");
+        it.api(|c| c.show(windows::Show { window: it.first, ask: empty() }))
+            .unwrap();
+        common::completed(&it.host, &mut tui, "iKEEP<Esc>");
+        let draft = it.view(it.first).over;
+        let listing = if keys == "<CR>" { ":jumps<CR>" } else { ":ls<CR>" };
+        common::completed(&it.host, &mut tui, listing);
+        let tool = it.api(read_current).unwrap().window;
+        assert_ne!(tool, it.first);
+        common::completed(&it.host, &mut tui, keys);
+        let frame = tui.frame(100, 30).unwrap();
+        assert_eq!(it.api(read_current).unwrap().window, tool, "{keys}");
+        assert_eq!(it.view(it.first).over, draft, "{keys}");
+        assert!(frame.lines.last().unwrap().contains("E37:"), "{keys}");
+        assert_eq!(ops::bytes(&it.host.own(), draft).unwrap(), b"KEEP");
+    }
+}
+
+#[test]
+fn forced_buffer_changes_from_a_listing_replace_an_unnamed_origin() {
+    let routes = [
+        (":e! b<CR>", "other\n"),
+        (":b! 1<CR>", "other\n"),
+        (":bn!<CR>", "alpha\nbeta\ngamma\ndelta\n"),
+        (":bp!<CR>", "other\n"),
+        (":e! #<CR>", "other\n"),
+    ];
+    for (keys, expected) in routes {
+        let (it, mut tui) = Windows::with_tui("redirect-forced");
+        common::completed(&it.host, &mut tui, ":e b<CR>");
+        it.api(|c| c.show(windows::Show { window: it.first, ask: empty() }))
+            .unwrap();
+        common::completed(&it.host, &mut tui, "iKEEP<Esc>:ls<CR>");
+        common::completed(&it.host, &mut tui, keys);
+        assert_eq!(it.api(read_current).unwrap().window, it.first, "{keys}");
+        assert_eq!(it.editor.text(), expected, "{keys}");
+    }
+}
+
+#[test]
+fn write_quit_in_a_listing_preserves_the_modified_file() {
+    for keys in ["ZZ", ":x<CR>", ":wq<CR>"] {
+        let (it, mut tui) = Windows::with_tui("write-quit-listing");
+        common::completed(&it.host, &mut tui, "iX<Esc>:ls<CR>");
+        let tool = it.api(read_current).unwrap().window;
+        common::completed(&it.host, &mut tui, keys);
+        assert_eq!(it.api(read_current).unwrap().window, it.first, "{keys}");
+        assert!(it.api(|c| c.inspect(tool)).is_err());
+        assert_eq!(it.editor.text(), "Xalpha\nbeta\ngamma\ndelta\n");
+        assert_eq!(
+            std::fs::read(it.rig.dir().join("a")).unwrap(),
+            b"alpha\nbeta\ngamma\ndelta\n"
+        );
+        common::completed(&it.host, &mut tui, ":q<CR>");
+        assert!(it.editor.message().starts_with("E37:"));
+    }
+}
+
+#[test]
+fn unsupported_key_command_reports_the_error_on_the_row() {
+    let (it, mut tui) = Windows::with_tui("unsupported-key");
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    let tool = it.api(read_current).unwrap().window;
+    let draft = it.view(tool).over;
+    it.focus(it.first);
+    it.api(|c| {
+        c.show(windows::Show {
+            window: it.first,
+            ask: open::Ask { target: draft, plugin: "vim".into(), ..empty() },
+        })
+    })
+    .unwrap();
+    common::completed(&it.host, &mut tui, "ZZ");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert!(reovim_rig::status(&mut tui).contains("Command not supported"));
+    common::completed(&it.host, &mut tui, ":e b<CR>");
+    assert_eq!(it.editor.text(), "other\n");
+}
+
+#[test]
+fn switching_tabs_focuses_the_frontmost_modal_side_tool() {
+    let (it, mut tui) = Windows::with_tui("side-tab");
+    let side = place(&it, "side", 2).unwrap();
+    it.focus(it.first);
+    tui.frame(100, 30).unwrap();
+    common::completed(&it.host, &mut tui, ":tabnew<CR>");
+    tui.frame(59, 20).unwrap();
+    common::completed(&it.host, &mut tui, ":tabprevious<CR>");
+    let frame = tui.frame(59, 20).unwrap();
+    assert_eq!(frame.lines[0].trim_end(), "side");
+    assert_eq!(it.api(read_current).unwrap().window, side);
+}
+
+#[test]
+fn orphaned_float_checks_the_surviving_file_tile() {
+    let (it, mut tui) = Windows::with_tui("orphaned-modified");
+    it.api(|c| c.show(windows::Show { window: it.first, ask: empty() }))
+        .unwrap();
+    common::completed(&it.host, &mut tui, "iKEEP<Esc>:vsplit b<CR>");
+    let origin = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, ":set output=float<CR>:ls<CR>");
+    let tool = it.api(read_current).unwrap().window;
+    it.api(|c| c.close(origin)).unwrap();
+    common::completed(&it.host, &mut tui, ":e a<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, tool);
+    assert!(reovim_rig::status(&mut tui).contains("E37:"));
+    common::completed(&it.host, &mut tui, "q");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.editor.text(), "KEEP");
+}
+
+#[test]
+fn redirected_container_checks_the_modified_named_destination() {
+    let (it, mut tui) = Windows::with_tui("tool-container");
+    common::completed(&it.host, &mut tui, "iKEEP<Esc>:ls<CR>");
+    let tool = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, ":explore dir<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, tool);
+    assert!(reovim_rig::status(&mut tui).contains("E37:"));
 }

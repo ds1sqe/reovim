@@ -171,9 +171,10 @@ impl Editor {
             self.open_reference(ctx, rd, locator, origin)?;
             return Ok(true);
         }
-        if !strict {
-            self.return_to_origin(ctx, origin)?;
+        if !strict && self.leave_reference(ctx, origin, crate::NONE)? {
             self.edited(ctx, &name, false)?;
+        }
+        if !strict {
             return Ok(true);
         }
         if matches!(reference, Reference::Plain(_))
@@ -213,15 +214,46 @@ impl Editor {
         origin: Option<Rd>,
     ) -> Result<(), Error> {
         let Some(slug) = locator.strip_prefix('#') else {
-            self.return_to_origin(ctx, origin)?;
-            return self.opening(ctx, rd, false, locator);
+            return self.visit_location(ctx, rd, locator, origin);
         };
         let Some(line) = self.find_heading(ctx, rd, slug)? else {
             self.fails(&format!("Heading not found: {locator}"));
             return Ok(());
         };
-        self.return_to_origin(ctx, origin)?;
-        self.opening(ctx, rd, false, &line.to_string())
+        self.visit_location(ctx, rd, &line.to_string(), origin)
+    }
+
+    fn visit_location(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        locator: &str,
+        origin: Option<Rd>,
+    ) -> Result<(), Error> {
+        if self.leave_reference(ctx, origin, rd)? {
+            self.opening(ctx, rd, false, locator)?;
+        }
+        Ok(())
+    }
+
+    fn leave_reference(
+        &self,
+        ctx: &dyn Calls,
+        origin: Option<Rd>,
+        rd: Rd,
+    ) -> Result<bool, Error> {
+        let Some(origin) = origin else { return Ok(true) };
+        let stay =
+            self.stays.borrow().get(&origin).cloned().ok_or(Error::Gone)?;
+        let file = rd == crate::NONE
+            || !ops::info(ctx, rd)?.flags.contains(crate::Flags::CONTAINER);
+        if self.vim.borrow().window_source(origin)? != Some(rd)
+            && !self.can_leave_for(ctx, &stay, file, false)?
+        {
+            return Ok(false);
+        }
+        self.close_output(ctx)?;
+        Ok(true)
     }
 
     fn document_target<'a>(

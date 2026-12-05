@@ -32,11 +32,10 @@ pub fn dispatch(
 ) -> Result<String, Error> {
     match canonical(&named(ctx, rd)?) {
         "WindowMode" | "wq" | "xit" | "cquit" | "nohlsearch" | "buffers"
-        | "jumps" | "messages" | "bnext" | "bprevious" | "wall" | "wqall"
-        | "cancel" | "options" => {
+        | "jumps" | "messages" | "wall" | "wqall" | "cancel" | "options" => {
             vim.plain(ctx, rd, reovim_sdk::decode(input)?)
         }
-        "quit" | "cli" | "qall" => {
+        "quit" | "cli" | "qall" | "bnext" | "bprevious" => {
             vim.bang(ctx, rd, &reovim_sdk::decode(input)?)
         }
         "write" => vim.file(ctx, rd, reovim_sdk::decode(input)?),
@@ -114,8 +113,6 @@ impl Editor {
                 String::from_utf8(reovim_sdk::ops::bytes(ctx, rd)?)
                     .map_err(|_| Error::Invalid)
             }
-            "bnext" => self.did(ctx, |_| Effect::Switch(Switch::Next)),
-            "bprevious" => self.did(ctx, |_| Effect::Switch(Switch::Previous)),
             "wall" => self.did(ctx, |_| Effect::SaveAll),
             "wqall" => self.did(ctx, |_| Effect::Quit(Quit::WriteAll)),
             _ => Err(Error::Unsupported),
@@ -146,6 +143,8 @@ impl Editor {
     ) -> Result<String, Error> {
         let bang = args.bang;
         let effect = match canonical(&named(ctx, rd)?) {
+            "bnext" => Effect::Switch(Switch::Next, bang),
+            "bprevious" => Effect::Switch(Switch::Previous, bang),
             "quit" if bang => Effect::Quit(Quit::Force),
             "quit" => Effect::Quit(Quit::Ask),
             "cli" => Effect::Cli(bang),
@@ -254,7 +253,7 @@ impl Editor {
         args: numbered::Args,
     ) -> Result<String, Error> {
         let effect = match canonical(&named(ctx, rd)?) {
-            "buffer" => Effect::Switch(Switch::Named(args.name)),
+            "buffer" => Effect::Switch(Switch::Named(args.name), args.bang),
             "bdelete" => Effect::Close(args.name, args.bang),
             _ => return Err(Error::Unsupported),
         };
@@ -475,7 +474,7 @@ pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
         "GitNextHunk" | "GitPreviousHunk" => {
             reovim_plugin_vim::bins::hunk_count::Args::ty()
         }
-        "quit" | "cli" | "qall" => bang::Args::ty(),
+        "quit" | "cli" | "qall" | "bnext" | "bprevious" => bang::Args::ty(),
         _ => plain::Args::ty(),
     }
 }
