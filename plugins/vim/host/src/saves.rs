@@ -9,14 +9,14 @@ use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
 
 use super::{
-    Calls, E32, E37, E45, E212, Editor, Error, Handle, Quit, Rd, decode,
-    format, ops, publish, rooted, start_draft,
+    Calls, E32, E37, E212, Editor, Error, Handle, Quit, Rd, decode, format,
+    ops, publish, rooted, start_draft,
 };
 
 #[derive(Clone, Copy)]
 enum Content {
-    Buffer,
-    Bytes,
+    Buffer(Rd),
+    Bytes(Rd),
 }
 
 pub struct Writing {
@@ -57,7 +57,7 @@ impl Editor {
             || write.global
             || !write.remaining.is_empty()
             || write.target.is_some()
-            || !matches!(write.content, Content::Buffer)
+            || !matches!(write.content, Content::Buffer(_))
         {
             return true;
         }
@@ -118,14 +118,15 @@ impl Editor {
         }
         self.save_capacity()?;
         self.fixing(ctx)?;
-        let mut call = publish::Call(&mut ctx, self.handle()?);
+        let stay = self.stay()?;
+        let mut call = publish::Call(&mut ctx, stay.h);
         let started = match target {
             None => call.start_save(0),
             Some(target) => {
                 call.start_save_as(publish::SaveAs { expected: 0, target })
             }
         };
-        self.watch_job(ctx, started, target, Content::Buffer)
+        self.watch_job(ctx, started, target, Content::Buffer(stay.draft))
     }
 
     pub(super) fn start_bytes(
@@ -141,7 +142,7 @@ impl Editor {
         let h = ctx.open(target, Rights::WRITE)?;
         let started = store::Call(&mut ctx, h).start(bytes);
         let _ = ops::close(ctx, h);
-        self.watch_job(ctx, started, None, Content::Bytes)
+        self.watch_job(ctx, started, None, Content::Bytes(target))
     }
 
     pub(super) fn start_other(
@@ -153,7 +154,7 @@ impl Editor {
         let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
         let started = start_draft(ctx, h, draft);
         let _ = ops::close(ctx, h);
-        self.watch_job(ctx, started, None, Content::Buffer)
+        self.watch_job(ctx, started, None, Content::Buffer(draft))
     }
 
     fn watch_job(
@@ -175,7 +176,7 @@ impl Editor {
                 return Err(error);
             }
         };
-        if matches!(content, Content::Buffer) {
+        if matches!(content, Content::Buffer(_)) {
             let captured: publish::Status =
                 decode(&ops::read(ctx, held, 0, 128)?)?;
             self.draining.set(self.draining.get() || captured.revision == 0);
@@ -198,15 +199,11 @@ impl Editor {
         ctx: &dyn Calls,
         error: Error,
     ) -> Result<bool, Error> {
-        let message = match error {
-            Error::Denied => String::from(E45),
-            Error::Gone => String::from(E212),
-            Error::Busy | Error::Unsupported => format!("{E212}: {error:?}"),
-            _ => {
-                self.save_finished(ctx, format!("{error:?}"))?;
-                return Err(error);
-            }
-        };
+        if error == Error::Stale {
+            self.save_finished(ctx, format!("{error:?}"))?;
+            return Err(error);
+        }
+        let message = format!("{E212}: {error:?}");
         self.clear_inputs(ctx)?;
         self.fails(&message);
         self.save_finished(ctx, message)?;
@@ -230,7 +227,7 @@ impl Editor {
         let write = self.writing.borrow_mut().take().ok_or(Error::Closed)?;
         let _ = ops::close(ctx, write.held);
         if !status.error.is_empty() {
-            let error = completion_error(&status.error);
+            let error = self.completion_error(ctx, &write, &status.error);
             self.vim.borrow_mut().unpicked();
             self.clear_inputs(ctx)?;
             self.fails(&error);
@@ -295,12 +292,13 @@ impl Editor {
         if self.vim.borrow().source().is_some() {
             return Ok(());
         }
+        let draft = self.stay()?.draft;
+        self.draft_names.borrow_mut().remove(&draft);
         self.vim.borrow_mut().sourced(target);
         let prose = ops::info(ctx, target)?
             .name
             .as_deref()
             .is_some_and(reovim_client_api::filetypes::prose);
-        let draft = self.stay()?.draft;
         for stay in self.stays.borrow().values().filter(|s| s.draft == draft) {
             self.vim.borrow_mut().window_prose(stay.window, prose)?;
             self.publish_window_options(ctx, stay)?;
@@ -373,14 +371,31 @@ impl Editor {
     }
 }
 
-fn completion_error(cause: &str) -> String {
-    match cause {
-        "Denied" => String::from(E45),
-        "Gone" => String::from(E212),
-        "Unsupported" => {
-            format!("{E212}: Streamed save requires atomic replacement")
+impl Editor {
+    fn completion_error(
+        &self,
+        ctx: &dyn Calls,
+        write: &Writing,
+        cause: &str,
+    ) -> String {
+        if cause == "Unsupported" {
+            return format!(
+                "{E212}: Streamed save requires atomic replacement"
+            );
         }
-        error => format!("{E212}: {error}"),
+        if cause != store::IS_DIRECTORY {
+            return format!("{E212}: {cause}");
+        }
+        let target = match (write.target, write.content) {
+            (Some(rd), _) | (None, Content::Bytes(rd)) => Some(rd),
+            (None, Content::Buffer(rd)) => {
+                super::draft_source(ctx, rd).ok().flatten()
+            }
+        };
+        match self.where_source(ctx, true, target, None) {
+            Ok(Some(name)) => format!("E502: \"{name}\" is a directory"),
+            _ => String::from("E502: Is a directory"),
+        }
     }
 }
 
@@ -391,8 +406,8 @@ fn status(
 ) -> Result<store::Status, Error> {
     let bytes = ops::read(ctx, held, 0, 128)?;
     match content {
-        Content::Bytes => decode(&bytes),
-        Content::Buffer => {
+        Content::Bytes(_) => decode(&bytes),
+        Content::Buffer(_) => {
             let status: publish::Status = decode(&bytes)?;
             Ok(store::Status { done: status.done, error: status.error })
         }

@@ -79,6 +79,7 @@ pub fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
 fn atomic_target(path: &str) -> Result<Option<Metadata>, Error> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && meta.nlink() == 1 => Ok(Some(meta)),
+        Ok(meta) if meta.is_dir() => Err(Error::IsDirectory),
         Ok(_) => Err(Error::Unsupported),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -102,7 +103,7 @@ fn receive(
         observe(super::ReplaceStep::Written)?;
         atomic_target(path)?;
         super::install_temporary(path, &temporary, &file, old, &mut observe)
-            .map_err(Error::from)
+            .map_err(super::replace_error)
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);

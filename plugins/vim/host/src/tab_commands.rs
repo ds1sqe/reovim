@@ -114,7 +114,7 @@ impl Editor {
         if created.is_err()
             && let Some(draft) = fresh
         {
-            super::window_commands::close_fresh(ctx, draft)?;
+            self.close_draft(ctx, draft)?;
         }
         call.r#move(tabs::Move { tab: created?, index: index as u64 })
     }

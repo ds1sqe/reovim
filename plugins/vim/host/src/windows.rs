@@ -286,7 +286,7 @@ impl window_owner::Api for Editor {
             Self::discard_stay(ctx, &stay)?;
             return Err(error);
         }
-        self.keep_stay(stay);
+        self.stays.borrow_mut().insert(stay.window, stay);
         self.retire_stay(ctx, &old);
         self.output_unshown(ctx, window, old.draft)?;
         // Dismissing an options preview can restore the session defaults.
@@ -351,17 +351,8 @@ impl Editor {
             return Err(error);
         }
         self.vim.borrow_mut().window_prose(stay.window, prose)?;
-        self.keep_stay(stay);
-        Ok(view)
-    }
-
-    fn keep_stay(&self, stay: Rc<Stay>) {
-        let mut names = self.draft_names.borrow_mut();
-        let known = names.entry(stay.draft).or_default();
-        if let Some(name) = &stay.name {
-            known.clone_from(name);
-        }
         self.stays.borrow_mut().insert(stay.window, stay);
+        Ok(view)
     }
 
     fn rebind_active(

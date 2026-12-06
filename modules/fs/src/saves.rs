@@ -16,6 +16,13 @@ const fn write_error(error: reovim_host::Error) -> Error {
     }
 }
 
+fn cause(error: reovim_host::Error) -> String {
+    match error {
+        reovim_host::Error::IsDirectory => store::IS_DIRECTORY.into(),
+        error => format!("{:?}", write_error(error)),
+    }
+}
+
 pub struct Save {
     source: Rd,
     path: String,
@@ -116,10 +123,7 @@ impl Fs {
         let result = (!save.status.done).then(|| save.writer.poll()).flatten();
         if let Some(result) = result {
             save.status.done = true;
-            save.status.error = result
-                .map_err(write_error)
-                .err()
-                .map_or_else(String::new, |error| format!("{error:?}"));
+            save.status.error = result.err().map_or_else(String::new, cause);
         }
         let source = save.source;
         let path = save.path.clone();

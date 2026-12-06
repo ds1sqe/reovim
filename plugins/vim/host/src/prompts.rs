@@ -105,7 +105,8 @@ impl Editor {
             Some(Effect::Command(command)) => {
                 let result =
                     self.stale(ctx, None, |ctx| self.line(ctx, &command.line));
-                self.finish_effect(ctx, result)
+                let name = reovim_plugin_vim::ex_parts(&command.line).1;
+                self.finish_effect(ctx, name, result)
             }
             Some(effect) => self.performed(ctx, effect),
             None => Ok(()),

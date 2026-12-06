@@ -160,7 +160,11 @@ fn a_file_where_a_directory_is_wanted_is_e212() {
         "deep  1:1  r1   \"note/deep\" [New DIRECTORY]"
     );
     assert_eq!(typed(&host, &mut tui, ":w<CR>"), Step::Changed);
-    assert!(status(&mut tui).ends_with(E212), "{}", status(&mut tui));
+    assert!(
+        status(&mut tui).ends_with(&format!("{E212}: Unsupported")),
+        "{}",
+        status(&mut tui)
+    );
     assert_eq!(rig.disk("note"), b"first\n", "the file is untouched");
 }
 
@@ -226,7 +230,7 @@ fn a_missing_parent_keeps_the_modified_draft_for_a_later_save() {
     std::fs::remove_dir_all(&parent).unwrap();
     for keys in ["ZZ", ":w<CR>"] {
         typed(&host, &mut tui, keys);
-        assert!(status(&mut tui).ends_with(E212));
+        assert!(status(&mut tui).ends_with(&format!("{E212}: Gone")));
         assert_eq!(frame(&mut tui).lines[0], "Xold");
         assert!(status(&mut tui).contains("[+]"));
     }
@@ -263,4 +267,41 @@ fn sourcing_the_deleted_open_file_keeps_its_identity_for_write() {
     typed(&host, &mut tui, ":w<CR>");
     assert_eq!(rig.disk("note"), b"Xold\n");
     assert_eq!(typed(&host, &mut tui, ":q<CR>"), Step::Quit(0));
+}
+
+#[test]
+fn a_directory_replacing_a_file_is_reported_as_a_directory() {
+    let rig = Rig::new("save-directory");
+    rig.file("note", b"old\n");
+    let (host, mut tui) = open(&rig, "note");
+    typed(&host, &mut tui, "iX<Esc>");
+    let path = rig.dir().join("note");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    for keys in ["ZZ", ":w<CR>"] {
+        typed(&host, &mut tui, keys);
+        assert!(status(&mut tui).ends_with("E502: \"note\" is a directory"));
+        assert_eq!(frame(&mut tui).lines[0], "Xold");
+        assert!(path.is_dir());
+    }
+}
+
+#[test]
+fn a_missing_file_in_an_unwritable_directory_reports_the_denial() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let rig = Rig::new("missing-unwritable");
+    std::fs::create_dir(rig.dir().join("sub")).unwrap();
+    rig.file("sub/note", b"old\n");
+    let (host, mut tui) = open(&rig, "sub/note");
+    typed(&host, &mut tui, "iX<Esc>");
+    let dir = rig.dir().join("sub");
+    std::fs::remove_file(dir.join("note")).unwrap();
+    let mode = |bits| std::fs::Permissions::from_mode(bits);
+    std::fs::set_permissions(&dir, mode(0o555)).unwrap();
+    typed(&host, &mut tui, "ZZ");
+    let row = status(&mut tui);
+    std::fs::set_permissions(&dir, mode(0o755)).unwrap();
+    assert!(row.ends_with(&format!("{E212}: Denied")), "{row}");
+    assert_eq!(frame(&mut tui).lines[0], "Xold");
+    assert!(!dir.join("note").exists());
 }

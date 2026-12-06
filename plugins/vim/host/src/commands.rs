@@ -110,7 +110,13 @@ fn execute(
         })
         .collect::<Result<Vec<_>, Error>>()?;
     let input = dynamic::encode(&input_type, &Value::Record(values))?;
-    let text = bins::dispatch(editor, ctx, rd, &input)?;
+    let text = match bins::dispatch(editor, ctx, rd, &input) {
+        Ok(text) => text,
+        Err(error) => {
+            editor.failed_effect(ctx, name, error)?;
+            return Ok(Err(editor.message()));
+        }
+    };
     let failed = editor.vim.borrow_mut().rung();
     if failed {
         editor.fails(&text);

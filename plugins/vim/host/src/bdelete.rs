@@ -48,7 +48,7 @@ impl Editor {
             .map(|item| item.draft);
         let target = match target {
             Some(target) => target,
-            None => crate::drafted(ctx, None)?,
+            None => self.create_draft(ctx, "")?,
         };
         let ask = open::Ask {
             target,
@@ -59,7 +59,7 @@ impl Editor {
         };
         let result = call.show(windows::Show { window, ask });
         if result.is_err() && !list.iter().any(|item| item.draft == target) {
-            crate::window_commands::close_fresh(ctx, target)?;
+            self.close_draft(ctx, target)?;
         }
         result
     }

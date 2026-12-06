@@ -311,7 +311,7 @@ impl Editor {
         if result.is_err()
             && let Some(draft) = fresh
         {
-            close_fresh(ctx, draft)?;
+            self.close_draft(ctx, draft)?;
         }
         self.window_split_result(result)
     }
@@ -330,7 +330,7 @@ impl Editor {
             locator: String::new(),
         };
         if path.is_empty() {
-            return fresh_buffer(ctx, ask).map(Some);
+            return self.fresh_buffer(ctx, ask).map(Some);
         }
         if path == "#" {
             return Ok(self.window_alternate(ask));
@@ -360,7 +360,7 @@ impl Editor {
             return Ok(None);
         };
         ask.name = name;
-        fresh_buffer(ctx, ask).map(Some)
+        self.fresh_buffer(ctx, ask).map(Some)
     }
 
     fn window_alternate(
@@ -399,23 +399,33 @@ impl Editor {
     }
 }
 
-pub fn close_fresh(ctx: &dyn Calls, draft: Rd) -> Result<(), Error> {
-    use reovim_client_api::buffers;
-    let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
-    let h = ctx.open(list, Rights::WRITE)?;
-    let mut caller = ctx;
-    let result = buffers::Call(&mut caller, h).close(draft);
-    ops::close(ctx, h)?;
-    result
-}
+impl Editor {
+    fn fresh_buffer(
+        &self,
+        ctx: &dyn Calls,
+        mut ask: crate::open::Ask,
+    ) -> Result<(crate::open::Ask, Option<Rd>), Error> {
+        let draft = self.create_draft(ctx, &ask.name)?;
+        ask.target = draft;
+        Ok((ask, Some(draft)))
+    }
 
-fn fresh_buffer(
-    ctx: &dyn Calls,
-    mut ask: crate::open::Ask,
-) -> Result<(crate::open::Ask, Option<Rd>), Error> {
-    let draft = crate::drafted(ctx, None)?;
-    ask.target = draft;
-    Ok((ask, Some(draft)))
+    pub(super) fn close_draft(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<(), Error> {
+        let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
+        let h = ctx.open(list, Rights::WRITE)?;
+        let mut caller = ctx;
+        let result =
+            reovim_client_api::buffers::Call(&mut caller, h).close(draft);
+        ops::close(ctx, h)?;
+        if crate::closed_draft(result).is_ok() {
+            self.draft_names.borrow_mut().remove(&draft);
+        }
+        result
+    }
 }
 
 fn cycle(

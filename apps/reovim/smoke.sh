@@ -785,6 +785,35 @@ ended other
 open="$(sockets)" || fail "$XDG_RUNTIME_DIR is not there"
 [[ "$open" == 0 ]] || fail "a socket was left behind"
 
+mkdir -p "$DIR/drafts/sub"
+printf 'one\n' > "$DIR/drafts/u.txt"
+printf 'cee\n' > "$DIR/drafts/c.txt"
+printf 'bee\n' > "$DIR/drafts/b.txt"
+start drafts "$DIR/drafts" "$BIN ."
+shown drafts '^sub/'
+keys drafts j j j Enter
+shown drafts '^cee$'
+keys drafts : "pick buffers" Enter
+shown drafts '^Buffers>'
+keys drafts Enter
+shown drafts '\[No Name\].*\[+\]' bottom
+keys drafts : "e c.txt" Enter
+shown drafts '^cee$'
+keys drafts : q a Enter
+ended drafts
+[[ "$ENDED" == 0 ]] || fail "explorer listing prevented quit"
+
+start guarded "$DIR/drafts" "$BIN u.txt"
+editing guarded u.txt
+keys guarded : new Enter i NONAME Escape C-w j : "explore! sub" Enter
+shown guarded '^sub  1:1' bottom
+keys guarded : q Enter
+shown guarded 'E37:' bottom
+shown guarded '^NONAME'
+keys guarded : q ! Enter
+ended guarded
+[[ "$ENDED" == 0 ]] || fail "forced explorer quit failed"
+
 mkdir "$DIR/unlinked"
 printf 'one\n' > "$DIR/unlinked/u.txt"
 start unlinked "$DIR" "$BIN unlinked/u.txt"
@@ -813,7 +842,7 @@ shown unlinked "E212: Can't open file for writing: Busy" bottom
 [[ "$(cat "$DIR/unlinked/saved")" == YXone ]] || fail "lost previous save"
 rm -r "$DIR/unlinked"
 keys unlinked Z Z
-shown unlinked "E212: Can't open file for writing *$" bottom
+shown unlinked "E212: Can't open file for writing: Gone *$" bottom
 shown unlinked '^ZYXone'
 shown unlinked '\[+\]' bottom
 keys unlinked : q Enter
@@ -903,8 +932,10 @@ keys explored : e x p l o r e ! Enter
 editing explored tree
 shown explored '^\.\./'
 keys explored : q Enter
+shown explored 'E162: No write since last change for buffer "note"' bottom
+keys explored : q ! Enter
 ended explored
-[[ "$ENDED" == 0 ]] || fail ":q left the listing :explore made"
+[[ "$ENDED" == 0 ]] || fail ":q! left the listing :explore made"
 [[ "$(cat "$DIR/tree/note")" == one ]] || fail ":explore! wrote the draft"
 
 # --- one Vim across a swap: a register crosses a listing and a pick -

@@ -692,7 +692,7 @@ fn unsupported_key_command_reports_the_error_on_the_row() {
     .unwrap();
     common::completed(&it.host, &mut tui, ":x<CR>");
     let diagnostic = it.editor.message();
-    assert!(diagnostic.contains("Unsupported"), "{diagnostic}");
+    assert_eq!(diagnostic, "E212: Can't open file for writing: Unsupported");
     common::completed(&it.host, &mut tui, "ZZ");
     assert_eq!(it.api(read_current).unwrap().window, it.first);
     assert_eq!(it.editor.message(), diagnostic);
@@ -803,5 +803,57 @@ fn a_vim_tool_cannot_replace_another_plugins_destination() {
     common::completed(&it.host, &mut tui, ":e a<CR>");
     assert_eq!(it.api(read_current).unwrap().window, tool);
     assert_eq!(it.editor.text(), "other\n");
-    assert!(it.editor.message().contains("Unsupported"));
+    assert_eq!(it.editor.message(), "edit: Unsupported");
+
+    it.rig.file("proof", b"");
+    it.rig.file("commands", b"set ic\nedit a\ncat b | put proof\n");
+    common::completed(&it.host, &mut tui, ":source commands<CR>");
+    assert!(it.editor.message().contains("edit: Unsupported"));
+    assert_eq!(it.rig.disk("proof"), b"other\n");
+}
+
+#[test]
+fn showing_the_explorers_draft_does_not_claim_it() {
+    let (it, mut tui) = Windows::with_tui("show-explorer-draft");
+    it.rig.file("dir/note", b"opened from explorer\n");
+    common::completed(&it.host, &mut tui, ":explore dir<CR>");
+    let listing = it.view(it.first).over;
+    common::completed(&it.host, &mut tui, "G<CR>");
+    it.api(|c| {
+        c.show(windows::Show {
+            window: it.first,
+            ask: open::Ask { target: listing, plugin: "vim".into(), ..empty() },
+        })
+    })
+    .unwrap();
+    assert_eq!(it.view(it.first).over, listing);
+    common::completed(&it.host, &mut tui, ":e b<CR>");
+    assert_eq!(it.editor.text(), "other\n");
+    assert_eq!(
+        common::completed(&it.host, &mut tui, ":qa<CR>"),
+        reovim_client_tui::Step::Quit(0)
+    );
+}
+
+#[test]
+fn container_doors_and_explorer_quit_guard_another_windows_draft() {
+    let (it, mut tui) = Windows::with_tui("guard-explorer-quit");
+    it.rig.file("dir/note", b"note\n");
+    common::completed(&it.host, &mut tui, ":new<CR>iNONAME<Esc>");
+    let draft = it.view(it.api(read_current).unwrap().window).over;
+    common::completed(&it.host, &mut tui, "<C-w>j");
+    for command in [":e .<CR>", ":e dir<CR>", ":explore<CR>"] {
+        common::completed(&it.host, &mut tui, command);
+        assert!(reovim_rig::status(&mut tui).contains("E37:"), "{command}");
+        assert_modified(&it, draft, b"NONAME");
+    }
+    common::completed(&it.host, &mut tui, ":explore! dir<CR>");
+    let step = common::completed(&it.host, &mut tui, ":q<CR>");
+    assert!(!matches!(step, reovim_client_tui::Step::Quit(_)));
+    assert!(reovim_rig::status(&mut tui).contains("E37:"));
+    assert_modified(&it, draft, b"NONAME");
+    assert_eq!(
+        common::completed(&it.host, &mut tui, ":q!<CR>"),
+        reovim_client_tui::Step::Quit(0)
+    );
 }

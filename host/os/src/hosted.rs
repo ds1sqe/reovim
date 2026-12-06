@@ -189,6 +189,13 @@ pub fn replace(path: &str, bytes: &[u8]) -> Result<(), Error> {
     replace_inner(path, bytes, |_| Ok(()))
 }
 
+fn replace_error(error: io::Error) -> Error {
+    match error.kind() {
+        ErrorKind::IsADirectory => Error::IsDirectory,
+        _ => error.into(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReplaceStep {
     Written,
@@ -216,7 +223,8 @@ fn replace_inner(
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path)?;
+            .open(path)
+            .map_err(replace_error)?;
         file.write_all(bytes)?;
         file.set_len(bytes.len() as u64)?;
         observe(ReplaceStep::Written)?;
@@ -233,7 +241,7 @@ fn replace_inner(
     if done.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
-    Ok(done?)
+    done.map_err(replace_error)
 }
 
 fn install_temporary(

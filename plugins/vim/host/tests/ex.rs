@@ -258,7 +258,7 @@ fn a_range_with_no_file_is_e140_and_a_range_on_edit_is_e481() {
 /// What a range whose second line stands above its first says, and
 /// what a write says of a source the tree will not let it reach.
 const E493: &str = "E493: Backwards range given";
-const E45: &str = "E45: 'readonly' option is set (add ! to override)";
+const DENIED: &str = "E212: Can't open file for writing: Denied";
 
 /// `path`'s permission bits: the one shape a read-only file has here,
 /// there being no mode in `Info` to set or read.
@@ -333,16 +333,9 @@ fn a_bare_substitute_repeats_the_last_one_and_names_its_own_pattern() {
     assert_eq!(lines(&mut tui)[..3], ["1 A", "two A", "three a"]);
 }
 
-/// A source the tree will not let a write reach. No `Info` carries a
-/// mode and `modules/fs` reports every file writable, so a read-only
-/// source is met at the write and nowhere earlier: the denial there is
-/// worded E45, nvim's own refusal of a write over a readonly draft.
-/// nvim's `[RO]` in the row has nothing here to read and is left for
-/// Chrome's statusline; nvim's `:w!` carries its override out by
-/// making the file writable, which is a door the tree has not, so the
-/// denial stands under a bang too.
+/// The filesystem denies both plain and forced writes.
 #[test]
-fn a_write_the_tree_denies_is_e45() {
+fn a_write_the_tree_denies_keeps_the_cause() {
     let (rig, mut tui, host) = over("ex-readonly");
     let dir = rig.dir().join("d");
     let file = dir.join("note");
@@ -361,9 +354,9 @@ fn a_write_the_tree_denies_is_e45() {
     mode(&file, 0o644);
 
     assert_eq!(plain, Step::Changed);
-    assert_eq!(said_plain, E45);
+    assert_eq!(said_plain, DENIED);
     assert_eq!(banged, Step::Changed);
-    assert_eq!(said_banged, E45);
+    assert_eq!(said_banged, DENIED);
     assert_eq!(rig.disk("d/note"), whole);
     assert_eq!(lines(&mut tui)[..3], ["ne a", "two a", "three a"]);
 }

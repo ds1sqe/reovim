@@ -148,7 +148,7 @@ fn save_state_reports_jobs_without_advancing_them() {
     let failed = saving(&host);
     assert_eq!(failed.phase, "failed");
     assert_eq!(failed.sequence, 1);
-    assert!(failed.error.contains("E45"));
+    assert_eq!(failed.error, "E212: Can't open file for writing: Denied");
     typed(&mut tui, ":w<CR>");
     assert_eq!(saving(&host).sequence, 2);
     assert_eq!(saving(&host).phase, "running");
@@ -205,7 +205,7 @@ fn failed_write_quit_reports_the_error_and_keeps_the_modified_buffer() {
     typed(&mut tui, "ix<Esc>:wq<CR>");
     source.complete(Err(Error::Denied));
     assert_ne!(tui.tick().unwrap(), Step::Quit(0));
-    assert!(said(&mut tui).starts_with("E45:"));
+    assert_eq!(said(&mut tui), "E212: Can't open file for writing: Denied");
     assert_eq!(lines(&mut tui)[..1], ["xbefore"]);
     assert_eq!(source.bytes(), b"before\n");
     assert_ne!(typed(&mut tui, ":q<CR>"), Step::Quit(0));
@@ -254,7 +254,7 @@ fn a_failed_range_write_retains_the_disk_and_modified_buffer() {
     typed(&mut tui, "ix<Esc>:1w!<CR>");
     source.complete(Err(Error::Denied));
     tui.tick().unwrap();
-    assert!(said(&mut tui).starts_with("E45:"));
+    assert_eq!(said(&mut tui), "E212: Can't open file for writing: Denied");
     assert_eq!(source.bytes(), b"before\n");
     assert_ne!(typed(&mut tui, ":q<CR>"), Step::Quit(0));
     assert!(said(&mut tui).starts_with("E37:"));
@@ -326,7 +326,7 @@ fn write_quit_all_does_not_quit_when_a_later_job_fails() {
     tui.tick().unwrap();
     other.complete(Err(Error::Denied));
     assert_ne!(tui.tick().unwrap(), Step::Quit(0));
-    assert!(said(&mut tui).starts_with("E45:"));
+    assert_eq!(said(&mut tui), "E212: Can't open file for writing: Denied");
     assert_eq!(source.bytes(), b"xbefore\n");
     assert_eq!(other.bytes(), b"second\n");
     assert_ne!(typed(&mut tui, ":qa<CR>"), Step::Quit(0));
@@ -361,7 +361,7 @@ fn a_failed_global_write_retires_the_selection_and_keeps_edits() {
     typed(&mut tui, "A<CR>again<Esc>:g/./w<CR>");
     source.complete(Err(Error::Denied));
     tui.tick().unwrap();
-    assert!(said(&mut tui).starts_with("E45:"));
+    assert_eq!(said(&mut tui), "E212: Can't open file for writing: Denied");
     assert_eq!(source.bytes(), b"before\n");
     assert_eq!(lines(&mut tui)[..2], ["before", "again"]);
     typed(&mut tui, ":g/./d<CR>");

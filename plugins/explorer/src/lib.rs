@@ -44,7 +44,7 @@ use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Event, Flags, Handle, Hash, Kind,
     Module, Rd, Reply, Rights,
 };
-use reovim_sdk::{encode, ops};
+use reovim_sdk::{cell, encode, ops, walk::ROOT};
 use reovim_text_api::text;
 
 /// What the prompt says to a line that is no command of the
@@ -296,10 +296,7 @@ impl Loaded {
         Ok(())
     }
 
-    /// The line at the `:` prompt, run: `q` and `q!` leave with 0, the
-    /// listing holding nothing anybody could lose. An empty line is
-    /// nothing at all, and anything else is what nvim says to a
-    /// command it has not got.
+    /// A loaded Vim guards the session's user drafts on quit.
     fn ran(&self, ctx: &dyn Calls, line: &str) -> Result<(), Error> {
         if line.is_empty() {
             return Ok(());
@@ -308,7 +305,16 @@ impl Loaded {
             self.state.borrow_mut().message = format!("{E492}{line}");
             return Ok(());
         }
-        self.surface.region()?.ends(ctx, 0)
+        let result = match cell::resolve(ctx, ROOT, "/self/vim") {
+            Err(Error::Invalid | Error::Gone) => {
+                return self.surface.region()?.ends(ctx, 0);
+            }
+            Ok(_) => vim_quit(ctx, line == "q!"),
+            Err(error) => Err(error),
+        };
+        self.state.borrow_mut().message =
+            result.unwrap_or_else(|error| format!("quit: {error:?}"));
+        Ok(())
     }
 
     /// `-`: the Container above this one, which the tree's root has
@@ -514,4 +520,28 @@ fn kept(entries: &[Entry], was: Option<&str>, at: usize) -> usize {
     let same = |name: &str| entries.iter().position(|e| e.name == name);
     let clamped = || at.min(entries.len().saturating_sub(1));
     was.and_then(same).unwrap_or_else(clamped)
+}
+
+/// Invoke Vim's public quit command with a bang scoped to this call.
+fn vim_quit(mut ctx: &dyn Calls, bang: bool) -> Result<String, Error> {
+    use reovim_client_api::exec;
+    use reovim_sdk::decode;
+    let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
+    let bang = if bang { "True" } else { "False" };
+    let line = exec::Line {
+        surface: "/self/vim".into(),
+        label: String::new(),
+        text: format!("with range '' {{ with bang {bang} {{ quit }} }}"),
+    };
+    let h = ctx.open(service, Rights::WRITE)?;
+    let result = exec::Call(&mut ctx, h).line(line);
+    ops::close(ctx, h)?;
+    let result: exec::LineResult = decode(&ops::bytes(ctx, result?)?)?;
+    if result.stream != ROOT {
+        cell::Open::stream(ctx, result.stream)?.close(ctx)?;
+    }
+    if result.tier == 2 {
+        return Ok(format!("quit: {}{}", result.diagnostics, result.fault));
+    }
+    Ok(String::from_utf8_lossy(&result.output).trim_end().into())
 }

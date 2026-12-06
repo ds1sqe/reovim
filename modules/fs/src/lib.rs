@@ -3,7 +3,8 @@
 //! The fs Driver: one directory mirrored under `/module/fs/root`.
 //! Directories are Containers whose children appear on `lookup`; files
 //! are Read/Write byte rds. Once discovered, a file keeps its registered
-//! path even when unlinked: reads then fail, and a whole write recreates it.
+//! path for the session. Disappearance and reappearance emit Modify when
+//! observed. Reads of a missing file fail; a whole write recreates it.
 //! A Buffer can retain the rd without holding an open handle. Fs speaks
 //! to the machine through host/os only and learns of edits behind its
 //! back by comparing `mtime` on the next `read`, so an edit inside the
@@ -86,7 +87,9 @@ const fn map(error: reovim_host::Error) -> Error {
         reovim_host::Error::Exists => Error::Stale,
         reovim_host::Error::Denied => Error::Denied,
         reovim_host::Error::Io => Error::Busy,
-        reovim_host::Error::Unsupported => Error::Unsupported,
+        reovim_host::Error::Unsupported | reovim_host::Error::IsDirectory => {
+            Error::Unsupported
+        }
     }
 }
 

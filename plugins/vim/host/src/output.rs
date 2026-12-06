@@ -376,9 +376,8 @@ impl Editor {
         let draft = self.outputs.borrow().get(&source).map(|o| o.draft);
         let Some(draft) = draft else { return Ok(()) };
         if draft != NONE {
-            let closed = crate::window_commands::close_fresh(ctx, draft);
+            let closed = self.close_draft(ctx, draft);
             already_closed(closed)?;
-            self.draft_names.borrow_mut().remove(&draft);
             self.vim.borrow_mut().retired(draft, source);
         }
         self.outputs.borrow_mut().remove(&source);

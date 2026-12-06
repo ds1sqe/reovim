@@ -90,6 +90,8 @@ pub enum Error {
     NotFound,
     Denied,
     Exists,
+    /// A file operation found a directory at its destination.
+    IsDirectory,
     /// Any other host failure.
     Io,
     /// The backend has no such operation.

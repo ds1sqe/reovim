@@ -575,5 +575,8 @@ fn click_during_plain_write_keeps_focus_and_a_save_error_takes_priority() {
     assert_eq!(it.editor.message(), "Window switch refused during write");
     controlled.complete(Err(Error::Denied));
     common::settled(&it.host, &mut tui);
-    assert!(it.editor.message().starts_with("E45:"), "{}", it.editor.message());
+    assert_eq!(
+        it.editor.message(),
+        "E212: Can't open file for writing: Denied"
+    );
 }

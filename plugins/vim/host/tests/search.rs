@@ -415,7 +415,7 @@ fn a_denied_search_reports_the_cause_and_ends_the_wait() {
     // the line asks for its own list, and this Driver denies that too.
     together(&host, "d/b<CR>");
     tui.tick().unwrap();
-    assert_eq!(said(&mut tui), "Denied");
+    assert_eq!(said(&mut tui), "search: Denied");
     assert_eq!(cat(&host, "pending"), "", "no operator is left waiting");
     typed(&mut tui, "l");
     assert_eq!(vim.position(), (0, 1), "the key after it moves");

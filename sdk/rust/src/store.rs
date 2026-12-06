@@ -22,6 +22,17 @@ crate::declare! {
 
 pub use store::{Api, Call, Status, decl, dispatch, hash};
 
+/// Completion cause when a directory occupied the replacement destination.
+///
+/// ```
+/// use reovim_sdk::store;
+/// let status = store::Status {
+///     done: true, error: store::IS_DIRECTORY.into(),
+/// };
+/// assert_eq!(status.error, "IsDirectory");
+/// ```
+pub const IS_DIRECTORY: &str = "IsDirectory";
+
 crate::declare! {
     #[allow(unused_imports)]
     /// Bounded staging for a complete durable replacement.

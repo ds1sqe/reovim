@@ -281,6 +281,38 @@ const fn asked(effect: &Effect) -> Option<&'static str> {
     }
 }
 
+/// Name a key effect if the host cannot complete it.
+const fn key_operation(effect: &Effect) -> &'static str {
+    match effect {
+        Effect::Command(_) => "command",
+        Effect::Quit(Quit::Write) => "ZZ",
+        Effect::Quit(Quit::Force) => "ZQ",
+        Effect::Quit(_) => "quit",
+        Effect::Clipboard(_) => "clipboard read",
+        Effect::Search(_) => "search",
+        Effect::Window(_) => "window command",
+        Effect::Tab(_) => "tab command",
+        Effect::Resolve(_) | Effect::Pair(_) => "insert",
+        Effect::Recorded(_) | Effect::Fed(_) => "replay",
+        Effect::Nothing | Effect::Moved => "motion",
+        Effect::Edits(_) => EDIT,
+        Effect::Undo => "undo",
+        Effect::Redo => "redo",
+        Effect::Save(_) | Effect::SaveAs(..) | Effect::SaveAll => "write",
+        Effect::Reload(_) | Effect::Open(_) => "edit",
+        Effect::Explore(_) => "explore",
+        Effect::Switch(_) => "buffer",
+        Effect::Close(..) => "bdelete",
+        Effect::List => "buffers",
+        Effect::GoToPosition => "gd",
+        Effect::FileAtCursor => "gF",
+        Effect::Cli(_) => "cli",
+        Effect::Tree(_) => "syntax motion",
+        Effect::Rows(_) | Effect::Page(_) => "screen motion",
+        Effect::Goto(_) => "jump",
+    }
+}
+
 /// What `:q` says to unsaved changes.
 const E37: &str = "E37: No write since last change (add ! to override)";
 /// What a write says when the file it would make is there already.
@@ -288,13 +320,6 @@ const E13: &str = "E13: File exists (add ! to override)";
 /// What a write says when the host would not make the file.
 const E212: &str = "E212: Can't open file for writing";
 const E21: &str = "E21: Cannot make changes, 'modifiable' is off";
-/// What a write says of a source the tree will not let it reach. No
-/// `Info` carries a mode and `modules/fs` reports every file
-/// writable, so a read-only source is met at the write and nowhere
-/// earlier; nvim's `[RO]`, which its row shows from the moment the
-/// file is opened, has nothing here to read and is left for Chrome's
-/// statusline.
-const E45: &str = "E45: 'readonly' option is set (add ! to override)";
 /// What a write of part of a draft says when the file it would write
 /// is the draft's own and no bang says to take it.
 const E140: &str = "E140: Use ! to write partial buffer";
@@ -366,7 +391,7 @@ pub struct Editor {
     grepping: RefCell<grepping::Grepping>,
     hints: RefCell<hints::Hints>,
     looks: RefCell<looks::Looks>,
-    /// Every draft shown in a Vim window, with its last known name.
+    /// Source-less user drafts created by this Vim and their intended paths.
     draft_names: RefCell<BTreeMap<Rd, String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
@@ -821,6 +846,12 @@ impl Editor {
         Ok(PreparedStay { stay, source, bytes, rows, ask, kept, prose })
     }
 
+    fn create_draft(&self, ctx: &dyn Calls, name: &str) -> Result<Rd, Error> {
+        let draft = drafted(ctx, None)?;
+        self.draft_names.borrow_mut().insert(draft, String::from(name));
+        Ok(draft)
+    }
+
     fn prepare_parts(
         &self,
         ctx: &dyn Calls,
@@ -846,7 +877,11 @@ impl Editor {
             .or_else(|| local_draft(ctx, ask.target));
         let mut source =
             (held.is_none() && ask.target != NONE).then_some(ask.target);
-        let buffer = held.map_or_else(|| drafted(ctx, source), Ok)?;
+        let buffer = match (held, source) {
+            (Some(draft), _) => draft,
+            (None, Some(source)) => drafted(ctx, Some(source))?,
+            (None, None) => self.create_draft(ctx, &ask.name)?,
+        };
         if held.is_some() {
             source = match ops::lookup(ctx, buffer, "source") {
                 Ok(rd) => Some(decode(&ops::bytes(ctx, rd)?)?),
@@ -907,13 +942,7 @@ impl Editor {
         let arrive = self.vim.borrow_mut().arrival();
         let closing = self.closing.take();
         if let Some((draft, source)) = closing {
-            self.draft_names.borrow_mut().remove(&draft);
-            let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
-            let h = ctx.open(list, Rights::WRITE)?;
-            let mut calls = ctx;
-            let closed = buffers::Call(&mut calls, h).close(draft);
-            ops::close(ctx, h)?;
-            closed_draft(closed)?;
+            closed_draft(self.close_draft(ctx, draft))?;
             self.vim.borrow_mut().forgot(draft, source);
         }
         *self.stay.borrow_mut() = Some(stay);
@@ -1567,12 +1596,14 @@ impl Editor {
             self.perform_prompt(ctx)
         } else if let Some(action) = self.output_key(&queued)? {
             self.acknowledged(ctx, &queued)?;
-            action.apply(self, ctx).or_else(|e| self.failed_effect(ctx, e))
+            action
+                .apply(self, ctx)
+                .or_else(|e| self.failed_effect(ctx, "listing command", e))
         } else if let Some(action) = self.repl_key(ctx, &queued)? {
             self.acknowledged(ctx, &queued)?;
             self.vim.borrow_mut().consumed(queued);
             self.stale(ctx, Some(EDIT), |ctx| self.repl_acted(ctx, action))
-                .or_else(|e| self.failed_effect(ctx, e))
+                .or_else(|e| self.failed_effect(ctx, "REPL command", e))
         } else {
             let effect = self.key(queued.clone());
             self.acknowledged(ctx, &queued)?;
@@ -1655,28 +1686,33 @@ impl Editor {
     /// One effect performed as a key's is, with the clipboard after
     /// it; a failure leaves nothing queued behind it.
     fn performed(&self, ctx: &dyn Calls, effect: Effect) -> Result<(), Error> {
-        self.finish_effect(ctx, self.act(ctx, effect))
+        let operation = key_operation(&effect);
+        self.finish_effect(ctx, operation, self.act(ctx, effect))
     }
 
     fn finish_effect(
         &self,
         ctx: &dyn Calls,
+        operation: &str,
         result: Result<(), Error>,
     ) -> Result<(), Error> {
-        result
-            .and_then(|()| self.write_clipped(ctx))
-            .or_else(|error| self.failed_effect(ctx, error))
+        if let Err(error) = result {
+            return self.failed_effect(ctx, operation, error);
+        }
+        self.write_clipped(ctx)
+            .or_else(|error| self.failed_effect(ctx, "clipboard write", error))
     }
 
     fn failed_effect(
         &self,
         ctx: &dyn Calls,
+        operation: &str,
         error: Error,
     ) -> Result<(), Error> {
         self.clear_inputs(ctx)?;
         self.vim.borrow_mut().unheld();
         self.reloaded(ctx)?;
-        self.fails(&format!("{error:?}"));
+        self.fails(&format!("{operation}: {error:?}"));
         Ok(())
     }
 
@@ -2219,16 +2255,15 @@ impl Editor {
     /// The engine borrow ends before the effect can call back into the host.
     ///
     /// # Errors
-    /// Whatever the effect's own calls fail with.
+    /// Effect and publication errors go to the command dispatcher, which
+    /// reports the command name and cause to the caller.
     pub(crate) fn did(
         &self,
         ctx: &dyn Calls,
         made: impl FnOnce(&mut Vim) -> Effect,
     ) -> Result<String, Error> {
         let effect = self.vim.borrow_mut().ran(made);
-        if let Err(error) = self.act(ctx, effect) {
-            self.failed_effect(ctx, error)?;
-        }
+        self.act(ctx, effect)?;
         self.publish_hints(ctx)?;
         self.publish_options(ctx)?;
         Ok(self.vim.borrow_mut().saying())
@@ -2409,8 +2444,8 @@ impl Editor {
             }
             // Refused, or asked of an rd that makes nothing: either
             // way there is no file to write.
-            Err(_) => {
-                self.fails(E212);
+            Err(error) => {
+                self.fails(&format!("{E212}: {error:?}"));
                 Ok(false)
             }
         }
@@ -2486,6 +2521,15 @@ impl Editor {
             Quit::All(true) => return self.ended(ctx, 0),
             Quit::WriteAll => return self.quit_written_all(ctx),
             _ => {}
+        }
+        // A quit from another Plugin ends the session from its own window.
+        let parked = matches!(how, Quit::Ask | Quit::Force)
+            && !self.active_context(ctx, self.stay()?.as_ref())?;
+        if parked && how == Quit::Ask && self.guard_others(ctx, NONE, false)? {
+            return Ok(());
+        }
+        if parked {
+            return self.ended(ctx, 0);
         }
         if how == Quit::Write && self.active_output()?.is_some() {
             return self.close_output(ctx);
@@ -2650,8 +2694,7 @@ impl Editor {
         current: Rd,
         follow: bool,
     ) -> Result<bool, Error> {
-        let held =
-            |draft| follow && self.draft_names.borrow().contains_key(&draft);
+        let held = |draft| self.draft_names.borrow().contains_key(&draft);
         let Some((draft, source)) = other_unsaved(ctx, current, held)? else {
             return Ok(false);
         };
@@ -2724,7 +2767,7 @@ impl Editor {
 
     fn closed(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         name: &str,
         bang: bool,
     ) -> Result<(), Error> {
@@ -2766,11 +2809,7 @@ impl Editor {
         if own {
             return self.close_current(ctx, draft, source, &list);
         }
-        let root = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
-        let h = ctx.open(root, Rights::WRITE)?;
-        let result = buffers::Call(&mut ctx, h).close(draft);
-        ops::close(ctx, h)?;
-        closed_draft(result)?;
+        closed_draft(self.close_draft(ctx, draft))?;
         self.vim.borrow_mut().forgot(draft, source);
         Ok(())
     }
@@ -3220,6 +3259,11 @@ impl Editor {
         stay: &Stay,
     ) -> Result<bool, Error> {
         if self.repl_buffer(stay.draft) || !stay.modifiable {
+            return Ok(false);
+        }
+        if self.vim.borrow().window_source(stay.window)?.is_none()
+            && !self.draft_names.borrow().contains_key(&stay.draft)
+        {
             return Ok(false);
         }
         let revisions = history::Call(&mut ctx, stay.h).tree()?;
@@ -4222,8 +4266,10 @@ mod macro_queue_tests {
         editor.vim.borrow_mut().key(tapped(Key::Esc, TYPED));
         let run = "\"+yyx".chars().map(|c| Key::Char(c).code()).collect();
         editor.replayed(run, false);
+        editor.queue.borrow_mut().push_back(tapped(Key::Char('x'), TYPED));
         tui.tick().unwrap();
-        assert_eq!(reovim_rig::said(&mut tui), "Denied");
+        assert_eq!(editor.text(), "abc\n", "typed input behind the yank");
+        assert_eq!(reovim_rig::said(&mut tui), "clipboard write: Denied");
         assert!(!editor.fed());
         assert!(editor.queue.borrow().is_empty(), "failed run was retained");
         assert_eq!(editor.step(&ctx), Ok(false));
@@ -4242,7 +4288,7 @@ mod macro_queue_tests {
         editor.clip.set(Some(Rd(u64::MAX)));
         editor.queue.borrow_mut().push_back(tapped(Key::Char('d'), TYPED));
         tui.tick().unwrap();
-        assert_eq!(reovim_rig::said(&mut tui), "Invalid");
+        assert_eq!(reovim_rig::said(&mut tui), "clipboard write: Invalid");
 
         // The `d` the prefix was holding went with the queue, so the
         // next key is itself and takes its char.
