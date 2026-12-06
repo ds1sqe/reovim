@@ -311,7 +311,12 @@ impl windows::Api for Dev {
         _: Rd,
         window: Rd,
     ) -> Result<Rd, Error> {
-        self.file_destination(self.window_id(window)?)
+        let window = if window == NONE {
+            self.state.borrow().model.active.focused
+        } else {
+            window
+        };
+        self.file_destination(window)
     }
 
     fn attachment(&self, _: &dyn Calls, _: Rd) -> Result<Rd, Error> {
@@ -734,10 +739,12 @@ impl Dev {
     fn after_window_close(&self, window: Rd, tiled: bool) -> Result<Rd, Error> {
         let state = self.state.borrow();
         if !tiled {
-            let origin = state.pane(window)?.place.as_ref().map(|p| p.origin);
-            return Ok(origin
+            let pane = state.pane(window)?;
+            let origin = pane.place.as_ref().map(|p| p.origin);
+            let tab = state.model.tab(pane.tab)?;
+            return origin
                 .filter(|rd| state.panes.contains_key(rd))
-                .unwrap_or_else(|| state.model.ordered()[0]));
+                .map_or_else(|| state.model.first_window(tab.root), Ok);
         }
         let leaf = state.model.leaf(window)?;
         let parent = state.model.parent(leaf).ok_or(Error::Busy)?;

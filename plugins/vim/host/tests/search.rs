@@ -406,7 +406,7 @@ fn wrapped(
 }
 
 #[test]
-fn an_error_of_no_cause_ends_the_wait() {
+fn a_denied_search_reports_the_cause_and_ends_the_wait() {
     let denying = Watched::new(true, None);
     let (_rig, host, vim, mut tui) =
         wrapped("search-denied", b"ab\n", &denying);
@@ -414,11 +414,8 @@ fn an_error_of_no_cause_ends_the_wait() {
     // refused is the Enter's own search, not a preview's: a key of
     // the line asks for its own list, and this Driver denies that too.
     together(&host, "d/b<CR>");
-    assert!(tui.tick().is_err(), "the refusal goes up");
-    // The frame it refused drew nothing, so the row is the next
-    // frame's; nothing of the search is read on it.
     tui.tick().unwrap();
-    assert_eq!(said(&mut tui), "E486: Pattern not found: b");
+    assert_eq!(said(&mut tui), "Denied");
     assert_eq!(cat(&host, "pending"), "", "no operator is left waiting");
     typed(&mut tui, "l");
     assert_eq!(vim.position(), (0, 1), "the key after it moves");

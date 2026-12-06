@@ -690,9 +690,12 @@ fn unsupported_key_command_reports_the_error_on_the_row() {
         })
     })
     .unwrap();
+    common::completed(&it.host, &mut tui, ":x<CR>");
+    let diagnostic = it.editor.message();
+    assert!(diagnostic.contains("Unsupported"), "{diagnostic}");
     common::completed(&it.host, &mut tui, "ZZ");
     assert_eq!(it.api(read_current).unwrap().window, it.first);
-    assert!(reovim_rig::status(&mut tui).contains("Command not supported"));
+    assert_eq!(it.editor.message(), diagnostic);
     common::completed(&it.host, &mut tui, ":e b<CR>");
     assert_eq!(it.editor.text(), "other\n");
 }
@@ -737,4 +740,68 @@ fn redirected_container_checks_the_modified_named_destination() {
     common::completed(&it.host, &mut tui, ":explore dir<CR>");
     assert_eq!(it.api(read_current).unwrap().window, tool);
     assert!(reovim_rig::status(&mut tui).contains("E37:"));
+}
+
+#[test]
+fn modal_focus_waits_for_the_files_pending_input() {
+    for (name, pending, finish, text) in [
+        ("operator", "d", "d", "beta"),
+        ("count", "2", "x", "pha"),
+        ("register", "\"a", "x", "lpha"),
+        ("insert", "i", "KEEP<Esc>", "KEEPalpha"),
+    ] {
+        let (it, mut tui) = Windows::with_tui(&format!("modal-{name}"));
+        let side = place(&it, "side", 1).unwrap();
+        it.focus(it.first);
+        tui.frame(100, 30).unwrap();
+        common::completed(&it.host, &mut tui, pending);
+        tui.frame(59, 20).unwrap();
+        assert_eq!(it.api(read_current).unwrap().window, it.first, "{name}");
+        common::completed(&it.host, &mut tui, finish);
+        assert!(it.editor.text().starts_with(text), "{name}");
+        tui.frame(59, 20).unwrap();
+        assert_eq!(it.api(read_current).unwrap().window, side);
+    }
+}
+
+#[test]
+fn an_orphaned_tools_destination_belongs_to_its_own_tab() {
+    let (it, mut tui) = Windows::with_tui("destination-tab");
+    common::completed(&it.host, &mut tui, ":vsplit b<CR>");
+    let origin = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, ":set output=float<CR>:ls<CR>");
+    let tool = it.api(read_current).unwrap().window;
+    it.api(|c| c.close(origin)).unwrap();
+    common::completed(&it.host, &mut tui, ":tabnew<CR>");
+    let current = it.api(read_current).unwrap();
+    assert_ne!(it.api(|c| c.inspect(tool)).unwrap().tab, current.tab);
+    assert_eq!(it.api(|c| c.destination(tool)).unwrap(), it.first);
+    assert_eq!(it.api(read_current).unwrap(), current);
+}
+
+#[test]
+fn a_vim_tool_cannot_replace_another_plugins_destination() {
+    let (it, mut tui) = Windows::with_tui("destination-other");
+    it.tabs(|c| c.create(open::Ask { plugin: "other".into(), ..empty() }))
+        .unwrap();
+    let origin = it.api(read_current).unwrap().window;
+    let tool = it
+        .api(|c| {
+            c.place(windows::Place {
+                origin,
+                ask: open::Ask {
+                    target: it.source("b"),
+                    name: "side".into(),
+                    plugin: "vim".into(),
+                    ..empty()
+                },
+                place: "side".into(),
+                content_lines: 1,
+            })
+        })
+        .unwrap();
+    common::completed(&it.host, &mut tui, ":e a<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, tool);
+    assert_eq!(it.editor.text(), "other\n");
+    assert!(it.editor.message().contains("Unsupported"));
 }

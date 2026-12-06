@@ -2,8 +2,9 @@
 #![forbid(unsafe_code)]
 //! The fs Driver: one directory mirrored under `/module/fs/root`.
 //! Directories are Containers whose children appear on `lookup`; files
-//! are Read/Write byte rds. A name that is not on disk is no rd at
-//! all: `create` and `mkdir` are the two ways to make one. It speaks
+//! are Read/Write byte rds. Once discovered, a file keeps its registered
+//! path even when unlinked: reads then fail, and a whole write recreates it.
+//! A Buffer can retain the rd without holding an open handle. Fs speaks
 //! to the machine through host/os only and learns of edits behind its
 //! back by comparing `mtime` on the next `read`, so an edit inside the
 //! host's timestamp tick after the Driver's own write goes unseen.
@@ -43,8 +44,13 @@ const FILE: Flags = Flags::READ.union(Flags::WRITE);
 struct Node {
     path: String,
     dir: bool,
-    /// `mtime` at the last read or write; a different one is a Modify.
-    seen: Option<u64>,
+    seen: Option<Observation>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Observation {
+    Present(u64),
+    Missing,
 }
 
 /// The Driver and its Module in one; pass it twice at `load`.
@@ -166,16 +172,6 @@ impl Fs {
         Ok(rd)
     }
 
-    /// The rd's path is gone from disk: forget the rd and its subtree.
-    fn lost(&self, ctx: &dyn Calls, rd: Rd, path: &str) -> Error {
-        let _ = ctx.unregister(rd);
-        self.nodes.borrow_mut().retain(|_, node| !below(&node.path, path));
-        self.by_path.borrow_mut().retain(|name, _| !below(name, path));
-        self.listings.borrow_mut().clear();
-        self.ignores.borrow_mut().clear();
-        Error::Gone
-    }
-
     /// One child by name, or every child for an empty name.
     fn child(&self, ctx: &dyn Calls, rd: Rd, name: &str) -> Result<Rd, Error> {
         let (path, dir) = self.path(rd)?;
@@ -211,27 +207,41 @@ impl Fs {
     /// `stat` the file behind `rd`; a moved `mtime` is a Modify, and
     /// a file that is no longer on disk is Gone.
     fn check(&self, ctx: &dyn Calls, rd: Rd) -> Result<String, Error> {
+        self.checked(ctx, rd, false)
+    }
+
+    /// A whole-file replacement can create the file at this registered path.
+    fn checked(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        replacing: bool,
+    ) -> Result<String, Error> {
         let (path, dir) = self.path(rd)?;
         if dir {
             return Err(Error::Unsupported);
         }
-        let mtime = match host::stat(&path) {
-            Ok(stat) => Some(stat.mtime),
-            Err(reovim_host::Error::NotFound) => None,
+        let now = match host::stat(&path) {
+            Ok(stat) => Observation::Present(stat.mtime),
+            Err(reovim_host::Error::NotFound) => Observation::Missing,
             Err(other) => return Err(map(other)),
         };
         let mut nodes = self.nodes.borrow_mut();
         let node = nodes.get_mut(&rd).ok_or(Error::Invalid)?;
-        let seen = core::mem::replace(&mut node.seen, mtime);
+        let seen = node.seen.replace(now);
         drop(nodes);
-        match (seen, mtime) {
-            (_, None) => Err(self.lost(ctx, rd, &path)),
-            (Some(last), Some(now)) if last != now => {
-                ctx.changed(rd, Kind::Modify)?;
-                Ok(path)
-            }
-            _ => Ok(path),
+        let missing = now == Observation::Missing;
+        if missing && seen != Some(now) {
+            self.listings.borrow_mut().clear();
+            self.ignores.borrow_mut().clear();
         }
+        if seen != Some(now) && (missing || seen.is_some()) {
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        if missing && !replacing {
+            return Err(Error::Gone);
+        }
+        Ok(path)
     }
 
     fn write(
@@ -244,7 +254,7 @@ impl Fs {
         if self.saves.borrow().contains_key(&rd) {
             return self.staged_write(rd, at, bytes);
         }
-        let path = self.check(ctx, rd)?;
+        let path = self.checked(ctx, rd, at == 0)?;
         self.idle(ctx, &path)?;
         // The whole file is replaced or left alone; a tail is written.
         let count = if at == 0 {
@@ -255,7 +265,7 @@ impl Fs {
         let count = count.map_err(map)?;
         let mtime = host::stat(&path).ok().map(|s| s.mtime);
         if let Some(node) = self.nodes.borrow_mut().get_mut(&rd) {
-            node.seen = mtime;
+            node.seen = mtime.map(Observation::Present);
         }
         ctx.changed(rd, Kind::Modify)?;
         Ok(count)
@@ -417,11 +427,6 @@ impl fs::Api for Fs {
     ) -> Result<Rd, Error> {
         self.make(ctx, rd, &name, true)
     }
-}
-
-fn below(path: &str, parent: &str) -> bool {
-    path == parent
-        || path.strip_prefix(parent).is_some_and(|rest| rest.starts_with('/'))
 }
 
 #[cfg(test)]

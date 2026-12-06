@@ -1567,11 +1567,12 @@ impl Editor {
             self.perform_prompt(ctx)
         } else if let Some(action) = self.output_key(&queued)? {
             self.acknowledged(ctx, &queued)?;
-            action.apply(self, ctx)
+            action.apply(self, ctx).or_else(|e| self.failed_effect(ctx, e))
         } else if let Some(action) = self.repl_key(ctx, &queued)? {
             self.acknowledged(ctx, &queued)?;
             self.vim.borrow_mut().consumed(queued);
             self.stale(ctx, Some(EDIT), |ctx| self.repl_acted(ctx, action))
+                .or_else(|e| self.failed_effect(ctx, e))
         } else {
             let effect = self.key(queued.clone());
             self.acknowledged(ctx, &queued)?;
@@ -1662,18 +1663,21 @@ impl Editor {
         ctx: &dyn Calls,
         result: Result<(), Error>,
     ) -> Result<(), Error> {
-        let unsupported = result == Err(Error::Unsupported);
-        let result = result.and_then(|()| self.write_clipped(ctx));
-        if result.is_err() {
-            self.clear_inputs(ctx)?;
-            self.vim.borrow_mut().unheld();
-        }
-        if unsupported {
-            self.reloaded(ctx)?;
-            self.fails("Command not supported");
-            return Ok(());
-        }
         result
+            .and_then(|()| self.write_clipped(ctx))
+            .or_else(|error| self.failed_effect(ctx, error))
+    }
+
+    fn failed_effect(
+        &self,
+        ctx: &dyn Calls,
+        error: Error,
+    ) -> Result<(), Error> {
+        self.clear_inputs(ctx)?;
+        self.vim.borrow_mut().unheld();
+        self.reloaded(ctx)?;
+        self.fails(&format!("{error:?}"));
+        Ok(())
     }
 
     /// The tail every key and every crank has: what was let go back at
@@ -1812,8 +1816,7 @@ impl Editor {
     /// `asked` names the Buffer operation `done` is, where it is one.
     /// `NoSpace` there is the Buffer with no room for the state that
     /// operation would make, which is a word the editor stands after:
-    /// [`Self::balked`]. Any other answer is `done`'s own and goes up,
-    /// which ends the editor.
+    /// [`Self::balked`]. Other failures return to the calling command.
     fn stale(
         &self,
         ctx: &dyn Calls,
@@ -2224,8 +2227,7 @@ impl Editor {
     ) -> Result<String, Error> {
         let effect = self.vim.borrow_mut().ran(made);
         if let Err(error) = self.act(ctx, effect) {
-            self.reloaded(ctx)?;
-            return Err(error);
+            self.failed_effect(ctx, error)?;
         }
         self.publish_hints(ctx)?;
         self.publish_options(ctx)?;
@@ -2466,26 +2468,6 @@ impl Editor {
     ) -> Result<bool, Error> {
         let source = self.vim.borrow().source();
         Ok(source.is_some() && self.at(ctx, path)? == source)
-    }
-
-    /// A write the tree refused, worded. `Denied` is what a source no
-    /// `write` may open answers — the one thing the tree can say of a
-    /// read-only file — and nvim's word for a write it will not make
-    /// of a readonly draft is [`E45`]. nvim's own bang carries its
-    /// override out by making the file writable for the write; that is
-    /// a door the tree has not, so the denial stands under a bang too.
-    ///
-    /// # Errors
-    /// Every other failure of the write, unchanged.
-    fn allowed(&self, wrote: Result<(), Error>) -> Result<bool, Error> {
-        match wrote {
-            Ok(()) => Ok(true),
-            Err(Error::Denied) => {
-                self.fails(E45);
-                Ok(false)
-            }
-            Err(error) => Err(error),
-        }
     }
 
     /// The newline `fixendofline` writes at the end of a last line
@@ -3106,7 +3088,7 @@ impl Editor {
     fn show_stay(&self, ctx: &dyn Calls) -> Result<Rc<Stay>, Error> {
         let stay = self.stay()?;
         let target = self.windows_call(ctx, |c| c.destination(stay.window))?;
-        Ok(self.stays.borrow().get(&target).cloned().unwrap_or(stay))
+        self.stays.borrow().get(&target).cloned().ok_or(Error::Unsupported)
     }
 
     fn can_leave_for(
@@ -4231,25 +4213,17 @@ mod macro_queue_tests {
 
     #[test]
     fn clipboard_error_discards_the_remaining_run() {
-        let (_rig, editor, host, _tui) = scene("macro-clipboard-failure");
+        let (_rig, editor, host, mut tui) = scene("macro-clipboard-failure");
         let ctx = host.own();
-        let clipboard = Rd(u64::MAX);
-        editor.clip.set(Some(clipboard));
-        let refused = Refused {
-            calls: &ctx,
-            info: None,
-            opening: Some(clipboard),
-            lookup: None,
-        };
+        let readonly = cell::resolve(&ctx, ROOT, "/self/vim/mode").unwrap();
+        editor.clip.set(Some(readonly));
         // The press its keys carry: the input the engine is running,
         // which here is one key a person typed and nothing else.
         editor.vim.borrow_mut().key(tapped(Key::Esc, TYPED));
         let run = "\"+yyx".chars().map(|c| Key::Char(c).code()).collect();
         editor.replayed(run, false);
-        for _ in 0..3 {
-            assert_eq!(editor.step(&refused), Ok(true));
-        }
-        assert_eq!(editor.step(&refused), Err(Error::Denied));
+        tui.tick().unwrap();
+        assert_eq!(reovim_rig::said(&mut tui), "Denied");
         assert!(!editor.fed());
         assert!(editor.queue.borrow().is_empty(), "failed run was retained");
         assert_eq!(editor.step(&ctx), Ok(false));
@@ -4257,8 +4231,7 @@ mod macro_queue_tests {
 
     #[test]
     fn a_refused_step_lets_go_of_a_half_held_prefix() {
-        let (_rig, editor, host, _tui) = scene("bind-refused-held");
-        let ctx = host.own();
+        let (_rig, editor, _host, mut tui) = scene("bind-refused-held");
         editor.vim.borrow_mut().bind("dx", "nohlsearch");
         // The door that fills the clipboard is the yank itself.
         for key in reovim_plugin_vim::notation::keys("\"+yy").unwrap() {
@@ -4268,12 +4241,13 @@ mod macro_queue_tests {
         // the step after this one fails, whatever its key.
         editor.clip.set(Some(Rd(u64::MAX)));
         editor.queue.borrow_mut().push_back(tapped(Key::Char('d'), TYPED));
-        assert!(editor.step(&ctx).is_err(), "the clipboard write failed");
+        tui.tick().unwrap();
+        assert_eq!(reovim_rig::said(&mut tui), "Invalid");
 
         // The `d` the prefix was holding went with the queue, so the
         // next key is itself and takes its char.
         editor.queue.borrow_mut().push_back(tapped(Key::Char('x'), TYPED));
-        assert_eq!(editor.step(&ctx), Ok(true));
+        tui.tick().unwrap();
         assert_eq!(editor.text(), "bc\n");
     }
 

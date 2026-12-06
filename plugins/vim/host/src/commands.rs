@@ -284,10 +284,11 @@ impl Editor {
         line: &str,
         bound: bool,
     ) -> Result<(), Error> {
-        let target = self.at(ctx, path)?.ok_or(Error::Gone)?;
-        let label = ops::where_is(ctx, target)?;
-        let text = String::from_utf8(ops::bytes(ctx, target)?)
-            .map_err(|_| Error::Invalid)?;
+        let Ok((label, text)) = self.source_text(ctx, path) else {
+            self.fails(&alloc::format!("E484: Can't open file {path}"));
+            self.clear_inputs(ctx)?;
+            return Ok(());
+        };
         let result = self.unit(ctx, &label, &text, true)?;
         let failed = result.tier != 0;
         let text = if failed {
@@ -297,6 +298,18 @@ impl Editor {
             String::from_utf8_lossy(&result.output).into_owned()
         };
         self.command_output(ctx, line, text, bound, failed)
+    }
+
+    fn source_text(
+        &self,
+        ctx: &dyn Calls,
+        path: &str,
+    ) -> Result<(String, String), Error> {
+        let target = self.at(ctx, path)?.ok_or(Error::Gone)?;
+        let label = ops::where_is(ctx, target)?;
+        let text = String::from_utf8(ops::bytes(ctx, target)?)
+            .map_err(|_| Error::Invalid)?;
+        Ok((label, text))
     }
 
     pub(super) fn ex_command(

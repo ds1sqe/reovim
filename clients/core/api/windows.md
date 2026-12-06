@@ -49,15 +49,15 @@ unsettled runs: geometry can collect runs before facts commit.
 
 ## Manager and layout
 
-`/self/dev/windows` offers windows v4 and enumerates live window Resources.
-Each retains window v2 and ask/size/view/current/context/layout/keyboard
-bindings; `Window.layout` is its row provider, not the split-tree node.
-Attachment returns the registered window Core is preparing while an attachment
-runs, otherwise the focused window. Region::of uses this target; explicit
-Region::at stays explicit and current always reports actual focus/layout.
-`Window.view` and context are source Rds, NONE if absent. `Window.over` is
-the shown Buffer or NONE if unbound; kind 0 is grid, 1 canvas. Canvas.current
-names the presentation source; focus changes retain window identity.
+The windows v4 manager at `/self/dev/windows` enumerates live windows.
+Each offers window v2 and ask/size/view/current/context/layout/keyboard cells.
+Window.layout is its row provider. Attachment names the window being prepared
+or the focused window. Region::of uses attachment; Region::at is explicit.
+Current reports actual focus/layout. View, context and over are Rds or NONE.
+Over names the Buffer. Kind 0 is grid, 1 canvas. Canvas.current is its source.
+`windows.destination(window)` reads where show would open a file. NONE selects
+the focused window. Tools follow their origin, or the first tile in their tab
+if the origin closed. Other windows return themselves. Focus stays put.
 
 `/self/dev/tabs` offers tabs v1 and enumerates stable tab Resources in tabline
 order. Create appends and selects; selection restores the saved focused window.

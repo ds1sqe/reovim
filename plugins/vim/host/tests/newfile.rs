@@ -200,3 +200,67 @@ fn an_opened_line_at_an_unterminated_end_is_a_line_of_its_own() {
     assert_eq!(vim.position(), (0, 1));
     assert_eq!(rig.disk("note"), b"11\n");
 }
+
+#[test]
+fn a_registered_file_is_recreated_after_a_move() {
+    let rig = Rig::new("recreate-moved");
+    rig.file("note", b"old\n");
+    let (host, mut tui) = open(&rig, "note");
+    typed(&host, &mut tui, "iX<Esc>");
+    std::fs::rename(rig.dir().join("note"), rig.dir().join("old")).unwrap();
+    typed(&host, &mut tui, ":w<CR>");
+    assert_eq!(rig.disk("old"), b"old\n");
+    assert_eq!(rig.disk("note"), b"Xold\n");
+    assert!(status(&mut tui).ends_with("written"));
+    assert_eq!(typed(&host, &mut tui, ":q<CR>"), Step::Quit(0));
+}
+
+#[test]
+fn a_missing_parent_keeps_the_modified_draft_for_a_later_save() {
+    let rig = Rig::new("recreate-parent");
+    let parent = rig.dir().join("sub");
+    std::fs::create_dir(&parent).unwrap();
+    rig.file("sub/note", b"old\n");
+    let (host, mut tui) = open(&rig, "sub/note");
+    typed(&host, &mut tui, "iX<Esc>");
+    std::fs::remove_dir_all(&parent).unwrap();
+    for keys in ["ZZ", ":w<CR>"] {
+        typed(&host, &mut tui, keys);
+        assert!(status(&mut tui).ends_with(E212));
+        assert_eq!(frame(&mut tui).lines[0], "Xold");
+        assert!(status(&mut tui).contains("[+]"));
+    }
+    std::fs::create_dir(&parent).unwrap();
+    assert_eq!(typed(&host, &mut tui, "ZZ"), Step::Quit(0));
+    assert_eq!(rig.disk("sub/note"), b"Xold\n");
+}
+
+#[test]
+fn unreadable_source_names_the_file_and_preserves_the_draft() {
+    let rig = Rig::new("unreadable-source");
+    rig.file("note", b"old\n");
+    rig.file("invalid", &[0xff]);
+    let (host, mut tui) = open(&rig, "note");
+    typed(&host, &mut tui, "iX<Esc>");
+    for name in ["nosuchfile", "%", "invalid"] {
+        typed(&host, &mut tui, &format!(":source {name}<CR>"));
+        let message = format!("E484: Can't open file {name}");
+        assert!(status(&mut tui).ends_with(&message));
+        assert_eq!(frame(&mut tui).lines[0], "Xold");
+    }
+}
+
+#[test]
+fn sourcing_the_deleted_open_file_keeps_its_identity_for_write() {
+    let rig = Rig::new("source-deleted-draft");
+    rig.file("note", b"old\n");
+    let (host, mut tui) = open(&rig, "note");
+    typed(&host, &mut tui, "iX<Esc>");
+    std::fs::remove_file(rig.dir().join("note")).unwrap();
+    typed(&host, &mut tui, ":source note<CR>");
+    assert!(status(&mut tui).ends_with("E484: Can't open file note"));
+    assert_eq!(frame(&mut tui).lines[0], "Xold");
+    typed(&host, &mut tui, ":w<CR>");
+    assert_eq!(rig.disk("note"), b"Xold\n");
+    assert_eq!(typed(&host, &mut tui, ":q<CR>"), Step::Quit(0));
+}

@@ -301,19 +301,23 @@ fn mkdir_makes_a_directory_that_takes_children() {
 }
 
 #[test]
-fn a_file_deleted_on_disk_is_gone_and_unregistered() {
+fn a_deleted_file_can_be_recreated_through_its_original_handle() {
     let rig = Rig::new("gone");
     let path = rig.dir.path("f");
     std::fs::write(&path, b"abc").unwrap();
     let file = rig.lookup(rig.root, "f");
-    let h = rig.open(file, Rights::READ);
+    let h = rig.open(file, Rights::READ | Rights::WRITE);
     assert_eq!(rig.read(h), b"abc");
 
     std::fs::remove_file(&path).unwrap();
     let read = || Op::Read { h, at: 0, len: 8 };
     assert_eq!(rig.err(read()), Error::Gone);
-    assert_eq!(rig.err(Op::Info { rd: file }), Error::Invalid);
+    assert_eq!(rig.name(file), "f");
     assert_eq!(rig.err(read()), Error::Gone);
+    rig.write(h, b"restored");
+    assert_eq!(rig.lookup(rig.root, "f"), file);
+    assert_eq!(rig.read(h), b"restored");
+    assert_eq!(std::fs::read(&path).unwrap(), b"restored");
 }
 
 #[test]

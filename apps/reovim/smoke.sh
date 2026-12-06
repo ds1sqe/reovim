@@ -785,6 +785,43 @@ ended other
 open="$(sockets)" || fail "$XDG_RUNTIME_DIR is not there"
 [[ "$open" == 0 ]] || fail "a socket was left behind"
 
+mkdir "$DIR/unlinked"
+printf 'one\n' > "$DIR/unlinked/u.txt"
+start unlinked "$DIR" "$BIN unlinked/u.txt"
+editing unlinked u.txt
+keys unlinked i X Escape
+shown unlinked '^Xone'
+rm "$DIR/unlinked/u.txt"
+keys unlinked : w Enter
+shown unlinked 'written' bottom
+[[ "$(cat "$DIR/unlinked/u.txt")" == Xone ]] || fail "lost recreated text"
+keys unlinked i Y Escape
+shown unlinked '^YXone'
+rm "$DIR/unlinked/u.txt"
+keys unlinked : "source unlinked/u.txt" Enter
+shown unlinked "E484: Can't open file unlinked/u.txt" bottom
+keys unlinked : w Enter
+shown unlinked 'written' bottom
+[[ "$(cat "$DIR/unlinked/u.txt")" == YXone ]] || fail "lost sourced draft"
+keys unlinked i Z Escape
+shown unlinked '^ZYXone'
+mv "$DIR/unlinked/u.txt" "$DIR/unlinked/saved"
+mkfifo "$DIR/unlinked/u.txt"
+keys unlinked Z Z
+shown unlinked "E212: Can't open file for writing: Busy" bottom
+[[ -p "$DIR/unlinked/u.txt" ]] || fail "the write replaced the FIFO"
+[[ "$(cat "$DIR/unlinked/saved")" == YXone ]] || fail "lost previous save"
+rm -r "$DIR/unlinked"
+keys unlinked Z Z
+shown unlinked "E212: Can't open file for writing *$" bottom
+shown unlinked '^ZYXone'
+shown unlinked '\[+\]' bottom
+keys unlinked : q Enter
+shown unlinked 'E37:' bottom
+keys unlinked : q ! Enter
+ended unlinked
+[[ "$ENDED" == 0 ]] || fail "the retained editor did not quit"
+
 # --- a new file left unwritten leaves nothing behind -----------------
 start gone "$DIR" "$BIN $DIR/new/gone"
 shown gone '"new/gone" \[New\]' bottom

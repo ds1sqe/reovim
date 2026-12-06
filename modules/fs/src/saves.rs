@@ -9,6 +9,13 @@ use reovim_sdk::{encode, ops};
 
 const MAX_SAVES: usize = 64;
 
+const fn write_error(error: reovim_host::Error) -> Error {
+    match error {
+        reovim_host::Error::NotFound => Error::Gone,
+        other => map(other),
+    }
+}
+
 pub struct Save {
     source: Rd,
     path: String,
@@ -40,7 +47,7 @@ impl store::Api for Fs {
         if self.saves.borrow().len() >= MAX_SAVES {
             return Err(Error::NoSpace);
         }
-        let path = self.check(ctx, rd)?;
+        let path = self.checked(ctx, rd, true)?;
         self.idle(ctx, &path)?;
         let job = ctx.register(DriverId(0), ops::parent(ctx, rd)?, None)?;
         let started = self.begin(ctx, job, rd, path, bytes);
@@ -61,8 +68,9 @@ impl Fs {
         bytes: Vec<u8>,
     ) -> Result<(), Error> {
         ctx.report(job, Flags::READ, &[])?;
-        let writer =
-            Writer::Whole(host::start_replace(&path, bytes).map_err(map)?);
+        let writer = Writer::Whole(
+            host::start_replace(&path, bytes).map_err(write_error)?,
+        );
         let status = store::Status { done: false, error: String::new() };
         self.saves
             .borrow_mut()
@@ -109,8 +117,9 @@ impl Fs {
         if let Some(result) = result {
             save.status.done = true;
             save.status.error = result
+                .map_err(write_error)
                 .err()
-                .map_or_else(String::new, |error| format!("{:?}", map(error)));
+                .map_or_else(String::new, |error| format!("{error:?}"));
         }
         let source = save.source;
         let path = save.path.clone();
@@ -132,7 +141,7 @@ impl Fs {
     ) -> Result<(), Error> {
         let mtime = host::stat(path).ok().map(|s| s.mtime);
         if let Some(node) = self.nodes.borrow_mut().get_mut(&source) {
-            node.seen = mtime;
+            node.seen = mtime.map(super::Observation::Present);
         }
         ctx.changed(source, Kind::Modify)
     }
@@ -143,7 +152,7 @@ impl store::staging::Api for Fs {
         if self.saves.borrow().len() >= MAX_SAVES {
             return Err(Error::NoSpace);
         }
-        let path = self.check(ctx, rd)?;
+        let path = self.checked(ctx, rd, true)?;
         self.idle(ctx, &path)?;
         let job = ctx.register(DriverId(0), ops::parent(ctx, rd)?, None)?;
         let result = self.begin_staged(ctx, job, rd, path, length);
@@ -168,7 +177,7 @@ impl Fs {
             Flags::READ.union(Flags::WRITE),
             &[store::staged::decl()],
         )?;
-        let writer = host::start_staged(&path, length).map_err(map)?;
+        let writer = host::start_staged(&path, length).map_err(write_error)?;
         let writer = Writer::Stream { writer, at: 0, length, sealed: false };
         let status = store::Status { done: false, error: String::new() };
         self.saves

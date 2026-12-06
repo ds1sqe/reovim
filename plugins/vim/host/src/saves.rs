@@ -166,10 +166,7 @@ impl Editor {
         self.save_started(ctx)?;
         let job = match started {
             Ok(job) => job,
-            Err(error) => {
-                self.save_finished(ctx, format!("{error:?}"))?;
-                return self.allowed(Err(error));
-            }
+            Err(error) => return self.refused_save(ctx, error),
         };
         let held = match ops::watch(ctx, job) {
             Ok(held) => held,
@@ -196,6 +193,26 @@ impl Editor {
         Ok(true)
     }
 
+    fn refused_save(
+        &self,
+        ctx: &dyn Calls,
+        error: Error,
+    ) -> Result<bool, Error> {
+        let message = match error {
+            Error::Denied => String::from(E45),
+            Error::Gone => String::from(E212),
+            Error::Busy | Error::Unsupported => format!("{E212}: {error:?}"),
+            _ => {
+                self.save_finished(ctx, format!("{error:?}"))?;
+                return Err(error);
+            }
+        };
+        self.clear_inputs(ctx)?;
+        self.fails(&message);
+        self.save_finished(ctx, message)?;
+        Ok(false)
+    }
+
     pub(super) fn poll_save(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let job = self
             .writing
@@ -212,15 +229,10 @@ impl Editor {
         };
         let write = self.writing.borrow_mut().take().ok_or(Error::Closed)?;
         let _ = ops::close(ctx, write.held);
-        let error = match status.error.as_str() {
-            "Denied" => String::from(E45),
-            "Unsupported" => {
-                format!("{E212}: Streamed save requires atomic replacement")
-            }
-            error => format!("{E212}: {error}"),
-        };
         if !status.error.is_empty() {
+            let error = completion_error(&status.error);
             self.vim.borrow_mut().unpicked();
+            self.clear_inputs(ctx)?;
             self.fails(&error);
             self.save_finished(ctx, error)?;
             self.publish_message(ctx)?;
@@ -358,6 +370,17 @@ impl Editor {
             self.ended(ctx, 0)?;
         }
         Ok(())
+    }
+}
+
+fn completion_error(cause: &str) -> String {
+    match cause {
+        "Denied" => String::from(E45),
+        "Gone" => String::from(E212),
+        "Unsupported" => {
+            format!("{E212}: Streamed save requires atomic replacement")
+        }
+        error => format!("{E212}: {error}"),
     }
 }
 

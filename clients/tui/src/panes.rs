@@ -242,6 +242,18 @@ impl Tui {
         if modal == NONE || modal == current.window {
             return Ok(false);
         }
+        let context = ops::lookup(&ctx, current.window, "context")?;
+        let facts: reovim_client_api::chrome::regions::Context =
+            crate::decode(&ops::bytes(&ctx, context)?)?;
+        if facts.pending != NONE && !ops::bytes(&ctx, facts.pending)?.is_empty()
+            || facts.mode != NONE
+                && !matches!(
+                    ops::bytes(&ctx, facts.mode)?.trim_ascii_end(),
+                    b"" | b"normal"
+                )
+        {
+            return Ok(false);
+        }
         let mut calls: &dyn Calls = &ctx;
         let result = windows::Call(&mut calls, self.cells.windows)
             .focus(windows::Focus { window: modal, direction: String::new() });

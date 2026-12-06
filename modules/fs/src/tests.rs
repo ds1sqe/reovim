@@ -63,7 +63,7 @@ fn agrees(fs: &Fs) {
 }
 
 #[test]
-fn path_index_follows_create_rename_remove_and_subtree_loss() {
+fn missing_paths_retain_their_index_through_rename_and_directory_loss() {
     let dir = Directory(
         std::env::temp_dir()
             .join(alloc::format!("reovim-fs-index-{}", std::process::id())),
@@ -79,14 +79,14 @@ fn path_index_follows_create_rename_remove_and_subtree_loss() {
 
     std::fs::rename(dir.0.join("one"), dir.0.join("two")).unwrap();
     assert_eq!(fs.check(&ctx, file), Err(Error::Gone));
-    assert_eq!(fs.known(&join(&fs.root, "one")), None);
+    assert_eq!(fs.known(&join(&fs.root, "one")), Some(file));
     let renamed = fs.child(&ctx, root, "two").unwrap();
     assert_ne!(renamed, file);
     agrees(&fs);
 
     std::fs::remove_file(dir.0.join("two")).unwrap();
     assert_eq!(fs.check(&ctx, renamed), Err(Error::Gone));
-    assert_eq!(fs.known(&join(&fs.root, "two")), None);
+    assert_eq!(fs.known(&join(&fs.root, "two")), Some(renamed));
     agrees(&fs);
 
     let tree = fs.make(&ctx, root, "tree", true).unwrap();
@@ -94,9 +94,9 @@ fn path_index_follows_create_rename_remove_and_subtree_loss() {
     let neighbour = fs.make(&ctx, root, "tree-neighbour", false).unwrap();
     agrees(&fs);
     std::fs::remove_dir_all(dir.0.join("tree")).unwrap();
-    assert_eq!(fs.lost(&ctx, tree, &join(&fs.root, "tree")), Error::Gone);
-    assert!(!fs.nodes.borrow().contains_key(&tree));
-    assert!(!fs.nodes.borrow().contains_key(&leaf));
+    assert_eq!(fs.check(&ctx, leaf), Err(Error::Gone));
+    assert_eq!(fs.known(&join(&fs.root, "tree")), Some(tree));
+    assert_eq!(fs.known(&join(&fs.root, "tree/leaf")), Some(leaf));
     assert_eq!(fs.known(&join(&fs.root, "tree-neighbour")), Some(neighbour));
     agrees(&fs);
 }
