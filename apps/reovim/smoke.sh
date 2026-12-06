@@ -2171,6 +2171,21 @@ ended named
 [[ "$ENDED" == 0 ]] || fail ":w NAME then :q failed"
 [[ "$(cat "$DIR/note")" == hi ]] || fail ":w NAME did not write"
 
+# A draft written onto an already open file can still hold its own edits.
+printf 'one\n' > "$DIR/u.txt"
+start loaded "$DIR" "$BIN u.txt"
+editing loaded u.txt
+keys loaded : new Enter i N Escape : 'w u.txt' Enter
+shown loaded 'written' bottom
+keys loaded o MORE Escape : close Enter
+editing loaded u.txt
+keys loaded : qa Enter
+shown loaded 'E37: No write' bottom
+shown loaded '^MORE$'
+keys loaded : 'qa!' Enter
+ended loaded
+[[ "$ENDED" == 0 ]] || fail 'forced quit after recovering the draft failed'
+
 # --- suspend joins the input reader; resume starts a fresh one ------
 input_reader() {
     local task name

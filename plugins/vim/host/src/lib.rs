@@ -2707,7 +2707,7 @@ impl Editor {
         };
         let asked = follow
             && !self.focus_draft(ctx, draft)?
-            && !self.unsaved_stay(ctx, self.show_stay(ctx)?.as_ref())?
+            && !self.unsaved_stay(ctx, self.show_stay(ctx)?.as_ref(), true)?
             && match source {
                 Some(source) => self.shown(ctx, source, "", false, "", "")?,
                 None => self.show_draft(ctx, draft, None, false)?,
@@ -3068,7 +3068,7 @@ impl Editor {
     /// `plugin` names or, with an empty name, in the one its table
     /// gives that rd's shape. This is the end of this Vim: the swap
     /// retains file drafts; a modified source-less draft needs force.
-    /// A Container door also guards other modified drafts. False
+    /// A directory listing also guards other modified drafts. False
     /// means no ask went out, for a refusal or same-source selection;
     /// the caller then stores no arrival or closing state.
     ///
@@ -3101,7 +3101,7 @@ impl Editor {
         let plugin = if mounted && plugin.is_empty() { "vim" } else { plugin };
         let file = target == NONE
             || !ops::info(ctx, target)?.flags.contains(Flags::CONTAINER);
-        if !self.can_leave_for(ctx, &destination, file, bang)? {
+        if !self.can_leave_for(ctx, &destination, file, plugin, bang)? {
             return Ok(false);
         }
         stay.surface.region()?.asks(
@@ -3135,6 +3135,7 @@ impl Editor {
         ctx: &dyn Calls,
         stay: &Stay,
         file: bool,
+        plugin: &str,
         bang: bool,
     ) -> Result<bool, Error> {
         if self.returning.get().is_none()
@@ -3145,12 +3146,13 @@ impl Editor {
         if bang {
             return Ok(true);
         }
-        let unnamed = self.vim.borrow().window_source(stay.window)?.is_none();
-        if (unnamed || !file) && self.unsaved_stay(ctx, stay)? {
+        if self.unsaved_stay(ctx, stay, !file)? {
             self.fails(E37);
             return Ok(false);
         }
-        Ok(file || !self.guard_others(ctx, stay.draft, false)?)
+        Ok(file
+            || plugin == "cli"
+            || !self.guard_others(ctx, stay.draft, false)?)
     }
 
     /// Where `:cd` left the Shell, taken as the directory Vim works
@@ -3250,20 +3252,23 @@ impl Editor {
 
     /// Whether the Buffer holds what its source has not.
     fn unsaved(&self, ctx: &dyn Calls) -> Result<bool, Error> {
-        self.unsaved_stay(ctx, self.stay()?.as_ref())
+        self.unsaved_stay(ctx, self.stay()?.as_ref(), true)
     }
 
     fn unsaved_stay(
         &self,
         mut ctx: &dyn Calls,
         stay: &Stay,
+        include_named: bool,
     ) -> Result<bool, Error> {
         if self.repl_buffer(stay.draft) || !stay.modifiable {
             return Ok(false);
         }
-        if self.vim.borrow().window_source(stay.window)?.is_none()
-            && !self.draft_names.borrow().contains_key(&stay.draft)
-        {
+        let guarded = match draft_source(ctx, stay.draft)? {
+            Some(_) => include_named,
+            None => self.draft_names.borrow().contains_key(&stay.draft),
+        };
+        if !guarded {
             return Ok(false);
         }
         let revisions = history::Call(&mut ctx, stay.h).tree()?;

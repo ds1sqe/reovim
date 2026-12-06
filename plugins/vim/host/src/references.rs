@@ -248,7 +248,7 @@ impl Editor {
         let file = rd == crate::NONE
             || !ops::info(ctx, rd)?.flags.contains(crate::Flags::CONTAINER);
         if self.vim.borrow().window_source(origin)? != Some(rd)
-            && !self.can_leave_for(ctx, &stay, file, false)?
+            && !self.can_leave_for(ctx, &stay, file, "", false)?
         {
             return Ok(false);
         }

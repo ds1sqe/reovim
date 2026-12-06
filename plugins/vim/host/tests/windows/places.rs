@@ -857,3 +857,74 @@ fn container_doors_and_explorer_quit_guard_another_windows_draft() {
         reovim_client_tui::Step::Quit(0)
     );
 }
+
+fn edit_after_write_to_loaded(
+    case: &str,
+    target: &str,
+) -> (Windows, reovim_client_tui::Tui, Rd) {
+    let (it, mut tui) = Windows::with_tui(case);
+    if target == "b" {
+        reovim_client_region::drafted(&it.host.own(), Some(it.source("b")))
+            .unwrap();
+    }
+    common::completed(&it.host, &mut tui, ":new<CR>iN<Esc>");
+    let draft = it.view(it.api(read_current).unwrap().window).over;
+    common::completed(&it.host, &mut tui, &format!(":w {target}<CR>"));
+    assert_eq!(it.rig.disk(target), b"N\n");
+    common::completed(&it.host, &mut tui, "oMORE<Esc>");
+    (it, tui, draft)
+}
+
+fn quit_after_write_to_loaded(case: &str, target: &str, leave: &str) {
+    let (it, mut tui, draft) = edit_after_write_to_loaded(case, target);
+    common::completed(&it.host, &mut tui, leave);
+    let step = common::completed(&it.host, &mut tui, ":qa<CR>");
+    assert!(!matches!(step, reovim_client_tui::Step::Quit(_)));
+    assert!(reovim_rig::status(&mut tui).contains("E37:"));
+    assert_eq!(it.view(it.api(read_current).unwrap().window).over, draft);
+    assert_modified(&it, draft, b"N\nMORE\n");
+}
+
+#[test]
+fn write_onto_loaded_file_guards_quit_from_another_window() {
+    quit_after_write_to_loaded("loaded-visible", "a", "<C-w>j");
+}
+
+#[test]
+fn write_onto_loaded_file_guards_quit_after_close() {
+    quit_after_write_to_loaded("loaded-closed", "a", ":close<CR>");
+}
+
+#[test]
+fn write_onto_loaded_hidden_file_guards_quit() {
+    quit_after_write_to_loaded("loaded-hidden", "b", "<C-w>j");
+}
+
+#[test]
+fn write_onto_loaded_file_guards_explorer_quit() {
+    let (it, mut tui, draft) = edit_after_write_to_loaded("loaded-door", "a");
+    common::completed(&it.host, &mut tui, "<C-w>j:explore<CR>");
+    assert!(reovim_rig::status(&mut tui).contains("E37:"));
+    common::completed(&it.host, &mut tui, ":explore!<CR>");
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines.iter().any(|row| row.trim_end() == "../"));
+    let step = common::completed(&it.host, &mut tui, ":q<CR>");
+    assert!(!matches!(step, reovim_client_tui::Step::Quit(_)));
+    assert!(reovim_rig::status(&mut tui).contains("E37:"));
+    assert_modified(&it, draft, b"N\nMORE\n");
+}
+
+#[test]
+fn cli_checks_only_the_destination_draft() {
+    let (it, mut tui) = Windows::with_tui("cli-guard");
+    common::completed(&it.host, &mut tui, "iEDIT<Esc>:cli<CR>");
+    assert!(reovim_rig::status(&mut tui).contains("E37:"));
+    common::completed(&it.host, &mut tui, "u");
+    common::completed(&it.host, &mut tui, ":new<CR>iN<Esc>:cli<CR>");
+    assert!(reovim_rig::status(&mut tui).contains("E37:"));
+    let draft = it.view(it.api(read_current).unwrap().window).over;
+    common::completed(&it.host, &mut tui, "<C-w>j:cli<CR>");
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines.iter().any(|line| line.trim_end().ends_with(" >")));
+    assert_modified(&it, draft, b"N");
+}

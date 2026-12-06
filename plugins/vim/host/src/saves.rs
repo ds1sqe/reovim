@@ -235,8 +235,11 @@ impl Editor {
             self.publish_message(ctx)?;
             return Ok(());
         }
-        let prose =
-            write.target.map_or(Ok(()), |rd| self.saved_source(ctx, rd));
+        let prose = if write.target.is_some() {
+            self.saved_source(ctx)
+        } else {
+            Ok(())
+        };
         self.says("written");
         let mut reported = self.publish_message(ctx);
         if let Err(error) = prose {
@@ -288,11 +291,14 @@ impl Editor {
         Ok(())
     }
 
-    fn saved_source(&self, ctx: &dyn Calls, target: Rd) -> Result<(), Error> {
+    fn saved_source(&self, ctx: &dyn Calls) -> Result<(), Error> {
         if self.vim.borrow().source().is_some() {
             return Ok(());
         }
         let draft = self.stay()?.draft;
+        let Some(target) = super::draft_source(ctx, draft)? else {
+            return Ok(());
+        };
         self.draft_names.borrow_mut().remove(&draft);
         self.vim.borrow_mut().sourced(target);
         let prose = ops::info(ctx, target)?
