@@ -356,8 +356,10 @@ impl Editor {
     }
 
     fn keep_stay(&self, stay: Rc<Stay>) {
+        let mut names = self.draft_names.borrow_mut();
+        let known = names.entry(stay.draft).or_default();
         if let Some(name) = &stay.name {
-            self.draft_names.borrow_mut().insert(stay.draft, name.clone());
+            known.clone_from(name);
         }
         self.stays.borrow_mut().insert(stay.window, stay);
     }

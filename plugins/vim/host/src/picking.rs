@@ -285,13 +285,7 @@ impl Editor {
         if draft == active {
             return Ok(());
         }
-        let name =
-            self.draft_names.borrow().get(&draft).cloned().unwrap_or_default();
-        let target = entry.source.unwrap_or(NONE);
-        if self.shown(ctx, target, "vim", true, &name, "")? {
-            self.returning.set(Some(draft));
-        }
-        Ok(())
+        self.show_draft(ctx, draft, entry.source, true).map(drop)
     }
 
     fn pick_run(

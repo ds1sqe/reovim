@@ -510,15 +510,8 @@ fn redirected_changes_preserve_a_modified_unnamed_origin() {
 }
 
 #[test]
-fn forced_buffer_changes_from_a_listing_replace_an_unnamed_origin() {
-    let routes = [
-        (":e! b<CR>", "other\n"),
-        (":b! 1<CR>", "other\n"),
-        (":bn!<CR>", "alpha\nbeta\ngamma\ndelta\n"),
-        (":bp!<CR>", "other\n"),
-        (":e! #<CR>", "other\n"),
-    ];
-    for (keys, expected) in routes {
+fn only_forced_edit_replaces_an_unnamed_origin() {
+    for keys in [":e! b<CR>", ":e! #<CR>"] {
         let (it, mut tui) = Windows::with_tui("redirect-forced");
         common::completed(&it.host, &mut tui, ":e b<CR>");
         it.api(|c| c.show(windows::Show { window: it.first, ask: empty() }))
@@ -526,8 +519,142 @@ fn forced_buffer_changes_from_a_listing_replace_an_unnamed_origin() {
         common::completed(&it.host, &mut tui, "iKEEP<Esc>:ls<CR>");
         common::completed(&it.host, &mut tui, keys);
         assert_eq!(it.api(read_current).unwrap().window, it.first, "{keys}");
-        assert_eq!(it.editor.text(), expected, "{keys}");
+        assert_eq!(it.editor.text(), "other\n", "{keys}");
     }
+}
+
+fn assert_modified(it: &Windows, draft: Rd, text: &[u8]) {
+    let ctx = it.host.own();
+    assert_eq!(ops::bytes(&ctx, draft).unwrap(), text);
+    assert!(reovim_client_region::bufferlist::modified(&ctx, draft).unwrap());
+}
+
+fn quit_after_exploring(command: &str) {
+    let (it, mut tui) = Windows::with_tui(&format!("explorer-{command}"));
+    it.rig.file("dir/note", b"opened from explorer\n");
+    common::completed(&it.host, &mut tui, ":explore dir<CR>");
+    let listing = it.view(it.first).over;
+    common::completed(&it.host, &mut tui, "G<CR>");
+    assert_eq!(it.editor.text(), "opened from explorer\n");
+    let ctx = it.host.own();
+    assert!(reovim_client_region::bufferlist::modified(&ctx, listing).unwrap());
+    let keys = format!(":{command}<CR>");
+    let step = common::completed(&it.host, &mut tui, &keys);
+    assert_eq!(step, reovim_client_tui::Step::Quit(0));
+}
+
+#[test]
+fn quit_after_explorer_opens_a_file() {
+    quit_after_exploring("q");
+}
+
+#[test]
+fn quit_all_after_explorer_opens_a_file() {
+    quit_after_exploring("qa");
+}
+
+#[test]
+fn quit_all_recovers_a_previously_shown_unnamed_draft() {
+    let (it, mut tui) = Windows::with_tui("quit-hidden-unnamed");
+    common::completed(&it.host, &mut tui, ":new<CR>iKEEP<Esc>");
+    let window = it.api(read_current).unwrap().window;
+    let draft = it.view(window).over;
+    it.api(|c| c.close(window)).unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    let step = common::completed(&it.host, &mut tui, ":qa<CR>");
+    assert!(!matches!(step, reovim_client_tui::Step::Quit(_)));
+    let status = reovim_rig::status(&mut tui);
+    assert_eq!(it.view(it.first).over, draft, "{status}");
+    assert!(status.contains("E37:"), "{status}");
+    assert_modified(&it, draft, b"KEEP");
+}
+
+#[test]
+fn buffer_switches_preserve_the_modified_unnamed_draft() {
+    for listing in ["", ":ls<CR>"] {
+        let (it, mut tui) = Windows::with_tui("switch-unsaved");
+        common::completed(&it.host, &mut tui, ":e b<CR>");
+        it.api(|c| c.show(windows::Show { window: it.first, ask: empty() }))
+            .unwrap();
+        common::completed(&it.host, &mut tui, "iKEEP<Esc>");
+        let draft = it.view(it.first).over;
+        common::completed(&it.host, &mut tui, listing);
+        let window = it.api(read_current).unwrap().window;
+        for (keys, error) in [
+            (":b! 1<CR>", "E37:"),
+            (":bn!<CR>", "E477:"),
+            (":bp!<CR>", "E477:"),
+            ("<C-^>", "E37:"),
+        ] {
+            common::completed(&it.host, &mut tui, keys);
+            assert!(reovim_rig::status(&mut tui).contains(error), "{keys}");
+            assert_eq!(it.api(read_current).unwrap().window, window, "{keys}");
+            assert_eq!(it.view(it.first).over, draft, "{keys}");
+            assert_modified(&it, draft, b"KEEP");
+        }
+    }
+}
+
+#[test]
+fn quit_all_finds_the_modified_unnamed_draft_in_another_window() {
+    for (new, leave, quit) in [
+        (":new", "<C-w>j", ":qa<CR>"),
+        (":new", "<C-w>j", ":wqa<CR>"),
+        (":tabnew", ":tabprevious<CR>", ":qa<CR>"),
+    ] {
+        let (it, mut tui) = Windows::with_tui("quit-all-unnamed");
+        let keys = format!("{new}<CR>iNONAME<Esc>");
+        common::completed(&it.host, &mut tui, &keys);
+        let window = it.api(read_current).unwrap().window;
+        let draft = it.view(window).over;
+        common::completed(&it.host, &mut tui, leave);
+        assert_eq!(it.api(read_current).unwrap().window, it.first);
+        let step = common::completed(&it.host, &mut tui, quit);
+        assert!(!matches!(step, reovim_client_tui::Step::Quit(_)), "{quit}");
+        assert!(reovim_rig::status(&mut tui).contains("E37:"));
+        assert_eq!(it.api(read_current).unwrap().window, window);
+        assert_modified(&it, draft, b"NONAME");
+    }
+}
+
+fn quit_all_from_listing(place: &str, hide_named: bool) {
+    let name = format!("quit-all-{place}-{hide_named}");
+    let (it, mut tui) = Windows::with_tui(&name);
+    common::completed(&it.host, &mut tui, "iX<Esc>");
+    let named = it.view(it.first).over;
+    if hide_named {
+        common::completed(&it.host, &mut tui, ":e b<CR>");
+    }
+    let keys = format!(":new<CR>iNONAME<Esc>:set output={place}<CR>");
+    common::completed(&it.host, &mut tui, &keys);
+    let origin = it.api(read_current).unwrap().window;
+    let unnamed = it.view(origin).over;
+    common::completed(&it.host, &mut tui, ":ls<CR>");
+    let tool = it.api(read_current).unwrap().window;
+    let step = common::completed(&it.host, &mut tui, ":qa<CR>");
+    assert!(!matches!(step, reovim_client_tui::Step::Quit(_)));
+    let message = reovim_rig::status(&mut tui);
+    assert!(message.contains("E162:"), "{message}");
+    let focus = if hide_named { tool } else { it.first };
+    assert_eq!(it.api(read_current).unwrap().window, focus);
+    assert_eq!(it.view(origin).over, unnamed);
+    assert_modified(&it, unnamed, b"NONAME");
+    assert_modified(&it, named, b"Xalpha\nbeta\ngamma\ndelta\n");
+}
+
+#[test]
+fn quit_all_from_bottom_preserves_both_modified_drafts() {
+    quit_all_from_listing("bottom", false);
+}
+
+#[test]
+fn quit_all_from_float_preserves_both_modified_drafts() {
+    quit_all_from_listing("float", false);
+}
+
+#[test]
+fn quit_all_keeps_the_listing_when_the_hidden_draft_cannot_be_shown() {
+    quit_all_from_listing("bottom", true);
 }
 
 #[test]

@@ -126,6 +126,7 @@ use reovim_client_api::chrome::{minibuffer, prompt, regions};
 use reovim_client_api::keyboard;
 use reovim_client_api::origin::TYPED;
 use reovim_client_api::resolver::Input;
+use reovim_client_api::windows::{tabs, windows::Focus};
 use reovim_client_api::{
     NONE, buffers, draft, open, origin, part, reply, resolver, saving,
 };
@@ -365,6 +366,7 @@ pub struct Editor {
     grepping: RefCell<grepping::Grepping>,
     hints: RefCell<hints::Hints>,
     looks: RefCell<looks::Looks>,
+    /// Every draft shown in a Vim window, with its last known name.
     draft_names: RefCell<BTreeMap<Rd, String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
@@ -1983,7 +1985,7 @@ impl Editor {
             Effect::Rows(want) => self.row_read(ctx, &want),
             Effect::Page(want) => self.page_read(ctx, &want),
             Effect::Quit(how) => self.quit(ctx, how),
-            Effect::Switch(to, bang) => self.switched(ctx, to, bang),
+            Effect::Switch(to) => self.switched(ctx, to, false),
             Effect::Close(name, bang) => self.closed(ctx, &name, bang),
             Effect::List => self.list(ctx),
             Effect::SaveAll => self.save_all(ctx).map(drop),
@@ -2493,7 +2495,7 @@ impl Editor {
         edit.map_or(Ok(()), |edit| self.send(ctx, edit))
     }
 
-    /// Check this draft, then other source-backed drafts before exit.
+    /// Check this draft, then the remaining user drafts before exit.
     /// A forced quit skips this draft; only forced quit-all skips all.
     /// Write-all saves candidates in order and stops at the first failure.
     fn quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
@@ -2538,6 +2540,9 @@ impl Editor {
             writing.quit = Some(Quit::WriteAll);
             return Ok(());
         }
+        if self.guard_quit(ctx)? {
+            return Ok(());
+        }
         self.ended(ctx, 0)
     }
 
@@ -2554,39 +2559,44 @@ impl Editor {
     /// List only drafts that expose an actual source identity: one
     /// whose `source` is not there ([`missing`]) is passed over.
     fn listed(&self, ctx: &dyn Calls) -> Result<Vec<Listed>, Error> {
-        self.listed_except(ctx, None)
-    }
-
-    fn listed_except(
-        &self,
-        ctx: &dyn Calls,
-        except: Option<Rd>,
-    ) -> Result<Vec<Listed>, Error> {
-        let (root, dir) =
-            (self.root.get().unwrap_or(ROOT), self.dir.borrow().clone());
-        let root = format!("{}/", ops::where_is(ctx, root)?);
+        let root = ops::where_is(ctx, self.root.get().unwrap_or(ROOT))?;
         let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
         let mut listed = Vec::new();
-        let drafts = ops::children(ctx, list)?;
-        for draft in drafts.into_iter().filter(|rd| Some(*rd) != except) {
-            let child = match ops::lookup(ctx, draft, "source") {
-                Ok(child) if bufferlist::listed(ctx, draft)? => child,
-                Ok(_) => continue,
-                Err(error) if missing(error) => continue,
-                Err(error) => return Err(error),
-            };
-            let source = decode(&ops::bytes(ctx, child)?)?;
-            let path = ops::where_is(ctx, source)?;
-            let path =
-                as_given(&dir, path.strip_prefix(&root).unwrap_or(&path));
-            listed.push(Listed {
-                draft,
-                source,
-                name: named(ctx, draft)?,
-                path: String::from(path),
-            });
+        for draft in ops::children(ctx, list)? {
+            listed.extend(self.listed_draft(ctx, &root, draft)?);
         }
         Ok(listed)
+    }
+
+    fn listed_draft(
+        &self,
+        ctx: &dyn Calls,
+        root: &str,
+        draft: Rd,
+    ) -> Result<Option<Listed>, Error> {
+        if !bufferlist::listed(ctx, draft)? {
+            return Ok(None);
+        }
+        let Some(source) = draft_source(ctx, draft)? else {
+            return Ok(None);
+        };
+        Ok(Some(Listed {
+            draft,
+            source,
+            name: named(ctx, draft)?,
+            path: self.listed_path(ctx, root, source)?,
+        }))
+    }
+
+    fn listed_path(
+        &self,
+        ctx: &dyn Calls,
+        root: &str,
+        source: Rd,
+    ) -> Result<String, Error> {
+        let path = ops::where_is(ctx, source)?;
+        let name = path.strip_prefix(root).and_then(|p| p.strip_prefix('/'));
+        Ok(String::from(as_given(&self.dir.borrow(), name.unwrap_or(&path))))
     }
 
     fn list(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -2658,18 +2668,74 @@ impl Editor {
         current: Rd,
         follow: bool,
     ) -> Result<bool, Error> {
-        let Some(other) =
-            other_unsaved(ctx, self.listed_except(ctx, Some(current))?)?
-        else {
+        let held =
+            |draft| follow && self.draft_names.borrow().contains_key(&draft);
+        let Some((draft, source)) = other_unsaved(ctx, current, held)? else {
             return Ok(false);
         };
-        let message = format!(
-            "E162: No write since last change for buffer \"{}\"",
-            other.path
-        );
+        let message = if let Some(source) = source {
+            let root = ops::where_is(ctx, self.root.get().unwrap_or(ROOT))?;
+            let path = self.listed_path(ctx, &root, source)?;
+            format!("E162: No write since last change for buffer \"{path}\"")
+        } else {
+            String::from(E37)
+        };
+        let asked = follow
+            && !self.focus_draft(ctx, draft)?
+            && !self.unsaved_stay(ctx, self.show_stay(ctx)?.as_ref())?
+            && match source {
+                Some(source) => self.shown(ctx, source, "", false, "", "")?,
+                None => self.show_draft(ctx, draft, None, false)?,
+            };
         self.fails(&message);
-        if follow && self.shown(ctx, other.source, "", true, "", "")? {
-            *self.greeting.borrow_mut() = Some(message);
+        if asked {
+            self.greeting.replace(Some(message));
+        }
+        Ok(true)
+    }
+
+    fn show_draft(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        source: Option<Rd>,
+        bang: bool,
+    ) -> Result<bool, Error> {
+        let name =
+            self.draft_names.borrow().get(&draft).cloned().unwrap_or_default();
+        let asked =
+            self.shown(ctx, source.unwrap_or(NONE), "vim", bang, &name, "")?;
+        if asked {
+            self.returning.set(Some(draft));
+        }
+        Ok(asked)
+    }
+
+    fn focus_draft(&self, ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+        self.windows_call(ctx, |call| self.focus_draft_window(ctx, call, draft))
+    }
+
+    fn focus_draft_window(
+        &self,
+        ctx: &dyn Calls,
+        call: &mut reovim_client_api::windows::windows::Call<'_, &dyn Calls>,
+        draft: Rd,
+    ) -> Result<bool, Error> {
+        let Some((window, tab)) = displayed_window(ctx, call, draft)? else {
+            return Ok(false);
+        };
+        let before = call.current()?;
+        if tab != before.tab {
+            select_tab(ctx, tab)?;
+        }
+        let focus = Focus { window, direction: String::new() };
+        let focused = call.focus(focus.clone())?;
+        if focused == before.window
+            && focused != window
+            && self.active_output()?.is_some()
+        {
+            call.close(focused)?;
+            call.focus(focus)?;
         }
         Ok(true)
     }
@@ -3186,16 +3252,55 @@ const fn closed_draft(result: Result<(), Error>) -> Result<(), Error> {
     }
 }
 
+fn draft_source(ctx: &dyn Calls, draft: Rd) -> Result<Option<Rd>, Error> {
+    match ops::lookup(ctx, draft, "source") {
+        Ok(child) => decode(&ops::bytes(ctx, child)?).map(Some),
+        Err(error) if missing(error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn other_unsaved(
     ctx: &dyn Calls,
-    listed: Vec<Listed>,
-) -> Result<Option<Listed>, Error> {
-    for item in listed {
-        if unsaved_draft(ctx, item.draft)? {
-            return Ok(Some(item));
+    current: Rd,
+    include_unnamed: impl Fn(Rd) -> bool,
+) -> Result<Option<(Rd, Option<Rd>)>, Error> {
+    let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
+    for draft in ops::children(ctx, list)? {
+        if draft == current || !bufferlist::listed(ctx, draft)? {
+            continue;
+        }
+        let source = draft_source(ctx, draft)?;
+        if (source.is_some() || include_unnamed(draft))
+            && unsaved_draft(ctx, draft)?
+        {
+            return Ok(Some((draft, source)));
         }
     }
     Ok(None)
+}
+
+fn displayed_window(
+    ctx: &dyn Calls,
+    call: &mut reovim_client_api::windows::windows::Call<'_, &dyn Calls>,
+    draft: Rd,
+) -> Result<Option<(Rd, Rd)>, Error> {
+    let root = cell::resolve(ctx, ROOT, "/self/dev/windows")?;
+    for window in ops::children(ctx, root)? {
+        let info = call.inspect(window)?;
+        if info.over == draft {
+            return Ok(Some((window, info.tab)));
+        }
+    }
+    Ok(None)
+}
+
+fn select_tab(mut ctx: &dyn Calls, tab: Rd) -> Result<(), Error> {
+    let manager = cell::resolve(ctx, ROOT, "/self/dev/tabs")?;
+    let h = ctx.open(manager, Rights::WRITE)?;
+    let selected = tabs::Call(&mut ctx, h).select(tab);
+    ops::close(ctx, h)?;
+    selected
 }
 
 impl Listed {

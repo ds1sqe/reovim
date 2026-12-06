@@ -264,9 +264,8 @@ pub enum Effect {
     /// directory the Client started Vim in; `true` for `:w! NAME`.
     SaveAs(String, bool),
     Quit(Quit),
-    /// Navigate to a source-backed draft. A bang permits leaving a changed
-    /// source-less draft.
-    Switch(Switch, bool),
+    /// Navigate the Client's source-backed drafts, retaining unsaved text.
+    Switch(Switch),
     /// Close a draft by its decimal tree name; empty means current.
     /// The bool forces departure from a modified draft. Closing the
     /// current draft is deferred until its stay has ended.
@@ -367,7 +366,7 @@ pub enum Switch {
     /// let none = Press { key: 0, when: 0, source: NONE };
     /// for key in [Key::Ctrl('^'), Key::Ctrl('6')] {
     ///     assert_eq!(Vim::default().key(keyed(key, origin::TYPED, &none)),
-    ///         Effect::Switch(Switch::Alternate, false));
+    ///         Effect::Switch(Switch::Alternate));
     /// }
     /// ```
     Alternate,
@@ -1172,7 +1171,7 @@ impl Vim {
             Key::Char(c @ ('/' | '?')) => return self.prompt(c, count),
             _ if self.pending.operator.take().is_some() => Effect::Nothing,
             Key::Char('q') if self.macros.fed => Effect::Nothing,
-            Key::Ctrl('^' | '6') => Effect::Switch(Switch::Alternate, false),
+            Key::Ctrl('^' | '6') => Effect::Switch(Switch::Alternate),
             Key::Char('q') if self.macros.recording.is_some() => {
                 return self.recorded();
             }
