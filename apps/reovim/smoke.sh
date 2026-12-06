@@ -2213,6 +2213,12 @@ editing loaded u.txt
 keys loaded : new Enter i N Escape : 'w u.txt' Enter
 shown loaded 'E139: File is loaded in another buffer' bottom
 [[ $(cat "$DIR/u.txt") == one ]] || fail 'replaced a loaded file'
+ln -s u.txt "$DIR/loaded-alias"
+keys loaded : 'w! loaded-alias'
+shown loaded ':w! loaded-alias' bottom
+keys loaded Enter
+shown loaded 'E139: File is loaded in another buffer' bottom
+[[ $(cat "$DIR/u.txt") == one ]] || fail 'a link replaced a loaded file'
 keys loaded o MORE Escape : close Enter
 editing loaded u.txt
 keys loaded : qa Enter

@@ -239,10 +239,9 @@ fn wrote(
     // file*, which a name reaches as well as an empty one; another
     // file that is there already is E13, and the bang is the whole of
     // the difference.
-    let own = path.is_empty() || editor.own(ctx, path)?;
     if bang && path.is_empty() {
         editor.lines_over(ctx, bang, text)?;
-    } else if own && !bang {
+    } else if path.is_empty() {
         editor.fails(E140);
     } else {
         editor.lines_to(ctx, path, bang, text)?;

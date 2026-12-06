@@ -459,7 +459,7 @@ fn write_all_skips_unchanged_unnamed_and_missing_targets() {
 }
 
 #[test]
-fn write_all_stops_at_unnamed_failure_in_either_draft_order() {
+fn write_all_saves_named_drafts_in_either_order_after_e141() {
     for named_first in [false, true] {
         let file = named_first.then_some("a");
         let mut s = Scene::new("buffers-write-mixed", file);
@@ -475,9 +475,7 @@ fn write_all_stops_at_unnamed_failure_in_either_draft_order() {
             said(&mut s.tui),
             format!("E141: No file name for buffer {bad}")
         );
-        let expected: &[u8] =
-            if named_first { b"saved\n" } else { b"abc\ndef\n" };
-        assert_eq!(s.rig.disk("a"), expected);
+        assert_eq!(s.rig.disk("a"), b"saved\n");
         assert_eq!(lines(&mut s.tui)[..1], ["x"]);
     }
 }
@@ -497,7 +495,7 @@ fn write_all_does_not_sweep_departed_scratch_drafts() {
 }
 
 #[test]
-fn write_all_stops_at_its_own_stale_draft() {
+fn write_all_reports_its_own_stale_draft_and_continues() {
     let mut s = Scene::new("buffers-write-own-stale", Some("a"));
     let b = s.preload("b");
     s.modified(b, b"saved");
@@ -520,12 +518,12 @@ fn write_all_stops_at_its_own_stale_draft() {
     assert_eq!(lines(&mut s.tui)[..2], ["abc!", "def"]);
     assert_ne!(s.go(":wqa<CR>"), Step::Quit(0));
     assert!(said(&mut s.tui).starts_with("W12:"));
-    assert_eq!(s.rig.disk("b"), b"ghi\njkl\n");
+    assert_eq!(s.rig.disk("b"), b"saved\n");
     assert_eq!(s.rig.disk("a"), b"abc\ndef\n");
 }
 
 #[test]
-fn write_all_stops_at_another_stale_draft() {
+fn write_all_reports_another_stale_draft_and_continues() {
     let mut s = Scene::new("buffers-write-other-stale", Some("a"));
     let b = s.preload("b");
     let c = s.preload("c");
@@ -546,13 +544,17 @@ fn write_all_stops_at_another_stale_draft() {
     assert_eq!(s.server("b"), b"ghi!\njkl\n");
     assert_eq!(ops::bytes(&s.host.own(), b).unwrap(), b"pending");
     s.go("x");
+    let sequence = reovim_rig::save_state(&s.host).unwrap().sequence;
     assert_ne!(s.go(":wqa<CR>"), Step::Quit(0));
+    let batch = reovim_rig::save_state(&s.host).unwrap();
+    assert_eq!(batch.sequence, sequence + 1);
+    assert_eq!(batch.phase, "failed");
     assert_eq!(
         said(&mut s.tui),
         "W12: buffer 1 changed in another Client and here"
     );
     assert_eq!(s.rig.disk("a"), b"bc\ndef\n");
-    assert_eq!(s.rig.disk("c"), b"mno\npqr\n");
+    assert_eq!(s.rig.disk("c"), b"saved\n");
     assert_eq!(s.rig.disk("b"), b"ghi\njkl\n");
 }
 
@@ -690,4 +692,40 @@ fn write_all_checks_the_file_behind_a_noncurrent_draft() {
     assert_ne!(s.go(":wqa<CR>"), Step::Quit(0));
     assert!(said(&mut s.tui).contains("changed since reading"));
     assert_eq!(s.rig.disk("b"), b"outside\n");
+}
+
+#[test]
+fn write_all_names_refused_sources_and_saves_later_drafts() {
+    for command in [":wa<CR>", ":wqa<CR>"] {
+        let mut s = Scene::new("write-all-refused", Some("a"));
+        let b = s.preload("b");
+        let c = s.preload("c");
+        s.go("iX<Esc>");
+        s.modified(b, b"edit b");
+        s.modified(c, b"edit c");
+        s.rig.file("a", b"outside a\n");
+        s.rig.file("b", b"outside b\n");
+        assert_ne!(s.go(command), Step::Quit(0));
+        assert_eq!(s.rig.disk("c"), b"edit c\n");
+        assert_eq!(s.rig.disk("a"), b"outside a\n");
+        assert_eq!(s.rig.disk("b"), b"outside b\n");
+        let row = said(&mut s.tui);
+        assert!(row.contains("\"b\"") && row.contains("changed"), "{row}");
+        let ctx = s.host.own();
+        let rd = cell::resolve(&ctx, ROOT, "/self/vim/messages").unwrap();
+        let messages = reovim_client_region::messages::parse(
+            &ops::bytes(&ctx, rd).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(messages.last().unwrap().text, row);
+        for file in ["a", "b"] {
+            let warning =
+                format!("\"{file}\" WARNING: The file has been changed");
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| m.level == 3 && m.text.starts_with(&warning))
+            );
+        }
+    }
 }

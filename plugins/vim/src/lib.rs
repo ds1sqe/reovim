@@ -279,7 +279,8 @@ pub enum Effect {
     /// Print the source-backed drafts, current/alternate flags and names.
     List,
     /// Write the modified current draft and retained source-backed drafts.
-    /// Later candidates are attempted after failure; the Client stays.
+    /// Report every refusal and attempt each remaining draft in order.
+    /// A bang permits overwriting changed or write-protected sources.
     SaveAll(bool),
     /// `:exp[lore][!] [NAME]`: the Client asked to show an rd in this
     /// region, in the Plugin its table gives that rd's shape. The
@@ -347,7 +348,7 @@ pub enum Quit {
     /// `:qall[!]`: check all drafts unless forced. A true argument
     /// permits exit without writing any of their modifications.
     All(bool),
-    /// `:wqall`: save drafts in order, stopping at the first failure;
+    /// `:wqall`: attempt each modified draft in order and
     /// leave only after every required write is durable. Unchanged
     /// unnamed and missing-file drafts require no write.
     WriteAll(bool),

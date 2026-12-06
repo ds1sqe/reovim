@@ -25,6 +25,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use reovim_fs_api::entry;
 pub use reovim_fs_api::{fs, fs_native, scan};
 use reovim_host::fs as host;
 use reovim_kernel_interface::{
@@ -157,25 +158,55 @@ impl Fs {
             return Ok(rd);
         }
         let rd = ctx.register(DriverId(0), parent, Some(name))?;
+        self.report_kind(ctx, rd, &path, dir)?;
+        self.by_path.borrow_mut().insert(path.clone(), rd);
+        self.nodes
+            .borrow_mut()
+            .insert(rd, Node { path, dir, seen: None, version: 0 });
+        Ok(rd)
+    }
+
+    /// A discovered directory can now be a writable file. Keep file
+    /// capabilities on a retained source when its path becomes a directory:
+    /// a write through that source still reports `IsDirectory`.
+    fn file_entry(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        path: &str,
+    ) -> Result<(), Error> {
+        let directory = self.nodes.borrow().get(&rd).ok_or(Error::Gone)?.dir;
+        if directory {
+            self.report_kind(ctx, rd, path, false)?;
+            self.nodes.borrow_mut().get_mut(&rd).ok_or(Error::Gone)?.dir =
+                false;
+        }
+        Ok(())
+    }
+
+    fn report_kind(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        path: &str,
+        dir: bool,
+    ) -> Result<(), Error> {
         let file_apis = [
             store::decl(),
             reovim_sdk::source::decl(),
             reovim_sdk::source2::decl(),
             store::staging::decl(),
             store::version::decl(),
+            store::admission::decl(),
         ];
         let (flags, apis): (Flags, &[Decl]) =
             if dir { (DIR, &self.decls) } else { (FILE, &file_apis) };
         let mut apis = apis.to_vec();
+        apis.push(entry::decl());
         if path == self.root {
             apis.push(fs_native::decl());
         }
-        ctx.report(rd, flags, &apis)?;
-        self.by_path.borrow_mut().insert(path.clone(), rd);
-        self.nodes
-            .borrow_mut()
-            .insert(rd, Node { path, dir, seen: None, version: 0 });
-        Ok(rd)
+        ctx.report(rd, flags, &apis)
     }
 
     /// One child by name, or every child for an empty name.
@@ -266,10 +297,17 @@ impl Fs {
         let mut nodes = self.nodes.borrow_mut();
         let node = nodes.get_mut(&rd).ok_or(Error::Gone)?;
         let seen = node.seen;
-        if seen != Some(now) {
+        // Permission changes affect admission, independently of content.
+        let content = |obs: Observation| match obs {
+            Observation::Present(s) => {
+                Some((s.identity, s.kind, s.len, s.mtime))
+            }
+            Observation::Missing => None,
+        };
+        if seen.map(content) != Some(content(now)) {
             node.version = node.version.checked_add(1).ok_or(Error::NoSpace)?;
-            node.seen = Some(now);
         }
+        node.seen = Some(now);
         Ok((seen, node.version))
     }
 
@@ -312,6 +350,10 @@ impl Fs {
         let path = join(&path, name);
         if dir { host::mkdir(&path) } else { host::create(&path) }
             .map_err(map)?;
+        if !dir && let Some(known) = self.known(&path) {
+            self.file_entry(ctx, known, &path)?;
+            return Ok(known);
+        }
         self.add(ctx, rd, name, path, dir)
     }
 }
@@ -422,6 +464,10 @@ impl Driver for Fs {
             return store::staged::dispatch(self, ctx, rd, number, input)
                 .into();
         }
+        if api == store::admission::hash() {
+            return store::admission::dispatch(self, ctx, rd, number, input)
+                .into();
+        }
         if api == store::version::hash() {
             return store::version::dispatch(self, ctx, rd, number, input)
                 .into();
@@ -435,7 +481,31 @@ impl Driver for Fs {
         if api == scan::hash() {
             return scan::dispatch(self, ctx, rd, number, input).into();
         }
+        if api == entry::hash() {
+            return entry::dispatch(self, ctx, rd, number, input).into();
+        }
         fs::dispatch(self, ctx, rd, number, input).into()
+    }
+}
+
+impl entry::Api for Fs {
+    fn inspect(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<entry::Identity, Error> {
+        let (path, _) = self.path(rd)?;
+        let stat = match host::stat(&path) {
+            Ok(stat) => stat,
+            Err(reovim_host::Error::NotFound) => return Err(Error::Gone),
+            Err(error) => return Err(map(error)),
+        };
+        let directory = stat.kind == reovim_host::Kind::Dir;
+        if !directory {
+            self.file_entry(ctx, rd, &path)?;
+        }
+        let (device, number) = stat.identity;
+        Ok(entry::Identity { directory, device, number })
     }
 }
 

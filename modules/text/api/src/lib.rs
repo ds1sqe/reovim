@@ -134,7 +134,8 @@ declare! {
     #[allow(unused_imports)]
     /// Start a save against the last observed version of the Buffer's source.
     /// An immediate refusal returns Rd::NONE. A deferred refusal reports
-    /// [`SOURCE_CHANGED`](crate::SOURCE_CHANGED) in the job status.
+    /// [`SOURCE_CHANGED`](crate::SOURCE_CHANGED) or
+    /// [`SOURCE_READ_ONLY`](crate::SOURCE_READ_ONLY) in the job status.
     /// A partial write to that source updates its observed version upon
     /// completion without publishing a revision. Read its job as
     /// [`publish::Status`](crate::publish::Status).
@@ -159,3 +160,14 @@ declare! {
 /// assert_eq!(status.error, SOURCE_CHANGED);
 /// ```
 pub const SOURCE_CHANGED: &str = "SourceChanged";
+
+/// Machine-readable publish status for a write-protected source.
+///
+/// ```
+/// use reovim_text_api::{publish, SOURCE_READ_ONLY};
+/// let status = publish::Status {
+///     done: true, error: SOURCE_READ_ONLY.into(), revision: 2,
+/// };
+/// assert_eq!(status.error, "SourceReadOnly");
+/// ```
+pub const SOURCE_READ_ONLY: &str = "SourceReadOnly";

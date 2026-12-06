@@ -250,9 +250,31 @@ impl store::version::Api for Fs {
         if let Some(save) = self.saves.borrow().get(&rd) {
             return Ok(save.version.ok_or(Error::Busy)? != expected);
         }
+        store::admission::Api::check(self, ctx, rd, expected)
+            .map(|state| state.changed)
+    }
+}
+
+impl store::admission::Api for Fs {
+    fn check(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<store::admission::State, Error> {
         let (path, _) = self.path(rd)?;
         let (now, version) = self.observe(ctx, rd, &path)?;
-        Ok(matches!(now, super::Observation::Present(stat)
-            if stat.kind == reovim_host::Kind::File && version != expected))
+        let file = match now {
+            super::Observation::Present(s)
+                if s.kind == reovim_host::Kind::File =>
+            {
+                Some(s)
+            }
+            _ => None,
+        };
+        Ok(store::admission::State {
+            changed: file.is_some() && version != expected,
+            read_only: file.is_some_and(|s| s.read_only),
+        })
     }
 }

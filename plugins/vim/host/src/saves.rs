@@ -1,5 +1,5 @@
 //! Every Vim write starts a job; completion is pumped on later frames.
-//! Input stays queued through a batch, which stops on its first failure.
+//! Input stays queued through every candidate in a write-all batch.
 //! Range jobs replace bytes without changing a Buffer's published revision.
 
 use alloc::collections::VecDeque;
@@ -40,8 +40,7 @@ enum Content {
 pub struct Writing {
     held: Handle,
     content: Content,
-    remaining: VecDeque<Rd>,
-    force_remaining: bool,
+    batch: Option<Batch>,
     target: Option<Rd>,
     refusal: Option<&'static str>,
     pub(super) quit: Option<Quit>,
@@ -74,7 +73,7 @@ impl Editor {
         let Some(write) = writing.as_ref() else { return false };
         if write.quit.is_some()
             || write.global
-            || !write.remaining.is_empty()
+            || write.batch.is_some()
             || write.target.is_some()
             || !matches!(write.content, Content::Buffer(_))
         {
@@ -141,10 +140,11 @@ impl Editor {
         name: &str,
         bang: bool,
     ) -> Result<bool, Error> {
-        self.onto(ctx, name, bang, |target| {
-            let other = Some(target) != self.vim.borrow().source();
-            self.start_job(ctx, other.then_some(target), bang)
-        })
+        let Some(target) = self.write_target(ctx, name, bang) else {
+            return Ok(false);
+        };
+        let other = Some(target) != self.vim.borrow().source();
+        self.start_job(ctx, other.then_some(target), bang)
     }
 
     fn start_job(
@@ -222,7 +222,13 @@ impl Editor {
         content: Content,
     ) -> Result<bool, Error> {
         if matches!(started, Ok(Rd::NONE)) {
-            self.fails(CHANGED);
+            let error = self.file_error(
+                ctx,
+                target,
+                content,
+                reovim_text_api::SOURCE_CHANGED,
+            );
+            self.fails(&error);
             return Ok(false);
         }
         self.save_started(ctx)?;
@@ -233,7 +239,7 @@ impl Editor {
         let held = match ops::watch(ctx, job) {
             Ok(held) => held,
             Err(error) => {
-                self.save_finished(ctx, format!("{error:?}"))?;
+                self.candidate_refused(ctx, format!("{error:?}"))?;
                 return Err(error);
             }
         };
@@ -246,8 +252,7 @@ impl Editor {
             held,
             content,
             target,
-            remaining: VecDeque::new(),
-            force_remaining: false,
+            batch: None,
             refusal: None,
             quit: None,
             global: false,
@@ -262,14 +267,25 @@ impl Editor {
         error: Error,
     ) -> Result<bool, Error> {
         if error == Error::Stale {
-            self.save_finished(ctx, format!("{error:?}"))?;
+            self.candidate_refused(ctx, format!("{error:?}"))?;
             return Err(error);
         }
         let message = format!("{E212}: {error:?}");
         self.clear_inputs(ctx)?;
         self.fails(&message);
-        self.save_finished(ctx, message)?;
+        self.candidate_refused(ctx, message)?;
         Ok(false)
+    }
+
+    fn candidate_refused(
+        &self,
+        ctx: &dyn Calls,
+        message: String,
+    ) -> Result<(), Error> {
+        if self.starting_candidate.get() {
+            return Ok(());
+        }
+        self.save_finished(ctx, message)
     }
 
     pub(super) fn poll_save(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -289,13 +305,7 @@ impl Editor {
         let write = self.writing.borrow_mut().take().ok_or(Error::Closed)?;
         let _ = ops::close(ctx, write.held);
         if !status.error.is_empty() {
-            let error = self.completion_error(ctx, &write, &status.error);
-            self.vim.borrow_mut().unpicked();
-            self.clear_inputs(ctx)?;
-            self.fails(&error);
-            self.save_finished(ctx, error)?;
-            self.publish_message(ctx)?;
-            return Ok(());
+            return self.failed_job(ctx, write, &status.error);
         }
         let prose = if write.target.is_some() {
             self.saved_source(ctx)
@@ -314,21 +324,41 @@ impl Editor {
         self.continue_save(ctx, write).and(reported)
     }
 
+    fn failed_job(
+        &self,
+        ctx: &dyn Calls,
+        mut write: Writing,
+        cause: &str,
+    ) -> Result<(), Error> {
+        let error = self.file_error(ctx, write.target, write.content, cause);
+        self.vim.borrow_mut().unpicked();
+        self.clear_inputs(ctx)?;
+        self.fails(&error);
+        if let Some(batch) = write.batch.as_mut() {
+            batch.refused(self, ctx, error)?;
+            return self.continue_save(ctx, write);
+        }
+        self.publish_message(ctx)?;
+        self.save_finished(ctx, error)
+    }
+
     fn continue_save(
         &self,
         ctx: &dyn Calls,
         write: Writing,
     ) -> Result<(), Error> {
         let continued =
-            continue_all(self, ctx, write.remaining, write.force_remaining);
-        if let Err(error) = continued {
-            self.save_finished(ctx, format!("{error:?}"))?;
-            return Err(error);
-        }
-        if !continued? {
-            self.save_refused(ctx)?;
-            self.vim.borrow_mut().unpicked();
-            return Ok(());
+            write.batch.map_or(Ok(true), |batch| advance(self, ctx, batch));
+        match continued {
+            Ok(true) => {}
+            Ok(false) => {
+                self.vim.borrow_mut().unpicked();
+                return Ok(());
+            }
+            Err(error) => {
+                self.save_finished(ctx, format!("{error:?}"))?;
+                return Err(error);
+            }
         }
         if let Some(next) = self.writing.borrow_mut().as_mut() {
             next.quit = write.quit;
@@ -418,11 +448,6 @@ impl Editor {
         self.publish_fact(ctx, &stay, stay.cells.saving).map(|_| ())
     }
 
-    fn save_refused(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let error = String::from(self.vim.borrow().notice().2);
-        self.save_finished(ctx, error)
-    }
-
     fn finish_quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         self.vim.borrow_mut().unpicked();
         if self.unsaved(ctx)? {
@@ -441,32 +466,43 @@ impl Editor {
 }
 
 impl Editor {
-    fn completion_error(
+    fn file_error(
         &self,
         ctx: &dyn Calls,
-        write: &Writing,
+        target: Option<Rd>,
+        content: Content,
         cause: &str,
     ) -> String {
-        if cause == reovim_text_api::SOURCE_CHANGED {
-            return CHANGED.into();
-        }
+        use reovim_text_api::{SOURCE_CHANGED, SOURCE_READ_ONLY};
         if cause == "Unsupported" {
             return format!(
                 "{E212}: Streamed save requires atomic replacement"
             );
         }
-        if cause != store::IS_DIRECTORY {
+        if !matches!(
+            cause,
+            SOURCE_CHANGED | SOURCE_READ_ONLY | store::IS_DIRECTORY
+        ) {
             return format!("{E212}: {cause}");
         }
-        let target = match (write.target, write.content) {
+        let source = match (target, content) {
             (Some(rd), _) | (None, Content::Bytes(rd)) => Some(rd),
             (None, Content::Buffer(rd)) => {
                 super::draft_source(ctx, rd).ok().flatten()
             }
         };
-        match self.where_source(ctx, true, target, None) {
-            Ok(Some(name)) => format!("E502: \"{name}\" is a directory"),
-            _ => String::from("E502: Is a directory"),
+        let name = self
+            .where_source(ctx, true, source, None)
+            .ok()
+            .flatten()
+            .map_or(String::new(), |s| format!("\"{s}\" "));
+        match cause {
+            SOURCE_CHANGED => format!("{name}{CHANGED}"),
+            SOURCE_READ_ONLY => {
+                format!("E505: {name}is read-only (add ! to override)")
+            }
+            _ if name.is_empty() => String::from("E502: Is a directory"),
+            _ => format!("E502: {name}is a directory"),
         }
     }
 }
@@ -486,28 +522,68 @@ fn status(
     }
 }
 
-/// Start the next modified Buffer, retaining the rest on its one job.
+/// Carries the last reported refusal through later successful writes.
+struct Batch {
+    remaining: VecDeque<Rd>,
+    force: bool,
+    failure: Option<String>,
+}
+
+impl Batch {
+    // Publish the last refusal at completion so later "written" messages
+    // cannot hide it on the notification row. Each refusal is emitted once.
+    fn refused(
+        &mut self,
+        editor: &Editor,
+        ctx: &dyn Calls,
+        error: String,
+    ) -> Result<(), Error> {
+        if let Some(previous) = self.failure.replace(error) {
+            editor.fails(&previous);
+            editor.publish_message(ctx)?;
+        }
+        Ok(())
+    }
+}
+
 pub fn continue_all(
     editor: &Editor,
     ctx: &dyn Calls,
-    mut remaining: VecDeque<Rd>,
-    bang: bool,
+    remaining: VecDeque<Rd>,
+    force: bool,
+) -> Result<bool, Error> {
+    advance(editor, ctx, Batch { remaining, force, failure: None })
+}
+
+fn advance(
+    editor: &Editor,
+    ctx: &dyn Calls,
+    mut batch: Batch,
 ) -> Result<bool, Error> {
     let current = editor.vim.borrow().buffer().ok_or(Error::Closed)?;
-    while let Some(draft) = remaining.pop_front() {
-        let success = match editor.write_candidate(ctx, draft, current, bang) {
+    while let Some(draft) = batch.remaining.pop_front() {
+        editor.starting_candidate.set(true);
+        let result = editor.write_candidate(ctx, draft, current, batch.force);
+        editor.starting_candidate.set(false);
+        let success = match result {
             Ok(success) => success,
             Err(error) => editor.write_failed(ctx, draft, current, error)?,
         };
         if !success {
-            editor.publish_message(ctx)?;
-            return Ok(false);
+            let error = String::from(editor.vim.borrow().notice().2);
+            batch.refused(editor, ctx, error)?;
+            continue;
         }
         if let Some(write) = editor.writing.borrow_mut().as_mut() {
-            write.remaining = remaining;
-            write.force_remaining = bang;
+            write.batch = Some(batch);
             return Ok(true);
         }
+    }
+    if let Some(error) = batch.failure {
+        editor.fails(&error);
+        editor.publish_message(ctx)?;
+        editor.save_finished(ctx, error)?;
+        return Ok(false);
     }
     Ok(true)
 }

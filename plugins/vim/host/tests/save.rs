@@ -287,15 +287,19 @@ fn write_all_sequences_jobs_and_releases_queued_edits_after_the_last() {
 }
 
 #[test]
-fn write_all_stops_on_failure_and_leaves_later_jobs_unstarted() {
+fn write_all_keeps_a_job_failure_while_finishing_later_writes() {
     let (rig, source, host, mut tui) = fixture("save-all-failed");
     let other = second(&rig, &host);
     typed(&mut tui, "ix<Esc>:wall<CR>");
     source.complete(Err(Error::Busy));
     tui.tick().unwrap();
+    assert!(other.started());
+    assert_eq!(saving(&host).phase, "running");
+    other.complete(Ok(()));
+    tui.tick().unwrap();
     assert!(said(&mut tui).contains("Busy"));
-    assert!(!other.started());
-    assert_eq!(other.bytes(), b"second\n");
+    assert_eq!(saving(&host).phase, "failed");
+    assert_eq!(other.bytes(), b"ysecond\n");
     assert_eq!(source.bytes(), b"before\n");
     assert_ne!(typed(&mut tui, ":q<CR>"), Step::Quit(0));
 }

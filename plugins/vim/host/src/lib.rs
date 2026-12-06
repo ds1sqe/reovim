@@ -85,6 +85,7 @@ mod readback;
 mod resolve;
 mod saves;
 mod tree;
+mod write_targets;
 
 mod bdelete;
 mod bins;
@@ -367,6 +368,8 @@ pub struct Editor {
     vim: RefCell<Vim>,
     file_running: Cell<bool>,
     writing: RefCell<Option<saves::Writing>>,
+    // The batch owns its final status across synchronous candidate refusals.
+    starting_candidate: Cell<bool>,
     clipboard_read: RefCell<Option<(u64, Handle)>>,
     clipboard_writes: RefCell<Vec<Handle>>,
     flush_notice: Cell<Option<(Handle, u64)>>,
@@ -2444,67 +2447,6 @@ impl Editor {
         Ok(())
     }
 
-    /// The file `path` names made under the root — every missing
-    /// directory on the way by `mkdir`, then `create` — and `write`
-    /// run over it. A file that appeared since is E13 unless `bang`
-    /// says to write over it; anything that refuses to make the file,
-    /// the host and a file where a directory is wanted alike, is E212.
-    fn onto(
-        &self,
-        ctx: &dyn Calls,
-        path: &str,
-        bang: bool,
-        write: impl FnOnce(Rd) -> Result<bool, Error>,
-    ) -> Result<bool, Error> {
-        let target = self.at(ctx, path)?;
-        if self.loaded_write_target(ctx, path, target)? {
-            self.fails("E139: File is loaded in another buffer");
-            return Ok(false);
-        }
-        let destination = target.map_or_else(
-            || self.making(ctx, path, bang),
-            |rd| {
-                Ok((bang || Some(rd) == self.vim.borrow().source())
-                    .then_some(rd))
-            },
-        );
-        match destination {
-            Ok(Some(target)) => write(target),
-            Ok(None) => {
-                self.fails(E13);
-                Ok(false)
-            }
-            // Refused, or asked of an rd that makes nothing: either
-            // way there is no file to write.
-            Err(error) => {
-                self.fails(&format!("{E212}: {error:?}"));
-                Ok(false)
-            }
-        }
-    }
-
-    fn loaded_write_target(
-        &self,
-        ctx: &dyn Calls,
-        path: &str,
-        target: Option<Rd>,
-    ) -> Result<bool, Error> {
-        let current = self.stay()?.draft;
-        let anchored = self.new_name(ctx, path)?;
-        let dir = self.dir.borrow();
-        let path = anchored.as_deref().map(|name| as_given(&dir, name));
-        if self.listed(ctx)?.iter().any(|item| {
-            item.draft != current
-                && (Some(item.source) == target
-                    || Some(item.path.as_str()) == path)
-        }) {
-            return Ok(true);
-        }
-        Ok(self.draft_names.borrow().iter().any(|(draft, name)| {
-            *draft != current && anchored.as_ref() == Some(name)
-        }))
-    }
-
     /// `:{range}w PATH`: `text`, the lines an address named, written
     /// to that file and nothing else, `PATH` resolved where `:w NAME`
     /// resolves it. The draft is not published and no edit is sent,
@@ -2518,10 +2460,14 @@ impl Editor {
         bang: bool,
         text: String,
     ) -> Result<(), Error> {
-        self.onto(ctx, path, bang, |target| {
-            self.start_bytes(ctx, target, text.into_bytes())
-        })
-        .map(drop)
+        let Some(target) = self.write_target(ctx, path, bang) else {
+            return Ok(());
+        };
+        if !bang && Some(target) == self.vim.borrow().source() {
+            self.fails(E140);
+            return Ok(());
+        }
+        self.start_bytes(ctx, target, text.into_bytes()).map(drop)
     }
 
     /// `:{range}w!` with no path: those same lines over the draft's
@@ -2546,19 +2492,6 @@ impl Editor {
         self.lines_to(ctx, &rooted(&name), bang, text)
     }
 
-    /// Whether `path` names the very file the draft is over — nvim's
-    /// "the current file", which a partial write of the draft reaches
-    /// only under a bang (E140 otherwise), where another file that is
-    /// there already is E13.
-    pub(crate) fn own(
-        &self,
-        ctx: &dyn Calls,
-        path: &str,
-    ) -> Result<bool, Error> {
-        let source = self.vim.borrow().source();
-        Ok(source.is_some() && self.at(ctx, path)? == source)
-    }
-
     /// The newline `fixendofline` writes at the end of a last line
     /// that has none, before the write itself.
     fn fixing(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -2568,7 +2501,6 @@ impl Editor {
 
     /// Check this draft, then the remaining user drafts before exit.
     /// A forced quit skips this draft; only forced quit-all skips all.
-    /// Write-all saves candidates in order and stops at the first failure.
     fn quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         match how {
             Quit::Abort => return self.ended(ctx, 1),
@@ -2926,8 +2858,7 @@ impl Editor {
     }
 
     /// A write that answered `Stale`: W12 said of that draft, its own
-    /// marked stale as any refused flush marks it. Other failures are
-    /// reported without running the rest of a write-all sequence.
+    /// marked stale as any refused flush marks it.
     fn write_failed(
         &self,
         ctx: &dyn Calls,

@@ -1,7 +1,10 @@
 //! A Buffer keeps the source version that supplied its published bytes.
 
 use reovim_kernel_interface::{Calls, Error, Handle, Rd, Rights};
-use reovim_sdk::{ops, store::version};
+use reovim_sdk::{
+    ops,
+    store::{admission, version},
+};
 use reovim_text_api::write_guard;
 
 use crate::Text;
@@ -36,22 +39,27 @@ impl Text {
         }
     }
 
-    fn source_changed(
+    fn admission(
         &self,
         mut ctx: &dyn Calls,
         rd: Rd,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<admission::State>, Error> {
         let Some((source, version)) =
             self.state.borrow().versions.get(&rd).copied()
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let h = ctx.open(source, Rights::READ)?;
-        let changed = version::Call(&mut ctx, h).changed(version);
+        let check = match admission::Call(&mut ctx, h).check(version) {
+            Err(Error::Unsupported) => version::Call(&mut ctx, h)
+                .changed(version)
+                .map(|changed| admission::State { changed, read_only: false }),
+            answer => answer,
+        };
         let closed = ops::close(ctx, h);
-        let changed = changed?;
+        let check = check?;
         closed?;
-        Ok(changed)
+        Ok(Some(check))
     }
 }
 
@@ -62,10 +70,13 @@ impl write_guard::Api for Text {
         rd: Rd,
         expected: u64,
     ) -> Result<Rd, Error> {
-        if self.source_changed(ctx, rd)? {
-            return Ok(Rd::NONE);
+        match self.admission(ctx, rd)? {
+            Some(check) if check.read_only => {
+                self.read_only_job(ctx, rd, expected)
+            }
+            Some(check) if check.changed => Ok(Rd::NONE),
+            _ => self.start_saving(ctx, rd, expected, None, None),
         }
-        self.start_saving(ctx, rd, expected, None, None)
     }
 
     fn write_partial(

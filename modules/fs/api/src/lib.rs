@@ -34,6 +34,22 @@ declare! {
 }
 
 declare! {
+    #[allow(unused_imports)]
+    /// Observe the current entry behind a registered path, following links.
+    /// Gone means the path is absent. Two present files with equal device
+    /// and number refer to the same file, even under different names.
+    ///
+    /// ```
+    /// use reovim_fs_api::entry;
+    /// assert_eq!(entry::decl().method(0).unwrap().name, "inspect");
+    /// ```
+    api entry ver 1 {
+        0 inspect() -> Identity: READ;
+    }
+    record Identity { directory: bool, device: u64, number: u64 }
+}
+
+declare! {
     /// Relative eligible file paths, without a Resource per entry.
     /// Empty `from` begins a sorted depth-first walk. Return `next`
     /// unchanged until empty; a page may have no paths and still continue.

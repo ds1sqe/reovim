@@ -141,6 +141,7 @@ fn stamp(meta: &Metadata, kind: Kind) -> Stat {
         kind,
         len: meta.len(),
         identity: (meta.dev(), meta.ino()),
+        read_only: meta.permissions().readonly(),
         mtime: meta.modified().map(nanos).unwrap_or_default(),
     }
 }

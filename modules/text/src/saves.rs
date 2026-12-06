@@ -131,6 +131,50 @@ impl Text {
         Ok(job)
     }
 
+    pub(super) fn read_only_job(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<Rd, Error> {
+        if self.saves.borrow().len() >= MAX_SAVES {
+            return Err(Error::NoSpace);
+        }
+        let state = self.state.borrow();
+        let Some(Node::Buffer { source: Some(target), history }) =
+            state.nodes.get(&rd)
+        else {
+            return Err(Error::Unsupported);
+        };
+        let revision = history.head();
+        if expected != 0 && expected != revision {
+            return Err(Error::Stale);
+        }
+        let job = ctx.register(DriverId(0), rd, None)?;
+        if let Err(error) = ctx.report(job, Flags::READ, &[]) {
+            let _ = ctx.unregister(job);
+            return Err(error);
+        }
+        let status = publish::Status {
+            done: true,
+            error: reovim_text_api::SOURCE_READ_ONLY.into(),
+            revision,
+        };
+        self.saves.borrow_mut().insert(
+            job,
+            Save {
+                buffer: rd,
+                target: *target,
+                finish: Finish::Publish,
+                held: None,
+                stream: None,
+                charge: 0,
+                status,
+            },
+        );
+        Ok(job)
+    }
+
     fn capture(
         &self,
         history: &crate::states::History,

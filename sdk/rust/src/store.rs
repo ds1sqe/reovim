@@ -75,3 +75,19 @@ crate::declare! {
         1 changed(expected: u64) -> bool: READ;
     }
 }
+
+crate::declare! {
+    #[allow(unused_imports)]
+    /// Check a guarded write against its captured source version. The
+    /// source reports both facts from one observation. A missing file
+    /// has neither content nor permissions to protect.
+    ///
+    /// ```
+    /// use reovim_sdk::store::admission;
+    /// assert_eq!(admission::decl().method(0).unwrap().name, "check");
+    /// ```
+    api admission ver 1 {
+        0 check(expected: u64) -> State: READ;
+    }
+    record State { changed: bool, read_only: bool }
+}

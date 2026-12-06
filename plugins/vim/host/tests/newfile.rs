@@ -278,6 +278,8 @@ fn a_directory_replacing_a_file_is_reported_as_a_directory() {
     let path = rig.dir().join("note");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
+    typed(&host, &mut tui, ":w note<CR>");
+    assert!(status(&mut tui).ends_with("E17: \"note\" is a directory"));
     for keys in ["ZZ", ":w<CR>"] {
         typed(&host, &mut tui, keys);
         assert!(status(&mut tui).ends_with("E502: \"note\" is a directory"));
@@ -446,4 +448,113 @@ fn a_range_and_a_missing_name_cannot_overwrite_another_loaded_buffer() {
             assert!(!rig.dir().join("other").exists());
         }
     }
+}
+
+#[test]
+fn named_write_recreates_a_previously_resolved_file() {
+    let rig = Rig::new("named-write-removed");
+    rig.file("a", b"source\n");
+    rig.file("b", b"other\n");
+    let (host, mut tui) = open(&rig, "a");
+    typed(&host, &mut tui, ":w b<CR>");
+    assert!(status(&mut tui).ends_with(E13));
+    std::fs::remove_file(rig.dir().join("b")).unwrap();
+    typed(&host, &mut tui, ":w b<CR>");
+    assert!(status(&mut tui).ends_with("written"), "{}", status(&mut tui));
+    assert_eq!(rig.disk("b"), b"source\n");
+}
+
+#[test]
+fn named_write_checks_the_current_kind_after_a_name_changes_kind() {
+    let rig = Rig::new("named-write-kind");
+    rig.file("a", b"source\n");
+    rig.file("sub", b"file\n");
+    let path = rig.dir().join("sub");
+    let (host, mut tui) = open(&rig, "a");
+    typed(&host, &mut tui, ":w sub<CR>");
+    assert!(status(&mut tui).ends_with(E13));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    for cmd in [":w sub<CR>", ":w! sub<CR>"] {
+        typed(&host, &mut tui, cmd);
+        assert!(status(&mut tui).ends_with("E17: \"sub\" is a directory"));
+    }
+    let fresh = rig.dir().join("folder");
+    std::fs::create_dir(&fresh).unwrap();
+    typed(&host, &mut tui, ":w folder<CR>");
+    assert!(status(&mut tui).ends_with("E17: \"folder\" is a directory"));
+    std::fs::remove_dir(&fresh).unwrap();
+    rig.file("folder", b"now a file\n");
+    typed(&host, &mut tui, ":w folder<CR>");
+    assert!(status(&mut tui).ends_with(E13));
+    typed(&host, &mut tui, ":w! folder<CR>");
+    assert_eq!(rig.disk("folder"), b"source\n");
+    std::fs::remove_dir(path).unwrap();
+    rig.file("sub", b"new file\n");
+    typed(&host, &mut tui, ":w sub<CR>");
+    assert!(status(&mut tui).ends_with(E13));
+    typed(&host, &mut tui, ":w! sub<CR>");
+    assert_eq!(rig.disk("sub"), b"source\n");
+}
+
+fn linked(rig: &Rig, hard: bool) {
+    rig.file("u.txt", b"original\n");
+    let alias = rig.dir().join("l.txt");
+    if hard {
+        std::fs::hard_link(rig.dir().join("u.txt"), alias).unwrap();
+    } else {
+        std::os::unix::fs::symlink("u.txt", alias).unwrap();
+    }
+}
+
+#[test]
+fn named_write_protects_other_loaded_files_through_links() {
+    for hard in [true, false] {
+        let rig = Rig::new("named-write-held-link");
+        linked(&rig, hard);
+        let (host, mut tui) = open(&rig, "u.txt");
+        typed(&host, &mut tui, ":new<CR>iN<Esc>");
+        for cmd in ["w!", "w", "1w!"] {
+            typed(&host, &mut tui, &format!(":{cmd} l.txt<CR>"));
+            assert!(
+                status(&mut tui)
+                    .ends_with("E139: File is loaded in another buffer")
+            );
+            assert_eq!(rig.disk("u.txt"), b"original\n");
+        }
+    }
+}
+
+#[test]
+fn named_write_through_own_link_publishes_the_same_buffer() {
+    for hard in [true, false] {
+        let rig = Rig::new("named-write-own-link");
+        linked(&rig, hard);
+        let (host, mut tui) = open(&rig, "u.txt");
+        typed(&host, &mut tui, "iX<Esc>:w l.txt<CR>");
+        assert_eq!(rig.disk("l.txt"), b"Xoriginal\n");
+        typed(&host, &mut tui, "AY<Esc>:w! l.txt<CR>AZ<Esc>:w<CR>");
+        assert_eq!(rig.disk("u.txt"), b"XoriginalYZ\n");
+        assert_eq!(rig.disk("l.txt"), rig.disk("u.txt"));
+        assert_eq!(typed(&host, &mut tui, ":q<CR>"), Step::Quit(0));
+    }
+}
+
+#[test]
+fn unforced_write_reports_a_file_made_read_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let rig = Rig::new("named-write-chmod");
+    rig.file("u.txt", b"original\n");
+    let (host, mut tui) = open(&rig, "u.txt");
+    let path = rig.dir().join("u.txt");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444))
+        .unwrap();
+    typed(&host, &mut tui, "iX<Esc>:w<CR>");
+    assert!(
+        status(&mut tui)
+            .ends_with("E505: \"u.txt\" is read-only (add ! to override)")
+    );
+    assert_eq!(rig.disk("u.txt"), b"original\n");
+    typed(&host, &mut tui, ":w!<CR>");
+    assert_eq!(rig.disk("u.txt"), b"Xoriginal\n");
 }

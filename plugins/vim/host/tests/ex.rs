@@ -374,7 +374,7 @@ fn a_write_the_tree_denies_keeps_the_cause() {
     mode(&file, 0o644);
 
     assert_eq!(plain, Step::Changed);
-    assert_eq!(said_plain, DENIED);
+    assert_eq!(said_plain, "E505: \"note\" is read-only (add ! to override)");
     assert_eq!(banged, Step::Changed);
     assert_eq!(said_banged, DENIED);
     assert_eq!(rig.disk("d/note"), whole);

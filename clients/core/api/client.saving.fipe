@@ -7,7 +7,7 @@
 ##! work. Modify announces every change. The cell retires with its Vim
 ##! stay; sequence never wraps while the Editor instance lives.
 ##! Idle has no running batch. Done means all its jobs completed
-##! durably; failed means the batch stopped on an error. `error` is empty
+##! durably. Failed means at least one candidate failed. `error` is empty
 ##! outside failed, otherwise failure text limited to 4096 UTF-8 bytes.
 ##! A failed save is a completed batch, not a helper timeout. Quit may
 ##! still refuse newer modified text after the saved snapshot succeeds.
