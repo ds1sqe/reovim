@@ -792,13 +792,13 @@ printf 'bee\n' > "$DIR/drafts/b.txt"
 start drafts "$DIR/drafts" "$BIN ."
 shown drafts '^sub/'
 keys drafts j j j Enter
-shown drafts '^cee$'
+shown drafts 'cee$'
 keys drafts : "pick buffers" Enter
 shown drafts '^Buffers>'
+shown drafts '^> c.txt$'
 keys drafts Enter
-shown drafts '\[No Name\].*\[+\]' bottom
-keys drafts : "e c.txt" Enter
-shown drafts '^cee$'
+editing drafts c.txt
+shown drafts 'cee$'
 keys drafts : q a Enter
 ended drafts
 [[ "$ENDED" == 0 ]] || fail "explorer listing prevented quit"
@@ -808,9 +808,11 @@ editing guarded u.txt
 keys guarded : new Enter i NONAME Escape C-w j : "explore! sub" Enter
 shown guarded '^sub  1:1' bottom
 keys guarded : q Enter
-shown guarded 'E37:' bottom
+editing guarded u.txt
 shown guarded '^NONAME'
-keys guarded : q ! Enter
+keys guarded : q a Enter
+shown guarded 'E37:' bottom
+keys guarded : q a ! Enter
 ended guarded
 [[ "$ENDED" == 0 ]] || fail "forced explorer quit failed"
 
@@ -878,11 +880,11 @@ ended deep
 mkdir -p "$DIR/tree/sub"
 echo one > "$DIR/tree/note"
 start explore "$DIR/tree" "$BIN ."
-editing explore tree
+shown explore '^tree  1:1  \[readonly\]' bottom
 shown explore '^\.\./'
 keys explore j j Enter
 editing explore note
-shown explore '^one$'
+shown explore 'one$'
 keys explore : q Enter
 ended explore
 [[ "$ENDED" == 0 ]] || fail ":q left the file the listing opened"
@@ -890,25 +892,30 @@ ended explore
 # The explorer colors a Container bold blue, the same rule a listing
 # colors names by; a socket of its own so a plain `cli` reaches it.
 start colors "$DIR/tree" "$BIN --socket $DIR/colors.sock ."
-editing colors tree
+shown colors '^tree  1:1  \[readonly\]' bottom
 shown colors '^\.\./'
 colored="$("$BIN" cli --socket "$DIR/colors.sock" --color capture \
     /session/1/client/1/self/dev/display/0/text | head -n -1)"
-[[ "$colored" == *$'\x1b[1;34m../\x1b[0m'* ]] \
+# The panel supplies the background while the directory supplies bold blue.
+[[ "$colored" == *$'\x1b[1;34;48;2;'*'m../'$'\x1b[0m'* ]] \
     || fail "../ is not bold blue: $colored"
 plain="$("$BIN" cli --socket "$DIR/colors.sock" capture \
     /session/1/client/1/self/dev/display/0/text | head -n -1 | sed 's/ *$//')"
 [[ "$plain" == "$("${TMUX[@]}" capture-pane -p -t colors)" ]] \
     || fail "the plain capture of a coloured name is not the pane: $plain"
 keys colors : q Enter
+shown colors '\[No Name\].* r[0-9]' bottom
+keys colors : q Enter
 ended colors
 [[ "$ENDED" == 0 ]] || fail ":q left the coloured listing"
 
 # A directory named on the command line is listed the same way, and
-# `:q` in a listing leaves with 0, there being nothing to lose.
+# quitting that listing returns to the empty file window.
 start subdir "$DIR" "$BIN tree/sub"
-editing subdir sub
+shown subdir '^sub  1:1  \[readonly\]' bottom
 shown subdir '^\.\./'
+keys subdir : q Enter
+shown subdir '\[No Name\].* r[0-9]' bottom
 keys subdir : q Enter
 ended subdir
 [[ "$ENDED" == 0 ]] || fail ":q in the listing did not quit"
@@ -916,23 +923,21 @@ ended subdir
 # --- :explore from a file: its directory, and back into the file -----
 # `:exp[lore]` is Vim asking its Client for another rd in this region.
 # With no name it is the directory the file is in, which the table
-# gives the listing; Enter on the file comes back to Vim. The swap
-# takes the draft with it, so it waits for the bang.
+# gives the listing. Enter focuses that file, and the listing stays open.
 start explored "$DIR/tree" "$BIN note"
 editing explored note
 keys explored : e x p Enter
-editing explored tree
+shown explored '^tree  1:1  \[readonly\]' bottom
 shown explored '^\.\./'
 keys explored j j Enter
 editing explored note
-shown explored '^one$'
+shown explored 'one$'
 keys explored i x Escape : e x p l o r e Enter
-shown explored "E37: No write since last change"
-keys explored : e x p l o r e ! Enter
-editing explored tree
+shown explored '^tree  1:1  \[readonly\]' bottom
 shown explored '^\.\./'
 keys explored : q Enter
-shown explored 'E162: No write since last change for buffer "note"' bottom
+shown explored '^xone$'
+shown explored 'note .*\[+\]' bottom
 keys explored : q ! Enter
 ended explored
 [[ "$ENDED" == 0 ]] || fail ":q! left the listing :explore made"
@@ -948,7 +953,7 @@ echo beta > "$DIR/kept/b"
 start kept "$DIR/kept" "$BIN a"
 editing kept a
 keys kept y y : e x p Enter
-editing kept kept
+shown kept '^kept  1:1  \[readonly\]' bottom
 shown kept '^\.\./'
 keys kept j j Enter
 editing kept b
@@ -1244,6 +1249,7 @@ wanted+=$'\nbind <Leader>/ "sg" "Search cwd"'
 wanted+=$'\nbind <Leader>Y "point -yank -text" "Copy reference and text"'
 wanted+=$'\nbind <Leader>bd "bd" "Close buffer"'
 wanted+=$'\nbind <Leader>bl "pick buffers" "List buffers"'
+wanted+=$'\nbind <Leader>e "ExplorerToggle" "Directory explorer"'
 wanted+=$'\nbind <Leader>fb "pick buffers" "Switch buffer"'
 wanted+=$'\nbind <Leader>ff "pick files" "Find file"'
 wanted+=$'\nbind <Leader>gb "GitBranches" "Git branches"'
@@ -1318,6 +1324,7 @@ ended bound
 mkdir -p "$DIR/plans" "$DIR/plans-home/reovim"
 printf 'Plan the launch\n' > "$DIR/plans/launch.md"
 printf 'Finish the checklist\nReview changes\n' > "$DIR/plans/review.md"
+cp -R "$DIR/plans" "$DIR/plan-copy"
 printf '%s\n' 'bind <Leader>q "2"' > "$DIR/plans-home/reovim/init"
 start plans "$DIR/plans" "XDG_CONFIG_HOME='$DIR/plans-home' $BIN review.md"
 editing plans review.md
@@ -1652,7 +1659,8 @@ ended game
 cmp -s "$DIR/tetromino/original" "$DIR/tetromino/f" \
     || fail "writing after the Fipe game changed the file"
 
-# Clipboard reads are fresh asynchronous jobs; Busy is retried, not data.
+# Each read starts an asynchronous job. Retain its completed value.
+CLIPBOARD_TEXT=
 clipboard_equals() {
     local path="$1" expected="$2" socket="${3:-}" actual i
     local -a args=(cli)
@@ -1661,12 +1669,39 @@ clipboard_equals() {
     for ((i = 0; i < 400; i++)); do
         if actual="$("$BIN" "${args[@]}" 2> "$DIR/clipboard-error")" \
             && [[ "$actual" == "$expected" ]]; then
+            CLIPBOARD_TEXT="$actual"
             return
         fi
         sleep 0.01
     done
     fail "clipboard job did not produce the expected fixture value"
 }
+
+# A directory stays beside successive files, and its path reopens the file.
+start treeplans "$DIR" "$BIN plan-copy"
+shown treeplans '^plan-copy  1:1  \[readonly\]' bottom
+keys treeplans j Enter
+shown treeplans 'plan-copy .*Plan the launch$'
+keys treeplans Space e j Enter
+shown treeplans 'plan-copy .*Finish the checklist$'
+keys treeplans Space e Space e
+shown treeplans '^Finish the checklist$'
+keys treeplans Space e
+shown treeplans 'plan-copy .*Finish the checklist$'
+keys treeplans j Space y
+shown treeplans "Copied $DIR/plan-copy/launch.md" bottom
+clipboard_equals /session/1/client/1/self/dev/clipboard \
+    "$DIR/plan-copy/launch.md"
+pasted="$CLIPBOARD_TEXT"
+keys treeplans : q a Enter
+ended treeplans
+[[ "$ENDED" == 0 ]] || fail "the copied plan listing did not quit"
+start pastedplan "$DIR" "$BIN '$pasted'"
+shown pastedplan '^Plan the launch$'
+editing pastedplan launch.md
+keys pastedplan : q Enter
+ended pastedplan
+[[ "$ENDED" == 0 ]] || fail "the pasted plan did not quit"
 
 # --- the point, and <Leader>y that shares it -------------------------
 # `point` prints where the cursor or the selection is, in the grammar

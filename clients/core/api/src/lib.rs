@@ -13,6 +13,7 @@
 extern crate alloc;
 
 pub mod chrome;
+pub mod directory;
 pub mod filetypes;
 pub mod folds;
 pub mod notation;

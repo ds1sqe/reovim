@@ -976,6 +976,12 @@ fn apis() -> Vec<Api> {
     add("client", client::display::decl(), client::display::text("client"));
     add("client", client::looks::decl(), client::looks::text("client"));
     add("client", client::folds::decl(), client::folds::text("client"));
+    add("client", client::directory::decl(), client::directory::text("client"));
+    add(
+        "client",
+        client::windows::command_line::decl(),
+        client::windows::command_line::text("client"),
+    );
     add("client", client::open::decl(), client::open::text("client"));
     add("client", client::buffers::decl(), client::buffers::text("client"));
     add("client", client::draft::decl(), client::draft::text("client"));

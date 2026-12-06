@@ -91,6 +91,7 @@ mod bins;
 mod command_tree;
 mod commands;
 mod diagnostics;
+mod directories;
 mod display_options;
 mod folds;
 mod git;
@@ -361,6 +362,7 @@ const DRIVER: DriverId = DriverId(0);
 #[derive(Default)]
 pub struct Editor {
     commands: command_tree::Commands,
+    directories: directories::Directories,
     env: reovim_sdk::env::Store,
     vim: RefCell<Vim>,
     file_running: Cell<bool>,
@@ -499,6 +501,7 @@ struct Stay {
     reads: Cell<usize>,
     tree_busy: Cell<bool>,
     keyboard_pending: Cell<u64>,
+    command_line: RefCell<Option<String>>,
     facts: RefCell<Vec<(Rd, Vec<u8>)>>,
     /// The rds under Vim's home, as `start` was answered with them.
     cells: Rc<Cells>,
@@ -832,6 +835,7 @@ impl Editor {
             reads: Cell::new(0),
             tree_busy: Cell::new(false),
             keyboard_pending: Cell::new(0),
+            command_line: RefCell::default(),
             facts: RefCell::new(Vec::new()),
             cells,
             fold_content: Cell::new(draft::Call(&mut &*ctx, h).generation()?),
@@ -1093,15 +1097,8 @@ impl Driver for Editor {
         number: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
-        if api == reovim_client_api::windows::window_owner::hash() {
-            return reovim_client_api::windows::window_owner::dispatch(
-                self,
-                ctx,
-                Rd(h),
-                number,
-                input,
-            )
-            .into();
+        if let Some(reply) = self.window_api(ctx, Rd(h), api, number, input) {
+            return reply.into();
         }
         if api == reovim_client_api::folds::hash() {
             return reovim_client_api::folds::dispatch(
@@ -1238,7 +1235,9 @@ impl Editor {
         self.prepare_fold_frame(ctx, stay)?;
         self.advance_fold_frame(ctx, stay)?;
         self.pointer_input(ctx)?;
-        self.vim.borrow().window_view(stay.window).map(|view| encode(&view))
+        let mut view = self.vim.borrow().window_view(stay.window)?;
+        self.directory_spans(&mut view);
+        Ok(encode(&view))
     }
 
     fn held_cells(
@@ -1355,6 +1354,7 @@ impl Editor {
         } else {
             self.vim.borrow().window_view(origin_window)?
         };
+        self.directory_spans(&mut view);
         if same_window
             && state.mode != Mode::Command.code()
             && cell::resolve(ctx, ROOT, "/self/dev/regions/statusline").is_err()
@@ -1394,6 +1394,11 @@ impl Editor {
         if let Some(text) = init {
             self.observed_init(ctx, "vim.user_init", &text)?;
         }
+        if let Some(dir) = self.directories.initial.take() {
+            self.open_directory(ctx, dir, false)?;
+        }
+        self.accepted_line(ctx)?;
+        self.refresh_directory(ctx, None)?;
         self.picked(ctx);
         self.ensure_prompt(ctx)?;
         if !self.stay()?.asked.get() {
@@ -1599,6 +1604,10 @@ impl Editor {
         let result = if self.routed(ctx, queued.clone())? {
             self.acknowledged(ctx, &queued)?;
             self.perform_prompt(ctx)
+        } else if let Some(key) = self.directory_input(&queued) {
+            self.acknowledged(ctx, &queued)?;
+            self.directory_action(ctx, key)
+                .or_else(|e| self.failed_effect(ctx, "explorer", e))
         } else if let Some(action) = self.output_key(&queued)? {
             self.acknowledged(ctx, &queued)?;
             action
@@ -2419,6 +2428,9 @@ impl Editor {
     /// the first frame, as nvim does; the directory it is to go in is
     /// not there either when it says `[New DIRECTORY]`.
     fn announce(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        if self.current_directory().is_some() {
+            return Ok(());
+        }
         let name = self.stay()?.name.clone();
         let Some(name) = name else { return Ok(()) };
         let dir = self.dir.borrow().clone();
@@ -2565,14 +2577,10 @@ impl Editor {
             Quit::WriteAll(bang) => return self.quit_written_all(ctx, bang),
             _ => {}
         }
-        // A quit from another Plugin ends the session from its own window.
-        let parked = matches!(how, Quit::Ask | Quit::Force)
-            && !self.active_context(ctx, self.stay()?.as_ref())?;
-        if parked && how == Quit::Ask && self.guard_others(ctx, NONE, false)? {
-            return Ok(());
-        }
-        if parked {
-            return self.ended(ctx, 0);
+        if matches!(how, Quit::Ask | Quit::Force)
+            && !self.active_context(ctx, self.stay()?.as_ref())?
+        {
+            return Err(Error::Stale);
         }
         if matches!(how, Quit::Ask | Quit::Force) && self.close_split(ctx)? {
             return Ok(());
@@ -3120,6 +3128,9 @@ impl Editor {
         let plugin = if mounted && plugin.is_empty() { "vim" } else { plugin };
         let file = target == NONE
             || !ops::info(ctx, target)?.flags.contains(Flags::CONTAINER);
+        if !file && plugin.is_empty() && self.serves_directories() {
+            return self.open_directory(ctx, target, bang);
+        }
         if !self.can_leave_for(ctx, &destination, file, plugin, bang)? {
             return Ok(false);
         }
@@ -3209,6 +3220,9 @@ impl Editor {
     /// Where `:explore` with no name looks: the directory the Buffer's
     /// source is in, or, over nothing, the one the editor stands in.
     fn here(&self, ctx: &dyn Calls) -> Result<Rd, Error> {
+        if let Some(directory) = self.current_directory() {
+            return Ok(directory);
+        }
         let source = self.vim.borrow().source();
         let cwd = self.cwd.get().unwrap_or(ROOT);
         source.map_or(Ok(cwd), |source| ops::parent(ctx, source))

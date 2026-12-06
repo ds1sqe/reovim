@@ -1,0 +1,239 @@
+//! Read-only directory sources for a composed editor.
+
+use super::{Entry, container, creating, listing, parent_of, shown, spans};
+use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
+use core::cell::{Cell, RefCell};
+use reovim_client_api::{NONE, directory, part};
+use reovim_kernel_interface::{
+    Booted, Calls, Driver, DriverId, Error, Flags, Handle, Hash, Kind, Module,
+    Rd, Reply, Rights,
+};
+use reovim_sdk::ops;
+
+struct Snapshot {
+    dir: Rd,
+    watch: Handle,
+    cursor: u64,
+    entries: Vec<Entry>,
+    text: String,
+}
+
+#[derive(Default)]
+struct Provider {
+    home: Cell<Option<Rd>>,
+    snapshots: RefCell<BTreeMap<Rd, Snapshot>>,
+}
+
+/// Serve directory snapshots to the editor selected by the Client.
+///
+/// ```
+/// let module = reovim_plugin_explorer::provider();
+/// assert!(!module.drivers.is_empty());
+/// ```
+#[must_use]
+pub fn provider() -> Booted {
+    let provider = Rc::new(Provider::default());
+    Booted { module: provider.clone(), drivers: alloc::vec![provider] }
+}
+
+impl Module for Provider {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        let service = ctx.register(DriverId(0), home, Some("list"))?;
+        ctx.report(
+            service,
+            Flags::READ.union(Flags::WRITE),
+            &[directory::decl()],
+        )?;
+        self.home.set(Some(home));
+        Ok(())
+    }
+}
+
+impl Driver for Provider {
+    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        Reply::ok(rd.0)
+    }
+
+    fn read(
+        &self,
+        _: &dyn Calls,
+        h: u64,
+        at: u64,
+        len: usize,
+    ) -> Reply<Vec<u8>> {
+        self.snapshots
+            .borrow()
+            .get(&Rd(h))
+            .map(|s| part(s.text.as_bytes(), at, len))
+            .ok_or(Error::Gone)
+            .into()
+    }
+
+    fn call(
+        &self,
+        ctx: &dyn Calls,
+        h: u64,
+        api: Hash,
+        n: u16,
+        input: &[u8],
+    ) -> Reply<Vec<u8>> {
+        if api != directory::hash() {
+            return Reply::err(Error::Unsupported);
+        }
+        directory::dispatch(self, ctx, Rd(h), n, input).into()
+    }
+}
+
+impl directory::Api for Provider {
+    fn list(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        dir: Rd,
+    ) -> Result<directory::Listing, Error> {
+        let snap = Snapshot::read(ctx, dir)?;
+        let source = match self.register_source(ctx) {
+            Ok(source) => source,
+            Err(error) => {
+                ops::close(ctx, snap.watch)?;
+                return Err(error);
+            }
+        };
+        let listed = snap.listed(source);
+        self.snapshots.borrow_mut().insert(source, snap);
+        Ok(listed)
+    }
+
+    fn entry(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        row: directory::Row,
+    ) -> Result<Rd, Error> {
+        let snapshots = self.snapshots.borrow();
+        let snap = snapshots.get(&row.source).ok_or(Error::Gone)?;
+        Ok(snap
+            .entries
+            .get(usize::try_from(row.row).map_err(|_| Error::Invalid)?)
+            .map_or(NONE, |e| e.rd))
+    }
+
+    fn position(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        find: directory::Find,
+    ) -> Result<u64, Error> {
+        let snapshots = self.snapshots.borrow();
+        let snap = snapshots.get(&find.source).ok_or(Error::Gone)?;
+        let fallback =
+            find.fallback.min(snap.entries.len().saturating_sub(1) as u64);
+        Ok(snap
+            .entries
+            .iter()
+            .position(|entry| entry.rd == find.entry)
+            .map_or(fallback, |row| row as u64))
+    }
+
+    fn parent(&self, ctx: &dyn Calls, _: Rd, source: Rd) -> Result<Rd, Error> {
+        Ok(parent_of(ctx, self.directory(source)?)?.unwrap_or(NONE))
+    }
+
+    fn create(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        ask: directory::Create,
+    ) -> Result<Rd, Error> {
+        creating::create(ctx, self.directory(ask.source)?, &ask.name)
+    }
+
+    fn changed(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        source: Rd,
+    ) -> Result<bool, Error> {
+        let mut snapshots = self.snapshots.borrow_mut();
+        let snap = snapshots.get_mut(&source).ok_or(Error::Gone)?;
+        let (events, cursor) = ops::since(ctx, snap.cursor)?;
+        snap.cursor = cursor;
+        let membership = events.iter().any(|e| {
+            e.kind == Kind::Overflow
+                || e.rd == snap.dir
+                    && matches!(
+                        e.kind,
+                        Kind::Create | Kind::Delete | Kind::Move
+                    )
+        });
+        Ok(membership && listing(ctx, snap.dir)? != snap.entries)
+    }
+
+    fn relist(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        ask: directory::Relist,
+    ) -> Result<directory::Listing, Error> {
+        self.directory(ask.source)?;
+        let snap = Snapshot::read(ctx, ask.directory)?;
+        let listed = snap.listed(ask.source);
+        let old = self
+            .snapshots
+            .borrow_mut()
+            .insert(ask.source, snap)
+            .ok_or(Error::Gone)?;
+        ops::close(ctx, old.watch)?;
+        ctx.changed(ask.source, Kind::Modify)?;
+        Ok(listed)
+    }
+
+    fn release(&self, ctx: &dyn Calls, _: Rd, source: Rd) -> Result<(), Error> {
+        let snap =
+            self.snapshots.borrow_mut().remove(&source).ok_or(Error::Gone)?;
+        let closed = ops::close(ctx, snap.watch);
+        let retired = ctx.unregister(source);
+        closed.and(retired)
+    }
+}
+
+impl Provider {
+    fn register_source(&self, ctx: &dyn Calls) -> Result<Rd, Error> {
+        let home = self.home.get().ok_or(Error::Closed)?;
+        let rd = ctx.register(DriverId(0), home, None)?;
+        if let Err(error) = ctx.report(rd, Flags::READ, &[]) {
+            ctx.unregister(rd)?;
+            return Err(error);
+        }
+        Ok(rd)
+    }
+
+    fn directory(&self, rd: Rd) -> Result<Rd, Error> {
+        self.snapshots.borrow().get(&rd).map(|s| s.dir).ok_or(Error::Gone)
+    }
+}
+
+impl Snapshot {
+    fn read(ctx: &dyn Calls, dir: Rd) -> Result<Self, Error> {
+        container(ctx, dir)?;
+        let watch = ops::watch(ctx, dir)?;
+        let result = (|| {
+            let (_, cursor) = ops::since(ctx, 0)?;
+            let entries = listing(ctx, dir)?;
+            let text = shown(&entries);
+            Ok(Self { dir, watch, cursor, entries, text })
+        })();
+        if result.is_err() {
+            ops::close(ctx, watch)?;
+        }
+        result
+    }
+
+    fn listed(&self, source: Rd) -> directory::Listing {
+        directory::Listing {
+            source,
+            lines: self.entries.len() as u64,
+            spans: spans(&self.entries),
+        }
+    }
+}

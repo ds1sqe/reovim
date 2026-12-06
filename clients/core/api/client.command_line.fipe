@@ -1,0 +1,19 @@
+##! Submit a raw command line to the focused editing window.
+##! A Plugin may call this API on /self/dev/windows. The Client routes
+##! to the declared provider on the window owner. The editor owns the
+##! syntax and effects. Acceptance reserves the next input boundary.
+##! Feedback appears on that window's row. Gone means the window closed,
+##! Stale means focus moved, Busy means a line is already pending and
+##! Unsupported means the owner has no command-line provider.
+##! command_line api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.command_line>
+## The Line type.
+pub type Line {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The text field.
+    pub text: String,
+}
+## Needs WRITE.
+pub submit: (h: Rd<client.command_line>) -> (window: Rd<()>) -> (text: String) -> ()

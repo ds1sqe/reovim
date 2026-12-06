@@ -186,8 +186,16 @@ fn buffer_label(
         return Ok(("[No Name]".into(), false));
     }
     dependencies.push(buffer);
-    let name = bufferlist::entry(ctx, buffer, buffer, ask)?
-        .map_or_else(|| "[No Name]".into(), |entry| entry.name);
+    let name = bufferlist::entry(ctx, buffer, buffer, ask)?.map_or_else(
+        || {
+            if ask.name.is_empty() {
+                "[No Name]".into()
+            } else {
+                ask.name.clone()
+            }
+        },
+        |entry| entry.name,
+    );
     Ok((name, bufferlist::modified(ctx, buffer)?))
 }
 

@@ -4,12 +4,27 @@ use super::{
     Calls, Cells, DRIVER, Editor, Error, Flags, Mode, NONE, PreparedStay, ROOT,
     Rc, Rd, Rights, Stay, cell, decode, format, ops, regions, registered,
 };
-use reovim_client_api::windows::window_owner;
+use reovim_client_api::windows::{command_line, window_owner};
 use reovim_kernel_interface::Kind;
 
 const WINDOW_WRITE: &str = "Window switch refused during write";
 
 impl Editor {
+    pub(super) fn window_api(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        api: reovim_kernel_interface::Hash,
+        n: u16,
+        input: &[u8],
+    ) -> Option<Result<alloc::vec::Vec<u8>, Error>> {
+        if api == window_owner::hash() {
+            return Some(window_owner::dispatch(self, ctx, rd, n, input));
+        }
+        (api == command_line::hash())
+            .then(|| command_line::dispatch(self, ctx, rd, n, input))
+    }
+
     pub(super) fn start_windows(
         &self,
         ctx: &dyn Calls,
@@ -25,7 +40,7 @@ impl Editor {
         ctx.report(
             windows,
             Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
-            &[window_owner::decl()],
+            &[window_owner::decl(), command_line::decl()],
         )?;
         let view = ctx.register(DRIVER, home, Some("view"))?;
         ctx.report(view, Flags::READ, &[])?;
@@ -189,6 +204,7 @@ impl window_owner::Api for Editor {
         let restore = self.restore_origin_preview(ctx, window);
         let discarded = Self::discard_stay(ctx, &stay);
         let transcript = self.repl_unshown(ctx);
+        self.directory_unshown(ctx, stay.draft)?;
         let output = self.output_unshown(ctx, window, stay.draft);
         restore.and(discarded).and(transcript).and(output)
     }
@@ -288,6 +304,7 @@ impl window_owner::Api for Editor {
         }
         self.stays.borrow_mut().insert(stay.window, stay);
         self.retire_stay(ctx, &old);
+        self.directory_unshown(ctx, old.draft)?;
         self.output_unshown(ctx, window, old.draft)?;
         // Dismissing an options preview can restore the session defaults.
         self.vim.borrow_mut().window_prose(window, prose)?;
@@ -457,5 +474,25 @@ impl Cells {
         .contains(&rd)
             || self.options.contains_key(&rd)
             || self.registers.contains_key(&rd)
+    }
+}
+
+impl command_line::Api for Editor {
+    fn submit(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        line: command_line::Line,
+    ) -> Result<(), Error> {
+        let stay = self.stay()?;
+        if stay.window != line.window || !self.active_context(ctx, &stay)? {
+            return Err(Error::Stale);
+        }
+        if self.prompt_open.get() || stay.command_line.borrow().is_some() {
+            return Err(Error::Busy);
+        }
+        ctx.changed(stay.cells.view, Kind::Modify)?;
+        stay.command_line.replace(Some(line.text));
+        Ok(())
     }
 }

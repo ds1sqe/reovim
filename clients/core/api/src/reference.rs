@@ -14,11 +14,23 @@ use core::fmt::Display;
 /// ```
 #[must_use]
 pub fn format(name: &str, home: Option<&str>, locator: impl Display) -> String {
+    format!("{}:{locator}", path(name, home))
+}
+
+/// A filesystem path with its user's home abbreviated.
+///
+/// ```
+/// assert_eq!(reovim_client_api::reference::path("/home/me/a",
+///     Some("/home/me")), "~/a");
+/// ```
+#[must_use]
+pub fn path(name: &str, home: Option<&str>) -> String {
     let tail =
         home.and_then(|home| name.strip_prefix(home.trim_end_matches('/')));
     match tail {
-        Some(tail) if tail.starts_with('/') => format!("~{tail}:{locator}"),
-        _ => format!("{name}:{locator}"),
+        Some("") => "~".into(),
+        Some(tail) if tail.starts_with('/') => format!("~{tail}"),
+        _ => name.into(),
     }
 }
 

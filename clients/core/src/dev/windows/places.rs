@@ -1,6 +1,8 @@
 //! Attach a placed window without editing file split weights.
 
-use super::{Calls, Dev, Error, NONE, Rd, format, geometry, open, windows};
+use super::{
+    Calls, Dev, Error, NONE, Rd, format, geometry, open, ops, windows,
+};
 
 impl Dev {
     pub(super) fn modal_place(
@@ -97,6 +99,35 @@ impl Dev {
         self.state.borrow_mut().model.focus(window);
         self.notify_windows(ctx)?;
         Ok(window)
+    }
+
+    pub(super) fn refresh_place(
+        &self,
+        ctx: &dyn Calls,
+        req: windows::Refresh,
+    ) -> Result<(), Error> {
+        if req.title.chars().any(char::is_control) {
+            return Err(Error::Invalid);
+        }
+        let mut state = self.state.borrow_mut();
+        let pane = state.pane(req.window)?;
+        let origin = (req.origin != NONE).then_some(req.origin);
+        let parent = origin.map(|rd| state.pane(rd)).transpose()?;
+        if parent.is_some_and(|p| p.tab != pane.tab || p.place.is_some()) {
+            return Err(Error::Invalid);
+        }
+        let pane = state.pane_mut(req.window)?;
+        pane.ask.name.clone_from(&req.title);
+        if let Some(place) = &mut pane.place {
+            place.origin = origin.unwrap_or(place.origin);
+            place.ask.name = req.title;
+            place.content_lines = req.content_lines;
+        }
+        state.model.revision += 1;
+        drop(state);
+        let ask = ops::lookup(ctx, req.window, "ask")?;
+        ctx.changed(ask, reovim_kernel_interface::Kind::Modify)?;
+        self.notify_windows(ctx)
     }
 
     fn bind_place(

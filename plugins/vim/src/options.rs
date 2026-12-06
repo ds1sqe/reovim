@@ -42,6 +42,7 @@ enum Owner {
     Leader,
     Timeout,
     Output,
+    Explorer,
     Client(&'static str),
 }
 
@@ -200,6 +201,12 @@ pub static OPTIONS: &[OptionSpec] = &[
         kind: Kind::Value,
         owner: Owner::Output,
     },
+    OptionSpec {
+        name: "explorer",
+        short: "",
+        kind: Kind::Value,
+        owner: Owner::Explorer,
+    },
 ];
 
 const fn bit(value: bool) -> &'static str {
@@ -302,6 +309,7 @@ impl OptionSpec {
                 let mut options = vim.search.options;
                 Some(bit(*field(&mut options)).into())
             }
+            Owner::Explorer => Some(vim.explorer_place().into()),
             Owner::Output => Some(vim.output_place().into()),
             Owner::Timeout => Some(vim.keymap.timeout_ms.to_string()),
             Owner::Leader => Some(vim.keymap.leader.clone()),
@@ -313,6 +321,7 @@ impl OptionSpec {
         match &self.owner {
             Owner::View(view) => (view.read)(&Values::default()),
             Owner::Search(field) => bit(*field(&mut Options::default())).into(),
+            Owner::Explorer => "side".into(),
             Owner::Output => "bottom".into(),
             Owner::Timeout => crate::keymap::DEFAULT_TIMEOUT_MS.to_string(),
             Owner::Leader => crate::keymap::DEFAULT_LEADER.into(),
@@ -325,6 +334,14 @@ impl OptionSpec {
             Owner::View(view) => return view.apply(vim, value, reset),
             Owner::Search(field) => {
                 *field(&mut vim.search.options) = value == "1";
+            }
+            Owner::Explorer => {
+                vim.explorer_place = match value {
+                    "side" => None,
+                    "float" => Some("float"),
+                    "window" => Some("window"),
+                    _ => return false,
+                };
             }
             Owner::Output if matches!(value, "bottom" | "float") => {
                 vim.float_output = value == "float";
@@ -504,6 +521,19 @@ impl Wrapping {
 }
 
 impl Vim {
+    /// Where a directory opens in this session.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// assert_eq!(vim.explorer_place(), "side");
+    /// vim.set("explorer=window");
+    /// assert_eq!(vim.explorer_place(), "window");
+    /// ```
+    #[must_use]
+    pub fn explorer_place(&self) -> &'static str {
+        self.explorer_place.unwrap_or("side")
+    }
+
     /// The requested place for the next command listing.
     ///
     /// ```
@@ -626,12 +656,18 @@ impl Vim {
 /// ```
 #[must_use]
 pub fn completions(word: &str) -> Vec<String> {
-    if word.starts_with("output=") {
-        return ["output=bottom", "output=float"]
-            .into_iter()
-            .filter(|name| name.starts_with(word))
-            .map(String::from)
-            .collect();
+    if word.contains('=') {
+        return [
+            "output=bottom",
+            "output=float",
+            "explorer=side",
+            "explorer=float",
+            "explorer=window",
+        ]
+        .into_iter()
+        .filter(|name| name.starts_with(word))
+        .map(String::from)
+        .collect();
     }
     ["", "no", "inv"]
         .into_iter()
@@ -666,6 +702,7 @@ enum Saved {
     Leader(String),
     Timeout(u32),
     Output(bool),
+    Explorer(Option<&'static str>),
     View(alloc::boxed::Box<ViewOpening>),
 }
 
@@ -710,6 +747,13 @@ impl Opening {
                 Saved::Timeout(last),
                 Saved::Timeout(live),
             ) if *last != live => *old = live,
+            (
+                Saved::Explorer(old),
+                Saved::Explorer(last),
+                Saved::Explorer(live),
+            ) if *last != live => {
+                *old = live;
+            }
             (Saved::Output(old), Saved::Output(last), Saved::Output(live))
                 if *last != live =>
             {
@@ -766,6 +810,7 @@ impl Vim {
                 let mut options = self.search.options;
                 Saved::Search(*field, *field(&mut options))
             }
+            Owner::Explorer => Saved::Explorer(self.explorer_place),
             Owner::Output => Saved::Output(self.float_output),
             Owner::Timeout => Saved::Timeout(self.keymap.timeout_ms),
             Owner::Leader => Saved::Leader(self.keymap.leader.clone()),
@@ -836,6 +881,11 @@ impl Vim {
                 if *field(&mut self.search.options) == last =>
             {
                 *field(&mut self.search.options) = old;
+            }
+            (Saved::Explorer(old), Saved::Explorer(last))
+                if self.explorer_place == last =>
+            {
+                self.explorer_place = old;
             }
             (Saved::Output(old), Saved::Output(last))
                 if self.float_output == last =>

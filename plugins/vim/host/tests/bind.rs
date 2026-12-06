@@ -146,6 +146,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind <Leader>Y \"point -yank -text\" ",
             "\"Copy reference and text\"\n",
             "bind <Leader>bd \"bd\" \"Close buffer\"\n",
+            "bind <Leader>e \"ExplorerToggle\" \"Directory explorer\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -177,6 +178,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind <Leader>Y \"point -yank -text\" ",
             "\"Copy reference and text\"\n",
             "bind <Leader>bd \"bd\" \"Close buffer\"\n",
+            "bind <Leader>e \"ExplorerToggle\" \"Directory explorer\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -274,6 +276,7 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
             "bind <Leader>Y \"point -yank -text\" ",
             "\"Copy reference and text\"\n",
             "bind <Leader>bd \"bd\" \"Close buffer\"\n",
+            "bind <Leader>e \"ExplorerToggle\" \"Directory explorer\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -313,6 +316,7 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
             "bind <Leader>Y \"point -yank -text\" ",
             "\"Copy reference and text\"\n",
             "bind <Leader>bd \"bd\" \"Close buffer\"\n",
+            "bind <Leader>e \"ExplorerToggle\" \"Directory explorer\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -408,11 +412,13 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "showtabline",
             "colorscheme",
             "output",
+            "explorer",
         ]
     );
 
     assert_eq!(cat(&host, "options/breakindent"), "1\n");
     assert_eq!(cat(&host, "options/output"), "bottom\n");
+    assert_eq!(cat(&host, "options/explorer"), "side\n");
     assert_eq!(cat(&host, "options/showbreak"), "↪\n");
     assert_eq!(cat(&host, "options/indentguides"), "1\n");
     typed(&host, &mut tui, ":set noindentguides<CR>");
@@ -451,6 +457,7 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
             "bind <Leader>Y \"point -yank -text\" ",
             "\"Copy reference and text\"\n",
             "bind <Leader>bd \"bd\" \"Close buffer\"\n",
+            "bind <Leader>e \"ExplorerToggle\" \"Directory explorer\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -493,6 +500,7 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
             "bind <Leader>Y \"point -yank -text\" ",
             "\"Copy reference and text\"\n",
             "bind <Leader>bd \"bd\" \"Close buffer\"\n",
+            "bind <Leader>e \"ExplorerToggle\" \"Directory explorer\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -817,6 +825,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
             "bind <Leader>Y \"point -yank -text\" ",
             "\"Copy reference and text\"\n",
             "bind <Leader>bd \"bd\" \"Close buffer\"\n",
+            "bind <Leader>e \"ExplorerToggle\" \"Directory explorer\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",
@@ -848,6 +857,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
             "bind <Leader>Y \"point -yank -text\" ",
             "\"Copy reference and text\"\n",
             "bind <Leader>bd \"bd\" \"Close buffer\"\n",
+            "bind <Leader>e \"ExplorerToggle\" \"Directory explorer\"\n",
             "bind <Leader>gb \"GitBranches\" \"Git branches\"\n",
             "bind <Leader>ghb \"GitBlameLine\" \"Blame line\"\n",
             "bind <Leader>ghp \"GitPreviewHunk\" \"Preview hunk\"\n",

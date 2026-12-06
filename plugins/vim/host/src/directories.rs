@@ -1,0 +1,331 @@
+//! Directory sources installed in ordinary read-only editor windows.
+
+mod input;
+
+use crate::{Editor, NONE, drafted};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use core::cell::{Cell, RefCell};
+use reovim_client_api::{directory, open, window, windows::windows};
+use reovim_kernel_interface::{Calls, Error, Rd, Rights};
+use reovim_sdk::{encode, ops};
+
+#[derive(Default)]
+pub struct Directories {
+    provider: Cell<Option<Rd>>,
+    pub(super) initial: Cell<Option<Rd>>,
+    visible: RefCell<BTreeMap<Rd, Listing>>,
+    pub(super) creating: Cell<Option<Rd>>,
+}
+
+struct Listing {
+    tab: Rd,
+    window: Rd,
+    directory: Rd,
+    source: Rd,
+    spans: Vec<window::Span>,
+    previous: Option<open::Ask>,
+}
+
+impl Editor {
+    /// Select a directory listing provider and an optional startup directory.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// editor.directory_provider(Rd(10), Some(Rd(20)));
+    /// assert!(editor.text().is_empty());
+    /// ```
+    pub fn directory_provider(&self, provider: Rd, initial: Option<Rd>) {
+        self.directories.provider.set(Some(provider));
+        self.directories.initial.set(initial);
+    }
+
+    pub(super) const fn serves_directories(&self) -> bool {
+        self.directories.provider.get().is_some()
+    }
+
+    fn listing_call<T, F>(
+        &self,
+        mut ctx: &dyn Calls,
+        run: F,
+    ) -> Result<T, Error>
+    where
+        F: FnOnce(&mut directory::Call<'_, &dyn Calls>) -> Result<T, Error>,
+    {
+        let rd = self.directories.provider.get().ok_or(Error::Unsupported)?;
+        let h = ctx.open(rd, Rights::READ.union(Rights::WRITE))?;
+        let result = run(&mut directory::Call(&mut ctx, h));
+        ops::close(ctx, h)?;
+        result
+    }
+
+    pub(super) fn toggle_directory(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<String, Error> {
+        let current = self.windows_call(ctx, read_current)?;
+        let existing = self
+            .directories
+            .visible
+            .borrow()
+            .values()
+            .find(|s| s.tab == current.tab && s.window != NONE)
+            .map(|s| (s.window, s.previous.clone()));
+        match existing {
+            Some((window, previous)) if window == current.window => {
+                self.dismiss_directory(ctx, window, previous)?;
+            }
+            Some((window, previous)) => {
+                let origin = self.focus_directory(ctx, &current, window)?;
+                self.remember_origin(ctx, window, origin, previous.is_none())?;
+            }
+            None => {
+                self.open_directory(ctx, self.here(ctx)?, false)?;
+            }
+        }
+        Ok(String::new())
+    }
+
+    fn dismiss_directory(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        previous: Option<open::Ask>,
+    ) -> Result<(), Error> {
+        let Some(ask) = previous else {
+            return self.windows_call(ctx, |c| c.close(window));
+        };
+        let stay = self.stay()?;
+        stay.surface.region()?.asks(ctx, ask)?;
+        stay.asked.set(true);
+        Ok(())
+    }
+
+    fn focus_directory(
+        &self,
+        ctx: &dyn Calls,
+        current: &windows::Current,
+        window: Rd,
+    ) -> Result<Rd, Error> {
+        if window == current.window {
+            return Ok(NONE);
+        }
+        self.windows_call(ctx, |call| {
+            let origin = call.destination(current.window)?;
+            call.focus(windows::Focus { window, direction: String::new() })?;
+            Ok(origin)
+        })
+    }
+
+    fn remember_origin(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        origin: Rd,
+        placed: bool,
+    ) -> Result<(), Error> {
+        if !placed {
+            return Ok(());
+        }
+        self.windows_call(ctx, |call| {
+            let prior = call.inspect(window)?;
+            call.refresh(windows::Refresh {
+                window,
+                origin,
+                title: prior.title,
+                content_lines: prior.content_lines,
+            })
+        })
+    }
+
+    pub(super) fn open_directory(
+        &self,
+        ctx: &dyn Calls,
+        dir: Rd,
+        bang: bool,
+    ) -> Result<bool, Error> {
+        let current = self.windows_call(ctx, read_current)?;
+        let existing = self
+            .directories
+            .visible
+            .borrow()
+            .values()
+            .find(|s| s.tab == current.tab && s.window != NONE)
+            .map(|s| (s.window, s.source));
+        if let Some((window, source)) = existing {
+            let origin = self.focus_directory(ctx, &current, window)?;
+            return self
+                .relist_directory(ctx, dir, source, origin)
+                .map(|()| true);
+        }
+        if self.vim.borrow().explorer_place() == "window"
+            && !self.can_leave_for(
+                ctx,
+                self.show_stay(ctx)?.as_ref(),
+                true,
+                "",
+                bang,
+            )?
+        {
+            return Ok(false);
+        }
+        let listed = self.listing_call(ctx, |c| c.list(dir))?;
+        let source = listed.source;
+        let mut draft = NONE;
+        let result = (|| {
+            draft = drafted(ctx, Some(source))?;
+            let owner = ops::lookup(ctx, draft, "owner")?;
+            ops::put(ctx, owner, encode(&source))?;
+            let title = ops::info(ctx, dir)?.name.unwrap_or_else(|| "/".into());
+            let ask = open::Ask {
+                target: draft,
+                plugin: "vim".into(),
+                name: title,
+                line: 0,
+                locator: String::new(),
+            };
+            let (window, previous) =
+                self.display_directory(ctx, &current, ask, listed.lines)?;
+            self.directories.visible.borrow_mut().insert(
+                draft,
+                Listing {
+                    tab: current.tab,
+                    window,
+                    directory: dir,
+                    source,
+                    spans: listed.spans,
+                    previous,
+                },
+            );
+            Ok(())
+        })();
+        if result.is_err() {
+            self.retire_listing(ctx, draft, source)?;
+        }
+        result.map(|()| true)
+    }
+
+    fn display_directory(
+        &self,
+        ctx: &dyn Calls,
+        current: &windows::Current,
+        ask: open::Ask,
+        lines: u64,
+    ) -> Result<(Rd, Option<open::Ask>), Error> {
+        let origin =
+            self.windows_call(ctx, |c| c.destination(current.window))?;
+        let place = self.vim.borrow().explorer_place();
+        if place == "window" {
+            let stay = self.show_stay(ctx)?;
+            let mut previous = stay.surface.region()?.ask(ctx)?;
+            previous.target = stay.draft;
+            previous.plugin = "vim".into();
+            let focus =
+                windows::Focus { window: origin, direction: String::new() };
+            self.windows_call(ctx, |call| call.focus(focus))?;
+            stay.surface.region()?.asks(ctx, ask)?;
+            stay.asked.set(true);
+            return Ok((origin, Some(previous)));
+        }
+        let window = self.windows_call(ctx, |call| {
+            call.place(windows::Place {
+                origin,
+                ask,
+                place: place.into(),
+                content_lines: lines,
+            })
+        })?;
+        Ok((window, None))
+    }
+
+    fn relist_directory(
+        &self,
+        mut ctx: &dyn Calls,
+        dir: Rd,
+        source: Rd,
+        origin: Rd,
+    ) -> Result<(), Error> {
+        use reovim_client_api::draft;
+        let listed = self.listing_call(ctx, |c| {
+            c.relist(directory::Relist { source, directory: dir })
+        })?;
+        let stay = self.stay()?;
+        draft::Call(&mut ctx, stay.h).reload()?;
+        self.reloaded(ctx)?;
+        self.vim.borrow_mut().goto("1");
+        let title = ops::info(ctx, dir)?.name.unwrap_or_else(|| "/".into());
+        self.windows_call(ctx, |c| {
+            c.refresh(windows::Refresh {
+                window: stay.window,
+                origin,
+                title,
+                content_lines: listed.lines,
+            })
+        })?;
+        let mut listings = self.directories.visible.borrow_mut();
+        let old = listings.get_mut(&stay.draft).ok_or(Error::Gone)?;
+        old.directory = dir;
+        old.spans = listed.spans;
+        Ok(())
+    }
+
+    pub(super) fn directory_unshown(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<(), Error> {
+        let mut listings = self.directories.visible.borrow_mut();
+        let Some(listing) = listings.get_mut(&draft) else { return Ok(()) };
+        let stays = self.stays.borrow();
+        if stays.get(&listing.window).is_none_or(|s| s.draft != draft) {
+            listing.window = NONE;
+        }
+        if stays.values().any(|s| s.draft == draft) {
+            return Ok(());
+        }
+        let old = listings.remove(&draft).ok_or(Error::Gone)?;
+        drop(listings);
+        drop(stays);
+        self.retire_listing(ctx, draft, old.source)
+    }
+
+    fn retire_listing(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        source: Rd,
+    ) -> Result<(), Error> {
+        self.retire_owned_draft(ctx, draft, source)?;
+        self.listing_call(ctx, |c| c.release(source))
+    }
+
+    pub(super) fn directory_spans(&self, view: &mut window::View) {
+        if let Some(listing) = self.directories.visible.borrow().get(&view.over)
+        {
+            view.spans.extend_from_slice(&listing.spans);
+        }
+    }
+
+    pub(super) fn current_directory(&self) -> Option<Rd> {
+        self.active_listing(|s| s.directory)
+    }
+
+    fn active_listing(&self, get: impl FnOnce(&Listing) -> Rd) -> Option<Rd> {
+        if self.directories.visible.borrow().is_empty() {
+            return None;
+        }
+        let stay = self.stay().ok()?;
+        self.directories
+            .visible
+            .borrow()
+            .get(&stay.draft)
+            .filter(|s| s.window == stay.window)
+            .map(get)
+    }
+}
+
+fn read_current(
+    call: &mut windows::Call<'_, &dyn Calls>,
+) -> Result<windows::Current, Error> {
+    call.current()
+}

@@ -62,7 +62,10 @@ declare! {
     /// pointer-hit geometry. A missing snapshot returns Busy; changed text,
     /// options, View or folds are Stale. Too many visible segments is NoSpace,
     /// never a truncated final answer.
-    api windows ver 4 {
+    /// Refresh updates a tool title and content line count in its existing
+    /// window. Origin is a same-tab file tile or NONE to retain its current
+    /// destination. For a file tile only its Ask name changes.
+    api windows ver 5 {
         0 split(request: Split) -> Rd: WRITE;
         1 show(request: Show) -> (): WRITE;
         2 close(window: Rd) -> (): WRITE;
@@ -85,6 +88,7 @@ declare! {
         19 swap(request: Focus) -> (): WRITE;
         20 place(request: Place) -> Rd: WRITE;
         21 destination(window: Rd) -> Rd: READ;
+        22 refresh(request: Refresh) -> (): WRITE;
     }
     record Facts {
         over: Rd, generation: u64, cursor: u64, line: u64,
@@ -96,6 +100,9 @@ declare! {
     record Split { window: Rd, ask: Ask, axis: u8, before: bool, size: u64 }
     record Place {
         origin: Rd, ask: Ask, place: utf8(6), content_lines: u64
+    }
+    record Refresh {
+        window: Rd, origin: Rd, title: utf8(4096), content_lines: u64
     }
     record Show { window: Rd, ask: Ask }
     record Focus { window: Rd, direction: utf8(8) }
@@ -339,4 +346,18 @@ declare! {
         1 current() -> Decoration: READ;
     }
     record Decoration { border: [utf8(8); 8], title: utf8(256), look: u64 }
+}
+
+declare! {
+    /// Submit a raw command line to the focused editing window.
+    /// A Plugin may call this API on /self/dev/windows. The Client routes
+    /// to the declared provider on the window owner. The editor owns the
+    /// syntax and effects. Acceptance reserves the next input boundary.
+    /// Feedback appears on that window's row. Gone means the window closed,
+    /// Stale means focus moved, Busy means a line is already pending and
+    /// Unsupported means the owner has no command-line provider.
+    api command_line ver 1 {
+        0 submit(request: Line) -> (): WRITE;
+    }
+    record Line { window: Rd, text: utf8(65536) }
 }

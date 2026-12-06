@@ -211,11 +211,15 @@ fn row(
             Err(Error::Invalid) => (),
             Err(error) => return Err(error),
         }
-        let Some(entry) = bufferlist::entry(ctx, draft, view.over, ask)? else {
-            continue;
-        };
         let active = draft == view.over;
-        let name = entry.name;
+        let name = match bufferlist::entry(ctx, draft, view.over, ask)? {
+            Some(entry) => entry.name,
+            None if active && !ask.name.is_empty() => {
+                listed += 1;
+                ask.name.clone()
+            }
+            None => continue,
+        };
         let mark = if active { "*" } else { "" };
         if !labels.is_empty() {
             labels.push_str("  ");

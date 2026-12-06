@@ -102,15 +102,54 @@ impl Editor {
     pub(super) fn perform_prompt(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let effect = self.prompt_effect.borrow_mut().take();
         match effect {
-            Some(Effect::Command(command)) => {
-                let result =
-                    self.stale(ctx, None, |ctx| self.line(ctx, &command.line));
-                let name = reovim_plugin_vim::ex_parts(&command.line).1;
-                self.finish_effect(ctx, name, result)
+            Some(Effect::Command(command))
+                if self.vim.borrow().mode() == Mode::Command =>
+            {
+                use reovim_client_api::windows::command_line;
+                let manager = cell::resolve(ctx, ROOT, "/self/dev/windows")?;
+                let h = ctx.open(manager, Rights::WRITE)?;
+                let result = command_line::Call(&mut &*ctx, h).submit(
+                    command_line::Line {
+                        window: self.stay()?.window,
+                        text: command.line,
+                    },
+                );
+                ops::close(ctx, h)?;
+                result?;
+                self.accepted_line(ctx)
             }
-            Some(effect) => self.performed(ctx, effect),
+            Some(effect) => self.prompt_result(ctx, effect),
             None => Ok(()),
         }
+    }
+
+    pub(super) fn accepted_line(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let Some(text) = self.stay()?.command_line.take() else {
+            return Ok(());
+        };
+        let mut vim = self.vim.borrow_mut();
+        if vim.mode() != Mode::Command {
+            vim.command_prompt(String::new());
+        }
+        let effect = vim.prompt_submitted(text);
+        drop(vim);
+        self.prompt_result(ctx, effect)
+    }
+
+    fn prompt_result(
+        &self,
+        ctx: &dyn Calls,
+        effect: Effect,
+    ) -> Result<(), Error> {
+        let Effect::Command(command) = effect else {
+            return self.performed(ctx, effect);
+        };
+        let result = self.stale(ctx, None, |ctx| self.line(ctx, &command.line));
+        self.finish_effect(
+            ctx,
+            reovim_plugin_vim::ex_parts(&command.line).1,
+            result,
+        )
     }
 
     pub(super) fn ensure_prompt(
@@ -214,6 +253,9 @@ impl Editor {
 
 impl prompt::Api for Editor {
     fn changed(&self, _: &dyn Calls, _: Rd, text: String) -> Result<(), Error> {
+        if self.directories.creating.get().is_some() {
+            return Ok(());
+        }
         let label = self.active_prompt()?;
         if label != ':' && text.len() > 1024 {
             self.fails("E: search line refused: exceeds 1024 bytes");
@@ -224,7 +266,15 @@ impl prompt::Api for Editor {
         Ok(())
     }
 
-    fn submit(&self, _: &dyn Calls, _: Rd, text: String) -> Result<(), Error> {
+    fn submit(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        text: String,
+    ) -> Result<(), Error> {
+        if let Some(source) = self.directories.creating.take() {
+            return self.directory_created(ctx, source, text);
+        }
         let label = self.active_prompt()?;
         self.prompt_open.set(false);
         if label != ':' && text.len() > 1024 {
@@ -232,12 +282,19 @@ impl prompt::Api for Editor {
             self.prompt_effect.replace(Some(effect));
             return Err(Error::Invalid);
         }
-        let effect = self.vim.borrow_mut().prompt_submitted(text);
+        let effect = if label == ':' && self.current_directory().is_some() {
+            Effect::Command(reovim_plugin_vim::Command { line: text })
+        } else {
+            self.vim.borrow_mut().prompt_submitted(text)
+        };
         self.prompt_effect.replace(Some(effect));
         Ok(())
     }
 
     fn cancel(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
+        if self.directories.creating.take().is_some() {
+            return Ok(());
+        }
         self.active_prompt()?;
         self.prompt_open.set(false);
         let effect = self.vim.borrow_mut().prompt_cancelled();
@@ -251,7 +308,9 @@ impl prompt::Api for Editor {
         _: Rd,
         text: String,
     ) -> Result<prompt::Completion, Error> {
-        if self.active_prompt()? != ':' {
+        if self.directories.creating.get().is_some()
+            || self.active_prompt()? != ':'
+        {
             return Ok(prompt::Completion {
                 text,
                 from: 0,

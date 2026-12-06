@@ -230,6 +230,12 @@ impl Editor {
         locator: &str,
         origin: Option<Rd>,
     ) -> Result<(), Error> {
+        if origin.is_some()
+            && self.serves_directories()
+            && ops::info(ctx, rd)?.flags.contains(crate::Flags::CONTAINER)
+        {
+            return self.opening(ctx, rd, false, locator);
+        }
         if self.leave_reference(ctx, origin, rd)? {
             self.opening(ctx, rd, false, locator)?;
         }

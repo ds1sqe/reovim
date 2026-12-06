@@ -246,6 +246,9 @@ impl Tui {
         let facts: reovim_client_api::chrome::regions::Context =
             crate::decode(&ops::bytes(&ctx, context)?)?;
         if facts.pending != NONE && !ops::bytes(&ctx, facts.pending)?.is_empty()
+            || facts.recording != NONE
+                && !ops::bytes(&ctx, facts.recording)?.trim_ascii().is_empty()
+            || binding_held(&ctx, facts.keymap)?
             || facts.mode != NONE
                 && !matches!(
                     ops::bytes(&ctx, facts.mode)?.trim_ascii_end(),
@@ -384,4 +387,16 @@ fn cache_changed(
             || event.rd == crate::SELF
             || laid.looks.iter().any(|(rd, _)| *rd == event.rd)
     })
+}
+
+fn binding_held(mut ctx: &dyn Calls, keymap: Rd) -> Result<bool, Error> {
+    use reovim_client_api::chrome::keymap;
+
+    if keymap == NONE {
+        return Ok(false);
+    }
+    let h = ctx.open(keymap, Rights::READ)?;
+    let hints = keymap::Call(&mut ctx, h).current();
+    ops::close(ctx, h)?;
+    Ok(hints?.since != 0)
 }

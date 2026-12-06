@@ -1045,7 +1045,10 @@ impl Module for Dev {
             "windows",
             (
                 Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
-                &[windows::decl()],
+                &[
+                    windows::decl(),
+                    reovim_client_api::windows::command_line::decl(),
+                ],
             ),
             Held::Manager,
         )?;
@@ -1147,6 +1150,13 @@ impl Driver for Dev {
                     rd,
                     method,
                     input,
+                )
+            }
+            Held::Manager
+                if api == reovim_client_api::windows::command_line::hash() =>
+            {
+                reovim_client_api::windows::command_line::dispatch(
+                    self, ctx, rd, method, input,
                 )
             }
             Held::Manager => reovim_client_api::windows::windows::dispatch(

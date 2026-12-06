@@ -178,6 +178,11 @@ impl Windows {
         std::fs::create_dir(rig.dir().join("dir")).unwrap();
         let host = rig.utilities();
         let editor = Editor::new();
+        let provider = reovim_plugin_explorer::provider();
+        host.load("directories", provider.module, provider.drivers).unwrap();
+        let service =
+            cell::resolve(&host.own(), ROOT, "/self/directories/list").unwrap();
+        editor.directory_provider(service, None);
         let retained_editor = editor.clone();
         let table: dev::Table = Box::new(move |want| match want {
             dev::Want::Named("cli") => {

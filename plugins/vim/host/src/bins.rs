@@ -31,8 +31,9 @@ pub fn dispatch(
     input: &[u8],
 ) -> Result<String, Error> {
     match canonical(&named(ctx, rd)?) {
-        "WindowMode" | "cquit" | "nohlsearch" | "buffers" | "jumps"
-        | "messages" | "bnext" | "bprevious" | "cancel" | "options" => {
+        "ExplorerToggle" | "WindowMode" | "cquit" | "nohlsearch"
+        | "buffers" | "jumps" | "messages" | "bnext" | "bprevious"
+        | "cancel" | "options" => {
             vim.plain(ctx, rd, reovim_sdk::decode(input)?)
         }
         "quit" | "cli" | "qall" | "wall" | "wqall" => {
@@ -91,6 +92,7 @@ impl Editor {
         _: plain::Args,
     ) -> Result<String, Error> {
         match canonical(&named(ctx, rd)?) {
+            "ExplorerToggle" => self.toggle_directory(ctx),
             "WindowMode" => self.did(ctx, Vim::enter_window_mode),
             "cquit" => self.did(ctx, |_| Effect::Quit(Quit::Abort)),
             "nohlsearch" => self.did(ctx, Vim::nohlsearch),
@@ -293,6 +295,9 @@ impl Editor {
             Ok(range) => range,
             Err(text) => return Ok(text),
         };
+        if let Some(paths) = self.directory_paths(ctx, range)? {
+            return self.directory_point(ctx, paths, yank, address == "'<,'>");
+        }
         let Some(path) = self.wherever(ctx, relative)? else {
             self.fails(crate::E32);
             return Ok(crate::E32.into());
@@ -325,6 +330,24 @@ impl Editor {
         let kind = if text { Kind::Line } else { Kind::Char };
         let register = Register { text: payload, kind };
         self.did(ctx, |vim| vim.yank_point(register, address == "'<,'>"))?;
+        self.says(&row);
+        self.write_clipped(ctx)?;
+        Ok(self.message())
+    }
+
+    fn directory_point(
+        &self,
+        ctx: &dyn Calls,
+        paths: String,
+        yank: bool,
+        visual: bool,
+    ) -> Result<String, Error> {
+        if !yank {
+            return Ok(paths);
+        }
+        let row = alloc::format!("Copied {}", paths.replace('\n', ", "));
+        let register = Register { text: paths, kind: Kind::Char };
+        self.did(ctx, |v| v.yank_point(register, visual))?;
         self.says(&row);
         self.write_clipped(ctx)?;
         Ok(self.message())

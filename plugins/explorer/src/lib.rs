@@ -30,6 +30,8 @@
 extern crate alloc;
 
 mod creating;
+mod provider;
+pub use provider::provider;
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -38,6 +40,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 
 use reovim_client_api::chrome::prompt;
+use reovim_client_api::windows::command_line;
 use reovim_client_api::{BLOCK, BLUE, GREEN, Key, NONE, window};
 use reovim_client_region::{Surface, count, drafted};
 use reovim_kernel_interface::{
@@ -60,6 +63,7 @@ pub fn boot() -> Booted {
 
 /// One line of the listing: what it is called, what Enter opens, and
 /// whether it is itself a Container.
+#[derive(PartialEq, Eq)]
 struct Entry {
     /// What Enter asks the Client to show: the child, or the parent
     /// for `../`.
@@ -296,24 +300,25 @@ impl Loaded {
         Ok(())
     }
 
-    /// A loaded Vim guards the session's user drafts on quit.
+    /// Forward a raw line in the focused window’s context.
     fn ran(&self, ctx: &dyn Calls, line: &str) -> Result<(), Error> {
         if line.is_empty() {
             return Ok(());
         }
-        if line != "q" && line != "q!" {
-            self.state.borrow_mut().message = format!("{E492}{line}");
-            return Ok(());
-        }
-        let result = match cell::resolve(ctx, ROOT, "/self/vim") {
-            Err(Error::Invalid | Error::Gone) => {
+        let manager = cell::resolve(ctx, ROOT, "/self/dev/windows")?;
+        let window = self.surface.region()?.root(ctx)?;
+        let h = ctx.open(manager, Rights::WRITE)?;
+        let result = command_line::Call(&mut &*ctx, h)
+            .submit(command_line::Line { window, text: line.into() });
+        ops::close(ctx, h)?;
+        self.state.borrow_mut().message = match result {
+            Ok(()) => String::new(),
+            Err(Error::Unsupported) if matches!(line, "q" | "q!") => {
                 return self.surface.region()?.ends(ctx, 0);
             }
-            Ok(_) => vim_quit(ctx, line == "q!"),
-            Err(error) => Err(error),
+            Err(Error::Unsupported) => format!("{E492}{line}"),
+            Err(error) => format!("command: {error:?}"),
         };
-        self.state.borrow_mut().message =
-            result.unwrap_or_else(|error| format!("quit: {error:?}"));
         Ok(())
     }
 
@@ -520,28 +525,4 @@ fn kept(entries: &[Entry], was: Option<&str>, at: usize) -> usize {
     let same = |name: &str| entries.iter().position(|e| e.name == name);
     let clamped = || at.min(entries.len().saturating_sub(1));
     was.and_then(same).unwrap_or_else(clamped)
-}
-
-/// Invoke Vim's public quit command with a bang scoped to this call.
-fn vim_quit(mut ctx: &dyn Calls, bang: bool) -> Result<String, Error> {
-    use reovim_client_api::exec;
-    use reovim_sdk::decode;
-    let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
-    let bang = if bang { "True" } else { "False" };
-    let line = exec::Line {
-        surface: "/self/vim".into(),
-        label: String::new(),
-        text: format!("with range '' {{ with bang {bang} {{ quit }} }}"),
-    };
-    let h = ctx.open(service, Rights::WRITE)?;
-    let result = exec::Call(&mut ctx, h).line(line);
-    ops::close(ctx, h)?;
-    let result: exec::LineResult = decode(&ops::bytes(ctx, result?)?)?;
-    if result.stream != ROOT {
-        cell::Open::stream(ctx, result.stream)?.close(ctx)?;
-    }
-    if result.tier == 2 {
-        return Ok(format!("quit: {}{}", result.diagnostics, result.fault));
-    }
-    Ok(String::from_utf8_lossy(&result.output).trim_end().into())
 }

@@ -533,11 +533,13 @@ fn quit_after_exploring(command: &str) {
     let (it, mut tui) = Windows::with_tui(&format!("explorer-{command}"));
     it.rig.file("dir/note", b"opened from explorer\n");
     common::completed(&it.host, &mut tui, ":explore dir<CR>");
-    let listing = it.view(it.first).over;
+    let listing = it.view(it.api(read_current).unwrap().window).over;
     common::completed(&it.host, &mut tui, "G<CR>");
     assert_eq!(it.editor.text(), "opened from explorer\n");
     let ctx = it.host.own();
-    assert!(reovim_client_region::bufferlist::modified(&ctx, listing).unwrap());
+    assert!(
+        !reovim_client_region::bufferlist::modified(&ctx, listing).unwrap()
+    );
     let keys = format!(":{command}<CR>");
     let step = common::completed(&it.host, &mut tui, &keys);
     assert_eq!(step, reovim_client_tui::Step::Quit(0));
@@ -733,13 +735,17 @@ fn orphaned_float_checks_the_surviving_file_tile() {
 }
 
 #[test]
-fn redirected_container_checks_the_modified_named_destination() {
+fn opening_a_directory_from_output_keeps_the_modified_destination() {
     let (it, mut tui) = Windows::with_tui("tool-container");
     common::completed(&it.host, &mut tui, "iKEEP<Esc>:ls<CR>");
     let tool = it.api(read_current).unwrap().window;
     common::completed(&it.host, &mut tui, ":explore dir<CR>");
-    assert_eq!(it.api(read_current).unwrap().window, tool);
-    assert!(reovim_rig::status(&mut tui).contains("E37:"));
+    let listing = it.api(read_current).unwrap().window;
+    assert_ne!(listing, tool);
+    assert_eq!(it.api(|c| c.inspect(listing)).unwrap().title, "dir");
+    common::completed(&it.host, &mut tui, "<Space>e");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert!(it.editor.text().starts_with("KEEPalpha"));
 }
 
 #[test]
@@ -761,6 +767,72 @@ fn modal_focus_waits_for_the_files_pending_input() {
         assert!(it.editor.text().starts_with(text), "{name}");
         tui.frame(59, 20).unwrap();
         assert_eq!(it.api(read_current).unwrap().window, side);
+    }
+}
+
+#[test]
+fn directory_opens_beside_the_current_file() {
+    for command in [":e dir", ":explore dir"] {
+        let (it, mut tui) = Windows::with_tui("directory-side");
+        it.rig.file("dir/note", b"from the directory\n");
+        let before = it.view(it.first);
+        common::completed(&it.host, &mut tui, &format!("{command}<CR>"));
+        let tool = it.api(read_current).unwrap().window;
+        let info = it.api(|call| call.inspect(tool)).unwrap();
+        assert_eq!(info.place, "side", "{command}");
+        assert_eq!(info.title, "dir");
+        assert_eq!(it.view(it.first).over, before.over);
+        common::completed(&it.host, &mut tui, "G<CR>");
+        assert_eq!(it.api(read_current).unwrap().window, it.first);
+        assert_eq!(it.editor.text(), "from the directory\n");
+        assert_eq!(it.api(|c| c.inspect(tool)).unwrap().title, "dir");
+    }
+}
+
+#[test]
+fn directory_option_completes_validates_and_resets() {
+    let (it, mut tui) = Windows::with_tui("directory-option");
+    for (keys, message) in [
+        ("explorer?", "explorer: side"),
+        ("explorer=f<Tab>", "explorer: float"),
+        ("explorer=window", "explorer: window"),
+        ("explorer=bad", "E474: Invalid argument: explorer=bad"),
+        ("explorer&", "explorer: side"),
+    ] {
+        common::completed(&it.host, &mut tui, &format!(":set {keys}<CR>"));
+        assert_eq!(it.editor.message(), message);
+    }
+}
+
+#[test]
+fn modal_focus_waits_for_bound_keys_and_recording() {
+    for (prefix, finish) in [
+        ("[", "x"),
+        ("]", "x"),
+        ("<Space>", "x"),
+        (",", "x"),
+        ("d", "x"),
+        ("qa", "q"),
+    ] {
+        let (it, mut tui) = Windows::with_tui("modal-held-key");
+        let side = place(&it, "side", 1).unwrap();
+        it.focus(it.first);
+        tui.frame(100, 30).unwrap();
+        let spelling = if prefix == "<Space>" { "<lt>Leader>" } else { prefix };
+        if prefix != "qa" {
+            let keys = format!(r#":bind {spelling}x "set number"<CR>"#);
+            common::completed(&it.host, &mut tui, &keys);
+        }
+        common::completed(&it.host, &mut tui, prefix);
+        tui.frame(59, 20).unwrap();
+        assert_eq!(it.api(read_current).unwrap().window, it.first, "{prefix}");
+        common::completed(&it.host, &mut tui, finish);
+        if prefix != "qa" {
+            assert!(super::options(&it, it.first).number, "{prefix}");
+            assert!(!super::options(&it, side).number, "{prefix}");
+        }
+        tui.frame(59, 20).unwrap();
+        assert_eq!(it.api(read_current).unwrap().window, side, "{prefix}");
     }
 }
 
@@ -817,7 +889,7 @@ fn showing_the_explorers_draft_does_not_claim_it() {
     let (it, mut tui) = Windows::with_tui("show-explorer-draft");
     it.rig.file("dir/note", b"opened from explorer\n");
     common::completed(&it.host, &mut tui, ":explore dir<CR>");
-    let listing = it.view(it.first).over;
+    let listing = it.view(it.api(read_current).unwrap().window).over;
     common::completed(&it.host, &mut tui, "G<CR>");
     it.api(|c| {
         c.show(windows::Show {
@@ -844,16 +916,15 @@ fn container_doors_and_explorer_quit_guard_another_windows_draft() {
     common::completed(&it.host, &mut tui, "<C-w>j");
     for command in [":e .<CR>", ":e dir<CR>", ":explore<CR>"] {
         common::completed(&it.host, &mut tui, command);
-        assert!(reovim_rig::status(&mut tui).contains("E37:"), "{command}");
+        let listing = it.api(read_current).unwrap().window;
+        assert_eq!(it.api(|c| c.inspect(listing)).unwrap().place, "side");
+        common::completed(&it.host, &mut tui, ":q<CR>");
+        assert!(it.api(|c| c.inspect(listing)).is_err());
+        assert_eq!(it.api(read_current).unwrap().window, it.first);
         assert_modified(&it, draft, b"NONAME");
     }
-    common::completed(&it.host, &mut tui, ":explore! dir<CR>");
-    let step = common::completed(&it.host, &mut tui, ":q<CR>");
-    assert!(!matches!(step, reovim_client_tui::Step::Quit(_)));
-    assert!(reovim_rig::status(&mut tui).contains("E37:"));
-    assert_modified(&it, draft, b"NONAME");
     assert_eq!(
-        common::completed(&it.host, &mut tui, ":q!<CR>"),
+        common::completed(&it.host, &mut tui, ":qa!<CR>"),
         reovim_client_tui::Step::Quit(0)
     );
 }
@@ -906,13 +977,13 @@ fn write_onto_loaded_hidden_file_guards_quit() {
 fn write_onto_loaded_file_guards_explorer_quit() {
     let (it, mut tui, draft) = edit_after_write_to_loaded("loaded-door", "a");
     common::completed(&it.host, &mut tui, "<C-w>j:explore<CR>");
-    assert!(reovim_rig::status(&mut tui).contains("E37:"));
-    common::completed(&it.host, &mut tui, ":explore!<CR>");
     let frame = tui.frame(80, 23).unwrap();
-    assert!(frame.lines.iter().any(|row| row.trim_end() == "../"));
+    assert!(frame.lines.iter().any(|row| row.starts_with("../")));
+    let listing = it.api(read_current).unwrap().window;
     let step = common::completed(&it.host, &mut tui, ":q<CR>");
     assert!(!matches!(step, reovim_client_tui::Step::Quit(_)));
-    assert!(reovim_rig::status(&mut tui).contains("E37:"));
+    assert!(it.api(|c| c.inspect(listing)).is_err());
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
     assert_modified(&it, draft, b"N\nMORE\n");
 }
 
@@ -929,4 +1000,201 @@ fn cli_checks_only_the_destination_draft() {
     let frame = tui.frame(80, 23).unwrap();
     assert!(frame.lines.iter().any(|line| line.trim_end().ends_with(" >")));
     assert_modified(&it, draft, b"N");
+}
+
+#[test]
+fn explorer_toggles_focus_and_closes_back_to_its_file() {
+    let (it, mut tui) = Windows::with_tui("explorer-toggle");
+    it.rig.file("dir/note", b"file\n");
+    common::completed(&it.host, &mut tui, ":e dir/note<CR><Space>e");
+    let tool = it.api(read_current).unwrap().window;
+    assert_eq!(it.api(|c| c.inspect(tool)).unwrap().title, "dir");
+    common::completed(&it.host, &mut tui, "<C-w>l<Space>e");
+    assert_eq!(it.api(read_current).unwrap().window, tool);
+    common::completed(&it.host, &mut tui, "<Space>e");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.editor.text(), "file\n");
+    assert!(it.api(|c| c.inspect(tool)).is_err());
+}
+
+#[test]
+fn explorer_reuses_its_window_for_directories_and_creation() {
+    let (it, mut tui) = Windows::with_tui("explorer-relist");
+    std::fs::create_dir(it.rig.dir().join("dir/sub")).unwrap();
+    it.rig.file("dir/sub/note", b"child\n");
+    common::completed(&it.host, &mut tui, ":e dir<CR>j<CR>");
+    let tool = it.api(read_current).unwrap().window;
+    assert_eq!(it.api(|c| c.inspect(tool)).unwrap().title, "sub");
+    assert!(it.editor.text().contains("note\n"));
+    common::completed(&it.host, &mut tui, "-");
+    assert_eq!(it.api(read_current).unwrap().window, tool);
+    assert_eq!(
+        it.api(|c| c.inspect(tool)).unwrap().title,
+        "dir",
+        "{}",
+        it.editor.message()
+    );
+    common::completed(&it.host, &mut tui, "anew.md<CR>");
+    assert!(it.rig.dir().join("dir/new.md").exists());
+    assert!(it.editor.text().contains("new.md\n"));
+}
+
+#[test]
+fn explorer_copies_one_path_and_a_visual_range() {
+    let (it, mut tui) = Windows::with_tui("explorer-paths");
+    it.editor.set_home_directory(Some("/dir".into()));
+    std::fs::create_dir(it.rig.dir().join("dir/a")).unwrap();
+    it.rig.file("dir/a/note", b"child\n");
+    it.rig.file("dir/b", b"bee\n");
+    common::completed(&it.host, &mut tui, ":e dir<CR>j<Space>y");
+    assert_eq!(common::cat(&it.host, "registers/\""), "~/a/");
+    common::completed(&it.host, &mut tui, "Vj<Space>y");
+    assert_eq!(common::cat(&it.host, "registers/\""), "~/a/\n~/b");
+}
+
+#[test]
+fn explorer_uses_the_listing_as_its_ex_context() {
+    for quit in [":q<CR>", ":q!<CR>"] {
+        let (it, mut tui) = Windows::with_tui("explorer-ex");
+        common::completed(&it.host, &mut tui, "iKEEP<Esc>:e dir<CR>");
+        let listing = it.api(read_current).unwrap().window;
+        common::completed(&it.host, &mut tui, ":set number<CR>");
+        assert!(super::options(&it, listing).number);
+        assert!(!super::options(&it, it.first).number);
+        common::completed(&it.host, &mut tui, ":w<CR>");
+        assert!(it.editor.message().contains("E21"), "{}", it.editor.message());
+        assert_eq!(it.rig.disk("a"), b"alpha\nbeta\ngamma\ndelta\n");
+        common::completed(&it.host, &mut tui, quit);
+        assert_eq!(
+            it.api(read_current).unwrap().window,
+            it.first,
+            "{quit} {}",
+            it.editor.message()
+        );
+        assert!(it.editor.text().starts_with("KEEPalpha"));
+    }
+}
+
+#[test]
+fn explorer_float_and_narrow_side_close_on_file_selection() {
+    for (place, cols) in [("float", 100), ("side", 59)] {
+        let (it, mut tui) = Windows::with_tui("explorer-modal");
+        it.rig.file("dir/note", b"selected\n");
+        tui.frame(cols, 24).unwrap();
+        let keys = format!(":set explorer={place}<CR>:e dir<CR>");
+        common::completed(&it.host, &mut tui, &keys);
+        let tool = it.api(read_current).unwrap().window;
+        assert_eq!(it.api(|c| c.inspect(tool)).unwrap().place, place);
+        common::completed(&it.host, &mut tui, "G<CR>");
+        assert!(it.api(|c| c.inspect(tool)).is_err());
+        assert_eq!(it.api(read_current).unwrap().window, it.first);
+        assert_eq!(it.editor.text(), "selected\n");
+    }
+}
+
+#[test]
+fn explorer_window_replaces_and_restores_the_previous_view() {
+    let (it, mut tui) = Windows::with_tui("explorer-window");
+    let before = it.view(it.first);
+    common::completed(&it.host, &mut tui, ":set explorer=window<CR>:e dir<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_ne!(it.view(it.first).over, before.over);
+    assert!(it.editor.text().contains("../"));
+    common::completed(&it.host, &mut tui, "<Space>e");
+    assert_eq!(it.view(it.first).over, before.over);
+    assert!(it.editor.text().starts_with("alpha\n"));
+}
+
+#[test]
+fn submitted_lines_keep_their_origin_and_precede_later_keys() {
+    use reovim_client_api::windows::command_line;
+    use reovim_kernel_interface::{Calls, Rights};
+    let (it, mut tui) = Windows::with_tui("raw-command-order");
+    common::completed(&it.host, &mut tui, ":vsplit<CR>");
+    let current = it.api(read_current).unwrap().window;
+    let ctx = it.host.own();
+    let h = ctx.open(it.manager, Rights::WRITE).unwrap();
+    let submit = |window, text: &str| {
+        command_line::Call(&mut (&ctx as &dyn Calls), h)
+            .submit(command_line::Line { window, text: text.into() })
+    };
+    assert_eq!(submit(it.first, "3"), Err(Error::Stale));
+    submit(current, "2").unwrap();
+    assert_eq!(submit(current, "3"), Err(Error::Busy));
+    common::completed(&it.host, &mut tui, "x");
+    assert_eq!(it.editor.text(), "alpha\neta\ngamma\ndelta\n");
+    ops::close(&ctx, h).unwrap();
+}
+
+#[test]
+fn toggling_a_visible_explorer_remembers_the_requesting_split() {
+    let (it, mut tui) = Windows::with_tui("explorer-split-origin");
+    common::completed(&it.host, &mut tui, "<Space>e<C-w>l:vsplit b<CR>");
+    let split = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, "<Space>e<Space>e");
+    assert_eq!(it.api(read_current).unwrap().window, split);
+    assert_eq!(it.editor.text(), "other\n");
+}
+
+#[test]
+fn named_tool_labels_follow_focus_in_both_headers() {
+    let (it, mut tui) = Windows::with_tui("explorer-header");
+    common::completed(&it.host, &mut tui, ":set showtabline=2<CR>:e dir<CR>");
+    assert!(tui.frame(80, 23).unwrap().lines[0].contains("dir"));
+    let plugin = reovim_plugin_bufferline::boot();
+    it.host.load("bufferline", plugin.module, plugin.drivers).unwrap();
+    tui.tick().unwrap();
+    assert!(tui.frame(80, 23).unwrap().lines[0].contains("*dir"));
+    common::completed(&it.host, &mut tui, "<C-w>l");
+    let header = tui.frame(80, 23).unwrap().lines[0].clone();
+    assert!(header.starts_with("*a"));
+    assert!(!header.contains("dir"));
+}
+
+#[test]
+fn directory_references_open_beside_their_file() {
+    for keys in ["gF", "gd"] {
+        let (it, mut tui) = Windows::with_tui("explorer-directory-reference");
+        it.rig.file("paths.md", b"./dir/\n");
+        common::completed(&it.host, &mut tui, ":e paths.md<CR>0");
+        common::completed(&it.host, &mut tui, keys);
+        let listing = it.api(read_current).unwrap().window;
+        assert_eq!(
+            it.api(|c| c.inspect(listing)).unwrap().title,
+            "dir",
+            "{keys}"
+        );
+        common::completed(&it.host, &mut tui, "<Space>e");
+        assert_eq!(it.editor.text(), "./dir/\n");
+    }
+}
+
+#[test]
+fn destination_guards_apply_when_the_explorer_replaces_a_buffer() {
+    let (it, mut tui) = Windows::with_tui("explorer-window-guard");
+    common::completed(&it.host, &mut tui, ":new<CR>iKEEP<Esc>");
+    let file = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, ":set explorer=window<CR>:e dir<CR>");
+    assert!(it.editor.message().contains("E37:"));
+    assert_eq!(it.editor.text(), "KEEP");
+    it.rig.file("dir/note", b"selected\n");
+    common::completed(
+        &it.host,
+        &mut tui,
+        ":set explorer=side<CR>:e dir<CR>G<CR>",
+    );
+    let listing = it.api(read_current).unwrap().window;
+    assert_ne!(listing, file);
+    assert!(it.editor.message().contains("E37:"));
+    common::completed(&it.host, &mut tui, ":q!<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, file);
+    assert_eq!(it.editor.text(), "KEEP");
+}
+
+#[test]
+fn non_filesystem_entries_copy_the_absolute_tree_path() {
+    let (it, mut tui) = Windows::with_tui("explorer-tree-copy");
+    it.editor.set_home_directory(Some("/module".into()));
+    common::completed(&it.host, &mut tui, ":e dir<CR>--gg<Space>y");
+    assert_eq!(common::cat(&it.host, "registers/\""), "/module/");
 }

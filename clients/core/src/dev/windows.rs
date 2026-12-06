@@ -7,7 +7,9 @@ use super::{
     PanePart, Rd, RefCell, Rights, State, String, Vec, decode, format, open,
     ops, rows, window,
 };
-use reovim_client_api::windows::{geometry, tabs, window_owner, windows};
+use reovim_client_api::windows::{
+    command_line, geometry, tabs, window_owner, windows,
+};
 
 impl Dev {
     pub(super) fn window_cells(
@@ -276,6 +278,36 @@ impl Dev {
     }
 }
 
+impl command_line::Api for Dev {
+    fn submit(
+        &self,
+        mut ctx: &dyn Calls,
+        _: Rd,
+        request: command_line::Line,
+    ) -> Result<(), Error> {
+        let state = self.state.borrow();
+        let pane = state.pane(request.window)?;
+        if state.model.active.focused != request.window {
+            return Err(Error::Stale);
+        }
+        let missing = if pane.parked.is_empty() {
+            Error::Unsupported
+        } else {
+            Error::Stale
+        };
+        let owner =
+            pane.region.as_ref().and_then(|r| r.owner).ok_or(missing)?;
+        drop(state);
+        if !ops::info(ctx, owner)?.apis.contains(&command_line::hash()) {
+            return Err(Error::Unsupported);
+        }
+        let h = ctx.open(owner, Rights::WRITE)?;
+        let result = command_line::Call(&mut ctx, h).submit(request);
+        ops::close(ctx, h)?;
+        result
+    }
+}
+
 impl windows::Api for Dev {
     fn facts(
         &self,
@@ -450,6 +482,15 @@ impl windows::Api for Dev {
         request: windows::Place,
     ) -> Result<Rd, Error> {
         self.model_change(|| self.open_place(ctx, request))
+    }
+
+    fn refresh(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        request: windows::Refresh,
+    ) -> Result<(), Error> {
+        self.model_change(|| self.refresh_place(ctx, request))
     }
 
     fn split(

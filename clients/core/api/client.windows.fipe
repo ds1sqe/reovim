@@ -47,7 +47,10 @@
 ##! pointer-hit geometry. A missing snapshot returns Busy; changed text,
 ##! options, View or folds are Stale. Too many visible segments is NoSpace,
 ##! never a truncated final answer.
-##! windows api, version 4.
+##! Refresh updates a tool title and content line count in its existing
+##! window. Origin is a same-tab file tile or NONE to retain its current
+##! destination. For a file tile only its Ask name changes.
+##! windows api, version 5.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.windows>
 use client.open
@@ -104,6 +107,17 @@ pub type Place {
     pub ask: client.open.Ask,
     ## The place field.
     pub place: String,
+    ## The content_lines field.
+    pub content_lines: U64,
+}
+## The Refresh type.
+pub type Refresh {
+    ## The window field.
+    pub window: Rd<()>,
+    ## The origin field.
+    pub origin: Rd<()>,
+    ## The title field.
+    pub title: String,
     ## The content_lines field.
     pub content_lines: U64,
 }
@@ -277,3 +291,5 @@ pub swap: (h: Rd<client.windows>) -> (window: Rd<()>) -> (direction: String) -> 
 pub place: (h: Rd<client.windows>) -> (origin: Rd<()>) -> (ask: client.open.Ask) -> (place: String) -> (content_lines: U64) -> Rd<()>
 ## Needs READ.
 pub destination: (h: Rd<client.windows>) -> (window: Rd<()>) -> Rd<()>
+## Needs WRITE.
+pub refresh: (h: Rd<client.windows>) -> (window: Rd<()>) -> (origin: Rd<()>) -> (title: String) -> (content_lines: U64) -> ()

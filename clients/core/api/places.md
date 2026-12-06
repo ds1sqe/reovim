@@ -43,3 +43,20 @@ listing buffer also dismisses its window. Split, only, equalize, fit, resize,
 swap and zoom operate on file tiles and are refused when issued from a tool.
 Retiring a tab retires its tools. Low-level floats and chrome attachments
 retain their placement and input contracts in windows.md.
+
+Vim opens a directory as a read-only listing. At startup its file window
+holds an empty buffer. Opening a directory from a file keeps that file in
+its window. The explorer uses the side place by default. The session option
+`explorer=float` selects a modal listing. With `explorer=window` the
+listing replaces the file view and uses the ordinary buffer leave guard.
+The explorer provider owns entry order, resource identities, creation and
+colours. Enter opens a file in the origin, or lists a directory in place.
+`-` goes to the parent and `a` creates a child. Leader-e opens, focuses
+or dismisses the tab's listing. Leader-y copies the selected entry paths.
+
+A Plugin may submit a raw command through `command_line.submit(window,
+text)` on `/self/dev/windows`. The focused window's declared owner accepts
+one line for its next input boundary and publishes feedback on its own row.
+A closed window reports Gone, another focused window reports Stale, an
+occupied slot reports Busy and an owner without a provider reports
+Unsupported. The editor interprets ranges, commands and arguments.

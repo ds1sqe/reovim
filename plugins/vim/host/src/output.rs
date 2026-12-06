@@ -375,13 +375,22 @@ impl Editor {
     fn retire_output(&self, ctx: &dyn Calls, source: Rd) -> Result<(), Error> {
         let draft = self.outputs.borrow().get(&source).map(|o| o.draft);
         let Some(draft) = draft else { return Ok(()) };
-        if draft != NONE {
-            let closed = self.close_draft(ctx, draft);
-            already_closed(closed)?;
-            self.vim.borrow_mut().retired(draft, source);
-        }
+        self.retire_owned_draft(ctx, draft, source)?;
         self.outputs.borrow_mut().remove(&source);
         ctx.unregister(source)
+    }
+
+    pub(super) fn retire_owned_draft(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        source: Rd,
+    ) -> Result<(), Error> {
+        if draft != NONE {
+            already_closed(self.close_draft(ctx, draft))?;
+            self.vim.borrow_mut().retired(draft, source);
+        }
+        Ok(())
     }
 }
 

@@ -171,14 +171,17 @@ fn a_readonly_local_source_can_be_claimed_only_for_its_own_plugin() {
 }
 
 #[test]
-fn cli_and_repl_transcripts_never_join_the_bufferline() {
+fn only_the_focused_named_transcript_appears_in_the_bufferline() {
     let (_rig, _host, _editor, mut tui) = scene("chrome-transcripts", b"abc\n");
     typed(&mut tui, ":cli<CR>");
     assert_eq!(frame(&mut tui).lines[0].trim_end(), "one");
     typed(&mut tui, "<C-d>");
     assert_eq!(frame(&mut tui).lines[0].trim_end(), "*one");
     typed(&mut tui, ":FipeRepl<CR>");
-    assert_eq!(frame(&mut tui).lines[0].trim_end(), "one");
+    let shown = frame(&mut tui);
+    let (name, _) = shown.status.split_once("  ").unwrap();
+    assert!(name.starts_with("[Fipe REPL "));
+    assert_eq!(shown.lines[0].trim_end(), format!("one  *{name}"));
     typed(&mut tui, "<Esc>:e one<CR>");
     assert_eq!(frame(&mut tui).lines[0].trim_end(), "*one");
 }

@@ -186,7 +186,7 @@ fn a_bound_list_counts_every_line_before_history_truncation() {
 }
 
 #[test]
-fn typed_listings_show_their_window_without_a_notice_or_bufferline_entry() {
+fn typed_listings_show_the_focused_window_name_without_a_notice() {
     let (rig, host, editor, mut tui) = scene("notify-listing", true);
     rig.file("other", b"other\n");
     typed(&mut tui, ":e other<CR>");
@@ -201,6 +201,6 @@ fn typed_listings_show_their_window_without_a_notice_or_bufferline_entry() {
         "{}",
         shown.status
     );
-    assert_eq!(shown.lines[0].trim_end(), "one  other");
+    assert_eq!(shown.lines[0].trim_end(), "one  other  *:buffers");
     assert_eq!(history(&host), before);
 }

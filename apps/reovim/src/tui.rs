@@ -264,13 +264,28 @@ fn run(
     if let Some(first) = names.first_mut() {
         (*first, locator) = located(&host.own(), first);
     }
+    let ctx = host.own();
+    let first = names.first().copied();
+    let directory = first.and_then(|name| {
+        let path = format!("/module/fs/root/{name}");
+        let rd = cell::resolve(&ctx, ROOT, &path).ok()?;
+        ops::info(&ctx, rd)
+            .ok()?
+            .flags
+            .contains(reovim_kernel_interface::Flags::CONTAINER)
+            .then_some(rd)
+    });
+    let provider = reovim_plugin_explorer::provider();
+    host.load("directories", provider.module, provider.drivers)?;
+    let service = cell::resolve(&ctx, ROOT, "/self/directories/list")?;
+    editor.directory_provider(service, directory);
     let dev = crate::startup::during("dev.boot", || {
         dev::boot(
             &host,
             table(editor.clone()),
             crate::clipboard::clip(notifier.cloned()),
             dir,
-            names.first().copied(),
+            first.filter(|_| directory.is_none()),
             line,
             locator,
         )

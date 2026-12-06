@@ -1,0 +1,65 @@
+##! A directory provider opens a read-only snapshot, one entry per line.
+##! Row is zero based. Entry returns the exact Resource, including the
+##! parent for the first row when present. Parent returns NONE at root.
+##! Changed reports membership changes since open. The caller releases
+##! the source after its last draft view closes. Create takes one child
+##! name; a trailing slash requests a directory.
+##! directory api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<client.directory>
+use client.window
+## The Listing type.
+pub type Listing {
+    ## The source field.
+    pub source: Rd<()>,
+    ## The lines field.
+    pub lines: U64,
+    ## The spans field.
+    pub spans: Vec<client.window.Span>,
+}
+## The Relist type.
+pub type Relist {
+    ## The source field.
+    pub source: Rd<()>,
+    ## The directory field.
+    pub directory: Rd<()>,
+}
+## The Find type.
+pub type Find {
+    ## The source field.
+    pub source: Rd<()>,
+    ## The entry field.
+    pub entry: Rd<()>,
+    ## The fallback field.
+    pub fallback: U64,
+}
+## The Row type.
+pub type Row {
+    ## The source field.
+    pub source: Rd<()>,
+    ## The row field.
+    pub row: U64,
+}
+## The Create type.
+pub type Create {
+    ## The source field.
+    pub source: Rd<()>,
+    ## The name field.
+    pub name: String,
+}
+## Needs WRITE.
+pub list: (h: Rd<client.directory>) -> (directory: Rd<()>) -> Listing
+## Needs READ.
+pub entry: (h: Rd<client.directory>) -> (source: Rd<()>) -> (row: U64) -> Rd<()>
+## Needs READ.
+pub parent: (h: Rd<client.directory>) -> (source: Rd<()>) -> Rd<()>
+## Needs WRITE.
+pub create: (h: Rd<client.directory>) -> (source: Rd<()>) -> (name: String) -> Rd<()>
+## Needs READ.
+pub changed: (h: Rd<client.directory>) -> (source: Rd<()>) -> Bool
+## Needs WRITE.
+pub release: (h: Rd<client.directory>) -> (source: Rd<()>) -> ()
+## Needs WRITE.
+pub relist: (h: Rd<client.directory>) -> (source: Rd<()>) -> (directory: Rd<()>) -> Listing
+## Needs READ.
+pub position: (h: Rd<client.directory>) -> (source: Rd<()>) -> (entry: Rd<()>) -> (fallback: U64) -> U64

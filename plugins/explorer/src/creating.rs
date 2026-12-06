@@ -72,28 +72,12 @@ impl Loaded {
         }
     }
 
-    fn create(&self, mut ctx: &dyn Calls, text: &str) -> Result<(), Error> {
+    fn create(&self, ctx: &dyn Calls, text: &str) -> Result<(), Error> {
         if text.is_empty() {
             return Ok(());
         }
-        let name = text.strip_suffix('/').unwrap_or(text);
-        if name.is_empty()
-            || name.len() > 255
-            || matches!(name, "." | "..")
-            || name.contains(['/', '\0'])
-        {
-            return Err(Error::Invalid);
-        }
         let dir = self.state.borrow().dir.ok_or(Error::Closed)?;
-        let h = ctx.open(dir, Rights::WRITE)?;
-        let result = if text.ends_with('/') {
-            fs::Call(&mut ctx, h).mkdir(name.into())
-        } else {
-            fs::Call(&mut ctx, h).create(name.into())
-        };
-        let closed = ops::close(ctx, h);
-        let rd = result?;
-        closed?;
+        let rd = create(ctx, dir, text)?;
         self.fill(ctx)?;
         let mut state = self.state.borrow_mut();
         state.at = state
@@ -146,4 +130,25 @@ impl prompt::Api for Loaded {
             form: String::new(),
         })
     }
+}
+
+pub fn create(mut ctx: &dyn Calls, dir: Rd, text: &str) -> Result<Rd, Error> {
+    let name = text.strip_suffix('/').unwrap_or(text);
+    if name.is_empty()
+        || name.len() > 255
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\0'])
+    {
+        return Err(Error::Invalid);
+    }
+    let h = ctx.open(dir, Rights::WRITE)?;
+    let result = if text.ends_with('/') {
+        fs::Call(&mut ctx, h).mkdir(name.into())
+    } else {
+        fs::Call(&mut ctx, h).create(name.into())
+    };
+    let closed = ops::close(ctx, h);
+    let rd = result?;
+    closed?;
+    Ok(rd)
 }

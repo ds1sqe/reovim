@@ -150,6 +150,14 @@ fn canvas_and_kinetic_have_explicit_read_and_mutation_doors() {
 #[test]
 fn committed_window_declarations_render() {
     for (committed, rendered) in [
+        (
+            include_str!("../client.command_line.fipe"),
+            command_line::text("client"),
+        ),
+        (
+            include_str!("../client.directory.fipe"),
+            reovim_client_api::directory::text("client"),
+        ),
         (include_str!("../client.windows.fipe"), windows::text("client")),
         (
             include_str!("../client.window_owner.fipe"),
@@ -207,7 +215,7 @@ fn attachment_query_is_read_only_and_keeps_current_slot() {
 
 #[test]
 fn placement_and_decoration_keep_read_and_write_authority_explicit() {
-    assert_eq!(windows::decl().ver, 4);
+    assert_eq!(windows::decl().ver, 5);
     assert_eq!(geometry::decl().ver, 2);
     let placement = &windows::decl().methods[16];
     assert_eq!(placement.name, "placement");
