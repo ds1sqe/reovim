@@ -2080,7 +2080,7 @@ help_rows="$("$BIN" cli cat /session/1/client/1/self/vim/registers/z)"
 [[ "$help_rows" == "$(cat "$DIR/help-expected")" ]] \
     || fail ":help lost rows in the listing"
 keys words G
-shown words '^xit  *Write the current draft if needed and quit\.'
+shown words '^xit \[path\]  *Write the current draft if needed and quit\.'
 keys words q
 shown words '^note  1:1  r[0-9][0-9]*' bottom
 keys words : p w d Enter
@@ -2171,12 +2171,13 @@ ended named
 [[ "$ENDED" == 0 ]] || fail ":w NAME then :q failed"
 [[ "$(cat "$DIR/note")" == hi ]] || fail ":w NAME did not write"
 
-# A draft written onto an already open file can still hold its own edits.
+# An attempted write onto a loaded file preserves both buffers.
 printf 'one\n' > "$DIR/u.txt"
 start loaded "$DIR" "$BIN u.txt"
 editing loaded u.txt
 keys loaded : new Enter i N Escape : 'w u.txt' Enter
-shown loaded 'written' bottom
+shown loaded 'E139: File is loaded in another buffer' bottom
+[[ $(cat "$DIR/u.txt") == one ]] || fail 'replaced a loaded file'
 keys loaded o MORE Escape : close Enter
 editing loaded u.txt
 keys loaded : qa Enter
@@ -2185,6 +2186,25 @@ shown loaded '^MORE$'
 keys loaded : 'qa!' Enter
 ended loaded
 [[ "$ENDED" == 0 ]] || fail 'forced quit after recovering the draft failed'
+
+# Outside edits must survive a write until the user explicitly forces it.
+printf 'original plan\n' > "$DIR/plan-guard.md"
+sized guard "$DIR" 132 24 "$BIN plan-guard.md"
+editing guard plan-guard.md
+keys guard ggO 'USER LINE' Escape
+shown guard '^USER LINE'
+printf 'AGENT APPENDED\n' >> "$DIR/plan-guard.md"
+keys guard : w Enter
+shown guard 'changed since reading it!!! (add ! to override)' bottom
+[[ $(cat "$DIR/plan-guard.md") == $'original plan\nAGENT APPENDED' ]] \
+    || fail 'write lost the outside edit'
+keys guard : 'w!' Enter
+shown guard 'written' bottom
+[[ $(cat "$DIR/plan-guard.md") == $'USER LINE\noriginal plan' ]] \
+    || fail 'forced write did not save the draft'
+keys guard : q Enter
+ended guard
+[[ "$ENDED" == 0 ]] || fail 'saved plan did not quit'
 
 # --- suspend joins the input reader; resume starts a fresh one ------
 input_reader() {

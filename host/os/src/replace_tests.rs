@@ -77,9 +77,9 @@ fn polling_and_dropping_a_blocked_writer_never_wait_and_paths_serialize() {
     let owned = path.clone();
     let mut job = background_replace(&path, 0, move || {
         held.recv().unwrap();
-        replace_inner(&owned, b"durable", |_| Ok(()))?;
+        let installed = replace_inner(&owned, b"durable", |_| Ok(()))?;
         finished.send(()).unwrap();
-        Ok(())
+        Ok(installed)
     })
     .unwrap();
     assert_eq!(job.poll(), None);

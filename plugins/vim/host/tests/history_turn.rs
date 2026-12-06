@@ -57,6 +57,34 @@ fn a_write_behind_held_b_keeps_later_c_for_the_next_write() {
     reovim_sdk::ops::close(&own, h).unwrap();
 }
 
+#[test]
+fn a_queued_save_checks_the_file_before_starting_its_writer() {
+    let rig = Rig::new("vim-owned-save-outside");
+    rig.file("file", b"before\n");
+    let host = rig.utilities();
+    let editor = Editor::new();
+    let mut tui = opened(
+        &host,
+        one(editor.clone()),
+        rig.clipping(),
+        "",
+        Some("file"),
+        None,
+    )
+    .unwrap();
+    tui.frame(80, 24).unwrap();
+    let _frame = host.wire().frame_scope();
+    rig.hold_flush(true);
+    typed(&mut tui, "AB<Esc>:wq<CR>");
+    assert!(editor.waiting());
+    rig.file("file", b"outside\n");
+    rig.hold_flush(false);
+    saved(&host, &editor, &mut tui);
+    assert!(editor.message().contains("changed since reading it!!!"));
+    assert_eq!(editor.text(), "beforeB\n");
+    assert_eq!(rig.disk("file"), b"outside\n");
+}
+
 fn saved(
     host: &reovim_client::Host,
     editor: &Editor,

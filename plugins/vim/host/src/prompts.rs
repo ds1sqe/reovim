@@ -198,7 +198,9 @@ impl Editor {
         let word = &normalized[from..];
         let candidates = match name {
             "set" => options(word),
-            "write" | "edit" | "explore" => self.names(ctx, word),
+            "write" | "xit" | "wq" | "edit" | "explore" => {
+                self.names(ctx, word)
+            }
             _ => Vec::new(),
         };
         Ok(prompt::Completion {

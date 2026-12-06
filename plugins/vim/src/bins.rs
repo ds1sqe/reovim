@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use reovim_kernel_interface::Decl;
 
 reovim_sdk::declare! {
-    /// A name that reads nothing after it: `wq`, `xit`, `cquit`,
+    /// A name that reads nothing after it: `cquit`,
     /// `nohlsearch`.
     api plain ver 1 {
     }
@@ -196,9 +196,9 @@ pub fn declared() -> [(&'static str, Decl); 63] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
-        ("wq", plain.clone()),
+        ("wq", opened.clone()),
         ("quit", bang.clone()),
-        ("xit", plain.clone()),
+        ("xit", opened.clone()),
         ("cquit", plain.clone()),
         ("substitute", subst::decl()),
         ("set", option::decl()),
@@ -230,9 +230,9 @@ pub fn declared() -> [(&'static str, Decl); 63] {
         ("bnext", plain.clone()),
         ("bprevious", plain.clone()),
         ("bdelete", numbered::decl()),
-        ("qall", bang),
-        ("wall", plain.clone()),
-        ("wqall", plain.clone()),
+        ("qall", bang.clone()),
+        ("wall", bang.clone()),
+        ("wqall", bang),
         ("FipeRun", plain.clone()),
         ("FipeRunNext", plain.clone()),
         ("FipeRunAll", plain.clone()),
@@ -274,7 +274,9 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         "tabnext" | "tabprevious" | "tabmove" => {
             <tab_count::Args as reovim_sdk::Typed>::ty()
         }
-        "edit" | "explore" => <opened::Args as reovim_sdk::Typed>::ty(),
+        "edit" | "explore" | "wq" | "xit" => {
+            <opened::Args as reovim_sdk::Typed>::ty()
+        }
         "substitute" => <subst::Args as reovim_sdk::Typed>::ty(),
         "set" => <option::Args as reovim_sdk::Typed>::ty(),
         "colorscheme" => <scheme::Args as reovim_sdk::Typed>::ty(),
@@ -290,7 +292,9 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         "GitNextHunk" | "GitPreviousHunk" => {
             <hunk_count::Args as reovim_sdk::Typed>::ty()
         }
-        "quit" | "cli" | "qall" => <bang::Args as reovim_sdk::Typed>::ty(),
+        "quit" | "cli" | "qall" | "wall" | "wqall" => {
+            <bang::Args as reovim_sdk::Typed>::ty()
+        }
         _ => <plain::Args as reovim_sdk::Typed>::ty(),
     };
     let Ty::Record(_, fields) = &input else {

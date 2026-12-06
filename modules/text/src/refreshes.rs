@@ -18,6 +18,7 @@ pub struct Refresh {
     source: Rd,
     expected: u64,
     published: u64,
+    version: Option<u64>,
     readers: usize,
     input: Option<Input>,
     bytes: Vec<u8>,
@@ -52,6 +53,7 @@ impl refresh::Api for Text {
                 source,
                 expected,
                 published,
+                version: None,
                 readers: 0,
                 input: None,
                 bytes: Vec::new(),
@@ -170,6 +172,7 @@ impl Text {
         }
         ops::read(ctx, input.held, 0, 0)?;
         self.install_refresh(ctx, job)?;
+        self.remember(job.buffer, job.source, job.version);
         Ok(true)
     }
 
@@ -178,6 +181,7 @@ impl Text {
         mut ctx: &dyn Calls,
         job: &mut Refresh,
     ) -> Result<(), Error> {
+        job.version = crate::write_guard::capture(ctx, job.source)?;
         let h = ctx.open(job.source, Rights::READ)?;
         let leased = source::Call(&mut ctx, h).lease();
         let _ = ops::close(ctx, h);

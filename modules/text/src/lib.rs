@@ -15,6 +15,7 @@ mod refreshes;
 mod resident;
 mod saves;
 mod states;
+mod write_guard;
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -54,10 +55,18 @@ struct State {
     nodes: BTreeMap<Rd, Node>,
     /// Source rd to its one Buffer.
     opened: BTreeMap<Rd, Rd>,
+    holders: BTreeMap<Rd, usize>,
+    versions: BTreeMap<Rd, (Rd, u64)>,
     /// Buffers over nothing made so far, for their names.
     unnamed: u64,
     /// Bytes held across every state of every Buffer.
     held: usize,
+}
+
+impl State {
+    fn loaded(&self, source: Rd) -> bool {
+        self.opened.get(&source).is_some_and(|rd| self.holders.contains_key(rd))
+    }
 }
 
 /// The Driver and its Module in one; pass it twice at `load`.
@@ -67,8 +76,8 @@ struct State {
 /// pressure to the Driver.
 pub struct Text {
     /// The factory, then the APIs each Buffer offers.
-    decls: [Decl; 6],
-    hashes: [Hash; 6],
+    decls: [Decl; 7],
+    hashes: [Hash; 7],
     state: RefCell<State>,
     limit: usize,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
@@ -184,6 +193,7 @@ impl Text {
             publish::decl(),
             bytes::decl(),
             refresh::decl(),
+            reovim_text_api::write_guard::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
         Self {
@@ -222,9 +232,22 @@ impl Text {
             return Ok(rd);
         }
         let home = home.ok_or(Error::Invalid)?;
-        if let Some(input) = resident::open(ctx, source)? {
-            return self.byte_buffer(ctx, home, source, input);
-        }
+        let version = write_guard::capture(ctx, source)?;
+        let rd = if let Some(input) = resident::open(ctx, source)? {
+            self.byte_buffer(ctx, home, source, input)?
+        } else {
+            self.read_buffer(ctx, home, source)?
+        };
+        self.remember(rd, source, version);
+        Ok(rd)
+    }
+
+    fn read_buffer(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+        source: Rd,
+    ) -> Result<Rd, Error> {
         let bytes = fetch(ctx, source)?;
         if bytes.len() > self.limit - self.state.borrow().held {
             return Err(Error::NoSpace);
@@ -327,6 +350,7 @@ impl Text {
         let draft = history.draft()?.to_vec();
         drop(state);
         store(ctx, source, &draft)?;
+        self.remember(rd, source, write_guard::capture(ctx, source)?);
         let mut state = self.state.borrow_mut();
         if let Some(Node::Buffer { history, .. }) = state.nodes.get_mut(&rd) {
             history.published();
@@ -350,22 +374,66 @@ impl Text {
         else {
             return Err(Error::Unsupported);
         };
-        let adopt = source.is_none() && !state.opened.contains_key(&target);
+        let adopt = source.is_none() && !state.loaded(target);
         let draft = history.draft()?.to_vec();
         drop(state);
         store(ctx, target, &draft)?;
         if !adopt {
             return Ok(());
         }
-        let mut state = self.state.borrow_mut();
-        if let Some(Node::Buffer { source, history }) = state.nodes.get_mut(&rd)
+        let version = write_guard::capture(ctx, target)?;
+        self.adopt(ctx, rd, target)?;
+        self.remember(rd, target, version);
+        if let Some(Node::Buffer { history, .. }) =
+            self.state.borrow_mut().nodes.get_mut(&rd)
         {
-            *source = Some(target);
             history.published();
         }
-        state.opened.insert(target, rd);
+        Ok(())
+    }
+
+    /// A closed Buffer keeps its history, but only the adopting Buffer
+    /// can publish to the transferred source.
+    fn adopt(&self, ctx: &dyn Calls, rd: Rd, target: Rd) -> Result<(), Error> {
+        let state = self.state.borrow();
+        if state.loaded(target) {
+            return Err(Error::Stale);
+        }
+        let previous = state.opened.get(&target).copied();
         drop(state);
-        self.add(ctx, rd, "source", Flags::READ, &[], Node::Pointer(target))?;
+        let pointer = previous
+            .map(|old| reovim_sdk::ops::lookup(ctx, old, "source"))
+            .transpose()?;
+        let new = self.add(
+            ctx,
+            rd,
+            "source",
+            Flags::READ,
+            &[],
+            Node::Pointer(target),
+        )?;
+        if let Some(pointer) = pointer
+            && let Err(error) = ctx.unregister(pointer)
+        {
+            ctx.unregister(new)?;
+            self.state.borrow_mut().nodes.remove(&new);
+            return Err(error);
+        }
+        let mut state = self.state.borrow_mut();
+        if let Some((previous, pointer)) = previous.zip(pointer) {
+            state.nodes.remove(&pointer);
+            state.versions.remove(&previous);
+        }
+        if let Some(Node::Buffer { source, .. }) =
+            previous.and_then(|rd| state.nodes.get_mut(&rd))
+        {
+            *source = None;
+        }
+        let Some(Node::Buffer { source, .. }) = state.nodes.get_mut(&rd) else {
+            return Err(Error::Gone);
+        };
+        *source = Some(target);
+        state.opened.insert(target, rd);
         Ok(())
     }
 
@@ -392,8 +460,11 @@ impl Text {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let [open, text, history, publish, bytes, refresh] = self.hashes;
+        let [open, text, history, publish, bytes, refresh, guard] = self.hashes;
         match api {
+            a if a == guard => reovim_text_api::write_guard::dispatch(
+                self, ctx, rd, number, input,
+            ),
             a if a == open => open::dispatch(self, ctx, rd, number, input),
             a if a == text => text::dispatch(self, ctx, rd, number, input),
             a if a == history => {
@@ -473,7 +544,7 @@ impl publish::Api for Text {
         rd: Rd,
         expected: u64,
     ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, expected, None)
+        self.start_saving(ctx, rd, expected, None, None)
     }
 
     fn start_save_as(
@@ -482,7 +553,7 @@ impl publish::Api for Text {
         rd: Rd,
         request: publish::SaveAs,
     ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, request.expected, Some(request.target))
+        self.start_saving(ctx, rd, request.expected, Some(request.target), None)
     }
 
     fn save(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
@@ -509,6 +580,10 @@ impl Module for Text {
 
 impl Driver for Text {
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+        let mut state = self.state.borrow_mut();
+        if matches!(state.nodes.get(&rd), Some(Node::Buffer { .. })) {
+            *state.holders.entry(rd).or_default() += 1;
+        }
         self.refresh_opened(rd);
         Reply::ok(rd.0)
     }
@@ -543,6 +618,15 @@ impl Driver for Text {
         if self.refreshes.borrow().contains_key(&Rd(h)) {
             return self.close_refresh(ctx, Rd(h)).into();
         }
+        let mut state = self.state.borrow_mut();
+        match state.holders.get_mut(&Rd(h)) {
+            Some(1) => {
+                state.holders.remove(&Rd(h));
+            }
+            Some(count) => *count -= 1,
+            None => {}
+        }
+        drop(state);
         let save = self.saves.borrow_mut().remove(&Rd(h));
         if let Some(mut save) = save {
             self.release_save(ctx, &mut save);

@@ -186,7 +186,7 @@ pub fn size() -> Result<(u16, u16), Error> {
 pub struct Replacement;
 
 impl Replacement {
-    pub const fn poll(&mut self) -> Option<Result<(), Error>> {
+    pub const fn poll(&mut self) -> Option<Result<Stat, Error>> {
         Some(Err(Error::Unsupported))
     }
 }
@@ -234,7 +234,7 @@ impl Source {
 pub struct Staged;
 
 impl Staged {
-    pub const fn poll(&mut self) -> Option<Result<(), Error>> {
+    pub const fn poll(&mut self) -> Option<Result<Stat, Error>> {
         Some(Err(Error::Unsupported))
     }
     pub const fn write(&mut self, _: u64, _: &[u8]) -> Result<bool, Error> {

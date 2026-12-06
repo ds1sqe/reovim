@@ -24,7 +24,7 @@ pub struct Staged {
 }
 
 impl Staged {
-    pub fn poll(&mut self) -> Option<Result<(), Error>> {
+    pub fn poll(&mut self) -> Option<Result<super::Stat, Error>> {
         self.writer.poll()
     }
 
@@ -91,7 +91,7 @@ fn receive(
     length: u64,
     input: &Receiver<Part>,
     mut observe: impl FnMut(super::ReplaceStep) -> std::io::Result<()>,
-) -> Result<(), Error> {
+) -> Result<super::Stat, Error> {
     let old = atomic_target(path)?;
     let temporary = format!("{path}.{}~", std::process::id());
     let mut file = OpenOptions::new()

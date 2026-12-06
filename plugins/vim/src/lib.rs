@@ -263,6 +263,12 @@ pub enum Effect {
     /// `:w NAME`: the draft written to that file, resolved under the
     /// directory the Client started Vim in; `true` for `:w! NAME`.
     SaveAs(String, bool),
+    /// Write to the optional name, then leave after durable success.
+    WriteQuit {
+        path: String,
+        bang: bool,
+        only_changed: bool,
+    },
     Quit(Quit),
     /// Navigate the Client's source-backed drafts, retaining unsaved text.
     Switch(Switch),
@@ -274,7 +280,7 @@ pub enum Effect {
     List,
     /// Write the modified current draft and retained source-backed drafts.
     /// Later candidates are attempted after failure; the Client stays.
-    SaveAll,
+    SaveAll(bool),
     /// `:exp[lore][!] [NAME]`: the Client asked to show an rd in this
     /// region, in the Plugin its table gives that rd's shape. The
     /// record's `path`, resolved as `:w NAME` is, or the directory
@@ -344,7 +350,7 @@ pub enum Quit {
     /// `:wqall`: save drafts in order, stopping at the first failure;
     /// leave only after every required write is durable. Unchanged
     /// unnamed and missing-file drafts require no write.
-    WriteAll,
+    WriteAll(bool),
 }
 
 /// A request to select a retained source-backed draft.

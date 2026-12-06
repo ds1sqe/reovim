@@ -13,11 +13,18 @@ use stream::Stream;
 
 const MAX_SAVES: usize = 64;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Finish {
+    Copy,
+    Partial,
+    Publish,
+    Adopt,
+}
+
 pub struct Save {
     buffer: Rd,
     target: Rd,
-    adopt: bool,
-    publish: bool,
+    finish: Finish,
     pub(super) held: Option<Handle>,
     stream: Option<Rc<RefCell<Stream>>>,
     charge: usize,
@@ -60,6 +67,7 @@ impl Text {
         rd: Rd,
         expected: u64,
         target: Option<Rd>,
+        partial: Option<Vec<u8>>,
     ) -> Result<Rd, Error> {
         self.saving_idle(ctx, rd)?;
         if self.saves.borrow().len() >= MAX_SAVES {
@@ -75,12 +83,21 @@ impl Text {
             return Err(Error::Stale);
         }
         let target = target.or(*source).ok_or(Error::Invalid)?;
-        let adopt = source.is_none() && !state.opened.contains_key(&target);
-        let publish = *source == Some(target) || adopt;
-        let (bytes, stream) = self.capture(history, state.held)?;
+        let finish = match *source {
+            _ if partial.is_some() => Finish::Partial,
+            Some(over) if over == target => Finish::Publish,
+            None if !state.loaded(target) => Finish::Adopt,
+            _ => Finish::Copy,
+        };
+        let (bytes, stream) = partial.map_or_else(
+            || self.capture(history, state.held),
+            |bytes| Ok((bytes, None)),
+        )?;
         let charge = stream.as_ref().map_or(0, |stream| stream.charge);
         drop(state);
-        self.validate_input(ctx, rd)?;
+        if finish != Finish::Partial {
+            self.validate_input(ctx, rd)?;
+        }
         {
             let mut state = self.state.borrow_mut();
             crate::fits(charge, self.limit - state.held)?;
@@ -104,8 +121,7 @@ impl Text {
             Save {
                 buffer: rd,
                 target,
-                adopt,
-                publish,
+                finish,
                 held: Some(held),
                 stream: stream.map(|stream| Rc::new(RefCell::new(stream))),
                 charge,
@@ -262,34 +278,27 @@ impl Text {
     }
 
     fn install_save(&self, ctx: &dyn Calls, save: &Save) -> Result<(), Error> {
-        if !save.publish {
+        if save.finish == Finish::Copy {
             return Ok(());
         }
-        if save.adopt && self.state.borrow().opened.contains_key(&save.target) {
-            return Err(Error::Stale);
+        let version =
+            crate::write_guard::written(ctx, save.held.ok_or(Error::Gone)?)?;
+        if save.finish == Finish::Partial {
+            self.remember(save.buffer, save.target, version);
+            return Ok(());
         }
-        if save.adopt {
-            self.add(
-                ctx,
-                save.buffer,
-                "source",
-                Flags::READ,
-                &[],
-                Node::Pointer(save.target),
-            )?;
+        if save.finish == Finish::Adopt {
+            self.adopt(ctx, save.buffer, save.target)?;
         }
         let mut state = self.state.borrow_mut();
-        let Some(Node::Buffer { source, history }) =
+        let Some(Node::Buffer { history, .. }) =
             state.nodes.get_mut(&save.buffer)
         else {
             return Err(Error::Gone);
         };
         history.publish(save.status.revision)?;
-        if save.adopt {
-            *source = Some(save.target);
-            state.opened.insert(save.target, save.buffer);
-        }
         drop(state);
+        self.remember(save.buffer, save.target, version);
         ctx.changed(save.buffer, Kind::Modify)
     }
 }

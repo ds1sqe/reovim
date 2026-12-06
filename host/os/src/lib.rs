@@ -111,6 +111,15 @@ pub struct Stat {
     pub kind: Kind,
     pub len: u64,
     pub mtime: u64,
+    /// Native device and file number, comparable across observations.
+    ///
+    /// ```no_run
+    /// let file = reovim_host::fs::stat("note")?;
+    /// let alias = reovim_host::fs::stat("./note")?;
+    /// assert_eq!(file.identity, alias.identity);
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    pub identity: (u64, u64),
 }
 
 /// One child of a directory.
@@ -203,6 +212,20 @@ pub mod fs {
         ///
         /// See [`start_replace`] for an example.
         pub fn poll(&mut self) -> Option<Result<(), Error>> {
+            self.poll_written().map(|result| result.map(drop))
+        }
+
+        /// Metadata of the bytes installed by this job, taken from its
+        /// descriptor before another writer can replace the path.
+        ///
+        /// ```no_run
+        /// # fn example(mut job: reovim_host::fs::Replacement) {
+        /// if let Some(Ok(file)) = job.poll_written() {
+        ///     assert_eq!(file.kind, reovim_host::Kind::File);
+        /// }
+        /// # }
+        /// ```
+        pub fn poll_written(&mut self) -> Option<Result<Stat, Error>> {
             self.0.poll()
         }
     }
@@ -233,6 +256,20 @@ pub mod fs {
     impl Staged {
         /// Observe completion without waiting; see [`start_staged`].
         pub fn poll(&mut self) -> Option<Result<(), Error>> {
+            self.poll_written().map(|result| result.map(drop))
+        }
+
+        /// Metadata of the bytes installed by this job, taken from its
+        /// descriptor before another writer can replace the path.
+        ///
+        /// ```no_run
+        /// # fn example(mut job: reovim_host::fs::Staged) {
+        /// if let Some(Ok(file)) = job.poll_written() {
+        ///     assert_eq!(file.kind, reovim_host::Kind::File);
+        /// }
+        /// # }
+        /// ```
+        pub fn poll_written(&mut self) -> Option<Result<Stat, Error>> {
             self.0.poll()
         }
 

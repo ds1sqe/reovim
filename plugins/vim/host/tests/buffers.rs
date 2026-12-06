@@ -680,3 +680,14 @@ fn default_quit_all_key_leaves_both_splits() {
     assert!(screen.iter().any(|line| line.trim_end() == "ghi"));
     assert_eq!(s.go("<Space>qa"), Step::Quit(0));
 }
+
+#[test]
+fn write_all_checks_the_file_behind_a_noncurrent_draft() {
+    let mut s = Scene::new("guard-hidden", Some("a"));
+    let hidden = s.preload("b");
+    s.modified(hidden, b"edited\n");
+    s.rig.file("b", b"outside\n");
+    assert_ne!(s.go(":wqa<CR>"), Step::Quit(0));
+    assert!(said(&mut s.tui).contains("changed since reading"));
+    assert_eq!(s.rig.disk("b"), b"outside\n");
+}

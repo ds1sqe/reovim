@@ -869,8 +869,10 @@ fn edit_after_write_to_loaded(
     }
     common::completed(&it.host, &mut tui, ":new<CR>iN<Esc>");
     let draft = it.view(it.api(read_current).unwrap().window).over;
+    let original = it.rig.disk(target);
     common::completed(&it.host, &mut tui, &format!(":w {target}<CR>"));
-    assert_eq!(it.rig.disk(target), b"N\n");
+    assert!(reovim_rig::status(&mut tui).contains("E139:"));
+    assert_eq!(it.rig.disk(target), original);
     common::completed(&it.host, &mut tui, "oMORE<Esc>");
     (it, tui, draft)
 }

@@ -7,11 +7,29 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
+use reovim_text_api::write_guard;
 
 use super::{
     Calls, E32, E37, E212, Editor, Error, Handle, Quit, Rd, decode, format,
     ops, publish, rooted, start_draft,
 };
+
+const CHANGED: &str = concat!(
+    "WARNING: The file has been changed since reading it!!! ",
+    "(add ! to override)"
+);
+
+pub fn start_source(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    apis: &[super::Hash],
+    bang: bool,
+) -> Result<Rd, Error> {
+    if !bang && apis.contains(&write_guard::hash()) {
+        return write_guard::Call(&mut ctx, h).start(0);
+    }
+    publish::Call(&mut ctx, h).start_save(0)
+}
 
 #[derive(Clone, Copy)]
 enum Content {
@@ -23,6 +41,7 @@ pub struct Writing {
     held: Handle,
     content: Content,
     remaining: VecDeque<Rd>,
+    force_remaining: bool,
     target: Option<Rd>,
     refusal: Option<&'static str>,
     pub(super) quit: Option<Quit>,
@@ -69,19 +88,51 @@ impl Editor {
         !key.is_some_and(|key| self.vim.borrow().background_key(key))
     }
 
+    pub(super) fn write_quit(
+        &self,
+        ctx: &dyn Calls,
+        path: &str,
+        bang: bool,
+        only_changed: bool,
+    ) -> Result<(), Error> {
+        if self.active_output()?.is_some() {
+            return self.close_output(ctx);
+        }
+        if !self.repl_writable() {
+            return Ok(());
+        }
+        let stay = self.stay()?;
+        if only_changed
+            && stay.modifiable
+            && !super::unsaved_draft(ctx, stay.draft)?
+        {
+            return self.finish_quit(ctx, Quit::Write);
+        }
+        let started = if path.is_empty() {
+            self.start_write(ctx, bang)?
+        } else {
+            self.start_write_as(ctx, path, bang)?
+        };
+        if started {
+            self.writing.borrow_mut().as_mut().ok_or(Error::Closed)?.quit =
+                Some(Quit::Write);
+        }
+        Ok(())
+    }
+
     pub(super) fn start_write(
         &self,
         ctx: &dyn Calls,
         bang: bool,
     ) -> Result<bool, Error> {
         if self.vim.borrow().source().is_some() {
-            return self.start_job(ctx, None);
+            return self.start_job(ctx, None, bang);
         }
         let Some(name) = self.stay()?.name.clone() else {
             self.fails(E32);
             return Ok(false);
         };
-        self.start_onto(ctx, &rooted(&name), bang)
+        self.start_write_as(ctx, &rooted(&name), bang)
     }
 
     pub(super) fn start_write_as(
@@ -90,41 +141,33 @@ impl Editor {
         name: &str,
         bang: bool,
     ) -> Result<bool, Error> {
-        let Some(target) = self.at(ctx, name)? else {
-            return self.start_onto(ctx, name, bang);
-        };
-        if Some(target) == self.vim.borrow().source() {
-            return self.start_write(ctx, bang);
-        }
-        self.start_job(ctx, Some(target))
-    }
-
-    fn start_onto(
-        &self,
-        ctx: &dyn Calls,
-        name: &str,
-        bang: bool,
-    ) -> Result<bool, Error> {
-        self.onto(ctx, name, bang, |target| self.start_job(ctx, Some(target)))
+        self.onto(ctx, name, bang, |target| {
+            let other = Some(target) != self.vim.borrow().source();
+            self.start_job(ctx, other.then_some(target), bang)
+        })
     }
 
     fn start_job(
         &self,
         mut ctx: &dyn Calls,
         target: Option<Rd>,
+        bang: bool,
     ) -> Result<bool, Error> {
         if self.writing.borrow().is_some() {
             return Err(Error::Busy);
         }
+        let stay = self.stay()?;
         self.save_capacity()?;
         self.fixing(ctx)?;
-        let stay = self.stay()?;
-        let mut call = publish::Call(&mut ctx, stay.h);
         let started = match target {
-            None => call.start_save(0),
-            Some(target) => {
-                call.start_save_as(publish::SaveAs { expected: 0, target })
-            }
+            None => start_source(
+                ctx,
+                stay.h,
+                &ops::info(ctx, stay.draft)?.apis,
+                bang,
+            ),
+            Some(target) => publish::Call(&mut ctx, stay.h)
+                .start_save_as(publish::SaveAs { expected: 0, target }),
         };
         self.watch_job(ctx, started, target, Content::Buffer(stay.draft))
     }
@@ -139,6 +182,19 @@ impl Editor {
             return Err(Error::Busy);
         }
         self.save_capacity()?;
+        let stay = self.stay()?;
+        if Some(target) == self.vim.borrow().source()
+            && ops::info(ctx, stay.draft)?.apis.contains(&write_guard::hash())
+        {
+            let started =
+                write_guard::Call(&mut ctx, stay.h).write_partial(bytes);
+            return self.watch_job(
+                ctx,
+                started,
+                Some(target),
+                Content::Buffer(stay.draft),
+            );
+        }
         let h = ctx.open(target, Rights::WRITE)?;
         let started = store::Call(&mut ctx, h).start(bytes);
         let _ = ops::close(ctx, h);
@@ -149,10 +205,11 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         draft: Rd,
+        bang: bool,
     ) -> Result<bool, Error> {
         self.save_capacity()?;
         let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
-        let started = start_draft(ctx, h, draft);
+        let started = start_draft(ctx, h, draft, bang);
         let _ = ops::close(ctx, h);
         self.watch_job(ctx, started, None, Content::Buffer(draft))
     }
@@ -164,6 +221,10 @@ impl Editor {
         target: Option<Rd>,
         content: Content,
     ) -> Result<bool, Error> {
+        if matches!(started, Ok(Rd::NONE)) {
+            self.fails(CHANGED);
+            return Ok(false);
+        }
         self.save_started(ctx)?;
         let job = match started {
             Ok(job) => job,
@@ -186,6 +247,7 @@ impl Editor {
             content,
             target,
             remaining: VecDeque::new(),
+            force_remaining: false,
             refusal: None,
             quit: None,
             global: false,
@@ -257,7 +319,8 @@ impl Editor {
         ctx: &dyn Calls,
         write: Writing,
     ) -> Result<(), Error> {
-        let continued = continue_all(self, ctx, write.remaining);
+        let continued =
+            continue_all(self, ctx, write.remaining, write.force_remaining);
         if let Err(error) = continued {
             self.save_finished(ctx, format!("{error:?}"))?;
             return Err(error);
@@ -384,6 +447,9 @@ impl Editor {
         write: &Writing,
         cause: &str,
     ) -> String {
+        if cause == reovim_text_api::SOURCE_CHANGED {
+            return CHANGED.into();
+        }
         if cause == "Unsupported" {
             return format!(
                 "{E212}: Streamed save requires atomic replacement"
@@ -425,10 +491,11 @@ pub fn continue_all(
     editor: &Editor,
     ctx: &dyn Calls,
     mut remaining: VecDeque<Rd>,
+    bang: bool,
 ) -> Result<bool, Error> {
     let current = editor.vim.borrow().buffer().ok_or(Error::Closed)?;
     while let Some(draft) = remaining.pop_front() {
-        let success = match editor.write_candidate(ctx, draft, current) {
+        let success = match editor.write_candidate(ctx, draft, current, bang) {
             Ok(success) => success,
             Err(error) => editor.write_failed(ctx, draft, current, error)?,
         };
@@ -438,6 +505,7 @@ pub fn continue_all(
         }
         if let Some(write) = editor.writing.borrow_mut().as_mut() {
             write.remaining = remaining;
+            write.force_remaining = bang;
             return Ok(true);
         }
     }

@@ -27,6 +27,7 @@ pub struct Save {
     source: Rd,
     path: String,
     writer: Writer,
+    version: Option<u64>,
     status: store::Status,
 }
 
@@ -36,10 +37,12 @@ enum Writer {
 }
 
 impl Writer {
-    fn poll(&mut self) -> Option<Result<(), reovim_host::Error>> {
+    fn poll(
+        &mut self,
+    ) -> Option<Result<reovim_host::Stat, reovim_host::Error>> {
         match self {
-            Self::Whole(writer) => writer.poll(),
-            Self::Stream { writer, .. } => writer.poll(),
+            Self::Whole(writer) => writer.poll_written(),
+            Self::Stream { writer, .. } => writer.poll_written(),
         }
     }
 }
@@ -74,14 +77,14 @@ impl Fs {
         path: String,
         bytes: Vec<u8>,
     ) -> Result<(), Error> {
-        ctx.report(job, Flags::READ, &[])?;
+        ctx.report(job, Flags::READ, &[store::version::decl()])?;
         let writer = Writer::Whole(
             host::start_replace(&path, bytes).map_err(write_error)?,
         );
         let status = store::Status { done: false, error: String::new() };
         self.saves
             .borrow_mut()
-            .insert(job, Save { source, path, writer, status });
+            .insert(job, Save { source, path, writer, status, version: None });
         Ok(())
     }
 
@@ -121,33 +124,25 @@ impl Fs {
         let mut saves = self.saves.borrow_mut();
         let save = saves.get_mut(&rd).ok_or(Error::Gone)?;
         let result = (!save.status.done).then(|| save.writer.poll()).flatten();
+        if let Some(Ok(stat)) = result {
+            let (_, version) =
+                self.record(save.source, super::Observation::Present(stat))?;
+            save.version = Some(version);
+        }
         if let Some(result) = result {
             save.status.done = true;
             save.status.error = result.err().map_or_else(String::new, cause);
         }
         let source = save.source;
-        let path = save.path.clone();
         let bytes = part(&encode(&save.status), at, len);
         drop(saves);
-        if result == Some(Ok(())) {
-            self.source_saved(ctx, source, &path)?;
+        if matches!(result, Some(Ok(_))) {
+            ctx.changed(source, Kind::Modify)?;
         }
         if result.is_some() {
             ctx.changed(rd, Kind::Modify)?;
         }
         Ok(bytes)
-    }
-    fn source_saved(
-        &self,
-        ctx: &dyn Calls,
-        source: Rd,
-        path: &str,
-    ) -> Result<(), Error> {
-        let mtime = host::stat(path).ok().map(|s| s.mtime);
-        if let Some(node) = self.nodes.borrow_mut().get_mut(&source) {
-            node.seen = mtime.map(super::Observation::Present);
-        }
-        ctx.changed(source, Kind::Modify)
     }
 }
 
@@ -179,14 +174,14 @@ impl Fs {
         ctx.report(
             job,
             Flags::READ.union(Flags::WRITE),
-            &[store::staged::decl()],
+            &[store::staged::decl(), store::version::decl()],
         )?;
         let writer = host::start_staged(&path, length).map_err(write_error)?;
         let writer = Writer::Stream { writer, at: 0, length, sealed: false };
         let status = store::Status { done: false, error: String::new() };
         self.saves
             .borrow_mut()
-            .insert(job, Save { source, path, writer, status });
+            .insert(job, Save { source, path, writer, status, version: None });
         Ok(())
     }
 
@@ -234,5 +229,30 @@ impl store::staged::Api for Fs {
         }
         *sealed = true;
         Ok(())
+    }
+}
+
+impl store::version::Api for Fs {
+    fn capture(&self, ctx: &dyn Calls, rd: Rd) -> Result<u64, Error> {
+        if let Some(save) = self.saves.borrow().get(&rd) {
+            return save.version.ok_or(Error::Busy);
+        }
+        let (path, _) = self.path(rd)?;
+        self.observe(ctx, rd, &path).map(|(_, version)| version)
+    }
+
+    fn changed(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<bool, Error> {
+        if let Some(save) = self.saves.borrow().get(&rd) {
+            return Ok(save.version.ok_or(Error::Busy)? != expected);
+        }
+        let (path, _) = self.path(rd)?;
+        let (now, version) = self.observe(ctx, rd, &path)?;
+        Ok(matches!(now, super::Observation::Present(stat)
+            if stat.kind == reovim_host::Kind::File && version != expected))
     }
 }

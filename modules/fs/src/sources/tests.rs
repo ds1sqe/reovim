@@ -32,7 +32,12 @@ fn file(name: &str) -> (File, Fs, Rd, u64) {
     let rd = Rd(7);
     fs.nodes.borrow_mut().insert(
         rd,
-        Node { path: path.to_str().unwrap().into(), dir: false, seen: None },
+        Node {
+            path: path.to_str().unwrap().into(),
+            dir: false,
+            seen: None,
+            version: 0,
+        },
     );
     fs.sources.borrow_mut().home = Some(Rd(8));
     let issuer = fs.sources.borrow_mut().open(rd, Rights::READ).unwrap();

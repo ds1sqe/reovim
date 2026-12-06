@@ -129,3 +129,33 @@ declare! {
     record Page { expected: u64, first: u64, count: u32 }
     record Window { generation: u64, first: u64, text: utf8(65536) }
 }
+
+declare! {
+    #[allow(unused_imports)]
+    /// Start a save against the last observed version of the Buffer's source.
+    /// An immediate refusal returns Rd::NONE. A deferred refusal reports
+    /// [`SOURCE_CHANGED`](crate::SOURCE_CHANGED) in the job status.
+    /// A partial write to that source updates its observed version upon
+    /// completion without publishing a revision. Read its job as
+    /// [`publish::Status`](crate::publish::Status).
+    ///
+    /// ```
+    /// use reovim_text_api::write_guard;
+    /// assert_eq!(write_guard::decl().method(0).unwrap().name, "start");
+    /// ```
+    api write_guard ver 1 {
+        0 start(expected: u64) -> Rd: WRITE;
+        1 write_partial(bytes: [u8; u32::MAX]) -> Rd: WRITE;
+    }
+}
+
+/// Machine-readable publish status when a guarded save found an outside edit.
+///
+/// ```
+/// use reovim_text_api::{publish, SOURCE_CHANGED};
+/// let status = publish::Status {
+///     done: true, error: SOURCE_CHANGED.into(), revision: 2,
+/// };
+/// assert_eq!(status.error, SOURCE_CHANGED);
+/// ```
+pub const SOURCE_CHANGED: &str = "SourceChanged";

@@ -24,7 +24,7 @@ fn outcome(job: &mut Staged) -> Result<(), Error> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(result) = job.poll() {
-            return result;
+            return result.map(drop);
         }
         assert!(Instant::now() < deadline, "staged worker did not finish");
         std::thread::yield_now();

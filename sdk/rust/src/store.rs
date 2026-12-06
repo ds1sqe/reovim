@@ -59,3 +59,19 @@ crate::declare! {
         0 seal() -> (): WRITE;
     }
 }
+
+crate::declare! {
+    #[allow(unused_imports)]
+    /// A source version, opaque and comparable only on the same Resource.
+    /// A replacement job reports the version it installed. A missing
+    /// destination has no content to protect.
+    ///
+    /// ```
+    /// use reovim_sdk::store::version;
+    /// assert_eq!(version::decl().method(1).unwrap().name, "changed");
+    /// ```
+    api version ver 1 {
+        0 capture() -> u64: READ;
+        1 changed(expected: u64) -> bool: READ;
+    }
+}

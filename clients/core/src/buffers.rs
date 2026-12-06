@@ -474,6 +474,9 @@ impl Buffers {
         if !versioned {
             apis.retain(|d| d.hash() != history::hash());
         }
+        if info.apis.contains(&reovim_text_api::write_guard::hash()) {
+            apis.push(reovim_text_api::write_guard::decl());
+        }
         if byte_source {
             apis.retain(|d| d.hash() != text::hash());
         }
@@ -905,6 +908,11 @@ impl Buffers {
     ) -> Result<Vec<u8>, Error> {
         let [list, text, history, publish, draft, readback, view, pages] =
             self.hashes;
+        if api == reovim_text_api::write_guard::hash() {
+            return reovim_text_api::write_guard::dispatch(
+                self, ctx, rd, number, input,
+            );
+        }
         match api {
             a if a == list => buffers::dispatch(self, ctx, rd, number, input),
             a if a == text => text::dispatch(self, ctx, rd, number, input),
@@ -922,6 +930,27 @@ impl Buffers {
             a if a == pages => pages::dispatch(self, ctx, rd, number, input),
             _ => Err(Error::Unsupported),
         }
+    }
+}
+
+impl reovim_text_api::write_guard::Api for Buffers {
+    fn start(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<Rd, Error> {
+        self.start_saving(ctx, rd, expected, None, true)
+    }
+
+    fn write_partial(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        bytes: Vec<u8>,
+    ) -> Result<Rd, Error> {
+        reovim_text_api::write_guard::Call(&mut ctx, self.handle(rd)?)
+            .write_partial(bytes)
     }
 }
 
@@ -1017,7 +1046,7 @@ impl publish::Api for Buffers {
         rd: Rd,
         expected: u64,
     ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, expected, None)
+        self.start_saving(ctx, rd, expected, None, false)
     }
 
     fn start_save_as(
@@ -1026,7 +1055,13 @@ impl publish::Api for Buffers {
         rd: Rd,
         request: publish::SaveAs,
     ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, request.expected, Some(request.target))
+        self.start_saving(
+            ctx,
+            rd,
+            request.expected,
+            Some(request.target),
+            false,
+        )
     }
 
     fn save(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {

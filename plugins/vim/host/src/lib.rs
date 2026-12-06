@@ -275,7 +275,9 @@ const fn asked(effect: &Effect) -> Option<&'static str> {
         Effect::Edits(_) => Some(EDIT),
         Effect::Undo => Some("undo"),
         Effect::Redo => Some("redo"),
-        Effect::Save(_) | Effect::SaveAs(..) | Effect::SaveAll => Some("write"),
+        Effect::Save(_) | Effect::SaveAs(..) | Effect::SaveAll(_) => {
+            Some("write")
+        }
         Effect::Reload(_) => Some("reload"),
         _ => None,
     }
@@ -298,7 +300,10 @@ const fn key_operation(effect: &Effect) -> &'static str {
         Effect::Edits(_) => EDIT,
         Effect::Undo => "undo",
         Effect::Redo => "redo",
-        Effect::Save(_) | Effect::SaveAs(..) | Effect::SaveAll => "write",
+        Effect::Save(_)
+        | Effect::SaveAs(..)
+        | Effect::SaveAll(_)
+        | Effect::WriteQuit { .. } => "write",
         Effect::Reload(_) | Effect::Open(_) => "edit",
         Effect::Explore(_) => "explore",
         Effect::Switch(_) => "buffer",
@@ -2023,11 +2028,14 @@ impl Editor {
             Effect::Tree(want) => self.tree_read(ctx, &want),
             Effect::Rows(want) => self.row_read(ctx, &want),
             Effect::Page(want) => self.page_read(ctx, &want),
+            Effect::WriteQuit { path, bang, only_changed } => {
+                self.write_quit(ctx, &path, bang, only_changed)
+            }
             Effect::Quit(how) => self.quit(ctx, how),
             Effect::Switch(to) => self.switched(ctx, to, false),
             Effect::Close(name, bang) => self.closed(ctx, &name, bang),
             Effect::List => self.list(ctx),
-            Effect::SaveAll => self.save_all(ctx).map(drop),
+            Effect::SaveAll(bang) => self.save_all(ctx, bang).map(drop),
             Effect::Explore(open) => {
                 let name = (!open.path.is_empty()).then_some(open.path);
                 self.explore(ctx, name.as_deref(), open.bang)
@@ -2436,7 +2444,19 @@ impl Editor {
         bang: bool,
         write: impl FnOnce(Rd) -> Result<bool, Error>,
     ) -> Result<bool, Error> {
-        match self.making(ctx, path, bang) {
+        let target = self.at(ctx, path)?;
+        if self.loaded_write_target(ctx, path, target)? {
+            self.fails("E139: File is loaded in another buffer");
+            return Ok(false);
+        }
+        let destination = target.map_or_else(
+            || self.making(ctx, path, bang),
+            |rd| {
+                Ok((bang || Some(rd) == self.vim.borrow().source())
+                    .then_some(rd))
+            },
+        );
+        match destination {
             Ok(Some(target)) => write(target),
             Ok(None) => {
                 self.fails(E13);
@@ -2449,6 +2469,28 @@ impl Editor {
                 Ok(false)
             }
         }
+    }
+
+    fn loaded_write_target(
+        &self,
+        ctx: &dyn Calls,
+        path: &str,
+        target: Option<Rd>,
+    ) -> Result<bool, Error> {
+        let current = self.stay()?.draft;
+        let anchored = self.new_name(ctx, path)?;
+        let dir = self.dir.borrow();
+        let path = anchored.as_deref().map(|name| as_given(&dir, name));
+        if self.listed(ctx)?.iter().any(|item| {
+            item.draft != current
+                && (Some(item.source) == target
+                    || Some(item.path.as_str()) == path)
+        }) {
+            return Ok(true);
+        }
+        Ok(self.draft_names.borrow().iter().any(|(draft, name)| {
+            *draft != current && anchored.as_ref() == Some(name)
+        }))
     }
 
     /// `:{range}w PATH`: `text`, the lines an address named, written
@@ -2519,7 +2561,8 @@ impl Editor {
         match how {
             Quit::Abort => return self.ended(ctx, 1),
             Quit::All(true) => return self.ended(ctx, 0),
-            Quit::WriteAll => return self.quit_written_all(ctx),
+            Quit::Write => return self.write_quit(ctx, "", false, true),
+            Quit::WriteAll(bang) => return self.quit_written_all(ctx, bang),
             _ => {}
         }
         // A quit from another Plugin ends the session from its own window.
@@ -2531,9 +2574,6 @@ impl Editor {
         if parked {
             return self.ended(ctx, 0);
         }
-        if how == Quit::Write && self.active_output()?.is_some() {
-            return self.close_output(ctx);
-        }
         if matches!(how, Quit::Ask | Quit::Force) && self.close_split(ctx)? {
             return Ok(());
         }
@@ -2542,14 +2582,8 @@ impl Editor {
             self.fails(E37);
             return Ok(());
         }
-        if how == Quit::Write && self.written(ctx, unsaved)?.is_none() {
-            return Ok(());
-        }
         if let Some(writing) = self.writing.borrow_mut().as_mut() {
             writing.quit = Some(how);
-            return Ok(());
-        }
-        if how == Quit::Write && self.close_split(ctx)? {
             return Ok(());
         }
         if self.guard_quit(ctx)? {
@@ -2558,12 +2592,16 @@ impl Editor {
         self.ended(ctx, 0)
     }
 
-    fn quit_written_all(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        if !self.save_all(ctx)? {
+    fn quit_written_all(
+        &self,
+        ctx: &dyn Calls,
+        bang: bool,
+    ) -> Result<(), Error> {
+        if !self.save_all(ctx, bang)? {
             return Ok(());
         }
         if let Some(writing) = self.writing.borrow_mut().as_mut() {
-            writing.quit = Some(Quit::WriteAll);
+            writing.quit = Some(Quit::WriteAll(bang));
             return Ok(());
         }
         if self.guard_quit(ctx)? {
@@ -2839,7 +2877,7 @@ impl Editor {
         Ok(())
     }
 
-    fn save_all(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+    fn save_all(&self, ctx: &dyn Calls, bang: bool) -> Result<bool, Error> {
         if !self.repl_writable() {
             return Ok(false);
         }
@@ -2851,7 +2889,7 @@ impl Editor {
                 *draft == current
                     || listed.iter().any(|item| item.draft == *draft)
             });
-        saves::continue_all(self, ctx, candidates.collect())
+        saves::continue_all(self, ctx, candidates.collect(), bang)
     }
 
     fn write_candidate(
@@ -2859,12 +2897,13 @@ impl Editor {
         ctx: &dyn Calls,
         draft: Rd,
         current: Rd,
+        bang: bool,
     ) -> Result<bool, Error> {
         if !unsaved_draft(ctx, draft)? {
             return Ok(true);
         }
         if draft != current {
-            return self.start_other(ctx, draft);
+            return self.start_other(ctx, draft, bang);
         }
         let unnamed =
             self.vim.borrow().source().is_none() && self.stay()?.name.is_none();
@@ -2875,7 +2914,7 @@ impl Editor {
             ));
             return Ok(false);
         }
-        self.start_write(ctx, false)
+        self.start_write(ctx, bang)
     }
 
     /// A write that answered `Stale`: W12 said of that draft, its own
@@ -2900,26 +2939,6 @@ impl Editor {
             named(ctx, draft)?
         ));
         Ok(false)
-    }
-
-    /// What `:wq`, `:x` and `ZZ` write before they leave: the source
-    /// of a Buffer that has one, and the file a changed Buffer over
-    /// nothing was opened for. `None` when that write did not happen,
-    /// and the editor stays where it is having said why.
-    fn written(
-        &self,
-        ctx: &dyn Calls,
-        unsaved: bool,
-    ) -> Result<Option<u8>, Error> {
-        if !self.repl_writable() {
-            return Ok(None);
-        }
-        // Over nothing and untouched: `:x` writes nothing, as Vim has
-        // it, and there is no file to make.
-        if self.vim.borrow().source().is_none() && !unsaved {
-            return Ok(Some(0));
-        }
-        Ok(self.start_write(ctx, false)?.then_some(0))
     }
 
     /// `:exp[lore][!] [NAME]`: the Client asked to show an rd in this
@@ -3394,12 +3413,17 @@ fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
     Ok(tree.head != tree.published)
 }
 
-fn start_draft(mut ctx: &dyn Calls, h: Handle, rd: Rd) -> Result<Rd, Error> {
+fn start_draft(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    rd: Rd,
+    bang: bool,
+) -> Result<Rd, Error> {
     let apis = ops::info(ctx, rd)?.apis;
     if apis.contains(&reovim_text_api::pages::hash())
         || !apis.contains(&text::hash())
     {
-        return publish::Call(&mut ctx, h).start_save(0);
+        return saves::start_source(ctx, h, &apis, bang);
     }
     let bytes = ops::whole(ctx, h)?;
     if !bytes.is_empty() && !bytes.ends_with(b"\n") {
@@ -3409,7 +3433,7 @@ fn start_draft(mut ctx: &dyn Calls, h: Handle, rd: Rd) -> Result<Rd, Error> {
             text: String::from("\n"),
         })?;
     }
-    publish::Call(&mut ctx, h).start_save(0)
+    saves::start_source(ctx, h, &apis, bang)
 }
 
 /// The file as the person named it: `name`, a path under the root,

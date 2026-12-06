@@ -1,11 +1,11 @@
 ## Write the current draft or the selected range.
 pub write: (path: String = "") -> Result<String, String>
 ## Write the current draft and quit.
-pub wq: Result<(), String>
+pub wq: (path: String = "") -> Result<(), String>
 ## Quit the current editor.
 pub quit: Result<(), String>
 ## Write the current draft if needed and quit.
-pub xit: Result<(), String>
+pub xit: (path: String = "") -> Result<(), String>
 ## Quit with failure status.
 pub cquit: Result<(), String>
 ## Replace matches in the current line or selected range.

@@ -995,3 +995,25 @@ fn cancelling_a_large_save_releases_its_retained_snapshot_budget() {
 }
 
 mod refresh;
+
+#[test]
+fn adopting_a_closed_buffers_source_preserves_its_history_as_a_scratch() {
+    let rig = Rig::new("adopt-closed");
+    let target = rig.file("note", b"old\n");
+    let previous = rig.buffer(target);
+    let old = rig.open(previous, Rights::READ | Rights::WRITE);
+    let other = rig.open(previous, Rights::READ);
+    rig.ok(Op::Close { h: old });
+    let draft = rig.new_buffer();
+    let (h, _) = rig.watch(draft);
+    assert_eq!(rig.replace(h, 0, 0, "new\n"), DONE);
+    assert_eq!(rig.save_as(h, target), DONE);
+    assert_eq!(rig.buffer(target), previous, "one reader still holds it");
+    rig.ok(Op::Close { h: other });
+    assert_eq!(rig.save_as(h, target), DONE);
+    assert_eq!(rig.buffer(target), draft);
+    assert_eq!(rig.read(previous), b"old\n");
+    let old = rig.open(previous, Rights::READ | Rights::WRITE);
+    assert_eq!(rig.save(old), Reply::err(Error::Invalid));
+    assert_eq!(rig.disk("note"), b"new\n");
+}

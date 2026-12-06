@@ -255,6 +255,26 @@ fn a_range_with_no_file_is_e140_and_a_range_on_edit_is_e481() {
     assert_eq!(rig.disk("d/note"), b"xone a\n");
 }
 
+#[test]
+fn an_own_file_range_write_updates_the_guard_without_publishing() {
+    let (rig, mut tui, host) = over("ex-range-then-whole");
+    for (command, first) in
+        [(":1w!<CR>", "xone a"), (":2w! note<CR>", "xxone a")]
+    {
+        typed(&host, &mut tui, "0ix<Esc>");
+        typed(&host, &mut tui, command);
+        assert_eq!(said(&mut tui), "written");
+        typed(&host, &mut tui, ":q<CR>");
+        assert!(said(&mut tui).starts_with("E37:"));
+        typed(&host, &mut tui, ":w<CR>");
+        assert_eq!(said(&mut tui), "written");
+        assert_eq!(
+            rig.disk("d/note"),
+            format!("{first}\ntwo a\nthree a\n").as_bytes()
+        );
+    }
+}
+
 /// What a range whose second line stands above its first says, and
 /// what a write says of a source the tree will not let it reach.
 const E493: &str = "E493: Backwards range given";

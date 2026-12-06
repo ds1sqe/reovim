@@ -7,8 +7,7 @@
 //! observed. Reads of a missing file fail; a whole write recreates it.
 //! A Buffer can retain the rd without holding an open handle. Fs speaks
 //! to the machine through host/os only and learns of edits behind its
-//! back by comparing `mtime` on the next `read`, so an edit inside the
-//! host's timestamp tick after the Driver's own write goes unseen.
+//! back by comparing file identity, length and modification time.
 
 extern crate alloc;
 
@@ -46,11 +45,12 @@ struct Node {
     path: String,
     dir: bool,
     seen: Option<Observation>,
+    version: u64,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Observation {
-    Present(u64),
+    Present(reovim_host::Stat),
     Missing,
 }
 
@@ -162,6 +162,7 @@ impl Fs {
             reovim_sdk::source::decl(),
             reovim_sdk::source2::decl(),
             store::staging::decl(),
+            store::version::decl(),
         ];
         let (flags, apis): (Flags, &[Decl]) =
             if dir { (DIR, &self.decls) } else { (FILE, &file_apis) };
@@ -171,7 +172,9 @@ impl Fs {
         }
         ctx.report(rd, flags, &apis)?;
         self.by_path.borrow_mut().insert(path.clone(), rd);
-        self.nodes.borrow_mut().insert(rd, Node { path, dir, seen: None });
+        self.nodes
+            .borrow_mut()
+            .insert(rd, Node { path, dir, seen: None, version: 0 });
         Ok(rd)
     }
 
@@ -224,15 +227,26 @@ impl Fs {
         if dir {
             return Err(Error::Unsupported);
         }
-        let now = match host::stat(&path) {
-            Ok(stat) => Observation::Present(stat.mtime),
+        let (now, _) = self.observe(ctx, rd, &path)?;
+        let missing = now == Observation::Missing;
+        if missing && !replacing {
+            return Err(Error::Gone);
+        }
+        Ok(path)
+    }
+
+    fn observe(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        path: &str,
+    ) -> Result<(Observation, u64), Error> {
+        let now = match host::stat(path) {
+            Ok(stat) => Observation::Present(stat),
             Err(reovim_host::Error::NotFound) => Observation::Missing,
-            Err(other) => return Err(map(other)),
+            Err(error) => return Err(map(error)),
         };
-        let mut nodes = self.nodes.borrow_mut();
-        let node = nodes.get_mut(&rd).ok_or(Error::Invalid)?;
-        let seen = node.seen.replace(now);
-        drop(nodes);
+        let (seen, version) = self.record(rd, now)?;
         let missing = now == Observation::Missing;
         if missing && seen != Some(now) {
             self.listings.borrow_mut().clear();
@@ -241,10 +255,22 @@ impl Fs {
         if seen != Some(now) && (missing || seen.is_some()) {
             ctx.changed(rd, Kind::Modify)?;
         }
-        if missing && !replacing {
-            return Err(Error::Gone);
+        Ok((now, version))
+    }
+
+    fn record(
+        &self,
+        rd: Rd,
+        now: Observation,
+    ) -> Result<(Option<Observation>, u64), Error> {
+        let mut nodes = self.nodes.borrow_mut();
+        let node = nodes.get_mut(&rd).ok_or(Error::Gone)?;
+        let seen = node.seen;
+        if seen != Some(now) {
+            node.version = node.version.checked_add(1).ok_or(Error::NoSpace)?;
+            node.seen = Some(now);
         }
-        Ok(path)
+        Ok((seen, node.version))
     }
 
     fn write(
@@ -266,10 +292,7 @@ impl Fs {
             host::write(&path, at, bytes)
         };
         let count = count.map_err(map)?;
-        let mtime = host::stat(&path).ok().map(|s| s.mtime);
-        if let Some(node) = self.nodes.borrow_mut().get_mut(&rd) {
-            node.seen = mtime.map(Observation::Present);
-        }
+        self.record(rd, Observation::Present(host::stat(&path).map_err(map)?))?;
         ctx.changed(rd, Kind::Modify)?;
         Ok(count)
     }
@@ -397,6 +420,10 @@ impl Driver for Fs {
         }
         if api == store::staged::hash() {
             return store::staged::dispatch(self, ctx, rd, number, input)
+                .into();
+        }
+        if api == store::version::hash() {
+            return store::version::dispatch(self, ctx, rd, number, input)
                 .into();
         }
         if api == store::hash() {

@@ -63,6 +63,7 @@ impl Buffers {
         rd: Rd,
         expected: u64,
         target: Option<Rd>,
+        checked: bool,
     ) -> Result<Rd, Error> {
         if self.on(rd, |draft| draft.command.is_some())? {
             return Err(Error::Busy);
@@ -87,13 +88,17 @@ impl Buffers {
         }
         self.writable(rd)?;
         if self.host.upgrade().is_some_and(|host| host.in_frame()) {
-            return self.start_owned_save(ctx, rd, target);
+            return self.start_owned_save(ctx, rd, target, checked);
         }
         self.flushed(ctx, rd)?;
         let job = ctx.register(ME, rd, None)?;
-        let started = self.begin_save(ctx, job, rd, revision, target);
+        let started = self.begin_save(ctx, job, rd, revision, target, checked);
         let held = match started {
-            Ok(held) => held,
+            Ok(Some(held)) => held,
+            Ok(None) => {
+                ctx.unregister(job)?;
+                return Ok(Rd::NONE);
+            }
             Err(error) => {
                 let _ = ctx.unregister(job);
                 return Err(error);
@@ -122,18 +127,25 @@ impl Buffers {
         rd: Rd,
         revision: u64,
         target: Option<Rd>,
-    ) -> Result<Handle, Error> {
+        checked: bool,
+    ) -> Result<Option<Handle>, Error> {
         ctx.report(job, Flags::READ, &[])?;
         let h = self.handle(rd)?;
-        let mut call = publish::Call(&mut ctx, h);
         let remote = match target {
-            None => call.start_save(revision)?,
-            Some(target) => call.start_save_as(publish::SaveAs {
-                expected: revision,
-                target,
-            })?,
+            None if checked => reovim_text_api::write_guard::Call(&mut ctx, h)
+                .start(revision)?,
+            None => publish::Call(&mut ctx, h).start_save(revision)?,
+            Some(target) => {
+                publish::Call(&mut ctx, h).start_save_as(publish::SaveAs {
+                    expected: revision,
+                    target,
+                })?
+            }
         };
-        ctx.open(remote, Rights::READ)
+        if remote == Rd::NONE {
+            return Ok(None);
+        }
+        ctx.open(remote, Rights::READ).map(Some)
     }
 
     pub(super) fn saved(

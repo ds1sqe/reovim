@@ -243,3 +243,35 @@ fn metadata_omits_fifo_and_socket_entries() {
     assert_eq!(fs::metadata(&fifo), Ok(None));
     assert_eq!(fs::metadata(&socket), Ok(None));
 }
+
+#[test]
+fn a_completed_write_reports_its_own_file_after_path_replacement() {
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir()
+        .join(format!("reovim-written-version-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("file");
+    let path = file.to_str().unwrap();
+    std::fs::write(path, b"before").unwrap();
+    let mut writer = fs::start_replace(path, b"saved".to_vec()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::fs::read(path).unwrap() != b"saved" {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let saved = fs::stat(path).unwrap();
+    let outside = dir.join("next");
+    std::fs::write(&outside, b"outside").unwrap();
+    std::fs::rename(outside, path).unwrap();
+    let installed = loop {
+        if let Some(result) = writer.poll_written() {
+            break result.unwrap();
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    assert_eq!(installed, saved);
+    assert_ne!(installed, fs::stat(path).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+}

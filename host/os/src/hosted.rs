@@ -133,11 +133,16 @@ pub fn stat(path: &str) -> Result<Stat, Error> {
 
 pub fn metadata(path: &str) -> Result<Option<Stat>, Error> {
     let meta = std::fs::metadata(path)?;
-    Ok(kind(&meta).map(|kind| Stat {
+    Ok(kind(&meta).map(|kind| stamp(&meta, kind)))
+}
+
+fn stamp(meta: &Metadata, kind: Kind) -> Stat {
+    Stat {
         kind,
         len: meta.len(),
+        identity: (meta.dev(), meta.ino()),
         mtime: meta.modified().map(nanos).unwrap_or_default(),
-    }))
+    }
 }
 
 pub fn regular(path: &str) -> Result<Option<Stat>, Error> {
@@ -149,11 +154,7 @@ pub fn regular(path: &str) -> Result<Option<Stat>, Error> {
     if !meta.is_file() {
         return Ok(None);
     }
-    Ok(Some(Stat {
-        kind: Kind::File,
-        len: meta.len(),
-        mtime: meta.modified().map(nanos).unwrap_or_default(),
-    }))
+    Ok(Some(stamp(&meta, Kind::File)))
 }
 
 /// One opened file, read to EOF without a separate pathname stat.
@@ -186,7 +187,7 @@ pub fn write(path: &str, at: u64, bytes: &[u8]) -> Result<usize, Error> {
 /// temporary gets the bytes in place, as Vim's `backupcopy=auto` does.
 pub fn replace(path: &str, bytes: &[u8]) -> Result<(), Error> {
     let _reservation = reserved(path, 0)?;
-    replace_inner(path, bytes, |_| Ok(()))
+    replace_inner(path, bytes, |_| Ok(())).map(drop)
 }
 
 fn replace_error(error: io::Error) -> Error {
@@ -207,7 +208,7 @@ fn replace_inner(
     path: &str,
     bytes: &[u8],
     mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
-) -> Result<(), Error> {
+) -> Result<Stat, Error> {
     let old = std::fs::symlink_metadata(path).ok();
     let linked = old
         .as_ref()
@@ -227,10 +228,11 @@ fn replace_inner(
             .map_err(replace_error)?;
         file.write_all(bytes)?;
         file.set_len(bytes.len() as u64)?;
+        let installed = stamp(&file.metadata()?, Kind::File);
         observe(ReplaceStep::Written)?;
         file.sync_all()?;
         observe(ReplaceStep::Synced)?;
-        return Ok(());
+        return Ok(installed);
     };
     let done = file
         .write_all(bytes)
@@ -250,7 +252,8 @@ fn install_temporary(
     file: &File,
     old: Option<Metadata>,
     mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Stat> {
+    let installed = stamp(&file.metadata()?, Kind::File);
     if let Some(meta) = old {
         std::fs::set_permissions(temporary, meta.permissions())?;
     }
@@ -262,7 +265,8 @@ fn install_temporary(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    File::open(parent)?.sync_all()
+    File::open(parent)?.sync_all()?;
+    Ok(installed)
 }
 
 #[path = "staged.rs"]
@@ -314,12 +318,12 @@ impl Drop for Reservation {
 }
 
 pub struct Replacement {
-    job: crate::job::Job<Result<(), Error>>,
-    result: Option<Result<(), Error>>,
+    job: crate::job::Job<Result<Stat, Error>>,
+    result: Option<Result<Stat, Error>>,
 }
 
 impl Replacement {
-    pub fn poll(&mut self) -> Option<Result<(), Error>> {
+    pub fn poll(&mut self) -> Option<Result<Stat, Error>> {
         if self.result.is_none() {
             self.result = match self.job.poll() {
                 Ok(result) => result,
@@ -340,7 +344,7 @@ pub fn start_replace(path: &str, bytes: Vec<u8>) -> Result<Replacement, Error> {
 fn background_replace(
     path: &str,
     bytes: usize,
-    write: impl FnOnce() -> Result<(), Error> + Send + 'static,
+    write: impl FnOnce() -> Result<Stat, Error> + Send + 'static,
 ) -> Result<Replacement, Error> {
     let reservation = reserved(path, bytes)?;
     let job = crate::job::start(bytes, move || {

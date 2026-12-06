@@ -305,3 +305,145 @@ fn a_missing_file_in_an_unwritable_directory_reports_the_denial() {
     assert_eq!(frame(&mut tui).lines[0], "Xold");
     assert!(!dir.join("note").exists());
 }
+
+const CHANGED: &str = concat!(
+    "WARNING: The file has been changed since reading it!!! ",
+    "(add ! to override)"
+);
+
+#[test]
+fn an_outside_edit_survives_every_unforced_write() {
+    for keys in [
+        ":w<CR>",
+        ":w plan<CR>",
+        "ZZ",
+        ":x<CR>",
+        ":wq<CR>",
+        ":wa<CR>",
+        ":wqa<CR>",
+    ] {
+        let rig = Rig::new("guard-outside");
+        rig.file("plan", b"plan\n");
+        let (host, mut tui) = open(&rig, "plan");
+        typed(&host, &mut tui, "ggOUSER LINE<Esc>");
+        rig.file("plan", b"plan\nAGENT APPENDED\n");
+        assert_ne!(typed(&host, &mut tui, keys), Step::Quit(0), "{keys}");
+        let row = status(&mut tui);
+        assert!(row.ends_with(CHANGED) && row.contains("[+]"), "{keys} {row}");
+        assert_eq!(rig.disk("plan"), b"plan\nAGENT APPENDED\n");
+        typed(&host, &mut tui, ":w!<CR>");
+        assert_eq!(rig.disk("plan"), b"USER LINE\nplan\n");
+        typed(&host, &mut tui, "A!<Esc>:w<CR>");
+        assert_eq!(rig.disk("plan"), b"USER LINE!\nplan\n");
+    }
+}
+
+#[test]
+fn a_write_compares_file_identity_even_at_equal_size_and_time() {
+    let rig = Rig::new("guard-identity");
+    rig.file("plan", b"old\n");
+    let (host, mut tui) = open(&rig, "plan");
+    let path = rig.dir().join("plan");
+    let time = path.metadata().unwrap().modified().unwrap();
+    rig.file("next", b"new\n");
+    let next = rig.dir().join("next");
+    std::fs::File::open(&next).unwrap().set_modified(time).unwrap();
+    std::fs::rename(next, path).unwrap();
+    let mut reader = rig.client();
+    let file = reader.resolve("/module/fs/root/plan").unwrap();
+    assert_eq!(reader.read_all(file).unwrap(), b"new\n");
+    typed(&host, &mut tui, "ix<Esc>:w<CR>");
+    assert!(status(&mut tui).ends_with(CHANGED));
+    assert_eq!(rig.disk("plan"), b"new\n");
+}
+
+#[test]
+fn a_named_write_protects_existing_and_loaded_files() {
+    for command in ["w", "x", "wq"] {
+        let rig = Rig::new("guard-name");
+        rig.file("u.txt", b"original\n");
+        rig.file("b.txt", b"other\n");
+        let (host, mut tui) = open(&rig, "u.txt");
+        typed(&host, &mut tui, ":new<CR>iN<Esc>");
+        for bang in ["", "!"] {
+            typed(&host, &mut tui, &format!(":{command}{bang} u.txt<CR>"));
+            assert!(
+                status(&mut tui)
+                    .ends_with("E139: File is loaded in another buffer"),
+                "{command}{bang} {}",
+                status(&mut tui)
+            );
+            assert_eq!(rig.disk("u.txt"), b"original\n");
+        }
+        typed(&host, &mut tui, &format!(":{command} b.txt<CR>"));
+        assert!(status(&mut tui).ends_with(E13));
+        assert_eq!(rig.disk("b.txt"), b"other\n");
+        typed(&host, &mut tui, &format!(":{command}! b.txt<CR>"));
+        assert_eq!(rig.disk("b.txt"), b"N\n");
+    }
+}
+
+#[test]
+fn a_deleted_buffer_releases_its_name_for_a_forced_write() {
+    let rig = Rig::new("guard-deleted");
+    rig.file("b.txt", b"other\n");
+    let (host, mut tui) = open(&rig, "b.txt");
+    typed(&host, &mut tui, ":new<CR>:bd b.txt<CR>iN<Esc>:w b.txt<CR>");
+    assert!(status(&mut tui).ends_with(E13));
+    assert_eq!(rig.disk("b.txt"), b"other\n");
+    typed(&host, &mut tui, ":w! b.txt<CR>");
+    assert!(status(&mut tui).starts_with("b.txt "), "{}", status(&mut tui));
+    typed(&host, &mut tui, "A2<Esc>:w<CR>");
+    assert_eq!(rig.disk("b.txt"), b"N2\n");
+}
+
+#[test]
+fn a_named_write_and_quit_saves_the_unnamed_buffer_and_leaves() {
+    for command in ["x", "wq"] {
+        let rig = Rig::new("guard-named-quit");
+        let (host, mut tui, _) = editor(&rig, "", None, None);
+        let keys = format!("iN<Esc>:{command} out.txt<CR>");
+        assert_eq!(typed(&host, &mut tui, &keys), Step::Quit(0));
+        assert_eq!(rig.disk("out.txt"), b"N\n");
+    }
+}
+
+#[test]
+fn writing_a_copy_to_quit_keeps_a_modified_named_buffer() {
+    for command in ["x", "wq"] {
+        let rig = Rig::new("guard-quit-copy");
+        rig.file("u.txt", b"original\n");
+        let (host, mut tui) = open(&rig, "u.txt");
+        let keys = format!("iX<Esc>:{command} out.txt<CR>");
+        assert_ne!(typed(&host, &mut tui, &keys), Step::Quit(0));
+        assert!(status(&mut tui).contains("E37: No write since last change"));
+        assert_eq!(rig.disk("out.txt"), b"Xoriginal\n");
+        assert_eq!(rig.disk("u.txt"), b"original\n");
+    }
+}
+
+#[test]
+fn a_range_and_a_missing_name_cannot_overwrite_another_loaded_buffer() {
+    for existing in [false, true] {
+        let rig = Rig::new("guard-loaded-path");
+        if existing {
+            rig.file("other", b"original\n");
+        }
+        let (host, mut tui) = open(&rig, "other");
+        typed(&host, &mut tui, ":new<CR>iN<Esc>");
+        for command in ["w", "1w", "1w!", "w!"] {
+            typed(&host, &mut tui, &format!(":{command} ./other<CR>"));
+            assert!(
+                status(&mut tui)
+                    .ends_with("E139: File is loaded in another buffer"),
+                "{command} {}",
+                status(&mut tui)
+            );
+        }
+        if existing {
+            assert_eq!(rig.disk("other"), b"original\n");
+        } else {
+            assert!(!rig.dir().join("other").exists());
+        }
+    }
+}

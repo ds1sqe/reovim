@@ -26,6 +26,7 @@ enum Stage {
 
 pub(super) struct Turn {
     generation: u64,
+    checked: bool,
     revision: u64,
     stage: Stage,
     request: Option<RequestId>,
@@ -64,9 +65,10 @@ impl Turn {
         Ok(())
     }
 
-    const fn new(generation: u64) -> Self {
+    const fn new(generation: u64, checked: bool) -> Self {
         Self {
             generation,
+            checked,
             revision: 0,
             stage: Stage::Flush,
             request: None,
@@ -97,7 +99,7 @@ impl Buffers {
         let mut state = self.state.borrow_mut();
         let Some(Node::Save(save)) = state.nodes.get_mut(&rd) else { return };
         let Some(h) = save.held.take() else { return };
-        let mut turn = Turn::new(0);
+        let mut turn = Turn::new(0, false);
         turn.revision = save.status.revision;
         turn.h = Some(h);
         turn.stage = if save.status.done { Stage::Done } else { Stage::Read };
@@ -109,6 +111,7 @@ impl Buffers {
         ctx: &dyn Calls,
         draft: Rd,
         target: Option<Rd>,
+        checked: bool,
     ) -> Result<Rd, Error> {
         self.freeze_owned(ctx, draft)?;
         let generation = self.on(draft, |draft| draft.generation)?;
@@ -126,7 +129,7 @@ impl Buffers {
                 target,
                 held: None,
                 status,
-                turn: Some(Box::new(Turn::new(generation))),
+                turn: Some(Box::new(Turn::new(generation, checked))),
                 closed: false,
             }),
         );
@@ -258,6 +261,12 @@ impl Buffers {
         turn: &Turn,
     ) -> Result<Op, Error> {
         match turn.stage {
+            Stage::Capture if turn.checked => Ok(Op::Call {
+                h: self.handle(draft)?,
+                api: reovim_text_api::write_guard::hash(),
+                method: 0,
+                input: encode(&turn.revision),
+            }),
             Stage::Capture => Ok(Op::Call {
                 h: self.handle(draft)?,
                 api: publish::hash(),
@@ -354,9 +363,7 @@ impl Buffers {
         let out = result?;
         match turn.stage {
             Stage::Capture => {
-                turn.remote = Some(decode(value(&out)?)?);
-                self.capture_observed(rd, turn.revision)?;
-                turn.stage = Stage::Open;
+                self.save_captured(ctx, rd, turn, decode(value(&out)?)?)?;
             }
             Stage::Open => turn.opened(&out)?,
             Stage::Read => self.save_status_received(ctx, rd, turn, &out)?,
@@ -367,6 +374,31 @@ impl Buffers {
             Stage::Close => turn.closed(&out)?,
             _ => return Err(Error::Invalid),
         }
+        Ok(())
+    }
+
+    fn save_captured(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        turn: &mut Turn,
+        job: Rd,
+    ) -> Result<(), Error> {
+        if job == Rd::NONE {
+            turn.stage = Stage::Done;
+            return self.save_finished(
+                ctx,
+                rd,
+                publish::Status {
+                    done: true,
+                    error: reovim_text_api::SOURCE_CHANGED.into(),
+                    revision: turn.revision,
+                },
+            );
+        }
+        self.capture_observed(rd, turn.revision)?;
+        turn.remote = Some(job);
+        turn.stage = Stage::Open;
         Ok(())
     }
 
