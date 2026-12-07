@@ -26,6 +26,8 @@ declare! {
     /// A span covers a half-open byte range. Adjacent entries of one style
     /// share a span across their separating newlines. The limit is 4,096
     /// styled runs per listing. Unstyled entries separate runs.
+    /// Line breaks inside a style span are unstyled. Only the window
+    /// selection and match spans (SELECTION and MATCH) paint end cells.
     api directory ver 1 {
         0 list(directory: Rd) -> Listing: WRITE;
         1 entry(request: Row) -> Rd: READ;

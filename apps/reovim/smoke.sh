@@ -945,6 +945,12 @@ start tree-split "$DIR/tree" "$BIN"
 editing tree-split '\[No Name\]'
 keys tree-split ':set explorer=window' Enter ':split' Enter ':e .' Enter
 shown tree-split '^note$'
+keys tree-split ':set list' Enter
+shown tree-split '^note\$$'
+colored=$("$BIN" cli --color capture \
+    /session/1/client/1/self/dev/display/0/text)
+dim_eol=$'\e[2;38;2;79;82;88m$\e[0m'
+[[ "$colored" == *$'../\e[0m'"$dim_eol"* ]] || fail "listing end: $colored"
 keys tree-split ':q' Enter
 shown tree-split '^\[No Name\]  1:1  r[0-9]' bottom
 keys tree-split 'ishared draft' Escape

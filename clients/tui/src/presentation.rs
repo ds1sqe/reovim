@@ -215,7 +215,7 @@ impl Tui {
         (width, height): (usize, usize),
         range: (usize, usize),
         folds: &crate::folds::Snapshot,
-        mut hidden: Vec<(usize, usize)>,
+        mut hidden: Vec<rows::Conceal>,
     ) -> Vec<rows::Row> {
         let Some(view) = self.pane.shown.as_ref() else { return Vec::new() };
         hidden.extend(rows::hidden_spans(&view.spans, self.origin()));
@@ -319,17 +319,28 @@ impl Tui {
     }
 }
 
+struct Layer {
+    run: display::Run,
+    line_end: bool,
+}
+
 fn served_layers(
     tui: &Tui,
     mut layers: Vec<(u64, display::Run)>,
     spans: &[reovim_client_api::window::Span],
-) -> Vec<display::Run> {
+) -> Vec<Layer> {
     layers.sort_by_key(|(priority, _)| *priority);
-    let mut served: Vec<_> = layers.into_iter().map(|(_, run)| run).collect();
-    served.extend(spans.iter().map(|span| display::Run {
-        from: span.from.saturating_sub(tui.origin() as u64),
-        to: span.to.saturating_sub(tui.origin() as u64),
-        style: tui.theme.values.look(span.style),
+    let mut served: Vec<_> = layers
+        .into_iter()
+        .map(|(_, run)| Layer { run, line_end: true })
+        .collect();
+    served.extend(spans.iter().map(|span| Layer {
+        run: display::Run {
+            from: span.from.saturating_sub(tui.origin() as u64),
+            to: span.to.saturating_sub(tui.origin() as u64),
+            style: tui.theme.values.look(span.style),
+        },
+        line_end: matches!(span.style, sgr::SELECTION | sgr::MATCH),
     }));
     served
 }
@@ -339,7 +350,7 @@ fn paint_row(
     frame: &mut Frame,
     row: &rows::Row,
     width: usize,
-    served: &[display::Run],
+    served: &[Layer],
     current: usize,
     clip: rows::horizontal::Clip,
 ) {
@@ -387,7 +398,7 @@ fn paint_row(
         virtuals |= glyph.origin != rows::Origin::Source;
         let style = theme.look(glyph.meaning) | glyph.attrs;
         let style = if glyph.origin == rows::Origin::Source {
-            resolved(glyph.at, style, served)
+            resolved(glyph.at, style, served, glyph.ending)
         } else {
             style
         };
@@ -435,7 +446,7 @@ fn paint_row(
         pad(&mut text, &mut styles, (width, start), background, columns, theme);
     }
     let ending = if styles.len() < width && row.placement.is_none() {
-        resolved(row.end, background, served)
+        resolved(row.end, background, served, true)
     } else {
         0
     };
@@ -485,9 +496,13 @@ fn padding_column(
             .sum::<usize>()
 }
 
-fn resolved(at: usize, mut style: u64, runs: &[display::Run]) -> u64 {
-    for run in runs {
-        if run.from <= as64(at) && as64(at) < run.to && run.style != 0 {
+fn resolved(at: usize, mut style: u64, layers: &[Layer], ending: bool) -> u64 {
+    for Layer { run, line_end } in layers {
+        if run.from <= as64(at)
+            && as64(at) < run.to
+            && run.style != 0
+            && (!ending || *line_end)
+        {
             style = look::over(style, run.style);
         }
     }
@@ -520,7 +535,7 @@ fn draw_rows(
     rows: Vec<rows::Row>,
     first: usize,
     (width, height, gutter): (usize, usize, usize),
-    (served, signs): (&[display::Run], &[reovim_client_api::looks::Sign]),
+    (served, signs): (&[Layer], &[reovim_client_api::looks::Sign]),
 ) -> Vec<Option<rows::Row>> {
     let mut mapping = Vec::new();
     let view = tui.pane.shown.as_ref().expect("draw follows a View");
@@ -669,3 +684,6 @@ fn decorated(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

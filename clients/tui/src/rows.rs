@@ -51,7 +51,7 @@ pub fn build(
     text: &str,
     width: usize,
     options: &Values,
-    hidden: &[(usize, usize)],
+    hidden: &[Conceal],
     cursor: usize,
     (from, to): (usize, usize),
     (virtuals, folds): (&[Virtual], &[reovim_client_api::folds::Closed]),
@@ -612,11 +612,16 @@ pub fn top(
     }
 }
 
+pub enum Conceal {
+    Look(core::ops::Range<usize>),
+    Text(core::ops::Range<usize>),
+}
+
 pub fn hidden<'a>(
     runs: impl Iterator<Item = &'a reovim_client_api::display::Run>,
-) -> Vec<(usize, usize)> {
+) -> Vec<Conceal> {
     runs.filter(|run| run.style & look::HIDDEN != 0)
-        .map(|run| (super::at_of(run.from), super::at_of(run.to)))
+        .map(|run| Conceal::Look(super::at_of(run.from)..super::at_of(run.to)))
         .collect()
 }
 
@@ -630,18 +635,21 @@ const fn blank_char(mode: u8, i: usize, first: char, rest: char) -> char {
 pub fn hidden_spans(
     spans: &[reovim_client_api::window::Span],
     origin: usize,
-) -> impl Iterator<Item = (usize, usize)> + '_ {
+) -> impl Iterator<Item = Conceal> + '_ {
     spans.iter().filter(|s| s.style == reovim_sdk::sgr::MARKER).map(move |s| {
-        (
-            crate::at_of(s.from).saturating_sub(origin),
-            crate::at_of(s.to).saturating_sub(origin),
+        Conceal::Text(
+            crate::at_of(s.from).saturating_sub(origin)
+                ..crate::at_of(s.to).saturating_sub(origin),
         )
     })
 }
 
-fn retain_visible(glyphs: &mut Vec<Glyph>, hidden: &[(usize, usize)]) {
+fn retain_visible(glyphs: &mut Vec<Glyph>, hidden: &[Conceal]) {
     glyphs.retain(|g| {
-        !hidden.iter().any(|&(from, to)| from <= g.at && g.at < to)
+        !hidden.iter().any(|range| match range {
+            Conceal::Look(bytes) => bytes.contains(&g.at),
+            Conceal::Text(bytes) => !g.ending && bytes.contains(&g.at),
+        })
     });
 }
 

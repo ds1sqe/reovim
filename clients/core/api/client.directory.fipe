@@ -7,6 +7,8 @@
 ##! A span covers a half-open byte range. Adjacent entries of one style
 ##! share a span across their separating newlines. The limit is 4,096
 ##! styled runs per listing. Unstyled entries separate runs.
+##! Line breaks inside a style span are unstyled. Only the window
+##! selection and match spans (SELECTION and MATCH) paint end cells.
 ##! directory api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.directory>

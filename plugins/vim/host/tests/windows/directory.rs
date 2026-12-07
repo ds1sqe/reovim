@@ -11,6 +11,7 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Default)]
 struct Mixed {
     watches: Cell<usize>,
+    watched_at_enumeration: Cell<bool>,
 }
 
 impl Module for Mixed {
@@ -30,6 +31,13 @@ impl Module for Mixed {
 }
 
 impl Driver for Mixed {
+    fn lookup(&self, _: &dyn Calls, _: Rd, name: &str) -> Reply<Rd> {
+        if name.is_empty() {
+            self.watched_at_enumeration.set(self.watches.get() > 0);
+        }
+        Reply::err(Error::Unsupported)
+    }
+
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
         Reply::ok(rd.0)
     }
@@ -65,6 +73,7 @@ fn edit_refuses_excess_styles_and_keeps_the_file() {
     assert_eq!(it.view(it.first).over, file);
     assert!(frame.lines.iter().any(|line| line.starts_with("alpha")));
     assert_eq!(ops::children(&ctx, home).unwrap(), before);
+    assert!(module.watched_at_enumeration.get());
     assert_eq!(module.watches.get(), 0);
 
     it.rig.file("dir/note", b"a small listing\n");
