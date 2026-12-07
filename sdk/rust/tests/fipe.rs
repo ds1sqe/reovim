@@ -125,7 +125,9 @@ fn every_rendering_loads_and_checks_a_call() {
         open.module.doc.as_deref(),
         Some(concat!(
             "`/module/text/open`: a Buffer over any rd, or over nothing:\n",
-            "`new` makes one that is empty and cannot save.\n",
+            "`new` makes one that is empty and cannot save. Opening another\n",
+            "name of a loaded file returns its Buffer. The Buffer's `source`\n",
+            "child names the Resource used to publish it.\n",
             "open api, version 1.",
         ))
     );

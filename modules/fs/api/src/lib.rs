@@ -4,6 +4,8 @@
 
 extern crate alloc;
 
+mod inspected;
+
 /// Composition's FS-owned directory identity lookup; it performs no I/O.
 ///
 /// This injected service is not a Resource capability or a pathname grant.
@@ -34,19 +36,22 @@ declare! {
 }
 
 declare! {
+    pub use crate::inspected::Entry;
     #[allow(unused_imports)]
     /// Observe the current entry behind a registered path, following links.
     /// Gone means the path is absent. Two present files with equal device
     /// and number refer to the same file, even under different names.
+    /// Regular files and directories carry an identity. Special entries
+    /// such as devices and FIFOs have their own result.
     ///
     /// ```
     /// use reovim_fs_api::entry;
     /// assert_eq!(entry::decl().method(0).unwrap().name, "inspect");
     /// ```
-    api entry ver 1 {
-        0 inspect() -> Identity: READ;
+    api entry ver 2 {
+        0 inspect() -> Entry: READ;
     }
-    record Identity { directory: bool, device: u64, number: u64 }
+    record Identity { device: u64, number: u64 }
 }
 
 declare! {

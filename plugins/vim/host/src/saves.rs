@@ -356,7 +356,7 @@ impl Editor {
             Ok(true) => {}
             Ok(false) => {
                 self.vim.borrow_mut().unpicked();
-                return Ok(());
+                return self.publish_message(ctx);
             }
             Err(error) => {
                 self.save_finished(ctx, format!("{error:?}"))?;
@@ -584,7 +584,6 @@ fn advance(
     }
     if let Some(error) = batch.failure {
         editor.fails(&error);
-        editor.publish_message(ctx)?;
         editor.save_finished(ctx, error)?;
         return Ok(false);
     }

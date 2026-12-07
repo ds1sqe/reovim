@@ -120,10 +120,10 @@ pub struct Stat {
     /// # Ok::<(), reovim_host::Error>(())
     /// ```
     pub identity: (u64, u64),
-    /// Whether the observed permissions mark the file read-only.
+    /// Whether the process lacks write access to this path.
     ///
     /// ```no_run
-    /// // Given a file with mode 0444:
+    /// // Given a file this process can read but cannot write:
     /// assert!(reovim_host::fs::stat("locked")?.read_only);
     /// # Ok::<(), reovim_host::Error>(())
     /// ```

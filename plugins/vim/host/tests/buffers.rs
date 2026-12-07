@@ -729,3 +729,74 @@ fn write_all_names_refused_sources_and_saves_later_drafts() {
         }
     }
 }
+
+#[test]
+fn write_all_records_each_refusal_once() {
+    let mut s = Scene::new("write-all-every-refusal", Some("a"));
+    let b = s.preload("b");
+    let c = s.preload("c");
+    s.go("iX<Esc>");
+    s.modified(b, b"edit b");
+    s.modified(c, b"edit c");
+    for file in ["a", "b", "c"] {
+        s.rig.file(file, b"outside\n");
+    }
+    s.go(":wa<CR>");
+    let ctx = s.host.own();
+    let rd = s.rd("/self/vim/messages");
+    let messages =
+        reovim_client_region::messages::parse(&ops::bytes(&ctx, rd).unwrap())
+            .unwrap();
+    let refused: Vec<_> = messages
+        .iter()
+        .filter(|m| m.level == 3)
+        .map(|m| m.text.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(refused, ["\"a\"", "\"b\"", "\"c\""]);
+    assert!(said(&mut s.tui).contains("\"c\" WARNING"));
+}
+
+#[test]
+fn an_uninspectable_loaded_source_refuses_the_open_with_its_cause() {
+    let mut s = Scene::new("buffers-alias-inspection", Some("a"));
+    let notices = reovim_plugin_notifications::boot();
+    s.host.load("notifications", notices.module, notices.drivers).unwrap();
+    s.go(":e b<CR>");
+    let path = s.rig.dir().join("a");
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("a", &path).unwrap();
+    s.go(":e c<CR>");
+    let shown = s.tui.frame(100, 24).unwrap();
+    assert!(
+        shown.lines.last().unwrap().trim_end().ends_with("busy"),
+        "{:?}",
+        shown.lines
+    );
+    assert_eq!(s.editor.text(), "ghi\njkl\n");
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("c", &path).unwrap();
+    s.go(":e c<CR>");
+    assert_eq!(s.editor.text(), "abc\ndef\n");
+}
+
+#[test]
+fn a_special_loaded_source_allows_opens_and_refuses_named_writes() {
+    let mut s = Scene::new("buffers-loaded-special", Some("a"));
+    let file = s.rd("/module/fs/root/a");
+    let path = s.rig.dir().join("a");
+    s.go(":e b<CR>");
+    std::fs::remove_file(&path).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(path).unwrap();
+    let ctx = s.host.own();
+    let bytes = ops::call_by_name(&ctx, file, "inspect", vec![]).unwrap();
+    assert_eq!(
+        reovim_sdk::decode(&bytes),
+        Ok(reovim_fs_api::entry::Entry::Special)
+    );
+    s.go(":e c<CR>");
+    assert_eq!(s.editor.text(), "mno\npqr\n");
+    s.go(":w! a<CR>");
+    assert!(
+        said(&mut s.tui).ends_with("E212: Can't open file for writing: Busy")
+    );
+}

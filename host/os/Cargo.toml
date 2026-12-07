@@ -22,7 +22,7 @@ optional = true
 [dependencies.rustix]
 version = "=1.1.4"
 default-features = false
-features = ["std", "stdio", "termios"]
+features = ["fs", "std", "stdio", "termios"]
 optional = true
 
 [[test]]

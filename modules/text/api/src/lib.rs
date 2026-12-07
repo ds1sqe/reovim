@@ -9,7 +9,9 @@ use reovim_sdk::declare;
 
 declare! {
     /// `/module/text/open`: a Buffer over any rd, or over nothing:
-    /// `new` makes one that is empty and cannot save.
+    /// `new` makes one that is empty and cannot save. Opening another
+    /// name of a loaded file returns its Buffer. The Buffer's `source`
+    /// child names the Resource used to publish it.
     api open ver 1 {
         0 open(source: Rd) -> Rd: WRITE;
         1 new() -> Rd: WRITE;

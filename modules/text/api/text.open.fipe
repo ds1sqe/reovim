@@ -1,5 +1,7 @@
 ##! `/module/text/open`: a Buffer over any rd, or over nothing:
-##! `new` makes one that is empty and cannot save.
+##! `new` makes one that is empty and cannot save. Opening another
+##! name of a loaded file returns its Buffer. The Buffer's `source`
+##! child names the Resource used to publish it.
 ##! open api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<text.open>

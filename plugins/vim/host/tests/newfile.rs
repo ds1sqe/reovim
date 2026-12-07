@@ -279,7 +279,7 @@ fn a_directory_replacing_a_file_is_reported_as_a_directory() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     typed(&host, &mut tui, ":w note<CR>");
-    assert!(status(&mut tui).ends_with("E17: \"note\" is a directory"));
+    assert!(status(&mut tui).ends_with("E502: \"note\" is a directory"));
     for keys in ["ZZ", ":w<CR>"] {
         typed(&host, &mut tui, keys);
         assert!(status(&mut tui).ends_with("E502: \"note\" is a directory"));
@@ -475,9 +475,12 @@ fn named_write_checks_the_current_kind_after_a_name_changes_kind() {
     assert!(status(&mut tui).ends_with(E13));
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
-    for cmd in [":w sub<CR>", ":w! sub<CR>"] {
+    for (cmd, code) in [(":w sub<CR>", "E17"), (":w! sub<CR>", "E502")] {
         typed(&host, &mut tui, cmd);
-        assert!(status(&mut tui).ends_with("E17: \"sub\" is a directory"));
+        assert!(
+            status(&mut tui)
+                .ends_with(&format!("{code}: \"sub\" is a directory"))
+        );
     }
     let fresh = rig.dir().join("folder");
     std::fs::create_dir(&fresh).unwrap();
@@ -557,4 +560,61 @@ fn unforced_write_reports_a_file_made_read_only() {
     assert_eq!(rig.disk("u.txt"), b"original\n");
     typed(&host, &mut tui, ":w!<CR>");
     assert_eq!(rig.disk("u.txt"), b"Xoriginal\n");
+}
+
+#[test]
+fn opening_an_alias_shows_the_original_modified_buffer() {
+    for hard in [false, true] {
+        let rig = Rig::new("open-own-alias");
+        linked(&rig, hard);
+        let (host, mut tui) = open(&rig, "u.txt");
+        typed(&host, &mut tui, "iX<Esc>:split l.txt<CR>");
+        assert_eq!(frame(&mut tui).lines[0].trim_end(), "Xoriginal");
+        assert!(status(&mut tui).starts_with("u.txt "), "{}", status(&mut tui));
+        typed(&host, &mut tui, ":e ./l.txt<CR>AY<Esc>:w l.txt<CR>");
+        assert_eq!(rig.disk("u.txt"), b"XoriginalY\n");
+    }
+}
+
+#[test]
+fn own_file_wins_when_another_loaded_name_now_aliases_it() {
+    let rig = Rig::new("changed-alias");
+    rig.file("first", b"first\n");
+    rig.file("other", b"other\n");
+    let (host, mut tui) = open(&rig, "other");
+    typed(&host, &mut tui, ":e first<CR>iX<Esc>");
+    let other = rig.dir().join("other");
+    std::fs::remove_file(&other).unwrap();
+    std::os::unix::fs::symlink("first", other).unwrap();
+    typed(&host, &mut tui, ":w other<CR>");
+    assert_eq!(rig.disk("first"), b"Xfirst\n");
+}
+
+#[test]
+fn owner_without_write_access_is_refused_even_if_group_can_write() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let rig = Rig::new("owner-write-access");
+    rig.file("u.txt", b"original\n");
+    let (host, mut tui) = open(&rig, "u.txt");
+    let path = rig.dir().join("u.txt");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o464))
+        .unwrap();
+    typed(&host, &mut tui, "iX<Esc>:w<CR>");
+    assert!(status(&mut tui).contains("E505: \"u.txt\" is read-only"));
+    assert_eq!(rig.disk("u.txt"), b"original\n");
+    typed(&host, &mut tui, ":w!<CR>");
+    assert_eq!(rig.disk("u.txt"), b"Xoriginal\n");
+}
+
+#[test]
+fn opening_an_alias_in_another_client_keeps_the_shared_source() {
+    let rig = Rig::new("peer-open-alias");
+    linked(&rig, true);
+    let (host, mut tui) = open(&rig, "u.txt");
+    typed(&host, &mut tui, "iX<Esc>");
+    let (peer, mut view) = open(&rig, "l.txt");
+    assert!(status(&mut view).starts_with("u.txt "), "{}", status(&mut view));
+    assert_eq!(frame(&mut view).lines[0], "Xoriginal");
+    typed(&peer, &mut view, "AY<Esc>:w l.txt<CR>");
+    assert_eq!(rig.disk("u.txt"), b"XoriginalY\n");
 }

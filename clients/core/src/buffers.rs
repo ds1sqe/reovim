@@ -399,6 +399,12 @@ impl Buffers {
         if let Some(rd) = self.held(over) {
             return Ok(rd);
         }
+        let source = if source.is_some() && source != Some(over) {
+            let pointer = ops::lookup(ctx, over, "source")?;
+            Some(reovim_sdk::decode(&ops::bytes(ctx, pointer)?)?)
+        } else {
+            source
+        };
         let readonly = !ops::info(ctx, over)?.flags.contains(Flags::WRITE);
         let rights = if readonly {
             Rights::READ

@@ -489,6 +489,7 @@ dependencies = [
 name = "reovim-module-text"
 version = "0.16.0-dev"
 dependencies = [
+ "reovim-fs-api",
  "reovim-host",
  "reovim-kernel-interface",
  "reovim-kernel-runtime",

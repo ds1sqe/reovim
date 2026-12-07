@@ -21,15 +21,14 @@ impl Target {
         let h = ctx.open(rd, Rights::READ)?;
         let result = entry::Call(&mut ctx, h).inspect();
         let _ = ops::close(ctx, h);
-        match result {
-            Ok(id) => Ok(Some(Self {
-                rd,
-                directory: id.directory,
-                identity: Some(id),
-            })),
-            Err(Error::Gone) => Ok(None),
-            Err(error) => Err(error),
-        }
+        let (directory, id) = match result {
+            Ok(entry::Entry::File(id)) => (false, id),
+            Ok(entry::Entry::Directory(id)) => (true, id),
+            Ok(entry::Entry::Special) => return Err(Error::Busy),
+            Err(Error::Gone) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(Some(Self { rd, directory, identity: Some(id) }))
     }
 
     fn matches(&self, ctx: &dyn Calls, source: Rd) -> Result<bool, Error> {
@@ -66,19 +65,22 @@ impl Editor {
     ) -> Result<Option<Rd>, Error> {
         let rd = self.at(ctx, path)?;
         let target = rd.map(|rd| Target::read(ctx, rd)).transpose()?.flatten();
+        let source = self.vim.borrow().source();
+        let own = match (&target, source) {
+            (Some(target), Some(rd)) => target.matches(ctx, rd)?,
+            _ => false,
+        };
+        let code = if bang || own { "E502" } else { "E17" };
         if target.as_ref().is_some_and(|entry| entry.directory) {
-            self.fails(&format!("E17: \"{path}\" is a directory"));
+            self.fails(&format!("{code}: \"{path}\" is a directory"));
             return Ok(None);
+        }
+        if own {
+            return Ok(source);
         }
         if loaded_write_target(self, ctx, path, rd, target.as_ref())? {
             self.fails("E139: File is loaded in another buffer");
             return Ok(None);
-        }
-        if let Some(target) = &target
-            && let Some(source) = self.vim.borrow().source()
-            && target.matches(ctx, source)?
-        {
-            return Ok(Some(source));
         }
         let dest = match target {
             Some(target) => bang.then_some(target.rd),

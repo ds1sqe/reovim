@@ -489,23 +489,21 @@ impl Driver for Fs {
 }
 
 impl entry::Api for Fs {
-    fn inspect(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-    ) -> Result<entry::Identity, Error> {
+    fn inspect(&self, ctx: &dyn Calls, rd: Rd) -> Result<entry::Entry, Error> {
         let (path, _) = self.path(rd)?;
-        let stat = match host::stat(&path) {
-            Ok(stat) => stat,
+        let stat = match host::metadata(&path) {
+            Ok(Some(stat)) => stat,
+            Ok(None) => return Ok(entry::Entry::Special),
             Err(reovim_host::Error::NotFound) => return Err(Error::Gone),
             Err(error) => return Err(map(error)),
         };
-        let directory = stat.kind == reovim_host::Kind::Dir;
-        if !directory {
-            self.file_entry(ctx, rd, &path)?;
-        }
         let (device, number) = stat.identity;
-        Ok(entry::Identity { directory, device, number })
+        let id = entry::Identity { device, number };
+        if stat.kind == reovim_host::Kind::Dir {
+            return Ok(entry::Entry::Directory(id));
+        }
+        self.file_entry(ctx, rd, &path)?;
+        Ok(entry::Entry::File(id))
     }
 }
 

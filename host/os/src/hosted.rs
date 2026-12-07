@@ -133,15 +133,16 @@ pub fn stat(path: &str) -> Result<Stat, Error> {
 
 pub fn metadata(path: &str) -> Result<Option<Stat>, Error> {
     let meta = std::fs::metadata(path)?;
-    Ok(kind(&meta).map(|kind| stamp(&meta, kind)))
+    Ok(kind(&meta).map(|kind| stamp(path, &meta, kind)))
 }
 
-fn stamp(meta: &Metadata, kind: Kind) -> Stat {
+fn stamp(path: &str, meta: &Metadata, kind: Kind) -> Stat {
     Stat {
         kind,
         len: meta.len(),
         identity: (meta.dev(), meta.ino()),
-        read_only: meta.permissions().readonly(),
+        read_only: rustix::fs::access(path, rustix::fs::Access::WRITE_OK)
+            .is_err(),
         mtime: meta.modified().map(nanos).unwrap_or_default(),
     }
 }
@@ -155,7 +156,7 @@ pub fn regular(path: &str) -> Result<Option<Stat>, Error> {
     if !meta.is_file() {
         return Ok(None);
     }
-    Ok(Some(stamp(&meta, Kind::File)))
+    Ok(Some(stamp(path, &meta, Kind::File)))
 }
 
 /// One opened file, read to EOF without a separate pathname stat.
@@ -229,7 +230,7 @@ fn replace_inner(
             .map_err(replace_error)?;
         file.write_all(bytes)?;
         file.set_len(bytes.len() as u64)?;
-        let installed = stamp(&file.metadata()?, Kind::File);
+        let installed = stamp(path, &file.metadata()?, Kind::File);
         observe(ReplaceStep::Written)?;
         file.sync_all()?;
         observe(ReplaceStep::Synced)?;
@@ -254,10 +255,10 @@ fn install_temporary(
     old: Option<Metadata>,
     mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
 ) -> io::Result<Stat> {
-    let installed = stamp(&file.metadata()?, Kind::File);
     if let Some(meta) = old {
         std::fs::set_permissions(temporary, meta.permissions())?;
     }
+    let installed = stamp(temporary, &file.metadata()?, Kind::File);
     file.sync_all()?;
     observe(ReplaceStep::Synced)?;
     std::fs::rename(temporary, path)?;

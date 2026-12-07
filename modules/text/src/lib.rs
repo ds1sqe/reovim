@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod files;
 mod pieces;
 mod raw;
 mod refreshes;
@@ -226,9 +227,13 @@ impl Text {
     /// The Buffer for `source`, made now if there is none.
     fn buffer(&self, ctx: &dyn Calls, source: Rd) -> Result<Rd, Error> {
         let state = self.state.borrow();
-        let (home, known) = (state.home, state.opened.get(&source).copied());
+        let home = state.home;
+        let known = state.opened.get(&source).copied();
+        if let Some(rd) = known.filter(|rd| state.holders.contains_key(rd)) {
+            return Ok(rd);
+        }
         drop(state);
-        if let Some(rd) = known {
+        if let Some(rd) = files::loaded_file(self, ctx, source)?.or(known) {
             return Ok(rd);
         }
         let home = home.ok_or(Error::Invalid)?;

@@ -887,20 +887,12 @@ impl Editor {
             .or(inherited)
             .or_else(|| self.repl_draft(&ask.name))
             .or_else(|| local_draft(ctx, ask.target));
-        let mut source =
-            (held.is_none() && ask.target != NONE).then_some(ask.target);
-        let buffer = match (held, source) {
-            (Some(draft), _) => draft,
-            (None, Some(source)) => drafted(ctx, Some(source))?,
-            (None, None) => self.create_draft(ctx, &ask.name)?,
+        let buffer = match held {
+            Some(draft) => draft,
+            None if ask.target != NONE => drafted(ctx, Some(ask.target))?,
+            None => self.create_draft(ctx, &ask.name)?,
         };
-        if held.is_some() {
-            source = match ops::lookup(ctx, buffer, "source") {
-                Ok(rd) => Some(decode(&ops::bytes(ctx, rd)?)?),
-                Err(Error::Invalid) => None,
-                Err(error) => return Err(error),
-            };
-        }
+        let source = draft_source(ctx, buffer)?;
         let prose = if let Some(source) = source {
             ops::info(ctx, source)?
                 .name

@@ -2228,6 +2228,16 @@ keys loaded : 'qa!' Enter
 ended loaded
 [[ "$ENDED" == 0 ]] || fail 'forced quit after recovering the draft failed'
 
+# Editing through either link keeps the loaded draft and its own source.
+ln "$DIR/u.txt" "$DIR/loaded-hard"
+start aliases "$DIR" "$BIN u.txt loaded-hard"
+editing aliases u.txt
+keys aliases i KEPT Escape : 'e loaded-alias' Enter
+keys aliases A EDIT Escape : 'x loaded-hard' Enter
+ended aliases
+[[ "$ENDED" == 0 ]] || fail 'the write through a loaded alias did not quit'
+holds "$DIR/u.txt" 'KEPToneEDIT'
+
 # Outside edits must survive a write until the user explicitly forces it.
 printf 'original plan\n' > "$DIR/plan-guard.md"
 sized guard "$DIR" 132 24 "$BIN plan-guard.md"
