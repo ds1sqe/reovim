@@ -4,6 +4,7 @@ use super::{
 };
 use alloc::format;
 use reovim_fs_api::entry;
+use reovim_text_api::file;
 
 struct Target {
     rd: Rd,
@@ -31,13 +32,28 @@ impl Target {
         Ok(Some(Self { rd, directory, identity: Some(id) }))
     }
 
-    fn matches(&self, ctx: &dyn Calls, source: Rd) -> Result<bool, Error> {
+    fn matches(
+        &self,
+        mut ctx: &dyn Calls,
+        draft: Rd,
+        source: Rd,
+    ) -> Result<bool, Error> {
         if source == self.rd {
             return Ok(true);
         }
         let Some(id) = &self.identity else { return Ok(false) };
-        let other = Self::read(ctx, source)?;
-        Ok(other.and_then(|entry| entry.identity).as_ref() == Some(id))
+        if self.directory {
+            return Ok(false);
+        }
+        let over = ops::lookup(ctx, draft, "over")?;
+        let buffer = reovim_sdk::decode(&ops::bytes(ctx, over)?)?;
+        if !ops::info(ctx, buffer)?.apis.contains(&file::hash()) {
+            return Ok(false);
+        }
+        let h = ctx.open(buffer, Rights::READ)?;
+        let result = file::Call(&mut ctx, h).holds(id.clone());
+        ops::close(ctx, h)?;
+        result
     }
 }
 
@@ -67,7 +83,9 @@ impl Editor {
         let target = rd.map(|rd| Target::read(ctx, rd)).transpose()?.flatten();
         let source = self.vim.borrow().source();
         let own = match (&target, source) {
-            (Some(target), Some(rd)) => target.matches(ctx, rd)?,
+            (Some(target), Some(rd)) => {
+                target.matches(ctx, self.stay()?.draft, rd)?
+            }
             _ => false,
         };
         let code = if bang || own { "E502" } else { "E17" };
@@ -109,7 +127,7 @@ fn loaded_write_target(
             return Ok(true);
         }
         if let Some(target) = target
-            && target.matches(ctx, item.source)?
+            && target.matches(ctx, item.draft, item.source)?
         {
             return Ok(true);
         }

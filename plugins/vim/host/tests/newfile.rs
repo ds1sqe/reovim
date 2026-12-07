@@ -618,3 +618,79 @@ fn opening_an_alias_in_another_client_keeps_the_shared_source() {
     typed(&peer, &mut view, "AY<Esc>:w l.txt<CR>");
     assert_eq!(rig.disk("u.txt"), b"XoriginalY\n");
 }
+
+fn open_relinked_file(
+    rig: &Rig,
+    loaded: &str,
+    target: &str,
+    relink: impl FnOnce(),
+) {
+    let (host, mut tui, vim) = editor(rig, "", Some(loaded), None);
+    assert_eq!(vim.text(), "first\n");
+    relink();
+    typed(&host, &mut tui, &format!(":e {target}<CR>"));
+    assert_eq!(vim.text(), "second\n");
+    typed(&host, &mut tui, "AX<Esc>:w!<CR>");
+    assert_eq!(rig.disk(target), b"secondX\n");
+    typed(&host, &mut tui, ":b #<CR>");
+    assert_eq!(vim.text(), "first\n");
+}
+
+#[test]
+fn opening_a_file_after_its_directory_link_moves() {
+    let rig = Rig::new("alias-directory-switch");
+    for dir in ["v1", "v2"] {
+        std::fs::create_dir(rig.dir().join(dir)).unwrap();
+    }
+    rig.file("v1/conf", b"first\n");
+    rig.file("v2/conf", b"second\n");
+    let link = rig.dir().join("cur");
+    std::os::unix::fs::symlink("v1", &link).unwrap();
+    open_relinked_file(&rig, "cur/conf", "v2/conf", || {
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("v2", link).unwrap();
+    });
+}
+
+#[test]
+fn opening_a_file_after_its_symbolic_link_moves() {
+    let rig = Rig::new("alias-symlink-switch");
+    rig.file("first", b"first\n");
+    rig.file("second", b"second\n");
+    let link = rig.dir().join("link");
+    std::os::unix::fs::symlink("first", &link).unwrap();
+    open_relinked_file(&rig, "link", "second", || {
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("second", link).unwrap();
+    });
+}
+
+#[test]
+fn opening_a_file_after_its_hard_link_moves() {
+    let rig = Rig::new("alias-hardlink-switch");
+    rig.file("first", b"first\n");
+    rig.file("second", b"second\n");
+    let link = rig.dir().join("first");
+    open_relinked_file(&rig, "first", "second", || {
+        std::fs::remove_file(&link).unwrap();
+        std::fs::hard_link(rig.dir().join("second"), link).unwrap();
+    });
+}
+
+#[test]
+fn a_relinked_source_cannot_write_to_another_loaded_file() {
+    let rig = Rig::new("alias-write-relinked");
+    rig.file("u.txt", b"first\n");
+    rig.file("b.txt", b"second\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("b.txt"), None);
+    typed(&host, &mut tui, ":e u.txt<CR>iX<Esc>");
+    let source = rig.dir().join("u.txt");
+    std::fs::remove_file(&source).unwrap();
+    std::fs::hard_link(rig.dir().join("b.txt"), source).unwrap();
+    typed(&host, &mut tui, ":w! b.txt<CR>");
+    assert!(
+        status(&mut tui).ends_with("E139: File is loaded in another buffer")
+    );
+    assert_eq!(rig.disk("b.txt"), b"second\n");
+    assert_eq!(vim.text(), "Xfirst\n");
+}

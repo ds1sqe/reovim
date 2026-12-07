@@ -481,6 +481,12 @@ impl Driver for Fs {
         if api == scan::hash() {
             return scan::dispatch(self, ctx, rd, number, input).into();
         }
+        if api == reovim_fs_api::installed::hash() {
+            return reovim_fs_api::installed::dispatch(
+                self, ctx, rd, number, input,
+            )
+            .into();
+        }
         if api == entry::hash() {
             return entry::dispatch(self, ctx, rd, number, input).into();
         }

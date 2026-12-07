@@ -595,6 +595,7 @@ fn leased_large_source_reads_only_requested_positions() {
 #[test]
 fn staged_jobs_guard_offsets_length_and_install_only_after_seal() {
     use reovim_sdk::store;
+    use std::os::unix::fs::MetadataExt as _;
     let rig = Rig::new("staged");
     let path = rig.dir.path("f");
     std::fs::write(&path, b"before").unwrap();
@@ -658,7 +659,21 @@ fn staged_jobs_guard_offsets_length_and_install_only_after_seal() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::yield_now();
     }
-    assert_eq!(std::fs::read(path).unwrap(), b"abcdef");
+    assert_eq!(std::fs::read(&path).unwrap(), b"abcdef");
+    let saved = rig.dir.path("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::write(&path, b"replacement").unwrap();
+    let Out::Bytes(wire) = rig.ok(Op::Call {
+        h: held,
+        api: reovim_fs_api::installed::hash(),
+        method: 0,
+        input: vec![],
+    }) else {
+        panic!("installed identity")
+    };
+    let id: reovim_fs_api::entry::Identity = decode(&wire).unwrap();
+    let saved = std::fs::metadata(saved).unwrap();
+    assert_eq!((id.device, id.number), (saved.dev(), saved.ino()));
     rig.ok(Op::Close { h: held });
     assert_eq!(rig.err(Op::Info { rd: job }), Error::Invalid);
 }

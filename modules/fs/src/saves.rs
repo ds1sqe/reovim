@@ -4,6 +4,7 @@ use super::{
     Calls, DriverId, Error, Flags, Fs, Kind, Rd, String, Vec, format, host,
     map, store,
 };
+use reovim_fs_api::{entry::Identity, installed};
 use reovim_kernel_interface::part;
 use reovim_sdk::{encode, ops};
 
@@ -27,8 +28,17 @@ pub struct Save {
     source: Rd,
     path: String,
     writer: Writer,
-    version: Option<u64>,
+    installed: Option<(u64, (u64, u64))>,
     status: store::Status,
+}
+
+impl installed::Api for Fs {
+    fn identity(&self, _: &dyn Calls, rd: Rd) -> Result<Identity, Error> {
+        let saves = self.saves.borrow();
+        let save = saves.get(&rd).ok_or(Error::Gone)?;
+        let (_, (device, number)) = save.installed.ok_or(Error::Busy)?;
+        Ok(Identity { device, number })
+    }
 }
 
 enum Writer {
@@ -77,14 +87,19 @@ impl Fs {
         path: String,
         bytes: Vec<u8>,
     ) -> Result<(), Error> {
-        ctx.report(job, Flags::READ, &[store::version::decl()])?;
+        ctx.report(
+            job,
+            Flags::READ,
+            &[store::version::decl(), installed::decl()],
+        )?;
         let writer = Writer::Whole(
             host::start_replace(&path, bytes).map_err(write_error)?,
         );
         let status = store::Status { done: false, error: String::new() };
-        self.saves
-            .borrow_mut()
-            .insert(job, Save { source, path, writer, status, version: None });
+        self.saves.borrow_mut().insert(
+            job,
+            Save { source, path, writer, status, installed: None },
+        );
         Ok(())
     }
 
@@ -127,7 +142,7 @@ impl Fs {
         if let Some(Ok(stat)) = result {
             let (_, version) =
                 self.record(save.source, super::Observation::Present(stat))?;
-            save.version = Some(version);
+            save.installed = Some((version, stat.identity));
         }
         if let Some(result) = result {
             save.status.done = true;
@@ -174,14 +189,15 @@ impl Fs {
         ctx.report(
             job,
             Flags::READ.union(Flags::WRITE),
-            &[store::staged::decl(), store::version::decl()],
+            &[store::staged::decl(), store::version::decl(), installed::decl()],
         )?;
         let writer = host::start_staged(&path, length).map_err(write_error)?;
         let writer = Writer::Stream { writer, at: 0, length, sealed: false };
         let status = store::Status { done: false, error: String::new() };
-        self.saves
-            .borrow_mut()
-            .insert(job, Save { source, path, writer, status, version: None });
+        self.saves.borrow_mut().insert(
+            job,
+            Save { source, path, writer, status, installed: None },
+        );
         Ok(())
     }
 
@@ -235,7 +251,10 @@ impl store::staged::Api for Fs {
 impl store::version::Api for Fs {
     fn capture(&self, ctx: &dyn Calls, rd: Rd) -> Result<u64, Error> {
         if let Some(save) = self.saves.borrow().get(&rd) {
-            return save.version.ok_or(Error::Busy);
+            return save
+                .installed
+                .map(|(version, _)| version)
+                .ok_or(Error::Busy);
         }
         let (path, _) = self.path(rd)?;
         self.observe(ctx, rd, &path).map(|(_, version)| version)
@@ -248,7 +267,7 @@ impl store::version::Api for Fs {
         expected: u64,
     ) -> Result<bool, Error> {
         if let Some(save) = self.saves.borrow().get(&rd) {
-            return Ok(save.version.ok_or(Error::Busy)? != expected);
+            return Ok(save.installed.ok_or(Error::Busy)?.0 != expected);
         }
         store::admission::Api::check(self, ctx, rd, expected)
             .map(|state| state.changed)

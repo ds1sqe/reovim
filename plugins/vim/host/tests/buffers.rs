@@ -756,27 +756,69 @@ fn write_all_records_each_refusal_once() {
     assert!(said(&mut s.tui).contains("\"c\" WARNING"));
 }
 
+fn open_with_faulty_source(
+    name: &str,
+    fault: impl FnOnce(&std::path::Path),
+    restore: impl FnOnce(&std::path::Path),
+) {
+    let mut s = Scene::new(name, Some("b"));
+    s.rig.file("sub/file", b"held\n");
+    let dir = s.rig.dir().to_owned();
+    std::fs::hard_link(dir.join("sub/file"), dir.join("alias")).unwrap();
+    s.go(":e sub/file<CR>");
+    let held = s.draft("1");
+    s.go("iX<Esc>:e! b<CR>");
+    fault(&dir);
+    s.go(":e c<CR>");
+    let unrelated = s.editor.text();
+    s.go(":e alias<CR>");
+    let alias = s.editor.text();
+    restore(&dir);
+    assert_eq!(unrelated, "mno\npqr\n");
+    assert_eq!(alias, "held\n");
+    assert_eq!(ops::bytes(&s.host.own(), held).unwrap(), b"Xheld\n");
+}
+
 #[test]
-fn an_uninspectable_loaded_source_refuses_the_open_with_its_cause() {
-    let mut s = Scene::new("buffers-alias-inspection", Some("a"));
-    let notices = reovim_plugin_notifications::boot();
-    s.host.load("notifications", notices.module, notices.drivers).unwrap();
-    s.go(":e b<CR>");
-    let path = s.rig.dir().join("a");
-    std::fs::remove_file(&path).unwrap();
-    std::os::unix::fs::symlink("a", &path).unwrap();
-    s.go(":e c<CR>");
-    let shown = s.tui.frame(100, 24).unwrap();
-    assert!(
-        shown.lines.last().unwrap().trim_end().ends_with("busy"),
-        "{:?}",
-        shown.lines
+fn an_alias_opens_past_an_inaccessible_loaded_directory() {
+    use std::fs::{Permissions, set_permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+    open_with_faulty_source(
+        "alias-denied",
+        |d| {
+            set_permissions(d.join("sub"), Permissions::from_mode(0o000))
+                .unwrap();
+        },
+        |d| {
+            set_permissions(d.join("sub"), Permissions::from_mode(0o700))
+                .unwrap();
+        },
     );
-    assert_eq!(s.editor.text(), "ghi\njkl\n");
-    std::fs::remove_file(&path).unwrap();
-    std::os::unix::fs::symlink("c", &path).unwrap();
-    s.go(":e c<CR>");
-    assert_eq!(s.editor.text(), "abc\ndef\n");
+}
+
+#[test]
+fn an_alias_opens_past_a_loaded_parent_replaced_with_a_file() {
+    open_with_faulty_source(
+        "alias-not-directory",
+        |d| {
+            std::fs::rename(d.join("sub"), d.join("old")).unwrap();
+            std::fs::write(d.join("sub"), b"file").unwrap();
+        },
+        |_| {},
+    );
+}
+
+#[test]
+fn an_alias_opens_past_a_loop_in_the_loaded_name() {
+    open_with_faulty_source(
+        "alias-loop",
+        |d| {
+            let file = d.join("sub/file");
+            std::fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink("file", file).unwrap();
+        },
+        |_| {},
+    );
 }
 
 #[test]

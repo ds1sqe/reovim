@@ -2258,6 +2258,22 @@ ended aliases
 [[ "$ENDED" == 0 ]] || fail 'the write through a loaded alias did not quit'
 holds "$DIR/u.txt" 'KEPToneEDIT'
 
+# Retargeting a directory link leaves its loaded draft on the old contents.
+mkdir -p "$DIR/relink/v1" "$DIR/relink/v2"
+printf 'version1\n' > "$DIR/relink/v1/conf"
+printf 'version2\n' > "$DIR/relink/v2/conf"
+ln -s v1 "$DIR/relink/cur"
+start relink "$DIR/relink" "$BIN cur/conf"
+shown relink '^version1$'
+ln -sfn v2 "$DIR/relink/cur"
+keys relink : 'e v2/conf' Enter
+shown relink '^version2$'
+keys relink A X Escape : 'wq!' Enter
+ended relink
+[[ "$ENDED" == 0 ]] || fail 'writing the new target failed'
+holds "$DIR/relink/v2/conf" 'version2X'
+holds "$DIR/relink/v1/conf" 'version1'
+
 # Outside edits must survive a write until the user explicitly forces it.
 printf 'original plan\n' > "$DIR/plan-guard.md"
 sized guard "$DIR" 132 24 "$BIN plan-guard.md"

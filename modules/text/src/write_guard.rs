@@ -7,9 +7,31 @@ use reovim_sdk::{
 };
 use reovim_text_api::write_guard;
 
-use crate::Text;
+use crate::{Text, files};
+use reovim_fs_api::{entry, installed};
 
-pub fn capture(mut ctx: &dyn Calls, source: Rd) -> Result<Option<u64>, Error> {
+#[derive(Default)]
+pub struct Stamp {
+    pub(super) file: Option<entry::Identity>,
+    version: Option<u64>,
+}
+
+pub fn capture(ctx: &dyn Calls, source: Rd) -> Result<Stamp, Error> {
+    let file = files::identity(ctx, source)?;
+    Stamp::capture(ctx, source, file)
+}
+
+impl Stamp {
+    pub(super) fn capture(
+        ctx: &dyn Calls,
+        source: Rd,
+        file: Option<entry::Identity>,
+    ) -> Result<Self, Error> {
+        Ok(Self { file, version: version(ctx, source)? })
+    }
+}
+
+fn version(mut ctx: &dyn Calls, source: Rd) -> Result<Option<u64>, Error> {
     if !ops::info(ctx, source)?.apis.contains(&version::hash()) {
         return Ok(None);
     }
@@ -21,21 +43,27 @@ pub fn capture(mut ctx: &dyn Calls, source: Rd) -> Result<Option<u64>, Error> {
     Ok(Some(got))
 }
 
-pub fn written(
-    mut ctx: &dyn Calls,
-    held: Handle,
-) -> Result<Option<u64>, Error> {
-    match version::Call(&mut ctx, held).capture() {
-        Ok(version) => Ok(Some(version)),
-        Err(Error::Unsupported) => Ok(None),
-        Err(error) => Err(error),
-    }
+pub fn written(mut ctx: &dyn Calls, held: Handle) -> Result<Stamp, Error> {
+    let file = match installed::Call(&mut ctx, held).identity() {
+        Ok(id) => Some(id),
+        Err(Error::Unsupported) => None,
+        Err(error) => return Err(error),
+    };
+    let version = match version::Call(&mut ctx, held).capture() {
+        Ok(version) => Some(version),
+        Err(Error::Unsupported) => None,
+        Err(error) => return Err(error),
+    };
+    Ok(Stamp { file, version })
 }
 
 impl Text {
-    pub(super) fn remember(&self, rd: Rd, source: Rd, version: Option<u64>) {
-        if let Some(version) = version {
-            self.state.borrow_mut().versions.insert(rd, (source, version));
+    pub(super) fn remember(&self, rd: Rd, source: Rd, stamp: Stamp) {
+        let mut state = self.state.borrow_mut();
+        if stamp.file.is_some() || stamp.version.is_some() {
+            state.versions.insert(rd, (source, stamp));
+        } else {
+            state.versions.remove(&rd);
         }
     }
 
@@ -44,8 +72,12 @@ impl Text {
         mut ctx: &dyn Calls,
         rd: Rd,
     ) -> Result<Option<admission::State>, Error> {
-        let Some((source, version)) =
-            self.state.borrow().versions.get(&rd).copied()
+        let Some((source, version)) = self
+            .state
+            .borrow()
+            .versions
+            .get(&rd)
+            .and_then(|(source, stamp)| Some((*source, stamp.version?)))
         else {
             return Ok(None);
         };

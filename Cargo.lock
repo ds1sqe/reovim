@@ -872,6 +872,7 @@ dependencies = [
 name = "reovim-text-api"
 version = "0.16.0-dev"
 dependencies = [
+ "reovim-fs-api",
  "reovim-sdk",
 ]
 

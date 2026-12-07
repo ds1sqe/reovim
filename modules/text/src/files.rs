@@ -1,37 +1,53 @@
-//! A loaded file can be opened under any of its current names.
+//! A Buffer may be opened under another name of the file it loaded.
 
-use crate::{Calls, Error, Node, Rd, Rights, Text, Vec};
+use crate::{Calls, Error, Rd, Rights, Text, Vec};
+use core::ops::RangeBounds;
 use reovim_fs_api::entry;
 use reovim_sdk::ops;
 
-pub fn loaded_file(
-    text: &Text,
-    ctx: &dyn Calls,
-    source: Rd,
-) -> Result<Option<Rd>, Error> {
-    let state = text.state.borrow();
-    let loaded: Vec<_> = state
-        .holders
-        .keys()
-        .filter_map(|&rd| match state.nodes.get(&rd)? {
-            Node::Buffer { source: Some(file), .. } => Some((rd, *file)),
-            _ => None,
+impl Text {
+    pub(super) fn loaded_file(
+        &self,
+        ctx: &dyn Calls,
+        buffers: impl RangeBounds<Rd>,
+        target: &entry::Identity,
+    ) -> Option<Rd> {
+        let matches = self.state.borrow().file_candidates(buffers, target);
+        matches.into_iter().find_map(|(rd, source)| {
+            let live = identity(ctx, source).ok().flatten();
+            (live.as_ref() == Some(target)).then_some(rd)
         })
-        .collect();
-    drop(state);
-    if loaded.is_empty() {
-        return Ok(None);
     }
-    let Some(target) = identity(ctx, source)? else { return Ok(None) };
-    for (rd, file) in loaded {
-        if identity(ctx, file)?.as_ref() == Some(&target) {
-            return Ok(Some(rd));
-        }
-    }
-    Ok(None)
 }
 
-fn identity(
+impl crate::State {
+    fn file_candidates(
+        &self,
+        buffers: impl RangeBounds<Rd>,
+        target: &entry::Identity,
+    ) -> Vec<(Rd, Rd)> {
+        self.holders
+            .range(buffers)
+            .filter_map(|(&rd, _)| {
+                let (source, stamp) = self.versions.get(&rd)?;
+                (stamp.file.as_ref() == Some(target)).then_some((rd, *source))
+            })
+            .collect()
+    }
+}
+
+impl reovim_text_api::file::Api for Text {
+    fn holds(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        target: entry::Identity,
+    ) -> Result<bool, Error> {
+        Ok(self.loaded_file(ctx, rd..=rd, &target).is_some())
+    }
+}
+
+pub fn identity(
     mut ctx: &dyn Calls,
     rd: Rd,
 ) -> Result<Option<entry::Identity>, Error> {

@@ -55,6 +55,22 @@ declare! {
 }
 
 declare! {
+    pub use crate::entry::Identity;
+    #[allow(unused_imports)]
+    /// A successful filesystem save job remembers the identity of the file
+    /// it installed, even if another writer has since replaced that path.
+    /// The identity is Busy until the job has a successful result.
+    ///
+    /// ```
+    /// use reovim_fs_api::installed;
+    /// assert_eq!(installed::decl().method(0).unwrap().name, "identity");
+    /// ```
+    api installed ver 1 {
+        0 identity() -> Identity: READ;
+    }
+}
+
+declare! {
     /// Relative eligible file paths, without a Resource per entry.
     /// Empty `from` begins a sorted depth-first walk. Return `next`
     /// unchanged until empty; a page may have no paths and still continue.

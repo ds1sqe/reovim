@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+reovim-fs-api = { path = "../../fs/api" }
 reovim-sdk = { path = "../../../sdk/rust" }
 
 [lints]

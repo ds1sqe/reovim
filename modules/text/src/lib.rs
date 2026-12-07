@@ -57,7 +57,7 @@ struct State {
     /// Source rd to its one Buffer.
     opened: BTreeMap<Rd, Rd>,
     holders: BTreeMap<Rd, usize>,
-    versions: BTreeMap<Rd, (Rd, u64)>,
+    versions: BTreeMap<Rd, (Rd, write_guard::Stamp)>,
     /// Buffers over nothing made so far, for their names.
     unnamed: u64,
     /// Bytes held across every state of every Buffer.
@@ -77,8 +77,8 @@ impl State {
 /// pressure to the Driver.
 pub struct Text {
     /// The factory, then the APIs each Buffer offers.
-    decls: [Decl; 7],
-    hashes: [Hash; 7],
+    decls: [Decl; 8],
+    hashes: [Hash; 8],
     state: RefCell<State>,
     limit: usize,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
@@ -195,6 +195,7 @@ impl Text {
             bytes::decl(),
             refresh::decl(),
             reovim_text_api::write_guard::decl(),
+            reovim_text_api::file::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
         Self {
@@ -233,17 +234,19 @@ impl Text {
             return Ok(rd);
         }
         drop(state);
-        if let Some(rd) = files::loaded_file(self, ctx, source)?.or(known) {
+        let file = files::identity(ctx, source)?;
+        let alias = file.as_ref().and_then(|id| self.loaded_file(ctx, .., id));
+        if let Some(rd) = alias.or(known) {
             return Ok(rd);
         }
         let home = home.ok_or(Error::Invalid)?;
-        let version = write_guard::capture(ctx, source)?;
+        let stamp = write_guard::Stamp::capture(ctx, source, file)?;
         let rd = if let Some(input) = resident::open(ctx, source)? {
             self.byte_buffer(ctx, home, source, input)?
         } else {
             self.read_buffer(ctx, home, source)?
         };
-        self.remember(rd, source, version);
+        self.remember(rd, source, stamp);
         Ok(rd)
     }
 
@@ -465,8 +468,12 @@ impl Text {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let [open, text, history, publish, bytes, refresh, guard] = self.hashes;
+        let [open, text, history, publish, bytes, refresh, guard, file] =
+            self.hashes;
         match api {
+            a if a == file => {
+                reovim_text_api::file::dispatch(self, ctx, rd, number, input)
+            }
             a if a == guard => reovim_text_api::write_guard::dispatch(
                 self, ctx, rd, number, input,
             ),

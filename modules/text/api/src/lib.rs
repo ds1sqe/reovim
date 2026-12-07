@@ -152,6 +152,22 @@ declare! {
     }
 }
 
+declare! {
+    pub use reovim_fs_api::entry::Identity;
+    #[allow(unused_imports)]
+    /// A Buffer holds a file under another name if the identity captured
+    /// at load or publication matches and its source still names that file.
+    /// A failed source recheck answers false.
+    ///
+    /// ```
+    /// use reovim_text_api::file;
+    /// assert_eq!(file::decl().method(0).unwrap().name, "holds");
+    /// ```
+    api file ver 1 {
+        0 holds(target: Identity) -> bool: READ;
+    }
+}
+
 /// Machine-readable publish status when a guarded save found an outside edit.
 ///
 /// ```

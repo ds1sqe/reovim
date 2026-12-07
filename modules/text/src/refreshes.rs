@@ -6,7 +6,7 @@ use reovim_kernel_interface::{
 };
 use reovim_sdk::{encode, ops, source};
 
-use crate::{Node, Text, refresh};
+use crate::{Node, Text, refresh, write_guard::Stamp};
 
 struct Input {
     held: Handle,
@@ -18,7 +18,7 @@ pub struct Refresh {
     source: Rd,
     expected: u64,
     published: u64,
-    version: Option<u64>,
+    stamp: Stamp,
     readers: usize,
     input: Option<Input>,
     bytes: Vec<u8>,
@@ -53,7 +53,7 @@ impl refresh::Api for Text {
                 source,
                 expected,
                 published,
-                version: None,
+                stamp: Stamp::default(),
                 readers: 0,
                 input: None,
                 bytes: Vec::new(),
@@ -172,7 +172,7 @@ impl Text {
         }
         ops::read(ctx, input.held, 0, 0)?;
         self.install_refresh(ctx, job)?;
-        self.remember(job.buffer, job.source, job.version);
+        self.remember(job.buffer, job.source, core::mem::take(&mut job.stamp));
         Ok(true)
     }
 
@@ -181,7 +181,7 @@ impl Text {
         mut ctx: &dyn Calls,
         job: &mut Refresh,
     ) -> Result<(), Error> {
-        job.version = crate::write_guard::capture(ctx, job.source)?;
+        job.stamp = crate::write_guard::capture(ctx, job.source)?;
         let h = ctx.open(job.source, Rights::READ)?;
         let leased = source::Call(&mut ctx, h).lease();
         let _ = ops::close(ctx, h);
