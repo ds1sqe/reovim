@@ -1,7 +1,8 @@
-//! One admitted step between input turns; an index requery is periodic.
+//! Bounded Git work between input turns, with periodic index requeries.
 
 use crate::{Git, Query, Served, Visibility};
 use alloc::{format, string::String, vec::Vec};
+use core::cell::Cell;
 use reovim_client_api::draft;
 use reovim_git_api::{repository, result};
 use reovim_kernel_interface::{Calls, Error, Handle, Kind, Rd, Rights};
@@ -11,7 +12,8 @@ use reovim_text_api::{bytes, history};
 const REQUERY: u64 = 1_000_000_000;
 
 impl Git {
-    /// Discover drafts and advance at most one query/action slice.
+    /// Advance one returning file's due comparison, then give one other
+    /// shown or busy file a bounded slice.
     ///
     /// Call only between input turns, never while constructing a frame.
     /// `now` is monotonic nanoseconds. Shown files are due for an index
@@ -25,14 +27,12 @@ impl Git {
         self.served.replace(served);
         self.discover(ctx)?;
         let mut served = self.served.take();
-        let next = (0..served.len())
-            .map(|offset| (self.turn.get() + offset) % served.len())
-            .filter(|&at| {
-                served[at].visibility != Visibility::Hidden || served[at].busy()
-            })
-            .min_by_key(|&at| !served[at].return_due(now));
-        if let Some(at) = next {
-            self.turn.set(at + 1);
+        let returning = next(&served, &self.return_turn, |s| s.return_due(now));
+        let ordinary = next(&served, &self.turn, |s| {
+            !s.return_due(now)
+                && (s.visibility != Visibility::Hidden || s.busy())
+        });
+        for at in [returning, ordinary].into_iter().flatten() {
             let entry = &mut served[at];
             self.advance(ctx, entry, now);
             self.blame_step(ctx, entry);
@@ -195,6 +195,18 @@ impl Served {
             && self.preview.is_none()
             && (self.query.is_some() || self.due <= now)
     }
+}
+
+fn next(
+    served: &[Served],
+    cursor: &Cell<usize>,
+    eligible: impl Fn(&Served) -> bool,
+) -> Option<usize> {
+    let at = (0..served.len())
+        .map(|offset| (cursor.get() + offset) % served.len())
+        .find(|&at| eligible(&served[at]))?;
+    cursor.set(at + 1);
+    Some(at)
 }
 
 fn collect(ctx: &dyn Calls, served: &mut Served) -> Result<(), Error> {

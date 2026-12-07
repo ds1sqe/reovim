@@ -98,6 +98,10 @@ fn assert_signed(scene: &mut Scene, text: &str) {
 }
 
 fn plans(name: &str, count: usize) -> Scene {
+    Scene::over(plan_files(name, count), "p0")
+}
+
+fn plan_files(name: &str, count: usize) -> Rig {
     let rig = Rig::new(name);
     git(&rig, &["init", "--initial-branch=main"]);
     for index in 0..count {
@@ -119,7 +123,7 @@ fn plans(name: &str, count: usize) -> Scene {
     for index in 0..count {
         rig.file(&format!("p{index}"), format!("plan {index}\n").as_bytes());
     }
-    Scene::over(rig, "p0")
+    rig
 }
 
 fn current_git(scene: &Scene) -> reovim_kernel_interface::Rd {
@@ -229,7 +233,7 @@ fn provider_pressure_is_reported_and_the_waiting_file_recovers() {
 }
 
 #[test]
-fn overdue_return_refreshes_its_signs_before_the_other_split_compares() {
+fn overdue_return_starts_alongside_the_other_split() {
     check_return("git-overdue-return", true);
 }
 
@@ -262,16 +266,10 @@ fn check_return(name: &str, overdue: bool) {
     }
     assert_eq!(scene.signs(), [(0, String::from("~"))]);
     let kept = ops::children(&ctx, other).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !scene.signs().is_empty() {
-        scene.tick();
-        assert_eq!(ops::children(&ctx, other).unwrap(), kept);
-        assert!(Instant::now() < deadline, "stale sign on p1");
-        std::thread::yield_now();
-    }
-    scene.until("p0 resumes comparing", |_| {
-        ops::children(&ctx, other).unwrap() != kept
-    });
+    scene.tick();
+    assert!(!scene.settled());
+    assert_ne!(ops::children(&ctx, other).unwrap(), kept);
+    scene.until("p1 clears its stale sign", |s| s.signs().is_empty());
 }
 
 #[test]
@@ -314,4 +312,101 @@ fn retired_files_free_their_slots_before_shown_files_are_admitted() {
     assert!(ops::info(&ctx, retired).is_err());
     assert!(ops::info(&ctx, kept).is_ok());
     assert_signed(&mut scene, "plan 8");
+}
+
+#[test]
+fn repeated_returns_allow_another_shown_file_to_refresh() {
+    let mut scene = plans("git-return-rotation", 4);
+    scene.tick();
+    scene.command("split p1");
+    assert_signed(&mut scene, "plan 1");
+    let other = scene.tui.over().unwrap();
+    scene.command("split p2");
+    assert_signed(&mut scene, "plan 2");
+    scene.command("edit p3");
+    assert_signed(&mut scene, "plan 3");
+    git(&scene.rig, &["add", "p1"]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for file in ["p2", "p3"].into_iter().cycle() {
+        scene.command(&format!("edit {file}"));
+        scene.now += 2_000_000_000;
+        scene.tick();
+        if scene.signs_for(other).is_empty() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "p1 kept its stale sign");
+    }
+}
+
+struct HoldFile {
+    native: Service,
+    hold: Rc<Cell<bool>>,
+    entered: Rc<Cell<bool>>,
+}
+
+impl process::Processes for HoldFile {
+    fn spawn(
+        &self,
+        request: process::Request,
+    ) -> Result<Box<dyn process::Process>, process::Error> {
+        if self.hold.get() && request.args.iter().any(|arg| arg == b"p1") {
+            self.entered.set(true);
+            return Ok(Box::new(Pending));
+        }
+        self.native.spawn(request)
+    }
+}
+
+struct Pending;
+
+impl process::Process for Pending {
+    fn wait(&mut self) -> process::Status {
+        process::Status::Running
+    }
+
+    fn read(
+        &mut self,
+        _: process::Stream,
+        _: u32,
+    ) -> Result<process::Read, process::Error> {
+        Ok(process::Read::Pending)
+    }
+
+    fn write(&mut self, _: &[u8]) -> Result<bool, process::Error> {
+        Ok(true)
+    }
+
+    fn close_stdin(&mut self) -> Result<bool, process::Error> {
+        Ok(true)
+    }
+
+    fn cancel(&mut self) {}
+}
+
+#[test]
+fn a_pending_return_allows_another_shown_file_to_refresh() {
+    let rig = plan_files("git-pending-return", 3);
+    let hold = Rc::new(Cell::new(false));
+    let entered = Rc::new(Cell::new(false));
+    let mut scene = Scene::with_process(rig, "p0", |native| {
+        Rc::new(HoldFile {
+            native,
+            hold: hold.clone(),
+            entered: entered.clone(),
+        })
+    });
+    assert_signed(&mut scene, "plan 0");
+    let other = scene.tui.over().unwrap();
+    scene.command("split p1");
+    assert_signed(&mut scene, "plan 1");
+    scene.command("edit p2");
+    scene.tick();
+    hold.set(true);
+    scene.now += 2_000_000_000;
+    scene.command("edit p1");
+    scene.until("p1 comparison waiting on Git", |_| entered.get());
+    git(&scene.rig, &["add", "p0"]);
+    scene.now += 2_000_000_000;
+    scene.until("p0 clears its stale sign", |s| s.signs_for(other).is_empty());
+    assert!(!scene.settled());
 }

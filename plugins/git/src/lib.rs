@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 //! Git presentation over committed server Buffer revisions.
 //!
-//! Composition services one bounded query step between input turns.
+//! Composition services bounded query steps between input turns.
 //! Looks and commands only read retained state or admit actions; they
 //! never wait for Git, save a file, or silently flush a draft.
 
@@ -83,6 +83,7 @@ pub struct Git {
     waiting: RefCell<BTreeMap<Rd, (Binding, Option<Error>)>>,
     show_order: Cell<u64>,
     turn: Cell<usize>,
+    return_turn: Cell<usize>,
     messages: Stream,
     browse: RefCell<Option<browse::Browse>>,
     displays: RefCell<Vec<browse::Display>>,
@@ -98,6 +99,7 @@ impl Git {
             waiting: RefCell::default(),
             show_order: Cell::new(0),
             turn: Cell::new(0),
+            return_turn: Cell::new(0),
             messages: Stream::default(),
             browse: RefCell::new(None),
             displays: RefCell::new(Vec::new()),

@@ -15,11 +15,12 @@ quiet with no signs. Directory aliases share a retained native repo scope.
 Up to eight files shown at once have Git signs. Hidden files keep their
 installed signs and repository until a shown file needs a slot. Hiding a
 file closes its automatic comparison. A shown file with a current installed
-result keeps its normal requery deadline. When a file returns, its first
-due comparison runs ahead of the other shown files. A new file or changed
-revision starts comparing on the first idle turn that services it. The
-least recently shown hidden file yields first. A stage, reset, preview or
-blame keeps its slot until the user operation finishes. If all slots are
+result keeps its normal requery deadline. Each idle turn advances one
+returning file's first due comparison, then one other shown or busy file.
+Both groups rotate independently. A new file or changed revision starts
+comparing on the first idle turn that services it. The least recently
+shown hidden file yields first. A stage, reset, preview or blame keeps
+its slot until the user operation finishes. If all slots are
 shown or busy, the ninth shown file opens without signs or a message. It
 can acquire signs on an idle turn once a slot is free. An explicit Git
 command can acquire a slot immediately or report its capacity refusal
@@ -27,18 +28,19 @@ on the row.
 
 A retained successful hunk result owns selection identity. Each admitted
 file has one installed and one pending result, with at most 16,384 hunks
-and 87,382 line boundaries per result. A service turn
-advances one result/page or captures at most 16 KiB of line boundaries.
+and 87,382 line boundaries per result. Each file's slice advances one
+result/page or captures at most 16 KiB of line boundaries.
 Git-provider pressure remains a truthful Busy/NoSpace failure. Draft close
 and Plugin unload retire queries, result leases and marks.
 
 Marks show committed server Buffer revisions. The existing Insert-exit
 flush makes edits visible after Esc; marks may lag during Insert. The
 Plugin never saves or silently flushes. Buffer revision changes trigger
-new work for shown files. A one-second requery observes external index
-changes for those files. Pending marks retain the previous completed
-snapshot until replacement. Repeated unchanged failures produce one
-notice, including Git's actual error name.
+new work for shown files. A shown file becomes due for another index
+comparison one second after its last comparison started. External index
+changes appear when idle turns finish a new comparison. Pending marks
+retain the previous completed snapshot until replacement. Repeated
+unchanged failures produce one notice, including Git's actual error name.
 
 Signs use the existing semantic meanings: additions `+` green, changes `~`
 yellow, deletions `_` red. Source lines are zero-based. Pure deletion marks

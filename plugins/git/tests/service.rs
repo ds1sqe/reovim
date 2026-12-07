@@ -7,7 +7,7 @@ use reovim_client::{
 use reovim_client_api::{git, looks};
 use reovim_git_api::index;
 use reovim_host::process::{Program, Service};
-use reovim_kernel_interface::{Calls, ModuleId, Rights};
+use reovim_kernel_interface::{Calls, ModuleId, Rd, Rights, process};
 use reovim_plugin_git::Git;
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, frame, opened, typed};
@@ -67,11 +67,19 @@ impl Scene {
     }
 
     fn over(rig: Rig, file: &str) -> Self {
+        Self::with_process(rig, file, |native| Rc::new(native))
+    }
+
+    fn with_process(
+        rig: Rig,
+        file: &str,
+        bind: impl FnOnce(Service) -> Rc<dyn process::Processes>,
+    ) -> Self {
         rig.unload("fs").unwrap();
         let root = rig.dir().to_str().unwrap();
         let (fs, directory) = reovim_module_fs::bound(root);
         rig.load("fs", fs).unwrap();
-        let process = Rc::new(Service::new(
+        let process = bind(Service::new(
             "git",
             vec![Program {
                 name: "git".into(),
@@ -177,10 +185,13 @@ impl Scene {
     }
 
     fn signs(&self) -> Vec<(u64, String)> {
+        self.signs_for(self.tui.over().unwrap())
+    }
+
+    fn signs_for(&self, draft: Rd) -> Vec<(u64, String)> {
         let own = self.host.own();
         let mut ctx: &dyn Calls = &own;
-        let name =
-            ops::info(ctx, self.tui.over().unwrap()).unwrap().name.unwrap();
+        let name = ops::info(ctx, draft).unwrap().name.unwrap();
         let rd = cell::resolve(ctx, ROOT, &format!("/self/git/{name}/looks"))
             .unwrap();
         let h = ctx.open(rd, Rights::READ).unwrap();
