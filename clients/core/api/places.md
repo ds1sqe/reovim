@@ -1,11 +1,15 @@
 # Tool windows
 
 A place is a layout property of a [window](windows.md).
-`windows.place(origin, ask, place, content_lines)` opens a tool in the
+`windows.place(origin, ask, place, content_lines, retain)` opens a tool in the
 origin's tab and returns its window Rd. NONE selects the focused origin.
 The Plugin supplies its ordinary open request, a title in `ask.name`
 and the number of content lines. Inspect exposes the requested place,
-title and line count. An ordinary file window has an empty place.
+title, line count and retention flag. An ordinary file window has an empty
+place. A tool that sets `retain` permits reuse of its rendered rows while
+unfocused. Its owner must signal private changes through `windows.refresh`
+or a Modify event on its window. Draft, presentation provider, theme and
+size changes invalidate those rows independently.
 
 | Place | Allocation |
 |---|---|
@@ -15,7 +19,8 @@ title and line count. An ordinary file window has an empty place.
 
 Each allocation includes a title row. Side and bottom permit one window
 each per tab. A duplicate returns Busy before creating a window. Below 60
-columns side becomes a modal float and floats fill the screen. Below 100
+columns a focused side becomes modal. Shrinking past this width closes
+an unfocused side. Narrow floats leave the command row visible. Below 100
 columns the Client hides a float's attached preview. Resize recomputes the
 allocation, including pointer targets. The roles `panel.background` and
 `panel.title` paint the contents and title. The frontmost modal floats over
@@ -59,4 +64,5 @@ text)` on `/self/dev/windows`. The focused window's declared owner accepts
 one line for its next input boundary and publishes feedback on its own row.
 A closed window reports Gone, another focused window reports Stale, an
 occupied slot reports Busy and an owner without a provider reports
-Unsupported. The editor interprets ranges, commands and arguments.
+Unsupported. WRITE on the windows manager gates submission. The editor
+runs the line with the user's authority in that window.

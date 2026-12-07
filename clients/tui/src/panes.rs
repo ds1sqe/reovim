@@ -45,6 +45,7 @@ impl Pane {
             name: String::from(UNNAMED),
             named: None,
             size: (FIRST.0, FIRST.1 - 1),
+            panel: None,
             presentation: core::cell::RefCell::new(None),
         })
     }
@@ -135,6 +136,7 @@ impl Tui {
         self.moved |= self.pane.window != before.window;
         self.size_panes()?;
         self.select(before.window)?;
+        self.pane.panel = None;
         let result = self.viewed();
         let after = self.geometry.focused(&self.ctx())?;
         let same = before.window == after.window;
@@ -233,6 +235,18 @@ impl Tui {
         Ok(areas)
     }
 
+    pub(super) fn close_unfocused_side(
+        &self,
+        current: &windows::Current,
+    ) -> Result<(), Error> {
+        let ctx = self.ctx();
+        let Some(side) = self.geometry.unfocused_side(&ctx, current)? else {
+            return Ok(());
+        };
+        let mut calls: &dyn Calls = &ctx;
+        windows::Call(&mut calls, self.cells.windows).close(side)
+    }
+
     pub(super) fn focus_modal(
         &self,
         current: &windows::Current,
@@ -293,6 +307,7 @@ impl Tui {
             0,
             crate::encode(&value),
         )?;
+        self.pane.panel = None;
         self.pane.size = size;
         self.moved = true;
         Ok(true)
@@ -306,10 +321,17 @@ impl Tui {
             .filter(|area| area.window != focused);
         for area in areas {
             self.select(area.window)?;
+            self.passive_view()?;
+        }
+        self.select(focused)?;
+        Ok(())
+    }
+
+    fn passive_view(&mut self) -> Result<(), Error> {
+        if self.pane.panel.is_none() {
             self.viewed()?;
             self.settled()?;
         }
-        self.select(focused)?;
         Ok(())
     }
 
@@ -339,6 +361,22 @@ impl Tui {
             self.laid.as_ref().filter(|laid| cache_changed(laid, events))
         {
             self.dirty.insert(laid.rd);
+        }
+        let global =
+            events.iter().any(|e| e.rd == self.theme.rd || e.rd == crate::SELF);
+        let changed = |pane: &&mut Pane| {
+            pane.panel.is_some()
+                && (global
+                    || crate::retained::pane_changed(pane, events, &self.dirty))
+        };
+        for pane in self
+            .panes
+            .values_mut()
+            .chain(core::iter::once(&mut self.pane))
+            .filter(changed)
+        {
+            pane.panel = None;
+            self.moved = true;
         }
     }
 

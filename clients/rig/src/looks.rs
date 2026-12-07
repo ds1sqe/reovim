@@ -18,7 +18,7 @@ pub fn signs(
     name: &str,
     marks: Vec<looks::Sign>,
 ) -> Result<(), Error> {
-    load(host, name, marks, Vec::new(), false).map(drop)
+    load(host, name, marks, Vec::new(), false, None).map(drop)
 }
 
 /// Load retained virtual items through the normal looks declaration.
@@ -30,7 +30,7 @@ pub fn virtuals(
     name: &str,
     items: Vec<looks::Virtual>,
 ) -> Result<(), Error> {
-    load(host, name, Vec::new(), items, false).map(drop)
+    load(host, name, Vec::new(), items, false, None).map(drop)
 }
 
 fn load(
@@ -39,10 +39,11 @@ fn load(
     marks: Vec<looks::Sign>,
     items: Vec<looks::Virtual>,
     pending: bool,
+    draft: Option<Rd>,
 ) -> Result<Rc<Cell<u64>>, Error> {
     let reads = Rc::new(Cell::new(0));
     let provider =
-        Rc::new(Looks { marks, items, pending, reads: reads.clone() });
+        Rc::new(Looks { marks, items, pending, draft, reads: reads.clone() });
     host.load(name, provider.clone(), vec![provider])?;
     Ok(reads)
 }
@@ -52,7 +53,27 @@ fn load(
 /// # Errors
 /// Returns the Host's module admission failure.
 pub fn counted(host: &Host, name: &str) -> Result<Rc<Cell<u64>>, Error> {
-    load(host, name, Vec::new(), Vec::new(), false)
+    load(host, name, Vec::new(), Vec::new(), false, None)
+}
+
+/// Count presentation reads for one draft while another draft is edited.
+///
+/// ```
+/// # fn watch(host: &reovim_client::Host, draft: reovim_kernel_interface::Rd)
+/// #     -> Result<(), reovim_kernel_interface::Error> {
+/// let reads = reovim_rig::looks::counted_draft(host, "reads", draft)?;
+/// assert_eq!(reads.get(), 0);
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+/// Returns the Host's module admission failure.
+pub fn counted_draft(
+    host: &Host,
+    name: &str,
+    draft: Rd,
+) -> Result<Rc<Cell<u64>>, Error> {
+    load(host, name, Vec::new(), Vec::new(), false, Some(draft))
 }
 
 /// Load a looks provider awaiting decorations in every viewport.
@@ -61,10 +82,11 @@ pub fn counted(host: &Host, name: &str) -> Result<Rc<Cell<u64>>, Error> {
 /// # Errors
 /// Returns the Host's module admission failure.
 pub fn pending(host: &Host, name: &str) -> Result<(), Error> {
-    load(host, name, Vec::new(), Vec::new(), true).map(drop)
+    load(host, name, Vec::new(), Vec::new(), true, None).map(drop)
 }
 
 struct Looks {
+    draft: Option<Rd>,
     pending: bool,
     reads: Rc<Cell<u64>>,
     marks: Vec<looks::Sign>,
@@ -77,18 +99,29 @@ impl Module for Looks {
     }
 }
 
+impl Looks {
+    fn lookup_draft(
+        &self,
+        ctx: &dyn Calls,
+        home: Rd,
+        name: &str,
+    ) -> Result<Rd, Error> {
+        let buffers = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
+        let rd = ops::lookup(ctx, buffers, name)?;
+        if self.draft.is_some_and(|draft| draft != rd) {
+            return Err(Error::Gone);
+        }
+        let node = ctx.register(DriverId(0), home, Some(name))?;
+        ctx.report(node, Flags::READ.union(Flags::CONTAINER), &[])?;
+        let looks = ctx.register(DriverId(0), node, Some("looks"))?;
+        ctx.report(looks, Flags::READ, &[looks::decl()])?;
+        Ok(node)
+    }
+}
+
 impl Driver for Looks {
     fn lookup(&self, ctx: &dyn Calls, home: Rd, name: &str) -> Reply<Rd> {
-        let result = || {
-            let buffers = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
-            ops::lookup(ctx, buffers, name)?;
-            let node = ctx.register(DriverId(0), home, Some(name))?;
-            ctx.report(node, Flags::READ.union(Flags::CONTAINER), &[])?;
-            let looks = ctx.register(DriverId(0), node, Some("looks"))?;
-            ctx.report(looks, Flags::READ, &[looks::decl()])?;
-            Ok(node)
-        };
-        result().into()
+        self.lookup_draft(ctx, home, name).into()
     }
 
     fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {

@@ -1,7 +1,9 @@
 ##! Submit a raw command line to the focused editing window.
 ##! A Plugin may call this API on /self/dev/windows. The Client routes
 ##! to the declared provider on the window owner. The editor owns the
-##! syntax and effects. Acceptance reserves the next input boundary.
+##! syntax and effects. A Plugin with WRITE on /self/dev/windows can
+##! run a submitted line with the user's authority in that window.
+##! Acceptance reserves the next input boundary.
 ##! Feedback appears on that window's row. Gone means the window closed,
 ##! Stale means focus moved, Busy means a line is already pending and
 ##! Unsupported means the owner has no command-line provider.

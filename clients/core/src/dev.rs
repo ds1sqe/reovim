@@ -1258,11 +1258,14 @@ impl window::Api for Dev {
     ) -> Result<(), Error> {
         let overlay = ops::lookup(ctx, window, "overlay")?;
         self.state.borrow_mut().pane_mut(window)?.overlay = Some(text);
-        ctx.changed(overlay, Kind::Modify)
+        ctx.changed(overlay, Kind::Modify)?;
+        ctx.changed(window, Kind::Modify)
     }
 
-    fn clear(&self, _: &dyn Calls, window: Rd) -> Result<(), Error> {
-        self.state.borrow_mut().pane_mut(window)?.overlay = None;
+    fn clear(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
+        if self.state.borrow_mut().pane_mut(window)?.overlay.take().is_some() {
+            ctx.changed(window, Kind::Modify)?;
+        }
         Ok(())
     }
 }

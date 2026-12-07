@@ -154,6 +154,7 @@ struct Pane {
     options: view_options::Options,
     layout: Rc<layout::Layout>,
     size: (u16, u16),
+    panel: Option<Rc<floating::Layer>>,
     presentation: core::cell::RefCell<Option<retained::Snapshot>>,
 }
 
@@ -452,7 +453,12 @@ impl Tui {
         self.chrome.size(&host.own(), cols, rows)?;
         let resized = (cols, rows) != self.size;
         let current = self.geometry.focused(&self.ctx())?;
-        let refocused = self.focus_modal(&current)?;
+        let refocused = if self.size.0 >= 60 && cols < 60 {
+            self.close_unfocused_side(&current)?;
+            false
+        } else {
+            self.focus_modal(&current)?
+        };
         if resized
             || height != self.main_rows
             || current.revision != self.revision

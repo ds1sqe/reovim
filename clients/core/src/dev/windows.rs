@@ -400,6 +400,7 @@ impl windows::Api for Dev {
                 .as_ref()
                 .map(|p| p.ask.name.clone())
                 .unwrap_or_default(),
+            retain: pane.place.as_ref().is_some_and(|p| p.retain),
             content_lines: pane.place.as_ref().map_or(0, |p| p.content_lines),
         })
     }

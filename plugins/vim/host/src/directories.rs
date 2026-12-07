@@ -12,7 +12,7 @@ use reovim_sdk::{encode, ops};
 #[derive(Default)]
 pub struct Directories {
     provider: Cell<Option<Rd>>,
-    pub(super) initial: Cell<Option<Rd>>,
+    initial: Cell<Option<Rd>>,
     visible: RefCell<BTreeMap<Rd, Listing>>,
     pub(super) creating: Cell<Option<Rd>>,
 }
@@ -38,6 +38,17 @@ impl Editor {
     pub fn directory_provider(&self, provider: Rd, initial: Option<Rd>) {
         self.directories.provider.set(Some(provider));
         self.directories.initial.set(initial);
+    }
+
+    pub(super) fn startup_directory(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<(), Error> {
+        let Some(dir) = self.directories.initial.take() else { return Ok(()) };
+        if self.init.borrow().is_some() {
+            self.startup_commands(ctx)?;
+        }
+        self.open_directory(ctx, dir, false).map(drop)
     }
 
     pub(super) const fn serves_directories(&self) -> bool {
@@ -84,6 +95,16 @@ impl Editor {
             }
         }
         Ok(String::new())
+    }
+
+    pub(super) fn close_listing(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let Some((window, previous)) =
+            self.active_listing(|s| (s.window, s.previous.clone()))
+        else {
+            return Ok(false);
+        };
+        self.dismiss_directory(ctx, window, previous)?;
+        Ok(true)
     }
 
     fn dismiss_directory(
@@ -233,6 +254,7 @@ impl Editor {
                 ask,
                 place: place.into(),
                 content_lines: lines,
+                retain: true,
             })
         })?;
         Ok((window, None))
@@ -306,11 +328,15 @@ impl Editor {
         }
     }
 
+    pub(super) fn owns_directory_draft(&self, draft: Rd) -> bool {
+        self.directories.visible.borrow().contains_key(&draft)
+    }
+
     pub(super) fn current_directory(&self) -> Option<Rd> {
         self.active_listing(|s| s.directory)
     }
 
-    fn active_listing(&self, get: impl FnOnce(&Listing) -> Rd) -> Option<Rd> {
+    fn active_listing<T>(&self, get: impl FnOnce(&Listing) -> T) -> Option<T> {
         if self.directories.visible.borrow().is_empty() {
             return None;
         }

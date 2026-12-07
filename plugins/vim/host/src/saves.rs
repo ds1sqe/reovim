@@ -94,6 +94,9 @@ impl Editor {
         bang: bool,
         only_changed: bool,
     ) -> Result<(), Error> {
+        if self.close_listing(ctx)? {
+            return Ok(());
+        }
         if self.active_output()?.is_some() {
             return self.close_output(ctx);
         }

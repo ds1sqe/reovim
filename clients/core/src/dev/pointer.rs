@@ -94,12 +94,16 @@ impl Dev {
         event.when = now;
         event.source = state.client;
         state.pointer.next = next;
+        let target = event.window;
         state.pointer.held.push_back(event);
         if state.pointer.held.len() > super::RING {
             state.pointer.held.pop_front();
         }
         drop(state);
         ctx.changed(rd, Kind::Modify)?;
+        if target != NONE {
+            ctx.changed(target, Kind::Modify)?;
+        }
         Ok(bytes.len())
     }
 }

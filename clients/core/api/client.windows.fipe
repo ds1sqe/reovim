@@ -35,7 +35,8 @@
 ##! Place opens an ordinary window outside the file tree. Ask.name
 ##! is its title; place is side, bottom or float. Content_lines is
 ##! the number of source lines. TUI chooses geometry at each size.
-##! See windows.md.
+##! Retain permits reuse of an unfocused tool presentation until its
+##! owner signals a change; see places.md and windows.md.
 ##! Facts reads committed Client View and pre-decoration source geometry
 ##! without executing its Plugin. Generation is draft content generation,
 ##! not History head. Cursor, top and segment endpoints are source bytes;
@@ -50,7 +51,7 @@
 ##! Refresh updates a tool title and content line count in its existing
 ##! window. Origin is a same-tab file tile or NONE to retain its current
 ##! destination. For a file tile only its Ask name changes.
-##! windows api, version 5.
+##! windows api, version 6.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.windows>
 use client.open
@@ -109,6 +110,8 @@ pub type Place {
     pub place: String,
     ## The content_lines field.
     pub content_lines: U64,
+    ## The retain field.
+    pub retain: Bool,
 }
 ## The Refresh type.
 pub type Refresh {
@@ -229,6 +232,8 @@ pub type Window {
     pub title: String,
     ## The content_lines field.
     pub content_lines: U64,
+    ## The retain field.
+    pub retain: Bool,
 }
 ## The Node type.
 pub type Node {
@@ -288,7 +293,7 @@ pub facts: (h: Rd<client.windows>) -> (window: Rd<()>) -> Facts
 ## Needs WRITE.
 pub swap: (h: Rd<client.windows>) -> (window: Rd<()>) -> (direction: String) -> ()
 ## Needs WRITE.
-pub place: (h: Rd<client.windows>) -> (origin: Rd<()>) -> (ask: client.open.Ask) -> (place: String) -> (content_lines: U64) -> Rd<()>
+pub place: (h: Rd<client.windows>) -> (origin: Rd<()>) -> (ask: client.open.Ask) -> (place: String) -> (content_lines: U64) -> (retain: Bool) -> Rd<()>
 ## Needs READ.
 pub destination: (h: Rd<client.windows>) -> (window: Rd<()>) -> Rd<()>
 ## Needs WRITE.

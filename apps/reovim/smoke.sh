@@ -2475,4 +2475,19 @@ printf 'smoke.sh: start to first frame %s ms (tmux included)\n' "$millis"
 if [[ "$BIN" == */release/* && "$millis" -ge 50 ]]; then
     fail "first frame took $millis ms"
 fi
+mkdir "$DIR/start-dir"
+touch "$DIR/start-dir/first-entry"
+before="$EPOCHREALTIME"
+start time-dir "$DIR" "$BIN start-dir"
+shown time-dir '^first-entry'
+after="$EPOCHREALTIME"
+keys time-dir : qa ! Enter
+ended time-dir
+[[ "$ENDED" == 0 ]] || fail "the timed directory editor did not quit"
+millis="$(printf '%s %s\n' "$after" "$before" \
+    | awk '{ printf "%d", ($1 - $2) * 1000 }')"
+printf 'smoke.sh: directory start to listing %s ms (tmux included)\n' "$millis"
+if [[ "$BIN" == */release/* && "$millis" -ge 50 ]]; then
+    fail "directory listing took $millis ms"
+fi
 echo "smoke.sh: the editor role holds"

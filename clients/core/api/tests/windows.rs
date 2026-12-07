@@ -215,7 +215,7 @@ fn attachment_query_is_read_only_and_keeps_current_slot() {
 
 #[test]
 fn placement_and_decoration_keep_read_and_write_authority_explicit() {
-    assert_eq!(windows::decl().ver, 5);
+    assert_eq!(windows::decl().ver, 6);
     assert_eq!(geometry::decl().ver, 2);
     let placement = &windows::decl().methods[16];
     assert_eq!(placement.name, "placement");

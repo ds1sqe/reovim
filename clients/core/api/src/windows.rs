@@ -50,7 +50,8 @@ declare! {
     /// Place opens an ordinary window outside the file tree. Ask.name
     /// is its title; place is side, bottom or float. Content_lines is
     /// the number of source lines. TUI chooses geometry at each size.
-    /// See windows.md.
+    /// Retain permits reuse of an unfocused tool presentation until its
+    /// owner signals a change; see places.md and windows.md.
     /// Facts reads committed Client View and pre-decoration source geometry
     /// without executing its Plugin. Generation is draft content generation,
     /// not History head. Cursor, top and segment endpoints are source bytes;
@@ -65,7 +66,7 @@ declare! {
     /// Refresh updates a tool title and content line count in its existing
     /// window. Origin is a same-tab file tile or NONE to retain its current
     /// destination. For a file tile only its Ask name changes.
-    api windows ver 5 {
+    api windows ver 6 {
         0 split(request: Split) -> Rd: WRITE;
         1 show(request: Show) -> (): WRITE;
         2 close(window: Rd) -> (): WRITE;
@@ -99,7 +100,7 @@ declare! {
     record Segment { from: u64, to: u64, line: u64 }
     record Split { window: Rd, ask: Ask, axis: u8, before: bool, size: u64 }
     record Place {
-        origin: Rd, ask: Ask, place: utf8(6), content_lines: u64
+        origin: Rd, ask: Ask, place: utf8(6), content_lines: u64, retain: bool
     }
     record Refresh {
         window: Rd, origin: Rd, title: utf8(4096), content_lines: u64
@@ -119,7 +120,7 @@ declare! {
     record Window {
         revision: u64, tab: Rd, over: Rd, view: Rd, context: Rd,
         layout: Rd, kind: u8, floating: bool,
-        place: utf8(6), title: utf8(4096), content_lines: u64
+        place: utf8(6), title: utf8(4096), content_lines: u64, retain: bool
     }
     record Node {
         revision: u64, axis: u8, window: Rd,
@@ -352,7 +353,9 @@ declare! {
     /// Submit a raw command line to the focused editing window.
     /// A Plugin may call this API on /self/dev/windows. The Client routes
     /// to the declared provider on the window owner. The editor owns the
-    /// syntax and effects. Acceptance reserves the next input boundary.
+    /// syntax and effects. A Plugin with WRITE on /self/dev/windows can
+    /// run a submitted line with the user's authority in that window.
+    /// Acceptance reserves the next input boundary.
     /// Feedback appears on that window's row. Gone means the window closed,
     /// Stale means focus moved, Busy means a line is already pending and
     /// Unsupported means the owner has no command-line provider.

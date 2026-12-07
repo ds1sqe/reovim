@@ -58,7 +58,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn deadline(&self) -> Option<u64> {
+    pub(super) fn deadline(&self) -> Option<u64> {
         self.runs
             .iter()
             .map(|v| v.until)
@@ -272,7 +272,7 @@ fn expire_pane(pane: &Pane, now: u64, changed: bool) {
     }
 }
 
-fn pane_changed(
+pub fn pane_changed(
     pane: &Pane,
     events: &[Event],
     dirty: &crate::BTreeSet<Rd>,

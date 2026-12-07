@@ -12,6 +12,7 @@ pub(super) struct Tool {
     name: String,
     pub(super) title: String,
     lines: u64,
+    retain: bool,
 }
 
 pub(super) struct Places {
@@ -42,8 +43,29 @@ impl Geometry {
         Some(places.as_ref()?.tool(window)?.title.clone())
     }
 
+    pub(crate) fn retain(&self, window: Rd) -> bool {
+        self.places
+            .borrow()
+            .as_ref()
+            .and_then(|places| places.tool(window))
+            .is_some_and(|tool| tool.retain)
+    }
+
     pub(crate) fn panel(&self, window: Rd) -> bool {
         self.places.borrow().as_ref().is_some_and(|p| p.is_panel(window))
+    }
+
+    pub(crate) fn unfocused_side(
+        &self,
+        ctx: &dyn Calls,
+        current: &reovim_client_api::windows::windows::Current,
+    ) -> Result<Option<Rd>, Error> {
+        Ok(self
+            .places(ctx, current.revision)?
+            .tools
+            .iter()
+            .find(|t| t.name == "side" && t.window != current.window)
+            .map(|t| t.window))
     }
 
     pub(crate) fn modal_window(
@@ -73,6 +95,7 @@ fn collect_tools(
                 name: info.place,
                 title: info.title,
                 lines: info.content_lines,
+                retain: info.retain,
             });
         }
     }
@@ -158,7 +181,7 @@ impl Places {
 
 fn centered(screen: &window::Size) -> (u64, u64, u64, u64) {
     if screen.cols < 60 {
-        return (0, 0, screen.rows, screen.cols);
+        return (0, 0, screen.rows.saturating_sub(1), screen.cols);
     }
     let rows = (screen.rows * 4 / 5).max(1);
     let cols = screen.cols * 4 / 5;

@@ -1,6 +1,7 @@
 //! Float decoration and cell-safe layering of already projected lines.
 
 use crate::{Frame, as64, coalesced, look, width};
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use reovim_client_api::display;
@@ -170,10 +171,12 @@ pub fn border(
     u64::from(!decoration.border.is_empty() && size.cols >= 3 && size.rows >= 3)
 }
 
-struct Layer {
+pub struct Layer {
     area: Rect,
-    source: Frame,
-    base: u64,
+    status: String,
+    cursor: (u16, u16),
+    shape: u64,
+    rows: Vec<display::Line>,
     anchor: Rd,
 }
 
@@ -187,24 +190,26 @@ impl crate::Tui {
     ) -> Result<(), Error> {
         let current = self.geometry.focused(&self.ctx())?;
         let focused = current.window;
-        let keyboard = self.chrome.keyboard_float().unwrap_or(focused);
+        let target = if self.chrome.focused() {
+            reovim_client_api::NONE
+        } else {
+            focused
+        };
+        let keyboard = self.chrome.keyboard_float().unwrap_or(target);
         let modal =
             self.geometry.modal_window(&self.ctx(), current.revision)?;
         let mut floats = Vec::new();
         for area in self.float_areas()? {
-            self.select(area.window)?;
-            self.lay()?;
-            let source = self.laid_out(
-                crate::cell(crate::at_of(area.cols)),
-                crate::cell(crate::at_of(area.rows)).saturating_add(1),
-                area.window == keyboard,
-            )?;
-            let drawn =
-                self.float_frame(area, source, (cols, rows), targets)?;
-            floats.push(drawn);
+            floats.push(self.project_float(
+                area,
+                (cols, rows),
+                focused,
+                keyboard,
+                targets,
+            )?);
         }
         if let Some(layer) = floats.iter().find(|f| f.area.window == focused) {
-            frame.status.clone_from(&layer.source.status);
+            frame.status.clone_from(&layer.status);
         }
         self.select(focused)?;
         self.refresh_ruler(frame, cols)?;
@@ -229,6 +234,41 @@ impl crate::Tui {
             self.theme.values.look(crate::sgr::DIM),
         );
         Ok(())
+    }
+
+    fn project_float(
+        &mut self,
+        area: Rect,
+        size: (u16, u16),
+        focused: Rd,
+        keyboard: Rd,
+        targets: &mut Vec<crate::pointer::Area>,
+    ) -> Result<Rc<Layer>, Error> {
+        self.select(area.window)?;
+        if let Some(panel) = &self.pane.panel {
+            self.pointer_panel(area, targets);
+            return Ok(panel.clone());
+        }
+        self.lay()?;
+        let source = self.laid_out(
+            crate::cell(crate::at_of(area.cols)),
+            crate::cell(crate::at_of(area.rows)).saturating_add(1),
+            area.window == keyboard,
+        )?;
+        let retain = area.window != focused
+            && self.geometry.retain(area.window)
+            && !self.syntax_pending.get()
+            && self
+                .pane
+                .presentation
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.deadline().is_none());
+        let drawn = Rc::new(self.float_frame(area, source, size, targets)?);
+        if retain {
+            self.pane.panel = Some(drawn.clone());
+        }
+        Ok(drawn)
     }
 
     fn float_frame(
@@ -256,12 +296,12 @@ impl crate::Tui {
             let mut outer = area;
             outer.rows += 1;
             outer.row -= 1;
-            return Ok(Layer {
-                area: outer,
+            return Ok(Layer::new(
+                outer,
                 source,
                 base,
-                anchor: reovim_client_api::NONE,
-            });
+                reovim_client_api::NONE,
+            ));
         }
         let base = self.chrome.float_base(area.window, theme);
         let inner = area.clone();
@@ -269,29 +309,51 @@ impl crate::Tui {
             decorate(&self.ctx(), area, source, cols, rows, base)?;
         let border = inner.col - area.col;
         let anchor = self.pointer_float(inner, border, targets)?;
-        Ok(Layer { area, source, base, anchor })
+        Ok(Layer::new(area, source, base, anchor))
+    }
+}
+
+impl Layer {
+    fn new(area: Rect, source: Frame, base: u64, anchor: Rd) -> Self {
+        let width = crate::cell(crate::at_of(area.cols));
+        let rows = (0..crate::at_of(area.rows))
+            .map(|i| {
+                let text = source.lines.get(i).map_or("", String::as_str);
+                let runs = source.runs.get(i).map_or(&[][..], Vec::as_slice);
+                crate::composition::pane_line(text, runs, width, base)
+            })
+            .collect();
+        Self {
+            area,
+            status: source.status,
+            cursor: source.cursor,
+            shape: source.shape,
+            rows,
+            anchor,
+        }
     }
 }
 
 fn paint_floats(
     frame: &mut Frame,
-    floats: Vec<Layer>,
+    floats: Vec<Rc<Layer>>,
     size: (u16, u16),
     keyboard: Rd,
     modal: Rd,
     dim: u64,
 ) {
-    for Layer { area, source, base, .. } in floats {
+    for layer in floats {
+        let Layer { area, cursor, shape, rows, .. } = &*layer;
         if area.window == modal {
             dim_frame(frame, size.0, dim);
         }
-        paint(frame, &source, &area, size, base);
+        paint(frame, rows, area, size);
         if area.window == keyboard {
             frame.cursor = (
-                crate::cell(crate::at_of(area.row)) + source.cursor.0,
-                crate::cell(crate::at_of(area.col)) + source.cursor.1,
+                crate::cell(crate::at_of(area.row)) + cursor.0,
+                crate::cell(crate::at_of(area.col)) + cursor.1,
             );
-            frame.shape = source.shape;
+            frame.shape = *shape;
         }
     }
 }
@@ -309,44 +371,61 @@ fn dim_frame(frame: &mut Frame, cols: u16, dim: u64) {
 
 fn paint(
     frame: &mut Frame,
-    source: &Frame,
+    above: &[display::Line],
     area: &Rect,
     size: (u16, u16),
-    base: u64,
 ) {
     frame.lines.resize(usize::from(size.1), String::new());
     frame.runs.resize(usize::from(size.1), Vec::new());
-    for local in 0..crate::at_of(area.rows) {
-        paint_row(frame, source, area, local, size.0, base);
+    for (local, above) in above.iter().enumerate() {
+        let row = crate::at_of(area.row) + local;
+        let Some(behind) = frame.lines.get(row) else { break };
+        if area.col == 0 && area.cols == u64::from(size.0) {
+            frame.lines[row].clone_from(&above.text);
+            frame.runs[row].clone_from(&above.runs);
+            continue;
+        }
+        let prefix = crate::at_of(area.cols);
+        if area.col == 0
+            && behind
+                .as_bytes()
+                .get(..prefix)
+                .is_some_and(|bytes| bytes.iter().all(|b| *b == b' '))
+        {
+            replace_reserved(
+                &mut frame.lines[row],
+                &mut frame.runs[row],
+                prefix,
+                above,
+            );
+            continue;
+        }
+        let mut line =
+            crate::composition::pane_line(behind, &frame.runs[row], size.0, 0);
+        overlay(&mut line, above, crate::at_of(area.col));
+        frame.lines[row] = line.text;
+        frame.runs[row] = line.runs;
     }
 }
 
-fn paint_row(
-    frame: &mut Frame,
-    source: &Frame,
-    area: &Rect,
-    local: usize,
-    cols: u16,
-    base: u64,
+// File tiles begin after this reserved strip. Both fragments already carry
+// resolved styles; only the byte offsets of the file's runs change.
+fn replace_reserved(
+    text: &mut String,
+    runs: &mut Vec<display::Run>,
+    prefix: usize,
+    panel: &display::Line,
 ) {
-    let row = crate::at_of(area.row) + local;
-    let Some(behind) = frame.lines.get(row) else { return };
-    let text = source.lines.get(local).map_or("", String::as_str);
-    let runs = source.runs.get(local).map_or(&[][..], Vec::as_slice);
-    let above = crate::composition::pane_line(
-        text,
-        runs,
-        crate::cell(crate::at_of(area.cols)),
-        base,
-    );
-    if area.col == 0 && area.cols == u64::from(cols) {
-        frame.lines[row] = above.text;
-        frame.runs[row] = above.runs;
-        return;
-    }
-    let mut line =
-        crate::composition::pane_line(behind, &frame.runs[row], cols, 0);
-    overlay(&mut line, &above, crate::at_of(area.col));
-    frame.lines[row] = line.text;
-    frame.runs[row] = line.runs;
+    text.replace_range(..prefix, &panel.text);
+    let start = as64(prefix);
+    let end = as64(panel.text.len());
+    runs.retain_mut(|run| {
+        if run.to <= start {
+            return false;
+        }
+        run.from = end.saturating_add(run.from.saturating_sub(start));
+        run.to = end.saturating_add(run.to - start);
+        true
+    });
+    runs.splice(..0, panel.runs.iter().cloned());
 }

@@ -1321,6 +1321,7 @@ impl Editor {
         }
         let stay = self.stay()?;
         self.prepare_fold_frame(ctx, &stay)?;
+        self.startup_directory(ctx)?;
         if !self.init_held.get() {
             self.pointer_input(ctx)?;
             self.initialized_input(ctx)?;
@@ -1388,18 +1389,20 @@ impl Editor {
         Ok(encode(&view))
     }
 
-    fn initialized_input(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        self.poll_save(ctx)?;
-        self.poll_clipboard(ctx)?;
-        self.repl_resumed(ctx)?;
+    fn startup_commands(&self, ctx: &dyn Calls) -> Result<(), Error> {
         self.defaults(ctx)?;
         let init = self.init.borrow_mut().take();
         if let Some(text) = init {
             self.observed_init(ctx, "vim.user_init", &text)?;
         }
-        if let Some(dir) = self.directories.initial.take() {
-            self.open_directory(ctx, dir, false)?;
-        }
+        Ok(())
+    }
+
+    fn initialized_input(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.poll_save(ctx)?;
+        self.poll_clipboard(ctx)?;
+        self.repl_resumed(ctx)?;
+        self.startup_commands(ctx)?;
         self.accepted_line(ctx)?;
         self.refresh_directory(ctx, None)?;
         self.picked(ctx);
@@ -2514,7 +2517,9 @@ impl Editor {
         {
             return Err(Error::Stale);
         }
-        if matches!(how, Quit::Ask | Quit::Force) && self.close_split(ctx)? {
+        if matches!(how, Quit::Ask | Quit::Force)
+            && (self.close_listing(ctx)? || self.close_split(ctx)?)
+        {
             return Ok(());
         }
         let unsaved = self.unsaved(ctx)?;
@@ -2759,6 +2764,9 @@ impl Editor {
         let own = name.is_empty()
             || named(ctx, current)? == name
             || selected.is_some_and(|item| item.draft == current);
+        if own && self.close_listing(ctx)? {
+            return Ok(());
+        }
         if own && self.active_output()?.is_some() {
             return self.close_output(ctx);
         }
@@ -2807,10 +2815,10 @@ impl Editor {
             .map(|item| item.source)
             .filter(|to| Some(*to) != source)
             .unwrap_or(NONE);
-        // Output owns its draft until its final view is detached.
-        let output =
-            source.is_some_and(|s| self.outputs.borrow().contains_key(&s));
-        if self.shown(ctx, to, "", true, "", "")? && !self.is_repl() && !output
+        // Listings own their drafts until their final view is detached.
+        let listing = self.owns_directory_draft(draft)
+            || source.is_some_and(|s| self.outputs.borrow().contains_key(&s));
+        if self.shown(ctx, to, "", true, "", "")? && !self.is_repl() && !listing
         {
             self.closing.set(Some((draft, source)));
         }

@@ -152,8 +152,16 @@ fn separators(
     base: u64,
 ) {
     let start = as64(line.text.len());
-    for col in from..to {
-        line.text.push(separator(pieces, row, col));
+    if pieces
+        .iter()
+        .all(|p| to <= p.area.col || row >= p.area.row + p.area.rows)
+    {
+        // Reserved tool cells lie outside the split tree.
+        line.text.extend(core::iter::repeat_n(' ', crate::at_of(to - from)));
+    } else {
+        for col in from..to {
+            line.text.push(separator(pieces, row, col));
+        }
     }
     if base != 0 && start < as64(line.text.len()) {
         line.runs.push(display::Run {

@@ -250,6 +250,7 @@ impl Editor {
                 ask,
                 place,
                 content_lines: lines,
+                retain: true,
             })?;
             Ok((tab, opened))
         })?;

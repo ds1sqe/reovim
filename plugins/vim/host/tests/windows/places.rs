@@ -3,7 +3,7 @@
 use super::{Windows, common, empty, read_current, windows};
 use reovim_client_api::{open, window};
 use reovim_kernel_interface::{Error, Rd};
-use reovim_sdk::{decode, look, ops};
+use reovim_sdk::{cell, decode, look, ops, walk::ROOT};
 
 fn place(it: &Windows, name: &str, lines: u64) -> Result<Rd, Error> {
     it.api(|c| {
@@ -17,6 +17,7 @@ fn place(it: &Windows, name: &str, lines: u64) -> Result<Rd, Error> {
             },
             place: name.into(),
             content_lines: lines,
+            retain: false,
         })
     })
 }
@@ -42,10 +43,10 @@ fn side_and_bottom_share_the_tab_and_resize_at_their_breakpoints() {
     assert!(frame.lines.iter().any(|line| line.starts_with("side ")));
     assert!(frame.lines.iter().any(|line| line.trim_end() == "bottom"));
     assert_eq!(size(&it, it.first).cols, 60);
-    it.focus(it.first);
+    it.focus(side);
     let frame = tui.frame(59, 20).unwrap();
     assert_eq!(frame.lines[0].trim_end(), "side");
-    assert_eq!(size(&it, side), window::Size { cols: 59, rows: 19 });
+    assert_eq!(size(&it, side), window::Size { cols: 59, rows: 18 });
     assert_eq!(it.api(read_current).unwrap().window, side);
     it.focus(it.first);
     assert_eq!(it.api(read_current).unwrap().window, side);
@@ -88,7 +89,7 @@ fn modal_output_dims_the_file_and_contains_pointer_and_key_input() {
     assert_eq!(it.view(it.first).top, origin.top);
     let frame = tui.frame(59, 12).unwrap();
     assert_eq!(frame.lines[0].trim_end(), ":ls");
-    assert_eq!(size(&it, modal), window::Size { cols: 59, rows: 11 });
+    assert_eq!(size(&it, modal), window::Size { cols: 59, rows: 10 });
     common::completed(&it.host, &mut tui, "<Esc>");
     assert_eq!(it.api(read_current).unwrap().window, it.first);
     let frame = tui.frame(100, 30).unwrap();
@@ -388,7 +389,7 @@ fn showing_a_file_from_the_side_uses_the_tools_origin() {
 }
 
 #[test]
-fn resizing_to_a_modal_side_tool_preserves_a_pending_command() {
+fn shrinking_away_a_side_tool_preserves_a_pending_command() {
     let (it, mut tui) = Windows::with_tui("side-command");
     let side = it
         .api(|c| {
@@ -402,6 +403,7 @@ fn resizing_to_a_modal_side_tool_preserves_a_pending_command() {
                 },
                 place: "side".into(),
                 content_lines: 2,
+                retain: false,
             })
         })
         .unwrap();
@@ -409,19 +411,19 @@ fn resizing_to_a_modal_side_tool_preserves_a_pending_command() {
     tui.frame(100, 30).unwrap();
     common::completed(&it.host, &mut tui, ":set");
     let frame = tui.frame(59, 20).unwrap();
-    assert!(frame.lines.iter().any(|line| line.trim() == "side"));
+    assert!(frame.lines.iter().all(|line| line.trim() != "side"));
     assert_eq!(it.api(read_current).unwrap().window, it.first);
     common::completed(&it.host, &mut tui, " nu<CR>");
     assert!(super::options(&it, it.first).number);
-    assert!(!super::options(&it, side).number);
+    assert!(it.api(|c| c.inspect(side)).is_err());
     let frame = tui.frame(59, 20).unwrap();
-    assert_eq!(frame.lines[0].trim_end(), "side");
+    assert!(frame.lines.iter().any(|line| line.contains("alpha")));
     let before = ops::bytes(&it.host.own(), it.view(it.first).over).unwrap();
-    assert_eq!(it.api(read_current).unwrap().window, side);
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
     common::completed(&it.host, &mut tui, "x");
     let after = ops::bytes(&it.host.own(), it.view(it.first).over).unwrap();
-    assert_eq!(after, before);
-    assert_eq!(it.editor.text(), "ther\n");
+    assert_ne!(after, before);
+    assert!(it.editor.text().starts_with("lpha"));
 }
 
 #[test]
@@ -451,7 +453,7 @@ fn opening_a_file_dismisses_a_side_tool_displayed_as_a_float() {
 }
 
 #[test]
-fn resizing_to_a_modal_side_tool_keeps_a_write_in_its_file() {
+fn closing_the_side_on_resize_keeps_a_write_in_its_file() {
     let (it, mut tui) = Windows::with_tui("side-write");
     let source = super::SaveSource::new(b"before\n");
     it.rig.load("controlled", source.booted()).unwrap();
@@ -474,13 +476,14 @@ fn resizing_to_a_modal_side_tool_keeps_a_write_in_its_file() {
     reovim_rig::typed(&mut tui, "ix<Esc>:w<CR>");
     assert!(source.started());
     let frame = tui.frame(59, 20).unwrap();
-    assert_eq!(frame.lines[0].trim_end(), "side");
+    assert!(frame.lines.iter().any(|line| line.contains("xbefore")));
+    assert!(it.api(|c| c.inspect(side)).is_err());
     assert_eq!(it.api(read_current).unwrap().window, it.first);
     source.complete(Ok(()));
     common::settled(&it.host, &mut tui);
     assert_eq!(source.bytes(), b"xbefore\n");
     tui.frame(59, 20).unwrap();
-    assert_eq!(it.api(read_current).unwrap().window, side);
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
 }
 
 #[test]
@@ -749,7 +752,7 @@ fn opening_a_directory_from_output_keeps_the_modified_destination() {
 }
 
 #[test]
-fn modal_focus_waits_for_the_files_pending_input() {
+fn shrinking_preserves_the_files_pending_input() {
     for (name, pending, finish, text) in [
         ("operator", "d", "d", "beta"),
         ("count", "2", "x", "pha"),
@@ -766,7 +769,8 @@ fn modal_focus_waits_for_the_files_pending_input() {
         common::completed(&it.host, &mut tui, finish);
         assert!(it.editor.text().starts_with(text), "{name}");
         tui.frame(59, 20).unwrap();
-        assert_eq!(it.api(read_current).unwrap().window, side);
+        assert_eq!(it.api(read_current).unwrap().window, it.first);
+        assert!(it.api(|c| c.inspect(side)).is_err());
     }
 }
 
@@ -805,7 +809,7 @@ fn directory_option_completes_validates_and_resets() {
 }
 
 #[test]
-fn modal_focus_waits_for_bound_keys_and_recording() {
+fn shrinking_preserves_bound_keys_and_recording() {
     for (prefix, finish) in [
         ("[", "x"),
         ("]", "x"),
@@ -829,10 +833,10 @@ fn modal_focus_waits_for_bound_keys_and_recording() {
         common::completed(&it.host, &mut tui, finish);
         if prefix != "qa" {
             assert!(super::options(&it, it.first).number, "{prefix}");
-            assert!(!super::options(&it, side).number, "{prefix}");
         }
         tui.frame(59, 20).unwrap();
-        assert_eq!(it.api(read_current).unwrap().window, side, "{prefix}");
+        assert_eq!(it.api(read_current).unwrap().window, it.first, "{prefix}");
+        assert!(it.api(|c| c.inspect(side)).is_err(), "{prefix}");
     }
 }
 
@@ -869,6 +873,7 @@ fn a_vim_tool_cannot_replace_another_plugins_destination() {
                 },
                 place: "side".into(),
                 content_lines: 1,
+                retain: false,
             })
         })
         .unwrap();
@@ -908,7 +913,7 @@ fn showing_the_explorers_draft_does_not_claim_it() {
 }
 
 #[test]
-fn container_doors_and_explorer_quit_guard_another_windows_draft() {
+fn quitting_a_directory_listing_keeps_the_other_windows_modified_draft() {
     let (it, mut tui) = Windows::with_tui("guard-explorer-quit");
     it.rig.file("dir/note", b"note\n");
     common::completed(&it.host, &mut tui, ":new<CR>iNONAME<Esc>");
@@ -918,7 +923,8 @@ fn container_doors_and_explorer_quit_guard_another_windows_draft() {
         common::completed(&it.host, &mut tui, command);
         let listing = it.api(read_current).unwrap().window;
         assert_eq!(it.api(|c| c.inspect(listing)).unwrap().place, "side");
-        common::completed(&it.host, &mut tui, ":q<CR>");
+        let step = common::completed(&it.host, &mut tui, ":q<CR>");
+        assert!(!matches!(step, reovim_client_tui::Step::Quit(_)));
         assert!(it.api(|c| c.inspect(listing)).is_err());
         assert_eq!(it.api(read_current).unwrap().window, it.first);
         assert_modified(&it, draft, b"NONAME");
@@ -1197,4 +1203,168 @@ fn non_filesystem_entries_copy_the_absolute_tree_path() {
     it.editor.set_home_directory(Some("/module".into()));
     common::completed(&it.host, &mut tui, ":e dir<CR>--gg<Space>y");
     assert_eq!(common::cat(&it.host, "registers/\""), "/module/");
+}
+
+fn close_listing(place: &str, cols: u16, keys: &str) {
+    let (it, mut tui) =
+        Windows::with_tui(&format!("close-{place}-{cols}-{keys}"));
+    common::completed(&it.host, &mut tui, ":new<CR>iKEEP<Esc>");
+    let dirty = it.view(it.api(read_current).unwrap().window).over;
+    common::completed(&it.host, &mut tui, "<C-w>j");
+    let file = it.view(it.first).over;
+    tui.frame(cols, 24).unwrap();
+    let open = format!(":set explorer={place}<CR>:e dir<CR>");
+    common::completed(&it.host, &mut tui, &open);
+    let window = it.api(read_current).unwrap().window;
+    let listing = it.view(window).over;
+    assert_ne!(listing, file);
+    let step = common::completed(&it.host, &mut tui, keys);
+    assert!(!matches!(step, reovim_client_tui::Step::Quit(_)));
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.view(it.first).over, file);
+    assert!(!it.editor.message().contains("unsupported"));
+    assert!(ops::info(&it.host.own(), listing).is_err());
+    assert_modified(&it, dirty, b"KEEP");
+}
+
+macro_rules! listing_commands {
+    ($module:ident, $place:literal, $cols:literal) => {
+        mod $module {
+            use super::close_listing;
+
+            #[test]
+            fn delete() {
+                close_listing($place, $cols, ":bd<CR>");
+            }
+            #[test]
+            fn force_delete() {
+                close_listing($place, $cols, ":bd!<CR>");
+            }
+            #[test]
+            fn close_binding() {
+                close_listing($place, $cols, "<Space>bd");
+            }
+            #[test]
+            fn zz() {
+                close_listing($place, $cols, "ZZ");
+            }
+            #[test]
+            fn zq() {
+                close_listing($place, $cols, "ZQ");
+            }
+            #[test]
+            fn xit() {
+                close_listing($place, $cols, ":x<CR>");
+            }
+            #[test]
+            fn write_quit() {
+                close_listing($place, $cols, ":wq<CR>");
+            }
+        }
+    };
+}
+
+listing_commands!(close_side, "side", 100);
+listing_commands!(close_window, "window", 100);
+listing_commands!(close_float, "float", 100);
+listing_commands!(close_modal, "side", 50);
+
+#[test]
+fn narrow_tools_leave_the_command_row_visible() {
+    for open in [":e dir<CR>", ":set output=float<CR>:ls<CR>"] {
+        let (it, mut tui) = Windows::with_tui("modal-row");
+        tui.frame(50, 12).unwrap();
+        common::completed(&it.host, &mut tui, open);
+        common::completed(&it.host, &mut tui, ":set");
+        let frame = tui.frame(50, 12).unwrap();
+        assert!(frame.lines.last().unwrap().contains(":set"), "{frame:?}");
+        assert_eq!(frame.cursor, (11, 4));
+        common::completed(&it.host, &mut tui, "<Esc>");
+        if open == ":e dir<CR>" {
+            common::completed(&it.host, &mut tui, "anote");
+            let frame = tui.frame(50, 12).unwrap();
+            assert!(frame.lines.last().unwrap().starts_with("Create: note"));
+            assert_eq!(frame.cursor, (11, 12));
+        }
+    }
+}
+
+#[test]
+fn narrowing_closes_an_unfocused_side_and_growth_keeps_it_closed() {
+    let (it, mut tui) = Windows::with_tui("close-on-shrink");
+    tui.frame(100, 24).unwrap();
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let tool = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, "<C-w>l");
+    for cols in [59, 100] {
+        tui.frame(cols, 24).unwrap();
+        assert_eq!(it.api(read_current).unwrap().window, it.first);
+        assert!(it.api(|c| c.inspect(tool)).is_err());
+    }
+}
+
+#[test]
+fn startup_directory_is_visible_while_key_initialization_is_held() {
+    let it = Windows::built("startup-listing", false);
+    it.rig.file("dir/visible-entry", b"x");
+    let ctx = it.host.own();
+    let provider = cell::resolve(&ctx, ROOT, "/self/directories/list").unwrap();
+    it.editor.directory_provider(provider, Some(it.source("dir")));
+    it.editor.hold_init(true);
+    let dev = ops::parent(&ctx, it.manager).unwrap();
+    let mut tui = reovim_client_tui::Tui::open(it.host.clone(), dev).unwrap();
+    let frame = tui.frame(80, 24).unwrap();
+    assert!(frame.lines.iter().any(|row| row.starts_with("visible-entry")));
+}
+
+#[test]
+fn editing_a_file_reuses_the_unfocused_directory_until_it_changes() {
+    let (it, mut tui) = Windows::with_tui("retained-directory");
+    tui.frame(100, 24).unwrap();
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let tool = it.api(read_current).unwrap().window;
+    let draft = it.view(tool).over;
+    let reads =
+        reovim_rig::looks::counted_draft(&it.host, "listing-reads", draft)
+            .unwrap();
+    common::completed(&it.host, &mut tui, "<C-w>l");
+    let original = tui.frame(100, 24).unwrap();
+    let before = reads.get();
+    assert!(before > 0);
+    common::completed(&it.host, &mut tui, "ihello");
+    let frame = tui.frame(100, 24).unwrap();
+    assert!(frame.lines.iter().any(|row| row.contains("hello")));
+    assert_eq!(&original.lines[0][..40], &frame.lines[0][..40]);
+    assert_eq!(reads.get(), before, "unchanged side was queried");
+    it.api(|c| {
+        c.refresh(windows::Refresh {
+            window: tool,
+            origin: it.first,
+            title: "new title".into(),
+            content_lines: 2,
+        })
+    })
+    .unwrap();
+    let frame = tui.frame(100, 24).unwrap();
+    assert!(frame.lines.iter().any(|row| row.starts_with("new title")));
+    assert!(reads.get() > before);
+    let before = reads.get();
+    common::completed(&it.host, &mut tui, "<Esc>:colorscheme alternate<CR>");
+    let themed = tui.frame(100, 24).unwrap();
+    assert_ne!(themed.runs[0], frame.runs[0]);
+    assert!(reads.get() > before);
+    let before = reads.get();
+    let resized = tui.frame(100, 18).unwrap();
+    assert!(resized.lines.iter().any(|row| row.starts_with("new title")));
+    assert!(reads.get() > before);
+}
+
+#[test]
+fn static_command_output_can_be_retained_while_unfocused() {
+    let (it, mut tui) = Windows::with_tui("retain-output");
+    common::completed(&it.host, &mut tui, ":e b<CR>:ls<CR>");
+    let tool = it.api(read_current).unwrap().window;
+    let info = it.api(|c| c.inspect(tool)).unwrap();
+    assert_eq!(info.title, ":ls");
+    assert!(info.retain);
 }
