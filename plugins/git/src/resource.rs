@@ -150,6 +150,7 @@ impl Git {
             path: path.to_vec(),
             repo: (repo, h),
             shown: self.show_order.get(),
+            visibility: crate::Visibility::Shown,
             revision: 0,
             due: 0,
             query: None,

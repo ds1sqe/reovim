@@ -5,8 +5,9 @@ Composition loads `Git::booted()` at `/self/git` and calls `tick` between
 input turns. Frame/looks queries never advance Git. The provider owns Git
 processes, captured comparisons and mutations; the Plugin never shells out.
 
-A listed file draft under the configured filesystem root can publish a
-`/self/git/N` node offering Client `git/1`, with a `looks/4` child.
+A listed draft with a source can publish a `/self/git/N` node offering
+Client `git/1`, with a `looks/4` child. Only files under the configured
+filesystem root can take a presentation slot.
 On admission, the Plugin opens the file's directory. The provider finds
 the enclosing repo within the FS grant and resolves the relative path. Multiple
 repositories and linked worktrees are independent; nonrepositories stay
@@ -14,13 +15,15 @@ quiet with no signs. Directory aliases share a retained native repo scope.
 Up to eight files shown at once have Git signs. Hidden files keep their
 installed signs and repository until a shown file needs a slot. Hiding a
 file closes its automatic comparison. A shown file with a current installed
-result keeps its normal requery deadline. A new file or changed revision
-starts comparing on the first idle turn that services it. The least recently
-shown hidden file yields first. A stage, reset, preview or blame keeps its
-slot until the user operation finishes. If all slots are shown or busy, the
-next file opens and gets signs on an idle turn once a slot is free. An
-explicit Git command can acquire a slot immediately or report its capacity
-refusal on the row.
+result keeps its normal requery deadline. When a file returns, its first
+due comparison runs ahead of the other shown files. A new file or changed
+revision starts comparing on the first idle turn that services it. The
+least recently shown hidden file yields first. A stage, reset, preview or
+blame keeps its slot until the user operation finishes. If all slots are
+shown or busy, the ninth shown file opens without signs or a message. It
+can acquire signs on an idle turn once a slot is free. An explicit Git
+command can acquire a slot immediately or report its capacity refusal
+on the row.
 
 A retained successful hunk result owns selection identity. Each admitted
 file has one installed and one pending result, with at most 16,384 hunks
@@ -32,9 +35,10 @@ and Plugin unload retire queries, result leases and marks.
 Marks show committed server Buffer revisions. The existing Insert-exit
 flush makes edits visible after Esc; marks may lag during Insert. The
 Plugin never saves or silently flushes. Buffer revision changes trigger
-new work; a one-second requery observes external index changes. Pending
-marks retain the previous completed snapshot until replacement. Repeated
-unchanged failures produce one notice, including Git's actual error name.
+new work for shown files. A one-second requery observes external index
+changes for those files. Pending marks retain the previous completed
+snapshot until replacement. Repeated unchanged failures produce one
+notice, including Git's actual error name.
 
 Signs use the existing semantic meanings: additions `+` green, changes `~`
 yellow, deletions `_` red. Source lines are zero-based. Pure deletion marks

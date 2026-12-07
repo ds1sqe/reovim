@@ -227,3 +227,91 @@ fn provider_pressure_is_reported_and_the_waiting_file_recovers() {
     ops::close(&ctx, factory).unwrap();
     assert_signed(&mut scene, "plan 1");
 }
+
+#[test]
+fn overdue_return_refreshes_its_signs_before_the_other_split_compares() {
+    check_return("git-overdue-return", true);
+}
+
+#[test]
+fn quick_return_gets_priority_when_its_comparison_becomes_due() {
+    check_return("git-quick-return", false);
+}
+
+fn check_return(name: &str, overdue: bool) {
+    let mut scene = plans(name, 3);
+    assert_signed(&mut scene, "plan 0");
+    let host = scene.host.clone();
+    let ctx = host.own();
+    let root = cell::resolve(&ctx, ROOT, "/module/git").unwrap();
+    let other =
+        offering(&ctx, root, reovim_git_api::repository::hash()).unwrap();
+    scene.command("split p1");
+    assert_signed(&mut scene, "plan 1");
+    scene.command("edit p2");
+    scene.tick();
+    git(&scene.rig, &["add", "p1"]);
+    if overdue {
+        scene.now += 2_000_000_000;
+    }
+    scene.command("edit p1");
+    if !overdue {
+        scene.tick();
+        assert!(scene.settled());
+        scene.now += 2_000_000_000;
+    }
+    assert_eq!(scene.signs(), [(0, String::from("~"))]);
+    let kept = ops::children(&ctx, other).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !scene.signs().is_empty() {
+        scene.tick();
+        assert_eq!(ops::children(&ctx, other).unwrap(), kept);
+        assert!(Instant::now() < deadline, "stale sign on p1");
+        std::thread::yield_now();
+    }
+    scene.until("p0 resumes comparing", |_| {
+        ops::children(&ctx, other).unwrap() != kept
+    });
+}
+
+#[test]
+fn a_file_in_another_tab_yields_its_slot_and_recovers_its_signs() {
+    let mut scene = plans("git-tab-hidden", 9);
+    assert_signed(&mut scene, "plan 0");
+    let first = current_git(&scene);
+    scene.command("tabnew p1");
+    scene.tick();
+    for index in 2..=8 {
+        scene.command(&format!("edit p{index}"));
+        scene.tick();
+    }
+    assert_signed(&mut scene, "plan 8");
+    assert!(ops::info(&scene.host.own(), first).is_err());
+    scene.command("tabprevious");
+    assert_eq!(scene.editor.text(), "plan 0\n");
+    assert_eq!(scene.signs(), []);
+    assert_signed(&mut scene, "plan 0");
+}
+
+#[test]
+fn retired_files_free_their_slots_before_shown_files_are_admitted() {
+    let mut scene = plans("git-reap-first", 9);
+    assert_signed(&mut scene, "plan 0");
+    let kept = current_git(&scene);
+    for index in 1..=7 {
+        scene.command(&format!("edit p{index}"));
+        scene.tick();
+    }
+    let retired = current_git(&scene);
+    let draft = scene.tui.over().unwrap();
+    let host = scene.host.clone();
+    let ctx = host.own();
+    let name = ops::info(&ctx, draft).unwrap().name.unwrap();
+    scene.command("edit p8");
+    scene.command(&format!("bd {name}"));
+    assert!(ops::info(&ctx, draft).is_err());
+    scene.tick();
+    assert!(ops::info(&ctx, retired).is_err());
+    assert!(ops::info(&ctx, kept).is_ok());
+    assert_signed(&mut scene, "plan 8");
+}

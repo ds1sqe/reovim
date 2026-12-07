@@ -1,6 +1,6 @@
 //! One admitted step between input turns; an index requery is periodic.
 
-use crate::{Git, Query, Served};
+use crate::{Git, Query, Served, Visibility};
 use alloc::{format, string::String, vec::Vec};
 use reovim_client_api::draft;
 use reovim_git_api::{repository, result};
@@ -14,8 +14,8 @@ impl Git {
     /// Discover drafts and advance at most one query/action slice.
     ///
     /// Call only between input turns, never while constructing a frame.
-    /// `now` is monotonic nanoseconds. Index snapshots are requeried each
-    /// second; committed Buffer changes trigger an immediate new query.
+    /// `now` is monotonic nanoseconds. Shown files are due for an index
+    /// requery each second or when their committed Buffer changes.
     ///
     /// # Errors
     /// Structural discovery failures; per-Buffer faults enter messages.
@@ -23,33 +23,38 @@ impl Git {
         let mut served = core::mem::take(&mut *self.served.borrow_mut());
         reap(ctx, &mut served);
         self.served.replace(served);
-        let shown = self.discover(ctx)?;
+        self.discover(ctx)?;
         let mut served = self.served.take();
         let next = (0..served.len())
             .map(|offset| (self.turn.get() + offset) % served.len())
-            .find(|&at| shown.contains(&served[at].draft) || served[at].busy());
+            .filter(|&at| {
+                served[at].visibility != Visibility::Hidden || served[at].busy()
+            })
+            .min_by_key(|&at| !served[at].return_due(now));
         if let Some(at) = next {
             self.turn.set(at + 1);
-            let visible = shown.contains(&served[at].draft);
-            self.advance(ctx, &mut served[at], now, visible);
-            self.blame_step(ctx, &mut served[at]);
+            let entry = &mut served[at];
+            self.advance(ctx, entry, now);
+            self.blame_step(ctx, entry);
         }
         self.served.borrow_mut().extend(served);
         self.browse_step(ctx);
         Ok(())
     }
 
-    fn advance(
-        &self,
-        ctx: &dyn Calls,
-        served: &mut Served,
-        now: u64,
-        visible: bool,
-    ) {
-        if !visible && served.action.is_none() && served.preview.is_none() {
+    fn advance(&self, ctx: &dyn Calls, served: &mut Served, now: u64) {
+        if served.visibility == Visibility::Hidden
+            && served.action.is_none()
+            && served.preview.is_none()
+        {
             return;
         }
-        let Err(error) = self.step(ctx, served, now) else { return };
+        let returning = served.return_due(now);
+        let step = self.step(ctx, served, now);
+        if returning && (step.is_err() || served.query.is_none()) {
+            served.visibility = Visibility::Shown;
+        }
+        let Err(error) = step else { return };
         close_query(ctx, served.query.take());
         let message =
             served.reason.take().unwrap_or_else(|| format!("Git: {error:?}"));
@@ -180,6 +185,15 @@ impl Git {
                 Err(error)
             }
         }
+    }
+}
+
+impl Served {
+    fn return_due(&self, now: u64) -> bool {
+        self.visibility == Visibility::Returning
+            && self.action.is_none()
+            && self.preview.is_none()
+            && (self.query.is_some() || self.due <= now)
     }
 }
 

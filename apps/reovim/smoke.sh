@@ -820,6 +820,8 @@ mkdir "$DIR/many-plans"
 for n in {1..9}; do
     echo "plan $n" > "$DIR/many-plans/p$n.txt"
 done
+git -C "$DIR/many-plans" init -q
+git -C "$DIR/many-plans" add p{1..9}.txt
 start manyplans "$DIR/many-plans" "$BIN p1.txt"
 editing manyplans p1.txt
 keys manyplans i DRAFT Escape
@@ -829,7 +831,7 @@ for n in {2..9}; do
     shown manyplans "^plan $n$"
 done
 keys manyplans : "e p1.txt" Enter
-shown manyplans 'DRAFTplan 1'
+shown manyplans '^~DRAFTplan 1$'
 keys manyplans : qa Enter
 shown manyplans 'E37:' bottom
 keys manyplans : "qa!" Enter

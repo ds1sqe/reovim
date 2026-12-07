@@ -1169,6 +1169,8 @@ declare! {
 
 declare! {
     /// `/self/git/N`: committed-revision Git presentation.
+    /// Opening a file's node with WRITE takes a presentation slot or
+    /// returns NoSpace if all slots are occupied by shown or busy files.
     /// Navigation never advances analysis. Pending queries return Busy;
     /// empty completed snapshots return Invalid. Lines are zero-based.
     /// Actions refuse Stale for pending draft edits or moved snapshots.

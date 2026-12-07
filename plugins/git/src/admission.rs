@@ -8,15 +8,12 @@ use reovim_client_api::{
 use reovim_kernel_interface::{Calls, Error, Flags, Rd, Rights};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
-use crate::{Binding, Git, schedule};
+use crate::{Binding, Git, Visibility, schedule};
 
 const PRESENTATIONS: usize = 8;
 
 impl Git {
-    pub(super) fn discover(
-        &self,
-        ctx: &dyn Calls,
-    ) -> Result<BTreeSet<Rd>, Error> {
+    pub(super) fn discover(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let shown = shown(ctx)?;
         let order = self.next_show();
         let mut waiting = self.waiting.borrow_mut();
@@ -34,7 +31,7 @@ impl Git {
         }) {
             self.discover_one(ctx, &shown, draft)?;
         }
-        Ok(shown)
+        Ok(())
     }
 
     fn discover_one(
@@ -125,16 +122,19 @@ impl crate::Served {
     }
 
     fn visibility(&mut self, ctx: &dyn Calls, visible: bool, order: u64) {
-        if visible {
-            self.shown = order;
+        if !visible {
+            self.visibility = Visibility::Hidden;
+            schedule::close_query(ctx, self.query.take());
             return;
         }
-        schedule::close_query(ctx, self.query.take());
-        if self
-            .installed
-            .as_ref()
-            .is_none_or(|cached| cached.revision != self.revision)
-        {
+        self.shown = order;
+        if self.visibility != Visibility::Hidden {
+            return;
+        }
+        self.visibility = Visibility::Returning;
+        if self.installed.as_ref().is_none_or(|cached| {
+            schedule::buffer_head(ctx, self.buffer) != Ok(cached.revision)
+        }) {
             self.due = 0;
         }
     }

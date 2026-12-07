@@ -48,6 +48,13 @@ struct Binding {
     looks: Rd,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Visibility {
+    Hidden,
+    Returning,
+    Shown,
+}
+
 struct Served {
     node: Rd,
     looks: Rd,
@@ -57,6 +64,7 @@ struct Served {
     repo: (Rd, Handle),
     revision: u64,
     shown: u64,
+    visibility: Visibility,
     due: u64,
     query: Option<Query>,
     installed: Option<Query>,
