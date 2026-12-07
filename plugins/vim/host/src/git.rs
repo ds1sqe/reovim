@@ -20,7 +20,7 @@ impl Editor {
                 Ok(String::new())
             }
             Err(error) => {
-                let message = failure(error);
+                let message = failure(name, error);
                 self.fails(&message);
                 Err(message)
             }
@@ -82,8 +82,9 @@ impl Editor {
     }
 }
 
-fn failure(error: Error) -> String {
+fn failure(name: &str, error: Error) -> String {
     match error {
+        Error::NoSpace => format!("{name}: {error:?}"),
         Error::Busy => String::from("Git: work pending"),
         Error::Stale => String::from("Git: stale snapshot or unflushed edits"),
         Error::Invalid => String::from("Git: no hunk at cursor"),

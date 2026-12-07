@@ -5,15 +5,26 @@ Composition loads `Git::booted()` at `/self/git` and calls `tick` between
 input turns. Frame/looks queries never advance Git. The provider owns Git
 processes, captured comparisons and mutations; the Plugin never shells out.
 
-Each source-backed draft under the configured filesystem root has a
+A listed file draft under the configured filesystem root can publish a
 `/self/git/N` node offering Client `git/1`, with a `looks/4` child.
-It opens the file's directory; the provider discovers the enclosing repo
-within the FS grant and privately resolves the relative file path. Multiple
+On admission, the Plugin opens the file's directory. The provider finds
+the enclosing repo within the FS grant and resolves the relative path. Multiple
 repositories and linked worktrees are independent; nonrepositories stay
 quiet with no signs. Directory aliases share a retained native repo scope.
-A retained successful hunk result owns selection identity. The Plugin keeps
-at most eight drafts, one installed and one pending result per draft, and
-at most 16,384 hunks and 87,382 line boundaries per result. A service turn
+Up to eight files shown at once have Git signs. Hidden files keep their
+installed signs and repository until a shown file needs a slot. Hiding a
+file closes its automatic comparison. A shown file with a current installed
+result keeps its normal requery deadline. A new file or changed revision
+starts comparing on the first idle turn that services it. The least recently
+shown hidden file yields first. A stage, reset, preview or blame keeps its
+slot until the user operation finishes. If all slots are shown or busy, the
+next file opens and gets signs on an idle turn once a slot is free. An
+explicit Git command can acquire a slot immediately or report its capacity
+refusal on the row.
+
+A retained successful hunk result owns selection identity. Each admitted
+file has one installed and one pending result, with at most 16,384 hunks
+and 87,382 line boundaries per result. A service turn
 advances one result/page or captures at most 16 KiB of line boundaries.
 Git-provider pressure remains a truthful Busy/NoSpace failure. Draft close
 and Plugin unload retire queries, result leases and marks.

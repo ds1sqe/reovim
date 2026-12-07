@@ -1,6 +1,8 @@
 //! Public presentation calls admit work; only the scheduler advances it.
 
-use crate::{Action, Git, Query, Served, marks, preview::Preview, schedule};
+use crate::{
+    Action, Binding, Git, Query, Served, marks, preview::Preview, schedule,
+};
 use alloc::{format, vec::Vec};
 use reovim_client_api::{git as api, looks};
 use reovim_git_api::{git_open, repository};
@@ -18,6 +20,7 @@ impl Module for Git {
 
     fn stop(&self) {
         self.served.borrow_mut().clear();
+        self.waiting.borrow_mut().clear();
         self.browse.borrow_mut().take();
         self.displays.borrow_mut().clear();
     }
@@ -28,10 +31,26 @@ impl Driver for Git {
         if self.home.get() != Some(&rd) {
             return Reply::err(Error::Gone);
         }
-        self.came(ctx, name, 0).into()
+        let draft =
+            cell::resolve(ctx, ROOT, &format!("/self/dev/buffers/{name}"));
+        draft
+            .and_then(|draft| self.binding(ctx, draft, name))
+            .map(|b| b.node)
+            .into()
     }
 
-    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+    fn open(&self, ctx: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
+        let waiting = self
+            .waiting
+            .borrow()
+            .values()
+            .map(|(binding, _)| *binding)
+            .find(|binding| binding.node == rd);
+        if let Some(binding) =
+            waiting.filter(|_| rights.contains(Rights::WRITE))
+        {
+            return self.request(ctx, binding).map(|()| rd.0).into();
+        }
         self.open_display(rd);
         Reply::ok(rd.0)
     }
@@ -85,67 +104,38 @@ impl Driver for Git {
 }
 
 impl Git {
-    pub(super) fn came(
+    pub(super) fn binding(
         &self,
         ctx: &dyn Calls,
+        draft: Rd,
         name: &str,
-        now: u64,
-    ) -> Result<Rd, Error> {
-        let draft =
-            cell::resolve(ctx, ROOT, &format!("/self/dev/buffers/{name}"))?;
-        let existing = self
-            .served
-            .borrow()
-            .iter()
-            .find(|s| s.draft == draft)
-            .map(|s| s.node);
-        if let Some(node) = existing {
-            return Ok(node);
+    ) -> Result<Binding, Error> {
+        if let Some((binding, _)) = self.waiting.borrow().get(&draft) {
+            return Ok(*binding);
         }
-        if self.served.borrow().len() >= 8 {
-            return Err(Error::NoSpace);
-        }
-        let source: Rd =
-            decode(&ops::bytes(ctx, ops::lookup(ctx, draft, "source")?)?)?;
-        let path = ops::where_is(ctx, source)?;
-        if !path.starts_with("/module/fs/root/") {
+        ops::lookup(ctx, draft, "source")?;
+        if !reovim_client_region::bufferlist::listed(ctx, draft)? {
             return Err(Error::Unsupported);
         }
-        let (parent, file_name) =
-            path.rsplit_once('/').ok_or(Error::Unsupported)?;
-        let directory = cell::resolve(ctx, ROOT, parent)?;
-        let buffer: Rd =
-            decode(&ops::bytes(ctx, ops::lookup(ctx, draft, "over")?)?)?;
         let home = *self.home.get().ok_or(Error::Gone)?;
         let node = ctx.register(DriverId(0), home, Some(name))?;
-        let installed = self.install(
-            ctx,
-            node,
-            (draft, buffer, directory),
-            file_name.as_bytes(),
-            now,
-        );
-        if installed.is_err() {
+        let binding = publish(ctx, draft, node).inspect_err(|_| {
             let _ = ctx.unregister(node);
-        }
-        installed.map(|()| node)
+        })?;
+        self.waiting.borrow_mut().insert(draft, (binding, None));
+        Ok(binding)
     }
 
-    fn install(
+    pub(super) fn admit(
         &self,
         ctx: &dyn Calls,
-        node: Rd,
-        (draft, buffer, directory): (Rd, Rd, Rd),
+        binding: Binding,
+        directory: Rd,
         path: &[u8],
-        now: u64,
     ) -> Result<(), Error> {
-        ctx.report(
-            node,
-            Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
-            &[api::decl()],
-        )?;
-        let looks = ctx.register(DriverId(0), node, Some("looks"))?;
-        ctx.report(looks, Flags::READ, &[looks::decl()])?;
+        let Binding { node, looks, draft } = binding;
+        let buffer: Rd =
+            decode(&ops::bytes(ctx, ops::lookup(ctx, draft, "over")?)?)?;
         let opener = cell::resolve(ctx, ROOT, "/module/git/open")?;
         let h = ctx.open(opener, Rights::WRITE)?;
         let outcome = git_open::Call(&mut &*ctx, h).open(directory);
@@ -159,8 +149,9 @@ impl Git {
             buffer,
             path: path.to_vec(),
             repo: (repo, h),
+            shown: self.show_order.get(),
             revision: 0,
-            due: now,
+            due: 0,
             query: None,
             installed: None,
             action: None,
@@ -170,6 +161,7 @@ impl Git {
             reason: None,
             not_repository: false,
         });
+        self.waiting.borrow_mut().remove(&draft);
         Ok(())
     }
 
@@ -179,6 +171,22 @@ impl Git {
             .iter()
             .position(|s| s.node == node || s.looks == node)
             .ok_or(Error::Gone)
+    }
+
+    fn presentation(&self, node: Rd) -> Result<Option<usize>, Error> {
+        match self.index(node) {
+            Ok(at) => Ok(Some(at)),
+            Err(_)
+                if self
+                    .waiting
+                    .borrow()
+                    .values()
+                    .any(|(b, _)| b.looks == node) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn clean(
@@ -324,10 +332,11 @@ impl looks::Api for Git {
         rd: Rd,
         _: looks::Range,
     ) -> Result<looks::Runs, Error> {
-        let at = self.index(rd)?;
+        let at = self.presentation(rd)?;
         Ok(looks::Runs {
             items: Vec::new(),
-            settled: self.served.borrow()[at].query.is_none(),
+            settled: at
+                .is_none_or(|at| self.served.borrow()[at].query.is_none()),
         })
     }
 
@@ -346,13 +355,27 @@ impl looks::Api for Git {
         rd: Rd,
         range: looks::Range,
     ) -> Result<Vec<looks::Sign>, Error> {
-        let at = self.index(rd)?;
-        let served = self.served.borrow();
+        let Some(at) = self.presentation(rd)? else { return Ok(Vec::new()) };
+        let mut served = self.served.borrow_mut();
+        if range.window != reovim_client_api::NONE {
+            served[at].shown = self.next_show();
+        }
         let Some(query) = &served[at].installed else { return Ok(Vec::new()) };
         let first = source_line(query, range.from);
         let last = source_line(query, range.to);
         Ok(marks::signs(&query.hunks, first, last))
     }
+}
+
+fn publish(ctx: &dyn Calls, draft: Rd, node: Rd) -> Result<Binding, Error> {
+    ctx.report(
+        node,
+        Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER),
+        &[api::decl()],
+    )?;
+    let looks = ctx.register(DriverId(0), node, Some("looks"))?;
+    ctx.report(looks, Flags::READ, &[looks::decl()])?;
+    Ok(Binding { draft, node, looks })
 }
 
 fn source_line(query: &Query, at: u64) -> u64 {

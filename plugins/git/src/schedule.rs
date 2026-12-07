@@ -5,7 +5,7 @@ use alloc::{format, string::String, vec::Vec};
 use reovim_client_api::draft;
 use reovim_git_api::{repository, result};
 use reovim_kernel_interface::{Calls, Error, Handle, Kind, Rd, Rights};
-use reovim_sdk::{cell, ops, walk::ROOT};
+use reovim_sdk::ops;
 use reovim_text_api::{bytes, history};
 
 const REQUERY: u64 = 1_000_000_000;
@@ -20,13 +20,18 @@ impl Git {
     /// # Errors
     /// Structural discovery failures; per-Buffer faults enter messages.
     pub fn tick(&self, ctx: &dyn Calls, now: u64) -> Result<(), Error> {
-        self.discover(ctx, now)?;
         let mut served = core::mem::take(&mut *self.served.borrow_mut());
         reap(ctx, &mut served);
-        if !served.is_empty() {
-            let at = self.turn.get() % served.len();
+        self.served.replace(served);
+        let shown = self.discover(ctx)?;
+        let mut served = self.served.take();
+        let next = (0..served.len())
+            .map(|offset| (self.turn.get() + offset) % served.len())
+            .find(|&at| shown.contains(&served[at].draft) || served[at].busy());
+        if let Some(at) = next {
             self.turn.set(at + 1);
-            self.advance(ctx, &mut served[at], now);
+            let visible = shown.contains(&served[at].draft);
+            self.advance(ctx, &mut served[at], now, visible);
             self.blame_step(ctx, &mut served[at]);
         }
         self.served.borrow_mut().extend(served);
@@ -34,33 +39,16 @@ impl Git {
         Ok(())
     }
 
-    fn discover(&self, ctx: &dyn Calls, now: u64) -> Result<(), Error> {
-        let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
-        for draft in ops::children(ctx, list)?.into_iter().take(8) {
-            self.discover_one(ctx, draft, now)?;
-        }
-        Ok(())
-    }
-
-    fn discover_one(
+    fn advance(
         &self,
         ctx: &dyn Calls,
-        draft: Rd,
+        served: &mut Served,
         now: u64,
-    ) -> Result<(), Error> {
-        if self.served.borrow().iter().any(|s| s.draft == draft) {
-            return Ok(());
+        visible: bool,
+    ) {
+        if !visible && served.action.is_none() && served.preview.is_none() {
+            return;
         }
-        let name = ops::info(ctx, draft)?.name.ok_or(Error::Invalid)?;
-        match self.came(ctx, &name, now) {
-            Ok(_) | Err(Error::Invalid | Error::Unsupported | Error::Gone) => {
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    fn advance(&self, ctx: &dyn Calls, served: &mut Served, now: u64) {
         let Err(error) = self.step(ctx, served, now) else { return };
         close_query(ctx, served.query.take());
         let message =
@@ -328,21 +316,25 @@ fn reap(ctx: &dyn Calls, served: &mut Vec<Served>) {
         if ops::info(ctx, served.draft).is_ok() {
             return true;
         }
-        close_query(ctx, served.query.take());
-        close_query(ctx, served.installed.take());
-        if let Some(action) = served.action.take() {
-            let _ = ops::close(ctx, action.handle);
-        }
-        if let Some(preview) = served.preview.take() {
-            let _ = ops::close(ctx, preview.handle);
-        }
-        if let Some(blame) = served.blame.take() {
-            let _ = ops::close(ctx, blame.handle);
-        }
-        let _ = ops::close(ctx, served.repo.1);
-        let _ = ctx.unregister(served.node);
+        retire(ctx, served);
         false
     });
+}
+
+pub fn retire(ctx: &dyn Calls, served: &mut Served) {
+    close_query(ctx, served.query.take());
+    close_query(ctx, served.installed.take());
+    if let Some(action) = served.action.take() {
+        let _ = ops::close(ctx, action.handle);
+    }
+    if let Some(preview) = served.preview.take() {
+        let _ = ops::close(ctx, preview.handle);
+    }
+    if let Some(blame) = served.blame.take() {
+        let _ = ops::close(ctx, blame.handle);
+    }
+    let _ = ops::close(ctx, served.repo.1);
+    let _ = ctx.unregister(served.node);
 }
 
 fn error(name: &str) -> Error {

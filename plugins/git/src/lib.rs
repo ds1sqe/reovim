@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+mod admission;
 mod blame;
 mod browse;
 mod marks;
@@ -15,11 +16,11 @@ mod preview;
 mod resource;
 mod schedule;
 
-use alloc::{rc::Rc, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
 use core::cell::{Cell, OnceCell, RefCell};
 use reovim_client_region::messages::Stream;
 use reovim_git_api::result::Hunk;
-use reovim_kernel_interface::{Booted, Handle, Rd};
+use reovim_kernel_interface::{Booted, Error, Handle, Rd};
 
 struct Query {
     rd: Rd,
@@ -40,6 +41,13 @@ struct Action {
     revision: u64,
 }
 
+#[derive(Clone, Copy)]
+struct Binding {
+    draft: Rd,
+    node: Rd,
+    looks: Rd,
+}
+
 struct Served {
     node: Rd,
     looks: Rd,
@@ -48,6 +56,7 @@ struct Served {
     path: Vec<u8>,
     repo: (Rd, Handle),
     revision: u64,
+    shown: u64,
     due: u64,
     query: Option<Query>,
     installed: Option<Query>,
@@ -63,6 +72,8 @@ struct Served {
 pub struct Git {
     home: OnceCell<Rd>,
     served: RefCell<Vec<Served>>,
+    waiting: RefCell<BTreeMap<Rd, (Binding, Option<Error>)>>,
+    show_order: Cell<u64>,
     turn: Cell<usize>,
     messages: Stream,
     browse: RefCell<Option<browse::Browse>>,
@@ -76,6 +87,8 @@ impl Git {
         Rc::new(Self {
             home: OnceCell::new(),
             served: RefCell::new(Vec::new()),
+            waiting: RefCell::default(),
+            show_order: Cell::new(0),
             turn: Cell::new(0),
             messages: Stream::default(),
             browse: RefCell::new(None),

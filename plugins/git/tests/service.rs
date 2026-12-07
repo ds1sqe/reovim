@@ -196,6 +196,9 @@ impl Scene {
     }
 }
 
+#[path = "service/admission.rs"]
+mod admission;
+
 fn git(rig: &Rig, args: &[&str]) -> Vec<u8> {
     let out = std::process::Command::new("/usr/bin/git")
         .current_dir(rig.dir())

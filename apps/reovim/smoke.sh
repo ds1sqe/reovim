@@ -816,6 +816,26 @@ keys guarded : q a ! Enter
 ended guarded
 [[ "$ENDED" == 0 ]] || fail "forced explorer quit failed"
 
+mkdir "$DIR/many-plans"
+for n in {1..9}; do
+    echo "plan $n" > "$DIR/many-plans/p$n.txt"
+done
+start manyplans "$DIR/many-plans" "$BIN p1.txt"
+editing manyplans p1.txt
+keys manyplans i DRAFT Escape
+shown manyplans 'DRAFTplan 1'
+for n in {2..9}; do
+    keys manyplans : "e p$n.txt" Enter
+    shown manyplans "^plan $n$"
+done
+keys manyplans : "e p1.txt" Enter
+shown manyplans 'DRAFTplan 1'
+keys manyplans : qa Enter
+shown manyplans 'E37:' bottom
+keys manyplans : "qa!" Enter
+ended manyplans
+[[ "$ENDED" == 0 ]] || fail "could not quit after editing nine plans"
+
 mkdir "$DIR/unlinked"
 printf 'one\n' > "$DIR/unlinked/u.txt"
 start unlinked "$DIR" "$BIN unlinked/u.txt"
