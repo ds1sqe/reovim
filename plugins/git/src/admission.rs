@@ -51,7 +51,7 @@ impl Git {
             }
             Err(error) => return Err(error),
         };
-        let Err(error) = self.try_admit(ctx, binding, source, shown) else {
+        let Err(error) = self.try_admit(ctx, binding, &source, shown) else {
             return Ok(());
         };
         let prior = self
@@ -60,7 +60,12 @@ impl Git {
             .get_mut(&draft)
             .and_then(|(_, prior)| prior.replace(error));
         if prior != Some(error) {
-            self.messages.push(ctx, 4, &format!("Git: {error:?}"))?;
+            let name = source.1;
+            self.messages.push(
+                ctx,
+                4,
+                &format!("discover Git {name}: {error:?}"),
+            )?;
         }
         Ok(())
     }
@@ -70,7 +75,7 @@ impl Git {
         ctx: &dyn Calls,
         binding: Binding,
     ) -> Result<(), Error> {
-        self.try_admit(ctx, binding, file(ctx, binding.draft)?, &shown(ctx)?)?
+        self.try_admit(ctx, binding, &file(ctx, binding.draft)?, &shown(ctx)?)?
             .then_some(())
             .ok_or(Error::NoSpace)
     }
@@ -81,13 +86,13 @@ impl Git {
         &self,
         ctx: &dyn Calls,
         binding: Binding,
-        (directory, name): (Rd, String),
+        (directory, name): &(Rd, String),
         shown: &BTreeSet<Rd>,
     ) -> Result<bool, Error> {
         if !self.make_room(ctx, shown) {
             return Ok(false);
         }
-        self.admit(ctx, binding, directory, name.as_bytes())?;
+        self.admit(ctx, binding, *directory, name.as_bytes())?;
         Ok(true)
     }
 

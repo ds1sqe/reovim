@@ -216,8 +216,10 @@ fn unsupported_and_old_or_failed_provider_answers_have_truthful_snapshots() {
         assert_eq!(query(&scene.host, w, &request, 0, 0), expected);
         assert_eq!(scene.editor.text(), TEXT);
         match expected {
-            Err(error) => assert!(matches!(scene.tui.frame(80, 24),
-                Err(actual) if actual == error)),
+            Err(error) => {
+                let frame = scene.tui.frame(80, 24).unwrap();
+                assert!(frame.status.ends_with(&format!(": {error:?}")));
+            }
             Ok(_) => assert!(scene.tui.frame(80, 24).is_ok()),
         }
     }

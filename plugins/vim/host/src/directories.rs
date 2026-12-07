@@ -185,7 +185,28 @@ impl Editor {
         dir: Rd,
         bang: bool,
     ) -> Result<bool, Error> {
-        self.open_directory_at(ctx, dir, bang, 0, None)
+        let result = self.open_directory_at(ctx, dir, bang, 0, None);
+        self.listing_result(ctx, dir, result)
+    }
+
+    fn listing_result(
+        &self,
+        ctx: &dyn Calls,
+        dir: Rd,
+        result: Result<bool, Error>,
+    ) -> Result<bool, Error> {
+        match result {
+            Ok(opened) => Ok(opened),
+            Err(error) => {
+                let operation = crate::named(ctx, dir).map_or_else(
+                    |_| String::from("list directory"),
+                    |name| alloc::format!("list directory {name}"),
+                );
+                self.fails(&alloc::format!("{operation}: {error:?}"));
+                self.publish_message(ctx)?;
+                Ok(false)
+            }
+        }
     }
 
     pub(super) fn prepare_directory_init(
@@ -255,7 +276,8 @@ impl Editor {
             false,
             listing.line,
             tool,
-        )?;
+        );
+        let opened = self.listing_result(ctx, listing.directory, opened)?;
         if !opened {
             // Keep the refusal after the init diagnostics, even in a new tool.
             let vim = self.vim.borrow();

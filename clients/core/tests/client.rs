@@ -394,6 +394,7 @@ fn a_named_client_goes_on_after_its_link_is_cut() {
     // A link that died and came back is no round trip anybody asked
     // for: the reconnect's own `Connect`, the resend and the read they
     // carried move no counter, so `worst_us` is not the story of one.
+    assert!(!client.server_lost());
     assert_eq!(client.link(), link, "the reconnect was counted");
     assert_eq!(client.read(h, 0, 16).unwrap(), b"kept", "the handle lives");
     assert_eq!(client.link().messages, link.messages + 1, "one a message");
@@ -406,6 +407,7 @@ fn a_named_client_goes_on_after_its_link_is_cut() {
     let h = unnamed.open(note, Rights::READ).unwrap();
     let gone = unnamed.session();
     assert_eq!(unnamed.read(h, 0, 16), Err(Fault::Carrier));
+    assert!(unnamed.server_lost());
     let mut other = rig.client();
     assert_eq!(other.info(gone), Err(Fault::Kernel(Error::Invalid)));
 }

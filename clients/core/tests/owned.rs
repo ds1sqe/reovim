@@ -237,6 +237,7 @@ fn reconnect_replays_the_exact_encoded_sequence_before_new_work() {
     let original = state.borrow().sent.last().unwrap().clone();
     state.borrow_mut().replies.push_back(Err(Fault::Carrier));
     client.poll_owned(); // Loss, without a blocking reconnect.
+    assert!(!client.server_lost());
     client.poll_owned(); // Queue reconnect and encode Connect.
     client.poll_owned(); // Send Connect.
     let (connect, message) =
@@ -274,6 +275,7 @@ fn unrecoverable_loss_keeps_an_uncertain_receipt_and_refuses_new_work() {
     assert_eq!(receipt.sequence, Some(seq));
     assert_eq!(receipt.delivery, Delivery::Uncertain);
     assert_eq!(receipt.result, Err(Fault::Carrier));
+    assert!(client.server_lost());
     assert_eq!(client.submit_owned(Op::Info { rd: ROOT }), Err(Fault::Carrier));
     assert_eq!(client.info(ROOT), Err(Error::Busy.into()));
 }

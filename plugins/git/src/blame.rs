@@ -61,7 +61,9 @@ impl Git {
             }
             Err(Error::Stale) => {}
             Err(error) => {
-                let _ = self.messages.push(ctx, 4, &format!("Git: {error:?}"));
+                let path = String::from_utf8_lossy(&served.path);
+                let message = format!("Git blame {path}: {error:?}");
+                let _ = self.messages.push(ctx, 4, &message);
             }
         }
         let _ = ops::close(ctx, blame.handle);

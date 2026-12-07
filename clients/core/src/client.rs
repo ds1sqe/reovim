@@ -116,6 +116,7 @@ pub struct Tree {
     /// the Tree times its own round trips and nothing else.
     clock: fn() -> u64,
     owned_busy: bool,
+    lost: bool,
     frame_depth: Rc<Cell<usize>>,
 }
 
@@ -155,6 +156,7 @@ impl Client {
             link: Link::default(),
             clock,
             owned_busy: false,
+            lost: false,
             frame_depth: Rc::new(Cell::new(0)),
         };
         let mut client = Self {
@@ -229,6 +231,19 @@ impl Client {
             }
             _ => Err(Fault::Wire),
         }
+    }
+
+    /// Whether reconnect exhausted the transport for this session.
+    /// A disconnect still being recovered keeps the session available.
+    ///
+    /// ```no_run
+    /// # fn connected(client: &reovim_client::Client) {
+    /// assert!(!client.server_lost());
+    /// # }
+    /// ```
+    #[must_use]
+    pub const fn server_lost(&self) -> bool {
+        self.tree.lost
     }
 
     /// What is left to serve, taken out.
@@ -364,7 +379,11 @@ impl Tree {
                 self.counted(at, bytes.len(), answer.len());
                 answer
             }
-            Err(Fault::Carrier) => self.recover(seq)?,
+            Err(Fault::Carrier) => {
+                let recovered = self.recover(seq);
+                self.lost = recovered == Err(Fault::Carrier);
+                recovered?
+            }
             Err(other) => return Err(other),
         };
         let Some((_, Message::Reply(reply))) = self.endpoint.receive(&answer)

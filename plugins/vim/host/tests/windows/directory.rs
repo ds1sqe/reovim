@@ -68,7 +68,7 @@ fn edit_refuses_excess_styles_and_keeps_the_file() {
     let file = it.view(it.first).over;
     common::completed(&it.host, &mut tui, &format!(":e rd:{}<CR>", dir.0));
     let frame = tui.frame(80, 23).unwrap();
-    assert!(frame.status.trim_end().ends_with("edit: Invalid"));
+    assert!(frame.status.trim_end().ends_with("list directory mixed: Invalid"));
     assert_eq!(it.api(read_current).unwrap().window, it.first);
     assert_eq!(it.view(it.first).over, file);
     assert!(frame.lines.iter().any(|line| line.starts_with("alpha")));
@@ -82,6 +82,27 @@ fn edit_refuses_excess_styles_and_keeps_the_file() {
     assert!(frame.lines.iter().any(|line| line.starts_with("note")));
     common::completed(&it.host, &mut tui, "G<CR>");
     assert_eq!(it.editor.text(), "a small listing\n");
+}
+
+#[test]
+fn refused_startup_listing_leaves_an_editable_empty_window() {
+    let it = Windows::starting_at(
+        "startup-list-refused",
+        false,
+        super::Editor::new(),
+        None,
+    );
+    let (_, _, directory) = mixed(&it);
+    let ctx = it.host.own();
+    let service = cell::resolve(&ctx, ROOT, "/self/directories/list").unwrap();
+    it.editor.directory_provider(service, Some(directory));
+    let dev = ops::parent(&ctx, it.manager).unwrap();
+    let mut tui = reovim_client_tui::Tui::open(it.host.clone(), dev).unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.status.contains("list directory mixed: Invalid"));
+    assert_eq!(it.editor.text(), "");
+    common::completed(&it.host, &mut tui, "iworking<Esc>");
+    assert_eq!(it.editor.text(), "working");
 }
 
 #[test]

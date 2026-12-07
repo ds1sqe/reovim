@@ -956,10 +956,9 @@ fn a_float_over_a_distant_page_observes_a_pending_near_edit() {
         })
         .unwrap();
     // This provider explicitly refuses a different page during a local edit.
-    assert_eq!(
-        scene.tui.frame(160, 24).unwrap_err(),
-        reovim_kernel_interface::Error::Busy
-    );
+    let kept = scene.tui.frame(160, 24).unwrap();
+    assert!(kept.status.ends_with(": Busy"), "{}", kept.status);
+    assert!(kept.lines.iter().any(|row| row.contains("02faf080:")));
     ops::close(&ctx, h_draft).unwrap();
     ops::close(&ctx, h).unwrap();
 }

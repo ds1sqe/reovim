@@ -921,17 +921,14 @@ fn an_open_the_table_has_no_plugin_for_leaves_the_region_and_warns() {
     let said: Vec<(String, String)> = log::tail(&mut other, 0)
         .unwrap()
         .iter()
-        .filter(|entry| entry.text().starts_with("open rd="))
+        .filter(|entry| entry.text().starts_with("open "))
         .map(|entry| (entry.level_name().into(), entry.text()))
         .collect();
     assert_eq!(
         said,
         [
-            (
-                "warn".into(),
-                format!("open rd={} plugin=explorer unsupported", note.0)
-            ),
-            ("warn".into(), format!("open rd={} plugin= unsupported", root.0)),
+            ("warn".into(), "open note with explorer: Unsupported".into()),
+            ("warn".into(), "open /module/fs/root: Unsupported".into()),
         ]
     );
 }
@@ -1027,10 +1024,10 @@ fn a_swap_to_a_plugin_that_will_not_start_leaves_the_region_shown() {
     let said: Vec<(String, String)> = log::tail(&mut other, 0)
         .unwrap()
         .iter()
-        .filter(|entry| entry.text().starts_with("open rd="))
+        .filter(|entry| entry.text().starts_with("open "))
         .map(|entry| (entry.level_name().into(), entry.text()))
         .collect();
-    let line = format!("open rd={} plugin=bad invalid", note.0);
+    let line = String::from("open note with bad: Invalid");
     assert_eq!(said, [("warn".into(), line.clone()), ("warn".into(), line)]);
 }
 

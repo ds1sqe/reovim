@@ -46,6 +46,9 @@ impl Pane {
             named: None,
             size: (FIRST.0, FIRST.1 - 1),
             panel: None,
+            view_failed: false,
+            last_tile: None,
+            last_float: None,
             presentation: core::cell::RefCell::new(None),
         })
     }
@@ -141,7 +144,8 @@ impl Tui {
         let after = self.geometry.focused(&self.ctx())?;
         let same = before.window == after.window;
         if same && (before.revision == after.revision || !self.size_panes()?) {
-            result?;
+            self.pane.view_failed = result.is_err();
+            self.outcome("frame window", before.window, result);
             return Ok(true);
         }
         changed_view(&self.ctx(), before.window, result)?;
@@ -159,6 +163,7 @@ impl Tui {
             .collect();
         for window in retired {
             let pane = self.panes.remove(&window).ok_or(Error::Gone)?;
+            self.forget_failures(window);
             pane.close(&self.host, &self.layouts)?;
         }
         Ok(())
@@ -235,12 +240,14 @@ impl Tui {
         Ok(areas)
     }
 
-    pub(super) fn close_unfocused_sides(&self) -> Result<(), Error> {
-        let ctx = self.ctx();
+    pub(super) fn close_unfocused_sides(&mut self) -> Result<(), Error> {
+        let host = self.host.clone();
+        let ctx = host.own();
         let mut calls: &dyn Calls = &ctx;
         let mut windows = windows::Call(&mut calls, self.cells.windows);
         for side in self.geometry.unfocused_sides(&ctx)? {
-            windows.close(side)?;
+            let closed = windows.close(side);
+            self.outcome("close side window", side, closed);
         }
         Ok(())
     }
@@ -319,7 +326,9 @@ impl Tui {
             .filter(|area| area.window != focused);
         for area in areas {
             self.select(area.window)?;
-            self.passive_view()?;
+            let view = self.passive_view();
+            self.pane.view_failed = view.is_err();
+            self.outcome("frame window", area.window, view);
         }
         self.select(focused)?;
         Ok(())
@@ -394,6 +403,7 @@ impl Tui {
         for rd in unused {
             let laid = self.cached.remove(&rd).ok_or(Error::Gone)?;
             self.dirty.remove(&rd);
+            self.forget_failures(rd);
             crate::unlay(&self.ctx(), &laid)?;
         }
         Ok(())
@@ -407,6 +417,7 @@ impl Tui {
             self.cached.insert(laid.rd, laid);
             return Ok(());
         }
+        self.forget_failures(laid.rd);
         crate::unlay(&self.ctx(), &laid)
     }
 }

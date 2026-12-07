@@ -42,6 +42,10 @@ export GIT_EDITOR="$BIN" GIT_SEQUENCE_EDITOR="$BIN"
 # leaves neither the server nor the directory.
 cleanup() {
     local code=$? i
+    if [[ -n "${SERVER_PID:-}" ]]; then
+        kill "$SERVER_PID" 2>/dev/null || true
+        wait "$SERVER_PID" 2>/dev/null || true
+    fi
     if [[ -n "${SUSPENDED_PID:-}" ]]; then
         kill -CONT "$SUSPENDED_PID" 2>/dev/null || true
     fi
@@ -2435,6 +2439,38 @@ grep -q ' icanon' "$DIR/stty" || fail "tty left raw after SIGTERM"
 alternate="$("${TMUX[@]}" display -p -t term '#{alternate_on}')"
 [[ "$alternate" == 0 ]] || fail "alternate screen left on after SIGTERM"
 [[ "$(cat "$DIR/other")" == x ]] || fail "SIGTERM wrote the file"
+
+# A refused edit names the requested file and keeps the unsaved text.
+mkdir "$DIR/refusals"
+printf 'kept\n' > "$DIR/refusals/note"
+ln -s loop "$DIR/refusals/loop"
+start refusals "$DIR/refusals" "$BIN note"
+editing refusals note
+keys refusals i unsaved- Escape
+shown refusals '^unsaved-kept'
+keys refusals ':e loop' Enter
+shown refusals 'edit loop: Busy' bottom
+keys refusals ':wq' Enter
+ended refusals
+[[ "$ENDED" == 0 && "$(cat "$DIR/refusals/note")" == unsaved-kept ]] ||
+    fail "the refused edit lost its buffer"
+
+# The attached client ends when its Server dies after a successful frame.
+socket="$DIR/run/severed.sock"
+"$BIN" server --root "$DIR/refusals" --socket "$socket" \
+    > "$DIR/severed.log" 2>&1 &
+SERVER_PID=$!
+for ((i = 0; i < 200; i++)); do
+    [[ -S "$socket" ]] && break
+    sleep 0.01
+done
+start severed "$DIR" "$BIN tui --socket '$socket' note"
+shown severed '^unsaved-kept'
+kill -KILL "$SERVER_PID"
+wait "$SERVER_PID" 2>/dev/null || true
+unset SERVER_PID
+ended severed
+[[ "$ENDED" == 1 ]] || fail "server loss exited $ENDED"
 
 # --- the terminal gone: the editor goes with it ---------------------
 # `kill-session` takes the pty away outright: SIGHUP, not a typed

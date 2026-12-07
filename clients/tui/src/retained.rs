@@ -319,8 +319,18 @@ impl Tui {
         );
         clip_frame(&mut frame, cols, rows);
         self.chrome.compose(&mut frame, cols, rows, &self.theme.values);
-        self.drew(&frame, rows)?;
         Ok(frame)
+    }
+
+    pub(super) fn previous_frame(&self, cols: u16, rows: u16) -> crate::Frame {
+        let mut frame = self
+            .last_screen
+            .borrow()
+            .as_ref()
+            .map(held_frame)
+            .unwrap_or_default();
+        clip_frame(&mut frame, cols, rows);
+        frame
     }
 
     fn fold_preparing(&self) -> Result<bool, Error> {

@@ -1,5 +1,6 @@
 //! Compose existing pane Frames without reimplementing text projection.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use reovim_client_api::display;
@@ -10,7 +11,7 @@ use crate::{Frame, Tui, as64, cell, look, theme};
 
 struct Piece {
     area: Rect,
-    frame: Frame,
+    frame: Rc<Frame>,
 }
 
 impl Tui {
@@ -30,9 +31,8 @@ impl Tui {
         {
             let focused = self.pane.window == areas[0].window;
             self.select(areas[0].window)?;
-            self.lay()?;
-            let frame =
-                self.laid_out(cols, height.saturating_add(1), focused)?;
+            let projected = self.tile(cols, height, focused)?;
+            let frame = single_frame(&mut self.pane.last_tile, projected);
             self.pointer_tile(areas[0].clone(), &mut targets);
             return Ok((frame, targets, edges));
         }
@@ -46,17 +46,24 @@ impl Tui {
         let mut pieces = Vec::new();
         for area in areas {
             self.select(area.window)?;
-            self.lay()?;
-            let frame = self.laid_out(
+            let projected = self.tile(
                 cell(crate::at_of(area.cols)),
-                cell(crate::at_of(area.rows)).saturating_add(1),
+                cell(crate::at_of(area.rows)),
                 area.window == current,
             )?;
+            let frame = projected.map_or_else(
+                || self.pane.last_tile.clone().unwrap_or_default(),
+                Rc::new,
+            );
+            self.pane.last_tile = Some(frame.clone());
             self.pointer_tile(area.clone(), &mut targets);
             pieces.push(Piece { area, frame });
         }
         self.select(focused)?;
-        self.lay()?;
+        if !self.pane.view_failed {
+            let restored = self.lay();
+            self.outcome("restore window", focused, restored);
+        }
         let active = pieces
             .iter()
             .find(|piece| piece.area.window == focused)
@@ -77,6 +84,56 @@ impl Tui {
             frame.runs.push(line.runs);
         }
         Ok((frame, targets, edges))
+    }
+
+    fn tile(
+        &mut self,
+        cols: u16,
+        height: u16,
+        focused: bool,
+    ) -> Result<Option<Frame>, Error> {
+        if self.pane.view_failed {
+            return Ok(None);
+        }
+        let result = self.lay().and_then(|()| {
+            self.laid_out(cols, height.saturating_add(1), focused)
+        });
+        if let Err(error @ (Error::Busy | Error::Stale)) = result
+            && crate::folds::preparing(&self.ctx(), self.pane.window)?
+        {
+            return Err(error);
+        }
+        let window = self.pane.window;
+        Ok(self.outcome("draw window", window, result))
+    }
+}
+
+// Keep the original pane before chrome or floats paint over it. A keystroke
+// usually changes one row. Reuse the retained storage for unchanged rows.
+fn single_frame(
+    retained: &mut Option<Rc<Frame>>,
+    frame: Option<Frame>,
+) -> Frame {
+    let previous = retained.get_or_insert_with(Rc::default);
+    let Some(frame) = frame else { return (**previous).clone() };
+    let held = Rc::make_mut(previous);
+    remember_rows(&mut held.lines, &frame.lines);
+    remember_rows(&mut held.runs, &frame.runs);
+    held.status.clone_from(&frame.status);
+    held.cursor = frame.cursor;
+    held.shape = frame.shape;
+    frame
+}
+
+fn remember_rows<T: Clone + Default + PartialEq>(
+    held: &mut Vec<T>,
+    rows: &[T],
+) {
+    held.resize_with(rows.len(), T::default);
+    for (prior, row) in held.iter_mut().zip(rows) {
+        if prior != row {
+            prior.clone_from(row);
+        }
     }
 }
 

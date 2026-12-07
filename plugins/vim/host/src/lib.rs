@@ -367,6 +367,7 @@ pub struct Editor {
     env: reovim_sdk::env::Store,
     vim: RefCell<Vim>,
     file_running: Cell<bool>,
+    file_left: Cell<bool>,
     writing: RefCell<Option<saves::Writing>>,
     // The batch owns its final status across synchronous candidate refusals.
     starting_candidate: Cell<bool>,
@@ -1511,18 +1512,21 @@ impl Editor {
         for diagnostic in result.diagnostics.lines() {
             logged_unit(ctx, diagnostic)?;
         }
-        if !result.fault.is_empty() {
+        if self.file_left.take() {
+            let line = result
+                .fault
+                .split(':')
+                .nth(1)
+                .and_then(|line| line.parse::<usize>().ok())
+                .ok_or(Error::Invalid)?;
+            let command = text
+                .lines()
+                .nth(line.saturating_sub(1))
+                .ok_or(Error::Invalid)?
+                .trim();
+            logged(ctx, 4, &format!("init:{line} {command}: Closed"))?;
+        } else if !result.fault.is_empty() {
             logged_unit(ctx, &result.fault)?;
-            let mut location = result.fault.splitn(3, ':');
-            let label = location.next().ok_or(Error::Invalid)?;
-            let line = location.next().ok_or(Error::Invalid)?;
-            logged(
-                ctx,
-                4,
-                &format!(
-                    "{label}:{line}: left; the lines after it were not run"
-                ),
-            )?;
         }
         Ok(result.tier == 0)
     }
@@ -2934,7 +2938,7 @@ impl Editor {
         let home = self.home_directory.borrow();
         let name = path::expand_home(name, home.as_deref());
         let (from, rest) = self.from(&name);
-        match resolve_reference(ctx, from, rest) {
+        let result = match resolve_reference(ctx, from, rest) {
             Ok(Some((target, locator))) => {
                 self.opening(ctx, target, bang, locator)
             }
@@ -2944,7 +2948,11 @@ impl Editor {
                 Ok(())
             }
             Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            return self.failed_effect(ctx, &format!("edit {name}"), error);
         }
+        Ok(())
     }
 
     /// The region over `target`, landing where `locator` says. The
@@ -4288,7 +4296,8 @@ mod macro_queue_tests {
             opening: None,
             lookup: Some((cwd, error)),
         };
-        assert_eq!(editor.edited(&refused, "missing", false), Err(error));
+        editor.edited(&refused, "missing", false).unwrap();
+        assert_eq!(editor.message(), format!("edit missing: {error:?}"));
         tui.tick().unwrap();
         assert_eq!(reovim_rig::lines(&mut tui)[0], "abc");
     }

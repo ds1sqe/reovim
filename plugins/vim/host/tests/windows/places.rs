@@ -2,7 +2,7 @@
 
 use super::{Windows, common, empty, read_current, windows};
 use reovim_client_api::{open, window};
-use reovim_kernel_interface::{Error, Rd};
+use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_sdk::{cell, decode, look, ops, walk::ROOT};
 
 fn place(it: &Windows, name: &str, lines: u64) -> Result<Rd, Error> {
@@ -879,12 +879,12 @@ fn a_vim_tool_cannot_replace_another_plugins_destination() {
     common::completed(&it.host, &mut tui, ":e a<CR>");
     assert_eq!(it.api(read_current).unwrap().window, tool);
     assert_eq!(it.editor.text(), "other\n");
-    assert_eq!(it.editor.message(), "edit: Unsupported");
+    assert_eq!(it.editor.message(), "edit a: Unsupported");
 
     it.rig.file("proof", b"");
     it.rig.file("commands", b"set ic\nedit a\ncat b | put proof\n");
     common::completed(&it.host, &mut tui, ":source commands<CR>");
-    assert!(it.editor.message().contains("edit: Unsupported"));
+    assert!(it.editor.message().contains("edit a: Unsupported"));
     assert_eq!(it.rig.disk("proof"), b"other\n");
 }
 
@@ -1435,6 +1435,28 @@ fn narrowing_closes_the_unfocused_explorer_in_a_background_tab() {
     common::completed(&it.host, &mut tui, "gTix<Esc>");
     assert_eq!(it.api(read_current).unwrap().window, it.first);
     assert!(it.editor.text().starts_with("xalpha"));
+}
+
+#[test]
+fn a_missing_listing_owner_refuses_close_without_losing_the_edit_window() {
+    let (it, mut tui) = Windows::with_tui("refused-side-close");
+    tui.frame(120, 20).unwrap();
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let side = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, "<C-w>l:tabnew<CR>");
+    // Inject a retired Plugin context while its parked shell still exists.
+    let ctx = it.host.own();
+    let owner = cell::resolve(&ctx, ROOT, "/self/vim/windows").unwrap();
+    let h = ctx.open(owner, super::Rights::WRITE).unwrap();
+    super::window_owner::Call(&mut (&ctx as &dyn Calls), h)
+        .detach(side)
+        .unwrap();
+    ops::close(&ctx, h).unwrap();
+    let frame = tui.frame(50, 20).unwrap();
+    assert_eq!(frame.status, "close side window: Gone");
+    assert!(it.api(|c| c.inspect(side)).is_ok());
+    common::completed(&it.host, &mut tui, "iworking<Esc>");
+    assert_eq!(it.editor.text(), "working");
 }
 
 #[test]

@@ -42,6 +42,7 @@ pub fn dispatch(
         editor.listing.set(Some(editor.vim.borrow().notice().0));
     }
     if editor.file_running.get() && editor.stay()?.asked.get() {
+        editor.file_left.set(true);
         return Err(Error::Closed);
     }
     answer(&method.output, result.map(Value::Utf8))
@@ -259,6 +260,7 @@ impl Editor {
         self.env.put(env::Set { key: "bang".into(), value: "false".into() });
         let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
         let h = ctx.open(service, Rights::WRITE)?;
+        self.file_left.set(false);
         self.file_running.set(true);
         let mut caller = ctx;
         let result = exec::Call(&mut caller, h).line(exec::Line {

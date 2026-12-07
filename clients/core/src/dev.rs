@@ -64,7 +64,6 @@ use reovim_sdk::{cell, decode, encode, ops};
 
 use crate::buffers::Buffers;
 use crate::client::ROOT;
-use crate::fault::word;
 use crate::host::{Host, SELF};
 
 /// Presses the stream keeps: a burst nobody reads cannot grow it, and
@@ -1441,12 +1440,21 @@ fn unserved(ctx: &dyn Calls, ask: &open::Ask) -> Result<(), Error> {
 /// An ask the region was not given to, and why, in the log: the one
 /// place it is said, `open` carrying no answer back.
 fn warned(ctx: &dyn Calls, ask: &open::Ask, error: Error) -> Result<(), Error> {
-    let said = format!(
-        "{WARN}open rd={} plugin={} {}",
-        ask.target.0,
-        ask.plugin,
-        word(error)
-    );
+    let path = if ask.name.is_empty() {
+        let path = ops::where_is(ctx, ask.target)
+            .unwrap_or_else(|_| String::from("resource"));
+        path.strip_prefix("/module/fs/root/")
+            .and_then(|file| file.rsplit('/').next())
+            .unwrap_or(&path)
+            .into()
+    } else {
+        ask.name.clone()
+    };
+    let said = if ask.plugin.is_empty() {
+        format!("{WARN}open {path}: {error:?}")
+    } else {
+        format!("{WARN}open {path} with {}: {error:?}", ask.plugin)
+    };
     let entry = cell::resolve(ctx, ROOT, "/sys/log")?;
     ops::put(ctx, entry, said.into_bytes()).map(|_| ())
 }

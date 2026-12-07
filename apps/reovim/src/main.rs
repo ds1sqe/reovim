@@ -53,6 +53,8 @@ pub enum Fail {
     Sys(String, String, reovim_kernel_interface::Error),
     /// SIGTERM or SIGHUP: the terminal restored, nothing written.
     Signal,
+    /// A hosted service the editor can continue without.
+    Notice(String),
 }
 
 impl fmt::Display for Fail {
@@ -61,7 +63,7 @@ impl fmt::Display for Fail {
             Self::Usage(text) => write!(f, "{text}"),
             Self::Host(error) => write!(f, "host: {error:?}"),
             Self::Client(fault) => write!(f, "{fault}"),
-            Self::Cli(miss) => write!(f, "{miss}"),
+            Self::Notice(miss) | Self::Cli(miss) => write!(f, "{miss}"),
             Self::Typed(_, message) => write!(f, "{message}"),
             Self::Big(name) => write!(f, "{name}: more than the editor holds"),
             Self::Sys(name, value, error) => {

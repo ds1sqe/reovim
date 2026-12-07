@@ -248,6 +248,7 @@ fn a_lost_undo_reply_keeps_twenty_keys_behind_the_unreconciled_model() {
         tui.frame(80, 24).unwrap();
     }
     assert_eq!(fault, Some(Fault::Carrier));
+    assert!(!host.wire().server_lost());
     assert!(editor.waiting());
     assert!(editor.message().contains("20 queued"));
     let rd = tui.over().unwrap();

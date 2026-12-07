@@ -393,10 +393,11 @@ fn q_and_q_bang_leave_with_nothing_to_lose() {
 fn a_region_over_a_cell_is_none_of_the_explorer_s() {
     let rig = work("cell");
     // A table that hands the explorer a region over a file: it is not
-    // the explorer's to show, and it says so before anything is drawn.
+    // the explorer's to show. Its refusal belongs on the command row.
     let table: Table = Box::new(|_| {
         Some((String::from("explorer"), reovim_plugin_explorer::boot()))
     });
-    let asked = editor(&rig, table, Some("work/a"));
-    assert_eq!(asked.err(), Some(Error::Unsupported));
+    let mut tui = editor(&rig, table, Some("work/a")).unwrap();
+    assert_eq!(frame(&mut tui).status, "frame window: Unsupported");
+    assert_eq!(rig.disk("work/a"), b"first\n");
 }

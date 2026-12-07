@@ -17,6 +17,7 @@ extern crate alloc;
 
 mod chrome;
 mod composition;
+mod failures;
 mod floating;
 mod folds;
 mod geometry;
@@ -152,6 +153,9 @@ struct Pane {
     name: String,
     named: Option<Rd>,
     options: view_options::Options,
+    view_failed: bool,
+    last_tile: Option<Rc<Frame>>,
+    last_float: Option<Rc<floating::Layer>>,
     layout: Rc<layout::Layout>,
     size: (u16, u16),
     panel: Option<(
@@ -227,6 +231,7 @@ pub struct Tui {
     expiring: bool,
     syntax_pending: Cell<bool>,
     last_screen: RefCell<Option<display::Screen>>,
+    failures: failures::Failures,
     timing_clock: Option<fn() -> Option<[u64; 2]>>,
     timing: Cell<Option<FrameTiming>>,
     timing_looks: Option<Rd>,
@@ -350,6 +355,7 @@ impl Tui {
             expiring: false,
             syntax_pending: Cell::new(false),
             last_screen: RefCell::new(None),
+            failures: failures::Failures::default(),
             timing_clock: None,
             timing: Cell::new(None),
             timing_looks: None,
@@ -359,7 +365,8 @@ impl Tui {
         startup_observed(observer, "tui.first_view", || tui.stepped())?;
         // What the Plugin's own opening left on the watched rds is
         // already in the text read with them.
-        tui.since()?;
+        let events = tui.since();
+        tui.service("read events", events);
         tui.moved = false;
         Ok(tui)
     }
@@ -386,22 +393,28 @@ impl Tui {
         self.local_presentation(false);
         self.kinetic.clear();
         let code = key.code().to_le_bytes().to_vec();
-        ops::write(&self.ctx(), self.cells.keyboard, 0, code)?;
+        if self.failures.row.is_some() && self.failures.active.is_empty() {
+            self.failures.row = None;
+            self.moved = true;
+        }
+        let result = ops::write(&self.ctx(), self.cells.keyboard, 0, code);
+        self.service("keyboard input", result);
         self.stepped()
     }
 
     /// One step with nothing typed: what happened, and the frame.
     ///
     /// # Errors
-    /// `Gone` once what is laid out is gone; otherwise what the Client
-    /// says.
+    /// `Gone` when the connection to the Server could not be restored.
     pub fn tick(&mut self) -> Result<Step, Error> {
         self.expiring = false;
         self.local_presentation(false);
-        if self.expired()? {
+        let expiry = self.expired();
+        if self.service("expire presentation", expiry).unwrap_or(false) {
             return Ok(Step::Changed);
         }
-        self.kinetic_tick()?;
+        let scroll = self.kinetic_tick();
+        self.service("advance scrolling", scroll);
         let step = self.stepped()?;
         self.kinetic.settled(matches!(step, Step::Same));
         Ok(step)
@@ -431,9 +444,22 @@ impl Tui {
     /// # Errors
     /// What the Client says.
     pub fn frame(&mut self, cols: u16, rows: u16) -> Result<Frame, Error> {
-        self.prepare_frame(cols, rows)
+        let frame = self
+            .prepare_frame(cols, rows)
             .and_then(|()| self.frame_now(cols, rows))
-            .or_else(|error| self.fold_pending_frame(error, cols, rows))
+            .or_else(|error| self.fold_pending_frame(error, cols, rows));
+        let mut frame = self
+            .service("draw frame", frame)
+            .unwrap_or_else(|| self.previous_frame(cols, rows));
+        self.show_failure(&mut frame, cols, rows);
+        let published = self.drew(&frame, rows);
+        if self.service("publish display", published).is_none() {
+            self.show_failure(&mut frame, cols, rows);
+        }
+        if self.host.wire().server_lost() {
+            return Err(Error::Gone);
+        }
+        Ok(frame)
     }
 
     fn prepare_frame(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
@@ -457,7 +483,8 @@ impl Tui {
         let resized = (cols, rows) != self.size;
         let current = self.geometry.focused(&self.ctx())?;
         let refocused = if self.size.0 >= 60 && cols < 60 {
-            self.close_unfocused_sides()?;
+            let result = self.close_unfocused_sides();
+            self.service("resize side windows", result);
             false
         } else {
             self.focus_modal(&current)?
@@ -473,12 +500,12 @@ impl Tui {
             self.stepped()?;
         }
         if self.told != Some((cols, rows)) {
-            self.told = Some((cols, rows));
             // The display's own facts: the whole terminal, not the
             // region's, told on this frame, the first, or a resize.
             let line = |n: u16| format!("{n}\n").into_bytes();
             ops::write(&self.ctx(), self.cells.rows, 0, line(rows))?;
             ops::write(&self.ctx(), self.cells.cols, 0, line(cols))?;
+            self.told = Some((cols, rows));
         }
         Ok(())
     }
@@ -494,8 +521,8 @@ impl Tui {
         }
         self.compose_chrome_and_floats(&mut frame, cols, rows, &mut targets)?;
         self.pointer_areas(targets, edges);
-        self.drew(&frame, rows)?;
-        self.kinetic_drawn()?;
+        let scrolled = self.kinetic_drawn();
+        self.service("acknowledge scrolling", scrolled);
         self.expiring = false;
         self.local_presentation(false);
         Ok(frame)
@@ -535,12 +562,27 @@ impl Tui {
     /// Plugin holding it, then what that left on the watched rds, then
     /// the rd the View names laid out.
     fn stepped(&mut self) -> Result<Step, Error> {
+        let step = self.update_frame();
+        if self.host.wire().server_lost() {
+            return Err(Error::Gone);
+        }
+        Ok(match step {
+            Some(Step::Quit(code)) => Step::Quit(code),
+            _ if core::mem::take(&mut self.moved) => Step::Changed,
+            other => other.unwrap_or(Step::Same),
+        })
+    }
+
+    fn update_frame(&mut self) -> Option<Step> {
         // Drain before any Plugin reads its subscriptions in this frame.
-        let (events, _) = ops::since(&self.ctx(), self.cursor)?;
+        let drain = ops::since(&self.ctx(), self.cursor);
+        let (events, _) = self.service("read events", drain)?;
         self.mark_cached(&events);
         let wire = self.host.wire().link().messages;
-        self.focused_view()?;
-        self.retire_panes()?;
+        let focus = self.focused_view();
+        self.service("focus window", focus)?;
+        let retired = self.retire_panes();
+        self.service("retire windows", retired);
         let remote = self
             .pane
             .shown
@@ -549,32 +591,44 @@ impl Tui {
         // Remote mutations notify through the wire; local drafts announce
         // their changes locally without a second drain.
         if remote && self.host.wire().link().messages != wire {
-            let _events = ops::since(&self.ctx(), self.cursor)?;
+            let drain = ops::since(&self.ctx(), self.cursor);
+            self.service("read remote events", drain)?;
         }
-        let held = ops::read(&self.ctx(), self.cells.exit, 0, CHUNK)?;
+        let exit = ops::read(&self.ctx(), self.cells.exit, 0, CHUNK);
+        let held = self.service("read exit status", exit)?;
         if !held.is_empty() {
             let text = core::str::from_utf8(&held).unwrap_or("0");
-            return Ok(Step::Quit(text.trim().parse().unwrap_or(0)));
+            self.finish_failures();
+            return Some(Step::Quit(text.trim().parse().unwrap_or(0)));
         }
-        let mut events = self.after()?;
+        let mut events = self.after();
         let host = self.host.clone();
-        self.moved |= self.chrome.update(&host.own(), &events)?;
-        self.passive_views()?;
-        events.extend(self.after()?);
-        self.settled()?;
+        let chrome = self.chrome.update(&host.own(), &events);
+        self.moved |= self.service("refresh chrome", chrome).unwrap_or(false);
+        let passive = self.passive_views();
+        self.service("refresh passive windows", passive)?;
+        events.extend(self.after());
+        let settled = self.settled();
+        self.outcome("settle window", self.pane.window, settled);
         // A passive pane may already have laid out the focused pane's draft.
         // Refresh its name only after reading the focused pane's own ask.
         if !events.is_empty() {
-            self.refresh()?;
+            let refresh = self.refresh();
+            self.outcome("refresh history", self.pane.window, refresh);
         }
-        self.prune_text()?;
-        self.moved |= self.pane.options.update(&host.own(), &events)?;
-        self.update_options(&events)?;
-        self.moved |= self.theme.update(&host.own(), &events)?;
-        self.revision = self.geometry.focused(&self.ctx())?.revision;
-        let moved =
-            core::mem::take(&mut self.moved) || self.syntax_pending.get();
-        Ok(if moved { Step::Changed } else { Step::Same })
+        let pruned = self.prune_text();
+        self.service("release draft subscriptions", pruned);
+        let options = self.pane.options.update(&host.own(), &events);
+        self.moved |= self
+            .outcome("read window options", self.pane.window, options)
+            .unwrap_or(false);
+        let options = self.update_options(&events);
+        self.service("refresh window options", options);
+        let theme = self.theme.update(&host.own(), &events);
+        self.moved |= self.service("refresh theme", theme).unwrap_or(false);
+        let current = self.geometry.focused(&self.ctx());
+        self.revision = self.service("read focused window", current)?.revision;
+        Some(if self.syntax_pending.get() { Step::Changed } else { Step::Same })
     }
 
     /// The view read whole, which is one frame of the Plugin holding
@@ -593,11 +647,11 @@ impl Tui {
 
     /// The events drained: the laid text read again on a Modify or an
     /// Overflow, and its looks providers refreshed as they change.
-    fn after(&mut self) -> Result<Vec<Event>, Error> {
+    fn after(&mut self) -> Vec<Event> {
         let (events, cursor) = self.host.events(self.cursor);
         self.cursor = cursor;
         if events.is_empty() {
-            return Ok(events);
+            return events;
         }
         self.mark_cached(&events);
         self.moved |= self.folds_changed(&events);
@@ -607,16 +661,19 @@ impl Tui {
             view.over != NONE && self.over() != Some(view.over)
         });
         if replaced {
-            return Ok(events);
+            return events;
         }
-        self.reread(&events)?;
-        self.relook(&events)?;
+        let over = self.over().unwrap_or(NONE);
+        let read = self.reread(&events);
+        self.outcome("refresh draft", over, read);
+        let looks = self.relook(&events);
+        self.outcome("refresh decorations", over, looks);
         if let Some(laid) = &self.laid {
             self.moved |= events
                 .iter()
                 .any(|event| laid.looks.iter().any(|&(rd, _)| rd == event.rd));
         }
-        Ok(events)
+        events
     }
 
     /// What happened on the watched rds since the last ask, the cursor
@@ -644,8 +701,7 @@ impl Tui {
 
     /// The tui's own copy of the laid text, read again when the events
     /// say it moved: a Modify on it or on what it is over, or a ring
-    /// that overflowed past the tui. Its going is the end of the
-    /// editor.
+    /// that overflowed past the tui. A retired draft is reported.
     fn reread(&mut self, events: &[Event]) -> Result<(), Error> {
         let Some(laid) = &self.laid else { return Ok(()) };
         let rd = laid.rd;

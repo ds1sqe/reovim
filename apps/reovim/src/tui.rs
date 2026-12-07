@@ -120,7 +120,11 @@ pub fn bare(
         Some(notifier.clone()),
         &kernel,
     )?));
-    let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
+    let (mut sink, mut log_error) =
+        match log.map(|path| Sink::open(&kernel, path)).transpose() {
+            Ok(sink) => (sink, None),
+            Err(error) => (None, Some(error)),
+        };
     let dir = under("", &reovim_host::dirs::work()?);
     let home = std::env::var("HOME").ok().filter(|p| p.starts_with('/'));
     let paths: Vec<String> = files
@@ -143,21 +147,35 @@ pub fn bare(
     // log the `server` form prints on stderr.
     let entry = cell::resolve(&host.own(), ROOT, "/sys/log")?;
     ops::put(&host.own(), entry, format!("listen {socket}").into_bytes())?;
+    let mut remote_wake = Some(&notifier);
     run(
         loaded,
         line,
         (&dir, home, arguments),
         Some(&waiting),
         Some(&notifier),
-        &mut |admit| serve_bare(&links, &kernel, &notifier, &mut sink, admit),
+        &mut |admit| {
+            let input = serve_bare(&links, &kernel, &mut remote_wake, admit)?;
+            if input.is_some() {
+                return Ok(input);
+            }
+            let failure = log_error
+                .take()
+                .or_else(|| sink.as_mut().and_then(|sink| sink.step().err()));
+            if let Some(error) = failure {
+                sink = None;
+                let path = log.unwrap_or_default();
+                return Err(Fail::Notice(format!("log {path}: {error}")));
+            }
+            Ok(input)
+        },
     )
 }
 
 fn serve_bare(
     links: &RefCell<Links>,
     kernel: &Kernel,
-    notifier: &wake::Sender,
-    sink: &mut Option<Sink>,
+    notifier: &mut Option<&wake::Sender>,
     admit: bool,
 ) -> Result<Option<term::Event>, Fail> {
     let input = serve_bare_to(
@@ -169,10 +187,13 @@ fn serve_bare(
     if input.is_some() {
         return Ok(input);
     }
-    if links.borrow_mut().has_message() {
-        notifier.notify()?;
+    if links.borrow_mut().has_message()
+        && let Some(sender) = notifier
+        && let Err(error) = sender.notify()
+    {
+        *notifier = None;
+        return Err(Fail::Notice(format!("wake local server: {error:?}")));
     }
-    sink.as_mut().map_or(Ok(()), Sink::step)?;
     Ok(input)
 }
 
@@ -485,6 +506,21 @@ struct Services {
     notebook_module: reovim_kernel_interface::ModuleId,
 }
 
+impl Services {
+    fn background(&self, tui: &mut Tui, host: &Host) {
+        let git = self.git.tick(
+            &host.calls(self.git_module),
+            reovim_host::clock::monotonic(),
+        );
+        tui.service("discover Git presentations", git);
+        let diagnostics = self.diagnostics.tick(
+            &host.calls(self.diagnostic_module),
+            reovim_host::clock::monotonic(),
+        );
+        tui.service("check diagnostics", diagnostics);
+    }
+}
+
 fn initialize(
     tui: &mut Tui,
     host: &Host,
@@ -502,6 +538,15 @@ fn pending_input(
     serve: Serve,
 ) -> Result<Option<term::Event>, Fail> {
     if admit && queued.is_some() { Ok(queued.take()) } else { serve(admit) }
+}
+
+fn hosted_notice(
+    tui: &mut Tui,
+    failure: Fail,
+) -> Result<Option<term::Event>, Fail> {
+    let Fail::Notice(message) = failure else { return Err(failure) };
+    tui.notice(message);
+    Ok(None)
 }
 
 fn terminal_step(
@@ -552,28 +597,24 @@ fn drive(
         Step::Same => {}
     }
     let mut idle = Instant::now();
-    let mut diagnostic_error = None;
+
     let mut queued = None;
     let mut pick_slice = Duration::from_millis(4);
     loop {
         let turn = Instant::now();
         let next_fault = host.poll_owned();
+        if host.wire().server_lost() {
+            return Err(Fault::Carrier.into());
+        }
         let fault_changed = next_fault != fault;
         fault = next_fault;
         let admit = editor.input_room();
-        let event = pending_input(&mut queued, admit, serve)?;
+        let event = pending_input(&mut queued, admit, serve)
+            .or_else(|failure| hosted_notice(tui, failure))?;
         let event = if event.is_some() {
             event
         } else {
-            services.git.tick(
-                &host.calls(services.git_module),
-                reovim_host::clock::monotonic(),
-            )?;
-            checks(
-                &services.diagnostics,
-                &host.calls(services.diagnostic_module),
-                &mut diagnostic_error,
-            )?;
+            services.background(tui, host);
             execution_event(
                 tui,
                 host,
@@ -597,14 +638,12 @@ fn drive(
         if !quiet {
             idle = Instant::now();
         }
-        let step = terminal_step(tui, event, &mut queued, &mut shape, editor);
-        let step = match step {
-            Ok(step) => step,
-            Err(error) => {
-                observed_input(host, key, admitted, true);
-                return Err(error);
-            }
-        };
+        let step = terminal_step(tui, event, &mut queued, &mut shape, editor)
+            .inspect_err(|_| observed_input(host, key, admitted, true));
+        if step.is_err() && host.wire().server_lost() {
+            return Err(Fault::Carrier.into());
+        }
+        let step = step?;
         // The step's own `Since` brought over what a remote asked of
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.
@@ -649,7 +688,8 @@ fn pointer_step(
     let mut next = Some(point);
     for index in 0..4 {
         let Some(point) = next.take() else { break };
-        tui.pointer(pointer_event(point))?;
+        let posted = tui.pointer(pointer_event(point));
+        tui.service("pointer input", posted);
         if index < 3 {
             next = next_pointer(queued, editor.input_room())?;
         }
@@ -688,22 +728,6 @@ fn pointer_event(
         dx: point.dx.saturating_mul(3),
         host_momentum: false,
     }
-}
-
-fn checks(
-    service: &reovim_plugin_diagnostics::Diagnostics,
-    ctx: &dyn Calls,
-    previous: &mut Option<Error>,
-) -> Result<(), Fail> {
-    let failure = service.tick(ctx, reovim_host::clock::monotonic()).err();
-    if failure == *previous {
-        return Ok(());
-    }
-    *previous = failure;
-    if let Some(error) = failure {
-        warned(ctx, &format!("diagnostics: {error:?}"))?;
-    }
-    Ok(())
 }
 
 fn elapsed(at: Instant) -> u64 {
@@ -878,7 +902,7 @@ fn terminal_input(
 }
 
 fn execution_event(
-    tui: &Tui,
+    tui: &mut Tui,
     host: &Host,
     editor: &Editor,
     services: &Services,
@@ -888,21 +912,21 @@ fn execution_event(
     let mut input = terminal_input(editor.input_room(), 0, None)?;
     let started = Instant::now();
     let mut poll_error = None;
-    let active =
-        services.fipe.tick(&host.calls(services.fipe_module), || {
-            if input.is_some()
-                || poll_error.is_some()
-                || !editor.input_room()
-                || started.elapsed() >= Duration::from_millis(2)
-            {
-                return false;
-            }
-            match terminal_input(editor.input_room(), 0, None) {
-                Ok(event) => input = event,
-                Err(error) => poll_error = Some(error),
-            }
-            input.is_none() && poll_error.is_none()
-        })?;
+    let active = services.fipe.tick(&host.calls(services.fipe_module), || {
+        if input.is_some()
+            || poll_error.is_some()
+            || !editor.input_room()
+            || started.elapsed() >= Duration::from_millis(2)
+        {
+            return false;
+        }
+        match terminal_input(editor.input_room(), 0, None) {
+            Ok(event) => input = event,
+            Err(error) => poll_error = Some(error),
+        }
+        input.is_none() && poll_error.is_none()
+    });
+    let active = tui.service("execute Fipe", active).unwrap_or(false);
     if let Some(error) = poll_error {
         return Err(error.into());
     }
@@ -916,9 +940,14 @@ fn execution_event(
     if input.is_none() {
         input = terminal_input(editor.input_room(), 0, None)?;
     }
-    let pairs = input.is_none() && editor.poll_pairs(&host.own())?;
+    let pairs = input.is_none()
+        && tui
+            .service("match pairs", editor.poll_pairs(&host.own()))
+            .unwrap_or(false);
+    let maximum = if active || pairs || editor.waiting() { 1 } else { 20 };
+    let deadline = tui.wait_ms(maximum);
     let wait =
-        tui.wait_ms(if active || pairs || editor.waiting() { 1 } else { 20 })?;
+        tui.service("read presentation deadline", deadline).unwrap_or(maximum);
     if input.is_some() {
         Ok(input)
     } else {

@@ -223,7 +223,9 @@ fn provider_pressure_is_reported_and_the_waiting_file_recovers() {
     }
     scene.command("edit p1");
     scene.tick();
-    assert!(scene.notices().iter().any(|text| text == "Git: NoSpace"));
+    assert!(
+        scene.notices().iter().any(|text| text == "discover Git p1: NoSpace")
+    );
     assert_eq!(scene.signs(), []);
     typed(&mut scene.tui, ":GitBranches<CR>");
     assert_eq!(scene.editor.message(), "GitBranches: NoSpace");

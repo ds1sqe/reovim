@@ -51,6 +51,7 @@ enum Act {
     Second(String),
     /// Leave with that code.
     Exit(u8),
+    Refuse(Error),
 }
 
 /// What the stub was told and what it is to do next.
@@ -68,6 +69,8 @@ struct Script {
     /// Every key it took, in order.
     keys: Vec<Key>,
     acts: VecDeque<Act>,
+    frame_error: Option<Error>,
+    event: Option<(Rd, u64)>,
     /// The View it answers now.
     view: Option<window::View>,
 }
@@ -150,10 +153,26 @@ impl Stub {
             let act = self.0.script.borrow_mut().took(key);
             act.map_or(Ok(()), |act| self.act(ctx, &act))?;
         }
+        self.watched(ctx)?;
+        if let Some(error) = self.0.script.borrow().frame_error {
+            return Err(error);
+        }
         let held = self.region().size(ctx)?;
         let mut script = self.0.script.borrow_mut();
         script.size = Some(held);
         Ok(script.view.as_ref().map(encode).unwrap_or_default())
+    }
+
+    fn watched(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let Some((rd, cursor)) = self.0.script.borrow().event else {
+            return Ok(());
+        };
+        let (events, since) = ops::since(ctx, cursor)?;
+        self.0.script.borrow_mut().event = Some((rd, since));
+        if events.iter().any(|event| event.rd == rd) {
+            return Err(Error::Stale);
+        }
+        Ok(())
     }
 
     /// The one act, performed.
@@ -188,6 +207,7 @@ impl Stub {
                 ops::call_by_name(ctx, root, "create", input).map(|_| ())
             }
             Act::Second(text) => self.second(ctx, text),
+            Act::Refuse(error) => Err(*error),
             Act::Exit(code) => self.region().ends(ctx, *code),
         }
     }
@@ -860,10 +880,80 @@ fn a_new_view_replaces_a_closed_laid_draft() {
 }
 
 #[test]
-fn gone_on_the_current_view_still_fails() {
+fn refusal_while_processing_keys_or_frames_preserves_unsaved_text() {
+    let rig = Rig::new("refused-plugin");
+    rig.file("note", b"first");
+    let (mut tui, stub) = over(&rig, Some("note"));
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    press(&mut tui, &stub, Act::Edit(0, 0, "my ".into())).unwrap();
+    assert_lines(&frame(&mut tui), &["my first"]);
+    let mut selected = view(2, "");
+    selected.spans = vec![span(0, 2, SELECTION)];
+    press(&mut tui, &stub, Act::Show(selected)).unwrap();
+    let before = frame(&mut tui);
+    assert_eq!(
+        before.runs[0],
+        [display::Run { from: 0, to: 2, style: sgr::look(SELECTION) }]
+    );
+    press(&mut tui, &stub, Act::Refuse(Error::Denied)).unwrap();
+    let refused = frame(&mut tui);
+    assert_lines(&refused, &["my first"]);
+    assert_eq!(refused.status, "frame window: Denied");
+    assert_eq!(refused.runs[0], before.runs[0]);
+    assert_eq!(refused.cursor, before.cursor);
+    stub.0.script.borrow_mut().frame_error = Some(Error::Gone);
+    tui.tick().unwrap();
+    let kept = frame(&mut tui);
+    assert_lines(&kept, &["my first"]);
+    assert!(kept.status.ends_with(": Gone"));
+    assert_eq!(tui.tick(), Ok(Step::Same));
+    assert_eq!(tui.tick(), Ok(Step::Same));
+    stub.0.script.borrow_mut().frame_error = None;
+    tui.tick().unwrap();
+    let mut other = rig.client();
+    let entries = reovim_client::log::tail(&mut other, 0).unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text().ends_with(": Gone (3 occurrences)"))
+    );
+    press(&mut tui, &stub, Act::Edit(0, 0, "still ".into())).unwrap();
+    assert_lines(&frame(&mut tui), &["still my first"]);
+    assert_eq!(rig.disk("note"), b"first");
+}
+
+#[test]
+fn a_plugin_refusing_a_watched_event_can_process_the_next_key() {
+    let rig = Rig::new("plugin-event-refused");
+    rig.file("note", b"preserved");
+    let (mut tui, stub, host) = hosted(&rig, Some("note"));
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    press(&mut tui, &stub, Act::Edit(0, 0, "unsaved ".into())).unwrap();
+    assert_lines(&frame(&mut tui), &["unsaved preserved"]);
+    let ctx = host.own();
+    let rows =
+        cell::resolve(&ctx, ROOT, "/self/dev/display/0/info/rows").unwrap();
+    let h = ops::watch(&ctx, rows).unwrap();
+    let (_, since) = ops::since(&ctx, 0).unwrap();
+    stub.0.script.borrow_mut().event = Some((rows, since));
+    ops::put(&ctx, rows, b"25\n".to_vec()).unwrap();
+    tui.tick().unwrap();
+    let held = frame(&mut tui);
+    assert!(held.status.ends_with(": Stale"));
+    assert_lines(&held, &["unsaved preserved"]);
+    press(&mut tui, &stub, Act::Edit(0, 0, "still ".into())).unwrap();
+    assert_lines(&frame(&mut tui), &["still unsaved preserved"]);
+    ops::close(&ctx, h).unwrap();
+}
+
+#[test]
+fn a_retired_resource_event_keeps_the_last_frame() {
     let (_rig, mut tui, _stub, _host, _old, _new) =
         retiring_drafts("tui-current-gone");
-    assert_eq!(tui.tick(), Err(Error::Gone));
+    tui.tick().unwrap();
+    let held = frame(&mut tui);
+    assert_lines(&held, &["old"]);
+    assert!(held.status.ends_with(": Gone"));
 }
 
 #[test]
@@ -871,10 +961,8 @@ fn a_none_view_does_not_hide_current_gone() {
     let (_rig, mut tui, stub, _host, _old, _new) =
         retiring_drafts("tui-none-gone");
     stub.0.script.borrow_mut().shows = Some(NONE);
-    assert_eq!(
-        press(&mut tui, &stub, Act::Show(view(0, ""))),
-        Err(Error::Gone)
-    );
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    assert!(frame(&mut tui).status.ends_with(": Gone"));
 }
 
 /// What a test hands the looks stub and what it recorded: the looks it

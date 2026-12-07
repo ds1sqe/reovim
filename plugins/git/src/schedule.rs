@@ -56,8 +56,10 @@ impl Git {
         }
         let Err(error) = step else { return };
         close_query(ctx, served.query.take());
-        let message =
-            served.reason.take().unwrap_or_else(|| format!("Git: {error:?}"));
+        let message = served.reason.take().unwrap_or_else(|| {
+            let path = String::from_utf8_lossy(&served.path);
+            format!("refresh Git {path}: {error:?}")
+        });
         if served.failure.as_ref() != Some(&message) {
             let _ = self.messages.push(ctx, 4, &message);
         }
@@ -146,7 +148,11 @@ impl Git {
             return self.messages.push(
                 ctx,
                 4,
-                &format!("Git: {}", outcome.error),
+                &format!(
+                    "Git action {}: {}",
+                    String::from_utf8_lossy(&served.path),
+                    outcome.error
+                ),
             );
         }
         if action.reset && head(ctx, served.draft)? == action.revision {
@@ -219,7 +225,11 @@ fn collect(ctx: &dyn Calls, served: &mut Served) -> Result<(), Error> {
         return quiet(ctx, served);
     }
     if !outcome.error.is_empty() {
-        served.reason = Some(format!("Git: {}", outcome.error));
+        served.reason = Some(format!(
+            "refresh Git {}: {}",
+            String::from_utf8_lossy(&served.path),
+            outcome.error
+        ));
         return Err(error(&outcome.error));
     }
     if query.total.is_none_or(|total| query.first < total) {

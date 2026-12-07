@@ -119,7 +119,8 @@ fn releasing_failed_defaults_preserves_the_buffered_key() {
     ops::put(&host.own(), budget, b"0".to_vec()).unwrap();
     tui.key(Key::Char('x')).unwrap();
     vim.hold_init(false);
-    assert_eq!(tui.tick(), Err(reovim_kernel_interface::Error::Invalid));
+    tui.tick().unwrap();
+    assert!(tui.frame(80, 24).unwrap().status.ends_with(": Invalid"));
     assert_eq!(vim.text(), "one\nTwo\n");
     ops::put(&host.own(), budget, b"1000000".to_vec()).unwrap();
     tui.tick().unwrap();
@@ -178,12 +179,11 @@ fn failed_defaults_retry_before_consuming_keys() {
     let ctx = host.own();
     let budget = cell::resolve(&ctx, ROOT, "/self/fipe/budget").unwrap();
     ops::put(&ctx, budget, b"0".to_vec()).unwrap();
-    assert_eq!(
-        tui.key(Key::Char('x')),
-        Err(reovim_kernel_interface::Error::Invalid)
-    );
+    tui.key(Key::Char('x')).unwrap();
+    assert!(tui.frame(80, 24).unwrap().status.ends_with(": Invalid"));
     for _ in 0..2 {
-        assert_eq!(tui.tick(), Err(reovim_kernel_interface::Error::Invalid));
+        tui.tick().unwrap();
+        assert!(tui.frame(80, 24).unwrap().status.ends_with(": Invalid"));
         assert_eq!(vim.text(), "one\nTwo\n");
     }
     ops::put(&ctx, budget, b"1000000".to_vec()).unwrap();
@@ -276,13 +276,6 @@ fn a_fault_stops_the_rest_of_the_file() {
             .iter()
             .any(|(_, text)| text.starts_with("init:2:")
                 && text.contains("host:")),
-        "{diagnostics:?}"
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|(_, text)| text
-                == "init:2: left; the lines after it were not run"),
         "{diagnostics:?}"
     );
 }
@@ -401,8 +394,9 @@ fn a_line_that_leaves_ends_the_run() {
         assert_eq!(rig.disk("out"), b"", "{command}");
         let diagnostics = entries(&host);
         assert!(
-            diagnostics.iter().any(|(_, text)| text
-                == "init:1: left; the lines after it were not run"),
+            diagnostics
+                .iter()
+                .any(|(_, text)| text == &format!("init:1 {command}: Closed")),
             "{diagnostics:?}"
         );
     }

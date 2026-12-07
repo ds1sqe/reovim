@@ -129,6 +129,8 @@ impl Git {
 
     pub(super) fn browse_step(&self, ctx: &dyn Calls) {
         let Some(mut browse) = self.browse.borrow_mut().take() else { return };
+        let operation =
+            if browse.branches { "Git branches" } else { "Git log" };
         match browse.step(ctx, self) {
             Ok(true) => {
                 *self.browse.borrow_mut() = Some(browse);
@@ -136,7 +138,8 @@ impl Git {
             }
             Ok(false) => {}
             Err(error) => {
-                let _ = self.messages.push(ctx, 4, &format!("Git: {error:?}"));
+                let message = format!("{operation}: {error:?}");
+                let _ = self.messages.push(ctx, 4, &message);
             }
         }
         browse.close(ctx);

@@ -200,13 +200,16 @@ impl crate::Tui {
             self.geometry.modal_window(&self.ctx(), current.revision)?;
         let mut floats = Vec::new();
         for area in self.float_areas()? {
-            floats.push(self.project_float(
+            let window = area.window;
+            self.select(window)?;
+            let layer = self.float_layer(
                 area,
                 (cols, rows),
                 focused,
                 keyboard,
                 targets,
-            )?);
+            );
+            floats.extend(layer);
         }
         if let Some(layer) = floats.iter().find(|f| f.area.window == focused) {
             frame.status.clone_from(&layer.status);
@@ -236,6 +239,25 @@ impl crate::Tui {
         Ok(())
     }
 
+    fn float_layer(
+        &mut self,
+        area: Rect,
+        size: (u16, u16),
+        focused: Rd,
+        keyboard: Rd,
+        targets: &mut Vec<crate::pointer::Area>,
+    ) -> Option<Rc<Layer>> {
+        if self.pane.view_failed {
+            return self.pane.last_float.clone();
+        }
+        let window = area.window;
+        let layer = self.project_float(area, size, focused, keyboard, targets);
+        if let Some(layer) = self.outcome("draw float", window, layer) {
+            self.pane.last_float = Some(layer);
+        }
+        self.pane.last_float.clone()
+    }
+
     fn project_float(
         &mut self,
         area: Rect,
@@ -244,7 +266,6 @@ impl crate::Tui {
         keyboard: Rd,
         targets: &mut Vec<crate::pointer::Area>,
     ) -> Result<Rc<Layer>, Error> {
-        self.select(area.window)?;
         if let Some((cached, panel)) = &self.pane.panel
             && *cached == area
         {

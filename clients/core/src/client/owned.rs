@@ -367,7 +367,12 @@ impl Owned {
                 active.flight = Flight::Reconnect;
                 self.active = Some(active);
             }
-            Err(fault) => self.failed(&active, &fault),
+            Err(fault) => {
+                // A lost reply starts recovery above. Only another transport
+                // loss during recovery confirms this Server is unreachable.
+                tree.lost |= active.admitted && fault == Fault::Carrier;
+                self.failed(&active, &fault);
+            }
         }
     }
 
