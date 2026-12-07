@@ -3,7 +3,7 @@
 use super::{Entry, container, creating, listing, parent_of, shown, spans};
 use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
 use core::cell::{Cell, RefCell};
-use reovim_client_api::{NONE, directory, part};
+use reovim_client_api::{NONE, directory, part, window};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Flags, Handle, Hash, Kind, Module,
     Rd, Reply, Rights,
@@ -91,7 +91,7 @@ impl directory::Api for Provider {
         _: Rd,
         dir: Rd,
     ) -> Result<directory::Listing, Error> {
-        let snap = Snapshot::read(ctx, dir)?;
+        let (snap, spans) = Snapshot::read(ctx, dir)?;
         let source = match self.register_source(ctx) {
             Ok(source) => source,
             Err(error) => {
@@ -99,7 +99,7 @@ impl directory::Api for Provider {
                 return Err(error);
             }
         };
-        let listed = snap.listed(source);
+        let listed = snap.listed(source, spans);
         self.snapshots.borrow_mut().insert(source, snap);
         Ok(listed)
     }
@@ -176,8 +176,8 @@ impl directory::Api for Provider {
         ask: directory::Relist,
     ) -> Result<directory::Listing, Error> {
         self.directory(ask.source)?;
-        let snap = Snapshot::read(ctx, ask.directory)?;
-        let listed = snap.listed(ask.source);
+        let (snap, spans) = Snapshot::read(ctx, ask.directory)?;
+        let listed = snap.listed(ask.source, spans);
         let old = self
             .snapshots
             .borrow_mut()
@@ -214,14 +214,18 @@ impl Provider {
 }
 
 impl Snapshot {
-    fn read(ctx: &dyn Calls, dir: Rd) -> Result<Self, Error> {
+    fn read(
+        ctx: &dyn Calls,
+        dir: Rd,
+    ) -> Result<(Self, Vec<window::Span>), Error> {
         container(ctx, dir)?;
         let watch = ops::watch(ctx, dir)?;
         let result = (|| {
             let (_, cursor) = ops::since(ctx, 0)?;
             let entries = listing(ctx, dir)?;
+            let spans = listing_spans(&entries)?;
             let text = shown(&entries);
-            Ok(Self { dir, watch, cursor, entries, text })
+            Ok((Self { dir, watch, cursor, entries, text }, spans))
         })();
         if result.is_err() {
             ops::close(ctx, watch)?;
@@ -229,11 +233,20 @@ impl Snapshot {
         result
     }
 
-    fn listed(&self, source: Rd) -> directory::Listing {
-        directory::Listing {
-            source,
-            lines: self.entries.len() as u64,
-            spans: spans(&self.entries),
-        }
+    const fn listed(
+        &self,
+        source: Rd,
+        spans: Vec<window::Span>,
+    ) -> directory::Listing {
+        directory::Listing { source, lines: self.entries.len() as u64, spans }
     }
+}
+
+fn listing_spans(entries: &[Entry]) -> Result<Vec<window::Span>, Error> {
+    let limit = directory::MAX_SPANS as usize;
+    let spans: Vec<_> = spans(entries).take(limit + 1).collect();
+    if spans.len() > limit {
+        return Err(Error::Invalid);
+    }
+    Ok(spans)
 }

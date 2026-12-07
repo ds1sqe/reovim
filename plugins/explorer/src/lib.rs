@@ -425,7 +425,7 @@ impl Explorer {
             top: byte_at(&self.entries, self.top),
             cursor: byte_at(&self.entries, self.at),
             shape: BLOCK,
-            spans: spans(&self.entries),
+            spans: spans(&self.entries).collect(),
             status: self.status(),
         }
     }
@@ -477,20 +477,14 @@ fn entry(ctx: &dyn Calls, rd: Rd) -> Result<Entry, Error> {
     Ok(Entry { rd, name: info.name.unwrap_or_default(), container, api })
 }
 
-/// A span over each entry's own line, colored as [`Entry::style`]
-/// says, none for the rest: the same rule a listing colors names by,
-/// asked here and resolved to a look in clients/tui's own layout.
-fn spans(entries: &[Entry]) -> Vec<window::Span> {
+/// Adjacent names of one style share a span across their separating LFs.
+fn spans(entries: &[Entry]) -> impl Iterator<Item = window::Span> {
     let mut at = 0;
-    let mut spans = Vec::new();
-    for entry in entries {
-        let bytes = u64::try_from(entry.bytes()).unwrap_or(u64::MAX);
-        if let Some(style) = entry.style() {
-            spans.push(window::Span { from: at, to: at + bytes, style });
-        }
-        at += bytes + 1;
-    }
-    spans
+    entries.chunk_by(|a, b| a.style() == b.style()).filter_map(move |run| {
+        let from = at;
+        at += run.iter().map(|e| e.bytes() as u64 + 1).sum::<u64>();
+        run[0].style().map(|style| window::Span { from, to: at - 1, style })
+    })
 }
 
 /// The Container above `dir`, or nothing at the tree's root, which has

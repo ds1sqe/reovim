@@ -8,6 +8,13 @@
 
 use reovim_sdk::declare;
 
+/// Maximum number of styled byte ranges in one listing.
+///
+/// ```
+/// assert_eq!(reovim_client_api::directory::MAX_SPANS, 4096);
+/// ```
+pub const MAX_SPANS: u32 = 4096;
+
 declare! {
     use crate::window::Span;
     /// A directory provider opens a read-only snapshot, one entry per line.
@@ -16,6 +23,9 @@ declare! {
     /// Changed reports membership changes since open. The caller releases
     /// the source after its last draft view closes. Create takes one child
     /// name; a trailing slash requests a directory.
+    /// A span covers a half-open byte range. Adjacent entries of one style
+    /// share a span across their separating newlines. The limit is 4,096
+    /// styled runs per listing. Unstyled entries separate runs.
     api directory ver 1 {
         0 list(directory: Rd) -> Listing: WRITE;
         1 entry(request: Row) -> Rd: READ;
@@ -26,7 +36,7 @@ declare! {
         6 relist(request: Relist) -> Listing: WRITE;
         7 position(request: Find) -> u64: READ;
     }
-    record Listing { source: Rd, lines: u64, spans: [Span; 4096] }
+    record Listing { source: Rd, lines: u64, spans: [Span; super::MAX_SPANS] }
     record Relist { source: Rd, directory: Rd }
     record Find { source: Rd, entry: Rd, fallback: u64 }
     record Row { source: Rd, row: u64 }

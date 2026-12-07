@@ -959,6 +959,40 @@ keys colors : q Enter
 ended colors
 [[ "$ENDED" == 0 ]] || fail ":q left the coloured listing"
 
+# Keep the 20,000-entry fixture on the build disk.
+mkdir -p "$ROOT/tmp"
+large=$(mktemp -d "$ROOT/tmp/explorer-smoke.XXXXXXXX")
+mkdir "$large/many"
+touch "$large"/many/f{00001..20000}
+echo original > "$large/one"
+green_entry() {
+    local capture pattern
+    capture=$("$BIN" cli --socket "$DIR/large.sock" --color capture \
+        /session/1/client/1/self/dev/display/0/text)
+    pattern=$'\033\[32(;[0-9;]+)?m'"$1"
+    [[ $capture =~ $pattern ]] || fail "$1 missing its green foreground"
+}
+for name in large-start large-edit; do
+    arg=many
+    [[ $name == large-start ]] || arg=one
+    start "$name" "$large" "$BIN --socket $DIR/large.sock $arg"
+    if [[ $name == large-edit ]]; then
+        editing "$name" one
+        keys "$name" ':e many' Enter
+    fi
+    shown "$name" '^many  1:1  \[readonly\]' bottom
+    green_entry f00001
+    keys "$name" j
+    shown "$name" '^many  2:1  \[readonly\]' bottom
+    keys "$name" G
+    shown "$name" '^many  20001:1  \[readonly\]' bottom
+    green_entry f20000
+    keys "$name" ':qa!' Enter
+    ended "$name"
+    [[ $ENDED == 0 ]] || fail "$name did not quit"
+done
+rm -r -- "$large"
+
 # A directory named on the command line is listed the same way, and
 # quitting that listing returns to the empty file window.
 start subdir "$DIR" "$BIN tree/sub"

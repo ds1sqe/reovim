@@ -4,6 +4,9 @@
 ##! Changed reports membership changes since open. The caller releases
 ##! the source after its last draft view closes. Create takes one child
 ##! name; a trailing slash requests a directory.
+##! A span covers a half-open byte range. Adjacent entries of one style
+##! share a span across their separating newlines. The limit is 4,096
+##! styled runs per listing. Unstyled entries separate runs.
 ##! directory api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.directory>
