@@ -235,16 +235,14 @@ impl Tui {
         Ok(areas)
     }
 
-    pub(super) fn close_unfocused_side(
-        &self,
-        current: &windows::Current,
-    ) -> Result<(), Error> {
+    pub(super) fn close_unfocused_sides(&self) -> Result<(), Error> {
         let ctx = self.ctx();
-        let Some(side) = self.geometry.unfocused_side(&ctx, current)? else {
-            return Ok(());
-        };
         let mut calls: &dyn Calls = &ctx;
-        windows::Call(&mut calls, self.cells.windows).close(side)
+        let mut windows = windows::Call(&mut calls, self.cells.windows);
+        for side in self.geometry.unfocused_sides(&ctx)? {
+            windows.close(side)?;
+        }
+        Ok(())
     }
 
     pub(super) fn focus_modal(

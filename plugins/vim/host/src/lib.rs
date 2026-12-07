@@ -1385,7 +1385,7 @@ impl Editor {
         self.defaults(ctx)?;
         let init = self.init.borrow_mut().take();
         if let Some(text) = init {
-            self.observed_init(ctx, "vim.user_init", &text)?;
+            self.directory_user_init(ctx, &text)?;
         }
         Ok(())
     }

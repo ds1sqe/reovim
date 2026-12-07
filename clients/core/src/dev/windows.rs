@@ -751,20 +751,27 @@ impl Dev {
     }
 
     fn close_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
-        let window = self.window_id(window)?;
-        let tiled = {
-            let state = self.state.borrow();
-            state.pane(window)?.place.is_none()
-                && !state.model.floats.contains_key(&window)
-        };
+        let state = self.state.borrow();
+        let window =
+            if window == NONE { state.model.active.focused } else { window };
+        let pane = state.pane(window)?;
+        let focused = state.model.tab(pane.tab)?.focused;
+        if pane.tab != state.model.tab
+            && (pane.place.is_none() || window == focused)
+        {
+            return Err(Error::Invalid);
+        }
+        let tiled =
+            pane.place.is_none() && !state.model.floats.contains_key(&window);
+        drop(state);
         if tiled && self.state.borrow().model.ordered().len() == 1 {
             let tab = self.state.borrow().model.tab;
             return self.close_tab(ctx, tab);
         }
         let retired = self.dependents(&[window]);
         self.check_windows(&retired)?;
-        let focused = self.state.borrow().model.active.focused;
         if retired.contains(&focused) {
+            self.window_id(window)?;
             let target = self.after_window_close(window, tiled)?;
             self.focus_window(ctx, target)?;
         }

@@ -2508,32 +2508,31 @@ ended count
 [[ "$ENDED" == 0 ]] || fail "the count pane did not quit"
 
 # --- start to first frame -------------------------------------------
-before="$EPOCHREALTIME"
-start time "$DIR" "$BIN other"
-editing time other
-after="$EPOCHREALTIME"
-keys time : q ! Enter
-ended time
-[[ "$ENDED" == 0 ]] || fail "the timed editor did not quit"
-millis="$(printf '%s %s\n' "$after" "$before" \
-    | awk '{ printf "%d", ($1 - $2) * 1000 }')"
-printf 'smoke.sh: start to first frame %s ms (tmux included)\n' "$millis"
-if [[ "$BIN" == */release/* && "$millis" -ge 50 ]]; then
-    fail "first frame took $millis ms"
-fi
 mkdir "$DIR/start-dir"
 touch "$DIR/start-dir/first-entry"
-before="$EPOCHREALTIME"
-start time-dir "$DIR" "$BIN start-dir"
-shown time-dir '^first-entry'
-after="$EPOCHREALTIME"
-keys time-dir : qa ! Enter
-ended time-dir
-[[ "$ENDED" == 0 ]] || fail "the timed directory editor did not quit"
-millis="$(printf '%s %s\n' "$after" "$before" \
-    | awk '{ printf "%d", ($1 - $2) * 1000 }')"
-printf 'smoke.sh: directory start to listing %s ms (tmux included)\n' "$millis"
-if [[ "$BIN" == */release/* && "$millis" -ge 50 ]]; then
-    fail "directory listing took $millis ms"
-fi
+timed_start() {
+    local name="$1" file="$2" config="$3" before after millis
+    before="$EPOCHREALTIME"
+    start "$name" "$DIR" "XDG_CONFIG_HOME='$config' $BIN $file"
+    if [[ "$file" == start-dir ]]; then
+        shown "$name" '^first-entry'
+    else
+        editing "$name" "$file"
+    fi
+    after="$EPOCHREALTIME"
+    keys "$name" : qa ! Enter
+    ended "$name"
+    [[ "$ENDED" == 0 ]] || fail "the $name editor did not quit"
+    millis="$(printf '%s %s\n' "$after" "$before" \
+        | awk '{ printf "%d", ($1 - $2) * 1000 }')"
+    printf 'smoke.sh: %s start to first frame %s ms (tmux included)\n' \
+        "$name" "$millis"
+    if [[ "$BIN" == */release/* && "$millis" -ge 50 ]]; then
+        fail "$name first frame took $millis ms"
+    fi
+}
+timed_start time other "$DIR/config"
+timed_start time-dir start-dir "$DIR/config"
+timed_start time-init other "$DIR/rc-default-home/.config"
+timed_start time-dir-init start-dir "$DIR/rc-default-home/.config"
 echo "smoke.sh: the editor role holds"

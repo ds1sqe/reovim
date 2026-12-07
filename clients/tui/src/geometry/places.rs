@@ -55,17 +55,16 @@ impl Geometry {
         self.places.borrow().as_ref().is_some_and(|p| p.is_panel(window))
     }
 
-    pub(crate) fn unfocused_side(
+    pub(crate) fn unfocused_sides(
         &self,
         ctx: &dyn Calls,
-        current: &reovim_client_api::windows::windows::Current,
-    ) -> Result<Option<Rd>, Error> {
-        Ok(self
-            .places(ctx, current.revision)?
-            .tools
-            .iter()
-            .find(|t| t.name == "side" && t.window != current.window)
-            .map(|t| t.window))
+    ) -> Result<Vec<Rd>, Error> {
+        let mut sides = Vec::new();
+        for window in self.windows(ctx)? {
+            let info = self.manager_call(ctx, |c| c.inspect(window))?;
+            sides.extend(unfocused_side(ctx, window, &info)?);
+        }
+        Ok(sides)
     }
 
     pub(crate) fn modal_window(
@@ -75,6 +74,19 @@ impl Geometry {
     ) -> Result<Rd, Error> {
         Ok(self.places(ctx, revision)?.modal(self.size.get().0))
     }
+}
+
+fn unfocused_side(
+    ctx: &dyn Calls,
+    window: Rd,
+    info: &reovim_client_api::windows::windows::Window,
+) -> Result<Option<Rd>, Error> {
+    if info.place != "side" {
+        return Ok(None);
+    }
+    let tab: reovim_client_api::windows::tabs::Tab =
+        reovim_sdk::decode(&reovim_sdk::ops::bytes(ctx, info.tab)?)?;
+    Ok((tab.focused != window).then_some(window))
 }
 
 fn collect_tools(

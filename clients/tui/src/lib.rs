@@ -154,7 +154,10 @@ struct Pane {
     options: view_options::Options,
     layout: Rc<layout::Layout>,
     size: (u16, u16),
-    panel: Option<Rc<floating::Layer>>,
+    panel: Option<(
+        reovim_client_api::windows::geometry::Rect,
+        Rc<floating::Layer>,
+    )>,
     presentation: core::cell::RefCell<Option<retained::Snapshot>>,
 }
 
@@ -454,7 +457,7 @@ impl Tui {
         let resized = (cols, rows) != self.size;
         let current = self.geometry.focused(&self.ctx())?;
         let refocused = if self.size.0 >= 60 && cols < 60 {
-            self.close_unfocused_side(&current)?;
+            self.close_unfocused_sides()?;
             false
         } else {
             self.focus_modal(&current)?

@@ -245,7 +245,9 @@ impl crate::Tui {
         targets: &mut Vec<crate::pointer::Area>,
     ) -> Result<Rc<Layer>, Error> {
         self.select(area.window)?;
-        if let Some(panel) = &self.pane.panel {
+        if let Some((cached, panel)) = &self.pane.panel
+            && *cached == area
+        {
             self.pointer_panel(area, targets);
             return Ok(panel.clone());
         }
@@ -264,9 +266,10 @@ impl crate::Tui {
                 .borrow()
                 .as_ref()
                 .is_some_and(|p| p.deadline().is_none());
-        let drawn = Rc::new(self.float_frame(area, source, size, targets)?);
+        let drawn =
+            Rc::new(self.float_frame(area.clone(), source, size, targets)?);
         if retain {
-            self.pane.panel = Some(drawn.clone());
+            self.pane.panel = Some((area, drawn.clone()));
         }
         Ok(drawn)
     }

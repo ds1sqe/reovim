@@ -1,7 +1,6 @@
 # Windows, tabs and floating regions
 
-Status: Experimental [contracts](src/windows.rs). Core owns layout admission;
-Plugins own window contexts; TUI owns presentation and pointer routing.
+Status: Experimental [contracts](src/windows.rs).
 
 ## Subjects and ownership
 
@@ -49,15 +48,16 @@ unsettled runs: geometry can collect runs before facts commit.
 
 ## Manager and layout
 
-The windows v4 manager at `/self/dev/windows` enumerates live windows.
-Each offers window v2 and ask/size/view/current/context/layout/keyboard cells.
-Window.layout is its row provider. Attachment names the window being prepared
-or the focused window. Region::of uses attachment; Region::at is explicit.
-Current reports actual focus/layout. View, context and over are Rds or NONE.
-Over names the Buffer. Kind 0 is grid, 1 canvas. Canvas.current is its source.
-`windows.destination(window)` reads where show would open a file. NONE selects
-the focused window. Tools follow their origin, or the first tile in their tab
-if the origin closed. Other windows return themselves. Focus stays put.
+Windows v6 at `/self/dev/windows` enumerates windows. Each offers window v2
+and ask/size/view/current/context/layout/keyboard cells.
+Window.layout gives rows. Region::of uses attachment (preparing or focused
+window); Region::at names a window.
+Current reports focus/layout. View/context/over are Rds or NONE; over names the
+Buffer. Kind 0 is grid, 1 canvas with Canvas.current as source.
+`windows.destination(window)` reads the file target. NONE means focused. Tools
+use their origin or the first surviving tile; others use themselves. Focus stays.
+`Window.retain` reports `Place.retain`, permitting reuse of unfocused tool
+rows under [places](places.md). Parked tabs can close tools without losing focus.
 
 `/self/dev/tabs` offers tabs v1 and enumerates stable tab Resources in tabline
 order. Create appends and selects; selection restores the saved focused window.

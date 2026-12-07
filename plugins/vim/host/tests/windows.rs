@@ -172,12 +172,15 @@ impl Windows {
     }
 
     fn built(name: &str, mock: bool) -> Self {
+        Self::built_with_editor(name, mock, Editor::new())
+    }
+
+    fn built_with_editor(name: &str, mock: bool, editor: Rc<Editor>) -> Self {
         let rig = Rig::new(name);
         rig.file("a", b"alpha\nbeta\ngamma\ndelta\n");
         rig.file("b", b"other\n");
         std::fs::create_dir(rig.dir().join("dir")).unwrap();
         let host = rig.utilities();
-        let editor = Editor::new();
         let provider = reovim_plugin_explorer::provider();
         host.load("directories", provider.module, provider.drivers).unwrap();
         let service =

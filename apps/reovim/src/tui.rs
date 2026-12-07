@@ -290,7 +290,7 @@ fn run(
             locator,
         )
     })?;
-    drafts(&host.own(), &names)?;
+    drafts(&host.own(), dir, &names)?;
     plugins(&host)?;
     // The tui takes the Host; what answers a remote holds it too.
     let served = host.clone();
@@ -384,20 +384,50 @@ fn plugins(host: &Host) -> Result<(), Error> {
 /// opens at all, and [`Fail::Big`] names that file, where `no space`
 /// alone names none. A later name that is too big is skipped and
 /// said, as any other the open refuses.
-fn drafts(ctx: &dyn Calls, files: &[&str]) -> Result<(), Fail> {
+fn drafts(ctx: &dyn Calls, dir: &str, files: &[&str]) -> Result<(), Fail> {
     for (index, file) in files.iter().enumerate() {
         let path = format!("/module/fs/root/{file}");
-        let opened = cell::resolve(ctx, ROOT, &path)
-            .and_then(|source| drafted(ctx, Some(source)));
+        let source = cell::resolve(ctx, ROOT, &path);
+        let opened = source.and_then(|source| drafted(ctx, Some(source)));
         let Err(error) = opened else { continue };
         if index == 0 && error == Error::NoSpace {
             return Err(Fail::Big(String::from(*file)));
         }
         if index > 0 {
-            warned(ctx, &format!("open {file}: {}", Fault::Kernel(error)))?;
+            let message = refused_argument(ctx, source, dir, file, error);
+            warned(ctx, &message)?;
         }
     }
     Ok(())
+}
+
+fn refused_argument(
+    ctx: &dyn Calls,
+    source: Result<reovim_kernel_interface::Rd, Error>,
+    dir: &str,
+    file: &str,
+    error: Error,
+) -> String {
+    use reovim_kernel_interface::Flags;
+    if error == Error::Unsupported
+        && source
+            .and_then(|rd| ops::info(ctx, rd))
+            .is_ok_and(|info| info.flags.contains(Flags::CONTAINER))
+    {
+        let name = if dir.is_empty() {
+            file.into()
+        } else if file == dir {
+            String::from(".")
+        } else if let Some(relative) =
+            file.strip_prefix(dir).and_then(|s| s.strip_prefix('/'))
+        {
+            relative.into()
+        } else {
+            format!("/{file}")
+        };
+        return format!("Skipping directory argument: {name}");
+    }
+    format!("open {file}: {}", Fault::Kernel(error))
 }
 
 /// Capture the config directory's startup file before any Plugin starts.
@@ -1119,7 +1149,7 @@ mod tests {
 
         let own = host.own();
         let ctx: &dyn Calls = &own;
-        let Ok(()) = drafts(ctx, &["a", "b", "missing", "d"]) else {
+        let Ok(()) = drafts(ctx, "", &["a", "b", "missing", "d"]) else {
             panic!("a name the opening should pass over stopped it")
         };
 
@@ -1141,7 +1171,7 @@ mod tests {
             log::parse(&bytes).iter().map(log::Entry::text).collect();
         let holds = |text: &str| said.iter().any(|line| line.contains(text));
         assert!(holds("open missing:"), "the log: {said:?}");
-        assert!(holds("open d:"), "the log: {said:?}");
+        assert!(holds("Skipping directory argument: d"), "the log: {said:?}");
         assert!(!holds("open a:"), "the log: {said:?}");
 
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1173,13 +1203,15 @@ mod tests {
 
         let own = host.own();
         let ctx: &dyn Calls = &own;
-        let Ok(()) = drafts(ctx, &["a"]) else { panic!("alpha did not open") };
-        let Err(fail) = drafts(ctx, &["big"]) else {
+        let Ok(()) = drafts(ctx, "", &["a"]) else {
+            panic!("alpha did not open")
+        };
+        let Err(fail) = drafts(ctx, "", &["big"]) else {
             panic!("a file the editor cannot hold was opened")
         };
         assert_eq!(fail.to_string(), "big: more than the editor holds");
 
-        let Ok(()) = drafts(ctx, &["a", "big"]) else {
+        let Ok(()) = drafts(ctx, "", &["a", "big"]) else {
             panic!("a name behind one that opened stopped the opening")
         };
         let entry = cell::resolve(ctx, ROOT, "/sys/log").unwrap();

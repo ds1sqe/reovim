@@ -706,12 +706,11 @@ fn unsupported_key_command_reports_the_error_on_the_row() {
 }
 
 #[test]
-fn switching_tabs_focuses_the_frontmost_modal_side_tool() {
+fn switching_tabs_restores_a_focused_side_as_a_modal() {
     let (it, mut tui) = Windows::with_tui("side-tab");
     let side = place(&it, "side", 2).unwrap();
-    it.focus(it.first);
     tui.frame(100, 30).unwrap();
-    common::completed(&it.host, &mut tui, ":tabnew<CR>");
+    it.tabs(|c| c.create(empty())).unwrap();
     tui.frame(59, 20).unwrap();
     common::completed(&it.host, &mut tui, ":tabprevious<CR>");
     let frame = tui.frame(59, 20).unwrap();
@@ -1367,4 +1366,116 @@ fn static_command_output_can_be_retained_while_unfocused() {
     let info = it.api(|c| c.inspect(tool)).unwrap();
     assert_eq!(info.title, ":ls");
     assert!(info.retain);
+}
+
+#[test]
+fn retained_bottom_moves_up_with_the_command_row() {
+    let (it, mut tui) = Windows::with_tui("moving-bottom");
+    it.rig.file("c", b"three\n");
+    it.rig.file("long", b"four\n");
+    common::completed(&it.host, &mut tui, ":e b<CR>:e c<CR>:e long<CR>");
+    tui.frame(120, 30).unwrap();
+    common::completed(&it.host, &mut tui, ":buffers<CR><C-w>p");
+    let before = tui.frame(120, 30).unwrap();
+    let after = tui.frame(120, 27).unwrap();
+    let title = |f: &reovim_client_tui::Frame| {
+        f.lines.iter().position(|s| s.trim_end() == ":buffers").unwrap()
+    };
+    assert_eq!(title(&after) + 3, title(&before));
+    assert!(after.lines.last().unwrap().contains("long"));
+    common::completed(&it.host, &mut tui, ":set");
+    assert!(tui.frame(120, 27).unwrap().lines.last().unwrap().contains(":set"));
+}
+
+#[test]
+fn a_retained_side_moves_when_the_header_appears_at_the_same_size() {
+    let (it, mut tui) = Windows::with_tui("moving-side");
+    common::completed(&it.host, &mut tui, ":set showtabline=2<CR>");
+    common::completed(&it.host, &mut tui, ":e dir<CR><C-w>l");
+    let before = tui.frame(120, 2).unwrap();
+    assert!(before.lines[0].starts_with("dir"));
+    let after = tui.frame(120, 3).unwrap();
+    assert!(after.lines[1].starts_with("dir"), "{:?}", after.lines);
+}
+
+#[test]
+fn a_window_listing_with_a_deleted_previous_draft_can_always_close() {
+    for key in [":q<CR>", "ZZ", ":bd<CR>", ":bd!<CR>"] {
+        dismiss_after_deletion(key, true);
+        dismiss_after_deletion(key, false);
+    }
+}
+
+fn dismiss_after_deletion(key: &str, other: bool) {
+    let (it, mut tui) = Windows::with_tui("missing-previous");
+    if other {
+        common::completed(&it.host, &mut tui, ":e b<CR>:e a<CR>");
+    }
+    let prior = it.view(it.first).over;
+    common::completed(&it.host, &mut tui, ":set explorer=window<CR>");
+    common::completed(&it.host, &mut tui, ":e dir<CR>:bd a<CR>");
+    let listing = it.view(it.first).over;
+    assert!(ops::info(&it.host.own(), prior).is_err());
+    let step = common::completed(&it.host, &mut tui, key);
+    assert!(!matches!(step, reovim_client_tui::Step::Quit(_)));
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.editor.text(), if other { "other\n" } else { "" });
+    assert!(ops::info(&it.host.own(), listing).is_err());
+}
+
+#[test]
+fn narrowing_closes_the_unfocused_explorer_in_a_background_tab() {
+    let (it, mut tui) = Windows::with_tui("other-tab-shrink");
+    tui.frame(120, 20).unwrap();
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let side = it.api(read_current).unwrap().window;
+    common::completed(&it.host, &mut tui, "<C-w>l:tabnew<CR>");
+    tui.frame(50, 20).unwrap();
+    assert!(it.api(|c| c.inspect(side)).is_err());
+    common::completed(&it.host, &mut tui, "gTix<Esc>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert!(it.editor.text().starts_with("xalpha"));
+}
+
+#[test]
+fn startup_reforms_the_listing_after_the_first_frame() {
+    for form in ["float", "window"] {
+        let editor = super::Editor::with_init(format!(
+            "goto \"2\"\nset explorer={form}"
+        ));
+        editor.hold_init(true);
+        let it = Windows::built_with_editor("init-listing", false, editor);
+        it.rig.file("dir/visible-entry", b"x");
+        let ctx = it.host.own();
+        let service =
+            cell::resolve(&ctx, ROOT, "/self/directories/list").unwrap();
+        it.editor.directory_provider(service, Some(it.source("dir")));
+        let dev = ops::parent(&ctx, it.manager).unwrap();
+        let mut tui =
+            reovim_client_tui::Tui::open(it.host.clone(), dev).unwrap();
+        let first = tui.frame(100, 24).unwrap();
+        let side = it.api(read_current).unwrap().window;
+        assert_eq!(it.api(|c| c.inspect(side)).unwrap().place, "side");
+        assert!(first.lines.iter().any(|s| s.starts_with("visible-entry")));
+        it.editor.line(&ctx, "goto 2").unwrap();
+        assert_eq!(it.editor.position().0, 1);
+        it.editor.hold_init(false);
+        tui.tick().unwrap();
+        let changed = tui.frame(100, 24).unwrap();
+        let now = it.api(read_current).unwrap().window;
+        let expected = if form == "window" { "" } else { form };
+        assert_eq!(it.api(|c| c.inspect(now)).unwrap().place, expected);
+        assert!(it.api(|c| c.inspect(side)).is_err());
+        assert!(changed.lines.iter().any(|s| s.contains("visible-entry")));
+        assert_eq!(it.editor.position().0, 1, "{form}");
+    }
+}
+
+#[test]
+fn counted_window_closes_dismiss_a_placed_directory_listing() {
+    for (form, cols) in [("side", 100), ("float", 100), ("side", 50)] {
+        for keys in ["3<C-w>c", "2<C-w>q"] {
+            close_listing(form, cols, keys);
+        }
+    }
 }

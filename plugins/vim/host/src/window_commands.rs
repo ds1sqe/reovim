@@ -142,7 +142,10 @@ impl Editor {
         call: &mut windows::Call<'_, &dyn Calls>,
         command: &WindowCommand,
     ) -> Result<(), Error> {
-        if matches!(command, WindowCommand::Close { index: 0, .. }) {
+        if matches!(command, WindowCommand::Close { index: 0, .. })
+            || matches!(command, WindowCommand::Close { .. })
+                && self.current_directory().is_some()
+        {
             return call.close(crate::NONE);
         }
         self.fails(TOOL_WINDOW);

@@ -45,9 +45,6 @@ impl Editor {
         ctx: &dyn Calls,
     ) -> Result<(), Error> {
         let Some(dir) = self.directories.initial.take() else { return Ok(()) };
-        if self.init.borrow().is_some() {
-            self.startup_commands(ctx)?;
-        }
         self.open_directory(ctx, dir, false).map(drop)
     }
 
@@ -117,6 +114,14 @@ impl Editor {
             return self.windows_call(ctx, |c| c.close(window));
         };
         let stay = self.stay()?;
+        match ops::info(ctx, ask.target) {
+            Err(error) if crate::missing(error) => {
+                let list = self.listed(ctx)?;
+                let source = self.vim.borrow().source();
+                return self.close_current(ctx, stay.draft, source, &list);
+            }
+            result => result?,
+        };
         stay.surface.region()?.asks(ctx, ask)?;
         stay.asked.set(true);
         Ok(())
@@ -165,6 +170,36 @@ impl Editor {
         dir: Rd,
         bang: bool,
     ) -> Result<bool, Error> {
+        self.open_directory_at(ctx, dir, bang, 0)
+    }
+
+    pub(super) fn directory_user_init(
+        &self,
+        ctx: &dyn Calls,
+        text: &str,
+    ) -> Result<(), Error> {
+        let listing = self.active_listing(|s| (s.source, s.directory));
+        let place = self.vim.borrow().explorer_place();
+        self.observed_init(ctx, "vim.user_init", text)?;
+        let Some((source, dir)) = listing else { return Ok(()) };
+        if self.vim.borrow().explorer_place() == place
+            || self.active_listing(|s| s.source) != Some(source)
+            || self.stay()?.asked.get()
+        {
+            return Ok(());
+        }
+        let line = self.vim.borrow().position().0 as u64 + 1;
+        self.close_listing(ctx)?;
+        self.open_directory_at(ctx, dir, false, line).map(drop)
+    }
+
+    fn open_directory_at(
+        &self,
+        ctx: &dyn Calls,
+        dir: Rd,
+        bang: bool,
+        line: u64,
+    ) -> Result<bool, Error> {
         let current = self.windows_call(ctx, read_current)?;
         let existing = self
             .directories
@@ -202,7 +237,7 @@ impl Editor {
                 target: draft,
                 plugin: "vim".into(),
                 name: title,
-                line: 0,
+                line,
                 locator: String::new(),
             };
             let (window, previous) =
