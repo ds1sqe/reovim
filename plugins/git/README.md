@@ -36,9 +36,11 @@ and Plugin unload retire queries, result leases and marks.
 Marks show committed server Buffer revisions. The existing Insert-exit
 flush makes edits visible after Esc; marks may lag during Insert. The
 Plugin never saves or silently flushes. Buffer revision changes trigger
-new work for shown files. A shown file becomes due for another index
-comparison one second after its last comparison started. External index
-changes appear when idle turns finish a new comparison. Pending marks
+new work for shown files. A shown file normally becomes due for another
+index comparison one second after the last one started. If a step fails,
+the one-second wait starts at the failure. A successful stage or reset
+makes the file due immediately. External index changes appear when idle
+turns finish a new comparison. Pending marks
 retain the previous completed snapshot until replacement. Repeated
 unchanged failures produce one notice, including Git's actual error name.
 

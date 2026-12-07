@@ -250,8 +250,10 @@ fn check_return(name: &str, overdue: bool) {
     let root = cell::resolve(&ctx, ROOT, "/module/git").unwrap();
     let other =
         offering(&ctx, root, reovim_git_api::repository::hash()).unwrap();
+    let repos = ops::children(&ctx, root).unwrap();
     scene.command("split p1");
     assert_signed(&mut scene, "plan 1");
+    let returning = new_child(&ctx, root, &repos);
     scene.command("edit p2");
     scene.tick();
     git(&scene.rig, &["add", "p1"]);
@@ -266,10 +268,40 @@ fn check_return(name: &str, overdue: bool) {
     }
     assert_eq!(scene.signs(), [(0, String::from("~"))]);
     let kept = ops::children(&ctx, other).unwrap();
+    let installed = ops::children(&ctx, returning).unwrap();
     scene.tick();
     assert!(!scene.settled());
     assert_ne!(ops::children(&ctx, other).unwrap(), kept);
-    scene.until("p1 clears its stale sign", |s| s.signs().is_empty());
+    finish_comparison(&ctx, new_child(&ctx, returning, &installed));
+    // The ready result needs one turn to read its page and one to publish.
+    scene.tick();
+    scene.tick();
+    assert_eq!(scene.signs(), [], "p1 still shows its stale sign");
+    assert!(scene.settled());
+}
+
+fn new_child(ctx: &dyn Calls, parent: Rd, previous: &[Rd]) -> Rd {
+    ops::children(ctx, parent)
+        .unwrap()
+        .into_iter()
+        .find(|rd| !previous.contains(rd))
+        .unwrap()
+}
+
+fn finish_comparison(mut ctx: &dyn Calls, rd: Rd) {
+    // Drive native Git to completion without spending a Plugin turn.
+    let h = ctx.open(rd, Rights::READ).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = reovim_git_api::result::Call(&mut ctx, h).state().unwrap();
+        if state.ready {
+            assert!(state.error.is_empty(), "{}", state.error);
+            break;
+        }
+        assert!(Instant::now() < until, "Git comparison did not finish");
+        std::thread::yield_now();
+    }
+    ops::close(ctx, h).unwrap();
 }
 
 #[test]
