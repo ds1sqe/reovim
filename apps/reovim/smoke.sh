@@ -935,9 +935,25 @@ shown tree-cli '/tree/sub > *$'
 keys tree-cli 'pwd' Enter
 shown tree-cli '/tree/sub$'
 keys tree-cli C-d
+shown tree-cli '^\[No Name\]  1:1  r[0-9]' bottom
 keys tree-cli ':qa!' Enter
 ended tree-cli
 [[ "$ENDED" == 0 ]] || fail "the shell did not return to the file window"
+
+# Both splits return to the shared unnamed draft after the listing closes.
+start tree-split "$DIR/tree" "$BIN"
+editing tree-split '\[No Name\]'
+keys tree-split ':set explorer=window' Enter ':split' Enter ':e .' Enter
+shown tree-split '^note$'
+keys tree-split ':q' Enter
+shown tree-split '^\[No Name\]  1:1  r[0-9]' bottom
+keys tree-split 'ishared draft' Escape
+shown tree-split '^\[No Name\].*r[0-9]*\[+\]' bottom
+shared=$("${TMUX[@]}" capture-pane -p -t tree-split | grep -cx 'shared draft')
+[[ "$shared" == 2 ]] || fail "the two splits no longer share their draft"
+keys tree-split ':qa!' Enter
+ended tree-split
+[[ "$ENDED" == 0 ]] || fail "the shared unnamed draft did not survive"
 
 # The explorer colors a Container bold blue, the same rule a listing
 # colors names by; a socket of its own so a plain `cli` reaches it.

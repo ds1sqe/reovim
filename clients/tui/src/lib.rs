@@ -562,6 +562,11 @@ impl Tui {
         self.passive_views()?;
         events.extend(self.after()?);
         self.settled()?;
+        // A passive pane may already have laid out the focused pane's draft.
+        // Refresh its name only after reading the focused pane's own ask.
+        if !events.is_empty() {
+            self.refresh()?;
+        }
         self.prune_text()?;
         self.moved |= self.pane.options.update(&host.own(), &events)?;
         self.update_options(&events)?;
@@ -587,7 +592,7 @@ impl Tui {
     }
 
     /// The events drained: the laid text read again on a Modify or an
-    /// Overflow, and the revisions and the name after it.
+    /// Overflow, and its looks providers refreshed as they change.
     fn after(&mut self) -> Result<Vec<Event>, Error> {
         let (events, cursor) = self.host.events(self.cursor);
         self.cursor = cursor;
@@ -611,7 +616,6 @@ impl Tui {
                 .iter()
                 .any(|event| laid.looks.iter().any(|&(rd, _)| rd == event.rd));
         }
-        self.refresh()?;
         Ok(events)
     }
 

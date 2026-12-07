@@ -1444,7 +1444,7 @@ fn startup_reforms_the_listing_after_the_first_frame() {
             "goto \"2\"\nset explorer={form}"
         ));
         editor.hold_init(true);
-        let it = Windows::built_with_editor("init-listing", false, editor);
+        let it = Windows::starting_at("init-listing", false, editor, Some("a"));
         it.rig.file("dir/visible-entry", b"x");
         let ctx = it.host.own();
         let service =
@@ -1486,7 +1486,7 @@ fn held_directory_start(
 ) -> (Windows, reovim_client_tui::Tui) {
     let editor = super::Editor::with_init(init.into());
     editor.hold_init(true);
-    let it = Windows::built_with_editor(name, false, editor);
+    let it = Windows::starting_at(name, false, editor, Some("a"));
     it.rig.file("dir/z.txt", b"from the listing\n");
     it.rig.file("u.txt", b"opened by init\n");
     let ctx = it.host.own();
@@ -1625,4 +1625,137 @@ fn directory_start_keeps_the_window_selected_by_init() {
         assert_eq!(it.api(|c| c.inspect(current)).unwrap().place, "", "{init}");
         assert_eq!(it.editor.text(), text, "{init}");
     }
+}
+
+#[test]
+fn dismiss_a_listing_over_a_shared_unnamed_buffer() {
+    shared_unnamed_listing("unnamed-listing", false);
+}
+
+#[test]
+fn dismiss_a_startup_listing_over_a_shared_unnamed_buffer() {
+    shared_unnamed_listing("unnamed-init-listing", true);
+}
+
+fn shared_unnamed_listing(name: &str, startup: bool) {
+    let editor = if startup {
+        super::Editor::with_init("set explorer=window\nsplit\ncli".into())
+    } else {
+        super::Editor::new()
+    };
+    editor.hold_init(startup);
+    let it = Windows::starting_at(name, false, editor, None);
+    let bar = reovim_plugin_bufferline::boot();
+    it.host.load("bufferline", bar.module, bar.drivers).unwrap();
+    it.rig.file("entry", b"from the listing\n");
+    let ctx = it.host.own();
+    let draft = it.view(it.first).over;
+    let dev = ops::parent(&ctx, it.manager).unwrap();
+    if startup {
+        let provider = cell::resolve(&ctx, ROOT, "/self/directories/list");
+        it.editor.directory_provider(provider.unwrap(), Some(it.source(".")));
+    }
+    let mut tui = reovim_client_tui::Tui::open(it.host.clone(), dev).unwrap();
+    tui.frame(100, 24).unwrap();
+    if startup {
+        it.editor.hold_init(false);
+        tui.tick().unwrap();
+    } else {
+        common::completed(&it.host, &mut tui, ":set explorer=window<CR>");
+        common::completed(&it.host, &mut tui, ":split<CR>:e .<CR>");
+    }
+    let listing = it.api(read_current).unwrap().window;
+    assert_ne!(listing, it.first);
+    assert!(it.editor.text().contains("entry"));
+    common::completed(&it.host, &mut tui, ":tabnew b<CR>iunsaved <Esc>");
+    let edited = it.view(it.api(read_current).unwrap().window).over;
+    assert_modified(&it, edited, b"unsaved other\n");
+    common::completed(&it.host, &mut tui, "gT");
+    let shown = tui.frame(100, 24).unwrap();
+    assert!(shown.lines.iter().any(|row| row.contains("entry")));
+    common::completed(&it.host, &mut tui, ":q<CR>");
+    if startup {
+        common::completed(&it.host, &mut tui, "pwd<CR>");
+        let frame = tui.frame(100, 24).unwrap();
+        assert!(frame.lines.iter().any(|s| s.trim() == "/module/fs/root"));
+        common::completed(&it.host, &mut tui, "<C-d>");
+    }
+    let frame = tui.frame(100, 24).unwrap();
+    assert!(frame.lines.iter().any(|row| row.contains("[No Name]")));
+    assert_eq!(it.view(listing).over, draft);
+    assert_eq!(it.view(it.first).over, draft);
+    common::completed(&it.host, &mut tui, "gt");
+    assert_eq!(it.view(it.api(read_current).unwrap().window).over, edited);
+    assert_modified(&it, edited, b"unsaved other\n");
+}
+
+#[test]
+fn startup_listing_refusal_is_visible_in_the_init_shell_once() {
+    let editor =
+        super::Editor::with_init("set explorer=window\ns/^/x/\ncli!".into());
+    editor.hold_init(true);
+    let it = Windows::starting_at("listing-refused", false, editor, None);
+    let draft = it.view(it.first).over;
+    let notices = reovim_plugin_notifications::boot();
+    it.host.load("notifications", notices.module, notices.drivers).unwrap();
+    let ctx = it.host.own();
+    let provider = cell::resolve(&ctx, ROOT, "/self/directories/list").unwrap();
+    it.editor.directory_provider(provider, Some(it.source("dir")));
+    let dev = ops::parent(&ctx, it.manager).unwrap();
+    let mut tui = reovim_client_tui::Tui::open(it.host.clone(), dev).unwrap();
+    tui.frame(100, 24).unwrap();
+    it.editor.hold_init(false);
+    tui.tick().unwrap();
+    let row = "E37: No write since last change (add ! to override)";
+    let frame = tui.frame(100, 24).unwrap();
+    assert!(frame.lines.iter().any(|s| s.trim_end().ends_with(" >")));
+    assert_eq!(frame.status.trim_end(), row);
+    common::completed(&it.host, &mut tui, "<C-d>");
+    assert_modified(&it, draft, b"x");
+    let history = cell::resolve(&ctx, ROOT, "/self/notifications/history");
+    let history =
+        String::from_utf8(ops::bytes(&ctx, history.unwrap()).unwrap()).unwrap();
+    assert_eq!(history.matches(row).count(), 1, "{history}");
+}
+
+#[test]
+fn a_replaced_dismissal_request_leaves_the_selected_file_open() {
+    let (it, mut tui) =
+        directory_start("replaced-dismissal", "set explorer=window\ncli");
+    let ctx = it.host.own();
+    it.editor.line(&ctx, "q").unwrap();
+    reovim_client_region::Region::of(&ctx)
+        .unwrap()
+        .asks(&ctx, open::Ask { target: it.source("b"), ..empty() })
+        .unwrap();
+    tui.tick().unwrap();
+    let frame = tui.frame(100, 20).unwrap();
+    assert!(frame.lines.iter().any(|s| s.starts_with("other")));
+    assert_eq!(it.editor.text(), "other\n");
+}
+
+#[test]
+fn directory_start_does_not_reopen_a_tool_requested_from_another_window() {
+    let init = concat!(
+        "use client.windows\nuse client.open\n",
+        "manager = windows.at /self/dev/windows\n",
+        "origin = (windows.current manager).window\n",
+        "set explorer=window\n",
+        "tool = windows.place manager -origin origin ",
+        "-ask (open.Ask -target (resource /module/fs/root/b) ",
+        "-plugin \"vim\" -name \"bottom\" -line 0 -locator \"\") ",
+        "-place \"bottom\" -content_lines 1 -retain=False\n",
+        "cli\n",
+    );
+    let (it, mut tui) = held_directory_start("directory-other-tool", init);
+    it.editor.hold_init(false);
+    tui.tick().unwrap();
+    let frame = tui.frame(100, 20).unwrap();
+    assert!(frame.lines.iter().any(|s| s.starts_with("z.txt")));
+    assert!(frame.lines.iter().any(|s| s.starts_with("bottom")));
+    common::completed(&it.host, &mut tui, ":q<CR>");
+    tui.tick().unwrap();
+    let frame = tui.frame(100, 20).unwrap();
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert!(frame.lines.iter().any(|s| s.starts_with("alpha")));
 }

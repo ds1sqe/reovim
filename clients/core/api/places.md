@@ -59,7 +59,8 @@ the current window, that window keeps focus. Dismissing a window-form
 listing returns to the file or tool the init opened there. The explorer
 uses the side place by default. The session option `explorer=float` selects
 a modal listing. With `explorer=window` the listing replaces the file view
-and uses the ordinary buffer leave guard.
+and uses the ordinary buffer leave guard. If that guard refuses the startup
+listing, the command row shows its reason and the modified draft is kept.
 The explorer provider owns entry order, resource identities, creation and
 colours. Enter opens a file in the origin, or lists a directory in place.
 `-` goes to the parent and `a` creates a child. Leader-e opens, focuses

@@ -174,10 +174,15 @@ impl Windows {
     }
 
     fn built(name: &str, mock: bool) -> Self {
-        Self::built_with_editor(name, mock, Editor::new())
+        Self::starting_at(name, mock, Editor::new(), Some("a"))
     }
 
-    fn built_with_editor(name: &str, mock: bool, editor: Rc<Editor>) -> Self {
+    fn starting_at(
+        name: &str,
+        mock: bool,
+        editor: Rc<Editor>,
+        file: Option<&str>,
+    ) -> Self {
         let rig = Rig::new(name);
         rig.file("a", b"alpha\nbeta\ngamma\ndelta\n");
         rig.file("b", b"other\n");
@@ -205,7 +210,7 @@ impl Windows {
             dev::Want::Named(_) => None,
         });
         let root =
-            dev::boot(&host, table, dev::Clip::none(), "", Some("a"), None, "")
+            dev::boot(&host, table, dev::Clip::none(), "", file, None, "")
                 .unwrap();
         let mini = reovim_plugin_minibuffer::boot();
         host.load("minibuffer", mini.module, mini.drivers).unwrap();

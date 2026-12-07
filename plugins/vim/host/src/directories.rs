@@ -249,13 +249,20 @@ impl Editor {
             .pending
             .take()
             .filter(|(_, ask)| !matches!(ask.plugin.as_str(), "" | "vim"));
-        self.open_directory_at(
+        let opened = self.open_directory_at(
             ctx,
             listing.directory,
             false,
             listing.line,
             tool,
         )?;
+        if !opened {
+            // Keep the refusal after the init diagnostics, even in a new tool.
+            let vim = self.vim.borrow();
+            let (seq, level, text) = vim.notice();
+            crate::logged(ctx, level, text)?;
+            self.message_seq.set(seq);
+        }
         if stay.window == listing.origin {
             return Ok(());
         }
