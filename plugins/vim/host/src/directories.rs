@@ -2,7 +2,7 @@
 
 mod input;
 
-use crate::{Editor, NONE, drafted};
+use crate::{Editor, NONE, Stay, drafted};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::cell::{Cell, RefCell};
 use reovim_client_api::{directory, open, window, windows::windows};
@@ -13,16 +13,22 @@ use reovim_sdk::{encode, ops};
 pub struct Directories {
     provider: Cell<Option<Rd>>,
     initial: Cell<Option<Rd>>,
-    after_init: Cell<Option<StartupListing>>,
+    after_init: RefCell<Option<StartupListing>>,
     visible: RefCell<BTreeMap<Rd, Listing>>,
     pub(super) creating: Cell<Option<Rd>>,
 }
 
-#[derive(Clone, Copy)]
 struct StartupListing {
     directory: Rd,
     line: u64,
     origin: Rd,
+    pending: Option<(Rd, open::Ask)>,
+}
+
+#[derive(Clone)]
+struct Previous {
+    file: open::Ask,
+    tool: Option<open::Ask>,
 }
 
 struct Listing {
@@ -31,7 +37,7 @@ struct Listing {
     directory: Rd,
     source: Rd,
     spans: Vec<window::Span>,
-    previous: Option<open::Ask>,
+    previous: Option<Previous>,
 }
 
 impl Editor {
@@ -116,13 +122,13 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         window: Rd,
-        previous: Option<open::Ask>,
+        previous: Option<Previous>,
     ) -> Result<(), Error> {
-        let Some(ask) = previous else {
+        let Some(previous) = previous else {
             return self.windows_call(ctx, |c| c.close(window));
         };
         let stay = self.stay()?;
-        match ops::info(ctx, ask.target) {
+        match ops::info(ctx, previous.file.target) {
             Err(error) if crate::missing(error) => {
                 let list = self.listed(ctx)?;
                 let source = self.vim.borrow().source();
@@ -130,8 +136,9 @@ impl Editor {
             }
             result => result?,
         };
-        stay.surface.region()?.asks(ctx, ask)?;
-        stay.asked.set(true);
+        let draft = previous.file.target;
+        self.request_show(ctx, &stay, previous.file)?;
+        stay.tool_after_dismiss.set(previous.tool.map(|ask| (draft, ask)));
         Ok(())
     }
 
@@ -178,7 +185,7 @@ impl Editor {
         dir: Rd,
         bang: bool,
     ) -> Result<bool, Error> {
-        self.open_directory_at(ctx, dir, bang, 0)
+        self.open_directory_at(ctx, dir, bang, 0, None)
     }
 
     pub(super) fn prepare_directory_init(
@@ -188,11 +195,33 @@ impl Editor {
         if let Some(directory) = self.current_directory() {
             let line = self.vim.borrow().position().0 as u64 + 1;
             self.close_listing(ctx)?;
-            self.directories.after_init.set(Some(StartupListing {
+            self.directories.after_init.replace(Some(StartupListing {
                 directory,
                 line,
                 origin: self.stay()?.window,
+                pending: None,
             }));
+        }
+        Ok(())
+    }
+
+    pub(super) fn request_show(
+        &self,
+        ctx: &dyn Calls,
+        stay: &Stay,
+        ask: open::Ask,
+    ) -> Result<(), Error> {
+        let pending = self
+            .directories
+            .after_init
+            .borrow()
+            .is_some()
+            .then(|| (stay.window, ask.clone()));
+        stay.surface.region()?.asks(ctx, ask)?;
+        stay.asked.set(true);
+        if let Some(listing) = self.directories.after_init.borrow_mut().as_mut()
+        {
+            listing.pending = pending;
         }
         Ok(())
     }
@@ -201,16 +230,32 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
     ) -> Result<(), Error> {
-        let Some(listing) = self.directories.after_init.get() else {
+        let Some(mut listing) = self.directories.after_init.take() else {
             return Ok(());
         };
         let stay = self.stay()?;
-        // Let the ordinary rebind finish before taking the previous file.
-        if stay.asked.get() && self.vim.borrow().explorer_place() == "window" {
+        // A Vim file or listing must finish rebinding its draft first.
+        if stay.asked.get()
+            && listing.pending.as_ref().is_some_and(|(window, ask)| {
+                *window == stay.window
+                    && matches!(ask.plugin.as_str(), "" | "vim")
+            })
+            && self.vim.borrow().explorer_place() == "window"
+        {
+            self.directories.after_init.replace(Some(listing));
             return Ok(());
         }
-        self.directories.after_init.take();
-        self.open_directory_at(ctx, listing.directory, false, listing.line)?;
+        let tool = listing
+            .pending
+            .take()
+            .filter(|(_, ask)| !matches!(ask.plugin.as_str(), "" | "vim"));
+        self.open_directory_at(
+            ctx,
+            listing.directory,
+            false,
+            listing.line,
+            tool,
+        )?;
         if stay.window == listing.origin {
             return Ok(());
         }
@@ -225,6 +270,7 @@ impl Editor {
         dir: Rd,
         bang: bool,
         line: u64,
+        tool: Option<(Rd, open::Ask)>,
     ) -> Result<bool, Error> {
         let current = self.windows_call(ctx, read_current)?;
         let existing = self
@@ -268,6 +314,10 @@ impl Editor {
             };
             let (window, previous) =
                 self.display_directory(ctx, &current, ask, listed.lines)?;
+            let previous = previous.map(|file| Previous {
+                file,
+                tool: tool.filter(|(w, _)| *w == window).map(|(_, ask)| ask),
+            });
             self.directories.visible.borrow_mut().insert(
                 draft,
                 Listing {
@@ -305,8 +355,7 @@ impl Editor {
             let focus =
                 windows::Focus { window: origin, direction: String::new() };
             self.windows_call(ctx, |call| call.focus(focus))?;
-            stay.surface.region()?.asks(ctx, ask)?;
-            stay.asked.set(true);
+            self.request_show(ctx, &stay, ask)?;
             return Ok((origin, Some(previous)));
         }
         let window = self.windows_call(ctx, |call| {

@@ -1480,7 +1480,7 @@ fn counted_window_closes_dismiss_a_placed_directory_listing() {
     }
 }
 
-fn directory_start(
+fn held_directory_start(
     name: &str,
     init: &str,
 ) -> (Windows, reovim_client_tui::Tui) {
@@ -1496,6 +1496,14 @@ fn directory_start(
     let mut tui = reovim_client_tui::Tui::open(it.host.clone(), dev).unwrap();
     let first = tui.frame(100, 20).unwrap();
     assert!(first.lines.iter().any(|s| s.starts_with("z.txt")));
+    (it, tui)
+}
+
+fn directory_start(
+    name: &str,
+    init: &str,
+) -> (Windows, reovim_client_tui::Tui) {
+    let (it, mut tui) = held_directory_start(name, init);
     it.editor.hold_init(false);
     tui.tick().unwrap();
     let settled = tui.frame(100, 20).unwrap();
@@ -1577,4 +1585,44 @@ fn directory_start_window_listing_restores_the_file_opened_by_init() {
     assert_eq!(it.editor.text(), "opened by init\n");
     common::completed(&it.host, &mut tui, ":explore dir<CR>");
     check_opened_options(&it, &mut tui, "");
+}
+
+#[test]
+fn directory_start_restores_the_selected_entry_after_a_file_rebind() {
+    let (it, mut tui) =
+        held_directory_start("directory-row", "set explorer=window\ne u.txt");
+    it.editor.line(&it.host.own(), "goto 2").unwrap();
+    it.editor.hold_init(false);
+    tui.tick().unwrap();
+    tui.frame(100, 20).unwrap();
+    common::completed(&it.host, &mut tui, "<CR>");
+    assert_eq!(it.editor.text(), "from the listing\n");
+}
+
+#[test]
+fn directory_start_window_listing_returns_to_the_shell_opened_by_init() {
+    let (it, mut tui) =
+        directory_start("directory-shell", "cd dir\nset explorer=window\ncli");
+    assert!(it.editor.text().contains("z.txt"));
+    common::completed(&it.host, &mut tui, ":q<CR>");
+    common::completed(&it.host, &mut tui, "pwd<CR>");
+    let shell = tui.frame(100, 20).unwrap();
+    assert!(
+        shell.lines.iter().any(|line| line.trim() == "/module/fs/root/dir")
+    );
+    common::completed(&it.host, &mut tui, "<C-d>");
+    assert_eq!(it.editor.text(), "alpha\nbeta\ngamma\ndelta\n");
+}
+
+#[test]
+fn directory_start_keeps_the_window_selected_by_init() {
+    for (init, text) in
+        [("tabnew", ""), ("new", ""), ("split u.txt", "opened by init\n")]
+    {
+        let (it, _tui) = directory_start("directory-focus", init);
+        let current = it.api(read_current).unwrap().window;
+        assert_ne!(current, it.first, "{init}");
+        assert_eq!(it.api(|c| c.inspect(current)).unwrap().place, "", "{init}");
+        assert_eq!(it.editor.text(), text, "{init}");
+    }
 }

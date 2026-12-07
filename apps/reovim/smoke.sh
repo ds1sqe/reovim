@@ -925,6 +925,20 @@ keys tree-init ':qa!' Enter
 ended tree-init
 [[ "$ENDED" == 0 ]] || fail "the directory init editor did not quit"
 
+# Dismiss the startup listing to the shell in the init's working directory.
+printf '%s\n' 'cd sub' 'set number' 'set explorer=window' cli \
+    > "$DIR/tree-config/reovim/init"
+start tree-cli "$DIR/tree" "XDG_CONFIG_HOME='$DIR/tree-config' $BIN ."
+shown tree-cli '^ *1 \.\./$'
+keys tree-cli ':q' Enter
+shown tree-cli '/tree/sub > *$'
+keys tree-cli 'pwd' Enter
+shown tree-cli '/tree/sub$'
+keys tree-cli C-d
+keys tree-cli ':qa!' Enter
+ended tree-cli
+[[ "$ENDED" == 0 ]] || fail "the shell did not return to the file window"
+
 # The explorer colors a Container bold blue, the same rule a listing
 # colors names by; a socket of its own so a plain `cli` reaches it.
 start colors "$DIR/tree" "$BIN --socket $DIR/colors.sock ."

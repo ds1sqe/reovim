@@ -273,6 +273,7 @@ impl window_owner::Api for Editor {
         self.prepare_window_change(ctx, window, super::E788)?;
         let old =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
+        let tool = old.tool_after_dismiss.take();
         let home = self.context_home(ctx)?;
         let prepared = match self.prepare_stay(ctx, home, window, None) {
             Ok(prepared) => prepared,
@@ -302,13 +303,20 @@ impl window_owner::Api for Editor {
             Self::discard_stay(ctx, &stay)?;
             return Err(error);
         }
-        self.stays.borrow_mut().insert(stay.window, stay);
+        self.stays.borrow_mut().insert(stay.window, stay.clone());
         self.retire_stay(ctx, &old);
         self.directory_unshown(ctx, old.draft)?;
         self.output_unshown(ctx, window, old.draft)?;
         // Dismissing an options preview can restore the session defaults.
         self.vim.borrow_mut().window_prose(window, prose)?;
         self.repl_unshown(ctx)?;
+        if active
+            && let Some((draft, ask)) = tool
+            && stay.draft == draft
+        {
+            // Back from the tool now returns to the restored file.
+            self.request_show(ctx, &stay, ask)?;
+        }
         Ok(view)
     }
 

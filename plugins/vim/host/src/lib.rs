@@ -518,6 +518,8 @@ struct Stay {
     leaving: Cell<bool>,
     /// A successful request to replace this stay or leave the editor.
     asked: Cell<bool>,
+    /// The init's tool to open once dismissal has restored its file draft.
+    tool_after_dismiss: Cell<Option<(Rd, open::Ask)>>,
 }
 
 /// The view Vim holds over its own draft, as the opener holds it:
@@ -846,6 +848,7 @@ impl Editor {
             stale: Cell::new(false),
             leaving: Cell::new(false),
             asked: Cell::new(false),
+            tool_after_dismiss: Cell::new(None),
         };
         let stay = Rc::new(stay);
         match self.mount_hold(ctx, home, buffer) {
@@ -3068,8 +3071,9 @@ impl Editor {
         if !self.can_leave_for(ctx, &destination, file, plugin, bang)? {
             return Ok(false);
         }
-        stay.surface.region()?.asks(
+        self.request_show(
             ctx,
+            &stay,
             open::Ask {
                 target,
                 plugin: String::from(plugin),
@@ -3078,7 +3082,6 @@ impl Editor {
                 locator: String::from(locator),
             },
         )?;
-        stay.asked.set(true);
         if mounted && plugin == "vim" {
             self.mount_transfer();
         }

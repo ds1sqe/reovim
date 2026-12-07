@@ -53,11 +53,13 @@ retain their placement and input contracts in windows.md.
 Vim opens a directory as a read-only listing. At startup its file window
 holds an empty buffer. Opening a directory from a file keeps that file in
 its window. The first frame shows the default side listing before startup
-commands run. The init runs in the file window. The listing reopens at
-the same row in the selected form. A split focused by the init keeps
-focus. The explorer uses the side place by default. The session option
-`explorer=float` selects a modal listing. With `explorer=window` the
-listing replaces the file view and uses the ordinary buffer leave guard.
+commands run. The init runs in the file window. At the end of startup the
+listing reopens at its saved row in the selected form. If the init changes
+the current window, that window keeps focus. Dismissing a window-form
+listing returns to the file or tool the init opened there. The explorer
+uses the side place by default. The session option `explorer=float` selects
+a modal listing. With `explorer=window` the listing replaces the file view
+and uses the ordinary buffer leave guard.
 The explorer provider owns entry order, resource identities, creation and
 colours. Enter opens a file in the origin, or lists a directory in place.
 `-` goes to the parent and `a` creates a child. Leader-e opens, focuses
