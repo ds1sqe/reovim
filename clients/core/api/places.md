@@ -8,8 +8,9 @@ and the number of content lines. Inspect exposes the requested place,
 title, line count and retention flag. An ordinary file window has an empty
 place. A tool that sets `retain` permits reuse of its rendered rows while
 unfocused. Its owner must signal private changes through `windows.refresh`
-or a Modify event on its window. Changes to the panel rectangle (position or size), draft, presentation
-providers, view options or theme invalidate its rows independently.
+or a Modify event on its window. Changes to the panel rectangle (position
+or size), draft, presentation providers, view options or theme invalidate
+its rows independently.
 
 | Place | Allocation |
 |---|---|
@@ -20,11 +21,11 @@ providers, view options or theme invalidate its rows independently.
 Each allocation includes a title row. Side and bottom permit one window
 each per tab. A duplicate returns Busy before creating a window. Below 60
 columns a focused side becomes modal. Shrinking past this width closes
-each side that lacks focus in its own tab. Narrow floats leave the command row visible. Below 100
-columns the Client hides a float's attached preview. Resize recomputes the
-allocation, including pointer targets. The roles `panel.background` and
-`panel.title` paint the contents and title. The frontmost modal floats over
-a layer painted with `dim`.
+each side that lacks focus in its own tab. Narrow floats leave the command
+row visible. Below 100 columns the Client hides a float's attached
+preview. Resize recomputes the allocation, including pointer targets.
+The roles `panel.background` and `panel.title` paint the contents and title.
+The frontmost modal floats over a layer painted with `dim`.
 
 Vim opens a multiline listing in `bottom` by default. Set `output=float`
 to open it in a float. The title names the command that produced it.
@@ -52,8 +53,9 @@ retain their placement and input contracts in windows.md.
 Vim opens a directory as a read-only listing. At startup its file window
 holds an empty buffer. Opening a directory from a file keeps that file in
 its window. The first frame shows the default side listing before startup
-commands run. A user init that changes its form reopens the listing at the
-same row. The explorer uses the side place by default. The session option
+commands run. The init runs in the file window. The listing reopens at
+the same row in the selected form. A split focused by the init keeps
+focus. The explorer uses the side place by default. The session option
 `explorer=float` selects a modal listing. With `explorer=window` the
 listing replaces the file view and uses the ordinary buffer leave guard.
 The explorer provider owns entry order, resource identities, creation and

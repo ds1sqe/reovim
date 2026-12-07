@@ -13,8 +13,16 @@ use reovim_sdk::{encode, ops};
 pub struct Directories {
     provider: Cell<Option<Rd>>,
     initial: Cell<Option<Rd>>,
+    after_init: Cell<Option<StartupListing>>,
     visible: RefCell<BTreeMap<Rd, Listing>>,
     pub(super) creating: Cell<Option<Rd>>,
+}
+
+#[derive(Clone, Copy)]
+struct StartupListing {
+    directory: Rd,
+    line: u64,
+    origin: Rd,
 }
 
 struct Listing {
@@ -173,24 +181,42 @@ impl Editor {
         self.open_directory_at(ctx, dir, bang, 0)
     }
 
-    pub(super) fn directory_user_init(
+    pub(super) fn prepare_directory_init(
         &self,
         ctx: &dyn Calls,
-        text: &str,
     ) -> Result<(), Error> {
-        let listing = self.active_listing(|s| (s.source, s.directory));
-        let place = self.vim.borrow().explorer_place();
-        self.observed_init(ctx, "vim.user_init", text)?;
-        let Some((source, dir)) = listing else { return Ok(()) };
-        if self.vim.borrow().explorer_place() == place
-            || self.active_listing(|s| s.source) != Some(source)
-            || self.stay()?.asked.get()
-        {
+        if let Some(directory) = self.current_directory() {
+            let line = self.vim.borrow().position().0 as u64 + 1;
+            self.close_listing(ctx)?;
+            self.directories.after_init.set(Some(StartupListing {
+                directory,
+                line,
+                origin: self.stay()?.window,
+            }));
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_directory_init(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<(), Error> {
+        let Some(listing) = self.directories.after_init.get() else {
+            return Ok(());
+        };
+        let stay = self.stay()?;
+        // Let the ordinary rebind finish before taking the previous file.
+        if stay.asked.get() && self.vim.borrow().explorer_place() == "window" {
             return Ok(());
         }
-        let line = self.vim.borrow().position().0 as u64 + 1;
-        self.close_listing(ctx)?;
-        self.open_directory_at(ctx, dir, false, line).map(drop)
+        self.directories.after_init.take();
+        self.open_directory_at(ctx, listing.directory, false, listing.line)?;
+        if stay.window == listing.origin {
+            return Ok(());
+        }
+        let focus =
+            windows::Focus { window: stay.window, direction: String::new() };
+        self.windows_call(ctx, |c| c.focus(focus)).map(drop)
     }
 
     fn open_directory_at(

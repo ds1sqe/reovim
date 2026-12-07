@@ -1382,12 +1382,15 @@ impl Editor {
     }
 
     fn startup_commands(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        if self.init.borrow().is_some() {
+            self.prepare_directory_init(ctx)?;
+        }
         self.defaults(ctx)?;
         let init = self.init.borrow_mut().take();
         if let Some(text) = init {
-            self.directory_user_init(ctx, &text)?;
+            self.observed_init(ctx, "vim.user_init", &text)?;
         }
-        Ok(())
+        self.finish_directory_init(ctx)
     }
 
     fn initialized_input(&self, ctx: &dyn Calls) -> Result<(), Error> {

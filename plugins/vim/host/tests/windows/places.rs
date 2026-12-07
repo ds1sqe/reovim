@@ -1479,3 +1479,102 @@ fn counted_window_closes_dismiss_a_placed_directory_listing() {
         }
     }
 }
+
+fn directory_start(
+    name: &str,
+    init: &str,
+) -> (Windows, reovim_client_tui::Tui) {
+    let editor = super::Editor::with_init(init.into());
+    editor.hold_init(true);
+    let it = Windows::built_with_editor(name, false, editor);
+    it.rig.file("dir/z.txt", b"from the listing\n");
+    it.rig.file("u.txt", b"opened by init\n");
+    let ctx = it.host.own();
+    let service = cell::resolve(&ctx, ROOT, "/self/directories/list").unwrap();
+    it.editor.directory_provider(service, Some(it.source("dir")));
+    let dev = ops::parent(&ctx, it.manager).unwrap();
+    let mut tui = reovim_client_tui::Tui::open(it.host.clone(), dev).unwrap();
+    let first = tui.frame(100, 20).unwrap();
+    assert!(first.lines.iter().any(|s| s.starts_with("z.txt")));
+    it.editor.hold_init(false);
+    tui.tick().unwrap();
+    let settled = tui.frame(100, 20).unwrap();
+    assert!(settled.lines.iter().any(|s| s.contains("z.txt")), "{init}");
+    (it, tui)
+}
+
+#[test]
+fn directory_start_runs_init_in_the_file_window() {
+    for (init, place) in [
+        ("set number", "side"),
+        ("set relativenumber", "side"),
+        ("set cursorline", "side"),
+        ("set explorer=side", "side"),
+        ("set explorer=float", "float"),
+        ("set explorer=window", ""),
+        ("set number\nset explorer=side", "side"),
+        ("set number\nset explorer=float", "float"),
+        ("set number\nset explorer=window", ""),
+        ("goto \"5\"", "side"),
+        ("e u.txt", "side"),
+        ("set explorer=side\ne u.txt", "side"),
+        ("set explorer=float\ne u.txt", "float"),
+        ("nosuch", "side"),
+        ("", "side"),
+    ] {
+        let (it, mut tui) = directory_start("directory-start", init);
+        let now = it.api(read_current).unwrap().window;
+        assert_eq!(it.api(|c| c.inspect(now)).unwrap().place, place, "{init}");
+        assert_eq!(it.editor.position().0, 0, "{init}");
+        assert!(it.editor.text().contains("z.txt"), "{init}");
+        if init.contains("e u.txt") {
+            assert!(
+                tui.frame(100, 20)
+                    .unwrap()
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("opened by init")),
+                "{init}"
+            );
+        }
+        check_opened_options(&it, &mut tui, init);
+    }
+}
+
+fn check_opened_options(
+    it: &Windows,
+    tui: &mut reovim_client_tui::Tui,
+    init: &str,
+) {
+    common::completed(&it.host, tui, "G<CR>");
+    assert_eq!(it.editor.text(), "from the listing\n", "{init}");
+    for option in ["number", "relativenumber", "cursorline"] {
+        it.editor.line(&it.host.own(), &format!("set {option}?")).unwrap();
+        let value =
+            if init.contains(&format!("set {option}")) { "on" } else { "off" };
+        assert_eq!(it.editor.message(), format!("{option}: {value}"), "{init}");
+    }
+}
+
+#[test]
+fn directory_start_keeps_the_split_focused_by_init() {
+    let (it, mut tui) = directory_start("directory-split", "vsplit");
+    let now = it.api(read_current).unwrap().window;
+    assert_ne!(now, it.first);
+    assert_eq!(it.api(|c| c.inspect(now)).unwrap().place, "");
+    assert_eq!(it.editor.text(), "alpha\nbeta\ngamma\ndelta\n");
+    common::completed(&it.host, &mut tui, "<Space>e");
+    check_opened_options(&it, &mut tui, "vsplit");
+}
+
+#[test]
+fn directory_start_window_listing_restores_the_file_opened_by_init() {
+    let (it, mut tui) =
+        directory_start("directory-edit", "set explorer=window\ne u.txt");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert!(it.editor.text().contains("z.txt"));
+    common::completed(&it.host, &mut tui, ":q<CR>");
+    assert_eq!(it.editor.text(), "opened by init\n");
+    common::completed(&it.host, &mut tui, ":explore dir<CR>");
+    check_opened_options(&it, &mut tui, "");
+}

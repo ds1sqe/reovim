@@ -54,10 +54,10 @@ Window.layout gives rows. Region::of uses attachment (preparing or focused
 window); Region::at names a window.
 Current reports focus/layout. View/context/over are Rds or NONE; over names the
 Buffer. Kind 0 is grid, 1 canvas with Canvas.current as source.
-`windows.destination(window)` reads the file target. NONE means focused. Tools
-use their origin or the first surviving tile; others use themselves. Focus stays.
-`Window.retain` reports `Place.retain`, permitting reuse of unfocused tool
-rows under [places](places.md). Parked tabs can close tools without losing focus.
+`windows.destination(window)` reads the file target. NONE uses current focus.
+A tool targets its origin or the first surviving tile. Other windows target
+themselves. Reading preserves focus. `Window.retain` reports `Place.retain`
+for [tool row reuse](places.md). Closing a parked tab's tool preserves focus.
 
 `/self/dev/tabs` offers tabs v1 and enumerates stable tab Resources in tabline
 order. Create appends and selects; selection restores the saved focused window.

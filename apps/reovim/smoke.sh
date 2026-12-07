@@ -911,6 +911,20 @@ keys explore : q Enter
 ended explore
 [[ "$ENDED" == 0 ]] || fail ":q left the file the listing opened"
 
+# Window options set at startup follow a file opened from the listing.
+mkdir -p "$DIR/tree-config/reovim"
+printf 'set number\nset explorer=float\n' > "$DIR/tree-config/reovim/init"
+start tree-init "$DIR/tree" "XDG_CONFIG_HOME='$DIR/tree-config' $BIN ."
+shown tree-init 'note'
+keys tree-init G Enter
+editing tree-init note
+shown tree-init '^ *1 one$'
+keys tree-init ':set number?' Enter
+shown tree-init '^number: on' bottom
+keys tree-init ':qa!' Enter
+ended tree-init
+[[ "$ENDED" == 0 ]] || fail "the directory init editor did not quit"
+
 # The explorer colors a Container bold blue, the same rule a listing
 # colors names by; a socket of its own so a plain `cli` reaches it.
 start colors "$DIR/tree" "$BIN --socket $DIR/colors.sock ."

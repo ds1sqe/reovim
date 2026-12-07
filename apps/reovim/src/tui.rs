@@ -90,7 +90,7 @@ pub fn remote(
     run(
         crate::client::loaded(client)?,
         line,
-        ("", None, files),
+        ("", None, files.iter().map(|s| (s.as_str(), s.as_str())).collect()),
         Some(&waiting),
         Some(&notifier),
         &mut |_| Ok(None),
@@ -123,9 +123,14 @@ pub fn bare(
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
     let dir = under("", &reovim_host::dirs::work()?);
     let home = std::env::var("HOME").ok().filter(|p| p.starts_with('/'));
-    let files: Vec<String> = files
+    let paths: Vec<String> = files
         .iter()
         .map(|file| under(&dir, &expand_home(file, home.as_deref())))
+        .collect();
+    let arguments = files
+        .iter()
+        .zip(&paths)
+        .map(|(typed, path)| (typed.as_str(), path.as_str()))
         .collect();
     let client = crate::startup::during("client.connect", || {
         Local::client(&kernel, Some(&links))
@@ -141,7 +146,7 @@ pub fn bare(
     run(
         loaded,
         line,
-        (&dir, home, &files),
+        (&dir, home, arguments),
         Some(&waiting),
         Some(&notifier),
         &mut |admit| serve_bare(&links, &kernel, &notifier, &mut sink, admit),
@@ -217,7 +222,7 @@ pub fn git_service(
 fn run(
     loaded: crate::client::Loaded,
     line: Option<usize>,
-    (dir, home, files): (&str, Option<String>, &[String]),
+    (dir, home, mut files): (&str, Option<String>, Vec<(&str, &str)>),
     waiting: Option<&wake::Receiver>,
     notifier: Option<&wake::Sender>,
     serve: Serve,
@@ -259,13 +264,12 @@ fn run(
     let line = line.map(|line| u64::try_from(line).unwrap_or(u64::MAX));
     // The one place a name is split: what comes off the first file is
     // the view's to read, never this binary's.
-    let mut names: Vec<&str> = files.iter().map(String::as_str).collect();
     let mut locator = "";
-    if let Some(first) = names.first_mut() {
+    if let Some((_, first)) = files.first_mut() {
         (*first, locator) = located(&host.own(), first);
     }
     let ctx = host.own();
-    let first = names.first().copied();
+    let first = files.first().map(|&(_, path)| path);
     let directory = first.and_then(|name| {
         let path = format!("/module/fs/root/{name}");
         let rd = cell::resolve(&ctx, ROOT, &path).ok()?;
@@ -290,7 +294,7 @@ fn run(
             locator,
         )
     })?;
-    drafts(&host.own(), dir, &names)?;
+    drafts(&host.own(), &files)?;
     plugins(&host)?;
     // The tui takes the Host; what answers a remote holds it too.
     let served = host.clone();
@@ -384,17 +388,17 @@ fn plugins(host: &Host) -> Result<(), Error> {
 /// opens at all, and [`Fail::Big`] names that file, where `no space`
 /// alone names none. A later name that is too big is skipped and
 /// said, as any other the open refuses.
-fn drafts(ctx: &dyn Calls, dir: &str, files: &[&str]) -> Result<(), Fail> {
-    for (index, file) in files.iter().enumerate() {
+fn drafts(ctx: &dyn Calls, files: &[(&str, &str)]) -> Result<(), Fail> {
+    for (index, &(typed, file)) in files.iter().enumerate() {
         let path = format!("/module/fs/root/{file}");
         let source = cell::resolve(ctx, ROOT, &path);
         let opened = source.and_then(|source| drafted(ctx, Some(source)));
         let Err(error) = opened else { continue };
         if index == 0 && error == Error::NoSpace {
-            return Err(Fail::Big(String::from(*file)));
+            return Err(Fail::Big(String::from(file)));
         }
         if index > 0 {
-            let message = refused_argument(ctx, source, dir, file, error);
+            let message = refused_argument(ctx, source, typed, file, error);
             warned(ctx, &message)?;
         }
     }
@@ -404,7 +408,7 @@ fn drafts(ctx: &dyn Calls, dir: &str, files: &[&str]) -> Result<(), Fail> {
 fn refused_argument(
     ctx: &dyn Calls,
     source: Result<reovim_kernel_interface::Rd, Error>,
-    dir: &str,
+    typed: &str,
     file: &str,
     error: Error,
 ) -> String {
@@ -414,18 +418,7 @@ fn refused_argument(
             .and_then(|rd| ops::info(ctx, rd))
             .is_ok_and(|info| info.flags.contains(Flags::CONTAINER))
     {
-        let name = if dir.is_empty() {
-            file.into()
-        } else if file == dir {
-            String::from(".")
-        } else if let Some(relative) =
-            file.strip_prefix(dir).and_then(|s| s.strip_prefix('/'))
-        {
-            relative.into()
-        } else {
-            format!("/{file}")
-        };
-        return format!("Skipping directory argument: {name}");
+        return format!("Skipping directory argument: {typed}");
     }
     format!("open {file}: {}", Fault::Kernel(error))
 }
@@ -1149,7 +1142,10 @@ mod tests {
 
         let own = host.own();
         let ctx: &dyn Calls = &own;
-        let Ok(()) = drafts(ctx, "", &["a", "b", "missing", "d"]) else {
+        let Ok(()) = drafts(
+            ctx,
+            &[("a", "a"), ("b", "b"), ("missing", "missing"), ("./d/", "d")],
+        ) else {
             panic!("a name the opening should pass over stopped it")
         };
 
@@ -1171,7 +1167,10 @@ mod tests {
             log::parse(&bytes).iter().map(log::Entry::text).collect();
         let holds = |text: &str| said.iter().any(|line| line.contains(text));
         assert!(holds("open missing:"), "the log: {said:?}");
-        assert!(holds("Skipping directory argument: d"), "the log: {said:?}");
+        assert!(
+            holds("Skipping directory argument: ./d/"),
+            "the log: {said:?}"
+        );
         assert!(!holds("open a:"), "the log: {said:?}");
 
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1203,15 +1202,15 @@ mod tests {
 
         let own = host.own();
         let ctx: &dyn Calls = &own;
-        let Ok(()) = drafts(ctx, "", &["a"]) else {
+        let Ok(()) = drafts(ctx, &[("a", "a")]) else {
             panic!("alpha did not open")
         };
-        let Err(fail) = drafts(ctx, "", &["big"]) else {
+        let Err(fail) = drafts(ctx, &[("big", "big")]) else {
             panic!("a file the editor cannot hold was opened")
         };
         assert_eq!(fail.to_string(), "big: more than the editor holds");
 
-        let Ok(()) = drafts(ctx, "", &["a", "big"]) else {
+        let Ok(()) = drafts(ctx, &[("a", "a"), ("big", "big")]) else {
             panic!("a name behind one that opened stopped the opening")
         };
         let entry = cell::resolve(ctx, ROOT, "/sys/log").unwrap();

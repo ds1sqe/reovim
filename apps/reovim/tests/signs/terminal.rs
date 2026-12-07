@@ -25,7 +25,7 @@ fn child() {
     let code = super::super::run(
         loaded,
         None,
-        ("", None, &[file.into()]),
+        ("", None, vec![(file, file)]),
         None,
         None,
         &mut |admit| {
