@@ -771,3 +771,58 @@ fn a_garbled_reconnect_or_replay_ends_the_link() {
         assert_eq!(client.info(ROOT), Err(Fault::Carrier));
     }
 }
+
+struct WrongReply {
+    pending: Option<u64>,
+}
+
+impl Carrier for WrongReply {
+    fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        let (seq, message) = decode(bytes).unwrap();
+        let out = match message {
+            Message::Connect { session: None, .. } => {
+                Out::Rds(vec![Rd(1), Rd(2)])
+            }
+            Message::Connect { session: Some(_), .. } => {
+                Out::Rds(vec![Rd(3), Rd(4)])
+            }
+            Message::Request(Op::Open { .. }) => Out::Unit,
+            Message::Request(Op::Read { .. }) => {
+                self.pending = Some(seq);
+                return Err(Fault::Carrier);
+            }
+            _ => panic!("unexpected request: {message:?}"),
+        };
+        let reply = Message::Reply(Reply::ok(out));
+        let at = self.pending.unwrap_or(seq);
+        Ok(reovim_kernel_interface::wire::encode(at, &reply))
+    }
+
+    fn reconnect(&mut self) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+fn wrong_reply() -> Client {
+    let link = WrongReply { pending: None };
+    Client::connect(Box::new(link), b"me".to_vec(), None, clock::now).unwrap()
+}
+
+#[test]
+fn a_non_handle_open_reply_is_not_a_plugin_argument_error() {
+    let host = reovim_client::Host::over(wrong_reply(), clock::now);
+    let calls = host.calls(reovim_kernel_interface::ModuleId(0));
+    assert_eq!(calls.open(ROOT, Rights::READ), Err(Error::Gone));
+}
+
+#[test]
+fn resume_cannot_take_the_outstanding_reads_sequence() {
+    let mut client = wrong_reply();
+    let identity = (client.session(), client.cid());
+    assert_eq!(
+        client.read(reovim_kernel_interface::Handle(7), 0, 8),
+        Err(Fault::Carrier)
+    );
+    assert!(client.server_lost());
+    assert_eq!((client.session(), client.cid()), identity);
+}

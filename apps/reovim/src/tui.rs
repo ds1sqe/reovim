@@ -590,20 +590,24 @@ fn terminal_step(
     shape: &mut Option<u64>,
     editor: &Editor,
 ) -> Result<Step, Fail> {
-    match event {
-        Some(term::Event::Key(key)) => tui.key(map(key)).map_err(Into::into),
+    let step = match event {
+        Some(term::Event::Key(key)) => tui.key(map(key))?,
         Some(term::Event::Pointer(point)) => {
-            pointer_step(tui, point, queued, editor)
+            pointer_step(tui, point, queued, editor)?
         }
         // A resize is a reason to draw: `draw` reads the terminal
         // again, so the frame the Plugin makes is the new shape's.
         Some(term::Event::Resize) => {
             *shape = None;
-            Ok(Step::Changed)
+            Step::Changed
         }
-        None if term::stopped() => Err(Fail::Signal),
-        None => tui.tick().map_err(Into::into),
+        None if term::stopped() => return Err(Fail::Signal),
+        None => tui.tick()?,
+    };
+    if let Some(lookup) = editor.take_diagnostic_lookup() {
+        tui.service("lookup diagnostics", lookup);
     }
+    Ok(step)
 }
 
 fn drive(
@@ -678,9 +682,6 @@ fn drive(
             return Err(Fault::Carrier.into());
         }
         let step = step?;
-        if let Some(lookup) = editor.take_diagnostic_lookup() {
-            tui.service("lookup diagnostics", lookup);
-        }
         // The step's own `Since` brought over what a remote asked of
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.
@@ -1001,6 +1002,9 @@ fn picker_turn(editor: &Editor, host: &Host, measured: &mut Duration) -> bool {
 
 #[cfg(test)]
 pub mod history_tests;
+
+#[cfg(test)]
+mod diagnostic_tests;
 
 #[cfg(test)]
 mod tests {

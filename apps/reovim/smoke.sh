@@ -2571,7 +2571,7 @@ ended refusals
     fail "the refused edit lost its buffer"
 
 # The attached client ends when its Server dies after a successful frame.
-for file in recovery undo twice; do
+for file in recovery oversized undo twice; do
     cp "$DIR/refusals/note" "$DIR/refusals/$file"
 done
 socket="$DIR/run/severed.sock"
@@ -2598,7 +2598,7 @@ def frame(sock):
 
 def target(request):
     # Skip the size and sequence. The undo is the method 2 Call after u.
-    if name == "undo":
+    if name in ("undo", "oversized"):
         return request[12:14] == b'\x01\x04' and request[30:32] == b'\x02\0'
     return request[12:14] == b'\x01\x0a'  # Request, Info
 
@@ -2617,6 +2617,8 @@ with socket.socket(socket.AF_UNIX) as listener:
                 if not broken and target(request) and os.path.exists(trigger):
                     broken = True
                     answer = b'\x01\0\0\0\xff'
+                    if name == "oversized":
+                        answer = (32 * 1024 * 1024).to_bytes(4, "little")
                 elif broken and attempt == 1 and request[12] == 0:  # Connect
                     os.unlink(trigger)
                     if name == "twice":
@@ -2652,6 +2654,36 @@ shown recovery "/sys/log \[err\] $notice"
 keys recovery ':qa!' Enter
 ended recovery
 [[ "$ENDED" == 0 ]] || fail "reconnected editor did not quit"
+finish_relay
+
+start_relay oversized
+keys oversized i changed- Escape
+shown oversized '^changed-unsaved-kept'
+touch "$DIR/garble"
+keys oversized u
+notice='Call: invalid server reply, reconnected'
+shown oversized "$notice" bottom
+row="$("${TMUX[@]}" capture-pane -p -t oversized | tail -n 1)"
+[[ "$(grep -Fo "$notice" <<< "$row" | wc -l)" == 1 ]] ||
+    fail "expected one oversized reply error on the row"
+shown oversized '^unsaved-kept$'
+keys oversized ':messages' Enter
+shown oversized "/sys/log \[err\] $notice"
+history="$("${TMUX[@]}" capture-pane -p -t oversized)"
+errors="$("$BIN" cli --socket "$socket" dmesg -l err)"
+[[ "$history" != *"Already at oldest change"* &&
+    "$(grep -Fc "/sys/log [err] $notice" <<< "$history")" == 1 &&
+    "$(grep -Fo "$notice" <<< "$errors" | wc -l)" == 1 ]] ||
+    fail "expected only one oversized reply error in history and log"
+keys oversized Escape A after Escape
+shown oversized '^unsaved-keptafter$'
+keys oversized ':wa' Enter
+shown oversized 'written' bottom
+[[ "$(cat "$DIR/refusals/oversized")" == unsaved-keptafter ]] ||
+    fail "edit after oversized undo reply was not saved"
+keys oversized ':qa!' Enter
+ended oversized
+[[ "$ENDED" == 0 ]] || fail "editor did not quit after oversized reply"
 finish_relay
 
 start_relay undo

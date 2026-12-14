@@ -104,3 +104,18 @@ fn reconnect_is_ordered_before_the_next_owned_frame() {
     drop(remote);
     finished(worker);
 }
+
+#[test]
+fn failed_reopen_releases_the_old_connection_before_drop() {
+    let socket = Socket::new();
+    let listener = link::listen(&socket.0).unwrap();
+    let (mut remote, worker) =
+        Remote::open(&socket.0).unwrap_or_else(|e| panic!("{e}"));
+    let peer = link::accept(&listener).unwrap();
+    drop(listener);
+    remote.reconnect().unwrap();
+    assert_eq!(remote.exchange(b"resume"), Err(Fault::Carrier));
+    assert!(link::send(&peer, b"late", MAX_FRAME_BYTES).is_err());
+    drop(remote);
+    finished(worker);
+}

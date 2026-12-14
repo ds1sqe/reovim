@@ -159,15 +159,14 @@ fn reconnect(
 }
 
 fn exchanged(link: &Link, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
-    link::send(link, bytes, MAX_FRAME_BYTES).map_err(framed)?;
-    link::recv(link, MAX_FRAME_BYTES).map_err(framed)
-}
-
-fn framed(error: link::FrameError) -> Fault {
-    match error {
-        link::FrameError::Invalid => Error::Invalid.into(),
+    link::send(link, bytes, MAX_FRAME_BYTES).map_err(|error| match error {
+        link::FrameError::Invalid => Fault::Kernel(Error::Invalid),
         link::FrameError::Host(_) => Fault::Carrier,
-    }
+    })?;
+    link::recv(link, MAX_FRAME_BYTES).map_err(|error| match error {
+        link::FrameError::Invalid => Fault::Wire,
+        link::FrameError::Host(_) => Fault::Carrier,
+    })
 }
 
 #[cfg(test)]
