@@ -66,7 +66,7 @@ pub fn boot() -> Booted {
 #[derive(PartialEq, Eq)]
 struct Entry {
     /// What Enter asks the Client to show: the child, or the parent
-    /// for `../`.
+    /// for `../`. Fs snapshots defer name lookup with NONE.
     rd: Rd,
     /// The name under the Container; `..` for the parent.
     name: String,
@@ -156,7 +156,8 @@ impl Module for Loaded {
         ctx.report(prompt, Flags::READ.union(Flags::WRITE), &[prompt::decl()])?;
         self.prompt.set(prompt).map_err(|_| Error::Busy)?;
         self.bind_regions(ctx)?;
-        let dir = container(ctx, self.surface.region()?.ask(ctx)?.target)?;
+        let dir = self.surface.region()?.ask(ctx)?.target;
+        container(ctx, dir)?;
         let buffer = drafted(ctx, None)?;
         let rights = Rights::READ.union(Rights::WRITE);
         let h = ctx.open(buffer, rights)?;
@@ -440,25 +441,40 @@ impl Explorer {
 
 /// The Container the region was opened on. A region over a cell or
 /// over nothing is not the explorer's to show.
-fn container(ctx: &dyn Calls, over: Rd) -> Result<Rd, Error> {
-    if over != NONE && ops::info(ctx, over)?.flags.contains(Flags::CONTAINER) {
-        return Ok(over);
+fn container(
+    ctx: &dyn Calls,
+    over: Rd,
+) -> Result<reovim_kernel_interface::Info, Error> {
+    if over == NONE {
+        return Err(Error::Unsupported);
     }
-    Err(Error::Unsupported)
+    let info = ops::info(ctx, over)?;
+    info.flags
+        .contains(Flags::CONTAINER)
+        .then_some(info)
+        .ok_or(Error::Unsupported)
 }
 
 /// What the Container holds: `../` first where there is a parent, the
 /// Containers below it, then the cells, each group by name as bytes,
 /// which is the order `str` compares in.
 fn listing(ctx: &dyn Calls, dir: Rd) -> Result<Vec<Entry>, Error> {
+    let below = ops::children(ctx, dir)?
+        .into_iter()
+        .map(|rd| entry(ctx, rd))
+        .collect::<Result<Vec<_>, _>>()?;
+    ordered(ctx, dir, below)
+}
+
+fn ordered(
+    ctx: &dyn Calls,
+    dir: Rd,
+    below: Vec<Entry>,
+) -> Result<Vec<Entry>, Error> {
     let mut entries = Vec::new();
     if let Some(parent) = parent_of(ctx, dir)? {
         let name = String::from("..");
         entries.push(Entry { rd: parent, name, container: true, api: false });
-    }
-    let mut below = Vec::new();
-    for rd in ops::children(ctx, dir)? {
-        below.push(entry(ctx, rd)?);
     }
     let (mut dirs, mut cells): (Vec<Entry>, Vec<Entry>) =
         below.into_iter().partition(|entry| entry.container);

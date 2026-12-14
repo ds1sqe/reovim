@@ -4,7 +4,7 @@ use std::rc::{Rc, Weak};
 
 use reovim_client::{Carrier, Client, Clip, Fault, Host, Rvm, bin};
 use reovim_host::{clock, mem};
-use reovim_kernel_interface::Booted;
+use reovim_kernel_interface::{Booted, Op};
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, NoLoader};
 use reovim_module_search::Search;
 use reovim_module_text::Text;
@@ -17,6 +17,8 @@ fn heap() -> Heap {
     let counted = mem::heap();
     Heap { live: counted.live, peak: counted.peak, allocs: counted.allocs }
 }
+
+type Observer = Rc<RefCell<Option<Box<dyn Fn(&Op)>>>>;
 
 type ReplyOverride = Rc<Cell<Option<Result<Vec<u8>, Fault>>>>;
 
@@ -33,6 +35,7 @@ struct Local {
     held: Rc<Cell<bool>>,
     lost_history: Rc<Cell<bool>>,
     reply: ReplyOverride,
+    observer: Observer,
     queued: Option<Vec<u8>>,
     ready: Option<Vec<u8>>,
     gated: bool,
@@ -110,10 +113,18 @@ impl Local {
     }
 
     fn handled(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        use reovim_kernel_interface::wire::{self, Message};
         self.sent.set(self.sent.get() + 1);
-        self.connection
+        let reply = self
+            .connection
             .handle(&self.kernel, bytes, &mut NoLoader)
-            .ok_or(Fault::Wire)
+            .ok_or(Fault::Wire)?;
+        if let Some(observe) = self.observer.borrow().as_ref()
+            && let Some((_, Message::Request(op))) = wire::decode(bytes)
+        {
+            observe(&op);
+        }
+        Ok(reply)
     }
 }
 
@@ -132,6 +143,7 @@ pub struct Rig {
     held: Rc<Cell<bool>>,
     lost_history: Rc<Cell<bool>>,
     reply: ReplyOverride,
+    observer: Observer,
 }
 
 impl Rig {
@@ -195,7 +207,18 @@ impl Rig {
             held: Rc::default(),
             lost_history: Rc::default(),
             reply: Rc::default(),
+            observer: Rc::default(),
         }
+    }
+
+    /// Observe completed requests before the Client gets the reply.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("observe-requests");
+    /// rig.observe(|_| {});
+    /// ```
+    pub fn observe(&self, observe: impl Fn(&Op) + 'static) {
+        *self.observer.borrow_mut() = Some(Box::new(observe));
     }
 
     /// Load a server-side test fixture under `/module/<name>`.
@@ -315,6 +338,7 @@ impl Rig {
             held: self.held.clone(),
             lost_history: self.lost_history.clone(),
             reply: self.reply.clone(),
+            observer: self.observer.clone(),
             queued: None,
             ready: None,
             gated: false,

@@ -4,16 +4,22 @@ use super::{Entry, container, creating, listing, parent_of, shown, spans};
 use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
 use core::cell::{Cell, RefCell};
 use reovim_client_api::{NONE, directory, part, window};
+use reovim_fs_api::members;
 use reovim_kernel_interface::{
     Booted, Calls, Driver, DriverId, Error, Flags, Handle, Hash, Kind, Module,
     Rd, Reply, Rights,
 };
 use reovim_sdk::ops;
 
+enum Revision {
+    Events(u64),
+    Directory(u64),
+}
+
 struct Snapshot {
     dir: Rd,
-    watch: Handle,
-    cursor: u64,
+    handle: Handle,
+    revision: Revision,
     entries: Vec<Entry>,
     text: String,
 }
@@ -95,7 +101,7 @@ impl directory::Api for Provider {
         let source = match self.register_source(ctx) {
             Ok(source) => source,
             Err(error) => {
-                ops::close(ctx, snap.watch)?;
+                ops::close(ctx, snap.handle)?;
                 return Err(error);
             }
         };
@@ -106,21 +112,26 @@ impl directory::Api for Provider {
 
     fn entry(
         &self,
-        _: &dyn Calls,
+        ctx: &dyn Calls,
         _: Rd,
         row: directory::Row,
     ) -> Result<Rd, Error> {
         let snapshots = self.snapshots.borrow();
         let snap = snapshots.get(&row.source).ok_or(Error::Gone)?;
-        Ok(snap
-            .entries
-            .get(usize::try_from(row.row).map_err(|_| Error::Invalid)?)
-            .map_or(NONE, |e| e.rd))
+        let index = usize::try_from(row.row).map_err(|_| Error::Invalid)?;
+        let Some(entry) = snap.entries.get(index) else { return Ok(NONE) };
+        if entry.rd != NONE {
+            return Ok(entry.rd);
+        }
+        match ops::lookup(ctx, snap.dir, &entry.name) {
+            Err(Error::Gone) => Ok(NONE),
+            found => found,
+        }
     }
 
     fn position(
         &self,
-        _: &dyn Calls,
+        ctx: &dyn Calls,
         _: Rd,
         find: directory::Find,
     ) -> Result<u64, Error> {
@@ -128,10 +139,23 @@ impl directory::Api for Provider {
         let snap = snapshots.get(&find.source).ok_or(Error::Gone)?;
         let fallback =
             find.fallback.min(snap.entries.len().saturating_sub(1) as u64);
+        if find.entry == NONE {
+            return Ok(fallback);
+        }
+        let name = if matches!(snap.revision, Revision::Directory(_))
+            && ops::parent(ctx, find.entry)? == snap.dir
+        {
+            ops::info(ctx, find.entry)?.name
+        } else {
+            None
+        };
         Ok(snap
             .entries
             .iter()
-            .position(|entry| entry.rd == find.entry)
+            .position(|entry| {
+                entry.rd == find.entry
+                    || entry.rd == NONE && name.as_ref() == Some(&entry.name)
+            })
             .map_or(fallback, |row| row as u64))
     }
 
@@ -156,8 +180,16 @@ impl directory::Api for Provider {
     ) -> Result<bool, Error> {
         let mut snapshots = self.snapshots.borrow_mut();
         let snap = snapshots.get_mut(&source).ok_or(Error::Gone)?;
-        let (events, cursor) = ops::since(ctx, snap.cursor)?;
-        snap.cursor = cursor;
+        let cursor = match &mut snap.revision {
+            Revision::Directory(version) => {
+                let mut calls = ctx;
+                let now = members::Call(&mut calls, snap.handle).version()?;
+                return Ok(now != *version);
+            }
+            Revision::Events(cursor) => cursor,
+        };
+        let (events, next) = ops::since(ctx, *cursor)?;
+        *cursor = next;
         let membership = events.iter().any(|e| {
             e.kind == Kind::Overflow
                 || e.rd == snap.dir
@@ -183,7 +215,7 @@ impl directory::Api for Provider {
             .borrow_mut()
             .insert(ask.source, snap)
             .ok_or(Error::Gone)?;
-        ops::close(ctx, old.watch)?;
+        ops::close(ctx, old.handle)?;
         ctx.changed(ask.source, Kind::Modify)?;
         Ok(listed)
     }
@@ -191,7 +223,7 @@ impl directory::Api for Provider {
     fn release(&self, ctx: &dyn Calls, _: Rd, source: Rd) -> Result<(), Error> {
         let snap =
             self.snapshots.borrow_mut().remove(&source).ok_or(Error::Gone)?;
-        let closed = ops::close(ctx, snap.watch);
+        let closed = ops::close(ctx, snap.handle);
         let retired = ctx.unregister(source);
         closed.and(retired)
     }
@@ -218,17 +250,24 @@ impl Snapshot {
         ctx: &dyn Calls,
         dir: Rd,
     ) -> Result<(Self, Vec<window::Span>), Error> {
-        container(ctx, dir)?;
-        let watch = ops::watch(ctx, dir)?;
-        let result = (|| {
-            let (_, cursor) = ops::since(ctx, 0)?;
-            let entries = listing(ctx, dir)?;
+        let native = container(ctx, dir)?.apis.contains(&members::hash());
+        let handle = if native {
+            ctx.open(dir, Rights::READ)?
+        } else {
+            ops::watch(ctx, dir)?
+        };
+        let read = if native {
+            read_members(ctx, dir, handle)
+        } else {
+            watched(ctx, dir)
+        };
+        let result = read.and_then(|(revision, entries)| {
             let spans = listing_spans(&entries)?;
             let text = shown(&entries);
-            Ok((Self { dir, watch, cursor, entries, text }, spans))
-        })();
+            Ok((Self { dir, handle, revision, entries, text }, spans))
+        });
         if result.is_err() {
-            ops::close(ctx, watch)?;
+            ops::close(ctx, handle)?;
         }
         result
     }
@@ -249,4 +288,33 @@ fn listing_spans(entries: &[Entry]) -> Result<Vec<window::Span>, Error> {
         return Err(Error::Invalid);
     }
     Ok(spans)
+}
+
+fn watched(ctx: &dyn Calls, dir: Rd) -> Result<(Revision, Vec<Entry>), Error> {
+    let (_, cursor) = ops::since(ctx, 0)?;
+    Ok((Revision::Events(cursor), listing(ctx, dir)?))
+}
+
+fn read_members(
+    mut ctx: &dyn Calls,
+    dir: Rd,
+    handle: Handle,
+) -> Result<(Revision, Vec<Entry>), Error> {
+    let mut call = members::Call(&mut ctx, handle);
+    let mut page = call.first()?;
+    let version = page.version;
+    let mut below = Vec::new();
+    loop {
+        below.extend(page.items.into_iter().map(|item| Entry {
+            rd: NONE,
+            name: item.name,
+            container: item.directory,
+            api: true,
+        }));
+        if !page.more {
+            break;
+        }
+        page = call.more()?;
+    }
+    Ok((Revision::Directory(version), super::ordered(ctx, dir, below)?))
 }

@@ -15,6 +15,7 @@ mod ignore_glob;
 #[cfg(test)]
 mod ignore_tests;
 mod ignoring;
+mod members;
 mod native;
 mod scanning;
 
@@ -58,7 +59,8 @@ enum Observation {
 /// The Driver and its Module in one; pass it twice at `load`.
 pub struct Fs {
     root: String,
-    decls: [Decl; 2],
+    decls: [Decl; 3],
+    pages: RefCell<BTreeMap<u64, members::Remaining>>,
     nodes: RefCell<BTreeMap<Rd, Node>>,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
     by_path: RefCell<BTreeMap<String, Rd>>,
@@ -125,7 +127,8 @@ impl Fs {
     pub fn new(root: String) -> Self {
         Self {
             root,
-            decls: [fs::decl(), scan::decl()],
+            decls: [fs::decl(), scan::decl(), reovim_fs_api::members::decl()],
+            pages: RefCell::default(),
             nodes: RefCell::new(BTreeMap::new()),
             saves: RefCell::default(),
             by_path: RefCell::new(BTreeMap::new()),
@@ -412,6 +415,7 @@ impl Driver for Fs {
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
+        self.pages.borrow_mut().remove(&h);
         let closed = match self.sources.borrow_mut().close(h) {
             Ok(closed) => closed,
             Err(error) => return Reply::err(error),
@@ -477,6 +481,13 @@ impl Driver for Fs {
         }
         if api == fs_native::hash() {
             return fs_native::dispatch(self, ctx, rd, number, input).into();
+        }
+        if api == reovim_fs_api::members::hash() {
+            let reader = members::Reader { fs: self, cookie: h };
+            return reovim_fs_api::members::dispatch(
+                &reader, ctx, rd, number, input,
+            )
+            .into();
         }
         if api == scan::hash() {
             return scan::dispatch(self, ctx, rd, number, input).into();

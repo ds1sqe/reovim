@@ -84,6 +84,7 @@ impl Editor {
     }
 
     pub(super) fn checktime(&self, ctx: &dyn Calls) -> Result<String, Error> {
+        self.refresh_directory(ctx, None)?;
         let mut report = Report::default();
         for item in self.listed(ctx)? {
             report.record(&item.path, self.check_file(ctx, item.draft));

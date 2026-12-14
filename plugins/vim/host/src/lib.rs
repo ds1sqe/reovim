@@ -1416,19 +1416,28 @@ impl Editor {
         self.repl_resumed(ctx)?;
         self.startup_commands(ctx)?;
         self.accepted_line(ctx)?;
-        self.refresh_directory(ctx, None)?;
         self.picked(ctx);
         self.ensure_prompt(ctx)?;
         if !self.stay()?.asked.get() {
-            let stay = self.stay()?;
-            let keys = stay.surface.region()?.take_keys(ctx)?;
-            stay.keyboard_pending
-                .set(stay.keyboard_pending.get() + keys.len() as u64);
-            keys.into_iter()
-                .try_for_each(|press| self.notebook_input(ctx, press))?;
+            self.take_input(ctx)?;
         }
         self.queued(ctx)?;
         Ok(())
+    }
+
+    fn take_input(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let stay = self.stay()?;
+        let keys = stay.surface.region()?.take_keys(ctx)?;
+        if keys.is_empty() {
+            return Ok(());
+        }
+        // Losing the directory must not consume the keys used to leave it.
+        if let Err(error) = self.refresh_directory(ctx, None) {
+            self.fails(&format!("list directory: {error:?}"));
+        }
+        stay.keyboard_pending
+            .set(stay.keyboard_pending.get() + keys.len() as u64);
+        keys.into_iter().try_for_each(|press| self.notebook_input(ctx, press))
     }
 
     fn publish_message(&self, ctx: &dyn Calls) -> Result<(), Error> {

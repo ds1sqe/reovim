@@ -135,3 +135,145 @@ fn refused_relist_preserves_the_previous_source_and_entry() {
     assert_eq!(module.watches.get(), 0);
     ops::close(&ctx, h).unwrap();
 }
+
+fn outside(name: &str, keys: &str) {
+    let (it, mut tui) = Windows::with_tui(name);
+    it.rig.file("dir/middle", b"");
+    it.rig.file("dir/last", b"");
+    common::completed(&it.host, &mut tui, ":e dir<CR>G");
+    assert_eq!(it.editor.position().0, 2);
+    it.rig.file("dir/first", b"");
+    common::completed(&it.host, &mut tui, keys);
+    assert_eq!(it.editor.text(), "../\nfirst\nlast\nmiddle\n");
+    assert_eq!(it.editor.position().0, 3);
+    std::fs::remove_file(it.rig.dir().join("dir/last")).unwrap();
+    common::completed(&it.host, &mut tui, keys);
+    assert_eq!(it.editor.text(), "../\nfirst\nmiddle\n");
+    assert_eq!(it.editor.position().0, 2);
+}
+
+#[test]
+fn outside_on_key() {
+    outside("directory-key", "0");
+}
+
+#[test]
+fn outside_on_checktime() {
+    outside("directory-checktime", ":checktime<CR>");
+}
+
+fn reads(it: &Windows, after: impl Fn() + 'static) -> Rc<Cell<usize>> {
+    let count = Rc::new(Cell::new(0));
+    let calls = count.clone();
+    it.rig.observe(move |op| {
+        if let reovim_kernel_interface::Op::Call { api, method: 1, .. } = op
+            && *api == reovim_fs_api::members::hash()
+        {
+            calls.set(calls.get() + 1);
+            after();
+        }
+    });
+    count
+}
+
+#[test]
+fn outside_during_first_read() {
+    let (it, mut tui) = Windows::with_tui("directory-during");
+    // The mutation lands between the first and last page.
+    for i in 0..300 {
+        it.rig.file(&format!("dir/old{i}"), b"");
+    }
+    let new = it.rig.dir().join("dir/new");
+    let calls = reads(&it, move || {
+        if !new.exists() {
+            std::fs::write(&new, b"").unwrap();
+        }
+    });
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    common::completed(&it.host, &mut tui, "0");
+    assert!(it.editor.text().contains("new\n"));
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn outside_idle_does_not_probe() {
+    let (it, mut tui) = Windows::with_tui("directory-idle");
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    it.rig.observe(move |op| {
+        if let reovim_kernel_interface::Op::Call { api, method: 0, .. } = op
+            && *api == reovim_fs_api::members::hash()
+        {
+            count.set(count.get() + 1);
+        }
+    });
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let start = calls.get();
+    // A second of 20 ms terminal ticks, including forced repaints.
+    for _ in 0..50 {
+        tui.tick().unwrap();
+        tui.frame(80, 24).unwrap();
+    }
+    assert_eq!(calls.get(), start);
+    common::completed(&it.host, &mut tui, "j");
+    assert_eq!(calls.get(), start + 1);
+}
+
+#[test]
+fn outside_large_listing_opens_once_without_overflow() {
+    let (it, mut tui) = Windows::with_tui("directory-large");
+    for n in 0..2000 {
+        it.rig.file(&format!("dir/file{n:04}"), b"");
+    }
+    let calls = reads(&it, || {});
+    common::completed(&it.host, &mut tui, ":e dir<CR>G");
+    tui.tick().unwrap();
+    let frame = tui.frame(80, 24).unwrap();
+    assert!(frame.lines.iter().any(|row| row.contains("file1999")));
+    let ctx = it.host.own();
+    let log = cell::resolve(&ctx, ROOT, "/sys/log").unwrap();
+    let bytes = ops::bytes(&ctx, log).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("overflow caller="));
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn outside_checktime_without_keyboard_input() {
+    use reovim_sdk::dynamic::{self, Value};
+    let (it, mut tui) = Windows::with_tui("directory-direct");
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    it.rig.file("dir/new", b"");
+    let ctx = it.host.own();
+    let rd = cell::resolve(&ctx, ROOT, "/self/vim/bin/checktime").unwrap();
+    let (hash, method) = ops::method(&ctx, rd, "value").unwrap();
+    let request = Value::Record(vec![
+        ("surface".into(), Value::Utf8("/self/vim".into())),
+        ("args".into(), Value::Record(vec![])),
+    ]);
+    let input = dynamic::encode(&method.input, &request).unwrap();
+    ops::call(&ctx, rd, hash, &method, input).unwrap();
+    assert_eq!(it.editor.text(), "../\nnew\n");
+}
+
+#[test]
+fn outside_removed_entry_falls_back_to_its_row() {
+    let (it, mut tui) = Windows::with_tui("directory-removed");
+    it.rig.file("dir/first", b"");
+    it.rig.file("dir/last", b"survived\n");
+    common::completed(&it.host, &mut tui, ":e dir<CR>j");
+    std::fs::remove_file(it.rig.dir().join("dir/first")).unwrap();
+    common::completed(&it.host, &mut tui, "0");
+    assert_eq!(it.editor.text(), "../\nlast\n");
+    assert_eq!(it.editor.position().0, 1);
+    common::completed(&it.host, &mut tui, "<CR>");
+    assert_eq!(it.editor.text(), "survived\n");
+}
+
+#[test]
+fn outside_removed_directory_still_allows_quit() {
+    let (it, mut tui) = Windows::with_tui("directory-lost");
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    std::fs::remove_dir(it.rig.dir().join("dir")).unwrap();
+    let step = common::completed(&it.host, &mut tui, ":qa!<CR>");
+    assert_eq!(step, reovim_client_tui::Step::Quit(0));
+}

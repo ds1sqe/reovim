@@ -130,3 +130,23 @@ declare! {
         0 lookup(path: utf8(4096)) -> Rd: READ;
     }
 }
+
+declare! {
+    /// Direct directory members, independent of previously opened paths.
+    /// Version observes directory metadata. First captures it before
+    /// reading the names once. While more is true, continue on the same
+    /// handle. Another first or closing the handle drops the remainder.
+    /// Resolve a name with Lookup only when its Resource is needed.
+    ///
+    /// ```
+    /// use reovim_fs_api::members;
+    /// assert_eq!(members::decl().method(0).unwrap().name, "version");
+    /// ```
+    api members ver 1 {
+        0 version() -> u64: READ;
+        1 first() -> Page: READ;
+        2 more() -> Page: READ;
+    }
+    record Item { name: utf8(255), directory: bool }
+    record Page { version: u64, items: [Item; 256], more: bool }
+}

@@ -953,12 +953,37 @@ echo one > "$DIR/tree/note"
 start explore "$DIR/tree" "$BIN ."
 shown explore '^tree  1:1  \[readonly\]' bottom
 shown explore '^\.\./'
-keys explore j j Enter
+keys explore j j
+shown explore '^tree  3:1  \[readonly\]' bottom
+touch "$DIR/tree/new.txt"
+keys explore 0
+shown explore '^new\.txt'
+shown explore '^tree  4:1  \[readonly\]' bottom
+rm "$DIR/tree/new.txt"
+keys explore ':checktime' Enter
+shown explore '^tree  3:1  \[readonly\]' bottom
+if "${TMUX[@]}" capture-pane -p -t explore | grep -q '^new\.txt'; then
+    fail "removed name stayed in the directory"
+fi
+keys explore Enter
 editing explore note
 shown explore 'one$'
 keys explore : q Enter
 ended explore
 [[ "$ENDED" == 0 ]] || fail ":q left the file the listing opened"
+
+# A large directory must not overflow the event ring on first read.
+mkdir "$DIR/many"
+touch "$DIR/many"/file{0000..1999}
+start many "$DIR/many" "$BIN ."
+shown many '^file0000'
+keys many G
+shown many '^file1999'
+said="$("$BIN" cli dmesg)"
+[[ "$said" != *"overflow caller="* ]] || fail "listing overflowed the ring"
+keys many ':qa!' Enter
+ended many
+[[ "$ENDED" == 0 ]] || fail "the large listing did not quit"
 
 # Window options set at startup follow a file opened from the listing.
 mkdir -p "$DIR/tree-config/reovim"
