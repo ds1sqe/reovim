@@ -107,6 +107,38 @@ fn item(at: u64, placement: u8, text: &str) -> Virtual {
     }
 }
 
+fn rows_with_moved_marker(decoration: Virtual) -> Vec<String> {
+    let text = "abcd\n";
+    let mut values = Values {
+        wrap: true,
+        list: true,
+        continuation_mark: String::new(),
+        ..Values::default()
+    };
+    values.listchars.lf.glyph = "日".into();
+    values.listchars.lf.mode = 1;
+    let rows =
+        build(text, 5, &values, &[], 0, (0, text.len()), (&[decoration], &[]));
+    rows.iter()
+        .map(|row| {
+            let glyphs = row.painted.as_deref().unwrap_or(&row.glyphs);
+            glyphs.iter().map(|g| g.c).collect()
+        })
+        .collect()
+}
+
+#[test]
+fn below_at_line_end_follows_the_moved_marker() {
+    let rows = rows_with_moved_marker(item(4, Virtual::BELOW, "B"));
+    assert_eq!(rows, ["abcd", "日", "B"]);
+}
+
+#[test]
+fn overlay_leaves_the_end_cell_before_a_moved_marker_empty() {
+    let overlay = Virtual { column: 4, ..item(0, Virtual::OVERLAY, "X") };
+    assert_eq!(rows_with_moved_marker(overlay), ["abcd", "日"]);
+}
+
 #[test]
 fn inline_and_source_tabs_share_display_stops_and_eol_is_not_source() {
     let text = "a\tb\n";
