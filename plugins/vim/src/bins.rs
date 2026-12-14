@@ -124,9 +124,14 @@ reovim_sdk::declare! {
     /// as a `:` line, which the resolver's `Command` bounds at 4096.
     /// A quoted LINE opts into a third optional presentation doc; legacy
     /// unquoted lines retain their entire rest, including pipes/spaces.
-    api bound ver 2 {
+    api bound ver 3 {
     }
-    record Args { keys: utf8(64), line: rest(4096), doc: utf8(256) }
+    record Args {
+        keys: utf8(64),
+        line: rest(4096),
+        doc: utf8(256),
+        conditions: utf8(4096)
+    }
 }
 
 reovim_sdk::declare! {

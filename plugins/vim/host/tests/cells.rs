@@ -119,6 +119,7 @@ fn the_registers_are_listed_by_every_name_one_can_have() {
             "view",
             "over",
             "mode",
+            "kind",
             "pending",
             "saving",
             "registers",

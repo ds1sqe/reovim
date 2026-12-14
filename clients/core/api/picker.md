@@ -146,13 +146,26 @@ empty hints and since=0. Modify announces prefix/binding/Leader changes.
 Keys retain their original notation (64 bytes); line is at most 4096 and
 doc at most 256. The map keeps at most 4096 bindings and 4 MiB encoded data;
 overflow preserves the previous map. Docs are the optional third argument
-to the existing bind command, default empty; two-argument syntax remains. Quoted command text opts into the optional
-third argument: `bind KEYS "LINE" "DOC"`. Unquoted command text still takes
+to the existing bind command, default empty. Quoted command text opts into
+the optional third argument in `bind KEYS "LINE" "DOC"`. Unquoted text takes
 the entire rest of its line, including pipes and spaces. Replay quotes
 command and doc only when a description exists.
-The Experimental bound command is version 2; its providers and direct
-callers migrate together. There is no second bind method. Empty doc
-uses the simple command's metadata first line, then the bound line.
+An empty doc uses the simple command's metadata first line, then the bound
+line. The Experimental bound command v3 adds a final conditions string of
+whitespace-separated pairs. Scripts put each pair before the keys, as in
+`bind -in window.kind=directory q "quit" "Close the listing"`.
+
+Every `-in NAME=VALUE` must match. A repeated name or malformed pair gives
+E474. An unserved name never matches and produces one warning per session.
+The read-only `/self/dev/windows/N/kind` forwards the owner's kind when it
+provides one. Vim serves text, directory, output and repl. The picker takes
+input separately. The focused window supplies `window.kind` at resolution,
+including the shortcuts offered by the command picker and hints.
+
+More pairs win, then the later line. Matching keys and the same pairs in
+any order replace a binding, or remove it for an empty line. Replay keeps
+the pairs in written order and omits removed defaults. A recording's stop
+key takes priority over a new binding.
 
 Which-key reads Context.keymap through this declaration, never parses the
 replay script or names a concrete editing Plugin. It shows continuations

@@ -276,8 +276,13 @@ impl Editor {
         _: Rd,
         args: bound::Args,
     ) -> Result<String, Error> {
-        let bound::Args { keys, line, doc } = args;
-        self.did(ctx, move |vim| vim.bind_with_doc(&keys, &line, &doc))
+        let bound::Args { keys, line, doc, conditions } = args;
+        let message = self
+            .did(ctx, |vim| vim.bind_when(&keys, &line, &doc, &conditions))?;
+        if message.is_empty() {
+            self.check_facts(ctx, &conditions)?;
+        }
+        Ok(message)
     }
 }
 

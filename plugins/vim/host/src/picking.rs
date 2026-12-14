@@ -86,6 +86,7 @@ impl Editor {
         let (prompt, entries, choices) = match source {
             "buffers" => self.pick_buffers(ctx)?,
             "commands" => {
+                self.read_facts(ctx)?;
                 commands::source(&metadata(ctx)?, &self.vim.borrow())?
             }
             _ => return Err(Error::Invalid),

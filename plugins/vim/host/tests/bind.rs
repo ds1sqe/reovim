@@ -167,6 +167,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind ]b \"bnext\" \"Next buffer\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
             "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
+            "bind -in window.kind=directory q \"quit\" \"Close the listing\"\n",
         )
     );
     typed(&host, &mut tui, ":bind <lt>Nope> cli<CR>");
@@ -199,6 +200,7 @@ fn a_bad_notation_is_said_and_nothing_bound() {
             "bind ]b \"bnext\" \"Next buffer\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
             "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
+            "bind -in window.kind=directory q \"quit\" \"Close the listing\"\n",
         ),
         "as it was"
     );
@@ -263,7 +265,7 @@ fn leader_before_and_after_a_set() {
 }
 
 #[test]
-fn two_keys_that_read_the_same_answer_in_the_maps_order() {
+fn the_later_binding_wins_after_a_leader_change() {
     let (rig, mut tui, host, _seen) = three("bind-leader-order");
     typed(&host, &mut tui, ":bind <lt>Leader>w write<CR>");
     typed(&host, &mut tui, ":set leader=,<CR>");
@@ -298,13 +300,14 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
             "bind ]b \"bnext\" \"Next buffer\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
             "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
+            "bind -in window.kind=directory q \"quit\" \"Close the listing\"\n",
         )
     );
 
-    // Both read `\w` now; the first in the map's order answers, so
-    // the file is written and the editor is still here.
+    // The later quit refuses to discard the edit.
     typed(&host, &mut tui, "x\\w");
-    assert_eq!(rig.disk("note"), b"ne\ntwo\nthree\n");
+    assert!(said(&mut tui).starts_with("E37:"));
+    assert_eq!(rig.disk("note"), b"one\ntwo\nthree\n");
 
     // One unbind takes both, and there is nothing left to take.
     typed(&host, &mut tui, ":bind \\w<CR>");
@@ -336,6 +339,7 @@ fn two_keys_that_read_the_same_answer_in_the_maps_order() {
             "bind ]b \"bnext\" \"Next buffer\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
             "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
+            "bind -in window.kind=directory q \"quit\" \"Close the listing\"\n",
         )
     );
     typed(&host, &mut tui, ":bind \\w<CR>");
@@ -354,6 +358,7 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "view",
             "over",
             "mode",
+            "kind",
             "pending",
             "saving",
             "registers",
@@ -477,6 +482,7 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
             "bind ]b \"bnext\" \"Next buffer\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
             "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
+            "bind -in window.kind=directory q \"quit\" \"Close the listing\"\n",
         ),
         "an unbound default is no line"
     );
@@ -521,6 +527,7 @@ fn the_keymap_cell_is_a_script_that_makes_it() {
             "bind ]b \"bnext\" \"Next buffer\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
             "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
+            "bind -in window.kind=directory q \"quit\" \"Close the listing\"\n",
         )
     );
 }
@@ -806,6 +813,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
                 ("keys", reovim_sdk::dynamic::Value::Utf8(keys.into())),
                 ("line", reovim_sdk::dynamic::Value::Utf8(line.into())),
                 ("doc", reovim_sdk::dynamic::Value::Utf8(String::new())),
+                ("conditions", reovim_sdk::dynamic::Value::Utf8(String::new())),
             ],
         )
     };
@@ -846,6 +854,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
             "bind ]b \"bnext\" \"Next buffer\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
             "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
+            "bind -in window.kind=directory q \"quit\" \"Close the listing\"\n",
         ),
         "as it was"
     );
@@ -879,6 +888,7 @@ fn keys_with_a_blank_and_a_line_with_a_newline_are_refused() {
             "bind ]b \"bnext\" \"Next buffer\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
             "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
+            "bind -in window.kind=directory q \"quit\" \"Close the listing\"\n",
         )
     );
 }

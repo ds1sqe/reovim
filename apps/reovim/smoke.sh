@@ -1019,6 +1019,20 @@ keys tree-cli ':qa!' Enter
 ended tree-cli
 [[ "$ENDED" == 0 ]] || fail "the shell did not return to the file window"
 
+# Check the actual preset and the editor's own message stream.
+check_kind_preset() {
+    local root=/session/1/client/1/self/vim
+    local -a cli=("$BIN" cli)
+    if [[ -n "${1:-}" ]]; then cli+=(--socket "$1"); fi
+    "${cli[@]}" cat "$root/keymap" > "$DIR/kind-map"
+    grep -Fx 'bind -in window.kind=directory q "quit" "Close the listing"' \
+        "$DIR/kind-map" || fail 'missing directory binding'
+    "${cli[@]}" cat "$root/messages" > "$DIR/kind-messages"
+    if grep -aFq 'unserved fact window.kind' "$DIR/kind-messages"; then
+        fail 'window.kind unavailable at startup'
+    fi
+}
+
 # Both splits return to the shared unnamed draft after the listing closes.
 start tree-split "$DIR/tree" "$BIN"
 editing tree-split '\[No Name\]'
@@ -1422,6 +1436,7 @@ printf '%s\n' 'set leader=\' 'bind <Leader>w write' \
     > "$DIR/bound-home/reovim/init"
 start bound "$DIR/bound" "XDG_CONFIG_HOME='$DIR/bound-home' $BIN f"
 editing bound f
+check_kind_preset
 keys bound x '\' w
 holds "$DIR/bound/f" 'ne'
 
@@ -1467,6 +1482,7 @@ wanted+=$'\nbind [h "GitPreviousHunk" "Previous Git hunk"'
 wanted+=$'\nbind ]b "bnext" "Next buffer"'
 wanted+=$'\nbind ]d "DiagnosticNext" "Next diagnostic"'
 wanted+=$'\nbind ]h "GitNextHunk" "Next Git hunk"'
+wanted+=$'\nbind -in window.kind=directory q "quit" "Close the listing"'
 [[ "$keymap" == "$wanted" ]] \
     || fail "the keymap holds $(tr '\n' ' ' <<< "$keymap")"
 [[ "$("$BIN" cli cat "$vim/options/leader")" == '\' ]] \
@@ -1876,6 +1892,32 @@ clipboard_equals() {
     done
     fail "clipboard job did not produce the expected fixture value"
 }
+
+# An immediate q belongs to the directory, except when recording.
+start kind "$DIR" "$BIN plan-copy"
+shown kind '^plan-copy  1:1  \[readonly\]' bottom
+check_kind_preset
+keys kind j Enter
+shown kind 'plan-copy .*Plan the launch$'
+keys kind Space s C 'Close the listing'
+shown kind 'No matches'
+keys kind Escape q a C-w h
+shown kind '^\*plan-copy '
+[[ "$("$BIN" cli cat "$vim/recording")" == a ]] || fail 'lost recording'
+keys kind q j
+shown kind '^plan-copy  3:1  \[readonly\]' bottom
+[[ -z "$("$BIN" cli cat "$vim/recording")" ]] || fail 'still recording'
+keys kind Space s C 'Close the listing'
+shown kind ':quit  q  Close the listing'
+keys kind Escape q
+shown kind '^+\?Plan the launch$'
+keys kind q a i x Escape q @ a
+shown kind '^+\?xxPlan the launch$'
+keys kind Space e
+shown kind 'plan-copy .*xxPlan the launch$'
+keys kind ':qa!' Enter
+ended kind
+[[ "$ENDED" == 0 ]] || fail 'directory binding journey did not quit'
 
 # A directory stays beside successive files, and its path reopens the file.
 start treeplans "$DIR" "$BIN plan-copy"
@@ -2388,6 +2430,7 @@ ended wild
 # --- no file: an unnamed buffer, E32 on :w, nothing written ---------
 start unnamed "$DIR" "$BIN"
 editing unnamed '\[No Name\]'
+check_kind_preset
 keys unnamed i "hi" Escape : w Enter
 shown unnamed "E32: No file name"
 keys unnamed : q ! Enter
@@ -2641,6 +2684,7 @@ finish_relay() {
 }
 
 start_relay recovery
+check_kind_preset "$socket"
 touch "$DIR/garble"
 notice='Info: invalid server reply, reconnected'
 shown recovery "$notice" bottom

@@ -351,7 +351,7 @@ impl OptionSpec {
             }
             Owner::Leader if vim.keymap.read(value).is_some() => {
                 vim.keymap.leader = value.into();
-                vim.keymap.revision = vim.keymap.revision.wrapping_add(1);
+                vim.keymap.changed();
                 vim.refresh_held_binding();
             }
             _ => return false,
@@ -901,7 +901,7 @@ impl Vim {
                 if self.keymap.leader == last && old != last =>
             {
                 self.keymap.leader = old;
-                self.keymap.revision = self.keymap.revision.wrapping_add(1);
+                self.keymap.changed();
                 self.refresh_held_binding();
             }
             (Saved::View(old), Saved::View(last)) => {

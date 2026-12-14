@@ -470,6 +470,15 @@ fn command_search_shows_live_keys_aliases_arguments_and_docs() {
     assert!(!s.picker().contains(":edit beta  gx"));
 }
 
+fn bound_command(binding: &str) -> &str {
+    let mut args = binding.split_whitespace().skip(1).peekable();
+    while args.peek() == Some(&"-in") {
+        args.next();
+        args.next().unwrap();
+    }
+    args.nth(1).unwrap().trim_matches('"')
+}
+
 #[test]
 fn every_installed_default_names_a_command() {
     for picker in [false, true] {
@@ -479,8 +488,7 @@ fn every_installed_default_names_a_command() {
         let map = String::from_utf8(ops::bytes(&ctx, rd).unwrap()).unwrap();
         let names = reovim_rig::listed(&s.host, "/self/vim/bin");
         for binding in map.lines() {
-            let name = binding.split_whitespace().nth(2).unwrap();
-            let name = name.trim_matches('"');
+            let name = bound_command(binding);
             assert!(names.iter().any(|n| n == name), "{binding}");
         }
         let alt = if picker { "pick commands" } else { "cli" };

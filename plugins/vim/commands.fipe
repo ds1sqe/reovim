@@ -88,9 +88,9 @@ pub wqall: Result<(), String>
 pub xall: Result<(), String>
 ## Cancel the current draft's pending flush without undoing local text.
 pub cancel: Result<String, String>
-## Bind keys to a command line, or remove a binding with an empty line.
+## Bind keys to a command line. Use -in NAME=VALUE before keys.
 pub bind: (keys: String = "") -> (line: String = "") ->
-    (doc: String = "") -> Result<(), String>
+    (doc: String = "") -> (conditions: String = "") -> Result<(), String>
 ## Print the current point or selected range as a locator.
 pub point: (col: Bool = False) -> (relative: Bool = False) -> (yank: Bool = False) ->
     (text: Bool = False) -> Result<String, String>

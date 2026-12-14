@@ -1307,6 +1307,15 @@ impl Dev {
             Held::Attached(root, part) => {
                 self.bar_read(ctx, h, root, part, at, len)
             }
+            Held::Within(window, PanePart::Kind) => {
+                let (_, source) = self
+                    .state
+                    .borrow()
+                    .pane(window)?
+                    .kind
+                    .ok_or(Error::Gone)?;
+                Ok(part(&ops::bytes(ctx, source)?, at, len))
+            }
             Held::Within(window, PanePart::View) => self.viewed(
                 ctx,
                 window,

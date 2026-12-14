@@ -259,6 +259,10 @@ impl Editor {
         Ok(())
     }
 
+    pub(super) fn output_draft(&self, draft: Rd) -> bool {
+        self.outputs.borrow().values().any(|o| o.draft == draft)
+    }
+
     pub(super) fn output_key(
         &self,
         key: &Input,

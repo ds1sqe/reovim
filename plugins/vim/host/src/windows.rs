@@ -60,6 +60,7 @@ impl Editor {
         let stay = self.stay()?;
         let ids = [
             cells.mode,
+            cells.kind,
             cells.pending,
             cells.recording,
             cells.search,
@@ -102,6 +103,18 @@ impl Editor {
         drop(facts);
         ctx.changed(rd, Kind::Modify)?;
         Ok(true)
+    }
+
+    pub(super) fn window_kind(&self, stay: &Stay) -> &'static str {
+        if self.owns_directory_draft(stay.draft) {
+            "directory\n"
+        } else if self.output_draft(stay.draft) {
+            "output\n"
+        } else if self.repl_buffer(stay.draft) {
+            "repl\n"
+        } else {
+            "text\n"
+        }
     }
 
     fn context_home(&self, ctx: &dyn Calls) -> Result<Rd, Error> {
@@ -512,6 +525,7 @@ impl Cells {
             self.view,
             self.over,
             self.mode,
+            self.kind,
             self.pending,
             self.saving,
             self.marks,

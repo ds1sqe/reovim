@@ -195,6 +195,7 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
             "bind ]b \"bnext\" \"Next buffer\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
             "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
+            "bind -in window.kind=directory q \"quit\" \"Close the listing\"\n",
         )
     );
 
@@ -227,6 +228,7 @@ fn the_keymap_lists_the_default_and_bind_takes_it() {
             "bind ]b \"bnext\" \"Next buffer\"\n",
             "bind ]d \"DiagnosticNext\" \"Next diagnostic\"\n",
             "bind ]h \"GitNextHunk\" \"Next Git hunk\"\n",
+            "bind -in window.kind=directory q \"quit\" \"Close the listing\"\n",
         ),
     );
 

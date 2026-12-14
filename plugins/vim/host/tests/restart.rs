@@ -76,6 +76,7 @@ fn one_editor_started_twice_serves_every_cell() {
             "view",
             "over",
             "mode",
+            "kind",
             "pending",
             "saving",
             "registers",

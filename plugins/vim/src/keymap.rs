@@ -57,12 +57,45 @@ pub struct Held {
 /// still one option with one home and one writer, `set`.
 #[derive(Debug)]
 pub struct Keymap {
-    /// KEYS as typed, to the `:` line they run.
-    map: BTreeMap<String, Binding>,
+    // Script order breaks ties after a Leader change.
+    map: Vec<Entry>,
+    facts: BTreeMap<String, String>,
+    script: core::cell::OnceCell<String>,
     pub(crate) revision: u64,
     /// What `<Leader>` stands for, as typed.
     pub(crate) leader: String,
     pub(crate) timeout_ms: u32,
+}
+
+#[derive(Debug)]
+struct Entry {
+    binding: Binding,
+    conditions: Vec<(String, String)>,
+}
+
+impl Entry {
+    fn applies(&self, facts: &BTreeMap<String, String>) -> bool {
+        self.conditions
+            .iter()
+            .all(|(name, value)| facts.get(name) == Some(value))
+    }
+
+    fn same(&self, conditions: &[(String, String)]) -> bool {
+        self.conditions.len() == conditions.len()
+            && conditions.iter().all(|pair| self.conditions.contains(pair))
+    }
+
+    fn bytes(&self) -> usize {
+        let b = &self.binding;
+        12 + b.keys.len()
+            + b.line.len()
+            + b.doc.len()
+            + self
+                .conditions
+                .iter()
+                .map(|(k, v)| 6 + k.len() + v.len())
+                .sum::<usize>()
+    }
 }
 
 pub const DEFAULT_LEADER: &str = "<Space>";
@@ -72,30 +105,24 @@ pub const DEFAULT_TIMEOUT_MS: u32 = 1000;
 impl Default for Keymap {
     /// Leader bindings follow the configured key, initially Space.
     fn default() -> Self {
-        let mut map = BTreeMap::new();
-        map.insert(
-            String::from("<Leader>y"),
+        let map = alloc::vec![
             binding("<Leader>y", "point -yank", "Copy point to clipboard"),
-        );
-        map.insert(
-            String::from("<Leader>Y"),
             binding(
                 "<Leader>Y",
                 "point -yank -text",
-                "Copy reference and text",
+                "Copy reference and text"
             ),
-        );
-        map.insert(
-            String::from("<Leader>w"),
             binding("<Leader>w", "WindowMode", "Window mode"),
-        );
-        // Legacy ESC x and Alt-x share bytes, so buffered Escape then x
-        // can open the CLI. Even with extended Alt encoding, crossterm
-        // folds raw ESC x into Alt; separating them needs byte-level input
-        // before crossterm, not a timeout after bytes have coalesced.
-        map.insert(String::from("<M-x>"), binding("<M-x>", "cli", "Open CLI"));
+            // Legacy ESC x and Alt-x share bytes, so buffered Escape then x
+            // can open the CLI. Even with extended Alt encoding, crossterm
+            // folds raw ESC x into Alt. Separating them needs byte-level input
+            // before crossterm, not a timeout after bytes have coalesced.
+            binding("<M-x>", "cli", "Open CLI"),
+        ];
         Self {
             map,
+            facts: BTreeMap::new(),
+            script: core::cell::OnceCell::new(),
             leader: String::from(DEFAULT_LEADER),
             revision: 0,
             timeout_ms: DEFAULT_TIMEOUT_MS,
@@ -116,96 +143,178 @@ impl Keymap {
     /// that is what "the leader is read at the key" costs, and a
     /// keymap is small.
     ///
-    /// Two KEYS may read the same once the leader has moved, so the
-    /// first in the map's order answers.
+    /// Among equally specific matches the last script line wins.
     pub(crate) fn fact(&self, keys: &[Key]) -> Fact {
-        let mut exact: Option<&String> = None;
-        let mut longer = false;
-        for (bound, binding) in &self.map {
-            let read = self.read(bound);
-            let read = read.as_deref().unwrap_or_default();
-            exact = exact.or_else(|| (read == keys).then_some(&binding.line));
-            longer |= read.len() > keys.len() && read.starts_with(keys);
-        }
-        match (exact, longer) {
-            (Some(line), false) => Fact::Exact(line.clone()),
-            (Some(line), true) => Fact::Longer(line.clone()),
-            (None, true) => Fact::Prefix,
-            (None, false) => Fact::None,
-        }
+        resolve(self.applicable(), keys)
     }
 
-    /// Every KEYS that reads the same as `keys`, taken away; true
-    /// where there was one.
-    pub(crate) fn unbind(&mut self, keys: &[Key]) -> bool {
-        let gone: Vec<String> = self
-            .map
-            .keys()
-            .filter(|bound| self.read(bound).as_deref() == Some(keys))
-            .cloned()
-            .collect();
-        for bound in &gone {
-            self.map.remove(bound);
-        }
-        if !gone.is_empty() {
-            self.revision = self.revision.wrapping_add(1);
-        }
-        !gone.is_empty()
+    fn applicable(&self) -> impl Iterator<Item = (&Entry, Vec<Key>)> {
+        self.map
+            .iter()
+            .filter(|e| e.applies(&self.facts))
+            .filter_map(|entry| Some((entry, self.read(&entry.binding.keys)?)))
     }
 
-    /// KEYS put to `line`, whatever else read the same taken away.
+    // The picker and hints offer only the line the key would run.
+    fn active(&self) -> Vec<&Binding> {
+        let mut matches = BTreeMap::new();
+        for (entry, read) in self.applicable() {
+            let slot = matches.entry(crate::coded(&read)).or_insert(entry);
+            *slot = winner(entry, slot);
+        }
+        let mut rows: Vec<_> = matches.values().map(|e| &e.binding).collect();
+        rows.sort_unstable_by_key(|b| &b.keys);
+        rows
+    }
+
     pub(crate) fn put(
         &mut self,
         keys: &[Key],
         spelled: &str,
         line: &str,
         doc: &str,
+        conditions: Vec<(String, String)>,
     ) -> bool {
-        let kept = self
-            .map
-            .iter()
-            .filter(|(bound, _)| self.read(bound).as_deref() != Some(keys));
-        let (count, bytes) = kept.fold(
-            (1, 4 + 12 + spelled.len() + line.len() + doc.len()),
-            |(count, bytes), (_, binding)| {
-                (
-                    count + 1,
-                    bytes
-                        + 12
-                        + binding.keys.len()
-                        + binding.line.len()
-                        + binding.doc.len(),
-                )
-            },
-        );
-        if count > 4096 || bytes > 4 * 1024 * 1024 {
+        let mut next = binding(spelled, line, doc);
+        next.conditions = conditions;
+        let (removed, bytes) = replacements(self, keys, &next);
+        if line.is_empty() && removed.is_empty() {
             return false;
         }
-        self.unbind(keys);
-        self.map.insert(spelled.into(), binding(spelled, line, doc));
-        self.revision = self.revision.wrapping_add(1);
+        if !line.is_empty()
+            && (self.map.len() - removed.len() >= 4096
+                || bytes > 4 * 1024 * 1024)
+        {
+            return false;
+        }
+        for i in removed.into_iter().rev() {
+            self.map.remove(i);
+        }
+        if !line.is_empty() {
+            self.map.push(next);
+        }
+        self.changed();
         true
     }
 
-    /// What `/self/vim/keymap` reads: a line `bind KEYS LINE` a
-    /// binding, in the map's order. It is a script that makes the
-    /// bindings it lists and no more, so an unbound default is no
-    /// line of it.
+    pub(crate) fn changed(&mut self) {
+        self.script.take();
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    // The host compares the replay bytes on every frame. A change of
+    // focus affects the matches but leaves the script intact.
     pub(crate) fn text(&self) -> String {
-        let mut out = String::new();
-        for (keys, binding) in &self.map {
-            out.push_str("bind ");
-            out.push_str(keys);
-            out.push(' ');
-            replay(&mut out, binding);
-            out.push('\n');
-        }
-        out
+        self.script.get_or_init(|| script(self)).clone()
     }
 }
 
-fn binding(keys: &str, line: &str, doc: &str) -> Binding {
-    Binding { keys: keys.into(), line: line.into(), doc: doc.into() }
+fn replacements(
+    map: &Keymap,
+    keys: &[Key],
+    next: &Entry,
+) -> (Vec<usize>, usize) {
+    let mut removed = Vec::new();
+    let mut bytes = 4 + next.bytes();
+    for (i, entry) in map.map.iter().enumerate() {
+        if entry.same(&next.conditions)
+            && map.read(&entry.binding.keys).as_deref() == Some(keys)
+        {
+            removed.push(i);
+        } else {
+            bytes += entry.bytes();
+        }
+    }
+    (removed, bytes)
+}
+
+/// Print in spelling order unless a Leader collision needs script
+/// order to preserve the winner. Removed defaults remain absent.
+fn script(map: &Keymap) -> String {
+    let mut rows: Vec<_> = map.map.iter().collect();
+    let mut seen = BTreeMap::new();
+    if rows.iter().all(|e| {
+        let spelling = &e.binding.keys;
+        let Some(keys) = map.read(spelling) else { return true };
+        seen.insert(crate::coded(&keys), spelling)
+            .is_none_or(|previous| previous <= spelling)
+    }) {
+        rows.sort_by_key(|e| &e.binding.keys);
+    }
+    let mut out = String::new();
+    for entry in rows {
+        out.push_str("bind ");
+        for (name, value) in &entry.conditions {
+            out.push_str("-in ");
+            out.push_str(name);
+            out.push('=');
+            out.push_str(value);
+            out.push(' ');
+        }
+        out.push_str(&entry.binding.keys);
+        out.push(' ');
+        replay(&mut out, &entry.binding);
+        out.push('\n');
+    }
+    out
+}
+
+const fn winner<'a>(candidate: &'a Entry, old: &'a Entry) -> &'a Entry {
+    if candidate.conditions.len() >= old.conditions.len() {
+        candidate
+    } else {
+        old
+    }
+}
+
+fn resolve<'a>(
+    entries: impl Iterator<Item = (&'a Entry, Vec<Key>)>,
+    keys: &[Key],
+) -> Fact {
+    let mut exact: Option<&Entry> = None;
+    let mut longer = false;
+    for (entry, read) in entries {
+        if read == keys {
+            exact = Some(winner(entry, exact.unwrap_or(entry)));
+        }
+        longer |= read.len() > keys.len() && read.starts_with(keys);
+    }
+    match (exact.map(|e| e.binding.line.clone()), longer) {
+        (Some(line), false) => Fact::Exact(line),
+        (Some(line), true) => Fact::Longer(line),
+        (None, true) => Fact::Prefix,
+        (None, false) => Fact::None,
+    }
+}
+
+pub fn conditions(condition: &str) -> Result<Vec<(String, String)>, &str> {
+    let mut conditions = Vec::new();
+    let mut names = alloc::collections::BTreeSet::new();
+    for pair in condition.split_whitespace() {
+        let Some((name, value)) = pair.split_once('=') else {
+            return Err(pair);
+        };
+        if name.is_empty()
+            || value.is_empty()
+            || value.contains('=')
+            || !names.insert(name)
+        {
+            return Err(pair);
+        }
+        conditions.push((String::from(name), String::from(value)));
+    }
+    Ok(conditions)
+}
+
+fn binding(keys: &str, line: &str, doc: &str) -> Entry {
+    Entry {
+        binding: Binding {
+            keys: keys.into(),
+            line: line.into(),
+            doc: doc.into(),
+        },
+        conditions: Vec::new(),
+    }
 }
 
 fn replay(out: &mut String, binding: &Binding) {
@@ -234,6 +343,24 @@ fn quote(out: &mut String, text: &str) {
 }
 
 impl crate::Vim {
+    /// Supply a fact from the focused window for resolution and hints.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.bind_when("x", "quit", "", "place=side");
+    /// assert!(!vim.key_bindings().any(|b| b.keys == "x"));
+    /// vim.binding_fact("place", "side");
+    /// assert!(vim.key_bindings().any(|b| b.keys == "x"));
+    /// ```
+    pub fn binding_fact(&mut self, name: &str, value: &str) {
+        if self.keymap.facts.get(name).is_some_and(|v| v == value) {
+            return;
+        }
+        self.keymap.facts.insert(name.into(), value.into());
+        self.keymap.revision = self.keymap.revision.wrapping_add(1);
+        self.refresh_held_binding();
+    }
+
     /// Live key bindings in keymap order, including user replacements.
     ///
     /// ```
@@ -243,7 +370,7 @@ impl crate::Vim {
     ///     && b.line == "edit other"));
     /// ```
     pub fn key_bindings(&self) -> impl Iterator<Item = &Binding> {
-        self.keymap.map.values()
+        self.keymap.active().into_iter()
     }
 
     /// Monotonic nanoseconds when the shorter typed binding becomes due.
@@ -378,7 +505,7 @@ impl crate::Vim {
 fn matching_hints(keymap: &Keymap, keys: &[Key]) -> Vec<Binding> {
     let mut bindings = Vec::new();
     let mut exact = None;
-    for binding in keymap.map.values() {
+    for binding in keymap.active() {
         let Some(read) = keymap.read(&binding.keys) else { continue };
         if read == keys {
             exact.get_or_insert(binding);
@@ -407,7 +534,7 @@ mod tests {
         let mut keymap = Keymap::default();
         keymap.map.clear();
         for (keys, line) in bound {
-            keymap.map.insert(String::from(*keys), binding(keys, line, ""));
+            keymap.map.push(binding(keys, line, ""));
         }
         keymap
     }
@@ -494,14 +621,20 @@ mod tests {
         let mut keymap = map(&[("keep", "original")]);
         for n in 0..4095 {
             let keys = alloc::format!("b{n}");
-            keymap.map.insert(keys.clone(), binding(&keys, "line", ""));
+            keymap.map.push(binding(&keys, "line", ""));
         }
         let fresh = keys("fresh").unwrap();
-        assert!(!keymap.put(&fresh, "fresh", "new", ""));
+        assert!(!keymap.put(&fresh, "fresh", "new", "", Vec::new()));
         assert_eq!(keymap.fact(&fresh), Fact::None);
         let keep = keys("keep").unwrap();
         assert_eq!(keymap.fact(&keep), Fact::Exact("original".into()));
-        assert!(keymap.put(&keep, "keep", "replacement", "description"));
+        assert!(keymap.put(
+            &keep,
+            "keep",
+            "replacement",
+            "description",
+            Vec::new()
+        ));
         assert_eq!(keymap.fact(&keep), Fact::Exact("replacement".into()));
     }
 
@@ -512,7 +645,13 @@ mod tests {
         let refused = (0..2048)
             .map(|n| alloc::format!("b{n}"))
             .find(|spelled| {
-                !keymap.put(&keys(spelled).unwrap(), spelled, &line, "")
+                !keymap.put(
+                    &keys(spelled).unwrap(),
+                    spelled,
+                    &line,
+                    "",
+                    Vec::new(),
+                )
             })
             .expect("the encoded byte bound is enforced");
         assert_eq!(keymap.fact(&keys(&refused).unwrap()), Fact::None);

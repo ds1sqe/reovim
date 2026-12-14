@@ -2254,6 +2254,12 @@ impl Vim {
         {
             return None;
         }
+        if key == Key::Char('q')
+            && self.macros.recording.is_some()
+            && self.held.keys.is_empty()
+        {
+            return None;
+        }
         let alone = self.held.keys.is_empty()
             && matches!(key, Key::Alt(_))
             && self.keymap.fact(&[key]) != Fact::None;
@@ -2472,6 +2478,27 @@ impl Vim {
         line: &str,
         doc: &str,
     ) -> Effect {
+        self.bind_when(keys, line, doc, "")
+    }
+
+    /// Bind when every whitespace-separated name=value pair matches.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.bind_when("gx", "quit", "", "place=side");
+    /// assert!(vim.bindings().contains("bind -in place=side gx quit"));
+    /// ```
+    pub fn bind_when(
+        &mut self,
+        keys: &str,
+        line: &str,
+        doc: &str,
+        condition: &str,
+    ) -> Effect {
+        let conditions = match keymap::conditions(condition) {
+            Ok(pairs) => pairs,
+            Err(bad) => return self.refused(bad),
+        };
         if keys.is_empty() {
             return self.error("E471: Argument required");
         }
@@ -2484,28 +2511,22 @@ impl Vim {
         let Some(read) = self.keymap.read(keys) else {
             return self.refused(keys);
         };
-        if line.is_empty() {
-            return self.unbound(&read);
-        }
         if keys.len() > 64
             || line.len() > 4096
             || doc.len() > 256
-            || !self.keymap.put(&read, keys, line, doc)
+            || condition.len() > 4096
         {
+            return self.error("E: keymap refused: NoSpace");
+        }
+        let changed = self.keymap.put(&read, keys, line, doc, conditions);
+        if !changed && line.is_empty() {
+            return self.error("E31: No such mapping");
+        }
+        if !changed {
             return self.error("E: keymap refused: NoSpace");
         }
         self.refresh_held_binding();
         Effect::Moved
-    }
-
-    /// Every binding whose keys read the same, taken away; `E31`
-    /// where there was none. There is no `unbind` of its own.
-    fn unbound(&mut self, keys: &[Key]) -> Effect {
-        if self.keymap.unbind(keys) {
-            self.refresh_held_binding();
-            return Effect::Moved;
-        }
-        self.error("E31: No such mapping")
     }
 
     /// `E474` naming the argument that was refused.

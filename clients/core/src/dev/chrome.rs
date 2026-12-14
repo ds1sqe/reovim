@@ -133,6 +133,7 @@ impl Dev {
             .ok_or(Error::Closed)?;
         let home = ops::parent(ctx, view)?;
         let at = |name| optional(ctx, home, name);
+        self.bind_kind(ctx, window, at("kind")?)?;
         let context = regions::Context {
             mode: at("mode")?,
             pending: at("pending")?,
@@ -157,6 +158,38 @@ impl Dev {
         });
         drop(s);
         changed.map_or(Ok(()), |rd| ctx.changed(rd, Kind::Modify))
+    }
+
+    // Forward the owner's live cell. A region without a kind must not
+    // inherit one from the previous owner of this window.
+    fn bind_kind(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+        source: Rd,
+    ) -> Result<(), Error> {
+        let old = self.state.borrow().pane(window)?.kind;
+        let next = match (old, source == NONE) {
+            (None, true) => return Ok(()),
+            (Some((rd, _)), true) => {
+                ctx.unregister(rd)?;
+                self.state.borrow_mut().cells.remove(&rd);
+                None
+            }
+            (Some((rd, _)), false) => Some((rd, source)),
+            (None, false) => {
+                let rd = self.add(
+                    ctx,
+                    window,
+                    "kind",
+                    (Flags::READ, &[]),
+                    Held::Within(window, PanePart::Kind),
+                )?;
+                Some((rd, source))
+            }
+        };
+        self.state.borrow_mut().pane_mut(window)?.kind = next;
+        Ok(())
     }
 
     fn reattached(

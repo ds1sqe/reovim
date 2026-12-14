@@ -126,7 +126,8 @@ fn file_substitution_options_and_binding_keep_their_text() {
             &[
                 ("keys", text("<C-r>")),
                 ("line", text("search --backward")),
-                ("doc", text(""))
+                ("doc", text("")),
+                ("conditions", text(""))
             ]
         ),
         ok(Value::Unit)

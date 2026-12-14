@@ -14,7 +14,36 @@ pub struct Hints {
     dirty: bool,
 }
 
+const WINDOW_KIND: &str = "window.kind";
+
 impl Editor {
+    pub(super) fn check_facts(
+        &self,
+        ctx: &dyn Calls,
+        conditions: &str,
+    ) -> Result<(), Error> {
+        let unknown = conditions
+            .split_whitespace()
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(name, _)| name)
+            .filter(|&name| name != WINDOW_KIND)
+            .filter(|&name| self.unserved.borrow_mut().insert(name.into()));
+        for name in unknown {
+            let text = alloc::format!("bind: unserved fact {name}");
+            self.messages.borrow().push(ctx, 4, &text)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_facts(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let window = self.stay()?.window;
+        let kind = reovim_sdk::ops::lookup(ctx, window, "kind")?;
+        let bytes = reovim_sdk::ops::bytes(ctx, kind)?;
+        let value = core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
+        self.vim.borrow_mut().binding_fact(WINDOW_KIND, value.trim_end());
+        Ok(())
+    }
+
     pub(super) fn observe_hints(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let state = self.vim.borrow().binding_state();
         let hints = self.hints.borrow();
@@ -47,6 +76,7 @@ impl Editor {
 
 impl keymap::Api for Editor {
     fn current(&self, ctx: &dyn Calls, _: Rd) -> Result<keymap::Hints, Error> {
+        self.read_facts(ctx)?;
         self.publish_hints(ctx)?;
         let since = self.hints.borrow().since;
         let mut hints = self.vim.borrow().binding_hints(since);

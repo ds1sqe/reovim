@@ -423,7 +423,7 @@ fn finish_output(
 
 fn cut(name: &str, tail: &str) -> String {
     if name == "bind" {
-        let Ok((keys, command, doc)) = binding_args(tail) else {
+        let Ok((keys, command, doc, conditions)) = binding_args(tail) else {
             return alloc::format!("bind {tail}");
         };
         let mut line = String::from("bind ");
@@ -432,6 +432,8 @@ fn cut(name: &str, tail: &str) -> String {
         quote(&mut line, &command);
         line.push(' ');
         quote(&mut line, &doc);
+        line.push(' ');
+        quote(&mut line, &conditions);
         return line;
     }
     let mut line = String::from(name);
@@ -478,11 +480,12 @@ fn quote(line: &mut String, text: &str) {
 /// Ex owns the inner command's words, including its final String.
 fn ex_args(name: &str, tail: &str) -> Result<Value, &'static str> {
     if name == "bind" {
-        let (keys, line, doc) = binding_args(tail)?;
+        let (keys, line, doc, conditions) = binding_args(tail)?;
         return Ok(Value::Record(alloc::vec![
             ("keys".into(), Value::Utf8(keys.into())),
             ("line".into(), Value::Utf8(line)),
             ("doc".into(), Value::Utf8(doc)),
+            ("conditions".into(), Value::Utf8(conditions)),
         ]));
     }
     let input = bins::arguments(name);
@@ -625,23 +628,35 @@ fn unknown_command(
     Some(alloc::format!("{label}:{line}:{column}: {E492} {}", original.trim()))
 }
 
-fn binding_args(tail: &str) -> Result<(&str, String, String), &'static str> {
-    let (keys, tail) = tail
-        .split_once(char::is_whitespace)
-        .map_or((tail, ""), |(keys, tail)| (keys, tail.trim_start()));
+fn word(text: &str) -> (&str, &str) {
+    text.split_once(char::is_whitespace)
+        .map_or((text, ""), |(word, tail)| (word, tail.trim_start()))
+}
+
+fn binding_args(
+    tail: &str,
+) -> Result<(&str, String, String, String), &'static str> {
+    let (mut keys, mut tail) = word(tail);
+    let mut pairs = Vec::new();
+    while keys == "-in" {
+        let (pair, rest) = word(tail);
+        pairs.push(if pair.is_empty() { "=" } else { pair });
+        (keys, tail) = word(rest);
+    }
+    let conditions = pairs.join(" ");
     if !tail.starts_with('"') {
-        return Ok((keys, tail.into(), String::new()));
+        return Ok((keys, tail.into(), String::new(), conditions));
     }
     let (line, rest) = quoted(tail)?;
     let rest = rest.trim_start();
     if rest.is_empty() {
-        return Ok((keys, line, String::new()));
+        return Ok((keys, line, String::new(), conditions));
     }
     let (doc, rest) = quoted(rest)?;
     if !rest.trim().is_empty() {
         return Err("E488: Trailing characters");
     }
-    Ok((keys, line, doc))
+    Ok((keys, line, doc, conditions))
 }
 
 fn quoted(text: &str) -> Result<(String, &str), &'static str> {
@@ -667,5 +682,16 @@ const fn escaped(ch: Option<char>) -> Result<char, &'static str> {
         Some('t') => Ok('\t'),
         Some(ch @ ('\\' | '"')) => Ok(ch),
         _ => Err("E474: Invalid binding escape"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unconditional_bind_passes_empty_conditions_to_fipe() {
+        assert_eq!(
+            super::cut("bind", r#"Q "quit" "Quit""#),
+            r#"bind "Q" "quit" "Quit" """#
+        );
     }
 }

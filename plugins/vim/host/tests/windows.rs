@@ -1,5 +1,7 @@
 //! Window context ownership through the public Client manager.
 mod common;
+#[path = "windows/conditions.rs"]
+mod conditions;
 #[path = "windows/directory.rs"]
 mod directory;
 #[path = "windows/floats.rs"]

@@ -402,6 +402,7 @@ pub struct Editor {
     picking: RefCell<picking::Picking>,
     grepping: RefCell<grepping::Grepping>,
     hints: RefCell<hints::Hints>,
+    unserved: RefCell<alloc::collections::BTreeSet<String>>,
     looks: RefCell<looks::Looks>,
     /// Source-less user drafts created by this Vim and their intended paths.
     draft_names: RefCell<BTreeMap<Rd, String>>,
@@ -562,6 +563,7 @@ struct Cells {
     pick: Rd,
     regions: Rd,
     mode: Rd,
+    kind: Rd,
     pending: Rd,
     saving: Rd,
     /// One rd per register that can exist, by its name.
@@ -1273,6 +1275,9 @@ impl Editor {
         cells: &Cells,
         rd: Rd,
     ) -> Option<Vec<u8>> {
+        if rd == cells.kind {
+            return Some(self.window_kind(stay).as_bytes().to_vec());
+        }
         if rd == cells.over {
             return Some(encode(&stay.draft));
         }
@@ -1475,9 +1480,15 @@ impl Editor {
         self.publish_options(ctx)?;
         let stay = self.stay()?;
         let c = &stay.cells;
-        for rd in
-            [c.mode, c.pending, c.recording, c.search, c.searching, c.saving]
-        {
+        for rd in [
+            c.mode,
+            c.kind,
+            c.pending,
+            c.recording,
+            c.search,
+            c.searching,
+            c.saving,
+        ] {
             self.publish_fact(ctx, &stay, rd)?;
         }
         self.publish_legacy(ctx)
@@ -1622,6 +1633,7 @@ impl Editor {
                     None => clock_now(ctx)?,
                 };
                 let next = press.and_then(|p| Key::of(p.key));
+                self.read_facts(ctx)?;
                 self.vim.borrow_mut().settle_binding(when, next)
             }
         };
@@ -1663,6 +1675,7 @@ impl Editor {
             self.stale(ctx, Some(EDIT), |ctx| self.repl_acted(ctx, action))
                 .or_else(|e| self.failed_effect(ctx, "REPL command", e))
         } else {
+            self.read_facts(ctx)?;
             let effect = self.key(queued.clone());
             self.acknowledged(ctx, &queued)?;
             self.performed(ctx, effect)
@@ -3587,6 +3600,7 @@ fn registered(
     let snapshot = fresh.then(|| read(home, "snapshot", one)).transpose()?;
     let over_buffer = read(home, "over", one)?;
     let mode = read(home, "mode", one)?;
+    let kind = read(home, "kind", one)?;
     let pending = read(home, "pending", one)?;
     let saving = node(home, "saving", one, &[saving::decl()])?;
     let under = read(home, "registers", held)?;
@@ -3634,6 +3648,7 @@ fn registered(
         pick,
         regions: cell::resolve(ctx, ROOT, "/self/dev/regions")?,
         mode,
+        kind,
         pending,
         saving,
         registers,

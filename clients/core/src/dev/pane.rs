@@ -14,6 +14,7 @@ pub(super) enum Part {
     View,
     Current,
     Context,
+    Kind,
     Overlay,
     Layout,
     Keyboard,
@@ -42,6 +43,7 @@ pub(super) struct Pane {
     pub(super) parked: BTreeMap<alloc::string::String, Region>,
     pub(super) keys: Stream,
     pub(super) current: Vec<u8>,
+    pub(super) kind: Option<(Rd, Rd)>,
     pub(super) context: regions::Context,
     pub(super) layout: Option<Handle>,
 }
@@ -68,6 +70,7 @@ impl Pane {
             parked: BTreeMap::new(),
             keys: Stream { held: VecDeque::new(), first: 0 },
             current: Vec::new(),
+            kind: None,
             context: regions::Context {
                 mode: NONE,
                 pending: NONE,
