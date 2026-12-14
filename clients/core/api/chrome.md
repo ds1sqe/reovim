@@ -208,9 +208,9 @@ Malformed Plugin batches produce an error notice and retry on Modify.
 Each arrival replaces the visible notification for three seconds on the
 Host clock. `/self/dev/clock` is READ encoded u64 monotonic nanoseconds,
 independent of Kernel log timestamps. The notification View declares
-`notification.deadline() -> u64` READ; 0 means no expiry. Declarations
-are supplied before attachment; the bound notification View forwards
-only this declared READ api. Window/display records remain unchanged.
+`notification.deadline() -> u64` READ and `remember(Entry)` WRITE before
+attachment. The bound View forwards both. Remember records source, level
+and text in history without changing visibility or the expiry deadline.
 
 The tui caches the deadline and waits at most its normal poll interval,
 shortened to that deadline. Expiry reads the View once using local state

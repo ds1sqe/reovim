@@ -2,12 +2,19 @@
 
 use super::{BTreeMap, Error, Frame, NONE, ROOT, Rd, String, Tui};
 use alloc::format;
+use reovim_client_api::chrome::notification;
+use reovim_kernel_interface::{Calls, Rights};
 use reovim_sdk::{cell, ops};
 
 #[derive(Default)]
 pub struct Failures {
     pub(super) active: BTreeMap<(&'static str, Rd), Repeated>,
-    pub(super) row: Option<String>,
+    row: Option<Warning>,
+}
+
+struct Warning {
+    text: String,
+    covered: Option<String>,
 }
 
 pub struct Repeated {
@@ -45,15 +52,16 @@ impl Tui {
     /// ```
     pub fn notice(&mut self, message: String) {
         self.log_failure(&message);
-        if self
-            .failures
-            .active
-            .values()
-            .any(|failure| self.failures.row.as_ref() == Some(&failure.message))
-        {
+        let _ = self.remember_warning(&message);
+        if self.failures.active.values().any(|failure| {
+            self.failures
+                .row
+                .as_ref()
+                .is_some_and(|row| row.text == failure.message)
+        }) {
             return;
         }
-        self.failures.row = Some(message);
+        self.failures.row = Some(Warning { text: message, covered: None });
         self.moved = true;
     }
 
@@ -123,6 +131,27 @@ impl Tui {
         }
     }
 
+    pub(super) fn dismiss_warning(&mut self) {
+        if self.failures.row.take().is_some() {
+            self.moved = true;
+        }
+    }
+
+    fn remember_warning(&self, message: &str) -> Result<(), Error> {
+        let own = self.ctx();
+        let mut ctx: &dyn Calls = &own;
+        let path = "/self/dev/regions/notification/view";
+        let h = ctx.open(cell::resolve(ctx, ROOT, path)?, Rights::WRITE)?;
+        let result =
+            notification::Call(&mut ctx, h).remember(notification::Entry {
+                source: "tui".into(),
+                level: 4,
+                text: message.into(),
+            });
+        ops::close(ctx, h)?;
+        result
+    }
+
     fn log_failure(&self, message: &str) {
         let ctx = self.ctx();
         // The command row carries the warning. Informational log entries
@@ -132,11 +161,24 @@ impl Tui {
         }
     }
 
-    pub(super) fn show_failure(&self, frame: &mut Frame, cols: u16, rows: u16) {
-        let Some(text) = &self.failures.row else { return };
+    pub(super) fn show_failure(
+        &mut self,
+        frame: &mut Frame,
+        cols: u16,
+        rows: u16,
+    ) {
+        let Some(warning) = &mut self.failures.row else { return };
         if self.chrome.focused() {
             return;
         }
+        // Keep the warning across repaints of the same status only.
+        let covered =
+            warning.covered.get_or_insert_with(|| frame.status.clone());
+        if *covered != frame.status && warning.text != frame.status {
+            self.failures.row = None;
+            return;
+        }
+        let text = &warning.text;
         let line = self.chrome.status_line(text, cols, &self.theme.values);
         let row = usize::from(rows.max(1) - 1);
         frame.lines.resize_with(row + 1, Default::default);

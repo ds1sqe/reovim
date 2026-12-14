@@ -393,10 +393,7 @@ impl Tui {
         self.local_presentation(false);
         self.kinetic.clear();
         let code = key.code().to_le_bytes().to_vec();
-        if self.failures.row.is_some() && self.failures.active.is_empty() {
-            self.failures.row = None;
-            self.moved = true;
-        }
+        self.dismiss_warning();
         let result = ops::write(&self.ctx(), self.cells.keyboard, 0, code);
         self.service("keyboard input", result);
         self.stepped()

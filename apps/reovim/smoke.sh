@@ -1435,6 +1435,20 @@ mkdir -p "$DIR/plans" "$DIR/plans-home/reovim"
 printf 'Plan the launch\n' > "$DIR/plans/launch.md"
 printf 'Finish the checklist\nReview changes\n' > "$DIR/plans/review.md"
 cp -R "$DIR/plans" "$DIR/plan-copy"
+
+# A hosted warning yields the row and remains in message history.
+start refused "$DIR/plan-copy" "$BIN --log missing/log review.md"
+shown refused '^log missing/log:' bottom
+keys refused i
+shown refused 'INSERT' bottom
+keys refused Escape : nosuchcommand Enter
+shown refused '^E492:' bottom
+keys refused : messages Enter
+shown refused '^tui \[warn\] log missing/log:'
+keys refused q : q Enter
+ended refused
+[[ "$ENDED" == 0 ]] || fail "the editor did not quit after a warning"
+
 printf '%s\n' 'bind <Leader>q "2"' > "$DIR/plans-home/reovim/init"
 start plans "$DIR/plans" "XDG_CONFIG_HOME='$DIR/plans-home' $BIN review.md"
 editing plans review.md

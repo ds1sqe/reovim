@@ -19,9 +19,8 @@ fn receipt(result: Result<Out, Fault>, delivery: Delivery) -> Completion {
     }
 }
 
-#[test]
-fn an_uncertain_undo_installs_fenced_readback_and_reports_uncertainty() {
-    let mut command = Command {
+fn moving() -> Command {
+    Command {
         token: Token(1),
         method: 2,
         generation: 7,
@@ -33,7 +32,21 @@ fn an_uncertain_undo_installs_fenced_readback_and_reports_uncertainty() {
         cursor: 0,
         uncertain: false,
         error: None,
-    };
+    }
+}
+
+#[test]
+fn a_replayed_move_resolves_transport_uncertainty() {
+    let mut command = moving();
+    command.uncertain = true;
+    let reply = receipt(Ok(Out::Bytes(encode(&()))), Delivery::Delivered);
+    command.received(reply, Rd(1)).unwrap();
+    assert!(!command.uncertain());
+}
+
+#[test]
+fn an_uncertain_undo_installs_fenced_readback_and_reports_uncertainty() {
+    let mut command = moving();
     command
         .received(
             receipt(Err(Fault::Kernel(Error::Cancelled)), Delivery::Uncertain),
@@ -107,19 +120,7 @@ pub(in crate::buffers) fn candidate(tree: history::Tree) -> Draft {
 
 #[test]
 fn a_bad_readback_is_stale_and_never_reports_the_oldest_revision() {
-    let mut command = Command {
-        token: Token(1),
-        method: 2,
-        generation: 7,
-        stage: Stage::Move,
-        request: None,
-        bytes: Vec::new(),
-        projection: projected(),
-        tree: None,
-        cursor: 0,
-        uncertain: false,
-        error: None,
-    };
+    let mut command = moving();
     assert!(!command.failed(Error::Invalid));
     assert!(matches!(command.stage, Stage::Ready(Err(Error::Invalid))));
     command.stage = Stage::Tree;

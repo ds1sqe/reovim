@@ -4,14 +4,33 @@
 ##! The drawer caches this deadline and reads the View once when due;
 ##! that expiry read performs no source reads or wire operations.
 ##!
+##! `remember` appends an already displayed message to history without
+##! changing visibility or expiry. The source is a single label and the
+##! level is a syslog severity (0 through 7).
+##!
 ##! ```
-##! assert_eq!(
-##!     reovim_client_api::chrome::notification::decl().api,
-##!     "notification",
-##! );
+##! use reovim_client_api::chrome::notification;
+##! use reovim_kernel_interface::Rights;
+##! let decl = notification::decl();
+##! assert_eq!(decl.api, "notification");
+##! let write = decl.methods.iter().find(|m| m.name == "remember");
+##! let write = write.unwrap();
+##! assert_eq!(write.number, 1);
+##! assert_eq!(write.right, Rights::WRITE);
 ##! ```
 ##! notification api, version 1.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.notification>
+## The Entry type.
+pub type Entry {
+    ## The source field.
+    pub source: String,
+    ## The level field.
+    pub level: U8,
+    ## The text field.
+    pub text: String,
+}
 ## Needs READ.
 pub deadline: (h: Rd<client.notification>) -> U64
+## Needs WRITE.
+pub remember: (h: Rd<client.notification>) -> (source: String) -> (level: U8) -> (text: String) -> ()

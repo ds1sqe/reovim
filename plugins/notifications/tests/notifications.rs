@@ -466,3 +466,45 @@ fn pending_input_follows_the_focused_split_window() {
     assert!(original.status.starts_with("writing"));
     assert!(original.status.ends_with('3'));
 }
+
+#[test]
+fn recording_a_displayed_warning_preserves_the_live_notice_and_deadline() {
+    let mut s = Scene::new("record-warning");
+    s.emit(6, "written");
+    s.tui.tick().unwrap();
+    let until = s.deadline();
+    NOW.set(2_000_000_000);
+    let own = s.host.own();
+    let mut ctx: &dyn Calls = &own;
+    let path = "/self/dev/regions/notification/view";
+    let h = ctx
+        .open(cell::resolve(ctx, ROOT, path).unwrap(), Rights::WRITE)
+        .unwrap();
+    notification::Call(&mut ctx, h)
+        .remember(notification::Entry {
+            source: "drawer".into(),
+            level: 4,
+            text: "paint: Gone".into(),
+        })
+        .unwrap();
+    ops::close(ctx, h).unwrap();
+    assert!(s.history().ends_with("drawer [warn] paint: Gone\n"));
+    s.tui.tick().unwrap();
+    assert_eq!(s.tui.frame(80, 24).unwrap().status, "written");
+    assert_eq!(s.deadline(), until);
+}
+
+#[test]
+fn the_next_message_replaces_a_refusal_even_without_a_key() {
+    let mut s = Scene::new("replace-refusal");
+    s.tui.service("pointer input", Err::<(), _>(Error::Denied));
+    s.tui.tick().unwrap();
+    assert_eq!(s.tui.frame(80, 24).unwrap().status, "pointer input: Denied");
+    s.emit(3, "save failed");
+    s.tui.tick().unwrap();
+    assert_eq!(s.tui.frame(80, 24).unwrap().status, "save failed");
+    s.tui.service("pointer input", Err::<(), _>(Error::Denied));
+    s.tui.tick().unwrap();
+    assert_eq!(s.tui.frame(80, 24).unwrap().status, "save failed");
+    assert_eq!(s.history().matches("pointer input: Denied").count(), 1);
+}

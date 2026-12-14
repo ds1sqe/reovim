@@ -1750,3 +1750,71 @@ fn concealed_view_spans_do_not_reserve_cells_at_the_right_edge() {
 
 #[path = "tui/token_order.rs"]
 mod token_order;
+
+#[test]
+fn only_a_new_refusal_requests_a_redraw() {
+    let rig = Rig::new("refusal-redraw");
+    let (mut tui, _) = over(&rig, None);
+    frame(&mut tui);
+    assert_eq!(tui.tick(), Ok(Step::Same));
+    tui.service("resize side windows", Err::<(), _>(Error::Denied));
+    assert_eq!(tui.tick(), Ok(Step::Changed));
+    assert_eq!(frame(&mut tui).status, "resize side windows: Denied");
+    tui.service("resize side windows", Err::<(), _>(Error::Denied));
+    assert_eq!(tui.tick(), Ok(Step::Same));
+    assert_eq!(tui.key(Key::Char('j')), Ok(Step::Changed));
+    tui.service("resize side windows", Err::<(), _>(Error::Denied));
+    assert!(!frame(&mut tui).status.contains("Denied"));
+}
+
+#[test]
+fn a_failed_view_keeps_the_tile_from_before_a_concurrent_edit() {
+    let rig = Rig::new("refused-tile");
+    rig.file("note", b"old");
+    let (mut tui, stub) = over(&rig, Some("note"));
+    press(&mut tui, &stub, Act::Show(view(0, ""))).unwrap();
+    assert_lines(&frame(&mut tui), &["old"]);
+    stub.0.script.borrow_mut().frame_error = Some(Error::Denied);
+    press(&mut tui, &stub, Act::Edit(0, 3, "new".into())).unwrap();
+    assert_lines(&frame(&mut tui), &["old"]);
+    stub.0.script.borrow_mut().frame_error = None;
+    tui.tick().unwrap();
+    assert_lines(&frame(&mut tui), &["new"]);
+}
+
+fn broken_link(
+    name: &str,
+    reply: Result<Vec<u8>, reovim_client::Fault>,
+) -> Tui {
+    use reovim_kernel_interface::Op;
+    let rig = Rig::new(name);
+    let (mut tui, _, host) = hosted(&rig, None);
+    frame(&mut tui);
+    rig.replace_owned_reply(reply);
+    let id = host.wire().submit_owned(Op::Info { rd: ROOT }).unwrap();
+    for _ in 0..4 {
+        host.poll_owned();
+    }
+    let receipt = host.wire().take_completion(id).unwrap();
+    assert_eq!(receipt.delivery, reovim_client::Delivery::Uncertain);
+    assert!(host.wire().server_lost());
+    tui
+}
+
+#[test]
+fn a_malformed_owned_reply_ends_the_editor() {
+    let mut tui = broken_link("malformed-reply", Ok(Vec::new()));
+    assert_eq!(tui.tick(), Err(Error::Gone));
+}
+
+#[test]
+fn a_lost_server_stops_frames() {
+    let mut tui = broken_link("lost-frame", Err(reovim_client::Fault::Carrier));
+    assert!(matches!(tui.frame(80, 24), Err(Error::Gone)));
+}
+
+#[test]
+fn a_lost_server_stops_input() {
+    let mut tui = broken_link("lost-input", Err(reovim_client::Fault::Carrier));
+    assert_eq!(tui.key(Key::Char('i')), Err(Error::Gone));
+}

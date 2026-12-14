@@ -1194,7 +1194,7 @@ impl Driver for Dev {
             Held::Theme => theme::dispatch(self, ctx, rd, method, input),
             Held::Regions => regions::dispatch(self, ctx, rd, method, input),
             Held::Attached(root, chrome::Part::View) => {
-                self.bar_deadline(ctx, root, api, method, input)
+                self.bar_call(ctx, root, api, method, input)
             }
             _ => Err(Error::Unsupported),
         }

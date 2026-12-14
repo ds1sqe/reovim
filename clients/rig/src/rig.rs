@@ -18,6 +18,8 @@ fn heap() -> Heap {
     Heap { live: counted.live, peak: counted.peak, allocs: counted.allocs }
 }
 
+type ReplyOverride = Rc<Cell<Option<Result<Vec<u8>, Fault>>>>;
+
 /// A Carrier over a `Connection` on this thread, no link; every
 /// message it moves is counted, which is how a case says an op reached
 /// the server and how one says none did.
@@ -30,6 +32,7 @@ struct Local {
     others: Vec<Weak<Host>>,
     held: Rc<Cell<bool>>,
     lost_history: Rc<Cell<bool>>,
+    reply: ReplyOverride,
     queued: Option<Vec<u8>>,
     ready: Option<Vec<u8>>,
     gated: bool,
@@ -55,7 +58,16 @@ impl Carrier for Local {
         if self.held.get() && self.gated {
             return Ok(None);
         }
-        Ok(self.ready.take())
+        let Some(bytes) = self.ready.take() else { return Ok(None) };
+        self.reply.take().unwrap_or(Ok(bytes)).map(Some)
+    }
+
+    fn reconnect_owned(&mut self) -> Result<(), Fault> {
+        // A lost history reply stays parked while reconnect is pending.
+        if self.ready.is_some() {
+            return Err(reovim_kernel_interface::Error::Busy.into());
+        }
+        Err(Fault::Carrier)
     }
 
     /// One turn of every Client that was here first, which is what
@@ -119,6 +131,7 @@ pub struct Rig {
     hosts: RefCell<Vec<Weak<Host>>>,
     held: Rc<Cell<bool>>,
     lost_history: Rc<Cell<bool>>,
+    reply: ReplyOverride,
 }
 
 impl Rig {
@@ -181,6 +194,7 @@ impl Rig {
             hosts,
             held: Rc::default(),
             lost_history: Rc::default(),
+            reply: Rc::default(),
         }
     }
 
@@ -256,7 +270,7 @@ impl Rig {
     }
 
     /// Lose the next owned undo/redo reply after provider entry.
-    /// The local Carrier cannot reconnect; independent Clients still work.
+    /// Hold reconnect in flight while independent Clients keep working.
     ///
     /// ```
     /// let rig = reovim_rig::Rig::new("lost-history");
@@ -264,6 +278,23 @@ impl Rig {
     /// ```
     pub fn lose_history_reply(&self) {
         self.lost_history.set(true);
+    }
+
+    /// Substitute the next owned reply after the Kernel handled the call.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Op;
+    /// use reovim_client::ROOT;
+    /// let rig = reovim_rig::Rig::new("broken-reply");
+    /// let mut client = rig.client();
+    /// rig.replace_owned_reply(Ok(Vec::new()));
+    /// let id = client.submit_owned(Op::Info { rd: ROOT }).unwrap();
+    /// for _ in 0..3 { client.poll_owned(); }
+    /// assert_eq!(client.take_completion(id).unwrap().result,
+    ///            Err(reovim_client::Fault::Wire));
+    /// ```
+    pub fn replace_owned_reply(&self, reply: Result<Vec<u8>, Fault>) {
+        self.reply.set(Some(reply));
     }
 
     /// A connected Client of its own.
@@ -283,6 +314,7 @@ impl Rig {
             others,
             held: self.held.clone(),
             lost_history: self.lost_history.clone(),
+            reply: self.reply.clone(),
             queued: None,
             ready: None,
             gated: false,

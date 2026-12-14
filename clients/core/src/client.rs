@@ -233,7 +233,7 @@ impl Client {
         }
     }
 
-    /// Whether reconnect exhausted the transport for this session.
+    /// Whether reconnect failed or an owned exchange poisoned the session.
     /// A disconnect still being recovered keeps the session available.
     ///
     /// ```no_run
@@ -243,7 +243,7 @@ impl Client {
     /// ```
     #[must_use]
     pub const fn server_lost(&self) -> bool {
-        self.tree.lost
+        self.tree.lost || self.owned_poisoned()
     }
 
     /// What is left to serve, taken out.

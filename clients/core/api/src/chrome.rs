@@ -154,15 +154,25 @@ declare! {
     /// The drawer caches this deadline and reads the View once when due;
     /// that expiry read performs no source reads or wire operations.
     ///
+    /// `remember` appends an already displayed message to history without
+    /// changing visibility or expiry. The source is a single label and the
+    /// level is a syslog severity (0 through 7).
+    ///
     /// ```
-    /// assert_eq!(
-    ///     reovim_client_api::chrome::notification::decl().api,
-    ///     "notification",
-    /// );
+    /// use reovim_client_api::chrome::notification;
+    /// use reovim_kernel_interface::Rights;
+    /// let decl = notification::decl();
+    /// assert_eq!(decl.api, "notification");
+    /// let write = decl.methods.iter().find(|m| m.name == "remember");
+    /// let write = write.unwrap();
+    /// assert_eq!(write.number, 1);
+    /// assert_eq!(write.right, Rights::WRITE);
     /// ```
     api notification ver 1 {
         0 deadline() -> u64: READ;
+        1 remember(entry: Entry) -> (): WRITE;
     }
+    record Entry { source: utf8(64), level: u8, text: utf8(4096) }
 }
 
 declare! {

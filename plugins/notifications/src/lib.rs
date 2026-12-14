@@ -77,6 +77,11 @@ impl Module for Notifications {
             "notification",
             &[notification::decl()],
         )?;
+        ctx.report(
+            view,
+            Flags::READ.union(Flags::WRITE),
+            &[notification::decl()],
+        )?;
         let text = ctx.register(DriverId(0), home, Some("text"))?;
         ctx.report(text, Flags::READ, &[])?;
         let history = ctx.register(DriverId(0), home, Some("history"))?;
@@ -160,6 +165,28 @@ impl notification::Api for Notifications {
             return Err(Error::Busy);
         }
         Ok(self.state.borrow().until)
+    }
+
+    fn remember(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+        entry: notification::Entry,
+    ) -> Result<(), Error> {
+        if self.processing.get() {
+            return Err(Error::Busy);
+        }
+        if entry.level > 7
+            || entry.source.is_empty()
+            || entry.source.chars().any(char::is_whitespace)
+        {
+            return Err(Error::Invalid);
+        }
+        let cells = self.cells.get().ok_or(Error::Closed)?;
+        let text = reovim_sdk::sgr::plain(entry.text.as_bytes());
+        let text = String::from_utf8_lossy(&text);
+        self.state.borrow_mut().remember(&entry.source, entry.level, &text);
+        ctx.changed(cells.history, Kind::Modify)
     }
 }
 

@@ -189,9 +189,9 @@ impl Dev {
             return Ok(existing);
         }
         if let Some(root) = existing {
-            let apis = deadline_declaration(ctx, args.view, &args.role)?;
+            let (flags, apis) = bar_declaration(ctx, args.view, &args.role)?;
             let bound = ops::lookup(ctx, root, "view")?;
-            ctx.report(bound, Flags::READ, &apis)?;
+            ctx.report(bound, flags, &apis)?;
             ctx.name(root, Some(&args.role))?;
             self.state
                 .borrow_mut()
@@ -254,12 +254,12 @@ impl Dev {
             .get(&root)
             .map(|bar| bar.role.clone())
             .ok_or(Error::Gone)?;
-        let apis = deadline_declaration(ctx, owner, &role)?;
+        let (flags, apis) = bar_declaration(ctx, owner, &role)?;
         self.add(
             ctx,
             root,
             "view",
-            (Flags::READ, &apis),
+            (flags, &apis),
             Held::Attached(root, Part::View),
         )?;
         let input = self.add(
@@ -386,7 +386,7 @@ fn optional(ctx: &dyn Calls, home: Rd, name: &str) -> Result<Rd, Error> {
 }
 
 impl Dev {
-    pub(super) fn bar_deadline(
+    pub(super) fn bar_call(
         &self,
         mut ctx: &dyn Calls,
         root: Rd,
@@ -394,9 +394,6 @@ impl Dev {
         method: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        if method != 0 || !input.is_empty() {
-            return Err(Error::Unsupported);
-        }
         let state = self.state.borrow();
         let bar = state.bars.get(&root).ok_or(Error::Gone)?;
         let allowed = (bar.role == "notification"
@@ -406,7 +403,18 @@ impl Dev {
             return Err(Error::Unsupported);
         }
         let h = bar.held;
+        let owner = bar.view;
         drop(state);
+        if api == notification::hash() && method == 1 {
+            let entry = decode(input)?;
+            let h = ctx.open(owner, Rights::WRITE)?;
+            let result = notification::Call(&mut ctx, h).remember(entry);
+            ops::close(ctx, h)?;
+            return result.map(|()| Vec::new());
+        }
+        if method != 0 || !input.is_empty() {
+            return Err(Error::Unsupported);
+        }
         let deadline = if api == notification::hash() {
             notification::Call(&mut ctx, h).deadline()?
         } else {
@@ -416,20 +424,23 @@ impl Dev {
     }
 }
 
-fn deadline_declaration(
+fn bar_declaration(
     ctx: &dyn Calls,
     view: Rd,
     role: &str,
-) -> Result<Vec<super::Decl>, Error> {
-    let declaration = match role {
-        "notification" => notification::decl(),
-        "whichkey" => whichkey::decl(),
-        _ => return Ok(Vec::new()),
+) -> Result<(Flags, Vec<super::Decl>), Error> {
+    let read = (Flags::READ, Vec::new());
+    let (flags, declaration) = match role {
+        "notification" => {
+            (Flags::READ.union(Flags::WRITE), notification::decl())
+        }
+        "whichkey" => (Flags::READ, whichkey::decl()),
+        _ => return Ok(read),
     };
     if ops::info(ctx, view)?.apis.contains(&declaration.hash()) {
-        return Ok(alloc::vec![declaration]);
+        return Ok((flags, alloc::vec![declaration]));
     }
-    Ok(Vec::new())
+    Ok(read)
 }
 
 fn declared(

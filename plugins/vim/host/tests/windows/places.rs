@@ -1440,6 +1440,8 @@ fn narrowing_closes_the_unfocused_explorer_in_a_background_tab() {
 #[test]
 fn a_missing_listing_owner_refuses_close_without_losing_the_edit_window() {
     let (it, mut tui) = Windows::with_tui("refused-side-close");
+    let notices = reovim_plugin_notifications::boot();
+    it.host.load("notifications", notices.module, notices.drivers).unwrap();
     tui.frame(120, 20).unwrap();
     common::completed(&it.host, &mut tui, ":e dir<CR>");
     let side = it.api(read_current).unwrap().window;
@@ -1455,8 +1457,27 @@ fn a_missing_listing_owner_refuses_close_without_losing_the_edit_window() {
     let frame = tui.frame(50, 20).unwrap();
     assert_eq!(frame.status, "close side window: Gone");
     assert!(it.api(|c| c.inspect(side)).is_ok());
-    common::completed(&it.host, &mut tui, "iworking<Esc>");
+    common::completed(&it.host, &mut tui, "i");
+    let after = tui.frame(50, 20).unwrap();
+    assert!(after.status.contains("INSERT"), "{}", after.status);
+    common::completed(&it.host, &mut tui, "working<Esc>");
     assert_eq!(it.editor.text(), "working");
+    common::completed(&it.host, &mut tui, ":nosuchcommand<CR>");
+    let error = tui.frame(50, 20).unwrap();
+    assert!(error.status.contains("E492"), "{}", error.status);
+    common::completed(&it.host, &mut tui, ":messages<CR>");
+    let messages = tui.frame(100, 30).unwrap();
+    let warning = "tui [warn] close side window: Gone";
+    assert_eq!(messages.lines.join("\n").matches(warning).count(), 1);
+}
+
+#[test]
+fn a_refused_service_cannot_cover_the_command_line() {
+    let (it, mut tui) = Windows::with_tui("refused-command");
+    common::completed(&it.host, &mut tui, ":set");
+    tui.service("pointer input", Err::<(), _>(Error::Denied));
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines.last().unwrap().starts_with(":set"));
 }
 
 #[test]
