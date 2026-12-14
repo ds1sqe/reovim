@@ -112,7 +112,8 @@ impl Vim {
     pub fn background_key(&self, key: Key) -> bool {
         self.is_paged()
             && self.mode == Mode::Normal
-            && (self.pending.key == Some('r') || key != Key::Char(':'))
+            && (self.pending.key == Some('r')
+                || !matches!(key, Key::Char(':' | 'Z')))
     }
 
     fn showing(&self, line: usize) -> usize {

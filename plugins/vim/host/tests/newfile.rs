@@ -960,11 +960,13 @@ fn abandoned_quit_reports_a_shared_change_on_return() {
 }
 
 #[test]
-fn abandoned_quit_waits_for_a_settled_flush() {
+fn abandoned_quit_waits_before_following_a_hidden_change() {
     let rig = Rig::new("quit-pending");
+    rig.file("hidden", b"hide\n");
     rig.file("a", b"first\n");
     let (host, mut tui, vim) = editor(&rig, "", Some("a"), None);
     frame(&mut tui);
+    typed(&host, &mut tui, ":e hidden<CR>x:e a<CR>");
     let scope = host.wire().frame_scope();
     rig.hold_flush(true);
     reovim_rig::typed(&mut tui, "iA<Esc>");
@@ -985,12 +987,9 @@ fn abandoned_quit_waits_for_a_settled_flush() {
         tui.tick().unwrap();
         frame(&mut tui);
     }
-    assert_eq!(
-        typed(&host, &mut tui, ":q!<CR>"),
-        Step::Quit(0),
-        "{}",
-        vim.message()
-    );
+    assert_ne!(typed(&host, &mut tui, ":q!<CR>"), Step::Quit(0));
+    assert_eq!(vim.text(), "ide\n");
+    assert!(vim.message().starts_with("E162:"));
     let (_, mut view) = open(&rig, "a");
     assert_eq!(frame(&mut view).lines[0], "first");
 }
@@ -1018,4 +1017,31 @@ fn abandoned_delete_reports_a_shared_change_on_return() {
     typed(&host, &mut tui, ":bd!<CR>");
     assert_eq!(vim.text(), "first\n");
     assert_eq!(vim.message(), "\"b\" kept: changed by another client");
+}
+
+#[test]
+fn forced_exit_leaves_a_pending_flush_alone() {
+    for keys in [":qa!<CR>", ":q!<CR>", "ZQ"] {
+        let rig = Rig::new("quit-busy");
+        rig.file("a", b"first\n");
+        let (host, mut tui, vim) = editor(&rig, "", Some("a"), None);
+        frame(&mut tui);
+        let scope = host.wire().frame_scope();
+        rig.hold_flush(true);
+        reovim_rig::typed(&mut tui, "iA<Esc>");
+        for _ in 0..8 {
+            host.poll_owned();
+        }
+        let step = reovim_rig::typed(&mut tui, keys);
+        assert_eq!(step, Step::Quit(0), "{keys}: {}", vim.message());
+        assert_eq!(
+            vim.take_exit_warning().as_deref(),
+            Some("Changes to \"a\" may remain on the server")
+        );
+        drop(scope);
+        rig.hold_flush(false);
+        let (_, mut peer) = open(&rig, "a");
+        assert_eq!(frame(&mut peer).lines[0], "Afirst");
+        assert_eq!(rig.disk("a"), b"first\n");
+    }
 }

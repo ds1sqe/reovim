@@ -1284,3 +1284,105 @@ retain_on_close!(retain_hide, ":hide<CR>");
 retain_on_close!(retain_hide_bang, ":hide!<CR>");
 retain_on_close!(retain_only, "<C-w>w:only<CR>");
 retain_on_close!(retain_key, "<C-w>c");
+
+#[test]
+fn forced_exit_queues_paged_quit_behind_a_write() {
+    for keys in ["ZQ", "ZZ"] {
+        let mut scene = Scene::large("paged-write-quit");
+        edited_mount(&mut scene, "");
+        reovim_rig::typed(&mut scene.tui, ":w<CR>");
+        assert_eq!(
+            reovim_rig::save_state(&scene.host).unwrap().phase,
+            "running"
+        );
+        assert_eq!(scene.go(keys), Step::Quit(0), "{}", scene.editor.message());
+        let disk = scene.rig.disk("f");
+        assert_eq!(disk[0], 0xa0);
+        assert_eq!(disk.get(99_999_999), Some(&0));
+        assert!(disk[1..].iter().all(|&byte| byte == 0));
+    }
+}
+
+#[test]
+fn hex_address_edit_explains_the_refusal() {
+    let mut scene = Scene::text("hex-address");
+    scene.go(":mount hex<CR>rA");
+    assert_eq!(
+        scene.editor.message(),
+        "Edit refused: cannot change this part of the view"
+    );
+    assert_eq!(scene.source_byte(0), b'y');
+}
+
+#[test]
+fn mounted_delete_checks_both_windows_before_release() {
+    let mut scene = Scene::text("hex-delete-pending");
+    scene.go(":mount hex<CR>");
+    let manager = scene.rd("/self/dev/windows");
+    let host = scene.host.clone();
+    let ctx = host.own();
+    let h = ctx.open(manager, Rights::READ).unwrap();
+    let mut caller: &dyn Calls = &ctx;
+    let mut windows = windows::Call(&mut caller, h);
+    let first = windows.current().unwrap().window;
+    let view = scene.tui.over().unwrap();
+    scene.go("<C-w>v");
+    let second = windows.current().unwrap().window;
+    assert_ne!(first, second);
+    let scope = host.wire().frame_scope();
+    scene.rig.hold_flush(true);
+    reovim_rig::typed(&mut scene.tui, "10lrA:bd!<CR>");
+    assert_eq!(
+        scene.editor.message(),
+        "Cannot discard while a flush or save is pending"
+    );
+    assert_eq!(windows.current().unwrap().window, second);
+    assert_eq!(windows.inspect(first).unwrap().over, view);
+    assert_eq!(windows.inspect(second).unwrap().over, view);
+    ops::close(&ctx, h).unwrap();
+    drop(scope);
+    scene.rig.hold_flush(false);
+}
+
+#[test]
+fn clean_mount_follows_a_hidden_change_without_restoring() {
+    for setup in ["", "10lrAu", "10lrA:w<CR>"] {
+        let mut scene = Scene::text("clean-mount-follow");
+        scene.go(":e other<CR>x:e f<CR>:mount hex<CR>");
+        scene.go(setup);
+        no_restore(&scene);
+        assert_ne!(scene.go(":q!<CR>"), Step::Quit(0));
+        assert_eq!(scene.editor.text(), "ther\n");
+        assert!(scene.editor.message().contains("E162:"));
+    }
+}
+
+#[test]
+fn clean_mount_deletes_without_restoring() {
+    let mut scene = Scene::text("clean-mount-delete");
+    scene.go(":mount hex<CR>");
+    no_restore(&scene);
+    scene.go(":bd!<CR>");
+    assert_eq!(scene.editor.text(), "you\n");
+}
+
+#[test]
+fn clean_mount_closes_a_split_without_restoring() {
+    let mut scene = Scene::text("clean-mount-split");
+    scene.go(":e other<CR>:vs f<CR>:mount hex<CR>");
+    no_restore(&scene);
+    assert_ne!(scene.go(":q!<CR>"), Step::Quit(0));
+    assert_eq!(scene.editor.text(), "other\n");
+    assert_eq!(scene.go(":q<CR>"), Step::Quit(0));
+}
+
+fn no_restore(scene: &Scene) {
+    use reovim_kernel_interface::Op;
+    scene.rig.observe(|op| {
+        assert!(
+            !matches!(op, Op::Call { api, method: 2, .. }
+            if *api == reovim_text_api::recovery::hash()),
+            "clean view attempted to restore the source"
+        );
+    });
+}

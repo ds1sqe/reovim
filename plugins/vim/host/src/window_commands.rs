@@ -476,6 +476,7 @@ impl Editor {
         ops::close(ctx, h)?;
         if crate::closed_draft(result).is_ok() {
             self.draft_names.borrow_mut().remove(&draft);
+            self.file_names.borrow_mut().remove(&draft);
         }
         result
     }
@@ -510,10 +511,7 @@ fn close_if_split(
     ctx: &dyn Calls,
     call: &mut windows::Call<'_, &dyn Calls>,
 ) -> Result<bool, Error> {
-    if !tool_window(call)?
-        && ordered(ctx, call)?.len() == 1
-        && !multiple_tabs(ctx)?
-    {
+    if last_window(ctx, call)? {
         return Ok(false);
     }
     if force && editor.discard_last_view(ctx, call.current()?.window)? {
@@ -522,6 +520,15 @@ fn close_if_split(
     let current = call.current()?.window;
     call.close(current)?;
     Ok(true)
+}
+
+pub fn last_window(
+    ctx: &dyn Calls,
+    call: &mut windows::Call<'_, &dyn Calls>,
+) -> Result<bool, Error> {
+    Ok(!tool_window(call)?
+        && ordered(ctx, call)?.len() == 1
+        && !multiple_tabs(ctx)?)
 }
 
 fn multiple_tabs(ctx: &dyn Calls) -> Result<bool, Error> {

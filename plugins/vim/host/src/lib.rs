@@ -405,6 +405,9 @@ pub struct Editor {
     looks: RefCell<looks::Looks>,
     /// Source-less user drafts created by this Vim and their intended paths.
     draft_names: RefCell<BTreeMap<Rd, String>>,
+    // A pending flush can occupy the link needed to ask for a name.
+    file_names: RefCell<BTreeMap<Rd, String>>,
+    exit_warning: RefCell<Option<String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
     diagnostic_lookup: Cell<Option<Result<(), Error>>>,
@@ -880,6 +883,20 @@ impl Editor {
         Ok(draft)
     }
 
+    fn file_prose(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        source: Rd,
+    ) -> Result<bool, Error> {
+        let name = ops::info(ctx, source)?.name.unwrap_or_default();
+        let prose = reovim_client_api::filetypes::prose(&name);
+        if self.mounted_file(draft).is_none() {
+            self.file_names.borrow_mut().insert(draft, name);
+        }
+        Ok(prose)
+    }
+
     fn prepare_parts(
         &self,
         ctx: &dyn Calls,
@@ -913,10 +930,7 @@ impl Editor {
             self.reopen_file(ctx, buffer)?;
         }
         let prose = if let Some(source) = source {
-            ops::info(ctx, source)?
-                .name
-                .as_deref()
-                .is_some_and(reovim_client_api::filetypes::prose)
+            self.file_prose(ctx, buffer, source)?
         } else {
             let names = self.draft_names.borrow();
             let name = (!ask.name.is_empty())
@@ -1936,7 +1950,7 @@ impl Editor {
             && matches!(error, Error::Invalid | Error::Denied)
         {
             self.reload(ctx, true)?;
-            self.fails(&format!("E: edit refused: {error:?}"));
+            self.refused_edit(error)?;
             self.clear_inputs(ctx)?;
             return Ok(());
         }
@@ -1944,6 +1958,15 @@ impl Editor {
             return Err(error);
         };
         self.balked(ctx, what)
+    }
+
+    fn refused_edit(&self, error: Error) -> Result<(), Error> {
+        if error == Error::Invalid && self.stay()?.mounted.get().is_some() {
+            self.fails("Edit refused: cannot change this part of the view");
+        } else {
+            self.fails(&format!("E: edit refused: {error:?}"));
+        }
+        Ok(())
     }
 
     fn keeps_pending(&self, mut ctx: &dyn Calls) -> Result<bool, Error> {
@@ -2529,12 +2552,16 @@ impl Editor {
     /// Check this draft, then the remaining user drafts before exit.
     /// A forced quit can abandon this draft when following another edit.
     fn quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
+        // A binding or script can dispatch without the typed-key queue.
+        if matches!(how, Quit::Force | Quit::All(true))
+            && let Some(write) = self.writing.borrow_mut().as_mut()
+        {
+            write.quit = Some(how);
+            return Ok(());
+        }
         match how {
             Quit::Abort => return self.ended(ctx, 1),
             Quit::All(true) => return self.discard_all(ctx),
-            Quit::Force if self.discard_busy(ctx, self.stay()?.draft)? => {
-                return Ok(());
-            }
             Quit::Write => return self.write_quit(ctx, "", false, true),
             Quit::WriteAll(bang) => return self.quit_written_all(ctx, bang),
             _ => {}
@@ -2543,6 +2570,9 @@ impl Editor {
             && !self.active_context(ctx, self.stay()?.as_ref())?
         {
             return Err(Error::Stale);
+        }
+        if how == Quit::Force && self.quit_pending(ctx)? {
+            return Ok(());
         }
         if matches!(how, Quit::Ask | Quit::Force)
             && (self.close_listing(ctx)?
@@ -2562,7 +2592,7 @@ impl Editor {
             return Ok(());
         }
         if how == Quit::Force && self.unsaved(ctx)? {
-            self.discard_file(ctx, self.stay()?.draft)?;
+            self.discard_at_exit(ctx, self.stay()?.draft)?;
         }
         self.ended(ctx, 0)
     }

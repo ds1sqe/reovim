@@ -812,6 +812,7 @@ ended leave
 printf 'you\n' | cmp - "$DIR/leave/u.txt" || fail "forced quit wrote u.txt"
 printf 'tee\n' | cmp - "$DIR/leave/t.txt" || fail "forced quit wrote t.txt"
 
+before_hex=$(stat -c '%i %y' "$DIR/leave/u.txt")
 start hexleave "$DIR/leave" "$BIN t.txt"
 editing hexleave t.txt
 keys hexleave ix Escape ':e u.txt' Enter
@@ -828,8 +829,12 @@ editing hexleave u.txt
 shown hexleave 'you$'
 keys hexleave ':q!' Enter
 shown hexleave 'xtee$'
-keys hexleave ':q!' Enter
+keys hexleave ':bd!' Enter
+shown hexleave 'you$'
+keys hexleave ':wqa' Enter
 ended hexleave
+[[ "$(stat -c '%i %y' "$DIR/leave/u.txt")" == "$before_hex" ]] ||
+    fail "write-all rewrote the discarded hex source"
 [[ "$ENDED" == 0 ]] || fail "forced quit did not leave after hex"
 printf 'you\n' | cmp - "$DIR/leave/u.txt" || fail "forced quit wrote hex"
 printf 'tee\n' | cmp - "$DIR/leave/t.txt" || fail "forced quit wrote t.txt"

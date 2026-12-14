@@ -397,10 +397,7 @@ impl Editor {
         };
         self.draft_names.borrow_mut().remove(&draft);
         self.vim.borrow_mut().sourced(target);
-        let prose = ops::info(ctx, target)?
-            .name
-            .as_deref()
-            .is_some_and(reovim_client_api::filetypes::prose);
+        let prose = self.file_prose(ctx, draft, target)?;
         for stay in self.stays.borrow().values().filter(|s| s.draft == draft) {
             self.vim.borrow_mut().window_prose(stay.window, prose)?;
             self.publish_window_options(ctx, stay)?;
@@ -453,6 +450,9 @@ impl Editor {
 
     fn finish_quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         self.vim.borrow_mut().unpicked();
+        if matches!(how, Quit::Force | Quit::All(true)) {
+            return self.quit(ctx, how);
+        }
         if self.unsaved(ctx)? {
             self.fails(E37);
             self.publish_message(ctx)?;

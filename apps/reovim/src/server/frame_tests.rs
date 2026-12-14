@@ -278,3 +278,60 @@ fn serial() -> (Vec<u8>, history::Tree) {
     let over = decode(&ops::bytes(&host.own(), over).unwrap()).unwrap();
     snapshot(&mut rig.client(), over)
 }
+
+#[test]
+fn forced_exit_does_not_wait_for_a_remote_flush_reply() {
+    let rig = Rig::new("remote-quit");
+    rig.file("file", b"before\n");
+    let kernel =
+        Rc::new(Kernel::new(clock::now, Heap::default, Limits::default()));
+    for (name, booted) in [
+        ("fs", reovim_module_fs::boot(rig.dir().to_str().unwrap())),
+        ("text", reovim_module_text::boot("")),
+    ] {
+        kernel.load(name, booted.module, booted.drivers).unwrap();
+    }
+    let socket = rig.dir().join("q.sock").to_string_lossy().into_owned();
+    let mut links = Links::listen(&socket, None, &kernel)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let (send, receive) = sync_channel(1);
+    let client = thread::spawn(move || {
+        let client =
+            crate::remote::Remote::client(&socket, b"quit".to_vec(), None)
+                .unwrap_or_else(|error| panic!("{error}"));
+        let host = crate::client::over(client)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let fipe = reovim_plugin_fipe::boot();
+        host.load("fipe", fipe.module, fipe.drivers).unwrap();
+        let mut tui = editor(&host);
+        let pointer =
+            ops::lookup(&host.own(), tui.over().unwrap(), "over").unwrap();
+        let over = decode(&ops::bytes(&host.own(), pointer).unwrap()).unwrap();
+        let _frame = host.wire().frame_scope();
+        typed(&mut tui, "A first<Esc>");
+        let end = Instant::now() + Duration::from_secs(10);
+        while receive.try_recv().is_err() {
+            assert!(Instant::now() < end);
+            host.poll_owned();
+            thread::yield_now();
+        }
+        assert_eq!(
+            typed(&mut tui, ":qa!<CR>"),
+            reovim_client_tui::Step::Quit(0),
+            "{}",
+            reovim_rig::said(&mut tui)
+        );
+        over
+    });
+    let (_held, _) = committed(&mut links, &kernel);
+    send.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !client.is_finished() {
+        assert!(Instant::now() < end, "quit waited for the held reply");
+        thread::yield_now();
+    }
+    let over = client.join().unwrap();
+    let mut peer = crate::local::Local::client(&kernel, None).unwrap();
+    assert_eq!(peer.read_all(over).unwrap(), b"before first\n");
+    assert_eq!(rig.disk("file"), b"before\n");
+}

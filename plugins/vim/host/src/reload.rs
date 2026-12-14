@@ -2,42 +2,119 @@
 
 use super::{Calls, E37, Editor, Error, Handle, Rd, Rights, String, ops};
 use alloc::{format, string::ToString};
+use core::fmt::Write as _;
 use reovim_client_api::{draft, outside};
 use reovim_sdk::decode;
 use reovim_text_api::history;
 
+const PENDING: &str = "Cannot discard while a flush or save is pending";
+
 impl Editor {
-    pub(super) fn discard_busy(
-        &self,
-        mut ctx: &dyn Calls,
-        rd: Rd,
-    ) -> Result<bool, Error> {
+    /// Take the warning to log after leaving the terminal frame.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// assert_eq!(editor.take_exit_warning(), None);
+    /// ```
+    pub fn take_exit_warning(&self) -> Option<String> {
+        self.exit_warning
+            .take()
+            .map(|names| format!("Changes to {names} may remain on the server"))
+    }
+
+    fn pending_discard(mut ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
         let h = ctx.open(rd, Rights::READ)?;
         let status = draft::Call(&mut ctx, h).status();
         ops::close(ctx, h)?;
         let status = status?;
-        let busy = status.pending
-            || status.uncertain
-            || self.writing.borrow().is_some();
+        Ok(status.pending || status.uncertain)
+    }
+
+    pub(super) fn discard_busy(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<bool, Error> {
+        let busy =
+            self.writing.borrow().is_some() || Self::pending_discard(ctx, rd)?;
         if busy {
-            self.fails("Cannot discard while a flush or save is pending");
+            self.fails(PENDING);
         }
         Ok(busy)
     }
 
+    pub(super) fn quit_pending(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let rd = self.stay()?.draft;
+        if !Self::pending_discard(ctx, rd)? {
+            return Ok(false);
+        }
+        let held = |draft| self.draft_names.borrow().contains_key(&draft);
+        if self.current_directory().is_some()
+            || !self.windows_call(ctx, |call| {
+                super::window_commands::last_window(ctx, call)
+            })?
+            || self.repl_guard_origin(ctx, rd, false)?
+            || super::other_unsaved(ctx, rd, held)?.is_some()
+        {
+            self.fails(PENDING);
+        } else {
+            self.warn_pending(rd);
+            self.ended(ctx, 0)?;
+        }
+        Ok(true)
+    }
+
+    fn warn_pending(&self, rd: Rd) {
+        let draft = self.mounted_file(rd).map_or(rd, |(original, _)| original);
+        let names = self.file_names.borrow();
+        let intended = self.draft_names.borrow();
+        let name = names
+            .get(&draft)
+            .or_else(|| intended.get(&draft))
+            .map_or("[No Name]", String::as_str);
+        let mut warning = self.exit_warning.borrow_mut();
+        let list = warning.get_or_insert_with(String::new);
+        if !list.is_empty() {
+            list.push_str(", ");
+        }
+        let _ = write!(list, "{name:?}");
+    }
+
+    pub(super) fn discard_at_exit(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        match self.discard_file(ctx, rd) {
+            Err(Error::Busy) => {
+                self.warn_pending(rd);
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     pub(super) fn discard_all(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let listed = self.listed(ctx)?;
-        let mut busy = false;
-        for item in &listed {
-            busy |= self.discard_busy(ctx, item.draft)?;
-        }
-        if busy {
-            return Ok(());
-        }
-        for item in listed {
-            self.discard_modified(ctx, item.draft)?;
+        let list =
+            reovim_sdk::cell::resolve(ctx, super::ROOT, "/self/dev/buffers")?;
+        for rd in ops::children(ctx, list)? {
+            self.discard_listed(ctx, rd)?;
         }
         self.ended(ctx, 0)
+    }
+
+    fn discard_listed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        if !super::bufferlist::listed(ctx, rd)?
+            || super::draft_source(ctx, rd)?.is_none()
+        {
+            return Ok(());
+        }
+        if Self::pending_discard(ctx, rd)? {
+            self.warn_pending(rd);
+        } else if super::unsaved_draft(ctx, rd)? {
+            self.discard_at_exit(ctx, rd)?;
+        }
+        Ok(())
     }
 
     pub(super) fn discard_modified(

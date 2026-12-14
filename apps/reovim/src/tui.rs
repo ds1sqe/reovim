@@ -148,7 +148,7 @@ pub fn bare(
     let entry = cell::resolve(&host.own(), ROOT, "/sys/log")?;
     ops::put(&host.own(), entry, format!("listen {socket}").into_bytes())?;
     let mut remote_wake = Some(&notifier);
-    run(
+    let result = run(
         loaded,
         line,
         (&dir, home, arguments),
@@ -169,7 +169,14 @@ pub fn bare(
             }
             Ok(input)
         },
-    )
+    );
+    // The quit key may have logged after the last input poll.
+    if let Some(sink) = &mut sink
+        && let Err(error) = sink.step()
+    {
+        let _ = writeln!(std::io::stderr(), "reovim: log: {error}");
+    }
+    result
 }
 
 fn serve_bare(
@@ -341,6 +348,18 @@ fn run(
         waiting,
     );
     let _ = term::leave();
+    after_terminal(&served, &editor, result)
+}
+
+fn after_terminal(
+    served: &Host,
+    editor: &Editor,
+    result: Result<u8, Fail>,
+) -> Result<u8, Fail> {
+    if let Some(message) = editor.take_exit_warning() {
+        report_exit(&served.own(), &message, &mut std::io::stderr());
+        return result;
+    }
     let mut wire = served.wire();
     if wire.server_lost()
         && let Some(op) = wire.take_broken_reply()
@@ -498,7 +517,13 @@ fn located<'a>(ctx: &dyn Calls, file: &'a str) -> (&'a str, &'a str) {
     }
 }
 
-/// A startup failure in the shared diagnostic stream.
+fn report_exit(ctx: &dyn Calls, message: &str, terminal: &mut dyn Write) {
+    if warned(ctx, message).is_err() {
+        let _ = writeln!(terminal, "reovim: {message}");
+    }
+}
+
+/// A warning in the shared diagnostic stream.
 fn warned(ctx: &dyn Calls, text: &str) -> Result<(), Error> {
     let entry = cell::resolve(ctx, ROOT, "/sys/log")?;
     ops::put(ctx, entry, format!("<4>{text}").into_bytes()).map(|_| ())
@@ -983,6 +1008,24 @@ mod tests {
     use reovim_sdk::{look, sgr};
 
     use super::tupled;
+
+    #[test]
+    fn forced_exit_prefers_the_log_and_falls_back_on_a_busy_link() {
+        use reovim_client::{ROOT, log};
+        use reovim_kernel_interface::Op;
+        let rig = reovim_rig::Rig::new("exit-warning");
+        let host = rig.host();
+        let mut terminal = Vec::new();
+        super::report_exit(&host.own(), "pending change", &mut terminal);
+        assert_eq!(terminal, b"");
+        let entries = log::tail(rig.client().tree(), 1).unwrap();
+        assert!(entries.iter().any(|entry| {
+            entry.level_name() == "warn" && entry.bytes == b"pending change"
+        }));
+        host.wire().submit_owned(Op::Info { rd: ROOT }).unwrap();
+        super::report_exit(&host.own(), "pending change", &mut terminal);
+        assert_eq!(terminal, b"reovim: pending change\n");
+    }
 
     #[test]
     fn bare_input_is_polled_after_budget_with_a_request_still_queued() {
