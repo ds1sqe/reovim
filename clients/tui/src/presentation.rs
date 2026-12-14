@@ -446,7 +446,7 @@ fn paint_row(
         pad(&mut text, &mut styles, (width, start), background, columns, theme);
     }
     let ending = if styles.len() < width && row.placement.is_none() {
-        resolved(row.end, background, served, row.last)
+        resolved(row.end, background, served, row.line_end())
     } else {
         0
     };

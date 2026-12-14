@@ -90,3 +90,75 @@ fn style_reaches_wrap_gaps_but_stops_at_the_line_end() {
         assert_eq!(padded(&styled), expected);
     }
 }
+
+fn wide_end_view(rig: &Rig, text: &str) -> Tui {
+    let mut tui = span_view(rig, text);
+    tui.pane.options.scrollbar = false;
+    let values = &mut tui.pane.options.values;
+    values.wrap = true;
+    values.list = true;
+    values.continuation_mark.clear();
+    values.listchars.lf.glyph = "日".into();
+    values.listchars.crlf.glyph = "日".into();
+    tui.pane.shown.as_mut().unwrap().spans.push(Span {
+        from: 0,
+        to: as64(text.len()),
+        style: sgr::BLUE,
+    });
+    tui
+}
+
+fn plain_before_marker(rig: &Rig, text: &str) {
+    let tui = wide_end_view(rig, text);
+    let frame = tui.laid_out(29, 6, true).unwrap();
+    let name = text.split(['\r', '\n']).next().unwrap();
+    assert_eq!(frame.lines[0], name);
+    assert_eq!(frame.lines[1], "日");
+    assert_eq!(
+        frame.runs[0],
+        [display::Run {
+            from: 0,
+            to: as64(name.len()),
+            style: sgr::look(sgr::BLUE),
+        }]
+    );
+}
+
+#[test]
+fn wide_eol_leaves_the_end_cell_plain() {
+    plain_before_marker(
+        &Rig::new("wide-eol"),
+        "w28-aaaaaaaaaaaaaaaaaaaa.txt\nnext\n",
+    );
+}
+
+#[test]
+fn wide_crlf_leaves_the_end_cell_plain() {
+    plain_before_marker(
+        &Rig::new("wide-crlf"),
+        "cr28-aaaaaaaaaaaaaaaaaaaaaaa\r\nnext\n",
+    );
+}
+
+#[test]
+fn wide_marker_and_text_wraps_keep_selection_and_match() {
+    let rig = Rig::new("wide-marks");
+    let text = "abcdefghijk日\nabcdefghijk\n";
+    let mut tui = wide_end_view(&rig, text);
+    for style in [sgr::SELECTION, sgr::MATCH] {
+        let mark = tui.theme.values.look(style);
+        let spans = &mut tui.pane.shown.as_mut().unwrap().spans;
+        spans.push(Span { from: 0, to: as64(text.len()), style });
+        let frame = tui.laid_out(12, 7, true).unwrap();
+        let after_text = |row: usize| {
+            assert_eq!(frame.lines[row], "abcdefghijk");
+            frame.runs[row]
+                .iter()
+                .find(|run| run.from <= 11 && 11 < run.to)
+                .map(|run| run.style)
+        };
+        assert_eq!(after_text(0), Some(look::over(sgr::look(sgr::BLUE), mark)));
+        assert_eq!(after_text(2), Some(mark));
+        tui.pane.shown.as_mut().unwrap().spans.pop();
+    }
+}

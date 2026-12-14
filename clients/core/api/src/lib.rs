@@ -78,8 +78,8 @@ declare! {
     /// it takes, styled spans, and the Plugin's own word for its
     /// region. How that becomes a picture is the Client's, which reads
     /// `over` for the text to lay the View out on.
-    /// A style span paints text only. Line breaks inside it are unstyled,
-    /// except that SELECTION and MATCH also paint the covered end cell.
+    /// A style span paints its text and the gap a wrap leaves. Only
+    /// SELECTION and MATCH also paint the covered line-end cell.
     ///
     /// A script may `paint` a temporary text overlay without changing
     /// the Buffer or its Plugin. Text is clipped to the window's cells;

@@ -32,19 +32,33 @@ pub struct Glyph {
     pub origin: Origin,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowEnd {
+    Wrap,
+    // The text ends here but its line-break marker starts the next row.
+    BeforeMarker,
+    Last,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub at: usize,
     pub end: usize,
     pub line: usize,
     pub first: bool,
-    pub last: bool,
+    ending: RowEnd,
     pub indent: usize,
     pub glyphs: Vec<Glyph>,
     pub painted: Option<Vec<Glyph>>,
     pub placement: Option<u8>,
     pub addressable: bool,
     pub folded: usize,
+}
+
+impl Row {
+    pub(super) fn line_end(&self) -> bool {
+        self.ending != RowEnd::Wrap
+    }
 }
 
 pub fn build(
@@ -215,12 +229,12 @@ fn line_rows(
         let held = &rest[..take];
         let start =
             if first { at } else { held.first().map_or(at, |glyph| glyph.at) };
-        let last = take == rest.len();
-        let stop = if last {
-            end
-        } else {
-            rest.get(take).map_or(end, |glyph| glyph.at)
+        let (stop, ending) = match rest.get(take) {
+            None => (end, RowEnd::Last),
+            Some(g) if g.ending => (g.at, RowEnd::BeforeMarker),
+            Some(g) => (g.at, RowEnd::Wrap),
         };
+        let last = ending == RowEnd::Last;
         rows.push(Row {
             indent: prefix,
             painted: None,
@@ -228,7 +242,7 @@ fn line_rows(
             end: stop.max(start),
             line,
             first,
-            last,
+            ending,
             glyphs: indexed(held, prefix),
             placement: None,
             folded: 0,
@@ -276,7 +290,7 @@ fn caret_row(
         return;
     }
     let (at, line) = (last.at, row.line);
-    row.last = false;
+    row.ending = RowEnd::Wrap;
     row.addressable =
         row.glyphs.iter().any(|g| g.origin == Origin::Source && !g.ending);
     rows.push(Row {
@@ -286,7 +300,7 @@ fn caret_row(
         end: at,
         line,
         first: false,
-        last: true,
+        ending: RowEnd::Last,
         glyphs: Vec::new(),
         placement: None,
         addressable: true,
@@ -719,7 +733,7 @@ fn summary(
         end: crate::at_of(fold.to),
         line: crate::at_of(fold.line) + 1,
         first: true,
-        last: true,
+        ending: RowEnd::Last,
         glyphs,
         placement: None,
         addressable: true,

@@ -5,7 +5,7 @@ use reovim_client_api::looks::{self, Virtual};
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_sdk::ops;
 
-use super::{Glyph, Origin, Row};
+use super::{Glyph, Origin, Row, RowEnd};
 
 pub(super) fn line_items(
     items: &[Virtual],
@@ -152,7 +152,7 @@ fn whole(
         end: at,
         line,
         first: false,
-        last: false,
+        ending: RowEnd::Wrap,
         glyphs: glyphs(item, Origin::Virtual, &mut 0, width, tabstop),
         placement: Some(item.placement),
         addressable: false,
@@ -193,7 +193,8 @@ pub(super) fn decorate(
     let index = source.len().saturating_sub(1 + usize::from(caret));
     eol(&mut source[index], items, width, tabstop);
     for row in source {
-        let (at, end, last, line) = (row.at, row.end, row.last, row.line);
+        let (at, end, last, line) =
+            (row.at, row.end, row.ending == RowEnd::Last, row.line);
         out.push(row);
         out.extend(
             items
@@ -349,7 +350,7 @@ fn blank_index(row: &Row, column: usize, text: &str) -> Option<usize> {
     let index = row.glyphs.partition_point(|g| g.cell < cell);
     let Some(glyph) = row.glyphs.get(index) else {
         let end = row.extent().max(row.indent);
-        return (row.last && cell >= end)
+        return (row.ending == RowEnd::Last && cell >= end)
             .then(|| row.glyphs.len() + (cell - end));
     };
     if glyph.cell != cell {
@@ -369,7 +370,7 @@ fn blank_padding(
     width: usize,
     start: usize,
 ) {
-    if !row.last {
+    if row.ending != RowEnd::Last {
         return;
     }
     let mut end = glyphs.last().map_or(0, |g| g.cell + g.width - row.indent);
