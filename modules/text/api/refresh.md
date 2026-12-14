@@ -40,3 +40,22 @@ Client refresh owns local pending edits and presentation. A Client may reload
 a clean unchanged draft from the successful Buffer result; a dirty or moved
 draft keeps its bytes and is flagged as externally changed. No caller uses
 refresh as an implicit save or a private replacement of Buffer bytes.
+
+## Explicit discard
+
+`recovery.changed` checks the version retained for write admission. The fs
+provider compares identity, kind, length and modification time for present
+files. Permission changes alone do not signal an outside edit. Recheck the
+observed stamp across lease acquisition. A later replacement leaves that
+lease and its original stamp together.
+
+`recovery.reload` takes the source Resource, expected head and published
+revision. It admits the same job under all three guards. Recheck them before
+installation. An explicitly discarded dirty head receives a published
+child even when the file still contains the published bytes. Undo can
+recover the previous head.
+
+`recovery.restore` moves to a retained revision under the same three guards
+without reading or writing the file. The target is the publication, or a
+revision inherited from another Client. A moved guard refuses Stale before
+any change. The restore uses the same History as Undo.

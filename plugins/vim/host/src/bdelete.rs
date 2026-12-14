@@ -12,6 +12,47 @@ use reovim_sdk::{cell, ops, walk::ROOT};
 use crate::{Editor, Listed, replacement};
 
 impl Editor {
+    pub(super) fn delete_source(
+        &self,
+        ctx: &dyn Calls,
+        original: Rd,
+        view: Rd,
+        mut list: Vec<Listed>,
+        command: &str,
+    ) -> Result<(), Error> {
+        list.retain(|item| item.draft != original);
+        let current = self.stay()?.draft;
+        let previous = self.discard_detached.replace(true);
+        let result = self.release_draft_windows(ctx, view, &list, command);
+        self.discard_detached.set(previous);
+        if !result? {
+            return Ok(());
+        }
+        if current != view && current != original {
+            return self.retire_source(ctx, original);
+        }
+        let source = crate::draft_source(ctx, current)?;
+        self.close_current(ctx, current, source, &list)?;
+        let queued = &self.stay()?.discard_on_show;
+        if queued.get().is_some() {
+            queued.set(Some(crate::Discard::Source(original)));
+        }
+        Ok(())
+    }
+
+    // Only the view can authorize restoration. Never discard again using
+    // the original draft refreshed with a possible peer revision.
+    pub(super) fn retire_source(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        let source = crate::draft_source(ctx, rd)?;
+        crate::closed_draft(self.close_draft(ctx, rd))?;
+        self.vim.borrow_mut().forgot(rd, source);
+        Ok(())
+    }
+
     pub(super) fn release_draft_windows(
         &self,
         ctx: &dyn Calls,

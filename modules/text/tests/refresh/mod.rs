@@ -197,3 +197,39 @@ fn in_place_source_changes_are_stale_and_admission_rejects_wrong_heads() {
     assert_eq!((rig.tree(h).1, rig.tree(h).2), (1, 1));
     rig.ok(Op::Close { h: job });
 }
+
+#[test]
+fn recovery_checks_source_head_and_publication_before_discard() {
+    use reovim_text_api::recovery::{Guard, Restore, hash};
+    let rig = Rig::new("guard-discard");
+    let source = rig.file("file", b"before");
+    let other = rig.file("other", b"another");
+    let buffer = rig.buffer(source);
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    assert_eq!(rig.replace(h, 0, 6, "typed"), super::DONE);
+    let guard = Guard { source, head: 2, published: 1 };
+    for stale in [
+        Guard { head: 1, ..guard },
+        Guard { published: 2, ..guard },
+        Guard { source: other, ..guard },
+    ] {
+        let reload =
+            Op::Call { h, api: hash(), method: 1, input: encode(&stale) };
+        assert_eq!(rig.submit(reload), Reply::err(Error::Stale));
+        let input = encode(&Restore { guard: stale, target: 1 });
+        let restore = Op::Call { h, api: hash(), method: 2, input };
+        assert_eq!(rig.submit(restore), Reply::err(Error::Stale));
+        assert_eq!(rig.read(buffer), b"typed");
+    }
+    let input = encode(&guard);
+    let Out::Bytes(job) = rig.ok(Op::Call { h, api: hash(), method: 1, input })
+    else {
+        panic!("expected a refresh job");
+    };
+    let job = rig.open(decode(&job).unwrap(), Rights::READ);
+    assert!(!status(&rig, job).done);
+    assert_eq!(rig.replace(h, 0, 5, "peer"), super::DONE);
+    assert_eq!(finish(&rig, job).error, "Stale");
+    assert_eq!(rig.read(buffer), b"peer");
+    rig.ok(Op::Close { h: job });
+}

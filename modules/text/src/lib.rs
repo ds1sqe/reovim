@@ -77,8 +77,8 @@ impl State {
 /// pressure to the Driver.
 pub struct Text {
     /// The factory, then the APIs each Buffer offers.
-    decls: [Decl; 8],
-    hashes: [Hash; 8],
+    decls: [Decl; 9],
+    hashes: [Hash; 9],
     state: RefCell<State>,
     limit: usize,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
@@ -196,6 +196,7 @@ impl Text {
             refresh::decl(),
             reovim_text_api::write_guard::decl(),
             reovim_text_api::file::decl(),
+            reovim_text_api::recovery::decl(),
         ];
         let hashes = decls.each_ref().map(Decl::hash);
         Self {
@@ -468,9 +469,21 @@ impl Text {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        let [open, text, history, publish, bytes, refresh, guard, file] =
-            self.hashes;
+        let [
+            open,
+            text,
+            history,
+            publish,
+            bytes,
+            refresh,
+            guard,
+            file,
+            recovery,
+        ] = self.hashes;
         match api {
+            a if a == recovery => reovim_text_api::recovery::dispatch(
+                self, ctx, rd, number, input,
+            ),
             a if a == file => {
                 reovim_text_api::file::dispatch(self, ctx, rd, number, input)
             }

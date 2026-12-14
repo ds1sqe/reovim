@@ -5,7 +5,13 @@ use super::{
     Rights, String, Syntax, Vec, draft, encode, history, ops, part,
 };
 use reovim_sdk::decode;
-use reovim_text_api::{bytes, refresh};
+use reovim_text_api::{bytes, recovery, refresh};
+
+enum Policy {
+    Preserve,
+    Clean,
+    Discard(recovery::Guard),
+}
 
 enum Phase {
     Start,
@@ -18,7 +24,7 @@ pub struct Refresh {
     draft: Rd,
     expected: u64,
     cached: u64,
-    clean: bool,
+    policy: Policy,
     pub(super) readers: usize,
     remote: Option<Handle>,
     phase: Phase,
@@ -30,18 +36,73 @@ pub struct Refresh {
     status: draft::Refresh,
 }
 
+impl reovim_client_api::outside::Api for Buffers {
+    fn changed(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
+        recovery::Call(&mut ctx, self.handle(rd)?).changed()
+    }
+
+    fn abandon(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.saving_idle(ctx, rd)?;
+        let request = self.on(rd, |draft| {
+            let guard = discard_guard(draft)?;
+            let target = inherited_head(draft).unwrap_or(guard.published);
+            Ok(recovery::Restore { guard, target })
+        })??;
+        recovery::Call(&mut ctx, self.handle(rd)?).restore(request)
+    }
+
+    fn abandon_view(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        mount: reovim_client_api::outside::Mount,
+    ) -> Result<(), Error> {
+        self.saving_idle(ctx, rd)?;
+        self.saving_idle(ctx, mount.draft)?;
+        let request = self.on(mount.draft, |draft| {
+            (draft.over == mount.view).then_some(()).ok_or(Error::Stale)?;
+            let mut guard = discard_guard(draft)?;
+            guard.source = mount.source;
+            let target = inherited_head(draft).unwrap_or(guard.published);
+            Ok(recovery::Restore { guard, target })
+        })??;
+        let original = self.on(rd, |draft| (draft.over, draft.source))?;
+        if original != (mount.buffer, Some(mount.source)) {
+            return Err(Error::Stale);
+        }
+        recovery::Call(&mut ctx, self.handle(rd)?).restore(request)
+    }
+
+    fn discard(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<Rd, Error> {
+        self.start_refresh(ctx, rd, expected, true)
+    }
+}
+
 impl Buffers {
     pub(super) fn start_refresh(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
         expected: u64,
+        discard: bool,
     ) -> Result<Rd, Error> {
         if expected == 0 {
             return Err(Error::Invalid);
         }
         let (cached, clean, over, external) =
             self.on(rd, |d| initial(d, expected))??;
+        let policy = if discard {
+            Policy::Discard(self.on(rd, |draft| forced_guard(draft))??)
+        } else if clean {
+            Policy::Clean
+        } else {
+            Policy::Preserve
+        };
         if !ops::info(ctx, over)?.apis.contains(&refresh::hash()) {
             return Err(Error::Unsupported);
         }
@@ -60,7 +121,7 @@ impl Buffers {
                 draft: rd,
                 expected,
                 cached,
-                clean,
+                policy,
                 readers: 0,
                 remote: None,
                 phase: Phase::Start,
@@ -155,8 +216,13 @@ impl Buffers {
         job: &mut Refresh,
     ) -> Result<bool, Error> {
         let h = self.handle(job.draft)?;
-        let snapshot = bytes::Call(&mut ctx, h).snapshot()?;
-        let remote = refresh::Call(&mut ctx, h).start(snapshot.revision)?;
+        self.refresh_local(job)?;
+        let remote = if let Policy::Discard(guard) = &job.policy {
+            recovery::Call(&mut ctx, h).reload(guard.clone())?
+        } else {
+            let snapshot = bytes::Call(&mut ctx, h).snapshot()?;
+            refresh::Call(&mut ctx, h).start(snapshot.revision)?
+        };
         job.remote = Some(ctx.open(remote, Rights::READ)?);
         job.phase = Phase::Source;
         Ok(false)
@@ -196,7 +262,7 @@ impl Buffers {
         if !job.conflict {
             return Ok(true);
         }
-        if !job.clean {
+        if matches!(job.policy, Policy::Preserve) {
             return Err(Error::Stale);
         }
         let tree = history::Call(&mut ctx, h).tree()?;
@@ -285,6 +351,7 @@ impl Buffers {
                 .ok_or(Error::NoSpace)?;
             d.bytes = super::Rc::new(core::mem::take(&mut job.candidate));
             d.generation = generation;
+            d.inherited = super::inherited(&tree);
             d.tree = Some(tree);
             d.pending.clear();
             d.corrections = None;
@@ -374,6 +441,33 @@ fn named(name: &str) -> Error {
         "Busy" => Error::Busy,
         _ => Error::Invalid,
     }
+}
+
+fn inherited_head(draft: &Draft) -> Option<u64> {
+    let (head, published) = draft.inherited?;
+    (draft.tree.as_ref()?.published == published).then_some(head)
+}
+
+fn forced_guard(draft: &Draft) -> Result<recovery::Guard, Error> {
+    if inherited_head(draft).is_some() {
+        return Err(Error::Stale);
+    }
+    discard_guard(draft)
+}
+
+fn discard_guard(draft: &Draft) -> Result<recovery::Guard, Error> {
+    if draft.stale == Some(Conflict::Concurrent) {
+        return Err(Error::Stale);
+    }
+    if draft.local_changes() || draft.command.is_some() {
+        return Err(Error::Busy);
+    }
+    let tree = draft.tree.as_ref().ok_or(Error::Denied)?;
+    Ok(recovery::Guard {
+        source: draft.source.ok_or(Error::Invalid)?,
+        head: tree.head,
+        published: tree.published,
+    })
 }
 
 fn initial(

@@ -20,6 +20,7 @@ fn projected() -> Draft {
             },
             first: 50,
         }),
+        inherited: None,
         tree: Some(history::Tree { nodes: vec![], head: 1, published: 1 }),
         pending: vec![text::Edit {
             at: 200,

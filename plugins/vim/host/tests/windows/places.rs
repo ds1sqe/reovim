@@ -1828,3 +1828,13 @@ fn leaving_with_hide_preserves_the_edit_and_refuses_the_last_window() {
     common::completed(&it.host, &mut tui, ":e b<CR>");
     assert!(it.editor.text().starts_with("yother"));
 }
+
+#[test]
+fn explorer_opens_the_current_version_of_a_shown_file() {
+    let (it, mut tui) = Windows::with_tui("explorer-reload");
+    it.rig.file("dir/note", b"old\n");
+    common::completed(&it.host, &mut tui, ":e dir/note<CR><Space>e");
+    it.rig.file("dir/note", b"outside\n");
+    common::completed(&it.host, &mut tui, "j<CR>");
+    assert_eq!(it.editor.text(), "outside\n");
+}

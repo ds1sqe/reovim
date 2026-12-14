@@ -47,18 +47,43 @@ impl Editor {
         self.window_result(result, true)
     }
 
-    pub(super) fn refuse_last_view_close(
+    pub(super) fn discard_on_close(
         &self,
         ctx: &dyn Calls,
+        index: usize,
     ) -> Result<bool, Error> {
-        let stay = self.stay()?;
-        if stay.mounted.get().is_none() {
+        let target = self.windows_call(ctx, |call| {
+            let split = !tool_window(call)?
+                && (ordered(ctx, call)?.len() > 1 || multiple_tabs(ctx)?);
+            split.then(|| indexed(ctx, call, index)).transpose()
+        })?;
+        target.map_or(Ok(false), |rd| self.discard_last_view(ctx, rd))
+    }
+
+    pub(super) fn last_mounted_window(&self, stay: &crate::Stay) -> bool {
+        stay.mounted.get().is_some()
+            && !self.stays.borrow().values().any(|other| {
+                other.window != stay.window && other.draft == stay.draft
+            })
+    }
+
+    fn discard_last_view(
+        &self,
+        ctx: &dyn Calls,
+        window: Rd,
+    ) -> Result<bool, Error> {
+        let stay =
+            self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
+        if !self.last_mounted_window(&stay)
+            || !crate::unsaved_draft(ctx, stay.draft)?
+        {
             return Ok(false);
         }
-        let shared = self.stays.borrow().values().any(|other| {
-            other.window != stay.window && other.draft == stay.draft
-        });
-        Ok(!shared && self.refuse_view_discard(ctx, stay.draft)?)
+        if self.discard_busy(ctx, stay.draft)? {
+            return Ok(true);
+        }
+        self.discard_file(ctx, stay.draft)?;
+        Ok(false)
     }
 
     pub(super) fn window_result<T>(
@@ -491,7 +516,7 @@ fn close_if_split(
     {
         return Ok(false);
     }
-    if force && editor.refuse_last_view_close(ctx)? {
+    if force && editor.discard_last_view(ctx, call.current()?.window)? {
         return Ok(true);
     }
     let current = call.current()?.window;

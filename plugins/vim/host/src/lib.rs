@@ -82,6 +82,7 @@ mod history_turn;
 mod mount;
 mod pairs;
 mod readback;
+mod reload;
 mod resolve;
 mod saves;
 mod tree;
@@ -412,7 +413,6 @@ pub struct Editor {
     pair_edit: Cell<Option<pairs::Write>>,
     prepared: Cell<bool>,
     resolved_keys: Cell<u64>,
-    closing: Cell<Option<(Rd, Option<Rd>)>>,
     /// Captured startup lines, taken once at the first Vim frame.
     init: RefCell<Option<String>>,
     initialized: Cell<bool>,
@@ -424,6 +424,7 @@ pub struct Editor {
     returning: Cell<Option<Rd>>,
     mounted: RefCell<Option<mount::Mounted>>,
     mount_retaining: Cell<Option<Rd>>,
+    discard_detached: Cell<bool>,
     /// Where the Client started, under the root: what the announce
     /// says a new file's name by, and nothing else.
     dir: RefCell<String>,
@@ -522,8 +523,15 @@ struct Stay {
     asked: Cell<bool>,
     /// The init's tool to open once dismissal has restored its file draft.
     tool_after_dismiss: Cell<Option<(Rd, open::Ask)>>,
-    /// A forced quit can abandon this draft only on reaching this target.
-    discard_on_show: Cell<Option<Rd>>,
+    /// Discard only after the requested replacement has succeeded.
+    discard_on_show: Cell<Option<Discard>>,
+}
+
+#[derive(Clone, Copy)]
+enum Discard {
+    Follow(Rd),
+    Source(Rd),
+    Delete,
 }
 
 /// The view Vim holds over its own draft, as the opener holds it:
@@ -901,6 +909,9 @@ impl Editor {
             None => self.create_draft(ctx, &ask.name)?,
         };
         let source = draft_source(ctx, buffer)?;
+        if held.is_none() && source.is_some() {
+            self.reopen_file(ctx, buffer)?;
+        }
         let prose = if let Some(source) = source {
             ops::info(ctx, source)?
                 .name
@@ -952,11 +963,6 @@ impl Editor {
         let buffer = stay.draft;
         let greeting = self.greeting.borrow_mut().take();
         let arrive = self.vim.borrow_mut().arrival();
-        let closing = self.closing.take();
-        if let Some((draft, source)) = closing {
-            closed_draft(self.close_draft(ctx, draft))?;
-            self.vim.borrow_mut().forgot(draft, source);
-        }
         *self.stay.borrow_mut() = Some(stay);
         let mut vim = self.vim.borrow_mut();
         vim.opened(buffer, source, &bytes, rows, ask.line, arrive);
@@ -2067,7 +2073,7 @@ impl Editor {
             Effect::GoToPosition => self.go_to_position(ctx, false),
             Effect::FileAtCursor => self.go_to_position(ctx, true),
             Effect::Open(open) => self.edited(ctx, &open.path, open.bang),
-            Effect::Reload(bang) => self.reload(ctx, bang),
+            Effect::Reload(bang) => self.edit_current(ctx, bang),
             Effect::Command(command) => self.run_line(ctx, &command.line, true),
             Effect::Cli(bang) => self.cli(ctx, bang),
             // The empty name, as `edited` uses: the Client's table
@@ -2513,11 +2519,13 @@ impl Editor {
 
     /// Check this draft, then the remaining user drafts before exit.
     /// A forced quit can abandon this draft when following another edit.
-    /// Only forced quit-all skips all drafts.
     fn quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         match how {
             Quit::Abort => return self.ended(ctx, 1),
-            Quit::All(true) => return self.ended(ctx, 0),
+            Quit::All(true) => return self.discard_all(ctx),
+            Quit::Force if self.discard_busy(ctx, self.stay()?.draft)? => {
+                return Ok(());
+            }
             Quit::Write => return self.write_quit(ctx, "", false, true),
             Quit::WriteAll(bang) => return self.quit_written_all(ctx, bang),
             _ => {}
@@ -2543,6 +2551,9 @@ impl Editor {
         }
         if self.guard_quit(ctx, how)? {
             return Ok(());
+        }
+        if how == Quit::Force && self.unsaved(ctx)? {
+            self.discard_file(ctx, self.stay()?.draft)?;
         }
         self.ended(ctx, 0)
     }
@@ -2653,9 +2664,15 @@ impl Editor {
                 neighbour(&list, current, previous).map(|item| item.source)
             }
         };
-        source.map_or(Ok(()), |source| {
-            self.shown(ctx, source, "", bang, "", "").map(drop)
-        })
+        let Some(source) = source else { return Ok(()) };
+        // A buffer switch selects the retained draft, even if its file
+        // has since been replaced. File opens check the source instead.
+        if self.shown(ctx, source, "", bang, "", "")?
+            && let Some(item) = list.iter().find(|b| b.source == source)
+        {
+            self.returning.set(Some(item.draft));
+        }
+        Ok(())
     }
 
     fn alternate(&self, window: Rd) -> Result<Option<Rd>, Error> {
@@ -2691,11 +2708,6 @@ impl Editor {
         let Some((draft, source)) = other_unsaved(ctx, current, held)? else {
             return Ok(false);
         };
-        if quit == Some(Quit::Force)
-            && self.refuse_view_discard(ctx, current)?
-        {
-            return Ok(true);
-        }
         let message = if let Some(source) = source {
             let root = ops::where_is(ctx, self.root.get().unwrap_or(ROOT))?;
             let path = self.listed_path(ctx, &root, source)?;
@@ -2735,7 +2747,7 @@ impl Editor {
             None => self.show_draft(ctx, draft, None, force)?,
         };
         if asked && changed {
-            destination.discard_on_show.set(Some(draft));
+            destination.discard_on_show.set(Some(Discard::Follow(draft)));
         }
         Ok(asked)
     }
@@ -2744,10 +2756,8 @@ impl Editor {
         if self.stays.borrow().values().any(|stay| stay.draft == draft) {
             return Ok(());
         }
-        let source = draft_source(ctx, draft)?;
-        closed_draft(self.close_draft(ctx, draft))?;
-        self.vim.borrow_mut().forgot(draft, source);
-        Ok(())
+        self.discard_modified(ctx, draft)?;
+        self.retire_source(ctx, draft)
     }
 
     fn show_draft(
@@ -2806,7 +2816,7 @@ impl Editor {
             return Ok(());
         }
         let current = self.vim.borrow().buffer().ok_or(Error::Closed)?;
-        let list = self.listed(ctx)?;
+        let mut list = self.listed(ctx)?;
         let selected =
             list.iter().find(|item| item.name == name || item.path == name);
         let own = name.is_empty()
@@ -2826,7 +2836,7 @@ impl Editor {
                 return Ok(());
             }
         };
-        if bang && self.refuse_view_discard(ctx, draft)? {
+        if bang && self.discard_busy(ctx, draft)? {
             return Ok(());
         }
         if !(bang || own && self.is_repl()) && unsaved_draft(ctx, draft)? {
@@ -2840,15 +2850,27 @@ impl Editor {
         let typed = self.delete_command.borrow().clone().unwrap_or_else(|| {
             format!("bdelete{} {name}", if bang { "!" } else { "" })
         });
-        if !self.release_draft_windows(ctx, draft, &list, typed.trim_end())? {
+        let command = typed.trim_end();
+        let view = self.view_of(draft).filter(|_| bang);
+        if let Some(rd) = view
+            && self.discard_busy(ctx, rd)?
+        {
             return Ok(());
+        }
+        list.retain(|item| Some(item.draft) != view);
+        if !self.release_draft_windows(ctx, draft, &list, command)? {
+            return Ok(());
+        }
+        if let Some(view) = view {
+            return self.delete_source(ctx, draft, view, list, command);
         }
         if own {
             return self.close_current(ctx, draft, source, &list);
         }
-        closed_draft(self.close_draft(ctx, draft))?;
-        self.vim.borrow_mut().forgot(draft, source);
-        Ok(())
+        if bang {
+            self.discard_modified(ctx, draft)?;
+        }
+        self.retire_source(ctx, draft)
     }
 
     fn close_current(
@@ -2871,7 +2893,7 @@ impl Editor {
             || source.is_some_and(|s| self.outputs.borrow().contains_key(&s));
         if self.shown(ctx, to, "", true, "", "")? && !self.is_repl() && !listing
         {
-            self.closing.set(Some((draft, source)));
+            self.stay()?.discard_on_show.set(Some(Discard::Delete));
         }
         Ok(())
     }
@@ -2981,6 +3003,27 @@ impl Editor {
         name: &str,
         bang: bool,
     ) -> Result<(), Error> {
+        if !bang || self.mounted.borrow().is_none() {
+            return self.edit_path(ctx, name, bang);
+        }
+        let stay = self.show_stay(ctx)?;
+        let discard = self.last_mounted_window(&stay);
+        if discard && self.discard_busy(ctx, stay.draft)? {
+            return Ok(());
+        }
+        self.edit_path(ctx, name, bang)?;
+        if discard && self.stay()?.leaving.get() {
+            stay.discard_on_show.set(Some(Discard::Delete));
+        }
+        Ok(())
+    }
+
+    fn edit_path(
+        &self,
+        ctx: &dyn Calls,
+        name: &str,
+        bang: bool,
+    ) -> Result<(), Error> {
         if name == "#" {
             return self.switched(ctx, Switch::Alternate, bang);
         }
@@ -3015,10 +3058,12 @@ impl Editor {
         bang: bool,
         locator: &str,
     ) -> Result<(), Error> {
-        if self.vim.borrow().source() == Some(target) && !locator.is_empty() {
+        if self.vim.borrow().source() != Some(target) {
+            return self.shown(ctx, target, "", bang, "", locator).map(drop);
+        }
+        self.edit_current(ctx, bang)?;
+        if !locator.is_empty() {
             self.vim.borrow_mut().goto(locator);
-        } else {
-            self.shown(ctx, target, "", bang, "", locator)?;
         }
         Ok(())
     }
@@ -3061,12 +3106,8 @@ impl Editor {
             .map(String::from))
     }
 
-    /// `:e` with no name: the Buffer read again, taking what another
-    /// Client did. Without the bang a pending edit is flushed first,
-    /// so a stale draft says W12 and reads nothing; the bang drops
-    /// what has not gone down whatever it is. No E37: only what has
-    /// not gone down is dropped, and a draft that is not stale has
-    /// nothing pending at a `:` line.
+    /// Recover the shared head after a refused edit, or for a draft
+    /// without an external source.
     fn reload(&self, mut ctx: &dyn Calls, bang: bool) -> Result<(), Error> {
         if !bang {
             self.sync(ctx)?;

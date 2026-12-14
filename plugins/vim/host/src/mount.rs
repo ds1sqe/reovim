@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use reovim_client_api::{NONE, buffers, draft};
+use reovim_client_api::{NONE, buffers, draft, outside};
 use reovim_kernel_interface::{
     Calls, DriverId, Error, Flags, Handle, Rd, Rights,
 };
@@ -18,6 +18,7 @@ pub const LEASE: u64 = 1;
 
 pub struct Mounted {
     original: Rd,
+    buffer: Rd,
     source: Rd,
     view: Rd,
     drafts: Vec<(Rd, Rd)>,
@@ -91,6 +92,7 @@ impl Editor {
         let draft = draft?;
         self.mounted.replace(Some(Mounted {
             original,
+            buffer: over,
             source,
             view,
             drafts: alloc::vec![(draft, view)],
@@ -179,20 +181,26 @@ impl Editor {
         (self.mount_retaining.get() == Some(rd)).then_some(LEASE)
     }
 
-    // Closing a view releases its lease, but leaves the edit on the source.
-    pub(super) fn refuse_view_discard(
+    pub(super) fn mounted_file(
         &self,
-        ctx: &dyn Calls,
         draft: Rd,
-    ) -> Result<bool, Error> {
-        let view = self.mounted.borrow().as_ref().is_some_and(|mount| {
-            mount.drafts.iter().any(|(rd, _)| *rd == draft)
-        });
-        if view && crate::unsaved_draft(ctx, draft)? {
-            self.fails("Cannot discard changes in this view");
-            return Ok(true);
-        }
-        Ok(false)
+    ) -> Option<(Rd, outside::Mount)> {
+        let state = self.mounted.borrow();
+        let mounted = state.as_ref()?;
+        let (_, view) = mounted.drafts.iter().find(|(rd, _)| *rd == draft)?;
+        let mount = outside::Mount {
+            buffer: mounted.buffer,
+            source: mounted.source,
+            view: *view,
+            draft,
+        };
+        Some((mounted.original, mount))
+    }
+
+    pub(super) fn view_of(&self, original: Rd) -> Option<Rd> {
+        let state = self.mounted.borrow();
+        let mount = state.as_ref().filter(|m| m.original == original)?;
+        mount.drafts.first().map(|(draft, _)| *draft)
     }
 
     fn mount_shown(&self) -> bool {

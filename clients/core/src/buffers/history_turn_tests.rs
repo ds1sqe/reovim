@@ -92,6 +92,7 @@ pub(in crate::buffers) fn candidate(tree: history::Tree) -> Draft {
         generation: 7,
         byte_source: false,
         paging: None,
+        inherited: None,
         tree: Some(history::Tree { head: 2, ..tree }),
         pending: Vec::new(),
         working: None,

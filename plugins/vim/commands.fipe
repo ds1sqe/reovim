@@ -50,6 +50,8 @@ pub tabnext: (count: String = "") -> Result<(), String>
 pub tabprevious: (count: String = "") -> Result<(), String>
 ## Move the current tab after a position, or to the end.
 pub tabmove: (count: String = "") -> Result<(), String>
+## Reload files changed outside the editor and warn about unsaved edits.
+pub checktime: Result<String, String>
 ## Open a file in the current editor.
 pub edit: (path: String = "") -> Result<String, String>
 ## Explore a directory.

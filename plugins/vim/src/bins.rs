@@ -192,7 +192,7 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 67] {
+pub fn declared() -> [(&'static str, Decl); 68] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
@@ -219,6 +219,7 @@ pub fn declared() -> [(&'static str, Decl); 67] {
         ("tabnext", tab_count::decl()),
         ("tabprevious", tab_count::decl()),
         ("tabmove", tab_count::decl()),
+        ("checktime", plain.clone()),
         ("edit", opened.clone()),
         ("explore", opened),
         ("cli", bang.clone()),
@@ -325,6 +326,7 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
             | "set"
             | "colorscheme"
             | "edit"
+            | "checktime"
             | "explore"
             | "buffer"
             | "buffers"

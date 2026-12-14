@@ -1193,3 +1193,20 @@ declare! {
     record Destination { line: u64, message: utf8(128) }
     record Selected { revision: u64, line: u64 }
 }
+
+declare! {
+    /// A file draft checks the source version used for guarded writes.
+    /// Explicit discard returns a draft.Refresh job fenced by generation.
+    ///
+    /// ```
+    /// use reovim_client_api::outside;
+    /// assert_eq!(outside::decl().method(0).unwrap().name, "changed");
+    /// ```
+    api outside ver 1 {
+        0 changed() -> bool: READ;
+        1 discard(expected: u64) -> Rd: WRITE;
+        2 abandon() -> (): WRITE;
+        3 abandon_view(mount: Mount) -> (): WRITE;
+    }
+    record Mount { buffer: Rd, source: Rd, view: Rd, draft: Rd }
+}

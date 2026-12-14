@@ -115,6 +115,8 @@ struct Draft {
     /// The server's history as of the last flush. Its head is the
     /// revision the pending edits are taken against.
     tree: Option<history::Tree>,
+    // The unsaved head already present when we adopted another Client's work.
+    inherited: Option<(u64, u64)>,
     pending: Vec<text::Edit>,
     working: Option<Working>,
     /// Set once a flush the server answered `Stale` was not sent
@@ -132,7 +134,18 @@ struct Draft {
     command: Option<Box<Command>>,
 }
 
+fn inherited(tree: &history::Tree) -> Option<(u64, u64)> {
+    (tree.head != tree.published).then_some((tree.head, tree.published))
+}
+
 impl Draft {
+    fn replace_tree(&mut self, tree: Option<history::Tree>) {
+        if self.stale.is_some() {
+            self.inherited = tree.as_ref().and_then(inherited);
+        }
+        self.tree = tree;
+    }
+
     fn local_changes(&self) -> bool {
         !self.pending.is_empty()
             || self.working.is_some()
@@ -461,6 +474,7 @@ impl Buffers {
             generation: 1,
             byte_source,
             paging,
+            inherited: tree.as_ref().and_then(inherited),
             tree,
             pending,
             working: None,
@@ -482,6 +496,9 @@ impl Buffers {
         }
         if info.apis.contains(&reovim_text_api::write_guard::hash()) {
             apis.push(reovim_text_api::write_guard::decl());
+        }
+        if info.apis.contains(&reovim_text_api::recovery::hash()) {
+            apis.push(reovim_client_api::outside::decl());
         }
         if byte_source {
             apis.retain(|d| d.hash() != text::hash());
@@ -762,7 +779,7 @@ impl Buffers {
             versioned.then(|| history::Call(&mut ctx, h).tree()).transpose()?;
         self.on(rd, |draft| {
             draft.refreshed(bytes, paging)?;
-            draft.tree = tree;
+            draft.replace_tree(tree);
             draft.pending.clear();
             draft.working = None;
             draft.stale = None;
@@ -914,6 +931,11 @@ impl Buffers {
     ) -> Result<Vec<u8>, Error> {
         let [list, text, history, publish, draft, readback, view, pages] =
             self.hashes;
+        if api == reovim_client_api::outside::hash() {
+            return reovim_client_api::outside::dispatch(
+                self, ctx, rd, number, input,
+            );
+        }
         if api == reovim_text_api::write_guard::hash() {
             return reovim_text_api::write_guard::dispatch(
                 self, ctx, rd, number, input,
@@ -1104,7 +1126,7 @@ impl draft::Api for Buffers {
         rd: Rd,
         expected: u64,
     ) -> Result<Rd, Error> {
-        self.start_refresh(ctx, rd, expected)
+        self.start_refresh(ctx, rd, expected, false)
     }
 
     fn replace_pending(

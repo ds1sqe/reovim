@@ -199,14 +199,24 @@ impl window_owner::Api for Editor {
         if self.stay().is_ok_and(|active| active.window == window) {
             self.detach_active(ctx, next)?;
         }
+        if self.discard_detached.get() && self.last_mounted_window(&stay) {
+            self.discard_modified(ctx, stay.draft)?;
+        }
         self.vim.borrow_mut().close_window(window)?;
         self.stays.borrow_mut().remove(&window);
         let restore = self.restore_origin_preview(ctx, window);
+        // Finish the last mounted view while detach can report a failed
+        // refresh. The lease close callback cannot return an error.
+        let mounted = if stay.mounted.get().is_some() {
+            self.mount_closed(ctx)
+        } else {
+            Ok(())
+        };
         let discarded = Self::discard_stay(ctx, &stay);
         let transcript = self.repl_unshown(ctx);
         self.directory_unshown(ctx, stay.draft)?;
         let output = self.output_unshown(ctx, window, stay.draft);
-        restore.and(discarded).and(transcript).and(output)
+        restore.and(mounted).and(discarded).and(transcript).and(output)
     }
 
     fn activate(
@@ -305,12 +315,7 @@ impl window_owner::Api for Editor {
             return Err(error);
         }
         self.stays.borrow_mut().insert(stay.window, stay.clone());
-        self.retire_stay(ctx, &old);
-        if discard == Some(stay.draft)
-            && let Err(error) = self.abandon(ctx, old.draft)
-        {
-            self.fails(&format!("abandon draft: {error:?}"));
-        }
+        self.retire_replaced(ctx, &old, stay.draft, discard)?;
         self.directory_unshown(ctx, old.draft)?;
         self.output_unshown(ctx, window, old.draft)?;
         // Dismissing an options preview can restore the session defaults.
@@ -328,12 +333,17 @@ impl window_owner::Api for Editor {
 
     fn check_detach(
         &self,
-        _: &dyn Calls,
+        ctx: &dyn Calls,
         _: Rd,
         window: Rd,
     ) -> Result<(), Error> {
-        if !self.stays.borrow().contains_key(&window) {
-            return Err(Error::Gone);
+        let stay =
+            self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
+        if self.discard_detached.get()
+            && stay.mounted.get().is_some()
+            && self.discard_busy(ctx, stay.draft)?
+        {
+            return Err(Error::Busy);
         }
         if self.stay().is_ok_and(|stay| stay.window == window)
             && self.writing.borrow().is_some()
@@ -437,6 +447,38 @@ impl Editor {
         let lease = stay.mounted.take().map_or(Ok(()), |h| ops::close(ctx, h));
         let removed = ctx.unregister(stay.home);
         result.and(closed).and(lease).and(removed)
+    }
+
+    fn retire_replaced(
+        &self,
+        ctx: &dyn Calls,
+        old: &Stay,
+        new: Rd,
+        action: Option<super::Discard>,
+    ) -> Result<(), Error> {
+        let discard = match action {
+            Some(super::Discard::Follow(target)) => target == new,
+            Some(super::Discard::Delete | super::Discard::Source(_)) => true,
+            None => {
+                self.discard_detached.get() && self.last_mounted_window(old)
+            }
+        };
+        let mounted = old.mounted.get().is_some();
+        // The final lease refreshes the original and closes the view.
+        if mounted && discard {
+            self.discard_modified(ctx, old.draft)?;
+        }
+        self.retire_stay(ctx, old);
+        if let Some(super::Discard::Source(original)) = action {
+            return self.retire_source(ctx, original);
+        }
+        if discard
+            && !mounted
+            && let Err(error) = self.abandon(ctx, old.draft)
+        {
+            self.fails(&format!("abandon draft: {error:?}"));
+        }
+        Ok(())
     }
 
     fn retire_stay(&self, ctx: &dyn Calls, stay: &Stay) {

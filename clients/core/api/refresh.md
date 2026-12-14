@@ -34,3 +34,26 @@ flagging a source conflict.
 Refresh never saves or resets History. Clients own conflict presentation;
 Text owns source capture and the one undoable published History child.
 Checkout is the first trigger; this declaration introduces no file watcher.
+
+## File commands
+
+`outside.changed` delegates to Text's guarded source version. A clean draft
+uses `draft.refresh` to adopt the result. A modified draft keeps its edits
+and history when a version check finds an outside change.
+
+`outside.discard` starts an explicit forced refresh for an acknowledged
+draft. An unsettled flush refuses Busy. The draft supplies its cached head,
+publication and source to Text. A dirty revision already present when the
+Client acquired the draft belongs to another editor and is protected until
+publication changes.
+
+`outside.abandon` restores the shared head before retiring the draft.
+If another Client changed the head or publication, the shared history is
+left alone. Only a closing draft can be released without adopting the new
+head locally.
+
+For a mounted view, call `outside.abandon_view` on the original draft.
+The Client verifies the mounted draft's view, original Buffer and file
+captured at mount. The mounted draft supplies the acknowledged head,
+publication and inherited revision. Text checks these against the live
+Buffer before restoring the source through history.

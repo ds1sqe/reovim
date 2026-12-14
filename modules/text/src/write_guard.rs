@@ -10,7 +10,7 @@ use reovim_text_api::write_guard;
 use crate::{Text, files};
 use reovim_fs_api::{entry, installed};
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Stamp {
     pub(super) file: Option<entry::Identity>,
     version: Option<u64>,
@@ -67,7 +67,7 @@ impl Text {
         }
     }
 
-    fn admission(
+    pub(super) fn admission(
         &self,
         mut ctx: &dyn Calls,
         rd: Rd,

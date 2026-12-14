@@ -33,7 +33,7 @@ pub fn dispatch(
     match canonical(&named(ctx, rd)?) {
         "ExplorerToggle" | "WindowMode" | "cquit" | "nohlsearch"
         | "buffers" | "jumps" | "messages" | "bnext" | "bprevious"
-        | "cancel" | "options" => {
+        | "cancel" | "options" | "checktime" => {
             vim.plain(ctx, rd, reovim_sdk::decode(input)?)
         }
         "quit" | "cli" | "qall" | "wall" | "wqall" | "xall" => {
@@ -97,6 +97,7 @@ impl Editor {
             "cquit" => self.did(ctx, |_| Effect::Quit(Quit::Abort)),
             "nohlsearch" => self.did(ctx, Vim::nohlsearch),
             "cancel" => self.cancel_write(ctx),
+            "checktime" => self.checktime(ctx),
             "options" => {
                 self.show_output(
                     ":options",
@@ -560,7 +561,7 @@ impl Editor {
         };
         let name = named(ctx, rd)?;
         let name = canonical(&name);
-        if name == "close" && args.bang && self.refuse_last_view_close(ctx)? {
+        if name == "close" && args.bang && self.discard_on_close(ctx, index)? {
             return Ok(self.message());
         }
         let command = if name == "only" {
@@ -605,12 +606,16 @@ impl Editor {
         args: tab_target::Args,
     ) -> Result<String, Error> {
         use reovim_plugin_vim::tab_command::TabCommand;
-        let command = if canonical(&named(ctx, rd)?) == "tabclose" {
+        let close = canonical(&named(ctx, rd)?) == "tabclose";
+        let command = if close {
             TabCommand::Close { address: args.address, target: args.target }
         } else {
             TabCommand::Only { address: args.address, target: args.target }
         };
-        self.did(ctx, |_| Effect::Tab(command))
+        let previous = self.discard_detached.replace(close && args.bang);
+        let result = self.did(ctx, |_| Effect::Tab(command));
+        self.discard_detached.set(previous);
+        result
     }
 
     fn tab_count_command(

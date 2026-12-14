@@ -319,11 +319,12 @@ impl Vim {
 
     pub(crate) fn paged_ex(&mut self, line: &str) -> Option<Effect> {
         self.buffer_state.paging?;
-        let (range, name, _, _) = crate::ex_parts(line);
+        let (range, name, bang, arg) = crate::ex_parts(line);
+        let name = crate::bins::canonical(name);
         let address =
             range.is_empty() || range.chars().all(|c| c.is_ascii_digit());
         let command = matches!(
-            crate::bins::canonical(name),
+            name,
             "" | "write"
                 | "wq"
                 | "xit"
@@ -344,7 +345,9 @@ impl Vim {
                 | "stat"
                 | "set"
         );
-        if address && command {
+        let leave =
+            bang && (name == "tabclose" || name == "edit" && !arg.is_empty());
+        if address && (command || leave) {
             return None;
         }
         Some(self.error("Unsupported whole-document command in a paged view"))

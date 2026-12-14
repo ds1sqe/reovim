@@ -189,3 +189,21 @@ pub const SOURCE_CHANGED: &str = "SourceChanged";
 /// assert_eq!(status.error, "SourceReadOnly");
 /// ```
 pub const SOURCE_READ_ONLY: &str = "SourceReadOnly";
+
+declare! {
+    /// Check the version used for guarded writes. A forced refresh
+    /// admits only the exact source and revisions the caller edited.
+    /// The returned job has the same lifecycle as text.refresh.
+    ///
+    /// ```
+    /// use reovim_text_api::recovery;
+    /// assert_eq!(recovery::decl().method(0).unwrap().name, "changed");
+    /// ```
+    api recovery ver 1 {
+        0 changed() -> bool: READ;
+        1 reload(guard: Guard) -> Rd: WRITE;
+        2 restore(request: Restore) -> (): WRITE;
+    }
+    record Guard { source: Rd, head: u64, published: u64 }
+    record Restore { guard: Guard, target: u64 }
+}

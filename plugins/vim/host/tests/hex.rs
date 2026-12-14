@@ -27,9 +27,17 @@ impl Scene {
     }
 
     fn with_hex(name: &str, hex: Booted) -> Self {
+        Self::with_bytes(name, hex, &[0, 255, 65, 46])
+    }
+
+    fn text(name: &str) -> Self {
+        Self::with_bytes(name, reovim_module_hex::boot(""), b"you\n")
+    }
+
+    fn with_bytes(name: &str, hex: Booted, bytes: &[u8]) -> Self {
         let rig = Rig::new(name);
         rig.load("hex", hex).unwrap();
-        rig.file("f", &[0, 255, 65, 46]);
+        rig.file("f", bytes);
         rig.file("other", b"other\n");
         let host = rig.utilities();
         let editor = Editor::new();
@@ -265,18 +273,26 @@ impl Scene {
     }
 
     fn source_byte(&self, at: u64) -> u8 {
-        use reovim_text_api::bytes;
         let ctx = self.host.own();
         let mut calls: &dyn Calls = &ctx;
         let original = self.rd("/self/dev/buffers/0");
         let over = ops::lookup(&ctx, original, "over").unwrap();
         let source: Rd = decode(&ops::bytes(&ctx, over).unwrap()).unwrap();
         let h = ctx.open(source, Rights::READ).unwrap();
-        let shape = bytes::Call(&mut calls, h).snapshot().unwrap();
-        let data = bytes::Call(&mut calls, h)
+        Self::read_source(&mut calls, h, at)
+    }
+
+    fn read_source(
+        calls: &mut &dyn Calls,
+        h: reovim_kernel_interface::Handle,
+        at: u64,
+    ) -> u8 {
+        use reovim_text_api::bytes;
+        let shape = bytes::Call(calls, h).snapshot().unwrap();
+        let data = bytes::Call(calls, h)
             .read(bytes::Read { expected: shape.revision, at, len: 1 })
             .unwrap();
-        ops::close(&ctx, h).unwrap();
+        ops::close(*calls, h).unwrap();
         data[0]
     }
 }
@@ -970,42 +986,60 @@ fn leaving_a_paged_view_accepts_force_keys_and_aliases() {
     assert_eq!(scene.go("ZQ"), Step::Quit(0));
 }
 
-fn refused_discard(scene: &mut Scene, keys: &str) {
-    let mounted = scene.tui.over();
-    scene.go(keys);
-    assert_eq!(scene.editor.message(), "Cannot discard changes in this view");
-    assert_eq!(scene.tui.over(), mounted);
+fn edited_mount(scene: &mut Scene, prefix: &str) {
+    scene.go(&format!("{prefix}:mount hex<CR>10lrA"));
     assert!(scene.editor.text().starts_with("00000000: a0"));
-    scene.go("l");
-    assert!(scene.tui.frame(80, 24).unwrap().status.contains("[+]"));
+    assert_eq!(scene.source_byte(0), 0xa0);
 }
 
 #[test]
-fn leaving_a_changed_view_does_not_follow_a_hidden_edit() {
-    let mut scene = Scene::large("leave-hex-hidden");
-    scene.rig.file("other", b"other\n");
-    scene.go(":e other<CR>x:e f<CR>:mount hex<CR>10lrA");
-    refused_discard(&mut scene, ":q!<CR>");
-    refused_discard(&mut scene, "ZQ");
+fn leaving_a_changed_view_follows_a_hidden_edit() {
+    for key in [":q!<CR>", "ZQ"] {
+        let mut scene = Scene::large("leave-hex-hidden");
+        scene.rig.file("other", b"other\n");
+        edited_mount(&mut scene, ":e other<CR>x:e f<CR>");
+        scene.go(key);
+        assert_eq!(scene.editor.text(), "ther\n");
+        assert_eq!(scene.source_byte(0), 0);
+        assert_eq!(scene.go(key), Step::Quit(0));
+        assert_eq!(scene.rig.disk("other"), b"other\n");
+    }
+}
+
+#[test]
+fn leaving_a_changed_view_with_bdelete_restores_the_file() {
+    for key in [":bd!<CR>", ":bdelete!<CR>"] {
+        let mut scene = Scene::large("leave-hex-delete");
+        edited_mount(&mut scene, "");
+        scene.go(key);
+        assert_eq!(scene.source_byte(0), 0);
+        scene.go(":e f<CR>:mount hex<CR>");
+        assert!(scene.editor.text().starts_with("00000000: 00"));
+        assert_eq!(scene.go(":wqa<CR>"), Step::Quit(0));
+        let mut data = [1];
+        let mut file = std::fs::File::open(scene.rig.dir().join("f")).unwrap();
+        std::io::Read::read_exact(&mut file, &mut data).unwrap();
+        assert_eq!(data, [0]);
+    }
+}
+
+#[test]
+fn leaving_a_changed_view_in_a_split_restores_the_file() {
+    for key in [":close!<CR>", "ZQ"] {
+        let mut scene = Scene::new("leave-hex-split");
+        edited_mount(&mut scene, ":e other<CR>:vs f<CR>");
+        scene.go(key);
+        assert_eq!(scene.editor.text(), "other\n");
+        assert_eq!(scene.source_byte(0), 0);
+    }
+}
+
+#[test]
+fn leaving_a_changed_view_with_quit_all_restores_the_file() {
+    let mut scene = Scene::large("leave-hex-all");
+    edited_mount(&mut scene, "");
     assert_eq!(scene.go(":qa!<CR>"), Step::Quit(0));
-    assert_eq!(scene.rig.disk("other"), b"other\n");
-}
-
-#[test]
-fn leaving_a_changed_view_with_bdelete_keeps_it_visible() {
-    let mut scene = Scene::large("leave-hex-delete");
-    scene.go(":mount hex<CR>10lrA");
-    refused_discard(&mut scene, ":bd!<CR>");
-    refused_discard(&mut scene, ":bdelete!<CR>");
-    assert_eq!(scene.go(":q!<CR>"), Step::Quit(0));
-}
-
-#[test]
-fn leaving_a_changed_view_in_a_split_keeps_it_visible() {
-    let mut scene = Scene::new("leave-hex-split");
-    scene.go(":e other<CR>:vs f<CR>:mount hex<CR>10lrA");
-    refused_discard(&mut scene, ":close!<CR>");
-    refused_discard(&mut scene, "ZQ");
+    assert_eq!(scene.source_byte(0), 0);
 }
 
 #[test]
@@ -1017,3 +1051,236 @@ fn leaving_one_of_two_windows_on_a_changed_view_keeps_the_edit() {
     assert_eq!(scene.go(":q!<CR>"), Step::Quit(0));
     assert_eq!(scene.rig.disk("f"), [0, 255, 65, 46]);
 }
+
+fn peer_edit(scene: &Scene) -> (Rc<Host>, Tui) {
+    let host = scene.rig.utilities();
+    let mut tui = opened(
+        &host,
+        one(Editor::new()),
+        scene.rig.clipping(),
+        "",
+        Some("f"),
+        None,
+    )
+    .unwrap();
+    tui.frame(80, 24).unwrap();
+    completed(&host, &mut tui, ":mount hex<CR>11lrB");
+    (host, tui)
+}
+
+#[test]
+fn leaving_a_changed_view_keeps_a_later_peer_edit() {
+    let mut scene = Scene::new("leave-hex-peer-after");
+    edited_mount(&mut scene, "");
+    let (host, mut tui) = peer_edit(&scene);
+    assert_eq!(scene.source_byte(0), 0xab);
+    assert_eq!(scene.go(":q!<CR>"), Step::Quit(0));
+    assert_eq!(scene.source_byte(0), 0xab);
+    completed(&host, &mut tui, ":w<CR>");
+    assert_eq!(scene.rig.disk("f"), [0xab, 255, 65, 46]);
+}
+
+#[test]
+fn leaving_a_changed_view_keeps_an_earlier_peer_edit() {
+    let mut scene = Scene::new("leave-hex-peer-before");
+    let (host, mut tui) = peer_edit(&scene);
+    assert_eq!(scene.source_byte(0), 0x0b);
+    scene.go(":mount hex<CR>10lrA");
+    assert_eq!(scene.source_byte(0), 0xab);
+    assert_eq!(scene.go(":q!<CR>"), Step::Quit(0));
+    assert_eq!(scene.source_byte(0), 0x0b);
+    completed(&host, &mut tui, ":w<CR>");
+    assert_eq!(scene.rig.disk("f"), [0x0b, 255, 65, 46]);
+}
+
+fn select_first_tab(scene: &mut Scene) {
+    use reovim_client_api::windows::tabs;
+    let ctx = scene.host.own();
+    let mut calls = &ctx as &dyn Calls;
+    let manager = scene.rd("/self/dev/tabs");
+    let first = ops::children(&ctx, manager).unwrap()[0];
+    let h = ctx.open(manager, Rights::WRITE).unwrap();
+    tabs::Call(&mut calls, h).select(first).unwrap();
+    ops::close(&ctx, h).unwrap();
+    scene.tui.tick().unwrap();
+    assert_eq!(scene.editor.text(), "other\n");
+}
+
+fn mounted_exit(mut scene: Scene, setup: &str, keys: &str, keep: bool) {
+    if !scene.rig.dir().join("other").exists() {
+        scene.rig.file("other", b"other\n");
+    }
+    let before = scene.source_byte(0);
+    let after = 0xa0 | (before & 15);
+    scene.go(&format!("{setup}:mount hex<CR>10lrA"));
+    assert_eq!(scene.source_byte(0), after);
+    let original = scene.rd("/self/dev/buffers/0");
+    let host = scene.host.clone();
+    let ctx = host.own();
+    let pointer = ops::lookup(&ctx, original, "over").unwrap();
+    let source = decode(&ops::bytes(&ctx, pointer).unwrap()).unwrap();
+    let held = ctx.open(source, Rights::READ).unwrap();
+    let view = scene.tui.over().unwrap();
+    if setup.contains("tabnew") && keys.starts_with(":bd!") {
+        select_first_tab(&mut scene);
+    }
+    scene.go(keys);
+    let frame = scene.tui.frame(100, 24).unwrap();
+    let mut calls = &ctx as &dyn Calls;
+    let expected = if keep { after } else { before };
+    assert_eq!(
+        Scene::read_source(&mut calls, held, 0),
+        expected,
+        "{keys}: {}",
+        frame.status
+    );
+    let listed = reovim_client_region::bufferlist::listed;
+    let modified = reovim_client_region::bufferlist::modified;
+    if keep {
+        assert_eq!(scene.tui.over(), Some(original));
+        assert!(listed(&ctx, original).unwrap());
+        assert!(modified(&ctx, original).unwrap());
+        assert!(frame.status.contains("[+]"), "{}", frame.status);
+    } else if keys.contains("bd!") {
+        assert!(ops::info(&ctx, original).is_err(), "{keys}: {}", frame.status);
+    } else {
+        assert!(!modified(&ctx, original).unwrap());
+    }
+    assert!(ops::info(&ctx, view).is_err(), "{keys}");
+    assert_eq!(
+        scene.go(":wqa<CR>"),
+        Step::Quit(0),
+        "{keys}: {}",
+        scene.editor.message()
+    );
+    let mut file = std::fs::File::open(scene.rig.dir().join("f")).unwrap();
+    let mut data = [1];
+    std::io::Read::read_exact(&mut file, &mut data).unwrap();
+    assert_eq!(data, [expected], "{keys}");
+    assert_eq!(scene.rig.disk("other"), b"other\n");
+}
+
+macro_rules! mounted_exits {
+    ($name:ident, $make:ident) => {
+        mod $name {
+            use super::{Scene, Step, mounted_exit};
+
+            #[test]
+            fn forced_tab_close() {
+                let scene = Scene::$make(concat!(stringify!($name), "-tab"));
+                mounted_exit(
+                    scene,
+                    ":e other<CR>:tabnew f<CR>",
+                    ":tabclose!<CR>",
+                    false,
+                );
+            }
+
+            #[test]
+            fn forced_edit() {
+                let scene = Scene::$make(concat!(stringify!($name), "-edit"));
+                mounted_exit(scene, "", ":e! other<CR>", false);
+            }
+
+            #[test]
+            fn delete_source_from_split() {
+                let scene = Scene::$make(concat!(stringify!($name), "-bd"));
+                mounted_exit(
+                    scene,
+                    ":e other<CR>:vs f<CR>",
+                    "<C-w>w:bd! f<CR>",
+                    false,
+                );
+            }
+
+            #[test]
+            fn delete_source_in_another_tab() {
+                let scene = Scene::$make(concat!(stringify!($name), "-remote"));
+                mounted_exit(
+                    scene,
+                    ":e other<CR>:tabnew f<CR>",
+                    ":bd! f<CR>",
+                    false,
+                );
+            }
+
+            #[test]
+            fn delete_original_number() {
+                let scene = Scene::$make(concat!(stringify!($name), "-num"));
+                mounted_exit(scene, "", ":bd! 0<CR>", false);
+            }
+
+            #[test]
+            fn unmount_then_forced_quit_discards() {
+                let mut scene =
+                    Scene::$make(concat!(stringify!($name), "-quit"));
+                let before = scene.source_byte(0);
+                scene.go(":mount hex<CR>10lrA:umount<CR>");
+                assert_ne!(scene.source_byte(0), before);
+                assert!(
+                    scene.tui.frame(80, 24).unwrap().status.contains("[+]")
+                );
+                assert_eq!(scene.go(":q!<CR>"), Step::Quit(0));
+                assert_eq!(scene.source_byte(0), before);
+            }
+
+            #[test]
+            fn unmount_keeps_a_visible_edit() {
+                let scene = Scene::$make(concat!(stringify!($name), "-keep"));
+                mounted_exit(scene, "", ":umount<CR>", true);
+            }
+        }
+    };
+}
+
+mounted_exits!(mounted_hex, text);
+mounted_exits!(mounted_paged, large);
+
+fn retain_mounted_edit(mut scene: Scene, keys: &str) {
+    scene.rig.file("other", b"other\n");
+    scene.go(":e other<CR>:vs f<CR>");
+    let source = scene.tui.over().unwrap();
+    scene.go(":mount hex<CR>10lrA");
+    let view = scene.tui.over().unwrap();
+    assert!(scene.tui.frame(100, 24).unwrap().status.contains("[+]"));
+    scene.go(keys);
+    let ctx = scene.host.own();
+    assert_eq!(scene.editor.text(), "other\n");
+    assert!(ops::info(&ctx, view).is_err());
+    assert!(reovim_client_region::bufferlist::listed(&ctx, source).unwrap());
+    assert!(reovim_client_region::bufferlist::modified(&ctx, source).unwrap());
+    assert_ne!(scene.go(":q<CR>"), Step::Quit(0));
+    assert!(
+        scene.editor.message().starts_with("E162:"),
+        "{}",
+        scene.editor.message()
+    );
+    assert_eq!(scene.tui.over(), Some(source));
+    assert!(scene.tui.frame(100, 24).unwrap().status.contains("[+]"));
+}
+
+macro_rules! retain_on_close {
+    ($name:ident, $keys:literal) => {
+        mod $name {
+            #[test]
+            fn hex() {
+                let scene =
+                    super::Scene::text(concat!(stringify!($name), "-hx"));
+                super::retain_mounted_edit(scene, $keys);
+            }
+            #[test]
+            fn paged() {
+                let scene =
+                    super::Scene::large(concat!(stringify!($name), "-pg"));
+                super::retain_mounted_edit(scene, $keys);
+            }
+        }
+    };
+}
+
+retain_on_close!(retain_quit, ":q<CR>");
+retain_on_close!(retain_close, ":close<CR>");
+retain_on_close!(retain_hide, ":hide<CR>");
+retain_on_close!(retain_hide_bang, ":hide!<CR>");
+retain_on_close!(retain_only, "<C-w>w:only<CR>");
+retain_on_close!(retain_key, "<C-w>c");

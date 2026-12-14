@@ -298,9 +298,8 @@ pub enum Effect {
     GoToPosition,
     /// Edit the reference at the cursor, as in normal-mode `gF`.
     FileAtCursor,
-    /// `:e` with no name: the Buffer read again. `true` for `:e!`,
-    /// which drops what has not gone down whatever it is; without it
-    /// a stale draft says W12 instead and reads nothing.
+    /// Read the current file again. Only `:e!` may discard local edits.
+    /// A stale Client takes the shared head on forced reload.
     Reload(bool),
     /// A command line for the host, preserving Ex address and bang text.
     /// The host expands abbreviations, sets the surface environment and

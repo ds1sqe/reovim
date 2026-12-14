@@ -818,13 +818,21 @@ keys hexleave ix Escape ':e u.txt' Enter
 editing hexleave u.txt
 keys hexleave ':mount hex' Enter
 shown hexleave '00000000: 796f'
-keys hexleave 10lrA ':q!' Enter
-shown hexleave 'Cannot discard changes in this view' bottom
+keys hexleave 10lrA
 shown hexleave '00000000: a96f'
-keys hexleave ':qa!' Enter
+keys hexleave ':q!' Enter
+shown hexleave 'E162: .*"t.txt"' bottom
+shown hexleave 'xtee$'
+keys hexleave ':e u.txt' Enter
+editing hexleave u.txt
+shown hexleave 'you$'
+keys hexleave ':q!' Enter
+shown hexleave 'xtee$'
+keys hexleave ':q!' Enter
 ended hexleave
-[[ "$ENDED" == 0 ]] || fail "quit all did not leave the hex view"
-printf 'you\n' | cmp - "$DIR/leave/u.txt" || fail "quit all wrote the hex edit"
+[[ "$ENDED" == 0 ]] || fail "forced quit did not leave after hex"
+printf 'you\n' | cmp - "$DIR/leave/u.txt" || fail "forced quit wrote hex"
+printf 'tee\n' | cmp - "$DIR/leave/t.txt" || fail "forced quit wrote t.txt"
 
 mkdir -p "$DIR/drafts/sub"
 printf 'one\n' > "$DIR/drafts/u.txt"
@@ -2434,6 +2442,31 @@ shown guard 'written' bottom
 keys guard : q Enter
 ended guard
 [[ "$ENDED" == 0 ]] || fail 'saved plan did not quit'
+
+# An outside edit can be recovered after a refused write.
+mkdir "$DIR/reload"
+plan="$DIR/reload/plan.md"
+printf 'plan start\n' > "$plan"
+sized reload "$DIR/reload" 132 24 "$BIN plan.md"
+editing reload plan.md
+printf 'first outside line\n' >> "$plan"
+keys reload : checktime Enter
+shown reload 'first outside line$'
+shown reload '"plan.md" changed on disk, reloaded' bottom
+keys reload ggA ' abandoned' Escape
+shown reload 'plan start abandoned$'
+printf 'second outside line\n' >> "$plan"
+keys reload : w Enter
+shown reload 'changed since reading it!!! (add ! to override)' bottom
+keys reload : 'e!' Enter
+shown reload 'second outside line$'
+keys reload ggA ' kept' Escape : w Enter
+shown reload 'written' bottom
+expected=$'plan start kept\nfirst outside line\nsecond outside line'
+[[ $(cat "$plan") == "$expected" ]] || fail 'reloaded plan lost an edit'
+keys reload : q Enter
+ended reload
+[[ "$ENDED" == 0 ]] || fail 'reloaded plan did not quit'
 
 # --- suspend joins the input reader; resume starts a fresh one ------
 input_reader() {

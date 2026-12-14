@@ -31,6 +31,7 @@ fn draft() -> Draft {
         generation: 7,
         byte_source: false,
         paging: None,
+        inherited: None,
         tree: Some(tree(1)),
         working: None,
         pending: vec![text::Edit { at: 0, len: 1, text: "a".into() }],

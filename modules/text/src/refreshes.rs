@@ -7,6 +7,7 @@ use reovim_kernel_interface::{
 use reovim_sdk::{encode, ops, source};
 
 use crate::{Node, Text, refresh, write_guard::Stamp};
+use reovim_text_api::recovery;
 
 struct Input {
     held: Handle,
@@ -18,6 +19,7 @@ pub struct Refresh {
     source: Rd,
     expected: u64,
     published: u64,
+    force: bool,
     stamp: Stamp,
     readers: usize,
     input: Option<Input>,
@@ -33,6 +35,62 @@ impl refresh::Api for Text {
         rd: Rd,
         expected: u64,
     ) -> Result<Rd, Error> {
+        self.begin_refresh(ctx, rd, expected, None)
+    }
+}
+
+impl recovery::Api for Text {
+    fn changed(&self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
+        Ok(self.admission(ctx, rd)?.is_some_and(|state| state.changed))
+    }
+
+    fn restore(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: recovery::Restore,
+    ) -> Result<(), Error> {
+        self.saving_idle(ctx, rd)?;
+        let mut state = self.state.borrow_mut();
+        let Some(Node::Buffer { source, history }) = state.nodes.get_mut(&rd)
+        else {
+            return Err(Error::Unsupported);
+        };
+        let guard = request.guard;
+        if *source != Some(guard.source)
+            || history.head() != guard.head
+            || history.published_revision() != guard.published
+        {
+            return Err(Error::Stale);
+        }
+        if history.head() == request.target {
+            return Ok(());
+        }
+        if !history.goto(request.target)? {
+            return Err(Error::Invalid);
+        }
+        drop(state);
+        ctx.changed(rd, Kind::Modify)
+    }
+
+    fn reload(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        guard: recovery::Guard,
+    ) -> Result<Rd, Error> {
+        self.begin_refresh(ctx, rd, guard.head, Some(&guard))
+    }
+}
+
+impl Text {
+    fn begin_refresh(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+        guard: Option<&recovery::Guard>,
+    ) -> Result<Rd, Error> {
         if expected == 0 {
             return Err(Error::Invalid);
         }
@@ -41,6 +99,11 @@ impl refresh::Api for Text {
         }
         self.saving_idle(ctx, rd)?;
         let (source, published) = self.refresh_guard(rd, expected)?;
+        if let Some(guard) = guard
+            && (source != guard.source || published != guard.published)
+        {
+            return Err(Error::Stale);
+        }
         let job = ctx.register(DriverId(0), rd, None)?;
         if let Err(error) = ctx.report(job, Flags::READ, &[]) {
             let _ = ctx.unregister(job);
@@ -53,6 +116,7 @@ impl refresh::Api for Text {
                 source,
                 expected,
                 published,
+                force: guard.is_some(),
                 stamp: Stamp::default(),
                 readers: 0,
                 input: None,
@@ -190,6 +254,9 @@ impl Text {
             usize::try_from(lease.length).map_err(|_| Error::NoSpace)?;
         let input = Input { held: ctx.open(lease.over, Rights::READ)?, length };
         job.input = Some(input);
+        if crate::write_guard::capture(ctx, job.source)? != job.stamp {
+            return Err(Error::Stale);
+        }
         self.reserve_refresh(job, lease.length)?;
         let state = self.state.borrow();
         let Some(Node::Buffer { history, .. }) = state.nodes.get(&job.buffer)
@@ -249,14 +316,16 @@ impl Text {
         ctx: &dyn Calls,
         job: &mut Refresh,
     ) -> Result<(), Error> {
-        let (_, published) = self.refresh_guard(job.buffer, job.expected)?;
-        if published != job.published {
+        let (source, published) =
+            self.refresh_guard(job.buffer, job.expected)?;
+        if source != job.source || published != job.published {
             return Err(Error::Stale);
         }
+        job.status.changed |= job.force && published != job.expected;
         if !job.status.changed {
             return Ok(());
         }
-        if published != job.expected {
+        if !job.force && published != job.expected {
             return Err(Error::Stale);
         }
         let mut state = self.state.borrow_mut();

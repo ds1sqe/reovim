@@ -630,7 +630,7 @@ fn open_relinked_file(
     relink();
     typed(&host, &mut tui, &format!(":e {target}<CR>"));
     assert_eq!(vim.text(), "second\n");
-    typed(&host, &mut tui, "AX<Esc>:w!<CR>");
+    typed(&host, &mut tui, "AX<Esc>:w<CR>");
     assert_eq!(rig.disk(target), b"secondX\n");
     typed(&host, &mut tui, ":b #<CR>");
     assert_eq!(vim.text(), "first\n");
@@ -693,4 +693,329 @@ fn a_relinked_source_cannot_write_to_another_loaded_file() {
     );
     assert_eq!(rig.disk("b.txt"), b"second\n");
     assert_eq!(vim.text(), "Xfirst\n");
+}
+
+#[test]
+fn moved_file_is_distinct_when_the_old_path_now_names_another_file() {
+    let rig = Rig::new("moved-old-path");
+    rig.file("u.txt", b"first\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("u.txt"), None);
+    std::fs::rename(rig.dir().join("u.txt"), rig.dir().join("moved")).unwrap();
+    rig.file("u.txt", b"second\n");
+    typed(&host, &mut tui, ":e moved<CR>");
+    assert!(status(&mut tui).starts_with("moved "));
+    assert_eq!(vim.text(), "first\n");
+    typed(&host, &mut tui, "AX<Esc>:w<CR>");
+    assert_eq!(rig.disk("moved"), b"firstX\n");
+    assert_eq!(rig.disk("u.txt"), b"second\n");
+}
+
+fn outside(keys: &str) {
+    let rig = Rig::new(std::thread::current().name().unwrap());
+    std::fs::create_dir(rig.dir().join("sub")).unwrap();
+    rig.file("u.txt", b"u.txt\nsecond\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("u.txt"), None);
+    rig.file("replacement", b"outside\nlonger\n");
+    std::fs::rename(rig.dir().join("replacement"), rig.dir().join("u.txt"))
+        .unwrap();
+    typed(&host, &mut tui, keys);
+    assert_eq!(vim.text(), "outside\nlonger\n", "{keys}");
+    assert!(!status(&mut tui).contains("[+]"));
+    std::fs::hard_link(rig.dir().join("u.txt"), rig.dir().join("alias"))
+        .unwrap();
+    typed(&host, &mut tui, ":e alias<CR>");
+    assert!(status(&mut tui).starts_with("u.txt "));
+    typed(&host, &mut tui, "u");
+    assert_eq!(vim.text(), "u.txt\nsecond\n");
+}
+
+#[test]
+fn outside_edit() {
+    outside(":e<CR>");
+}
+
+#[test]
+fn outside_named() {
+    for path in ["u.txt", "./u.txt", "sub/../u.txt", "/u.txt"] {
+        outside(&format!(":e {path}<CR>"));
+    }
+}
+
+#[test]
+fn outside_split() {
+    outside(":sp u.txt<CR>");
+}
+
+#[test]
+fn outside_file_jump() {
+    outside("gF");
+}
+
+#[test]
+fn outside_checktime() {
+    outside(":checktime<CR>");
+}
+
+#[test]
+fn outside_dirty() {
+    let rig = Rig::new("outside-dirty");
+    rig.file("u.txt", b"one\ntwo\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("u.txt"), None);
+    typed(&host, &mut tui, "jAX<Esc>");
+    rig.file("u.txt", b"outside\nnew\n");
+    for keys in [":e<CR>", ":e ./u.txt<CR>"] {
+        typed(&host, &mut tui, keys);
+        assert_eq!(
+            vim.message(),
+            "E37: No write since last change (add ! to override)"
+        );
+        assert_eq!(vim.text(), "one\ntwoX\n");
+    }
+    typed(&host, &mut tui, ":checktime<CR>");
+    assert_eq!(
+        vim.message(),
+        concat!(
+            "W12: Warning: File \"u.txt\" has changed and the buffer ",
+            "was changed in Vim as well"
+        )
+    );
+    assert_eq!(vim.text(), "one\ntwoX\n");
+    typed(&host, &mut tui, "u");
+    assert_eq!(vim.text(), "one\ntwo\n");
+}
+
+#[test]
+fn outside_forced_reload_keeps_line_and_rearms_write_guard() {
+    let rig = Rig::new("outside-force");
+    rig.file("u.txt", b"a\nb\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("u.txt"), None);
+    typed(&host, &mut tui, "jAX<Esc>");
+    rig.file("u.txt", b"outside\nnew\n");
+    typed(&host, &mut tui, ":w<CR>");
+    assert!(vim.message().contains("changed since reading"));
+    typed(&host, &mut tui, ":e!<CR>");
+    assert_eq!(vim.text(), "outside\nnew\n");
+    assert_eq!(vim.position().0, 1);
+    assert!(!status(&mut tui).contains("[+]"));
+    typed(&host, &mut tui, "AY<Esc>:w<CR>");
+    assert_eq!(rig.disk("u.txt"), b"outside\nnewY\n");
+}
+
+#[test]
+fn outside_force_unchanged_disk_is_undoable() {
+    let rig = Rig::new("force-unchanged");
+    rig.file("u.txt", b"base\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("u.txt"), None);
+    typed(&host, &mut tui, "AX<Esc>:e! u.txt<CR>");
+    assert_eq!(vim.text(), "base\n");
+    typed(&host, &mut tui, "u");
+    assert_eq!(vim.text(), "baseX\n");
+}
+
+#[test]
+fn outside_hidden_and_current() {
+    let rig = Rig::new("outside-hidden");
+    rig.file("u.txt", b"first\n");
+    rig.file("b.txt", b"second\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("u.txt"), None);
+    typed(&host, &mut tui, ":e b.txt<CR>");
+    rig.file("u.txt", b"new first\n");
+    rig.file("b.txt", b"new second\n");
+    typed(&host, &mut tui, ":checktime<CR>");
+    assert_eq!(vim.text(), "new second\n");
+    assert_eq!(vim.message(), "\"b.txt\" changed on disk, reloaded");
+    typed(&host, &mut tui, ":b #<CR>");
+    assert_eq!(vim.text(), "new first\n");
+}
+
+fn abandoned(close: &str, route: &str, write: &str) {
+    let rig = Rig::new(std::thread::current().name().unwrap());
+    rig.file("a", b"keep\n");
+    rig.file("b", b"original\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("a"), None);
+    typed(&host, &mut tui, "iA<Esc>:e b<CR>iX<Esc>");
+    assert_eq!(vim.text(), "Xoriginal\n");
+    typed(&host, &mut tui, close);
+    assert_eq!(vim.text(), "Akeep\n");
+    let (host, mut tui) = if route == "peer" {
+        open(&rig, "b")
+    } else {
+        typed(&host, &mut tui, route);
+        (host, tui)
+    };
+    let line = frame(&mut tui).lines[0].clone();
+    let row = status(&mut tui);
+    typed(&host, &mut tui, write);
+    assert_eq!(rig.disk("b"), b"original\n", "{close} {route} {write}");
+    assert_eq!(line, "original");
+    assert!(!row.contains("[+]"), "{row}");
+}
+
+macro_rules! abandonment {
+    ($name:ident, $close:literal, $route:literal) => {
+        mod $name {
+            #[test]
+            fn write() {
+                super::abandoned($close, $route, ":w<CR>");
+            }
+
+            #[test]
+            fn exit() {
+                super::abandoned($close, $route, ":x<CR>");
+            }
+
+            #[test]
+            fn write_all() {
+                super::abandoned($close, $route, ":wa<CR>");
+            }
+
+            #[test]
+            fn write_quit_all() {
+                super::abandoned($close, $route, ":wqa<CR>");
+            }
+        }
+    };
+}
+
+abandonment!(abandoned_quit_edit, ":q!<CR>", ":e b<CR>");
+abandonment!(abandoned_quit_alternate, ":q!<CR>", "<C-^>");
+abandonment!(abandoned_quit_peer, ":q!<CR>", "peer");
+abandonment!(abandoned_delete_edit, ":bd!<CR>", ":e b<CR>");
+abandonment!(abandoned_delete_alternate, ":bd!<CR>", "<C-^>");
+abandonment!(abandoned_delete_peer, ":bd!<CR>", "peer");
+
+#[test]
+fn abandoned_quit_preserves_a_later_peer_edit() {
+    let rig = Rig::new("quit-peer");
+    rig.file("a", b"keep\n");
+    let (host, mut tui) = open(&rig, "a");
+    typed(&host, &mut tui, "iA<Esc>");
+    let (peer, mut other) = open(&rig, "a");
+    typed(&peer, &mut other, "iB<Esc>");
+    assert_eq!(typed(&host, &mut tui, ":q!<CR>"), Step::Quit(0));
+    let (_, mut check) = open(&rig, "a");
+    assert_eq!(frame(&mut check).lines[0], "BAkeep");
+    typed(&peer, &mut other, ":w<CR>");
+    assert_eq!(rig.disk("a"), b"BAkeep\n");
+}
+
+#[test]
+fn abandoned_quit_keeps_the_edit_inherited_from_a_peer() {
+    let rig = Rig::new("quit-inherited");
+    rig.file("a", b"keep\n");
+    let (peer, mut other) = open(&rig, "a");
+    typed(&peer, &mut other, "iB<Esc>");
+    let (host, mut tui) = open(&rig, "a");
+    typed(&host, &mut tui, "iA<Esc>");
+    assert_eq!(frame(&mut tui).lines[0], "ABkeep");
+    assert_eq!(typed(&host, &mut tui, ":q!<CR>"), Step::Quit(0));
+    let (_, mut check) = open(&rig, "a");
+    assert_eq!(frame(&mut check).lines[0], "Bkeep");
+    typed(&peer, &mut other, ":w<CR>");
+    assert_eq!(rig.disk("a"), b"Bkeep\n");
+}
+
+#[test]
+fn outside_reopening_a_retired_draft_checks_the_shared_buffer() {
+    let rig = Rig::new("outside-retired");
+    rig.file("a", b"first\n");
+    rig.file("b", b"second\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("a"), None);
+    typed(&host, &mut tui, ":e b<CR>:bd<CR>");
+    assert_eq!(vim.text(), "first\n");
+    rig.file("b", b"new second\n");
+    typed(&host, &mut tui, ":e b<CR>");
+    assert_eq!(vim.text(), "new second\n");
+}
+
+#[test]
+fn abandoned_quit_all_restores_hidden_and_current_files() {
+    let rig = Rig::new("quit-all-restore");
+    rig.file("a", b"first\n");
+    rig.file("b", b"second\n");
+    let (host, mut tui) = open(&rig, "a");
+    typed(&host, &mut tui, "iA<Esc>:e b<CR>iB<Esc>");
+    assert_eq!(typed(&host, &mut tui, ":qa!<CR>"), Step::Quit(0));
+    for (file, text) in [("a", "first"), ("b", "second")] {
+        let (_, mut view) = open(&rig, file);
+        assert_eq!(frame(&mut view).lines[0], text);
+        assert!(!status(&mut view).contains("[+]"));
+    }
+}
+
+#[test]
+fn abandoned_quit_reports_a_shared_change_on_return() {
+    let rig = Rig::new("quit-peer-return");
+    rig.file("a", b"first\n");
+    rig.file("b", b"second\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("a"), None);
+    typed(&host, &mut tui, "iA<Esc>:e b<CR>iB<Esc>");
+    let (peer, mut other) = open(&rig, "b");
+    typed(&peer, &mut other, "iC<Esc>");
+    typed(&host, &mut tui, ":q!<CR>");
+    assert_eq!(vim.text(), "Afirst\n");
+    assert_eq!(vim.message(), "\"b\" kept: changed by another client");
+    let (_, mut view) = open(&rig, "b");
+    assert_eq!(frame(&mut view).lines[0], "CBsecond");
+}
+
+#[test]
+fn abandoned_quit_waits_for_a_settled_flush() {
+    let rig = Rig::new("quit-pending");
+    rig.file("a", b"first\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("a"), None);
+    frame(&mut tui);
+    let scope = host.wire().frame_scope();
+    rig.hold_flush(true);
+    reovim_rig::typed(&mut tui, "iA<Esc>");
+    for _ in 0..8 {
+        host.poll_owned();
+    }
+    let step = reovim_rig::typed(&mut tui, ":q!<CR>");
+    rig.hold_flush(false);
+    assert_ne!(step, Step::Quit(0));
+    assert_eq!(
+        vim.message(),
+        "Cannot discard while a flush or save is pending"
+    );
+    drop(scope);
+    for _ in 0..32 {
+        host.poll_owned();
+        host.serve();
+        tui.tick().unwrap();
+        frame(&mut tui);
+    }
+    assert_eq!(
+        typed(&host, &mut tui, ":q!<CR>"),
+        Step::Quit(0),
+        "{}",
+        vim.message()
+    );
+    let (_, mut view) = open(&rig, "a");
+    assert_eq!(frame(&mut view).lines[0], "first");
+}
+
+#[test]
+fn outside_same_bytes_rearm_the_write_guard() {
+    let rig = Rig::new("outside-replaced");
+    rig.file("a", b"original\n");
+    let (host, mut tui) = open(&rig, "a");
+    rig.file("tmp", b"original\n");
+    std::fs::rename(rig.dir().join("tmp"), rig.dir().join("a")).unwrap();
+    typed(&host, &mut tui, ":checktime<CR>AX<Esc>:w<CR>");
+    assert_eq!(rig.disk("a"), b"originalX\n");
+}
+
+#[test]
+fn abandoned_delete_reports_a_shared_change_on_return() {
+    let rig = Rig::new("delete-peer-return");
+    rig.file("a", b"first\n");
+    rig.file("b", b"second\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("a"), None);
+    typed(&host, &mut tui, ":e b<CR>iB<Esc>");
+    let (peer, mut other) = open(&rig, "b");
+    typed(&peer, &mut other, "iC<Esc>");
+    typed(&host, &mut tui, ":bd!<CR>");
+    assert_eq!(vim.text(), "first\n");
+    assert_eq!(vim.message(), "\"b\" kept: changed by another client");
 }
