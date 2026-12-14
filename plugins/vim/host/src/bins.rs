@@ -558,7 +558,12 @@ impl Editor {
         let Some(index) = self.window_count(&args.address) else {
             return Ok(self.message());
         };
-        let command = if canonical(&named(ctx, rd)?) == "only" {
+        let name = named(ctx, rd)?;
+        let name = canonical(&name);
+        if name == "close" && args.bang && self.refuse_last_view_close(ctx)? {
+            return Ok(self.message());
+        }
+        let command = if name == "only" {
             WindowCommand::Only(index)
         } else {
             WindowCommand::Close { index, quit: false }

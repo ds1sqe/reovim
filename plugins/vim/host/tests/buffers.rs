@@ -924,3 +924,16 @@ fn leaving_rejects_trailing_text_before_execution() {
         assert_eq!(said(&mut s.tui), "E488: Trailing characters");
     }
 }
+
+#[test]
+fn leaving_keeps_a_clean_buffer_listed() {
+    for keys in ["x:e b<CR>", ":vs b<CR>"] {
+        let mut s = Scene::new("leave-clean", Some("a"));
+        s.go(keys);
+        let clean = s.tui.over();
+        s.go(":q!<CR>");
+        assert_ne!(s.tui.over(), clean);
+        s.go(":bn<CR>");
+        assert_eq!(s.tui.over(), clean, "{keys}");
+    }
+}

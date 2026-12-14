@@ -14,9 +14,13 @@ use crate::{E481, E492, Editor, bins, named};
 const E319: &str = "E319: Sorry, the command is not available in this version";
 
 // Reject unsupported Ex syntax before it can be interpreted as Fipe.
-fn command_parts(line: &str) -> Result<(&str, &str, bool, &str), &'static str> {
+fn command_parts(
+    line: &str,
+    script: bool,
+) -> Result<(&str, &str, bool, &str), &'static str> {
     let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(line);
-    if name.is_empty() && bang {
+    // A script can use Fipe negation or inequality outside Ex commands.
+    if !script && name.is_empty() && bang {
         return Err(E319);
     }
     let name = canonical(name);
@@ -219,7 +223,7 @@ impl Editor {
     ) -> Result<(), Error> {
         use reovim_client_api::exec;
         use reovim_kernel_interface::Rights;
-        let (range, name, bang, tail) = match command_parts(line) {
+        let (range, name, bang, tail) = match command_parts(line, false) {
             Ok(parts) => parts,
             Err(error) => {
                 return self.command_output(
@@ -377,7 +381,7 @@ impl Editor {
         ctx: &dyn Calls,
         line: &str,
     ) -> Result<(), Error> {
-        let (range, name, bang, tail) = match command_parts(line) {
+        let (range, name, bang, tail) = match command_parts(line, false) {
             Ok(parts) => parts,
             Err(error) => {
                 self.fails(error);
@@ -557,7 +561,7 @@ fn prepare_line(
     line: &str,
 ) -> Result<(), &'static str> {
     let trimmed = line.trim();
-    let (range, name, bang, tail) = command_parts(trimmed)?;
+    let (range, name, bang, tail) = command_parts(trimmed, true)?;
     if trimmed.starts_with('#') || commands.declaration(name).is_none() {
         prepared.push_str(line);
         return Ok(());

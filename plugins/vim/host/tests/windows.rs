@@ -1924,3 +1924,15 @@ fn handover_refusal_for_a_buffer_binding() {
         "E788: Not allowed to edit another buffer now",
     );
 }
+
+#[test]
+fn leaving_with_quit_all_focuses_the_existing_changed_window() {
+    let (it, mut tui) = Windows::with_tui("quit-all-focus");
+    common::completed(&it.host, &mut tui, "x:vs b<CR>");
+    let second = it.api(read_current).unwrap().window;
+    assert_ne!(second, it.first);
+    let clean = it.view(second).over;
+    common::completed(&it.host, &mut tui, ":qa<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert_eq!(it.view(second).over, clean);
+}

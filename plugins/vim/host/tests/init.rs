@@ -482,15 +482,12 @@ fn leaving_from_init_uses_the_same_aliases() {
 }
 
 #[test]
-fn leaving_shell_escape_rejects_the_whole_init_or_source_unit() {
+fn leaving_fipe_negation_to_init_and_source() {
     let rig = rig("leave-shell-unit");
     let host = rig.utilities();
-    let text = "cat a | put out\n!q\n";
-    rig.file("commands", text.as_bytes());
-    let mut tui = editor(&host, text, "a");
-    let error = "E319: Sorry, the command is not available in this version";
-    assert!(entries(&host).contains(&(4, format!("init:2: {error}"))));
+    rig.file("commands", b"!(1 == 2)\n1 != 2\ncat a | put out\n");
+    let mut tui = editor(&host, "!(1 == 2)\nset number\n", "a");
+    assert!(lines(&mut tui)[0].contains("1 one"));
     typed(&mut tui, ":source commands<CR>");
-    assert!(said(&mut tui).ends_with(error));
-    assert_eq!(rig.disk("out"), b"");
+    assert_eq!(rig.disk("out"), rig.disk("a"));
 }

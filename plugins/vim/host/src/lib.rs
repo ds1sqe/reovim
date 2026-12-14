@@ -2512,7 +2512,8 @@ impl Editor {
     }
 
     /// Check this draft, then the remaining user drafts before exit.
-    /// A forced quit skips this draft; only forced quit-all skips all.
+    /// A forced quit can abandon this draft when following another edit.
+    /// Only forced quit-all skips all drafts.
     fn quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         match how {
             Quit::Abort => return self.ended(ctx, 1),
@@ -2690,6 +2691,11 @@ impl Editor {
         let Some((draft, source)) = other_unsaved(ctx, current, held)? else {
             return Ok(false);
         };
+        if quit == Some(Quit::Force)
+            && self.refuse_view_discard(ctx, current)?
+        {
+            return Ok(true);
+        }
         let message = if let Some(source) = source {
             let root = ops::where_is(ctx, self.root.get().unwrap_or(ROOT))?;
             let path = self.listed_path(ctx, &root, source)?;
@@ -2820,6 +2826,9 @@ impl Editor {
                 return Ok(());
             }
         };
+        if bang && self.refuse_view_discard(ctx, draft)? {
+            return Ok(());
+        }
         if !(bang || own && self.is_repl()) && unsaved_draft(ctx, draft)? {
             self.fails(&format!(
                 "E89: No write since last change for buffer {} \

@@ -812,6 +812,20 @@ ended leave
 printf 'you\n' | cmp - "$DIR/leave/u.txt" || fail "forced quit wrote u.txt"
 printf 'tee\n' | cmp - "$DIR/leave/t.txt" || fail "forced quit wrote t.txt"
 
+start hexleave "$DIR/leave" "$BIN t.txt"
+editing hexleave t.txt
+keys hexleave ix Escape ':e u.txt' Enter
+editing hexleave u.txt
+keys hexleave ':mount hex' Enter
+shown hexleave '00000000: 796f'
+keys hexleave 10lrA ':q!' Enter
+shown hexleave 'Cannot discard changes in this view' bottom
+shown hexleave '00000000: a96f'
+keys hexleave ':qa!' Enter
+ended hexleave
+[[ "$ENDED" == 0 ]] || fail "quit all did not leave the hex view"
+printf 'you\n' | cmp - "$DIR/leave/u.txt" || fail "quit all wrote the hex edit"
+
 mkdir -p "$DIR/drafts/sub"
 printf 'one\n' > "$DIR/drafts/u.txt"
 printf 'cee\n' > "$DIR/drafts/c.txt"

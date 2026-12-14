@@ -969,3 +969,51 @@ fn leaving_a_paged_view_accepts_force_keys_and_aliases() {
     scene.go(":mount hex<CR><C-w>v:hid<CR>");
     assert_eq!(scene.go("ZQ"), Step::Quit(0));
 }
+
+fn refused_discard(scene: &mut Scene, keys: &str) {
+    let mounted = scene.tui.over();
+    scene.go(keys);
+    assert_eq!(scene.editor.message(), "Cannot discard changes in this view");
+    assert_eq!(scene.tui.over(), mounted);
+    assert!(scene.editor.text().starts_with("00000000: a0"));
+    scene.go("l");
+    assert!(scene.tui.frame(80, 24).unwrap().status.contains("[+]"));
+}
+
+#[test]
+fn leaving_a_changed_view_does_not_follow_a_hidden_edit() {
+    let mut scene = Scene::large("leave-hex-hidden");
+    scene.rig.file("other", b"other\n");
+    scene.go(":e other<CR>x:e f<CR>:mount hex<CR>10lrA");
+    refused_discard(&mut scene, ":q!<CR>");
+    refused_discard(&mut scene, "ZQ");
+    assert_eq!(scene.go(":qa!<CR>"), Step::Quit(0));
+    assert_eq!(scene.rig.disk("other"), b"other\n");
+}
+
+#[test]
+fn leaving_a_changed_view_with_bdelete_keeps_it_visible() {
+    let mut scene = Scene::large("leave-hex-delete");
+    scene.go(":mount hex<CR>10lrA");
+    refused_discard(&mut scene, ":bd!<CR>");
+    refused_discard(&mut scene, ":bdelete!<CR>");
+    assert_eq!(scene.go(":q!<CR>"), Step::Quit(0));
+}
+
+#[test]
+fn leaving_a_changed_view_in_a_split_keeps_it_visible() {
+    let mut scene = Scene::new("leave-hex-split");
+    scene.go(":e other<CR>:vs f<CR>:mount hex<CR>10lrA");
+    refused_discard(&mut scene, ":close!<CR>");
+    refused_discard(&mut scene, "ZQ");
+}
+
+#[test]
+fn leaving_one_of_two_windows_on_a_changed_view_keeps_the_edit() {
+    let mut scene = Scene::new("leave-hex-shared");
+    scene.go(":mount hex<CR>10lrA<C-w>v");
+    scene.go(":q!<CR>");
+    assert!(scene.editor.text().starts_with("00000000: a0"));
+    assert_eq!(scene.go(":q!<CR>"), Step::Quit(0));
+    assert_eq!(scene.rig.disk("f"), [0, 255, 65, 46]);
+}

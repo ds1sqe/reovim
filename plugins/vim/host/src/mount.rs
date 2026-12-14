@@ -179,6 +179,22 @@ impl Editor {
         (self.mount_retaining.get() == Some(rd)).then_some(LEASE)
     }
 
+    // Closing a view releases its lease, but leaves the edit on the source.
+    pub(super) fn refuse_view_discard(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+    ) -> Result<bool, Error> {
+        let view = self.mounted.borrow().as_ref().is_some_and(|mount| {
+            mount.drafts.iter().any(|(rd, _)| *rd == draft)
+        });
+        if view && crate::unsaved_draft(ctx, draft)? {
+            self.fails("Cannot discard changes in this view");
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn mount_shown(&self) -> bool {
         let state = self.mounted.borrow();
         let Some(mounted) = state.as_ref() else { return false };

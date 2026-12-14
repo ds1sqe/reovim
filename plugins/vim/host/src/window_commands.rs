@@ -38,12 +38,27 @@ impl Editor {
         let stay = self.stay()?;
         let discard =
             force && stay.mounted.get().is_none() && self.unsaved(ctx)?;
-        let result = self.windows_call(ctx, |call| close_if_split(ctx, call));
+        let result = self
+            .windows_call(ctx, |call| close_if_split(self, force, ctx, call));
         if discard && result == Ok(true) {
             self.abandon(ctx, stay.draft)?;
         }
         // A refused close must consume :quit without exiting the editor.
         self.window_result(result, true)
+    }
+
+    pub(super) fn refuse_last_view_close(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<bool, Error> {
+        let stay = self.stay()?;
+        if stay.mounted.get().is_none() {
+            return Ok(false);
+        }
+        let shared = self.stays.borrow().values().any(|other| {
+            other.window != stay.window && other.draft == stay.draft
+        });
+        Ok(!shared && self.refuse_view_discard(ctx, stay.draft)?)
     }
 
     pub(super) fn window_result<T>(
@@ -465,6 +480,8 @@ const fn resized(axis: u8, amount: i64) -> windows::Resize {
 }
 
 fn close_if_split(
+    editor: &Editor,
+    force: bool,
     ctx: &dyn Calls,
     call: &mut windows::Call<'_, &dyn Calls>,
 ) -> Result<bool, Error> {
@@ -473,6 +490,9 @@ fn close_if_split(
         && !multiple_tabs(ctx)?
     {
         return Ok(false);
+    }
+    if force && editor.refuse_last_view_close(ctx)? {
+        return Ok(true);
     }
     let current = call.current()?.window;
     call.close(current)?;
