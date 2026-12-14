@@ -215,7 +215,7 @@ impl Tui {
         (width, height): (usize, usize),
         range: (usize, usize),
         folds: &crate::folds::Snapshot,
-        mut hidden: Vec<rows::Conceal>,
+        mut hidden: Vec<(usize, usize)>,
     ) -> Vec<rows::Row> {
         let Some(view) = self.pane.shown.as_ref() else { return Vec::new() };
         hidden.extend(rows::hidden_spans(&view.spans, self.origin()));
@@ -446,7 +446,7 @@ fn paint_row(
         pad(&mut text, &mut styles, (width, start), background, columns, theme);
     }
     let ending = if styles.len() < width && row.placement.is_none() {
-        resolved(row.end, background, served, true)
+        resolved(row.end, background, served, row.last)
     } else {
         0
     };

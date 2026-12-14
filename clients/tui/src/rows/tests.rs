@@ -8,7 +8,7 @@ fn conceal_and_cursor_line_use_the_same_source_mapping() {
         "**abcd**\nnext\n",
         4,
         &values,
-        &[Conceal::Look(0..2), Conceal::Look(6..8)],
+        &[(0, 2), (6, 8)],
         9,
         (0, 14),
         (&[], &[]),
@@ -22,7 +22,7 @@ fn conceal_and_cursor_line_use_the_same_source_mapping() {
         "**abcd**\nnext\n",
         4,
         &values,
-        &[Conceal::Look(0..2), Conceal::Look(6..8)],
+        &[(0, 2), (6, 8)],
         0,
         (0, 14),
         (&[], &[]),
@@ -400,31 +400,9 @@ fn overlays_use_display_columns_after_inline_cells_and_keep_eol_text() {
 fn prose_indent_hits_source_after_a_concealed_marker() {
     let text = "> - abc def ghi\nnext\n";
     let values = Values { wrap: true, break_words: true, ..Values::default() };
-    let rows = build(
-        text,
-        8,
-        &values,
-        &[Conceal::Look(0..2)],
-        16,
-        (0, text.len()),
-        (&[], &[]),
-    );
+    let rows =
+        build(text, 8, &values, &[(0, 2)], 16, (0, text.len()), (&[], &[]));
     assert_eq!(column(&rows[1], 8, false), 2);
     assert_eq!(hit(&rows[1], 0), Some(8));
     assert_eq!(hit(&rows[1], 3), Some(9));
-}
-
-#[test]
-fn a_concealed_view_span_preserves_line_end_glyphs_on_passive_rows() {
-    let text = "a\nb\r\nc\n";
-    let values = Values { list: true, ..Values::default() };
-    let render = |hidden: &[Conceal]| {
-        build(text, 12, &values, hidden, 5, (0, text.len()), (&[], &[]))
-            .into_iter()
-            .map(|row| row.glyphs.iter().map(|glyph| glyph.c).collect())
-            .collect::<Vec<String>>()
-    };
-    let bytes = 0..5;
-    assert_eq!(render(&[Conceal::Text(bytes.clone())]), ["$", "^M", "c$"]);
-    assert_eq!(render(&[Conceal::Look(bytes)]), ["", "", "c$"]);
 }

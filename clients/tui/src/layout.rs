@@ -397,7 +397,7 @@ pub fn conceal(
     window: Rd,
     origin: usize,
     spans: &[window::Span],
-) -> Result<Vec<super::rows::Conceal>, Error> {
+) -> Result<Vec<(usize, usize)>, Error> {
     use reovim_client_api::looks;
     let name = ops::info(ctx, draft)?.name.ok_or(Error::Invalid)?;
     let mut runs = Vec::new();

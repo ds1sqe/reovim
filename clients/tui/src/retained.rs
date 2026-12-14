@@ -163,11 +163,7 @@ impl Tui {
                 self.theme.values.look(run.style) & reovim_sdk::look::HIDDEN
                     != 0
             })
-            .map(|run| {
-                crate::rows::Conceal::Look(
-                    crate::at_of(run.from)..crate::at_of(run.to),
-                )
-            })
+            .map(|run| (crate::at_of(run.from), crate::at_of(run.to)))
             .collect();
         if !hidden.is_empty() {
             *prepared = self.prepare_facts(cols, size, range, folds, hidden);
