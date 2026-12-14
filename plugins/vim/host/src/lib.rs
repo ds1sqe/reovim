@@ -521,6 +521,8 @@ struct Stay {
     asked: Cell<bool>,
     /// The init's tool to open once dismissal has restored its file draft.
     tool_after_dismiss: Cell<Option<(Rd, open::Ask)>>,
+    /// A forced quit can abandon this draft only on reaching this target.
+    discard_on_show: Cell<Option<Rd>>,
 }
 
 /// The view Vim holds over its own draft, as the opener holds it:
@@ -850,6 +852,7 @@ impl Editor {
             leaving: Cell::new(false),
             asked: Cell::new(false),
             tool_after_dismiss: Cell::new(None),
+            discard_on_show: Cell::new(None),
         };
         let stay = Rc::new(stay);
         match self.mount_hold(ctx, home, buffer) {
@@ -980,7 +983,10 @@ impl Editor {
             self.announce(ctx)?;
         }
         if let Some(greeting) = greeting {
-            self.vim.borrow_mut().say(greeting);
+            // Restore the row. The original refusal was already published.
+            let mut vim = self.vim.borrow_mut();
+            vim.say(greeting);
+            self.message_seq.set(vim.notice().0);
         }
         if self.spent.get() >= BUDGET {
             self.says(&format!("@: stopped after {BUDGET} keys"));
@@ -2520,12 +2526,12 @@ impl Editor {
             return Err(Error::Stale);
         }
         if matches!(how, Quit::Ask | Quit::Force)
-            && (self.close_listing(ctx)? || self.close_split(ctx)?)
+            && (self.close_listing(ctx)?
+                || self.close_split(ctx, how == Quit::Force)?)
         {
             return Ok(());
         }
-        let unsaved = self.unsaved(ctx)?;
-        if matches!(how, Quit::Ask | Quit::All(false)) && unsaved {
+        if matches!(how, Quit::Ask | Quit::All(false)) && self.unsaved(ctx)? {
             self.fails(E37);
             return Ok(());
         }
@@ -2533,7 +2539,7 @@ impl Editor {
             writing.quit = Some(how);
             return Ok(());
         }
-        if self.guard_quit(ctx)? {
+        if self.guard_quit(ctx, how)? {
             return Ok(());
         }
         self.ended(ctx, 0)
@@ -2551,7 +2557,7 @@ impl Editor {
             writing.quit = Some(Quit::WriteAll(bang));
             return Ok(());
         }
-        if self.guard_quit(ctx)? {
+        if self.guard_quit(ctx, Quit::WriteAll(bang))? {
             return Ok(());
         }
         self.ended(ctx, 0)
@@ -2666,10 +2672,10 @@ impl Editor {
         found.map(|item| item.source)
     }
 
-    fn guard_quit(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+    fn guard_quit(&self, ctx: &dyn Calls, how: Quit) -> Result<bool, Error> {
         let current = self.stay()?.draft;
         Ok(self.repl_guard_origin(ctx, current, true)?
-            || self.guard_others(ctx, current, true)?)
+            || self.guard_others(ctx, current, Some(how))?)
     }
 
     /// A quit follows the unsaved draft; a Container door stays put.
@@ -2677,7 +2683,7 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         current: Rd,
-        follow: bool,
+        quit: Option<Quit>,
     ) -> Result<bool, Error> {
         let held = |draft| self.draft_names.borrow().contains_key(&draft);
         let Some((draft, source)) = other_unsaved(ctx, current, held)? else {
@@ -2690,18 +2696,51 @@ impl Editor {
         } else {
             String::from(E37)
         };
-        let asked = follow
-            && !self.focus_draft(ctx, draft)?
-            && !self.unsaved_stay(ctx, self.show_stay(ctx)?.as_ref(), true)?
-            && match source {
-                Some(source) => self.shown(ctx, source, "", false, "", "")?,
-                None => self.show_draft(ctx, draft, None, false)?,
-            };
+        let asked = if let Some(how) = quit {
+            self.follow_change(ctx, draft, source, how == Quit::Force)?
+        } else {
+            false
+        };
         self.fails(&message);
         if asked {
             self.greeting.replace(Some(message));
         }
         Ok(true)
+    }
+
+    fn follow_change(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        source: Option<Rd>,
+        force: bool,
+    ) -> Result<bool, Error> {
+        if self.focus_draft(ctx, draft)? {
+            return Ok(false);
+        }
+        let destination = self.show_stay(ctx)?;
+        let changed = self.unsaved_stay(ctx, &destination, true)?;
+        if changed && !(force && destination.window == self.stay()?.window) {
+            return Ok(false);
+        }
+        let asked = match source {
+            Some(rd) => self.shown(ctx, rd, "", force, "", "")?,
+            None => self.show_draft(ctx, draft, None, force)?,
+        };
+        if asked && changed {
+            destination.discard_on_show.set(Some(draft));
+        }
+        Ok(asked)
+    }
+
+    fn abandon(&self, ctx: &dyn Calls, draft: Rd) -> Result<(), Error> {
+        if self.stays.borrow().values().any(|stay| stay.draft == draft) {
+            return Ok(());
+        }
+        let source = draft_source(ctx, draft)?;
+        closed_draft(self.close_draft(ctx, draft))?;
+        self.vim.borrow_mut().forgot(draft, source);
+        Ok(())
     }
 
     fn show_draft(
@@ -3127,7 +3166,7 @@ impl Editor {
         }
         Ok(file
             || plugin == "cli"
-            || !self.guard_others(ctx, stay.draft, false)?)
+            || !self.guard_others(ctx, stay.draft, None)?)
     }
 
     /// Where `:cd` left the Shell, taken as the directory Vim works

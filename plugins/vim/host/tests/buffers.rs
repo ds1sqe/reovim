@@ -842,3 +842,85 @@ fn a_special_loaded_source_allows_opens_and_refuses_named_writes() {
         said(&mut s.tui).ends_with("E212: Can't open file for writing: Busy")
     );
 }
+
+#[test]
+fn leaving_visits_changed_buffers_in_order_without_writing() {
+    for quit in [":quit!<CR>", "ZQ", "gQ"] {
+        let mut s = Scene::new("leave-changed", Some("a"));
+        s.go(":bind gQ q!<CR>x:e b<CR>x:e c<CR>x");
+        s.go(":q<CR>");
+        assert_eq!(said(&mut s.tui), E37);
+        s.go(quit);
+        assert_eq!(lines(&mut s.tui)[0], "bc", "{quit} {}", s.editor.message());
+        s.go(quit);
+        assert_eq!(lines(&mut s.tui)[0], "hi");
+        assert_eq!(s.go(quit), Step::Quit(0));
+        assert_eq!(s.rig.disk("a"), b"abc\ndef\n");
+        assert_eq!(s.rig.disk("b"), b"ghi\njkl\n");
+        assert_eq!(s.rig.disk("c"), b"mno\npqr\n");
+    }
+}
+
+#[test]
+fn leaving_after_write_reports_the_hidden_change_once() {
+    for quit in [":x<CR>", ":exi<CR>", ":wq<CR>", ":wq!<CR>", "ZZ"] {
+        let mut s = Scene::new("leave-write", Some("a"));
+        let notices = reovim_plugin_notifications::boot();
+        s.host.load("notifications", notices.module, notices.drivers).unwrap();
+        s.go("x:e b<CR>x");
+        s.go(quit);
+        let message = "E162: No write since last change for buffer \"a\"";
+        assert_eq!(status(&mut s.tui), message);
+        let rd = s.rd("/self/notifications/history");
+        let history = ops::bytes(&s.host.own(), rd).unwrap();
+        let history = String::from_utf8(history).unwrap();
+        let mut errors = history.lines().filter(|l| l.contains("E162"));
+        assert_eq!(errors.next().unwrap(), format!("vim [err] {message}"));
+        assert_eq!(errors.next(), None, "{history}");
+        assert_eq!(s.rig.disk("b"), b"hi\njkl\n");
+        assert_eq!(s.go(":q!<CR>"), Step::Quit(0));
+    }
+}
+
+#[test]
+fn leaving_aliases_write_the_right_files() {
+    let mut s = Scene::new("leave-all", Some("a"));
+    s.go("x:e b<CR>x");
+    assert_eq!(s.go(":xall<CR>"), Step::Quit(0));
+    assert_eq!(s.rig.disk("a"), b"bc\ndef\n");
+    assert_eq!(s.rig.disk("b"), b"hi\njkl\n");
+}
+
+#[test]
+fn leaving_shell_escapes_unexecuted() {
+    let mut s = Scene::new("leave-shell", Some("a"));
+    for line in [":!q<CR>", ":!quit<CR>", ":! write | quit<CR>", ":%!x<CR>"] {
+        assert_ne!(s.go(line), Step::Quit(0));
+        assert_eq!(
+            said(&mut s.tui),
+            "E319: Sorry, the command is not available in this version"
+        );
+    }
+}
+
+#[test]
+fn leaving_retires_the_abandoned_draft_before_write_all() {
+    let mut s = Scene::new("leave-retire", Some("a"));
+    s.go("x:e b<CR>x");
+    let old = s.tui.over().unwrap();
+    s.go(":q!<CR>");
+    assert_eq!(lines(&mut s.tui)[0], "bc");
+    assert_eq!(ops::info(&s.host.own(), old), Err(Error::Invalid));
+    assert_eq!(s.go(":wqa<CR>"), Step::Quit(0));
+    assert_eq!(s.rig.disk("a"), b"bc\ndef\n");
+    assert_eq!(s.rig.disk("b"), b"ghi\njkl\n");
+}
+
+#[test]
+fn leaving_rejects_trailing_text_before_execution() {
+    let mut s = Scene::new("leave-trailing", Some("a"));
+    for command in ["q!", "qa", "xa", "wqa", "cq", "only", "hide", "close"] {
+        s.go(&format!(":{command} extra<CR>"));
+        assert_eq!(said(&mut s.tui), "E488: Trailing characters");
+    }
+}

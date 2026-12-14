@@ -11,6 +11,33 @@ use reovim_sdk::{cell, decode, env, ops, walk::ROOT};
 
 use crate::{E481, E492, Editor, bins, named};
 
+const E319: &str = "E319: Sorry, the command is not available in this version";
+
+// Reject unsupported Ex syntax before it can be interpreted as Fipe.
+fn command_parts(line: &str) -> Result<(&str, &str, bool, &str), &'static str> {
+    let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(line);
+    if name.is_empty() && bang {
+        return Err(E319);
+    }
+    let name = canonical(name);
+    if !tail.is_empty()
+        && matches!(
+            name,
+            "quit"
+                | "qall"
+                | "cquit"
+                | "wqall"
+                | "xall"
+                | "only"
+                | "close"
+                | "hide"
+        )
+    {
+        return Err("E488: Trailing characters");
+    }
+    Ok((range, name, bang, tail))
+}
+
 pub fn dispatch(
     editor: &Editor,
     ctx: &dyn Calls,
@@ -192,8 +219,18 @@ impl Editor {
     ) -> Result<(), Error> {
         use reovim_client_api::exec;
         use reovim_kernel_interface::Rights;
-        let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(line);
-        let name = canonical(name);
+        let (range, name, bang, tail) = match command_parts(line) {
+            Ok(parts) => parts,
+            Err(error) => {
+                return self.command_output(
+                    ctx,
+                    line,
+                    error.into(),
+                    bound,
+                    true,
+                );
+            }
+        };
         if name == "source" && range.is_empty() && !bang {
             return self.sourced(ctx, tail, line, bound);
         }
@@ -258,6 +295,21 @@ impl Editor {
         use reovim_kernel_interface::Rights;
         self.env.put(env::Set { key: "range".into(), value: String::new() });
         self.env.put(env::Set { key: "bang".into(), value: "false".into() });
+        let prepared = match prepare(&self.commands, text) {
+            Ok(prepared) => prepared,
+            Err((line, error)) => {
+                return Ok(exec::LineResult {
+                    runtime: Vec::new(),
+                    spans: Vec::new(),
+                    values: Vec::new(),
+                    output: Vec::new(),
+                    diagnostics: alloc::format!("{label}:{line}:1: {error}"),
+                    fault: String::new(),
+                    tier: 2,
+                    stream: crate::NONE,
+                });
+            }
+        };
         let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
         let h = ctx.open(service, Rights::WRITE)?;
         self.file_left.set(false);
@@ -266,7 +318,7 @@ impl Editor {
         let result = exec::Call(&mut caller, h).line(exec::Line {
             surface: "/self/vim".into(),
             label: label.into(),
-            text: prepare(&self.commands, text),
+            text: prepared,
         });
         self.file_running.set(false);
         ops::close(ctx, h)?;
@@ -325,8 +377,13 @@ impl Editor {
         ctx: &dyn Calls,
         line: &str,
     ) -> Result<(), Error> {
-        let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(line);
-        let name = canonical(name);
+        let (range, name, bang, tail) = match command_parts(line) {
+            Ok(parts) => parts,
+            Err(error) => {
+                self.fails(error);
+                return Ok(());
+            }
+        };
         if self.commands.declaration(name).is_none() {
             self.fails(&alloc::format!("{E492} {line}"));
             return Ok(());
@@ -481,26 +538,29 @@ fn flagged(flags: &str, long: &str, short: char) -> bool {
 }
 
 /// The surface cuts words; the executor checks the resulting unit once.
-fn prepare(commands: &crate::command_tree::Commands, text: &str) -> String {
+fn prepare(
+    commands: &crate::command_tree::Commands,
+    text: &str,
+) -> Result<String, (usize, &'static str)> {
     let mut prepared = String::new();
-    for line in text.lines() {
-        prepare_line(commands, &mut prepared, line);
+    for (index, line) in text.lines().enumerate() {
+        prepare_line(commands, &mut prepared, line)
+            .map_err(|e| (index + 1, e))?;
         prepared.push('\n');
     }
-    prepared
+    Ok(prepared)
 }
 
 fn prepare_line(
     commands: &crate::command_tree::Commands,
     prepared: &mut String,
     line: &str,
-) {
+) -> Result<(), &'static str> {
     let trimmed = line.trim();
-    let (range, name, bang, tail) = reovim_plugin_vim::ex_parts(trimmed);
-    let name = canonical(name);
+    let (range, name, bang, tail) = command_parts(trimmed)?;
     if trimmed.starts_with('#') || commands.declaration(name).is_none() {
         prepared.push_str(line);
-        return;
+        return Ok(());
     }
     prepared.push_str("with range ");
     quote(prepared, range);
@@ -509,6 +569,7 @@ fn prepare_line(
     prepared.push_str(" { ");
     prepared.push_str(&cut(name, tail));
     prepared.push_str(" } }");
+    Ok(())
 }
 
 fn failure_text(

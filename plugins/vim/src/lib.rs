@@ -338,7 +338,7 @@ pub enum Effect {
 pub enum Quit {
     /// `:q`: refused with E37 while there are unsaved changes.
     Ask,
-    /// `:q!`, `ZQ`: skip this draft; other modified drafts still refuse.
+    /// `:q!`, `ZQ`: abandon the last view and follow hidden changes.
     Force,
     /// `:wq`, `:x`, `ZZ`: write this draft, then check the others.
     /// Another modified draft refuses exit and becomes current.

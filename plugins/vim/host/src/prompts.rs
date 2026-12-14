@@ -237,7 +237,7 @@ impl Editor {
         let word = &normalized[from..];
         let candidates = match name {
             "set" => options(word),
-            "write" | "xit" | "wq" | "edit" | "explore" => {
+            "write" | "xit" | "exit" | "wq" | "edit" | "explore" => {
                 self.names(ctx, word)
             }
             _ => Vec::new(),

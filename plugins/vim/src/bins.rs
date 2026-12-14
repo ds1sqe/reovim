@@ -192,13 +192,14 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 64] {
+pub fn declared() -> [(&'static str, Decl); 67] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
         ("wq", opened.clone()),
         ("quit", bang.clone()),
         ("xit", opened.clone()),
+        ("exit", opened.clone()),
         ("cquit", plain.clone()),
         ("substitute", subst::decl()),
         ("set", option::decl()),
@@ -210,6 +211,7 @@ pub fn declared() -> [(&'static str, Decl); 64] {
         ("new", file::decl()),
         ("vnew", file::decl()),
         ("close", counted::decl()),
+        ("hide", counted::decl()),
         ("only", counted::decl()),
         ("tabnew", file::decl()),
         ("tabclose", tab_target::decl()),
@@ -232,7 +234,8 @@ pub fn declared() -> [(&'static str, Decl); 64] {
         ("bdelete", numbered::decl()),
         ("qall", bang.clone()),
         ("wall", bang.clone()),
-        ("wqall", bang),
+        ("wqall", bang.clone()),
+        ("xall", bang),
         ("FipeRun", plain.clone()),
         ("FipeRunNext", plain.clone()),
         ("FipeRunAll", plain.clone()),
@@ -270,12 +273,12 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         "write" | "split" | "vsplit" | "new" | "vnew" | "tabnew" => {
             <file::Args as reovim_sdk::Typed>::ty()
         }
-        "close" | "only" => <counted::Args as reovim_sdk::Typed>::ty(),
+        "close" | "hide" | "only" => <counted::Args as reovim_sdk::Typed>::ty(),
         "tabclose" | "tabonly" => <tab_target::Args as reovim_sdk::Typed>::ty(),
         "tabnext" | "tabprevious" | "tabmove" => {
             <tab_count::Args as reovim_sdk::Typed>::ty()
         }
-        "edit" | "explore" | "wq" | "xit" => {
+        "edit" | "explore" | "wq" | "xit" | "exit" => {
             <opened::Args as reovim_sdk::Typed>::ty()
         }
         "substitute" => <subst::Args as reovim_sdk::Typed>::ty(),
@@ -293,7 +296,7 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         "GitNextHunk" | "GitPreviousHunk" => {
             <hunk_count::Args as reovim_sdk::Typed>::ty()
         }
-        "quit" | "cli" | "qall" | "wall" | "wqall" => {
+        "quit" | "cli" | "qall" | "wall" | "wqall" | "xall" => {
             <bang::Args as reovim_sdk::Typed>::ty()
         }
         _ => <plain::Args as reovim_sdk::Typed>::ty(),
@@ -369,6 +372,7 @@ static ABBREVIATED: &[(&str, usize)] = &[
     ("write", 1),
     ("quit", 1),
     ("xit", 1),
+    ("exit", 3),
     ("cquit", 2),
     ("substitute", 1),
     ("set", 2),
@@ -381,6 +385,7 @@ static ABBREVIATED: &[(&str, usize)] = &[
     ("split", 2),
     ("vsplit", 2),
     ("close", 3),
+    ("hide", 3),
     ("only", 2),
     ("tabclose", 4),
     ("tabonly", 4),
@@ -398,6 +403,7 @@ static ABBREVIATED: &[(&str, usize)] = &[
     ("qall", 2),
     ("wall", 2),
     ("wqall", 3),
+    ("xall", 2),
 ];
 
 /// Every abbreviation nvim takes for a name it has, next to the full

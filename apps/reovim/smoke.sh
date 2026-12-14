@@ -789,6 +789,25 @@ ended other
 open="$(sockets)" || fail "$XDG_RUNTIME_DIR is not there"
 [[ "$open" == 0 ]] || fail "a socket was left behind"
 
+mkdir "$DIR/leave"
+printf 'tee\n' > "$DIR/leave/t.txt"
+printf 'you\n' > "$DIR/leave/u.txt"
+start leave "$DIR/leave" "$BIN t.txt"
+editing leave t.txt
+keys leave ix Escape ':e u.txt' Enter
+editing leave u.txt
+keys leave iy Escape ':q' Enter
+shown leave 'E37:' bottom
+shown leave 'yyou$'
+keys leave ':q!' Enter
+shown leave 'E162: .*"t.txt"' bottom
+shown leave 'xtee$'
+keys leave ':q!' Enter
+ended leave
+[[ "$ENDED" == 0 ]] || fail "forced quit did not leave the last edit"
+printf 'you\n' | cmp - "$DIR/leave/u.txt" || fail "forced quit wrote u.txt"
+printf 'tee\n' | cmp - "$DIR/leave/t.txt" || fail "forced quit wrote t.txt"
+
 mkdir -p "$DIR/drafts/sub"
 printf 'one\n' > "$DIR/drafts/u.txt"
 printf 'cee\n' > "$DIR/drafts/c.txt"

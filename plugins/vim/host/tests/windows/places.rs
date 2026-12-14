@@ -1802,3 +1802,29 @@ fn directory_start_does_not_reopen_a_tool_requested_from_another_window() {
     assert_eq!(it.api(read_current).unwrap().window, it.first);
     assert!(frame.lines.iter().any(|s| s.starts_with("alpha")));
 }
+
+#[test]
+fn leaving_a_split_with_a_side_listing_discards_only_its_last_view() {
+    use reovim_client_tui::Step;
+    let (it, mut tui) = Windows::with_tui("leave-side");
+    let keys = "ix<Esc>:vs b<CR>iy<Esc>:e dir<CR><C-w>l";
+    common::completed(&it.host, &mut tui, keys);
+    assert!(it.editor.text().starts_with("yother"));
+    common::completed(&it.host, &mut tui, "<C-w>vZQ");
+    assert!(it.editor.text().starts_with("yother"));
+    common::completed(&it.host, &mut tui, ":q!<CR>");
+    assert!(it.editor.text().starts_with("xalpha"));
+    assert_eq!(common::completed(&it.host, &mut tui, "ZQ"), Step::Quit(0));
+    assert_eq!(it.rig.disk("b"), b"other\n");
+}
+
+#[test]
+fn leaving_with_hide_preserves_the_edit_and_refuses_the_last_window() {
+    let (it, mut tui) = Windows::with_tui("leave-hide");
+    common::completed(&it.host, &mut tui, ":vs b<CR>iy<Esc>:hid<CR>");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    common::completed(&it.host, &mut tui, ":hide<CR>");
+    assert_eq!(it.editor.message(), "E444: Cannot close last window");
+    common::completed(&it.host, &mut tui, ":e b<CR>");
+    assert!(it.editor.text().starts_with("yother"));
+}

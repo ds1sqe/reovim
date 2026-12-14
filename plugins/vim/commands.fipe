@@ -6,6 +6,8 @@ pub wq: (path: String = "") -> Result<(), String>
 pub quit: Result<(), String>
 ## Write the current draft if needed and quit.
 pub xit: (path: String = "") -> Result<(), String>
+## Write if changed and quit, like xit.
+pub exit: (path: String = "") -> Result<(), String>
 ## Quit with failure status.
 pub cquit: Result<(), String>
 ## Replace matches in the current line or selected range.
@@ -32,6 +34,8 @@ pub new: (path: String = "") -> Result<(), String>
 pub vnew: (path: String = "") -> Result<(), String>
 ## Close the current window, retaining its Buffer.
 pub close: Result<(), String>
+## Hide the current buffer by closing its window.
+pub hide: Result<(), String>
 ## Keep only the current window, retaining hidden Buffers.
 pub only: Result<(), String>
 ## Open a tab over a new Buffer or named file.
@@ -78,6 +82,8 @@ pub qall: Result<(), String>
 pub wall: Result<(), String>
 ## Write every modified buffer and quit all editors.
 pub wqall: Result<(), String>
+## Write all modified buffers and quit, like wqall.
+pub xall: Result<(), String>
 ## Cancel the current draft's pending flush without undoing local text.
 pub cancel: Result<String, String>
 ## Bind keys to a command line, or remove a binding with an empty line.

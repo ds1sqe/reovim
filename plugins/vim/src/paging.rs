@@ -323,13 +323,19 @@ impl Vim {
         let address =
             range.is_empty() || range.chars().all(|c| c.is_ascii_digit());
         let command = matches!(
-            name,
-            "" | "w"
-                | "write"
+            crate::bins::canonical(name),
+            "" | "write"
                 | "wq"
-                | "x"
+                | "xit"
                 | "exit"
-                | "q"
+                | "cquit"
+                | "qall"
+                | "wqall"
+                | "xall"
+                | "close"
+                | "hide"
+                | "only"
+                | "bdelete"
                 | "quit"
                 | "mount"
                 | "umount"
@@ -356,6 +362,11 @@ impl Vim {
         if self.pending.key == Some('z') {
             self.pending = Pending::default();
             return Some(self.error("Unsupported folds in a paged view"));
+        }
+        if key == Key::Char('Z')
+            || self.pending.key == Some('Z') && key == Key::Char('Q')
+        {
+            return None;
         }
         if key == Key::Char('z') {
             return None;

@@ -962,3 +962,10 @@ fn a_float_over_a_distant_page_observes_a_pending_near_edit() {
     ops::close(&ctx, h_draft).unwrap();
     ops::close(&ctx, h).unwrap();
 }
+
+#[test]
+fn leaving_a_paged_view_accepts_force_keys_and_aliases() {
+    let mut scene = Scene::large("leave-paged");
+    scene.go(":mount hex<CR><C-w>v:hid<CR>");
+    assert_eq!(scene.go("ZQ"), Step::Quit(0));
+}

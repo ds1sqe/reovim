@@ -458,10 +458,10 @@ impl Editor {
             self.publish_message(ctx)?;
             return Ok(());
         }
-        if how == Quit::Write && self.close_split(ctx)? {
+        if how == Quit::Write && self.close_split(ctx, false)? {
             return Ok(());
         }
-        if !self.guard_quit(ctx)? {
+        if !self.guard_quit(ctx, how)? {
             self.ended(ctx, 0)?;
         }
         Ok(())

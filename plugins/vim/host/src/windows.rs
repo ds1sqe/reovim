@@ -274,6 +274,7 @@ impl window_owner::Api for Editor {
         let old =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
         let tool = old.tool_after_dismiss.take();
+        let discard = old.discard_on_show.take();
         let home = self.context_home(ctx)?;
         let prepared = match self.prepare_stay(ctx, home, window, None) {
             Ok(prepared) => prepared,
@@ -305,6 +306,11 @@ impl window_owner::Api for Editor {
         }
         self.stays.borrow_mut().insert(stay.window, stay.clone());
         self.retire_stay(ctx, &old);
+        if discard == Some(stay.draft)
+            && let Err(error) = self.abandon(ctx, old.draft)
+        {
+            self.fails(&format!("abandon draft: {error:?}"));
+        }
         self.directory_unshown(ctx, old.draft)?;
         self.output_unshown(ctx, window, old.draft)?;
         // Dismissing an options preview can restore the session defaults.

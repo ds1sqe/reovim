@@ -30,8 +30,18 @@ impl Editor {
         self.window_result(result, ())
     }
 
-    pub(super) fn close_split(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+    pub(super) fn close_split(
+        &self,
+        ctx: &dyn Calls,
+        force: bool,
+    ) -> Result<bool, Error> {
+        let stay = self.stay()?;
+        let discard =
+            force && stay.mounted.get().is_none() && self.unsaved(ctx)?;
         let result = self.windows_call(ctx, |call| close_if_split(ctx, call));
+        if discard && result == Ok(true) {
+            self.abandon(ctx, stay.draft)?;
+        }
         // A refused close must consume :quit without exiting the editor.
         self.window_result(result, true)
     }
