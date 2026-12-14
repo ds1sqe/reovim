@@ -144,6 +144,9 @@ fn reconnect(
     socket: &str,
     control: &Mutex<Interrupt>,
 ) -> bool {
+    // A malformed reply can leave the old socket open. Release the
+    // credential before asking the Server to resume that caller.
+    let _ = link::shutdown(end);
     let Ok(link) = link::open(socket) else { return false };
     let mut interrupt =
         control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

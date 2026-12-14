@@ -1790,6 +1790,7 @@ fn broken_link(
     let rig = Rig::new(name);
     let (mut tui, _, host) = hosted(&rig, None);
     frame(&mut tui);
+    let lost = reply == Err(reovim_client::Fault::Carrier);
     rig.replace_owned_reply(reply);
     let id = host.wire().submit_owned(Op::Info { rd: ROOT }).unwrap();
     for _ in 0..4 {
@@ -1797,14 +1798,14 @@ fn broken_link(
     }
     let receipt = host.wire().take_completion(id).unwrap();
     assert_eq!(receipt.delivery, reovim_client::Delivery::Uncertain);
-    assert!(host.wire().server_lost());
+    assert_eq!(host.wire().server_lost(), lost);
     tui
 }
 
 #[test]
-fn a_malformed_owned_reply_ends_the_editor() {
+fn a_malformed_owned_reply_does_not_mean_the_server_is_gone() {
     let mut tui = broken_link("malformed-reply", Ok(Vec::new()));
-    assert_eq!(tui.tick(), Err(Error::Gone));
+    assert!(tui.tick().is_ok());
 }
 
 #[test]

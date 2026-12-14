@@ -117,6 +117,7 @@ pub struct Tree {
     clock: fn() -> u64,
     owned_busy: bool,
     lost: bool,
+    broken_reply: Option<&'static str>,
     frame_depth: Rc<Cell<usize>>,
 }
 
@@ -157,6 +158,7 @@ impl Client {
             clock,
             owned_busy: false,
             lost: false,
+            broken_reply: None,
             frame_depth: Rc::new(Cell::new(0)),
         };
         let mut client = Self {
@@ -233,7 +235,7 @@ impl Client {
         }
     }
 
-    /// Whether reconnect failed or an owned exchange poisoned the session.
+    /// Whether reconnect failed.
     /// A disconnect still being recovered keeps the session available.
     ///
     /// ```no_run
@@ -243,7 +245,21 @@ impl Client {
     /// ```
     #[must_use]
     pub const fn server_lost(&self) -> bool {
-        self.tree.lost || self.owned_poisoned()
+        self.tree.lost
+    }
+
+    /// Take the operation whose blocking reply broke the link since the
+    /// last observation. Recovery may have completed before the caller
+    /// gets control back. See [`Self::server_lost`].
+    ///
+    /// ```no_run
+    /// # fn report(client: &mut reovim_client::Client) {
+    /// let _operation = client.take_broken_reply();
+    /// assert_eq!(client.take_broken_reply(), None);
+    /// # }
+    /// ```
+    pub const fn take_broken_reply(&mut self) -> Option<&'static str> {
+        self.tree.broken_reply.take()
     }
 
     /// What is left to serve, taken out.
@@ -374,23 +390,28 @@ impl Tree {
         self.blocking_allowed()?;
         let (seq, bytes) = self.endpoint.send_bounded(message)?;
         let at = (self.clock)();
-        let answer = match self.carrier.exchange(&bytes) {
-            Ok(answer) => {
-                self.counted(at, bytes.len(), answer.len());
-                answer
-            }
-            Err(Fault::Carrier) => {
-                let recovered = self.recover(seq);
-                self.lost = recovered == Err(Fault::Carrier);
-                recovered?
-            }
+        let reply = self.carrier.exchange(&bytes).and_then(|answer| {
+            self.counted(at, bytes.len(), answer.len());
+            self.reply(seq, &answer).ok_or(Fault::Wire)
+        });
+        match reply {
+            Ok(reply) => return Ok(reply),
+            Err(Fault::Wire) => self.broken_reply = Some(operation(message)),
+            Err(Fault::Carrier) => {}
             Err(other) => return Err(other),
-        };
-        let Some((_, Message::Reply(reply))) = self.endpoint.receive(&answer)
-        else {
-            return Err(Fault::Wire);
-        };
-        Ok(reply)
+        }
+        // No further traffic on a link that returned untrusted bytes.
+        // Only the existing Session can replay an admitted effect.
+        let recovered = self.recover(seq);
+        self.lost = recovered.is_err();
+        recovered.map_err(|_| Fault::Carrier)
+    }
+
+    fn reply(&mut self, seq: u64, bytes: &[u8]) -> Option<Reply<Out>> {
+        match self.endpoint.receive(bytes)? {
+            (at, Message::Reply(reply)) if at == seq => Some(reply),
+            _ => None,
+        }
     }
 
     fn blocking_allowed(&self) -> Result<(), Fault> {
@@ -398,27 +419,29 @@ impl Tree {
         if self.owned_busy {
             return Err(Error::Busy.into());
         }
+        if self.lost {
+            return Err(Fault::Carrier);
+        }
         Ok(())
     }
 
     /// The link is gone: a fresh one, `Connect` again with the same
     /// credential into the same Session, then everything unanswered
-    /// again in order. The answer to `seq` comes back raw.
-    fn recover(&mut self, seq: u64) -> Result<Vec<u8>, Fault> {
+    /// again in order. A second failure is terminal.
+    fn recover(&mut self, seq: u64) -> Result<Reply<Out>, Fault> {
         self.carrier.reconnect()?;
         let connect = Message::Connect {
             credential: self.credential.clone(),
             session: Some(self.session),
         };
-        let (_, bytes) = self.endpoint.send_bounded(&connect)?;
+        let (opening, bytes) = self.endpoint.send_bounded(&connect)?;
         let answer = self.carrier.exchange(&bytes)?;
-        match self.endpoint.receive(&answer) {
-            Some((_, Message::Reply(Reply::Ready(Ok(out))))) => {
-                self.connected(&out)?;
-            }
-            _ => return Err(Fault::Carrier),
-        }
-        resend(&mut self.endpoint, self.carrier.as_mut(), seq)
+        let Some(Reply::Ready(Ok(out))) = self.reply(opening, &answer) else {
+            return Err(Fault::Carrier);
+        };
+        self.connected(&out)?;
+        let answer = resend(&mut self.endpoint, self.carrier.as_mut(), seq)?;
+        self.reply(seq, &answer).ok_or(Fault::Carrier)
     }
 
     pub(crate) fn request(&mut self, op: Op) -> Result<Out, Fault> {
@@ -684,5 +707,33 @@ impl reovim_sdk::Call for Tree {
         input: Vec<u8>,
     ) -> Result<Vec<u8>, Fault> {
         Self::call(self, h, api, number, input)
+    }
+}
+
+/// Never include user data or credentials in a link diagnostic.
+const fn operation(message: &Message) -> &'static str {
+    let op = match message {
+        Message::Connect { .. } => return "Connect",
+        Message::Load { .. } => return "Load",
+        Message::Unload { .. } => return "Unload",
+        Message::Reply(_) => return "Reply",
+        Message::Request(op) => op,
+    };
+    match op {
+        Op::Lookup { .. } => "Lookup",
+        Op::Open { .. } => "Open",
+        Op::Read { .. } => "Read",
+        Op::Write { .. } => "Write",
+        Op::Call { .. } => "Call",
+        Op::Watch { .. } => "Watch",
+        Op::Close { .. } => "Close",
+        Op::Ask { .. } => "Ask",
+        Op::Cancel { .. } => "Cancel",
+        Op::Since { .. } => "Since",
+        Op::Info { .. } => "Info",
+        Op::Parent { .. } => "Parent",
+        Op::Children { .. } => "Children",
+        Op::Done { .. } => "Done",
+        Op::Changed { .. } => "Changed",
     }
 }

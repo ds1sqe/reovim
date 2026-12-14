@@ -563,6 +563,7 @@ impl Tui {
         if self.host.wire().server_lost() {
             return Err(Error::Gone);
         }
+        self.report_reconnect();
         Ok(match step {
             Some(Step::Quit(code)) => Step::Quit(code),
             _ if core::mem::take(&mut self.moved) => Step::Changed,

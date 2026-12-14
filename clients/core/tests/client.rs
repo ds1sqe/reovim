@@ -693,3 +693,81 @@ fn a_legacy_carrier_refuses_owned_work_without_blocking_fallback() {
     assert_eq!(receipt.result, Err(Error::Unsupported.into()));
     assert_eq!(*asked.borrow(), Vec::<Op>::new());
 }
+
+/// A broken reply after admission. The original link remains usable to
+/// catch any attempt to continue on it without reconnecting.
+struct Garble {
+    fail_again: Option<usize>,
+    turn: usize,
+    original: Vec<u8>,
+    reconnected: bool,
+}
+
+impl Carrier for Garble {
+    fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        self.turn += 1;
+        let (seq, message) = decode(bytes).unwrap();
+        let out = match self.turn {
+            1 | 3 => {
+                assert_eq!(self.reconnected, self.turn == 3);
+                assert!(matches!(message, Message::Connect { .. }));
+                Out::Rds(vec![Rd(1), Rd(2)])
+            }
+            2 => {
+                self.original = bytes.to_vec();
+                return Ok(vec![0xff; 12]);
+            }
+            4 => {
+                assert_eq!(bytes, self.original);
+                Out::Bytes(b"replayed".to_vec())
+            }
+            _ => panic!("used the link after failed recovery"),
+        };
+        if self.fail_again == Some(self.turn) {
+            return Ok(Vec::new());
+        }
+        let reply = Message::Reply(Reply::ok(out));
+        Ok(reovim_kernel_interface::wire::encode(seq, &reply))
+    }
+
+    fn reconnect(&mut self) -> Result<(), Fault> {
+        assert_eq!(self.turn, 2);
+        self.reconnected = true;
+        Ok(())
+    }
+}
+
+fn garbled(fail_again: Option<usize>) -> Client {
+    let link = Garble {
+        fail_again,
+        turn: 0,
+        original: Vec::new(),
+        reconnected: false,
+    };
+    Client::connect(Box::new(link), b"me".to_vec(), None, clock::now).unwrap()
+}
+
+#[test]
+fn a_garbled_read_reconnects_and_replays_the_same_request() {
+    let mut client = garbled(None);
+    assert_eq!(
+        client.read(reovim_kernel_interface::Handle(7), 0, 8).unwrap(),
+        b"replayed"
+    );
+    assert!(!client.server_lost());
+    assert_eq!(client.take_broken_reply(), Some("Read"));
+    assert_eq!(client.take_broken_reply(), None);
+}
+
+#[test]
+fn a_garbled_reconnect_or_replay_ends_the_link() {
+    for turn in [3, 4] {
+        let mut client = garbled(Some(turn));
+        assert_eq!(
+            client.read(reovim_kernel_interface::Handle(7), 0, 8),
+            Err(Fault::Carrier)
+        );
+        assert!(client.server_lost());
+        assert_eq!(client.info(ROOT), Err(Fault::Carrier));
+    }
+}

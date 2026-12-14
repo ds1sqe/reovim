@@ -406,6 +406,7 @@ pub struct Editor {
     draft_names: RefCell<BTreeMap<Rd, String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
+    diagnostic_lookup: Cell<Option<Result<(), Error>>>,
     pair_service: Cell<Option<Rd>>,
     pair_pending: Cell<Option<Rd>>,
     pair_edit: Cell<Option<pairs::Write>>,

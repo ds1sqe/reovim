@@ -152,6 +152,20 @@ impl Tui {
         result
     }
 
+    pub(super) fn report_reconnect(&mut self) {
+        let Some(op) = self.host.wire().take_broken_reply() else { return };
+        let message = format!("{op}: invalid server reply, reconnected");
+        // Notifications already presents error log entries and retains
+        // them in history. A separate notice would report this twice.
+        let ctx = self.ctx();
+        let logged = cell::resolve(&ctx, ROOT, "/sys/log").and_then(|rd| {
+            ops::put(&ctx, rd, format!("<3>{message}").into_bytes())
+        });
+        if logged.is_err() {
+            self.notice(message);
+        }
+    }
+
     fn log_failure(&self, message: &str) {
         let ctx = self.ctx();
         // The command row carries the warning. Informational log entries

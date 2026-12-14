@@ -42,6 +42,10 @@ export GIT_EDITOR="$BIN" GIT_SEQUENCE_EDITOR="$BIN"
 # leaves neither the server nor the directory.
 cleanup() {
     local code=$? i
+    if [[ -n "${PROXY_PID:-}" ]]; then
+        kill "$PROXY_PID" 2>/dev/null || true
+        wait "$PROXY_PID" 2>/dev/null || true
+    fi
     if [[ -n "${SERVER_PID:-}" ]]; then
         kill "$SERVER_PID" 2>/dev/null || true
         wait "$SERVER_PID" 2>/dev/null || true
@@ -978,6 +982,7 @@ keys tree-split ':q' Enter
 shown tree-split '^\[No Name\]  1:1  r[0-9]' bottom
 keys tree-split 'ishared draft' Escape
 shown tree-split '^\[No Name\].*r[0-9]*\[+\]' bottom
+shown tree-split '^shared draft$'
 shared=$("${TMUX[@]}" capture-pane -p -t tree-split | grep -cx 'shared draft')
 [[ "$shared" == 2 ]] || fail "the two splits no longer share their draft"
 keys tree-split ':qa!' Enter
@@ -2489,6 +2494,9 @@ ended refusals
     fail "the refused edit lost its buffer"
 
 # The attached client ends when its Server dies after a successful frame.
+for file in recovery undo twice; do
+    cp "$DIR/refusals/note" "$DIR/refusals/$file"
+done
 socket="$DIR/run/severed.sock"
 "$BIN" server --root "$DIR/refusals" --socket "$socket" \
     > "$DIR/severed.log" 2>&1 &
@@ -2497,6 +2505,102 @@ for ((i = 0; i < 200; i++)); do
     [[ -S "$socket" ]] && break
     sleep 0.01
 done
+# Corrupt a blocking reply after startup. Relay complete frames and
+# close the old upstream on EOF before accepting the reconnect.
+start_relay() {
+    local name="$1" proxy="$DIR/run/$1.sock" i
+    python3 -I - "$proxy" "$socket" "$DIR/garble" "$name" <<'PY' &
+import os, socket, sys
+
+def frame(sock):
+    size = sock.recv(4, socket.MSG_WAITALL)
+    if not size:
+        return None
+    count = int.from_bytes(size, 'little')
+    return size + sock.recv(count, socket.MSG_WAITALL)
+
+def target(request):
+    # Skip the size and sequence. The undo is the method 2 Call after u.
+    if name == "undo":
+        return request[12:14] == b'\x01\x04' and request[30:32] == b'\x02\0'
+    return request[12:14] == b'\x01\x0a'  # Request, Info
+
+path, server, trigger, name = sys.argv[1:]
+broken = False
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(path)
+    listener.listen()
+    for attempt in range(2):
+        client, _ = listener.accept()
+        with client, socket.socket(socket.AF_UNIX) as upstream:
+            upstream.connect(server)
+            while request := frame(client):
+                upstream.sendall(request)
+                answer = frame(upstream)
+                if not broken and target(request) and os.path.exists(trigger):
+                    broken = True
+                    answer = b'\x01\0\0\0\xff'
+                elif broken and attempt == 1 and request[12] == 0:  # Connect
+                    os.unlink(trigger)
+                    if name == "twice":
+                        answer = b'\x01\0\0\0\xff'
+                client.sendall(answer)
+PY
+    PROXY_PID=$!
+    for ((i = 0; i < 200; i++)); do
+        [[ -S "$proxy" ]] && break
+        sleep 0.01
+    done
+    sized "$name" "$DIR" 100 24 "$BIN tui --socket '$proxy' $name"
+    shown "$name" '^unsaved-kept'
+}
+
+finish_relay() {
+    [[ ! -e "$DIR/garble" ]] || fail "no Connect after a broken reply"
+    wait "$PROXY_PID"
+    unset PROXY_PID
+}
+
+start_relay recovery
+touch "$DIR/garble"
+notice='Info: invalid server reply, reconnected'
+shown recovery "$notice" bottom
+errors="$("$BIN" cli --socket "$socket" dmesg -l err)"
+[[ "$(grep -Fc "$notice" <<< "$errors")" == 1 ]] ||
+    fail "expected one reconnect error in the server log"
+keys recovery i again- Escape
+shown recovery '^again-unsaved-kept'
+keys recovery ':messages' Enter
+shown recovery "/sys/log \[err\] $notice"
+keys recovery ':qa!' Enter
+ended recovery
+[[ "$ENDED" == 0 ]] || fail "reconnected editor did not quit"
+finish_relay
+
+start_relay undo
+keys undo i changed- Escape
+shown undo '^changed-unsaved-kept'
+touch "$DIR/garble"
+keys undo u
+shown undo '^unsaved-kept'
+shown undo 'Call: invalid server reply, reconnected' bottom
+keys undo ':messages' Enter
+shown undo '/sys/log \[err\] Call: invalid server reply, reconnected'
+history="$("${TMUX[@]}" capture-pane -p -t undo)"
+[[ "$history" != *"Already at oldest change"* ]] ||
+    fail "a broken undo reply was reported as the oldest change"
+keys undo ':qa!' Enter
+ended undo
+[[ "$ENDED" == 0 ]] || fail "editor did not quit after replaying undo"
+finish_relay
+
+start_relay twice
+touch "$DIR/garble"
+ended twice
+[[ "$ENDED" == 1 ]] || fail "bad reconnect exited $ENDED"
+shown twice 'Info: invalid server reply, link gone'
+finish_relay
+
 start severed "$DIR" "$BIN tui --socket '$socket' note"
 shown severed '^unsaved-kept'
 kill -KILL "$SERVER_PID"

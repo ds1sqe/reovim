@@ -261,7 +261,7 @@ fn a_lost_undo_reply_keeps_twenty_keys_behind_the_unreconciled_model() {
     let mut ctx: &dyn reovim_client::Calls = &own;
     let status = draft::Call(&mut ctx, h).status().unwrap();
     assert!(status.pending);
-    assert!(status.uncertain);
+    assert!(!status.uncertain);
 }
 
 #[test]

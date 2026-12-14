@@ -107,7 +107,7 @@ impl Command {
         source: Rd,
     ) -> Result<(), Error> {
         if matches!(self.stage, Stage::Move) {
-            self.uncertain = receipt.delivery == Delivery::Uncertain;
+            self.uncertain |= receipt.delivery == Delivery::Uncertain;
             self.error = receipt
                 .result
                 .map_err(|fault| refused(&fault))
@@ -363,13 +363,7 @@ impl Buffers {
         host: &Host,
         id: RequestId,
     ) -> Result<bool, Error> {
-        let Some(receipt) = host.draft_completion(id) else {
-            let changed = matches!(command.stage, Stage::Move)
-                && !command.uncertain
-                && host.draft_uncertain(id);
-            command.uncertain |= changed;
-            return Ok(changed);
-        };
+        let Some(receipt) = host.draft_completion(id) else { return Ok(false) };
         command.request = None;
         if host.draft_unavailable() {
             command.uncertain = true;

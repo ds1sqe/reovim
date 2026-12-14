@@ -341,6 +341,15 @@ fn run(
         waiting,
     );
     let _ = term::leave();
+    let mut wire = served.wire();
+    if wire.server_lost()
+        && let Some(op) = wire.take_broken_reply()
+    {
+        return Err(Fail::Typed(
+            1,
+            format!("{op}: invalid server reply, link gone"),
+        ));
+    }
     result
 }
 
@@ -644,6 +653,9 @@ fn drive(
             return Err(Fault::Carrier.into());
         }
         let step = step?;
+        if let Some(lookup) = editor.take_diagnostic_lookup() {
+            tui.service("lookup diagnostics", lookup);
+        }
         // The step's own `Since` brought over what a remote asked of
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.

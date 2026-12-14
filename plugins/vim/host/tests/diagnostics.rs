@@ -3,11 +3,12 @@
 use reovim_client::dev::{Clip, Table};
 use reovim_client::jobs::Work;
 use reovim_client_api::{analysis, diagnostics};
-use reovim_kernel_interface::Error;
+use reovim_kernel_interface::{Calls, Driver, Error, Module, Rd, Reply};
 use reovim_plugin_diagnostics::{Diagnostics, Producer};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, frame, opened, typed};
 use reovim_sdk::{decode, encode, look};
+use std::rc::Rc;
 
 struct Ready(Option<Vec<u8>>);
 
@@ -72,4 +73,40 @@ fn diagnostic_commands_wrap_without_borrowing_the_editor_twice() {
     assert_eq!(vim.position(), (0, 0));
     typed(&mut tui, "[d");
     assert_eq!(vim.position(), (1, 0));
+}
+
+struct Refusal;
+
+impl Module for Refusal {
+    fn start(&self, _: &dyn Calls, _: Rd) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+impl Driver for Refusal {
+    fn lookup(&self, _: &dyn Calls, _: Rd, _: &str) -> Reply<Rd> {
+        Reply::err(Error::Denied)
+    }
+}
+
+#[test]
+fn a_refused_diagnostic_lookup_reports_without_losing_the_view() {
+    let rig = Rig::new("diagnostic-lookup");
+    rig.file("note", b"still here\n");
+    let host = rig.utilities();
+    let vim = Editor::new();
+    let editor = vim.clone();
+    let table: Table = Box::new(move |_| Some(("vim".into(), editor.booted())));
+    let mut tui =
+        opened(&host, table, Clip::none(), "", Some("note"), None).unwrap();
+    frame(&mut tui);
+    assert_eq!(vim.take_diagnostic_lookup(), Some(Ok(())));
+    host.load("diagnostics", Rc::new(Refusal), vec![Rc::new(Refusal)]).unwrap();
+    tui.tick().unwrap();
+    let lookup = vim.take_diagnostic_lookup().unwrap();
+    assert_eq!(lookup, Err(Error::Denied));
+    tui.service("lookup diagnostics", lookup);
+    let shown = frame(&mut tui);
+    assert_eq!(shown.status, "lookup diagnostics: Denied");
+    assert_eq!(shown.lines[0], "still here");
 }

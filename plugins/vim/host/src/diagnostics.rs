@@ -74,12 +74,30 @@ impl Editor {
         Ok(Ok(String::new()))
     }
 
+    /// Take the latest diagnostic lookup for the service line. An absent
+    /// provider is normal. A refusal must not prevent drawing the draft.
+    ///
+    /// ```
+    /// use reovim_plugin_vim_host::Editor;
+    /// assert_eq!(Editor::new().take_diagnostic_lookup(), None);
+    /// ```
+    pub fn take_diagnostic_lookup(&self) -> Option<Result<(), Error>> {
+        self.diagnostic_lookup.take()
+    }
+
     pub(super) fn diagnostic_line(
         &self,
         ctx: &dyn Calls,
         view: &window::View,
     ) -> Option<String> {
-        let node = node(ctx, view.over).ok()?;
+        let found = node(ctx, view.over);
+        // Missing names include drafts with no matching producer.
+        let status = match found {
+            Ok(_) | Err(Error::Invalid | Error::Unsupported) => Ok(()),
+            Err(error) => Err(error),
+        };
+        self.diagnostic_lookup.set(Some(status));
+        let node = found.ok()?;
         let snapshot = match snapshot_at(ctx, node) {
             Ok(snapshot) => snapshot,
             Err(Error::Busy) => return None,

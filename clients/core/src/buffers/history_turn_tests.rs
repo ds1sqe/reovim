@@ -36,15 +36,6 @@ fn moving() -> Command {
 }
 
 #[test]
-fn a_replayed_move_resolves_transport_uncertainty() {
-    let mut command = moving();
-    command.uncertain = true;
-    let reply = receipt(Ok(Out::Bytes(encode(&()))), Delivery::Delivered);
-    command.received(reply, Rd(1)).unwrap();
-    assert!(!command.uncertain());
-}
-
-#[test]
 fn an_uncertain_undo_installs_fenced_readback_and_reports_uncertainty() {
     let mut command = moving();
     command

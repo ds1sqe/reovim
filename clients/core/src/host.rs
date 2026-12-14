@@ -1660,13 +1660,12 @@ fn found(answer: Answer) -> Option<Rd> {
     }
 }
 
-/// What the link failed with, in the one closed error set: a link that
-/// is gone is `Gone`, bytes that are no reply are `Invalid`.
+/// What the link failed with, in the one closed error set: a broken link
+/// is never a refusal of the Plugin's arguments.
 pub const fn refused(fault: &Fault) -> Error {
     match fault {
         Fault::Kernel(error) => *error,
-        Fault::Carrier => Error::Gone,
-        Fault::Wire => Error::Invalid,
+        Fault::Carrier | Fault::Wire => Error::Gone,
     }
 }
 

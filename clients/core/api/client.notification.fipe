@@ -4,7 +4,7 @@
 ##! The drawer caches this deadline and reads the View once when due;
 ##! that expiry read performs no source reads or wire operations.
 ##!
-##! `remember` appends an already displayed message to history without
+##! `remember` records a message, displayed or not, in history without
 ##! changing visibility or expiry. The source is a single label and the
 ##! level is a syslog severity (0 through 7).
 ##!
