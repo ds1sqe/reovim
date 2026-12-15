@@ -629,8 +629,10 @@ impl Buffers {
             && !flush.uncertain();
         let changed = !matches!(outcome, Ok(false));
         let _ = finish_turn(&mut self.state.borrow_mut(), rd, flush, outcome);
-        if refused {
-            let _ = self.retire_eol(ctx, rd);
+        if refused && let Err(error) = self.retire_eol(ctx, rd) {
+            // poll has no caller to return to. Keep the failure on the
+            // draft for its next status read while it still exists.
+            let _ = self.on(rd, |draft| draft.flush_error = Some(error));
         }
         if changed {
             let _ = ctx.changed(rd, Kind::Attrib);

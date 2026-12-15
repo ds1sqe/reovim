@@ -245,6 +245,10 @@ impl Staged {
     }
 }
 
+pub const fn start_copy(_: &str, _: u64) -> Result<Staged, Error> {
+    Err(Error::Unsupported)
+}
+
 pub const fn start_new(_: &str, _: u64) -> Result<Staged, Error> {
     Err(Error::Unsupported)
 }

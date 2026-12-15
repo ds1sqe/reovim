@@ -157,7 +157,10 @@ impl Editor {
         };
         self.track(
             held,
-            Content::Bytes(target),
+            match dest {
+                Destination::Missing(bang) => Content::New(bang),
+                Destination::Existing(_) => Content::Bytes(target),
+            },
             None,
             Some(CopyJob { image, at: 0 }),
         );
@@ -173,19 +176,22 @@ impl Editor {
     ) -> Result<(Handle, Rd), Error> {
         let (rd, name) = match dest {
             Destination::Existing(target) => (target, None),
-            Destination::Missing => {
+            Destination::Missing(_) => {
                 let (dir, name) = self.write_parent(ctx, path)?;
                 (dir, Some(name))
             }
         };
-        let h = ctx.open(rd, Rights::WRITE)?;
+        let h = ctx.open(rd, Rights::WRITE | Rights::LINK)?;
         let job = match name {
             Some(name) => creation::Call(&mut ctx, h)
                 .begin_new(creation::File { name: name.into(), length }),
-            None => store::staging::Call(&mut ctx, h).begin(length),
+            None => reovim_fs_api::copy::Call(&mut ctx, h).begin(length),
         };
+        let held = job.and_then(|rd| {
+            ctx.open(rd, Rights::READ | Rights::WRITE | Rights::LINK)
+        });
         let _ = ops::close(ctx, h);
-        let held = ctx.open(job?, Rights::READ.union(Rights::WRITE))?;
+        let held = held?;
         ops::ready(ctx.submit(Op::Watch { h: held, on: true }))
             .inspect_err(|_| ops::shut(ctx, &[held]))?;
         Ok((held, rd))

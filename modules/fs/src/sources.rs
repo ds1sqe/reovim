@@ -33,13 +33,14 @@ pub enum Retirement {
 pub struct Closed {
     pub rd: Rd,
     pub retirement: Retirement,
+    pub link: bool,
     pub unused: Vec<Rd>,
 }
 
 #[derive(Default)]
 pub struct Sources {
     leases: BTreeMap<Rd, Lease>,
-    handles: BTreeMap<u64, (Rd, bool)>,
+    handles: BTreeMap<u64, (Rd, Rights)>,
     cookie: u64,
     pub(super) home: Option<Rd>,
 }
@@ -69,7 +70,7 @@ impl Sources {
             };
         }
         self.cookie = cookie;
-        self.handles.insert(cookie, (rd, reader));
+        self.handles.insert(cookie, (rd, rights));
         Ok(cookie)
     }
 
@@ -89,7 +90,9 @@ impl Sources {
     }
 
     pub fn close(&mut self, cookie: u64) -> Result<Closed, Error> {
-        let (rd, reader) = self.handles.remove(&cookie).ok_or(Error::Closed)?;
+        let (rd, rights) = self.handles.remove(&cookie).ok_or(Error::Closed)?;
+        let reader = rights.contains(Rights::READ);
+        let link = rights.contains(Rights::LINK);
         let retirement =
             self.leases.get_mut(&rd).map_or(Retirement::None, |lease| {
                 lease.readers -= usize::from(reader);
@@ -109,7 +112,7 @@ impl Sources {
         for over in &unused {
             self.leases.remove(over);
         }
-        Ok(Closed { rd, retirement, unused })
+        Ok(Closed { rd, retirement, link, unused })
     }
 
     fn insert2(
@@ -122,7 +125,9 @@ impl Sources {
         if self.leases.len() >= MAX_LEASES {
             return Err(Error::NoSpace);
         }
-        if self.handles.get(&issuer) != Some(&(rd, true)) {
+        if !self.handles.get(&issuer).is_some_and(|(held, rights)| {
+            *held == rd && rights.contains(Rights::READ)
+        }) {
             return Err(Error::Closed);
         }
         self.leases.insert(

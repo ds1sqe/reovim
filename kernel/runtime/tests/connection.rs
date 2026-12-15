@@ -429,3 +429,30 @@ fn the_client_rd_carries_a_capability_cell() {
     assert_eq!(rig.request(shorter), Reply::ok(Out::Len(0)));
     assert_eq!(read(&mut rig), Reply::ok(Out::Bytes(b"vim".to_vec())));
 }
+
+#[test]
+fn link_lifetime_grants_no_access_and_ends_before_reconnect() {
+    let mut rig = Rig::new();
+    let me = Message::Connect { credential: b"me".to_vec(), session: None };
+    let Reply::Ready(Ok(Out::Rds(ids))) = rig.send(&me) else {
+        panic!("connect")
+    };
+    let rd = rig.lookup(SYS, "log");
+    let open = |rights| Op::Open { rd, rights };
+    assert_eq!(rig.request(open(Rights::LINK)), Reply::err(Error::Denied));
+    let Reply::Ready(Ok(Out::Handle(h))) =
+        rig.request(open(Rights::READ | Rights::LINK))
+    else {
+        panic!("open")
+    };
+    let read = Op::Read { h, at: 0, len: 8 };
+    assert!(matches!(rig.request(read.clone()), Reply::Ready(Ok(_))));
+    rig.link.end(&rig.kernel);
+    let mut next = Connection::new();
+    let resumed = named(&mut next, &rig.kernel, 20, b"me", Some(ids[0]));
+    assert_eq!(resumed, Reply::ok(Out::Rds(ids)));
+    assert_eq!(
+        ask(&mut next, &rig.kernel, 21, read),
+        Reply::err(Error::Invalid)
+    );
+}

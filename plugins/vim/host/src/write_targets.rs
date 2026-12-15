@@ -9,7 +9,7 @@ use reovim_text_api::file;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Destination {
     Existing(Rd),
-    Missing,
+    Missing(bool),
 }
 
 struct Target {
@@ -126,7 +126,7 @@ impl Editor {
         }
         let dest = match target {
             Some(target) => bang.then_some(Destination::Existing(target.rd)),
-            None => Some(Destination::Missing),
+            None => Some(Destination::Missing(bang)),
         };
         if dest.is_none() {
             self.fails(E13);

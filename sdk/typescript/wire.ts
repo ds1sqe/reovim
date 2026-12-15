@@ -12,12 +12,18 @@ export type Hash = bigint;
 export const READ = 1;
 export const WRITE = 2;
 export const CONTAINER = 4;
+/** Close the handle on disconnect. Use with READ or WRITE.
+ * @example
+ * const rights = WRITE | LINK;
+ * console.assert((rights & LINK) !== 0);
+ */
+export const LINK = 8;
 
 /** Mirrors kernel/interface/src/wire.rs::MAX_FRAME_BYTES; excludes framing. */
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
 /** Every bit `Rights` spells: what a handle may do. */
-const RIGHTS = READ | WRITE;
+const RIGHTS = READ | WRITE | LINK;
 /** Every bit `Flags` spells: the shape a Driver reports. */
 const FLAGS = READ | WRITE | CONTAINER;
 

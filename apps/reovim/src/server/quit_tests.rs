@@ -122,3 +122,97 @@ fn start_copy(tui: &mut Tui, host: &Host) {
     typed(tui, ":w copy<CR>");
     assert_eq!(save_state(host).unwrap().phase, "running");
 }
+
+#[test]
+fn ending_a_named_link_discards_its_unsealed_copy() {
+    let rig = Rig::new("interrupted-copy");
+    rig.file("file", b"before\n");
+    let (kernel, _modules) = boot(rig.dir().to_str().unwrap(), &[], None)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let (_sender, links) = super::tests::mailbox(2, &kernel);
+    let links = Rc::new(RefCell::new(links));
+    let attach = |id| {
+        let peer = Peer {
+            kernel: kernel.clone(),
+            links: links.clone(),
+            id,
+            turn: Box::new(|| {}),
+        };
+        let client = Client::connect(
+            Box::new(peer),
+            format!("tui:{id}").into_bytes(),
+            None,
+            clock::now,
+        )
+        .unwrap();
+        crate::client::over(client).unwrap_or_else(|error| panic!("{error}"))
+    };
+    let first = attach(1);
+    let mut tui = open(&first, &rig, Some("file"));
+    start_copy(&mut tui, &first);
+    links.borrow_mut().ended(&kernel, 1);
+    assert!(!rig.dir().join("copy").exists());
+    let next = attach(2);
+    let mut tui = open(&next, &rig, Some("file"));
+    typed(&mut tui, ":w copy<CR>");
+    finish_write(&next, &mut tui);
+    assert_eq!(save_state(&next).unwrap().phase, "done");
+    assert_eq!(rig.disk("copy"), b"before\n");
+}
+
+struct ReturningPeer(Peer);
+
+impl Carrier for ReturningPeer {
+    fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        let peer = &mut self.0;
+        if !peer.links.borrow().connections.contains_key(&peer.id)
+            && !editor_connection(bytes)
+        {
+            return Err(Fault::Carrier);
+        }
+        peer.exchange(bytes)
+    }
+
+    fn reconnect(&mut self) -> Result<(), Fault> {
+        self.0.id += 1;
+        Ok(())
+    }
+}
+
+#[test]
+fn reconnect_reports_an_interrupted_copy_and_keeps_the_draft() {
+    let rig = Rig::new("returning-copy");
+    rig.file("file", b"before\n");
+    let (kernel, _modules) = boot(rig.dir().to_str().unwrap(), &[], None)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let (_sender, links) = super::tests::mailbox(2, &kernel);
+    let links = Rc::new(RefCell::new(links));
+    let peer = ReturningPeer(Peer {
+        kernel: kernel.clone(),
+        links: links.clone(),
+        id: 1,
+        turn: Box::new(|| {}),
+    });
+    let client =
+        Client::connect(Box::new(peer), b"tui:b".to_vec(), None, clock::now)
+            .unwrap();
+    let host =
+        crate::client::over(client).unwrap_or_else(|error| panic!("{error}"));
+    let mut tui = open(&host, &rig, Some("file"));
+    typed(&mut tui, "A after<Esc>");
+    start_copy(&mut tui, &host);
+    links.borrow_mut().ended(&kernel, 1);
+    finish_write(&host, &mut tui);
+    assert_eq!(save_state(&host).unwrap().phase, "failed");
+    assert_eq!(
+        reovim_rig::said(&mut tui),
+        "E212: Can't open file for writing: Link lost, copy not written"
+    );
+    assert!(reovim_rig::status(&mut tui).contains("[+]"));
+    assert!(!rig.dir().join("copy").exists());
+    assert_eq!(rig.disk("file"), b"before\n");
+    start_copy(&mut tui, &host);
+    finish_write(&host, &mut tui);
+    assert_eq!(save_state(&host).unwrap().phase, "done");
+    assert_eq!(rig.disk("copy"), b"before after\n");
+}

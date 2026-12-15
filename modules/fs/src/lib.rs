@@ -204,6 +204,7 @@ impl Fs {
             reovim_sdk::source::decl(),
             reovim_sdk::source2::decl(),
             store::staging::decl(),
+            reovim_fs_api::copy::decl(),
             store::version::decl(),
             store::admission::decl(),
         ];
@@ -379,7 +380,13 @@ impl Driver for Fs {
     }
 
     fn open(&self, _: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
-        self.sources.borrow_mut().open(rd, rights).into()
+        let opened = self.sources.borrow_mut().open(rd, rights);
+        if opened.is_ok()
+            && let Some(save) = self.saves.borrow_mut().get_mut(&rd)
+        {
+            save.issuer = None;
+        }
+        opened.into()
     }
 
     fn read(
@@ -421,7 +428,7 @@ impl Driver for Fs {
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
         self.pages.borrow_mut().remove(&h);
-        let closed = match self.sources.borrow_mut().close(h) {
+        let mut closed = match self.sources.borrow_mut().close(h) {
             Ok(closed) => closed,
             Err(error) => return Reply::err(error),
         };
@@ -435,6 +442,9 @@ impl Driver for Fs {
         } else {
             Ok(())
         };
+        if closed.link {
+            closed.unused.extend(self.unclaimed(h));
+        }
         for over in closed.unused {
             let retired = ctx.unregister(over);
             result = result.and(retired);
@@ -465,9 +475,16 @@ impl Driver for Fs {
             )
             .into();
         }
+        let issuer = sources::Issuing { fs: self, cookie: h };
+        if api == reovim_fs_api::copy::hash() {
+            return reovim_fs_api::copy::dispatch(
+                &issuer, ctx, rd, number, input,
+            )
+            .into();
+        }
         if api == reovim_fs_api::creation::hash() {
             return reovim_fs_api::creation::dispatch(
-                self, ctx, rd, number, input,
+                &issuer, ctx, rd, number, input,
             )
             .into();
         }

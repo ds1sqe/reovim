@@ -68,25 +68,43 @@ impl Staged {
 }
 
 pub fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
-    start(path, length, false)
+    start(path, length, Install::Atomic)
 }
 
 pub fn start_new(path: &str, length: u64) -> Result<Staged, Error> {
-    start(path, length, true)
+    start(path, length, Install::New)
 }
 
-fn start(path: &str, length: u64, exclusive: bool) -> Result<Staged, Error> {
+pub fn start_copy(path: &str, length: u64) -> Result<Staged, Error> {
+    start(path, length, Install::Copy)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Install {
+    Atomic,
+    New,
+    Copy,
+}
+
+fn start(path: &str, length: u64, install: Install) -> Result<Staged, Error> {
     let owned = path.to_string();
     let (sender, receiver) = mpsc::sync_channel(2);
     let writer = super::background_replace(path, RESIDENT, move || {
-        receive(&owned, length, &receiver, exclusive, |_| Ok(()))
+        receive(&owned, length, &receiver, install, |_| Ok(()))
     })?;
     Ok(Staged { sender, at: 0, length, sealed: false, writer })
 }
 
-fn atomic_target(path: &str) -> Result<Option<Metadata>, Error> {
+fn target(path: &str, install: Install) -> Result<Option<Metadata>, Error> {
     match std::fs::symlink_metadata(path) {
+        Ok(_) if install == Install::New => Err(Error::Exists),
         Ok(meta) if meta.is_file() && meta.nlink() == 1 => Ok(Some(meta)),
+        Ok(meta) if install == Install::Copy && linked(&meta) => {
+            if !std::fs::metadata(path)?.is_file() {
+                return Err(Error::Unsupported);
+            }
+            Ok(Some(meta))
+        }
         Ok(meta) if meta.is_dir() => Err(Error::IsDirectory),
         Ok(_) => Err(Error::Unsupported),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -94,29 +112,44 @@ fn atomic_target(path: &str) -> Result<Option<Metadata>, Error> {
     }
 }
 
+fn linked(meta: &Metadata) -> bool {
+    meta.is_symlink() || (meta.is_file() && meta.nlink() > 1)
+}
+
 fn receive(
     path: &str,
     length: u64,
     input: &Receiver<Part>,
-    exclusive: bool,
+    install: Install,
     mut observe: impl FnMut(super::ReplaceStep) -> std::io::Result<()>,
 ) -> Result<super::Stat, Error> {
-    let old = atomic_target(path)?;
+    if install != Install::New {
+        target(path, install)?;
+    }
     let temporary = format!("{path}.{}~", std::process::id());
     let mut file = OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .open(&temporary)
-        .map_err(|_| Error::Unsupported)?;
+        .map_err(|error| match install {
+            Install::Atomic => Error::Unsupported,
+            _ => error.into(),
+        })?;
     let result = fill(&mut file, length, input).and_then(|()| {
+        let old = target(path, install)?;
+        if old.as_ref().is_some_and(linked) {
+            let stat = copy_link(path, &mut file, length, &mut observe)?;
+            std::fs::remove_file(&temporary)?;
+            return Ok(stat);
+        }
         observe(super::ReplaceStep::Written)?;
-        atomic_target(path)?;
         super::install_temporary(
             path,
             &temporary,
             &file,
             old,
-            exclusive,
+            install == Install::New,
             &mut observe,
         )
         .map_err(super::replace_error)
@@ -125,6 +158,25 @@ fn receive(
         let _ = std::fs::remove_file(&temporary);
     }
     result
+}
+
+// Only a sealed named copy may update a shared inode.
+fn copy_link(
+    path: &str,
+    file: &mut File,
+    length: u64,
+    observe: &mut impl FnMut(super::ReplaceStep) -> std::io::Result<()>,
+) -> Result<super::Stat, Error> {
+    use std::io::Seek;
+    file.rewind()?;
+    file.sync_all()?;
+    super::write_in_place(path, false, observe, |out| {
+        let copied = std::io::copy(file, out)?;
+        if copied != length {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(copied)
+    })
 }
 
 fn fill(

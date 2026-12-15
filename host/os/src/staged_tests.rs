@@ -138,10 +138,13 @@ fn staged_failures_before_install_preserve_bytes_and_later_failure_is_truthful()
         let (sender, receiver) = std::sync::mpsc::sync_channel(2);
         sender.send(Part::Bytes(b"after".to_vec())).unwrap();
         sender.send(Part::Seal).unwrap();
-        let result =
-            receive(path.to_str().unwrap(), 5, &receiver, false, |at| {
-                injected(at, step)
-            });
+        let result = receive(
+            path.to_str().unwrap(),
+            5,
+            &receiver,
+            super::Install::Atomic,
+            |at| injected(at, step),
+        );
         assert_eq!(result, Err(Error::Io));
         let expected: &[u8] =
             if step == ReplaceStep::Installed { b"after" } else { b"before" };
@@ -174,5 +177,30 @@ fn new_file_stays_absent_until_seal_and_cannot_clobber_a_racer() {
     seal(&mut job);
     assert_eq!(outcome(&mut job), Err(Error::Exists));
     assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn new_file_preserves_a_competing_creation_after_sync() {
+    use super::{Install, Part, receive};
+    use crate::backend::ReplaceStep;
+    use std::io::Write;
+
+    let path = path("after-sync");
+    std::fs::remove_file(&path).unwrap();
+    let name = path.to_str().unwrap();
+    let (sender, receiver) = std::sync::mpsc::sync_channel(2);
+    sender.send(Part::Bytes(b"mine".to_vec())).unwrap();
+    sender.send(Part::Seal).unwrap();
+    let result = receive(name, 4, &receiver, Install::New, |step| {
+        if step == ReplaceStep::Synced {
+            std::fs::File::create_new(&path)?.write_all(b"theirs")?;
+        }
+        Ok(())
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+    assert_eq!(result, Err(Error::Exists));
+    let temporary = alloc::format!("{name}.{}~", std::process::id());
+    assert!(!std::path::Path::new(&temporary).try_exists().unwrap());
     std::fs::remove_file(path).unwrap();
 }

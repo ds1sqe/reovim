@@ -14,7 +14,8 @@ use crate::types::{
 pub enum Op {
     /// Resolve a child by name; the Container's Driver registers it.
     Lookup { rd: Rd, name: String },
-    /// Open a handle; `rights` is capped by the rd's flags.
+    /// Open a handle with access capped by the rd's flags.
+    /// [`Rights::LINK`] limits its lifetime to this link and grants no access.
     Open { rd: Rd, rights: Rights },
     /// Up to `len` bytes at `at`; a stream Driver ignores `at`.
     Read { h: Handle, at: u64, len: u32 },

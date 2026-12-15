@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  CONTAINER, Endpoint, KINDS, MAX_FRAME_BYTES, READ, WRITE, decode, encode,
+  CONTAINER, Endpoint, KINDS, LINK, MAX_FRAME_BYTES, READ, WRITE, decode, encode,
 } from '../../target/browser/sdk/typescript/wire.js';
 import { decodeValue, field, parseDecl, show } from '../../target/browser/sdk/typescript/value.js';
 
@@ -98,6 +98,11 @@ test('a frame cut inside a nested body is refused at every length', () => {
     const op = { kind: 'changed', rd: 21n, change };
     everyPrefixIsRefused(`changed ${change}`, { kind: 'request', op });
   }
+});
+
+test('a link-scoped open keeps its lifetime on the wire', () => {
+  const op = { kind: 'open', rd: 7n, rights: READ | WRITE | LINK };
+  roundTrip(1n, { kind: 'request', op });
 });
 
 test('a bit no Rights or Flags spells is refused at both ends', () => {

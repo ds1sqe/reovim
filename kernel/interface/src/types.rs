@@ -64,6 +64,15 @@ rv_bitflags! {
         const READ = 1;
         /// `write` and methods declared WRITE.
         const WRITE = 2;
+        /// Close this handle when the link ends, even on a caller that
+        /// can reconnect. A lifetime modifier grants no access by itself.
+        ///
+        /// ```
+        /// use reovim_kernel_interface::Rights;
+        /// let request = Rights::WRITE | Rights::LINK;
+        /// assert!(request.contains(Rights::LINK));
+        /// ```
+        const LINK = 8;
     }
 }
 

@@ -323,6 +323,22 @@ pub mod fs {
         backend::start_staged(path, length).map(Staged)
     }
 
+    /// Stage a named copy. After seal, update a linked file in place
+    /// so every name still refers to the same file. The final in-place
+    /// write cannot be atomic. Use [`start_staged`] for a pinned source.
+    ///
+    /// ```no_run
+    /// let mut job = reovim_host::fs::start_copy("alias", 3)?;
+    /// assert!(job.write(0, b"new")?);
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`start_staged`]. A missing link destination is [`Error::NotFound`].
+    pub fn start_copy(path: &str, length: u64) -> Result<Staged, Error> {
+        backend::start_copy(path, length).map(Staged)
+    }
+
     /// Stage a new file. A concurrent creation fails installation with
     /// [`Error::Exists`] and preserves the other file.
     ///

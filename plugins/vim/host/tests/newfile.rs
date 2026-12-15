@@ -1491,3 +1491,86 @@ fn copy_overwrite_undo_at_the_pending_limit() {
         assert!(vim.text().as_bytes().iter().eq(b"x".iter().chain(&bytes)));
     }
 }
+
+#[test]
+fn named_copy_follows_links_only_with_bang() {
+    linked_copy(false);
+    linked_copy(true);
+}
+
+fn linked_copy(stale: bool) {
+    use std::os::unix::fs::symlink;
+    let rig = Rig::new(if stale { "links-stale" } else { "links-fresh" });
+    rig.file("t", b"tee\n");
+    rig.file("one", b"old target");
+    rig.file("two", b"old target");
+    symlink("one", rig.dir().join("sym")).unwrap();
+    std::fs::hard_link(rig.dir().join("two"), rig.dir().join("hard")).unwrap();
+    let (peer, mut other) = open(&rig, "t");
+    let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+    typed(&host, &mut tui, "iy");
+    if stale {
+        typed(&peer, &mut other, "ix<Esc>");
+    }
+    typed(&host, &mut tui, "<Esc>");
+    for (link, file) in [("sym", "one"), ("hard", "two")] {
+        typed(&host, &mut tui, &format!(":w {link}<CR>"));
+        assert_eq!(vim.message(), E13);
+        assert_eq!(rig.disk(file), b"old target");
+        typed(&host, &mut tui, &format!(":w! {link}<CR>"));
+        assert_eq!(vim.message(), "written");
+        assert_eq!(rig.disk(file), b"ytee\n");
+        assert_eq!(rig.disk(link), rig.disk(file));
+    }
+    assert!(rig.dir().join("sym").is_symlink());
+    assert_eq!(rig.disk("t"), b"tee\n");
+    if stale {
+        typed(&host, &mut tui, ":w<CR>");
+        assert!(vim.message().starts_with("W12:"));
+    }
+}
+
+#[test]
+fn named_copy_preserves_a_dangling_link() {
+    for stale in [false, true] {
+        let rig = Rig::new("dangling-copy");
+        rig.file("t", b"tee\n");
+        let link = rig.dir().join("dang");
+        std::os::unix::fs::symlink("missing", &link).unwrap();
+        let (peer, mut other) = open(&rig, "t");
+        let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+        typed(&host, &mut tui, "iy");
+        if stale {
+            typed(&peer, &mut other, "ix<Esc>");
+        }
+        typed(&host, &mut tui, "<Esc>:w dang<CR>");
+        assert_eq!(vim.message(), E13);
+        typed(&host, &mut tui, ":w! dang<CR>");
+        assert_eq!(vim.message(), format!("{E212}: Gone"));
+        assert!(link.is_symlink());
+        assert!(!link.exists());
+    }
+}
+
+#[test]
+fn named_copy_loses_to_a_creator_before_seal() {
+    use reovim_kernel_interface::Op;
+    let rig = Rig::new("late-creator");
+    rig.file("t", b"tee\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+    let path = rig.dir().join("late");
+    // Observers see completed requests. The job exists after begin_new,
+    // but the Client cannot send bytes or seal until this reply returns.
+    rig.observe(move |op| {
+        use std::io::Write;
+        if let Op::Call { api, .. } = op
+            && *api == reovim_fs_api::creation::hash()
+        {
+            let mut other = std::fs::File::create_new(&path).unwrap();
+            other.write_all(b"theirs").unwrap();
+        }
+    });
+    typed(&host, &mut tui, ":w late<CR>");
+    assert_eq!(rig.disk("late"), b"theirs");
+    assert_eq!(vim.message(), E13);
+}

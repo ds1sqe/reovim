@@ -2846,6 +2846,14 @@ shown author 'W12:.*:w!.*:e!' bottom
 keys author ':w copy.md' Enter
 shown author 'written' bottom
 holds "$DIR/refusals/copy.md" 'my-plan'
+ln -s through.md "$DIR/refusals/alias.md"
+printf 'older text\n' > "$DIR/refusals/through.md"
+keys author ':w alias.md' Enter
+shown author 'E13: File exists' bottom
+keys author ':w! alias.md' Enter
+shown author 'written' bottom
+holds "$DIR/refusals/through.md" 'my-plan'
+[[ -L "$DIR/refusals/alias.md" ]] || fail "named copy replaced a link"
 holds "$DIR/refusals/plan.md" 'peer-plan'
 for name in author peer; do
     keys "$name" ':q!' Enter

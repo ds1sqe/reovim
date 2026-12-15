@@ -216,3 +216,49 @@ fn invalid_metadata_keeps_the_flush_and_its_credit() {
         frozen_credit.release(draft.flush.as_ref().unwrap());
     }
 }
+
+struct Refusal(Option<Vec<u8>>);
+
+impl Carrier for Refusal {
+    fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        Handshake.exchange(bytes)
+    }
+
+    fn send_owned(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
+        let (seq, _) = wire::decode(&bytes).unwrap();
+        let reply = Message::Reply(Reply::err(Error::Stale));
+        self.0 = Some(wire::encode(seq, &reply));
+        Ok(())
+    }
+
+    fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        Ok(self.0.take())
+    }
+}
+
+#[test]
+fn failed_newline_retirement_reaches_draft_status() {
+    let mut state = paged_completion();
+    let draft = candidate(&mut state);
+    draft.generation = u64::MAX;
+    draft.automatic_eol = Some(draft.generation);
+    let flush = draft.flush.as_mut().unwrap();
+    flush.generation = draft.generation;
+    flush.tree = None;
+    let mut client =
+        Client::connect(Box::new(Refusal(None)), Vec::new(), None, || 0)
+            .unwrap();
+    let id = client.submit_owned(flush.operation(Handle(1))).unwrap();
+    flush.stage = Stage::Waiting(id);
+    for _ in 0..3 {
+        client.poll_owned();
+    }
+    let host = Rc::new(Host::over(client, || 0));
+    let buffers = Buffers::new(Rc::downgrade(&host));
+    buffers.state.replace(state);
+    buffers.poll(&host.calls(reovim_kernel_interface::ModuleId(0)));
+    let mut state = buffers.state.borrow_mut();
+    let draft = candidate(&mut state);
+    assert_eq!(draft.flush_status().error, "no space");
+    assert_eq!(draft.bytes.as_slice(), b"a\n");
+}

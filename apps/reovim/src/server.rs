@@ -286,6 +286,7 @@ fn starts_save(bytes: &[u8]) -> bool {
         || api == store::hash()
         || api == store::staging::hash()
         || api == reovim_fs_api::creation::hash()
+        || api == reovim_fs_api::copy::hash()
 }
 
 #[derive(PartialEq, Eq)]

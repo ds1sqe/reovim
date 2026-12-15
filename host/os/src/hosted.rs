@@ -222,19 +222,10 @@ fn replace_inner(
         OpenOptions::new().write(true).create_new(true).open(&temporary).ok()
     };
     let Some(mut file) = fresh else {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .map_err(replace_error)?;
-        file.write_all(bytes)?;
-        file.set_len(bytes.len() as u64)?;
-        let installed = stamp(path, &file.metadata()?, Kind::File);
-        observe(ReplaceStep::Written)?;
-        file.sync_all()?;
-        observe(ReplaceStep::Synced)?;
-        return Ok(installed);
+        return write_in_place(path, true, &mut observe, |file| {
+            file.write_all(bytes)?;
+            Ok(bytes.len() as u64)
+        });
     };
     let done = file
         .write_all(bytes)
@@ -246,6 +237,27 @@ fn replace_inner(
         let _ = std::fs::remove_file(&temporary);
     }
     done.map_err(replace_error)
+}
+
+fn write_in_place(
+    path: &str,
+    create: bool,
+    observe: &mut impl FnMut(ReplaceStep) -> io::Result<()>,
+    write: impl FnOnce(&mut File) -> io::Result<u64>,
+) -> Result<Stat, Error> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(create)
+        .truncate(false)
+        .open(path)
+        .map_err(replace_error)?;
+    let length = write(&mut file)?;
+    file.set_len(length)?;
+    let installed = stamp(path, &file.metadata()?, Kind::File);
+    observe(ReplaceStep::Written)?;
+    file.sync_all()?;
+    observe(ReplaceStep::Synced)?;
+    Ok(installed)
 }
 
 fn install_temporary(
@@ -280,7 +292,7 @@ fn install_temporary(
 
 #[path = "staged.rs"]
 mod staged;
-pub use staged::{Staged, start_new, start_staged};
+pub use staged::{Staged, start_copy, start_new, start_staged};
 
 const MAX_REPLACEMENTS: usize = 64;
 const MAX_REPLACEMENT_BYTES: usize = 64 << 20;

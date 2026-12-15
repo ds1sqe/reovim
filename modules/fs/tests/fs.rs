@@ -763,3 +763,38 @@ fn native_lookup_parent_components_are_lexical_even_for_symlink_names() {
         Error::Unsupported
     );
 }
+
+fn unclaimed_copy(rig: &Rig, rights: Rights) -> Rd {
+    use reovim_fs_api::creation;
+    let h = rig.open(rig.root, rights);
+    let file = creation::File { name: "copy".into(), length: 4 };
+    let Out::Bytes(wire) = rig.ok(Op::Call {
+        h,
+        api: creation::hash(),
+        method: 0,
+        input: encode(&file),
+    }) else {
+        panic!("expected a copy job")
+    };
+    let rd: Rd = decode(&wire).unwrap();
+    rig.ok(Op::Close { h });
+    rd
+}
+
+#[test]
+fn ordinary_creation_allows_open_after_issuer_close() {
+    let rig = Rig::new("ordinary-copy");
+    let rd = unclaimed_copy(&rig, Rights::WRITE);
+    let held = rig.open(rd, Rights::READ | Rights::WRITE);
+    assert_eq!(rig.write(held, b"mine"), 4);
+    rig.ok(Op::Close { h: held });
+    assert!(!rig.dir.path("copy").exists());
+}
+
+#[test]
+fn closing_the_issuer_discards_an_unopened_copy() {
+    let rig = Rig::new("lost-copy");
+    let rd = unclaimed_copy(&rig, Rights::WRITE | Rights::LINK);
+    assert_eq!(rig.err(Op::Info { rd }), Error::Invalid);
+    assert!(!rig.dir.path("copy").exists());
+}

@@ -38,6 +38,7 @@ pub fn start_source(
 enum Content {
     Buffer(Rd),
     Bytes(Rd),
+    New(bool),
 }
 
 pub struct Writing {
@@ -395,21 +396,39 @@ impl Editor {
             .as_mut()
             .map(|write| (write.held, write.content, write.copy.take()));
         let Some((held, content, copy)) = job else { return Ok(()) };
+        let unsealed_copy = copy.is_some();
         let result = copy.map_or_else(
             || status(ctx, held, content),
             |job| self.advance_copy(ctx, held, content, job),
         );
-        let status = match result {
-            Ok(status) if !status.done => return Ok(()),
-            Ok(status) => status,
-            Err(error) => {
-                store::Status { done: true, error: format!("{error:?}") }
-            }
-        };
+        if matches!(&result, Ok(status) if !status.done) {
+            return Ok(());
+        }
         let write = self.writing.borrow_mut().take().ok_or(Error::Closed)?;
-        let _ = ops::close(ctx, write.held);
-        if !status.error.is_empty() {
-            return self.failed_job(ctx, write, &status.error);
+        let closed = ops::close(ctx, write.held);
+        // Invalid can also mean bad data. Only a missing LINK handle
+        // confirms the unfinished copy ended with its connection.
+        if unsealed_copy
+            && matches!(result, Err(Error::Invalid))
+            && closed == Err(Error::Invalid)
+        {
+            let message = format!("{E212}: Link lost, copy not written");
+            return self.failed_job(ctx, write, message);
+        }
+        // Only the destination's status reports a taken name.
+        // Reading a mounted source can itself fail with Stale.
+        if let (Content::New(force), Ok(status)) = (content, &result)
+            && status.error == "Stale"
+        {
+            return self.failed_job(ctx, write, occupied(force));
+        }
+        let cause = match result {
+            Ok(status) => status.error,
+            Err(error) => format!("{error:?}"),
+        };
+        if !cause.is_empty() {
+            let error = self.file_error(ctx, write.target, content, &cause);
+            return self.failed_job(ctx, write, error);
         }
         let prose = if write.target.is_some() {
             self.saved_source(ctx)
@@ -432,9 +451,8 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         mut write: Writing,
-        cause: &str,
+        error: String,
     ) -> Result<(), Error> {
-        let error = self.file_error(ctx, write.target, write.content, cause);
         self.vim.borrow_mut().unpicked();
         self.clear_inputs(ctx)?;
         self.fails(&error);
@@ -591,6 +609,7 @@ impl Editor {
         }
         let source = match (target, content) {
             (Some(rd), _) | (None, Content::Bytes(rd)) => Some(rd),
+            (None, Content::New(_)) => None,
             (None, Content::Buffer(rd)) => {
                 super::draft_source(ctx, rd).ok().flatten()
             }
@@ -611,6 +630,10 @@ impl Editor {
     }
 }
 
+fn occupied(force: bool) -> String {
+    if force { format!("{E212}: Gone") } else { super::E13.into() }
+}
+
 fn status(
     ctx: &dyn Calls,
     held: Handle,
@@ -618,7 +641,7 @@ fn status(
 ) -> Result<store::Status, Error> {
     let bytes = ops::read(ctx, held, 0, 128)?;
     match content {
-        Content::Bytes(_) => decode(&bytes),
+        Content::Bytes(_) | Content::New(_) => decode(&bytes),
         Content::Buffer(_) => {
             let status: publish::Status = decode(&bytes)?;
             Ok(store::Status { done: status.done, error: status.error })

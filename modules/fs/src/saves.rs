@@ -27,6 +27,7 @@ fn cause(error: reovim_host::Error) -> String {
 pub struct Save {
     source: Rd,
     creating: bool,
+    pub(super) issuer: Option<u64>,
     path: String,
     writer: Writer,
     installed: Option<(u64, (u64, u64))>,
@@ -102,6 +103,7 @@ impl Fs {
             Save {
                 source,
                 creating: false,
+                issuer: None,
                 path,
                 writer,
                 status,
@@ -171,7 +173,21 @@ impl Fs {
     }
 }
 
-impl reovim_fs_api::creation::Api for Fs {
+#[derive(Clone, Copy)]
+enum Stage {
+    Atomic,
+    New(u64),
+    Copy(u64),
+}
+
+impl reovim_fs_api::copy::Api for super::sources::Issuing<'_> {
+    fn begin(&self, ctx: &dyn Calls, rd: Rd, length: u64) -> Result<Rd, Error> {
+        let path = self.fs.check(ctx, rd)?;
+        self.fs.stage(ctx, rd, path, length, Stage::Copy(self.cookie))
+    }
+}
+
+impl reovim_fs_api::creation::Api for super::sources::Issuing<'_> {
     fn begin_new(
         &self,
         ctx: &dyn Calls,
@@ -179,36 +195,60 @@ impl reovim_fs_api::creation::Api for Fs {
         file: reovim_fs_api::creation::File,
     ) -> Result<Rd, Error> {
         let reovim_fs_api::creation::File { name, length } = file;
-        let (dir, directory) = self.path(rd)?;
+        let (dir, directory) = self.fs.path(rd)?;
         if !directory || !super::valid(&name) {
             return Err(Error::Invalid);
         }
-        self.stage(ctx, rd, super::join(&dir, &name), length, true)
+        self.fs.stage(
+            ctx,
+            rd,
+            super::join(&dir, &name),
+            length,
+            Stage::New(self.cookie),
+        )
     }
 }
 
 impl store::staging::Api for Fs {
     fn begin(&self, ctx: &dyn Calls, rd: Rd, length: u64) -> Result<Rd, Error> {
-        self.stage(ctx, rd, self.checked(ctx, rd, true)?, length, false)
+        self.stage(ctx, rd, self.checked(ctx, rd, true)?, length, Stage::Atomic)
     }
 }
 
 impl Fs {
+    // A LINK issuer owns the job until open, even on a lost reply.
+    pub(super) fn unclaimed(&self, cookie: u64) -> Vec<Rd> {
+        let mut saves = self.saves.borrow_mut();
+        let unused: Vec<_> = saves
+            .iter()
+            .filter(|(_, save)| save.issuer == Some(cookie))
+            .map(|(rd, _)| *rd)
+            .collect();
+        for rd in &unused {
+            saves.remove(rd);
+        }
+        unused
+    }
+
     fn stage(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
         path: String,
         length: u64,
-        creating: bool,
+        stage: Stage,
     ) -> Result<Rd, Error> {
         if self.saves.borrow().len() >= MAX_SAVES {
             return Err(Error::NoSpace);
         }
         self.idle(ctx, &path)?;
-        let parent = if creating { rd } else { ops::parent(ctx, rd)? };
+        let parent = if matches!(stage, Stage::New(_)) {
+            rd
+        } else {
+            ops::parent(ctx, rd)?
+        };
         let job = ctx.register(DriverId(0), parent, None)?;
-        let result = self.begin_staged(ctx, job, rd, path, length, creating);
+        let result = self.begin_staged(ctx, job, rd, path, length, stage);
         if result.is_err() {
             let _ = ctx.unregister(job);
         }
@@ -224,12 +264,16 @@ impl Fs {
         source: Rd,
         path: String,
         length: u64,
-        creating: bool,
+        stage: Stage,
     ) -> Result<(), Error> {
         let flags = Flags::READ.union(Flags::WRITE);
-        let writer = if creating {
+        let creating = matches!(stage, Stage::New(_));
+        let issuer = match stage {
+            Stage::New(cookie) | Stage::Copy(cookie) => Some(cookie),
+            Stage::Atomic => None,
+        };
+        if creating {
             ctx.report(job, flags, &[store::staged::decl()])?;
-            host::start_new(&path, length)
         } else {
             ctx.report(
                 job,
@@ -240,14 +284,26 @@ impl Fs {
                     installed::decl(),
                 ],
             )?;
-            host::start_staged(&path, length)
+        }
+        let writer = match stage {
+            Stage::Copy(_) => host::start_copy(&path, length),
+            Stage::New(_) => host::start_new(&path, length),
+            Stage::Atomic => host::start_staged(&path, length),
         }
         .map_err(write_error)?;
         let writer = Writer::Stream { writer, at: 0, length, sealed: false };
         let status = store::Status { done: false, error: String::new() };
         self.saves.borrow_mut().insert(
             job,
-            Save { source, creating, path, writer, status, installed: None },
+            Save {
+                source,
+                creating,
+                issuer,
+                path,
+                writer,
+                status,
+                installed: None,
+            },
         );
         Ok(())
     }

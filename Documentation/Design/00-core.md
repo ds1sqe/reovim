@@ -224,3 +224,8 @@ write                     WRITE
 call                      the right the declaration names for the method
 register a child          WRITE on the Container, by its owner
 ```
+
+A caller can include LINK in an open request. It limits the handle's
+lifetime to this link and grants no access. When the link ends, the
+Kernel closes these handles even if the caller can reconnect. Its
+other handles and its reply window remain available on reconnect.

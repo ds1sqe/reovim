@@ -422,16 +422,16 @@ impl State {
         caller
     }
 
-    /// The caller's link ended: `None` when it is kept for its next
-    /// `Connect`, else the handles to close before it goes.
-    fn ending(&mut self, caller: Caller) -> Option<Vec<Handle>> {
+    /// Keep a named caller and its resumable handles for the next link.
+    fn ending(&mut self, caller: Caller) -> Option<(bool, Vec<Handle>)> {
         let state = self.callers.get_mut(&caller)?;
         state.live = false;
-        if !state.credential.is_empty() {
-            return None;
-        }
-        let mine = self.handles.iter().filter(|(_, s)| s.caller == caller);
-        Some(mine.map(|(h, _)| *h).collect())
+        let forget = state.credential.is_empty();
+        let closing = self.handles.iter().filter(|(_, slot)| {
+            slot.caller == caller
+                && (forget || slot.rights.contains(Rights::LINK))
+        });
+        Some((forget, closing.map(|(h, _)| *h).collect()))
     }
 
     /// The caller `credential` named in `session` before, taken over
@@ -819,7 +819,7 @@ impl Kernel {
     }
 
     /// The caller's link ended. A named caller waits for its next
-    /// `Connect` with everything it holds; any other is over: its
+    /// `Connect` with all but [`Rights::LINK`] handles. Any other is over: its
     /// handles closed, its watches and reply window dropped, its client
     /// rd unregistered.
     ///
@@ -829,7 +829,8 @@ impl Kernel {
     pub fn caller_end(&self, caller: Caller) {
         self.refresh();
         self.disconnected(caller);
-        let Some(handles) = self.state.borrow_mut().ending(caller) else {
+        let Some((forget, handles)) = self.state.borrow_mut().ending(caller)
+        else {
             return;
         };
         if !handles.is_empty() {
@@ -841,7 +842,9 @@ impl Kernel {
         for h in handles {
             let _ = self.run(caller, Op::Close { h });
         }
-        self.state.borrow_mut().forget(caller);
+        if forget {
+            self.state.borrow_mut().forget(caller);
+        }
     }
 
     /// The counterpart of `connect`: the link on this caller's client

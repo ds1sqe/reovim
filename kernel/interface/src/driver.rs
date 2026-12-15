@@ -110,9 +110,9 @@ pub trait Driver {
 /// The rd's flags cap the asked rights; asking nothing is `Denied` too.
 #[must_use]
 pub fn allows(flags: Flags, rights: Rights) -> bool {
-    !rights.is_empty()
-        && Flags::from_bits(rights.bits())
-            .is_some_and(|asked| flags.contains(asked))
+    let access = rights.bits() & !Rights::LINK.bits();
+    access != 0
+        && Flags::from_bits(access).is_some_and(|asked| flags.contains(asked))
 }
 
 /// What a tree checks before [`Driver::call`], which is written
