@@ -284,6 +284,8 @@ impl window_owner::Api for Editor {
             old.asked.set(false);
             old.leaving.set(false);
         }
+        // Refresh after the window manager finishes its focus change.
+        self.directories.entered.set(self.owns_directory_draft(target.draft));
         self.stay.replace(Some(target));
         self.publish_fact(ctx, &old, old.cells.mode)?;
         self.publish_fact(ctx, &old, old.cells.pending)?;

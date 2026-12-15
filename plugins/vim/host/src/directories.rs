@@ -15,6 +15,7 @@ pub struct Directories {
     initial: Cell<Option<Rd>>,
     after_init: RefCell<Option<StartupListing>>,
     visible: RefCell<BTreeMap<Rd, Listing>>,
+    pub(super) entered: Cell<bool>,
     pub(super) creating: Cell<Option<Rd>>,
 }
 
@@ -86,13 +87,8 @@ impl Editor {
         ctx: &dyn Calls,
     ) -> Result<String, Error> {
         let current = self.windows_call(ctx, read_current)?;
-        let existing = self
-            .directories
-            .visible
-            .borrow()
-            .values()
-            .find(|s| s.tab == current.tab && s.window != NONE)
-            .map(|s| (s.window, s.previous.clone()));
+        let existing =
+            self.tab_listing(current.tab, |s| (s.window, s.previous.clone()));
         match existing {
             Some((window, previous)) if window == current.window => {
                 self.dismiss_directory(ctx, window, previous)?;
@@ -302,18 +298,14 @@ impl Editor {
         tool: Option<(Rd, open::Ask)>,
     ) -> Result<bool, Error> {
         let current = self.windows_call(ctx, read_current)?;
-        let existing = self
-            .directories
-            .visible
-            .borrow()
-            .values()
-            .find(|s| s.tab == current.tab && s.window != NONE)
-            .map(|s| (s.window, s.source));
+        let existing = self.tab_listing(current.tab, |s| (s.window, s.source));
         if let Some((window, source)) = existing {
             let origin = self.focus_directory(ctx, &current, window)?;
-            return self
-                .relist_directory(ctx, dir, source, origin)
-                .map(|()| true);
+            let stay = self.stay()?;
+            self.relist_directory(ctx, &stay, dir, source, origin)?;
+            self.reloaded(ctx)?;
+            self.vim.borrow_mut().goto("1");
+            return Ok(true);
         }
         if self.vim.borrow().explorer_place() == "window"
             && !self.can_leave_for(
@@ -402,6 +394,7 @@ impl Editor {
     fn relist_directory(
         &self,
         mut ctx: &dyn Calls,
+        stay: &Stay,
         dir: Rd,
         source: Rd,
         origin: Rd,
@@ -410,10 +403,7 @@ impl Editor {
         let listed = self.listing_call(ctx, |c| {
             c.relist(directory::Relist { source, directory: dir })
         })?;
-        let stay = self.stay()?;
         draft::Call(&mut ctx, stay.h).reload()?;
-        self.reloaded(ctx)?;
-        self.vim.borrow_mut().goto("1");
         let title = ops::info(ctx, dir)?.name.unwrap_or_else(|| "/".into());
         self.windows_call(ctx, |c| {
             c.refresh(windows::Refresh {
@@ -473,6 +463,19 @@ impl Editor {
 
     pub(super) fn current_directory(&self) -> Option<Rd> {
         self.active_listing(|s| s.directory)
+    }
+
+    fn tab_listing<T>(
+        &self,
+        tab: Rd,
+        get: impl FnOnce(&Listing) -> T,
+    ) -> Option<T> {
+        self.directories
+            .visible
+            .borrow()
+            .values()
+            .find(|s| s.tab == tab && s.window != NONE)
+            .map(get)
     }
 
     fn active_listing<T>(&self, get: impl FnOnce(&Listing) -> T) -> Option<T> {

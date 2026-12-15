@@ -1443,7 +1443,7 @@ impl Editor {
     fn take_input(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let stay = self.stay()?;
         let keys = stay.surface.region()?.take_keys(ctx)?;
-        if keys.is_empty() {
+        if !self.directories.entered.take() && keys.is_empty() {
             return Ok(());
         }
         // Losing the directory must not consume the keys used to leave it.

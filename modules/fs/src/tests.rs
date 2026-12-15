@@ -6,7 +6,10 @@ use reovim_kernel_interface::{Handle, Op, Out, Outcome, Token};
 use std::path::PathBuf;
 
 #[derive(Default)]
-struct CallsForTest(Cell<u64>);
+struct CallsForTest {
+    next: Cell<u64>,
+    create_on_change: Cell<Option<PathBuf>>,
+}
 
 impl Calls for CallsForTest {
     fn register(
@@ -15,8 +18,8 @@ impl Calls for CallsForTest {
         _: Rd,
         _: Option<&str>,
     ) -> Result<Rd, Error> {
-        self.0.set(self.0.get() + 1);
-        Ok(Rd(self.0.get()))
+        self.next.set(self.next.get() + 1);
+        Ok(Rd(self.next.get()))
     }
     fn name(&self, _: Rd, _: Option<&str>) -> Result<(), Error> {
         unreachable!()
@@ -28,6 +31,9 @@ impl Calls for CallsForTest {
         Ok(())
     }
     fn changed(&self, _: Rd, _: Kind) -> Result<(), Error> {
+        if let Some(path) = self.create_on_change.take() {
+            std::fs::write(path, b"").unwrap();
+        }
         Ok(())
     }
     fn done(&self, _: Token, _: Outcome) -> Result<(), Error> {
@@ -223,4 +229,22 @@ fn changed_directory_names_are_rebuilt_without_rewinding_the_token() {
     let next = driver.scan_page(&dir.path(""), &first.next).unwrap();
     assert_eq!(next.paths, ["file0255-extra", "file0256"]);
     assert_eq!(next.next, "");
+}
+
+#[test]
+fn members_observe_the_version_before_enumeration() {
+    use reovim_fs_api::members::Api as _;
+    let dir = scan_dir("members-order");
+    let fs = Fs::new(dir.path(""));
+    let ctx = CallsForTest::default();
+    fs.start(&ctx, Rd(0)).unwrap();
+    let root = fs.known(&fs.root).unwrap();
+    let reader = members::Reader { fs: &fs, cookie: 1 };
+    reader.version(&ctx, root).unwrap();
+    std::fs::write(dir.path("before"), b"").unwrap();
+    // Observing the changed version emits Modify. Create one more
+    // entry right then so only a subsequent enumeration can see it.
+    ctx.create_on_change.set(Some(dir.0.join("during")));
+    let page = reader.first(&ctx, root).unwrap();
+    assert!(page.items.iter().any(|item| item.name == "during"));
 }

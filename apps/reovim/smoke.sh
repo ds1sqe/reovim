@@ -977,6 +977,31 @@ keys explore : q Enter
 ended explore
 [[ "$ENDED" == 0 ]] || fail ":q left the file the listing opened"
 
+# A side listing updates on checktime and on the key that enters it.
+mkdir -p "$DIR/side-plans/notes"
+echo draft > "$DIR/side-plans/plan.md"
+start sidecheck "$DIR/side-plans" "$BIN plan.md"
+editing sidecheck 'plan.md'
+keys sidecheck ':e notes' Enter
+shown sidecheck '^notes  1:1  \[readonly\]' bottom
+keys sidecheck C-w l
+editing sidecheck 'plan.md'
+touch "$DIR/side-plans/notes/added"
+keys sidecheck ':checktime' Enter
+shown sidecheck '^added'
+touch "$DIR/side-plans/notes/another"
+keys sidecheck C-w h
+shown sidecheck '^another'
+shown sidecheck '^notes  1:1  \[readonly\]' bottom
+rm -r "$DIR/side-plans/notes"
+echo revision > "$DIR/side-plans/plan.md"
+keys sidecheck ':checktime' Enter
+shown sidecheck 'notes: directory gone' bottom
+shown sidecheck 'revision$'
+keys sidecheck ':qa!' Enter
+ended sidecheck
+[[ "$ENDED" == 0 ]] || fail "lost listing blocked quit"
+
 # A large directory must not overflow the event ring on first read.
 mkdir "$DIR/many"
 touch "$DIR/many"/file{0000..1999}

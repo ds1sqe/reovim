@@ -1,13 +1,10 @@
 //! Directory actions use the provider’s entry identities in the current view.
 
 use crate::{Editor, Input, Key, Mode, NONE};
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{format, string::String, vec::Vec};
 use reovim_client_api::directory;
 use reovim_kernel_interface::{Calls, Error, Flags, Rd, Rights};
+use reovim_plugin_vim::Pos;
 use reovim_sdk::ops;
 
 impl Editor {
@@ -101,30 +98,100 @@ impl Editor {
         ctx: &dyn Calls,
         select: Option<Rd>,
     ) -> Result<(), Error> {
-        let Some(source) = self.listing_source() else { return Ok(()) };
+        if self.listing_source().is_none() {
+            return Ok(());
+        }
+        self.refresh_listing(ctx, self.stay()?.as_ref(), select)
+    }
+
+    pub(crate) fn check_listing(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<Option<String>, Error> {
+        if self.directories.visible.borrow().is_empty() {
+            return Ok(None);
+        }
+        let tab = self.windows_call(ctx, super::read_current)?.tab;
+        let shown = self.tab_listing(tab, |s| (s.window, s.directory));
+        let Some((window, dir)) = shown else { return Ok(None) };
+        let stay =
+            self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
+        Ok(self.refresh_listing(ctx, &stay, None).err().map(|error| {
+            let name = crate::named(ctx, dir).unwrap_or_else(|_| "/".into());
+            let reason = match error {
+                Error::Gone => "directory gone",
+                Error::Denied => "permission denied",
+                _ => "cannot read directory",
+            };
+            format!("{name}: {reason}")
+        }))
+    }
+
+    fn refresh_listing(
+        &self,
+        ctx: &dyn Calls,
+        stay: &crate::Stay,
+        select: Option<Rd>,
+    ) -> Result<(), Error> {
+        let (dir, source) = {
+            let listings = self.directories.visible.borrow();
+            let listing = listings.get(&stay.draft).ok_or(Error::Gone)?;
+            (listing.directory, listing.source)
+        };
         if select.is_none() && !self.listing_call(ctx, |c| c.changed(source))? {
             return Ok(());
         }
-        let draft = self.stay()?.draft;
-        let dir = self.directories.visible.borrow()[&draft].directory;
-        let row = self.vim.borrow().position().0;
-        let selected = match select {
+        let vim = self.vim.borrow();
+        let row = vim.window_position(stay.window)?.0;
+        let (anchor, origin) = if self.stay()?.window == stay.window {
+            (vim.visual_anchor(), vim.search_origin())
+        } else {
+            (None, None)
+        };
+        drop(vim);
+        let cursor = self.find_entry(ctx, source, row, select)?;
+        let remember = |pos: Pos| {
+            self.find_entry(ctx, source, pos.line, None)
+                .map(|entry| (entry, pos))
+        };
+        let anchor = anchor.map(remember).transpose()?;
+        let origin = origin.map(remember).transpose()?;
+        self.relist_directory(ctx, stay, dir, source, NONE)?;
+        let position = |find| {
+            self.listing_call(ctx, |c| c.position(find)).map(crate::count)
+        };
+        let row = position(cursor)?;
+        let restore = |(entry, mut pos): (_, Pos)| {
+            pos.line = position(entry)?;
+            Ok::<_, Error>(pos)
+        };
+        let anchor = anchor.map(restore).transpose()?;
+        let origin = origin.map(restore).transpose()?;
+        let bytes = ops::whole(ctx, stay.h)?;
+        self.vim.borrow_mut().refresh_rows(
+            stay.window,
+            &bytes,
+            row,
+            anchor,
+            origin,
+        )
+    }
+
+    fn find_entry(
+        &self,
+        ctx: &dyn Calls,
+        source: Rd,
+        row: usize,
+        select: Option<Rd>,
+    ) -> Result<directory::Find, Error> {
+        let row = row as u64;
+        let entry = match select {
             Some(rd) => rd,
             None => self.listing_call(ctx, |c| {
-                c.entry(directory::Row { source, row: row as u64 })
+                c.entry(directory::Row { source, row })
             })?,
         };
-        self.open_directory(ctx, dir, false)?;
-        let source = self.listing_source().ok_or(Error::Gone)?;
-        let row = self.listing_call(ctx, |c| {
-            c.position(directory::Find {
-                source,
-                entry: selected,
-                fallback: row as u64,
-            })
-        })?;
-        self.vim.borrow_mut().goto(&(row + 1).to_string());
-        Ok(())
+        Ok(directory::Find { source, entry, fallback: row })
     }
 
     pub(crate) fn directory_paths(

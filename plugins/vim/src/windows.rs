@@ -152,6 +152,82 @@ impl Vim {
         Ok(())
     }
 
+    /// The position at the fixed end of a live selection.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.loaded(b"one\ntwo\n");
+    /// vim.goto("1-2");
+    /// assert_eq!(vim.visual_anchor().unwrap().line, 1);
+    /// ```
+    #[must_use]
+    pub fn visual_anchor(&self) -> Option<crate::Pos> {
+        let mode = match self.mode {
+            Mode::Command if self.preview.is_some() => self.prompt.before,
+            mode => mode,
+        };
+        matches!(mode, Mode::Visual(_)).then(|| self.pos_at(self.window.anchor))
+    }
+
+    /// Where the active `/` or `?` search started, before its preview.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Vim, keyed};
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"one\ntwo\n");
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// vim.key(keyed(Key::Char('/'), origin::FED, &press));
+    /// assert_eq!(vim.search_origin().unwrap().line, 0);
+    /// ```
+    #[must_use]
+    pub fn search_origin(&self) -> Option<crate::Pos> {
+        self.preview.map(|p| self.pos_at(self.inside(p.cursor)))
+    }
+
+    /// Refresh a listing whose provider has relocated the cursor,
+    /// selection and search origin by entry. Rows are zero-based.
+    /// Keep the window passive if it does not have focus.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.opened(Rd(20), None, b"b\n", 10, 0, None);
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// vim.refresh_rows(Rd(1), b"a\nb\n", 1, None, None).unwrap();
+    /// assert_eq!(vim.position(), (1, 0));
+    /// ```
+    ///
+    /// # Errors
+    /// Gone for an unknown window or retired Buffer.
+    pub fn refresh_rows(
+        &mut self,
+        window: Rd,
+        bytes: &[u8],
+        row: usize,
+        anchor: Option<crate::Pos>,
+        origin: Option<crate::Pos>,
+    ) -> Result<(), Error> {
+        let mut cursor = self.retained_position(window)?;
+        cursor.line = row;
+        self.refresh_window(window, bytes)?;
+        if self.window_id != Some(window) {
+            let state = self.windows.get_mut(&window).ok_or(Error::Gone)?;
+            state.position = cursor;
+            return Ok(());
+        }
+        self.window.cursor = self.byte_at(cursor);
+        if let Some(pos) = anchor {
+            self.window.anchor = self.byte_at(pos);
+        }
+        let origin = origin.map(|pos| self.byte_at(pos));
+        if let (Some(preview), Some(cursor)) = (&mut self.preview, origin) {
+            preview.cursor = cursor;
+        }
+        self.resettled();
+        Ok(())
+    }
+
     /// Window-local presentation values without activating that window.
     ///
     /// ```

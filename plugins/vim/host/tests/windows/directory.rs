@@ -198,15 +198,7 @@ fn outside_during_first_read() {
 #[test]
 fn outside_idle_does_not_probe() {
     let (it, mut tui) = Windows::with_tui("directory-idle");
-    let calls = Rc::new(Cell::new(0));
-    let count = calls.clone();
-    it.rig.observe(move |op| {
-        if let reovim_kernel_interface::Op::Call { api, method: 0, .. } = op
-            && *api == reovim_fs_api::members::hash()
-        {
-            count.set(count.get() + 1);
-        }
-    });
+    let calls = probes(&it);
     common::completed(&it.host, &mut tui, ":e dir<CR>");
     let start = calls.get();
     // A second of 20 ms terminal ticks, including forced repaints.
@@ -276,4 +268,142 @@ fn outside_removed_directory_still_allows_quit() {
     std::fs::remove_dir(it.rig.dir().join("dir")).unwrap();
     let step = common::completed(&it.host, &mut tui, ":qa!<CR>");
     assert_eq!(step, reovim_client_tui::Step::Quit(0));
+}
+
+fn failed_listing(name: &str, reason: &str, change: impl FnOnce(&Windows)) {
+    let (it, mut tui) = Windows::with_tui(name);
+    let notices = reovim_plugin_notifications::boot();
+    it.host.load("notifications", notices.module, notices.drivers).unwrap();
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let dir = it.rig.dir().join("dir");
+    let original = std::fs::metadata(&dir).unwrap().permissions();
+    change(&it);
+    it.rig.file("a", b"reloaded file\n");
+    common::completed(&it.host, &mut tui, "j:checktime<CR>");
+    let frame = tui.frame(80, 23).unwrap();
+    if dir.exists() {
+        std::fs::set_permissions(dir, original).unwrap();
+    }
+    assert!(frame.lines.iter().any(|row| row.contains("reloaded file")));
+    assert!(frame.status.contains(reason), "{}", frame.status);
+    let ctx = it.host.own();
+    let log = cell::resolve(&ctx, ROOT, "/self/notifications/history").unwrap();
+    let history = String::from_utf8(ops::bytes(&ctx, log).unwrap()).unwrap();
+    assert_eq!(history.matches(reason).count(), 1, "{history}");
+}
+
+#[test]
+fn outside_lost_listing_does_not_block_file_reload() {
+    failed_listing("directory-gone-file", "dir: directory gone", |it| {
+        std::fs::remove_dir(it.rig.dir().join("dir")).unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn outside_denied_listing_does_not_block_file_reload() {
+    use std::os::unix::fs::PermissionsExt;
+    failed_listing("directory-denied-file", "dir: permission denied", |it| {
+        it.rig.file("dir/new", b"");
+        let mode = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(it.rig.dir().join("dir"), mode).unwrap();
+    });
+}
+
+#[test]
+fn outside_side_checktime_keeps_focus_and_entry() {
+    let (it, mut tui) = Windows::with_tui("directory-side-check");
+    it.rig.file("dir/middle", b"");
+    common::completed(&it.host, &mut tui, ":e dir<CR>G<C-w>l");
+    let calls = probes(&it);
+    it.rig.file("dir/first", b"");
+    it.rig.file("dir/third", b"");
+    common::completed(&it.host, &mut tui, "jix<Esc>");
+    assert_eq!(calls.get(), 0);
+    common::completed(&it.host, &mut tui, ":checktime<CR>");
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.lines.iter().any(|row| row.starts_with("first")));
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+    assert!(it.editor.text().contains("xbeta"));
+    common::completed(&it.host, &mut tui, "<C-w>h");
+    assert_eq!(it.editor.position().0, 2);
+}
+
+#[test]
+fn outside_side_focus_checks_before_the_next_key() {
+    let (it, mut tui) = Windows::with_tui("directory-side-focus");
+    common::completed(&it.host, &mut tui, ":e dir<CR><C-w>l");
+    it.rig.file("dir/added", b"");
+    common::completed(&it.host, &mut tui, "<C-w>h");
+    assert_eq!(it.editor.text(), "../\nadded\n");
+}
+
+#[test]
+fn outside_watched_container_on_tab_return() {
+    let (it, mut tui) = Windows::with_tui("directory-watch-tab");
+    let text = cell::resolve(&it.host.own(), ROOT, "/module/text").unwrap();
+    common::completed(&it.host, &mut tui, &format!(":e rd:{}<CR>", text.0));
+    let before = it.editor.text();
+    assert!(before.contains("open\n"));
+    common::completed(&it.host, &mut tui, ":tabnew b<CR>gt");
+    let after = it.editor.text();
+    assert!(after.contains("open\n") && after != before, "{after}");
+}
+
+#[test]
+fn outside_visual_yank_follows_both_entries() {
+    let (it, mut tui) = Windows::with_tui("directory-visual");
+    for name in ["f1", "f2", "f3", "f4"] {
+        it.rig.file(&format!("dir/{name}"), b"");
+    }
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    common::completed(&it.host, &mut tui, "4GVj");
+    assert_eq!(it.editor.position().0, 4);
+    it.rig.file("dir/a0", b"");
+    it.rig.file("dir/a1", b"");
+    common::completed(&it.host, &mut tui, "y");
+    tui.tick().unwrap();
+    assert_eq!(common::cat(&it.host, "registers/0"), "f3\nf4\n");
+}
+
+#[test]
+fn outside_cancel_search_restores_visual_entries() {
+    let (it, mut tui) = Windows::with_tui("directory-search");
+    let search = Rc::new(reovim_module_search::Search::new());
+    it.host.load("search", search.clone(), vec![search]).unwrap();
+    for i in 1..=9 {
+        it.rig.file(&format!("dir/f{i}"), b"");
+    }
+    common::completed(&it.host, &mut tui, ":e dir<CR>4GVj/f8");
+    assert_eq!(it.editor.position().0, 8);
+    it.rig.file("dir/a0", b"");
+    it.rig.file("dir/a1", b"");
+    common::completed(&it.host, &mut tui, "<Esc>y");
+    tui.tick().unwrap();
+    assert_eq!(common::cat(&it.host, "registers/0"), "f3\nf4\n");
+}
+
+#[test]
+fn outside_backward_visual_keeps_columns() {
+    let (it, mut tui) = Windows::with_tui("directory-backward");
+    it.rig.file("dir/first", b"");
+    it.rig.file("dir/second", b"");
+    common::completed(&it.host, &mut tui, ":e dir<CR>Gllvk");
+    it.rig.file("dir/added", b"");
+    common::completed(&it.host, &mut tui, "y");
+    tui.tick().unwrap();
+    assert_eq!(common::cat(&it.host, "registers/0"), "rst\nsec");
+}
+
+fn probes(it: &Windows) -> Rc<Cell<usize>> {
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    it.rig.observe(move |op| {
+        if let reovim_kernel_interface::Op::Call { api, method: 0, .. } = op
+            && *api == reovim_fs_api::members::hash()
+        {
+            count.set(count.get() + 1);
+        }
+    });
+    calls
 }

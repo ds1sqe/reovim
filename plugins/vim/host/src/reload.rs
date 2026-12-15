@@ -162,12 +162,17 @@ impl Editor {
     }
 
     pub(super) fn checktime(&self, ctx: &dyn Calls) -> Result<String, Error> {
-        self.refresh_directory(ctx, None)?;
+        let listing = self.check_listing(ctx);
         let mut report = Report::default();
         for item in self.listed(ctx)? {
             report.record(&item.path, self.check_file(ctx, item.draft));
         }
-        Ok(report.warning.unwrap_or(report.message))
+        let message = report.warning.unwrap_or(report.message);
+        match listing? {
+            Some(error) if message.is_empty() => Ok(error),
+            Some(error) => Ok(format!("{error}; {message}")),
+            None => Ok(message),
+        }
     }
 
     pub(super) fn reopen_file(
