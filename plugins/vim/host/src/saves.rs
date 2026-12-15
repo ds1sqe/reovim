@@ -3,6 +3,8 @@
 //! Range jobs replace bytes without changing a Buffer's published revision.
 
 mod copies;
+#[cfg(test)]
+mod tests;
 use super::write_targets::Destination;
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -335,7 +337,7 @@ impl Editor {
         };
         if matches!(content, Content::Buffer(_)) {
             let captured: publish::Status =
-                decode(&ops::read(ctx, held, 0, 128)?)?;
+                decode(&ops::read(ctx, held, 0, store::STATUS_BYTES + 8)?)?;
             self.draining.set(self.draining.get() || captured.revision == 0);
         }
         self.track(held, content, target, None);
@@ -595,7 +597,31 @@ impl Editor {
         content: Content,
         cause: &str,
     ) -> String {
+        use reovim_fs_api::{MODE_CHANGED, PART_WRITTEN};
         use reovim_text_api::{SOURCE_CHANGED, SOURCE_READ_ONLY};
+        if let Some(dir) = cause.strip_prefix(reovim_fs_api::NO_TEMPORARY) {
+            return format!("{E212}: Cannot create a temporary file in {dir}");
+        }
+        if let Some(line) = pinned_refusal(cause) {
+            return line;
+        }
+        let source = match (target, content) {
+            (Some(rd), _) | (None, Content::Bytes(rd)) => Some(rd),
+            (None, Content::New(_)) => None,
+            (None, Content::Buffer(rd)) => {
+                super::draft_source(ctx, rd).ok().flatten()
+            }
+        };
+        let changed = cause.strip_prefix(MODE_CHANGED);
+        if let Some(copy) = changed.or_else(|| cause.strip_prefix(PART_WRITTEN))
+        {
+            let name = self
+                .where_source(ctx, false, source, None)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| String::from("File"));
+            return recovery(&name, changed.is_some(), copy);
+        }
         if cause == "Unsupported" {
             return format!(
                 "{E212}: Streamed save requires atomic replacement"
@@ -607,13 +633,6 @@ impl Editor {
         ) {
             return format!("{E212}: {cause}");
         }
-        let source = match (target, content) {
-            (Some(rd), _) | (None, Content::Bytes(rd)) => Some(rd),
-            (None, Content::New(_)) => None,
-            (None, Content::Buffer(rd)) => {
-                super::draft_source(ctx, rd).ok().flatten()
-            }
-        };
         let name = self
             .where_source(ctx, true, source, None)
             .ok()
@@ -630,6 +649,37 @@ impl Editor {
     }
 }
 
+fn pinned_refusal(cause: &str) -> Option<String> {
+    use reovim_fs_api::{KEEP_GROUP, KEEP_MODE, KEEP_OWNER, OTHER_NAMES};
+    let reason = match cause {
+        KEEP_OWNER => String::from("Cannot keep the file's owner"),
+        KEEP_GROUP => String::from("Cannot keep the file's group"),
+        KEEP_MODE => String::from("Cannot keep the file's mode"),
+        _ => {
+            let name = cause.strip_prefix(OTHER_NAMES)?;
+            format!(
+                "{name} has other names and is too large to be written \
+                 over in place"
+            )
+        }
+    };
+    Some(format!(
+        "{E212}: {reason}. Use :w OTHERNAME to save under another name"
+    ))
+}
+
+fn recovery(name: &str, mode_changed: bool, copy: &str) -> String {
+    let issue = if mode_changed {
+        format!("the mode of {name} changed")
+    } else {
+        format!("{name} is part written")
+    };
+    if copy.is_empty() {
+        return format!("{E212}: {issue}");
+    }
+    format!("{E212}: {issue}; the whole text is in {copy}")
+}
+
 fn occupied(force: bool) -> String {
     if force { format!("{E212}: Gone") } else { super::E13.into() }
 }
@@ -639,7 +689,7 @@ fn status(
     held: Handle,
     content: Content,
 ) -> Result<store::Status, Error> {
-    let bytes = ops::read(ctx, held, 0, 128)?;
+    let bytes = ops::read(ctx, held, 0, store::STATUS_BYTES + 8)?;
     match content {
         Content::Bytes(_) | Content::New(_) => decode(&bytes),
         Content::Buffer(_) => {

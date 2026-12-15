@@ -13,7 +13,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 #[cfg(test)]
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::{Arc, Once, OnceLock};
 #[cfg(test)]
 use std::time::Duration;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -21,6 +21,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 
+use crate::fs::StageError;
 use crate::link::FrameError;
 use crate::term::{Event, Key};
 use crate::{Entry, Error, Kind, Stat};
@@ -184,12 +185,10 @@ pub fn write(path: &str, at: u64, bytes: &[u8]) -> Result<usize, Error> {
     Ok(bytes.len())
 }
 
-/// A sibling temporary renamed over the path, synced first. A symlink,
-/// a file with more than one link, or a directory that refuses the
-/// temporary gets the bytes in place, as Vim's `backupcopy=auto` does.
+/// Whole and streamed saves share installation and recovery.
 pub fn replace(path: &str, bytes: &[u8]) -> Result<(), Error> {
     let _reservation = reserved(path, 0)?;
-    replace_inner(path, bytes, |_| Ok(())).map(drop)
+    replace_inner(path, bytes, |_| Ok(())).map(drop).map_err(Into::into)
 }
 
 fn replace_error(error: io::Error) -> Error {
@@ -201,157 +200,40 @@ fn replace_error(error: io::Error) -> Error {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReplaceStep {
+    CopySynced,
+    DirectorySynced,
     Written,
     Synced,
     Installed,
 }
 
-fn replace_inner(
-    path: &str,
-    bytes: &[u8],
-    mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
-) -> Result<Stat, Error> {
-    let old = std::fs::symlink_metadata(path).ok();
-    let linked = old
-        .as_ref()
-        .is_some_and(|m| m.file_type().is_symlink() || m.nlink() > 1);
-    let temporary = alloc::format!("{path}.{}~", std::process::id());
-    let fresh = if linked {
-        None
-    } else {
-        OpenOptions::new().write(true).create_new(true).open(&temporary).ok()
-    };
-    let Some(mut file) = fresh else {
-        return write_in_place(path, true, &mut observe, |file| {
-            file.write_all(bytes)?;
-            Ok(bytes.len() as u64)
-        });
-    };
-    let done = file
-        .write_all(bytes)
-        .and_then(|()| observe(ReplaceStep::Written))
-        .and_then(|()| {
-            install_temporary(path, &temporary, &file, old, false, &mut observe)
-        });
-    if done.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    done.map_err(replace_error)
-}
-
-fn write_in_place(
-    path: &str,
-    create: bool,
-    observe: &mut impl FnMut(ReplaceStep) -> io::Result<()>,
-    write: impl FnOnce(&mut File) -> io::Result<u64>,
-) -> Result<Stat, Error> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(create)
-        .truncate(false)
-        .open(path)
-        .map_err(replace_error)?;
-    let length = write(&mut file)?;
-    file.set_len(length)?;
-    let installed = stamp(path, &file.metadata()?, Kind::File);
-    observe(ReplaceStep::Written)?;
-    file.sync_all()?;
-    observe(ReplaceStep::Synced)?;
-    Ok(installed)
-}
-
-fn install_temporary(
-    path: &str,
-    temporary: &str,
-    file: &File,
-    old: Option<Metadata>,
-    exclusive: bool,
-    mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
-) -> io::Result<Stat> {
-    if let Some(meta) = old {
-        std::fs::set_permissions(temporary, meta.permissions())?;
-    }
-    let installed = stamp(temporary, &file.metadata()?, Kind::File);
-    file.sync_all()?;
-    observe(ReplaceStep::Synced)?;
-    if exclusive {
-        // Link only the completed file. A competing creator wins intact.
-        std::fs::hard_link(temporary, path)?;
-        std::fs::remove_file(temporary)?;
-    } else {
-        std::fs::rename(temporary, path)?;
-    }
-    observe(ReplaceStep::Installed)?;
-    let parent = Path::new(path)
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    File::open(parent)?.sync_all()?;
-    Ok(installed)
-}
+use staged::whole as replace_inner;
 
 #[path = "staged.rs"]
 mod staged;
 pub use staged::{Staged, start_copy, start_new, start_staged};
 
-const MAX_REPLACEMENTS: usize = 64;
-const MAX_REPLACEMENT_BYTES: usize = 64 << 20;
-
-static REPLACING: Mutex<
-    alloc::collections::BTreeMap<std::path::PathBuf, usize>,
-> = Mutex::new(alloc::collections::BTreeMap::new());
-
-struct Reservation(std::path::PathBuf);
-
-fn reserved(path: &str, bytes: usize) -> Result<Reservation, Error> {
-    let path = std::fs::canonicalize(path).or_else(|_| {
-        let path = Path::new(path);
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        Ok::<_, io::Error>(
-            std::fs::canonicalize(parent)?.join(
-                path.file_name()
-                    .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?,
-            ),
-        )
-    })?;
-    let mut paths = REPLACING.lock().map_err(|_| Error::Io)?;
-    let held: usize = paths.values().sum();
-    if paths.len() >= MAX_REPLACEMENTS
-        || bytes > MAX_REPLACEMENT_BYTES.saturating_sub(held)
-        || paths.contains_key(&path)
-    {
-        return Err(Error::Io);
-    }
-    paths.insert(path.clone(), bytes);
-    drop(paths);
-    Ok(Reservation(path))
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        if let Ok(mut paths) = REPLACING.lock() {
-            paths.remove(&self.0);
-        }
-    }
-}
+#[path = "hosted/reservations.rs"]
+mod reservations;
+#[cfg(test)]
+use reservations::MAX_REPLACEMENT_BYTES;
+pub use reservations::finish_saves;
+use reservations::reserved;
 
 pub struct Replacement {
-    job: crate::job::Job<Result<Stat, Error>>,
-    result: Option<Result<Stat, Error>>,
+    job: crate::job::Job<Result<Stat, StageError>>,
+    result: Option<Result<Stat, StageError>>,
 }
 
 impl Replacement {
-    pub fn poll(&mut self) -> Option<Result<Stat, Error>> {
+    pub fn poll(&mut self) -> Option<Result<Stat, StageError>> {
         if self.result.is_none() {
             self.result = match self.job.poll() {
                 Ok(result) => result,
-                Err(error) => Some(Err(error)),
+                Err(error) => Some(Err(error.into())),
             };
         }
-        self.result
+        self.result.clone()
     }
 }
 
@@ -365,7 +247,7 @@ pub fn start_replace(path: &str, bytes: Vec<u8>) -> Result<Replacement, Error> {
 fn background_replace(
     path: &str,
     bytes: usize,
-    write: impl FnOnce() -> Result<Stat, Error> + Send + 'static,
+    write: impl FnOnce() -> Result<Stat, StageError> + Send + 'static,
 ) -> Result<Replacement, Error> {
     let reservation = reserved(path, bytes)?;
     let job = crate::job::start(bytes, move || {

@@ -261,7 +261,8 @@ impl Text {
         rd: Rd,
         held: Handle,
     ) -> Result<store::Status, Error> {
-        let status: store::Status = decode(&ops::read(ctx, held, 0, 128)?)?;
+        let status: store::Status =
+            decode(&ops::read(ctx, held, 0, store::STATUS_BYTES)?)?;
         if status.done {
             return Ok(status);
         }

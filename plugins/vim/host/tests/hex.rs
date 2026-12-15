@@ -384,20 +384,20 @@ fn large_hex_names_refusal_of_link_preserving_in_place_save() {
     use std::os::unix::fs::FileExt;
     let mut scene = Scene::large_source("vim-large-linked-save", true);
     scene.go(":mount hex<CR>10lrA:w<CR>");
-    assert!(
-        scene
-            .editor
-            .message()
-            .contains("Streamed save requires atomic replacement"),
-        "{}",
-        scene.editor.message()
+    let expected = format!(
+        "E212: Can't open file for writing: {} has other names and is too \
+         large to be written over in place. Use :w OTHERNAME to save \
+         under another name",
+        scene.rig.dir().join("f").display()
     );
+    assert_eq!(scene.editor.message(), expected);
+    scene.go(":q<CR>");
+    assert!(scene.editor.message().starts_with("E37:"));
     assert_eq!(scene.source_byte(0), 160);
     let mut byte = [0];
-    std::fs::File::open(scene.rig.dir().join("alias"))
-        .unwrap()
-        .read_exact_at(&mut byte, 0)
-        .unwrap();
+    let alias = scene.rig.dir().join("alias");
+    let file = std::fs::File::open(alias).unwrap();
+    file.read_exact_at(&mut byte, 0).unwrap();
     assert_eq!(byte, [0]);
 }
 

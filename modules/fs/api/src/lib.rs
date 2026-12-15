@@ -171,8 +171,10 @@ declare! {
 declare! {
     #[allow(unused_imports)]
     /// Stage a named copy to a file. Closing a file handle opened with
-    /// LINK drops unopened store.staged jobs. Seal allows writing through
-    /// links in place. Use store.staging for a retained source.
+    /// LINK drops unopened store.staged jobs. Seal allows installation
+    /// at the resolved path. A shared file is updated in place. See
+    /// [`crate::PART_WRITTEN`] and [`crate::NO_TEMPORARY`] for status
+    /// causes. Use store.staging for a retained source.
     ///
     /// ```
     /// use reovim_fs_api::copy;
@@ -182,3 +184,36 @@ declare! {
         0 begin(length: u64) -> Rd: WRITE;
     }
 }
+
+/// Prefix of a store error carrying the retained whole copy's path.
+///
+/// ```
+/// use reovim_fs_api::PART_WRITTEN;
+/// assert_eq!("PartWritten:x.1~".strip_prefix(PART_WRITTEN), Some("x.1~"));
+/// ```
+pub const PART_WRITTEN: &str = "PartWritten:";
+
+/// Prefix of a store error carrying the directory that refused staging.
+///
+/// ```
+/// use reovim_fs_api::NO_TEMPORARY;
+/// assert_eq!("NoTemporary:/d".strip_prefix(NO_TEMPORARY), Some("/d"));
+/// ```
+pub const NO_TEMPORARY: &str = "NoTemporary:";
+
+/// Prefix carrying the recovery path, empty if there was no sibling.
+/// See [`PART_WRITTEN`].
+pub const MODE_CHANGED: &str = "ModeChanged:";
+
+/// A pinned save could not preserve ownership. See [`PART_WRITTEN`].
+pub const KEEP_OWNER: &str = "KeepOwner";
+
+/// A pinned save could not preserve the group. See [`PART_WRITTEN`].
+pub const KEEP_GROUP: &str = "KeepGroup";
+
+/// A pinned save could not preserve permissions. See [`PART_WRITTEN`].
+pub const KEEP_MODE: &str = "KeepMode";
+
+/// Prefix carrying the path of a pinned file with other names.
+/// See [`PART_WRITTEN`].
+pub const OTHER_NAMES: &str = "OtherNames:";

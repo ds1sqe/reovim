@@ -276,6 +276,9 @@ fn files_at(rest: &[String]) -> Result<(Option<usize>, &[String]), Fail> {
 fn main() -> ExitCode {
     let result =
         startup::begin().and_then(|()| run(std::env::args().skip(1).collect()));
+    // The server has dropped every producer. Detached saves still own
+    // their reservations until installation or cleanup finishes.
+    reovim_host::fs::finish_saves();
     match result {
         Ok(code) => code,
         Err(fail) => {

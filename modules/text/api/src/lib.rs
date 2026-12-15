@@ -45,6 +45,7 @@ declare! {
 }
 
 declare! {
+    use reovim_sdk::store::ERROR_BYTES;
     /// Every Buffer: the head written back to the source. `save_as`
     /// writes it to another rd instead; a Buffer over nothing takes
     /// that rd as its source and goes on as its Buffer, which is what
@@ -55,7 +56,7 @@ declare! {
     /// terminal Status. Only durable success publishes the captured
     /// revision. Keep a reader open; closing releases the job without
     /// undoing a started write. `error` is empty on success, otherwise
-    /// one Kernel Error name. `revision` is 0 until capture is confirmed,
+    /// the store or Buffer cause. `revision` is 0 until capture is confirmed,
     /// then stays the captured revision through completion or failure.
     /// Synchronous methods retain their meaning.
     api publish ver 1 {
@@ -65,7 +66,7 @@ declare! {
         3 start_save_as(request: SaveAs) -> Rd: WRITE;
     }
     record SaveAs { expected: u64, target: Rd }
-    record Status { done: bool, error: utf8(16), revision: u64 }
+    record Status { done: bool, error: utf8(ERROR_BYTES), revision: u64 }
 }
 
 declare! {

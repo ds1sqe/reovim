@@ -34,14 +34,14 @@ fn replacement_syncs_before_install_and_pre_sync_failure_keeps_old_file() {
         }
         panic!("a refused sync cannot reach {step:?}");
     });
-    assert_eq!(result, Err(Error::Io));
+    assert_eq!(result, Err(Error::Io.into()));
     assert_eq!(std::fs::read(&path).unwrap(), b"before");
     assert!(!Path::new(&format!("{path}.{}~", std::process::id())).exists());
     std::fs::remove_file(path).unwrap();
 }
 
 #[test]
-fn linked_and_temporary_fallbacks_sync_the_in_place_write() {
+fn temporary_fallback_syncs_in_place_and_symlink_installs_by_rename() {
     let path = file("fallback");
     let temporary = format!("{path}.{}~", std::process::id());
     std::fs::write(&temporary, b"occupied").unwrap();
@@ -62,7 +62,10 @@ fn linked_and_temporary_fallbacks_sync_the_in_place_write() {
         Ok(())
     })
     .unwrap();
-    assert_eq!(steps, [ReplaceStep::Written, ReplaceStep::Synced]);
+    assert_eq!(
+        steps,
+        [ReplaceStep::Written, ReplaceStep::Synced, ReplaceStep::Installed]
+    );
     assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
     assert_eq!(std::fs::read(&path).unwrap(), b"linked");
     std::fs::remove_file(link).unwrap();

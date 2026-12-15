@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::io::Write as _;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use reovim_kernel_runtime::Kernel;
 
@@ -12,7 +12,8 @@ thread_local! {
     /// The Kernel of this thread, for the hook to read. A Kernel is one
     /// thread's, so only a panic on its own thread can take its lock;
     /// a panic on an io thread finds nothing here and writes no core.
-    static KERNEL: RefCell<Option<Rc<Kernel>>> = const { RefCell::new(None) };
+    // A strong reference would keep unsealed save producers alive at exit.
+    static KERNEL: RefCell<Weak<Kernel>> = const { RefCell::new(Weak::new()) };
 }
 
 /// `kernel` is the one a panic on this thread saves. The hook wraps
@@ -23,7 +24,7 @@ thread_local! {
 /// that one gives the terminal back before it calls this one, so the
 /// path below is read on a terminal that is itself again.
 pub fn watch(kernel: &Rc<Kernel>) {
-    KERNEL.with(|slot| *slot.borrow_mut() = Some(kernel.clone()));
+    KERNEL.with(|slot| *slot.borrow_mut() = Rc::downgrade(kernel));
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         if let Some(path) = saved() {
@@ -44,7 +45,7 @@ pub fn watch(kernel: &Rc<Kernel>) {
 fn saved() -> Option<String> {
     let path = format!("reovim-core.{}", std::process::id());
     let kernel =
-        KERNEL.try_with(|slot| slot.try_borrow().ok()?.clone()).ok()??;
+        KERNEL.try_with(|slot| slot.try_borrow().ok()?.upgrade()).ok()??;
     written(&kernel, &path).then_some(path)
 }
 

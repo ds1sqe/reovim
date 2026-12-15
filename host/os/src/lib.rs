@@ -220,7 +220,7 @@ pub mod fs {
         ///
         /// See [`start_replace`] for an example.
         pub fn poll(&mut self) -> Option<Result<(), Error>> {
-            self.poll_written().map(|result| result.map(drop))
+            self.poll_written().map(|r| r.map(drop).map_err(Error::from))
         }
 
         /// Metadata of the bytes installed by this job, taken from its
@@ -233,7 +233,7 @@ pub mod fs {
         /// }
         /// # }
         /// ```
-        pub fn poll_written(&mut self) -> Option<Result<Stat, Error>> {
+        pub fn poll_written(&mut self) -> Option<Result<Stat, StageError>> {
             self.0.poll()
         }
     }
@@ -258,13 +258,73 @@ pub mod fs {
         backend::start_replace(path, bytes).map(Replacement)
     }
 
+    /// Wait at process exit for installs and discarded stages to finish.
+    /// Stop admitting work and drop all producers first.
+    ///
+    /// ```no_run
+    /// use reovim_host::fs;
+    /// let mut copy = fs::start_new("note", 0)?;
+    /// assert!(copy.seal()?);
+    /// drop(copy);
+    /// fs::finish_saves();
+    /// assert_eq!(fs::stat("note")?.len, 0);
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    pub fn finish_saves() {
+        #[cfg(feature = "std")]
+        backend::finish_saves();
+    }
+
+    /// A staged save failure. A retained copy belongs to the user.
+    ///
+    /// ```
+    /// use reovim_host::{fs::StageError, Error};
+    /// let denied = StageError::from(Error::Denied);
+    /// assert_eq!(denied, StageError::Host(Error::Denied));
+    /// ```
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub enum StageError {
+        /// The host refused the save. See [`StageError`].
+        Host(Error),
+        /// The directory cannot hold a sibling copy. See [`start_copy`].
+        NoTemporary(alloc::string::String),
+        /// Path of the complete copy after a failed write in place.
+        PartWritten(alloc::string::String),
+        /// Mode restoration failed, with a recovery path if staged.
+        ModeChanged(Option<alloc::string::String>),
+        /// A pinned file has several hard links.
+        OtherNames(alloc::string::String),
+        /// The pinned file's owner could not be preserved.
+        Owner,
+        /// The pinned file's group could not be preserved.
+        Group,
+        /// The pinned file's mode could not be preserved.
+        Mode,
+    }
+
+    impl From<Error> for StageError {
+        fn from(error: Error) -> Self {
+            Self::Host(error)
+        }
+    }
+
+    impl From<StageError> for Error {
+        fn from(error: StageError) -> Self {
+            match error {
+                StageError::Host(error) => error,
+                StageError::OtherNames(_) => Self::Unsupported,
+                _ => Self::Io,
+            }
+        }
+    }
+
     /// A bounded staged replacement; see [`start_staged`].
     pub struct Staged(backend::Staged);
 
     impl Staged {
         /// Observe completion without waiting; see [`start_staged`].
         pub fn poll(&mut self) -> Option<Result<(), Error>> {
-            self.poll_written().map(|result| result.map(drop))
+            self.poll_written().map(|r| r.map(drop).map_err(Error::from))
         }
 
         /// Metadata of the bytes installed by this job, taken from its
@@ -277,7 +337,7 @@ pub mod fs {
         /// }
         /// # }
         /// ```
-        pub fn poll_written(&mut self) -> Option<Result<Stat, Error>> {
+        pub fn poll_written(&mut self) -> Option<Result<Stat, StageError>> {
             self.0.poll()
         }
 
@@ -323,9 +383,12 @@ pub mod fs {
         backend::start_staged(path, length).map(Staged)
     }
 
-    /// Stage a named copy. After seal, update a linked file in place
-    /// so every name still refers to the same file. The final in-place
-    /// write cannot be atomic. Use [`start_staged`] for a pinned source.
+    /// Stage beside the resolved file.
+    ///
+    /// After seal, replace it by rename
+    /// when that preserves links, owner, group and mode. Otherwise write
+    /// in place. Use [`Staged::poll_written`] for the recovery path on
+    /// failure and [`start_staged`] for a pinned source.
     ///
     /// ```no_run
     /// let mut job = reovim_host::fs::start_copy("alias", 3)?;
@@ -444,13 +507,9 @@ pub mod fs {
         backend::write(path, at, bytes)
     }
 
-    /// Replace a whole file durably: sync a sibling temporary before
-    /// rename.
-    ///
-    /// Linked files and unavailable temporaries write in place,
-    /// then sync; failures there can leave partial bytes. Links and file
-    /// modes survive. Parent directories are not synced.
-    ///
+    /// Follow symlinks and sync a sibling before replacing a file.
+    /// Shared files require a sibling for recovery. A plain file can
+    /// still be written in place without one, risking partial bytes.
     /// ```no_run
     /// reovim_host::fs::replace("file", b"saved")?;
     /// # Ok::<(), reovim_host::Error>(())

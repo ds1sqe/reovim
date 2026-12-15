@@ -24,7 +24,11 @@ fn outcome(job: &mut Staged) -> Result<(), Error> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(result) = job.poll() {
-            return result.map(drop);
+            return result.map(drop).map_err(|error| match error {
+                super::StageError::Host(error) => error,
+                super::StageError::OtherNames(_) => error.into(),
+                other => panic!("{other:?}"),
+            });
         }
         assert!(Instant::now() < deadline, "staged worker did not finish");
         std::thread::yield_now();
@@ -145,7 +149,7 @@ fn staged_failures_before_install_preserve_bytes_and_later_failure_is_truthful()
             super::Install::Atomic,
             |at| injected(at, step),
         );
-        assert_eq!(result, Err(Error::Io));
+        assert_eq!(result, Err(Error::Io.into()));
         let expected: &[u8] =
             if step == ReplaceStep::Installed { b"after" } else { b"before" };
         assert_eq!(std::fs::read(&path).unwrap(), expected);
@@ -199,8 +203,164 @@ fn new_file_preserves_a_competing_creation_after_sync() {
         Ok(())
     });
     assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
-    assert_eq!(result, Err(Error::Exists));
+    assert_eq!(result, Err(Error::Exists.into()));
     let temporary = alloc::format!("{name}.{}~", std::process::id());
     assert!(!std::path::Path::new(&temporary).try_exists().unwrap());
     std::fs::remove_file(path).unwrap();
+}
+
+fn named(
+    path: &std::path::Path,
+    observe: impl FnMut(crate::backend::ReplaceStep) -> std::io::Result<()>,
+) -> Result<crate::Stat, super::StageError> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(2);
+    tx.send(super::Part::Bytes(b"new".to_vec())).unwrap();
+    tx.send(super::Part::Seal).unwrap();
+    super::receive(
+        path.to_str().unwrap(),
+        3,
+        &rx,
+        super::Install::Copy,
+        observe,
+    )
+}
+
+#[test]
+fn relative_chain_replaces_only_the_resolved_file_after_sync() {
+    use crate::backend::ReplaceStep;
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let file = path("chain");
+    let dir = file.with_extension("dir");
+    fs::create_dir(&dir).unwrap();
+    let first = dir.join("first");
+    let second = dir.join("second");
+    let relative = std::path::Path::new("..").join(file.file_name().unwrap());
+    symlink("second", &first).unwrap();
+    symlink(&relative, &second).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let before = fs::metadata(&file).unwrap();
+    let mut synced = false;
+    named(&first, |step| {
+        if step == ReplaceStep::Synced {
+            assert_eq!(fs::read(&file)?, b"before");
+            synced = true;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(synced);
+    assert_eq!(fs::read_link(&first).unwrap().to_str(), Some("second"));
+    assert_eq!(fs::read_link(second).unwrap(), relative);
+    assert_eq!(fs::read(first).unwrap(), b"new");
+    let after = fs::metadata(&file).unwrap();
+    assert_ne!(before.ino(), after.ino());
+    assert_eq!(before.mode(), after.mode());
+    assert_eq!(before.uid(), after.uid());
+    assert_eq!(before.gid(), after.gid());
+    fs::remove_dir_all(dir).unwrap();
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn failed_shared_write_keeps_the_whole_copy() {
+    use crate::backend::ReplaceStep;
+    use std::fs;
+    let file = path("shared");
+    let other = file.with_extension("other");
+    fs::hard_link(&file, &other).unwrap();
+    let temp = alloc::format!("{}.{}~", file.display(), std::process::id());
+    let result = named(&file, |step| injected(step, ReplaceStep::Written));
+    assert_eq!(result, Err(super::StageError::PartWritten(temp.clone())));
+    assert_eq!(fs::read(&temp).unwrap(), b"new");
+    assert_eq!(fs::read(&file).unwrap(), fs::read(&other).unwrap());
+    fs::remove_file(temp).unwrap();
+    fs::remove_file(other).unwrap();
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn copy_preserves_the_files_group_and_mode() {
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+    let file = path("group");
+    let original = fs::metadata(&file).unwrap();
+    let groups = std::process::Command::new("id").arg("-G").output().unwrap();
+    assert!(groups.status.success());
+    let group = core::str::from_utf8(&groups.stdout)
+        .unwrap()
+        .split_whitespace()
+        .map(|id| id.parse::<u32>().unwrap())
+        .find(|id| *id != original.gid());
+    if let Some(gid) = group {
+        chown(&file, None, Some(gid)).unwrap();
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let before = fs::metadata(&file).unwrap();
+    named(&file, |_| Ok(())).unwrap();
+    let after = fs::metadata(&file).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"new");
+    assert_eq!(before.mode(), after.mode());
+    assert_eq!(before.gid(), after.gid());
+    if group.is_some() {
+        assert_ne!(before.ino(), after.ino());
+    }
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn shared_write_syncs_copy_and_directory_before_overwriting() {
+    use crate::backend::ReplaceStep::{
+        CopySynced, DirectorySynced, Synced, Written,
+    };
+    use std::fs;
+    let file = path("shared-sync");
+    let other = file.with_extension("other");
+    fs::hard_link(&file, &other).unwrap();
+    for failed in [CopySynced, DirectorySynced] {
+        let result = named(&file, |step| injected(step, failed));
+        assert_eq!(result, Err(Error::Io.into()));
+        assert_eq!(fs::read(&other).unwrap(), b"before");
+    }
+    let mut steps = alloc::vec::Vec::new();
+    named(&file, |step| {
+        steps.push(step);
+        if matches!(step, CopySynced | DirectorySynced) {
+            assert_eq!(fs::read(&other)?, b"before");
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(steps, [CopySynced, DirectorySynced, Written, Synced]);
+    assert_eq!(fs::read(&other).unwrap(), b"new");
+    fs::remove_file(other).unwrap();
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn pinned_source_refuses_the_mismatch_that_a_copy_can_write_in_place() {
+    use super::{Install, StageError, verified};
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    let path = path("pinned-owner");
+    let old = path.metadata().unwrap();
+    let sibling = path.with_extension("stage");
+    let file = fs::File::create_new(&sibling).unwrap();
+    let owner = old.uid();
+    let group = old.gid();
+    for (observed, error) in [
+        ((owner ^ 1, group), StageError::Owner),
+        ((owner, group ^ 1), StageError::Group),
+    ] {
+        assert_eq!(
+            verified(&file, &old, observed, Install::Atomic),
+            Err(error)
+        );
+        for install in [Install::Whole, Install::Copy] {
+            assert_eq!(verified(&file, &old, observed, install), Ok(false));
+        }
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"before");
+    fs::remove_file(sibling).unwrap();
+    fs::remove_file(path).unwrap();
 }

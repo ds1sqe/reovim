@@ -8,16 +8,30 @@
 //! ```ignore
 //! let job = store::Call(&mut ctx, source).start(bytes)?;
 //! let h = ctx.open(job, Rights::READ)?;
-//! let status: store::Status = decode(&ops::read(ctx, h, 0, 128)?)?;
+//! let bytes = ops::read(ctx, h, 0, store::STATUS_BYTES)?;
+//! let status: store::Status = decode(&bytes)?;
 //! ```
 
+/// A cause may include a retained copy path. See [`STATUS_BYTES`].
+pub const ERROR_BYTES: u32 = 8192;
+
+/// Maximum encoded status, including the done flag and string length.
+///
+/// ```
+/// use reovim_sdk::{encode, store};
+/// let status = store::Status { done: true, error: "Denied".into() };
+/// assert!(encode(&status).len() <= store::STATUS_BYTES as usize);
+/// ```
+pub const STATUS_BYTES: u32 = 1 + 4 + ERROR_BYTES;
+
 crate::declare! {
+    use super::ERROR_BYTES;
     /// A Resource that can durably replace its complete byte content.
     /// `start` uses the wire's u32 byte-length bound and refuses overlaps.
     api store ver 1 {
         0 start(bytes: [u8; u32::MAX]) -> Rd: WRITE;
     }
-    record Status { done: bool, error: utf8(16) }
+    record Status { done: bool, error: utf8(ERROR_BYTES) }
 }
 
 pub use store::{Api, Call, Status, decl, dispatch, hash};

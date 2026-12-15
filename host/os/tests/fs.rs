@@ -275,3 +275,29 @@ fn a_completed_write_reports_its_own_file_after_path_replacement() {
     assert_ne!(installed, fs::stat(path).unwrap());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn exit_finishes_a_sealed_copy_and_discards_an_open_one() {
+    let dir = Dir::new("exit");
+    let saved = dir.path("saved");
+    let other = dir.path("other");
+    let open = dir.path("open");
+    std::fs::write(&saved, b"before").unwrap();
+    std::fs::hard_link(&saved, &other).unwrap();
+    std::fs::write(&open, b"old").unwrap();
+    let mut first = fs::start_copy(&open, 3).unwrap();
+    assert!(first.write(0, b"bad").unwrap());
+    let mut last = fs::start_copy(&saved, 3).unwrap();
+    assert!(last.write(0, b"new").unwrap());
+    assert!(last.seal().unwrap());
+    drop(first);
+    drop(last);
+    fs::finish_saves();
+    assert_eq!(std::fs::read(&other).unwrap(), b"new");
+    assert_eq!(std::fs::read(&saved).unwrap(), b"new");
+    assert_eq!(std::fs::read(&open).unwrap(), b"old");
+    for file in [saved, open] {
+        let temp = format!("{file}.{}~", std::process::id());
+        assert!(!std::path::Path::new(&temp).exists());
+    }
+}

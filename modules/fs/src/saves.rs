@@ -4,7 +4,7 @@ use super::{
     Calls, DriverId, Error, Flags, Fs, Kind, Rd, String, Vec, format, host,
     map, store,
 };
-use reovim_fs_api::{entry::Identity, installed};
+use reovim_fs_api::{NO_TEMPORARY, PART_WRITTEN, entry::Identity, installed};
 use reovim_kernel_interface::part;
 use reovim_sdk::{encode, ops};
 
@@ -17,10 +17,24 @@ const fn write_error(error: reovim_host::Error) -> Error {
     }
 }
 
-fn cause(error: reovim_host::Error) -> String {
+fn cause(error: host::StageError) -> String {
+    use host::StageError::{
+        Group, Host, Mode, ModeChanged, NoTemporary, OtherNames, Owner,
+        PartWritten,
+    };
+    use reovim_fs_api::{KEEP_GROUP, KEEP_MODE, KEEP_OWNER, MODE_CHANGED};
     match error {
-        reovim_host::Error::IsDirectory => store::IS_DIRECTORY.into(),
-        error => format!("{:?}", write_error(error)),
+        Host(reovim_host::Error::IsDirectory) => store::IS_DIRECTORY.into(),
+        Host(error) => format!("{:?}", write_error(error)),
+        NoTemporary(dir) => format!("{NO_TEMPORARY}{dir}"),
+        PartWritten(path) => format!("{PART_WRITTEN}{path}"),
+        ModeChanged(path) => {
+            format!("{MODE_CHANGED}{}", path.unwrap_or_default())
+        }
+        OtherNames(path) => format!("{}{path}", reovim_fs_api::OTHER_NAMES),
+        Owner => KEEP_OWNER.into(),
+        Group => KEEP_GROUP.into(),
+        Mode => KEEP_MODE.into(),
     }
 }
 
@@ -49,9 +63,7 @@ enum Writer {
 }
 
 impl Writer {
-    fn poll(
-        &mut self,
-    ) -> Option<Result<reovim_host::Stat, reovim_host::Error>> {
+    fn poll(&mut self) -> Option<Result<reovim_host::Stat, host::StageError>> {
         match self {
             Self::Whole(writer) => writer.poll_written(),
             Self::Stream { writer, .. } => writer.poll_written(),
@@ -156,6 +168,8 @@ impl Fs {
                 self.record(save.source, super::Observation::Present(stat))?;
             save.installed = Some((version, stat.identity));
         }
+        let installed = matches!(result, Some(Ok(_)));
+        let done = result.is_some();
         if let Some(result) = result {
             save.status.done = true;
             save.status.error = result.err().map_or_else(String::new, cause);
@@ -163,10 +177,10 @@ impl Fs {
         let source = save.source;
         let bytes = part(&encode(&save.status), at, len);
         drop(saves);
-        if matches!(result, Some(Ok(_))) {
+        if installed {
             ctx.changed(source, Kind::Modify)?;
         }
-        if result.is_some() {
+        if done {
             ctx.changed(rd, Kind::Modify)?;
         }
         Ok(bytes)
