@@ -17,24 +17,17 @@ pub(in crate::buffers) struct Working {
 
 impl Working {
     pub(in crate::buffers) fn replacement(
-        anchor: Vec<u8>,
+        anchor: String,
         target: &[u8],
-    ) -> Result<Self, Error> {
-        // A raw write cannot span two revisions and still undo in one step.
-        if anchor.len().max(target.len()) > SLICE
-            && (core::str::from_utf8(&anchor).is_err()
-                || core::str::from_utf8(target).is_err())
-        {
-            return Err(Error::NoSpace);
-        }
+    ) -> Self {
         let old_end = anchor.len();
-        Ok(Self {
-            anchor: Rc::new(anchor),
+        Self {
+            anchor: Rc::new(anchor.into_bytes()),
             from: 0,
             old_end,
             new_end: target.len(),
             overflow: true,
-        })
+        }
     }
 
     pub(in crate::buffers) fn edits(

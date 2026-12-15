@@ -323,6 +323,21 @@ pub mod fs {
         backend::start_staged(path, length).map(Staged)
     }
 
+    /// Stage a new file. A concurrent creation fails installation with
+    /// [`Error::Exists`] and preserves the other file.
+    ///
+    /// ```no_run
+    /// let mut job = reovim_host::fs::start_new("copy", 3)?;
+    /// assert!(job.write(0, b"new")?);
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`start_staged`].
+    pub fn start_new(path: &str, length: u64) -> Result<Staged, Error> {
+        backend::start_new(path, length).map(Staged)
+    }
+
     /// The children of `dir`. Names that are not UTF-8 are skipped.
     ///
     /// # Errors

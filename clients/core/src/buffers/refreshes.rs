@@ -42,8 +42,37 @@ impl reovim_client_api::outside::Api for Buffers {
         recovery::Call(&mut ctx, self.handle(rd)?).changed()
     }
 
-    fn overwrite(&self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
-        self.stage_overwrite(ctx, rd)
+    fn can_overwrite(&self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
+        if self.on(rd, |d| super::overwrite::candidate(d))??.is_none() {
+            return Ok(false);
+        }
+        self.check_live_text(ctx, rd)?;
+        Ok(true)
+    }
+
+    fn finish_line(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        at: u64,
+    ) -> Result<(), Error> {
+        let generation = self.on(rd, |d| line_generation(d, at))??;
+        let edit = reovim_text_api::text::Edit {
+            at,
+            len: 0,
+            text: String::from("\n"),
+        };
+        self.edited(ctx, rd, 0, &[edit])?;
+        self.on(rd, |d| d.automatic_eol = generation)
+    }
+
+    fn overwrite(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        fix_eol: bool,
+    ) -> Result<bool, Error> {
+        self.stage_overwrite(ctx, rd, fix_eol)
     }
 
     fn abandon(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
@@ -87,6 +116,30 @@ impl reovim_client_api::outside::Api for Buffers {
 }
 
 impl Buffers {
+    /// Only a definite refusal of the write's own edit can undo it.
+    /// Later typing belongs to the person and must survive the conflict.
+    pub(super) fn retire_eol(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        if !self.on(rd, |d| d.automatic_eol.take() == Some(d.generation))? {
+            return Ok(());
+        }
+        self.clear_flush(rd)?;
+        self.on(rd, |d| {
+            d.generation = d.generation.checked_add(1).ok_or(Error::NoSpace)?;
+            d.pending.clear();
+            d.working = None;
+            super::Rc::make_mut(&mut d.bytes).pop();
+            d.stale = Some(Conflict::Behind);
+            d.flush_error = Some(Error::Stale);
+            Ok(())
+        })??;
+        self.syntax(rd, |s| s.retire(ctx))?;
+        ctx.changed(rd, Kind::Modify)
+    }
+
     pub(super) fn start_refresh(
         &self,
         ctx: &dyn Calls,
@@ -451,6 +504,21 @@ fn named(name: &str) -> Error {
     }
 }
 
+fn line_generation(draft: &Draft, at: u64) -> Result<Option<u64>, Error> {
+    if at != draft.bytes.len() as u64 || at == 0 || draft.bytes.ends_with(b"\n")
+    {
+        return Err(Error::Invalid);
+    }
+    let tree = draft.tree.as_ref().ok_or(Error::Denied)?;
+    let base = inherited_head(draft).unwrap_or(tree.published);
+    if draft.local_changes() || tree.head != base {
+        return Ok(None);
+    }
+    // Reserve both the edit and its possible rollback.
+    let next = draft.generation.checked_add(2).ok_or(Error::NoSpace)?;
+    Ok(Some(next - 1))
+}
+
 fn inherited_head(draft: &Draft) -> Option<u64> {
     let (head, published) = draft.inherited?;
     (draft.tree.as_ref()?.published == published).then_some(head)
@@ -460,7 +528,9 @@ fn abandonment(draft: &Draft) -> Result<Option<recovery::Restore>, Error> {
     let tree = draft.tree.as_ref().ok_or(Error::Denied)?;
     let target = inherited_head(draft).unwrap_or(tree.published);
     // A refused first flush left no edit of ours on the shared head.
-    if tree.head == target && draft.stale == Some(Conflict::Concurrent) {
+    if tree.head == target
+        && matches!(draft.stale, Some(Conflict::Concurrent | Conflict::Behind))
+    {
         return Ok(None);
     }
     let guard = discard_guard(draft)?;
@@ -492,7 +562,7 @@ fn forced_policy(draft: &Draft) -> Result<Policy, Error> {
 }
 
 fn discard_guard(draft: &Draft) -> Result<recovery::Guard, Error> {
-    if draft.stale == Some(Conflict::Concurrent) {
+    if matches!(draft.stale, Some(Conflict::Concurrent | Conflict::Behind)) {
         return Err(Error::Stale);
     }
     if draft.local_changes() || draft.command.is_some() {

@@ -2785,6 +2785,28 @@ ended twice
 shown twice 'Info: invalid server reply, link gone'
 finish_relay
 
+# An abandoned flush leaves the author's text available for a copy.
+printf 'plan\n' > "$DIR/refusals/plan.md"
+for name in author peer; do
+    start "$name" "$DIR" "$BIN tui --socket '$socket' plan.md"
+    shown "$name" '^plan$'
+done
+keys author i my-
+shown author '^my-plan'
+keys peer i peer- Escape ':w' Enter
+shown peer 'written' bottom
+keys author Escape
+shown author 'W12:.*:w!.*:e!' bottom
+keys author ':w copy.md' Enter
+shown author 'written' bottom
+holds "$DIR/refusals/copy.md" 'my-plan'
+holds "$DIR/refusals/plan.md" 'peer-plan'
+for name in author peer; do
+    keys "$name" ':q!' Enter
+    ended "$name"
+    [[ "$ENDED" == 0 ]] || fail "$name exited $ENDED"
+done
+
 start severed "$DIR" "$BIN tui --socket '$socket' note"
 shown severed '^unsaved-kept'
 kill -KILL "$SERVER_PID"

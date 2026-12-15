@@ -150,3 +150,18 @@ declare! {
     record Item { name: utf8(255), directory: bool }
     record Page { version: u64, items: [Item; 256], more: bool }
 }
+
+declare! {
+    #[allow(unused_imports)]
+    /// Begin a staged new file below a directory. The returned store.staged
+    /// job installs only after seal. An occupied name refuses with Stale.
+    ///
+    /// ```
+    /// use reovim_fs_api::creation;
+    /// assert_eq!(creation::decl().method(0).unwrap().name, "begin_new");
+    /// ```
+    api creation ver 1 {
+        0 begin_new(file: File) -> Rd: WRITE;
+    }
+    record File { name: utf8(255), length: u64 }
+}

@@ -36,6 +36,7 @@ fn projected() -> Draft {
         command: None,
         raw: false,
         stale: None,
+        automatic_eol: None,
         readback: true,
         corrections: None,
         syntax: None,

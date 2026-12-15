@@ -59,13 +59,25 @@ captured at mount. The mounted draft supplies the acknowledged head,
 publication and inherited revision. Text checks these against the live
 Buffer before restoring the source through history.
 
-`outside.overwrite` prepares an explicit forced save of a stale eager
+`outside.overwrite(fix_eol)` prepares an explicit forced save of a stale eager
 file draft. It returns false for an ordinary draft. It rejects an unsettled
 command, delivery or save with Busy and unsupported views with Unsupported.
 The Client checks the source and captures the live History and image before
 replacing the failed edit log with one replacement against that head.
-The draft keeps its visible bytes. The caller still starts a normal save.
+With `fix_eol`, a nonempty draft missing its final LF gains that byte in
+the same replacement. The caller still starts a normal save.
 A further head change can refuse the replacement.
 
-The pending text limit is 15 MiB. A raw replacement must fit one 64 KiB
-step. A larger replacement refuses NoSpace before staging.
+`outside.finish_line(at)` appends a missing LF at the end of nonempty
+text for an ordinary write. If the flush returns Stale and this LF was
+the only change to an idle draft, the Client retires it. The draft is
+behind and has no local replacement to offer.
+
+`outside.can_overwrite` checks eligibility without staging. Its live UTF-8
+check is current through the last event poll. Overwrite always reads
+the live image again. A draft without a failed change returns false.
+Both methods refuse invalid UTF-8 in
+either image with Invalid and a draft beyond the 15 MiB pending limit
+before newline completion with NoSpace. A Client may copy the eager draft
+under another name independently of publication. Mounted and paged views
+need revision-checked reads of the underlying Buffer's bytes.

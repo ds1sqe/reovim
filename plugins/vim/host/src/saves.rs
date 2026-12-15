@@ -2,9 +2,12 @@
 //! Input stays queued through every candidate in a write-all batch.
 //! Range jobs replace bytes without changing a Buffer's published revision.
 
+mod copies;
+use super::write_targets::Destination;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
+use copies::CopyJob;
 use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
 use reovim_text_api::write_guard;
@@ -39,6 +42,7 @@ enum Content {
 
 pub struct Writing {
     held: Handle,
+    copy: Option<CopyJob>,
     content: Content,
     batch: Option<Batch>,
     target: Option<Rd>,
@@ -47,34 +51,61 @@ pub struct Writing {
     pub(super) global: bool,
 }
 
+enum Overwrite {
+    Ordinary,
+    Staged,
+    Refused,
+}
+
+pub fn advice(mut ctx: &dyn Calls, rd: Rd) -> Result<&'static str, Error> {
+    use reovim_client_api::outside;
+    if !ops::info(ctx, rd)?.apis.contains(&outside::hash()) {
+        return Ok(":e! takes theirs");
+    }
+    let h = ctx.open(rd, Rights::READ)?;
+    let result = outside::Call(&mut ctx, h).can_overwrite();
+    ops::close(ctx, h)?;
+    match result {
+        Ok(true) => Ok(":w! keeps mine, :e! takes theirs"),
+        Err(Error::Invalid | Error::NoSpace) => {
+            Ok(":w NAME saves a copy, :e! takes theirs")
+        }
+        Ok(false) | Err(Error::Busy | Error::Unsupported) => {
+            Ok(":e! takes theirs")
+        }
+        Err(error) => Err(error),
+    }
+}
+
 impl Editor {
     fn prepare_overwrite(
         &self,
         mut ctx: &dyn Calls,
         rd: Rd,
         h: Handle,
-    ) -> Result<bool, Error> {
+    ) -> Result<Overwrite, Error> {
         use reovim_client_api::outside;
         if !ops::info(ctx, rd)?.apis.contains(&outside::hash()) {
-            return Ok(true);
+            return Ok(Overwrite::Ordinary);
         }
-        let message = match outside::Call(&mut ctx, h).overwrite() {
-            Ok(false) => return Ok(true),
+        let message = match outside::Call(&mut ctx, h).overwrite(true) {
+            Ok(false) => return Ok(Overwrite::Ordinary),
             Ok(true) => {
                 self.stays
                     .borrow()
                     .values()
                     .filter(|s| s.draft == rd)
                     .for_each(|stay| stay.stale.set(false));
-                return Ok(true);
+                return Ok(Overwrite::Staged);
             }
+            Err(Error::Invalid) => "Cannot overwrite: text is not valid UTF-8",
             Err(Error::Busy) => "Cannot overwrite while a change is pending",
             Err(Error::NoSpace) => "Draft too large to overwrite in one change",
             Err(Error::Unsupported) => "Cannot overwrite from a stale view",
             Err(error) => return Err(error),
         };
         self.fails(message);
-        Ok(false)
+        Ok(Overwrite::Refused)
     }
 
     pub(super) fn check_window_write(
@@ -172,11 +203,17 @@ impl Editor {
         name: &str,
         bang: bool,
     ) -> Result<bool, Error> {
-        let Some(target) = self.write_target(ctx, name, bang) else {
+        let Some(dest) = self.admitted(ctx, name, bang) else {
             return Ok(false);
         };
-        let other = Some(target) != self.vim.borrow().source();
-        self.start_job(ctx, other.then_some(target), bang)
+        let source = self.vim.borrow().source();
+        if source.is_some_and(|rd| dest != Destination::Existing(rd)) {
+            return self.copy_draft(ctx, name, dest);
+        }
+        let Some(target) = self.resolve_target(ctx, name, bang, dest) else {
+            return Ok(false);
+        };
+        self.start_job(ctx, source.is_none().then_some(target), bang)
     }
 
     fn start_job(
@@ -190,13 +227,17 @@ impl Editor {
         }
         let stay = self.stay()?;
         self.save_capacity()?;
-        if bang
-            && target.is_none()
-            && !self.prepare_overwrite(ctx, stay.draft, stay.h)?
-        {
-            return Ok(false);
+        let overwrite = if bang && target.is_none() {
+            self.prepare_overwrite(ctx, stay.draft, stay.h)?
+        } else {
+            Overwrite::Ordinary
+        };
+        match overwrite {
+            Overwrite::Refused => return Ok(false),
+            Overwrite::Ordinary => self.fixing(ctx)?,
+            // The Client already included this edit in the replacement.
+            Overwrite::Staged => drop(self.vim.borrow_mut().fixed_eol()),
         }
-        self.fixing(ctx)?;
         let started = match target {
             None => start_source(
                 ctx,
@@ -247,11 +288,13 @@ impl Editor {
     ) -> Result<bool, Error> {
         self.save_capacity()?;
         let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
-        let prepared = !bang
-            || self
-                .prepare_overwrite(ctx, draft, h)
-                .inspect_err(|_| ops::shut(ctx, &[h]))?;
-        if !prepared {
+        if bang
+            && matches!(
+                self.prepare_overwrite(ctx, draft, h)
+                    .inspect_err(|_| ops::shut(ctx, &[h]))?,
+                Overwrite::Refused
+            )
+        {
             ops::close(ctx, h)?;
             return Ok(false);
         }
@@ -294,8 +337,20 @@ impl Editor {
                 decode(&ops::read(ctx, held, 0, 128)?)?;
             self.draining.set(self.draining.get() || captured.revision == 0);
         }
+        self.track(held, content, target, None);
+        Ok(true)
+    }
+
+    fn track(
+        &self,
+        held: Handle,
+        content: Content,
+        target: Option<Rd>,
+        copy: Option<CopyJob>,
+    ) {
         self.writing.replace(Some(Writing {
             held,
+            copy,
             content,
             target,
             batch: None,
@@ -304,7 +359,6 @@ impl Editor {
             global: false,
         }));
         self.says("writing");
-        Ok(true)
     }
 
     fn refused_save(
@@ -337,11 +391,15 @@ impl Editor {
     pub(super) fn poll_save(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let job = self
             .writing
-            .borrow()
-            .as_ref()
-            .map(|write| (write.held, write.content));
-        let Some((held, content)) = job else { return Ok(()) };
-        let status = match status(ctx, held, content) {
+            .borrow_mut()
+            .as_mut()
+            .map(|write| (write.held, write.content, write.copy.take()));
+        let Some((held, content, copy)) = job else { return Ok(()) };
+        let result = copy.map_or_else(
+            || status(ctx, held, content),
+            |job| self.advance_copy(ctx, held, content, job),
+        );
+        let status = match result {
             Ok(status) if !status.done => return Ok(()),
             Ok(status) => status,
             Err(error) => {

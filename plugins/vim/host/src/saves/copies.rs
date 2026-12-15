@@ -1,0 +1,215 @@
+//! Stage a named copy without flushing or publishing the shared Buffer.
+use super::{
+    Calls, Content, Destination, Editor, Error, Handle, Rd, Rights, Vec,
+    decode, ops, status, store,
+};
+use reovim_client_api::draft;
+use reovim_fs_api::creation;
+use reovim_kernel_interface::Op;
+use reovim_text_api::{bytes, history, text};
+
+enum Image {
+    Local(Vec<u8>),
+    Source(Rd, bytes::Snapshot),
+}
+
+impl Image {
+    const fn len(&self) -> u64 {
+        match self {
+            Self::Local(bytes) => bytes.len() as u64,
+            Self::Source(_, snapshot) => snapshot.length,
+        }
+    }
+
+    fn chunk(&self, mut ctx: &dyn Calls, at: u64) -> Result<Vec<u8>, Error> {
+        let len = (self.len() - at).min(65536);
+        match self {
+            Self::Local(bytes) => {
+                let start = usize::try_from(at).map_err(|_| Error::Invalid)?;
+                Ok(bytes[start..start + len as usize].to_vec())
+            }
+            Self::Source(rd, state) => {
+                let h = ctx.open(*rd, Rights::READ)?;
+                let result = bytes::Call(&mut ctx, h).read(bytes::Read {
+                    expected: state.revision,
+                    at,
+                    len: len as u32,
+                });
+                ops::close(ctx, h)?;
+                result
+            }
+        }
+    }
+}
+
+pub(super) struct CopyJob {
+    image: Image,
+    at: u64,
+}
+
+impl CopyJob {
+    fn advance(
+        &mut self,
+        mut ctx: &dyn Calls,
+        h: Handle,
+    ) -> Result<bool, Error> {
+        if self.at == self.image.len() {
+            store::staged::Call(&mut ctx, h).seal()?;
+            return Ok(true);
+        }
+        let chunk = self.image.chunk(ctx, self.at)?;
+        let length = chunk.len();
+        let wrote = ops::write(ctx, h, self.at, chunk)?;
+        if wrote == 0 || wrote as usize != length {
+            return Err(Error::Invalid);
+        }
+        self.at += u64::from(wrote);
+        Ok(false)
+    }
+}
+
+impl Editor {
+    pub(super) fn copy_draft(
+        &self,
+        mut ctx: &dyn Calls,
+        name: &str,
+        dest: Destination,
+    ) -> Result<bool, Error> {
+        let stay = self.stay()?;
+        if !stay.modifiable {
+            return Err(Error::Denied);
+        }
+        // The mounted rows and the large-file notice are presentations.
+        // Only the underlying Buffer can supply their file bytes.
+        if let Some((_, mount)) = self.mounted_file(stay.draft) {
+            return self.copy_source(ctx, name, dest, mount.buffer);
+        }
+        if !ops::info(ctx, stay.draft)?.apis.contains(&text::hash()) {
+            let pointer = ops::lookup(ctx, stay.draft, "over")?;
+            let over = decode(&ops::bytes(ctx, pointer)?)?;
+            return self.copy_source(ctx, name, dest, over);
+        }
+        let generation = draft::Call(&mut ctx, stay.h).generation()?;
+        let mut bytes = ops::whole(ctx, stay.h)?;
+        if draft::Call(&mut ctx, stay.h).generation()? != generation {
+            return Err(Error::Stale);
+        }
+        if crate::needs_eol(&bytes) {
+            bytes.push(b'\n');
+        }
+        self.copy_bytes(ctx, name, dest, bytes)
+    }
+
+    fn copy_source(
+        &self,
+        mut ctx: &dyn Calls,
+        name: &str,
+        dest: Destination,
+        source: Rd,
+    ) -> Result<bool, Error> {
+        let stay = self.stay()?;
+        let status = draft::Call(&mut ctx, stay.h).status()?;
+        if stay.stale.get() || status.error == "Stale" {
+            self.warn_stale(ctx, None)?;
+            return Ok(false);
+        }
+        if status.pending || status.uncertain {
+            return Err(Error::Busy);
+        }
+        let local = history::Call(&mut ctx, stay.h).tree()?;
+        let h = ctx.open(source, Rights::READ)?;
+        let snapshot = bytes::Call(&mut ctx, h).snapshot();
+        ops::close(ctx, h)?;
+        let snapshot = snapshot?;
+        if snapshot.revision != local.head {
+            self.warn_stale(ctx, None)?;
+            return Ok(false);
+        }
+        self.start_copy(ctx, name, dest, Image::Source(source, snapshot))
+    }
+
+    pub(crate) fn copy_bytes(
+        &self,
+        ctx: &dyn Calls,
+        name: &str,
+        dest: Destination,
+        bytes: Vec<u8>,
+    ) -> Result<bool, Error> {
+        self.start_copy(ctx, name, dest, Image::Local(bytes))
+    }
+
+    fn start_copy(
+        &self,
+        ctx: &dyn Calls,
+        name: &str,
+        dest: Destination,
+        image: Image,
+    ) -> Result<bool, Error> {
+        if self.writing.borrow().is_some() {
+            return Err(Error::Busy);
+        }
+        self.save_capacity()?;
+        self.save_started(ctx)?;
+        let started = self.begin_copy(ctx, name, dest, image.len());
+        let (held, target) = match started {
+            Ok(started) => started,
+            Err(error) => return self.refused_save(ctx, error),
+        };
+        self.track(
+            held,
+            Content::Bytes(target),
+            None,
+            Some(CopyJob { image, at: 0 }),
+        );
+        Ok(true)
+    }
+
+    fn begin_copy(
+        &self,
+        mut ctx: &dyn Calls,
+        path: &str,
+        dest: Destination,
+        length: u64,
+    ) -> Result<(Handle, Rd), Error> {
+        let (rd, name) = match dest {
+            Destination::Existing(target) => (target, None),
+            Destination::Missing => {
+                let (dir, name) = self.write_parent(ctx, path)?;
+                (dir, Some(name))
+            }
+        };
+        let h = ctx.open(rd, Rights::WRITE)?;
+        let job = match name {
+            Some(name) => creation::Call(&mut ctx, h)
+                .begin_new(creation::File { name: name.into(), length }),
+            None => store::staging::Call(&mut ctx, h).begin(length),
+        };
+        let _ = ops::close(ctx, h);
+        let held = ctx.open(job?, Rights::READ.union(Rights::WRITE))?;
+        ops::ready(ctx.submit(Op::Watch { h: held, on: true }))
+            .inspect_err(|_| ops::shut(ctx, &[held]))?;
+        Ok((held, rd))
+    }
+
+    pub(super) fn advance_copy(
+        &self,
+        ctx: &dyn Calls,
+        held: Handle,
+        content: Content,
+        mut job: CopyJob,
+    ) -> Result<store::Status, Error> {
+        let current = status(ctx, held, content)?;
+        if current.done {
+            return Ok(current);
+        }
+        match job.advance(ctx, held) {
+            Ok(true) => (),
+            Ok(false) | Err(Error::Busy) => {
+                let mut writing = self.writing.borrow_mut();
+                writing.as_mut().ok_or(Error::Closed)?.copy = Some(job);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(current)
+    }
+}

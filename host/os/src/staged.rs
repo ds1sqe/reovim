@@ -68,10 +68,18 @@ impl Staged {
 }
 
 pub fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
+    start(path, length, false)
+}
+
+pub fn start_new(path: &str, length: u64) -> Result<Staged, Error> {
+    start(path, length, true)
+}
+
+fn start(path: &str, length: u64, exclusive: bool) -> Result<Staged, Error> {
     let owned = path.to_string();
     let (sender, receiver) = mpsc::sync_channel(2);
     let writer = super::background_replace(path, RESIDENT, move || {
-        receive(&owned, length, &receiver, |_| Ok(()))
+        receive(&owned, length, &receiver, exclusive, |_| Ok(()))
     })?;
     Ok(Staged { sender, at: 0, length, sealed: false, writer })
 }
@@ -90,6 +98,7 @@ fn receive(
     path: &str,
     length: u64,
     input: &Receiver<Part>,
+    exclusive: bool,
     mut observe: impl FnMut(super::ReplaceStep) -> std::io::Result<()>,
 ) -> Result<super::Stat, Error> {
     let old = atomic_target(path)?;
@@ -102,8 +111,15 @@ fn receive(
     let result = fill(&mut file, length, input).and_then(|()| {
         observe(super::ReplaceStep::Written)?;
         atomic_target(path)?;
-        super::install_temporary(path, &temporary, &file, old, &mut observe)
-            .map_err(super::replace_error)
+        super::install_temporary(
+            path,
+            &temporary,
+            &file,
+            old,
+            exclusive,
+            &mut observe,
+        )
+        .map_err(super::replace_error)
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);

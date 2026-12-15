@@ -1198,18 +1198,24 @@ declare! {
     /// A file draft checks the source version used for guarded writes.
     /// Explicit discard returns a draft.Refresh job fenced by generation.
     /// Overwrite stages a stale file for a forced save, returning false
-    /// when the draft needs no recovery.
+    /// when the draft needs no recovery. With fix_eol, a missing final
+    /// LF joins the replacement of nonempty text. can_overwrite checks
+    /// both draft and shared text without staging a replacement.
+    /// finish_line appends a write's missing LF at the given end offset.
+    /// A refused flush retires that change if it was the only one.
     ///
     /// ```
     /// use reovim_client_api::outside;
     /// assert_eq!(outside::decl().method(0).unwrap().name, "changed");
     /// ```
-    api outside ver 1 {
+    api outside ver 3 {
         0 changed() -> bool: READ;
         1 discard(expected: u64) -> Rd: WRITE;
         2 abandon() -> (): WRITE;
         3 abandon_view(mount: Mount) -> (): WRITE;
-        4 overwrite() -> bool: WRITE;
+        4 overwrite(fix_eol: bool) -> bool: WRITE;
+        5 can_overwrite() -> bool: READ;
+        6 finish_line(at: u64) -> (): WRITE;
     }
     record Mount { buffer: Rd, source: Rd, view: Rd, draft: Rd }
 }

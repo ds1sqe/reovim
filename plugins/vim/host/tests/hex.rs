@@ -1420,3 +1420,25 @@ fn stale_paged_view_offers_only_quit() {
     assert_eq!(scene.go(":q!<CR>"), Step::Quit(0));
     assert_eq!(scene.source_byte(0), 0x0b);
 }
+
+#[test]
+fn rescue_stale_view_never_creates_a_file() {
+    refuse_copy(Scene::new("rescue-hex"), ":e! takes theirs");
+}
+
+#[test]
+fn rescue_stale_paged_view_never_creates_a_file() {
+    refuse_copy(Scene::large("rescue-paged"), ":q! quits without saving");
+}
+
+fn refuse_copy(mut scene: Scene, advice: &str) {
+    scene.rig.file("other", b"other\n");
+    let warning = format!("W12: changed in another Client. {advice}");
+    let _peer = stale_view(&mut scene, &warning);
+    for write in [":w copy<CR>", ":w! copy<CR>", ":w! other<CR>"] {
+        scene.go(write);
+        assert!(!scene.rig.dir().join("copy").exists());
+        assert_eq!(scene.rig.disk("other"), b"other\n");
+        assert_eq!(scene.source_byte(0), 0x0b);
+    }
+}

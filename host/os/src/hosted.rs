@@ -240,7 +240,7 @@ fn replace_inner(
         .write_all(bytes)
         .and_then(|()| observe(ReplaceStep::Written))
         .and_then(|()| {
-            install_temporary(path, &temporary, &file, old, &mut observe)
+            install_temporary(path, &temporary, &file, old, false, &mut observe)
         });
     if done.is_err() {
         let _ = std::fs::remove_file(&temporary);
@@ -253,6 +253,7 @@ fn install_temporary(
     temporary: &str,
     file: &File,
     old: Option<Metadata>,
+    exclusive: bool,
     mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
 ) -> io::Result<Stat> {
     if let Some(meta) = old {
@@ -261,7 +262,13 @@ fn install_temporary(
     let installed = stamp(temporary, &file.metadata()?, Kind::File);
     file.sync_all()?;
     observe(ReplaceStep::Synced)?;
-    std::fs::rename(temporary, path)?;
+    if exclusive {
+        // Link only the completed file. A competing creator wins intact.
+        std::fs::hard_link(temporary, path)?;
+        std::fs::remove_file(temporary)?;
+    } else {
+        std::fs::rename(temporary, path)?;
+    }
     observe(ReplaceStep::Installed)?;
     let parent = Path::new(path)
         .parent()
@@ -273,7 +280,7 @@ fn install_temporary(
 
 #[path = "staged.rs"]
 mod staged;
-pub use staged::{Staged, start_staged};
+pub use staged::{Staged, start_new, start_staged};
 
 const MAX_REPLACEMENTS: usize = 64;
 const MAX_REPLACEMENT_BYTES: usize = 64 << 20;

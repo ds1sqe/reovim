@@ -624,8 +624,14 @@ impl Buffers {
             return;
         };
         let outcome = self.advance_flush(rd, &mut flush);
+        let refused = outcome == Err(Error::Stale)
+            && flush.part == Part::Send
+            && !flush.uncertain();
         let changed = !matches!(outcome, Ok(false));
         let _ = finish_turn(&mut self.state.borrow_mut(), rd, flush, outcome);
+        if refused {
+            let _ = self.retire_eol(ctx, rd);
+        }
         if changed {
             let _ = ctx.changed(rd, Kind::Attrib);
         }

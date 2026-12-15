@@ -97,6 +97,7 @@ pub(in crate::buffers) fn candidate(tree: history::Tree) -> Draft {
         pending: Vec::new(),
         working: None,
         stale: None,
+        automatic_eol: None,
         readback: true,
         raw: false,
         corrections: None,

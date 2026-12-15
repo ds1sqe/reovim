@@ -99,6 +99,7 @@ const NODE: Flags = Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Conflict {
     Concurrent,
+    Behind,
     External,
 }
 
@@ -122,6 +123,8 @@ struct Draft {
     working: Option<Working>,
     /// Never replay the pending offsets after a conflict.
     stale: Option<Conflict>,
+    /// Generation whose only local change is a write's final LF.
+    automatic_eol: Option<u64>,
     readback: bool,
     raw: bool,
     corrections: Option<(u64, readback::Changed)>,
@@ -327,6 +330,7 @@ struct State {
     retaining: Option<Rd>,
     leases: BTreeMap<u64, Rd>,
     next_lease: u64,
+    eligibility: Option<overwrite::Eligibility>,
     flush_cursor: Option<Rd>,
     save_cursor: Option<Rd>,
     frozen_credit: Credit,
@@ -479,6 +483,7 @@ impl Buffers {
             pending,
             working: None,
             stale: None,
+            automatic_eol: None,
             readback,
             raw,
             corrections: None,
@@ -641,6 +646,7 @@ impl Buffers {
             log.edit(local.at, local.len, local.text.len())?;
         }
         draft.content(next)?;
+        draft.automatic_eol = None;
         draft.working = working;
         if overflow && let Some(log) = draft.working.as_mut() {
             log.overflow = true;
@@ -707,6 +713,7 @@ impl Buffers {
             // Retain the accepted image until explicit recovery.
             Err(Error::Stale) => {
                 self.on(rd, |draft| draft.stale = Some(Conflict::Concurrent))?;
+                self.retire_eol(ctx, rd)?;
                 self.syntax(rd, |syntax| syntax.retire(ctx))?;
                 Err(Error::Stale)
             }

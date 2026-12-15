@@ -2519,14 +2519,16 @@ impl Editor {
         bang: bool,
         text: String,
     ) -> Result<(), Error> {
-        let Some(target) = self.write_target(ctx, path, bang) else {
+        let Some(dest) = self.admitted(ctx, path, bang) else {
             return Ok(());
         };
-        if !bang && Some(target) == self.vim.borrow().source() {
-            self.fails(E140);
-            return Ok(());
+        let source = self.vim.borrow().source();
+        if let Some(rd) = source
+            && dest == write_targets::Destination::Existing(rd)
+        {
+            return self.lines_over(ctx, bang, text);
         }
-        self.start_bytes(ctx, target, text.into_bytes()).map(drop)
+        self.copy_bytes(ctx, path, dest, text.into_bytes()).map(drop)
     }
 
     /// `:{range}w!` with no path: those same lines over the draft's
@@ -2541,6 +2543,10 @@ impl Editor {
         text: String,
     ) -> Result<(), Error> {
         let source = self.vim.borrow().source();
+        if !bang && source.is_some() {
+            self.fails(E140);
+            return Ok(());
+        }
         if let Some(source) = source {
             return self.start_bytes(ctx, source, text.into_bytes()).map(drop);
         }
@@ -2553,9 +2559,22 @@ impl Editor {
 
     /// The newline `fixendofline` writes at the end of a last line
     /// that has none, before the write itself.
-    fn fixing(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let edit = self.vim.borrow_mut().fixed_eol();
-        edit.map_or(Ok(()), |edit| self.send(ctx, edit))
+    fn fixing(&self, mut ctx: &dyn Calls) -> Result<(), Error> {
+        if !needs_eol(self.vim.borrow().text().as_bytes()) {
+            return Ok(());
+        }
+        let stay = self.stay()?;
+        let edit = self.vim.borrow_mut().fixed_eol().ok_or(Error::Invalid)?;
+        if self.vim.borrow().source().is_none()
+            || self.is_repl()
+            || !ops::info(ctx, stay.draft)?
+                .apis
+                .contains(&reovim_client_api::outside::hash())
+        {
+            return self.send(ctx, edit);
+        }
+        self.sync(ctx)?;
+        reovim_client_api::outside::Call(&mut ctx, stay.h).finish_line(edit.at)
     }
 
     /// Check this draft, then the remaining user drafts before exit.
@@ -3010,7 +3029,8 @@ impl Editor {
         } else if mounted {
             ":e! takes theirs"
         } else {
-            ":w! keeps mine, :e! takes theirs"
+            let draft = numbered.unwrap_or(self.stay()?.draft);
+            saves::advice(ctx, draft)?
         };
         self.fails(&format!(
             "W12: {subject}changed in another Client. {advice}"
@@ -3378,6 +3398,19 @@ impl Editor {
         path: &str,
         bang: bool,
     ) -> Result<Option<Rd>, Error> {
+        let (dir, name) = self.write_parent(ctx, path)?;
+        match made(ctx, dir, "create", name) {
+            Err(Error::Stale) if bang => ops::lookup(ctx, dir, name).map(Some),
+            Err(Error::Stale) => Ok(None),
+            made => made.map(Some),
+        }
+    }
+
+    fn write_parent<'a>(
+        &self,
+        ctx: &dyn Calls,
+        path: &'a str,
+    ) -> Result<(Rd, &'a str), Error> {
         let (from, rest) = self.from(path);
         let steps = rest.split('/').filter(|n| !n.is_empty() && *n != ".");
         let names: Vec<&str> = steps.collect();
@@ -3388,11 +3421,7 @@ impl Editor {
         for step in dirs {
             dir = below(ctx, dir, step)?;
         }
-        match made(ctx, dir, "create", name) {
-            Err(Error::Stale) if bang => ops::lookup(ctx, dir, name).map(Some),
-            Err(Error::Stale) => Ok(None),
-            made => made.map(Some),
-        }
+        Ok((dir, name))
     }
 
     /// Whether the Buffer holds what its source has not.
@@ -3539,6 +3568,10 @@ fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
     Ok(tree.head != tree.published)
 }
 
+fn needs_eol(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && !bytes.ends_with(b"\n")
+}
+
 fn start_draft(
     mut ctx: &dyn Calls,
     h: Handle,
@@ -3552,12 +3585,17 @@ fn start_draft(
         return saves::start_source(ctx, h, &apis, bang);
     }
     let bytes = ops::whole(ctx, h)?;
-    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-        text::Call(&mut ctx, h).replace(text::Edit {
-            at: bytes.len() as u64,
-            len: 0,
-            text: String::from("\n"),
-        })?;
+    if needs_eol(&bytes) {
+        let at = bytes.len() as u64;
+        if apis.contains(&reovim_client_api::outside::hash()) {
+            reovim_client_api::outside::Call(&mut ctx, h).finish_line(at)?;
+        } else {
+            text::Call(&mut ctx, h).replace(text::Edit {
+                at,
+                len: 0,
+                text: String::from("\n"),
+            })?;
+        }
     }
     saves::start_source(ctx, h, &apis, bang)
 }

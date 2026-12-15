@@ -6,6 +6,12 @@ use alloc::format;
 use reovim_fs_api::entry;
 use reovim_text_api::file;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    Existing(Rd),
+    Missing,
+}
+
 struct Target {
     rd: Rd,
     directory: bool,
@@ -58,12 +64,30 @@ impl Target {
 }
 
 impl Editor {
-    pub(super) fn write_target(
+    pub(super) fn resolve_target(
         &self,
         ctx: &dyn Calls,
         path: &str,
         bang: bool,
+        dest: Destination,
     ) -> Option<Rd> {
+        if let Destination::Existing(rd) = dest {
+            return Some(rd);
+        }
+        match self.making(ctx, path, bang) {
+            Ok(Some(rd)) => return Some(rd),
+            Ok(None) => self.fails(E13),
+            Err(error) => self.fails(&format!("{E212}: {error:?}")),
+        }
+        None
+    }
+
+    pub(super) fn admitted(
+        &self,
+        ctx: &dyn Calls,
+        path: &str,
+        bang: bool,
+    ) -> Option<Destination> {
         match self.destination(ctx, path, bang) {
             Ok(target) => target,
             Err(error) => {
@@ -78,7 +102,7 @@ impl Editor {
         ctx: &dyn Calls,
         path: &str,
         bang: bool,
-    ) -> Result<Option<Rd>, Error> {
+    ) -> Result<Option<Destination>, Error> {
         let rd = self.at(ctx, path)?;
         let target = rd.map(|rd| Target::read(ctx, rd)).transpose()?.flatten();
         let source = self.vim.borrow().source();
@@ -94,15 +118,15 @@ impl Editor {
             return Ok(None);
         }
         if own {
-            return Ok(source);
+            return Ok(source.map(Destination::Existing));
         }
         if loaded_write_target(self, ctx, path, rd, target.as_ref())? {
             self.fails("E139: File is loaded in another buffer");
             return Ok(None);
         }
         let dest = match target {
-            Some(target) => bang.then_some(target.rd),
-            None => self.making(ctx, path, bang)?,
+            Some(target) => bang.then_some(Destination::Existing(target.rd)),
+            None => Some(Destination::Missing),
         };
         if dest.is_none() {
             self.fails(E13);

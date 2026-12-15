@@ -59,7 +59,7 @@ enum Observation {
 /// The Driver and its Module in one; pass it twice at `load`.
 pub struct Fs {
     root: String,
-    decls: [Decl; 3],
+    decls: [Decl; 4],
     pages: RefCell<BTreeMap<u64, members::Remaining>>,
     nodes: RefCell<BTreeMap<Rd, Node>>,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
@@ -127,7 +127,12 @@ impl Fs {
     pub fn new(root: String) -> Self {
         Self {
             root,
-            decls: [fs::decl(), scan::decl(), reovim_fs_api::members::decl()],
+            decls: [
+                fs::decl(),
+                scan::decl(),
+                reovim_fs_api::members::decl(),
+                reovim_fs_api::creation::decl(),
+            ],
             pages: RefCell::default(),
             nodes: RefCell::new(BTreeMap::new()),
             saves: RefCell::default(),
@@ -457,6 +462,12 @@ impl Driver for Fs {
             let issuer = sources::Issuing { fs: self, cookie: h };
             return reovim_sdk::source2::dispatch(
                 &issuer, ctx, rd, number, input,
+            )
+            .into();
+        }
+        if api == reovim_fs_api::creation::hash() {
+            return reovim_fs_api::creation::dispatch(
+                self, ctx, rd, number, input,
             )
             .into();
         }

@@ -26,6 +26,7 @@ fn cause(error: reovim_host::Error) -> String {
 
 pub struct Save {
     source: Rd,
+    creating: bool,
     path: String,
     writer: Writer,
     installed: Option<(u64, (u64, u64))>,
@@ -98,7 +99,14 @@ impl Fs {
         let status = store::Status { done: false, error: String::new() };
         self.saves.borrow_mut().insert(
             job,
-            Save { source, path, writer, status, installed: None },
+            Save {
+                source,
+                creating: false,
+                path,
+                writer,
+                status,
+                installed: None,
+            },
         );
         Ok(())
     }
@@ -139,7 +147,9 @@ impl Fs {
         let mut saves = self.saves.borrow_mut();
         let save = saves.get_mut(&rd).ok_or(Error::Gone)?;
         let result = (!save.status.done).then(|| save.writer.poll()).flatten();
-        if let Some(Ok(stat)) = result {
+        if let Some(Ok(stat)) = result
+            && !save.creating
+        {
             let (_, version) =
                 self.record(save.source, super::Observation::Present(stat))?;
             save.installed = Some((version, stat.identity));
@@ -161,15 +171,44 @@ impl Fs {
     }
 }
 
+impl reovim_fs_api::creation::Api for Fs {
+    fn begin_new(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        file: reovim_fs_api::creation::File,
+    ) -> Result<Rd, Error> {
+        let reovim_fs_api::creation::File { name, length } = file;
+        let (dir, directory) = self.path(rd)?;
+        if !directory || !super::valid(&name) {
+            return Err(Error::Invalid);
+        }
+        self.stage(ctx, rd, super::join(&dir, &name), length, true)
+    }
+}
+
 impl store::staging::Api for Fs {
     fn begin(&self, ctx: &dyn Calls, rd: Rd, length: u64) -> Result<Rd, Error> {
+        self.stage(ctx, rd, self.checked(ctx, rd, true)?, length, false)
+    }
+}
+
+impl Fs {
+    fn stage(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        path: String,
+        length: u64,
+        creating: bool,
+    ) -> Result<Rd, Error> {
         if self.saves.borrow().len() >= MAX_SAVES {
             return Err(Error::NoSpace);
         }
-        let path = self.checked(ctx, rd, true)?;
         self.idle(ctx, &path)?;
-        let job = ctx.register(DriverId(0), ops::parent(ctx, rd)?, None)?;
-        let result = self.begin_staged(ctx, job, rd, path, length);
+        let parent = if creating { rd } else { ops::parent(ctx, rd)? };
+        let job = ctx.register(DriverId(0), parent, None)?;
+        let result = self.begin_staged(ctx, job, rd, path, length, creating);
         if result.is_err() {
             let _ = ctx.unregister(job);
         }
@@ -185,18 +224,30 @@ impl Fs {
         source: Rd,
         path: String,
         length: u64,
+        creating: bool,
     ) -> Result<(), Error> {
-        ctx.report(
-            job,
-            Flags::READ.union(Flags::WRITE),
-            &[store::staged::decl(), store::version::decl(), installed::decl()],
-        )?;
-        let writer = host::start_staged(&path, length).map_err(write_error)?;
+        let flags = Flags::READ.union(Flags::WRITE);
+        let writer = if creating {
+            ctx.report(job, flags, &[store::staged::decl()])?;
+            host::start_new(&path, length)
+        } else {
+            ctx.report(
+                job,
+                flags,
+                &[
+                    store::staged::decl(),
+                    store::version::decl(),
+                    installed::decl(),
+                ],
+            )?;
+            host::start_staged(&path, length)
+        }
+        .map_err(write_error)?;
         let writer = Writer::Stream { writer, at: 0, length, sealed: false };
         let status = store::Status { done: false, error: String::new() };
         self.saves.borrow_mut().insert(
             job,
-            Save { source, path, writer, status, installed: None },
+            Save { source, creating, path, writer, status, installed: None },
         );
         Ok(())
     }

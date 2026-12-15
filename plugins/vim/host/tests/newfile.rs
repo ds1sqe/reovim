@@ -1164,3 +1164,330 @@ fn abandoned_unflushed_text_is_not_reported_as_kept() {
     typed(&peer, &mut other, ":w<CR>");
     assert_eq!(rig.disk("b"), b"Csecond\n");
 }
+
+fn rescue_copy(local: bool) {
+    let rig = Rig::new(if local { "rescue-stale" } else { "rescue-behind" });
+    rig.file("t", b"tee\n");
+    let (peer, mut other) = open(&rig, "t");
+    let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+    if local {
+        typed(&host, &mut tui, "iy");
+    }
+    typed(&peer, &mut other, "ix<Esc>");
+    if local {
+        typed(&host, &mut tui, "<Esc>");
+    }
+    let expected = if local { "ytee\n" } else { "tee\n" };
+    for (write, name) in [(":w", "a"), (":w!", "b")] {
+        typed(&host, &mut tui, &format!("{write} {name}<CR>"));
+        assert_eq!(rig.disk(name), expected.as_bytes());
+        assert_eq!(vim.text(), expected);
+        assert_eq!(rig.disk("t"), b"tee\n");
+    }
+    typed(&host, &mut tui, ":w a<CR>");
+    assert_eq!(vim.message(), E13);
+    rig.file("c", b"old");
+    typed(&host, &mut tui, ":w! c<CR>");
+    assert_eq!(rig.disk("c"), expected.as_bytes());
+    typed(&host, &mut tui, ":w<CR>");
+    assert!(vim.message().starts_with("W12:"), "{}", vim.message());
+    typed(&host, &mut tui, ":e!<CR>");
+    assert_eq!(vim.text(), "xtee\n");
+}
+
+#[test]
+fn rescue_stale_file() {
+    rescue_copy(true);
+}
+
+#[test]
+fn rescue_behind_file() {
+    rescue_copy(false);
+}
+
+#[test]
+fn rescue_idle_client_can_only_reload() {
+    let rig = Rig::new("rescue-idle");
+    rig.file("t", b"tee\n");
+    let (peer, mut other) = open(&rig, "t");
+    let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+    typed(&peer, &mut other, "ix<Esc>");
+    for write in [":w<CR>", ":w!<CR>"] {
+        typed(&host, &mut tui, write);
+        assert_eq!(
+            vim.message(),
+            "W12: changed in another Client. :e! takes theirs"
+        );
+        assert_eq!(rig.disk("t"), b"tee\n");
+    }
+    typed(&host, &mut tui, ":e!<CR>");
+    assert_eq!(vim.text(), "xtee\n");
+}
+
+fn rescue_only(bytes: &[u8], reason: &str) {
+    let rig = Rig::new(&format!("rescue-{}", bytes.len()));
+    rig.file("t", bytes);
+    let (peer, mut other) = open(&rig, "t");
+    let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+    typed(&host, &mut tui, "iy");
+    typed(&peer, &mut other, "ix<Esc>");
+    typed(&host, &mut tui, "<Esc>:w<CR>");
+    let warning = vim.message();
+    assert!(
+        warning.contains(":w NAME") && warning.contains(":e!"),
+        "{warning}"
+    );
+    assert!(!warning.contains(":w!"));
+    typed(&host, &mut tui, ":w!<CR>");
+    assert!(vim.message().contains(reason), "{}", vim.message());
+    typed(&host, &mut tui, ":w copy<CR>");
+    assert_eq!(vim.message(), "written");
+    assert!(rig.disk("copy").iter().eq(b"y".iter().chain(with_eol(bytes))));
+    assert!(rig.disk("t").iter().eq(bytes));
+}
+
+#[test]
+fn rescue_invalid_utf8() {
+    rescue_only(b"te\xffe\nl2\n", "UTF-8");
+}
+
+#[test]
+fn rescue_invalid_utf8_across_chunks() {
+    rescue_only(&[b"tee\n".as_slice(), &vec![255; 70_000]].concat(), "UTF-8");
+}
+
+#[test]
+fn rescue_beyond_a_wire_frame() {
+    let mut bytes = b"tee\n".to_vec();
+    bytes.resize(17 << 20, b'a');
+    bytes.push(b'\n');
+    rescue_only(&bytes, "too large");
+}
+
+#[test]
+fn rescue_overwrite_undo_includes_the_final_newline() {
+    let rig = Rig::new("rescue-eol");
+    rig.file("t", b"tee");
+    let (peer, mut other) = open(&rig, "t");
+    let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+    typed(&host, &mut tui, "iy");
+    typed(&peer, &mut other, "ix<Esc>");
+    typed(&host, &mut tui, "<Esc>:w!<CR>");
+    assert_eq!(rig.disk("t"), b"ytee\n");
+    typed(&host, &mut tui, "u");
+    assert_eq!(vim.text(), "xtee");
+}
+
+/// The rig calls the observer after dispatch, before returning the reply.
+/// Let the other Client edit at that point, with the writer still waiting.
+fn edit_during_copy(
+    rig: &Rig,
+    peer: Rc<Host>,
+    other: Tui,
+    keys: &'static str,
+) -> Rc<std::cell::Cell<bool>> {
+    use reovim_fs_api::{creation, fs};
+    use reovim_kernel_interface::Op;
+    use std::cell::Cell;
+    let ran = Rc::new(Cell::new(false));
+    let edited = ran.clone();
+    let other = Cell::new(Some((peer, other)));
+    rig.observe(move |op| {
+        let Op::Call { api, method: 0, .. } = op else { return };
+        if ![fs::hash(), creation::hash()].contains(api) {
+            return;
+        }
+        let Some((peer, mut tui)) = other.take() else { return };
+        typed(&peer, &mut tui, keys);
+        edited.set(true);
+    });
+    ran
+}
+
+#[test]
+fn copy_survives_a_peer_edit_during_creation() {
+    for command in [":w copy<CR>", ":w! copy<CR>"] {
+        let rig = Rig::new("copy-race");
+        rig.file("t", b"tee\n");
+        let (peer, other) = open(&rig, "t");
+        let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+        let edited = edit_during_copy(&rig, peer, other, "ix<Esc>");
+        typed(&host, &mut tui, command);
+        assert!(edited.get());
+        assert_eq!(rig.disk("copy"), b"tee\n");
+        assert_eq!(vim.message(), "written");
+        typed(&host, &mut tui, ":e!<CR>");
+        assert_eq!(vim.text(), "xtee\n");
+    }
+}
+
+fn mounted_copy_race(paged: bool) {
+    let rig = Rig::new(if paged { "paged-copy-race" } else { "hex-copy-race" });
+    rig.load("hex", reovim_module_hex::boot("")).unwrap();
+    rig.file("t", &[0, 255, 65, 46]);
+    if paged {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(rig.dir().join("t"))
+            .unwrap()
+            .set_len(100_000_000)
+            .unwrap();
+    }
+    let (peer, mut other) = open(&rig, "t");
+    let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+    typed(&peer, &mut other, ":mount hex<CR>");
+    typed(&host, &mut tui, ":mount hex<CR>");
+    let edited = edit_during_copy(&rig, peer, other, "11lrB");
+    typed(&host, &mut tui, ":w copy<CR>");
+    assert!(edited.get());
+    assert!(!rig.dir().join("copy").exists(), "{}", vim.message());
+    assert!(vim.message().contains("Stale"), "{}", vim.message());
+}
+
+#[test]
+fn copy_refuses_a_changed_hex_source_before_installing() {
+    mounted_copy_race(false);
+}
+
+#[test]
+fn copy_refuses_a_changed_paged_source_before_installing() {
+    mounted_copy_race(true);
+}
+
+#[test]
+fn copy_range_beyond_one_frame() {
+    let rig = Rig::new("copy-range");
+    let mut bytes = b"tee\n".to_vec();
+    bytes.resize(17 << 20, b'a');
+    rig.file("t", &bytes);
+    let (peer, mut other) = open(&rig, "t");
+    let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+    typed(&host, &mut tui, "iy");
+    typed(&peer, &mut other, "ix<Esc>");
+    typed(&host, &mut tui, "<Esc>");
+    for (command, path) in [("w", "one"), ("w!", "two")] {
+        typed(&host, &mut tui, &format!(":%{command} {path}<CR>"));
+        assert_eq!(vim.message(), "written");
+        let expected = b"y".iter().chain(&bytes).chain(b"\n");
+        assert!(rig.disk(path).iter().eq(expected));
+    }
+    assert!(rig.disk("t").iter().eq(&bytes));
+}
+
+#[test]
+fn copy_uses_the_same_end_of_line_rule_after_a_conflict() {
+    let raw = [b"tee\n".as_slice(), &vec![255; 70_000]].concat();
+    for bytes in [b"tee".as_slice(), b"tee\n", &raw] {
+        let rig = Rig::new("copy-eol");
+        rig.file("t", bytes);
+        rig.file("fresh", bytes);
+        let (fresh, mut current) = open(&rig, "fresh");
+        typed(&fresh, &mut current, "iy<Esc>:w before<CR>");
+        typed(&fresh, &mut current, ":%w lines<CR>");
+        let (peer, mut other) = open(&rig, "t");
+        let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+        typed(&host, &mut tui, "iy");
+        typed(&peer, &mut other, "ix<Esc>");
+        typed(&host, &mut tui, "<Esc>");
+        assert!(vim.message().starts_with("W12:"), "{}", vim.message());
+        typed(&host, &mut tui, ":w! after<CR>");
+        typed(&host, &mut tui, ":%w! again<CR>");
+        let ordinary = rig.disk("before");
+        assert!(ordinary.iter().eq(b"y".iter().chain(with_eol(bytes))));
+        assert!(rig.disk("after").iter().eq(&ordinary));
+        assert!(rig.disk("lines").iter().eq(&rig.disk("again")));
+    }
+}
+
+fn with_eol(bytes: &[u8]) -> impl Iterator<Item = &u8> {
+    bytes.iter().chain((!bytes.ends_with(b"\n")).then_some(&b'\n'))
+}
+
+#[test]
+fn copy_advice_checks_the_live_text_after_a_hex_edit() {
+    for size in [4, 70_000] {
+        let rig = Rig::new("copy-hex-advice");
+        rig.load("hex", reovim_module_hex::boot("")).unwrap();
+        let mut bytes = b"tee\n".to_vec();
+        bytes.resize(size, b'a');
+        rig.file("t", &bytes);
+        let (peer, mut other) = open(&rig, "t");
+        let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+        typed(&host, &mut tui, "iy");
+        typed(&peer, &mut other, ":mount hex<CR>10lrF");
+        typed(&host, &mut tui, "<Esc>");
+        let advice = vim.message();
+        assert!(
+            advice.contains(":w NAME") && advice.contains(":e!"),
+            "{advice}"
+        );
+        assert!(!advice.contains(":w!"));
+        typed(&host, &mut tui, ":w!<CR>");
+        assert!(vim.message().contains("UTF-8"), "{}", vim.message());
+        typed(&host, &mut tui, ":w copy<CR>");
+        assert!(
+            rig.disk("copy").iter().eq(b"y".iter().chain(with_eol(&bytes)))
+        );
+        assert_eq!(rig.disk("t"), bytes);
+    }
+}
+
+#[test]
+fn copy_w12_tracks_a_later_hex_edit() {
+    let rig = Rig::new("copy-advice-again");
+    rig.load("hex", reovim_module_hex::boot("")).unwrap();
+    rig.file("t", b"tee\n");
+    let (peer, mut other) = open(&rig, "t");
+    let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+    typed(&host, &mut tui, "iy");
+    typed(&peer, &mut other, "ix<Esc>");
+    typed(&host, &mut tui, "<Esc>");
+    assert!(vim.message().contains(":w!"), "{}", vim.message());
+    typed(&peer, &mut other, ":mount hex<CR>10lrF");
+    typed(&host, &mut tui, "u");
+    assert!(vim.message().contains(":w NAME"), "{}", vim.message());
+}
+
+#[test]
+fn copy_idle_behind_without_lf_only_offers_reload() {
+    for size in [3, (15 << 20) + 10] {
+        let rig = Rig::new("copy-idle");
+        let mut bytes = b"tee".to_vec();
+        bytes.resize(size, b'a');
+        rig.file("t", &bytes);
+        let (peer, mut other) = open(&rig, "t");
+        let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+        typed(&peer, &mut other, "ix<Esc>");
+        for command in [":w<CR>", ":w!<CR>"] {
+            typed(&host, &mut tui, command);
+            assert_eq!(
+                vim.message(),
+                "W12: changed in another Client. :e! takes theirs"
+            );
+            assert!(vim.text().as_bytes().iter().eq(&bytes));
+            assert!(!status(&mut tui).contains("[+]"));
+            assert!(rig.disk("t").iter().eq(&bytes));
+        }
+        typed(&host, &mut tui, ":e!<CR>");
+        assert!(vim.text().as_bytes().iter().eq(b"x".iter().chain(&bytes)));
+    }
+}
+
+#[test]
+fn copy_overwrite_undo_at_the_pending_limit() {
+    for size in [(15 << 20) - 2, (15 << 20) - 1] {
+        let rig = Rig::new("copy-undo-limit");
+        let mut bytes = b"tee\n".to_vec();
+        bytes.resize(size, b'a');
+        rig.file("t", &bytes);
+        let (peer, mut other) = open(&rig, "t");
+        let (host, mut tui, vim) = editor(&rig, "", Some("t"), None);
+        typed(&host, &mut tui, "iy");
+        typed(&peer, &mut other, "ix<Esc>");
+        typed(&host, &mut tui, "<Esc>:w!<CR>");
+        assert_eq!(vim.message(), "written");
+        assert!(rig.disk("t").iter().eq(b"y".iter().chain(with_eol(&bytes))));
+        typed(&host, &mut tui, "u");
+        assert!(vim.text().as_bytes().iter().eq(b"x".iter().chain(&bytes)));
+    }
+}

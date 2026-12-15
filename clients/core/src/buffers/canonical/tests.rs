@@ -36,6 +36,7 @@ fn draft() -> Draft {
         working: None,
         pending: vec![text::Edit { at: 0, len: 1, text: "a".into() }],
         stale: None,
+        automatic_eol: None,
         readback: true,
         raw: false,
         corrections: None,

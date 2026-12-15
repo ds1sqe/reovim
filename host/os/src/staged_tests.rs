@@ -138,9 +138,10 @@ fn staged_failures_before_install_preserve_bytes_and_later_failure_is_truthful()
         let (sender, receiver) = std::sync::mpsc::sync_channel(2);
         sender.send(Part::Bytes(b"after".to_vec())).unwrap();
         sender.send(Part::Seal).unwrap();
-        let result = receive(path.to_str().unwrap(), 5, &receiver, |at| {
-            injected(at, step)
-        });
+        let result =
+            receive(path.to_str().unwrap(), 5, &receiver, false, |at| {
+                injected(at, step)
+            });
         assert_eq!(result, Err(Error::Io));
         let expected: &[u8] =
             if step == ReplaceStep::Installed { b"after" } else { b"before" };
@@ -160,4 +161,18 @@ fn injected(
         return Err(std::io::ErrorKind::Other.into());
     }
     Ok(())
+}
+
+#[test]
+fn new_file_stays_absent_until_seal_and_cannot_clobber_a_racer() {
+    let path = path("exclusive");
+    std::fs::remove_file(&path).unwrap();
+    let mut job = super::start_new(path.to_str().unwrap(), 4).unwrap();
+    append(&mut job, 0, b"mine");
+    assert!(!path.exists());
+    std::fs::write(&path, b"theirs").unwrap();
+    seal(&mut job);
+    assert_eq!(outcome(&mut job), Err(Error::Exists));
+    assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+    std::fs::remove_file(path).unwrap();
 }
