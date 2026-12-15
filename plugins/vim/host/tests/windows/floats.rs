@@ -2,7 +2,11 @@
 
 use super::{Error, NONE, Rd, Windows, read_current, windows};
 
-const fn placement(window: Rd, anchor: Rd, focusable: bool) -> windows::Float {
+pub const fn placement(
+    window: Rd,
+    anchor: Rd,
+    focusable: bool,
+) -> windows::Float {
     windows::Float {
         window,
         anchor,

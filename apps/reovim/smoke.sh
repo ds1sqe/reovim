@@ -1484,14 +1484,8 @@ wanted+=$'\nbind <Leader>q quit'
 wanted+=$'\nbind <Leader>qa "qa" "Quit all"'
 wanted+=$'\nbind <Leader>sC "pick commands" "Find command"'
 wanted+=$'\nbind <Leader>sg "sg" "Search file contents"'
-wanted+=$'\nbind <Leader>tL "set relativenumber!" "Toggle relative numbers"'
-wanted+=$'\nbind <Leader>tT "set syntax!" "Toggle syntax highlighting"'
-wanted+=$'\nbind <Leader>tb "set colorscheme!" "Cycle color scheme"'
-wanted+=$'\nbind <Leader>tc "set conceal!" "Toggle Markdown markers"'
-wanted+=$'\nbind <Leader>tg "set indentguides!" "Toggle indent guides"'
-wanted+=$'\nbind <Leader>th "set hlsearch!" "Toggle search highlights"'
-wanted+=$'\nbind <Leader>tl "set number!" "Toggle line numbers"'
-wanted+=$'\nbind <Leader>tw "set wrap!" "Toggle wrap"'
+toggles="$ROOT/plugins/vim/host/tests/common/toggle-bindings.txt"
+wanted+=$'\n'"$(cat "$toggles")"
 wanted+=$'\nbind <Leader>uo "options" "Options list"'
 wanted+=$'\nbind <Leader>w write'
 wanted+=$'\nbind <Leader>y "point -yank" "Copy point to clipboard"'
@@ -1745,6 +1739,8 @@ toggle_pair h hlsearch 0 1
 toggle_pair b colorscheme default alternate
 toggle_pair c conceal 1 0
 toggle_pair T syntax 1 0
+toggle_pair a autoresize 1 0
+toggle_pair f focuscolumns 1 0
 for finish in Escape Enter; do
     keys preview Space u o
     shown preview 'colorscheme: default'

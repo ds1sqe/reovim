@@ -215,13 +215,17 @@ impl Chrome {
     }
 
     pub(super) fn top(&self, rows: u16) -> u16 {
+        self.top_with_panel(rows, self.panel(rows))
+    }
+
+    fn top_with_panel(&self, rows: u16, panel: u16) -> u16 {
         let visible = self
             .bars
             .iter()
             .find(|bar| bar.role == "bufferline")
             .map_or_else(|| self.tabs.visible(), |bar| bar.shown.over != NONE);
         u16::from(
-            rows >= 3 + self.panel(rows).max(self.popup_rows(rows))
+            rows >= 3 + panel.max(self.popup_rows(rows))
                 && self.tabs.enabled()
                 && visible,
         )
@@ -314,10 +318,24 @@ impl Chrome {
     }
 
     pub(super) fn height(&self, rows: u16) -> u16 {
+        self.height_with_panel(rows, self.panel(rows))
+    }
+
+    // A command can move focus before the minibuffer has been dismissed.
+    // Its temporary rows must not determine persistent split weights.
+    pub(super) fn heights(&self, rows: u16) -> (u16, u16) {
+        let panel = self.panel(rows);
+        let height = self.height_with_panel(rows, panel);
+        let settled =
+            if panel == 0 { height } else { self.height_with_panel(rows, 0) };
+        (height, settled)
+    }
+
+    fn height_with_panel(&self, rows: u16, panel: u16) -> u16 {
         rows.max(1)
-            .saturating_sub(self.top(rows))
-            .saturating_sub(u16::from(self.status(rows)))
-            .saturating_sub(self.panel(rows))
+            .saturating_sub(self.top_with_panel(rows, panel))
+            .saturating_sub(u16::from(rows >= 2 + panel))
+            .saturating_sub(panel)
     }
 
     pub(super) fn has(&self, role: &str) -> bool {

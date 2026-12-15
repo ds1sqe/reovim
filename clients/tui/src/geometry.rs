@@ -34,6 +34,7 @@ pub struct Geometry {
     manager: Rd,
     size: Cell<(u64, u64)>,
     screen_rows: Cell<u64>,
+    settled_rows: Cell<u64>,
     layouts: Rc<crate::layout::Layouts>,
     places: RefCell<Option<Rc<places::Places>>>,
     cached: RefCell<Option<Allocation>>,
@@ -58,6 +59,7 @@ impl Geometry {
             manager,
             size: Cell::new((80, 23)),
             screen_rows: Cell::new(24),
+            settled_rows: Cell::new(23),
             layouts,
             places: RefCell::default(),
             cached: RefCell::new(None),
@@ -79,7 +81,8 @@ impl Geometry {
         Ok(provider)
     }
 
-    pub fn size(&self, cols: u16, rows: u16, screen_rows: u16) {
+    pub fn size(&self, cols: u16, rows: u16, screen_rows: u16, settled: u16) {
+        self.settled_rows.set(u64::from(settled.max(1)));
         if self.screen_rows.replace(u64::from(screen_rows))
             != u64::from(screen_rows)
         {
@@ -382,9 +385,13 @@ impl geometry::Api for Geometry {
         _: Rd,
         request: geometry::Fit,
     ) -> Result<geometry::Weights, Error> {
+        let mut bounds = request.tree.size.clone();
+        if request.axis == 0 && request.size == 0 {
+            bounds.rows = self.settled_rows.get();
+        }
         let size = self
             .places(ctx, request.tree.revision)?
-            .files(&request.tree.size, self.screen_rows.get());
+            .files(&bounds, self.screen_rows.get());
         let tree = self.tree(ctx, &request.tree)?;
         weights_page(
             &tree.fit(&size, request.window, request.axis, request.size)?,

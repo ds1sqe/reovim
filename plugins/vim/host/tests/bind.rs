@@ -416,6 +416,8 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "foldignore",
             "scrollbar",
             "kinetic",
+            "autoresize",
+            "focuscolumns",
             "showtabline",
             "colorscheme",
             "output",

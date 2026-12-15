@@ -60,3 +60,29 @@ holds "$DIR/tiles/plan.md" $'Ltile-start\nsecond'
 keys tiles : q a Enter
 ended tiles
 [[ "$ENDED" == 0 ]] || fail "window mode pane did not quit"
+
+# Different file names prove that each frame follows the focus key.
+printf 'left-file\nnext\n' > "$DIR/tiles/left.txt"
+printf 'right-file\nnext\n' > "$DIR/tiles/right.txt"
+sized growth "$DIR/tiles" 200 40 "$BIN right.txt"
+editing growth right.txt
+keys growth : 'vsplit left.txt' Enter
+editing growth left.txt
+shown growth '^.\{124\}│.*right-file'
+keys growth C-l
+editing growth right.txt
+shown growth '^.\{75\}│.*right-file'
+keys growth C-h
+editing growth left.txt
+shown growth '^.\{124\}│.*right-file'
+keys growth : 'set noautoresize' Enter
+shown growth 'autoresize: off' bottom
+keys growth C-l
+editing growth right.txt
+shown growth '^.\{124\}│.*right-file'
+keys growth C-h j
+shown growth 'left.txt  2:1  r' bottom
+shown growth '^.\{124\}│.*right-file'
+keys growth : qa Enter
+ended growth
+[[ "$ENDED" == 0 ]] || fail "focused tiles did not quit"

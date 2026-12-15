@@ -1,5 +1,6 @@
 //! Cell calculations over the Client's logical tree.
 
+mod growth;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use reovim_client_api::windows::{geometry, windows};
@@ -181,6 +182,9 @@ impl Tree {
         axis: u8,
         desired: u64,
     ) -> Result<Vec<geometry::Weight>, Error> {
+        if axis == 0 && desired == 0 {
+            return self.grow(size, window);
+        }
         if !matches!(axis, 1 | 2) {
             return Err(Error::Invalid);
         }

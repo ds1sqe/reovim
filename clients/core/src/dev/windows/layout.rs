@@ -1,8 +1,8 @@
-//! Read the same geometry plans used to change the layout.
+//! Geometry plans for window commands, focus changes and hints.
 
 use super::{
-    Calls, Dev, Error, NONE, Rd, Vec, fit_weights, geometry, geometry_weights,
-    windows,
+    Calls, Dev, Error, Kind, NONE, Rd, Vec, fit_weights, geometry,
+    geometry_weights, windows,
 };
 
 type Plan = Result<Vec<geometry::Weight>, Error>;
@@ -92,5 +92,79 @@ impl Dev {
             geometry::Call(&mut ctx, h)
                 .equalize(geometry::Equalize { tree: tree.clone(), after })
         })
+    }
+
+    pub(in crate::dev) fn notify_windows(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<(), Error> {
+        self.announce_windows(ctx, false)
+    }
+
+    pub(in crate::dev) fn fit_enabled(
+        &self,
+        ctx: &dyn Calls,
+    ) -> Result<(), Error> {
+        self.announce_windows(ctx, true)
+    }
+
+    fn announce_windows(
+        &self,
+        ctx: &dyn Calls,
+        enabled: bool,
+    ) -> Result<(), Error> {
+        // Focus is already committed. A failed optional fit must not turn
+        // a successful move or split into a refusal.
+        if let Err(error) = self.fit_new_tile(ctx, enabled) {
+            let message =
+                alloc::format!("{}autoresize: {error:?}", crate::dev::WARN);
+            let log = reovim_sdk::cell::resolve(
+                ctx,
+                crate::client::ROOT,
+                "/sys/log",
+            )?;
+            reovim_sdk::ops::put(ctx, log, message.into_bytes())?;
+        }
+        let s = self.state.borrow();
+        let mut changed = alloc::vec![s.model.windows, s.model.tabs_home];
+        changed.extend(s.model.order.iter().copied());
+        changed.extend(s.model.nodes.keys().copied());
+        changed.extend(s.panes.keys().copied());
+        drop(s);
+        for rd in changed {
+            ctx.changed(rd, Kind::Modify)?;
+        }
+        Ok(())
+    }
+
+    // Compare file tiles after the complete change, including any removals.
+    // A round trip through a tool must preserve a manual size.
+    fn fit_new_tile(
+        &self,
+        mut ctx: &dyn Calls,
+        enabled: bool,
+    ) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        let model = &mut state.model;
+        let window = model.active.focused;
+        if !enabled && model.last_tile == window {
+            return Ok(());
+        }
+        let Ok(leaf) = model.leaf(window) else { return Ok(()) };
+        model.last_tile = window;
+        if !model.autoresize
+            || model.geometry.is_none()
+            || model.active.zoomed != NONE
+            || leaf == model.active.root
+        {
+            return Ok(());
+        }
+        drop(state);
+        let (h, tree) = self.geometry_tree(ctx)?;
+        let request =
+            geometry::Fit { tree, window, axis: 0, size: 0, after: NONE };
+        let mut call = geometry::Call(&mut ctx, h);
+        let weights = fit_weights(&mut call, &request)?;
+        self.state.borrow_mut().model.weights(weights)
     }
 }

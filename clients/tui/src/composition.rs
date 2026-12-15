@@ -95,6 +95,8 @@ impl Tui {
         if self.pane.view_failed {
             return Ok(None);
         }
+        self.pane.options.show_columns =
+            focused || !self.pane.options.columns.focus_only;
         let result = self.lay().and_then(|()| {
             self.laid_out(cols, height.saturating_add(1), focused)
         });

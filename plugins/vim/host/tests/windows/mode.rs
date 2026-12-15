@@ -1,4 +1,5 @@
 //! Window identity, size and editing mode through the public TUI.
+mod growth;
 use super::{Rd, Windows, common, read_current, window};
 use reovim_client_tui::Tui;
 use reovim_sdk::{cell, decode, ops, walk::ROOT};

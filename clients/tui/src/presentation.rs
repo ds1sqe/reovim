@@ -124,13 +124,11 @@ impl Tui {
     }
 
     fn gutter(&self, width: usize, any_signs: bool) -> usize {
-        let sign_column =
-            crate::signs::shown(&self.pane.options.values, any_signs)
-                && width
-                    > view_options::fold_width(
-                        &self.pane.options.values,
-                        width,
-                    ) + 1;
+        let sign_column = self.pane.options.show_columns
+            && crate::signs::shown(&self.pane.options.values, any_signs)
+            && width
+                > view_options::fold_width(&self.pane.options.values, width)
+                    + 1;
         self.pane.layout.signs.set(sign_column);
         self.pane.options.width(
             self.laid.as_ref().map_or(1, |laid| laid.line_count),
@@ -355,6 +353,7 @@ fn paint_row(
     clip: rows::horizontal::Clip,
 ) {
     let values = &tui.pane.options.values;
+    let columns = tui.pane.options.color_columns();
     let theme = &tui.theme.values;
     let cursorline =
         values.cursorline && row.line == current && row.placement.is_none();
@@ -409,7 +408,7 @@ fn paint_row(
             continue;
         }
         let base = if glyph.origin == rows::Origin::Source
-            && values.colorcolumn.contains(&as64(glyph.column + 1))
+            && columns.contains(&as64(glyph.column + 1))
         {
             look::over(background, theme.look(sgr::COLORCOLUMN))
         } else {
@@ -429,7 +428,7 @@ fn paint_row(
         styles.push(look::over(background, theme.look(sgr::DIM)));
     }
     let columns = if row.placement.is_none() && (!virtuals || row.addressable) {
-        values.colorcolumn.as_slice()
+        columns
     } else {
         &[]
     };
@@ -581,7 +580,9 @@ fn draw_rows(
         }
         let sign_width = usize::from(tui.pane.layout.signs.get());
         let line = (row.line + tui.first_line()).saturating_sub(1) as u64;
-        let sign = signs.iter().find(|sign| row.first && sign.line == line);
+        let sign = signs.iter().find(|sign| {
+            tui.pane.options.show_columns && row.first && sign.line == line
+        });
         number(
             tui,
             frame,

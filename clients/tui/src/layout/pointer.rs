@@ -88,7 +88,7 @@ impl Projection {
         let context: regions::Context =
             decode(&ops::bytes(ctx, cell::resolve(ctx, window, "context")?)?)?;
         let scrollbar = editing
-            && crate::view_options::scrollbar_value(&ops::bytes(
+            && crate::view_options::bool_value(&ops::bytes(
                 ctx,
                 self.scrollbar_rd,
             )?)?;

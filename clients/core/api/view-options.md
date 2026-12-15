@@ -215,3 +215,18 @@ with the row implementation; declarations alone cannot make that case pass.
 Test tabs, wide/UTF-8 scalars, linebreak, operator kind, resize, narrow rows,
 blanks, gutter width and stale mapping. Measure wrap over the 40 KiB fixture
 against the same 16 ms endpoint; these declarations do not prove latency.
+
+## Focus
+
+The Client exposes two booleans under `/self/dev/display/0/options`, both
+on by default. Vim reads and sets the same values through `:set`.
+
+- `autoresize` (`<Leader>ta`) fits a newly focused tile to 62% of the file
+  area on each shared axis, rounded to the nearest cell. Dividers count,
+  tools and chrome do not. The nearest divider gives first. Skip an axis
+  if any other tile would have less than 40 columns or 10 rows on it.
+  A counted split keeps its size. A manual size lasts until another tile
+  takes focus. A round trip through a tool or float preserves the size.
+  Zoom takes precedence. Enabling fits immediately, disabling keeps sizes.
+- `focuscolumns` (`<Leader>tf`) hides sign and colour columns on unfocused
+  tiles without changing their options. Tools and floats are unaffected.

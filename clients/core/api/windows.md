@@ -137,9 +137,9 @@ before changing its tree. Resize/fit return paged Weights with the same
 256-item transport bound; after NONE starts, after=next continues, NONE ends.
 Next names the last returned branch. Core gathers every page before validating
 and committing any fractions, so a later-page failure leaves the tree intact.
-Split checks capacity before attaching any context.
-Resize and fit use TUI minima; fit size zero requests the maximum. Only keeps
-one tiled window and retires the other tiles and their dependent floats
+Split checks capacity before attaching. Geometry fit on axis 0 with size 0
+requests the [focus layout](view-options.md#focus). On axes 1 and 2, size 0
+requests the maximum. Only retires sibling tiles and their dependent floats
 as one manager operation; targeting a float is Invalid. Geometry never
 owns the logical tree or mutates Plugin state. Plugins cannot bind geometry
 or call the owner companion; Host enforces this for local and remote calls.

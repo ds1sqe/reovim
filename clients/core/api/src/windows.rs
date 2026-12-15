@@ -11,6 +11,20 @@
 
 use reovim_sdk::declare;
 
+/// Display option for fitting the focused tile.
+///
+/// ```
+/// assert_eq!(reovim_client_api::windows::AUTORESIZE, "autoresize");
+/// ```
+pub const AUTORESIZE: &str = "autoresize";
+
+/// Display option for limiting colour and sign columns to the focused tile.
+///
+/// ```
+/// assert_eq!(reovim_client_api::windows::FOCUSCOLUMNS, "focuscolumns");
+/// ```
+pub const FOCUSCOLUMNS: &str = "focuscolumns";
+
 declare! {
     use crate::open::Ask;
     /// `/self/dev/windows`: Client-owned window identities and intent.
@@ -305,7 +319,8 @@ declare! {
     /// After NONE starts; continue after=next with the identical request.
     /// Next is the last returned branch, NONE ends. Empty means no change.
     /// Core collects and validates all pages before committing any weights.
-    /// Fit size 0 means maximum. Invalid
+    /// Fit with axis and size zero requests the focus layout. On axes
+    /// 1 and 2, size zero requests the maximum. Invalid
     /// axes/directions/trees are Invalid; unsupported sizes are Busy.
     /// Bind once through windows.geometry using Client composition alone.
     /// Modal identifies the frontmost input-capturing placed window,

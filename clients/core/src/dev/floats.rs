@@ -79,7 +79,7 @@ impl Dev {
                 .into_iter()
                 .find(|rd| *rd != request.window)
                 .ok_or(Error::Busy)?;
-            self.focus_window(ctx, target)?;
+            self.focus_window(target)?;
         }
         if tiled {
             self.untile(ctx, request.window)?;

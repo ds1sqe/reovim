@@ -42,6 +42,7 @@ use core::cell::RefCell;
 
 mod chrome;
 mod decoration;
+mod display_options;
 mod floats;
 mod input;
 mod model;
@@ -54,6 +55,7 @@ mod windows;
 use pane::{InputStart, Pane, Part as PanePart};
 
 use reovim_client_api::chrome::{regions, rows, theme};
+use reovim_client_api::windows::{AUTORESIZE, FOCUSCOLUMNS};
 use reovim_client_api::{NONE, keyboard, open, part, window};
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
@@ -210,6 +212,8 @@ enum Held {
     Exit,
     Showtabline,
     Scrollbar,
+    Autoresize,
+    FocusColumns,
     Keyboard,
     Pointer,
     Scrolling,
@@ -279,6 +283,7 @@ struct State {
     exit: Option<u8>,
     showtabline: u8,
     scrollbar: bool,
+    focus_columns: bool,
     /// Present only while the arriving Module opens its devices at start.
     opening: Option<input::Opening>,
     keys: Stream,
@@ -399,6 +404,7 @@ impl Dev {
             exit: None,
             showtabline: 1,
             scrollbar: true,
+            focus_columns: true,
             opening: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
             pointer: pointer::Stream::new(),
@@ -452,6 +458,12 @@ impl Dev {
                 encode(&self.host.upgrade().ok_or(Error::Gone)?.now())
             }
             Held::Showtabline => format!("{}\n", s.showtabline).into_bytes(),
+            Held::Autoresize => {
+                format!("{}\n", u8::from(s.model.autoresize)).into_bytes()
+            }
+            Held::FocusColumns => {
+                format!("{}\n", u8::from(s.focus_columns)).into_bytes()
+            }
             Held::Scrollbar => {
                 format!("{}\n", u8::from(s.scrollbar)).into_bytes()
             }
@@ -999,6 +1011,8 @@ impl Module for Dev {
         let options = self.add(ctx, screen, "options", dir, Held::Dir)?;
         self.add(ctx, options, "showtabline", rw, Held::Showtabline)?;
         self.add(ctx, options, "scrollbar", rw, Held::Scrollbar)?;
+        self.add(ctx, options, AUTORESIZE, rw, Held::Autoresize)?;
+        self.add(ctx, options, FOCUSCOLUMNS, rw, Held::FocusColumns)?;
         let info = self.add(ctx, screen, "info", dir, Held::Dir)?;
         self.add(ctx, info, "rows", rw, Held::Display(Part::Rows))?;
         self.add(ctx, info, "cols", rw, Held::Display(Part::Cols))?;
@@ -1348,47 +1362,6 @@ impl Dev {
         }
     }
 
-    fn tabline_option(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        bytes: &[u8],
-    ) -> Result<usize, Error> {
-        let value: u8 = core::str::from_utf8(bytes)
-            .map_err(|_| Error::Invalid)?
-            .trim()
-            .parse()
-            .map_err(|_| Error::Invalid)?;
-        if value > 2 {
-            return Err(Error::Invalid);
-        }
-        let previous =
-            core::mem::replace(&mut self.state.borrow_mut().showtabline, value);
-        if previous != value {
-            ctx.changed(rd, Kind::Modify)?;
-        }
-        Ok(bytes.len())
-    }
-
-    fn scrollbar_option(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        bytes: &[u8],
-    ) -> Result<usize, Error> {
-        let value = match bytes.trim_ascii() {
-            b"0" => false,
-            b"1" => true,
-            _ => return Err(Error::Invalid),
-        };
-        let previous =
-            core::mem::replace(&mut self.state.borrow_mut().scrollbar, value);
-        if previous != value {
-            ctx.changed(rd, Kind::Modify)?;
-        }
-        Ok(bytes.len())
-    }
-
     fn writing(
         &self,
         ctx: &dyn Calls,
@@ -1405,7 +1378,11 @@ impl Dev {
             Held::Pointer if at == 0 => self.pointer_write(ctx, rd, buf),
             Held::Exit => self.ending(buf),
             Held::Showtabline if at == 0 => self.tabline_option(ctx, rd, buf),
-            Held::Scrollbar if at == 0 => self.scrollbar_option(ctx, rd, buf),
+            Held::Scrollbar | Held::Autoresize | Held::FocusColumns
+                if at == 0 =>
+            {
+                self.boolean_option(ctx, rd, held, buf)
+            }
             // The size the region is drawn for, which the tui writes
             // and a Plugin following the cell is told of, as it is
             // told of a frame.
@@ -1433,6 +1410,8 @@ impl Dev {
             Held::Pointer
             | Held::Clipboard
             | Held::Scrollbar
+            | Held::Autoresize
+            | Held::FocusColumns
             | Held::Display(_) => Err(Error::Invalid),
             _ => Err(Error::Unsupported),
         }

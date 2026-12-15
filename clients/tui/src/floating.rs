@@ -273,6 +273,7 @@ impl crate::Tui {
             return Ok(panel.clone());
         }
         self.lay()?;
+        self.pane.options.show_columns = true;
         let source = self.laid_out(
             crate::cell(crate::at_of(area.cols)),
             crate::cell(crate::at_of(area.rows)).saturating_add(1),

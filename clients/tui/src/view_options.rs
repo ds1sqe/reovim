@@ -7,6 +7,12 @@ use reovim_client_api::chrome::{regions, view_options};
 use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Rd};
 use reovim_sdk::{cell, decode, ops};
 
+pub struct Columns {
+    rd: Rd,
+    handle: Handle,
+    pub focus_only: bool,
+}
+
 pub struct Options {
     context: Rd,
     h: Handle,
@@ -17,9 +23,15 @@ pub struct Options {
     pub scrollbar: bool,
     pub scrollbar_rd: Rd,
     scrollbar_h: Handle,
+    pub columns: Columns,
+    pub show_columns: bool,
 }
 
 impl Options {
+    pub fn color_columns(&self) -> &[u64] {
+        if self.show_columns { &self.values.colorcolumn } else { &[] }
+    }
+
     pub fn width(&self, lines: usize, cols: usize, signs: bool) -> usize {
         gutter_width(&self.values, lines, cols, signs)
     }
@@ -39,29 +51,28 @@ impl Options {
 
     pub fn open(ctx: &dyn Calls, window: Rd) -> Result<Self, Error> {
         let context = cell::resolve(ctx, window, "context")?;
-        let scrollbar = cell::resolve(
-            ctx,
-            reovim_client::SELF,
-            "dev/display/0/options/scrollbar",
-        )?;
-        let h = ops::watch(ctx, context)?;
-        let scrollbar_h = match ops::watch(ctx, scrollbar) {
-            Ok(h) => h,
-            Err(error) => {
-                ops::shut(ctx, &[h]);
-                return Err(error);
-            }
-        };
+        let root =
+            cell::resolve(ctx, reovim_client::SELF, "dev/display/0/options")?;
+        let scrollbar = ops::lookup(ctx, root, "scrollbar")?;
+        let columns =
+            ops::lookup(ctx, root, reovim_client_api::windows::FOCUSCOLUMNS)?;
+        let handles = ops::watch_all(ctx, &[context, scrollbar, columns])?;
         Ok(Self {
             context,
-            h,
+            h: handles[0],
             source: None,
             folds: None,
             started: false,
             values: view_options::Values::default(),
             scrollbar: true,
             scrollbar_rd: scrollbar,
-            scrollbar_h,
+            scrollbar_h: handles[1],
+            columns: Columns {
+                rd: columns,
+                handle: handles[2],
+                focus_only: true,
+            },
+            show_columns: true,
         })
     }
 
@@ -76,17 +87,21 @@ impl Options {
         let context_changed = first || changed(self.context);
         let scrollbar_changed = first || changed(self.scrollbar_rd);
         if scrollbar_changed {
-            self.scrollbar =
-                scrollbar_value(&ops::whole(ctx, self.scrollbar_h)?)?;
+            self.scrollbar = bool_value(&ops::whole(ctx, self.scrollbar_h)?)?;
+        }
+        let columns_changed = first || changed(self.columns.rd);
+        if columns_changed {
+            self.columns.focus_only =
+                bool_value(&ops::whole(ctx, self.columns.handle)?)?;
         }
         if context_changed {
             self.bind_context(ctx)?;
         }
         let Some((rd, h)) = self.source else {
-            return Ok(context_changed || scrollbar_changed);
+            return Ok(context_changed || scrollbar_changed || columns_changed);
         };
         if !context_changed && !changed(rd) {
-            return Ok(scrollbar_changed);
+            return Ok(scrollbar_changed || columns_changed);
         }
         let values = checked(view_options::Call(&mut ctx, h).snapshot()?)?;
         self.values = values;
@@ -103,7 +118,8 @@ impl Options {
     }
 
     pub fn close(self, ctx: &dyn Calls) {
-        let mut handles = alloc::vec![self.h, self.scrollbar_h];
+        let mut handles =
+            alloc::vec![self.h, self.scrollbar_h, self.columns.handle];
         handles.extend(self.source.map(|(_, h)| h));
         handles.extend(self.folds.map(|(_, h)| h));
         ops::shut(ctx, &handles);
@@ -127,7 +143,7 @@ fn bind(
     Ok(true)
 }
 
-pub const fn scrollbar_value(bytes: &[u8]) -> Result<bool, Error> {
+pub const fn bool_value(bytes: &[u8]) -> Result<bool, Error> {
     match bytes.trim_ascii() {
         b"0" => Ok(false),
         b"1" => Ok(true),
@@ -141,7 +157,7 @@ pub fn scrollbar(ctx: &dyn Calls) -> Result<bool, Error> {
         reovim_client::SELF,
         "dev/display/0/options/scrollbar",
     )?;
-    scrollbar_value(&ops::bytes(ctx, rd)?)
+    bool_value(&ops::bytes(ctx, rd)?)
 }
 
 pub const fn content_columns(cols: usize, scrollbar: bool) -> usize {

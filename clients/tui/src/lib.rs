@@ -473,8 +473,8 @@ impl Tui {
         if changed {
             self.stepped()?;
         }
-        let height = self.chrome.height(rows);
-        self.geometry.size(cols, height, rows);
+        let (height, settled) = self.chrome.heights(rows);
+        self.geometry.size(cols, height, rows, settled);
         let host = self.host.clone();
         self.chrome.size(&host.own(), cols, rows)?;
         let resized = (cols, rows) != self.size;

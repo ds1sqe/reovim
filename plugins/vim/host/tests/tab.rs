@@ -170,7 +170,8 @@ fn set_completes_the_options_and_their_no_forms() {
             ":set noignorecase   [noignorecase]  nosmartcase  nohlsearch  novi",
             "  nonumber  norelativenumber  nowrap  nolinebreak  nobreakindent",
             "  nocursorline  noindentguides  norainbowbrackets",
-            "  noconceal  nosyntax  nolist  noscrollbar  nokinetic"
+            "  noconceal  nosyntax  nolist  noscrollbar  nokinetic",
+            "  noautoresize  nofocuscolumns"
         )
     );
     typed(&mut tui, "<Esc>");

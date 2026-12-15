@@ -30,7 +30,7 @@ impl Dev {
             state.model.parked.insert(previous, old);
             state.model.revision += 1;
         }
-        self.notify_tabs(ctx)
+        self.notify_windows(ctx)
     }
 
     fn notify_tabs(&self, ctx: &dyn Calls) -> Result<(), Error> {

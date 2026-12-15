@@ -5,7 +5,7 @@ use reovim_client_api::{open, window};
 use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_sdk::{cell, decode, look, ops, walk::ROOT};
 
-fn place(it: &Windows, name: &str, lines: u64) -> Result<Rd, Error> {
+pub fn place(it: &Windows, name: &str, lines: u64) -> Result<Rd, Error> {
     it.api(|c| {
         c.place(windows::Place {
             origin: it.first,

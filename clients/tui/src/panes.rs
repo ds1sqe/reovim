@@ -127,8 +127,9 @@ impl Tui {
         if self.chrome.refresh_open_prompt(&host.own())? {
             self.moved = true;
             let (cols, rows) = self.size;
-            self.main_rows = self.chrome.height(rows);
-            self.geometry.size(cols, self.main_rows, rows);
+            let (height, settled) = self.chrome.heights(rows);
+            self.main_rows = height;
+            self.geometry.size(cols, height, rows, settled);
             self.chrome.size(&host.own(), cols, rows)?;
         }
         Ok(())

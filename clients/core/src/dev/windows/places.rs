@@ -45,9 +45,11 @@ impl Dev {
         let dismiss =
             floating || side && self.modal_place(ctx)? == Some(window);
         let target = self.file_destination(window)?;
-        self.focus_window(ctx, target)?;
+        self.focus_window(target)?;
         if dismiss {
             self.close_window(ctx, window)?;
+        } else {
+            self.notify_windows(ctx)?;
         }
         Ok(target)
     }

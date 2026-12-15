@@ -137,6 +137,7 @@ impl Dev {
             s.model.tab = tab;
             s.model.order.push(tab);
             s.pane_mut(zero)?.tab = tab;
+            s.model.last_tile = zero;
             s.model.active.focused = zero;
             s.model.active.recent = zero;
         }
@@ -186,19 +187,6 @@ impl Dev {
                 size,
             },
         ))
-    }
-
-    pub(super) fn notify_windows(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let s = self.state.borrow();
-        let mut changed = alloc::vec![s.model.windows, s.model.tabs_home];
-        changed.extend(s.model.order.iter().copied());
-        changed.extend(s.model.nodes.keys().copied());
-        changed.extend(s.panes.keys().copied());
-        drop(s);
-        for rd in changed {
-            ctx.changed(rd, Kind::Modify)?;
-        }
-        Ok(())
     }
 
     pub(super) fn owner_call(
@@ -267,14 +255,9 @@ impl Dev {
         self.state.borrow_mut().transfer_keys(old, window)
     }
 
-    pub(super) fn focus_window(
-        &self,
-        ctx: &dyn Calls,
-        window: Rd,
-    ) -> Result<Rd, Error> {
+    pub(super) fn focus_window(&self, window: Rd) -> Result<Rd, Error> {
         self.activate_window(window)?;
         self.state.borrow_mut().model.focus(window);
-        self.notify_windows(ctx)?;
         Ok(window)
     }
 }
@@ -434,7 +417,11 @@ impl windows::Api for Dev {
         _: Rd,
         request: windows::Focus,
     ) -> Result<Rd, Error> {
-        self.model_change(|| self.focus_request(ctx, request))
+        self.model_change(|| {
+            let window = self.focus_request(ctx, request)?;
+            self.notify_windows(ctx)?;
+            Ok(window)
+        })
     }
 
     fn swap(
@@ -643,6 +630,9 @@ impl Dev {
             self.retire_window(ctx, root)?;
             return Err(error);
         }
+        if request.size != 0 {
+            self.state.borrow_mut().model.last_tile = root;
+        }
         self.notify_windows(ctx)?;
         Ok(root)
     }
@@ -774,7 +764,7 @@ impl Dev {
         if retired.contains(&focused) {
             self.window_id(window)?;
             let target = self.after_window_close(window, tiled)?;
-            self.focus_window(ctx, target)?;
+            self.focus_window(target)?;
         }
         if tiled {
             self.untile(ctx, window)?;
@@ -831,7 +821,7 @@ impl Dev {
         }
         let others = self.dependents(&others);
         self.check_windows(&others)?;
-        self.focus_window(ctx, window)?;
+        self.focus_window(window)?;
         let mut s = self.state.borrow_mut();
         for node in &nodes {
             s.model.nodes.remove(node);
@@ -948,7 +938,7 @@ impl Dev {
     ) -> Result<Rd, Error> {
         let window = self.window_id(request.window)?;
         if let Some(modal) = self.modal_place(ctx)? {
-            return self.focus_window(ctx, modal);
+            return self.focus_window(modal);
         }
         let target = if matches!(
             request.direction.as_str(),
@@ -960,7 +950,7 @@ impl Dev {
         };
         self.window_id(target)?;
         self.focusable(target)?;
-        self.focus_window(ctx, target)
+        self.focus_window(target)
     }
     fn traverse(&self, window: Rd, direction: &str) -> Result<Rd, Error> {
         let state = self.state.borrow();
