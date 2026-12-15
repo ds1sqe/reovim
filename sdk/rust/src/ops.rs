@@ -57,7 +57,7 @@ pub fn info(ctx: &dyn Calls, rd: Rd) -> Result<Info, Error> {
 /// The rds under `rd`, in whatever order its Driver lists them.
 ///
 /// # Errors
-/// As `Op::Children`; `Unsupported` for an rd that lists nothing.
+/// As `Op::Children`. A refused enumeration returns its error.
 pub fn children(ctx: &dyn Calls, rd: Rd) -> Result<Vec<Rd>, Error> {
     match ready(ctx.submit(Op::Children { rd }))? {
         Out::Rds(rds) => Ok(rds),

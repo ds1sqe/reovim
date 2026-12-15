@@ -12,6 +12,8 @@ use reovim_sdk::{encode, ops};
 #[derive(Default)]
 pub struct Directories {
     provider: Cell<Option<Rd>>,
+    pending_error: RefCell<Option<(Rd, String)>>,
+    failure: Cell<Option<(Rd, u64)>>,
     initial: Cell<Option<Rd>>,
     after_init: RefCell<Option<StartupListing>>,
     visible: RefCell<BTreeMap<Rd, Listing>>,
@@ -60,7 +62,10 @@ impl Editor {
         ctx: &dyn Calls,
     ) -> Result<(), Error> {
         let Some(dir) = self.directories.initial.take() else { return Ok(()) };
-        self.open_directory(ctx, dir, false).map(drop)
+        if !self.open_directory(ctx, dir, false)? {
+            self.publish_message(ctx)?;
+        }
+        Ok(())
     }
 
     pub(super) const fn serves_directories(&self) -> bool {
@@ -185,6 +190,40 @@ impl Editor {
         self.listing_result(ctx, dir, result)
     }
 
+    fn listing_error(&self, dir: Rd, text: String) {
+        self.fails(&text);
+        self.directories.pending_error.replace(Some((dir, text)));
+    }
+
+    pub(super) fn publish_notice(
+        &self,
+        ctx: &dyn Calls,
+        level: u8,
+        text: &str,
+    ) -> Result<(), Error> {
+        let pending = self.directories.pending_error.take();
+        let stream = self.messages.borrow();
+        stream.push(ctx, level, text)?;
+        // A command may have replaced the error or combined it with
+        // another report. Only the standalone notice belongs to the list.
+        if let Some((dir, error)) = pending
+            && text == error
+        {
+            self.directories.failure.set(Some((dir, stream.sequence())));
+        }
+        Ok(())
+    }
+
+    fn listing_ready(&self, ctx: &dyn Calls, dir: Rd) -> Result<(), Error> {
+        if let Some((rd, seq)) = self.directories.failure.get()
+            && rd == dir
+        {
+            self.directories.failure.set(None);
+            self.messages.borrow().dismiss(ctx, seq)?;
+        }
+        Ok(())
+    }
+
     fn listing_result(
         &self,
         ctx: &dyn Calls,
@@ -192,14 +231,17 @@ impl Editor {
         result: Result<bool, Error>,
     ) -> Result<bool, Error> {
         match result {
-            Ok(opened) => Ok(opened),
+            Ok(false) => Ok(false),
+            Ok(true) => self.listing_ready(ctx, dir).map(|()| true),
             Err(error) => {
                 let operation = crate::named(ctx, dir).map_or_else(
                     |_| String::from("list directory"),
                     |name| alloc::format!("list directory {name}"),
                 );
-                self.fails(&alloc::format!("{operation}: {error:?}"));
-                self.publish_message(ctx)?;
+                self.listing_error(
+                    dir,
+                    alloc::format!("{operation}: {error:?}"),
+                );
                 Ok(false)
             }
         }
@@ -273,8 +315,11 @@ impl Editor {
             listing.line,
             tool,
         );
+        let failed = opened.is_err();
         let opened = self.listing_result(ctx, listing.directory, opened)?;
-        if !opened {
+        if failed {
+            self.publish_message(ctx)?;
+        } else if !opened {
             // Keep the refusal after the init diagnostics, even in a new tool.
             let vim = self.vim.borrow();
             let (seq, level, text) = vim.notice();

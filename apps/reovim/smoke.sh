@@ -994,7 +994,7 @@ ended deep
 [[ -d "$DIR/new/a/b" ]] || fail "the directories on the way were not made"
 [[ "$(cat "$DIR/new/a/b/x")" == deep ]] || fail "the deep file not written"
 
-# --- a directory: the listing, Enter into a file, :q -----------------
+source "$ROOT/apps/reovim/smoke-directory.sh"
 # `reovim .` is a region over a Container, which is the explorer's
 # shape and not Vim's: one entry a line, `../` first, then the
 # directories with a `/`, then the files. Enter hands the file under

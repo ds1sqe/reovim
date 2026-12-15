@@ -425,3 +425,185 @@ fn write_all_from_a_listing_saves_files_and_skips_the_listing() {
     assert_eq!(it.editor.message(), "written; made directory dir/");
     assert_eq!(it.rig.disk("dir/note"), b"YXnote\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn chmod_alone_reports_a_refused_listing_and_restoring_access_reloads() {
+    use std::os::unix::fs::PermissionsExt;
+    let (it, mut tui) = Windows::with_tui("directory-mode");
+    it.rig.file("dir/item", b"");
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let dir = it.rig.dir().join("dir");
+    let original = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000))
+        .unwrap();
+    common::completed(&it.host, &mut tui, "j");
+    let after_key = tui.frame(80, 23).unwrap();
+    common::completed(&it.host, &mut tui, ":checktime<CR>");
+    let checked = tui.frame(80, 23).unwrap();
+    std::fs::set_permissions(&dir, original).unwrap();
+    assert!(
+        checked.status.contains("dir: permission denied"),
+        "{}",
+        checked.status
+    );
+    assert!(after_key.status.contains("list directory: Denied"));
+    assert_eq!(it.editor.position().0, 1);
+    it.rig.file("dir/new", b"");
+    common::completed(&it.host, &mut tui, "0");
+    assert_eq!(it.editor.text(), "../\nitem\nnew\n");
+}
+
+#[test]
+fn a_refresh_error_survives_the_key_that_found_it() {
+    let (it, mut tui) = Windows::with_tui("directory-read-error");
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let dir = it.rig.dir().join("dir");
+    std::fs::remove_dir(&dir).unwrap();
+    common::completed(&it.host, &mut tui, "0");
+    let frame = tui.frame(80, 23).unwrap();
+    assert!(frame.status.contains("list directory: Gone"), "{}", frame.status);
+    std::fs::create_dir(dir).unwrap();
+    it.rig.file("dir/restored", b"");
+    common::completed(&it.host, &mut tui, "j");
+    // Reloading the rows can defer motion until folds settle.
+    tui.tick().unwrap();
+    assert_eq!(it.editor.position().0, 1);
+    assert!(!tui.frame(80, 23).unwrap().status.contains("Gone"));
+}
+
+#[cfg(unix)]
+fn retry_listing(
+    case: &str,
+    before: &str,
+    refused: &str,
+    retry: &str,
+    reason: &str,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let (it, mut tui) = Windows::with_tui(case);
+    let notices = reovim_plugin_notifications::boot();
+    it.host.load("notifications", notices.module, notices.drivers).unwrap();
+    it.rig.file("dir/item", b"");
+    common::completed(&it.host, &mut tui, before);
+    let dir = it.rig.dir().join("dir");
+    let original = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000))
+        .unwrap();
+    common::completed(&it.host, &mut tui, refused);
+    let failed = tui.frame(80, 23).unwrap().status;
+    std::fs::set_permissions(&dir, original).unwrap();
+    assert!(failed.contains(reason), "{failed}");
+    it.rig.file("dir/new", b"");
+    common::completed(&it.host, &mut tui, retry);
+    tui.tick().unwrap();
+    let frame = tui.frame(80, 23).unwrap();
+    assert_eq!(it.editor.text(), "../\nitem\nnew\n");
+    assert!(!frame.status.contains(reason), "{}", frame.status);
+    let ctx = it.host.own();
+    let log = cell::resolve(&ctx, ROOT, "/self/notifications/history").unwrap();
+    let history = String::from_utf8(ops::bytes(&ctx, log).unwrap()).unwrap();
+    assert!(history.contains(reason), "{history}");
+}
+
+#[cfg(unix)]
+#[test]
+fn retry_listing_open() {
+    retry_listing("retry-open", "j", ":e dir<CR>", ":e dir<CR>", "Denied");
+}
+
+#[cfg(unix)]
+#[test]
+fn retry_listing_refresh() {
+    retry_listing("retry-refresh", ":e dir<CR>", "jk", "j", "Denied");
+}
+
+#[test]
+fn retry_listing_gone() {
+    let (it, mut tui) = Windows::with_tui("retry-gone");
+    let notices = reovim_plugin_notifications::boot();
+    it.host.load("notifications", notices.module, notices.drivers).unwrap();
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let dir = it.rig.dir().join("dir");
+    std::fs::remove_dir(&dir).unwrap();
+    common::completed(&it.host, &mut tui, "j");
+    let failed = tui.frame(80, 23).unwrap().status;
+    assert!(failed.contains("Gone"), "{failed}");
+    std::fs::create_dir(dir).unwrap();
+    it.rig.file("dir/restored", b"");
+    common::completed(&it.host, &mut tui, "j");
+    tui.tick().unwrap();
+    assert_eq!(it.editor.text(), "../\nrestored\n");
+    let row = tui.frame(80, 23).unwrap().status;
+    assert!(!row.contains("Gone"), "{row}");
+}
+
+#[cfg(unix)]
+#[test]
+fn retry_listing_checktime() {
+    retry_listing(
+        "retry-check",
+        ":e dir<CR>",
+        ":checktime<CR>",
+        "j",
+        "permission denied",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn another_directory_does_not_answer_the_failed_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let (it, mut tui) = Windows::with_tui("other-dir");
+    let notices = reovim_plugin_notifications::boot();
+    it.host.load("notifications", notices.module, notices.drivers).unwrap();
+    std::fs::create_dir(it.rig.dir().join("empty")).unwrap();
+    let dir = it.rig.dir().join("dir");
+    let original = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000))
+        .unwrap();
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    std::fs::set_permissions(&dir, original).unwrap();
+    common::completed(&it.host, &mut tui, ":e empty<CR>");
+    assert_eq!(it.editor.text(), "../\n");
+    let row = tui.frame(80, 23).unwrap().status;
+    assert!(row.contains("list directory dir: Denied"), "{row}");
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let row = tui.frame(80, 23).unwrap().status;
+    assert!(!row.contains("Denied"), "{row}");
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_retry_clears_the_single_opening_error_after_init() {
+    use std::os::unix::fs::PermissionsExt;
+    let editor = super::Editor::with_init("set ic".into());
+    editor.hold_init(true);
+    let it = Windows::starting_at("startup-retry", false, editor, None);
+    it.editor.hold_init(false);
+    let notices = reovim_plugin_notifications::boot();
+    it.host.load("notifications", notices.module, notices.drivers).unwrap();
+    it.rig.file("dir/item", b"");
+    let ctx = it.host.own();
+    let service = cell::resolve(&ctx, ROOT, "/self/directories/list").unwrap();
+    it.editor.directory_provider(service, Some(it.source("dir")));
+    let dir = it.rig.dir().join("dir");
+    let original = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000))
+        .unwrap();
+    let dev = ops::parent(&ctx, it.manager).unwrap();
+    let mut tui = reovim_client_tui::Tui::open(it.host.clone(), dev).unwrap();
+    let failed = tui.frame(80, 23).unwrap().status;
+    std::fs::set_permissions(&dir, original).unwrap();
+    let error = "list directory dir: Denied";
+    assert!(failed.contains(error), "{failed}");
+    let log = cell::resolve(&ctx, ROOT, "/self/notifications/history").unwrap();
+    let history = String::from_utf8(ops::bytes(&ctx, log).unwrap()).unwrap();
+    common::completed(&it.host, &mut tui, ":e dir<CR>");
+    let row = tui.frame(80, 23).unwrap().status;
+    assert_eq!(it.editor.text(), "../\nitem\n");
+    assert_eq!(history.matches(error).count(), 1, "{history}");
+    assert!(history.contains("vim [err] list directory dir: Denied"));
+    assert!(!row.contains("Denied"), "{row}");
+    assert_eq!(ops::bytes(&ctx, log).unwrap(), history.as_bytes());
+}

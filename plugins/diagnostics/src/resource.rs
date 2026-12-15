@@ -182,6 +182,9 @@ impl diagnostics::Api for Diagnostics {
 
 impl Driver for Diagnostics {
     fn lookup(&self, ctx: &dyn Calls, _: Rd, name: &str) -> Reply<Rd> {
+        if name.is_empty() {
+            return Reply::err(Error::Unsupported);
+        }
         let now = cell::resolve(ctx, ROOT, "/self/dev/clock")
             .and_then(|rd| decode(&ops::bytes(ctx, rd)?));
         match now {

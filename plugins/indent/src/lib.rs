@@ -70,6 +70,9 @@ impl Driver for Loaded {
     /// The home, asked for a name: the drafts that went are let go
     /// first, then the one asked for is made where it is ours.
     fn lookup(&self, ctx: &dyn Calls, rd: Rd, name: &str) -> Reply<Rd> {
+        if name.is_empty() {
+            return Reply::err(Error::Unsupported);
+        }
         self.reap(ctx);
         self.came(ctx, rd, name).into()
     }

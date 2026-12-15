@@ -611,26 +611,22 @@ fn children(k: &Kernel, caller: Caller, rd: Rd) -> Answer {
         (!entry.listed).then_some(entry.owner)
     };
     if let Some(Owner::Driver { module, driver }) = unlisted {
-        // A Ready listing registers as it goes, so the cache is what
-        // `Children` answers from and the reply itself carries
-        // nothing. A Driver that must ask first answers `Pending`, and
-        // then its own `done` is the listing: this is the one place
-        // the answer does not come from the Kernel's table, the table
-        // not being full yet when the op returns.
         let (_, d) = k.served(module, driver)?;
-        // Marked while the Driver runs, so a `Children` it submits
-        // from inside its own listing answers the cache as it stands
-        // and the Driver is not asked again.
+        // Recursive listings see the registrations made so far. Only a
+        // completed listing or a static directory keeps this mark.
         mark(k, rd, true);
-        if let Reply::Pending(own) = d.lookup(&k.calls(module), rd, "") {
-            // It has listed nothing yet: the mark goes back until the
-            // rows land, so a listing that is cancelled or refused
-            // leaves the next `Children` to make it rather than every
-            // later one answering from a cache nobody filled.
-            mark(k, rd, false);
-            let mut s = k.state.borrow_mut();
-            let token = s.pending.listing(module, own.0, caller, rd)?;
-            return Ok(Reply::Pending(token));
+        match d.lookup(&k.calls(module), rd, "") {
+            Reply::Ready(Ok(_) | Err(Error::Unsupported)) => {}
+            Reply::Ready(Err(error)) => {
+                mark(k, rd, false);
+                return Err(error);
+            }
+            Reply::Pending(own) => {
+                mark(k, rd, false);
+                let mut s = k.state.borrow_mut();
+                let token = s.pending.listing(module, own.0, caller, rd)?;
+                return Ok(Reply::Pending(token));
+            }
         }
     }
     let children = k.state.borrow().table.get(rd)?.children.clone();

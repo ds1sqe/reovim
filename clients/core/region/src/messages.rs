@@ -114,6 +114,48 @@ impl Stream {
         if text.is_empty() {
             return Ok(());
         }
+        self.append(ctx, rd, level, text)
+    }
+
+    /// Sequence of the last append, or zero on an empty stream.
+    ///
+    /// ```
+    /// let stream = reovim_client_region::messages::Stream::default();
+    /// assert_eq!(stream.sequence(), 0);
+    /// ```
+    #[must_use]
+    pub fn sequence(&self) -> u64 {
+        self.ring.borrow().back().map_or(0, |last| last.seq)
+    }
+
+    /// Withdraw a notice if still the latest. History keeps the notice.
+    ///
+    /// ```no_run
+    /// # use reovim_client_region::messages::Stream;
+    /// # use reovim_kernel_interface::Calls;
+    /// fn recovered(s: &Stream, c: &dyn Calls) {
+    ///     let seq = s.sequence();
+    ///     assert!(s.dismiss(c, seq).is_ok());
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Closed before start, sequence exhaustion or announcement failure.
+    pub fn dismiss(&self, ctx: &dyn Calls, seq: u64) -> Result<(), Error> {
+        let rd = *self.rd.get().ok_or(Error::Closed)?;
+        if seq != 0 && self.sequence() == seq {
+            self.append(ctx, rd, 6, "")?;
+        }
+        Ok(())
+    }
+
+    fn append(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        level: u8,
+        text: &str,
+    ) -> Result<(), Error> {
         let mut ring = self.ring.borrow_mut();
         let seq = ring.back().map_or(Some(1), |m| m.seq.checked_add(1));
         let seq = seq.ok_or(Error::NoSpace)?;

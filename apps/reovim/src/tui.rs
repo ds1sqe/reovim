@@ -74,8 +74,7 @@ fn clip() -> reovim_client::Clip {
     crate::clipboard::clip(None)
 }
 
-/// `reovim tui`: a Client over the link, named so a cut link can be
-/// taken up again.
+/// `reovim tui`: a named Client that can resume a cut link.
 pub fn remote(
     socket: &str,
     line: Option<usize>,
@@ -248,8 +247,7 @@ pub fn git_service(
     Ok((git, module))
 }
 
-/// The loop in the host's terminal mode, left on every exit, a fault
-/// printed after; the exit code the tui asked for.
+/// Restore terminal mode before reporting a fault or returning the code.
 fn run(
     loaded: crate::client::Loaded,
     line: Option<usize>,
@@ -1051,6 +1049,8 @@ fn picker_turn(editor: &Editor, host: &Host, measured: &mut Duration) -> bool {
 #[cfg(test)]
 pub mod history_tests;
 
+#[cfg(test)]
+mod children_tests;
 #[cfg(test)]
 mod diagnostic_tests;
 

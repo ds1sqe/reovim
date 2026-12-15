@@ -28,6 +28,9 @@ impl Module for Git {
 
 impl Driver for Git {
     fn lookup(&self, ctx: &dyn Calls, rd: Rd, name: &str) -> Reply<Rd> {
+        if name.is_empty() {
+            return Reply::err(Error::Unsupported);
+        }
         if self.home.get() != Some(&rd) {
             return Reply::err(Error::Gone);
         }

@@ -142,6 +142,7 @@ fn stamp(path: &str, meta: &Metadata, kind: Kind) -> Stat {
         kind,
         len: meta.len(),
         identity: (meta.dev(), meta.ino()),
+        directory_mode: if kind == Kind::Dir { meta.mode() } else { 0 },
         read_only: rustix::fs::access(path, rustix::fs::Access::WRITE_OK)
             .is_err(),
         mtime: meta.modified().map(nanos).unwrap_or_default(),

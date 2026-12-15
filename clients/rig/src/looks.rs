@@ -121,6 +121,9 @@ impl Looks {
 
 impl Driver for Looks {
     fn lookup(&self, ctx: &dyn Calls, home: Rd, name: &str) -> Reply<Rd> {
+        if name.is_empty() {
+            return Reply::err(Error::Unsupported);
+        }
         self.lookup_draft(ctx, home, name).into()
     }
 

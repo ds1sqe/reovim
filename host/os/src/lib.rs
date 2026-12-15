@@ -104,31 +104,8 @@ pub enum Kind {
     Dir,
 }
 
-/// Shape of one path. `mtime` is in the backend's own units; compare,
-/// do not interpret.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Stat {
-    pub kind: Kind,
-    pub len: u64,
-    pub mtime: u64,
-    /// Native device and file number, comparable across observations.
-    ///
-    /// ```no_run
-    /// let file = reovim_host::fs::stat("note")?;
-    /// let alias = reovim_host::fs::stat("./note")?;
-    /// assert_eq!(file.identity, alias.identity);
-    /// # Ok::<(), reovim_host::Error>(())
-    /// ```
-    pub identity: (u64, u64),
-    /// Whether the process lacks write access to this path.
-    ///
-    /// ```no_run
-    /// // Given a file this process can read but cannot write:
-    /// assert!(reovim_host::fs::stat("locked")?.read_only);
-    /// # Ok::<(), reovim_host::Error>(())
-    /// ```
-    pub read_only: bool,
-}
+mod stat;
+pub use stat::Stat;
 
 /// One child of a directory.
 #[derive(Clone, Debug, Eq, PartialEq)]

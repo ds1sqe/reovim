@@ -8,6 +8,24 @@ use reovim_plugin_vim::Pos;
 use reovim_sdk::ops;
 
 impl Editor {
+    pub(crate) fn before_directory_key(
+        &self,
+        ctx: &dyn Calls,
+        stay: &crate::Stay,
+    ) -> Option<(Rd, Error)> {
+        let dir = self.current_directory()?;
+        self.refresh_listing(ctx, stay, None).err().map(|error| (dir, error))
+    }
+
+    pub(crate) fn report_refresh(&self, draft: Rd, dir: Rd, error: Error) {
+        if self.vim.borrow().notice().2.is_empty()
+            && self.stay().is_ok_and(|stay| stay.draft == draft)
+            && self.current_directory() == Some(dir)
+        {
+            self.listing_error(dir, format!("list directory: {error:?}"));
+        }
+    }
+
     fn listing_source(&self) -> Option<Rd> {
         self.active_listing(|s| s.source)
     }
@@ -123,7 +141,9 @@ impl Editor {
                 Error::Denied => "permission denied",
                 _ => "cannot read directory",
             };
-            format!("{name}: {reason}")
+            let text = format!("{name}: {reason}");
+            self.directories.pending_error.replace(Some((dir, text.clone())));
+            text
         }))
     }
 
@@ -174,7 +194,8 @@ impl Editor {
             row,
             anchor,
             origin,
-        )
+        )?;
+        self.listing_ready(ctx, dir)
     }
 
     fn find_entry(

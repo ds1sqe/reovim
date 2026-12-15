@@ -162,8 +162,14 @@ fn batch(
         return log_batch(source, state, bytes, now);
     }
     for entry in reovim_client_region::messages::parse(bytes)? {
-        if advance(source, state, entry.seq, now)? {
+        if !advance(source, state, entry.seq, now)? {
+            continue;
+        }
+        if !entry.text.is_empty() {
             state.admit(&source.name, entry.level, &entry.text, now);
+            state.owner = Some(source.rd);
+        } else if state.owner == Some(source.rd) {
+            state.dismiss();
         }
     }
     Ok(())

@@ -306,10 +306,10 @@ impl Fs {
         let mut nodes = self.nodes.borrow_mut();
         let node = nodes.get_mut(&rd).ok_or(Error::Gone)?;
         let seen = node.seen;
-        // Permission changes affect admission, independently of content.
+        // Directory permissions can change a listing without moving mtime.
         let content = |obs: Observation| match obs {
             Observation::Present(s) => {
-                Some((s.identity, s.kind, s.len, s.mtime))
+                Some((s.identity, s.kind, s.len, s.mtime, s.directory_mode))
             }
             Observation::Missing => None,
         };

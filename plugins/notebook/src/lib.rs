@@ -77,6 +77,9 @@ impl Module for Notebook {
 
 impl Driver for Notebook {
     fn lookup(&self, ctx: &dyn Calls, home: Rd, name: &str) -> Reply<Rd> {
+        if name.is_empty() {
+            return Reply::err(Error::Unsupported);
+        }
         self.reap(ctx);
         self.came(ctx, home, name).into()
     }

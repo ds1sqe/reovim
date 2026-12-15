@@ -64,6 +64,16 @@ pub struct Output {
 }
 
 impl Editor {
+    // Init and window changes temporarily take the opening text. Restoring
+    // it for the local row must not append another notice to the stream.
+    pub(super) fn restore_notice(&self, text: String, published: bool) {
+        let mut vim = self.vim.borrow_mut();
+        vim.say(text);
+        if published {
+            self.message_seq.set(vim.notice().0);
+        }
+    }
+
     pub(super) fn command_output(
         &self,
         ctx: &dyn Calls,

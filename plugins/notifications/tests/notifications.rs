@@ -508,3 +508,37 @@ fn the_next_message_replaces_a_refusal_even_without_a_key() {
     assert_eq!(s.tui.frame(80, 24).unwrap().status, "save failed");
     assert_eq!(s.history().matches("pointer input: Denied").count(), 1);
 }
+
+#[test]
+fn dismissal_preserves_history_and_newer_notices() {
+    let mut s = Scene::new("dismiss");
+    s.emit(3, "refused");
+    s.tui.tick().unwrap();
+    assert_eq!(s.tui.frame(80, 24).unwrap().status, "refused");
+    let history = s.history();
+    let calls = s.host.calls(s.id);
+    let seq = s.emitter.0.sequence();
+    s.emitter.0.dismiss(&calls, seq).unwrap();
+    s.tui.tick().unwrap();
+    assert!(s.tui.frame(80, 24).unwrap().status.contains("steady"));
+    assert_eq!(s.deadline(), 0);
+    assert_eq!(s.history(), history);
+
+    s.emit(3, "refused");
+    let first = s.emitter.0.sequence();
+    s.emit(3, "refused");
+    let second = s.emitter.0.sequence();
+    s.emitter.0.dismiss(&calls, first).unwrap();
+    s.tui.tick().unwrap();
+    assert_eq!(s.tui.frame(80, 24).unwrap().status, "refused");
+
+    let ctx = s.host.own();
+    let log = cell::resolve(&ctx, ROOT, "/sys/log").unwrap();
+    ops::put(&ctx, log, b"<4>another source".to_vec()).unwrap();
+    s.tui.tick().unwrap();
+    let history = s.history();
+    s.emitter.0.dismiss(&calls, second).unwrap();
+    s.tui.tick().unwrap();
+    assert_eq!(s.tui.frame(80, 24).unwrap().status, "another source");
+    assert_eq!(s.history(), history);
+}

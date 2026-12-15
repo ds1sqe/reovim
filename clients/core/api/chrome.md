@@ -197,12 +197,12 @@ and restart notices use the same declared stream.
 
 Notifications watch `/sys/log` and discovered Plugin homes/streams for
 changes, deduplicating by source and sequence. Batches follow their last
-observed source event, so the latest append wins across streams. Container-only
-export
-namespaces are enumerated; only READ namespaces are watched. Local catalog
-events discover new children. Only log levels 0..4
-(warn and worse) are admitted; every declared Plugin message is admitted
-with its truthful severity (normal 6, warning 4, error 3). Sequence gaps
+observed source event, so the latest append wins across streams. An empty
+message dismisses the preceding sequence from its own stream if visible.
+It adds no history. Only READ namespaces are watched. Container-only exports
+are enumerated. Local catalog events discover new children. Log levels 0..4
+and all nonempty Plugin notices are admitted with their truthful severity
+(normal 6, warning 4, error 3). Sequence gaps
 produce explicit warning entries. Removed sources retain their history.
 Malformed Plugin batches produce an error notice and retry on Modify.
 Each arrival replaces the visible notification for three seconds on the

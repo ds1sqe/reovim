@@ -31,8 +31,11 @@ use crate::buffers::Buffers;
 use crate::client::{Client, Completion, ROOT, RequestId};
 use crate::fault::Fault;
 
+mod children;
 mod pending;
 mod turns;
+
+use children::children;
 use pending::Pending;
 use turns::Turns;
 
@@ -1410,36 +1413,6 @@ fn parent(host: &Host, rd: Rd) -> Answer {
         return host.sent(Op::Parent { rd });
     }
     Ok(Out::Rd(host.state.borrow().node(rd)?.parent))
-}
-
-/// The root's children are the server's with `/self` after them, the
-/// one merge; a local Container lists through its Driver once, as the
-/// Kernel does.
-fn children(host: &Host, rd: Rd) -> Answer {
-    if rd == ROOT {
-        let Out::Rds(mut rds) = host.sent(Op::Children { rd })? else {
-            return Err(Error::Invalid);
-        };
-        rds.push(SELF);
-        return Ok(Out::Rds(rds));
-    }
-    if !local(rd.0) {
-        return host.sent(Op::Children { rd });
-    }
-    let first = {
-        let mut s = host.state.borrow_mut();
-        let node = s.node_mut(rd)?;
-        let first = !node.listed;
-        node.listed = true;
-        first.then_some(node.owner)
-    };
-    if let Some(Owner::Driver { module, driver }) = first {
-        // The table is what `Children` answers from; the reply itself
-        // carries nothing.
-        let d = host.driver(module, driver)?;
-        let _ = d.lookup(&host.calls(module), rd, "");
-    }
-    Ok(Out::Rds(host.state.borrow().node(rd)?.children.clone()))
 }
 
 fn open(host: &Host, module: ModuleId, rd: Rd, rights: Rights) -> Answer {

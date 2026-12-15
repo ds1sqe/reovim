@@ -63,6 +63,7 @@ struct State {
     cursor: u64,
     started: bool,
     visible: String,
+    owner: Option<Rd>,
     until: u64,
     history: VecDeque<String>,
     generation: u64,
@@ -210,8 +211,7 @@ impl Notifications {
         let generation = state.generation;
         if state.until != 0 && now >= state.until {
             // Expiry uses local state only; source events are independent.
-            state.until = 0;
-            state.visible.clear();
+            state.dismiss();
         } else {
             Self::collect(ctx, cells, state, now)?;
         }
@@ -264,11 +264,18 @@ impl Notifications {
 }
 
 impl State {
+    fn dismiss(&mut self) {
+        self.owner = None;
+        self.visible.clear();
+        self.until = 0;
+    }
+
     fn admit(&mut self, source: &str, level: u8, text: &str, now: u64) {
         let text = reovim_sdk::sgr::plain(text.as_bytes());
         let text = String::from_utf8_lossy(&text);
         let line = text.lines().next().unwrap_or("");
         let line = &line[..line.floor_char_boundary(4096)];
+        self.owner = None;
         self.visible = String::from(line);
         self.until = now.saturating_add(3_000_000_000);
         self.remember(source, level, &text);

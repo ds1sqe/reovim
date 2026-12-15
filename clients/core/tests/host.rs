@@ -713,3 +713,84 @@ fn caller_unload_and_explicit_close_after_retirement_release_watches() {
     ops::shut(&ctx, &[h]);
     assert_eq!(*driver.0.borrow(), ["on", "off", "close"]);
 }
+
+#[derive(Default)]
+struct Listing {
+    attempt: Cell<u8>,
+}
+
+impl Module for Listing {
+    fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
+        let dir = ctx.register(DriverId(0), home, Some("dir"))?;
+        ctx.report(dir, Flags::READ.union(Flags::CONTAINER), &[])
+    }
+}
+
+impl Driver for Listing {
+    fn lookup(&self, ctx: &dyn Calls, rd: Rd, name: &str) -> Reply<Rd> {
+        assert_eq!(name, "");
+        let attempt = self.attempt.get();
+        self.attempt.set(attempt + 1);
+        match attempt {
+            0 => {
+                let first = ctx.register(DriverId(0), rd, Some("a")).unwrap();
+                ctx.report(first, Flags::CONTAINER, &[]).unwrap();
+                let leaf = ctx.register(DriverId(0), first, Some("c")).unwrap();
+                ctx.report(leaf, Flags::READ, &[]).unwrap();
+                Reply::err(Error::Denied)
+            }
+            1 => {
+                let last = ctx.register(DriverId(0), rd, Some("b")).unwrap();
+                ctx.report(last, Flags::READ, &[]).unwrap();
+                Reply::ok(rd)
+            }
+            _ => Reply::err(Error::Unsupported),
+        }
+    }
+}
+
+#[test]
+fn refused_children_retry_the_whole_listing_locally_and_over_the_wire() {
+    let rig = Rig::new();
+    let (host, _) = over(&rig);
+    let local = Rc::new(Listing::default());
+    let remote = Rc::new(Listing::default());
+    host.load("local", local.clone(), vec![local.clone()]).unwrap();
+    rig.kernel.load("remote", remote.clone(), vec![remote.clone()]).unwrap();
+    let ctx = &host.own();
+    for (path, driver) in
+        [("/module/remote/dir", remote), ("/self/local/dir", local)]
+    {
+        let dir = cell::resolve(ctx, ROOT, path).unwrap();
+        assert_eq!(ops::children(ctx, dir), Err(Error::Denied), "{path}");
+        let both = ops::children(ctx, dir).unwrap();
+        let a = ops::lookup(ctx, dir, "a").unwrap();
+        let b = ops::lookup(ctx, dir, "b").unwrap();
+        assert_eq!(both, [a, b]);
+        assert_eq!(ops::children(ctx, dir).unwrap(), [a, b]);
+        assert_eq!(driver.attempt.get(), 2);
+        let c = ops::lookup(ctx, a, "c").unwrap();
+        assert_eq!(ops::children(ctx, a).unwrap(), [c]);
+    }
+}
+
+struct Deferred;
+
+impl Driver for Deferred {
+    fn lookup(&self, _: &dyn Calls, _: Rd, _: &str) -> Reply<Rd> {
+        Reply::Pending(Token(1))
+    }
+}
+
+#[test]
+fn a_local_pending_listing_never_commits_the_cache() {
+    let rig = Rig::new();
+    let (host, _) = over(&rig);
+    let id =
+        host.load("later", Rc::new(Nothing), vec![Rc::new(Deferred)]).unwrap();
+    let ctx = host.calls(id);
+    let dir = ctx.register(DriverId(0), SELF, Some("waiting")).unwrap();
+    ctx.report(dir, Flags::CONTAINER, &[]).unwrap();
+    assert_eq!(ops::children(&ctx, dir), Err(Error::Invalid));
+    assert_eq!(ops::children(&ctx, dir), Err(Error::Invalid));
+}

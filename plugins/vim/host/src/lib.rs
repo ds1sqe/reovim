@@ -1003,10 +1003,7 @@ impl Editor {
             self.announce(ctx)?;
         }
         if let Some(greeting) = greeting {
-            // Restore the row. The original refusal was already published.
-            let mut vim = self.vim.borrow_mut();
-            vim.say(greeting);
-            self.message_seq.set(vim.notice().0);
+            self.restore_notice(greeting, true);
         }
         if self.spent.get() >= BUDGET {
             self.says(&format!("@: stopped after {BUDGET} keys"));
@@ -1434,26 +1431,26 @@ impl Editor {
         self.accepted_line(ctx)?;
         self.picked(ctx);
         self.ensure_prompt(ctx)?;
-        if !self.stay()?.asked.get() {
-            self.take_input(ctx)?;
-        }
-        self.queued(ctx)?;
-        Ok(())
-    }
-
-    fn take_input(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let stay = self.stay()?;
+        if stay.asked.get() {
+            return self.queued(ctx);
+        }
         let keys = stay.surface.region()?.take_keys(ctx)?;
         if !self.directories.entered.take() && keys.is_empty() {
-            return Ok(());
+            return self.queued(ctx);
         }
-        // Losing the directory must not consume the keys used to leave it.
-        if let Err(error) = self.refresh_directory(ctx, None) {
-            self.fails(&format!("list directory: {error:?}"));
-        }
+        // Refresh before motion, but let the key speak first.
+        let listing = self.before_directory_key(ctx, &stay);
         stay.keyboard_pending
             .set(stay.keyboard_pending.get() + keys.len() as u64);
-        keys.into_iter().try_for_each(|press| self.notebook_input(ctx, press))
+        for press in keys {
+            self.notebook_input(ctx, press)?;
+        }
+        self.queued(ctx)?;
+        if let Some((dir, error)) = listing {
+            self.report_refresh(stay.draft, dir, error);
+        }
+        Ok(())
     }
 
     fn publish_message(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -1468,7 +1465,7 @@ impl Editor {
         if self.listing.get() == Some(seq) {
             return Ok(());
         }
-        self.messages.borrow().push(ctx, level, &text)
+        self.publish_notice(ctx, level, &text)
     }
 
     fn publish_facts(&self, ctx: &dyn Calls) -> Result<(), Error> {
@@ -1544,11 +1541,14 @@ impl Editor {
 
     /// Check and run one captured unit, retaining the opening message.
     fn began(&self, ctx: &dyn Calls, text: &str) -> Result<bool, Error> {
-        let opening = self.vim.borrow_mut().saying();
+        let mut vim = self.vim.borrow_mut();
+        let published = self.message_seq.get() == vim.notice().0;
+        let opening = vim.saying();
+        drop(vim);
         self.initializing.set(true);
         let result = self.unit(ctx, "init", text, false);
         self.initializing.set(false);
-        self.vim.borrow_mut().say(opening);
+        self.restore_notice(opening, published);
         let result = result?;
         for value in &result.values {
             logged_value(ctx, value)?;

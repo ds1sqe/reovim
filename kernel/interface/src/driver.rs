@@ -37,7 +37,9 @@ use crate::value;
 #[allow(unused_variables)]
 pub trait Driver {
     /// Register the child `name` under `rd` and return it. An empty
-    /// name means "register all children now".
+    /// name means "register all children now". Return `Unsupported`
+    /// for standing children. Other errors refuse the listing, even
+    /// after partial registration. The next request tries again.
     fn lookup(&self, ctx: &dyn Calls, rd: Rd, name: &str) -> Reply<Rd> {
         Reply::err(Error::Unsupported)
     }
