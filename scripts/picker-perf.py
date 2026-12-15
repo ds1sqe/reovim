@@ -22,17 +22,19 @@ SPEC.loader.exec_module(m)
 
 class Editor(m.Editor):
     def __init__(self, *args):
+        self.step = "startup"
         self.progress = []
         self.completed = None
         super().__init__(*args)
 
-    def frame(self):
-        deadline = time.monotonic() + 60
+    def frame(self, deadline):
         received = self.received
-        while m.END not in self.pending:
+        while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("no complete editor frame in 60 seconds")
+                raise TimeoutError("no complete frame before step deadline")
+            if m.END in self.pending:
+                break
             ready, _, _ = select.select([self.fd], [], [], remaining)
             if not ready:
                 continue
@@ -69,14 +71,19 @@ class Editor(m.Editor):
             self.completed = self.received
 
     def start(self):
-        frame = self.frame()
+        frame = self.frame(time.monotonic() + 60)
         self.signature = self.semantic(frame)
         (self.directory / "startup.ansi").write_bytes(frame)
-        self.settle()
+        self.settle(time.monotonic() + 60)
 
-    def settle(self):
+    def settle(self, deadline):
         while self.pending or select.select([self.fd], [], [], .005)[0]:
-            self.signature = self.semantic(self.frame())
+            self.signature = self.semantic(self.frame(deadline))
+
+    def drawer_visible(self):
+        # Above the footer the one-line fixture leaves the drawer area blank.
+        rows = self.signature[0].split(b"\r\n")
+        return any(row.strip() for row in rows[-1 - len(rows) // 3:-1])
 
     def query_present(self, expected):
         plain, (row, column), _ = self.signature
@@ -87,23 +94,30 @@ class Editor(m.Editor):
         text = line.split(b"  [loading ", 1)[0]
         return text.startswith(expected) and not text[len(expected):].strip(b" ")
 
-    def key(self, key, operation="setup", measured=False, expected=None):
+    def key(self, key, operation, measured=False, expected=None,
+            drawer=None, deadline=None):
         attempt = dict(operation=operation, key_hex=key.hex(),
                        measured=measured, success=False)
         try:
-            self.settle()
+            self.step = operation
+            if deadline is None:
+                deadline = time.monotonic() + (2 if drawer is True else 60)
+            self.settle(deadline)
             start = time.perf_counter_ns()
             assert os.write(self.fd, key) == len(key)
-            frame = self.changed_frame(start, attempt)
-            while expected is not None and not self.query_present(expected):
+            frame = self.changed_frame(start, attempt, deadline)
+            while ((expected is not None and not self.query_present(expected))
+                   or (drawer is not None and self.drawer_visible() != drawer)):
                 attempt.setdefault("preceding_unrelated_frames_ns", []).append(
                     self.received - start)
-                frame = self.frame()
+                frame = self.frame(deadline)
                 self.signature = self.semantic(frame)
             attempt["endpoint_ns"] = self.received - start
             attempt["success"] = True
             return frame
         except BaseException as error:
+            if expected is not None:
+                self.step += f" expected={expected!r}"
             attempt["error"] = repr(error)
             raise
         finally:
@@ -115,10 +129,12 @@ class Editor(m.Editor):
         query = b""
         for byte in text:
             query += bytes([byte])
-            self.key(bytes([byte]), expected=prompt + query)
+            self.key(bytes([byte]), "type-query",
+                     expected=prompt + query)
 
     def capture(self, name):
-        self.settle()
+        self.step = name
+        self.settle(time.monotonic() + 60)
         (self.directory / (name + ".txt")).write_bytes(self.signature[0])
         cursor = [value.decode() for value in self.signature[1]]
         (self.directory / (name + ".cursor.json")).write_text(
@@ -165,9 +181,10 @@ def fixture(directory):
 def loading(editor, result):
     deadline = time.monotonic() + 60
     while b"[loading " in editor.signature[0]:
-        assert time.monotonic() < deadline, "source did not finish"
-        editor.key(b"a", "loading-query-insert", expected=b"Files> a")
-        editor.key(b"\x7f", "loading-query-backspace", expected=b"Files> ")
+        editor.key(b"a", "loading-query-insert", expected=b"Files> a",
+                   deadline=deadline)
+        editor.key(b"\x7f", "loading-query-backspace", expected=b"Files> ",
+                   deadline=deadline)
     assert editor.completed is not None, editor.signature[0]
     result["loading_input"] = {
         op: m.distribution([sample["endpoint_ns"] for sample in editor.samples
@@ -205,36 +222,30 @@ def queries(editor, result):
 def journeys(editor):
     editor.text(b"candidate09999")
     editor.capture("narrowed")
-    editor.key(b"\r", expected=b"file 9999")
+    editor.key(b"\r", "choose-file", expected=b"file 9999")
     editor.capture("chosen")
-    editor.key(b" fb", expected=b"Buffers> ")
+    editor.key(b" fb", "open-buffers", expected=b"Buffers> ")
     editor.capture("buffers")
     editor.text(b"fixture.rs", b"Buffers> ")
-    editor.key(b"\r", expected=b"file 0")
+    editor.key(b"\r", "choose-buffer", expected=b"file 0")
     editor.capture("buffer-chosen")
-    editor.key(b"\x1bx", expected=b"Commands> ")
+    editor.key(b"\x1bx", "open-commands", expected=b"Commands> ")
     editor.capture("commands")
     editor.text(b"nohlsearch", b"Commands> ")
-    editor.key(b"\r", expected=b"file 0")
+    editor.key(b"\r", "choose-command", expected=b"file 0")
     editor.capture("command-chosen")
 
 
 def visible_hints(editor, result):
     for index in range(210):
-        editor.key(b" ", "whichkey-prefix")
-        deadline = time.monotonic() + 2
-        while b"Find file" not in editor.signature[0]:
-            if time.monotonic() > deadline:
-                raise TimeoutError("which-key did not show its continuations")
-            editor.signature = editor.semantic(editor.frame())
+        editor.key(b" ", "whichkey-prefix", drawer=True)
         if index == 0:
             editor.capture("whichkey-visible")
             capture = m.subprocess.check_output(
                 ["tmux", "capture-pane", "-p", "-e"])
             (editor.directory / "whichkey-visible.tmux.ansi").write_bytes(
                 capture)
-        editor.key(b"\x1b", "whichkey-cancel", index >= 10)
-        assert b"Find file" not in editor.signature[0]
+        editor.key(b"\x1b", "whichkey-cancel", index >= 10, drawer=False)
     samples = [sample for sample in editor.samples
                if sample["operation"] == "whichkey-cancel"
                and sample["measured"]]
@@ -289,13 +300,49 @@ def pane(binary, directory):
                              and result["whichkey_success"])
     except BaseException:
         result["error"] = traceback.format_exc()
+        if editor:
+            result["step"] = editor.step
+            if editor.signature:
+                result["screen"] = editor.signature[0].decode(errors="replace")
     finally:
         if editor:
             editor.close()
         os.chdir(previous)
         m.publish_result(directory, result)
-    return 0 if result["success"] else 1
+    return m.result_code(result)
 
 
 if __name__ == "__main__":
-    raise SystemExit(m.main(__file__, pane))
+    if sys.argv[1:] == ["--self-test"]:
+        editor = Editor.__new__(Editor)
+        blank = b"file 0" + b"\r\n" * 22
+        editor.signature = (blank + b"\r\nstatus only", None, None)
+        assert not editor.drawer_visible()
+        editor.signature = (blank + b"f  renamed\r\nstatus", None, None)
+        assert editor.drawer_visible()
+        editor.progress = []
+        editor.pending = m.END
+        editor.received = 0
+        try:
+            editor.frame(time.monotonic())
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("expired drawer wait read another frame")
+        from io import StringIO
+        from unittest.mock import patch
+        cursor = b"\x1b[2;1H" + m.END
+        changed = blank + b"f  changed\r\nstatus" + cursor
+        cleared = blank + b"\r\nstatus" + cursor
+        editor.shape, editor.fd = None, -1
+        editor.attempts, editor.samples = StringIO(), []
+        editor.pending = changed + cleared
+        with (patch.object(editor, "settle"),
+              patch.object(os, "write", return_value=1)):
+            frame = editor.key(b"\x1b", "whichkey-cancel", drawer=False)
+        assert frame == cleared and not editor.drawer_visible()
+    try:
+        sys.exit(m.main(__file__, pane))
+    except Exception:
+        traceback.print_exc()
+        sys.exit(2)

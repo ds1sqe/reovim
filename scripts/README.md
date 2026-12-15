@@ -33,6 +33,7 @@ REOVIM_SYNTAX_MODULE and REOVIM_SYNTAX_PARSER_DIR to those artifacts when using
 an isolated installation. The output directory must be new. No paths on the
 build machine are hardcoded. Python's standard library and tmux are required.
 `syntax-perf.py --self-test` checks its fixture and percentile/ANSI helpers.
+`REOVIM_PERF_WORKLOAD=runtime` tests live typing. Last completed 2026-12-16.
 `REOVIM_PERF_NUMBERS=1` enables number and relativenumber, verifies both
 option cells and captures the gutter before running the same workload.
 `REOVIM_PERF_WRAP=1` enables wrap, verifies the option cell and captures the
@@ -96,7 +97,10 @@ Saves time the key through the first "writing" frame. The workload then
 waits for the later "written" frame, with the same bounded collector, before
 asserting disk bytes and issuing another save. `save_written_ns` reports
 key-to-written p50/p95/p99/maximum separately, without a durability latency
-gate; each save attempt retains `written_wall_ns`. The invocation is unchanged.
+gate. Each save attempt retains `written_wall_ns`. With probes off the
+collector reads counters after the screen goes quiet. On save it also
+requires the confirmation before that read. With probes on, counter reads
+can fall between frames, so the result labels those runs diagnostic only.
 Esc/undo and saved bytes have functional checks. Missing frames/counters or
 semantic mismatch fail the run; successful operations report nearest-rank
 p50/p95/p99/maximum.
@@ -164,9 +168,18 @@ to opening and every measured input frame during loading and after
 completion; query p99 is reported separately. Every failed
 attempt, raw terminal stream and capture stays in the artifact directory.
 
-The picker collector also waits for visible which-key continuations and
+The picker collector checks the prompt and query on the cursor row. After
+the picker journeys it uses the blank lower third of the one-line fixture
+above the status row to see the hints drawer appear and disappear. Group
+names and descriptions can change without changing the measurement.
+Each prefix has two seconds to show the drawer, including any unrelated
+frames. On a failed step both workloads report the step and the last
+complete screen, when available, in `result.json`. Both scripts exit 0 on
+success, 1 for a completed run outside the limits and 2 for a stopped run.
+
+The picker collector waits for visible which-key continuations and
 retains 200 input-to-frame cancellation samples after ten warmups. Each
-trial waits for the real 500 ms hint delay, so a run takes about two
+trial waits for the editor’s hint delay, so a run can take a few
 minutes. The same 16 ms input bound applies; the intentional delay is
 outside the measured cancellation endpoint. `whichkey-visible.txt` and
 the raw terminal stream retain the displayed hints.

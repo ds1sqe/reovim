@@ -86,11 +86,10 @@ class Editor:
         assert cursors, "frame lacks final cursor placement"
         return ANSI.sub(b"", frame), cursors[-1], self.shape
 
-    def changed_frame(self, started, attempt):
+    def changed_frame(self, started, attempt, deadline):
         duplicates = attempt.setdefault("preceding_identical_frames_ns", [])
-        deadline = time.monotonic() + 60
         while True:
-            frame = self.frame()
+            frame = self.frame(deadline)
             signature = self.semantic(frame)
             if signature != self.signature:
                 self.signature = signature
@@ -118,6 +117,12 @@ class Editor:
         self.attempts.close()
 
 
+def result_code(result):
+    if "error" in result:
+        return 2
+    return 0 if result["success"] else 1
+
+
 def publish_result(directory, result):
     temporary = directory / ".result.tmp"
     temporary.write_text(json.dumps(result, indent=2))
@@ -126,6 +131,9 @@ def publish_result(directory, result):
 
 def main(script, pane):
     if sys.argv[1:] == ["--self-test"]:
+        assert result_code({"success": True}) == 0
+        assert result_code({"success": False}) == 1
+        assert result_code({"success": False, "error": "timeout"}) == 2
         assert distribution(range(1, 101)) == {
             "p50": 50, "p95": 95, "p99": 99, "max": 100}
         decoder = Editor.__new__(Editor)
@@ -144,7 +152,7 @@ def main(script, pane):
                 except BaseException:
                     publish_result(directory, {
                         "success": False, "error": traceback.format_exc()})
-                    return 1
+                    return 2
     if len(sys.argv) != 3:
         raise SystemExit("picker-perf.py BINARY ARTIFACT-DIR")
     binary = str(Path(sys.argv[1]).resolve(strict=True))
@@ -178,6 +186,6 @@ def main(script, pane):
             tmux + ["capture-pane", "-p", "-e", "-t", "evidence"])
         (directory / "tmux.ansi").write_bytes(capture)
         print(json.dumps(result, indent=2))
-        return 0 if result["success"] else 1
+        return result_code(result)
     finally:
         subprocess.run(tmux + ["kill-server"], capture_output=True)

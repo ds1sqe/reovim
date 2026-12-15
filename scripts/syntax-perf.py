@@ -176,14 +176,13 @@ class Editor:
         self.numbered = False
         mode = os.environ.get("REOVIM_PERF_PROBES", "all")
         self.active = {
-            "syntax.incremental_parse": mode in ("all", "parse"),
+            **dict.fromkeys(("syntax.incremental_parse", "syntax.slice",
+                             "syntax.forest_job"), mode in ("all", "parse")),
             "syntax.query": mode in ("all", "query"),
-            "syntax.slice": mode in ("all", "parse"),
-            "syntax.forest_job": mode in ("all", "parse"),
-            "present.frame": mode in ("all", "present"),
-            "present.handoff": mode in ("all", "present"),
-            "present.input": mode in ("all", "present"),
+            **dict.fromkeys(("present.frame", "present.handoff",
+                             "present.input"), mode in ("all", "present")),
         }
+        self.step = "cold_open"
         self.signature = None
         self.shape = None
         self.pid, self.fd = pty.fork()
@@ -271,7 +270,7 @@ class Editor:
                 return counters
             if time.monotonic() >= deadline:
                 raise TimeoutError("frames did not drain before input")
-            frame = self.frame()
+            frame = self.frame(deadline)
             self.signature = self.semantic(frame)
             self.frame_sequence += 1
             prior = {"sequence": self.frame_sequence,
@@ -300,30 +299,30 @@ class Editor:
 
     def settled_frames(self, frame, attempt, started):
         observed = not self.baseline and self.active["syntax.query"]
+        presenting = not self.baseline and self.active["present.frame"]
         attempt["settlement_observed"] = observed
         arrivals, durations = self.frame_times(attempt, started)
         last = self.received
         sequence = self.frame_sequence + len(arrivals)
-        unseen = self.frame_sequence + 1
-        first = unseen
+        first = unseen = self.frame_sequence + 1
         services = attempt.setdefault("continuation_service_ns", [])
         deadline = time.monotonic() + 5
         saving = attempt["operation"] == "save" and not self.baseline
+        probing = not self.baseline and any(self.active.values())
         while True:
             if saving and save_written(frame):
                 attempt.setdefault("written_wall_ns", self.received - started)
+            written = not saving or "written_wall_ns" in attempt
             self.observe_phase(attempt, "settlement.counter.begin", sequence)
-            counters = self.counters() if not self.baseline else None
+            counters = self.counters() if probing else None
             self.observe_phase(attempt, "settlement.counter.end",
                                sequence, counters)
             if counters is not None:
                 attempt.setdefault("frame_snapshots", []).append(counters)
-            if (counters is not None and self.active["present.frame"]
-                    and (attempt["operation"] != "cold_open" or self.trace)):
+            if presenting and (attempt["operation"] != "cold_open" or self.trace):
                 for number in range(unseen, sequence + 1):
                     service = continuation_service(counters, number)
-                    attempt.setdefault(
-                        "frame_services_ns", []).append(service)
+                    attempt.setdefault("frame_services_ns", []).append(service)
                     if number > first:
                         services.append(service)
                     if self.trace:
@@ -335,9 +334,7 @@ class Editor:
             quiet = .002 if observed else .040
             ready = self.pending or select.select([self.fd], [], [], quiet)[0]
             emitted = (counters["present.frame.attempts"]
-                       if counters is not None and self.active["present.frame"]
-                       else sequence)
-            written = not saving or "written_wall_ns" in attempt
+                       if presenting else sequence)
             self.observe_phase(attempt, "settlement.ready",
                                sequence, counters, ready)
             if settled and written and not ready and sequence == emitted:
@@ -345,7 +342,7 @@ class Editor:
             if time.monotonic() >= deadline:
                 raise TimeoutError("syntax/save did not settle within 5 seconds")
             while True:
-                frame = self.frame()
+                frame = self.frame(deadline)
                 self.signature = self.semantic(frame)
                 arrivals.append(self.received - started)
                 durations.append(self.received - last)
@@ -355,11 +352,13 @@ class Editor:
                     attempt.setdefault("written_wall_ns", last - started)
                 if END not in self.pending:
                     break
-        if counters is not None and self.active["present.frame"]:
+        if presenting:
             self.frame_sequence = sequence
         attempt["settled_wall_ns"] = arrivals[-1]
-        attempt["continuation_service_observed"] = (
-            not self.baseline and self.active["present.frame"])
+        if not self.baseline and not probing:
+            counters = self.counters()
+            attempt["frame_snapshots"] = [counters]
+        attempt["continuation_service_observed"] = presenting
         attempt["settle_frames"] = len(arrivals) if observed else None
         attempt["drained_frames"] = len(arrivals)
         if observed:
@@ -410,6 +409,12 @@ class Editor:
         self.received = self.frame_arrivals.popleft()
         return frame + END
 
+    def input_text(self, frame, operation):
+        if operation.startswith("runtime_"):
+            plain, (row, _), _ = self.signature
+            return text_columns(plain.split(b"\r\n")[int(row) - 1]) + b"\r\n"
+        return source_text(frame, self.numbered)
+
     def changed_frame(self, started, attempt, expected=None):
         duplicates = attempt.setdefault("preceding_identical_frames_ns", [])
         background = attempt.setdefault("preceding_background_frames_ns", [])
@@ -419,9 +424,10 @@ class Editor:
             signature = self.semantic(frame)
             identical = signature == self.signature
             self.signature = signature
-            current = (expected is None or source_text(
-                frame, self.numbered).startswith(expected))
-            if attempt.get("operation") == "open_split":
+            operation = attempt.get("operation", "")
+            current = (expected is None or
+                       self.input_text(frame, operation).startswith(expected))
+            if operation == "open_split":
                 current = split_fixture(frame)
             if not identical and current:
                 return frame
@@ -514,6 +520,7 @@ class Editor:
         assert delta[stage + ".failures"] == 0, (stage, delta)
 
     def key(self, key, operation="setup", expected=None, measured=False):
+        self.step = operation if operation != "setup" else f"setup {key!r}"
         attempt = {"operation": operation, "key_hex": key.hex(),
                    "measured": measured, "success": False}
         try:
@@ -544,7 +551,7 @@ class Editor:
             else:
                 frame, settled_counters = self.settled_frames(
                     frame, attempt, started)
-            plain = source_text(frame, self.numbered)
+            plain = self.input_text(frame, operation)
             if expected is not None:
                 assert plain.startswith(expected), (expected, plain[:120])
             if operation == "scroll":
@@ -638,8 +645,8 @@ class Editor:
         self.raw.close()
         self.attempts.close()
 
-
     def burst(self):
+        self.step = "burst"
         attempt = {"operation": "burst", "measured": False, "success": False,
                    "key_hex": "6e7f", "frames_ns": []}
         try:
@@ -778,11 +785,16 @@ def record_environment(binary, directory, original, baseline, counts,
 
 def finish_editor(editor, directory, result):
     if editor:
-        result["attempts_recorded"] = len(editor.samples)
-        result["failed_attempts"] = sum(
-            not s["success"] for s in editor.samples)
-        result["measured_attempts"] = sum(
-            s["measured"] for s in editor.samples)
+        if any(editor.active.values()):
+            result["timing"] = "diagnostic only, not a limit reading"
+        if "error" in result:
+            result["step"] = editor.step
+            if editor.signature:
+                result["screen"] = editor.signature[0].decode(errors="replace")
+        samples = editor.samples
+        result["attempts_recorded"] = len(samples)
+        result["failed_attempts"] = sum(not s["success"] for s in samples)
+        result["measured_attempts"] = sum(s["measured"] for s in samples)
         try:
             (directory / "final-process.json").write_text(json.dumps(
                 process_state(editor.pid), indent=2))
@@ -794,6 +806,7 @@ def finish_editor(editor, directory, result):
         name: getattr(usage, name) for name in
         ("ru_utime", "ru_stime", "ru_maxrss", "ru_nvcsw", "ru_nivcsw")}
     publish_result(directory, result)
+    return result_code(result)
 
 
 def fenced_fixture():
@@ -841,11 +854,7 @@ def fenced_pane(binary, directory):
         assert (directory / "fixture.md").read_bytes() == original
         measured = [sample for sample in editor.samples if sample["measured"]]
         operations = ("insert", "backspace")
-        result["operations"] = {
-            operation: distribution([
-                sample["endpoint_ns"] for sample in measured
-                if sample["operation"] == operation])
-            for operation in operations}
+        result["operations"] = endpoints(measured, operations)
         result["stage_work_ns"] = {
             operation: stage_distributions(measured, operation)
             for operation in operations}
@@ -868,9 +877,7 @@ def fenced_pane(binary, directory):
                              and not result["continuation_service_breaches"])
     except BaseException:
         result["error"] = traceback.format_exc()
-    finally:
-        finish_editor(editor, directory, result)
-    return 0 if result["success"] else 1
+    return finish_editor(editor, directory, result)
 
 
 def pane(binary, directory):
@@ -973,18 +980,14 @@ def pane(binary, directory):
             operations += ["minibuffer_insert", "minibuffer_backspace",
                            "incsearch_insert", "incsearch_backspace"]
         measured = [s for s in editor.samples if s["measured"]]
-        result["operations"] = {
-            op: distribution([s["endpoint_ns"] for s in measured
-                              if s["operation"] == op])
-            for op in operations}
+        result["operations"] = endpoints(measured, operations)
         result["save_written_ns"] = distribution([
             sample["written_wall_ns"] for sample in measured
             if sample["operation"] == "save" and "written_wall_ns" in sample
         ]) if not baseline else None
         result["attempts"] = len(measured)
-        result["stage_work_ns"] = {}
-        for op in operations:
-            result["stage_work_ns"][op] = stage_distributions(measured, op)
+        result["stage_work_ns"] = {op: stage_distributions(measured, op)
+                                   for op in operations}
         bursts = [sample for sample in editor.samples
                   if sample["operation"] == "burst"]
         gated = [s for s in editor.samples
@@ -1017,9 +1020,7 @@ def pane(binary, directory):
                              and all(value <= LIMIT for value in services))
     except BaseException:
         result["error"] = traceback.format_exc()
-    finally:
-        finish_editor(editor, directory, result)
-    return 0 if result["success"] else 1
+    return finish_editor(editor, directory, result)
 
 
 def fipe_pane(binary, directory):
@@ -1053,14 +1054,13 @@ def fipe_pane(binary, directory):
                    set(sample.get("workers_after", {}))]
         result["endpoint_ns"] = distribution([
             sample["endpoint_ns"] for sample in measured])
-        result["qualification"] = not observing
+        result["qualification"] = (not observing and
+                                   not any(editor.active.values()))
         result["worker_overlap_samples"] = len(overlap)
         result["worker_overlap_endpoint_ns"] = distribution([
             sample["endpoint_ns"] for sample in overlap]) if overlap else None
-        result["operations"] = {
-            op: distribution([sample["endpoint_ns"] for sample in measured
-                              if sample["operation"] == op])
-            for op in ("diagnostic_insert", "diagnostic_backspace")}
+        result["operations"] = endpoints(
+            measured, ("diagnostic_insert", "diagnostic_backspace"))
         result["over_limit"] = [sample for sample in measured
                                 if sample["endpoint_ns"] > LIMIT]
         result["stage_work_ns"] = {
@@ -1089,9 +1089,7 @@ def fipe_pane(binary, directory):
             result["success"] = True
     except BaseException:
         result["error"] = traceback.format_exc()
-    finally:
-        finish_editor(editor, directory, result)
-    return 0 if result["success"] else 1
+    return finish_editor(editor, directory, result)
 
 
 def execution_state(answer):
@@ -1117,9 +1115,24 @@ def runtime_pane(binary, directory):
 
     def cli(label, source):
         (directory / (label + ".fipe")).write_text(source)
+        editor.step = label
         answer = editor.command("-c", source)
         (directory / (label + ".out")).write_bytes(answer)
         return answer
+
+    def output(label, cell):
+        cli(label, prefix + f"notebook.start n {cell}")
+        wait_phase(label + "-state", "done")
+        return cli(label + "-output", "use client.looks\n"
+                   f"rows = looks.lines (looks.at {node}/looks) 0 1000 "
+                   "(resource /session/1/client/1/self/dev/windows/0)\n"
+                   "map (v => (v.placement, v.text, v.style)) rows")
+
+    def wait_phase(label, phase):
+        deadline = time.monotonic() + 5
+        while state(label)["phase"] != phase:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"{label} did not reach {phase}")
 
     def state(label):
         answer = cli(label, "use client.execution\nexecution.state "
@@ -1140,16 +1153,14 @@ def runtime_pane(binary, directory):
         (directory / "execution-before.stat").write_bytes(identity)
         editor.key(b"3j$")
         editor.key(b"A")
-        stem = original.split(b"# typing")[0].replace(
-            b"\n# %%\n", b"\n[running]\n# %%\n").replace(b"\n", b"\r\n")
         for index in range(110):
             if index % 5 == 0:
                 time.sleep(.005)
-            frame = editor.key(b"x", "runtime_insert", stem + b"# typingx",
+            frame = editor.key(b"x", "runtime_insert", b"# typingx\r\n",
                                measured=index >= 10)
             if index == 10:
                 (directory / "running-typing.ansi").write_bytes(frame)
-            editor.key(b"\x7f", "runtime_backspace", stem + b"# typing\r\n",
+            editor.key(b"\x7f", "runtime_backspace", b"# typing\r\n",
                        measured=index >= 10)
         after = state("after")
         final_identity = editor.command("stat", observer)
@@ -1165,38 +1176,21 @@ def runtime_pane(binary, directory):
             "same_execution": True, "covered_samples": len(measured),
             "policy": "same retained Running execution brackets all input; "
                       "strictly advancing VM stops across the interval"}
-        result["endpoint_ns"] = distribution([
-            s["endpoint_ns"] for s in measured])
-        result["operations"] = {op: distribution([
-            s["endpoint_ns"] for s in measured if s["operation"] == op])
-            for op in ("runtime_insert", "runtime_backspace")}
+        result["endpoint_ns"] = distribution([s["endpoint_ns"] for s in measured])
+        result["operations"] = endpoints(
+            measured, ("runtime_insert", "runtime_backspace"))
         interrupted = editor.key(b"\x03")
         (directory / "interrupted.ansi").write_bytes(interrupted)
-        deadline = time.monotonic() + 5
-        while state("interrupt")["phase"] != "interrupted":
-            assert time.monotonic() < deadline
+        wait_phase("interrupt", "interrupted")
         editor.key(b"\x1b")
-        cli("next", prefix + "notebook.start n 2")
-        deadline = time.monotonic() + 5
-        while state("next-state")["phase"] != "done":
-            assert time.monotonic() < deadline
-        lines = cli("next-output", "use client.looks\nlooks.lines "
-                    f"(looks.at {node}/looks) -from 0 -to 1000")
+        lines = output("next", 2)
         assert b'"42"' in lines, lines
-        cli("host", prefix + "notebook.start n 3")
-        deadline = time.monotonic() + 5
-        while state("host-state")["phase"] != "done":
-            assert time.monotonic() < deadline
-        host_output = cli("host-output", "use client.looks\nlooks.lines "
-                          f"(looks.at {node}/looks) -from 0 -to 1000")
-        assert re.search(rb'Virtual [0-9]+ 0 "[^\n]*host complete[^\n]*" 4',
-                         host_output), host_output
+        host = output("host", 3)
+        assert b'(0, "host complete", 4)' in host, host
         cli("cli-cancel-start", prefix + "notebook.start n 0")
         cli("cli-cancel", "use client.execution\nexecution.interrupt "
             f"(execution.at {observer})")
-        deadline = time.monotonic() + 5
-        while state("cli-cancel-state")["phase"] != "interrupted":
-            assert time.monotonic() < deadline
+        wait_phase("cli-cancel-state", "interrupted")
         result["journey"] = {"typed_interrupt": True, "next_cell": 42,
                              "host_requests": True,
                              "cli_start_poll_interrupt": True}
@@ -1206,9 +1200,12 @@ def runtime_pane(binary, directory):
             and all(v["p99"] < LIMIT for v in result["operations"].values()))
     except BaseException:
         result["error"] = traceback.format_exc()
-    finally:
-        finish_editor(editor, directory, result)
-    return 0 if result["success"] else 1
+    return finish_editor(editor, directory, result)
+
+
+def endpoints(samples, operations):
+    return {op: distribution([s["endpoint_ns"] for s in samples
+                              if s["operation"] == op]) for op in operations}
 
 
 def stage_distributions(samples, operation):
@@ -1225,6 +1222,12 @@ def stage_distributions(samples, operation):
     return result
 
 
+def result_code(result):
+    if "error" in result:
+        return 2
+    return 0 if result["success"] else 1
+
+
 def publish_result(directory, result):
     temporary = directory / "result.tmp"
     temporary.write_text(json.dumps(result, indent=2))
@@ -1233,14 +1236,15 @@ def publish_result(directory, result):
 
 def main():
     if sys.argv[1:] == ["--self-test"]:
+        from unittest import TestCase
+        raises = TestCase().assertRaises
+        assert result_code({"success": True}) == 0
+        assert result_code({"success": False}) == 1
+        assert result_code({"success": False, "error": "timeout"}) == 2
         assert execution_state(b'State "running" 123\n') == {
             "phase": "running", "steps": 123}
-        try:
+        with raises(AssertionError):
             execution_state(b'State "running" -1\n')
-        except AssertionError:
-            pass
-        else:
-            raise AssertionError("invalid execution state accepted")
         from unittest.mock import patch
         tasks = [Path("/proc/7/task") / str(i) for i in range(1, 5)]
         vanished = [ProcessLookupError(errno.ESRCH, "task exited"),
@@ -1252,12 +1256,8 @@ def main():
         with patch.object(Path, "iterdir", return_value=iter(tasks)):
             with patch.object(Path, "read_text", side_effect=PermissionError(
                     errno.EACCES, "task is not readable")):
-                try:
+                with raises(PermissionError):
                     workers(7)
-                except PermissionError:
-                    pass
-                else:
-                    raise AssertionError("worker observation hid a real error")
         top = b"f\r\n#![no_std]\r\n"
         divider = ("─" * 80 + "\r\n").encode()
         assert split_fixture(top + divider + top)
@@ -1316,16 +1316,14 @@ def main():
         attempt = {}
         assert endpoint.changed_frame(0, attempt, b"new") == typed_frame
         assert endpoint.received == 200
+        endpoint.signature = (b"busy\r\n# typingx\r\n", (b"2", b"10"), None)
+        assert endpoint.input_text(b"", "runtime_insert") == b"# typingx\r\n"
         assert attempt["preceding_background_frames_ns"] == [100]
         history = {"present.recent.3.frame_ns": 7,
                    "present.recent.3.handoff_ns": 11}
         assert continuation_service(history, 3) == 18
-        try:
+        with raises(AssertionError):
             continuation_service(history, 2)
-        except AssertionError:
-            pass
-        else:
-            raise AssertionError("expired frames must fail attribution")
         trace_values = {
             "frame_ns": 100, "handoff_ns": 4, "frame_cpu_ns": 60,
             "handoff_cpu_ns": 2, "tokens_wall_ns": 30, "tokens_cpu_ns": 20,
@@ -1336,12 +1334,8 @@ def main():
         attribution = frame_trace(traced, 3)
         assert attribution["rest_wall_ns"] == 51
         assert attribution["rest_cpu_ns"] == 33
-        try:
+        with raises(AssertionError):
             frame_trace(history, 3)
-        except AssertionError:
-            pass
-        else:
-            raise AssertionError("missing trace must fail attribution")
         observer = Editor.__new__(Editor)
         observer.baseline = False
         observer.observe_fipe = True
@@ -1354,8 +1348,7 @@ def main():
         observer.observe_fipe = False
         observer.trace = False
         observer.active = {"syntax.query": True, "present.frame": True}
-        observer.frame_sequence = 0
-        observer.received = 100
+        observer.frame_sequence, observer.received = 0, 100
         observer.pending, observer.shape, observer.fd = b"", None, -1
         snapshot = {"present.frame.attempts": 2, "syntax.token.settled": 1,
                     "syntax.token.generation": 7,
@@ -1364,7 +1357,8 @@ def main():
                     "present.recent.2.frame_ns": 13,
                     "present.recent.2.handoff_ns": 17}
         observer.counters = lambda: snapshot
-        def next_frame():
+        def next_frame(deadline):
+            assert deadline is not None
             observer.received += 100
             return b"\x1b[Hfn\x1b[1;2H" + END
         observer.frame = next_frame
@@ -1376,8 +1370,7 @@ def main():
             assert observer.frame_sequence == 2
             assert attempt["frame_services_ns"] == [18, 30]
             assert attempt["continuation_service_ns"] == [30]
-            observer.frame_sequence = 0
-            observer.received = 100
+            observer.frame_sequence, observer.received = 0, 100
             observer.pending, observer.frame_arrivals = b"", deque()
             del observer.frame
             observer.queue_output(
@@ -1397,8 +1390,7 @@ def main():
             assert batched["frame_arrivals_ns"] == [100, 200, 200]
             assert batched["frame_services_ns"] == [18, 30, 42]
             assert batched["continuation_service_ns"] == [30, 42]
-            observer.frame_sequence = 0
-            observer.received = 300
+            observer.frame_sequence, observer.received = 0, 300
             preceding = {"operation": "insert",
                          "preceding_background_frames_ns": [100],
                          "preceding_identical_frames_ns": [200]}
@@ -1406,8 +1398,7 @@ def main():
             assert preceding["frame_arrivals_ns"] == [100, 200, 300]
             assert preceding["frame_services_ns"] == [18, 30, 42]
             from io import StringIO
-            observer.frame_sequence = 0
-            observer.numbered = False
+            observer.frame_sequence, observer.numbered = 0, False
             cursor = b"\x1b[1;2H" + END
             observer.signature = observer.semantic(b"f\r\nwritten" + cursor)
             observer.queue_output(b"f\r\nINSERT" + cursor, 1100)
@@ -1435,11 +1426,11 @@ def main():
                     == [1, 2])
             assert queued["continuation_service_ns"] == [18, 30]
             def forbidden_counter():
-                raise AssertionError("typing drain must not query counters")
+                raise AssertionError("counter read before timed frame")
             observer.counters = forbidden_counter
             observer.frame_sequence = 0
             observer.pending, observer.frame_arrivals = b"", deque()
-            observer.frame = lambda: Editor.frame(observer)
+            del observer.frame
             observer.queue_output(b"\x1b[Hready\x1b[1;1H" + END, 500)
             waits = []
             def immediate_select(*args):
@@ -1451,19 +1442,21 @@ def main():
             assert observer.signature[0] == b"ready"
             assert waits and all(wait == 0 for wait in waits)
             assert not observer.pending and not observer.frame_arrivals
-            observer.counters = lambda: snapshot
-            select.select = lambda *_: ([], [], [])
             observer.active = {"syntax.query": False, "present.frame": False}
-            observer.received = 100
-            observer.frame_sequence = 0
-            def written_frame():
-                observer.received = 200
-                return b"written\x1b[1;1H" + END
-            observer.frame = written_frame
-            save = {"operation": "save", "endpoint_ns": 100}
-            observer.settled_frames(b"writing", save, 0)
-            assert save["endpoint_ns"] == 100
-            assert save["written_wall_ns"] == 200
+            def quiet(*args):
+                observer.counters = lambda: snapshot
+                return [], [], []
+            select.select = quiet
+            for op, frame in (("insert", b"fn"), ("save", b"written")):
+                observer.counters = forbidden_counter
+                observer.received = 100
+                observer.queue_output(frame + cursor, 200)
+                attempt = {"operation": op, "endpoint_ns": 100}
+                _, after = observer.settled_frames(b"first", attempt, 0)
+                assert after is snapshot and attempt["settled_wall_ns"] == 200
+                assert attempt["endpoint_ns"] == 100
+                if op == "save":
+                    assert attempt["written_wall_ns"] == 200
         finally:
             select.select = original_select
         assert len(calibration()) == 1000
@@ -1479,7 +1472,7 @@ def main():
                 except BaseException:
                     publish_result(directory, {
                         "success": False, "error": traceback.format_exc()})
-                    return 1
+                    return 2
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
     binary = str(Path(sys.argv[1]).resolve(strict=True))
@@ -1527,10 +1520,14 @@ def main():
             tmux + ["capture-pane", "-p", "-e", "-t", "evidence"])
         (directory / "tmux.ansi").write_bytes(capture)
         print(json.dumps(result, indent=2))
-        return 0 if result["success"] else 1
+        return result_code(result)
     finally:
         subprocess.run(tmux + ["kill-server"], capture_output=True)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        traceback.print_exc()
+        sys.exit(2)

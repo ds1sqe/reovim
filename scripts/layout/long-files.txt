@@ -30,4 +30,4 @@ plugins/vim/src/operator.rs 1394
 plugins/vim/src/windows.rs 1242
 plugins/vim/tests/vim.rs 1539
 scripts/check-cache.sh 2177
-scripts/syntax-perf.py 1536
+scripts/syntax-perf.py 1533
