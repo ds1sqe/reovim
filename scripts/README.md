@@ -10,6 +10,14 @@ The contributor checks, and the end-to-end runner.
   results through `check-cache.sh`; `--full` runs everything.
 - `ci.sh`: the same matrix GitHub CI runs, on the toolchains pinned in
   `ci.json`. It installs what it needs, so it wants the network.
+- `check-layout.sh`: on every run, check tracked code for files over
+  1,000 lines and production Rust for inline `#[cfg(test)]` modules.
+  Split long files by meaning. Move test bodies into `tests.rs`,
+  `*_tests.rs` or `tests/` and keep the module declaration in place.
+  As files shrink, lower their counts in `layout/long-files.txt` and
+  remove entries at 1,000 lines or fewer. Remove paths from
+  `layout/inline-tests.txt` when their tests move out. Keep both lists
+  sorted. Run `layout/cases.sh` for the scratch cases included in `--full`.
 - `check-style.sh`: line width and trailing whitespace over the
   governed Rust, shell, TOML and YAML sources.
 - `check-documentation.sh`: local links and readability bounds for the

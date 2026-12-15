@@ -126,6 +126,8 @@ run_product_checks() {
 run_full_checks() {
     local fixture_directory="$1"
 
+    echo "==> layout cases"
+    ./scripts/layout/cases.sh
     echo "==> check-cache fixtures"
     ./scripts/check-cache.sh fixtures "$fixture_directory"
     echo "==> repository style"
@@ -199,6 +201,9 @@ run_selected_checks() {
     [[ ${#selected[@]} -ne 0 ]] || return 0
     run_product_checks "${selected[@]}"
 }
+
+echo '==> repository layout'
+./scripts/check-layout.sh
 
 echo '==> Browser build and Node tests'
 "$ROOT/apps/web/check.sh"
