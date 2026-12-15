@@ -147,7 +147,7 @@ fn a_scheme_key_follows_its_hint_through_installed_presets() {
         let before = current(&host).name;
         typed(&mut tui, "<Space>t");
         let hints = keymap::Call(&mut ctx, held).current().unwrap();
-        let key = hints.bindings.iter().find(|b| b.keys == "<Leader>tb");
+        let key = hints.bindings.iter().find(|b| b.keys == "b");
         let expected = format!("colorscheme  {before} → {next}");
         assert_eq!(key.unwrap().doc, expected);
         typed(&mut tui, "b");

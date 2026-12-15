@@ -358,6 +358,12 @@ impl Vim {
         if self.buffer_state.paging.is_none() || self.mode == Mode::Command {
             return None;
         }
+        if self.pending.key == Some('g')
+            && key == Key::Char('?')
+            && self.can_show_keys(self.pending.count)
+        {
+            return None;
+        }
         if self.pending.key == Some('z')
             && matches!(key, Key::Char('l' | 'h' | 's' | 'e' | 't' | 'z' | 'b'))
         {

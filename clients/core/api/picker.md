@@ -135,15 +135,17 @@ labels outside query endpoints and draw only the visible candidate rows.
 
 ## Keymap and which-key
 
-The existing keymap resource keeps its READ replay-script bytes and adds
+Keymap v2 keeps its READ replay-script bytes and offers
 `keymap.current() -> Hints` READ. The resolver filters its actual held keys
 using the same Leader expansion and ordering as ordinary binding lookup.
 Hints { prefix, since, bindings } carries display text, Host monotonic
-nanoseconds and Binding { keys, line, doc } entries. Prefix is never input
-identity and may visibly truncate at 4096 UTF-8 bytes. No held prefix means
-empty hints and since=0. Modify announces prefix/binding/Leader changes.
+nanoseconds and Binding { keys, line, doc, enabled } entries. A heading
+may truncate at 4096 UTF-8 bytes. An empty prefix with bindings shows the
+current keys on demand. Window mode and on-demand hints have since=0.
+Modify announces changes to the prefix, bindings, Leader and visibility.
+Disabled keys appear dim. Groups name the next key and have no command.
 
-Keys retain their original notation (64 bytes); line is at most 4096 and
+Keys show the next key or the full exact match (64 bytes). Line is at most 4096 and
 doc at most 256. The map keeps at most 4096 bindings and 4 MiB encoded data;
 overflow preserves the previous map. Docs are the optional third argument
 to the existing bind command, default empty. Quoted command text opts into
@@ -169,7 +171,12 @@ key takes priority over a new binding.
 
 Which-key reads Context.keymap through this declaration, never parses the
 replay script or names a concrete editing Plugin. It shows continuations
-after 500 ms of the current held prefix, using the Host clock in chrome.md.
+after 200 ms of the current held prefix, using the Host clock in chrome.md.
+Immediate hints stay until the mode ends or the next input after `g?`.
+The drawer fills columns down then across above the status row. Its region
+size gives the available width and a budget of one third of the screen,
+leaving at least one editing row. Its float uses only the rows it fills.
+On overflow active keys come first and the last slot counts hidden keys.
 A changed prefix restarts the delay. Clearing it or losing its owner hides
 the hints immediately. The exact binding appears first so it stays visible
 when continuations fill the drawer.

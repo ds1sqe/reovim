@@ -1,5 +1,6 @@
 //! Window resources and logical manager operations; geometry is supplied.
 
+mod layout;
 mod places;
 
 use super::{
@@ -309,6 +310,10 @@ impl command_line::Api for Dev {
 }
 
 impl windows::Api for Dev {
+    fn layout(&self, ctx: &dyn Calls, _: Rd) -> Result<windows::Layout, Error> {
+        self.focused_layout(ctx)
+    }
+
     fn facts(
         &self,
         mut ctx: &dyn Calls,
@@ -600,7 +605,7 @@ impl Dev {
 
     fn split_window(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         request: &windows::Split,
     ) -> Result<Rd, Error> {
         let origin = self.window_id(request.window)?;
@@ -609,17 +614,13 @@ impl Dev {
         }
         let (owner, name, ask, parent, number, size) =
             self.split_origin(origin, &request.ask)?;
-        let (h, tree) = self.geometry_tree(ctx)?;
-        let weights = geometry_weights(|after| {
-            geometry::Call(&mut ctx, h).split(geometry::Split {
-                tree: tree.clone(),
-                window: origin,
-                axis: request.axis,
-                before: request.before,
-                size: request.size,
-                after,
-            })
-        })?;
+        let weights = self.split_weights(
+            ctx,
+            origin,
+            request.axis,
+            request.before,
+            request.size,
+        )?;
         let at = self.state.borrow().model.leaf(origin)?;
         let weights =
             self.state.borrow().model.prepare_weights(weights, Some(at))?;
@@ -1063,41 +1064,22 @@ impl Dev {
     }
     fn fit_window(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         request: &windows::Fit,
     ) -> Result<(), Error> {
         let window = self.window_id(request.window)?;
         if !matches!((request.axis, request.size), (0, 0) | (1 | 2, _)) {
             return Err(Error::Invalid);
         }
-        let (h, tree) = self.geometry_tree(ctx)?;
-        let mut call = geometry::Call(&mut ctx, h);
-        let fit = geometry::Fit {
-            tree,
-            window,
-            axis: request.axis.max(1),
-            size: request.size,
-            after: NONE,
-        };
-        let mut weights = fit_weights(&mut call, &fit)?;
-        if request.axis == 0 {
-            weights.extend(fit_weights(
-                &mut call,
-                &geometry::Fit { axis: 2, ..fit },
-            )?);
-        }
+        let weights = self.fitted(ctx, window, request.axis, request.size)?;
         self.state.borrow_mut().model.weights(weights)?;
         self.notify_windows(ctx)
     }
-    fn equalize_tab(&self, mut ctx: &dyn Calls, tab: Rd) -> Result<(), Error> {
+    fn equalize_tab(&self, ctx: &dyn Calls, tab: Rd) -> Result<(), Error> {
         if tab != NONE && tab != self.state.borrow().model.tab {
             return Err(Error::Gone);
         }
-        let (h, tree) = self.geometry_tree(ctx)?;
-        let weights = geometry_weights(|after| {
-            geometry::Call(&mut ctx, h)
-                .equalize(geometry::Equalize { tree: tree.clone(), after })
-        })?;
+        let weights = self.equalized(ctx)?;
         self.state.borrow_mut().model.weights(weights)?;
         self.notify_windows(ctx)
     }

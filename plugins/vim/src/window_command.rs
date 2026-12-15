@@ -48,7 +48,15 @@ pub enum WindowCommand {
 }
 
 impl WindowCommand {
-    fn in_mode(key: Key) -> Option<Self> {
+    /// Decode a window mode key for execution or a passive hint.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Key, window_command::WindowCommand};
+    /// assert_eq!(WindowCommand::in_mode(Key::Char('o')),
+    ///            Some(WindowCommand::Only(0)));
+    /// ```
+    #[must_use]
+    pub fn in_mode(key: Key) -> Option<Self> {
         Some(match key {
             Key::Char('|' | '-') => Self::Split {
                 axis: if key == Key::Char('|') { 1 } else { 2 },

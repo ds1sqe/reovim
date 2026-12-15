@@ -200,6 +200,10 @@ fn composition_and_geometry_have_distinct_mutation_rights() {
     assert_eq!(manager.methods[12].name, "fit");
     assert_eq!(manager.methods[13].name, "only");
     assert_eq!(manager.methods[14].name, "geometry");
+    let layout = &manager.methods[23];
+    assert_eq!(layout.name, "layout");
+    assert_eq!(layout.right, Rights::READ);
+    assert_eq!(layout.output, windows::Layout::ty());
 }
 
 #[test]
@@ -215,7 +219,7 @@ fn attachment_query_is_read_only_and_keeps_current_slot() {
 
 #[test]
 fn placement_and_decoration_keep_read_and_write_authority_explicit() {
-    assert_eq!(windows::decl().ver, 6);
+    assert_eq!(windows::decl().ver, 7);
     assert_eq!(geometry::decl().ver, 2);
     let placement = &windows::decl().methods[16];
     assert_eq!(placement.name, "placement");

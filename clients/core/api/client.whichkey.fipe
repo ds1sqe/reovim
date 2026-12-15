@@ -1,5 +1,5 @@
 ##! The passive which-key View's next deadline in Host monotonic ns.
-##! The prefix delay is 500 ms, for presentation only. Zero means none.
+##! The prefix delay is 200 ms, for presentation only. Zero means none.
 ##! The drawer caches the deadline, shortens its poll wait, and reads
 ##! the View when due. Prefix changes arrive through Modify; no tick
 ##! or source polling is required. The which-key Plugin provides it.

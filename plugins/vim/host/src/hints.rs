@@ -1,6 +1,9 @@
 //! Typed hints observe the resolver; they never change held input.
 
-use crate::Editor;
+mod tools;
+mod windows;
+
+use crate::{Editor, Mode};
 use alloc::string::String;
 use alloc::vec::Vec;
 use reovim_client_api::Key;
@@ -9,7 +12,7 @@ use reovim_kernel_interface::{Calls, Error, Kind, Rd};
 
 #[derive(Default)]
 pub struct Hints {
-    state: (Vec<Key>, u64),
+    state: (Vec<Key>, u64, bool),
     since: u64,
     dirty: bool,
 }
@@ -45,7 +48,7 @@ impl Editor {
     }
 
     pub(super) fn observe_hints(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let state = self.vim.borrow().binding_state();
+        let state = self.vim.borrow().hint_state();
         let hints = self.hints.borrow();
         if state == hints.state {
             return Ok(());
@@ -78,8 +81,15 @@ impl keymap::Api for Editor {
     fn current(&self, ctx: &dyn Calls, _: Rd) -> Result<keymap::Hints, Error> {
         self.read_facts(ctx)?;
         self.publish_hints(ctx)?;
+        if self.vim.borrow().mode() == Mode::Window {
+            return windows::current(ctx);
+        }
         let since = self.hints.borrow().since;
         let mut hints = self.vim.borrow().binding_hints(since);
+        if hints.prefix.is_empty() && self.hints.borrow().state.2 {
+            self.tool_hints(ctx, &mut hints.bindings)?;
+            hints.bindings.truncate(4096);
+        }
         let needs_docs = hints.bindings.iter().any(|b| b.doc.is_empty());
         let commands = if needs_docs {
             crate::picking::metadata(ctx)?

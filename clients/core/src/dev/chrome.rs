@@ -400,7 +400,8 @@ impl Dev {
         let mut state = self.state.borrow_mut();
         let bar = state.bars.get_mut(&root).ok_or(Error::Gone)?;
         bar.size = size.clone();
-        let window = bar.window;
+        // The drawer gets a row budget. Its float gets the used rows.
+        let window = bar.window.filter(|_| bar.role != "whichkey");
         if let Some(window) = window.and_then(|rd| state.panes.get_mut(&rd)) {
             window.size = size;
         }
@@ -587,7 +588,11 @@ impl Dev {
         let pane = state.pane_mut(window)?;
         pane.size = size.clone();
         let Some(root) = pane.bar else { return Ok(()) };
-        state.bars.get_mut(&root).ok_or(Error::Gone)?.size = size;
+        let bar = state.bars.get_mut(&root).ok_or(Error::Gone)?;
+        if bar.role == "whichkey" {
+            return Ok(());
+        }
+        bar.size = size;
         drop(state);
         let rd = ops::lookup(ctx, root, "size")?;
         ctx.changed(rd, Kind::Modify)

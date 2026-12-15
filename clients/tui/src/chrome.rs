@@ -230,10 +230,7 @@ impl Chrome {
     fn popup_rows(&self, rows: u16) -> u16 {
         self.bars
             .iter()
-            .filter(|bar| {
-                matches!(bar.role.as_str(), "picker" | "whichkey")
-                    && bar.shown.over != NONE
-            })
+            .filter(|bar| bar.role == "picker" && bar.shown.over != NONE)
             .map(|bar| {
                 u16::try_from(bar.text.lines().count().clamp(1, 9))
                     .unwrap_or(9)
@@ -337,15 +334,18 @@ impl Chrome {
         let focused = self.focused();
         let status = self.status(rows);
         let main = rows.saturating_sub(top);
+        let available = self.height(rows);
         for bar in &mut self.bars {
-            bar.place(ctx, self.manager, cols, main)?;
+            let bounds = bar.bounds(ctx, cols, main, available, rows)?;
+            bar.place(ctx, self.manager, cols, bounds)?;
             let active = bar.shown.over != NONE;
             let floating_rows =
                 u16::try_from(bar.text.lines().count().clamp(1, 9))
                     .unwrap_or(9)
                     .min(main.saturating_sub(1).max(1));
             let height = match bar.role.as_str() {
-                "picker" | "whichkey" => floating_rows,
+                "picker" => floating_rows,
+                "whichkey" => continue,
                 "bufferline" => u16::from(top > 0),
                 "statusline" => u16::from(status),
                 "minibuffer" => u16::from(focused && active),
@@ -474,6 +474,28 @@ impl Chrome {
 }
 
 impl Bar {
+    fn bounds(
+        &mut self,
+        ctx: &dyn Calls,
+        cols: u16,
+        main: u16,
+        rows: u16,
+        screen: u16,
+    ) -> Result<u16, Error> {
+        if self.role != "whichkey" {
+            return Ok(main);
+        }
+        let size = window::Size {
+            cols: u64::from(cols),
+            rows: u64::from(rows.saturating_sub(1).min(screen / 3)),
+        };
+        if self.told.as_ref() != Some(&size) {
+            self.size(ctx, size)?;
+            self.read(ctx)?;
+        }
+        Ok(rows)
+    }
+
     fn place(
         &mut self,
         mut ctx: &dyn Calls,
@@ -488,6 +510,7 @@ impl Bar {
         }
         let window: Rd =
             decode(&ops::bytes(ctx, ops::lookup(ctx, self.root, "window")?)?)?;
+        let limit = if self.role == "picker" { 9 } else { usize::MAX };
         let request = reovim_client_api::windows::windows::Float {
             window,
             anchor: NONE,
@@ -496,8 +519,8 @@ impl Bar {
             row: i64::from(rows),
             col: 0,
             width: u64::from(cols.max(1)),
-            height: u64::try_from(self.text.lines().count().clamp(1, 9))
-                .unwrap_or(9)
+            height: u64::try_from(self.text.lines().count().clamp(1, limit))
+                .unwrap_or(u64::MAX)
                 .min(u64::from(rows.saturating_sub(1).max(1))),
             z: if self.role == "picker" { 1000 } else { 500 },
             focusable: false,

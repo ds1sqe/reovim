@@ -51,10 +51,32 @@
 ##! Refresh updates a tool title and content line count in its existing
 ##! window. Origin is a same-tab file tile or NONE to retain its current
 ##! destination. For a file tile only its Ask name changes.
-##! windows api, version 6.
+##! Layout reads neighbours and possible changes of the focused tile
+##! at the current geometry. An edge returns the same window. Grow
+##! and equalize mean the operation would change split weights.
+##! windows api, version 7.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.windows>
 use client.open
+## The Layout type.
+pub type Layout {
+    ## The left field.
+    pub left: Rd<()>,
+    ## The down field.
+    pub down: Rd<()>,
+    ## The up field.
+    pub up: Rd<()>,
+    ## The right field.
+    pub right: Rd<()>,
+    ## The columns field.
+    pub columns: Bool,
+    ## The rows field.
+    pub rows: Bool,
+    ## The grow field.
+    pub grow: Bool,
+    ## The equalize field.
+    pub equalize: Bool,
+}
 ## The Facts type.
 pub type Facts {
     ## The over field.
@@ -298,3 +320,5 @@ pub place: (h: Rd<client.windows>) -> (origin: Rd<()>) -> (ask: client.open.Ask)
 pub destination: (h: Rd<client.windows>) -> (window: Rd<()>) -> Rd<()>
 ## Needs WRITE.
 pub refresh: (h: Rd<client.windows>) -> (window: Rd<()>) -> (origin: Rd<()>) -> (title: String) -> (content_lines: U64) -> ()
+## Needs READ.
+pub layout: (h: Rd<client.windows>) -> Layout

@@ -10,13 +10,12 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use reovim_client_api::{
-    chrome::keymap::{Binding, Hints},
-    notation,
-};
+use reovim_client_api::{chrome::keymap::Binding, notation};
 use reovim_client_api::{origin::TYPED, resolver::Input};
 
-use crate::Key;
+use crate::{Effect, Key, Mode, Pending};
+
+mod hints;
 
 /// What the map makes of the keys held so far.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,6 +41,7 @@ pub struct Held {
     /// The inputs held while the map may still answer for them, each
     /// the `Press` its key was taken with and whose key it is.
     pub(crate) keys: Vec<Input>,
+    pub(crate) help: bool,
     pub(crate) shorter: Option<String>,
     /// The inputs the map answered for none of, which the host's
     /// queue runs again. They keep the origin they were taken with,
@@ -309,6 +309,7 @@ pub fn conditions(condition: &str) -> Result<Vec<(String, String)>, &str> {
 fn binding(keys: &str, line: &str, doc: &str) -> Entry {
     Entry {
         binding: Binding {
+            enabled: true,
             keys: keys.into(),
             line: line.into(),
             doc: doc.into(),
@@ -471,52 +472,45 @@ impl crate::Vim {
         )
     }
 
-    /// Continuations filtered with the resolver's actual Leader expansion.
-    #[must_use]
-    pub fn binding_hints(&self, since: u64) -> Hints {
-        let (keys, _) = self.binding_state();
-        if keys.is_empty() {
-            return Hints {
-                prefix: String::new(),
-                since: 0,
-                bindings: Vec::new(),
-            };
+    /// The keymap at `key`, before anything else this key would do:
+    /// `Some` where the map took it, `None` where the key is itself.
+    ///
+    /// `past` says the key is one a failed prefix let go, which is not
+    /// looked up again — but for an Alt the map knows alone, which
+    /// nvim runs wherever it arrives.
+    ///
+    /// Named for the key and not `bound` alone: `bound()` is already
+    /// the last byte the cursor may take (motion.rs).
+    pub(super) fn bound_key(&mut self, key: Key, past: bool) -> Option<Effect> {
+        if self.repeat.replaying
+            || !(matches!(self.mode, Mode::Normal | Mode::Visual(_))
+                || matches!(self.mode, Mode::Insert | Mode::Replace)
+                    && matches!(key, Key::ShiftEnter | Key::CtrlEnter))
+            || self.pending.key.is_some()
+            || self.pending.operator.is_some()
+        {
+            return None;
         }
-        let mut prefix = String::new();
-        for key in &keys {
-            let text = match key {
-                Key::Char(' ') => String::from("<Space>"),
-                Key::Char(c) => alloc::format!("{c}"),
-                Key::Ctrl(c) => alloc::format!("<C-{c}>"),
-                Key::Alt(c) => alloc::format!("<M-{c}>"),
-                named => alloc::format!("<{named:?}>"),
-            };
-            prefix.push_str(&text);
+        if key == Key::Char('q')
+            && self.macros.recording.is_some()
+            && self.held.keys.is_empty()
+        {
+            return None;
         }
-        if prefix.len() > 4096 {
-            prefix.truncate(prefix.floor_char_boundary(4093));
-            prefix.push_str("...");
+        let alone = self.held.keys.is_empty()
+            && matches!(key, Key::Alt(_))
+            && self.keymap.fact(&[key]) != Fact::None;
+        let counted = self.pending.count > 0 || self.pending.register.is_some();
+        if !alone && (past || counted) {
+            return None;
         }
-        let bindings = matching_hints(&self.keymap, &keys);
-        Hints { prefix, since, bindings }
+        if counted {
+            // nvim runs a mapped Alt behind a count and behind a
+            // register alike, and neither reaches the line.
+            self.pending = Pending::default();
+        }
+        self.hold()
     }
-}
-
-fn matching_hints(keymap: &Keymap, keys: &[Key]) -> Vec<Binding> {
-    let mut bindings = Vec::new();
-    let mut exact = None;
-    for binding in keymap.active() {
-        let Some(read) = keymap.read(&binding.keys) else { continue };
-        if read == keys {
-            exact.get_or_insert(binding);
-        } else if read.starts_with(keys) {
-            bindings.push(binding.clone());
-        }
-    }
-    if let Some(binding) = exact {
-        bindings.insert(0, binding.clone());
-    }
-    bindings
 }
 
 #[cfg(test)]

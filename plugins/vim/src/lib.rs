@@ -1287,6 +1287,11 @@ impl Vim {
             ('[', Key::Char('h')) => {
                 self.ex(&alloc::format!("GitPreviousHunk {n}"))
             }
+            ('g', Key::Char('?')) if self.can_show_keys(count) => {
+                self.held.help = true;
+                self.repeat.record.clear();
+                Effect::Moved
+            }
             ('g', Key::Char('u')) => self.operator(Operator::Lower, count),
             ('g', Key::Char('U')) => self.operator(Operator::Upper, count),
             ('g', Key::Char('~')) => self.operator(Operator::Toggle, count),
@@ -1993,6 +1998,7 @@ impl Vim {
 
     fn took(&mut self, input: Input) -> Option<Key> {
         let key = key_of(&input.press)?;
+        self.held.help = false;
         let past = input.released;
         // A `.`'s keys replay, a key a prefix let go among them: the
         // release says this key is not looked up again and nothing
@@ -2233,46 +2239,6 @@ impl Vim {
     /// host's queue's, which sweeps it by the same origin.
     pub fn cancel(&mut self) {
         self.held.keys.retain(|input| input.origin == origin::TYPED);
-    }
-
-    /// The keymap at `key`, before anything else this key would do:
-    /// `Some` where the map took it, `None` where the key is itself.
-    ///
-    /// `past` says the key is one a failed prefix let go, which is not
-    /// looked up again — but for an Alt the map knows alone, which
-    /// nvim runs wherever it arrives.
-    ///
-    /// Named for the key and not `bound` alone: `bound()` is already
-    /// the last byte the cursor may take (motion.rs).
-    fn bound_key(&mut self, key: Key, past: bool) -> Option<Effect> {
-        if self.repeat.replaying
-            || !(matches!(self.mode, Mode::Normal | Mode::Visual(_))
-                || matches!(self.mode, Mode::Insert | Mode::Replace)
-                    && matches!(key, Key::ShiftEnter | Key::CtrlEnter))
-            || self.pending.key.is_some()
-            || self.pending.operator.is_some()
-        {
-            return None;
-        }
-        if key == Key::Char('q')
-            && self.macros.recording.is_some()
-            && self.held.keys.is_empty()
-        {
-            return None;
-        }
-        let alone = self.held.keys.is_empty()
-            && matches!(key, Key::Alt(_))
-            && self.keymap.fact(&[key]) != Fact::None;
-        let counted = self.pending.count > 0 || self.pending.register.is_some();
-        if !alone && (past || counted) {
-            return None;
-        }
-        if counted {
-            // nvim runs a mapped Alt behind a count and behind a
-            // register alike, and neither reaches the line.
-            self.pending = Pending::default();
-        }
-        self.hold()
     }
 
     /// The input now running held with the keys before it, and what

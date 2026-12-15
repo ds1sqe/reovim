@@ -228,27 +228,30 @@ declare! {
 declare! {
     /// Typed continuations beside the keymap's existing replay-script bytes.
     /// The owner filters actual held keys using its normal Leader and
-    /// resolution order. Empty prefix yields no hints. Prefix is display
-    /// text, visibly truncated if needed; it is never executable identity.
+    /// resolution order. A zero since shows bindings at once. Prefix is
+    /// display text, truncated if needed; it is never executable identity.
     /// `since` is Host monotonic ns, zero when no prefix is held. Prefix,
     /// binding and Leader changes emit Modify. Hints are passive.
     /// The map holds at most 4096 bindings and 4 MiB encoded binding data.
     /// Doc is the optional third bind argument; empty docs use command
     /// metadata's first line, then the bound line. There is one bind door.
-    api keymap ver 1 {
+    /// Keys show the next input or the exact held binding. A disabled
+    /// key is for orientation only. Groups have an empty command line.
+    api keymap ver 2 {
         0 current() -> Hints: READ;
     }
     record Hints {
         prefix: utf8(4096), since: u64, bindings: [Binding; 4096]
     }
     record Binding {
-        keys: utf8(64), line: utf8(4096), doc: utf8(256)
+        keys: utf8(64), line: utf8(4096), doc: utf8(256),
+        enabled: bool
     }
 }
 
 declare! {
     /// The passive which-key View's next deadline in Host monotonic ns.
-    /// The prefix delay is 500 ms, for presentation only. Zero means none.
+    /// The prefix delay is 200 ms, for presentation only. Zero means none.
     /// The drawer caches the deadline, shortens its poll wait, and reads
     /// the View when due. Prefix changes arrive through Modify; no tick
     /// or source polling is required. The which-key Plugin provides it.

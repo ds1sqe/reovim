@@ -150,3 +150,50 @@ fn invalid_conditions() {
         assert!(it.editor.message().contains("E474"), "{line}");
     }
 }
+
+#[test]
+fn on_demand_hints_obey_focus_recording_and_pending_input() {
+    let (it, mut tui) = Windows::with_tui("hints-by-focus");
+    let mut go = |keys| completed(&it.host, &mut tui, keys);
+    let listing = || hints(&it).contains(&"Close the listing".into());
+    go("g?");
+    assert!(!listing());
+    go(":e dir<CR>g?");
+    assert!(listing());
+    go("<C-w>wqa<C-w>wg?");
+    assert!(!listing());
+    go("q");
+    assert_eq!(cat(&it.host, "recording"), "");
+    for prefix in ["2", "d", "\"a", "f", "<C-w>"] {
+        go(prefix);
+        go("g?");
+        assert!(hints(&it).is_empty(), "{prefix}");
+        go("<Esc>");
+    }
+    go("g?q");
+    assert_eq!(it.api(read_current).unwrap().window, it.first);
+}
+
+#[test]
+fn tool_keys_override_the_general_map_on_demand() {
+    let (it, mut tui) = Windows::with_tui("tool-hints");
+    for key in ["a", "x", "q"] {
+        let bind = format!(r#"bind {key} "2" "General {key}""#);
+        it.editor.line(&it.host.own(), &bind).unwrap();
+    }
+    let mut go = |keys| completed(&it.host, &mut tui, keys);
+    go("g?");
+    assert!(hints(&it).contains(&"General a".into()));
+    go(":e dir<CR>g?");
+    let shown = hints(&it);
+    assert!(shown.contains(&"Create entry".into()));
+    assert!(shown.contains(&"Close the listing".into()));
+    assert!(!shown.contains(&"General a".into()));
+    assert!(!shown.contains(&"General q".into()));
+    go("q:options<CR>g?");
+    let shown = hints(&it);
+    assert!(shown.contains(&"Edit option".into()));
+    assert!(shown.contains(&"Restore options".into()));
+    assert!(!shown.contains(&"General x".into()));
+    assert!(!shown.contains(&"General q".into()));
+}

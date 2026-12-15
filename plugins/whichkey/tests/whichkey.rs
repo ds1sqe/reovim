@@ -119,7 +119,7 @@ fn waits_then_shows_docs_without_moving_the_editing_cursor() {
     typed(&mut s.tui, "<Space>");
     assert_eq!(s.shown(), "");
     let due = s.deadline();
-    assert_eq!(due, 1_500_000_000);
+    assert_eq!(due, 1_200_000_000);
     NOW.set(due - 1);
     s.tui.tick().unwrap();
     assert_eq!(s.shown(), "");
@@ -129,7 +129,7 @@ fn waits_then_shows_docs_without_moving_the_editing_cursor() {
     let frame = s.tui.frame(80, 24).unwrap();
     assert_eq!(frame.cursor, before);
     assert!(frame.lines.iter().any(|line| line.contains("Clear search")));
-    assert!(s.shown().contains("<Leader>f"));
+    assert!(s.shown().contains("f  Clear search"));
     assert_eq!(s.deadline(), 0);
     typed(&mut s.tui, "<Esc>");
     assert_eq!(s.shown(), "");
@@ -142,8 +142,8 @@ fn changed_prefix_restarts_and_quick_complete_sequence_stays_hidden() {
     typed(&mut s.tui, "<Space>");
     NOW.set(1_300_000_000);
     typed(&mut s.tui, "f");
-    assert_eq!(s.deadline(), 1_800_000_000);
-    NOW.set(1_600_000_000);
+    assert_eq!(s.deadline(), 1_500_000_000);
+    NOW.set(1_499_999_999);
     s.tui.tick().unwrap();
     assert_eq!(s.shown(), "");
     typed(&mut s.tui, "f");
@@ -160,7 +160,7 @@ fn metadata_fallback_and_tiny_geometry_keep_the_editing_row() {
     let mut s = Scene::new("whichkey-fallback");
     typed(&mut s.tui, "<Space>");
     let hints = s.hints();
-    let write = hints.bindings.iter().find(|b| b.keys == "<Leader>w").unwrap();
+    let write = hints.bindings.iter().find(|b| b.keys == "w").unwrap();
     assert_eq!(write.line, "write");
     assert!(write.doc.contains("Write"), "{}", write.doc);
     NOW.set(s.deadline());
@@ -239,7 +239,7 @@ fn passive_role_refuses_focus_and_only_forwards_its_own_deadline() {
 fn a_prefix_completed_and_restarted_in_one_frame_gets_a_new_delay() {
     let mut s = Scene::new("whichkey-same-frame-restart");
     typed(&mut s.tui, "<Space>");
-    assert_eq!(s.deadline(), 1_500_000_000);
+    assert_eq!(s.deadline(), 1_200_000_000);
     NOW.set(1_300_000_000);
     let ctx = s.host.own();
     let keyboard =
@@ -251,8 +251,8 @@ fn a_prefix_completed_and_restarted_in_one_frame_gets_a_new_delay() {
             .collect();
     ops::put(&ctx, keyboard, bytes).unwrap();
     s.tui.tick().unwrap();
-    assert_eq!(s.deadline(), 1_800_000_000);
-    NOW.set(1_600_000_000);
+    assert_eq!(s.deadline(), 1_500_000_000);
+    NOW.set(1_499_999_999);
     s.tui.tick().unwrap();
     assert_eq!(s.shown(), "");
 }
@@ -311,9 +311,9 @@ fn default_toggle_keys_show_and_apply_both_transitions() {
             typed(&mut s.tui, "<Space>t");
             NOW.set(s.deadline());
             s.tui.tick().unwrap();
-            let label = format!("<Leader>t{key}  {name}");
+            let label = format!("{key}  {name}");
             let preview = format!("{label}  {before} → {after}");
-            assert!(s.shown().lines().any(|l| l == preview), "{}", s.shown());
+            assert!(s.shown().contains(&preview), "{}", s.shown());
             typed(&mut s.tui, key);
             let frame = s.tui.frame(80, 24).unwrap();
             let feedback = format!("{name}: {after}");
@@ -333,6 +333,120 @@ fn ambiguous_prefix_shows_its_own_line_among_many_continuations() {
     NOW.set(s.deadline());
     s.tui.tick().unwrap();
     let shown = s.shown();
-    assert!(shown.lines().any(|l| l == "<Space>q  Short binding"), "{shown}");
-    assert!(shown.lines().any(|l| l.starts_with("<Leader>qa  ")), "{shown}");
+    assert!(
+        shown.lines().nth(1).unwrap().starts_with("<Space>q  Short binding"),
+        "{shown}"
+    );
+    assert!(shown.contains("a  3"), "{shown}");
+}
+
+#[test]
+fn next_keys_group_by_active_leader_and_count_unnamed_groups() {
+    let init = "set leader=,\nbind ,xy 1\nbind ,xz 2\nbind ,xa 3";
+    let mut s = Scene::with_editor("groups", Editor::with_init(init.into()));
+    typed(&mut s.tui, ",");
+    NOW.set(s.deadline());
+    s.tui.tick().unwrap();
+    let shown = s.shown();
+    for row in ["w  windows", "g  git", "t  toggles", "x  +3", "u  ui"] {
+        assert!(shown.contains(row), "{shown}");
+    }
+    assert!(!shown.contains("wrap"));
+    typed(&mut s.tui, "g");
+    NOW.set(s.deadline());
+    s.tui.tick().unwrap();
+    assert!(s.shown().contains("h  hunks"));
+}
+
+#[test]
+fn normal_prefixes_wait_but_help_is_immediate_and_passive() {
+    let mut s = Scene::new("normal-hints");
+    for (key, heading, row) in [
+        ("z", "z view", "z  Center cursor line"),
+        ("g", "g go", "?  Show keys"),
+    ] {
+        typed(&mut s.tui, key);
+        assert_eq!(s.shown(), "");
+        assert_eq!(s.deadline(), NOW.get() + 200_000_000);
+        NOW.set(s.deadline());
+        s.tui.tick().unwrap();
+        let shown = s.shown();
+        assert!(shown.starts_with(heading), "{shown}");
+        assert!(shown.contains(row), "{shown}");
+        typed(&mut s.tui, "<Esc>");
+    }
+    typed(&mut s.tui, "g?");
+    assert!(s.shown().starts_with("keys\n"));
+    assert!(s.shown().contains("<Space>  leader"));
+    typed(&mut s.tui, "j");
+    assert_eq!(s.shown(), "");
+    assert_eq!(s.tui.frame(80, 24).unwrap().cursor.0, 1);
+}
+
+#[test]
+fn window_keys_track_neighbours_and_size_without_waiting() {
+    let mut s = Scene::with_editor("mode-hints", Editor::new());
+    typed(&mut s.tui, "<Space>w");
+    assert_eq!(s.deadline(), 0);
+    let frame = s.tui.frame(80, 24).unwrap();
+    let dim = |frame: &reovim_client_tui::Frame, label: &str| {
+        let i = frame.lines.iter().position(|l| l.contains(label)).unwrap();
+        let at = frame.lines[i].find(label).unwrap() as u64;
+        frame.runs[i].iter().any(|r| {
+            r.from <= at && at < r.to && r.style & reovim_sdk::look::DIM != 0
+        })
+    };
+    assert!(dim(&frame, "h  Go left"));
+    assert!(!s.shown().contains("o  Close"));
+    typed(&mut s.tui, "|");
+    let frame = s.tui.frame(80, 24).unwrap();
+    assert!(!dim(&frame, "h  Go left"));
+    assert!(dim(&frame, "l  Go right"));
+    assert!(s.shown().contains("H  Swap left"));
+    assert!(s.shown().contains("o  Close the others"));
+    assert!(s.shown().contains("m  Maximize"));
+    typed(&mut s.tui, "m");
+    assert!(s.shown().contains("m  Make equal"));
+    typed(&mut s.tui, "o");
+    assert!(!s.shown().contains("o  Close"));
+    typed(&mut s.tui, "<Esc>");
+    assert_eq!(s.shown(), "");
+}
+
+#[test]
+fn short_screen_reports_hidden_keys_and_keeps_one_editing_row() {
+    let mut s = Scene::with_editor("short-hints", Editor::new());
+    typed(&mut s.tui, "<Space>t");
+    NOW.set(s.deadline());
+    s.tui.tick().unwrap();
+    let frame = s.tui.frame(80, 5).unwrap();
+    assert!(frame.lines[0].contains("first"));
+    assert!(frame.lines[3].contains("… 8 more"), "{:?}", frame.lines);
+    let frame = s.tui.frame(80, 24).unwrap();
+    assert!(frame.lines.iter().any(|l| l.contains("w  wrap")));
+}
+
+#[test]
+fn wide_screen_fills_down_then_across_and_keeps_the_status_row() {
+    let mut s = Scene::with_editor("columns", Editor::new());
+    typed(&mut s.tui, "<Space>t");
+    NOW.set(s.deadline());
+    s.tui.tick().unwrap();
+    let frame = s.tui.frame(200, 10).unwrap();
+    assert!(frame.lines[6].starts_with("<Space>t"), "{:?}", frame.lines);
+    for label in ["L  relativenumber", "b  colorscheme", "g  indentguides"] {
+        assert!(frame.lines[7].contains(label), "{:?}", frame.lines);
+    }
+    assert!(frame.lines[8].contains("w  wrap"));
+    assert!(!frame.lines[9].contains("wrap"));
+}
+
+#[test]
+fn a_short_mode_drawer_shows_possible_keys_first() {
+    let mut s = Scene::with_editor("dim-last", Editor::new());
+    typed(&mut s.tui, "<Space>w");
+    let frame = s.tui.frame(80, 10).unwrap();
+    assert!(frame.lines[0].contains("first"));
+    assert!(frame.lines[7].contains("|  Split side by side"));
+    assert!(frame.lines[8].contains("… 2 more"), "{:?}", frame.lines);
 }

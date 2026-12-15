@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Sourced by smoke.sh with its private tmux server.
+# Window mode keeps the keyboard across splits, swaps and close.
+mkdir "$DIR/tiles"
+printf 'tile-start\nsecond\n' > "$DIR/tiles/plan.md"
+start tiles "$DIR/tiles" "$BIN plan.md"
+editing tiles plan.md
+tile_cursor() {
+    "${TMUX[@]}" display -p -t tiles '#{cursor_x} #{cursor_y}'
+}
+keys tiles Space
+shown tiles 'w  windows'
+shown tiles 'g  git'
+shown tiles 't  toggles'
+keys tiles t
+shown tiles 'w  wrap  on → off'
+keys tiles Escape Space w
+shown tiles 'WINDOW'
+shown tiles 'Leave window mode'
+pane="$("${TMUX[@]}" capture-pane -p -t tiles)"
+[[ "$pane" != *'o  Close the others'* ]] || fail "one tile offered only"
+# A terminal can send Escape and j together as Alt-j.
+keys tiles M-j
+shown tiles 'plan.md  2:1  r'
+keys tiles g g Space w
+shown tiles 'WINDOW'
+keys tiles '|'
+shown tiles 'tile-start.*tile-start'
+read -r right top < <(tile_cursor)
+(( right >= 40 )) || fail "split did not focus the right tile"
+keys tiles l
+[[ "$(tile_cursor)" == "$right $top" ]] || fail "l moved past the right edge"
+keys tiles '-'
+shown tiles '^ *│tile-start'
+read -r col bottom < <(tile_cursor)
+(( col == right && bottom > top )) || fail "split did not focus below"
+keys tiles j
+[[ "$(tile_cursor)" == "$right $bottom" ]] || fail "j moved past the bottom"
+keys tiles H '='
+read -r left row < <(tile_cursor)
+(( left < right && row == top )) || fail "swap did not carry focus left"
+pane="$("${TMUX[@]}" capture-pane -p -t tiles)"
+grep -q 'tile-start.*tile-start' <<< "$pane" || fail "top tiles missing"
+grep -q '^ *│tile-start' <<< "$pane" || fail "lower right tile missing"
+keys tiles c Escape
+pane="$("${TMUX[@]}" capture-pane -p -t tiles)"
+[[ "$pane" != *WINDOW* ]] || fail "Escape left window mode active"
+mapfile -t starts < <(grep 'tile-start' <<< "$pane")
+[[ "${#starts[@]}" == 2 && "${starts[0]}" == "${starts[1]}" &&
+    "${starts[0]}" != *tile-start*tile-start* ]] \
+    || fail "closing the left tile did not leave two full-width rows"
+keys tiles Space w '|' Escape
+keys tiles j i X BSpace C-h L
+shown tiles 'Ltile-start'
+read -r col row < <(tile_cursor)
+(( col < right && row == top )) || fail "insert did not continue on the left"
+shown tiles 'INSERT'
+keys tiles Escape : w Enter
+holds "$DIR/tiles/plan.md" $'Ltile-start\nsecond'
+keys tiles : q a Enter
+ended tiles
+[[ "$ENDED" == 0 ]] || fail "window mode pane did not quit"

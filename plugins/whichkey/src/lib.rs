@@ -8,8 +8,8 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
-use core::fmt::Write as _;
 use reovim_client_api::chrome::{keymap, regions, whichkey};
+use reovim_client_api::width;
 use reovim_client_api::{BLOCK, NONE, part, window};
 use reovim_client_region::{Region, Surface};
 use reovim_kernel_interface::{
@@ -37,6 +37,7 @@ struct Cells {
     view: Rd,
     text: Rd,
     manager: Rd,
+    size: Rd,
     clock: Rd,
 }
 
@@ -62,6 +63,11 @@ impl Module for Whichkey {
                 view,
                 text,
                 manager,
+                size: cell::resolve(
+                    ctx,
+                    ROOT,
+                    "/self/dev/regions/whichkey/size",
+                )?,
                 clock: cell::resolve(ctx, ROOT, "/self/dev/clock")?,
             })
             .map_err(|_| Error::Busy)
@@ -150,20 +156,21 @@ impl Whichkey {
             || events
                 .iter()
                 .any(|event| event.rd == cells.manager || event.rd == context);
-        let rebound = if changed {
+        if changed {
             let context: regions::Context = decode(&ops::bytes(ctx, context)?)?;
-            s.bind(ctx, context.keymap)?
-        } else {
-            false
-        };
-        if first
-            || gap
-            || rebound
+            s.bind(ctx, context.keymap)?;
+        }
+        if changed
+            || events.iter().any(|e| e.rd == cells.size)
             || events.iter().any(|e| s.source.is_some_and(|(rd, _)| e.rd == rd))
         {
             s.refresh(ctx)?;
         }
-        s.text = s.present(ctx, cells.clock, !before.is_empty())?;
+        let mut spans = Vec::new();
+        if s.ready(ctx, cells.clock)? {
+            let size = self.surface.region()?.size(ctx)?;
+            s.text = render(s.hints.as_ref(), &size, &mut spans);
+        }
         if s.text != before {
             ctx.changed(cells.text, Kind::Modify)?;
         }
@@ -172,36 +179,26 @@ impl Whichkey {
             top: 0,
             cursor: 0,
             shape: BLOCK,
-            spans: Vec::new(),
+            spans,
             status: String::new(),
         }))
     }
 }
 
 impl State {
-    fn present(
-        &mut self,
-        ctx: &dyn Calls,
-        clock: Rd,
-        visible: bool,
-    ) -> Result<String, Error> {
-        if self.deadline == 0 && visible {
-            return Ok(render(self.hints.as_ref()));
-        }
-        if self.deadline == 0 {
-            return Ok(String::new());
-        }
-        let now: u64 = decode(&ops::bytes(ctx, clock)?)?;
-        if now < self.deadline {
-            return Ok(String::new());
+    fn ready(&mut self, ctx: &dyn Calls, clock: Rd) -> Result<bool, Error> {
+        if self.deadline != 0
+            && decode::<u64>(&ops::bytes(ctx, clock)?)? < self.deadline
+        {
+            return Ok(false);
         }
         self.deadline = 0;
-        Ok(render(self.hints.as_ref()))
+        Ok(self.hints.as_ref().is_some_and(|h| !h.bindings.is_empty()))
     }
 
-    fn bind(&mut self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
+    fn bind(&mut self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         if self.source.map_or(NONE, |(rd, _)| rd) == rd {
-            return Ok(false);
+            return Ok(());
         }
         if let Some((_, h)) = self.source.take() {
             ops::shut(ctx, &[h]);
@@ -212,7 +209,7 @@ impl State {
         if rd != NONE {
             self.source = Some((rd, ops::watch(ctx, rd)?));
         }
-        Ok(true)
+        Ok(())
     }
 
     fn refresh(&mut self, mut ctx: &dyn Calls) -> Result<(), Error> {
@@ -232,25 +229,84 @@ impl State {
         let changed = self.hints.as_ref().is_none_or(|old| {
             old.prefix != hints.prefix || old.since != hints.since
         });
-        if hints.prefix.is_empty() {
+        if hints.since == 0 {
             self.deadline = 0;
             self.text.clear();
         } else if changed {
-            self.deadline = hints.since.saturating_add(500_000_000);
+            self.deadline = hints.since.saturating_add(200_000_000);
         }
         self.hints = Some(hints);
         Ok(())
     }
 }
 
-fn render(hints: Option<&keymap::Hints>) -> String {
-    let Some(hints) = hints.filter(|h| !h.prefix.is_empty()) else {
-        return String::new();
-    };
-    let mut text = escaped(&hints.prefix);
-    for binding in hints.bindings.iter().take(8) {
+struct Entry {
+    text: String,
+    cells: usize,
+    enabled: bool,
+}
+
+impl Entry {
+    fn new(binding: &keymap::Binding) -> Self {
         let doc = binding.doc.lines().next().unwrap_or("");
-        let _ = write!(text, "\n{}  {}", escaped(&binding.keys), escaped(doc));
+        let text =
+            alloc::format!("{}  {}", escaped(&binding.keys), escaped(doc));
+        let cells = text.chars().map(width).sum();
+        Self { text, cells, enabled: binding.enabled }
+    }
+
+    fn append(&self, text: &mut String, spans: &mut Vec<window::Span>) {
+        let from = text.len();
+        text.push_str(&self.text);
+        if !self.enabled {
+            spans.push(window::Span {
+                from: from as u64,
+                to: text.len() as u64,
+                style: reovim_client_api::DIM,
+            });
+        }
+    }
+}
+
+fn render(
+    hints: Option<&keymap::Hints>,
+    size: &window::Size,
+    spans: &mut Vec<window::Span>,
+) -> String {
+    let Some(hints) = hints else { return String::new() };
+    let rows = usize::try_from(size.rows).unwrap_or(usize::MAX);
+    let cols = usize::try_from(size.cols).unwrap_or(usize::MAX);
+    let total = hints.bindings.len();
+    if rows <= 1 {
+        return alloc::format!("… {total} more");
+    }
+    let mut text = if hints.prefix.is_empty() {
+        String::from("keys")
+    } else {
+        escaped(&hints.prefix)
+    };
+    let mut entries: Vec<_> = hints.bindings.iter().map(Entry::new).collect();
+    let stride = entries.iter().map(|e| e.cells).max().unwrap_or(0) + 2;
+    let columns = (cols.saturating_add(2) / stride).max(1);
+    let height = total.div_ceil(columns).min(rows - 1);
+    let capacity = height.saturating_mul(columns);
+    if total > capacity {
+        entries.sort_by_key(|e| !e.enabled);
+        entries.truncate(capacity - 1);
+        entries.push(Entry {
+            text: alloc::format!("… {} more", total - entries.len()),
+            cells: 0,
+            enabled: true,
+        });
+    }
+    for row in 0..height {
+        text.push('\n');
+        let mut padding = 0;
+        for entry in entries.iter().skip(row).step_by(height) {
+            text.extend(core::iter::repeat_n(' ', padding));
+            entry.append(&mut text, spans);
+            padding = stride - entry.cells;
+        }
     }
     text
 }

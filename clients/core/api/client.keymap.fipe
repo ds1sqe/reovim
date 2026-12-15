@@ -1,13 +1,15 @@
 ##! Typed continuations beside the keymap's existing replay-script bytes.
 ##! The owner filters actual held keys using its normal Leader and
-##! resolution order. Empty prefix yields no hints. Prefix is display
-##! text, visibly truncated if needed; it is never executable identity.
+##! resolution order. A zero since shows bindings at once. Prefix is
+##! display text, truncated if needed; it is never executable identity.
 ##! `since` is Host monotonic ns, zero when no prefix is held. Prefix,
 ##! binding and Leader changes emit Modify. Hints are passive.
 ##! The map holds at most 4096 bindings and 4 MiB encoded binding data.
 ##! Doc is the optional third bind argument; empty docs use command
 ##! metadata's first line, then the bound line. There is one bind door.
-##! keymap api, version 1.
+##! Keys show the next input or the exact held binding. A disabled
+##! key is for orientation only. Groups have an empty command line.
+##! keymap api, version 2.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.keymap>
 ## The Hints type.
@@ -27,6 +29,8 @@ pub type Binding {
     pub line: String,
     ## The doc field.
     pub doc: String,
+    ## The enabled field.
+    pub enabled: Bool,
 }
 ## Needs READ.
 pub current: (h: Rd<client.keymap>) -> Hints

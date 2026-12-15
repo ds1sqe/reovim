@@ -150,7 +150,8 @@ fn keymap_hints_keep_the_prefix_clock_and_binding_docs() {
         prefix: "\\".into(),
         since: 500_000_000,
         bindings: vec![keymap::Binding {
-            keys: "<Leader>ff".into(),
+            enabled: true,
+            keys: "f".into(),
             line: "pick files".into(),
             doc: "Choose a file".into(),
         }],

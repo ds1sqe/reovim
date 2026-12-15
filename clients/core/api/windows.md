@@ -48,10 +48,10 @@ unsettled runs: geometry can collect runs before facts commit.
 
 ## Manager and layout
 
-Windows v6 at `/self/dev/windows` enumerates windows. Each offers window v2
-and ask/size/view/current/context/layout/keyboard cells.
-Window.layout gives rows. Region::of uses attachment (preparing or focused
-window); Region::at names a window.
+Windows v7 at `/self/dev/windows` enumerates windows. READ layout() gives
+neighbours, split room and possible weight changes without applying them.
+Each window offers window v2 and ask/size/view/current/context/layout/keyboard
+cells. Window.layout gives rows. Region::of uses attachment. Region::at takes a window.
 Current reports focus/layout. View/context/over are Rds or NONE; over names the
 Buffer. Kind 0 is grid, 1 canvas with Canvas.current as source.
 `windows.destination(window)` reads the file target. NONE uses current focus.
@@ -214,7 +214,7 @@ Picker and which-key keep [regions v3](chrome.md#region-attachment), input and
 deadlines. Each attachment owns a real float, exposed by a READ encoded-Rd
 `window` child (NONE for other roles). View.over NONE hides it; reopening
 in another tab rebinds its float. Their bottom placement preserves the
-tabline and an editing row where possible, with at most nine content rows.
+tabline and an editing row. Only the picker has a nine-row limit.
 Picker's temporary focus retains the originating editing window identity.
 Attachment-owned floats reject tile and focusable=true as Invalid before
 mutation; their keyboard input belongs to regions v3.

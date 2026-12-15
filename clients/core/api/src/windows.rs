@@ -66,7 +66,10 @@ declare! {
     /// Refresh updates a tool title and content line count in its existing
     /// window. Origin is a same-tab file tile or NONE to retain its current
     /// destination. For a file tile only its Ask name changes.
-    api windows ver 6 {
+    /// Layout reads neighbours and possible changes of the focused tile
+    /// at the current geometry. An edge returns the same window. Grow
+    /// and equalize mean the operation would change split weights.
+    api windows ver 7 {
         0 split(request: Split) -> Rd: WRITE;
         1 show(request: Show) -> (): WRITE;
         2 close(window: Rd) -> (): WRITE;
@@ -90,6 +93,11 @@ declare! {
         20 place(request: Place) -> Rd: WRITE;
         21 destination(window: Rd) -> Rd: READ;
         22 refresh(request: Refresh) -> (): WRITE;
+        23 layout() -> Layout: READ;
+    }
+    record Layout {
+        left: Rd, down: Rd, up: Rd, right: Rd,
+        columns: bool, rows: bool, grow: bool, equalize: bool
     }
     record Facts {
         over: Rd, generation: u64, cursor: u64, line: u64,
