@@ -1304,6 +1304,30 @@ fn forced_exit_queues_paged_quit_behind_a_write() {
 }
 
 #[test]
+fn forced_exit_bindings_wait_for_the_paged_write() {
+    for (command, code) in [("q!", 0), ("qa!", 0), ("cq", 1)] {
+        let mut scene = Scene::large("paged-bound-quit");
+        let bind = format!(":bind <lt>Leader>k {command}<CR>");
+        edited_mount(&mut scene, &bind);
+        let step = reovim_rig::typed(&mut scene.tui, ":w<CR><Space>k");
+        assert!(!matches!(step, Step::Quit(_)), "{command}");
+        assert_eq!(
+            reovim_rig::save_state(&scene.host).unwrap().phase,
+            "running"
+        );
+        assert_eq!(
+            reovim_rig::finish_write(&scene.host, &mut scene.tui),
+            Step::Quit(code),
+            "{command}"
+        );
+        let disk = scene.rig.disk("f");
+        assert_eq!(disk[0], 0xa0);
+        assert_eq!(disk.get(99_999_999), Some(&0));
+        assert!(disk[1..].iter().all(|&byte| byte == 0));
+    }
+}
+
+#[test]
 fn hex_address_edit_explains_the_refusal() {
     let mut scene = Scene::text("hex-address");
     scene.go(":mount hex<CR>rA");

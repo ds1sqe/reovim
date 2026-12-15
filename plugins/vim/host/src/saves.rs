@@ -551,7 +551,7 @@ impl Editor {
 
     fn finish_quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         self.vim.borrow_mut().unpicked();
-        if matches!(how, Quit::Force | Quit::All(true)) {
+        if matches!(how, Quit::Force | Quit::All(true) | Quit::Abort) {
             return self.quit(ctx, how);
         }
         if self.unsaved(ctx)? {

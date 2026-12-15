@@ -2581,7 +2581,7 @@ impl Editor {
     /// A forced quit can abandon this draft when following another edit.
     fn quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         // A binding or script can dispatch without the typed-key queue.
-        if matches!(how, Quit::Force | Quit::All(true))
+        if matches!(how, Quit::Force | Quit::All(true) | Quit::Abort)
             && let Some(write) = self.writing.borrow_mut().as_mut()
         {
             write.quit = Some(how);

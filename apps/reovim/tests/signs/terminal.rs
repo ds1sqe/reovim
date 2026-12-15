@@ -40,6 +40,7 @@ fn child() {
             }
             Ok(super::super::terminal_input(admit, 0, None)?)
         },
+        None,
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(code, 0);

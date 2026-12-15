@@ -51,6 +51,7 @@ reovim-kernel-runtime = { path = "../../kernel/runtime" }
 reovim-module-coreutils = { path = "../../modules/coreutils" }
 reovim-module-hex = { path = "../../modules/hex" }
 reovim-module-elf = { path = "../../modules/elf" }
+reovim-text-api = { path = "../../modules/text/api" }
 reovim-module-text = { path = "../../modules/text" }
 reovim-fs-api = { path = "../../modules/fs/api" }
 reovim-module-git = { path = "../../modules/git" }
@@ -64,7 +65,6 @@ reovim-module-sysutils = { path = "../../modules/sysutils" }
 
 [dev-dependencies]
 reovim-rig = { path = "../../clients/rig" }
-reovim-text-api = { path = "../../modules/text/api" }
 reovim-spell-api = { path = "../../modules/spell/api" }
 
 [lints]

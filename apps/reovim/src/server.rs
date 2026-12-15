@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use reovim_host::{clock, fs, link, mem, provider, wake};
 use reovim_kernel_interface::wire::MAX_FRAME_BYTES;
 use reovim_kernel_interface::{
-    Booted, Error, ModuleId, Op, Out, Reply, Rights,
+    Booted, Error, ModuleId, Op, Out, Rd, Reply, Rights,
 };
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, Loader, ROOT};
 
@@ -259,12 +259,50 @@ impl Loader for Files {
     }
 }
 
+/// The start of an attached editor’s reconnect credential.
+pub const EDITOR_PREFIX: &str = "tui:";
+
+fn editor_connection(bytes: &[u8]) -> bool {
+    use reovim_kernel_interface::wire::{self, Message};
+    matches!(
+        wire::decode(bytes),
+        Some((_, Message::Connect { credential, .. }))
+            if credential.starts_with(EDITOR_PREFIX.as_bytes())
+    )
+}
+
+// Only save admission invalidates an idle answer. Even an idle editor
+// makes other calls every frame, including while serving our lookup.
+fn starts_save(bytes: &[u8]) -> bool {
+    use reovim_kernel_interface::wire::{self, Message};
+    use reovim_sdk::store;
+    use reovim_text_api::{publish, write_guard};
+    let Some((_, Message::Request(Op::Call { api, .. }))) = wire::decode(bytes)
+    else {
+        return false;
+    };
+    api == publish::hash()
+        || api == write_guard::hash()
+        || api == store::hash()
+        || api == store::staging::hash()
+        || api == reovim_fs_api::creation::hash()
+}
+
+#[derive(PartialEq, Eq)]
+enum ExitCheck {
+    Inactive,
+    Checking,
+    Retry,
+}
+
 /// The links: an acceptor thread, an io thread per link, and on this
 /// thread one `Connection` per link.
 pub struct Links {
     inbound: Receiver<Inbound>,
     queued: Option<Inbound>,
     connections: BTreeMap<u64, Connection>,
+    editors: BTreeMap<u64, Rd>,
+    exit_check: ExitCheck,
     files: Files,
     socket: String,
     worker_pending: Arc<AtomicBool>,
@@ -298,6 +336,8 @@ impl Links {
             inbound,
             queued: None,
             connections: BTreeMap::new(),
+            editors: BTreeMap::new(),
+            exit_check: ExitCheck::Inactive,
             files,
             socket,
             worker_pending,
@@ -316,6 +356,18 @@ impl Links {
         self.files.clone()
     }
 
+    /// Snapshot before asking any Client to serve. Its reply needs
+    /// another borrow of the links.
+    pub(crate) fn closing_editors(&mut self) -> Vec<Rd> {
+        self.exit_check = ExitCheck::Checking;
+        self.editors.values().copied().collect()
+    }
+
+    /// A new editor or save arrived while we served the lookups.
+    pub(crate) fn recheck_editors(&self) -> bool {
+        self.exit_check == ExitCheck::Retry
+    }
+
     /// Serve one message if one arrives within `wait`, forever with
     /// `None`. True when something was served.
     pub fn step(&mut self, kernel: &Kernel, wait: Option<Duration>) -> bool {
@@ -329,8 +381,13 @@ impl Links {
         true
     }
 
-    /// Serve one bounded batch without waiting.
+    /// Serve one bounded batch. Once input has ended we can block
+    /// for the next message instead of spinning on a peer's reply.
     pub fn drain(&mut self, kernel: &Kernel) {
+        if self.exit_check != ExitCheck::Inactive {
+            self.step(kernel, Some(REMOTE_BUDGET));
+            return;
+        }
         self.drain_to(kernel, Instant::now() + REMOTE_BUDGET);
     }
 
@@ -367,7 +424,22 @@ impl Links {
         sender: &SyncSender<Answer>,
     ) {
         let end = self.connections.entry(link).or_default();
+        let connecting = end.client().is_none();
         let reply = end.handle(kernel, bytes, &mut self.files);
+        // Only editors serve save state. A piped CLI can be blocked on
+        // stdin indefinitely, unable to answer even a lookup.
+        if connecting
+            && let Some(client) = end.client()
+            && editor_connection(bytes)
+        {
+            self.editors.insert(link, client);
+        }
+        if self.exit_check == ExitCheck::Checking
+            && self.editors.contains_key(&link)
+            && (connecting || starts_save(bytes))
+        {
+            self.exit_check = ExitCheck::Retry;
+        }
         let oversized =
             reply.as_ref().is_some_and(|r| r.len() > MAX_FRAME_BYTES);
         let lost = end.service_fault().is_some();
@@ -380,6 +452,7 @@ impl Links {
 
     /// The link is gone: its connection ends.
     fn ended(&mut self, kernel: &Kernel, link: u64) {
+        self.editors.remove(&link);
         if let Some(mut end) = self.connections.remove(&link) {
             end.end(kernel);
         }
@@ -485,6 +558,8 @@ mod tests {
             inbound: receiver,
             queued: None,
             connections: BTreeMap::new(),
+            editors: BTreeMap::new(),
+            exit_check: ExitCheck::Inactive,
             files: Files::default(),
             socket: String::new(),
             worker_pending,
@@ -518,6 +593,26 @@ mod tests {
 
     fn connect() -> Message {
         Message::Connect { credential: Vec::new(), session: None }
+    }
+
+    #[test]
+    fn forced_exit_only_queries_connected_editors() {
+        let kernel = Kernel::new(clock::now, heap, Limits::default());
+        let (inbound, mut links) = mailbox(2, &kernel);
+        let tui =
+            Message::Connect { credential: b"tui:42".to_vec(), session: None };
+        let _pipe = request(&inbound, 1, 1, &connect());
+        let _editor = request(&inbound, 2, 1, &tui);
+        assert_eq!(links.closing_editors(), Vec::<Rd>::new());
+        assert!(links.step(&kernel, Some(Duration::ZERO)));
+        assert!(!links.recheck_editors());
+        assert!(links.step(&kernel, Some(Duration::ZERO)));
+        assert!(links.recheck_editors());
+        let editor = links.connections[&2].client().unwrap();
+        assert_eq!(links.closing_editors(), [editor]);
+        assert!(!links.recheck_editors());
+        links.ended(&kernel, 2);
+        assert_eq!(links.closing_editors(), Vec::<Rd>::new());
     }
 
     #[test]
@@ -649,3 +744,6 @@ mod view_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "server/frame_tests.rs"]
 mod frame_tests;
+
+#[cfg(test)]
+mod quit_tests;

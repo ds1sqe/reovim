@@ -351,6 +351,115 @@ fn editor_rig(name: &str) -> EditorRig {
     EditorRig { rig, host, editor, tui }
 }
 
+fn pending_quit(name: &str) -> EditorRig {
+    let mut app = editor_rig(name);
+    let _frame = app.host.wire().frame_scope();
+    app.rig.hold_flush(true);
+    typed(&mut app.tui, "A after<Esc>");
+    for _ in 0..8 {
+        app.host.poll_owned();
+    }
+    assert_eq!(typed(&mut app.tui, "ZQ"), Step::Quit(0));
+    app
+}
+
+struct BrokenLink;
+
+impl reovim_client::Carrier for BrokenLink {
+    fn exchange(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, reovim_client::Fault> {
+        use reovim_kernel_interface::wire::{self, Message};
+        use reovim_kernel_interface::{Out, Rd, Reply};
+        let (seq, message) = wire::decode(bytes).unwrap();
+        if !matches!(message, Message::Connect { .. }) {
+            return Ok(Vec::new());
+        }
+        let connected = Out::Rds(vec![Rd(1), Rd(2)]);
+        Ok(wire::encode(seq, &Message::Reply(Reply::ok(connected))))
+    }
+}
+
+#[test]
+fn forced_exit_reports_once_after_restoring_the_terminal() {
+    let app = pending_quit("pending-quit-log");
+    let log = Rig::new("quit-log");
+    let host = log.host();
+    let warnings = || {
+        reovim_client::log::tail(log.client().tree(), 1)
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.level_name() == "warn")
+            .map(|entry| entry.bytes)
+            .collect::<Vec<_>>()
+    };
+    let mut terminal = Vec::new();
+    let mut restored = false;
+    let leave = || {
+        assert_eq!(warnings(), Vec::<Vec<u8>>::new());
+        restored = true;
+        Ok(())
+    };
+    let warned = super::finish_terminal(
+        &host,
+        &app.editor,
+        None,
+        Ok(0),
+        leave,
+        &mut terminal,
+    );
+    assert!(matches!(warned, Ok(0)));
+    assert!(restored);
+    assert_eq!(terminal, b"");
+    let expected = b"Changes to \"file\" may remain on the server";
+    assert_eq!(warnings(), [expected]);
+    let clean = super::finish_terminal(
+        &host,
+        &Editor::new(),
+        None,
+        Ok(1),
+        || Ok(()),
+        &mut terminal,
+    );
+    assert!(matches!(clean, Ok(1)));
+    assert_eq!(warnings(), [expected]);
+    assert_eq!(terminal, b"");
+}
+
+#[test]
+fn forced_exit_warning_cannot_hide_a_broken_reply() {
+    use reovim_host::clock;
+    let app = pending_quit("pending-quit-broken");
+    let client = reovim_client::Client::connect(
+        Box::new(BrokenLink),
+        Vec::new(),
+        None,
+        clock::now,
+    )
+    .unwrap();
+    let host = Host::over(client, clock::monotonic);
+    assert!(host.wire().resolve("/sys/log").is_err());
+    assert!(host.wire().server_lost());
+    let mut terminal = Vec::new();
+    let result = super::finish_terminal(
+        &host,
+        &app.editor,
+        None,
+        Ok(0),
+        || Ok(()),
+        &mut terminal,
+    );
+    assert_eq!(
+        terminal,
+        b"reovim: Changes to \"file\" may remain on the server\n"
+    );
+    assert!(matches!(
+        result, Err(crate::Fail::Typed(1, ref line))
+        if line == "Lookup: invalid server reply, link gone"
+    ));
+}
+
 fn child() {
     let mut control =
         UnixStream::connect(std::env::var_os(SOCKET).unwrap()).unwrap();

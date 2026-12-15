@@ -27,7 +27,7 @@ use crate::Fail;
 use crate::local::Local;
 use crate::log::Sink;
 use crate::remote::Remote;
-use crate::server::Links;
+use crate::server::{EDITOR_PREFIX, Links};
 
 /// What runs between keys: nothing over the link, the server's step in
 /// the bare form.
@@ -84,7 +84,8 @@ pub fn remote(
     if std::env::var("REOVIM_PERF_FRAME_TRACE").as_deref() == Ok("1") {
         return Err(Fail::Cli("frame trace requires the bare editor".into()));
     }
-    let credential = format!("tui:{}", std::process::id()).into_bytes();
+    let credential =
+        format!("{EDITOR_PREFIX}{}", std::process::id()).into_bytes();
     let client = Remote::client(socket, credential, None)?;
     let (notifier, waiting) = wake::pair()?;
     run(
@@ -94,6 +95,7 @@ pub fn remote(
         Some(&waiting),
         Some(&notifier),
         &mut |_| Ok(None),
+        None,
     )
 }
 
@@ -169,6 +171,7 @@ pub fn bare(
             }
             Ok(input)
         },
+        Some(&links),
     );
     // The quit key may have logged after the last input poll.
     if let Some(sink) = &mut sink
@@ -254,6 +257,7 @@ fn run(
     waiting: Option<&wake::Receiver>,
     notifier: Option<&wake::Sender>,
     serve: Serve,
+    links: Option<&RefCell<Links>>,
 ) -> Result<u8, Fail> {
     let host = loaded.host;
     host.bind_jobs(Box::new(|name, input| {
@@ -347,29 +351,73 @@ fn run(
         },
         waiting,
     );
-    let _ = term::leave();
-    after_terminal(&served, &editor, result)
+    finish_terminal(
+        &served,
+        &editor,
+        links,
+        result,
+        term::leave,
+        &mut std::io::stderr(),
+    )
 }
 
-fn after_terminal(
+// The embedded server runs on this thread. A lookup of a peer's
+// state pumps its requests through Local::pause, including the reads
+// that advance a paged write. Recheck all peers after any wait.
+fn wait_for_writes(host: &Host, links: &RefCell<Links>) {
+    loop {
+        let clients = links.borrow_mut().closing_editors();
+        if !clients.iter().any(|&client| writing(&host.own(), client))
+            && !links.borrow().recheck_editors()
+        {
+            return;
+        }
+        host.poll_owned();
+        host.serve();
+    }
+}
+
+fn writing(ctx: &dyn Calls, client: reovim_client::Rd) -> bool {
+    use reovim_client_api::saving;
+    let state = cell::resolve(ctx, client, "self/vim/saving")
+        .and_then(|rd| ops::bytes(ctx, rd))
+        .and_then(|bytes| reovim_sdk::decode::<saving::State>(&bytes));
+    match state {
+        Ok(state) => state.phase == "running",
+        Err(Error::Busy) => true,
+        Err(_) => false,
+    }
+}
+
+/// Finish serving writes before restoring the terminal. Only a remote
+/// exit can leave edits on a server that outlives this terminal.
+pub fn finish_terminal(
     served: &Host,
     editor: &Editor,
+    links: Option<&RefCell<Links>>,
     result: Result<u8, Fail>,
+    leave: impl FnOnce() -> Result<(), reovim_host::Error>,
+    terminal: &mut dyn Write,
 ) -> Result<u8, Fail> {
-    if let Some(message) = editor.take_exit_warning() {
-        report_exit(&served.own(), &message, &mut std::io::stderr());
-        return result;
+    if result.is_ok()
+        && let Some(links) = links
+    {
+        wait_for_writes(served, links);
+    }
+    let _ = leave();
+    if links.is_none()
+        && let Some(message) = editor.take_exit_warning()
+    {
+        report_exit(&served.own(), &message, terminal);
     }
     let mut wire = served.wire();
-    if wire.server_lost()
-        && let Some(op) = wire.take_broken_reply()
-    {
-        return Err(Fail::Typed(
-            1,
-            format!("{op}: invalid server reply, link gone"),
-        ));
+    if !wire.server_lost() {
+        return result;
     }
-    result
+    let Some(op) = wire.take_broken_reply() else {
+        return Err(Fault::Carrier.into());
+    };
+    Err(Fail::Typed(1, format!("{op}: invalid server reply, link gone")))
 }
 
 fn plugins(host: &Host) -> Result<(), Error> {

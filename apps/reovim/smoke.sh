@@ -839,6 +839,52 @@ ended hexleave
 printf 'you\n' | cmp - "$DIR/leave/u.txt" || fail "forced quit wrote hex"
 printf 'tee\n' | cmp - "$DIR/leave/t.txt" || fail "forced quit wrote t.txt"
 
+# Use a disk-backed source above the eager limit so the peer is still
+# streaming when the editor that hosts it quits.
+peer_write() {
+    local role=$1 host="host-$1" peer="peer-$1" work until
+    local socket="$DIR/run/$1.sock" log="$DIR/$1.log"
+    mkdir -p "$ROOT/tmp"
+    work=$(mktemp -d "$ROOT/tmp/peer-write.XXXXXXXX")
+    truncate -s 65M "$work/big"
+    printf '\240' > "$work/expected"
+    truncate -s 65M "$work/expected"
+    start "$host" "$work" "$BIN --socket $socket --log $log big"
+    editing "$host" big
+    keys "$host" ':mount hex' Enter
+    shown "$host" '00000000: 0000'
+    if [[ $role == edited ]]; then
+        keys "$host" 10lrA
+        shown "$host" '00000000: a000'
+    fi
+    start "$peer" "$work" "$BIN tui --socket $socket $work/big"
+    editing "$peer" big
+    keys "$peer" ':mount hex' Enter
+    if [[ $role == clean ]]; then
+        shown "$peer" '00000000: 0000'
+        keys "$peer" 10lrA
+    fi
+    shown "$peer" '00000000: a000'
+    keys "$peer" ':w' Enter
+    shown "$peer" 'writing' bottom
+    keys "$host" ':qa!' Enter
+    until=$((SECONDS + 120))
+    while [[ ! -s "$DIR/exit-$host" && $SECONDS -lt $until ]]; do
+        sleep 0.1
+    done
+    ended "$host"
+    [[ $ENDED == 0 ]] || fail "$host failed to quit"
+    cmp "$work/expected" "$work/big" || fail "$host cut the peer's write"
+    ! compgen -G "$work/big.*~" || fail "$peer left a temporary file"
+    [[ -s $log ]] || fail "missing log for $host"
+    ! grep -q 'may remain on the server' "$log" ||
+        fail "$host warned about a server that ended"
+    ended "$peer"
+    rm -r -- "$work"
+}
+peer_write edited
+peer_write clean
+
 mkdir -p "$DIR/drafts/sub"
 printf 'one\n' > "$DIR/drafts/u.txt"
 printf 'cee\n' > "$DIR/drafts/c.txt"
