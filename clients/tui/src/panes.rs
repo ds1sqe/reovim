@@ -137,17 +137,23 @@ impl Tui {
 
     fn focused_pass(&mut self) -> Result<bool, Error> {
         let before = self.geometry.focused(&self.ctx())?;
+        let press = self.pointing.focus_press.take() == Some(before.window);
         if self.pane.window != before.window {
             self.cancel_zoom();
             self.moved = true;
         }
-        self.size_panes()?;
+        // Let the Plugin resolve a focus press against the painted size.
+        // If growth changes it, read the view again at its new size.
+        if !press {
+            self.size_panes()?;
+        }
         self.select(before.window)?;
         self.pane.panel = None;
         let result = self.viewed();
         let after = self.geometry.focused(&self.ctx())?;
         let same = before.window == after.window;
-        if same && (before.revision == after.revision || !self.size_panes()?) {
+        let resize = press || before.revision != after.revision;
+        if same && (!resize || !self.size_panes()?) {
             self.pane.view_failed = result.is_err();
             self.outcome("frame window", before.window, result);
             return Ok(true);

@@ -321,23 +321,7 @@ fn dragging_the_displayed_divider_keeps_the_chosen_size() {
     s.rest(150);
     assert_eq!(s.cols(), 140);
     for (action, col) in [(1, 140), (0, 132), (2, 132)] {
-        s.tui
-            .pointer(pointer::Event {
-                seq: 0,
-                when: 0,
-                source: NONE,
-                window: NONE,
-                mapping: 0,
-                row: 2,
-                col,
-                action,
-                button: u8::from(action == 1),
-                modifiers: 0,
-                dy: 0,
-                dx: 0,
-                host_momentum: false,
-            })
-            .unwrap();
+        point(&mut s.tui, 2, col, action);
         s.rest(0);
     }
     assert_eq!(s.cols(), 132);
@@ -484,4 +468,46 @@ fn a_width_change_at_the_deadline_uses_the_next_frame() {
     assert_eq!(s.tui.wait_ms(500).unwrap(), 0);
     s.rest(0);
     assert_eq!(s.cols(), 139);
+}
+
+fn point(tui: &mut Tui, row: i64, col: i64, action: u8) {
+    tui.pointer(pointer::Event {
+        seq: 0,
+        when: 0,
+        source: NONE,
+        window: NONE,
+        mapping: 0,
+        row,
+        col,
+        action,
+        button: u8::from(action == 1),
+        modifiers: 0,
+        dy: 0,
+        dx: 0,
+        host_momentum: false,
+    })
+    .unwrap();
+}
+
+#[test]
+fn press_on_a_long_line_survives_growth_and_zoom() {
+    for grow in [false, true] {
+        let text = format!("short\n{}\n", "x".repeat(139));
+        let mut s = Scene::new("press-zoom", "log", &text);
+        if !grow {
+            s.keys(":set noautoresize<CR>");
+        }
+        s.keys(":vs<CR>");
+        let start = i64::try_from(s.cols()).unwrap() + 1;
+        point(&mut s.tui, 1, start + 17, 1);
+        let clicked = s.rest(0);
+        assert_eq!(s.cols(), if grow { 124 } else { 99 });
+        assert_eq!(
+            clicked.cursor,
+            (1, 200 - u16::try_from(s.cols()).unwrap() + 17)
+        );
+        let zoomed = s.rest(150);
+        assert_eq!(s.cols(), 140);
+        assert_eq!(zoomed.cursor, (1, 77));
+    }
 }

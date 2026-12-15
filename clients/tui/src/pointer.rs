@@ -9,6 +9,7 @@ use reovim_kernel_interface::{Calls, Rd};
 
 #[derive(Default)]
 pub struct Pointer {
+    pub(super) focus_press: Option<Rd>,
     areas: Vec<Area>,
     capture: Option<Capture>,
     edges: Vec<crate::geometry::Edge>,
@@ -177,6 +178,7 @@ impl Tui {
                 window: area.rect.window,
                 direction: alloc::string::String::new(),
             })?;
+            self.pointing.focus_press = Some(area.rect.window);
         }
         event.window = area.rect.window;
         event.mapping = area.metrics.stamp.mapping;
