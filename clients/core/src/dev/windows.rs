@@ -1030,7 +1030,7 @@ impl Dev {
         )?;
         state.model.install_weights(weights);
         drop(state);
-        self.notify_windows(ctx)
+        self.sized_by_hand(ctx)
     }
 
     fn resize_window(
@@ -1050,7 +1050,7 @@ impl Dev {
             })
         })?;
         self.state.borrow_mut().model.weights(weights)?;
-        self.notify_windows(ctx)
+        self.sized_by_hand(ctx)
     }
     fn fit_window(
         &self,
@@ -1063,7 +1063,7 @@ impl Dev {
         }
         let weights = self.fitted(ctx, window, request.axis, request.size)?;
         self.state.borrow_mut().model.weights(weights)?;
-        self.notify_windows(ctx)
+        self.sized_by_hand(ctx)
     }
     fn equalize_tab(&self, ctx: &dyn Calls, tab: Rd) -> Result<(), Error> {
         if tab != NONE && tab != self.state.borrow().model.tab {
@@ -1071,7 +1071,7 @@ impl Dev {
         }
         let weights = self.equalized(ctx)?;
         self.state.borrow_mut().model.weights(weights)?;
-        self.notify_windows(ctx)
+        self.sized_by_hand(ctx)
     }
     fn zoom_window(&self, ctx: &dyn Calls, window: Rd) -> Result<(), Error> {
         let window = self.window_id(window)?;

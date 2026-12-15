@@ -6,6 +6,45 @@ use super::{
 };
 
 impl super::Tui {
+    pub(super) fn status_row(
+        &self,
+        cols: u16,
+        cursor: usize,
+        word: &str,
+    ) -> String {
+        if self.chrome.attached() {
+            return self.chrome.line("statusline", cols);
+        }
+        // shortcut: fallback while neither passive bar is attached.
+        self.status(cursor, word)
+    }
+
+    /// The status row: the name, where the cursor is, the revision and
+    /// whether it is written, then the Plugin's own word.
+    fn status(&self, cursor: usize, word: &str) -> String {
+        let text = self.text();
+        let before = &text[..super::boundary(text, cursor)];
+        let line = self.first_line() + before.matches('\n').count() + 1;
+        let column = before.rsplit('\n').next().unwrap_or("").chars().count();
+        let (head, published) = self
+            .laid
+            .as_ref()
+            .map_or((0, 0), |laid| (laid.head, laid.published));
+        let mark = if head == published { "" } else { "[+]" };
+        let revision = if self.laid.as_ref().is_some_and(|laid| !laid.history) {
+            String::from("[readonly]")
+        } else {
+            alloc::format!("r{head}{mark}")
+        };
+        alloc::format!(
+            "{}  {line}:{}  {revision}   {word}",
+            self.pane.name,
+            column + 1
+        )
+    }
+}
+
+impl super::Tui {
     pub(super) fn refresh_ruler(
         &mut self,
         frame: &mut Frame,

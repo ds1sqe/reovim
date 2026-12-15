@@ -34,6 +34,7 @@ mod signs;
 mod tabline;
 mod theme;
 mod view_options;
+mod zoom;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -221,6 +222,7 @@ pub struct Tui {
     layouts: Rc<layout::Layouts>,
     pointing: pointer::Pointer,
     kinetic: kinetic::Kinetic,
+    zoom: zoom::Zoom,
     /// The size `display/0/info` was last told, `None` until it has
     /// been: the display's own facts, told on the first frame and
     /// whenever the terminal's size moves, not on `self.size`, which
@@ -335,6 +337,7 @@ impl Tui {
         // long as it runs and never closes that watch.
         let _watching = ops::watch(&host.own(), SELF)?;
         let mut tui = Self {
+            zoom: zoom::Zoom::open(&host.own(), dev)?,
             host,
             cells,
             pane,
@@ -391,6 +394,8 @@ impl Tui {
     pub fn key(&mut self, key: Key) -> Result<Step, Error> {
         self.expiring = false;
         self.local_presentation(false);
+        let zoom = self.restart_zoom();
+        self.service("defer automatic zoom", zoom);
         self.kinetic.clear();
         let code = key.code().to_le_bytes().to_vec();
         self.dismiss_warning();
@@ -414,7 +419,7 @@ impl Tui {
         self.service("advance scrolling", scroll);
         let step = self.stepped()?;
         self.kinetic.settled(matches!(step, Step::Same));
-        Ok(step)
+        self.zoom_tick(step)
     }
 
     /// Milliseconds until the next chrome expiry, capped by the host's
@@ -431,7 +436,7 @@ impl Tui {
     pub fn wait_ms(&self, maximum: u64) -> Result<u64, Error> {
         let wait = self.chrome.wait_ms(&self.ctx(), maximum)?;
         let wait = self.kinetic_wait(wait)?;
-        self.presentation_wait(wait)
+        self.zoom_wait(self.presentation_wait(wait)?)
     }
 
     /// What to draw for `cols` by `rows`: the View laid out over the
@@ -478,6 +483,9 @@ impl Tui {
         let host = self.host.clone();
         self.chrome.size(&host.own(), cols, rows)?;
         let resized = (cols, rows) != self.size;
+        if resized {
+            self.geometry.enlarge(None);
+        }
         let current = self.geometry.focused(&self.ctx())?;
         let refocused = if self.size.0 >= 60 && cols < 60 {
             let result = self.close_unfocused_sides();
@@ -517,6 +525,7 @@ impl Tui {
             frame.cursor.0 += 1;
         }
         self.compose_chrome_and_floats(&mut frame, cols, rows, &mut targets)?;
+        self.zoom_drawn()?;
         self.pointer_areas(targets, edges);
         let scrolled = self.kinetic_drawn();
         self.service("acknowledge scrolling", scrolled);
@@ -622,6 +631,8 @@ impl Tui {
             .unwrap_or(false);
         let options = self.update_options(&events);
         self.service("refresh window options", options);
+        let zoom = self.check_zoom(&events);
+        self.service("update automatic zoom", zoom);
         let theme = self.theme.update(&host.own(), &events);
         self.moved |= self.service("refresh theme", theme).unwrap_or(false);
         let current = self.geometry.focused(&self.ctx());
@@ -1111,38 +1122,6 @@ impl Tui {
             }
             Err(error) => Err(error),
         }
-    }
-
-    fn status_row(&self, cols: u16, cursor: usize, word: &str) -> String {
-        if self.chrome.attached() {
-            return self.chrome.line("statusline", cols);
-        }
-        // shortcut: fallback while neither passive bar is attached.
-        self.status(cursor, word)
-    }
-
-    /// The status row: the name, where the cursor is, the revision and
-    /// whether it is written, then the Plugin's own word.
-    fn status(&self, cursor: usize, word: &str) -> String {
-        let text = self.text();
-        let before = &text[..boundary(text, cursor)];
-        let line = self.first_line() + before.matches('\n').count() + 1;
-        let column = before.rsplit('\n').next().unwrap_or("").chars().count();
-        let (head, published) = self
-            .laid
-            .as_ref()
-            .map_or((0, 0), |laid| (laid.head, laid.published));
-        let mark = if head == published { "" } else { "[+]" };
-        let revision = if self.laid.as_ref().is_some_and(|laid| !laid.history) {
-            String::from("[readonly]")
-        } else {
-            format!("r{head}{mark}")
-        };
-        format!(
-            "{}  {line}:{}  {revision}   {word}",
-            self.pane.name,
-            column + 1
-        )
     }
 }
 

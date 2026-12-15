@@ -216,6 +216,9 @@ impl crate::Tui {
         }
         self.select(focused)?;
         self.refresh_ruler(frame, cols)?;
+        if self.geometry.enlarged() {
+            frame.status.insert_str(0, "zoom  ");
+        }
         if rows == 1 {
             frame.status.clear();
         }

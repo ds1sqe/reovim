@@ -4,6 +4,7 @@ mod cursor;
 mod floats;
 mod places;
 mod tree;
+mod zoom;
 
 #[derive(Clone)]
 pub struct Edge {
@@ -38,12 +39,15 @@ pub struct Geometry {
     layouts: Rc<crate::layout::Layouts>,
     places: RefCell<Option<Rc<places::Places>>>,
     cached: RefCell<Option<Allocation>>,
+    enlargement: Cell<Option<(Rd, u64)>>,
 }
 
 struct Allocation {
     key: geometry::Tree,
     rectangles: Vec<geometry::Rect>,
     edges: Vec<Edge>,
+    enlarged: bool,
+    hide_side: bool,
 }
 
 impl Geometry {
@@ -63,6 +67,7 @@ impl Geometry {
             layouts,
             places: RefCell::default(),
             cached: RefCell::new(None),
+            enlargement: Cell::new(None),
         });
         host.load(
             "tui-geometry",
@@ -127,36 +132,9 @@ impl Geometry {
         {
             return Ok(allocation.rectangles.clone());
         }
-        let tree = self.tree(ctx, request)?;
-        let places = self.places(ctx, request.revision)?;
-        let size = places.files(&request.size, self.screen_rows.get());
-        let mut areas = if request.zoom == NONE {
-            tree.allocate(&size)?.windows
-        } else {
-            tree.leaf(request.zoom)?;
-            alloc::vec![geometry::Rect {
-                window: request.zoom,
-                row: 0,
-                col: 0,
-                rows: size.rows,
-                cols: size.cols,
-            }]
-        };
-        let mut edges = if request.zoom == NONE {
-            tree.edges(&size, request.revision)?
-        } else {
-            Vec::new()
-        };
-        for area in
-            areas.iter_mut().chain(edges.iter_mut().map(|e| &mut e.rect))
-        {
-            area.col += places.offset(&request.size);
-        }
-        self.cached.replace(Some(Allocation {
-            key: request.clone(),
-            rectangles: areas.clone(),
-            edges,
-        }));
+        let allocation = zoom::plan(self, ctx, request)?;
+        let areas = allocation.rectangles.clone();
+        self.cached.replace(Some(allocation));
         Ok(areas)
     }
 
@@ -189,7 +167,17 @@ impl Geometry {
             area.row += u64::from(top);
         }
         let places = self.places(ctx, request.revision)?;
-        rectangles.extend(places.areas(&request.size, &screen, u64::from(top)));
+        let hide_side = self
+            .cached
+            .borrow()
+            .as_ref()
+            .is_some_and(|a| a.hide_side && a.key == request);
+        rectangles.extend(
+            places
+                .areas(&request.size, &screen, u64::from(top))
+                .into_iter()
+                .filter(|area| !hide_side || !places.is_side(area.window)),
+        );
         floats::append(
             self,
             ctx,
@@ -376,7 +364,15 @@ impl geometry::Api for Geometry {
             .places(ctx, request.tree.revision)?
             .files(&request.tree.size, self.screen_rows.get());
         let mut tree = self.tree(ctx, &request.tree)?;
-        weights_page(&tree.resize(&size, &request)?, request.after)
+        let cached = self.cached.borrow();
+        let width = cached
+            .as_ref()
+            .filter(|a| a.enlarged && a.key == request.tree)
+            .and_then(|a| {
+                a.rectangles.iter().find(|r| r.window == request.window)
+            })
+            .map(|r| r.cols);
+        weights_page(&tree.resize(&size, &request, width)?, request.after)
     }
 
     fn fit(

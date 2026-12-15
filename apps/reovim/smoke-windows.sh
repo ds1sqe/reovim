@@ -86,3 +86,24 @@ shown growth '^.\{124\}│.*right-file'
 keys growth : qa Enter
 ended growth
 [[ "$ENDED" == 0 ]] || fail "focused tiles did not quit"
+
+# A 110-cell Markdown table and a 40-cell tree cannot share 120 columns.
+mkdir "$DIR/wide"
+wide_row="|$(printf '%0108d' 0 | tr 0 x)|"
+printf 'start\n\n| h |\n|---|\n%s\n\nshort\n' "$wide_row" \
+    > "$DIR/wide/grid.md"
+sized wide "$DIR/wide" 120 32 "$BIN grid.md"
+editing wide grid.md
+keys wide ':set nowrap' Enter Space e
+shown wide 'wide .*start'
+keys wide C-l
+shown wide 'grid.md  1:1  r' bottom
+keys wide 4 j
+shown wide "^+\?$wide_row$"
+shown wide 'zoom .*grid.md  5:1  r' bottom
+keys wide 2 j
+shown wide 'grid.md  7:1  r' bottom
+shown wide 'wide .*start'
+keys wide : qa Enter
+ended wide
+[[ "$ENDED" == 0 ]] || fail "restored tree did not quit"

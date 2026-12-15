@@ -1709,8 +1709,7 @@ keys prose : q Enter
 ended prose
 [[ "$ENDED" == 0 ]] || fail 'the prose window did not quit'
 
-# The last word of the plan's long first line can only appear with wrap.
-# The number beside the second heading belongs to the file behind the list.
+# Wrapping reveals the last word. Numbers appear behind the options list.
 printf '%s%080d%s\n%s\n' '# Roadmap ' 0 ' NEXT-MILESTONE' '## Tasks' \
     > "$DIR/plans/preview.md"
 start preview "$DIR/plans" "$BIN preview.md"
@@ -1740,6 +1739,7 @@ toggle_pair b colorscheme default alternate
 toggle_pair c conceal 1 0
 toggle_pair T syntax 1 0
 toggle_pair a autoresize 1 0
+toggle_pair z autozoom 1 0
 toggle_pair f focuscolumns 1 0
 for finish in Escape Enter; do
     keys preview Space u o

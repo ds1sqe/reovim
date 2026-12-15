@@ -2,6 +2,7 @@
 
 mod facts;
 mod pointer;
+mod width;
 pub use pointer::Projection;
 
 use alloc::collections::BTreeMap;

@@ -299,6 +299,7 @@ fn default_toggle_keys_show_and_apply_both_transitions() {
     let mut s = Scene::with_editor("default-toggle-keys", Editor::new());
     for (key, name, opening, changed) in [
         ("a", "autoresize", "on", "off"),
+        ("z", "autozoom", "on", "off"),
         ("f", "focuscolumns", "on", "off"),
         ("w", "wrap", "off", "on"),
         ("l", "number", "off", "on"),
@@ -423,7 +424,7 @@ fn short_screen_reports_hidden_keys_and_keeps_one_editing_row() {
     s.tui.tick().unwrap();
     let frame = s.tui.frame(80, 5).unwrap();
     assert!(frame.lines[0].contains("first"));
-    assert!(frame.lines[3].contains("… 10 more"), "{:?}", frame.lines);
+    assert!(frame.lines[3].contains("… 11 more"), "{:?}", frame.lines);
     let frame = s.tui.frame(80, 24).unwrap();
     assert!(frame.lines.iter().any(|l| l.contains("w  wrap")));
 }
@@ -439,7 +440,7 @@ fn wide_screen_fills_down_then_across_and_keeps_the_status_row() {
     for label in ["L  relativenumber", "a  autoresize", "g  indentguides"] {
         assert!(frame.lines[7].contains(label), "{:?}", frame.lines);
     }
-    for label in ["b  colorscheme", "f  focuscolumns", "w  wrap"] {
+    for label in ["b  colorscheme", "f  focuscolumns", "… 2 more"] {
         assert!(frame.lines[8].contains(label), "{:?}", frame.lines);
     }
     assert!(!frame.lines[9].contains("wrap"));

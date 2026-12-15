@@ -123,6 +123,10 @@ impl Places {
         self.tool(window).is_some()
     }
 
+    pub(super) fn is_side(&self, window: Rd) -> bool {
+        self.tool(window).is_some_and(|t| t.name == "side")
+    }
+
     fn side(&self, cols: u64) -> u64 {
         u64::from(cols >= 60 && self.tools.iter().any(|t| t.name == "side"))
             * 40

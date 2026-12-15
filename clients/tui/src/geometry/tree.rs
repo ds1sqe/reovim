@@ -316,6 +316,7 @@ impl Tree {
         &mut self,
         size: &window::Size,
         request: &geometry::Resize,
+        width: Option<u64>,
     ) -> Result<Vec<geometry::Weight>, Error> {
         let mut result = Vec::new();
         for (axis, delta) in [(1, request.cols), (2, request.rows)] {
@@ -324,6 +325,7 @@ impl Tree {
                 request.window,
                 axis,
                 delta,
+                width.filter(|_| axis == 1),
             )?);
         }
         Ok(result)
@@ -335,13 +337,14 @@ impl Tree {
         window: Rd,
         axis: u8,
         delta: i64,
+        visible: Option<u64>,
     ) -> Result<Vec<geometry::Weight>, Error> {
         if delta == 0 {
             return Ok(Vec::new());
         }
         let allocation = self.allocate(size)?;
         let area = &allocation.areas[&self.leaf(window)?];
-        let current = extent(area, axis);
+        let current = visible.unwrap_or_else(|| extent(area, axis));
         let desired = (i128::from(current) + i128::from(delta))
             .clamp(1, i128::from(dimension(size, axis)));
         let desired = u64::try_from(desired).map_err(|_| Error::Invalid)?;
@@ -799,7 +802,7 @@ mod tests {
             rows: 0,
             after: NONE,
         };
-        tree.resize(&size(), &request).unwrap();
+        tree.resize(&size(), &request, None).unwrap();
         assert_eq!(
             widths(&tree, &size()),
             [(Rd(101), 39), (Rd(102), 17), (Rd(103), 22)]

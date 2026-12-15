@@ -443,7 +443,10 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
     );
     assert_eq!(it.names(it.at("display")), ["0"]);
     assert_eq!(it.names(it.at("display/0")), ["info", "options", "text"]);
-    assert_eq!(it.names(it.at("display/0/info")), ["cols", "rows"]);
+    assert_eq!(
+        it.names(it.at("display/0/info")),
+        ["cols", "manualsize", "rows"]
+    );
     let size = it.at("windows/0/size");
     let at = ops::where_is(&it.calls(), size).unwrap();
     assert_eq!(at, "/self/dev/windows/0/size");
@@ -451,10 +454,7 @@ fn the_cells_of_dev_are_where_the_tree_says_they_are() {
     // the first read of the view gives the region away.
     assert_eq!(it.names(SELF), ["bin", "dev", "env"]);
 
-    // A display holds only the facts it has: nothing has drawn on this
-    // Host, so its own size and its frame all read empty, unlike
-    // `windows/0/size`, whose `FIRST` is the region's documented
-    // default.
+    // Display dimensions stay empty until drawn. The window has a default.
     let rows = it.at("display/0/info/rows");
     let cols = it.at("display/0/info/cols");
     let text = it.at("display/0/text");

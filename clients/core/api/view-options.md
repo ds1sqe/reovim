@@ -218,7 +218,7 @@ against the same 16 ms endpoint; these declarations do not prove latency.
 
 ## Focus
 
-The Client exposes two booleans under `/self/dev/display/0/options`, both
+The Client exposes these booleans under `/self/dev/display/0/options`, all
 on by default. Vim reads and sets the same values through `:set`.
 
 - `autoresize` (`<Leader>ta`) fits a newly focused tile to 62% of the file
@@ -230,3 +230,16 @@ on by default. Vim reads and sets the same values through `:set`.
   Zoom takes precedence. Enabling fits immediately, disabling keeps sizes.
 - `focuscolumns` (`<Leader>tf`) hides sign and colour columns on unfocused
   tiles without changing their options. Tools and floats are unaffected.
+- `autozoom` (`<Leader>tz`) temporarily widens the focused tile after
+  150 ms without keys or cursor movement. With wrap off, the TUI measures
+  the cursor line or the widest row of its Markdown pipe table, including
+  gutters and scrollbar. After focus growth it takes spare columns from
+  nearby tiles first, then the whole file area, hiding the side only if
+  necessary. The bottom tool keeps its rows. The status shows `zoom` only
+  during enlargement. Resting on shorter text restores the normal layout.
+  Focus changes, wrap and disabling restore it immediately. Manual zoom
+  wins. Explicit sizing ends enlargement until rest on another line or
+  table. The TUI never reinstalls old weights or reopens tools.
+
+`/self/dev/display/0/info/manualsize` counts successful resize, fit, share
+and equalize commands in read-only decimal, including unchanged sizes.

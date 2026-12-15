@@ -10,6 +10,20 @@ struct Need {
 }
 
 impl Tree {
+    pub(in crate::geometry) fn widen(
+        &mut self,
+        size: &window::Size,
+        window: Rd,
+        target: u64,
+    ) -> Result<bool, Error> {
+        let focus = self.leaf(window)?;
+        let before = self.allocate(size)?;
+        let weights =
+            grow_axis(self, &before, focus, 1, size.cols, 40, target)?;
+        self.apply(&weights)?;
+        Ok(!weights.is_empty())
+    }
+
     pub(super) fn grow(
         &self,
         size: &window::Size,
@@ -17,10 +31,30 @@ impl Tree {
     ) -> Result<Vec<geometry::Weight>, Error> {
         let focus = self.leaf(window)?;
         let before = self.allocate(size)?;
-        let mut weights = grow_axis(self, &before, focus, 1, size.cols, 40)?;
-        weights.extend(grow_axis(self, &before, focus, 2, size.rows, 10)?);
+        let mut weights = grow_axis(
+            self,
+            &before,
+            focus,
+            1,
+            size.cols,
+            40,
+            preferred(size.cols),
+        )?;
+        weights.extend(grow_axis(
+            self,
+            &before,
+            focus,
+            2,
+            size.rows,
+            10,
+            preferred(size.rows),
+        )?);
         Ok(weights)
     }
+}
+
+const fn preferred(length: u64) -> u64 {
+    (length * 62 + 50) / 100
 }
 
 // Only the nearest divider sets the exact size. Other dividers stay
@@ -59,8 +93,8 @@ fn grow_axis(
     axis: u8,
     length: u64,
     minimum: u64,
+    target: u64,
 ) -> Result<Vec<geometry::Weight>, Error> {
-    let target = (length * 62 + 50) / 100;
     let needs = requirements(tree, focus, axis, minimum, target);
     if needs[&tree.root].cells > length || needs[&tree.root].exact {
         return Ok(Vec::new());
@@ -100,7 +134,7 @@ fn grow_axis(
             });
         }
     }
-    // A parallel subtree sharing the focus span can need more than 62%.
+    // A parallel subtree sharing this span can need more than the target.
     if spans[&focus].1 != target {
         return Ok(Vec::new());
     }

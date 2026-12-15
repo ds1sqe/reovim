@@ -336,6 +336,10 @@ fn fit(glyphs: &[Glyph], width: usize, options: &Values) -> usize {
     }
 }
 
+pub fn source_width(source: &str, options: &Values) -> usize {
+    expanded(source, 0, options).last().map_or(0, |g| g.cell + g.width)
+}
+
 fn expanded(source: &str, at: usize, options: &Values) -> Vec<Glyph> {
     let mut glyphs = Vec::new();
     let mut column = 0;

@@ -137,7 +137,10 @@ impl Tui {
 
     fn focused_pass(&mut self) -> Result<bool, Error> {
         let before = self.geometry.focused(&self.ctx())?;
-        self.moved |= self.pane.window != before.window;
+        if self.pane.window != before.window {
+            self.cancel_zoom();
+            self.moved = true;
+        }
         self.size_panes()?;
         self.select(before.window)?;
         self.pane.panel = None;

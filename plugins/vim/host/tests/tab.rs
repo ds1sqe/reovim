@@ -171,7 +171,7 @@ fn set_completes_the_options_and_their_no_forms() {
             "  nonumber  norelativenumber  nowrap  nolinebreak  nobreakindent",
             "  nocursorline  noindentguides  norainbowbrackets",
             "  noconceal  nosyntax  nolist  noscrollbar  nokinetic",
-            "  noautoresize  nofocuscolumns"
+            "  noautoresize  noautozoom  nofocuscolumns"
         )
     );
     typed(&mut tui, "<Esc>");

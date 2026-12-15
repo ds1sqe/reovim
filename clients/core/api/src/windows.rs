@@ -25,6 +25,20 @@ pub const AUTORESIZE: &str = "autoresize";
 /// ```
 pub const FOCUSCOLUMNS: &str = "focuscolumns";
 
+/// Display option for temporarily widening a tile after input rests.
+///
+/// ```
+/// assert_eq!(reovim_client_api::windows::AUTOZOOM, "autozoom");
+/// ```
+pub const AUTOZOOM: &str = "autozoom";
+
+/// Counter of successful explicit sizing commands under display/0/info.
+///
+/// ```
+/// assert_eq!(reovim_client_api::windows::MANUAL_SIZE, "manualsize");
+/// ```
+pub const MANUAL_SIZE: &str = "manualsize";
+
 declare! {
     use crate::open::Ask;
     /// `/self/dev/windows`: Client-owned window identities and intent.

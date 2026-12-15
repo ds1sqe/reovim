@@ -417,6 +417,7 @@ fn option_cells_preserve_legacy_values_and_expose_view_options() {
             "scrollbar",
             "kinetic",
             "autoresize",
+            "autozoom",
             "focuscolumns",
             "showtabline",
             "colorscheme",

@@ -11,6 +11,7 @@
 //!   clipboard        read/write: the machine's clipboard, whole
 //!   cwd              read: where the Client stands, text
 //!   display/0/info/rows  read/write: the terminal's own rows, decimal
+//!   display/0/info/manualsize  read: explicit size command count, decimal
 //!   display/0/info/cols  read/write: the terminal's own cols, decimal
 //!   display/0/text   read/write: the Screen the Client last drew
 //!   exit             read/write: the code in decimal; empty for none
@@ -55,7 +56,6 @@ mod windows;
 use pane::{InputStart, Pane, Part as PanePart};
 
 use reovim_client_api::chrome::{regions, rows, theme};
-use reovim_client_api::windows::{AUTORESIZE, FOCUSCOLUMNS};
 use reovim_client_api::{NONE, keyboard, open, part, window};
 use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
@@ -213,6 +213,8 @@ enum Held {
     Showtabline,
     Scrollbar,
     Autoresize,
+    Autozoom,
+    ManualSize,
     FocusColumns,
     Keyboard,
     Pointer,
@@ -284,6 +286,7 @@ struct State {
     showtabline: u8,
     scrollbar: bool,
     focus_columns: bool,
+    manual_size: (Rd, u64),
     /// Present only while the arriving Module opens its devices at start.
     opening: Option<input::Opening>,
     keys: Stream,
@@ -405,6 +408,7 @@ impl Dev {
             showtabline: 1,
             scrollbar: true,
             focus_columns: true,
+            manual_size: (NONE, 0),
             opening: None,
             keys: Stream { held: VecDeque::new(), first: 0 },
             pointer: pointer::Stream::new(),
@@ -452,21 +456,18 @@ impl Dev {
     /// The bytes a cell that holds a record or a line of text answers.
     fn kept(&self, held: Held) -> Result<Vec<u8>, Error> {
         let s = self.state.borrow();
+        let boolean = |v: bool| alloc::vec![b'0' + u8::from(v), b'\n'];
         Ok(match held {
             Held::Cwd => s.dir.clone().into_bytes(),
             Held::Clock => {
                 encode(&self.host.upgrade().ok_or(Error::Gone)?.now())
             }
             Held::Showtabline => format!("{}\n", s.showtabline).into_bytes(),
-            Held::Autoresize => {
-                format!("{}\n", u8::from(s.model.autoresize)).into_bytes()
-            }
-            Held::FocusColumns => {
-                format!("{}\n", u8::from(s.focus_columns)).into_bytes()
-            }
-            Held::Scrollbar => {
-                format!("{}\n", u8::from(s.scrollbar)).into_bytes()
-            }
+            Held::Autoresize => boolean(s.model.autoresize),
+            Held::ManualSize => format!("{}\n", s.manual_size.1).into_bytes(),
+            Held::Autozoom => boolean(s.model.autozoom),
+            Held::FocusColumns => boolean(s.focus_columns),
+            Held::Scrollbar => boolean(s.scrollbar),
             Held::Exit => s
                 .exit
                 .map_or_else(Vec::new, |code| format!("{code}").into_bytes()),
@@ -1005,17 +1006,7 @@ impl Module for Dev {
             self.add(ctx, home, "clipboard", rw, Held::Clipboard)?;
         ctx.report(clipboard, rw.0, &[reovim_client_api::clipboard::decl()])?;
         self.add(ctx, home, "cwd", read, Held::Cwd)?;
-        let display = self.add(ctx, home, "display", dir, Held::Dir)?;
-        let screen = self.add(ctx, display, "0", dir, Held::Dir)?;
-        self.add(ctx, screen, "text", rw, Held::Display(Part::Text))?;
-        let options = self.add(ctx, screen, "options", dir, Held::Dir)?;
-        self.add(ctx, options, "showtabline", rw, Held::Showtabline)?;
-        self.add(ctx, options, "scrollbar", rw, Held::Scrollbar)?;
-        self.add(ctx, options, AUTORESIZE, rw, Held::Autoresize)?;
-        self.add(ctx, options, FOCUSCOLUMNS, rw, Held::FocusColumns)?;
-        let info = self.add(ctx, screen, "info", dir, Held::Dir)?;
-        self.add(ctx, info, "rows", rw, Held::Display(Part::Rows))?;
-        self.add(ctx, info, "cols", rw, Held::Display(Part::Cols))?;
+        self.display_cells(ctx, home)?;
         let theme = self.add(
             ctx,
             home,
@@ -1378,7 +1369,10 @@ impl Dev {
             Held::Pointer if at == 0 => self.pointer_write(ctx, rd, buf),
             Held::Exit => self.ending(buf),
             Held::Showtabline if at == 0 => self.tabline_option(ctx, rd, buf),
-            Held::Scrollbar | Held::Autoresize | Held::FocusColumns
+            Held::Scrollbar
+            | Held::Autoresize
+            | Held::Autozoom
+            | Held::FocusColumns
                 if at == 0 =>
             {
                 self.boolean_option(ctx, rd, held, buf)
@@ -1411,6 +1405,7 @@ impl Dev {
             | Held::Clipboard
             | Held::Scrollbar
             | Held::Autoresize
+            | Held::Autozoom
             | Held::FocusColumns
             | Held::Display(_) => Err(Error::Invalid),
             _ => Err(Error::Unsupported),
