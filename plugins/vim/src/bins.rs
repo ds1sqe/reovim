@@ -116,6 +116,16 @@ reovim_sdk::declare! {
     record Args { name: utf8(64) }
 }
 
+/// First word of a group declaration in a binding script.
+///
+/// ```
+/// use reovim_plugin_vim::bins::GROUP;
+/// let mut vim = reovim_plugin_vim::Vim::default();
+/// vim.name_group("x", "extra");
+/// assert!(vim.bindings().contains(&format!("bind {GROUP} x \"extra\"")));
+/// ```
+pub const GROUP: &str = "-group";
+
 reovim_sdk::declare! {
     /// `bind`: the keys and the `:` line they run. The line is the
     /// rest of this one, so a bound line may hold a flag of its own
@@ -124,6 +134,8 @@ reovim_sdk::declare! {
     /// as a `:` line, which the resolver's `Command` bounds at 4096.
     /// A quoted LINE opts into a third optional presentation doc; legacy
     /// unquoted lines retain their entire rest, including pipes/spaces.
+    /// `bind -group <Leader>n "notes"` names a group. In this form keys
+    /// is GROUP, line is the prefix, doc the name and conditions empty.
     api bound ver 3 {
     }
     record Args {

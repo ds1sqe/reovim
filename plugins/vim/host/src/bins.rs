@@ -8,9 +8,9 @@ use core::cell::RefCell;
 
 use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_plugin_vim::bins::{
-    bang, bound, canonical, counted, each, file, lines, located, numbered,
-    opened, option, picked, plain, point, scheme, sought, subst, tab_count,
-    tab_target,
+    GROUP, bang, bound, canonical, counted, each, file, lines, located,
+    numbered, opened, option, picked, plain, point, scheme, sought, subst,
+    tab_count, tab_target,
 };
 use reovim_plugin_vim::{Effect, Kind, Quit, Register, Switch, Vim, asked};
 
@@ -277,6 +277,12 @@ impl Editor {
         args: bound::Args,
     ) -> Result<String, Error> {
         let bound::Args { keys, line, doc, conditions } = args;
+        if keys == GROUP && !conditions.is_empty() {
+            return Ok("E474: A group cannot use -in".into());
+        }
+        if keys == GROUP {
+            return self.did(ctx, |vim| vim.name_group(&line, &doc));
+        }
         let message = self
             .did(ctx, |vim| vim.bind_when(&keys, &line, &doc, &conditions))?;
         if message.is_empty() {

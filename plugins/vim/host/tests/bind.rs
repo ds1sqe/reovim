@@ -7,6 +7,8 @@
 //! the unbound Alt alone, which nvim and we type alike.
 
 mod common;
+#[path = "bind/groups.rs"]
+mod groups;
 #[path = "bind/timeout.rs"]
 mod timeout;
 use common::completed as typed;

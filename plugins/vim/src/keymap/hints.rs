@@ -5,6 +5,8 @@ use crate::Vim;
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use reovim_client_api::chrome::keymap::Hints;
 
+const NORMAL_GROUPS: [(&str, &str); 2] = [("g", "go"), ("z", "view")];
+
 impl Vim {
     pub(crate) fn can_show_keys(&self, count: usize) -> bool {
         self.mode == Mode::Normal
@@ -43,10 +45,7 @@ impl Vim {
     /// ```
     #[must_use]
     pub fn binding_hints(&self, since: u64) -> Hints {
-        if let Some(c) = self.builtin_prefix() {
-            return builtin(c, since, self.is_paged());
-        }
-        let (keys, _) = self.binding_state();
+        let (keys, _, _) = self.hint_state();
         let mut hints = Hints {
             prefix: keys.iter().copied().map(label).collect(),
             since,
@@ -56,28 +55,42 @@ impl Vim {
             hints.since = 0;
             return hints;
         }
+        let names = group_names(&self.keymap, &keys);
+        hints.bindings = next_keys(&self.keymap, &keys, &names);
+        let title = normal_group(&hints.prefix)
+            .filter(|_| self.can_show_keys(self.pending.count));
+        if let [Key::Char(c)] = keys.as_slice()
+            && title.is_some()
+            && self.keymap.releases_prefix(&keys)
+        {
+            add_builtin(&mut hints.bindings, *c, self.is_paged());
+        }
+        if let Some(name) = names.get("").copied().or(title) {
+            hints.prefix.push(' ');
+            hints.prefix.push_str(name);
+        }
         if hints.prefix.len() > 4096 {
             hints.prefix.truncate(hints.prefix.floor_char_boundary(4093));
             hints.prefix.push_str("...");
         }
-        hints.bindings = next_keys(&self.keymap, &keys);
         if self.mode != Mode::Normal {
             hints.bindings.retain(|b| b.line != "WindowMode");
         }
         if self.held.help {
             hints.since = 0;
-            root_keys(&mut hints.bindings, self.recording().is_some());
+            root_keys(&mut hints.bindings, &names, self.recording().is_some());
         }
         hints
     }
 }
 
-fn root_keys(bindings: &mut Vec<Binding>, recording: bool) {
+fn root_keys(bindings: &mut Vec<Binding>, names: &Names, recording: bool) {
     if recording {
         bindings.retain(|b| b.keys != "q");
     }
-    for (key, doc) in [("g", "go"), ("z", "view")] {
+    for (key, title) in NORMAL_GROUPS {
         if !bindings.iter().any(|b| b.keys == key) {
+            let doc = names.get(key).copied().unwrap_or(title);
             bindings.push(row(key, doc));
         }
     }
@@ -107,7 +120,24 @@ fn row(key: &str, doc: &str) -> Binding {
     }
 }
 
-fn next_keys(map: &Keymap, prefix: &[Key]) -> Vec<Binding> {
+type Names<'a> = BTreeMap<String, &'a str>;
+
+// The empty suffix names the held prefix itself.
+fn group_names<'a>(map: &'a Keymap, prefix: &[Key]) -> Names<'a> {
+    let mut names = Names::new();
+    for entry in map.map.iter().filter(|e| e.group) {
+        let Some(keys) = map.read(&entry.binding.keys) else { continue };
+        let suffix = match keys.strip_prefix(prefix) {
+            Some([]) => String::new(),
+            Some([key]) => label(*key),
+            _ => continue,
+        };
+        names.insert(suffix, entry.binding.doc.as_str());
+    }
+    names
+}
+
+fn next_keys(map: &Keymap, prefix: &[Key], names: &Names) -> Vec<Binding> {
     let mut rows = Vec::new();
     let mut groups = BTreeMap::new();
     for binding in map.active() {
@@ -127,7 +157,7 @@ fn next_keys(map: &Keymap, prefix: &[Key]) -> Vec<Binding> {
     let leader = map.read("<Leader>").unwrap_or_default();
     for (key, (exact, count)) in groups {
         let Some(exact) = exact else {
-            let name = group_name(&leader, prefix, &key);
+            let name = group_name(names, &leader, prefix, &key);
             let doc = name.map_or_else(|| format!("+{count}"), String::from);
             rows.push(row(&key, &doc));
             continue;
@@ -142,12 +172,23 @@ fn next_keys(map: &Keymap, prefix: &[Key]) -> Vec<Binding> {
     rows
 }
 
-fn group_name(
+fn normal_group(key: &str) -> Option<&'static str> {
+    NORMAL_GROUPS.iter().find(|(k, _)| *k == key).map(|(_, doc)| *doc)
+}
+
+fn group_name<'a>(
+    names: &Names<'a>,
     leader: &[Key],
     prefix: &[Key],
     key: &str,
-) -> Option<&'static str> {
+) -> Option<&'a str> {
+    if let Some(name) = names.get(key) {
+        return Some(name);
+    }
     if prefix.is_empty() {
+        if let Some(name) = normal_group(key) {
+            return Some(name);
+        }
         return match key {
             "]" => Some("next"),
             "[" => Some("prev"),
@@ -172,10 +213,9 @@ fn group_name(
     }
 }
 
-fn builtin(c: char, since: u64, paged: bool) -> Hints {
-    let (heading, common, whole): (_, &[_], &[_]) = if c == 'g' {
+fn add_builtin(rows: &mut Vec<Binding>, c: char, paged: bool) {
+    let (common, whole): (&[_], &[_]) = if c == 'g' {
         (
-            "g go",
             &[
                 ("?", "Show keys"),
                 ("g", "First line"),
@@ -197,7 +237,6 @@ fn builtin(c: char, since: u64, paged: bool) -> Hints {
         )
     } else {
         (
-            "z view",
             &[
                 ("z", "Center cursor line"),
                 ("t", "Cursor line at top"),
@@ -220,7 +259,9 @@ fn builtin(c: char, since: u64, paged: bool) -> Hints {
         )
     };
     let extra = if paged { &[][..] } else { whole };
-    let bindings =
-        common.iter().chain(extra).map(|&(k, d)| row(k, d)).collect();
-    Hints { prefix: heading.into(), since, bindings }
+    for &(key, doc) in common.iter().chain(extra) {
+        if rows.len() < 4096 && !rows.iter().any(|b| b.keys == key) {
+            rows.push(row(key, doc));
+        }
+    }
 }

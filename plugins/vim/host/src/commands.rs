@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use reovim_kernel_interface::{Calls, Error, Rd, Ty};
-use reovim_plugin_vim::bins::canonical;
+use reovim_plugin_vim::bins::{GROUP, canonical};
 use reovim_sdk::dynamic::{self, Value};
 use reovim_sdk::{cell, decode, env, ops, walk::ROOT};
 
@@ -249,9 +249,21 @@ impl Editor {
         let text = if own {
             cut(name, tail)
         } else if !range.is_empty() || bang {
-            alloc::format!("{name} {tail}")
+            Ok(alloc::format!("{name} {tail}"))
         } else {
-            line.into()
+            Ok(line.into())
+        };
+        let text = match text {
+            Ok(text) => text,
+            Err(error) => {
+                return self.command_output(
+                    ctx,
+                    line,
+                    error.into(),
+                    bound,
+                    true,
+                );
+            }
         };
         let h = ctx.open(service, Rights::WRITE)?;
         let old = (name == "bdelete")
@@ -421,11 +433,9 @@ fn finish_output(
     Ok(())
 }
 
-fn cut(name: &str, tail: &str) -> String {
+fn cut(name: &str, tail: &str) -> Result<String, &'static str> {
     if name == "bind" {
-        let Ok((keys, command, doc, conditions)) = binding_args(tail) else {
-            return alloc::format!("bind {tail}");
-        };
+        let (keys, command, doc, conditions) = binding_args(tail)?;
         let mut line = String::from("bind ");
         quote(&mut line, keys);
         line.push(' ');
@@ -434,14 +444,14 @@ fn cut(name: &str, tail: &str) -> String {
         quote(&mut line, &doc);
         line.push(' ');
         quote(&mut line, &conditions);
-        return line;
+        return Ok(line);
     }
     let mut line = String::from(name);
     let (prefix, tail) = match name {
         "search" => search_flag(tail),
-        "point" => return alloc::format!("{name} {tail}"),
+        "point" => return Ok(alloc::format!("{name} {tail}")),
         _ if !tail.is_empty() => ("", tail),
-        _ => return line,
+        _ => return Ok(line),
     };
     if !prefix.is_empty() {
         line.push(' ');
@@ -449,7 +459,7 @@ fn cut(name: &str, tail: &str) -> String {
     }
     line.push(' ');
     quote(&mut line, tail);
-    line
+    Ok(line)
 }
 
 fn search_flag(tail: &str) -> (&str, &str) {
@@ -574,7 +584,7 @@ fn prepare_line(
     prepared.push_str(" { with bang ");
     prepared.push_str(if bang { "True" } else { "False" });
     prepared.push_str(" { ");
-    prepared.push_str(&cut(name, tail));
+    prepared.push_str(&cut(name, tail)?);
     prepared.push_str(" } }");
     Ok(())
 }
@@ -640,8 +650,39 @@ fn binding_args(
     let mut pairs = Vec::new();
     while keys == "-in" {
         let (pair, rest) = word(tail);
+        if pair == GROUP {
+            return Err("E474: A group cannot use -in");
+        }
         pairs.push(if pair.is_empty() { "=" } else { pair });
         (keys, tail) = word(rest);
+    }
+    if keys == GROUP {
+        let (prefix, rest) = word(tail);
+        if !pairs.is_empty() || prefix == "-in" || word(rest).0 == "-in" {
+            return Err("E474: A group cannot use -in");
+        }
+        if prefix.is_empty() || prefix == GROUP || !rest.starts_with('"') {
+            return Err("E474: Expected one prefix and a quoted group name");
+        }
+        if !reovim_plugin_vim::Vim::valid_group_prefix(prefix) {
+            return Err(
+                "E474: Invalid group prefix (use key names up to 64 bytes)",
+            );
+        }
+        let (name, extra) = quoted(rest)?;
+        if word(extra.trim_start()).0 == "-in" {
+            return Err("E474: A group cannot use -in");
+        }
+        if !extra.trim().is_empty() {
+            return Err("E488: Trailing characters after group name");
+        }
+        if name.len() > 256 {
+            return Err("E474: Group name exceeds 256 bytes");
+        }
+        if name.contains(['\n', '\r']) {
+            return Err("E474: Group name must fit on one line");
+        }
+        return Ok((keys, prefix.into(), name, String::new()));
     }
     let conditions = pairs.join(" ");
     if !tail.starts_with('"') {
@@ -690,7 +731,7 @@ mod tests {
     #[test]
     fn unconditional_bind_passes_empty_conditions_to_fipe() {
         assert_eq!(
-            super::cut("bind", r#"Q "quit" "Quit""#),
+            super::cut("bind", r#"Q "quit" "Quit""#).unwrap(),
             r#"bind "Q" "quit" "Quit" """#
         );
     }

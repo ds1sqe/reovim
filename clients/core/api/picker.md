@@ -157,6 +157,12 @@ line. The Experimental bound command v3 adds a final conditions string of
 whitespace-separated pairs. Scripts put each pair before the keys, as in
 `bind -in window.kind=directory q "quit" "Close the listing"`.
 
+`bind -group <Leader>n "notes"` names a prefix in the hints. It uses
+the same record with keys set to `-group`, line to the prefix, doc to
+the quoted name and conditions empty. A name takes one map entry, follows
+Leader and creates no action. Use `""` to clear it. A short binding keeps
+its own description. The keymap script includes the group lines.
+
 Every `-in NAME=VALUE` must match. A repeated name or malformed pair gives
 E474. An unserved name never matches and produces one warning per session.
 The read-only `/self/dev/windows/N/kind` forwards the owner's kind when it

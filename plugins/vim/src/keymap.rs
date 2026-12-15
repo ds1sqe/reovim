@@ -69,6 +69,7 @@ pub struct Keymap {
 
 #[derive(Debug)]
 struct Entry {
+    group: bool,
     binding: Binding,
     conditions: Vec<(String, String)>,
 }
@@ -130,13 +131,17 @@ impl Default for Keymap {
     }
 }
 
+fn read_keys(keys: &str, leader: &str) -> Option<Vec<Key>> {
+    let spelled = keys.replace("<Leader>", leader);
+    notation::keys(&spelled).filter(|keys| !keys.is_empty())
+}
+
 impl Keymap {
     /// The keys KEYS spells, every `<Leader>` standing for the leader
     /// as it is now. `None` for a spelling the notation does not read
     /// and for one that spells no key at all.
     pub(crate) fn read(&self, keys: &str) -> Option<Vec<Key>> {
-        let spelled = keys.replace("<Leader>", &self.leader);
-        notation::keys(&spelled).filter(|keys| !keys.is_empty())
+        read_keys(keys, &self.leader)
     }
 
     /// What the map makes of `keys`, every KEYS read at this call:
@@ -148,10 +153,16 @@ impl Keymap {
         resolve(self.applicable(), keys)
     }
 
+    // On mismatch an exact binding consumes the prefix. Only an unbound
+    // prefix is released to Vim together with the next key.
+    fn releases_prefix(&self, keys: &[Key]) -> bool {
+        matches!(self.fact(keys), Fact::None | Fact::Prefix)
+    }
+
     fn applicable(&self) -> impl Iterator<Item = (&Entry, Vec<Key>)> {
         self.map
             .iter()
-            .filter(|e| e.applies(&self.facts))
+            .filter(|e| !e.group && e.applies(&self.facts))
             .filter_map(|entry| Some((entry, self.read(&entry.binding.keys)?)))
     }
 
@@ -177,11 +188,15 @@ impl Keymap {
     ) -> bool {
         let mut next = binding(spelled, line, doc);
         next.conditions = conditions;
+        self.install(keys, next, line.is_empty())
+    }
+
+    fn install(&mut self, keys: &[Key], next: Entry, remove: bool) -> bool {
         let (removed, bytes) = replacements(self, keys, &next);
-        if line.is_empty() && removed.is_empty() {
+        if remove && removed.is_empty() {
             return false;
         }
-        if !line.is_empty()
+        if !remove
             && (self.map.len() - removed.len() >= 4096
                 || bytes > 4 * 1024 * 1024)
         {
@@ -190,7 +205,7 @@ impl Keymap {
         for i in removed.into_iter().rev() {
             self.map.remove(i);
         }
-        if !line.is_empty() {
+        if !remove {
             self.map.push(next);
         }
         self.changed();
@@ -217,7 +232,8 @@ fn replacements(
     let mut removed = Vec::new();
     let mut bytes = 4 + next.bytes();
     for (i, entry) in map.map.iter().enumerate() {
-        if entry.same(&next.conditions)
+        if entry.group == next.group
+            && entry.same(&next.conditions)
             && map.read(&entry.binding.keys).as_deref() == Some(keys)
         {
             removed.push(i);
@@ -244,6 +260,15 @@ fn script(map: &Keymap) -> String {
     let mut out = String::new();
     for entry in rows {
         out.push_str("bind ");
+        if entry.group {
+            out.push_str(crate::bins::GROUP);
+            out.push(' ');
+            out.push_str(&entry.binding.keys);
+            out.push(' ');
+            quote(&mut out, &entry.binding.doc);
+            out.push('\n');
+            continue;
+        }
         for (name, value) in &entry.conditions {
             out.push_str("-in ");
             out.push_str(name);
@@ -308,6 +333,7 @@ pub fn conditions(condition: &str) -> Result<Vec<(String, String)>, &str> {
 
 fn binding(keys: &str, line: &str, doc: &str) -> Entry {
     Entry {
+        group: false,
         binding: Binding {
             enabled: true,
             keys: keys.into(),
@@ -344,6 +370,48 @@ fn quote(out: &mut String, text: &str) {
 }
 
 impl crate::Vim {
+    /// Check a group spelling before executing any line of a script.
+    /// Leader expands at execution, so use a valid stand-in here.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::Vim;
+    /// assert!(Vim::valid_group_prefix("<Leader>n"));
+    /// assert!(!Vim::valid_group_prefix("<BadKey>x"));
+    /// ```
+    #[must_use]
+    pub fn valid_group_prefix(prefix: &str) -> bool {
+        prefix.len() <= 64
+            && !prefix.contains(char::is_whitespace)
+            && read_keys(prefix, DEFAULT_LEADER).is_some()
+    }
+
+    /// Name an active key group, or clear its name with an empty string.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.name_group("<Leader>n", "notes");
+    /// assert!(vim.bindings().contains(r#"bind -group <Leader>n "notes""#));
+    /// ```
+    pub fn name_group(&mut self, prefix: &str, name: &str) -> crate::Effect {
+        if !Self::valid_group_prefix(prefix) {
+            return self.refused(prefix);
+        }
+        let Some(keys) = self.keymap.read(prefix) else {
+            return self.refused(prefix);
+        };
+        if name.len() > 256 || name.contains(['\n', '\r']) {
+            return self.refused(name);
+        }
+        let mut group = binding(prefix, "", name);
+        group.group = true;
+        if !self.keymap.install(&keys, group, name.is_empty())
+            && !name.is_empty()
+        {
+            return self.error("E: keymap refused: NoSpace");
+        }
+        crate::Effect::Moved
+    }
+
     /// Supply a fact from the focused window for resolution and hints.
     ///
     /// ```

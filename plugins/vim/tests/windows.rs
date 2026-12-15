@@ -299,3 +299,30 @@ fn transient_pointer_page_updates_global_passive_position_without_recentering()
     assert_eq!(vim.origin(), 400);
     assert_eq!(vim.text(), "aaa\nbbb\n");
 }
+
+#[test]
+fn paged_hints_keep_shared_commands_and_omit_whole_file_commands() {
+    use reovim_plugin_vim::{PageWant, Paging};
+    for (prefix, shared, whole) in [
+        ("g", "First line", "Previous word end"),
+        ("z", "Center cursor line", "Close fold"),
+    ] {
+        let mut vim = Vim::default();
+        vim.loaded(b"aaa\nbbb\n");
+        vim.bind_with_doc(&format!("{prefix}x"), "2", "Second");
+        typed(&mut vim, prefix);
+        assert!(vim.binding_hints(1).bindings.iter().any(|b| b.doc == whole));
+        typed(&mut vim, "<Esc>");
+        vim.loaded_page(
+            Paging { first: 100, rows: 1000, stride: 4 },
+            b"aaa\nbbb\n",
+            &PageWant { line: 101, want: 1, top: 101 },
+        )
+        .unwrap();
+        typed(&mut vim, prefix);
+        let rows = vim.binding_hints(1).bindings;
+        assert!(rows.iter().any(|b| b.doc == "Second"));
+        assert!(rows.iter().any(|b| b.doc == shared));
+        assert!(!rows.iter().any(|b| b.doc == whole));
+    }
+}

@@ -450,3 +450,92 @@ fn a_short_mode_drawer_shows_possible_keys_first() {
     assert!(frame.lines[7].contains("|  Split side by side"));
     assert!(frame.lines[8].contains("… 2 more"), "{:?}", frame.lines);
 }
+
+fn delayed(s: &mut Scene, prefix: &str) -> String {
+    typed(&mut s.tui, prefix);
+    NOW.set(s.deadline());
+    s.tui.tick().unwrap();
+    s.shown()
+}
+
+#[test]
+fn own_keys_keep_normal_commands_and_group_names() {
+    let mut s = Scene::with_editor("own-keys", Editor::new());
+    for (prefix, heading) in [("g", "g go"), ("z", "z view")] {
+        delayed(&mut s, prefix);
+        let before = s.hints();
+        typed(&mut s.tui, "<Esc>");
+        let line = format!(":bind {prefix}x \"2\" \"Second\"<CR>");
+        typed(&mut s.tui, &line);
+        let shown = delayed(&mut s, prefix);
+        assert!(shown.contains("x  Second"), "{shown}");
+        assert!(shown.starts_with(heading), "{shown}");
+        let after = s.hints();
+        assert!(after.bindings.ends_with(&before.bindings), "{after:?}");
+        typed(&mut s.tui, "<Esc>");
+    }
+    typed(&mut s.tui, "g?");
+    let shown = s.shown();
+    assert!(shown.contains("g  go"), "{shown}");
+    assert!(shown.contains("z  view"), "{shown}");
+    typed(&mut s.tui, "gx");
+    assert_eq!(s.tui.frame(80, 24).unwrap().cursor.0, 1);
+    typed(&mut s.tui, "gg");
+    assert_eq!(s.tui.frame(80, 24).unwrap().cursor.0, 0);
+}
+
+#[test]
+fn own_keys_replace_only_the_matching_command() {
+    let mut s = Scene::with_editor("own-gg", Editor::new());
+    typed(&mut s.tui, ":bind gg \"2\" \"Second\"<CR>");
+    let shown = delayed(&mut s, "g");
+    assert!(shown.contains("g  Second"), "{shown}");
+    assert!(!shown.contains("First line"), "{shown}");
+    assert!(shown.contains("?  Show keys"), "{shown}");
+    typed(&mut s.tui, "g");
+    assert_eq!(s.tui.frame(80, 24).unwrap().cursor.0, 1);
+}
+
+#[test]
+fn own_keys_named_in_a_script_follow_the_leader() {
+    let init = r#"bind -group <Leader>n "my notes"
+bind <Leader>na 2
+bind -group x "extra"
+bind xy 1
+set leader=,"#;
+    let mut s = Scene::with_editor("named", Editor::with_init(init.into()));
+    let shown = delayed(&mut s, ",");
+    assert!(shown.contains("n  my notes"), "{shown}");
+    let shown = delayed(&mut s, "n");
+    assert!(shown.starts_with(",n my notes\n"), "{shown}");
+    typed(&mut s.tui, "<Esc>g?");
+    assert!(s.shown().contains("x  extra"), "{}", s.shown());
+    typed(&mut s.tui, "<Esc>:bind -group x \"\"<CR>g?");
+    assert!(s.shown().contains("x  +1"), "{}", s.shown());
+}
+
+#[test]
+fn short_prefix_keeps_only_reachable_continuations() {
+    for prefix in ["g", "z"] {
+        let init = format!(
+            "bind {prefix} \"1\" \"Short\"\nbind {prefix}x \"2\" \"Long\""
+        );
+        let mut s = Scene::with_editor(
+            &format!("short-{prefix}"),
+            Editor::with_init(init),
+        );
+        let shown = delayed(&mut s, prefix);
+        let hints = s.hints();
+        let docs: Vec<_> =
+            hints.bindings.iter().map(|b| b.doc.as_str()).collect();
+        assert_eq!(docs, ["Short", "Long"], "{shown}");
+        typed(&mut s.tui, "x");
+        assert_eq!(s.tui.frame(80, 24).unwrap().cursor.0, 1);
+        let line = format!(":bind {prefix}{prefix} \"1\" \"Double\"<CR>");
+        typed(&mut s.tui, &line);
+        let shown = delayed(&mut s, prefix);
+        assert!(shown.contains("Double"), "{shown}");
+        typed(&mut s.tui, prefix);
+        assert_eq!(s.tui.frame(80, 24).unwrap().cursor.0, 0);
+    }
+}
