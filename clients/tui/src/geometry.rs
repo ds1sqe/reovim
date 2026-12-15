@@ -199,6 +199,22 @@ impl Geometry {
         result
     }
 
+    // A command can run while the last frame still shows its prompt.
+    // Plan persistent weights for the rows left after the prompt closes.
+    fn command_area(
+        &self,
+        ctx: &dyn Calls,
+        request: &geometry::Tree,
+    ) -> Result<(tree::Tree, window::Size), Error> {
+        let tree = self.tree(ctx, request)?;
+        let places = self.places(ctx, request.revision)?;
+        let bounds = window::Size {
+            cols: request.size.cols,
+            rows: self.settled_rows.get(),
+        };
+        Ok((tree, places.files(&bounds, self.screen_rows.get())))
+    }
+
     fn tree(
         &self,
         ctx: &dyn Calls,
@@ -347,10 +363,7 @@ impl geometry::Api for Geometry {
         _: Rd,
         request: geometry::Split,
     ) -> Result<geometry::Weights, Error> {
-        let size = self
-            .places(ctx, request.tree.revision)?
-            .files(&request.tree.size, self.screen_rows.get());
-        let tree = self.tree(ctx, &request.tree)?;
+        let (tree, size) = self.command_area(ctx, &request.tree)?;
         weights_page(&tree.split(&size, &request)?, request.after)
     }
 
@@ -360,10 +373,7 @@ impl geometry::Api for Geometry {
         _: Rd,
         request: geometry::Resize,
     ) -> Result<geometry::Weights, Error> {
-        let size = self
-            .places(ctx, request.tree.revision)?
-            .files(&request.tree.size, self.screen_rows.get());
-        let mut tree = self.tree(ctx, &request.tree)?;
+        let (mut tree, size) = self.command_area(ctx, &request.tree)?;
         let cached = self.cached.borrow();
         let width = cached
             .as_ref()
@@ -381,14 +391,7 @@ impl geometry::Api for Geometry {
         _: Rd,
         request: geometry::Fit,
     ) -> Result<geometry::Weights, Error> {
-        let mut bounds = request.tree.size.clone();
-        if request.axis == 0 && request.size == 0 {
-            bounds.rows = self.settled_rows.get();
-        }
-        let size = self
-            .places(ctx, request.tree.revision)?
-            .files(&bounds, self.screen_rows.get());
-        let tree = self.tree(ctx, &request.tree)?;
+        let (tree, size) = self.command_area(ctx, &request.tree)?;
         weights_page(
             &tree.fit(&size, request.window, request.axis, request.size)?,
             request.after,
@@ -401,10 +404,7 @@ impl geometry::Api for Geometry {
         _: Rd,
         request: geometry::Equalize,
     ) -> Result<geometry::Weights, Error> {
-        let size = self
-            .places(ctx, request.tree.revision)?
-            .files(&request.tree.size, self.screen_rows.get());
-        let tree = self.tree(ctx, &request.tree)?;
+        let (tree, size) = self.command_area(ctx, &request.tree)?;
         let focused = self.manager_call(ctx, current)?.window;
         weights_page(&tree.equalize(&size, focused)?, request.after)
     }
