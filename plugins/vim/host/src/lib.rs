@@ -344,10 +344,6 @@ const E345: &str = "E345: Can't find file";
 /// What undo and redo say at the ends of the history.
 const OLDEST: &str = "Already at oldest change";
 const NEWEST: &str = "Already at newest change";
-/// What a stale draft says: the Buffer on the screen, which the status
-/// row already names, so the message names nothing itself and fits
-/// beside a short file name at 80 columns.
-const W12: &str = "W12: changed in another Client and here; :e! takes theirs";
 
 /// The one Driver of this Module: every rd it registers is served by
 /// it, its own cells and the output of every run alike.
@@ -1955,7 +1951,7 @@ impl Editor {
         }
         if error == Error::Stale {
             self.reloaded(ctx)?;
-            self.fails(W12);
+            self.warn_stale(ctx, None)?;
             self.stay()?.stale.set(true);
             return Ok(());
         }
@@ -2990,6 +2986,38 @@ impl Editor {
         self.start_write(ctx, bang)
     }
 
+    fn warn_stale(
+        &self,
+        ctx: &dyn Calls,
+        numbered: Option<Rd>,
+    ) -> Result<(), Error> {
+        let (subject, paged, mounted) = if let Some(rd) = numbered {
+            let apis = ops::info(ctx, rd)?.apis;
+            (
+                format!("buffer {} ", named(ctx, rd)?),
+                apis.contains(&reovim_text_api::pages::hash()),
+                self.mounted_file(rd).is_some(),
+            )
+        } else {
+            (
+                String::new(),
+                self.vim.borrow().is_paged(),
+                self.stay()?.mounted.get().is_some(),
+            )
+        };
+        let advice = if paged {
+            ":q! quits without saving"
+        } else if mounted {
+            ":e! takes theirs"
+        } else {
+            ":w! keeps mine, :e! takes theirs"
+        };
+        self.fails(&format!(
+            "W12: {subject}changed in another Client. {advice}"
+        ));
+        Ok(())
+    }
+
     /// A write that answered `Stale`: W12 said of that draft, its own
     /// marked stale as any refused flush marks it.
     fn write_failed(
@@ -3006,10 +3034,7 @@ impl Editor {
         if draft == current {
             self.stale(ctx, None, |_| Err(Error::Stale))?;
         }
-        self.fails(&format!(
-            "W12: buffer {} changed in another Client and here",
-            named(ctx, draft)?
-        ));
+        self.warn_stale(ctx, Some(draft))?;
         Ok(false)
     }
 

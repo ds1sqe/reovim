@@ -24,8 +24,9 @@ another Client; it does not assume its own Text job created the new head.
 Dirty or concurrently edited drafts keep their accepted bytes. If their
 source or server head changed, they are flagged externally changed and stale;
 subsequent sync, save and edits refuse `Stale` through the existing conflict
-path. A deleted/unreadable source also retains the draft and flags the failed
-refresh. Unsupported providers are left alone. `external` reports this
+path. A missing, unreadable or oversized source reports the failure without
+flagging the draft stale. Unsupported providers are left alone.
+`external` reports this
 unresolved state, which explicit `draft.reload` clears. An error is a Kernel
 Error name, empty on success; `generation` is the retained visible generation.
 An unchanged-source result whose draft moved is discarded as `Stale` without
@@ -45,7 +46,7 @@ and history when a version check finds an outside change.
 draft. An unsettled flush refuses Busy. The draft supplies its cached head,
 publication and source to Text. A dirty revision already present when the
 Client acquired the draft belongs to another editor and is protected until
-publication changes.
+publication changes. A forced refresh restores this revision when present.
 
 `outside.abandon` restores the shared head before retiring the draft.
 If another Client changed the head or publication, the shared history is
@@ -57,3 +58,14 @@ The Client verifies the mounted draft's view, original Buffer and file
 captured at mount. The mounted draft supplies the acknowledged head,
 publication and inherited revision. Text checks these against the live
 Buffer before restoring the source through history.
+
+`outside.overwrite` prepares an explicit forced save of a stale eager
+file draft. It returns false for an ordinary draft. It rejects an unsettled
+command, delivery or save with Busy and unsupported views with Unsupported.
+The Client checks the source and captures the live History and image before
+replacing the failed edit log with one replacement against that head.
+The draft keeps its visible bytes. The caller still starts a normal save.
+A further head change can refuse the replacement.
+
+The pending text limit is 15 MiB. A raw replacement must fit one 64 KiB
+step. A larger replacement refuses NoSpace before staging.

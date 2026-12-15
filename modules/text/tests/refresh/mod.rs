@@ -233,3 +233,19 @@ fn recovery_checks_source_head_and_publication_before_discard() {
     assert_eq!(rig.read(buffer), b"peer");
     rig.ok(Op::Close { h: job });
 }
+
+#[test]
+fn refresh_rechecks_the_stamp_after_acquiring_the_lease() {
+    let rig = Rig::new("refresh-lease");
+    let source = rig.file("file", b"before");
+    let buffer = rig.buffer(source);
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    let path = rig.dir.0.join("file");
+    std::fs::write(path.with_extension("new"), b"replacement").unwrap();
+    rig.replace_at_lease.set(Some(path));
+    let job = start(&rig, h, 1);
+    assert_eq!(finish(&rig, job).error, "Stale");
+    assert_eq!(rig.disk("file"), b"replacement");
+    assert_eq!(rig.read(buffer), b"before");
+    rig.ok(Op::Close { h: job });
+}

@@ -1045,3 +1045,122 @@ fn forced_exit_leaves_a_pending_flush_alone() {
         assert_eq!(rig.disk("a"), b"first\n");
     }
 }
+
+#[test]
+fn abandoned_edits_are_not_redo_targets() {
+    for close in [":q!<CR>", ":bd!<CR>"] {
+        let rig = Rig::new("abandon-redo");
+        rig.file("a", b"keep\n");
+        rig.file("b", b"original\n");
+        let (host, mut tui) = open(&rig, "a");
+        typed(&host, &mut tui, "iA<Esc>:e b<CR>iX<Esc>");
+        typed(&host, &mut tui, close);
+        typed(&host, &mut tui, ":e b<CR><C-r>");
+        assert_eq!(reovim_rig::said(&mut tui), "Already at newest change");
+        assert!(!status(&mut tui).contains("[+]"));
+        typed(&host, &mut tui, ":w<CR>");
+        assert_eq!(rig.disk("b"), b"original\n");
+        typed(&host, &mut tui, "iZ<Esc>u<C-r>");
+        assert_eq!(frame(&mut tui).lines[0], "Zoriginal");
+    }
+}
+
+#[test]
+fn outside_force_restores_the_inherited_head() {
+    let rig = Rig::new("force-inherited");
+    rig.file("a", b"keep\n");
+    let (peer, mut other) = open(&rig, "a");
+    typed(&peer, &mut other, "iB<Esc>");
+    let (host, mut tui) = open(&rig, "a");
+    typed(&host, &mut tui, "iA<Esc>:e!<CR>");
+    assert_eq!(frame(&mut tui).lines[0], "Bkeep");
+    assert!(status(&mut tui).contains("[+]"));
+    assert!(!reovim_rig::said(&mut tui).contains("W12"));
+    typed(&peer, &mut other, ":w<CR>");
+    assert_eq!(rig.disk("a"), b"Bkeep\n");
+}
+
+fn failed_refresh(reason: &str, change: impl Fn(&std::path::Path)) {
+    for command in [":checktime<CR>", ":e<CR>", ":e!<CR>"] {
+        let rig = Rig::new(std::thread::current().name().unwrap());
+        rig.file("plan", b"keep\n");
+        let (host, mut tui) = open(&rig, "plan");
+        change(&rig.dir().join("plan"));
+        typed(&host, &mut tui, command);
+        let row = reovim_rig::said(&mut tui);
+        assert!(row.contains("plan") && row.contains(reason), "{row:?}");
+        assert!(!row.contains("Client"));
+        assert!(!status(&mut tui).contains("stale"));
+        assert_eq!(frame(&mut tui).lines[0], "keep");
+        typed(&host, &mut tui, "iB<Esc>:w<CR>");
+        assert_eq!(frame(&mut tui).lines[0], "Bkeep");
+        if reason == "gone" {
+            assert_eq!(rig.disk("plan"), b"Bkeep\n");
+        }
+    }
+}
+
+#[test]
+fn outside_removed_file_can_be_recreated() {
+    failed_refresh("gone", |path| std::fs::remove_file(path).unwrap());
+}
+
+#[test]
+fn outside_oversized_file_keeps_the_draft_editable() {
+    failed_refresh("too large", |path| {
+        std::fs::File::create(path).unwrap().set_len(80 << 20).unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn outside_unreadable_file_keeps_the_draft_editable() {
+    use std::os::unix::fs::PermissionsExt;
+    failed_refresh("permission denied", |path| {
+        let mode = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(path, mode).unwrap();
+    });
+}
+
+#[test]
+fn outside_forced_write_saves_a_stale_insert_after_peer_quit() {
+    for write in [":w!", ":wa!", ":wq!", ":x!"] {
+        let rig = Rig::new("forced-write");
+        rig.file("t", b"tee\n");
+        let (peer, mut other) = open(&rig, "t");
+        typed(&peer, &mut other, "ix<Esc>");
+        let (host, mut tui) = open(&rig, "t");
+        typed(&host, &mut tui, "iy");
+        assert_eq!(typed(&peer, &mut other, ":q!<CR>"), Step::Quit(0));
+        typed(&host, &mut tui, "<Esc>:w<CR>");
+        assert_eq!(rig.disk("t"), b"tee\n");
+        assert_eq!(frame(&mut tui).lines[0], "yxtee");
+        let warning = reovim_rig::said(&mut tui);
+        let step = typed(&host, &mut tui, &format!("{write}<CR>"));
+        assert_eq!(rig.disk("t"), b"yxtee\n", "{write} {}", status(&mut tui));
+        assert!(warning.contains(":w!") && warning.contains(":e!"));
+        if matches!(write, ":wq!" | ":x!") {
+            assert_eq!(step, Step::Quit(0));
+            continue;
+        }
+        assert!(!status(&mut tui).contains("stale"));
+        typed(&host, &mut tui, "u");
+        assert_eq!(frame(&mut tui).lines[0], "tee");
+    }
+}
+
+#[test]
+fn abandoned_unflushed_text_is_not_reported_as_kept() {
+    let rig = Rig::new("discard-unflushed");
+    rig.file("a", b"first\n");
+    rig.file("b", b"second\n");
+    let (host, mut tui, vim) = editor(&rig, "", Some("a"), None);
+    typed(&host, &mut tui, ":e b<CR>iB");
+    let (peer, mut other) = open(&rig, "b");
+    typed(&peer, &mut other, "iC<Esc>");
+    typed(&host, &mut tui, "<Esc>:bd!<CR>");
+    assert_eq!(vim.text(), "first\n");
+    assert!(!vim.message().contains("kept"), "{}", vim.message());
+    typed(&peer, &mut other, ":w<CR>");
+    assert_eq!(rig.disk("b"), b"Csecond\n");
+}

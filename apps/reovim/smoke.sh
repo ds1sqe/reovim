@@ -2537,6 +2537,12 @@ keys reload ggA ' kept' Escape : w Enter
 shown reload 'written' bottom
 expected=$'plan start kept\nfirst outside line\nsecond outside line'
 [[ $(cat "$plan") == "$expected" ]] || fail 'reloaded plan lost an edit'
+rm "$plan"
+keys reload : checktime Enter
+shown reload '"plan.md": file gone' bottom
+keys reload : w Enter
+shown reload 'written' bottom
+[[ $(cat "$plan") == "$expected" ]] || fail 'removed plan not recreated'
 keys reload : q Enter
 ended reload
 [[ "$ENDED" == 0 ]] || fail 'reloaded plan did not quit'

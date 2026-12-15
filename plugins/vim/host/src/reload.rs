@@ -153,7 +153,8 @@ impl Editor {
                 ops::where_is(ctx, self.root.get().unwrap_or(super::ROOT))?;
             let path = self.listed_path(ctx, &root, source)?;
             let message = format!("\"{path}\" kept: changed by another client");
-            super::logged(ctx, 4, &message)?;
+            // Warnings in the shared log also reach every peer's row.
+            super::logged(ctx, 5, &message)?;
             self.says(&message);
             return Ok(());
         }
@@ -175,7 +176,7 @@ impl Editor {
         rd: Rd,
     ) -> Result<(), Error> {
         match self.check_file(ctx, rd) {
-            Ok(_) | Err(Error::Stale) => Ok(()),
+            Ok(_) | Err(Error::Stale | Error::Gone | Error::Denied) => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -223,7 +224,16 @@ impl Editor {
             self.fails(E37);
             return Ok(());
         }
-        self.refresh_file(ctx, stay.draft, stay.h, modified)
+        match self.refresh_file(ctx, stay.draft, stay.h, modified) {
+            Err(error) if source_error(error).is_some() => {
+                let name = self
+                    .where_source(ctx, true, self.vim.borrow().source(), None)?
+                    .unwrap_or_default();
+                self.fails(&file_failure(&name, error));
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     fn restore_line(&self, line: usize) {
@@ -302,8 +312,24 @@ impl Report {
                 ));
             }
             Err(error) => {
-                self.warning = Some(format!("checktime: {path}: {error:?}"));
+                self.warning = Some(file_failure(path, error));
             }
         }
     }
+}
+
+const fn source_error(error: Error) -> Option<&'static str> {
+    match error {
+        Error::Gone => Some("file gone"),
+        Error::Denied => Some("permission denied"),
+        Error::NoSpace => Some("file too large or not enough space"),
+        _ => None,
+    }
+}
+
+fn file_failure(path: &str, error: Error) -> String {
+    source_error(error).map_or_else(
+        || format!("checktime: {path}: {error:?}"),
+        |reason| format!("\"{path}\": {reason}"),
+    )
 }

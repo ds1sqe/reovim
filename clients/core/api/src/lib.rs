@@ -1197,6 +1197,8 @@ declare! {
 declare! {
     /// A file draft checks the source version used for guarded writes.
     /// Explicit discard returns a draft.Refresh job fenced by generation.
+    /// Overwrite stages a stale file for a forced save, returning false
+    /// when the draft needs no recovery.
     ///
     /// ```
     /// use reovim_client_api::outside;
@@ -1207,6 +1209,7 @@ declare! {
         1 discard(expected: u64) -> Rd: WRITE;
         2 abandon() -> (): WRITE;
         3 abandon_view(mount: Mount) -> (): WRITE;
+        4 overwrite() -> bool: WRITE;
     }
     record Mount { buffer: Rd, source: Rd, view: Rd, draft: Rd }
 }

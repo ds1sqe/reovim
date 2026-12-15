@@ -11,6 +11,7 @@ enum Policy {
     Preserve,
     Clean,
     Discard(recovery::Guard),
+    Restore(recovery::Restore),
 }
 
 enum Phase {
@@ -41,14 +42,16 @@ impl reovim_client_api::outside::Api for Buffers {
         recovery::Call(&mut ctx, self.handle(rd)?).changed()
     }
 
+    fn overwrite(&self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
+        self.stage_overwrite(ctx, rd)
+    }
+
     fn abandon(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         self.saving_idle(ctx, rd)?;
-        let request = self.on(rd, |draft| {
-            let guard = discard_guard(draft)?;
-            let target = inherited_head(draft).unwrap_or(guard.published);
-            Ok(recovery::Restore { guard, target })
-        })??;
-        recovery::Call(&mut ctx, self.handle(rd)?).restore(request)
+        let Some(request) = self.on(rd, |d| abandonment(d))?? else {
+            return Ok(());
+        };
+        restore(&mut ctx, self.handle(rd)?, request)
     }
 
     fn abandon_view(
@@ -70,7 +73,7 @@ impl reovim_client_api::outside::Api for Buffers {
         if original != (mount.buffer, Some(mount.source)) {
             return Err(Error::Stale);
         }
-        recovery::Call(&mut ctx, self.handle(rd)?).restore(request)
+        restore(&mut ctx, self.handle(rd)?, request)
     }
 
     fn discard(
@@ -97,7 +100,7 @@ impl Buffers {
         let (cached, clean, over, external) =
             self.on(rd, |d| initial(d, expected))??;
         let policy = if discard {
-            Policy::Discard(self.on(rd, |draft| forced_guard(draft))??)
+            self.on(rd, |draft| forced_policy(draft))??
         } else if clean {
             Policy::Clean
         } else {
@@ -217,6 +220,11 @@ impl Buffers {
     ) -> Result<bool, Error> {
         let h = self.handle(job.draft)?;
         self.refresh_local(job)?;
+        if let Policy::Restore(request) = &job.policy {
+            recovery::Call(&mut ctx, h).restore(request.clone())?;
+            job.conflict = true;
+            return self.refresh_candidate(ctx, job, request.target);
+        }
         let remote = if let Policy::Discard(guard) = &job.policy {
             recovery::Call(&mut ctx, h).reload(guard.clone())?
         } else {
@@ -240,7 +248,7 @@ impl Buffers {
         }
         job.conflict = status.changed;
         if !status.error.is_empty() {
-            job.conflict |= status.error != "Unsupported";
+            job.conflict = status.error == "Stale";
             return Err(named(&status.error));
         }
         self.refresh_candidate(ctx, job, status.revision)
@@ -448,11 +456,39 @@ fn inherited_head(draft: &Draft) -> Option<u64> {
     (draft.tree.as_ref()?.published == published).then_some(head)
 }
 
-fn forced_guard(draft: &Draft) -> Result<recovery::Guard, Error> {
-    if inherited_head(draft).is_some() {
-        return Err(Error::Stale);
+fn abandonment(draft: &Draft) -> Result<Option<recovery::Restore>, Error> {
+    let tree = draft.tree.as_ref().ok_or(Error::Denied)?;
+    let target = inherited_head(draft).unwrap_or(tree.published);
+    // A refused first flush left no edit of ours on the shared head.
+    if tree.head == target && draft.stale == Some(Conflict::Concurrent) {
+        return Ok(None);
     }
-    discard_guard(draft)
+    let guard = discard_guard(draft)?;
+    Ok(Some(recovery::Restore { guard, target }))
+}
+
+fn restore(
+    ctx: &mut &dyn Calls,
+    h: Handle,
+    request: recovery::Restore,
+) -> Result<(), Error> {
+    let target = request.target;
+    let result = recovery::Call(ctx, h).restore(request);
+    // A peer may already have undone the edit.
+    if result == Err(Error::Stale)
+        && history::Call(ctx, h).tree().is_ok_and(|t| t.head == target)
+    {
+        return Ok(());
+    }
+    result
+}
+
+fn forced_policy(draft: &Draft) -> Result<Policy, Error> {
+    let guard = discard_guard(draft)?;
+    Ok(match inherited_head(draft) {
+        Some(target) => Policy::Restore(recovery::Restore { guard, target }),
+        None => Policy::Discard(guard),
+    })
 }
 
 fn discard_guard(draft: &Draft) -> Result<recovery::Guard, Error> {

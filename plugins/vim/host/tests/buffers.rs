@@ -19,7 +19,8 @@ use reovim_sdk::{cell, ops};
 use reovim_text_api::history;
 
 const E37: &str = "E37: No write since last change (add ! to override)";
-const W12: &str = "W12: changed in another Client and here; :e! takes theirs";
+const W12: &str =
+    "W12: changed in another Client. :w! keeps mine, :e! takes theirs";
 
 struct Scene {
     rig: Rig,
@@ -549,13 +550,17 @@ fn write_all_reports_another_stale_draft_and_continues() {
     let batch = reovim_rig::save_state(&s.host).unwrap();
     assert_eq!(batch.sequence, sequence + 1);
     assert_eq!(batch.phase, "failed");
-    assert_eq!(
-        said(&mut s.tui),
-        "W12: buffer 1 changed in another Client and here"
-    );
+    let warning = "W12: buffer 1 changed in another Client. :w! keeps mine, \
+                   :e! takes theirs";
+    assert_eq!(said(&mut s.tui), warning);
+    s.go(":wa<CR>");
+    assert_eq!(said(&mut s.tui), warning);
     assert_eq!(s.rig.disk("a"), b"bc\ndef\n");
     assert_eq!(s.rig.disk("c"), b"saved\n");
     assert_eq!(s.rig.disk("b"), b"ghi\njkl\n");
+    s.go(":wa!<CR>");
+    assert_eq!(s.rig.disk("b"), b"pending\n");
+    assert_eq!(s.server("b"), b"pending\n");
 }
 
 #[test]

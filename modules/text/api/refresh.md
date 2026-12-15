@@ -45,7 +45,8 @@ refresh as an implicit save or a private replacement of Buffer bytes.
 
 `recovery.changed` checks the version retained for write admission. The fs
 provider compares identity, kind, length and modification time for present
-files. Permission changes alone do not signal an outside edit. Recheck the
+files. An unchanged version still needs read access. Report Gone or Denied
+when access fails. Recheck the
 observed stamp across lease acquisition. A later replacement leaves that
 lease and its original stamp together.
 
@@ -59,3 +60,4 @@ recover the previous head.
 without reading or writing the file. The target is the publication, or a
 revision inherited from another Client. A moved guard refuses Stale before
 any change. The restore uses the same History as Undo.
+Redo stops at the abandoned branch. Explicit History references stay valid.

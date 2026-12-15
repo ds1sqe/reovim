@@ -11,8 +11,8 @@
 //! landed in front of this one, the draft is stale: what was typed
 //! and what was pending both stay exactly as they were, and every
 //! further `sync`, undo, redo, save and edit answers `Stale` too,
-//! with no wire message, until `reload` takes the server's head in
-//! their place.
+//! with no wire message. Reload adopts the server head. An explicit
+//! overwrite stages the visible file on that head instead.
 //!
 //! ```text
 //! /self/dev/buffers/         call: open, scratch, close
@@ -47,6 +47,7 @@
 mod canonical;
 mod flushing;
 mod history_turn;
+mod overwrite;
 mod ownership;
 mod paging;
 mod pending;
@@ -119,8 +120,7 @@ struct Draft {
     inherited: Option<(u64, u64)>,
     pending: Vec<text::Edit>,
     working: Option<Working>,
-    /// Set once a flush the server answered `Stale` was not sent
-    /// again: cleared only by `reload`, with `pending`.
+    /// Never replay the pending offsets after a conflict.
     stale: Option<Conflict>,
     readback: bool,
     raw: bool,
@@ -704,11 +704,7 @@ impl Buffers {
                 self.landed(ctx, rd)?;
                 self.refresh(ctx, rd)
             }
-            // The head moved under the pending edits: they are not
-            // sent again. The draft keeps them, pending, and is
-            // `stale` from here on, answering every further flush the
-            // same way with no wire message, until `reload` takes the
-            // server's head in their place.
+            // Retain the accepted image until explicit recovery.
             Err(Error::Stale) => {
                 self.on(rd, |draft| draft.stale = Some(Conflict::Concurrent))?;
                 self.syntax(rd, |syntax| syntax.retire(ctx))?;

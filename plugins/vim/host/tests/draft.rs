@@ -65,7 +65,8 @@ fn revisions(client: &mut Client, buffer: Rd) -> history::Tree {
 
 /// What a stale draft says: nothing names the Buffer, the status row
 /// already doing that.
-const W12: &str = "W12: changed in another Client and here; :e! takes theirs";
+const W12: &str =
+    "W12: changed in another Client. :w! keeps mine, :e! takes theirs";
 
 /// `keys` as one write to the keyboard, so they land in the same
 /// frame: what `tui.key` costs one write and one frame each, this

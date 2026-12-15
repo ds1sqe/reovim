@@ -48,6 +48,35 @@ pub struct Writing {
 }
 
 impl Editor {
+    fn prepare_overwrite(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        h: Handle,
+    ) -> Result<bool, Error> {
+        use reovim_client_api::outside;
+        if !ops::info(ctx, rd)?.apis.contains(&outside::hash()) {
+            return Ok(true);
+        }
+        let message = match outside::Call(&mut ctx, h).overwrite() {
+            Ok(false) => return Ok(true),
+            Ok(true) => {
+                self.stays
+                    .borrow()
+                    .values()
+                    .filter(|s| s.draft == rd)
+                    .for_each(|stay| stay.stale.set(false));
+                return Ok(true);
+            }
+            Err(Error::Busy) => "Cannot overwrite while a change is pending",
+            Err(Error::NoSpace) => "Draft too large to overwrite in one change",
+            Err(Error::Unsupported) => "Cannot overwrite from a stale view",
+            Err(error) => return Err(error),
+        };
+        self.fails(message);
+        Ok(false)
+    }
+
     pub(super) fn check_window_write(
         &self,
         refusal: &'static str,
@@ -161,6 +190,12 @@ impl Editor {
         }
         let stay = self.stay()?;
         self.save_capacity()?;
+        if bang
+            && target.is_none()
+            && !self.prepare_overwrite(ctx, stay.draft, stay.h)?
+        {
+            return Ok(false);
+        }
         self.fixing(ctx)?;
         let started = match target {
             None => start_source(
@@ -212,6 +247,14 @@ impl Editor {
     ) -> Result<bool, Error> {
         self.save_capacity()?;
         let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
+        let prepared = !bang
+            || self
+                .prepare_overwrite(ctx, draft, h)
+                .inspect_err(|_| ops::shut(ctx, &[h]))?;
+        if !prepared {
+            ops::close(ctx, h)?;
+            return Ok(false);
+        }
         let started = start_draft(ctx, h, draft, bang);
         let _ = ops::close(ctx, h);
         self.watch_job(ctx, started, None, Content::Buffer(draft))

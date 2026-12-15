@@ -1,6 +1,6 @@
 //! One History continuation owns later input until result collection.
 
-use super::{Editor, NEWEST, OLDEST, String, W12, format};
+use super::{Editor, NEWEST, OLDEST, String, format};
 use reovim_kernel_interface::{Calls, Error, Handle, Op, Out, Reply, Token};
 use reovim_sdk::decode;
 use reovim_text_api::history;
@@ -72,7 +72,7 @@ impl Editor {
         let stale = status.error == "stale";
         self.stay()?.stale.set(stale);
         if stale {
-            self.fails(W12);
+            self.warn_stale(ctx, None)?;
         } else {
             self.says("");
         }
@@ -127,7 +127,7 @@ impl Editor {
             Ok(()) => self.says(""),
             Err(Error::Stale) => {
                 self.stay()?.stale.set(true);
-                self.fails(W12);
+                self.warn_stale(ctx, None)?;
             }
             Err(error) => self.fails(&format!("E: history: {error:?}")),
         }

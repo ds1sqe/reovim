@@ -41,7 +41,20 @@ impl refresh::Api for Text {
 
 impl recovery::Api for Text {
     fn changed(&self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
-        Ok(self.admission(ctx, rd)?.is_some_and(|state| state.changed))
+        let Some(state) = self.admission(ctx, rd)? else {
+            return Ok(false);
+        };
+        // Write admission allows recreation. Checking a file also needs
+        // to notice removal and loss of read access without a version bump.
+        if !state.changed {
+            let source = self.state.borrow().versions[&rd].0;
+            let h = ctx.open(source, Rights::READ)?;
+            let read = ops::read(ctx, h, 0, 0);
+            let closed = ops::close(ctx, h);
+            read?;
+            closed?;
+        }
+        Ok(state.changed)
     }
 
     fn restore(
@@ -66,7 +79,7 @@ impl recovery::Api for Text {
         if history.head() == request.target {
             return Ok(());
         }
-        if !history.goto(request.target)? {
+        if !history.abandon(request.target)? {
             return Err(Error::Invalid);
         }
         drop(state);

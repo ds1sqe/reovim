@@ -25,6 +25,7 @@ struct Rig {
     /// `/module/text/open`.
     open: Rd,
     source_reads: Rc<std::cell::Cell<u64>>,
+    replace_at_lease: Rc<std::cell::Cell<Option<std::path::PathBuf>>>,
     source_busy: Rc<std::cell::Cell<bool>>,
 }
 
@@ -56,10 +57,12 @@ impl Rig {
         ));
         let source_reads = Rc::new(std::cell::Cell::new(0));
         let source_busy = Rc::new(std::cell::Cell::new(false));
+        let replace_at_lease = Rc::new(std::cell::Cell::new(None));
         let counted = Rc::new(CountedFs(
             fs.clone(),
             source_reads.clone(),
             source_busy.clone(),
+            replace_at_lease.clone(),
         ));
         kernel.load("fs", fs, vec![counted]).unwrap();
         let driver = Rc::new(Text::with_limit(limit));
@@ -76,6 +79,7 @@ impl Rig {
             open: ROOT,
             source_reads,
             source_busy,
+            replace_at_lease,
         };
         let modules = rig.lookup(ROOT, "module");
         rig.root = rig.lookup(rig.lookup(modules, "fs"), "root");
@@ -528,6 +532,7 @@ struct CountedFs(
     Rc<reovim_module_fs::Fs>,
     Rc<std::cell::Cell<u64>>,
     Rc<std::cell::Cell<bool>>,
+    Rc<std::cell::Cell<Option<std::path::PathBuf>>>,
 );
 
 impl Driver for CountedFs {
@@ -575,6 +580,11 @@ impl Driver for CountedFs {
         number: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
+        if api == reovim_sdk::source::hash()
+            && let Some(path) = self.3.take()
+        {
+            std::fs::rename(path.with_extension("new"), path).unwrap();
+        }
         Driver::call(self.0.as_ref(), ctx, h, api, number, input)
     }
 }

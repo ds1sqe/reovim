@@ -20,6 +20,7 @@ struct State {
     parent: u64,
     label: String,
     value: Value,
+    abandoned: bool,
 }
 
 /// Revisions are numbered from 1 in the order made; 0 is "none".
@@ -37,6 +38,7 @@ impl History {
         let first = State {
             parent: 0,
             label: String::from(label),
+            abandoned: false,
             value: Value::Text(bytes),
         };
         Self {
@@ -81,6 +83,7 @@ impl History {
         let first = State {
             parent: 0,
             label: String::from("open"),
+            abandoned: false,
             value: Value::Bytes(Vec::new()),
         };
         Self {
@@ -132,6 +135,7 @@ impl History {
         self.states.push(State {
             parent: self.head,
             label,
+            abandoned: false,
             value: Value::Bytes(patches),
         });
         self.pieces = Some(pieces);
@@ -148,6 +152,7 @@ impl History {
         self.states.push(State {
             parent: self.head,
             label,
+            abandoned: false,
             value: Value::Text(bytes),
         });
         self.head = self.states.len() as u64;
@@ -179,10 +184,32 @@ impl History {
         self.goto(parent)
     }
 
-    /// Head to its newest child; false without one.
+    /// Keep revision identities stable for other drafts and explicit goto.
+    pub fn abandon(&mut self, target: u64) -> Result<bool, Error> {
+        let child = self.branch_at(target);
+        if !self.goto(target)? {
+            return Ok(false);
+        }
+        if let Some(index) = child {
+            self.states[index].abandoned = true;
+        }
+        Ok(true)
+    }
+
+    fn branch_at(&self, target: u64) -> Option<usize> {
+        let mut revision = self.head;
+        while self.state(revision)?.parent != target {
+            revision = self.state(revision)?.parent;
+        }
+        usize::try_from(revision - 1).ok()
+    }
+
+    /// Redo stops at an abandoned branch until a new child is made.
     pub fn redo(&mut self) -> Result<bool, Error> {
         let newest = self.states.iter().rposition(|s| s.parent == self.head);
-        newest.map_or(Ok(false), |index| self.goto(index as u64 + 1))
+        newest
+            .filter(|&i| !self.states[i].abandoned)
+            .map_or(Ok(false), |index| self.goto(index as u64 + 1))
     }
 
     fn ancestry(&self, mut revision: u64) -> Vec<u64> {

@@ -131,9 +131,9 @@ fn deleted_source_retains_clean_content_and_wrong_generations_refuse() {
     let job = start(&drafts, draft);
     let status = finish(&drafts, job);
     assert_ne!(status.error, "");
-    assert!(status.external);
+    assert!(!status.external);
     assert_eq!(drafts.bytes(draft.rd), b"before\n");
-    assert_eq!(drafts.sync(draft), Err(Error::Stale));
+    assert_eq!(drafts.sync(draft), Ok(()));
     ops::close(&drafts.calls(), job).unwrap();
 }
 

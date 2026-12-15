@@ -1386,3 +1386,37 @@ fn no_restore(scene: &Scene) {
         );
     });
 }
+
+fn stale_view(scene: &mut Scene, warning: &str) -> (Rc<Host>, Tui) {
+    scene.go(":mount hex<CR>");
+    let peer = peer_edit(scene);
+    assert_eq!(scene.source_byte(0), 0x0b);
+    for keys in ["10lrA", ":w<CR>", ":w!<CR>"] {
+        scene.go(keys);
+        assert_eq!(scene.editor.message(), warning, "{keys}");
+        assert_eq!(scene.source_byte(0), 0x0b);
+    }
+    peer
+}
+
+#[test]
+fn stale_hex_offers_only_reload() {
+    let mut scene = Scene::new("stale-hex");
+    let _peer = stale_view(
+        &mut scene,
+        "W12: changed in another Client. :e! takes theirs",
+    );
+    scene.go(":e!<CR>");
+    assert!(scene.editor.text().starts_with("00000000: 0b"));
+}
+
+#[test]
+fn stale_paged_view_offers_only_quit() {
+    let mut scene = Scene::large("stale-paged");
+    let _peer = stale_view(
+        &mut scene,
+        "W12: changed in another Client. :q! quits without saving",
+    );
+    assert_eq!(scene.go(":q!<CR>"), Step::Quit(0));
+    assert_eq!(scene.source_byte(0), 0x0b);
+}

@@ -249,7 +249,7 @@ fn stale_draft_stops_the_remaining_macro_edits() {
     assert_eq!(lines(&mut first)[..1], ["cdef"]);
     assert_eq!(
         said(&mut first),
-        "W12: changed in another Client and here; :e! takes theirs"
+        "W12: changed in another Client. :w! keeps mine, :e! takes theirs"
     );
 }
 
@@ -298,7 +298,7 @@ fn stale_replay_reaches_its_first_edit_then_drops_its_tail() {
     assert_eq!(lines(&mut first)[..1], ["adef"]);
     assert_eq!(
         said(&mut first),
-        "W12: changed in another Client and here; :e! takes theirs"
+        "W12: changed in another Client. :w! keeps mine, :e! takes theirs"
     );
     assert_eq!(
         editor.position(),
