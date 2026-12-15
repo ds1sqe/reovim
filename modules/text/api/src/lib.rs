@@ -59,14 +59,20 @@ declare! {
     /// the store or Buffer cause. `revision` is 0 until capture is confirmed,
     /// then stays the captured revision through completion or failure.
     /// Synchronous methods retain their meaning.
-    api publish ver 1 {
+    /// `directory` carries the store status through publication. It
+    /// names the first directory made on success, the failed directory
+    /// on a directory refusal, or an empty path for neither.
+    api publish ver 2 {
         0 save() -> (): WRITE;
         1 save_as(target: Rd) -> (): WRITE;
         2 start_save(expected: u64) -> Rd: WRITE;
         3 start_save_as(request: SaveAs) -> Rd: WRITE;
     }
     record SaveAs { expected: u64, target: Rd }
-    record Status { done: bool, error: utf8(ERROR_BYTES), revision: u64 }
+    record Status {
+        done: bool, error: utf8(ERROR_BYTES), revision: u64,
+        directory: utf8(4096)
+    }
 }
 
 declare! {
@@ -175,6 +181,7 @@ declare! {
 /// use reovim_text_api::{publish, SOURCE_CHANGED};
 /// let status = publish::Status {
 ///     done: true, error: SOURCE_CHANGED.into(), revision: 2,
+///     directory: String::new(),
 /// };
 /// assert_eq!(status.error, SOURCE_CHANGED);
 /// ```
@@ -186,6 +193,7 @@ pub const SOURCE_CHANGED: &str = "SourceChanged";
 /// use reovim_text_api::{publish, SOURCE_READ_ONLY};
 /// let status = publish::Status {
 ///     done: true, error: SOURCE_READ_ONLY.into(), revision: 2,
+///     directory: String::new(),
 /// };
 /// assert_eq!(status.error, "SourceReadOnly");
 /// ```

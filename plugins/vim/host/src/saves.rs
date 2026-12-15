@@ -16,8 +16,41 @@ use reovim_text_api::write_guard;
 
 use super::{
     Calls, E32, E37, E212, Editor, Error, Handle, Quit, Rd, decode, format,
-    ops, publish, rooted, start_draft,
+    needs_eol, ops, publish, rooted, text,
 };
+
+fn start_draft(
+    mut ctx: &dyn Calls,
+    h: Handle,
+    rd: Rd,
+    bang: bool,
+    target: Option<Rd>,
+) -> Result<Rd, Error> {
+    let apis = ops::info(ctx, rd)?.apis;
+    if apis.contains(&reovim_text_api::pages::hash())
+        || !apis.contains(&text::hash())
+    {
+        return start_source(ctx, h, &apis, bang);
+    }
+    let bytes = ops::whole(ctx, h)?;
+    if needs_eol(&bytes) {
+        let at = bytes.len() as u64;
+        if apis.contains(&reovim_client_api::outside::hash()) {
+            reovim_client_api::outside::Call(&mut ctx, h).finish_line(at)?;
+        } else {
+            text::Call(&mut ctx, h).replace(text::Edit {
+                at,
+                len: 0,
+                text: String::from("\n"),
+            })?;
+        }
+    }
+    if let Some(target) = target {
+        return publish::Call(&mut ctx, h)
+            .start_save_as(publish::SaveAs { expected: 0, target });
+    }
+    start_source(ctx, h, &apis, bang)
+}
 
 const CHANGED: &str = concat!(
     "WARNING: The file has been changed since reading it!!! ",
@@ -47,6 +80,7 @@ pub struct Writing {
     held: Handle,
     copy: Option<CopyJob>,
     content: Content,
+    made: Option<String>,
     batch: Option<Batch>,
     target: Option<Rd>,
     refusal: Option<&'static str>,
@@ -127,6 +161,7 @@ impl Editor {
         let mut state = self.save_state.borrow_mut();
         if state.phase != "running" {
             state.phase = "idle".into();
+            state.directory.clear();
             state.error.clear();
         }
     }
@@ -191,7 +226,7 @@ impl Editor {
         bang: bool,
     ) -> Result<bool, Error> {
         if self.vim.borrow().source().is_some() {
-            return self.start_job(ctx, None, bang);
+            return self.start_job(ctx, None, bang, None);
         }
         let Some(name) = self.stay()?.name.clone() else {
             self.fails(E32);
@@ -206,17 +241,19 @@ impl Editor {
         name: &str,
         bang: bool,
     ) -> Result<bool, Error> {
-        let Some(dest) = self.admitted(ctx, name, bang) else {
+        let Some(dest) = self.admitted(ctx, self.stay()?.draft, name, bang)
+        else {
             return Ok(false);
         };
         let source = self.vim.borrow().source();
         if source.is_some_and(|rd| dest != Destination::Existing(rd)) {
             return self.copy_draft(ctx, name, dest);
         }
-        let Some(target) = self.resolve_target(ctx, name, bang, dest) else {
+        let Some((target, made)) = self.resolve_target(ctx, name, bang, dest)
+        else {
             return Ok(false);
         };
-        self.start_job(ctx, source.is_none().then_some(target), bang)
+        self.start_job(ctx, source.is_none().then_some(target), bang, made)
     }
 
     fn start_job(
@@ -224,6 +261,7 @@ impl Editor {
         mut ctx: &dyn Calls,
         target: Option<Rd>,
         bang: bool,
+        made: Option<String>,
     ) -> Result<bool, Error> {
         if self.writing.borrow().is_some() {
             return Err(Error::Busy);
@@ -251,7 +289,7 @@ impl Editor {
             Some(target) => publish::Call(&mut ctx, stay.h)
                 .start_save_as(publish::SaveAs { expected: 0, target }),
         };
-        self.watch_job(ctx, started, target, Content::Buffer(stay.draft))
+        self.watch_job(ctx, started, target, Content::Buffer(stay.draft), made)
     }
 
     pub(super) fn start_bytes(
@@ -275,12 +313,28 @@ impl Editor {
                 started,
                 Some(target),
                 Content::Buffer(stay.draft),
+                None,
             );
         }
         let h = ctx.open(target, Rights::WRITE)?;
         let started = store::Call(&mut ctx, h).start(bytes);
         let _ = ops::close(ctx, h);
-        self.watch_job(ctx, started, None, Content::Bytes(target))
+        self.watch_job(ctx, started, None, Content::Bytes(target), None)
+    }
+
+    fn other_target(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        bang: bool,
+    ) -> Option<(Option<Rd>, Option<String>)> {
+        let Some(name) = self.intended(draft) else {
+            return Some((None, None));
+        };
+        let path = rooted(&name);
+        let dest = self.admitted(ctx, draft, &path, bang)?;
+        let (target, made) = self.resolve_target(ctx, &path, bang, dest)?;
+        Some((Some(target), made))
     }
 
     pub(super) fn start_other(
@@ -290,8 +344,12 @@ impl Editor {
         bang: bool,
     ) -> Result<bool, Error> {
         self.save_capacity()?;
+        let Some((target, made)) = self.other_target(ctx, draft, bang) else {
+            return Ok(false);
+        };
         let h = ctx.open(draft, Rights::READ.union(Rights::WRITE))?;
         if bang
+            && target.is_none()
             && matches!(
                 self.prepare_overwrite(ctx, draft, h)
                     .inspect_err(|_| ops::shut(ctx, &[h]))?,
@@ -301,9 +359,9 @@ impl Editor {
             ops::close(ctx, h)?;
             return Ok(false);
         }
-        let started = start_draft(ctx, h, draft, bang);
+        let started = start_draft(ctx, h, draft, bang, target);
         let _ = ops::close(ctx, h);
-        self.watch_job(ctx, started, None, Content::Buffer(draft))
+        self.watch_job(ctx, started, target, Content::Buffer(draft), made)
     }
 
     fn watch_job(
@@ -312,6 +370,7 @@ impl Editor {
         started: Result<Rd, Error>,
         target: Option<Rd>,
         content: Content,
+        made: Option<String>,
     ) -> Result<bool, Error> {
         if matches!(started, Ok(Rd::NONE)) {
             let error = self.file_error(
@@ -340,7 +399,7 @@ impl Editor {
                 decode(&ops::read(ctx, held, 0, store::STATUS_BYTES + 8)?)?;
             self.draining.set(self.draining.get() || captured.revision == 0);
         }
-        self.track(held, content, target, None);
+        self.track(held, content, target, None, made);
         Ok(true)
     }
 
@@ -350,10 +409,12 @@ impl Editor {
         content: Content,
         target: Option<Rd>,
         copy: Option<CopyJob>,
+        made: Option<String>,
     ) {
         self.writing.replace(Some(Writing {
             held,
             copy,
+            made,
             content,
             target,
             batch: None,
@@ -362,6 +423,16 @@ impl Editor {
             global: false,
         }));
         self.says("writing");
+    }
+
+    fn directory_refused(
+        &self,
+        ctx: &dyn Calls,
+        line: String,
+    ) -> Result<bool, Error> {
+        self.fails(&line);
+        self.candidate_refused(ctx, line)?;
+        Ok(false)
     }
 
     fn refused_save(
@@ -424,20 +495,26 @@ impl Editor {
         {
             return self.failed_job(ctx, write, occupied(force));
         }
-        let cause = match result {
-            Ok(status) => status.error,
-            Err(error) => format!("{error:?}"),
+        let (cause, directory) = match result {
+            Ok(status) => (status.error, status.directory),
+            Err(error) => (format!("{error:?}"), String::new()),
         };
+        if !cause.is_empty() && !directory.is_empty() {
+            let error = self.directory_failure(&directory, &cause);
+            return self.failed_job(ctx, write, error);
+        }
         if !cause.is_empty() {
             let error = self.file_error(ctx, write.target, content, &cause);
             return self.failed_job(ctx, write, error);
         }
-        let prose = if write.target.is_some() {
-            self.saved_source(ctx)
+        let prose = if let (Some(_), Content::Buffer(draft)) =
+            (write.target, content)
+        {
+            self.saved_source(ctx, draft)
         } else {
             Ok(())
         };
-        self.says("written");
+        self.written(write.made.as_deref().unwrap_or(&directory));
         let mut reported = self.publish_message(ctx);
         if let Err(error) = prose {
             self.fails(&format!("Applying prose options: {error:?}"));
@@ -447,6 +524,25 @@ impl Editor {
             self.says(refusal);
         }
         self.continue_save(ctx, write).and(reported)
+    }
+
+    fn written(&self, directory: &str) {
+        // A later ordinary write in :wa must not hide the directory.
+        let mut state = self.save_state.borrow_mut();
+        let path = if directory.is_empty() {
+            state.directory.clone()
+        } else {
+            format!("{}/", self.directory_name(directory))
+        };
+        if state.directory.is_empty() {
+            state.directory.clone_from(&path);
+        }
+        drop(state);
+        if path.is_empty() {
+            self.says("written");
+        } else {
+            self.says(&format!("written; made directory {path}"));
+        }
     }
 
     fn failed_job(
@@ -508,16 +604,15 @@ impl Editor {
         Ok(())
     }
 
-    fn saved_source(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        if self.vim.borrow().source().is_some() {
+    fn saved_source(&self, ctx: &dyn Calls, draft: Rd) -> Result<(), Error> {
+        if !self.draft_names.borrow().contains_key(&draft) {
             return Ok(());
         }
-        let draft = self.stay()?.draft;
         let Some(target) = super::draft_source(ctx, draft)? else {
             return Ok(());
         };
         self.draft_names.borrow_mut().remove(&draft);
-        self.vim.borrow_mut().sourced(target);
+        self.vim.borrow_mut().sourced(draft, target);
         let prose = self.file_prose(ctx, draft, target)?;
         for stay in self.stays.borrow().values().filter(|s| s.draft == draft) {
             self.vim.borrow_mut().window_prose(stay.window, prose)?;
@@ -541,6 +636,7 @@ impl Editor {
         }
         state.sequence = state.sequence.checked_add(1).ok_or(Error::NoSpace)?;
         state.phase = "running".into();
+        state.directory.clear();
         state.error.clear();
         drop(state);
         let stay = self.stay()?;
@@ -694,7 +790,11 @@ fn status(
         Content::Bytes(_) | Content::New(_) => decode(&bytes),
         Content::Buffer(_) => {
             let status: publish::Status = decode(&bytes)?;
-            Ok(store::Status { done: status.done, error: status.error })
+            Ok(store::Status {
+                done: status.done,
+                error: status.error,
+                directory: status.directory,
+            })
         }
     }
 }

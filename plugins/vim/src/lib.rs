@@ -2947,11 +2947,11 @@ impl Vim {
     /// A Buffer over nothing gains `rd` as its source: every jump it
     /// made while it had none is `rd`'s now, so it is still tracked
     /// once this Buffer is left and later found again by name.
-    pub fn sourced(&mut self, rd: Rd) {
-        let draft = self.window.buffer;
-        let windows = self.windows.values_mut().filter(|w| w.buffer == draft);
-        let shown = core::iter::once(&mut self.window).chain(windows);
-        for window in shown.filter(|w| w.source.is_none()) {
+    pub fn sourced(&mut self, draft: Rd, rd: Rd) {
+        let shown = self.windows.values_mut().chain([&mut self.window]);
+        let draft = Some(draft);
+        for window in shown.filter(|w| w.buffer == draft && w.source.is_none())
+        {
             window.jumps.named(rd);
             window.source = Some(rd);
         }

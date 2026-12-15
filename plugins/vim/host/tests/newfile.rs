@@ -6,8 +6,9 @@
 //! always begins at the first line.
 
 mod common;
+#[path = "newfile/directories.rs"]
+mod directories;
 use common::completed as typed;
-
 use std::rc::Rc;
 
 use reovim_client::Host;
@@ -100,7 +101,7 @@ fn a_missing_directory_is_made_on_the_way_to_the_file() {
     assert_eq!(rig.disk("a/b/x"), b"y\n");
     assert_eq!(
         status(&mut tui),
-        "x  1:1  r3   written",
+        "x  1:1  r3   written; made directory a/",
         "the Buffer is that file"
     );
 }
@@ -147,25 +148,6 @@ fn the_line_of_the_command_line_is_where_vim_begins() {
     assert_eq!(at(Some(2)), (1, 2), "past the indent");
     assert_eq!(at(Some(3)), (2, 0));
     assert_eq!(at(Some(9)), (2, 0), "clamped to the last line");
-}
-
-#[test]
-fn a_file_where_a_directory_is_wanted_is_e212() {
-    let rig = Rig::new("new-file-e212");
-    rig.file("note", b"first\n");
-    // `note` is a file, so nothing can be made below it.
-    let (host, mut tui) = open(&rig, "note/deep");
-    assert_eq!(
-        status(&mut tui),
-        "deep  1:1  r1   \"note/deep\" [New DIRECTORY]"
-    );
-    assert_eq!(typed(&host, &mut tui, ":w<CR>"), Step::Changed);
-    assert!(
-        status(&mut tui).ends_with(&format!("{E212}: Unsupported")),
-        "{}",
-        status(&mut tui)
-    );
-    assert_eq!(rig.disk("note"), b"first\n", "the file is untouched");
 }
 
 #[test]
@@ -217,26 +199,6 @@ fn a_registered_file_is_recreated_after_a_move() {
     assert_eq!(rig.disk("note"), b"Xold\n");
     assert!(status(&mut tui).ends_with("written"));
     assert_eq!(typed(&host, &mut tui, ":q<CR>"), Step::Quit(0));
-}
-
-#[test]
-fn a_missing_parent_keeps_the_modified_draft_for_a_later_save() {
-    let rig = Rig::new("recreate-parent");
-    let parent = rig.dir().join("sub");
-    std::fs::create_dir(&parent).unwrap();
-    rig.file("sub/note", b"old\n");
-    let (host, mut tui) = open(&rig, "sub/note");
-    typed(&host, &mut tui, "iX<Esc>");
-    std::fs::remove_dir_all(&parent).unwrap();
-    for keys in ["ZZ", ":w<CR>"] {
-        typed(&host, &mut tui, keys);
-        assert!(status(&mut tui).ends_with(&format!("{E212}: Gone")));
-        assert_eq!(frame(&mut tui).lines[0], "Xold");
-        assert!(status(&mut tui).contains("[+]"));
-    }
-    std::fs::create_dir(&parent).unwrap();
-    assert_eq!(typed(&host, &mut tui, "ZZ"), Step::Quit(0));
-    assert_eq!(rig.disk("sub/note"), b"Xold\n");
 }
 
 #[test]

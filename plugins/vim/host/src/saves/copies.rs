@@ -150,8 +150,15 @@ impl Editor {
         }
         self.save_capacity()?;
         self.save_started(ctx)?;
-        let started = self.begin_copy(ctx, name, dest, image.len());
-        let (held, target) = match started {
+        let (rd, file, made) = match dest {
+            Destination::Existing(target) => (target, None, None),
+            Destination::Missing(_) => match self.write_parent(ctx, name) {
+                Ok((parent, file)) => (parent.dir, Some(file), parent.first),
+                Err(line) => return self.directory_refused(ctx, line),
+            },
+        };
+        let started = Self::begin_copy(ctx, rd, file, image.len());
+        let held = match started {
             Ok(started) => started,
             Err(error) => return self.refused_save(ctx, error),
         };
@@ -159,28 +166,21 @@ impl Editor {
             held,
             match dest {
                 Destination::Missing(bang) => Content::New(bang),
-                Destination::Existing(_) => Content::Bytes(target),
+                Destination::Existing(_) => Content::Bytes(rd),
             },
             None,
             Some(CopyJob { image, at: 0 }),
+            made,
         );
         Ok(true)
     }
 
     fn begin_copy(
-        &self,
         mut ctx: &dyn Calls,
-        path: &str,
-        dest: Destination,
+        rd: Rd,
+        name: Option<&str>,
         length: u64,
-    ) -> Result<(Handle, Rd), Error> {
-        let (rd, name) = match dest {
-            Destination::Existing(target) => (target, None),
-            Destination::Missing(_) => {
-                let (dir, name) = self.write_parent(ctx, path)?;
-                (dir, Some(name))
-            }
-        };
+    ) -> Result<Handle, Error> {
         let h = ctx.open(rd, Rights::WRITE | Rights::LINK)?;
         let job = match name {
             Some(name) => creation::Call(&mut ctx, h)
@@ -194,7 +194,7 @@ impl Editor {
         let held = held?;
         ops::ready(ctx.submit(Op::Watch { h: held, on: true }))
             .inspect_err(|_| ops::shut(ctx, &[held]))?;
-        Ok((held, rd))
+        Ok(held)
     }
 
     pub(super) fn advance_copy(

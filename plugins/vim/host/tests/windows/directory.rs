@@ -407,3 +407,21 @@ fn probes(it: &Windows) -> Rc<Cell<usize>> {
     });
     calls
 }
+
+#[test]
+fn write_all_from_a_listing_saves_files_and_skips_the_listing() {
+    let (it, mut tui) = Windows::with_tui("listing-write-all");
+    it.rig.file("dir/note", b"note\n");
+    common::completed(&it.host, &mut tui, ":e dir/note<CR>iX<Esc>:e .<CR>");
+    let listing = it.api(read_current).unwrap().window;
+    assert_eq!(it.api(|c| c.inspect(listing)).unwrap().place, "side");
+    common::completed(&it.host, &mut tui, ":wa<CR>");
+    assert_eq!(it.editor.message(), "written");
+    assert_eq!(it.rig.disk("dir/note"), b"Xnote\n");
+    assert_eq!(it.api(read_current).unwrap().window, listing);
+    common::completed(&it.host, &mut tui, ":q<CR>iY<Esc>:e .<CR>");
+    std::fs::remove_dir_all(it.rig.dir().join("dir")).unwrap();
+    common::completed(&it.host, &mut tui, ":wa<CR>");
+    assert_eq!(it.editor.message(), "written; made directory dir/");
+    assert_eq!(it.rig.disk("dir/note"), b"YXnote\n");
+}

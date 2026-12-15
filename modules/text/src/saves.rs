@@ -112,6 +112,7 @@ impl Text {
             }
         };
         let status = publish::Status {
+            directory: alloc::string::String::new(),
             done: false,
             error: alloc::string::String::new(),
             revision,
@@ -156,6 +157,7 @@ impl Text {
             return Err(error);
         }
         let status = publish::Status {
+            directory: alloc::string::String::new(),
             done: true,
             error: reovim_text_api::SOURCE_READ_ONLY.into(),
             revision,
@@ -245,6 +247,7 @@ impl Text {
             let status = self
                 .advance(ctx, rd, held.ok_or(Error::Gone)?)
                 .unwrap_or_else(|error| store::Status {
+                    directory: alloc::string::String::new(),
                     done: error != Error::Busy,
                     error: alloc::format!("{error:?}"),
                 });
@@ -296,7 +299,7 @@ impl Text {
         status: store::Status,
     ) -> Result<(), Error> {
         if status.done {
-            self.finish_save(ctx, rd, status.error)?;
+            self.finish_save(ctx, rd, status)?;
         }
         Ok(())
     }
@@ -305,15 +308,17 @@ impl Text {
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        error: alloc::string::String,
+        status: store::Status,
     ) -> Result<(), Error> {
         let mut save =
             self.saves.borrow_mut().remove(&rd).ok_or(Error::Gone)?;
-        let mut error = error;
+        let mut error = status.error;
+        save.status.directory = status.directory;
         if error.is_empty()
             && let Err(failure) = self.install_save(ctx, &save)
         {
             error = alloc::format!("{failure:?}");
+            save.status.directory.clear();
         }
         self.release_save(ctx, &mut save);
         save.status.done = true;

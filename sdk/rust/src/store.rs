@@ -15,23 +15,32 @@
 /// A cause may include a retained copy path. See [`STATUS_BYTES`].
 pub const ERROR_BYTES: u32 = 8192;
 
-/// Maximum encoded status, including the done flag and string length.
+/// Maximum encoded status, including the directory path.
 ///
 /// ```
 /// use reovim_sdk::{encode, store};
-/// let status = store::Status { done: true, error: "Denied".into() };
+/// let status = store::Status {
+///     done: true, error: "Denied".into(),
+///     directory: String::new(),
+/// };
 /// assert!(encode(&status).len() <= store::STATUS_BYTES as usize);
 /// ```
-pub const STATUS_BYTES: u32 = 1 + 4 + ERROR_BYTES;
+pub const STATUS_BYTES: u32 = 1 + 4 + ERROR_BYTES + 4 + 4096;
 
 crate::declare! {
     use super::ERROR_BYTES;
     /// A Resource that can durably replace its complete byte content.
     /// `start` uses the wire's u32 byte-length bound and refuses overlaps.
-    api store ver 1 {
+    ///
+    /// On success `directory` names the first directory made. On a
+    /// directory refusal it names the failed component. Otherwise it is
+    /// empty. Paths start at the mirror root, with a leading slash.
+    api store ver 2 {
         0 start(bytes: [u8; u32::MAX]) -> Rd: WRITE;
     }
-    record Status { done: bool, error: utf8(ERROR_BYTES) }
+    record Status {
+        done: bool, error: utf8(ERROR_BYTES), directory: utf8(4096)
+    }
 }
 
 pub use store::{Api, Call, Status, decl, dispatch, hash};
@@ -42,6 +51,7 @@ pub use store::{Api, Call, Status, decl, dispatch, hash};
 /// use reovim_sdk::store;
 /// let status = store::Status {
 ///     done: true, error: store::IS_DIRECTORY.into(),
+///     directory: String::new(),
 /// };
 /// assert_eq!(status.error, "IsDirectory");
 /// ```

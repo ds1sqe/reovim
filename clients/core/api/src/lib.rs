@@ -1012,28 +1012,27 @@ declare! {
     }
 }
 declare! {
-    /// `/self/vim/saving`: the current save batch, independent of message
-    /// text. Raw READ and `state` return the same record and advance no job.
-    /// `phase` is exactly idle, running, done or failed. The first accepted
-    /// save attempt increments `sequence`; write-all/global continuation
-    /// jobs keep it. A queued save starts a new sequence after that batch.
-    /// Sequence overflow refuses a new batch with NoSpace before starting
-    /// work. Modify announces every change. The cell retires with its Vim
-    /// stay; sequence never wraps while the Editor instance lives.
-    /// Idle has no running batch. Done means all its jobs completed
-    /// durably. Failed means at least one candidate failed. `error` is empty
-    /// outside failed, otherwise failure text limited to 4096 UTF-8 bytes.
-    /// A failed save is a completed batch, not a helper timeout. Quit may
-    /// still refuse newer modified text after the saved snapshot succeeds.
+    /// `/self/vim/saving` READ and `state` never advance the batch.
+    /// The first accepted save increments `sequence`.
+    /// Write-all and global keep it. Queued saves start new batches.
+    /// Overflow refuses work with NoSpace. Modify reports changes.
+    /// The cell lasts for its stay. Phases are idle, running, done, failed.
+    /// Idle has no batch. Done means durable success. Failed means at
+    /// least one failure, with up to 4096 bytes in `error`, empty otherwise.
+    /// Quit may still refuse newer edits. At completion `directory` is the
+    /// first directory made (as displayed, trailing slash) or empty.
     ///
     /// ```ignore
     /// use client.saving
     /// saving.state (saving.at /self/vim/saving)
     /// ```
-    api saving ver 1 {
+    api saving ver 2 {
         0 state() -> State: READ;
     }
-    record State { sequence: u64, phase: utf8(7), error: utf8(4096) }
+    record State {
+        sequence: u64, phase: utf8(7), error: utf8(4096),
+        directory: utf8(4096)
+    }
 }
 
 impl Default for saving::State {
@@ -1042,6 +1041,7 @@ impl Default for saving::State {
             sequence: 0,
             phase: "idle".into(),
             error: alloc::string::String::new(),
+            directory: alloc::string::String::new(),
         }
     }
 }

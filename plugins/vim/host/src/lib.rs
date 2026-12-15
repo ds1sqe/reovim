@@ -90,6 +90,7 @@ mod write_targets;
 
 mod bdelete;
 mod bins;
+mod buffer_list;
 mod command_tree;
 mod commands;
 mod diagnostics;
@@ -2056,7 +2057,10 @@ impl Editor {
             return Ok(());
         }
         let asked = asked(&effect);
+        let from_listing = matches!(effect, Effect::SaveAll(_))
+            && self.current_directory().is_some();
         if (!self.stay()?.modifiable
+            && !from_listing
             && matches!(asked, Some(EDIT | "undo" | "redo" | "write")))
             || (!self.stay()?.editable && asked == Some(EDIT))
         {
@@ -2519,7 +2523,8 @@ impl Editor {
         bang: bool,
         text: String,
     ) -> Result<(), Error> {
-        let Some(dest) = self.admitted(ctx, path, bang) else {
+        let Some(dest) = self.admitted(ctx, self.stay()?.draft, path, bang)
+        else {
             return Ok(());
         };
         let source = self.vim.borrow().source();
@@ -2653,64 +2658,6 @@ impl Editor {
         Ok(())
     }
 
-    /// List only drafts that expose an actual source identity: one
-    /// whose `source` is not there ([`missing`]) is passed over.
-    fn listed(&self, ctx: &dyn Calls) -> Result<Vec<Listed>, Error> {
-        let root = ops::where_is(ctx, self.root.get().unwrap_or(ROOT))?;
-        let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
-        let mut listed = Vec::new();
-        for draft in ops::children(ctx, list)? {
-            listed.extend(self.listed_draft(ctx, &root, draft)?);
-        }
-        Ok(listed)
-    }
-
-    fn listed_draft(
-        &self,
-        ctx: &dyn Calls,
-        root: &str,
-        draft: Rd,
-    ) -> Result<Option<Listed>, Error> {
-        if !bufferlist::listed(ctx, draft)? {
-            return Ok(None);
-        }
-        let Some(source) = draft_source(ctx, draft)? else {
-            return Ok(None);
-        };
-        Ok(Some(Listed {
-            draft,
-            source,
-            name: named(ctx, draft)?,
-            path: self.listed_path(ctx, root, source)?,
-        }))
-    }
-
-    fn listed_path(
-        &self,
-        ctx: &dyn Calls,
-        root: &str,
-        source: Rd,
-    ) -> Result<String, Error> {
-        let path = ops::where_is(ctx, source)?;
-        let name = path.strip_prefix(root).and_then(|p| p.strip_prefix('/'));
-        Ok(String::from(as_given(&self.dir.borrow(), name.unwrap_or(&path))))
-    }
-
-    fn list(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let (current, alternate) = {
-            let vim = self.vim.borrow();
-            (vim.buffer(), vim.alternate())
-        };
-        let mut out = String::new();
-        for item in self.listed(ctx)? {
-            let line =
-                item.line(current, alternate, unsaved_draft(ctx, item.draft)?);
-            let _ = writeln!(out, "{line}");
-        }
-        self.says(&out);
-        Ok(())
-    }
-
     fn switched(
         &self,
         ctx: &dyn Calls,
@@ -2775,13 +2722,14 @@ impl Editor {
         let Some((draft, source)) = other_unsaved(ctx, current, held)? else {
             return Ok(false);
         };
-        let message = if let Some(source) = source {
-            let root = ops::where_is(ctx, self.root.get().unwrap_or(ROOT))?;
-            let path = self.listed_path(ctx, &root, source)?;
-            format!("E162: No write since last change for buffer \"{path}\"")
-        } else {
-            String::from(E37)
-        };
+        let message = self.draft_path(ctx, draft, source)?.map_or_else(
+            || String::from(E37),
+            |path| {
+                format!(
+                    "E162: No write since last change for buffer \"{path}\""
+                )
+            },
+        );
         let asked = if let Some(how) = quit {
             self.follow_change(ctx, draft, source, how == Quit::Force)?
         } else {
@@ -2970,13 +2918,11 @@ impl Editor {
             return Ok(false);
         }
         let current = self.vim.borrow().buffer().ok_or(Error::Closed)?;
-        let listed = self.listed(ctx)?;
-        let root = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
-        let candidates =
-            ops::children(ctx, root)?.into_iter().filter(|draft| {
-                *draft == current
-                    || listed.iter().any(|item| item.draft == *draft)
-            });
+        let candidates = self
+            .file_drafts(ctx, Some(current))?
+            .into_iter()
+            .map(|(draft, _)| draft)
+            .filter(|draft| !self.owns_directory_draft(*draft));
         saves::continue_all(self, ctx, candidates.collect(), bang)
     }
 
@@ -2993,9 +2939,7 @@ impl Editor {
         if draft != current {
             return self.start_other(ctx, draft, bang);
         }
-        let unnamed =
-            self.vim.borrow().source().is_none() && self.stay()?.name.is_none();
-        if unnamed {
+        if self.vim.borrow().source().is_none() && self.stay()?.name.is_none() {
             self.fails(&format!(
                 "E141: No file name for buffer {}",
                 named(ctx, draft)?
@@ -3388,42 +3332,6 @@ impl Editor {
         Ok(ops::info(ctx, rd)?.flags.contains(Flags::CONTAINER))
     }
 
-    /// The rd of the file `path` names, made: every missing directory
-    /// on the way by `mkdir`, then `create` for the file itself.
-    /// `None` when a file is there already and `bang` does not say to
-    /// write over it.
-    fn making(
-        &self,
-        ctx: &dyn Calls,
-        path: &str,
-        bang: bool,
-    ) -> Result<Option<Rd>, Error> {
-        let (dir, name) = self.write_parent(ctx, path)?;
-        match made(ctx, dir, "create", name) {
-            Err(Error::Stale) if bang => ops::lookup(ctx, dir, name).map(Some),
-            Err(Error::Stale) => Ok(None),
-            made => made.map(Some),
-        }
-    }
-
-    fn write_parent<'a>(
-        &self,
-        ctx: &dyn Calls,
-        path: &'a str,
-    ) -> Result<(Rd, &'a str), Error> {
-        let (from, rest) = self.from(path);
-        let steps = rest.split('/').filter(|n| !n.is_empty() && *n != ".");
-        let names: Vec<&str> = steps.collect();
-        let Some((name, dirs)) = names.split_last() else {
-            return Err(Error::Invalid);
-        };
-        let mut dir = from;
-        for step in dirs {
-            dir = below(ctx, dir, step)?;
-        }
-        Ok((dir, name))
-    }
-
     /// Whether the Buffer holds what its source has not.
     fn unsaved(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         self.unsaved_stay(ctx, self.stay()?.as_ref(), true)
@@ -3508,25 +3416,6 @@ fn select_tab(mut ctx: &dyn Calls, tab: Rd) -> Result<(), Error> {
     selected
 }
 
-impl Listed {
-    fn line(
-        &self,
-        current: Option<Rd>,
-        alternate: Option<Rd>,
-        dirty: bool,
-    ) -> String {
-        let marker = if Some(self.draft) == current {
-            '%'
-        } else if Some(self.source) == alternate {
-            '#'
-        } else {
-            ' '
-        };
-        let modified = if dirty { '+' } else { ' ' };
-        format!("{} {marker}{modified} {}", self.name, self.path)
-    }
-}
-
 fn replacement(
     list: &[Listed],
     current: Option<Rd>,
@@ -3570,34 +3459,6 @@ fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
 
 fn needs_eol(bytes: &[u8]) -> bool {
     !bytes.is_empty() && !bytes.ends_with(b"\n")
-}
-
-fn start_draft(
-    mut ctx: &dyn Calls,
-    h: Handle,
-    rd: Rd,
-    bang: bool,
-) -> Result<Rd, Error> {
-    let apis = ops::info(ctx, rd)?.apis;
-    if apis.contains(&reovim_text_api::pages::hash())
-        || !apis.contains(&text::hash())
-    {
-        return saves::start_source(ctx, h, &apis, bang);
-    }
-    let bytes = ops::whole(ctx, h)?;
-    if needs_eol(&bytes) {
-        let at = bytes.len() as u64;
-        if apis.contains(&reovim_client_api::outside::hash()) {
-            reovim_client_api::outside::Call(&mut ctx, h).finish_line(at)?;
-        } else {
-            text::Call(&mut ctx, h).replace(text::Edit {
-                at,
-                len: 0,
-                text: String::from("\n"),
-            })?;
-        }
-    }
-    saves::start_source(ctx, h, &apis, bang)
 }
 
 /// The file as the person named it: `name`, a path under the root,
@@ -3815,18 +3676,6 @@ fn from_dir(dir: &str, path: &str) -> String {
     let mut out: Vec<&str> = alloc::vec![".."; dir.len() - same];
     out.extend(path[same..].iter().map(String::as_str));
     out.join("/")
-}
-
-/// The directory `name` under `dir`, made when it is not there yet;
-/// `..` is the walk's own move and makes nothing.
-fn below(ctx: &dyn Calls, dir: Rd, name: &str) -> Result<Rd, Error> {
-    if name == ".." {
-        return ops::parent(ctx, dir);
-    }
-    match ops::lookup(ctx, dir, name) {
-        Err(Error::Gone) => made(ctx, dir, "mkdir", name),
-        found => found,
-    }
 }
 
 /// `create` or `mkdir` of the fs api on the directory `dir`: the rd

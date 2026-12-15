@@ -100,7 +100,11 @@ impl Driver for SaveSource {
         let error = result
             .and_then(Result::err)
             .map_or_else(String::new, |error| format!("{error:?}"));
-        let status = store::Status { done: result.is_some(), error };
+        let status = store::Status {
+            directory: String::new(),
+            done: result.is_some(),
+            error,
+        };
         Reply::ok(part(&encode(&status), at, len))
     }
 

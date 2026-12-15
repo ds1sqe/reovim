@@ -120,8 +120,12 @@ impl Buffers {
             let _ = ctx.unregister(job);
             return Err(error);
         }
-        let status =
-            publish::Status { done: false, error: String::new(), revision: 0 };
+        let status = publish::Status {
+            directory: String::new(),
+            done: false,
+            error: String::new(),
+            revision: 0,
+        };
         self.state.borrow_mut().nodes.insert(
             job,
             Node::Save(Save {
@@ -288,7 +292,7 @@ impl Buffers {
             Stage::Read => Ok(Op::Read {
                 h: turn.h.ok_or(Error::Invalid)?,
                 at: 0,
-                len: 128,
+                len: reovim_sdk::store::STATUS_BYTES + 8,
             }),
             Stage::Published => Ok(Op::Call {
                 h: self.handle(draft)?,
@@ -390,6 +394,7 @@ impl Buffers {
                 ctx,
                 rd,
                 publish::Status {
+                    directory: String::new(),
                     done: true,
                     error: reovim_text_api::SOURCE_CHANGED.into(),
                     revision: turn.revision,

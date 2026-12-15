@@ -58,6 +58,7 @@ impl installed::Api for Fs {
 }
 
 enum Writer {
+    Refused,
     Whole(host::Replacement),
     Stream { writer: host::Staged, at: u64, length: u64, sealed: bool },
 }
@@ -65,6 +66,7 @@ enum Writer {
 impl Writer {
     fn poll(&mut self) -> Option<Result<reovim_host::Stat, host::StageError>> {
         match self {
+            Self::Refused => None,
             Self::Whole(writer) => writer.poll_written(),
             Self::Stream { writer, .. } => writer.poll_written(),
         }
@@ -106,10 +108,14 @@ impl Fs {
             Flags::READ,
             &[store::version::decl(), installed::decl()],
         )?;
-        let writer = Writer::Whole(
-            host::start_replace(&path, bytes).map_err(write_error)?,
-        );
-        let status = store::Status { done: false, error: String::new() };
+        let status = prepare_parent(self, ctx, source)?;
+        let writer = if status.done {
+            Writer::Refused
+        } else {
+            Writer::Whole(
+                host::start_replace(&path, bytes).map_err(write_error)?,
+            )
+        };
         self.saves.borrow_mut().insert(
             job,
             Save {
@@ -170,6 +176,9 @@ impl Fs {
         }
         let installed = matches!(result, Some(Ok(_)));
         let done = result.is_some();
+        if matches!(result, Some(Err(_))) {
+            save.status.directory.clear();
+        }
         if let Some(result) = result {
             save.status.done = true;
             save.status.error = result.err().map_or_else(String::new, cause);
@@ -192,6 +201,87 @@ enum Stage {
     Atomic,
     New(u64),
     Copy(u64),
+}
+
+impl Stage {
+    fn start(self, path: &str, length: u64) -> Result<Writer, Error> {
+        let writer = match self {
+            Self::Copy(_) => host::start_copy(path, length),
+            Self::New(_) => host::start_new(path, length),
+            Self::Atomic => host::start_staged(path, length),
+        }
+        .map_err(write_error)?;
+        Ok(Writer::Stream { writer, at: 0, length, sealed: false })
+    }
+}
+
+const fn pending() -> store::Status {
+    store::Status {
+        done: false,
+        error: String::new(),
+        directory: String::new(),
+    }
+}
+
+// A registered source can outlive its ancestors on disk. The check
+// immediately before admission already observed the source itself.
+fn prepare_parent(
+    fs: &Fs,
+    ctx: &dyn Calls,
+    source: Rd,
+) -> Result<store::Status, Error> {
+    let mut status = pending();
+    let seen = fs.nodes.borrow().get(&source).ok_or(Error::Gone)?.seen;
+    if seen != Some(super::Observation::Missing) {
+        return Ok(status);
+    }
+    let mut dir = ops::parent(ctx, source)?;
+    let mut missing = Vec::new();
+    while fs.absent_directory(dir)? {
+        missing.push(dir);
+        dir = ops::parent(ctx, dir)?;
+    }
+    for rd in missing.into_iter().rev() {
+        let (path, _) = fs.path(rd)?;
+        let directory = path
+            .strip_prefix(fs.root.trim_end_matches('/'))
+            .ok_or(Error::Invalid)?;
+        if let Err(error) = host::mkdir(&path) {
+            return Ok(refused_directory(directory, map(error)));
+        }
+        if status.directory.is_empty() {
+            status.directory = directory.into();
+        }
+        fs.refresh_kind(ctx, rd, &path, true)?;
+    }
+    Ok(status)
+}
+
+impl Fs {
+    fn absent_directory(&self, dir: Rd) -> Result<bool, Error> {
+        let (path, _) = self.path(dir)?;
+        if path == self.root {
+            return Ok(false);
+        }
+        match host::stat(&path) {
+            Ok(_) => Ok(false),
+            Err(reovim_host::Error::NotFound) => Ok(true),
+            Err(error) => Err(map(error)),
+        }
+    }
+}
+
+fn refused_directory(directory: &str, error: Error) -> store::Status {
+    let cause = match error {
+        Error::Denied => reovim_fs_api::MKDIR_DENIED,
+        Error::Stale => reovim_fs_api::MKDIR_TAKEN,
+        _ => reovim_fs_api::MKDIR_FAILED,
+    };
+    store::Status {
+        done: true,
+        error: cause.into(),
+        directory: directory.into(),
+    }
 }
 
 impl reovim_fs_api::copy::Api for super::sources::Issuing<'_> {
@@ -299,14 +389,15 @@ impl Fs {
                 ],
             )?;
         }
-        let writer = match stage {
-            Stage::Copy(_) => host::start_copy(&path, length),
-            Stage::New(_) => host::start_new(&path, length),
-            Stage::Atomic => host::start_staged(&path, length),
-        }
-        .map_err(write_error)?;
-        let writer = Writer::Stream { writer, at: 0, length, sealed: false };
-        let status = store::Status { done: false, error: String::new() };
+        let status = match stage {
+            Stage::Atomic => prepare_parent(self, ctx, source)?,
+            _ => pending(),
+        };
+        let writer = if status.done {
+            Writer::Refused
+        } else {
+            stage.start(&path, length)?
+        };
         self.saves.borrow_mut().insert(
             job,
             Save {

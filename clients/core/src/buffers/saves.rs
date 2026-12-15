@@ -104,8 +104,12 @@ impl Buffers {
                 return Err(error);
             }
         };
-        let status =
-            publish::Status { done: false, error: String::new(), revision };
+        let status = publish::Status {
+            directory: String::new(),
+            done: false,
+            error: String::new(),
+            revision,
+        };
         self.state.borrow_mut().nodes.insert(
             job,
             Node::Save(Save {
@@ -163,8 +167,12 @@ impl Buffers {
             _ => return Err(Error::Gone),
         };
         if let Some(held) = held.filter(|_| !done) {
-            let status: publish::Status =
-                decode(&ops::read(ctx, held, 0, 128)?)?;
+            let status: publish::Status = decode(&ops::read(
+                ctx,
+                held,
+                0,
+                reovim_sdk::store::STATUS_BYTES + 8,
+            )?)?;
             self.finish_if_done(ctx, rd, status)?;
         }
         match self.state.borrow().nodes.get(&rd) {
@@ -205,6 +213,7 @@ impl Buffers {
             && let Err(error) = self.install_save(ctx, draft, target, revision)
         {
             status.error = alloc::format!("{error:?}");
+            status.directory.clear();
         }
         self.save_finished(ctx, rd, status)
     }

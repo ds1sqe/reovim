@@ -11,7 +11,10 @@
 ##! the store or Buffer cause. `revision` is 0 until capture is confirmed,
 ##! then stays the captured revision through completion or failure.
 ##! Synchronous methods retain their meaning.
-##! publish api, version 1.
+##! `directory` carries the store status through publication. It
+##! names the first directory made on success, the failed directory
+##! on a directory refusal, or an empty path for neither.
+##! publish api, version 2.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<text.publish>
 ## The SaveAs type.
@@ -29,6 +32,8 @@ pub type Status {
     pub error: String,
     ## The revision field.
     pub revision: U64,
+    ## The directory field.
+    pub directory: String,
 }
 ## Needs WRITE.
 pub save: (h: Rd<text.publish>) -> ()

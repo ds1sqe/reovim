@@ -128,10 +128,7 @@ shown() {
         if [[ "$row" == bottom ]]; then
             text="$(tail -n 1 <<< "$text")"
         fi
-        if grep -q -- "$pattern" <<< "$text"
-        then
-            return
-        fi
+        if grep -q -- "$pattern" <<< "$text"; then return; fi
         sleep 0.001
     done
     "${TMUX[@]}" capture-pane -e -p -t "$name" > "$DIR/$name-failed.ansi"
@@ -940,7 +937,7 @@ ended manyplans
 
 mkdir "$DIR/unlinked"
 printf 'one\n' > "$DIR/unlinked/u.txt"
-start unlinked "$DIR" "$BIN unlinked/u.txt"
+sized unlinked "$DIR" 120 24 "$BIN unlinked/u.txt"
 editing unlinked u.txt
 keys unlinked i X Escape
 shown unlinked '^Xone'
@@ -965,8 +962,11 @@ shown unlinked "E212: Can't open file for writing: Busy" bottom
 [[ -p "$DIR/unlinked/u.txt" ]] || fail "the write replaced the FIFO"
 [[ "$(cat "$DIR/unlinked/saved")" == YXone ]] || fail "lost previous save"
 rm -r "$DIR/unlinked"
+chmod u-w "$DIR"
 keys unlinked Z Z
-shown unlinked "E212: Can't open file for writing: Gone *$" bottom
+why="Cannot make directory unlinked/: permission denied"
+shown unlinked "E212: Can't open file for writing: $why *$" bottom
+chmod u+w "$DIR"
 shown unlinked '^ZYXone'
 shown unlinked '\[+\]' bottom
 keys unlinked : q Enter

@@ -1,8 +1,8 @@
 //! Resolve a named write against the entry that exists at admission.
 use super::{
-    Calls, E13, E212, Editor, Error, Flags, Rd, Rights, as_given, ops,
+    Calls, E13, E212, Editor, Error, Flags, Rd, Rights, as_given, made, ops,
 };
-use alloc::format;
+use alloc::{format, string::String, vec::Vec};
 use reovim_fs_api::entry;
 use reovim_text_api::file;
 
@@ -70,13 +70,21 @@ impl Editor {
         path: &str,
         bang: bool,
         dest: Destination,
-    ) -> Option<Rd> {
+    ) -> Option<(Rd, Option<String>)> {
         if let Destination::Existing(rd) = dest {
-            return Some(rd);
+            return Some((rd, None));
         }
-        match self.making(ctx, path, bang) {
-            Ok(Some(rd)) => return Some(rd),
-            Ok(None) => self.fails(E13),
+        let (parent, name) = self
+            .write_parent(ctx, path)
+            .inspect_err(|line| self.fails(line))
+            .ok()?;
+        let mut result = made(ctx, parent.dir, "create", name);
+        if result == Err(Error::Stale) && bang {
+            result = ops::lookup(ctx, parent.dir, name);
+        }
+        match result {
+            Ok(rd) => return Some((rd, parent.first)),
+            Err(Error::Stale) => self.fails(E13),
             Err(error) => self.fails(&format!("{E212}: {error:?}")),
         }
         None
@@ -85,10 +93,11 @@ impl Editor {
     pub(super) fn admitted(
         &self,
         ctx: &dyn Calls,
+        draft: Rd,
         path: &str,
         bang: bool,
     ) -> Option<Destination> {
-        match self.destination(ctx, path, bang) {
+        match self.destination(ctx, draft, path, bang) {
             Ok(target) => target,
             Err(error) => {
                 self.fails(&format!("{E212}: {error:?}"));
@@ -100,16 +109,15 @@ impl Editor {
     fn destination(
         &self,
         ctx: &dyn Calls,
+        draft: Rd,
         path: &str,
         bang: bool,
     ) -> Result<Option<Destination>, Error> {
         let rd = self.at(ctx, path)?;
         let target = rd.map(|rd| Target::read(ctx, rd)).transpose()?.flatten();
-        let source = self.vim.borrow().source();
+        let source = super::draft_source(ctx, draft)?;
         let own = match (&target, source) {
-            (Some(target), Some(rd)) => {
-                target.matches(ctx, self.stay()?.draft, rd)?
-            }
+            (Some(target), Some(rd)) => target.matches(ctx, draft, rd)?,
             _ => false,
         };
         let code = if bang || own { "E502" } else { "E17" };
@@ -120,7 +128,7 @@ impl Editor {
         if own {
             return Ok(source.map(Destination::Existing));
         }
-        if loaded_write_target(self, ctx, path, rd, target.as_ref())? {
+        if loaded_write_target(self, ctx, draft, path, rd, target.as_ref())? {
             self.fails("E139: File is loaded in another buffer");
             return Ok(None);
         }
@@ -138,11 +146,11 @@ impl Editor {
 fn loaded_write_target(
     editor: &Editor,
     ctx: &dyn Calls,
+    current: Rd,
     path: &str,
     rd: Option<Rd>,
     target: Option<&Target>,
 ) -> Result<bool, Error> {
-    let current = editor.stay()?.draft;
     let anchored = editor.new_name(ctx, path)?;
     let dir = editor.dir.borrow();
     let path = anchored.as_deref().map(|name| as_given(&dir, name));
@@ -159,4 +167,159 @@ fn loaded_write_target(
     Ok(editor.draft_names.borrow().iter().any(|(draft, name)| {
         *draft != current && anchored.as_ref() == Some(name)
     }))
+}
+
+/// The directory reached so far and the first successful mkdir on this walk.
+pub struct Parent {
+    pub dir: Rd,
+    pub first: Option<String>,
+}
+
+impl Editor {
+    pub(super) fn write_parent<'a>(
+        &self,
+        ctx: &dyn Calls,
+        path: &'a str,
+    ) -> Result<(Parent, &'a str), String> {
+        let (from, rest) = self.from(path);
+        let mut steps = rest.split('/').filter(|n| !n.is_empty() && *n != ".");
+        let name =
+            steps.next_back().ok_or_else(|| write_error(Error::Invalid))?;
+        let mut parent = Parent { dir: from, first: None };
+        parent.restore(self, ctx)?;
+        for step in steps {
+            parent.step(self, ctx, step)?;
+        }
+        Ok((parent, name))
+    }
+
+    pub(super) fn directory_failure(
+        &self,
+        directory: &str,
+        cause: &str,
+    ) -> String {
+        let path = self.directory_name(directory);
+        let reason = match cause {
+            reovim_fs_api::MKDIR_DENIED => ": permission denied",
+            reovim_fs_api::MKDIR_TAKEN => ": name already taken",
+            _ => "",
+        };
+        format!("{E212}: Cannot make directory {path}/{reason}")
+    }
+
+    pub(super) fn directory_name<'a>(&self, path: &'a str) -> &'a str {
+        let shell = self.shell.borrow();
+        let dir = self.dir.borrow();
+        let cwd = shell.path().strip_prefix("/module/fs/root");
+        let cwd = cwd.map_or(dir.as_str(), |p| p.trim_start_matches('/'));
+        let name = path.trim_start_matches('/');
+        if cwd.is_empty() {
+            return name;
+        }
+        name.strip_prefix(cwd)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(path)
+    }
+
+    fn mirror_path(
+        &self,
+        ctx: &dyn Calls,
+        mut dir: Rd,
+    ) -> Result<String, String> {
+        let mut parts = Vec::new();
+        while Some(dir) != self.root.get() {
+            let info = ops::info(ctx, dir).map_err(write_error)?;
+            parts.push(info.name.ok_or_else(|| write_error(Error::Invalid))?);
+            dir = ops::parent(ctx, dir).map_err(write_error)?;
+        }
+        parts.reverse();
+        Ok(parts.join("/"))
+    }
+}
+
+fn write_error(error: Error) -> String {
+    format!("{E212}: {error:?}")
+}
+
+impl Parent {
+    fn step(
+        &mut self,
+        editor: &Editor,
+        ctx: &dyn Calls,
+        step: &str,
+    ) -> Result<(), String> {
+        if step == ".." {
+            self.dir = ops::parent(ctx, self.dir).map_err(write_error)?;
+            return Ok(());
+        }
+        self.dir = match ops::lookup(ctx, self.dir, step) {
+            Ok(rd) => rd,
+            Err(Error::Gone) => return self.mkdir(editor, ctx, step),
+            Err(error) => return Err(write_error(error)),
+        };
+        self.restore(editor, ctx)
+    }
+
+    fn present(
+        &self,
+        editor: &Editor,
+        ctx: &dyn Calls,
+    ) -> Result<bool, String> {
+        if Some(self.dir) == editor.root.get() {
+            return Ok(true);
+        }
+        let Some(target) = Target::read(ctx, self.dir).map_err(write_error)?
+        else {
+            return Ok(false);
+        };
+        if target.directory {
+            return Ok(true);
+        }
+        let path = format!("/{}", editor.mirror_path(ctx, self.dir)?);
+        let name = editor.directory_name(&path);
+        Err(format!(
+            "{E212}: Cannot make directory {name}/: a file is in its place"
+        ))
+    }
+
+    // Lookup can return a registered directory long after it disappeared
+    // on disk. Inspect back to the first live ancestor before rebuilding.
+    fn restore(
+        &mut self,
+        editor: &Editor,
+        ctx: &dyn Calls,
+    ) -> Result<(), String> {
+        let mut missing = Vec::new();
+        while !self.present(editor, ctx)? {
+            let info = ops::info(ctx, self.dir).map_err(write_error)?;
+            missing.push(info.name.ok_or_else(|| write_error(Error::Invalid))?);
+            self.dir = ops::parent(ctx, self.dir).map_err(write_error)?;
+        }
+        for name in missing.iter().rev() {
+            self.mkdir(editor, ctx, name)?;
+        }
+        Ok(())
+    }
+
+    fn mkdir(
+        &mut self,
+        editor: &Editor,
+        ctx: &dyn Calls,
+        name: &str,
+    ) -> Result<(), String> {
+        let parent = editor.mirror_path(ctx, self.dir)?;
+        let path = format!("/{name}");
+        let path =
+            if parent.is_empty() { path } else { format!("/{parent}{path}") };
+        self.dir = made(ctx, self.dir, "mkdir", name).map_err(|error| {
+            let cause = match error {
+                Error::Denied => reovim_fs_api::MKDIR_DENIED,
+                Error::Stale => reovim_fs_api::MKDIR_TAKEN,
+                _ => reovim_fs_api::MKDIR_FAILED,
+            };
+            editor.directory_failure(&path, cause)
+        })?;
+        self.first.get_or_insert(path);
+        Ok(())
+    }
 }

@@ -328,3 +328,37 @@ fn another_callers_undo_retains_and_orders_the_local_keys() {
     assert!(frames.iter().any(|line| line == "PEbefore"));
     assert_eq!(frames.last().unwrap(), "PEERbefore");
 }
+
+#[test]
+fn a_queued_save_remakes_a_parent_removed_before_capture() {
+    let rig = Rig::new("held-parent");
+    let dir = rig.dir().join("sub");
+    std::fs::create_dir(&dir).unwrap();
+    rig.file("sub/file", b"before\n");
+    let host = rig.utilities();
+    let editor = Editor::new();
+    let mut tui = opened(
+        &host,
+        one(editor.clone()),
+        rig.clipping(),
+        "",
+        Some("sub/file"),
+        None,
+    )
+    .unwrap();
+    tui.frame(80, 24).unwrap();
+    let _frame = host.wire().frame_scope();
+    rig.hold_flush(true);
+    typed(&mut tui, "AB<Esc>:w<CR>");
+    assert!(editor.waiting());
+    std::fs::remove_dir_all(dir).unwrap();
+    rig.hold_flush(false);
+    saved(&host, &editor, &mut tui);
+    assert_eq!(editor.message(), "written; made directory sub/");
+    assert_eq!(rig.disk("sub/file"), b"beforeB\n");
+    assert_eq!(reovim_rig::save_state(&host).unwrap().directory, "sub/");
+    typed(&mut tui, ":w<CR>");
+    saved(&host, &editor, &mut tui);
+    let state = reovim_rig::save_state(&host).unwrap();
+    assert_eq!(state.directory, "");
+}

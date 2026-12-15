@@ -174,20 +174,20 @@ impl Fs {
         Ok(rd)
     }
 
-    /// A discovered directory can now be a writable file. Keep file
-    /// capabilities on a retained source when its path becomes a directory:
-    /// a write through that source still reports `IsDirectory`.
-    fn file_entry(
+    /// Creation can reuse a registered name of either kind. Inspection
+    /// only promotes directories to files so a retained file source can
+    /// still report `IsDirectory` when its path becomes a directory.
+    fn refresh_kind(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
         path: &str,
+        dir: bool,
     ) -> Result<(), Error> {
-        let directory = self.nodes.borrow().get(&rd).ok_or(Error::Gone)?.dir;
-        if directory {
-            self.report_kind(ctx, rd, path, false)?;
-            self.nodes.borrow_mut().get_mut(&rd).ok_or(Error::Gone)?.dir =
-                false;
+        let previous = self.nodes.borrow().get(&rd).ok_or(Error::Gone)?.dir;
+        if previous != dir {
+            self.report_kind(ctx, rd, path, dir)?;
+            self.nodes.borrow_mut().get_mut(&rd).ok_or(Error::Gone)?.dir = dir;
         }
         Ok(())
     }
@@ -359,8 +359,8 @@ impl Fs {
         let path = join(&path, name);
         if dir { host::mkdir(&path) } else { host::create(&path) }
             .map_err(map)?;
-        if !dir && let Some(known) = self.known(&path) {
-            self.file_entry(ctx, known, &path)?;
+        if let Some(known) = self.known(&path) {
+            self.refresh_kind(ctx, known, &path, dir)?;
             return Ok(known);
         }
         self.add(ctx, rd, name, path, dir)
@@ -547,7 +547,7 @@ impl entry::Api for Fs {
         if stat.kind == reovim_host::Kind::Dir {
             return Ok(entry::Entry::Directory(id));
         }
-        self.file_entry(ctx, rd, &path)?;
+        self.refresh_kind(ctx, rd, &path, false)?;
         Ok(entry::Entry::File(id))
     }
 }

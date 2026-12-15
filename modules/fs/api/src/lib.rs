@@ -217,3 +217,26 @@ pub const KEEP_MODE: &str = "KeepMode";
 /// Prefix carrying the path of a pinned file with other names.
 /// See [`PART_WRITTEN`].
 pub const OTHER_NAMES: &str = "OtherNames:";
+
+/// A replacement could not remake its missing directory.
+///
+/// ```
+/// use reovim_fs_api::{MKDIR_DENIED, MKDIR_FAILED, MKDIR_TAKEN};
+/// assert_ne!(MKDIR_FAILED, MKDIR_DENIED);
+/// assert_ne!(MKDIR_FAILED, MKDIR_TAKEN);
+/// ```
+pub const MKDIR_FAILED: &str = "MkdirFailed";
+
+/// Permission refused for [`MKDIR_FAILED`].
+///
+/// ```
+/// assert_eq!(reovim_fs_api::MKDIR_DENIED, "MkdirDenied");
+/// ```
+pub const MKDIR_DENIED: &str = "MkdirDenied";
+
+/// The directory name became occupied. See [`MKDIR_FAILED`].
+///
+/// ```
+/// assert_eq!(reovim_fs_api::MKDIR_TAKEN, "MkdirTaken");
+/// ```
+pub const MKDIR_TAKEN: &str = "MkdirTaken";

@@ -18,9 +18,9 @@ modules/spell/tests/spell.rs 1696
 modules/syntax/query.c 1790
 modules/text/tests/text.rs 1029
 plugins/fipe/src/exec.rs 1097
-plugins/vim/host/src/lib.rs 4521
+plugins/vim/host/src/lib.rs 4370
 plugins/vim/host/tests/hex.rs 1468
-plugins/vim/host/tests/newfile.rs 1576
+plugins/vim/host/tests/newfile.rs 1538
 plugins/vim/host/tests/search.rs 1170
 plugins/vim/host/tests/syntax_paint.rs 1217
 plugins/vim/host/tests/windows.rs 1940
