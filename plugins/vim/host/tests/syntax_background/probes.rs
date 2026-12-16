@@ -4,6 +4,63 @@ use reovim_sdk::{cell, ops};
 
 use super::{Rig, editor, frame, install, load, settled};
 
+fn queries(host: &super::Host) -> (u64, u64) {
+    let own = host.own();
+    let rd =
+        cell::resolve(&own, super::super::ROOT, "/module/syntax/perf").unwrap();
+    let text = String::from_utf8(ops::bytes(&own, rd).unwrap()).unwrap();
+    let count = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name))
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    (count("query.attempts "), count("query.failures "))
+}
+
+#[test]
+fn a_pending_indent_counts_as_an_attempt_and_bad_width_fails() {
+    use reovim_kernel_interface::Error;
+    use reovim_syntax_api::view;
+
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        super::super::subprocess(
+            concat!(
+                "background::probes::",
+                "a_pending_indent_counts_as_an_attempt_and_bad_width_fails"
+            ),
+            &install(),
+        );
+        return;
+    }
+    let rig = Rig::new("syntax-indent-counts");
+    rig.file("note.rs", b"fn main() {\n\n}\n");
+    load(&rig, None);
+    let (host, mut tui, vim) = editor(&rig, "note.rs");
+    settled(&host, &mut tui, &vim);
+    let own = host.own();
+    let syntax = ops::lookup(&own, tui.over().unwrap(), "syntax").unwrap();
+    let h = own.open(syntax, Rights::READ).unwrap();
+    let indent = |width| {
+        let mut ctx: &dyn Calls = &own;
+        view::Call(&mut ctx, h).indent(view::IndentAt {
+            line: 1,
+            width,
+            tabstop: 8,
+        })
+    };
+    let (attempts, failures) = queries(&host);
+    super::jobs::arm();
+    let pending = indent(8);
+    super::jobs::release();
+    assert_eq!(pending, Err(Error::Busy));
+    assert_eq!(queries(&host), (attempts + 1, failures));
+    assert_eq!(indent(0), Err(Error::Invalid));
+    assert_eq!(queries(&host), (attempts + 2, failures + 1));
+    ops::close(&own, h).unwrap();
+}
+
 #[test]
 fn native_unset_probes_record_no_observations() {
     if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {

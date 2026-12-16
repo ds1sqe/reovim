@@ -352,6 +352,7 @@ rv_reply indent_read(struct view *v, const rv_calls *k, uint64_t line,
     }
 done:
     free(in);
-    perf_end(PERF_QUERY, start, v, result.status != RV_OK);
+    perf_end(PERF_QUERY, start, v,
+             result.status != RV_OK && result.status != RV_BUSY);
     return result;
 }

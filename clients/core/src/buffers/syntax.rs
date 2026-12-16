@@ -15,6 +15,7 @@ use reovim_text_api::{history, text};
 use crate::Host;
 use crate::client::ROOT;
 
+mod decorations;
 mod discovery;
 use reovim_client_api::filetypes::language;
 pub(super) mod geometry;
@@ -63,7 +64,7 @@ fn an_unpinned_language_gets_no_install_hint() {
     );
 }
 
-/// At most eight queried viewports, all tied to one visible generation.
+/// At most eight viewports per query kind at one visible generation.
 const VIEWPORTS: usize = 8;
 
 pub(super) struct Syntax {
@@ -77,6 +78,7 @@ pub(super) struct Syntax {
     generation: u64,
     cursor: u64,
     cache: Vec<(view::Range, view::Tokens)>,
+    decorations: decorations::Cache,
     refused: bool,
     failed: Option<(u64, Error)>,
 }
@@ -104,7 +106,7 @@ impl Syntax {
         Ok(Some(Self::new(endpoint, over, h, language, notices.clone())))
     }
 
-    const fn new(
+    fn new(
         endpoint: Rd,
         source: Rd,
         source_handle: Handle,
@@ -122,13 +124,19 @@ impl Syntax {
             generation: 0,
             cursor: 0,
             cache: Vec::new(),
+            decorations: decorations::Cache::default(),
             refused: false,
             failed: None,
         }
     }
 
-    pub(super) fn retire(&mut self, ctx: &dyn Calls) {
+    fn clear_cache(&mut self) {
         self.cache.clear();
+        self.decorations = decorations::Cache::default();
+    }
+
+    pub(super) fn retire(&mut self, ctx: &dyn Calls) {
+        self.clear_cache();
         self.failed = None;
         self.rd = None;
         if let Some(h) = self.handle.take() {
@@ -220,7 +228,7 @@ impl Syntax {
     }
 
     pub(super) fn feed(&mut self, ctx: &dyn Calls, edits: &[text::Edit]) {
-        self.cache.clear();
+        self.clear_cache();
         self.failed = None;
         if self.handle.is_none() {
             return;
@@ -243,7 +251,7 @@ impl Syntax {
     }
 
     pub(super) fn refresh(&mut self, ctx: &dyn Calls) {
-        self.cache.clear();
+        self.clear_cache();
         // A no-op edit fences source acknowledgement without spending
         // another parse slice before the next paint.
         if self.handle.is_some() && self.one(ctx, 0, 0, "").is_err() {
@@ -254,16 +262,17 @@ impl Syntax {
     fn polled(&mut self, ctx: &dyn Calls, host: &Host) {
         let (events, cursor) = host.polled(self.cursor);
         self.cursor = cursor;
+        let (source, view) = (self.source, self.rd);
         let concerns = |event: &&reovim_kernel_interface::Event| {
-            event.rd == self.source
-                || Some(event.rd) == self.rd
+            event.rd == source
+                || Some(event.rd) == view
                 || event.kind == Kind::Overflow
         };
         let mut relevant = events.iter().filter(concerns);
         if relevant.any(|event| {
             matches!(event.kind, Kind::Modify | Kind::Overflow | Kind::Gone)
         }) {
-            self.cache.clear();
+            self.clear_cache();
         }
         if events
             .iter()
@@ -329,22 +338,29 @@ impl Syntax {
         Ok(tokens)
     }
 
-    pub(super) fn exact<T>(
+    fn ready(
         &mut self,
-        ctx: &mut &dyn Calls,
+        ctx: &dyn Calls,
         host: &Host,
         bytes: impl FnOnce() -> Result<Vec<u8>, Error>,
-        query: impl FnOnce(&mut &dyn Calls, Handle) -> Result<(u64, T), Error>,
-    ) -> Result<T, Error> {
-        self.polled(*ctx, host);
+    ) -> Result<(), Error> {
+        self.polled(ctx, host);
         let opened = match self.handle {
-            None => self.open(*ctx, &bytes()?),
+            None => self.open(ctx, &bytes()?),
             Some(_) => Ok(()),
         };
         if let Err(error) = opened {
-            self.retire(*ctx);
+            self.retire(ctx);
             return Err(error);
         }
+        Ok(())
+    }
+
+    pub(super) fn exact<T>(
+        &mut self,
+        ctx: &mut &dyn Calls,
+        query: impl FnOnce(&mut &dyn Calls, Handle) -> Result<(u64, T), Error>,
+    ) -> Result<T, Error> {
         let result = query(ctx, self.handle.ok_or(Error::Gone)?);
         let answer = result.and_then(|(generation, answer)| {
             (generation == self.generation)
@@ -426,6 +442,30 @@ impl Syntax {
             items,
             settled: true,
         })
+    }
+}
+
+impl super::Buffers {
+    pub(super) fn projected<T>(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        query: impl FnOnce(&mut Syntax, u64) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let draft = match self.state.borrow().nodes.get(&rd) {
+            Some(super::Node::Syntax(draft)) => *draft,
+            _ => return Err(Error::Unsupported),
+        };
+        let length = self.on(draft, |draft| draft.length())?;
+        let host = self.host.upgrade().ok_or(Error::Gone)?;
+        let mut answer = Err(Error::Unsupported);
+        self.syntax(draft, |syntax| {
+            let bytes = || self.on(draft, |draft| draft.bytes.as_ref().clone());
+            answer = syntax
+                .ready(ctx, &host, bytes)
+                .and_then(|()| query(syntax, length));
+        })?;
+        answer
     }
 }
 

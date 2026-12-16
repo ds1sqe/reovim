@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 //! Real native parser work held while authored input is presented.
+mod edited;
 mod jobs;
 mod probes;
 mod waking;
@@ -33,6 +34,55 @@ fn settled(host: &Host, tui: &mut Tui, vim: &Editor) {
         assert!(Instant::now() < deadline, "native syntax did not settle");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+fn a_replaced_marker_stays_visible_in_both_windows_while_parsing() {
+    if std::env::var_os("REOVIM_PAINT_CHILD").is_none() {
+        super::subprocess(
+            concat!(
+                "background::",
+                "a_replaced_marker_stays_visible_in_both_windows_while_parsing"
+            ),
+            &install(),
+        );
+        return;
+    }
+    let rig = Rig::new("held-marker");
+    rig.file("note.md", b"# Title\nnext\n\n`code`\n");
+    load(&rig, None);
+    let (host, mut tui, vim) = editor(&rig, "note.md");
+    let markdown = reovim_plugin_markdown::boot();
+    host.load("markdown", markdown.module, markdown.drivers).unwrap();
+    settled(&host, &mut tui, &vim);
+    typed(&mut tui, "j<C-w>v");
+    settled(&host, &mut tui, &vim);
+    let before = frame(&mut tui);
+    assert_eq!(
+        before.lines[0].matches("Title").count(),
+        2,
+        "{:?}",
+        before.lines
+    );
+    assert!(!before.lines[0].contains('#'));
+    typed(&mut tui, "gg");
+    frame(&mut tui);
+    jobs::arm();
+    typed(&mut tui, "r!j");
+    let first = frame(&mut tui);
+    let step = tui.tick().unwrap();
+    let next = frame(&mut tui);
+    jobs::wait_held();
+    jobs::release();
+    assert_eq!(step, Step::Changed);
+    for screen in [first, next] {
+        assert_eq!(screen.lines[0].matches("! Title").count(), 2);
+        assert_eq!(screen.lines[3].matches("code").count(), 2);
+        assert!(!screen.lines[3].contains('`'));
+    }
+    settled(&host, &mut tui, &vim);
+    let ready = frame(&mut tui);
+    assert_eq!(ready.lines[0].matches("! Title").count(), 2);
 }
 
 #[test]

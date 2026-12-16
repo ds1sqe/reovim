@@ -26,6 +26,7 @@ use reovim_text_api::{history, pages};
 
 pub struct Layout {
     window: Rd,
+    pub edits: RefCell<crate::edits::Window>,
     pub local: Cell<bool>,
     pub drawn_cursor: Cell<Option<(u64, u64)>>,
     pub top: Cell<usize>,
@@ -44,6 +45,7 @@ impl Layout {
         let hint = (view.over, view.top);
         if self.hint.get().0 != view.over {
             self.left.set(0);
+            self.edits.borrow_mut().switch(view.over);
         }
         if self.hint.replace(hint) != hint {
             self.focused_top.set(super::at_of(view.top));
@@ -113,6 +115,7 @@ impl Layouts {
         }
         let layout = Rc::new(Layout {
             window,
+            edits: RefCell::default(),
             local: Cell::new(false),
             drawn_cursor: Cell::new(None),
             top: Cell::new(0),
@@ -292,8 +295,15 @@ impl Layout {
         };
         let range =
             crate::folds::surrounding(&text, at, reach, reach, &folds.items);
-        let hidden =
-            conceal(*ctx, request.over, range, self.window, origin, &spans)?;
+        let hidden = conceal(
+            *ctx,
+            request.over,
+            range,
+            self.window,
+            origin,
+            &spans,
+            Some(self),
+        )?;
         let virtuals =
             super::rows::read(*ctx, request.over, &text, range, self.window)?;
         let rows = super::rows::build(
@@ -398,6 +408,7 @@ pub fn conceal(
     window: Rd,
     origin: usize,
     spans: &[window::Span],
+    layout: Option<&Layout>,
 ) -> Result<Vec<(usize, usize)>, Error> {
     use reovim_client_api::looks;
     let name = ops::info(ctx, draft)?.name.ok_or(Error::Invalid)?;
@@ -415,7 +426,10 @@ pub fn conceal(
         else {
             continue;
         };
-        let items = answer.items;
+        let items = match layout {
+            Some(layout) => layout.present(ctx, node, None, answer).items,
+            None => answer.items,
+        };
         let now = if items.iter().any(|span| span.until != 0) {
             super::retained::now(ctx)?
         } else {
@@ -435,6 +449,23 @@ pub fn conceal(
     let mut hidden = super::rows::hidden(runs.iter());
     hidden.extend(super::rows::hidden_spans(spans, origin));
     Ok(hidden)
+}
+
+impl Layout {
+    pub(super) fn present(
+        &self,
+        ctx: &dyn Calls,
+        node: Rd,
+        range: Option<&reovim_client_api::looks::Range>,
+        answer: reovim_client_api::looks::Runs,
+    ) -> reovim_client_api::looks::Runs {
+        let (shown, full) =
+            self.edits.borrow_mut().lines.present(node, range, answer);
+        if full {
+            super::grumbled(ctx, node, Error::NoSpace);
+        }
+        shown
+    }
 }
 
 pub fn revision(

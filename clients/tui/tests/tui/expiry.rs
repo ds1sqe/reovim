@@ -3,6 +3,9 @@
 use super::*;
 use std::cell::Cell;
 
+#[path = "expiry/scroll.rs"]
+mod scroll;
+
 thread_local! {
     static TIME: Cell<u64> = const { Cell::new(1) };
 }

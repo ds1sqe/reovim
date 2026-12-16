@@ -17,6 +17,7 @@ extern crate alloc;
 
 mod chrome;
 mod composition;
+mod edits;
 mod failures;
 mod floating;
 mod folds;
@@ -212,6 +213,7 @@ pub struct Tui {
     panes: BTreeMap<Rd, Pane>,
     laid: Option<Laid>,
     cached: BTreeMap<Rd, Laid>,
+    changes: RefCell<edits::Drafts>,
     dirty: BTreeSet<Rd>,
     /// The size `frame` was last asked for.
     size: (u16, u16),
@@ -231,7 +233,9 @@ pub struct Tui {
     /// The View, the text or the revisions moved since the last step.
     moved: bool,
     expiring: bool,
-    syntax_pending: Cell<bool>,
+    retry: Cell<Option<Result<u64, Error>>>,
+    earliest: Option<u64>,
+    continuing: bool,
     last_screen: RefCell<Option<display::Screen>>,
     failures: failures::Failures,
     timing_clock: Option<fn() -> Option<[u64; 2]>>,
@@ -332,10 +336,10 @@ impl Tui {
         let theme = startup_observed(observer, "tui.theme", || {
             theme::Theme::open(&host.own(), dev)
         })?;
-        // A Plugin's home coming under `/self` is a `looks` Driver a
-        // later frame reads, so the tui watches its own root for as
-        // long as it runs and never closes that watch.
-        let _watching = ops::watch(&host.own(), SELF)?;
+        // Watch new providers and drafts closing after the last window
+        // stopped watching the draft itself.
+        let list = ops::lookup(&host.own(), dev, "buffers")?;
+        let _watching = ops::watch_all(&host.own(), &[SELF, list])?;
         let mut tui = Self {
             zoom: zoom::Zoom::open(&host.own(), dev)?,
             host,
@@ -344,6 +348,7 @@ impl Tui {
             panes: BTreeMap::new(),
             laid: None,
             cached: BTreeMap::new(),
+            changes: RefCell::default(),
             dirty: BTreeSet::new(),
             size: FIRST,
             main_rows: FIRST.1 - 1,
@@ -356,7 +361,9 @@ impl Tui {
             told: None,
             moved: false,
             expiring: false,
-            syntax_pending: Cell::new(false),
+            retry: Cell::new(None),
+            earliest: None,
+            continuing: false,
             last_screen: RefCell::new(None),
             failures: failures::Failures::default(),
             timing_clock: None,
@@ -417,12 +424,12 @@ impl Tui {
         }
         let scroll = self.kinetic_tick();
         self.service("advance scrolling", scroll);
-        let step = self.stepped()?;
+        let step = self.advance(true)?;
         self.kinetic.settled(matches!(step, Step::Same));
         self.zoom_tick(step)
     }
 
-    /// Milliseconds until the next chrome expiry, capped by the host's
+    /// Milliseconds until the next presentation deadline, capped by the host's
     /// normal poll wait. An expired deadline returns zero.
     ///
     /// ```no_run
@@ -436,6 +443,7 @@ impl Tui {
     pub fn wait_ms(&self, maximum: u64) -> Result<u64, Error> {
         let wait = self.chrome.wait_ms(&self.ctx(), maximum)?;
         let wait = self.kinetic_wait(wait)?;
+        let wait = self.retry_wait(wait)?;
         self.zoom_wait(self.presentation_wait(wait)?)
     }
 
@@ -450,6 +458,7 @@ impl Tui {
             .prepare_frame(cols, rows)
             .and_then(|()| self.frame_now(cols, rows))
             .or_else(|error| self.fold_pending_frame(error, cols, rows));
+        self.continuing = false;
         let mut frame = self
             .service("draw frame", frame)
             .unwrap_or_else(|| self.previous_frame(cols, rows));
@@ -467,7 +476,7 @@ impl Tui {
     fn prepare_frame(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
         self.timing.set(self.timing_clock.map(|_| FrameTiming::default()));
         if !self.expiring {
-            self.syntax_pending.set(false);
+            self.earliest = self.retry.take().and_then(Result::ok);
         }
         let changed =
             self.geometry.focused(&self.ctx())?.revision != self.revision;
@@ -568,7 +577,12 @@ impl Tui {
     /// Plugin holding it, then what that left on the watched rds, then
     /// the rd the View names laid out.
     fn stepped(&mut self) -> Result<Step, Error> {
+        self.advance(false)
+    }
+
+    fn advance(&mut self, idle: bool) -> Result<Step, Error> {
         let step = self.update_frame();
+        self.continuing = idle && !self.moved && self.retry.get().is_some();
         if self.host.wire().server_lost() {
             return Err(Error::Gone);
         }
@@ -637,7 +651,11 @@ impl Tui {
         self.moved |= self.service("refresh theme", theme).unwrap_or(false);
         let current = self.geometry.focused(&self.ctx());
         self.revision = self.service("read focused window", current)?.revision;
-        Some(if self.syntax_pending.get() { Step::Changed } else { Step::Same })
+        Some(if self.retry.get().is_some() {
+            Step::Changed
+        } else {
+            Step::Same
+        })
     }
 
     /// The view read whole, which is one frame of the Plugin holding
@@ -749,8 +767,8 @@ impl Tui {
             self.dirty.insert(rd);
             self.moved = true;
         }
+        self.moved |= self.changed_lines(&text, generation);
         if let Some(laid) = &mut self.laid {
-            self.moved |= text != *laid.text;
             laid.line_count = view_options::line_count(&text);
             laid.text = Rc::new(text);
             laid.generation = generation;
@@ -825,14 +843,6 @@ impl Tui {
             self.pane.named = Some(rd);
         }
         if self.expiring { Ok(()) } else { self.refresh() }
-    }
-
-    fn refresh_dirty(&mut self, rd: Rd) -> Result<(), Error> {
-        if self.dirty.remove(&rd) {
-            self.read_text()?;
-            self.refresh_looks(rd)?;
-        }
-        Ok(())
     }
 
     /// Head and published from `tree`, and the name the region goes by
@@ -982,7 +992,7 @@ impl Tui {
         let answer = syntax::Call(&mut calls, h).tokens(range);
         let _ = ops::close(&ctx, h);
         let Ok(tokens) = answer else { return (Vec::new(), false) };
-        self.syntax_pending.set(self.syntax_pending.get() || !tokens.settled);
+        self.retry_if(!tokens.settled);
         let runs = tokens
             .items
             .iter()
@@ -994,35 +1004,6 @@ impl Tui {
             })
             .collect();
         (runs, tokens.settled)
-    }
-
-    /// The looks every Plugin serves over the laid rd for the bytes the
-    /// rows `bytes` hold, sorted by `priority` ascending: the viewport
-    /// and no more, to paint under the View's own spans.
-    ///
-    /// A Driver that answers with an error is left out of this frame
-    /// and asked again at the next, its trouble said in the log: a
-    /// decoration is nobody's reason to lose a frame.
-    fn looks(&self, bytes: &[(usize, usize)]) -> Vec<looks::Look> {
-        let Some(laid) = self.laid.as_ref() else { return Vec::new() };
-        let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
-            return Vec::new();
-        };
-        let range = looks::Range {
-            window: self.pane.window,
-            from: as64(first.0 + self.origin()),
-            to: as64(last.1 + self.origin()),
-        };
-        let mut found = Vec::new();
-        for &(rd, h) in &laid.looks {
-            let answer = self.timed_looks(rd, || self.runs(h, range.clone()));
-            match answer {
-                Ok(runs) => found.extend(local_looks(runs, self.origin())),
-                Err(error) => grumbled(&self.ctx(), rd, error),
-            }
-        }
-        found.sort_by_key(|look| look.priority);
-        found
     }
 
     /// Complete virtual rows for the prospective source viewport.
@@ -1057,7 +1038,7 @@ impl Tui {
 
     fn pending_lines(&self, answer: &Result<Vec<looks::Virtual>, Error>) {
         if matches!(answer, Err(Error::Busy | Error::Stale)) {
-            self.syntax_pending.set(true);
+            self.retry_if(true);
         }
     }
 
@@ -1099,28 +1080,6 @@ impl Tui {
         found.extend(lines.into_iter().filter(valid));
         if invalid {
             grumbled(&self.ctx(), rd, Error::Invalid);
-        }
-    }
-
-    /// `runs` of one looks Driver, through the handle held on it.
-    fn runs(
-        &self,
-        h: Handle,
-        range: looks::Range,
-    ) -> Result<Vec<looks::Look>, Error> {
-        let own = self.host.own();
-        let mut ctx: &dyn Calls = &own;
-        match looks::Call(&mut ctx, h).runs(range) {
-            Ok(runs) => {
-                self.syntax_pending
-                    .set(self.syntax_pending.get() || !runs.settled);
-                Ok(runs.items)
-            }
-            Err(Error::Busy) => {
-                self.syntax_pending.set(true);
-                Err(Error::Busy)
-            }
-            Err(error) => Err(error),
         }
     }
 }

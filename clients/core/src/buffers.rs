@@ -1194,18 +1194,10 @@ impl Buffers {
         rd: Rd,
         query: impl FnOnce(&mut &dyn Calls, Handle) -> Result<(u64, T), Error>,
     ) -> Result<(T, u64), Error> {
-        let draft = match self.state.borrow().nodes.get(&rd) {
-            Some(Node::Syntax(draft)) => *draft,
-            _ => return Err(Error::Unsupported),
-        };
-        let length = self.on(draft, |draft| draft.length())?;
-        let host = self.host.upgrade().ok_or(Error::Gone)?;
-        let mut answer = Err(Error::Unsupported);
-        self.syntax(draft, |syntax| {
-            let bytes = || self.on(draft, |draft| draft.bytes.as_ref().clone());
-            answer = syntax.exact(&mut ctx, &host, bytes, query);
-        })?;
-        answer.map(|answer| (answer, length))
+        self.projected(ctx, rd, |syntax, length| {
+            let answer = syntax.exact(&mut ctx, query)?;
+            Ok((answer, length))
+        })
     }
 }
 
@@ -1216,16 +1208,9 @@ impl view::Api for Buffers {
         rd: Rd,
         range: view::Range,
     ) -> Result<view::Decorations, Error> {
-        let (answer, length) = self.exact(ctx, rd, |ctx, h| {
-            let answer = view::Call(ctx, h).decorations(range.clone())?;
-            Ok((answer.generation, answer))
-        })?;
-        geometry::spans(
-            answer.items.iter().map(|item| (item.at, item.len)),
-            &range,
-            length,
-        )?;
-        Ok(answer)
+        self.projected(ctx, rd, |syntax, length| {
+            syntax.decorations(ctx, &range, length)
+        })
     }
 
     fn folds(

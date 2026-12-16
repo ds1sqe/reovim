@@ -66,8 +66,15 @@ pub(super) fn project(
         margin,
         &folds.items,
     );
-    let hidden =
-        crate::layout::conceal(ctx, view.over, range, window, 0, &view.spans)?;
+    let hidden = crate::layout::conceal(
+        ctx,
+        view.over,
+        range,
+        window,
+        0,
+        &view.spans,
+        layout,
+    )?;
     let virtuals = crate::rows::read(ctx, view.over, &text, range, window)?;
     let rows = crate::rows::build(
         &text,

@@ -8,6 +8,24 @@ use reovim_client_api::windows::windows;
 use reovim_kernel_interface::Calls;
 
 impl Pane {
+    fn invalidate(
+        &mut self,
+        events: &[reovim_kernel_interface::Event],
+        dirty: &BTreeSet<Rd>,
+        global: bool,
+    ) -> bool {
+        if let Some(snapshot) = self.presentation.get_mut() {
+            snapshot.invalidate_runs(events);
+        }
+        if self.panel.is_some()
+            && (global || crate::retained::pane_changed(self, events, dirty))
+        {
+            self.panel = None;
+            return true;
+        }
+        false
+    }
+
     pub(super) fn open(
         host: &Host,
         window: Rd,
@@ -370,6 +388,7 @@ impl Tui {
         &mut self,
         events: &[reovim_kernel_interface::Event],
     ) {
+        self.changes.borrow_mut().retire(&self.ctx(), events);
         let changed = |(&rd, laid): (&Rd, &crate::Laid)| {
             cache_changed(laid, events).then_some(rd)
         };
@@ -381,20 +400,26 @@ impl Tui {
         }
         let global =
             events.iter().any(|e| e.rd == self.theme.rd || e.rd == crate::SELF);
-        let changed = |pane: &&mut Pane| {
-            pane.panel.is_some()
-                && (global
-                    || crate::retained::pane_changed(pane, events, &self.dirty))
-        };
-        for pane in self
-            .panes
-            .values_mut()
-            .chain(core::iter::once(&mut self.pane))
-            .filter(changed)
+        for pane in
+            self.panes.values_mut().chain(core::iter::once(&mut self.pane))
         {
-            pane.panel = None;
-            self.moved = true;
+            self.moved |= pane.invalidate(events, &self.dirty, global);
         }
+    }
+
+    pub(super) fn refresh_dirty(&mut self, rd: Rd) -> Result<(), Error> {
+        if self.dirty.remove(&rd) {
+            self.read_text()?;
+            self.refresh_looks(rd)?;
+        }
+        if let Some(laid) = &self.laid {
+            self.pane.layout.edits.borrow_mut().show(
+                laid.rd,
+                laid.generation,
+                &mut self.changes.borrow_mut(),
+            );
+        }
+        Ok(())
     }
 
     pub(super) fn prune_text(&mut self) -> Result<(), Error> {

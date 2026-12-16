@@ -1,5 +1,7 @@
 //! Expiry paints the last queried presentation without reading its producers.
 
+mod runs;
+
 use alloc::{rc::Rc, string::String, vec::Vec};
 use reovim_client_api::{chrome::view_options::Values, display, looks, window};
 use reovim_kernel_interface::{Calls, Error, Event, Kind, Rd};
@@ -12,24 +14,34 @@ struct Key {
     view: window::View,
     text: Rc<String>,
     generation: Option<u64>,
+    origin: usize,
     source: Option<Rd>,
     providers: Vec<Rd>,
     options: Values,
     size: (usize, usize),
+    columns: bool,
     range: (usize, usize),
     folds: crate::folds::Snapshot,
 }
 
 impl Key {
-    fn same(&self, other: &Self) -> bool {
-        self.view == other.view
-            && Rc::ptr_eq(&self.text, &other.text)
+    fn compatible(&self, other: &Self) -> bool {
+        self.view.over == other.view.over
+            && self.source == other.source
+            && self.origin == other.origin
             && self.generation == other.generation
             && self.options == other.options
+            && self.columns == other.columns
             && self.size == other.size
+            && self.folds == other.folds
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.compatible(other)
+            && self.view == other.view
+            && Rc::ptr_eq(&self.text, &other.text)
             && self.range == other.range
             && self.providers == other.providers
-            && self.folds == other.folds
     }
 
     fn changed(&self, events: &[Event], pane: &Pane) -> bool {
@@ -49,6 +61,7 @@ impl Key {
 #[derive(Clone)]
 pub struct Snapshot {
     key: Key,
+    answers: runs::Answers,
     pub runs: Vec<looks::Look>,
     pub lines: Vec<looks::Virtual>,
     pub signs: Vec<looks::Sign>,
@@ -58,6 +71,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn invalidate_runs(&mut self, events: &[Event]) {
+        self.answers.retain(|rd, _| {
+            !events.iter().any(|e| e.rd == *rd || e.kind == Kind::Overflow)
+        });
+    }
+
     pub(super) fn deadline(&self) -> Option<u64> {
         self.runs
             .iter()
@@ -76,6 +95,28 @@ impl Snapshot {
 }
 
 impl Tui {
+    pub(super) fn retry_if(&self, pending: bool) {
+        if !pending || self.retry.get().is_some() {
+            return;
+        }
+        // The provider exposes no wake time. Preserve an earlier deadline
+        // when another wake lets us ask during the same pause.
+        let due = self.chrome.now(&self.ctx()).map(|now| {
+            self.earliest
+                .filter(|&until| until > now)
+                .unwrap_or_else(|| now.saturating_add(8_000_000))
+        });
+        self.retry.set(Some(due));
+    }
+
+    pub(super) fn retry_wait(&self, maximum: u64) -> Result<u64, Error> {
+        let Some(due) = self.retry.get().transpose()? else {
+            return Ok(maximum);
+        };
+        let now = self.chrome.now(&self.ctx())?;
+        Ok(maximum.min(due.saturating_sub(now).div_ceil(1_000_000)))
+    }
+
     pub(super) fn presentation(
         &self,
         cols: u16,
@@ -90,9 +131,11 @@ impl Tui {
             view: self.pane.shown.clone().ok_or(Error::Gone)?,
             text: laid.text.clone(),
             generation: laid.generation,
+            origin: self.origin(),
             source: laid.source.map(|(rd, _)| rd),
             providers: laid.looks.iter().map(|(rd, _)| *rd).collect(),
             options: self.pane.options.values.clone(),
+            columns: self.pane.options.show_columns,
             size,
             range,
             folds: folds.clone(),
@@ -116,17 +159,17 @@ impl Tui {
         let (tokens, settled) =
             self.timed(Timed::Tokens, || self.tokens(&bytes));
         let bytes = [range];
-        let runs = self.looks(&[(
-            signs.0,
-            signs.1
-                - usize::from(
-                    signs.1 > signs.0
-                        && self.text().as_bytes()[signs.1 - 1] == b'\n',
-                ),
-        )]);
+        let (mut answers, resume) = self.last_answers(&key);
+        let end = signs.1
+            - usize::from(
+                signs.1 > signs.0
+                    && self.text().as_bytes()[signs.1 - 1] == b'\n',
+            );
+        let runs = self.looks((signs.0, end), &mut answers, resume);
         self.concealed_facts(cols, size, range, &folds, &runs, prepared);
         let mut snapshot = Snapshot {
             key,
+            answers,
             runs,
             lines: self.lines(&bytes),
             signs: self.signs(signs),
@@ -137,7 +180,7 @@ impl Tui {
         if snapshot.deadline().is_some() {
             // The refreshed and expired looks can change row concealment.
             prepared.clear();
-            snapshot.runs = self.looks(&bytes);
+            snapshot.runs = self.looks(range, &mut snapshot.answers, false);
             snapshot.tokens =
                 self.timed(Timed::Tokens, || self.tokens(&bytes)).0;
             snapshot.token_range =
@@ -188,7 +231,7 @@ impl Tui {
             head,
             laid.utf8.then_some(laid.text.as_str()),
         )?;
-        self.syntax_pending.set(self.syntax_pending.get() || snapshot.pending);
+        self.retry_if(snapshot.pending);
         Ok(snapshot)
     }
 
@@ -305,7 +348,7 @@ impl Tui {
         {
             return Err(error);
         }
-        self.syntax_pending.set(true);
+        self.retry_if(true);
         let mut frame = self.last_screen.borrow().as_ref().map_or_else(
             || crate::Frame {
                 status: "Loading".into(),

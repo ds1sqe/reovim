@@ -1,5 +1,8 @@
 //! Product draft/cache wiring over the contract spike's word parser.
 
+#[path = "tokens/decorations.rs"]
+mod decorations;
+
 use reovim_rig::syntax;
 
 use std::rc::Rc;
@@ -460,10 +463,12 @@ fn out_of_source_tokens_are_rejected_before_publication_and_cache() {
     );
 }
 
+type SyntaxAnswer = dyn Fn(&[u8]) -> reovim_kernel_interface::Reply<Vec<u8>>;
+
 struct SyntaxReply {
     inner: reovim_kernel_interface::Booted,
     method: u16,
-    bytes: Vec<u8>,
+    answer: Box<SyntaxAnswer>,
 }
 
 impl reovim_kernel_interface::Module for SyntaxReply {
@@ -499,7 +504,7 @@ impl reovim_kernel_interface::Driver for SyntaxReply {
         input: &[u8],
     ) -> reovim_kernel_interface::Reply<Vec<u8>> {
         if api == view::hash() && method == self.method {
-            return reovim_kernel_interface::Reply::ok(self.bytes.clone());
+            return (self.answer)(input);
         }
         self.inner.drivers[0].call(ctx, h, api, method, input)
     }
@@ -511,9 +516,24 @@ fn reply_draft(
     bytes: Vec<u8>,
     source: &[u8],
 ) -> (Rig, Draft) {
+    scripted_draft(name, method, source, move |_| {
+        reovim_kernel_interface::Reply::ok(bytes.clone())
+    })
+}
+
+fn scripted_draft(
+    name: &str,
+    method: u16,
+    source: &[u8],
+    answer: impl Fn(&[u8]) -> reovim_kernel_interface::Reply<Vec<u8>> + 'static,
+) -> (Rig, Draft) {
     let rig = Rig::new(name);
     rig.file("note.rs", source);
-    let reply = Rc::new(SyntaxReply { inner: syntax::boot(), method, bytes });
+    let reply = Rc::new(SyntaxReply {
+        inner: syntax::boot(),
+        method,
+        answer: Box::new(answer),
+    });
     rig.load(
         "syntax",
         reovim_kernel_interface::Booted {

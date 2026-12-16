@@ -284,7 +284,7 @@ impl crate::Tui {
         )?;
         let retain = area.window != focused
             && self.geometry.retain(area.window)
-            && !self.syntax_pending.get()
+            && self.retry.get().is_none()
             && self
                 .pane
                 .presentation
