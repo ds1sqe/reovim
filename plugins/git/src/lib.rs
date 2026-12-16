@@ -71,9 +71,8 @@ struct Served {
     action: Option<Action>,
     preview: Option<preview::Preview>,
     blame: Option<blame::Blame>,
-    failure: Option<String>,
+    refresh_failure: Option<String>,
     reason: Option<String>,
-    not_repository: bool,
 }
 
 /// Bounded Git presentation service, loaded at `/self/git`.

@@ -447,15 +447,19 @@ impl Job {
         let a = (&*self.old, &self.old_lines);
         let b = (&*self.new, &self.new_lines);
         let ready = match self.phase {
-            Phase::OldLines => self.old_lines.step(&self.old, &mut budget),
-            Phase::NewLines => self.new_lines.step(&self.new, &mut budget),
-            Phase::Align => self.align.step(a, b, &mut budget),
+            Phase::OldLines => {
+                self.old_lines.step(&self.old, &mut budget, held)
+            }
+            Phase::NewLines => {
+                self.new_lines.step(&self.new, &mut budget, held)
+            }
+            Phase::Align => self.align.step(a, b, &mut budget, held),
             Phase::Group => {
-                self.patch.group(&self.align.edits, a, b, &mut budget)
+                self.patch.group(&self.align.edits, a, b, &mut budget, held)
             }
             Phase::Render => {
                 let file = self.file.as_ref().ok_or(Error::Invalid)?;
-                self.patch.render(&file.0.path, a, b, &mut budget)
+                self.patch.render(&file.0.path, a, b, &mut budget, held)
             }
             _ => return Err(Error::Invalid.into()),
         }
@@ -468,24 +472,12 @@ impl Job {
             Phase::NewLines => Phase::Align,
             Phase::Align => Phase::Group,
             Phase::Group => {
-                self.reserve_patch(held)?;
+                held.discard(&mut self.align.edits);
                 Phase::Render
             }
             Phase::Render => Phase::Done,
             _ => return Err(Error::Invalid.into()),
         };
-        Ok(())
-    }
-
-    fn reserve_patch(&mut self, held: &mut Held) -> Result<(), Error> {
-        if !self.patch.hunks.is_empty() {
-            let estimate = self.old.len()
-                + self.new.len()
-                + (self.old_lines.items.len() + self.new_lines.items.len())
-                    * 128
-                + 65536;
-            held.vector(&mut self.patch.bytes, estimate.min(patch::PATCH))?;
-        }
         Ok(())
     }
 
@@ -525,6 +517,9 @@ impl Job {
 
 #[cfg(all(test, target_os = "linux"))]
 mod capture_tests;
+
+#[cfg(test)]
+mod comparison_tests;
 
 fn parent(path: &[u8]) -> Vec<u8> {
     let path = path.strip_suffix(b"/").unwrap_or(path);

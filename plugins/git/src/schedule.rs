@@ -1,17 +1,28 @@
 //! Bounded Git work between input turns, with periodic index requeries.
 
-use crate::{Git, Query, Served, Visibility};
+use crate::{Git, Query, Served, Visibility, marks};
 use alloc::{format, string::String, vec::Vec};
 use core::cell::Cell;
-use reovim_client_api::draft;
+use reovim_client_api::{chrome::notification, draft};
 use reovim_git_api::{repository, result};
 use reovim_kernel_interface::{Calls, Error, Handle, Kind, Rd, Rights};
-use reovim_sdk::ops;
+use reovim_sdk::{cell, ops, walk::ROOT};
 use reovim_text_api::{bytes, history};
 
 const REQUERY: u64 = 1_000_000_000;
 
 impl Git {
+    /// Whether a returning file has another comparison step pending.
+    ///
+    /// ```
+    /// let git = reovim_plugin_git::Git::new();
+    /// assert!(!git.returning());
+    /// ```
+    #[must_use]
+    pub fn returning(&self) -> bool {
+        self.served.borrow().iter().any(|s| s.returning() && s.query.is_some())
+    }
+
     /// Advance one returning file's due comparison, then give one other
     /// shown or busy file a bounded slice.
     ///
@@ -43,10 +54,8 @@ impl Git {
     }
 
     fn advance(&self, ctx: &dyn Calls, served: &mut Served, now: u64) {
-        if served.visibility == Visibility::Hidden
-            && served.action.is_none()
-            && served.preview.is_none()
-        {
+        let automatic = served.action.is_none() && served.preview.is_none();
+        if served.visibility == Visibility::Hidden && automatic {
             return;
         }
         let returning = served.return_due(now);
@@ -56,15 +65,46 @@ impl Git {
         }
         let Err(error) = step else { return };
         close_query(ctx, served.query.take());
-        let message = served.reason.take().unwrap_or_else(|| {
-            let path = String::from_utf8_lossy(&served.path);
-            format!("refresh Git {path}: {error:?}")
-        });
-        if served.failure.as_ref() != Some(&message) {
+        served.due = now.saturating_add(REQUERY);
+        let path = String::from_utf8_lossy(&served.path);
+        let message = served
+            .reason
+            .take()
+            .unwrap_or_else(|| format!("refresh Git {path}: {error:?}"));
+        if !automatic {
+            let _ = self.messages.push(ctx, 4, &message);
+            return;
+        }
+        if served.refresh_failure.as_ref() == Some(&message) {
+            return;
+        }
+        if error == Error::NoSpace {
+            let _ = self.no_space(ctx, &path);
+        } else {
             let _ = self.messages.push(ctx, 4, &message);
         }
-        served.failure = Some(message);
-        served.due = now.saturating_add(REQUERY);
+        served.refresh_failure = Some(message);
+    }
+
+    pub(super) fn no_space(
+        &self,
+        mut ctx: &dyn Calls,
+        name: &str,
+    ) -> Result<(), Error> {
+        let text = format!("Git: NoSpace {name}");
+        let path = "/self/dev/regions/notification/view";
+        let Ok(view) = cell::resolve(ctx, ROOT, path) else {
+            return self.messages.push(ctx, 4, &text);
+        };
+        let h = ctx.open(view, Rights::WRITE)?;
+        let result =
+            notification::Call(&mut ctx, h).remember(notification::Entry {
+                source: "git".into(),
+                level: 4,
+                text,
+            });
+        let _ = ops::close(ctx, h);
+        result
     }
 
     fn step(
@@ -195,11 +235,14 @@ impl Git {
 }
 
 impl Served {
-    fn return_due(&self, now: u64) -> bool {
+    fn returning(&self) -> bool {
         self.visibility == Visibility::Returning
             && self.action.is_none()
             && self.preview.is_none()
-            && (self.query.is_some() || self.due <= now)
+    }
+
+    fn return_due(&self, now: u64) -> bool {
+        self.returning() && (self.query.is_some() || self.due <= now)
     }
 }
 
@@ -238,23 +281,27 @@ fn collect(ctx: &dyn Calls, served: &mut Served) -> Result<(), Error> {
     if !lines(ctx, served.buffer, query)? {
         return Ok(());
     }
+    let changed = !marks::same(served.installed.as_ref(), query);
     close_query(ctx, served.installed.take());
     served.installed = served.query.take();
-    served.failure = None;
-    served.not_repository = false;
-    ctx.changed(served.looks, Kind::Modify)?;
+    served.refresh_failure = None;
+    if changed {
+        ctx.changed(served.looks, Kind::Modify)?;
+    }
+    // Preview and stage must use the new patch even with the same marks.
     ctx.changed(served.node, Kind::Modify)
 }
 
 fn quiet(ctx: &dyn Calls, served: &mut Served) -> Result<(), Error> {
     close_query(ctx, served.query.take());
-    close_query(ctx, served.installed.take());
-    served.failure = None;
-    if served.not_repository {
-        return Ok(());
+    let old = served.installed.take();
+    let had_marks = old.as_ref().is_some_and(|q| !q.hunks.is_empty());
+    close_query(ctx, old);
+    served.refresh_failure = None;
+    if had_marks {
+        ctx.changed(served.looks, Kind::Modify)?;
     }
-    served.not_repository = true;
-    ctx.changed(served.looks, Kind::Modify)
+    Ok(())
 }
 
 fn page(ctx: &dyn Calls, query: &mut Query) -> Result<(), Error> {

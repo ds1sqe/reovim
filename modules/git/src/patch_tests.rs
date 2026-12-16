@@ -3,20 +3,27 @@
 use crate::{
     align::Align,
     lines::Lines,
+    memory::Held,
     patch::{self, Patch},
 };
-use alloc::vec::Vec;
+use alloc::{rc::Rc, vec::Vec};
 
 fn patch(name: &[u8], old: &[u8], new: &[u8]) -> Patch {
+    let mut held = Held::new(Rc::default()).unwrap();
     let mut a = Lines::new();
     let mut b = Lines::new();
-    while !a.step(old, &mut 7).unwrap() {}
-    while !b.step(new, &mut 7).unwrap() {}
+    while !a.step(old, &mut 7, &mut held).unwrap() {}
+    while !b.step(new, &mut 7, &mut held).unwrap() {}
     let mut align = Align::new();
-    while !align.step((old, &a), (new, &b), &mut 7).unwrap() {}
+    while !align.step((old, &a), (new, &b), &mut 7, &mut held).unwrap() {}
     let mut patch = Patch::new();
-    while !patch.group(&align.edits, (old, &a), (new, &b), &mut 7).unwrap() {}
-    while !patch.render(name, (old, &a), (new, &b), &mut 7).unwrap() {}
+    while !patch
+        .group(&align.edits, (old, &a), (new, &b), &mut 7, &mut held)
+        .unwrap()
+    {}
+    while !patch.render(name, (old, &a), (new, &b), &mut 7, &mut held).unwrap()
+    {
+    }
     patch
 }
 

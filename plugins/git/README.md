@@ -6,7 +6,7 @@ input turns. Frame/looks queries never advance Git. The provider owns Git
 processes, captured comparisons and mutations; the Plugin never shells out.
 
 A listed draft with a source can publish a `/self/git/N` node offering
-Client `git/1`, with a `looks/4` child. Only files under the configured
+Client `git/1`, with a `looks/7` child. Only files under the configured
 filesystem root can take a presentation slot.
 On admission, the Plugin opens the file's directory. The provider finds
 the enclosing repo within the FS grant and resolves the relative path. Multiple
@@ -17,14 +17,15 @@ installed signs and repository until a shown file needs a slot. Hiding a
 file closes its automatic comparison. A shown file with a current installed
 result keeps its normal requery deadline. Each idle turn advances one
 returning file's first due comparison, then one other shown or busy file.
-Both groups rotate independently. A new file or changed revision starts
-comparing on the first idle turn that services it. The least recently
-shown hidden file yields first. A stage, reset, preview or blame keeps
-its slot until the user operation finishes. If all slots are
-shown or busy, the ninth shown file opens without signs or a message. It
-can acquire signs on an idle turn once a slot is free. An explicit Git
-command can acquire a slot immediately or report its capacity refusal
-on the row.
+Both groups rotate independently. The host checks input before each turn
+and waits at most 1 ms while a returning comparison is in progress.
+A new file or changed revision starts comparing on the first idle turn
+that services it. The least recently shown hidden file yields first. A
+stage, reset, preview or blame keeps its slot until the user operation
+finishes. If all slots are shown or busy, the ninth shown file opens
+without signs or a message. It can acquire signs on an idle turn once
+a slot is free. An explicit Git command can acquire a slot immediately
+or report its capacity refusal on the row.
 
 A retained successful hunk result owns selection identity. Each admitted
 file has one installed and one pending result, with at most 16,384 hunks
@@ -40,9 +41,16 @@ new work for shown files. A shown file normally becomes due for another
 index comparison one second after the last one started. If a step fails,
 the one-second wait starts at the failure. A successful stage or reset
 makes the file due immediately. External index changes appear when idle
-turns finish a new comparison. Pending marks
-retain the previous completed snapshot until replacement. Repeated
-unchanged failures produce one notice, including Git's actual error name.
+turns finish a new comparison. The last completed signs stay on screen
+while work runs. The Git `looks` answer is settled. A change to the signs
+announces `Modify` on `looks`, so the TUI can draw them without a key.
+Commands use the new result even when its signs are unchanged. Agents can
+follow work through the result's `progress` and `state` cells.
+
+Each explicit command gets its own answer. An unchanged automatic failure
+produces one notice, including Git's error name. Discovery or refresh
+records `Git: NoSpace <file>` in `:messages`, leaving the row free. Without
+a notification View that notice uses the Plugin's message stream.
 
 Signs use the existing semantic meanings: additions `+` green, changes `~`
 yellow, deletions `_` red. Source lines are zero-based. Pure deletion marks

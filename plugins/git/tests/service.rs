@@ -1,167 +1,18 @@
 //! Real public Git declarations, Client drafts, Vim commands and drawer.
 
-use reovim_client::{
-    Host,
-    dev::{Clip, Table},
-};
-use reovim_client_api::{git, looks};
-use reovim_git_api::index;
-use reovim_host::process::{Program, Service};
-use reovim_kernel_interface::{Calls, ModuleId, Rd, Rights, process};
-use reovim_plugin_git::Git;
-use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, frame, opened, typed};
+mod scene;
+
+#[path = "service/admission.rs"]
+mod admission;
+
+use reovim_client_api::git;
+use reovim_kernel_interface::{Calls, Rd, Rights};
+use reovim_rig::{Rig, frame, typed};
 use reovim_sdk::{cell, ops, walk::ROOT};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    time::{Duration, Instant},
-};
-
-struct Requests(Rc<RefCell<Vec<index::Request>>>);
-struct Transaction(Cell<bool>);
-
-impl index::Transactions for Requests {
-    fn begin(
-        &self,
-        request: index::Request,
-    ) -> Result<Box<dyn index::Transaction>, index::Failure> {
-        self.0.borrow_mut().push(request);
-        Ok(Box::new(Transaction(Cell::new(false))))
-    }
-}
-
-impl index::Transaction for Transaction {
-    fn poll(&mut self) -> index::Status {
-        if self.0.get() {
-            index::Status::Committed
-        } else {
-            index::Status::Prepared
-        }
-    }
-    fn commit(&mut self) -> Result<(), index::Failure> {
-        self.0.set(true);
-        Ok(())
-    }
-}
-
-struct Scene {
-    rig: Rig,
-    host: Rc<Host>,
-    editor: Rc<Editor>,
-    tui: reovim_client_tui::Tui,
-    service: Rc<Git>,
-    module: ModuleId,
-    requests: Rc<RefCell<Vec<index::Request>>>,
-    now: u64,
-}
+use scene::{Scene, commit, git};
+use std::time::{Duration, Instant};
 
 impl Scene {
-    fn new(name: &str, old: &[u8], new: &[u8]) -> Self {
-        let rig = Rig::new(name);
-        git(&rig, &["init", "--initial-branch=main"]);
-        rig.file("file", old);
-        git(&rig, &["add", "file"]);
-        rig.file("file", new);
-        Self::over(rig, "file")
-    }
-
-    fn over(rig: Rig, file: &str) -> Self {
-        Self::with_process(rig, file, |native| Rc::new(native))
-    }
-
-    fn with_process(
-        rig: Rig,
-        file: &str,
-        bind: impl FnOnce(Service) -> Rc<dyn process::Processes>,
-    ) -> Self {
-        rig.unload("fs").unwrap();
-        let root = rig.dir().to_str().unwrap();
-        let (fs, directory) = reovim_module_fs::bound(root);
-        rig.load("fs", fs).unwrap();
-        let process = bind(Service::new(
-            "git",
-            vec![Program {
-                name: "git".into(),
-                executable: b"/usr/bin/git".to_vec(),
-                directories: vec![root.as_bytes().to_vec()],
-                environment: vec![(
-                    b"GIT_CONFIG_GLOBAL".to_vec(),
-                    b"/dev/null".to_vec(),
-                )],
-                override_keys: vec![b"GIT_CEILING_DIRECTORIES".to_vec()],
-                capture_stdout: true,
-                capture_stderr: true,
-                deadline_ms: 10000,
-            }],
-            None,
-        ));
-        let requests = Rc::new(RefCell::new(Vec::new()));
-        rig.load(
-            "git",
-            reovim_module_git::within(
-                process,
-                directory,
-                Rc::new(Requests(requests.clone())),
-                Rc::new(reovim_git_api::checkout::Unsupported),
-                root.as_bytes().to_vec(),
-            ),
-        )
-        .unwrap();
-        let host = rig.utilities();
-        let service = Git::new();
-        let booted = service.booted();
-        let module = host.load("git", booted.module, booted.drivers).unwrap();
-        let editor = Editor::new();
-        let vim = editor.clone();
-        let table: Table =
-            Box::new(move |_| Some(("vim".into(), vim.booted())));
-        let mut tui =
-            opened(&host, table, Clip::none(), "", Some(file), None).unwrap();
-        let picker = reovim_plugin_picker::boot();
-        host.load("picker", picker.module, picker.drivers).unwrap();
-        frame(&mut tui);
-        Self { rig, host, editor, tui, service, module, requests, now: 0 }
-    }
-
-    fn tick(&mut self) {
-        self.now += 1_000_000;
-        self.service.tick(&self.host.calls(self.module), self.now).unwrap();
-        self.tui.tick().unwrap();
-    }
-
-    fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        self.tick();
-        while !self.settled() {
-            assert!(
-                Instant::now() < deadline,
-                "Git presentation never settled"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-            self.tick();
-        }
-    }
-
-    fn settled(&self) -> bool {
-        let own = self.host.own();
-        let mut ctx: &dyn Calls = &own;
-        let name =
-            ops::info(ctx, self.tui.over().unwrap()).unwrap().name.unwrap();
-        let rd = cell::resolve(ctx, ROOT, &format!("/self/git/{name}/looks"))
-            .unwrap();
-        let h = ctx.open(rd, Rights::READ).unwrap();
-        let reply = looks::Call(&mut ctx, h)
-            .runs(looks::Range {
-                from: 0,
-                to: 10000,
-                window: reovim_client_api::NONE,
-            })
-            .unwrap();
-        ops::close(ctx, h).unwrap();
-        reply.settled
-    }
-
     fn wait_request(&mut self, path: &[u8], repository: &str) {
         let root = if repository.is_empty() {
             self.rig.dir().to_path_buf()
@@ -184,42 +35,41 @@ impl Scene {
         })
     }
 
-    fn signs(&self) -> Vec<(u64, String)> {
-        self.signs_for(self.tui.over().unwrap())
+    fn picker(&self) -> String {
+        use reovim_client_api::{NONE, window};
+        let ctx = self.host.own();
+        let rd = cell::resolve(&ctx, ROOT, "/self/picker/view").unwrap();
+        let view: window::View =
+            reovim_sdk::decode(&ops::bytes(&ctx, rd).unwrap()).unwrap();
+        if view.over == NONE {
+            return String::new();
+        }
+        String::from_utf8(ops::bytes(&ctx, view.over).unwrap()).unwrap()
     }
 
-    fn signs_for(&self, draft: Rd) -> Vec<(u64, String)> {
-        let own = self.host.own();
-        let mut ctx: &dyn Calls = &own;
-        let name = ops::info(ctx, draft).unwrap().name.unwrap();
-        let rd = cell::resolve(ctx, ROOT, &format!("/self/git/{name}/looks"))
-            .unwrap();
-        let h = ctx.open(rd, Rights::READ).unwrap();
-        let reply = looks::Call(&mut ctx, h)
-            .signs(looks::Range {
-                from: 0,
-                to: 10000,
-                window: reovim_client_api::NONE,
-            })
-            .unwrap();
-        ops::close(ctx, h).unwrap();
-        reply.into_iter().map(|sign| (sign.line, sign.glyph)).collect()
+    fn until(&mut self, description: &str, condition: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !condition(self) {
+            assert!(
+                Instant::now() < deadline,
+                "{description}: {:?}",
+                self.notices()
+            );
+            self.tick();
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
-#[path = "service/admission.rs"]
-mod admission;
-
-fn git(rig: &Rig, args: &[&str]) -> Vec<u8> {
-    let out = std::process::Command::new("/usr/bin/git")
-        .current_dir(rig.dir())
-        .args(["-c", "maintenance.auto=false"])
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{:?}", out.stderr);
-    out.stdout
+fn offering(
+    ctx: &dyn Calls,
+    parent: Rd,
+    api: reovim_kernel_interface::Hash,
+) -> Option<Rd> {
+    ops::children(ctx, parent)
+        .unwrap()
+        .into_iter()
+        .find(|&rd| ops::info(ctx, rd).unwrap().apis.contains(&api))
 }
 
 type MarkCase<'a> = (&'a str, &'a [u8], &'a [u8], &'a [(u64, &'a str)]);
@@ -375,15 +225,11 @@ fn preview_reads_only_the_selected_hunk_and_unload_retires_results() {
     }
     ops::close(&scene.host.own(), h).unwrap();
     let root = cell::resolve(&scene.host.own(), ROOT, "/module/git").unwrap();
-    let repositories = ops::children(&scene.host.own(), root).unwrap();
+    let api = reovim_git_api::repository::hash();
+    let repo = offering(&scene.host.own(), root, api).unwrap();
     scene.host.unload("git").unwrap();
-    for rd in repositories {
-        if ops::info(&scene.host.own(), rd)
-            .is_ok_and(|info| info.name.as_deref() != Some("open"))
-        {
-            panic!("repository survived Plugin unload");
-        }
-    }
+    assert!(ops::info(&scene.host.own(), repo).is_err());
+    assert!(offering(&scene.host.own(), root, api).is_none());
 }
 
 fn oracle_marks(patch: &[u8]) -> Vec<(u64, String)> {
@@ -458,66 +304,6 @@ fn each_file_selects_its_enclosing_repository_and_nonrepositories_are_quiet() {
     );
     ops::close(&own, h).unwrap();
     assert!(!frame(&mut scene.tui).status.contains("NotRepository"));
-}
-
-impl Scene {
-    fn picker(&self) -> String {
-        use reovim_client_api::{NONE, window};
-        let ctx = self.host.own();
-        let rd = cell::resolve(&ctx, ROOT, "/self/picker/view").unwrap();
-        let view: window::View =
-            reovim_sdk::decode(&ops::bytes(&ctx, rd).unwrap()).unwrap();
-        if view.over == NONE {
-            return String::new();
-        }
-        String::from_utf8(ops::bytes(&ctx, view.over).unwrap()).unwrap()
-    }
-
-    fn notices(&self) -> Vec<String> {
-        let ctx = self.host.own();
-        let rd = cell::resolve(&ctx, ROOT, "/self/git/messages").unwrap();
-        let h = ctx.open(rd, Rights::READ).unwrap();
-        let bytes = ops::read(&ctx, h, 1, 65536).unwrap();
-        ops::close(&ctx, h).unwrap();
-        let notices: Vec<reovim_client_api::chrome::messages::Message> =
-            reovim_client_region::messages::parse(&bytes).unwrap();
-        notices.into_iter().map(|notice| notice.text).collect()
-    }
-
-    fn until(&mut self, description: &str, condition: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !condition(self) {
-            assert!(
-                Instant::now() < deadline,
-                "{description}: {:?}",
-                self.notices()
-            );
-            self.tick();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    fn command(&mut self, command: &str) {
-        self.editor.line(&self.host.own(), command).unwrap();
-        self.tui.tick().unwrap();
-    }
-}
-
-fn commit(rig: &Rig, message: &str) {
-    git(rig, &["add", "file"]);
-    git(
-        rig,
-        &[
-            "-c",
-            "user.name=Native Author",
-            "-c",
-            "user.email=native@example.test",
-            "commit",
-            "--quiet",
-            "-m",
-            message,
-        ],
-    );
 }
 
 #[test]
@@ -622,23 +408,9 @@ fn moved_draft_discards_pending_blame_and_owner_unload_closes_menu() {
     scene.command("GitBlameLine");
     let own = scene.host.own();
     let root = cell::resolve(&own, ROOT, "/module/git").unwrap();
-    let repo = ops::children(&own, root)
-        .unwrap()
-        .into_iter()
-        .find(|rd| {
-            ops::info(&own, *rd).unwrap().name.as_deref() != Some("open")
-        })
-        .unwrap();
-    let pending = ops::children(&own, repo)
-        .unwrap()
-        .into_iter()
-        .find(|rd| {
-            ops::info(&own, *rd)
-                .unwrap()
-                .apis
-                .contains(&reovim_git_api::result::hash())
-        })
-        .unwrap();
+    let repo =
+        offering(&own, root, reovim_git_api::repository::hash()).unwrap();
+    let pending = offering(&own, repo, reovim_git_api::result::hash()).unwrap();
     typed(&mut scene.tui, "ityped ");
     scene.until("stale blame retired", |s| {
         ops::info(&s.host.own(), pending).is_err()

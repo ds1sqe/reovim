@@ -14,6 +14,7 @@ fn aggregate_pressure_and_completion_release_reservations() {
     let mut second = Held::new(shared.clone()).unwrap();
     assert_eq!(second.claim(1 << 20), Err(Error::NoSpace));
     first.retain(1024);
+    assert_eq!(shared.get(), 2 * (256 << 10) + 1024);
     second.claim(1 << 20).unwrap();
     drop(first);
     drop(second);

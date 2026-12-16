@@ -1,4 +1,9 @@
 use super::*;
+use reovim_host::process::Service;
+use reovim_kernel_interface::process;
+use scene::progress::{Comparison, progress};
+use scene::{pin_repositories, plan_files, plans};
+use std::{cell::Cell, rc::Rc};
 
 #[test]
 fn hidden_files_keep_their_text_and_recover_their_git_signs() {
@@ -28,14 +33,15 @@ fn ordinary_switches_leave_repository_admission_to_idle() {
     let host = scene.host.clone();
     let ctx = host.own();
     let root = cell::resolve(&ctx, ROOT, "/module/git").unwrap();
-    let open = ops::lookup(&ctx, root, "open").unwrap();
+    let before = ops::children(&ctx, root).unwrap();
+    assert!(offering(&ctx, root, reovim_git_api::repository::hash()).is_none());
     for (keys, content) in
         [(":e p1<CR>", "plan 1"), (":bn<CR>", "plan 0"), ("<C-^>", "plan 1")]
     {
         typed(&mut scene.tui, keys);
         let drawn = frame(&mut scene.tui);
         assert!(drawn.lines.iter().any(|line| line.trim() == content));
-        assert_eq!(ops::children(&ctx, root).unwrap(), [open]);
+        assert_eq!(ops::children(&ctx, root).unwrap(), before);
     }
     assert_signed(&mut scene, "plan 1");
 }
@@ -69,17 +75,6 @@ fn hiding_a_file_keeps_its_marks_and_releases_the_automatic_query() {
     assert_ne!(next, pending);
 }
 
-fn offering(
-    ctx: &dyn Calls,
-    parent: reovim_kernel_interface::Rd,
-    api: reovim_kernel_interface::Hash,
-) -> Option<reovim_kernel_interface::Rd> {
-    ops::children(ctx, parent)
-        .unwrap()
-        .into_iter()
-        .find(|&rd| ops::info(ctx, rd).unwrap().apis.contains(&api))
-}
-
 fn assert_signed(scene: &mut Scene, text: &str) {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
@@ -93,37 +88,8 @@ fn assert_signed(scene: &mut Scene, text: &str) {
             return;
         }
         assert!(Instant::now() < until, "missing sign for {text}: {drawn:?}");
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(1));
     }
-}
-
-fn plans(name: &str, count: usize) -> Scene {
-    Scene::over(plan_files(name, count), "p0")
-}
-
-fn plan_files(name: &str, count: usize) -> Rig {
-    let rig = Rig::new(name);
-    git(&rig, &["init", "--initial-branch=main"]);
-    for index in 0..count {
-        rig.file(&format!("p{index}"), b"original\n");
-    }
-    git(&rig, &["add", "."]);
-    git(
-        &rig,
-        &[
-            "-c",
-            "user.name=Editor",
-            "-c",
-            "user.email=editor@example.test",
-            "commit",
-            "-qm",
-            "plans",
-        ],
-    );
-    for index in 0..count {
-        rig.file(&format!("p{index}"), format!("plan {index}\n").as_bytes());
-    }
-    rig
 }
 
 fn current_git(scene: &Scene) -> reovim_kernel_interface::Rd {
@@ -191,7 +157,7 @@ fn a_waiting_shown_file_gets_signs_after_a_hidden_blame_finishes() {
     while scene.signs().is_empty() {
         scene.tick();
         assert!(Instant::now() < until, "waiting for p8");
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(scene.signs(), [(0, String::from("~"))]);
     assert!(
@@ -204,33 +170,17 @@ fn a_waiting_shown_file_gets_signs_after_a_hidden_blame_finishes() {
 
 #[test]
 fn provider_pressure_is_reported_and_the_waiting_file_recovers() {
-    use reovim_git_api::git_open;
-    use reovim_kernel_interface::Error;
     let mut scene = plans("git-provider-pressure", 2);
     let host = scene.host.clone();
     let ctx = host.own();
-    let directory = cell::resolve(&ctx, ROOT, "/module/fs/root").unwrap();
-    let opener = cell::resolve(&ctx, ROOT, "/module/git/open").unwrap();
-    let factory = ctx.open(opener, Rights::WRITE).unwrap();
-    let mut held = Vec::new();
-    loop {
-        match git_open::Call(&mut (&ctx as &dyn Calls), factory).open(directory)
-        {
-            Ok(repo) => held.push(ctx.open(repo, Rights::READ).unwrap()),
-            Err(Error::NoSpace) => break,
-            Err(error) => panic!("unexpected repository refusal: {error:?}"),
-        }
-    }
+    let held = pin_repositories(&ctx);
     scene.command("edit p1");
     scene.tick();
-    assert!(
-        scene.notices().iter().any(|text| text == "discover Git p1: NoSpace")
-    );
+    assert_eq!(scene.notices(), ["Git: NoSpace p1"]);
     assert_eq!(scene.signs(), []);
     typed(&mut scene.tui, ":GitBranches<CR>");
     assert_eq!(scene.editor.message(), "GitBranches: NoSpace");
     ops::shut(&ctx, &held);
-    ops::close(&ctx, factory).unwrap();
     assert_signed(&mut scene, "plan 1");
 }
 
@@ -263,23 +213,29 @@ fn check_return(name: &str, overdue: bool) {
         scene.now += 2_000_000_000;
     }
     scene.command("edit p1");
+    let installed = ops::children(&ctx, returning).unwrap();
     if !overdue {
         scene.tick();
-        assert!(scene.settled());
+        assert_eq!(ops::children(&ctx, returning).unwrap(), installed);
+        assert_ne!(progress(&ctx, installed[0]).total, 0);
+        assert!(!scene.service.returning());
         scene.now += 2_000_000_000;
     }
     assert_eq!(scene.signs(), [(0, String::from("~"))]);
     let kept = ops::children(&ctx, other).unwrap();
-    let installed = ops::children(&ctx, returning).unwrap();
     scene.tick();
-    assert!(!scene.settled());
+    let pending = new_child(&ctx, returning, &installed);
+    assert_eq!(progress(&ctx, pending).total, 0);
+    assert!(scene.service.returning());
     assert_ne!(ops::children(&ctx, other).unwrap(), kept);
-    finish_comparison(&ctx, new_child(&ctx, returning, &installed));
+    finish_comparison(&ctx, pending);
     // The ready result needs one turn to read its page and one to publish.
     scene.tick();
     scene.tick();
     assert_eq!(scene.signs(), [], "p1 still shows its stale sign");
-    assert!(scene.settled());
+    assert_eq!(ops::children(&ctx, returning).unwrap(), [pending]);
+    assert_ne!(progress(&ctx, pending).total, 0);
+    assert!(!scene.service.returning());
 }
 
 fn new_child(ctx: &dyn Calls, parent: Rd, previous: &[Rd]) -> Rd {
@@ -301,7 +257,7 @@ fn finish_comparison(mut ctx: &dyn Calls, rd: Rd) {
             break;
         }
         assert!(Instant::now() < until, "Git comparison did not finish");
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(1));
     }
     ops::close(ctx, h).unwrap();
 }
@@ -369,6 +325,7 @@ fn repeated_returns_allow_another_shown_file_to_refresh() {
             return;
         }
         assert!(Instant::now() < deadline, "p1 kept its stale sign");
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -442,5 +399,5 @@ fn a_pending_return_allows_another_shown_file_to_refresh() {
     git(&scene.rig, &["add", "p0"]);
     scene.now += 2_000_000_000;
     scene.until("p0 clears its stale sign", |s| s.signs_for(other).is_empty());
-    assert!(!scene.settled());
+    Comparison::started(&scene, scene.tui.over().unwrap());
 }

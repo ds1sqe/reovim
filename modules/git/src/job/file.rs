@@ -24,7 +24,7 @@ impl Job {
         };
         let entries = entries(&out, &path)?;
         if verify {
-            return self.verified(&entries, held);
+            return self.verified(&entries);
         }
         if entries.iter().any(|e| e.stage != 0) {
             return Err(named("Unmerged"));
@@ -40,11 +40,8 @@ impl Job {
     pub(super) fn verified(
         &mut self,
         entries: &[parse::Index],
-        held: &mut Held,
     ) -> Result<(), Failure> {
         if entries == self.index {
-            // Line tables, edit trace, reversed edits and typed hunk metadata.
-            held.claim(14 << 20)?;
             self.phase = Phase::OldLines;
             return Ok(());
         }

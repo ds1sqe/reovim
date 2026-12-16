@@ -910,25 +910,15 @@ pub fn declarations_observed(
 
 fn apis() -> Vec<Api> {
     use reovim_client_api as client;
+    use reovim_git_api as git;
     use reovim_text_api as text;
     let mut apis = Vec::new();
     let mut add = |home, decl, text| apis.push(Api { home, decl, text });
     add("client", client::clipboard::decl(), client::clipboard::text("client"));
-    add(
-        "git",
-        reovim_git_api::git_open::decl(),
-        reovim_git_api::git_open::text("git"),
-    );
-    add(
-        "git",
-        reovim_git_api::repository::decl(),
-        reovim_git_api::repository::text("git"),
-    );
-    add(
-        "git",
-        reovim_git_api::result::decl(),
-        reovim_git_api::result::text("git"),
-    );
+    add("git", git::git_open::decl(), git::git_open::text("git"));
+    add("git", git::git_memory::decl(), git::git_memory::text("git"));
+    add("git", git::repository::decl(), git::repository::text("git"));
+    add("git", git::result::decl(), git::result::text("git"));
     add(
         "mesh",
         reovim_mesh_api::mesh_open::decl(),

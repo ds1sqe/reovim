@@ -111,6 +111,7 @@ fn declarations_load() {
     }
     let mut session = fipe::session::Session::new(declarations);
     let source = concat!(
+        "use git.git_memory\n",
         "use client.picker\nuse client.pick_owner\n",
         "use client.keymap\nuse client.whichkey\n",
         "use client.view_options\nuse client.rows\nuse client.theme\n1",
@@ -120,6 +121,13 @@ fn declarations_load() {
     };
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     assert!(report.unit.is_some());
+}
+
+#[test]
+fn git_memory_keeps_the_providers_record_type() {
+    use reovim_sdk::Typed;
+    let memory = reovim_git_api::git_memory::Memory::ty();
+    assert_eq!(declared_type("git.git_memory", "Memory"), Ok(memory));
 }
 
 #[test]

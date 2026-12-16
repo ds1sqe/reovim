@@ -107,3 +107,46 @@ shown wide 'wide .*start'
 keys wide : qa Enter
 ended wide
 [[ "$ENDED" == 0 ]] || fail "restored tree did not quit"
+
+# Eight changed files share a tab. Look for all eight lines in one frame
+# both before leaving and after staging from outside the editor.
+git_rows() {
+    local mark=$1 n pane
+    for n in {0..7}; do
+        shown gitfiles "^${mark}EDIT p$n$"
+    done
+    pane="$("${TMUX[@]}" capture-pane -p -t gitfiles)"
+    for n in {0..7}; do
+        grep -qx "${mark}EDIT p$n" <<< "$pane" \
+            || fail "missing ${mark}EDIT p$n in eight windows"
+    done
+}
+
+git init -q "$DIR/gitfiles"
+for n in {0..8}; do
+    printf 'plan %s\noriginal\n' "$n" > "$DIR/gitfiles/p$n.txt"
+done
+git -C "$DIR/gitfiles" add p{0..8}.txt
+for n in {0..8}; do
+    printf 'plan %s\nEDIT p%s\n' "$n" "$n" > "$DIR/gitfiles/p$n.txt"
+done
+sized gitfiles "$DIR/gitfiles" 120 80 "$BIN p0.txt"
+editing gitfiles p0.txt
+keys gitfiles ':set nofocuscolumns' Enter ':set noautoresize' Enter
+shown gitfiles 'autoresize: off' bottom
+for n in {1..7}; do
+    keys gitfiles ":sp p$n.txt" Enter
+    editing gitfiles "p$n.txt"
+done
+git_rows '~'
+keys gitfiles ':tabnew p8.txt' Enter
+shown gitfiles '^~EDIT p8$'
+git -C "$DIR/gitfiles" add p{0..7}.txt
+keys gitfiles ':tabprevious' Enter
+editing gitfiles p7.txt
+git_rows ''
+history="$("$BIN" cli cat /session/1/client/1/self/notifications/history)"
+[[ "$history" != *NoSpace* ]] || fail "eight Git files refused: $history"
+keys gitfiles ':qa' Enter
+ended gitfiles
+[[ "$ENDED" == 0 ]] || fail "eight Git files did not quit"

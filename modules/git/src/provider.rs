@@ -1,6 +1,7 @@
 //! Resource dispatch; owner borrows end before every call into another Module.
 
 use alloc::{format, string::ToString, vec::Vec};
+use reovim_git_api::git_memory;
 use reovim_kernel_interface::{
     Calls, Driver, DriverId, Error, Flags, Hash, Module, Rd, Reply, Rights,
     part,
@@ -26,6 +27,23 @@ impl Git {
 
     fn node(&self, rd: Rd) -> Result<(Rd, Part), Error> {
         self.state.borrow().nodes.get(&rd).copied().ok_or(Error::Gone)
+    }
+
+    fn observe<T>(
+        &self,
+        ctx: &dyn Calls,
+        operation: impl FnOnce() -> Result<T, Error>,
+    ) -> Reply<T> {
+        let before = self.memory.get();
+        let outcome = operation();
+        let cell = self.state.borrow().memory_cell;
+        if before != self.memory.get()
+            && let Some(rd) = cell
+        {
+            // Reporting usage must not undo an accepted open or close.
+            let _ = ctx.changed(rd, reovim_kernel_interface::Kind::Modify);
+        }
+        outcome.into()
     }
 
     fn pump(&self, ctx: &dyn Calls, root: Rd) -> Result<(), Error> {
@@ -120,6 +138,10 @@ impl Git {
             Part::Progress => encode(&result.ok_or(Error::Gone)?.progress),
             Part::Result => return text(result.ok_or(Error::Gone)?, at, len),
             Part::Open => b"open(root: Rd) -> repository\n".to_vec(),
+            Part::Memory => encode(&git_memory::Memory {
+                used: self.memory.get() as u64,
+                limit: crate::memory::TOTAL as u64,
+            }),
             Part::Repository => concat!(
                 "status(), diff(file), blame(file), hunks(file), ",
                 "branches(), log(request), show(commit), stage(hunk), ",
@@ -159,9 +181,13 @@ impl Module for Git {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
         let rd = ctx.register(DriverId(0), home, Some("open"))?;
         ctx.report(rd, Flags::READ.union(Flags::WRITE), &self.decls[..1])?;
+        let memory = ctx.register(DriverId(0), home, Some("memory"))?;
+        ctx.report(memory, Flags::READ, &[git_memory::decl()])?;
         let mut state = self.state.borrow_mut();
         state.home = Some(home);
+        state.memory_cell = Some(memory);
         state.nodes.insert(rd, (rd, Part::Open));
+        state.nodes.insert(memory, (memory, Part::Memory));
         Ok(())
     }
 
@@ -172,7 +198,7 @@ impl Module for Git {
 
 impl Driver for Git {
     fn open(&self, ctx: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
-        self.opened(ctx, rd, rights).into()
+        self.observe(ctx, || self.opened(ctx, rd, rights))
     }
 
     fn lookup(&self, _: &dyn Calls, rd: Rd, name: &str) -> Reply<Rd> {
@@ -190,7 +216,7 @@ impl Driver for Git {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
-        self.rd(h).and_then(|rd| self.read_node(ctx, rd, at, len)).into()
+        self.observe(ctx, || self.read_node(ctx, self.rd(h)?, at, len))
     }
 
     fn call(
@@ -201,13 +227,11 @@ impl Driver for Git {
         number: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
-        self.rd(h)
-            .and_then(|rd| self.called(ctx, rd, api, number, input))
-            .into()
+        self.observe(ctx, || self.called(ctx, self.rd(h)?, api, number, input))
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
-        self.closed(ctx, h).into()
+        self.observe(ctx, || self.closed(ctx, h))
     }
 }
 

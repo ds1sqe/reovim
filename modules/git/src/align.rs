@@ -1,11 +1,15 @@
 //! Sliced Myers shortest edit paths, with a bounded retained trace.
 
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 use reovim_kernel_interface::Error;
 
-use crate::lines::{Lines, TRACE};
+use crate::{
+    lines::{Lines, TRACE},
+    memory::Held,
+};
 
 const WORK: usize = 1 << 24;
+const CELLS: usize = TRACE / 2 / core::mem::size_of::<usize>();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Edit {
@@ -15,8 +19,7 @@ pub enum Edit {
 }
 
 pub struct Align {
-    trace: Vec<Vec<usize>>,
-    current: Vec<usize>,
+    trace: Vec<usize>,
     d: usize,
     i: usize,
     x: usize,
@@ -24,16 +27,14 @@ pub struct Align {
     compared: usize,
     started: bool,
     work: usize,
-    cells: usize,
     back: bool,
     pub(super) edits: Vec<Edit>,
 }
 
 impl Align {
-    pub(super) fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             trace: Vec::new(),
-            current: vec![0],
             d: 0,
             i: 0,
             x: 0,
@@ -41,7 +42,6 @@ impl Align {
             compared: 0,
             started: false,
             work: 0,
-            cells: 1,
             back: false,
             edits: Vec::new(),
         }
@@ -52,11 +52,12 @@ impl Align {
         old: (&[u8], &Lines),
         new: (&[u8], &Lines),
         budget: &mut usize,
+        held: &mut Held,
     ) -> Result<bool, Error> {
         if self.back {
-            return self.backtrack(old.1, new.1, budget);
+            return reverse(self, old.1, new.1, budget, held);
         }
-        forward(self, old, new, budget)
+        forward(self, old, new, budget, held)
     }
 
     fn spend(
@@ -86,7 +87,7 @@ impl Align {
         if self.d == 0 {
             return 0;
         }
-        let previous = &self.trace[self.d - 1];
+        let previous = self.previous_row();
         if insertion(previous, self.d, self.i) {
             previous[self.i]
         } else {
@@ -94,31 +95,27 @@ impl Align {
         }
     }
 
-    fn next(&mut self) -> Result<(), Error> {
+    fn previous_row(&self) -> &[usize] {
+        // Rows have lengths 1, 2, ..., d. Both walks need row d - 1.
+        let start = self.d * (self.d - 1) / 2;
+        &self.trace[start..start + self.d]
+    }
+
+    fn next(&mut self, held: &mut Held) -> Result<(), Error> {
+        if self.i == 0 {
+            held.bounded(&mut self.trace, self.d + 1, CELLS)?;
+        }
+        self.trace.push(self.x);
         self.i += 1;
         if self.i <= self.d {
             return Ok(());
         }
         self.d += 1;
         self.i = 0;
-        self.cells += self.d + 1;
-        if self.cells > TRACE / 2 / core::mem::size_of::<usize>() {
+        if self.trace.len() + self.d + 1 > CELLS {
             return Err(Error::NoSpace);
         }
-        let mut next = Vec::new();
-        next.try_reserve_exact(self.d + 1).map_err(|_| Error::NoSpace)?;
-        next.resize(self.d + 1, 0);
-        self.trace.push(core::mem::replace(&mut self.current, next));
         Ok(())
-    }
-
-    fn backtrack(
-        &mut self,
-        old: &Lines,
-        new: &Lines,
-        budget: &mut usize,
-    ) -> Result<bool, Error> {
-        reverse(self, old, new, budget)
     }
 
     fn reverse_edit(&mut self) -> Result<Edit, Error> {
@@ -144,7 +141,7 @@ impl Align {
             .and_then(|n| n.checked_sub(self.y))
             .ok_or(Error::Invalid)?
             / 2;
-        let previous = &self.trace[self.d - 1];
+        let previous = self.previous_row();
         let insert = insertion(previous, self.d, index);
         let i = if insert { index } else { index - 1 };
         let x = *previous.get(i).ok_or(Error::Invalid)?;
@@ -168,6 +165,7 @@ fn forward(
     old: (&[u8], &Lines),
     new: (&[u8], &Lines),
     budget: &mut usize,
+    held: &mut Held,
 ) -> Result<bool, Error> {
     while *budget > 0 {
         this.spend(budget, 1)?;
@@ -177,13 +175,12 @@ fn forward(
         if !snake(this, old, new, budget)? {
             return Ok(false);
         }
-        this.current[this.i] = this.x;
         this.started = false;
         if this.x == old.1.items.len() && this.y == new.1.items.len() {
             this.back = true;
             return Ok(false);
         }
-        this.next()?;
+        this.next(held)?;
     }
     Ok(false)
 }
@@ -193,16 +190,22 @@ fn reverse(
     old: &Lines,
     new: &Lines,
     budget: &mut usize,
+    held: &mut Held,
 ) -> Result<bool, Error> {
     while *budget > 0 && (this.x != 0 || this.y != 0) {
         let edit = this.reverse_edit()?;
         if this.edits.len() >= old.items.len() + new.items.len() {
             return Err(Error::Invalid);
         }
+        held.vector(&mut this.edits, 1)?;
         this.edits.push(edit);
         this.spend(budget, 1)?;
     }
-    Ok(this.x == 0 && this.y == 0)
+    let done = this.x == 0 && this.y == 0;
+    if done {
+        held.discard(&mut this.trace);
+    }
+    Ok(done)
 }
 
 fn snake(

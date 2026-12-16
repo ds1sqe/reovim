@@ -3,21 +3,24 @@
 use crate::{
     align::{Align, Edit},
     lines::Lines,
+    memory::Held,
 };
-use alloc::{vec, vec::Vec};
+use alloc::{rc::Rc, vec, vec::Vec};
 
 fn lines(bytes: &[u8]) -> Lines {
+    let mut held = Held::new(Rc::default()).unwrap();
     let mut lines = Lines::new();
-    while !lines.step(bytes, &mut 3).unwrap() {}
+    while !lines.step(bytes, &mut 3, &mut held).unwrap() {}
     lines
 }
 
 fn edits(a: &[u8], b: &[u8]) -> Vec<Edit> {
     let old = lines(a);
     let new = lines(b);
+    let mut held = Held::new(Rc::default()).unwrap();
     let mut align = Align::new();
     for _ in 0..100_000 {
-        if align.step((a, &old), (b, &new), &mut 3).unwrap() {
+        if align.step((a, &old), (b, &new), &mut 3, &mut held).unwrap() {
             align.edits.reverse();
             return align.edits;
         }
@@ -121,8 +124,9 @@ fn matching_hashes_still_compare_actual_payload() {
     let old = lines(a);
     let mut new = lines(b);
     new.items[0].hash = old.items[0].hash;
+    let mut held = Held::new(Rc::default()).unwrap();
     let mut align = Align::new();
-    while !align.step((a, &old), (b, &new), &mut 2).unwrap() {}
+    while !align.step((a, &old), (b, &new), &mut 2, &mut held).unwrap() {}
     align.edits.reverse();
     assert_eq!(align.edits, [Edit::Delete, Edit::Insert]);
     assert_eq!(old.at(0, a.len()), 0);
@@ -135,9 +139,10 @@ fn excessive_edit_distance_refuses_instead_of_returning_an_approximation() {
     let b = b"new\n".repeat(2000);
     let old = lines(&a);
     let new = lines(&b);
+    let mut held = Held::new(Rc::default()).unwrap();
     let mut align = Align::new();
     loop {
-        match align.step((&a, &old), (&b, &new), &mut 16384) {
+        match align.step((&a, &old), (&b, &new), &mut 16384, &mut held) {
             Ok(false) => {}
             Ok(true) => panic!("oversized exact trace was admitted"),
             Err(error) => {

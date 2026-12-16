@@ -1,11 +1,52 @@
 //! Abandoned queries, child handles and pressure release their owners.
 
 use alloc::vec::Vec;
-use reovim_git_api::{repository, result};
+use reovim_git_api::{git_memory, repository, result};
 use reovim_kernel_interface::{Calls, Error, Rights};
 use reovim_sdk::{ops, progress};
 
 use crate::provider_tests::{complete, repository, suite};
+
+#[test]
+fn memory_reports_reservations_without_holding_a_result_open() {
+    let (rig, _fixture) = suite("git-memory");
+    let host = rig.host();
+    let mut ctx = &host.own() as &dyn Calls;
+    let rd = reovim_sdk::cell::resolve(
+        ctx,
+        reovim_sdk::walk::ROOT,
+        "/module/git/memory",
+    )
+    .unwrap();
+    assert!(ops::info(ctx, rd).unwrap().apis.contains(&git_memory::hash()));
+    let usage = |calls: &dyn Calls| {
+        let bytes = ops::bytes(calls, rd).unwrap();
+        let memory: git_memory::Memory = reovim_sdk::decode(&bytes).unwrap();
+        (memory.used, memory.limit)
+    };
+    assert_eq!(usage(ctx), (1 << 20, 64 << 20));
+    assert!(ctx.open(rd, Rights::WRITE).is_err());
+    let watch = ops::watch(ctx, rd).unwrap();
+    let (_, rh) = repository(ctx);
+    let (_, cursor) = ops::since(ctx, 0).unwrap();
+    let work = repository::Call(&mut ctx, rh).status().unwrap();
+    let (events, cursor) = ops::since(ctx, cursor).unwrap();
+    let changed = |e: &reovim_kernel_interface::Event| {
+        e.rd == rd && e.kind == reovim_kernel_interface::Kind::Modify
+    };
+    assert!(events.iter().any(changed));
+    let reserved = usage(ctx);
+    assert_eq!(reserved, ((1 << 20) + (256 << 10), 64 << 20));
+    let (events, cursor) = ops::since(ctx, cursor).unwrap();
+    assert!(!events.iter().any(changed));
+    let h = ctx.open(work, Rights::READ).unwrap();
+    ops::close(ctx, h).unwrap();
+    let (events, _) = ops::since(ctx, cursor).unwrap();
+    assert!(events.iter().any(changed));
+    assert_eq!(usage(ctx), (1 << 20, 64 << 20));
+    ops::close(ctx, watch).unwrap();
+    ops::close(ctx, rh).unwrap();
+}
 
 #[test]
 fn unopened_queries_retire_when_the_repository_is_released() {

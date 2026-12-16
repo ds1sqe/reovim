@@ -59,15 +59,14 @@ impl Git {
             .borrow_mut()
             .get_mut(&draft)
             .and_then(|(_, prior)| prior.replace(error));
-        if prior != Some(error) {
-            let name = source.1;
-            self.messages.push(
-                ctx,
-                4,
-                &format!("discover Git {name}: {error:?}"),
-            )?;
+        if prior == Some(error) {
+            return Ok(());
         }
-        Ok(())
+        let name = source.1;
+        if error == Error::NoSpace {
+            return self.no_space(ctx, &name);
+        }
+        self.messages.push(ctx, 4, &format!("discover Git {name}: {error:?}"))
     }
 
     pub(super) fn request(

@@ -71,17 +71,16 @@ fn captured_input_limit_refuses_before_materializing() {
 #[test]
 fn persistent_index_churn_exhausts_retries() {
     let mut job = Job::new(Rc::new(Unsupported), Vec::new(), None);
-    let mut held = Held::new(Rc::new(Cell::new(0))).unwrap();
     job.index = vec![crate::parse::Index {
         mode: 0o100_644,
         stage: 0,
         oid: crate::parse::oid(&[b'a'; 40]).unwrap(),
     }];
     for _ in 0..2 {
-        job.verified(&[], &mut held).unwrap_or_else(|e| panic!("{}", e.name));
+        job.verified(&[]).unwrap_or_else(|e| panic!("{}", e.name));
         assert!(matches!(job.phase, Phase::Index));
     }
-    let Err(failure) = job.verified(&[], &mut held) else {
+    let Err(failure) = job.verified(&[]) else {
         panic!("persistent index churn was accepted");
     };
     assert_eq!(failure.name, "Busy");

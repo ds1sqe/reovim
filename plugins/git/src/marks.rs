@@ -29,6 +29,24 @@ pub fn signs(hunks: &[Hunk], first: u64, last: u64) -> Vec<looks::Sign> {
     signs
 }
 
+// Hunk identity and the old text can change without moving a mark.
+// Include the offsets used to choose signs for a viewport's byte range.
+pub fn same(previous: Option<&crate::Query>, next: &crate::Query) -> bool {
+    let Some(old) = previous else { return next.hunks.is_empty() };
+    let mut marks = old.hunks.iter().map(mark);
+    if !marks.clone().eq(next.hunks.iter().map(mark)) {
+        return false;
+    }
+    old.revision == next.revision
+        || marks.all(|(at, n, ..)| {
+            let from = usize::try_from(at).unwrap_or(usize::MAX);
+            let count =
+                usize::try_from(n.saturating_add(1)).unwrap_or(usize::MAX);
+            let before = old.lines.iter().skip(from).take(count);
+            before.eq(next.lines.iter().skip(from).take(count))
+        })
+}
+
 fn mark(hunk: &Hunk) -> (u64, u64, &'static str, u64) {
     if hunk.buffer_lines == 0 {
         (line(hunk), 1, "_", sgr::RED)

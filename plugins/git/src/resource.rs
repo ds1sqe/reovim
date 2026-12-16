@@ -161,9 +161,8 @@ impl Git {
             action: None,
             preview: None,
             blame: None,
-            failure: None,
+            refresh_failure: None,
             reason: None,
-            not_repository: false,
         });
         self.waiting.borrow_mut().remove(&draft);
         Ok(())
@@ -336,12 +335,10 @@ impl looks::Api for Git {
         rd: Rd,
         _: looks::Range,
     ) -> Result<looks::Runs, Error> {
-        let at = self.presentation(rd)?;
-        Ok(looks::Runs {
-            items: Vec::new(),
-            settled: at
-                .is_none_or(|at| self.served.borrow()[at].query.is_none()),
-        })
+        self.presentation(rd)?;
+        // The installed signs are complete. A later comparison signals
+        // changed signs itself, without asking for a frame every turn.
+        Ok(looks::Runs { items: Vec::new(), settled: true })
     }
 
     fn lines(

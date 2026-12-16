@@ -30,6 +30,122 @@ const PARTIAL_TEST: &str = concat!(
     "a_partial_unicode_scalar_does_not_wait_for_its_remaining_bytes"
 );
 
+// Only the child of this test records the input chosen by drive and
+// the actual terminal wait at each transition between files and work.
+struct RemoteInput {
+    stream: UnixStream,
+    last: Option<(reovim_kernel_interface::Rd, bool)>,
+    early_key: bool,
+}
+
+thread_local! {
+    static REMOTE: std::cell::RefCell<Option<RemoteInput>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn before_background(event: Option<term::Event>) {
+    if event != Some(term::Event::Key(term::Key::Char('j'))) {
+        return;
+    }
+    REMOTE.with_borrow_mut(|observer| {
+        if let Some(record) = observer {
+            record.early_key = true;
+        }
+    });
+}
+
+pub(super) fn input_wait(tui: &Tui, returning: bool, wait: u64) {
+    REMOTE.with_borrow_mut(|observer| {
+        let Some(record) = observer else { return };
+        let Some(draft) = tui.over() else { return };
+        let state = (draft, returning);
+        if record.last.replace(state) != Some(state) {
+            record.stream.write_all(&[u8::try_from(wait).unwrap()]).unwrap();
+        }
+    });
+}
+
+#[test]
+fn remote_input_takes_a_key_before_background_work() {
+    if std::env::var_os(CHILD).is_some() {
+        remote_key();
+        return;
+    }
+    let session = Session(format!("reovim-remote-key-{}", std::process::id()));
+    let artifacts = std::env::temp_dir().join(&session.0);
+    std::fs::create_dir(&artifacts).unwrap();
+    let init = Command::new("git")
+        .current_dir(&artifacts)
+        .args(["init", "-q", "-b", "main"])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    std::fs::write(artifacts.join("note"), b"remote note\na\nb\n").unwrap();
+    std::fs::write(artifacts.join("other"), b"second file\n").unwrap();
+    let socket = artifacts.join("input.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (kernel, _modules) =
+        crate::server::boot(artifacts.to_str().unwrap(), &[], None)
+            .unwrap_or_else(|error| panic!("{error}"));
+    let address = artifacts.join("server.sock");
+    let mut links =
+        super::Links::listen(address.to_str().unwrap(), None, &kernel)
+            .unwrap_or_else(|error| panic!("{error}"));
+    launch(
+        &session,
+        &socket,
+        &artifacts,
+        "tui::history_tests::remote_input_takes_a_key_before_background_work",
+    );
+    session.run(&[
+        "set-window-option",
+        "-t",
+        "history",
+        "remain-on-exit",
+        "on",
+    ]);
+    let mut control = accept(&listener);
+    control.set_nonblocking(true).unwrap();
+    let mut read = || {
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut byte = [0];
+        loop {
+            assert!(Instant::now() < end, "remote input stalled");
+            links.step(&kernel, Some(Duration::from_millis(1)));
+            match control.read_exact(&mut byte) {
+                Ok(()) => break byte[0],
+                Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock),
+            }
+        }
+    };
+    assert_eq!(read(), 20, "first file");
+    // The waiting poll can take the first key. The next key must
+    // arrive at the start of its turn, before any Git work.
+    session.run(&["send-keys", "-t", "history", "jjj:e other", "Enter"]);
+    assert_eq!(read(), 20, "other file");
+    session.run(&["send-keys", "-t", "history", "C-^"]);
+    assert_eq!(read(), 1, "returning comparison");
+    assert_eq!(read(), 20, "finished comparison");
+    session.run(&["send-keys", "-t", "history", ":qa!", "Enter"]);
+    assert_eq!(read(), b'j', "remote callback missed the queued j");
+    std::fs::remove_dir_all(artifacts).unwrap();
+}
+
+fn remote_key() {
+    let stream =
+        UnixStream::connect(std::env::var_os(SOCKET).unwrap()).unwrap();
+    REMOTE.replace(Some(RemoteInput { stream, last: None, early_key: false }));
+    let address =
+        PathBuf::from(std::env::var_os(ARTIFACTS).unwrap()).join("server.sock");
+    let code = super::remote(address.to_str().unwrap(), None, &["note".into()])
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(code, 0);
+    let mut record = REMOTE.take().unwrap();
+    let answer = if record.early_key { b'j' } else { b'!' };
+    record.stream.write_all(&[answer]).unwrap();
+}
+
 #[test]
 fn a_partial_unicode_scalar_does_not_wait_for_its_remaining_bytes() {
     if std::env::var_os(CHILD).is_some() {

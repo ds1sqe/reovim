@@ -11,6 +11,21 @@ pub mod checkout;
 pub mod index;
 
 declare! {
+    /// Read `/module/git/memory` for current and maximum reserved bytes.
+    ///
+    /// ```
+    /// use reovim_git_api::git_memory::Memory;
+    /// let memory = Memory { used: 1 << 20, limit: 64 << 20 };
+    /// let bytes = reovim_sdk::encode(&memory);
+    /// let read: Memory = reovim_sdk::decode(&bytes).unwrap();
+    /// assert_eq!(read.limit - read.used, 63 << 20);
+    /// ```
+    #[allow(unused_imports, unused_variables)]
+    api git_memory ver 1 {}
+    record Memory { used: u64, limit: u64 }
+}
+
+declare! {
     /// `/module/git/open`: lease the repository enclosing an authorized
     /// directory Rd.
     api git_open ver 1 {

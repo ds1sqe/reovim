@@ -23,14 +23,10 @@ use reovim_sdk::path::{expand_home, under};
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, ops};
 
-use crate::Fail;
-use crate::local::Local;
-use crate::log::Sink;
-use crate::remote::Remote;
 use crate::server::{EDITOR_PREFIX, Links};
+use crate::{Fail, local::Local, log::Sink, remote::Remote};
 
-/// What runs between keys: nothing over the link, the server's step in
-/// the bare form.
+/// Poll input before background work. The bare form also serves peers.
 type Serve<'a> = &'a mut dyn FnMut(bool) -> Result<Option<term::Event>, Fail>;
 
 /// Which Plugin the binary makes for what a region is asked to show,
@@ -93,7 +89,7 @@ pub fn remote(
         ("", None, files.iter().map(|s| (s.as_str(), s.as_str())).collect()),
         Some(&waiting),
         Some(&notifier),
-        &mut |_| Ok(None),
+        &mut |admit| Ok(terminal_input(admit, 0, None)?),
         None,
     )
 }
@@ -695,6 +691,8 @@ fn drive(
         let admit = editor.input_room();
         let event = pending_input(&mut queued, admit, serve)
             .or_else(|failure| hosted_notice(tui, failure))?;
+        #[cfg(test)]
+        history_tests::before_background(event);
         let event = if event.is_some() {
             event
         } else {
@@ -1020,21 +1018,23 @@ fn execution_event(
         if picker_turn(editor, host, pick_slice) {
             return Ok(terminal_input(editor.input_room(), 0, None)?);
         }
-    }
-    if input.is_none() {
         input = terminal_input(editor.input_room(), 0, None)?;
     }
     let pairs = input.is_none()
         && tui
             .service("match pairs", editor.poll_pairs(&host.own()))
             .unwrap_or(false);
-    let maximum = if active || pairs || editor.waiting() { 1 } else { 20 };
+    let git = input.is_none() && services.git.returning();
+    let busy = active || pairs || editor.waiting() || git;
+    let maximum = if busy { 1 } else { 20 };
     let deadline = tui.wait_ms(maximum);
     let wait =
         tui.service("read presentation deadline", deadline).unwrap_or(maximum);
     if input.is_some() {
         Ok(input)
     } else {
+        #[cfg(test)]
+        history_tests::input_wait(tui, services.git.returning(), wait);
         Ok(terminal_input(editor.input_room(), wait, waiting)?)
     }
 }

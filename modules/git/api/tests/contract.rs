@@ -1,6 +1,6 @@
 //! Public declarations render, load and preserve byte identities.
 
-use reovim_git_api::{git_open, repository, result};
+use reovim_git_api::{git_memory, git_open, repository, result};
 use reovim_sdk::{decode, dynamic, encode};
 
 #[test]
@@ -16,6 +16,11 @@ fn renderings_load_and_check_buffer_hunk_calls() {
             git_open::text("git"),
         ),
         (
+            "git.git_memory",
+            include_str!("../git.git_memory.fipe"),
+            git_memory::text("git"),
+        ),
+        (
             "git.repository",
             include_str!("../git.repository.fipe"),
             repository::text("git"),
@@ -27,6 +32,8 @@ fn renderings_load_and_check_buffer_hunk_calls() {
     }
     let mut session = fipe::session::Session::new(declarations);
     for call in [
+        "use git.git_memory",
+        "usage = path => git.git_memory.at path",
         "use git.repository",
         concat!(
             "capture = h p b e => git.repository.hunks h ",

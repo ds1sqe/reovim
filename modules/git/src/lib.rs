@@ -29,6 +29,7 @@ use reovim_sdk::progress::Progress;
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Part {
     Open,
+    Memory,
     Repository,
     Result,
     State,
@@ -71,6 +72,7 @@ struct Observed {
 #[derive(Default)]
 struct State {
     home: Option<Rd>,
+    memory_cell: Option<Rd>,
     made: u64,
     cookie: u64,
     nodes: BTreeMap<Rd, (Rd, Part)>,

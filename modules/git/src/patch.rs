@@ -4,7 +4,7 @@ use alloc::{format, vec::Vec};
 use reovim_git_api::result::Hunk;
 use reovim_kernel_interface::Error;
 
-use crate::{align::Edit, lines::Lines};
+use crate::{align::Edit, lines::Lines, memory::Held};
 
 pub const PATCH: usize = 16 << 20;
 
@@ -49,15 +49,16 @@ impl Patch {
         old: (&[u8], &Lines),
         new: (&[u8], &Lines),
         budget: &mut usize,
+        held: &mut Held,
     ) -> Result<bool, Error> {
         while self.edit < edits.len() && *budget > 0 {
             let edit = edits[edits.len() - 1 - self.edit];
             self.edit += 1;
             *budget -= 1;
-            self.change(edit, old, new)?;
+            self.change(edit, old, new, held)?;
         }
         if self.edit == edits.len() && !self.grouped {
-            self.finish(old, new)?;
+            self.finish(old, new, held)?;
             self.grouped = true;
         }
         Ok(self.grouped)
@@ -68,9 +69,10 @@ impl Patch {
         edit: Edit,
         old: (&[u8], &Lines),
         new: (&[u8], &Lines),
+        held: &mut Held,
     ) -> Result<(), Error> {
         if edit == Edit::Equal {
-            self.finish(old, new)?;
+            self.finish(old, new, held)?;
         } else {
             self.changed.get_or_insert((self.x, self.y));
         }
@@ -83,11 +85,10 @@ impl Patch {
         &mut self,
         old: (&[u8], &Lines),
         new: (&[u8], &Lines),
+        held: &mut Held,
     ) -> Result<(), Error> {
         let Some((x, y)) = self.changed.take() else { return Ok(()) };
-        if self.hunks.len() >= 16384 {
-            return Err(Error::NoSpace);
-        }
+        held.bounded(&mut self.hunks, 1, 16384)?;
         let index_at = old.1.at(x, old.0.len());
         let buffer_at = new.1.at(y, new.0.len());
         self.hunks.push(Hunk {
@@ -110,36 +111,38 @@ impl Patch {
         old: (&[u8], &Lines),
         new: (&[u8], &Lines),
         budget: &mut usize,
+        held: &mut Held,
     ) -> Result<bool, Error> {
         if !self.header && !self.hunks.is_empty() {
-            self.heading(path)?;
+            self.heading(path, held)?;
             self.header = true;
             return Ok(false);
         }
         while self.hunk < self.hunks.len() && *budget > 0 {
-            self.part(old, new, budget)?;
+            self.part(old, new, budget, held)?;
         }
         Ok(self.hunk == self.hunks.len())
     }
 
-    fn heading(&mut self, path: &[u8]) -> Result<(), Error> {
+    fn heading(&mut self, path: &[u8], held: &mut Held) -> Result<(), Error> {
         let a = quoted(b"a/", path);
         let b = quoted(b"b/", path);
-        self.append(b"diff --git ")?;
-        self.append(&a)?;
-        self.append(b" ")?;
-        self.append(&b)?;
-        self.append(b"\n--- ")?;
-        self.append(&a)?;
+        let mut append = |bytes: &[u8]| self.append(bytes, held);
+        append(b"diff --git ")?;
+        append(&a)?;
+        append(b" ")?;
+        append(&b)?;
+        append(b"\n--- ")?;
+        append(&a)?;
         if path.contains(&b' ') && a.first() != Some(&b'"') {
-            self.append(b"\t")?;
+            append(b"\t")?;
         }
-        self.append(b"\n+++ ")?;
-        self.append(&b)?;
+        append(b"\n+++ ")?;
+        append(&b)?;
         if path.contains(&b' ') && b.first() != Some(&b'"') {
-            self.append(b"\t")?;
+            append(b"\t")?;
         }
-        self.append(b"\n")
+        append(b"\n")
     }
 
     fn part(
@@ -147,6 +150,7 @@ impl Patch {
         old: (&[u8], &Lines),
         new: (&[u8], &Lines),
         budget: &mut usize,
+        held: &mut Held,
     ) -> Result<(), Error> {
         let hunk = &self.hunks[self.hunk];
         if self.side == 0 {
@@ -155,7 +159,7 @@ impl Patch {
                 range(hunk.index_line, hunk.index_lines),
                 range(hunk.buffer_line, hunk.buffer_lines),
             );
-            self.append(heading.as_bytes())?;
+            self.append(heading.as_bytes(), held)?;
             self.side = 1;
         }
         let hunk = &self.hunks[self.hunk];
@@ -168,7 +172,12 @@ impl Patch {
             let line = lines.items[usize::try_from(first)
                 .map_err(|_| Error::Invalid)?
                 + self.line];
-            return self.payload(&data[line.start..line.end], prefix, budget);
+            return self.payload(
+                &data[line.start..line.end],
+                prefix,
+                budget,
+                held,
+            );
         }
         self.line = 0;
         self.side += 1;
@@ -185,17 +194,18 @@ impl Patch {
         line: &[u8],
         prefix: u8,
         budget: &mut usize,
+        held: &mut Held,
     ) -> Result<(), Error> {
         if !self.prefixed {
-            self.append(&[prefix])?;
+            self.append(&[prefix], held)?;
             self.prefixed = true;
         }
         let take = (line.len() - self.at).min(*budget);
-        self.append(&line[self.at..self.at + take])?;
+        self.append(&line[self.at..self.at + take], held)?;
         *budget -= take;
         self.at += take;
         if self.at == line.len() {
-            self.terminate_line(line)?;
+            self.terminate_line(line, held)?;
             self.at = 0;
             self.line += 1;
             self.prefixed = false;
@@ -203,18 +213,19 @@ impl Patch {
         Ok(())
     }
 
-    fn terminate_line(&mut self, line: &[u8]) -> Result<(), Error> {
+    fn terminate_line(
+        &mut self,
+        line: &[u8],
+        held: &mut Held,
+    ) -> Result<(), Error> {
         if line.last() != Some(&b'\n') {
-            self.append(b"\n\\ No newline at end of file\n")?;
+            self.append(b"\n\\ No newline at end of file\n", held)?;
         }
         Ok(())
     }
 
-    fn append(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if self.bytes.len().saturating_add(bytes.len()) > PATCH {
-            return Err(Error::NoSpace);
-        }
-        self.bytes.try_reserve(bytes.len()).map_err(|_| Error::NoSpace)?;
+    fn append(&mut self, bytes: &[u8], held: &mut Held) -> Result<(), Error> {
+        held.bounded(&mut self.bytes, bytes.len(), PATCH)?;
         self.bytes.extend_from_slice(bytes);
         Ok(())
     }

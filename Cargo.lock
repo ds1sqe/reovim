@@ -595,6 +595,7 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-module-fs",
  "reovim-module-git",
+ "reovim-plugin-notifications",
  "reovim-plugin-picker",
  "reovim-plugin-vim-host",
  "reovim-rig",

@@ -27,6 +27,7 @@ reply. Results have READ and CONTAINER rights and `result/1`; each has a
 [Progress](../../sdk/rust/src/progress.rs), plus a `state` READ child encoding
 `State`. The result root reads a human-readable state; paths and diagnostics
 escape control and non-UTF-8 bytes. Typed callers use `state()`.
+`/module/git/memory` is read-only (`git_memory/1`, `used` and `limit` in bytes).
 
 Consumers retain a READ handle on each result. Work begins on the first
 reader; a returned but unopened Rd holds no running job. Each result retains

@@ -1,0 +1,19 @@
+##! Read `/module/git/memory` for current and maximum reserved bytes.
+##!
+##! ```
+##! use reovim_git_api::git_memory::Memory;
+##! let memory = Memory { used: 1 << 20, limit: 64 << 20 };
+##! let bytes = reovim_sdk::encode(&memory);
+##! let read: Memory = reovim_sdk::decode(&bytes).unwrap();
+##! assert_eq!(read.limit - read.used, 63 << 20);
+##! ```
+##! git_memory api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<git.git_memory>
+## The Memory type.
+pub type Memory {
+    ## The used field.
+    pub used: U64,
+    ## The limit field.
+    pub limit: U64,
+}
