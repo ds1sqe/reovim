@@ -56,8 +56,12 @@ Cursors and work accounting resume across reads. A viewport change
 cancels unfinished evaluation; an edit or forest replacement invalidates it.
 
 A completed viewport projection is retained separately from unfinished work.
-Accepted edits shift its ranges through the same `TSInputEdit` byte mapping
-as the forest. While exact work is pending, a request covered by that shifted
+The projection uses the accepted edit's byte coordinates. Matching lines
+at either end of a replacement keep their captures. The viewport expands
+at its edges to cover inserted bytes. Captures use half-open intervals,
+so an insertion just before or after a capture stays outside it. A capture
+with no surviving bytes is omitted. The forest uses the full original edit.
+While exact work is pending, a request covered by that shifted
 viewport can return those captures at the current generation with
 `settled: false`. They are provisional meanings, never exact syntax or a
 fallback parser. Cold has no projection to shift; requests outside retained

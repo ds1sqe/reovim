@@ -297,6 +297,30 @@ static TSPoint point(const uint8_t *text, uint32_t at) {
     return p;
 }
 
+/* A block replacement may repeat whole lines at either end. Preserve
+ * their saved captures. Only the projection uses these byte bounds. */
+static void shift_decorations(struct view *v, const uint8_t *text,
+                              TSInputEdit edit) {
+    uint32_t at = edit.start_byte, old = edit.old_end_byte;
+    uint32_t next = edit.new_end_byte;
+    if (!v->decorations) return;
+    while (at < old && at < next && v->text[at] == text[at]) {
+        if (text[at] == '\n') edit.start_byte = at + 1;
+        ++at;
+    }
+    while (old > edit.start_byte && next > edit.start_byte &&
+           v->text[old - 1] == text[next - 1]) {
+        --old;
+        --next;
+        if ((!old || v->text[old - 1] == '\n') &&
+            (!next || text[next - 1] == '\n')) {
+            edit.old_end_byte = old;
+            edit.new_end_byte = next;
+        }
+    }
+    query_decorations_edit(v, &edit);
+}
+
 static rv_reply install(struct view *v, uint8_t *text, uint32_t len, uint32_t at,
                         uint32_t old_end, uint32_t new_end) {
     struct forest *forest = NULL;
@@ -309,7 +333,7 @@ static rv_reply install(struct view *v, uint8_t *text, uint32_t len, uint32_t at
     if (v->forest) result = forest_shift(v->forest, &edit, &forest);
     if (result.status != RV_OK) return result;
     forest_note_edit(v->pending, &edit);
-    query_decorations_edit(v, &edit);
+    shift_decorations(v, text, edit);
     if (v->unsettled) {
         uint32_t from = v->changed_from, to = v->changed_to;
         if (from > at) from = from >= old_end ? from - old_end + new_end : at;

@@ -25,31 +25,28 @@ impl Change {
         if prefix == old.len() && prefix == new.len() {
             return None;
         }
-        let tail = old[prefix..]
-            .iter()
+        let newline = |&b: &u8| b == b'\n';
+        let head = match (old.get(prefix), new.get(prefix)) {
+            // A complete last line can acquire a newline when copied below.
+            (None, Some(&b'\n')) | (Some(&b'\n'), None) => prefix,
+            _ => new[..prefix].iter().rposition(newline).map_or(0, |i| i + 1),
+        };
+        // Matching lines may overlap in the shorter text. A paste above
+        // or below gives the same bytes, so protect all possible copies.
+        let tail: usize = old
+            .split_inclusive(newline)
             .rev()
-            .zip(new[prefix..].iter().rev())
+            .zip(new.split_inclusive(newline).rev())
             .take_while(|(a, b)| a == b)
-            .count();
-        let from = new[..prefix]
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(0, |i| i + 1);
-        let boundary = |bytes: &[u8]| {
-            bytes.len() == tail || bytes[bytes.len() - tail - 1] == b'\n'
-        };
-        let extra = if boundary(old) && boundary(new) {
-            0
-        } else {
-            new[new.len() - tail..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map_or(tail, |i| i + 1)
-        };
+            .map(|(line, _)| line.len())
+            .sum();
+        let shorter = old.len().min(new.len());
+        let from = head.min(shorter - tail);
+        let tail = tail.min(shorter - head);
         Some(Self {
             from: from as u64,
-            old_end: (old.len() - tail + extra) as u64,
-            new_end: (new.len() - tail + extra) as u64,
+            old_end: (old.len() - tail) as u64,
+            new_end: (new.len() - tail) as u64,
         })
     }
 

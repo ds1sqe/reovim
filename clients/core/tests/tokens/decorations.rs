@@ -205,8 +205,9 @@ fn a_new_edit_releases_an_unfinished_query_and_old_captures() {
 fn failure_after_turnover(successes: u64) {
     let attempts = Rc::new(Cell::new(0));
     let seen = attempts.clone();
+    let fixture_name = format!("late-failure-{successes}");
     let (_rig, draft) =
-        scripted_draft("late-failure", 7, &[b'x'; 12], move |bytes| {
+        scripted_draft(&fixture_name, 7, &[b'x'; 12], move |bytes| {
             let range: view::Range = decode(bytes).unwrap();
             seen.set(seen.get() + 1);
             match seen.get() {

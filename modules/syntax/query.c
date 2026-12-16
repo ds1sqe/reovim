@@ -1071,16 +1071,16 @@ void query_decorations_invalidate(struct view *v) {
 
 void query_decorations_edit(struct view *v, const TSInputEdit *edit) {
     struct projection *state = v->decorations;
-    uint32_t i;
     if (!state) return;
     query_decorations_invalidate(v);
     if (!state->has_saved) return;
     state->saved_from = forest_edited_byte((uint32_t)state->saved_from, edit, 0);
     state->saved_to = forest_edited_byte((uint32_t)state->saved_to, edit, 1);
-    for (i = 0; i < state->saved_count; ++i) {
+    /* Keep adjacent insertions outside the captures, inside the viewport. */
+    for (uint32_t i = 0; i < state->saved_count; ++i) {
         struct capture *c = &state->saved[i];
-        c->at = forest_edited_byte(c->at, edit, 0);
-        c->end = forest_edited_byte(c->end, edit, 1);
+        c->at = forest_edited_byte(c->at, edit, 1);
+        c->end = forest_edited_byte(c->end, edit, 0);
     }
     qsort(state->saved, state->saved_count, sizeof *state->saved, order);
 }

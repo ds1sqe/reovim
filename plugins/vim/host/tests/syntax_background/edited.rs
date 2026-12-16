@@ -1,7 +1,7 @@
 //! A shifted marker must never hide a replacement, even in a window
 //! that first displays the draft after typing.
 
-use super::super::{Clip, Table, opened};
+use super::super::{Clip, Frame, Table, opened};
 use super::{
     Editor, Host, Rig, Step, Tui, frame, install, jobs, load, settled, typed,
 };
@@ -88,6 +88,159 @@ fn a_split_shows_the_letter_that_replaced_a_backtick() {
     if child("a_split_shows_the_letter_that_replaced_a_backtick") {
         let source = b"`word`\nnext\n\n`code`\n";
         split(source, "rXj", "<C-w>v", "Xword");
+    }
+}
+
+fn put_above(source: &[u8], word: &str) {
+    let rig = Rig::new("put-above");
+    let (host, mut tui, vim) = note(&rig, source);
+    typed(&mut tui, "j");
+    settled(&host, &mut tui, &vim);
+    assert_eq!(frame(&mut tui).lines[0], word);
+    typed(&mut tui, "ggyy");
+    frame(&mut tui);
+    jobs::arm();
+    typed(&mut tui, "P2j");
+    let first = frame(&mut tui);
+    jobs::wait_held();
+    typed(&mut tui, "<C-w>v");
+    let split = frame(&mut tui);
+    let step = tui.tick().unwrap();
+    let again = frame(&mut tui);
+    let held = jobs::held();
+    jobs::release();
+    assert!(held);
+    assert_eq!(step, Step::Changed);
+    settled(&host, &mut tui, &vim);
+    let exact = frame(&mut tui);
+    for (screen, copies) in [(&first, 1), (&split, 2), (&again, 2), (&exact, 2)]
+    {
+        assert_eq!(screen.cursor.0, 2);
+        for line in &screen.lines[..2] {
+            assert_eq!(line.matches(word).count(), copies, "{line:?}");
+        }
+        assert_eq!(screen.lines[4].matches("code").count(), copies);
+        assert!(!screen.lines[4].contains('`'));
+    }
+    assert!(!exact.lines[..2].iter().any(|s| s.contains(['#', '`'])));
+}
+
+#[test]
+fn putting_a_title_above_itself_keeps_both_titles_visible() {
+    if child("putting_a_title_above_itself_keeps_both_titles_visible") {
+        put_above(TITLE, "Title");
+    }
+}
+
+#[test]
+fn putting_inline_code_above_itself_keeps_both_copies_visible() {
+    if child("putting_inline_code_above_itself_keeps_both_copies_visible") {
+        put_above(b"`word`\nnext\n\n`code`\n", "word");
+    }
+}
+
+#[test]
+fn pastes_on_both_sides_leave_the_original_capture_in_the_middle() {
+    use reovim_kernel_interface::{Calls, Rights};
+    use reovim_sdk::ops;
+    use reovim_syntax_api::view;
+
+    if !child("pastes_on_both_sides_leave_the_original_capture_in_the_middle") {
+        return;
+    }
+    let rig = Rig::new("surround-title");
+    let (host, mut tui, vim) = note(&rig, b"# Title\nnext");
+    let own = host.own();
+    let syntax = ops::lookup(&own, tui.over().unwrap(), "syntax").unwrap();
+    let h = own.open(syntax, Rights::READ).unwrap();
+    typed(&mut tui, "yy");
+    jobs::arm();
+    typed(&mut tui, "P2j");
+    frame(&mut tui);
+    jobs::wait_held();
+    typed(&mut tui, "2Gpj");
+    let three = frame(&mut tui);
+    let mut ctx: &dyn Calls = &own;
+    // Ask for the same viewport as the pane while its query is pending.
+    let to = vim.text().len() as u64;
+    let pending =
+        view::Call(&mut ctx, h).decorations(view::Range { from: 0, to });
+    let held = jobs::held();
+    jobs::release();
+    ops::close(&own, h).unwrap();
+    assert!(held);
+    let answer = pending.unwrap();
+    assert!(!answer.settled);
+    let spans: Vec<_> =
+        answer.items.iter().map(|c| (c.kind.as_str(), c.at, c.len)).collect();
+    assert_eq!(spans, [("heading", 8, 8), ("marker", 8, 2)]);
+    assert!(three.lines[..3].iter().all(|s| s.contains("Title")));
+    settled(&host, &mut tui, &vim);
+    assert_eq!(frame(&mut tui).lines[..3], ["Title", "Title", "Title"]);
+}
+
+fn held_put(tui: &mut Tui, keys: &str) -> (Frame, Frame) {
+    frame(tui);
+    jobs::arm();
+    typed(tui, keys);
+    let first = frame(tui);
+    jobs::wait_held();
+    let step = tui.tick().unwrap();
+    let again = frame(tui);
+    let held = jobs::held();
+    jobs::release();
+    assert!(held);
+    assert_eq!(step, Step::Changed);
+    (first, again)
+}
+
+#[test]
+fn putting_a_different_title_keeps_the_next_marker_concealed() {
+    if !child("putting_a_different_title_keeps_the_next_marker_concealed") {
+        return;
+    }
+    let rig = Rig::new("put-different");
+    let source = b"# Left\n\n# Right\nnext\n\n`code`\n";
+    let (host, mut tui, vim) = note(&rig, source);
+    typed(&mut tui, "j<C-w>v");
+    settled(&host, &mut tui, &vim);
+    let before = frame(&mut tui);
+    assert_eq!(before.lines[2].matches("Right").count(), 2);
+    assert!(!before.lines[2].contains('#'));
+    typed(&mut tui, "ggyy3G");
+    let (first, again) = held_put(&mut tui, "P2j");
+    settled(&host, &mut tui, &vim);
+    let exact = frame(&mut tui);
+    for screen in [&first, &again, &exact] {
+        assert_eq!(screen.cursor.0, 4);
+        assert_eq!(screen.lines[2].matches("Left").count(), 2);
+        assert_eq!(screen.lines[3].matches("Right").count(), 2);
+        assert!(!screen.lines[3].contains('#'), "{:?}", screen.lines[3]);
+        assert!(!screen.lines[6].contains('`'));
+    }
+    assert!(!exact.lines[2].contains('#'));
+}
+
+#[test]
+fn replacing_a_block_keeps_matching_titles_on_both_edges() {
+    if !child("replacing_a_block_keeps_matching_titles_on_both_edges") {
+        return;
+    }
+    let rig = Rig::new("replace-block");
+    let source = concat!(
+        "# First\nnew text\n# Last\n\n",
+        "# First\nold\n# Last\nnext\n\n`code`\n"
+    );
+    let (host, mut tui, vim) = note(&rig, source.as_bytes());
+    let before = frame(&mut tui);
+    assert_eq!(before.lines[4..7], ["First", "old", "Last"]);
+    typed(&mut tui, "3yy5GV2j");
+    let (first, again) = held_put(&mut tui, "p3j");
+    settled(&host, &mut tui, &vim);
+    for screen in [first, again, frame(&mut tui)] {
+        assert_eq!(screen.cursor.0, 7);
+        assert_eq!(screen.lines[4..7], ["First", "new text", "Last"]);
+        assert_eq!(screen.lines[9], "code");
     }
 }
 

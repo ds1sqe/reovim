@@ -6,6 +6,30 @@ fn span(from: u64, to: u64) -> looks::Look {
     looks::Look { from, to, style: sgr::RED, priority: 5, until: 0 }
 }
 
+fn changed(old: &str, new: &str) -> (u64, u64, u64) {
+    let edit = Change::between(old.as_bytes(), new.as_bytes()).unwrap();
+    (edit.from, edit.old_end, edit.new_end)
+}
+
+#[test]
+fn putting_or_deleting_a_copy_protects_every_possible_position() {
+    let few = "a\n界\n界\nb\n";
+    let many = "a\n界\n界\n界\nb\n";
+    assert_eq!(changed(few, many), (2, 10, 14));
+    assert_eq!(changed(many, few), (2, 14, 10));
+    assert_eq!(changed("a\nlast", "a\nlast\nlast"), (2, 6, 11));
+    assert_eq!(changed("a\nlast\nlast", "a\nlast"), (2, 11, 6));
+}
+
+#[test]
+fn a_shared_prefix_keeps_the_distinct_neighbour_intact() {
+    let before = "A\n# Right\nB";
+    let after = "A\n# Right now\n# Right\nB";
+    assert_eq!(changed(before, after), (2, 2, 14));
+    assert_eq!(changed(after, before), (2, 14, 2));
+    assert_eq!(changed("a\nxyz", "a\nxyzt\nxyz"), (2, 2, 7));
+}
+
 #[test]
 fn splitting_a_full_reply_keeps_the_last_unchanged_run() {
     let items: Vec<_> = (0..4096).map(|i| span(i * 6, i * 6 + 5)).collect();
