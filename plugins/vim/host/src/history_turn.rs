@@ -117,6 +117,9 @@ impl Editor {
         back: bool,
         result: Result<(), Error>,
     ) -> Result<(), Error> {
+        if result.is_err() {
+            self.vim.borrow_mut().history_refused();
+        }
         self.reloaded(ctx)?;
         let end = if back { OLDEST } else { NEWEST };
         if result == Err(Error::Invalid) {

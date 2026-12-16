@@ -240,3 +240,72 @@ fn registers_have_three_kinds_and_named_ones_append() {
     assert_eq!(typed(&mut vim, "\"bp"), edit(7, 0, "cd\ncd\n", false));
     assert_eq!(vim.text(), "aabcdb\ncd\ncd\n");
 }
+
+#[test]
+fn a_redo_uses_the_first_of_two_undone_cursors() {
+    let mut vim = on("abc\ndef");
+    typed(&mut vim, "rXllrY");
+    assert_eq!(vim.text(), "XbY\ndef");
+    for (key, text, col) in [
+        ("u", "Xbc\ndef", 2),
+        ("u", "abc\ndef", 0),
+        ("<C-r>", "Xbc\ndef", 0),
+        ("<C-r>", "XbY\ndef", 2),
+    ] {
+        typed(&mut vim, key);
+        assert!(vim.loaded(text.as_bytes()));
+        assert_eq!(vim.position(), (0, col));
+    }
+}
+
+#[test]
+fn a_history_step_before_the_first_local_edit_has_no_saved_cursor() {
+    let mut vim = on("new\n");
+    assert_eq!(typed(&mut vim, "u"), Effect::Undo);
+    assert!(vim.loaded(b"old\n"));
+    assert_eq!(typed(&mut vim, "lrX"), edit(1, 1, "X", false));
+    assert_eq!(vim.text(), "oXd\n");
+    assert_eq!(typed(&mut vim, "u"), Effect::Undo);
+    assert!(vim.loaded(b"old\n"));
+    assert_eq!(vim.position(), (0, 1));
+}
+
+#[test]
+fn a_page_can_change_before_the_first_local_edit() {
+    use reovim_plugin_vim::{PageWant, Paging};
+
+    let mut vim = on("");
+    let page = Paging { first: 0, rows: 1, stride: 4 };
+    let want = PageWant { line: 0, want: 0, top: 0 };
+    vim.loaded_page(page, b"new\n", &want).unwrap();
+    assert_eq!(typed(&mut vim, "u"), Effect::Undo);
+    vim.loaded_page(page, b"old\n", &want).unwrap();
+    assert_eq!(typed(&mut vim, "lrX"), edit(1, 1, "X", false));
+    assert_eq!(vim.text(), "oXd\n");
+    assert_eq!(typed(&mut vim, "u"), Effect::Undo);
+    assert_eq!(vim.page_wanted().want, 1);
+}
+
+#[test]
+fn a_page_preview_leaves_the_local_cursor_for_its_own_redo() {
+    use reovim_plugin_vim::{PageWant, Paging};
+
+    let mut vim = on("");
+    let page = Paging { first: 0, rows: 2, stride: 4 };
+    let want = PageWant { line: 0, want: 0, top: 0 };
+    vim.loaded_page(page, b"abc\ndef\n", &want).unwrap();
+    typed(&mut vim, "jlrX");
+    assert_eq!(vim.text(), "abc\ndXf\n");
+    for (keys, text, row) in [
+        ("u", "abc\ndef\n", 1),
+        ("gg0u", "old\ndef\n", 0),
+        ("<C-r>", "abc\ndef\n", 0),
+        ("<C-r>", "abc\ndXf\n", 1),
+    ] {
+        typed(&mut vim, keys);
+        let wanted = vim.page_wanted();
+        assert_eq!(wanted.line, row, "{keys}");
+        vim.loaded_page(page, text.as_bytes(), &wanted).unwrap();
+        assert_eq!(vim.position().0, row, "{keys}");
+    }
+}

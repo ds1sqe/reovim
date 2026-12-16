@@ -362,3 +362,164 @@ fn a_queued_save_remakes_a_parent_removed_before_capture() {
     let state = reovim_rig::save_state(&host).unwrap();
     assert_eq!(state.directory, "");
 }
+
+#[test]
+fn a_refused_history_step_keeps_the_cursor_until_the_next_real_undo() {
+    let rig = Rig::new("vim-refused-visual-history");
+    let original = "A\nnew\nup\nA\nnew";
+    rig.file("file", original.as_bytes());
+    let (editor, mut tui) = opened_client(&rig);
+    let (_, mut peer) = opened_client(&rig);
+    typed(&mut tui, "u");
+    assert_eq!(editor.message(), "Already at oldest change");
+    assert_eq!(editor.position(), (0, 0));
+    typed(&mut peer, "rX");
+    typed(&mut tui, "2yyGVkP");
+    let stale =
+        "W12: changed in another Client. :w! keeps mine, :e! takes theirs";
+    assert_eq!(editor.message(), stale);
+    typed(&mut tui, "ggu");
+    assert_eq!(editor.message(), stale);
+    assert_eq!(editor.position(), (0, 0));
+    assert_eq!(editor.text(), original);
+    typed(&mut tui, ":e!<CR>");
+    assert_eq!(editor.text(), "X\nnew\nup\nA\nnew");
+    typed(&mut tui, "gg2yyGVkP");
+    assert_eq!(editor.text(), "X\nnew\nup\nX\nnew");
+    typed(&mut tui, "u");
+    assert_eq!(editor.text(), "X\nnew\nup\nA\nnew");
+    assert_eq!(editor.position(), (4, 0));
+    typed(&mut tui, "<C-r>gg<C-r>");
+    assert_eq!(editor.message(), "Already at newest change");
+    assert_eq!(editor.position(), (0, 0));
+    typed(&mut tui, "u");
+    assert_eq!(editor.position(), (4, 0));
+}
+
+fn opened_client(rig: &Rig) -> (std::rc::Rc<Editor>, reovim_client_tui::Tui) {
+    let host = rig.utilities();
+    let editor = Editor::new();
+    let tui = opened(
+        &host,
+        one(editor.clone()),
+        rig.clipping(),
+        "",
+        Some("file"),
+        None,
+    )
+    .unwrap();
+    (editor, tui)
+}
+
+#[test]
+fn a_put_anchor_waits_for_redo_to_cross_an_older_clients_edits() {
+    let rig = Rig::new("vim-older-history");
+    let original = "abc\nA\nnew\nup\nB\nold";
+    let first = "Xbc\nA\nnew\nup\nB\nold";
+    let changed = "Xbc\nA\nYew\nup\nB\nold";
+    let pasted = "Xbc\nA\nYew\nup\nA\nYew";
+    rig.file("file", original.as_bytes());
+    let (_, mut peer) = opened_client(&rig);
+    typed(&mut peer, "rX3GrY");
+    let (editor, mut tui) = opened_client(&rig);
+    assert_eq!(editor.text(), changed);
+    for (keys, text, row) in [
+        ("2G2yyGVkP", pasted, 4),
+        ("u", changed, 5),
+        ("u", first, 2),
+        ("u", original, 0),
+        ("u", original, 0),
+        ("<C-r>", first, 0),
+        ("<C-r>", changed, 2),
+        ("<C-r>", pasted, 5),
+        ("uuu", original, 0),
+        ("2G2yyGVkP", "abc\nA\nnew\nup\nA\nnew", 4),
+        ("u", original, 5),
+        ("<C-r>", "abc\nA\nnew\nup\nA\nnew", 5),
+    ] {
+        typed(&mut tui, keys);
+        assert_eq!(editor.text(), text, "{keys}");
+        assert_eq!(editor.position(), (row, 0), "{keys}");
+    }
+}
+
+#[test]
+fn undoing_a_later_clients_edit_keeps_the_visual_anchor_for_its_put() {
+    let rig = Rig::new("vim-later-history");
+    let original = "abc\nA\nnew\nup\nB\nold";
+    let pasted = "abc\nA\nnew\nup\nA\nnew";
+    let changed = "Xbc\nA\nnew\nup\nA\nnew";
+    rig.file("file", original.as_bytes());
+    let (editor, mut tui) = opened_client(&rig);
+    typed(&mut tui, "2G2yyGVkP");
+    let (other, mut peer) = opened_client(&rig);
+    typed(&mut peer, "rX");
+    assert_eq!(other.text(), changed);
+    assert_eq!(editor.text(), pasted);
+    for (keys, text, row) in [
+        ("u", pasted, 4),
+        ("<C-r>", changed, 0),
+        ("u", pasted, 0),
+        ("u", original, 5),
+        ("<C-r>", pasted, 5),
+        ("<C-r>", changed, 0),
+        ("u", pasted, 0),
+        ("u", original, 5),
+    ] {
+        typed(&mut tui, keys);
+        assert_eq!(editor.text(), text, "{keys}");
+        assert_eq!(editor.position(), (row, 0), "{keys}");
+    }
+}
+
+#[test]
+fn a_block_put_that_changed_one_row_waits_for_a_later_clients_undo() {
+    let rig = Rig::new("vim-later-block-history");
+    let original = "xa\nyb\nrest\nlast";
+    let pasted = "xa\nxb\nrest\nlast";
+    let changed = "xa\nxb\nrest\nzast";
+    rig.file("file", original.as_bytes());
+    let (editor, mut tui) = opened_client(&rig);
+    typed(&mut tui, "yl<C-v>jp");
+    let (_, mut peer) = opened_client(&rig);
+    typed(&mut peer, "Grz");
+    assert_eq!(editor.text(), pasted);
+    for (keys, text, row) in [
+        ("u", pasted, 0),
+        ("<C-r>", changed, 3),
+        ("u", pasted, 3),
+        ("u", original, 0),
+    ] {
+        typed(&mut tui, keys);
+        assert_eq!(editor.text(), text, "{keys}");
+        assert_eq!(editor.position(), (row, 0), "{keys}");
+    }
+}
+
+#[test]
+fn a_reloaded_peer_edit_does_not_take_the_visual_anchor() {
+    let rig = Rig::new("vim-visual-reload");
+    let original = "abc\nA\nnew\nup\nB\nold\n";
+    let pasted = "abc\nA\nnew\nup\nA\nnew\n";
+    let changed = "Xbc\nA\nnew\nup\nA\nnew\n";
+    rig.file("file", original.as_bytes());
+    let (editor, mut tui) = opened_client(&rig);
+    typed(&mut tui, "2G2yyGVkP");
+    let (_, mut peer) = opened_client(&rig);
+    typed(&mut peer, "rX");
+    typed(&mut tui, ":e!<CR>:e!<CR>");
+    assert_eq!(editor.text(), changed);
+    for (keys, text, row) in [
+        ("u", pasted, 0),
+        ("u", original, 4),
+        ("<C-r>", pasted, 4),
+        ("<C-r>", changed, 0),
+        ("gg2yyGVkP", "Xbc\nA\nnew\nup\nXbc\nA\n", 4),
+        ("u", changed, 5),
+        ("<C-r>", "Xbc\nA\nnew\nup\nXbc\nA\n", 5),
+    ] {
+        typed(&mut tui, keys);
+        assert_eq!(editor.text(), text);
+        assert_eq!(editor.position(), (row, 0));
+    }
+}

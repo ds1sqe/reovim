@@ -6,7 +6,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::operator::{Extent, Operator, Span, Took};
-use crate::{Effect, Key, Kind, Mode, Motion, Put, Register, Vim, edited};
+use crate::{
+    Effect, Key, Kind, Mode, Motion, Put, Register, Vim, VisualPut, edited,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Visual {
@@ -55,11 +57,18 @@ impl Vim {
                 Effect::Moved
             }
             _ => {
-                self.window.anchor = self.window.cursor;
-                self.mode = Mode::Visual(kind);
+                self.start_visual(kind, self.window.cursor);
                 Effect::Moved
             }
         }
+    }
+
+    /// The starting position survives `o`, text objects and changes
+    /// of Visual mode, all of which can move the selection's ends.
+    pub(super) fn start_visual(&mut self, kind: Visual, at: usize) {
+        self.window.visual_origin = self.pos_at(at);
+        self.window.anchor = at;
+        self.mode = Mode::Visual(kind);
     }
 
     /// Back to normal mode, the selection kept for `gv`: `<` and `>`
@@ -100,11 +109,11 @@ impl Vim {
         };
         let (lo, hi) = (self.byte_at(lo), self.byte_at(hi));
         let (anchor, cursor) = if last.backward { (hi, lo) } else { (lo, hi) };
+        self.start_visual(last.kind, self.window.cursor);
         self.window.anchor = anchor.min(self.bound());
         self.window.cursor = cursor.min(self.bound());
         self.window.want = last.want;
         self.keep_want = true;
-        self.mode = Mode::Visual(last.kind);
         Effect::Moved
     }
 
@@ -156,7 +165,8 @@ impl Vim {
             Key::Char('U') => self.visual_operate(kind, Operator::Upper, n),
             Key::Char('~') => self.visual_operate(kind, Operator::Toggle, n),
             Key::Char('J') => self.visual_join(),
-            Key::Char('p' | 'P') => self.visual_paste(kind),
+            Key::Char('p') => self.visual_paste(kind, true),
+            Key::Char('P') => self.visual_paste(kind, false),
             Key::Char('I') if kind == Visual::Block => self.block_insert(false),
             Key::Char('A') if kind == Visual::Block => self.block_insert(true),
             Key::Char(c @ ('/' | '?' | ':')) => self.prompt(c, count),
@@ -548,16 +558,29 @@ impl Vim {
         effect
     }
 
-    /// `p` over a selection: the selection goes, the register's text
-    /// comes, on lines of its own when it is linewise.
-    fn visual_paste(&mut self, kind: Visual) -> Effect {
+    /// Both keys replace the selection. Only `p` keeps what it removed.
+    fn visual_paste(&mut self, kind: Visual, lowercase: bool) -> Effect {
         let Some(register) = self.fetch() else {
             let continuation = self.continuing();
             let over = Some(kind);
-            self.put = Some(Put { after: true, count: 1, over, continuation });
+            self.put = Some(Put { lowercase, count: 1, over, continuation });
             return Effect::Clipboard(continuation);
         };
-        self.paste_over(kind, register)
+        self.paste_over(kind, register, lowercase)
+    }
+
+    /// Undo returns to the start of this Visual command. Redo keeps
+    /// that row through either neighbour of the inserted lines. A
+    /// shorter put or a distant `gv` can leave it farther away.
+    fn remember_put(&mut self, first: usize, last: usize, unchanged: bool) {
+        let origin = self.window.visual_origin;
+        let nearby = first.saturating_sub(1)..=last + 1;
+        let redo_line =
+            if nearby.contains(&origin.line) { origin.line } else { first };
+        let start = self.line_at(origin.line).unwrap_or(0);
+        let cell = self.cells(start, self.byte_at(origin));
+        self.buffer_state.undone.put =
+            Some(VisualPut { origin, cell, redo_line, unchanged });
     }
 
     /// `register` in place of the selection.
@@ -565,57 +588,101 @@ impl Vim {
         &mut self,
         kind: Visual,
         register: Register,
+        remember: bool,
     ) -> Effect {
         if kind == Visual::Block {
-            return self.paste_over_block(register);
+            return self.paste_over_block(register, remember);
         }
-        let Register { text, kind: shape } = register;
-        let (from, to, extent) = self.selection(kind);
-        let lines = extent == Extent::Linewise;
-        let (at, len) =
-            if lines { self.whole_lines(from, to) } else { (from, to - from) };
-        // A block register over chars goes in as its lines joined.
-        let put = match (lines, shape == Kind::Line) {
-            (true, _) => alloc::format!("{text}\n"),
-            (false, true) => alloc::format!("\n{text}\n"),
-            (false, false) => text,
+        let (at, to, extent) = self.selection(kind);
+        // Deleting whole lines can take a neighbouring separator. A
+        // replacement keeps both boundaries, even at an unterminated end.
+        let (end, kind) = if extent == Extent::Linewise {
+            (self.line_end(to), Kind::Line)
+        } else {
+            (to, Kind::Char)
         };
-        let taken =
-            self.buffer_state.text[at..at + len].trim_end_matches('\n').into();
         self.leave_visual();
+        if remember {
+            let text = self.buffer_state.text[at..end].into();
+            self.store(Register { text, kind }, Took::Delete { one: false });
+        }
+        let lines = kind == Kind::Line;
+        let Register { text, kind } = register;
+        // A block register over chars goes in as its lines joined.
+        let put = if !lines && kind == Kind::Line {
+            alloc::format!("\n{text}\n")
+        } else {
+            text
+        };
+        let whole = at == 0 && end == self.buffer_state.text.len();
+        let blank = lines && whole && kind == Kind::Line && put.is_empty();
+        let first = self.pos_at(at).line;
+        let last = first + put.matches('\n').count();
+        let unchanged = !blank && self.buffer_state.text[at..end] == put;
+        self.remember_put(first, last, unchanged);
         let below = put.starts_with('\n');
-        let inline = shape == Kind::Char
-            && !lines
-            && !put.contains('\n')
-            && !put.is_empty();
-        let end = at + put.len();
-        let effect = self.replace(at, len, put);
-        let kind = if lines { Kind::Line } else { Kind::Char };
-        self.store(Register { text: taken, kind }, Took::Delete { one: false });
-        self.window.cursor =
-            if inline { self.prev_char(end) } else { at + usize::from(below) };
+        let inline = kind == Kind::Char && first == last && !put.is_empty();
+        let after = at + put.len();
+        let effect = if blank {
+            self.leave_blank_line()
+        } else {
+            self.replace(at, end - at, put)
+        };
+        if lines {
+            self.begin(at);
+            return effect;
+        }
+        self.window.cursor = if inline {
+            self.prev_char(after)
+        } else {
+            at + usize::from(below)
+        };
         self.clamp();
         effect
     }
 
-    /// `p` over a block: the block goes to the register; a charwise
-    /// register's text onto every line of the block, a linewise one
-    /// after the block's last line, a block where the block was.
-    fn paste_over_block(&mut self, register: Register) -> Effect {
+    /// A charwise register goes onto every line of the block, a
+    /// linewise one after its last line, a block where the block was.
+    fn paste_over_block(
+        &mut self,
+        register: Register,
+        remember: bool,
+    ) -> Effect {
         let ranges = self.block_ranges();
         let (lines, (left, _)) = self.corners();
+        let pieces = ranges.iter().map(|&(a, b)| &self.buffer_state.text[a..b]);
+        let unchanged = match register.kind {
+            Kind::Line => false,
+            Kind::Block => pieces.eq(register.text.split('\n')),
+            Kind::Char => pieces
+                .filter(|piece| !piece.is_empty())
+                .all(|piece| piece == register.text),
+        };
+        self.remember_put(lines.0, lines.1, unchanged);
         self.leave_visual();
-        let taken = self.block_register(&ranges);
-        self.store(taken, Took::Delete { one: false });
+        if remember {
+            let taken = self.block_register(&ranges);
+            self.store(taken, Took::Delete { one: false });
+        }
         let Register { text, kind } = register;
         let mut edits = Vec::new();
         let start = self.line_at(lines.0).unwrap_or(0);
         if kind == Kind::Char {
             let effect = self.block_edits(&ranges, |_| text.clone());
-            self.window.cursor = self.at_column(start, left);
+            self.window.cursor =
+                self.at_column(start, block_put_column(left, &text));
             self.joining = false;
             return effect;
         }
+        // Where each row's selection began, before the removal; a short
+        // row has none and takes the first row's screen cell.
+        let starts: Vec<_> = ranges
+            .iter()
+            .map(|&(from, _)| {
+                (from < self.line_end(from))
+                    .then(|| from - self.line_start(from))
+            })
+            .collect();
         crate::collect(
             &mut edits,
             self.block_edits(&ranges, |_| String::new()),
@@ -626,7 +693,7 @@ impl Vim {
         let put = if kind == Kind::Line {
             self.paste_lines(true, 1, &text)
         } else {
-            self.paste_block(false, 1, &text)
+            self.paste_block_at(false, 1, &text, &starts)
         };
         crate::collect(&mut edits, put);
         for (i, edit) in edits.iter_mut().enumerate() {
@@ -745,4 +812,13 @@ impl Vim {
 /// `r`'s char for one of the selection's: newlines stay.
 const fn keep_newline(old: char, c: char) -> char {
     if old == '\n' { old } else { c }
+}
+
+/// A single run of characters leaves the cursor on its last one.
+fn block_put_column(left: usize, text: &str) -> usize {
+    if text.contains('\n') {
+        left
+    } else {
+        left + text.chars().count().saturating_sub(1)
+    }
 }

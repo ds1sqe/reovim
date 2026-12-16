@@ -31,6 +31,7 @@ mod operator;
 mod paging;
 pub use paging::{PageWant, Paging, PreparedPage};
 mod readback;
+use readback::VisualPut;
 mod references;
 mod replace;
 mod rows;
@@ -512,7 +513,7 @@ struct Repeat {
 /// that answers it carries.
 #[derive(Clone, Copy, Debug)]
 struct Put {
-    after: bool,
+    lowercase: bool,
     count: usize,
     /// The selection it goes over, if any.
     over: Option<Visual>,
@@ -533,12 +534,11 @@ impl Prompt {
     }
 }
 
-/// The cursor, the column it wanted, and the `a`-`z` marks as they
-/// stood before one change, for undo to extend the current marks
-/// with, as nvim's `uh_namedm` does; redo is `marked` alone.
+/// The cursor and named marks before one change.
 #[derive(Debug)]
 struct Change {
     cursor: (usize, usize),
+    put: Option<VisualPut>,
     want: usize,
     marks: Vec<(char, Pos)>,
 }
@@ -549,25 +549,22 @@ struct Change {
 #[derive(Debug, Default)]
 struct Undone {
     before: Vec<Change>,
+    /// Only steps with a local snapshot count against `before`.
     count: usize,
+    /// Steps beyond either end of this Vim's own snapshots, such
+    /// as undoing edits made before the file opened here.
+    older: usize,
+    newer: usize,
     /// An undo (`false`) or redo (`true`) is waiting for its reload.
     /// Never outlives one key, so the Buffer state carries it.
     walking: Option<bool>,
-    /// The column the key now under way wanted when it began, which
-    /// what it runs may have moved on before the snapshot is taken:
-    /// an ex `:d` sets a want of its own where it leaves the cursor,
-    /// and a `:g` one per marked line, where nvim's own `curswant`
-    /// is recomputed by no ex line at all. Read by [`Vim::snapshot`]
-    /// alone, and no longer than the key, so the Buffer state carries it with
-    /// `walking`.
+    /// A command such as `:d` or `:g` may move before the snapshot.
+    /// Keep the original wanted column until then.
     want: usize,
-    /// The line a change records its cursor on, at that line's
-    /// column 0, where the key itself stood somewhere else: nvim's
-    /// `do_sub` moves the cursor to the line it is substituting
-    /// before it saves the change, so `u` after a `:s` lands there.
-    /// Taken by [`Vim::changing`] at the next change, snapshot or
-    /// not, so it never reaches a later one.
+    /// `:s` records the first substituted line, column zero.
     saved: Option<usize>,
+    /// A Visual put can start far from the cursor at the last key.
+    put: Option<VisualPut>,
 }
 
 /// One window's remembered view of a Buffer.
@@ -584,6 +581,8 @@ struct WindowState {
     /// Inactive positions use line/column through multi-edit batches.
     position: Pos,
     anchor: usize,
+    /// The entry cursor, independent of either moving end.
+    visual_origin: Pos,
     to_end: bool,
     block: Option<BlockInsert>,
     buffer: Option<Rd>,
@@ -834,33 +833,24 @@ impl Vim {
         self.clipboard.take()
     }
 
-    /// After an undo or redo, as nvim places it: on the first changed
-    /// line (`top`), at the column the cursor had before that change
-    /// when this was its line, one line up for a change made by `o`
-    /// (nvim's own test, the cursor sitting one line below the one
-    /// the change was made from), else at a wanted column.
+    /// Undo usually lands on the first changed line (`top`). Undoing
+    /// an `o` instead lands one line above it, where the change began.
+    /// That rule only applies when taking lines away, so undoing
+    /// `jl:3,5d` still lands on line 3.
     ///
-    /// `lines` is how many lines the text had before this undo or
-    /// redo, which says both of the above. nvim recomputes
-    /// `curswant` lazily, so a change of whole lines — an ex `:d`, a
-    /// `:g/…/d`, `dd` — leaves standing the column the cursor wanted
-    /// when the change was made, and the undo lands there whatever
-    /// line it lands on; a change within its own lines has had that
-    /// column recomputed since (`:s` sets its own where it leaves the
-    /// cursor), and the column now wanted is nvim's. A redo of lines
-    /// lands at the column the undo before it left, `curswant` having
-    /// been set by that undo's own landing.
+    /// A Visual put remembers where the selection began, even if
+    /// its ends moved or its first line matched the replacement.
     ///
-    /// The `o` rule is for an undo that takes lines away, never one
-    /// that puts them back: `jl:3,5d` undone lands on line 3, though
-    /// its top line is one below the cursor's just as an `o`'s is.
+    /// `lines` counts lines before this undo or redo. A change of
+    /// whole lines keeps the column the cursor wanted at the time of
+    /// the change. A redo uses the column left by the preceding undo.
+    /// Neovim recomputes `curswant` lazily, so a change within its own
+    /// lines such as `:s` can leave a new wanted column.
     ///
-    /// An undo also extends the current marks with the `a`-`z` ones
-    /// that change's `Change` kept, wiping nothing set since (nvim's
-    /// `uh_namedm`); a redo is `marked` alone, its own forward shift
-    /// already applied. `[`, `]` and `.` are set as nvim sets them
-    /// for either: `[` and `]` to `top` and `bottom`, `.` to `top` on
-    /// an undo and to `bottom` on a redo.
+    /// Undo restores the saved named marks without wiping later marks.
+    /// Redo has already shifted them through `marked`. Both keep `[`
+    /// and `]` on the actual changed range, with `.` at the top on undo
+    /// and at the bottom on redo.
     fn undone_cursor(
         &mut self,
         top: usize,
@@ -868,21 +858,33 @@ impl Vim {
         redo: bool,
         lines: usize,
     ) {
-        let made = self.buffer_state.undone.before.len()
-            - self.buffer_state.undone.count;
-        let before = if redo {
-            self.buffer_state.undone.count =
-                self.buffer_state.undone.count.saturating_sub(1);
-            self.buffer_state.undone.before.get(made)
-        } else {
-            self.buffer_state.undone.count =
-                (self.buffer_state.undone.count + 1).min(made.max(1));
-            made.checked_sub(1)
-                .and_then(|i| self.buffer_state.undone.before.get(i))
-        };
+        let index = self.buffer_state.undone.step(redo);
+        let before = index.map(|i| &self.buffer_state.undone.before[i]);
         if !redo && let Some(change) = before {
             self.buffer_state.marks.local.extend(change.marks.iter().copied());
         }
+        if let Some(put) = before.and_then(|change| change.put) {
+            self.restore_put(put, redo);
+        } else {
+            self.window.cursor = self.undo_position(before, top, redo, lines);
+        }
+        self.window.want = self.wanted();
+        self.buffer_state.marks.local.insert('[', Pos { line: top, column: 0 });
+        self.buffer_state
+            .marks
+            .local
+            .insert(']', Pos { line: bottom, column: 0 });
+        let dot = if redo { bottom } else { top };
+        self.buffer_state.marks.local.insert('.', Pos { line: dot, column: 0 });
+    }
+
+    fn undo_position(
+        &self,
+        before: Option<&Change>,
+        top: usize,
+        redo: bool,
+        lines: usize,
+    ) -> usize {
         let now = self.line_count();
         let line = match before {
             Some(change)
@@ -895,28 +897,17 @@ impl Vim {
         let start = self
             .line_at(line)
             .unwrap_or_else(|| self.line_at(now - 1).unwrap_or(0));
-        // The column a change of lines lands at: the one the change
-        // was made with, and for a redo the one the undo before it
-        // left, that undo's own landing having set it.
         let want = match before {
             Some(change) if !redo => change.want,
             _ => self.window.want,
         };
-        self.window.cursor = match before {
+        match before {
             Some(_) if now != lines => self.at_screen_column(start, want),
             Some(change) if change.cursor.0 == line => {
                 self.at_column(start, change.cursor.1)
             }
             _ => self.at_screen_column(start, self.window.want),
-        };
-        self.window.want = self.wanted();
-        self.buffer_state.marks.local.insert('[', Pos { line: top, column: 0 });
-        self.buffer_state
-            .marks
-            .local
-            .insert(']', Pos { line: bottom, column: 0 });
-        let dot = if redo { bottom } else { top };
-        self.buffer_state.marks.local.insert('.', Pos { line: dot, column: 0 });
+        }
     }
 
     /// `[`, from the lowest edit start of `edits`, and `]`, from the
@@ -985,8 +976,9 @@ impl Vim {
         let first =
             !edits.is_empty() && core::mem::take(&mut self.repeat.first);
         let saved = self.buffer_state.undone.saved.take().map(|line| (line, 0));
+        let put = self.buffer_state.undone.put.take();
         if starting && (!self.repeat.replaying || first) {
-            self.snapshot(saved.unwrap_or(before));
+            self.snapshot(saved.unwrap_or(before), put);
         }
         for edit in edits {
             self.marked(edit);
@@ -994,11 +986,8 @@ impl Vim {
         self.mark_batch(edits, own, typed);
     }
 
-    /// The undo snapshot a revision's own first edit takes: the
-    /// cursor before it and the column it wanted, with the `a`-`z`
-    /// marks as they stood. `before` is the change's own cursor
-    /// where it kept one (`Undone::saved`), the key's own else.
-    fn snapshot(&mut self, before: (usize, usize)) {
+    /// A revision's first edit keeps the cursor and named marks.
+    fn snapshot(&mut self, cursor: (usize, usize), put: Option<VisualPut>) {
         let made = self.buffer_state.undone.before.len()
             - self.buffer_state.undone.count;
         self.buffer_state.undone.before.truncate(made);
@@ -1009,11 +998,16 @@ impl Vim {
             .range('a'..='z')
             .map(|(&c, &p)| (c, p));
         self.buffer_state.undone.before.push(Change {
-            cursor: before,
+            cursor,
+            put,
             want: self.buffer_state.undone.want,
             marks: marks.collect(),
         });
+        // The new edit starts a branch here. A later redo cannot
+        // cross steps beyond the end of the old branch.
         self.buffer_state.undone.count = 0;
+        self.buffer_state.undone.older = 0;
+        self.buffer_state.undone.newer = 0;
     }
 
     /// `[`, `]` and `.` after `edits`: `batch_span` reads the text
@@ -1379,8 +1373,8 @@ impl Vim {
         let register = Register { text, kind };
         self.last_clip = register.clone();
         match put.over {
-            Some(kind) => self.paste_over(kind, register),
-            None => self.paste_register(register, put.after, put.count),
+            Some(kind) => self.paste_over(kind, register, put.lowercase),
+            None => self.paste_register(register, put.lowercase, put.count),
         }
     }
 
@@ -1914,6 +1908,7 @@ impl Vim {
         self.buffer_state.lossy = matches!(text, alloc::borrow::Cow::Owned(_));
         let walking = self.buffer_state.undone.walking.take();
         if text == self.buffer_state.text {
+            self.unchanged_history(walking);
             return None;
         }
         let synthetic = minimal_edit(0, &self.buffer_state.text, &text, false);
@@ -1929,7 +1924,7 @@ impl Vim {
         self.marked(&synthetic);
         match walking {
             Some(redo) => self.undone_cursor(top, bottom, redo, lines),
-            None => self.window.cursor = self.window.cursor.min(self.bound()),
+            None => self.reloaded_cursor(),
         }
         self.resettled();
         Some(synthetic)
@@ -2397,8 +2392,7 @@ impl Vim {
         }
         if let Some(last) = last {
             self.tree_selected = None;
-            self.mode = Mode::Visual(Visual::Line);
-            self.window.anchor = self.at_line(last);
+            self.start_visual(Visual::Line, self.at_line(last));
             self.begin(self.at_line(line));
             return Effect::Moved;
         }

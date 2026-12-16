@@ -13,6 +13,8 @@ use crate::{
     going, moved,
 };
 
+mod block_put;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operator {
     Delete,
@@ -903,28 +905,25 @@ impl Vim {
         Effect::Moved
     }
 
-    /// After a delete: the cursor where the span was, or at the wanted
-    /// column of the line left when lines went, as `nostartofline`
-    /// has it; either way the column landed on is the want from then
-    /// on, as every operator sets `w_set_curswant`.
-    ///
-    /// Chars taken down to nothing leave one empty line, as Vim's
-    /// buffer always has a line: the `\n` nvim writes for it, where
-    /// `dd` writes none, which is the line's end and not a line
-    /// opened, so `edit` is not asked for the `\n` it would owe. An
-    /// empty span takes nothing, yet the cursor still lands at it:
-    /// `di"` within `""` goes to the close.
+    /// Clearing every character, or putting a single blank line over
+    /// the whole text, leaves one line. Its newline already ends it.
+    /// `edit` at an unterminated end would open a second line.
+    pub(super) fn leave_blank_line(&mut self) -> Effect {
+        let len = self.buffer_state.text.len();
+        let text = String::from("\n");
+        self.buffer_state.text.clone_from(&text);
+        self.joining = false;
+        Effect::Edits(alloc::vec![edited(0, len, text, false)])
+    }
+
+    /// A line delete keeps the wanted column as `nostartofline` does.
+    /// A character delete lands on the start of the span, even an
+    /// empty one, so `di"` within `""` goes to the closing quote.
     fn deleted(&mut self, at: usize, len: usize, linewise: bool) -> Effect {
         let before = self.window.cursor;
         let whole = !linewise && at == 0 && len == self.buffer_state.text.len();
-        let effect = if whole {
-            let text = String::from("\n");
-            self.buffer_state.text.clone_from(&text);
-            self.joining = false;
-            Effect::Edits(alloc::vec![edited(0, len, text, false)])
-        } else {
-            self.remove(at, len)
-        };
+        let effect =
+            if whole { self.leave_blank_line() } else { self.remove(at, len) };
         let start = at.min(self.bound());
         let line = self.line_start(start);
         self.window.cursor = if linewise {
@@ -967,7 +966,7 @@ impl Vim {
 
     /// The lines from the one `from` is on to the one `to` is on, as
     /// a byte range with the newline after them, or before the last.
-    pub(crate) fn whole_lines(&self, from: usize, to: usize) -> (usize, usize) {
+    fn whole_lines(&self, from: usize, to: usize) -> (usize, usize) {
         let start = self.line_start(from);
         let end = self.line_end(to);
         if end < self.buffer_state.text.len() {
@@ -1106,13 +1105,14 @@ impl Vim {
 
     /// `p` after the cursor or `P` before it, `n` times; a linewise
     /// register goes on lines of its own.
-    pub(crate) fn paste(&mut self, after: bool, n: usize) -> Effect {
+    pub(crate) fn paste(&mut self, lowercase: bool, n: usize) -> Effect {
         let Some(register) = self.fetch() else {
             let continuation = self.continuing();
-            self.put = Some(Put { after, count: n, over: None, continuation });
+            self.put =
+                Some(Put { lowercase, count: n, over: None, continuation });
             return Effect::Clipboard(continuation);
         };
-        self.paste_register(register, after, n)
+        self.paste_register(register, lowercase, n)
     }
 
     pub(crate) fn paste_register(
@@ -1123,8 +1123,9 @@ impl Vim {
     ) -> Effect {
         let Register { text, kind } = register;
         match kind {
-            _ if text.is_empty() => Effect::Nothing,
+            // An empty linewise register holds one blank line.
             Kind::Line => self.paste_lines(after, n, &text),
+            _ if text.is_empty() => Effect::Nothing,
             Kind::Block => self.paste_block(after, n, &text),
             Kind::Char => self.paste_chars(after, n, &text),
         }
@@ -1136,7 +1137,6 @@ impl Vim {
         n: usize,
         text: &str,
     ) -> Effect {
-        let block = alloc::format!("{text}\n").repeat(n);
         let end = self.line_end(self.window.cursor);
         let last = end >= self.buffer_state.text.len();
         let at = match (after, last) {
@@ -1144,10 +1144,11 @@ impl Vim {
             (true, false) => end + 1,
             (true, true) => end,
         };
+        // Move only the separator. Any trailing blanks belong to the copy.
         let put = if after && last {
-            alloc::format!("\n{}", block.trim_end_matches('\n'))
+            alloc::format!("\n{text}").repeat(n)
         } else {
-            block
+            alloc::format!("{text}\n").repeat(n)
         };
         let effect = self.replace(at, 0, put);
         let first = at + usize::from(after && last);
@@ -1164,66 +1165,6 @@ impl Vim {
         let end = self.prev_char(at + effect_len(&effect));
         self.window.cursor = if lines { at } else { end };
         effect
-    }
-
-    /// A block register put: piece `i` onto the line `i` below the
-    /// cursor's at its column (after it for `p`), a count repeating
-    /// each piece; the cursor at the first line's column.
-    pub(crate) fn paste_block(
-        &mut self,
-        after: bool,
-        n: usize,
-        text: &str,
-    ) -> Effect {
-        let pieces: Vec<String> =
-            text.split('\n').map(|piece| piece.repeat(n)).collect();
-        let width = pieces.iter().map(|p| p.chars().count()).max();
-        let (line, column) = self.position();
-        let on_char = self.window.cursor < self.line_end(self.window.cursor);
-        let column = column + usize::from(after && on_char);
-        let mut edits = Vec::new();
-        for (i, piece) in pieces.iter().enumerate() {
-            let (at, text) =
-                self.block_piece(line + i, column, piece, width.unwrap_or(0));
-            self.buffer_state.text.insert_str(at, &text);
-            edits.push(edited(at, 0, text, i > 0));
-        }
-        let start = self.line_at(line).unwrap_or(0);
-        self.window.cursor = self.at_column(start, column);
-        self.joining = false;
-        Effect::Edits(edits)
-    }
-
-    /// Where `piece` goes on line `line` at `column`, and as what:
-    /// the line padded with spaces to reach the column, the piece
-    /// padded to `width` when text follows it, a line past the end
-    /// appended, as nvim does.
-    fn block_piece(
-        &self,
-        line: usize,
-        column: usize,
-        piece: &str,
-        width: usize,
-    ) -> (usize, String) {
-        let Some(start) = self.line_at(line) else {
-            return self.appended(column, piece);
-        };
-        let end = self.line_end(start);
-        let chars = self.buffer_state.text[start..end].chars().count();
-        let at = self.at_column(start, column);
-        let pad = " ".repeat(column.saturating_sub(chars));
-        let fill = if at < end { width - piece.chars().count() } else { 0 };
-        (at, alloc::format!("{pad}{piece}{}", " ".repeat(fill)))
-    }
-
-    /// A new last line for a block piece: `piece` at `column`, on its
-    /// own line after the text, ended as the text is.
-    fn appended(&self, column: usize, piece: &str) -> (usize, String) {
-        let pad = " ".repeat(column);
-        let ends = self.buffer_state.text.ends_with('\n');
-        let (before, after) = if ends { ("", "\n") } else { ("\n", "") };
-        let text = alloc::format!("{before}{pad}{piece}{after}");
-        (self.buffer_state.text.len(), text)
     }
 
     /// `J`: `n` lines (at least two) made one, a space between unless
