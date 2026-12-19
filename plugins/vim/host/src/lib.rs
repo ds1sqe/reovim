@@ -85,6 +85,7 @@ mod readback;
 mod reload;
 mod resolve;
 mod saves;
+mod source_names;
 mod tree;
 mod write_targets;
 
@@ -110,6 +111,7 @@ mod pointer;
 mod prompts;
 mod references;
 use references::resolve_reference;
+use source_names::rooted;
 mod repl;
 mod rows;
 mod syntax_folds;
@@ -405,6 +407,8 @@ pub struct Editor {
     draft_names: RefCell<BTreeMap<Rd, String>>,
     // A pending flush can occupy the link needed to ask for a name.
     file_names: RefCell<BTreeMap<Rd, String>>,
+    source_names: RefCell<source_names::NameCache>,
+    write_poll: Cell<bool>,
     exit_warning: RefCell<Option<String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
@@ -742,6 +746,7 @@ impl Editor {
             })
             || self.history.borrow().is_some()
             || self.draining.get()
+            || (self.write_poll.get() && self.writing.borrow().is_some())
     }
 
     /// Whether the bounded deferred-input owner can accept another key.
@@ -994,6 +999,7 @@ impl Editor {
             self.shell.replace(shell);
             self.clip.set(kept.clip);
         }
+        self.remember_names(ctx, source);
         self.vim.borrow_mut().resolve_insert(false);
         self.reset_insert_resolver();
         self.reset_finished_save();
@@ -2352,48 +2358,6 @@ impl Editor {
         Ok(self.vim.borrow_mut().saying())
     }
 
-    /// The file the Buffer is over as a path of the person's:
-    /// absolute under the mirror's root, or from where the editor
-    /// stands under `relative`. `None` for a Buffer over nothing.
-    fn wherever(
-        &self,
-        ctx: &dyn Calls,
-        relative: bool,
-    ) -> Result<Option<String>, Error> {
-        self.where_source(
-            ctx,
-            relative,
-            self.vim.borrow().source(),
-            self.stay()?.name.as_deref(),
-        )
-    }
-
-    fn where_source(
-        &self,
-        ctx: &dyn Calls,
-        relative: bool,
-        source: Option<Rd>,
-        name: Option<&str>,
-    ) -> Result<Option<String>, Error> {
-        let (root, cwd) =
-            (self.root.get().unwrap_or(ROOT), self.cwd.get().unwrap_or(ROOT));
-        let root = ops::where_is(ctx, root)?;
-        let under = |rd| -> Result<String, Error> {
-            let at = ops::where_is(ctx, rd)?;
-            let rest = at.strip_prefix(&root).unwrap_or(&at);
-            Ok(rooted(rest.trim_start_matches('/')))
-        };
-        let path = match (source, name) {
-            (Some(source), _) => under(source)?,
-            (None, Some(name)) => rooted(name),
-            (None, None) => return Ok(None),
-        };
-        if !relative {
-            return Ok(Some(path));
-        }
-        Ok(Some(from_dir(&under(cwd)?, &path)))
-    }
-
     /// Retire a completed selection; a save job retains its remaining lines.
     fn global_lines(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let mut result = self.global_step(ctx);
@@ -3653,29 +3617,6 @@ fn canonical_only(candidates: Vec<String>) -> Vec<String> {
 /// went while a listing walked is `Gone`.
 const fn missing(error: Error) -> bool {
     matches!(error, Error::Gone | Error::Invalid)
-}
-
-/// `path`, which is under the mirror's own root, as a path of the
-/// person's: the leading `/` that says to read it from there and not
-/// from where the editor stands.
-fn rooted(path: &str) -> String {
-    format!("/{path}")
-}
-
-/// `path` from `dir`, both names under the mirror's root: the names
-/// they do not share, and `..` for each of `dir`'s that is left.
-fn from_dir(dir: &str, path: &str) -> String {
-    let split = |at: &str| -> Vec<String> {
-        at.split('/')
-            .filter(|part| !part.is_empty())
-            .map(String::from)
-            .collect()
-    };
-    let (dir, path) = (split(dir), split(path));
-    let same = dir.iter().zip(&path).take_while(|(a, b)| a == b).count();
-    let mut out: Vec<&str> = alloc::vec![".."; dir.len() - same];
-    out.extend(path[same..].iter().map(String::as_str));
-    out.join("/")
 }
 
 /// `create` or `mkdir` of the fs api on the directory `dir`: the rd

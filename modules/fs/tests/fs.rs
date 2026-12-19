@@ -47,9 +47,14 @@ struct Rig {
 
 impl Rig {
     fn new(test: &str) -> Self {
+        Self::woken(test, None)
+    }
+
+    fn woken(test: &str, wake: Option<reovim_host::wake::Sender>) -> Self {
         let dir = Dir::new(test);
         let kernel = Kernel::new(clock::now, Heap::default, Limits::default());
-        let (fs, directory) = reovim_module_fs::bound(dir.0.to_str().unwrap());
+        let (fs, directory) =
+            reovim_module_fs::bound_woken(dir.0.to_str().unwrap(), wake);
         kernel.load("fs", fs.module, fs.drivers).unwrap();
         let caller = kernel.caller_new();
         let seq = std::cell::Cell::new(0);
@@ -366,6 +371,76 @@ fn a_background_replacement_reports_bytes_and_completion_then_releases() {
     assert_eq!(std::fs::read(rig.dir.path("f")).unwrap(), b"durable");
     rig.ok(Op::Close { h: held });
     assert_eq!(rig.err(Op::Info { rd: job }), Error::Invalid);
+}
+
+#[test]
+fn a_background_replacement_wakes_the_owner_when_it_ends() {
+    let (sender, mut ready) = reovim_host::wake::pair().unwrap();
+    let rig = Rig::woken("background-wake", Some(sender));
+    std::fs::write(rig.dir.path("f"), b"before").unwrap();
+    let source = rig.lookup(rig.root, "f");
+    let h = rig.open(source, Rights::WRITE);
+    let output = rig.ok(Op::Call {
+        h,
+        api: reovim_sdk::store::hash(),
+        method: 0,
+        input: encode(&b"durable".to_vec()),
+    });
+    let Out::Bytes(output) = output else { panic!("job rd") };
+    let job: Rd = decode(&output).unwrap();
+    let held = rig.open(job, Rights::READ);
+    rig.ok(Op::Watch { h: held, on: true });
+    assert!(ready.wait(10_000).unwrap(), "the writer ended without a wake");
+    let status: reovim_sdk::store::Status = decode(&rig.read(held)).unwrap();
+    assert!(status.done);
+    assert_eq!(std::fs::read(rig.dir.path("f")).unwrap(), b"durable");
+}
+
+/// Start a staged job with `api` method 0 on `rd`, write one part and
+/// wait for the wake. Nothing is sealed, so the end of the job cannot be
+/// the wake: it is the writer saying it took the part.
+fn part_wakes(
+    test: &str,
+    file: Option<&str>,
+    api: reovim_kernel_interface::Hash,
+    input: Vec<u8>,
+) {
+    let (sender, mut ready) = reovim_host::wake::pair().unwrap();
+    let rig = Rig::woken(test, Some(sender));
+    let target = match file {
+        Some(name) => {
+            std::fs::write(rig.dir.path(name), b"before").unwrap();
+            rig.lookup(rig.root, name)
+        }
+        None => rig.root,
+    };
+    let h = rig.open(target, Rights::WRITE);
+    let Out::Bytes(wire) = rig.ok(Op::Call { h, api, method: 0, input }) else {
+        panic!("stage rd")
+    };
+    let job: Rd = decode(&wire).unwrap();
+    let held = rig.open(job, Rights::READ | Rights::WRITE);
+    rig.ok(Op::Write { h: held, at: 0, bytes: b"abc".to_vec() });
+    assert!(ready.wait(10_000).unwrap(), "the writer took a part unheard");
+}
+
+#[test]
+fn an_atomic_stage_wakes_the_owner_for_each_part() {
+    let api = reovim_sdk::store::staging::hash();
+    part_wakes("wake-atomic", Some("f"), api, encode(&6_u64));
+}
+
+#[test]
+fn a_copy_stage_wakes_the_owner_for_each_part() {
+    let api = reovim_fs_api::copy::hash();
+    part_wakes("wake-copy", Some("f"), api, encode(&6_u64));
+}
+
+#[test]
+fn a_new_file_stage_wakes_the_owner_for_each_part() {
+    let api = reovim_fs_api::creation::hash();
+    let file = reovim_fs_api::creation::File { name: "n".into(), length: 6 };
+    part_wakes("wake-new", None, api, encode(&file));
 }
 
 #[test]

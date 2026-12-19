@@ -1,4 +1,4 @@
-//! Reading a save job pumps source completion and publishes its snapshot.
+//! Writer wakes and job reads advance the same captured save.
 
 use super::{
     Calls, DriverId, Error, Flags, Handle, Kind, Node, Rd, Rights, Text, Vec,
@@ -32,6 +32,40 @@ pub struct Save {
 }
 
 impl Text {
+    /// Advance each running stream by one part on a writer wake. A single
+    /// notification can cover several writers. Use this Module's own calls.
+    /// Write failures stay in the job for its reader.
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    /// use reovim_kernel_runtime::{Heap, Kernel, Limits};
+    /// use reovim_module_text::Text;
+    /// let kernel = Kernel::new(
+    ///     reovim_host::clock::now, Heap::default, Limits::default(),
+    /// );
+    /// let text = Rc::new(Text::new());
+    /// let id = kernel
+    ///     .load("text", text.clone(), vec![text.clone()])
+    ///     .unwrap();
+    /// assert_eq!(text.pump_saves(&kernel.calls(id)), Ok(()));
+    /// ```
+    ///
+    /// # Errors
+    /// A job disappeared or the Kernel refused its change notification.
+    pub fn pump_saves(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let jobs: Vec<_> = self
+            .saves
+            .borrow()
+            .iter()
+            .filter(|(_, job)| job.stream.is_some())
+            .map(|(rd, _)| *rd)
+            .collect();
+        for job in jobs {
+            self.step_save(ctx, job)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn saving_idle(
         &self,
         ctx: &dyn Calls,
@@ -48,7 +82,7 @@ impl Text {
             .map(|(rd, _)| *rd)
             .collect();
         for job in jobs {
-            self.saved(ctx, job, 0, 0)?;
+            self.step_save(ctx, job)?;
         }
         if self
             .saves
@@ -237,6 +271,13 @@ impl Text {
         at: u64,
         len: usize,
     ) -> Result<Vec<u8>, Error> {
+        self.step_save(ctx, rd)?;
+        let saves = self.saves.borrow();
+        let save = saves.get(&rd).ok_or(Error::Gone)?;
+        Ok(part(&encode(&save.status), at, len))
+    }
+
+    fn step_save(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         let (held, done) = self
             .saves
             .borrow()
@@ -253,9 +294,7 @@ impl Text {
                 });
             self.finish_if_done(ctx, rd, status)?;
         }
-        let saves = self.saves.borrow();
-        let save = saves.get(&rd).ok_or(Error::Gone)?;
-        Ok(part(&encode(&save.status), at, len))
+        Ok(())
     }
 
     fn advance(

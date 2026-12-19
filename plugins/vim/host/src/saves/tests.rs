@@ -66,3 +66,20 @@ fn second_name_after_staging_refuses_and_removes_the_copy() {
     assert_eq!(rig.disk("other"), b"original");
     assert!(!temp.try_exists().unwrap());
 }
+
+#[test]
+fn a_recovery_notice_names_the_file_or_says_file() {
+    use super::{Named, file_error};
+    use reovim_fs_api::{MODE_CHANGED, PART_WRITTEN};
+    let named = Named { relative: None, absolute: Some("/d/f".into()) };
+    assert_eq!(
+        file_error(&named, &alloc::format!("{PART_WRITTEN}c~")),
+        "E212: Can't open file for writing: /d/f is part written; \
+         the whole text is in c~"
+    );
+    let unnamed = Named::default();
+    assert_eq!(
+        file_error(&unnamed, MODE_CHANGED),
+        "E212: Can't open file for writing: the mode of File changed"
+    );
+}

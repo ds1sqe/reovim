@@ -16,6 +16,7 @@ use reovim_kernel_interface::{
     Booted, Error, ModuleId, Op, Out, Rd, Reply, Rights,
 };
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, Loader, ROOT};
+use reovim_module_text::Text;
 
 use crate::Fail;
 use crate::link::MODULES;
@@ -103,6 +104,17 @@ fn heap() -> Heap {
     Heap { live: counted.live, peak: counted.peak, allocs: counted.allocs }
 }
 
+/// The linked Text driver paired with the identity that owns its handles.
+type Saves = (Rc<Text>, ModuleId);
+
+/// Give each paged write one turn between batches of Client requests.
+pub fn pump_saves(kernel: &Kernel, saves: Option<&Saves>) -> Result<(), Error> {
+    if let Some((text, module)) = saves {
+        text.pump_saves(&kernel.calls(*module))?;
+    }
+    Ok(())
+}
+
 /// The Kernel with every linked module loaded over `root`. The modules
 /// live as long as the Kernel does.
 ///
@@ -114,7 +126,7 @@ pub fn boot(
     root: &str,
     sys: &[(String, String)],
     wake: Option<&wake::Sender>,
-) -> Result<(Rc<Kernel>, Vec<Booted>), Fail> {
+) -> Result<(Rc<Kernel>, Option<Saves>), Fail> {
     let native =
         std::path::absolute(root).map_err(|_| reovim_host::Error::Io)?;
     let root = native.to_str().ok_or(Error::Unsupported)?;
@@ -125,26 +137,39 @@ pub fn boot(
         set(&kernel, name, value)
             .map_err(|error| Fail::Sys(name.clone(), value.clone(), error))?;
     }
-    let mut booted = Vec::new();
+    let mut saves = None;
     let mut directory = None;
     for (name, boot) in MODULES {
         if *name == "spell" {
             start_spell(&kernel, root, name, *boot)?;
             continue;
         }
+        if *name == "text" {
+            saves = Some(start_text(&kernel, name)?);
+            continue;
+        }
         let module = crate::startup::named("kernel.construct/", name, || {
             construct(root, name, *boot, &mut directory, wake)
         })?;
         crate::startup::named("kernel.start/", name, || {
-            kernel.load(name, module.module.clone(), module.drivers.clone())
+            kernel.load(name, module.module, module.drivers)
         })?;
-        booted.push(module);
     }
     let kernel = Rc::new(kernel);
     crate::startup::during("syntax.load", || {
         crate::syntax::load(&kernel, wake.cloned());
     });
-    Ok((kernel, booted))
+    Ok((kernel, saves))
+}
+
+fn start_text(kernel: &Kernel, name: &str) -> Result<Saves, Error> {
+    let text = crate::startup::named("kernel.construct/", name, || {
+        Rc::new(Text::new())
+    });
+    let module = crate::startup::named("kernel.start/", name, || {
+        kernel.load(name, text.clone(), vec![text.clone()])
+    })?;
+    Ok((text, module))
 }
 
 fn start_spell(
@@ -182,7 +207,8 @@ fn construct(
 ) -> Result<Booted, Error> {
     match name {
         "fs" => {
-            let (module, resolver) = reovim_module_fs::bound(root);
+            let (module, resolver) =
+                reovim_module_fs::bound_woken(root, wake.cloned());
             *directory = Some(resolver);
             Ok(module)
         }
@@ -345,6 +371,17 @@ impl Links {
         })
     }
 
+    // One wake can cover more messages than one batch can serve.
+    fn wait_for_work(
+        &mut self,
+        waiting: &mut wake::Receiver,
+    ) -> Result<(), reovim_host::Error> {
+        if !self.has_message() {
+            waiting.wait(u64::MAX)?;
+        }
+        Ok(())
+    }
+
     /// Observe readiness without consuming the next message.
     pub fn has_message(&mut self) -> bool {
         if self.queued.is_none() {
@@ -468,13 +505,16 @@ pub fn run(
     log: Option<&str>,
     sys: &[(String, String)],
 ) -> Result<(), Fail> {
-    let (kernel, _modules) = boot(root, sys, None)?;
+    let (sender, mut waiting) = wake::pair()?;
+    let (kernel, saves) = boot(root, sys, Some(&sender))?;
     crate::dump::watch(&kernel);
-    let mut links = Links::listen(socket, None, &kernel)?;
+    let mut links = Links::listen(socket, Some(sender), &kernel)?;
     let mut sink = log.map(|path| Sink::open(&kernel, path)).transpose()?;
     eprintln!("reovim server: {socket} root {root}");
     loop {
-        links.step(&kernel, None);
+        links.wait_for_work(&mut waiting)?;
+        links.drain(&kernel);
+        pump_saves(&kernel, saves.as_ref())?;
         if let Some(sink) = &mut sink {
             sink.step()?;
         }
@@ -741,6 +781,10 @@ mod spell_tests;
 #[cfg(test)]
 #[path = "server/view_tests.rs"]
 mod view_tests;
+
+#[cfg(test)]
+#[path = "server/wake_tests.rs"]
+mod wake_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "server/frame_tests.rs"]

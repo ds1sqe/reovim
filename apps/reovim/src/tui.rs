@@ -26,6 +26,9 @@ use reovim_sdk::{cell, ops};
 use crate::server::{EDITOR_PREFIX, Links};
 use crate::{Fail, local::Local, log::Sink, remote::Remote};
 
+mod services;
+use services::Services;
+
 /// Poll input before background work. The bare form also serves peers.
 type Serve<'a> = &'a mut dyn FnMut(bool) -> Result<Option<term::Event>, Fail>;
 
@@ -105,7 +108,7 @@ pub fn bare(
     files: &[String],
 ) -> Result<u8, Fail> {
     let (notifier, waiting) = wake::pair()?;
-    let (kernel, _modules) = crate::startup::during("server.boot", || {
+    let (kernel, saves) = crate::startup::during("server.boot", || {
         crate::server::boot("/", sys, Some(&notifier))
     })?;
     // Before the terminal is taken: the hook `enter` installs wraps
@@ -140,8 +143,7 @@ pub fn bare(
         crate::client::loaded(client)
     })?;
     let host = &loaded.host;
-    // The terminal is the editor's, so where it listens is said in the
-    // log the `server` form prints on stderr.
+    // With the terminal in use, announce the socket in the log.
     let entry = cell::resolve(&host.own(), ROOT, "/sys/log")?;
     ops::put(&host.own(), entry, format!("listen {socket}").into_bytes())?;
     let mut remote_wake = Some(&notifier);
@@ -156,6 +158,7 @@ pub fn bare(
             if input.is_some() {
                 return Ok(input);
             }
+            crate::server::pump_saves(&kernel, saves.as_ref())?;
             let failure = log_error
                 .take()
                 .or_else(|| sink.as_mut().and_then(|sink| sink.step().err()));
@@ -283,10 +286,7 @@ fn run(
     let init = crate::startup::during("config.capture", || {
         captured_config(&host.own())
     })?;
-    let editor = init.map_or_else(Editor::new, Editor::with_init);
-    editor.set_home_directory(home);
-    editor.observe_startup(crate::startup::observer());
-    editor.hold_init(true);
+    let editor = services::editor(init, home, links);
     let line = line.map(|line| u64::try_from(line).unwrap_or(u64::MAX));
     // The one place a name is split: what comes off the first file is
     // the view's to read, never this binary's.
@@ -569,32 +569,6 @@ fn report_exit(ctx: &dyn Calls, message: &str, terminal: &mut dyn Write) {
 fn warned(ctx: &dyn Calls, text: &str) -> Result<(), Error> {
     let entry = cell::resolve(ctx, ROOT, "/sys/log")?;
     ops::put(ctx, entry, format!("<4>{text}").into_bytes()).map(|_| ())
-}
-
-struct Services {
-    git: Rc<reovim_plugin_git::Git>,
-    git_module: reovim_kernel_interface::ModuleId,
-    diagnostics: Rc<reovim_plugin_diagnostics::Diagnostics>,
-    diagnostic_module: reovim_kernel_interface::ModuleId,
-    fipe: Rc<reovim_plugin_fipe::Fipe>,
-    fipe_module: reovim_kernel_interface::ModuleId,
-    notebook: Rc<reovim_plugin_notebook::Notebook>,
-    notebook_module: reovim_kernel_interface::ModuleId,
-}
-
-impl Services {
-    fn background(&self, tui: &mut Tui, host: &Host) {
-        let git = self.git.tick(
-            &host.calls(self.git_module),
-            reovim_host::clock::monotonic(),
-        );
-        tui.service("discover Git presentations", git);
-        let diagnostics = self.diagnostics.tick(
-            &host.calls(self.diagnostic_module),
-            reovim_host::clock::monotonic(),
-        );
-        tui.service("check diagnostics", diagnostics);
-    }
 }
 
 fn initialize(

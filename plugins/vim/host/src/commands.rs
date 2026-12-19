@@ -349,6 +349,7 @@ impl Editor {
         let mut shell = self.shell.borrow().clone();
         shell.refresh(ctx)?;
         self.rebased(ctx, shell.cwd())?;
+        self.refresh_names(ctx);
         *self.shell.borrow_mut() = shell;
         Ok(())
     }

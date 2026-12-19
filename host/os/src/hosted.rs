@@ -238,9 +238,13 @@ impl Replacement {
     }
 }
 
-pub fn start_replace(path: &str, bytes: Vec<u8>) -> Result<Replacement, Error> {
+pub fn start_replace(
+    path: &str,
+    bytes: Vec<u8>,
+    wake: Option<crate::wake::Sender>,
+) -> Result<Replacement, Error> {
     let owned = path.to_string();
-    background_replace(path, bytes.len(), move || {
+    background_replace(path, bytes.len(), wake, move || {
         replace_inner(&owned, &bytes, |_| Ok(()))
     })
 }
@@ -248,10 +252,11 @@ pub fn start_replace(path: &str, bytes: Vec<u8>) -> Result<Replacement, Error> {
 fn background_replace(
     path: &str,
     bytes: usize,
+    wake: Option<crate::wake::Sender>,
     write: impl FnOnce() -> Result<Stat, StageError> + Send + 'static,
 ) -> Result<Replacement, Error> {
     let reservation = reserved(path, bytes)?;
-    let job = crate::job::start(bytes, move || {
+    let job = crate::job::start_woken(bytes, wake, move || {
         let result = write();
         drop(reservation);
         result

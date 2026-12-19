@@ -5,6 +5,7 @@
 mod copies;
 #[cfg(test)]
 mod tests;
+use super::source_names::Named;
 use super::write_targets::Destination;
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -70,7 +71,7 @@ pub fn start_source(
 }
 
 #[derive(Clone, Copy)]
-enum Content {
+pub enum Content {
     Buffer(Rd),
     Bytes(Rd),
     New(bool),
@@ -78,6 +79,7 @@ enum Content {
 
 pub struct Writing {
     held: Handle,
+    named: Named,
     copy: Option<CopyJob>,
     content: Content,
     made: Option<String>,
@@ -164,6 +166,18 @@ impl Editor {
             state.directory.clear();
             state.error.clear();
         }
+    }
+
+    /// Poll for a save result at the busy rate while a write runs.
+    /// A remote Server cannot wake this editor when the write ends.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// editor.poll_writes(true);
+    /// assert!(!editor.waiting());
+    /// ```
+    pub fn poll_writes(&self, on: bool) {
+        self.write_poll.set(on);
     }
 
     pub(super) fn save_waiting(&self) -> bool {
@@ -373,12 +387,8 @@ impl Editor {
         made: Option<String>,
     ) -> Result<bool, Error> {
         if matches!(started, Ok(Rd::NONE)) {
-            let error = self.file_error(
-                ctx,
-                target,
-                content,
-                reovim_text_api::SOURCE_CHANGED,
-            );
+            let named = self.named(ctx, target, content);
+            let error = file_error(&named, reovim_text_api::SOURCE_CHANGED);
             self.fails(&error);
             return Ok(false);
         }
@@ -399,20 +409,23 @@ impl Editor {
                 decode(&ops::read(ctx, held, 0, store::STATUS_BYTES + 8)?)?;
             self.draining.set(self.draining.get() || captured.revision == 0);
         }
-        self.track(held, content, target, None, made);
+        self.track(ctx, held, content, target, None, made);
         Ok(true)
     }
 
     fn track(
         &self,
+        ctx: &dyn Calls,
         held: Handle,
         content: Content,
         target: Option<Rd>,
         copy: Option<CopyJob>,
         made: Option<String>,
     ) {
+        let named = self.named(ctx, target, content);
         self.writing.replace(Some(Writing {
             held,
+            named,
             copy,
             made,
             content,
@@ -504,7 +517,7 @@ impl Editor {
             return self.failed_job(ctx, write, error);
         }
         if !cause.is_empty() {
-            let error = self.file_error(ctx, write.target, content, &cause);
+            let error = file_error(&write.named, &cause);
             return self.failed_job(ctx, write, error);
         }
         let prose = if let (Some(_), Content::Buffer(draft)) =
@@ -685,63 +698,38 @@ impl Editor {
     }
 }
 
-impl Editor {
-    fn file_error(
-        &self,
-        ctx: &dyn Calls,
-        target: Option<Rd>,
-        content: Content,
-        cause: &str,
-    ) -> String {
-        use reovim_fs_api::{MODE_CHANGED, PART_WRITTEN};
-        use reovim_text_api::{SOURCE_CHANGED, SOURCE_READ_ONLY};
-        if let Some(dir) = cause.strip_prefix(reovim_fs_api::NO_TEMPORARY) {
-            return format!("{E212}: Cannot create a temporary file in {dir}");
+/// The line for a refused write, from what the write recorded when it
+/// started.
+fn file_error(named: &Named, cause: &str) -> String {
+    use reovim_fs_api::{MODE_CHANGED, PART_WRITTEN};
+    use reovim_text_api::{SOURCE_CHANGED, SOURCE_READ_ONLY};
+    if let Some(dir) = cause.strip_prefix(reovim_fs_api::NO_TEMPORARY) {
+        return format!("{E212}: Cannot create a temporary file in {dir}");
+    }
+    if let Some(line) = pinned_refusal(cause) {
+        return line;
+    }
+    let changed = cause.strip_prefix(MODE_CHANGED);
+    if let Some(copy) = changed.or_else(|| cause.strip_prefix(PART_WRITTEN)) {
+        let name = named.absolute.as_deref().unwrap_or("File");
+        return recovery(name, changed.is_some(), copy);
+    }
+    if cause == "Unsupported" {
+        return format!("{E212}: Streamed save requires atomic replacement");
+    }
+    if !matches!(cause, SOURCE_CHANGED | SOURCE_READ_ONLY | store::IS_DIRECTORY)
+    {
+        return format!("{E212}: {cause}");
+    }
+    let name =
+        named.relative.as_ref().map_or(String::new(), |s| format!("\"{s}\" "));
+    match cause {
+        SOURCE_CHANGED => format!("{name}{CHANGED}"),
+        SOURCE_READ_ONLY => {
+            format!("E505: {name}is read-only (add ! to override)")
         }
-        if let Some(line) = pinned_refusal(cause) {
-            return line;
-        }
-        let source = match (target, content) {
-            (Some(rd), _) | (None, Content::Bytes(rd)) => Some(rd),
-            (None, Content::New(_)) => None,
-            (None, Content::Buffer(rd)) => {
-                super::draft_source(ctx, rd).ok().flatten()
-            }
-        };
-        let changed = cause.strip_prefix(MODE_CHANGED);
-        if let Some(copy) = changed.or_else(|| cause.strip_prefix(PART_WRITTEN))
-        {
-            let name = self
-                .where_source(ctx, false, source, None)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| String::from("File"));
-            return recovery(&name, changed.is_some(), copy);
-        }
-        if cause == "Unsupported" {
-            return format!(
-                "{E212}: Streamed save requires atomic replacement"
-            );
-        }
-        if !matches!(
-            cause,
-            SOURCE_CHANGED | SOURCE_READ_ONLY | store::IS_DIRECTORY
-        ) {
-            return format!("{E212}: {cause}");
-        }
-        let name = self
-            .where_source(ctx, true, source, None)
-            .ok()
-            .flatten()
-            .map_or(String::new(), |s| format!("\"{s}\" "));
-        match cause {
-            SOURCE_CHANGED => format!("{name}{CHANGED}"),
-            SOURCE_READ_ONLY => {
-                format!("E505: {name}is read-only (add ! to override)")
-            }
-            _ if name.is_empty() => String::from("E502: Is a directory"),
-            _ => format!("E502: {name}is a directory"),
-        }
+        _ if name.is_empty() => String::from("E502: Is a directory"),
+        _ => format!("E502: {name}is a directory"),
     }
 }
 

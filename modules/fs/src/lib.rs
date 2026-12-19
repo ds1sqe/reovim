@@ -67,6 +67,9 @@ pub struct Fs {
     listings: RefCell<scanning::Cache>,
     ignores: RefCell<ignoring::Cache>,
     sources: RefCell<sources::Sources>,
+    /// Told when a save's writer takes a part or ends, so the loop
+    /// that owns this mirror need not wait out a timer for the next.
+    wake: Option<reovim_host::wake::Sender>,
 }
 
 /// `name` below `dir`, with one slash between even for a root of `/`.
@@ -112,7 +115,24 @@ pub fn boot(root: &str) -> Booted {
 /// ```
 #[must_use]
 pub fn bound(root: &str) -> (Booted, reovim_fs_api::Directory) {
-    let fs = Rc::new(Fs::new(String::from(root)));
+    bound_woken(root, None)
+}
+
+/// As [`bound`], with the sender its save writers wake the owner's
+/// loop through.
+///
+/// ```
+/// let (module, _) = reovim_module_fs::bound_woken("/", None);
+/// assert!(!module.drivers.is_empty());
+/// ```
+#[must_use]
+pub fn bound_woken(
+    root: &str,
+    wake: Option<reovim_host::wake::Sender>,
+) -> (Booted, reovim_fs_api::Directory) {
+    let mut fs = Fs::new(String::from(root));
+    fs.wake = wake;
+    let fs = Rc::new(fs);
     let owner = fs.clone();
     let directory = Rc::new(move |rd| {
         let (path, dir) = owner.path(rd)?;
@@ -140,6 +160,7 @@ impl Fs {
             listings: RefCell::new(scanning::Cache::default()),
             ignores: RefCell::new(ignoring::Cache::default()),
             sources: RefCell::default(),
+            wake: None,
         }
     }
 

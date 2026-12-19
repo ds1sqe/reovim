@@ -113,7 +113,8 @@ impl Fs {
             Writer::Refused
         } else {
             Writer::Whole(
-                host::start_replace(&path, bytes).map_err(write_error)?,
+                host::start_replace(&path, bytes, self.wake.clone())
+                    .map_err(write_error)?,
             )
         };
         self.saves.borrow_mut().insert(
@@ -204,11 +205,16 @@ enum Stage {
 }
 
 impl Stage {
-    fn start(self, path: &str, length: u64) -> Result<Writer, Error> {
+    fn start(
+        self,
+        path: &str,
+        length: u64,
+        wake: Option<reovim_host::wake::Sender>,
+    ) -> Result<Writer, Error> {
         let writer = match self {
-            Self::Copy(_) => host::start_copy(path, length),
-            Self::New(_) => host::start_new(path, length),
-            Self::Atomic => host::start_staged(path, length),
+            Self::Copy(_) => host::start_copy(path, length, wake),
+            Self::New(_) => host::start_new(path, length, wake),
+            Self::Atomic => host::start_staged(path, length, wake),
         }
         .map_err(write_error)?;
         Ok(Writer::Stream { writer, at: 0, length, sealed: false })
@@ -396,7 +402,7 @@ impl Fs {
         let writer = if status.done {
             Writer::Refused
         } else {
-            stage.start(&path, length)?
+            stage.start(&path, length, self.wake.clone())?
         };
         self.saves.borrow_mut().insert(
             job,

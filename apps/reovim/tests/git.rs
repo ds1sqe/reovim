@@ -5,27 +5,10 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::Server;
-use reovim_client::{Carrier, Client, Fault, Host};
 use reovim_git_api::{git_open, repository, result};
-use reovim_host::{clock, link};
 use reovim_kernel_interface::{Calls, Rights};
 use reovim_module_text::{bytes, open};
 use reovim_sdk::{cell, ops, walk::ROOT};
-
-struct Socket(link::Link);
-
-impl Carrier for Socket {
-    fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
-        link::send(
-            &self.0,
-            bytes,
-            reovim_kernel_interface::wire::MAX_FRAME_BYTES,
-        )
-        .map_err(|_| Fault::Carrier)?;
-        link::recv(&self.0, reovim_kernel_interface::wire::MAX_FRAME_BYTES)
-            .map_err(|_| Fault::Carrier)
-    }
-}
 
 fn ready(mut ctx: &dyn Calls, h: reovim_kernel_interface::Handle) {
     let end = Instant::now() + Duration::from_secs(10);
@@ -58,11 +41,7 @@ fn cli_reads_status_and_hunks_over_an_unsaved_buffer() {
     server.file("file", b"old\n");
     git(&["add", "file"]);
     server.file("untracked", b"extra\n");
-    let carrier = Socket(link::open(&server.socket).unwrap());
-    let client =
-        Client::connect(Box::new(carrier), Vec::new(), None, clock::now)
-            .unwrap();
-    let host = Host::over(client, clock::now);
+    let host = server.host();
     let mut ctx = &host.own() as &dyn Calls;
     let root = cell::resolve(ctx, ROOT, "/module/fs/root").unwrap();
     let opener = cell::resolve(ctx, ROOT, "/module/git/open").unwrap();
@@ -135,11 +114,7 @@ fn stage_and_reset_select_only_one_hunk_and_fence_stale_buffers() {
         "-m",
         "base",
     ]);
-    let carrier = Socket(link::open(&server.socket).unwrap());
-    let client =
-        Client::connect(Box::new(carrier), Vec::new(), None, clock::now)
-            .unwrap();
-    let host = Host::over(client, clock::now);
+    let host = server.host();
     let mut ctx = &host.own() as &dyn Calls;
     let root = cell::resolve(ctx, ROOT, "/module/fs/root").unwrap();
     let opener = cell::resolve(ctx, ROOT, "/module/git/open").unwrap();

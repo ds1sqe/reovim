@@ -5,6 +5,7 @@ use super::{
     Vec, io, stamp,
 };
 use crate::fs::StageError;
+use crate::wake::Sender;
 use alloc::format;
 use alloc::string::ToString;
 use std::fs;
@@ -74,16 +75,28 @@ impl Staged {
     }
 }
 
-pub fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
-    start(path, length, Install::Atomic)
+pub fn start_staged(
+    path: &str,
+    length: u64,
+    wake: Option<Sender>,
+) -> Result<Staged, Error> {
+    start(path, length, Install::Atomic, wake)
 }
 
-pub fn start_new(path: &str, length: u64) -> Result<Staged, Error> {
-    start(path, length, Install::New)
+pub fn start_new(
+    path: &str,
+    length: u64,
+    wake: Option<Sender>,
+) -> Result<Staged, Error> {
+    start(path, length, Install::New, wake)
 }
 
-pub fn start_copy(path: &str, length: u64) -> Result<Staged, Error> {
-    start(path, length, Install::Copy)
+pub fn start_copy(
+    path: &str,
+    length: u64,
+    wake: Option<Sender>,
+) -> Result<Staged, Error> {
+    start(path, length, Install::Copy, wake)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,11 +107,20 @@ enum Install {
     Copy,
 }
 
-fn start(path: &str, length: u64, install: Install) -> Result<Staged, Error> {
+fn start(
+    path: &str,
+    length: u64,
+    install: Install,
+    wake: Option<Sender>,
+) -> Result<Staged, Error> {
     let owned = path.to_string();
     let (sender, receiver) = mpsc::sync_channel(2);
-    let writer = super::background_replace(path, RESIDENT, move || {
-        receive(&owned, length, &receiver, install, |_| Ok(()))
+    // The writer says when it has taken a part, so the owner's next
+    // part waits on this and not on a timer; the end wakes it through
+    // the job itself.
+    let taken = wake.clone();
+    let writer = super::background_replace(path, RESIDENT, wake, move || {
+        receive(&owned, length, &receiver, install, taken.as_ref(), |_| Ok(()))
     })?;
     Ok(Staged { sender, at: 0, length, sealed: false, writer })
 }
@@ -166,9 +188,12 @@ fn receive(
     length: u64,
     input: &Receiver<Part>,
     install: Install,
+    taken: Option<&Sender>,
     observe: impl FnMut(ReplaceStep) -> io::Result<()>,
 ) -> Result<Stat, StageError> {
-    stage(name, length, install, observe, |file| fill(file, length, input))
+    stage(name, length, install, observe, |file| {
+        fill(file, length, input, taken)
+    })
 }
 
 pub(super) fn whole(
@@ -394,9 +419,15 @@ fn fill(
     file: &mut File,
     length: u64,
     input: &Receiver<Part>,
+    taken: Option<&Sender>,
 ) -> Result<(), Error> {
     let mut at = 0_u64;
     while let Ok(part) = input.recv() {
+        // A slot is free again: the owner's next part need not wait
+        // for a timer. A closed receiver is its own end of the job.
+        if let Some(taken) = taken {
+            let _ = taken.notify();
+        }
         match part {
             Part::Bytes(bytes) => at = appended(file, at, length, &bytes)?,
             Part::Seal if at == length => return Ok(()),

@@ -33,6 +33,7 @@ struct Local {
     /// never its own, whose wire is in use while it waits.
     others: Vec<Weak<Host>>,
     held: Rc<Cell<bool>>,
+    held_paths: Rc<Cell<bool>>,
     lost_history: Rc<Cell<bool>>,
     reply: ReplyOverride,
     observer: Observer,
@@ -43,6 +44,12 @@ struct Local {
 
 impl Carrier for Local {
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        // One thread cannot hold a reply and go on, so a waiting
+        // caller is the failure: a real link would stand here.
+        assert!(
+            !(self.held_paths.get() && path_request(bytes)),
+            "waited on a held path reply"
+        );
         self.handled(bytes)
     }
 
@@ -93,6 +100,15 @@ fn flush_request(bytes: &[u8]) -> bool {
     ))) if api == reovim_module_text::text::hash())
 }
 
+fn path_request(bytes: &[u8]) -> bool {
+    use reovim_kernel_interface::Op;
+    use reovim_kernel_interface::wire::{self, Message};
+    matches!(
+        wire::decode(bytes),
+        Some((_, Message::Request(Op::Info { .. } | Op::Parent { .. })))
+    )
+}
+
 fn history_request(bytes: &[u8]) -> bool {
     use reovim_kernel_interface::Op;
     use reovim_kernel_interface::wire::{self, Message};
@@ -141,6 +157,7 @@ pub struct Rig {
     /// later Client's waits answer.
     hosts: RefCell<Vec<Weak<Host>>>,
     held: Rc<Cell<bool>>,
+    held_paths: Rc<Cell<bool>>,
     lost_history: Rc<Cell<bool>>,
     reply: ReplyOverride,
     observer: Observer,
@@ -205,6 +222,7 @@ impl Rig {
             sent,
             hosts,
             held: Rc::default(),
+            held_paths: Rc::default(),
             lost_history: Rc::default(),
             reply: Rc::default(),
             observer: Rc::default(),
@@ -292,6 +310,20 @@ impl Rig {
         self.held.set(held);
     }
 
+    /// Hold every reply that names a place in the tree (`Info` and
+    /// `Parent`). A Client that waits for one fails the case at once,
+    /// where a real link would stand until the Server answered. Reads
+    /// of the held rds before this call are unaffected.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("held-paths");
+    /// rig.hold_paths(true);
+    /// rig.hold_paths(false);
+    /// ```
+    pub fn hold_paths(&self, held: bool) {
+        self.held_paths.set(held);
+    }
+
     /// Lose the next owned undo/redo reply after provider entry.
     /// Hold reconnect in flight while independent Clients keep working.
     ///
@@ -336,6 +368,7 @@ impl Rig {
             sent,
             others,
             held: self.held.clone(),
+            held_paths: self.held_paths.clone(),
             lost_history: self.lost_history.clone(),
             reply: self.reply.clone(),
             observer: self.observer.clone(),

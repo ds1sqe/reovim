@@ -185,7 +185,7 @@ pub mod fs {
     ///
     /// ```no_run
     /// use reovim_host::fs;
-    /// let mut write = fs::start_replace("file", b"saved".to_vec())?;
+    /// let mut write = fs::start_replace("file", b"saved".to_vec(), None)?;
     /// let _completion = write.poll();
     /// # Ok::<(), reovim_host::Error>(())
     /// ```
@@ -222,6 +222,8 @@ pub mod fs {
     /// The hosted backend retains at most 64 workers and 64 MiB of write
     /// payload, including jobs whose observers have closed.
     ///
+    /// `wake` is told when the write ends.
+    ///
     /// See [`Replacement`] for an example.
     ///
     /// # Errors
@@ -231,8 +233,9 @@ pub mod fs {
     pub fn start_replace(
         path: &str,
         bytes: Vec<u8>,
+        wake: Option<super::wake::Sender>,
     ) -> Result<Replacement, Error> {
-        backend::start_replace(path, bytes).map(Replacement)
+        backend::start_replace(path, bytes, wake).map(Replacement)
     }
 
     /// Wait at process exit for installs and discarded stages to finish.
@@ -240,7 +243,7 @@ pub mod fs {
     ///
     /// ```no_run
     /// use reovim_host::fs;
-    /// let mut copy = fs::start_new("note", 0)?;
+    /// let mut copy = fs::start_new("note", 0, None)?;
     /// assert!(copy.seal()?);
     /// drop(copy);
     /// fs::finish_saves();
@@ -345,9 +348,11 @@ pub mod fs {
     /// this path never overwrites a retained source inode in place. Worker
     /// queues reserve 256 KiB against the existing global write budget.
     /// Dropping an unsealed stage cancels it; dropping never waits.
+    /// `wake` is told each time the writer takes a part, which is when
+    /// the next one can go, and when the write ends.
     ///
     /// ```no_run
-    /// let mut job = reovim_host::fs::start_staged("file", 3)?;
+    /// let mut job = reovim_host::fs::start_staged("file", 3, None)?;
     /// if job.write(0, b"new")? { let _sealed = job.seal()?; }
     /// let _completion = job.poll();
     /// # Ok::<(), reovim_host::Error>(())
@@ -356,8 +361,12 @@ pub mod fs {
     /// # Errors
     /// Io for writer admission/startup failure; Unsupported without a
     /// backend. Destination failures arrive through poll.
-    pub fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
-        backend::start_staged(path, length).map(Staged)
+    pub fn start_staged(
+        path: &str,
+        length: u64,
+        wake: Option<super::wake::Sender>,
+    ) -> Result<Staged, Error> {
+        backend::start_staged(path, length, wake).map(Staged)
     }
 
     /// Stage beside the resolved file.
@@ -368,30 +377,38 @@ pub mod fs {
     /// failure and [`start_staged`] for a pinned source.
     ///
     /// ```no_run
-    /// let mut job = reovim_host::fs::start_copy("alias", 3)?;
+    /// let mut job = reovim_host::fs::start_copy("alias", 3, None)?;
     /// assert!(job.write(0, b"new")?);
     /// # Ok::<(), reovim_host::Error>(())
     /// ```
     ///
     /// # Errors
     /// As [`start_staged`]. A missing link destination is [`Error::NotFound`].
-    pub fn start_copy(path: &str, length: u64) -> Result<Staged, Error> {
-        backend::start_copy(path, length).map(Staged)
+    pub fn start_copy(
+        path: &str,
+        length: u64,
+        wake: Option<super::wake::Sender>,
+    ) -> Result<Staged, Error> {
+        backend::start_copy(path, length, wake).map(Staged)
     }
 
     /// Stage a new file. A concurrent creation fails installation with
     /// [`Error::Exists`] and preserves the other file.
     ///
     /// ```no_run
-    /// let mut job = reovim_host::fs::start_new("copy", 3)?;
+    /// let mut job = reovim_host::fs::start_new("copy", 3, None)?;
     /// assert!(job.write(0, b"new")?);
     /// # Ok::<(), reovim_host::Error>(())
     /// ```
     ///
     /// # Errors
     /// As [`start_staged`].
-    pub fn start_new(path: &str, length: u64) -> Result<Staged, Error> {
-        backend::start_new(path, length).map(Staged)
+    pub fn start_new(
+        path: &str,
+        length: u64,
+        wake: Option<super::wake::Sender>,
+    ) -> Result<Staged, Error> {
+        backend::start_new(path, length, wake).map(Staged)
     }
 
     /// The children of `dir`. Names that are not UTF-8 are skipped.

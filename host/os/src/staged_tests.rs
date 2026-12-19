@@ -12,7 +12,7 @@ fn path(name: &str) -> std::path::PathBuf {
 fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        match super::start_staged(path, length) {
+        match super::start_staged(path, length, None) {
             Err(Error::Io) => assert!(Instant::now() < deadline),
             result => return result,
         }
@@ -147,6 +147,7 @@ fn staged_failures_before_install_preserve_bytes_and_later_failure_is_truthful()
             5,
             &receiver,
             super::Install::Atomic,
+            None,
             |at| injected(at, step),
         );
         assert_eq!(result, Err(Error::Io.into()));
@@ -174,7 +175,7 @@ fn injected(
 fn new_file_stays_absent_until_seal_and_cannot_clobber_a_racer() {
     let path = path("exclusive");
     std::fs::remove_file(&path).unwrap();
-    let mut job = super::start_new(path.to_str().unwrap(), 4).unwrap();
+    let mut job = super::start_new(path.to_str().unwrap(), 4, None).unwrap();
     append(&mut job, 0, b"mine");
     assert!(!path.exists());
     std::fs::write(&path, b"theirs").unwrap();
@@ -196,7 +197,7 @@ fn new_file_preserves_a_competing_creation_after_sync() {
     let (sender, receiver) = std::sync::mpsc::sync_channel(2);
     sender.send(Part::Bytes(b"mine".to_vec())).unwrap();
     sender.send(Part::Seal).unwrap();
-    let result = receive(name, 4, &receiver, Install::New, |step| {
+    let result = receive(name, 4, &receiver, Install::New, None, |step| {
         if step == ReplaceStep::Synced {
             std::fs::File::create_new(&path)?.write_all(b"theirs")?;
         }
@@ -221,6 +222,7 @@ fn named(
         3,
         &rx,
         super::Install::Copy,
+        None,
         observe,
     )
 }

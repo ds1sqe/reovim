@@ -163,6 +163,7 @@ impl Editor {
             Err(error) => return self.refused_save(ctx, error),
         };
         self.track(
+            ctx,
             held,
             match dest {
                 Destination::Missing(bang) => Content::New(bang),

@@ -9,7 +9,23 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use reovim_host::link;
+use reovim_client::{Carrier, Client, Fault, Host};
+use reovim_host::{clock, link};
+
+struct Socket(link::Link);
+
+impl Carrier for Socket {
+    fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        link::send(
+            &self.0,
+            bytes,
+            reovim_kernel_interface::wire::MAX_FRAME_BYTES,
+        )
+        .map_err(|_| Fault::Carrier)?;
+        link::recv(&self.0, reovim_kernel_interface::wire::MAX_FRAME_BYTES)
+            .map_err(|_| Fault::Carrier)
+    }
+}
 
 /// A server over a directory of its own, killed on drop.
 pub struct Server {
@@ -39,6 +55,15 @@ impl Server {
             std::thread::sleep(Duration::from_millis(10));
         }
         server
+    }
+
+    /// A connected Client for calls that keep handles open.
+    pub fn host(&self) -> Host {
+        let carrier = Socket(link::open(&self.socket).unwrap());
+        let client =
+            Client::connect(Box::new(carrier), Vec::new(), None, clock::now)
+                .unwrap();
+        Host::over(client, clock::now)
     }
 
     /// `reovim cli` once with `stdin`; stdout, or the failure text.

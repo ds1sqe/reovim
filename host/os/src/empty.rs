@@ -193,7 +193,11 @@ impl Replacement {
     }
 }
 
-pub fn start_replace(_: &str, _: Vec<u8>) -> Result<Replacement, Error> {
+pub fn start_replace(
+    _: &str,
+    _: Vec<u8>,
+    _: Option<crate::wake::Sender>,
+) -> Result<Replacement, Error> {
     Err(Error::Unsupported)
 }
 
@@ -249,14 +253,26 @@ impl Staged {
     }
 }
 
-pub const fn start_copy(_: &str, _: u64) -> Result<Staged, Error> {
+pub fn start_copy(
+    _: &str,
+    _: u64,
+    _: Option<crate::wake::Sender>,
+) -> Result<Staged, Error> {
     Err(Error::Unsupported)
 }
 
-pub const fn start_new(_: &str, _: u64) -> Result<Staged, Error> {
+pub fn start_new(
+    _: &str,
+    _: u64,
+    _: Option<crate::wake::Sender>,
+) -> Result<Staged, Error> {
     Err(Error::Unsupported)
 }
 
-pub const fn start_staged(_: &str, _: u64) -> Result<Staged, Error> {
+pub fn start_staged(
+    _: &str,
+    _: u64,
+    _: Option<crate::wake::Sender>,
+) -> Result<Staged, Error> {
     Err(Error::Unsupported)
 }

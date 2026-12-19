@@ -85,6 +85,37 @@ fn a_queued_save_checks_the_file_before_starting_its_writer() {
     assert_eq!(rig.disk("file"), b"outside\n");
 }
 
+#[test]
+fn a_refused_queued_save_names_its_file_while_path_replies_are_held() {
+    let rig = Rig::new("vim-held-path-reply");
+    rig.file("file", b"before\n");
+    let host = rig.utilities();
+    let editor = Editor::new();
+    let mut tui = opened(
+        &host,
+        one(editor.clone()),
+        rig.clipping(),
+        "",
+        Some("file"),
+        None,
+    )
+    .unwrap();
+    tui.frame(80, 24).unwrap();
+    let _frame = host.wire().frame_scope();
+    rig.hold_flush(true);
+    typed(&mut tui, "AB<Esc>:wq<CR>");
+    assert!(editor.waiting());
+    rig.file("file", b"outside\n");
+    rig.hold_flush(false);
+    // From here a reply that names a place in the tree never comes: a
+    // frame that asks for one fails the case.
+    rig.hold_paths(true);
+    saved(&host, &editor, &mut tui);
+    assert!(editor.message().contains("\"file\" "));
+    assert!(editor.message().contains("changed since reading it!!!"));
+    assert_eq!(rig.disk("file"), b"outside\n");
+}
+
 fn saved(
     host: &reovim_client::Host,
     editor: &Editor,

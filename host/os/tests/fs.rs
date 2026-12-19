@@ -254,7 +254,7 @@ fn a_completed_write_reports_its_own_file_after_path_replacement() {
     let file = dir.join("file");
     let path = file.to_str().unwrap();
     std::fs::write(path, b"before").unwrap();
-    let mut writer = fs::start_replace(path, b"saved".to_vec()).unwrap();
+    let mut writer = fs::start_replace(path, b"saved".to_vec(), None).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while std::fs::read(path).unwrap() != b"saved" {
         assert!(Instant::now() < deadline);
@@ -285,9 +285,9 @@ fn exit_finishes_a_sealed_copy_and_discards_an_open_one() {
     std::fs::write(&saved, b"before").unwrap();
     std::fs::hard_link(&saved, &other).unwrap();
     std::fs::write(&open, b"old").unwrap();
-    let mut first = fs::start_copy(&open, 3).unwrap();
+    let mut first = fs::start_copy(&open, 3, None).unwrap();
     assert!(first.write(0, b"bad").unwrap());
-    let mut last = fs::start_copy(&saved, 3).unwrap();
+    let mut last = fs::start_copy(&saved, 3, None).unwrap();
     assert!(last.write(0, b"new").unwrap());
     assert!(last.seal().unwrap());
     drop(first);
@@ -300,4 +300,40 @@ fn exit_finishes_a_sealed_copy_and_discards_an_open_one() {
         let temp = format!("{file}.{}~", std::process::id());
         assert!(!std::path::Path::new(&temp).exists());
     }
+}
+
+#[test]
+fn a_staged_write_wakes_its_owner_for_each_part_and_at_the_end() {
+    const CHUNK: usize = 65_536;
+    const PARTS: usize = 6;
+    let dir = Dir::new("woken");
+    let path = dir.path("paged");
+    let (sender, mut ready) = reovim_host::wake::pair().unwrap();
+    let mut job =
+        fs::start_staged(&path, (PARTS * CHUNK) as u64, Some(sender)).unwrap();
+    let bytes = vec![b'x'; CHUNK];
+    let mut wakes = 0;
+    for part in 0..PARTS {
+        while !job.write((part * CHUNK) as u64, &bytes).unwrap() {
+            assert!(ready.wait(10_000).unwrap(), "the writer never woke us");
+            wakes += 1;
+        }
+        // The writer takes this part and says so; nothing times it.
+        assert!(ready.wait(10_000).unwrap(), "part {part} woke nobody");
+        wakes += 1;
+    }
+    while !job.seal().unwrap() {
+        assert!(ready.wait(10_000).unwrap(), "the seal woke nobody");
+        wakes += 1;
+    }
+    let done = loop {
+        if let Some(result) = job.poll_written() {
+            break result;
+        }
+        assert!(ready.wait(10_000).unwrap(), "the end woke nobody");
+        wakes += 1;
+    };
+    done.unwrap();
+    assert!(wakes >= PARTS, "{wakes} wakes for {PARTS} parts");
+    assert_eq!(std::fs::read(&path).unwrap().len(), PARTS * CHUNK);
 }

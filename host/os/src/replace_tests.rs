@@ -78,7 +78,7 @@ fn polling_and_dropping_a_blocked_writer_never_wait_and_paths_serialize() {
     let (release, held) = mpsc::sync_channel(1);
     let (finished, done) = mpsc::sync_channel(1);
     let owned = path.clone();
-    let mut job = background_replace(&path, 0, move || {
+    let mut job = background_replace(&path, 0, None, move || {
         held.recv().unwrap();
         let installed = replace_inner(&owned, b"durable", |_| Ok(()))?;
         finished.send(()).unwrap();
