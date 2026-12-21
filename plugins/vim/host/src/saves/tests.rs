@@ -34,13 +34,16 @@ fn second_name_after_staging_refuses_and_removes_the_copy() {
     ops::write(ctx, held, 0, b"new".to_vec()).unwrap();
 
     let path = rig.dir().join("file");
-    let temp =
-        path.with_file_name(alloc::format!("file.{}~", std::process::id()));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !std::fs::read(&temp).is_ok_and(|bytes| bytes == b"new") {
+    let temp = loop {
+        if let Some(temp) = rig.staged("file")
+            && std::fs::read(&temp).is_ok_and(|bytes| bytes == b"new")
+        {
+            break temp;
+        }
         assert!(Instant::now() < deadline, "copy never staged");
         std::thread::yield_now();
-    }
+    };
     std::fs::hard_link(&path, rig.dir().join("other")).unwrap();
     store::staged::Call(&mut ctx, held).seal().unwrap();
     let cause = loop {

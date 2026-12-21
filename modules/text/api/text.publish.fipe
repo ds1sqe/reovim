@@ -14,7 +14,9 @@
 ##! `directory` carries the store status through publication. It
 ##! names the first directory made on success, the failed directory
 ##! on a directory refusal, or an empty path for neither.
-##! publish api, version 2.
+##! `partial` carries the store's name for an earlier partial copy
+##! still present after success. Otherwise it is empty.
+##! publish api, version 3.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<text.publish>
 ## The SaveAs type.
@@ -34,6 +36,8 @@ pub type Status {
     pub revision: U64,
     ## The directory field.
     pub directory: String,
+    ## The partial field.
+    pub partial: String,
 }
 ## Needs WRITE.
 pub save: (h: Rd<text.publish>) -> ()

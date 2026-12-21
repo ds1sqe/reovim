@@ -192,14 +192,22 @@ fn one_turn_advances_both_clients_paged_writes() {
     pump_saves(&kernel, saves.as_ref()).unwrap();
 
     // Checking the final files alone would also accept serial writes.
-    let staged =
-        |name| rig.dir().join(format!("{name}.{}~", std::process::id()));
-    wait_for_byte(&staged("a"), 41);
-    wait_for_byte(&staged("b"), 42);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let staged = |name: &str| loop {
+        if let Some(path) = rig.staged(name) {
+            break path;
+        }
+        assert!(Instant::now() < deadline, "no stage for {name}");
+        thread::yield_now();
+    };
+    let first_copy = staged("a");
+    let second_copy = staged("b");
+    wait_for_byte(&first_copy, 41);
+    wait_for_byte(&second_copy, 42);
     let a = rig.dir().join("a");
     let b = rig.dir().join("b");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while staged("a").exists() || staged("b").exists() {
+    while first_copy.exists() || second_copy.exists() {
         assert!(Instant::now() < deadline, "writes did not finish");
         assert!(waiting.wait(10_000).unwrap());
         pump_saves(&kernel, saves.as_ref()).unwrap();

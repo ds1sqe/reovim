@@ -188,15 +188,11 @@ pub fn write(path: &str, at: u64, bytes: &[u8]) -> Result<usize, Error> {
 
 /// Whole and streamed saves share installation and recovery.
 pub fn replace(path: &str, bytes: &[u8]) -> Result<(), Error> {
-    let _reservation = reserved(path, 0)?;
-    replace_inner(path, bytes, |_| Ok(())).map(drop).map_err(Into::into)
-}
-
-fn replace_error(error: io::Error) -> Error {
-    match error.kind() {
-        ErrorKind::IsADirectory => Error::IsDirectory,
-        _ => error.into(),
-    }
+    let reservation = REPLACING.reserved(path, 0)?;
+    temporary::cleanup(&reservation.path);
+    replace_inner(path, &reservation.path, bytes, |_| Ok(()))
+        .map(drop)
+        .map_err(Into::into)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -216,14 +212,19 @@ pub use staged::{Staged, start_copy, start_new, start_staged};
 
 #[path = "hosted/reservations.rs"]
 mod reservations;
-#[cfg(test)]
-use reservations::MAX_REPLACEMENT_BYTES;
+use reservations::REPLACING;
 pub use reservations::finish_saves;
-use reservations::reserved;
+
+#[path = "hosted/temporary.rs"]
+mod temporary;
+pub use temporary::take_dropped_partials;
+
+type Written = Result<(Stat, Option<String>), StageError>;
 
 pub struct Replacement {
-    job: crate::job::Job<Result<Stat, StageError>>,
-    result: Option<Result<Stat, StageError>>,
+    path: Arc<std::path::PathBuf>,
+    job: crate::job::Job<Written>,
+    result: Option<Written>,
 }
 
 impl Replacement {
@@ -234,7 +235,13 @@ impl Replacement {
                 Err(error) => Some(Err(error.into())),
             };
         }
-        self.result.clone()
+        self.result.as_ref().map(|result| {
+            result.as_ref().map(|(stat, _)| *stat).map_err(Clone::clone)
+        })
+    }
+
+    pub fn partial(&self) -> Option<&str> {
+        self.result.as_ref()?.as_ref().ok()?.1.as_deref()
     }
 }
 
@@ -243,9 +250,8 @@ pub fn start_replace(
     bytes: Vec<u8>,
     wake: Option<crate::wake::Sender>,
 ) -> Result<Replacement, Error> {
-    let owned = path.to_string();
-    background_replace(path, bytes.len(), wake, move || {
-        replace_inner(&owned, &bytes, |_| Ok(()))
+    background_replace(path, bytes.len(), wake, move |name, path| {
+        replace_inner(name, path, &bytes, |_| Ok(()))
     })
 }
 
@@ -253,15 +259,19 @@ fn background_replace(
     path: &str,
     bytes: usize,
     wake: Option<crate::wake::Sender>,
-    write: impl FnOnce() -> Result<Stat, StageError> + Send + 'static,
+    save: impl FnOnce(&str, &Path) -> Result<Stat, StageError> + Send + 'static,
 ) -> Result<Replacement, Error> {
-    let reservation = reserved(path, bytes)?;
+    let reservation = REPLACING.worker(path, bytes)?;
+    let name = path.to_string();
+    let path = reservation.path.clone();
     let job = crate::job::start_woken(bytes, wake, move || {
-        let result = write();
+        reservation.wait(&name)?;
+        let partial = temporary::cleanup(&reservation.path);
+        let stat = save(&name, &reservation.path)?;
         drop(reservation);
-        result
+        Ok((stat, partial))
     })?;
-    Ok(Replacement { job, result: None })
+    Ok(Replacement { path, job, result: None })
 }
 
 #[cfg(test)]

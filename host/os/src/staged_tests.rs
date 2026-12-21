@@ -1,6 +1,10 @@
 use super::{CHUNK, Staged};
 use crate::Error;
+use crate::backend::replace_tests::{occupied, sibling, writable};
 use std::time::{Duration, Instant};
+
+#[path = "interrupted_copy_tests.rs"]
+mod interrupted;
 
 fn path(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir()
@@ -118,15 +122,16 @@ fn staged_writer_refuses_linked_targets_and_temporary_fallback() {
     assert_eq!(outcome(&mut job), Err(Error::Unsupported));
     assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
     std::fs::remove_file(link).unwrap();
-    let temporary =
-        alloc::format!("{}.{}~", path.display(), std::process::id());
-    std::fs::write(&temporary, b"occupied").unwrap();
-    let mut job = start_staged(path.to_str().unwrap(), 0).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    let (path, temporary) = occupied("pinned");
+    let mut job = start_staged(&path, 0).unwrap();
     assert_eq!(outcome(&mut job), Err(Error::Unsupported));
     assert_eq!(std::fs::read(&temporary).unwrap(), b"occupied");
     assert_eq!(std::fs::read(&path).unwrap(), b"before");
-    std::fs::remove_file(temporary).unwrap();
-    std::fs::remove_file(path).unwrap();
+    writable(&path);
+    std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap())
+        .unwrap();
 }
 
 #[test]
@@ -144,6 +149,7 @@ fn staged_failures_before_install_preserve_bytes_and_later_failure_is_truthful()
         sender.send(Part::Seal).unwrap();
         let result = receive(
             path.to_str().unwrap(),
+            &path,
             5,
             &receiver,
             super::Install::Atomic,
@@ -154,9 +160,7 @@ fn staged_failures_before_install_preserve_bytes_and_later_failure_is_truthful()
         let expected: &[u8] =
             if step == ReplaceStep::Installed { b"after" } else { b"before" };
         assert_eq!(std::fs::read(&path).unwrap(), expected);
-        let temporary =
-            alloc::format!("{}.{}~", path.display(), std::process::id());
-        assert!(!std::path::Path::new(&temporary).exists());
+        assert_eq!(sibling(&path), None);
     }
     std::fs::remove_file(path).unwrap();
 }
@@ -197,16 +201,16 @@ fn new_file_preserves_a_competing_creation_after_sync() {
     let (sender, receiver) = std::sync::mpsc::sync_channel(2);
     sender.send(Part::Bytes(b"mine".to_vec())).unwrap();
     sender.send(Part::Seal).unwrap();
-    let result = receive(name, 4, &receiver, Install::New, None, |step| {
-        if step == ReplaceStep::Synced {
-            std::fs::File::create_new(&path)?.write_all(b"theirs")?;
-        }
-        Ok(())
-    });
+    let result =
+        receive(name, &path, 4, &receiver, Install::New, None, |step| {
+            if step == ReplaceStep::Synced {
+                std::fs::File::create_new(&path)?.write_all(b"theirs")?;
+            }
+            Ok(())
+        });
     assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
     assert_eq!(result, Err(Error::Exists.into()));
-    let temporary = alloc::format!("{name}.{}~", std::process::id());
-    assert!(!std::path::Path::new(&temporary).try_exists().unwrap());
+    assert_eq!(sibling(&path), None);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -219,6 +223,7 @@ fn named(
     tx.send(super::Part::Seal).unwrap();
     super::receive(
         path.to_str().unwrap(),
+        path,
         3,
         &rx,
         super::Install::Copy,
@@ -271,9 +276,10 @@ fn failed_shared_write_keeps_the_whole_copy() {
     let file = path("shared");
     let other = file.with_extension("other");
     fs::hard_link(&file, &other).unwrap();
-    let temp = alloc::format!("{}.{}~", file.display(), std::process::id());
     let result = named(&file, |step| injected(step, ReplaceStep::Written));
-    assert_eq!(result, Err(super::StageError::PartWritten(temp.clone())));
+    let temp = sibling(&file).unwrap();
+    let expected = temp.to_str().unwrap().into();
+    assert_eq!(result, Err(super::StageError::PartWritten(expected)));
     assert_eq!(fs::read(&temp).unwrap(), b"new");
     assert_eq!(fs::read(&file).unwrap(), fs::read(&other).unwrap());
     fs::remove_file(temp).unwrap();

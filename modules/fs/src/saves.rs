@@ -64,6 +64,14 @@ enum Writer {
 }
 
 impl Writer {
+    fn partial(&self) -> Option<&str> {
+        match self {
+            Self::Refused => None,
+            Self::Whole(writer) => writer.partial(),
+            Self::Stream { writer, .. } => writer.partial(),
+        }
+    }
+
     fn poll(&mut self) -> Option<Result<reovim_host::Stat, host::StageError>> {
         match self {
             Self::Refused => None,
@@ -177,6 +185,9 @@ impl Fs {
         }
         let installed = matches!(result, Some(Ok(_)));
         let done = result.is_some();
+        if installed && let Some(name) = save.writer.partial() {
+            save.status.partial = name.into();
+        }
         if matches!(result, Some(Err(_))) {
             save.status.directory.clear();
         }
@@ -226,6 +237,7 @@ const fn pending() -> store::Status {
         done: false,
         error: String::new(),
         directory: String::new(),
+        partial: String::new(),
     }
 }
 
@@ -287,6 +299,7 @@ fn refused_directory(directory: &str, error: Error) -> store::Status {
         done: true,
         error: cause.into(),
         directory: directory.into(),
+        partial: String::new(),
     }
 }
 

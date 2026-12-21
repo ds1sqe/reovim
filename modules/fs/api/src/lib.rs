@@ -157,12 +157,13 @@ declare! {
     /// job installs only after seal. An occupied name refuses with Stale.
     /// Closing a directory handle opened with LINK drops unopened jobs.
     /// Other callers may close the directory before opening the job.
+    /// Reading the job gives `store::Status` v3.
     ///
     /// ```
     /// use reovim_fs_api::creation;
     /// assert_eq!(creation::decl().method(0).unwrap().name, "begin_new");
     /// ```
-    api creation ver 1 {
+    api creation ver 2 {
         0 begin_new(file: File) -> Rd: WRITE;
     }
     record File { name: utf8(255), length: u64 }
@@ -175,12 +176,13 @@ declare! {
     /// at the resolved path. A shared file is updated in place. See
     /// [`crate::PART_WRITTEN`] and [`crate::NO_TEMPORARY`] for status
     /// causes. Use store.staging for a retained source.
+    /// Reading the job gives `store::Status` v3.
     ///
     /// ```
     /// use reovim_fs_api::copy;
     /// assert_eq!(copy::decl().method(0).unwrap().name, "begin");
     /// ```
-    api copy ver 1 {
+    api copy ver 2 {
         0 begin(length: u64) -> Rd: WRITE;
     }
 }

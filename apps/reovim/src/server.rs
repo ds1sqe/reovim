@@ -109,6 +109,14 @@ type Saves = (Rc<Text>, ModuleId);
 
 /// Give each paged write one turn between batches of Client requests.
 pub fn pump_saves(kernel: &Kernel, saves: Option<&Saves>) -> Result<(), Error> {
+    // A lost Client cannot report its worker's final cleanup.
+    for name in fs::take_dropped_partials() {
+        set(
+            kernel,
+            "log",
+            &format!("<4>cleanup limit reached, left partial copy {name}"),
+        )?;
+    }
     if let Some((text, module)) = saves {
         text.pump_saves(&kernel.calls(*module))?;
     }

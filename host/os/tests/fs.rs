@@ -296,9 +296,9 @@ fn exit_finishes_a_sealed_copy_and_discards_an_open_one() {
     assert_eq!(std::fs::read(&other).unwrap(), b"new");
     assert_eq!(std::fs::read(&saved).unwrap(), b"new");
     assert_eq!(std::fs::read(&open).unwrap(), b"old");
-    for file in [saved, open] {
-        let temp = format!("{file}.{}~", std::process::id());
-        assert!(!std::path::Path::new(&temp).exists());
+    for entry in std::fs::read_dir(&dir.0).unwrap() {
+        let name = entry.unwrap().file_name();
+        assert!(!name.to_str().unwrap().ends_with('~'), "{name:?}");
     }
 }
 

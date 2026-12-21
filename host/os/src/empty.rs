@@ -183,9 +183,17 @@ pub fn size() -> Result<(u16, u16), Error> {
     Err(Error::Unsupported)
 }
 
+pub fn take_dropped_partials() -> Vec<String> {
+    Vec::new()
+}
+
 pub struct Replacement;
 
 impl Replacement {
+    pub const fn partial(&self) -> Option<&str> {
+        None
+    }
+
     pub const fn poll(
         &mut self,
     ) -> Option<Result<Stat, crate::fs::StageError>> {
@@ -240,6 +248,10 @@ impl Source {
 pub struct Staged;
 
 impl Staged {
+    pub const fn partial(&self) -> Option<&str> {
+        None
+    }
+
     pub const fn poll(
         &mut self,
     ) -> Option<Result<Stat, crate::fs::StageError>> {

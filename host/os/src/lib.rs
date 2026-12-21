@@ -219,6 +219,8 @@ pub mod fs {
     ///
     /// One replacement per canonical path may run at once, including
     /// synchronous replacements. No Kernel or Client context is moved.
+    /// A worker waits for a dropped, unsealed stage to finish cleanup.
+    /// If the name then resolves elsewhere, it reports [`Error::NotFound`].
     /// The hosted backend retains at most 64 workers and 64 MiB of write
     /// payload, including jobs whose observers have closed.
     ///
@@ -255,48 +257,8 @@ pub mod fs {
         backend::finish_saves();
     }
 
-    /// A staged save failure. A retained copy belongs to the user.
-    ///
-    /// ```
-    /// use reovim_host::{fs::StageError, Error};
-    /// let denied = StageError::from(Error::Denied);
-    /// assert_eq!(denied, StageError::Host(Error::Denied));
-    /// ```
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub enum StageError {
-        /// The host refused the save. See [`StageError`].
-        Host(Error),
-        /// The directory cannot hold a sibling copy. See [`start_copy`].
-        NoTemporary(alloc::string::String),
-        /// Path of the complete copy after a failed write in place.
-        PartWritten(alloc::string::String),
-        /// Mode restoration failed, with a recovery path if staged.
-        ModeChanged(Option<alloc::string::String>),
-        /// A pinned file has several hard links.
-        OtherNames(alloc::string::String),
-        /// The pinned file's owner could not be preserved.
-        Owner,
-        /// The pinned file's group could not be preserved.
-        Group,
-        /// The pinned file's mode could not be preserved.
-        Mode,
-    }
-
-    impl From<Error> for StageError {
-        fn from(error: Error) -> Self {
-            Self::Host(error)
-        }
-    }
-
-    impl From<StageError> for Error {
-        fn from(error: StageError) -> Self {
-            match error {
-                StageError::Host(error) => error,
-                StageError::OtherNames(_) => Self::Unsupported,
-                _ => Self::Io,
-            }
-        }
-    }
+    mod completion;
+    pub use completion::{StageError, take_dropped_partials};
 
     /// A bounded staged replacement; see [`start_staged`].
     pub struct Staged(backend::Staged);
@@ -347,7 +309,9 @@ pub mod fs {
     /// Linked targets and unavailable sibling temporaries are Unsupported;
     /// this path never overwrites a retained source inode in place. Worker
     /// queues reserve 256 KiB against the existing global write budget.
-    /// Dropping an unsealed stage cancels it; dropping never waits.
+    /// Dropping an unsealed stage cancels it without waiting. The next
+    /// worker waits for cleanup as in [`start_replace`]. A live or sealed
+    /// stage keeps the name until its worker finishes.
     /// `wake` is told each time the writer takes a part, which is when
     /// the next one can go, and when the write ends.
     ///

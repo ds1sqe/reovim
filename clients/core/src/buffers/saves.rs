@@ -106,6 +106,7 @@ impl Buffers {
         };
         let status = publish::Status {
             directory: String::new(),
+            partial: String::new(),
             done: false,
             error: String::new(),
             revision,
@@ -171,7 +172,7 @@ impl Buffers {
                 ctx,
                 held,
                 0,
-                reovim_sdk::store::STATUS_BYTES + 8,
+                reovim_text_api::SAVE_STATUS_BYTES,
             )?)?;
             self.finish_if_done(ctx, rd, status)?;
         }
@@ -214,6 +215,7 @@ impl Buffers {
         {
             status.error = alloc::format!("{error:?}");
             status.directory.clear();
+            status.partial.clear();
         }
         self.save_finished(ctx, rd, status)
     }

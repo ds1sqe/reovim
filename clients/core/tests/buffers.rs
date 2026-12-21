@@ -22,7 +22,7 @@ use reovim_kernel_interface::{Calls, Hash, Op, Out, Reply, Token};
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, NoLoader};
 use reovim_rig::Rig;
 use reovim_sdk::{cell, decode, encode, ops};
-use reovim_text_api::{bytes, history, publish, text};
+use reovim_text_api::{SAVE_STATUS_BYTES, bytes, history, publish, text};
 
 /// A draft as its caller holds it: the rd it reads and the handle its
 /// calls run on.
@@ -1757,7 +1757,7 @@ fn framed_save_as(syntax: bool) {
 }
 
 fn save_status(it: &Drafts, h: Handle) -> publish::Status {
-    decode(&ops::read(&it.calls(), h, 0, 128).unwrap()).unwrap()
+    decode(&ops::read(&it.calls(), h, 0, SAVE_STATUS_BYTES).unwrap()).unwrap()
 }
 
 fn save_finished(it: &Drafts, h: Handle) -> publish::Status {

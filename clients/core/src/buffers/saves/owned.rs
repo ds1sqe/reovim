@@ -122,6 +122,7 @@ impl Buffers {
         }
         let status = publish::Status {
             directory: String::new(),
+            partial: String::new(),
             done: false,
             error: String::new(),
             revision: 0,
@@ -292,7 +293,7 @@ impl Buffers {
             Stage::Read => Ok(Op::Read {
                 h: turn.h.ok_or(Error::Invalid)?,
                 at: 0,
-                len: reovim_sdk::store::STATUS_BYTES + 8,
+                len: reovim_text_api::SAVE_STATUS_BYTES,
             }),
             Stage::Published => Ok(Op::Call {
                 h: self.handle(draft)?,
@@ -395,6 +396,7 @@ impl Buffers {
                 rd,
                 publish::Status {
                     directory: String::new(),
+                    partial: String::new(),
                     done: true,
                     error: reovim_text_api::SOURCE_CHANGED.into(),
                     revision: turn.revision,

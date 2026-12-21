@@ -62,7 +62,9 @@ declare! {
     /// `directory` carries the store status through publication. It
     /// names the first directory made on success, the failed directory
     /// on a directory refusal, or an empty path for neither.
-    api publish ver 2 {
+    /// `partial` carries the store's name for an earlier partial copy
+    /// still present after success. Otherwise it is empty.
+    api publish ver 3 {
         0 save() -> (): WRITE;
         1 save_as(target: Rd) -> (): WRITE;
         2 start_save(expected: u64) -> Rd: WRITE;
@@ -71,9 +73,21 @@ declare! {
     record SaveAs { expected: u64, target: Rd }
     record Status {
         done: bool, error: utf8(ERROR_BYTES), revision: u64,
-        directory: utf8(4096)
+        directory: utf8(4096), partial: utf8(4096)
     }
 }
+
+/// Maximum size of a published save status, including its u64 revision.
+///
+/// ```
+/// use reovim_text_api::{publish, SAVE_STATUS_BYTES};
+/// let saved = publish::Status {
+///     done: true, error: String::new(), revision: 3,
+///     directory: "/notes".into(), partial: "note.123.1~".into(),
+/// };
+/// assert!(reovim_sdk::encode(&saved).len() <= SAVE_STATUS_BYTES as usize);
+/// ```
+pub const SAVE_STATUS_BYTES: u32 = reovim_sdk::store::STATUS_BYTES + 8;
 
 declare! {
     /// Guarded raw Buffer access. Bounds and atomicity are owned by
@@ -142,6 +156,7 @@ declare! {
 declare! {
     #[allow(unused_imports)]
     /// Start a save against the last observed version of the Buffer's source.
+    /// Reading the returned job gives `publish::Status` v3.
     /// An immediate refusal returns Rd::NONE. A deferred refusal reports
     /// [`SOURCE_CHANGED`](crate::SOURCE_CHANGED) or
     /// [`SOURCE_READ_ONLY`](crate::SOURCE_READ_ONLY) in the job status.
@@ -153,7 +168,7 @@ declare! {
     /// use reovim_text_api::write_guard;
     /// assert_eq!(write_guard::decl().method(0).unwrap().name, "start");
     /// ```
-    api write_guard ver 1 {
+    api write_guard ver 2 {
         0 start(expected: u64) -> Rd: WRITE;
         1 write_partial(bytes: [u8; u32::MAX]) -> Rd: WRITE;
     }
@@ -182,6 +197,7 @@ declare! {
 /// let status = publish::Status {
 ///     done: true, error: SOURCE_CHANGED.into(), revision: 2,
 ///     directory: String::new(),
+///     partial: String::new(),
 /// };
 /// assert_eq!(status.error, SOURCE_CHANGED);
 /// ```
@@ -194,6 +210,7 @@ pub const SOURCE_CHANGED: &str = "SourceChanged";
 /// let status = publish::Status {
 ///     done: true, error: SOURCE_READ_ONLY.into(), revision: 2,
 ///     directory: String::new(),
+///     partial: String::new(),
 /// };
 /// assert_eq!(status.error, "SourceReadOnly");
 /// ```

@@ -24,5 +24,31 @@ recovered your edits. The buffer keeps its modified mark.
 Quitting waits for the server to finish installing a sealed copy, even if
 the editor that sent it has disconnected. A power failure or killing the
 server with `kill -9` during a write in place can leave a mix of old and
-new text. Look beside the file for the complete copy named `NAME.PID~`,
-where PID is the server's process number.
+new text. Look beside the file for the complete copy named
+`NAME.PID.NUMBER~`. PID is the server's process number. Each stage gets
+a new number. The editor skips occupied names and the destination itself.
+Only the NAME part of a temporary may be shortened, at a UTF-8 boundary,
+to keep the name within 255 bytes.
+
+Before installing or removing a temporary the editor checks that the
+name still refers to the file it created. If another program renames
+a file onto that name between the check and the operation, the editor
+can still install or remove that other file.
+
+If a Client leaves before sealing a copy, a new write to that destination
+waits for the earlier worker to finish cleanup. A live or sealed write
+keeps the destination until it finishes. If a link now leads elsewhere
+after the wait, the new write reports Gone.
+
+A directory can become read-only during a copy. If the editor cannot
+remove the partial file, it tries again through the original directory
+on the next write to that destination. A successful write that leaves
+a partial says `written (could not remove an earlier partial copy NAME)`.
+The notice also appears in `:messages`.
+
+The server keeps up to 64 pending cleanups. Each save and cleanup checks
+for partials removed or replaced by another program and releases their
+handles. An idle server may keep the handles until the next save or exit.
+At the limit the oldest partial outside an active cleanup stays on disk
+and its name appears in `/sys/log`. If all 64 are in use, the new
+partial stays and the log names it instead.

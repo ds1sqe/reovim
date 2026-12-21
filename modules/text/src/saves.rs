@@ -147,6 +147,7 @@ impl Text {
         };
         let status = publish::Status {
             directory: alloc::string::String::new(),
+            partial: alloc::string::String::new(),
             done: false,
             error: alloc::string::String::new(),
             revision,
@@ -192,6 +193,7 @@ impl Text {
         }
         let status = publish::Status {
             directory: alloc::string::String::new(),
+            partial: alloc::string::String::new(),
             done: true,
             error: reovim_text_api::SOURCE_READ_ONLY.into(),
             revision,
@@ -289,6 +291,7 @@ impl Text {
                 .advance(ctx, rd, held.ok_or(Error::Gone)?)
                 .unwrap_or_else(|error| store::Status {
                     directory: alloc::string::String::new(),
+                    partial: alloc::string::String::new(),
                     done: error != Error::Busy,
                     error: alloc::format!("{error:?}"),
                 });
@@ -353,11 +356,13 @@ impl Text {
             self.saves.borrow_mut().remove(&rd).ok_or(Error::Gone)?;
         let mut error = status.error;
         save.status.directory = status.directory;
+        save.status.partial = status.partial;
         if error.is_empty()
             && let Err(failure) = self.install_save(ctx, &save)
         {
             error = alloc::format!("{failure:?}");
             save.status.directory.clear();
+            save.status.partial.clear();
         }
         self.release_save(ctx, &mut save);
         save.status.done = true;

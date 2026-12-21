@@ -224,3 +224,53 @@ fn write_all_includes_the_hidden_new_file_before_quitting() {
         assert_eq!(rig.disk("foo/bar/baz.txt"), b"first\n");
     }
 }
+
+#[test]
+fn a_written_copy_names_an_earlier_partial_that_cannot_be_removed() {
+    let rig = Rig::new("earlier-partial");
+    rig.file("source", b"before\n");
+    let dir = rig.dir().join("out");
+    let moved = rig.dir().join("previous");
+    fs::create_dir(&dir).unwrap();
+    let copy = dir.join("copy");
+    let (wake, mut ready) = reovim_host::wake::pair().unwrap();
+    let mut old =
+        reovim_host::fs::start_new(copy.to_str().unwrap(), 6, Some(wake))
+            .unwrap();
+    assert!(old.write(0, b"bad").unwrap());
+    assert!(ready.wait(5000).unwrap());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    drop(old);
+    assert!(ready.wait(5000).unwrap());
+    fs::rename(&dir, &moved).unwrap();
+    let partial = moved.read_dir().unwrap().next().unwrap().unwrap().path();
+    let name = partial.file_name().unwrap().display();
+    let warning = format!(" (could not remove an earlier partial copy {name})");
+    let (host, mut tui, vim) = editor(&rig, "", Some("source"), None);
+    typed(&host, &mut tui, ":w out/copy<CR>");
+    let expected = format!("written; made directory out/{warning}");
+    assert_eq!(vim.message(), expected);
+    let state = reovim_rig::save_state(&host).unwrap();
+    assert_eq!(state.phase, "done");
+    assert_eq!(state.error, "");
+    assert_eq!(state.directory, "out/");
+    let ctx = host.own();
+    let rd = cell::resolve(&ctx, ROOT, "/self/vim/messages").unwrap();
+    let messages =
+        reovim_client_region::messages::parse(&ops::bytes(&ctx, rd).unwrap())
+            .unwrap();
+    assert_eq!(messages.last().unwrap().text, expected);
+    assert_eq!(rig.disk("out/copy"), b"before\n");
+    assert_eq!(fs::read(&partial).unwrap(), b"bad");
+
+    typed(&host, &mut tui, ":e out/copy<CR>");
+    typed(&host, &mut tui, "A fresh<Esc>:w<CR>");
+    assert_eq!(vim.message(), format!("written{warning}"));
+    assert_eq!(rig.disk("out/copy"), b"before fresh\n");
+    assert!(!status(&mut tui).contains("[+]"));
+    fs::set_permissions(&moved, fs::Permissions::from_mode(0o755)).unwrap();
+    typed(&host, &mut tui, ":w<CR>");
+    assert_eq!(vim.message(), "written");
+    assert!(!partial.try_exists().unwrap());
+    assert_eq!(rig.disk("source"), b"before\n");
+}

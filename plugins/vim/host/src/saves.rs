@@ -11,9 +11,10 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use copies::CopyJob;
+use core::fmt::Write as _;
 use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
-use reovim_text_api::write_guard;
+use reovim_text_api::{SAVE_STATUS_BYTES, write_guard};
 
 use super::{
     Calls, E32, E37, E212, Editor, Error, Handle, Quit, Rd, decode, format,
@@ -406,7 +407,7 @@ impl Editor {
         };
         if matches!(content, Content::Buffer(_)) {
             let captured: publish::Status =
-                decode(&ops::read(ctx, held, 0, store::STATUS_BYTES + 8)?)?;
+                decode(&ops::read(ctx, held, 0, SAVE_STATUS_BYTES)?)?;
             self.draining.set(self.draining.get() || captured.revision == 0);
         }
         self.track(ctx, held, content, target, None, made);
@@ -508,9 +509,9 @@ impl Editor {
         {
             return self.failed_job(ctx, write, occupied(force));
         }
-        let (cause, directory) = match result {
-            Ok(status) => (status.error, status.directory),
-            Err(error) => (format!("{error:?}"), String::new()),
+        let (cause, directory, partial) = match result {
+            Ok(status) => (status.error, status.directory, status.partial),
+            Err(error) => (format!("{error:?}"), String::new(), String::new()),
         };
         if !cause.is_empty() && !directory.is_empty() {
             let error = self.directory_failure(&directory, &cause);
@@ -527,7 +528,7 @@ impl Editor {
         } else {
             Ok(())
         };
-        self.written(write.made.as_deref().unwrap_or(&directory));
+        self.written(write.made.as_deref().unwrap_or(&directory), &partial);
         let mut reported = self.publish_message(ctx);
         if let Err(error) = prose {
             self.fails(&format!("Applying prose options: {error:?}"));
@@ -539,7 +540,7 @@ impl Editor {
         self.continue_save(ctx, write).and(reported)
     }
 
-    fn written(&self, directory: &str) {
+    fn written(&self, directory: &str, partial: &str) {
         // A later ordinary write in :wa must not hide the directory.
         let mut state = self.save_state.borrow_mut();
         let path = if directory.is_empty() {
@@ -551,11 +552,21 @@ impl Editor {
             state.directory.clone_from(&path);
         }
         drop(state);
-        if path.is_empty() {
+        if path.is_empty() && partial.is_empty() {
             self.says("written");
-        } else {
-            self.says(&format!("written; made directory {path}"));
+            return;
         }
+        let mut message = String::from("written");
+        if !path.is_empty() {
+            let _ = write!(message, "; made directory {path}");
+        }
+        if !partial.is_empty() {
+            let _ = write!(
+                message,
+                " (could not remove an earlier partial copy {partial})"
+            );
+        }
+        self.says(&message);
     }
 
     fn failed_job(
@@ -773,7 +784,7 @@ fn status(
     held: Handle,
     content: Content,
 ) -> Result<store::Status, Error> {
-    let bytes = ops::read(ctx, held, 0, store::STATUS_BYTES + 8)?;
+    let bytes = ops::read(ctx, held, 0, SAVE_STATUS_BYTES)?;
     match content {
         Content::Bytes(_) | Content::New(_) => decode(&bytes),
         Content::Buffer(_) => {
@@ -782,6 +793,7 @@ fn status(
                 done: status.done,
                 error: status.error,
                 directory: status.directory,
+                partial: status.partial,
             })
         }
     }

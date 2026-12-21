@@ -1,17 +1,16 @@
 //! Bounded producer input to the existing durable replacement owner.
 
+use super::temporary::Temporary;
 use super::{
     Error, File, Kind, Metadata, OpenOptions, ReplaceStep, Replacement, Stat,
     Vec, io, stamp,
 };
 use crate::fs::StageError;
 use crate::wake::Sender;
-use alloc::format;
 use alloc::string::ToString;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 
@@ -31,7 +30,20 @@ pub struct Staged {
     writer: Replacement,
 }
 
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // Closing a sealed stream still leaves an install in progress.
+        if !self.sealed {
+            super::REPLACING.abandon(&self.writer.path);
+        }
+    }
+}
+
 impl Staged {
+    pub fn partial(&self) -> Option<&str> {
+        self.writer.partial()
+    }
+
     pub fn poll(&mut self) -> Option<Result<super::Stat, StageError>> {
         self.writer.poll()
     }
@@ -113,21 +125,40 @@ fn start(
     install: Install,
     wake: Option<Sender>,
 ) -> Result<Staged, Error> {
-    let owned = path.to_string();
     let (sender, receiver) = mpsc::sync_channel(2);
     // The writer says when it has taken a part, so the owner's next
     // part waits on this and not on a timer; the end wakes it through
     // the job itself.
     let taken = wake.clone();
-    let writer = super::background_replace(path, RESIDENT, wake, move || {
-        receive(&owned, length, &receiver, install, taken.as_ref(), |_| Ok(()))
-    })?;
+    let writer = super::background_replace(
+        path,
+        RESIDENT,
+        wake,
+        move |name, destination| {
+            receive(
+                name,
+                destination,
+                length,
+                &receiver,
+                install,
+                taken.as_ref(),
+                |_| Ok(()),
+            )
+        },
+    )?;
     Ok(Staged { sender, at: 0, length, sealed: false, writer })
 }
 
 impl From<std::io::Error> for StageError {
     fn from(error: std::io::Error) -> Self {
         Error::from(error).into()
+    }
+}
+
+fn replace_error(error: io::Error) -> Error {
+    match error.kind() {
+        io::ErrorKind::IsADirectory => Error::IsDirectory,
+        _ => error.into(),
     }
 }
 
@@ -158,18 +189,13 @@ fn target(
 
 fn create_stage(
     path: &str,
-    temporary: &str,
     install: Install,
     linked: bool,
-) -> Result<Option<File>, StageError> {
+) -> Result<Option<Temporary>, StageError> {
     let old =
         if install == Install::New { None } else { target(path, install)? };
     let shared = old.as_ref().is_some_and(|meta| meta.nlink() > 1);
-    let mut options = OpenOptions::new();
-    if install == Install::Copy || old.is_some() {
-        options.mode(0o600);
-    }
-    match options.read(true).write(true).create_new(true).open(temporary) {
+    match Temporary::create(path, install == Install::Copy || old.is_some()) {
         Ok(file) => Ok(Some(file)),
         Err(_) if install == Install::Atomic => Err(Error::Unsupported.into()),
         Err(_) if linked || shared => {
@@ -185,29 +211,37 @@ fn create_stage(
 
 fn receive(
     name: &str,
+    destination: &Path,
     length: u64,
     input: &Receiver<Part>,
     install: Install,
     taken: Option<&Sender>,
     observe: impl FnMut(ReplaceStep) -> io::Result<()>,
 ) -> Result<Stat, StageError> {
-    stage(name, length, install, observe, |file| {
+    stage(name, destination, length, install, observe, |file| {
         fill(file, length, input, taken)
     })
 }
 
 pub(super) fn whole(
     name: &str,
+    destination: &Path,
     bytes: &[u8],
     observe: impl FnMut(ReplaceStep) -> io::Result<()>,
 ) -> Result<Stat, StageError> {
-    stage(name, bytes.len() as u64, Install::Whole, observe, |file| {
-        Ok(file.write_all(bytes)?)
-    })
+    stage(
+        name,
+        destination,
+        bytes.len() as u64,
+        Install::Whole,
+        observe,
+        |file| Ok(file.write_all(bytes)?),
+    )
 }
 
 fn stage(
     name: &str,
+    destination: &Path,
     length: u64,
     install: Install,
     mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
@@ -222,9 +256,7 @@ fn stage(
     } else {
         name
     };
-    let temporary = format!("{path}.{}~", std::process::id());
-    let Some(mut file) = create_stage(path, &temporary, install, linked)?
-    else {
+    let Some(mut temporary) = create_stage(path, install, linked)? else {
         return write_in_place(path, None, &mut observe, |file| {
             send(file)?;
             Ok(length)
@@ -232,7 +264,7 @@ fn stage(
     };
     let mut overwrite_started = false;
     let result = (|| {
-        send(&mut file)?;
+        send(&mut temporary.file)?;
         if (linked || install == Install::Copy)
             && fs::canonicalize(name)? != Path::new(path)
         {
@@ -242,12 +274,11 @@ fn stage(
             return Err(Error::Denied.into());
         }
         if let Some(old) = target(path, install)?
-            && !replaceable(&file, &old, install)?
+            && !replaceable(&temporary.file, &old, install)?
         {
             return copy_link(
                 path,
-                &temporary,
-                &mut file,
+                &mut temporary,
                 length,
                 &mut overwrite_started,
                 &mut observe,
@@ -257,15 +288,14 @@ fn stage(
         install_temporary(
             path,
             &temporary,
-            &file,
             install == Install::New,
             &mut observe,
         )
-        .map_err(|error| super::replace_error(error).into())
+        .map_err(|error| replace_error(error).into())
     })();
     // After the first overwrite the sibling may be the only whole copy.
     if result.is_err() && !overwrite_started {
-        let _ = fs::remove_file(&temporary);
+        temporary.discard(destination);
     }
     result
 }
@@ -328,7 +358,7 @@ fn write_in_place(
         .create(copy.is_none())
         .truncate(false)
         .open(path)
-        .map_err(super::replace_error)?;
+        .map_err(replace_error)?;
     let old = file.metadata()?;
     let result = write(&mut file).and_then(|len| Ok(file.set_len(len)?));
     let mode = file.metadata().is_ok_and(|m| m.mode() == old.mode())
@@ -363,56 +393,42 @@ fn sync_copy(
 // The sibling must survive a stopped process before the first overwrite.
 fn copy_link(
     path: &str,
-    temporary: &str,
-    file: &mut File,
+    temporary: &mut Temporary,
     length: u64,
     overwrite_started: &mut bool,
     observe: &mut impl FnMut(ReplaceStep) -> io::Result<()>,
 ) -> Result<Stat, StageError> {
     use std::io::Seek;
-    file.rewind()?;
-    sync_copy(file, ReplaceStep::CopySynced, observe)?;
-    sync_copy(&parent(path)?, ReplaceStep::DirectorySynced, observe)?;
-    let installed = write_in_place(path, Some(temporary), observe, |out| {
+    temporary.file.rewind()?;
+    sync_copy(&temporary.file, ReplaceStep::CopySynced, observe)?;
+    sync_copy(&temporary.directory, ReplaceStep::DirectorySynced, observe)?;
+    let copy = temporary.path(path);
+    let installed = write_in_place(path, Some(&copy), observe, |out| {
         *overwrite_started = true;
-        let copied = io::copy(file, out)?;
+        let copied = io::copy(&mut temporary.file, out)?;
         if copied != length {
             return Err(Error::Io);
         }
         Ok(copied)
     })?;
-    fs::remove_file(temporary)?;
+    temporary.remove()?;
     Ok(installed)
 }
 
 fn install_temporary(
     path: &str,
-    temporary: &str,
-    file: &File,
+    temporary: &Temporary,
     exclusive: bool,
     mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
 ) -> io::Result<Stat> {
-    let installed = stamp(temporary, &file.metadata()?, Kind::File);
-    file.sync_all()?;
+    let installed =
+        stamp(&temporary.path(path), &temporary.file.metadata()?, Kind::File);
+    temporary.file.sync_all()?;
     observe(ReplaceStep::Synced)?;
-    if exclusive {
-        // Link only the completed file. A competing creator wins intact.
-        std::fs::hard_link(temporary, path)?;
-        std::fs::remove_file(temporary)?;
-    } else {
-        std::fs::rename(temporary, path)?;
-    }
+    temporary.install(path, exclusive)?;
     observe(ReplaceStep::Installed)?;
-    parent(path)?.sync_all()?;
+    temporary.directory.sync_all()?;
     Ok(installed)
-}
-
-fn parent(path: &str) -> io::Result<File> {
-    let parent = Path::new(path)
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    File::open(parent)
 }
 
 fn fill(

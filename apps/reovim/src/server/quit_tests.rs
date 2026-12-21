@@ -158,23 +158,30 @@ fn ending_a_named_link_discards_its_unsealed_copy() {
     finish_write(&next, &mut tui);
     assert_eq!(save_state(&next).unwrap().phase, "done");
     assert_eq!(rig.disk("copy"), b"before\n");
+    assert_eq!(rig.disk("file"), b"before\n");
 }
 
-struct ReturningPeer(Peer);
+struct ReturningPeer {
+    peer: Peer,
+    writes: Rc<RefCell<Vec<u64>>>,
+}
 
 impl Carrier for ReturningPeer {
     fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
-        let peer = &mut self.0;
+        let peer = &mut self.peer;
         if !peer.links.borrow().connections.contains_key(&peer.id)
             && !editor_connection(bytes)
         {
             return Err(Fault::Carrier);
         }
+        if starts_save(bytes) {
+            self.writes.borrow_mut().push(peer.id);
+        }
         peer.exchange(bytes)
     }
 
     fn reconnect(&mut self) -> Result<(), Fault> {
-        self.0.id += 1;
+        self.peer.id += 1;
         Ok(())
     }
 }
@@ -187,12 +194,14 @@ fn reconnect_reports_an_interrupted_copy_and_keeps_the_draft() {
         .unwrap_or_else(|error| panic!("{error}"));
     let (_sender, links) = super::tests::mailbox(2, &kernel);
     let links = Rc::new(RefCell::new(links));
-    let peer = ReturningPeer(Peer {
+    let peer = Peer {
         kernel: kernel.clone(),
         links: links.clone(),
         id: 1,
         turn: Box::new(|| {}),
-    });
+    };
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let peer = ReturningPeer { peer, writes: writes.clone() };
     let client =
         Client::connect(Box::new(peer), b"tui:b".to_vec(), None, clock::now)
             .unwrap();
@@ -211,8 +220,11 @@ fn reconnect_reports_an_interrupted_copy_and_keeps_the_draft() {
     assert!(reovim_rig::status(&mut tui).contains("[+]"));
     assert!(!rig.dir().join("copy").exists());
     assert_eq!(rig.disk("file"), b"before\n");
+    assert_eq!(*writes.borrow(), [1]);
     start_copy(&mut tui, &host);
     finish_write(&host, &mut tui);
     assert_eq!(save_state(&host).unwrap().phase, "done");
     assert_eq!(rig.disk("copy"), b"before after\n");
+    assert_eq!(rig.disk("file"), b"before\n");
+    assert_eq!(*writes.borrow(), [1, 2]);
 }

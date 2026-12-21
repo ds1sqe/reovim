@@ -15,17 +15,18 @@
 /// A cause may include a retained copy path. See [`STATUS_BYTES`].
 pub const ERROR_BYTES: u32 = 8192;
 
-/// Maximum encoded status, including the directory path.
+/// Maximum encoded status, including both the directory and the partial.
 ///
 /// ```
 /// use reovim_sdk::{encode, store};
 /// let status = store::Status {
 ///     done: true, error: "Denied".into(),
 ///     directory: String::new(),
+///     partial: String::new(),
 /// };
 /// assert!(encode(&status).len() <= store::STATUS_BYTES as usize);
 /// ```
-pub const STATUS_BYTES: u32 = 1 + 4 + ERROR_BYTES + 4 + 4096;
+pub const STATUS_BYTES: u32 = 1 + 4 + ERROR_BYTES + 2 * (4 + 4096);
 
 crate::declare! {
     use super::ERROR_BYTES;
@@ -35,11 +36,14 @@ crate::declare! {
     /// On success `directory` names the first directory made. On a
     /// directory refusal it names the failed component. Otherwise it is
     /// empty. Paths start at the mirror root, with a leading slash.
-    api store ver 2 {
+    /// On success `partial` names an earlier partial copy which cleanup
+    /// could not remove. Otherwise it is empty.
+    api store ver 3 {
         0 start(bytes: [u8; u32::MAX]) -> Rd: WRITE;
     }
     record Status {
-        done: bool, error: utf8(ERROR_BYTES), directory: utf8(4096)
+        done: bool, error: utf8(ERROR_BYTES), directory: utf8(4096),
+        partial: utf8(4096)
     }
 }
 
@@ -52,6 +56,7 @@ pub use store::{Api, Call, Status, decl, dispatch, hash};
 /// let status = store::Status {
 ///     done: true, error: store::IS_DIRECTORY.into(),
 ///     directory: String::new(),
+///     partial: String::new(),
 /// };
 /// assert_eq!(status.error, "IsDirectory");
 /// ```
@@ -66,7 +71,8 @@ crate::declare! {
     /// consumes no bytes; retry at the same offset. Keep one READ|WRITE
     /// handle until completion. No bytes install before seal. Unsupported
     /// refuses destinations requiring an in-place fallback.
-    api staging ver 1 {
+    /// The returned job reports `store::Status` v3.
+    api staging ver 2 {
         0 begin(length: u64) -> Rd: WRITE;
     }
 }
@@ -78,8 +84,8 @@ crate::declare! {
     /// Seal requires the exact declared length;
     /// Busy leaves it unsealed. Closing before seal discards the stage;
     /// after seal the durable replacement continues without its observer.
-    /// Ordinary READ returns `store::Status` and pumps completion.
-    api staged ver 1 {
+    /// Ordinary READ returns `store::Status` v3 and pumps completion.
+    api staged ver 2 {
         0 seal() -> (): WRITE;
     }
 }

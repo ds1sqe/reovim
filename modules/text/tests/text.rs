@@ -829,8 +829,8 @@ impl Rig {
     }
 
     fn save_status(&self, job: Handle) -> publish::Status {
-        let Out::Bytes(wire) = self.ok(Op::Read { h: job, at: 0, len: 128 })
-        else {
+        let len = reovim_text_api::SAVE_STATUS_BYTES;
+        let Out::Bytes(wire) = self.ok(Op::Read { h: job, at: 0, len }) else {
             panic!("save status")
         };
         decode(&wire).unwrap()

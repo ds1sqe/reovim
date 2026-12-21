@@ -247,3 +247,54 @@ fn cached_api_hashes_preserve_the_complete_declaration_identity() {
         );
     }
 }
+
+#[test]
+fn save_jobs_declare_the_status_that_names_a_remaining_partial() {
+    use reovim_sdk::{decode, encode, store};
+    use reovim_text_api::{publish, write_guard};
+
+    assert_eq!(store::decl().ver, 3);
+    assert_eq!(publish::decl().ver, 3);
+    assert_eq!(store::staging::decl().ver, 2);
+    assert_eq!(store::staged::decl().ver, 2);
+    assert_eq!(write_guard::decl().ver, 2);
+
+    let name = format!("{}.42.7~", "文".repeat(80));
+    let written = store::Status {
+        done: true,
+        error: String::new(),
+        directory: "/first".into(),
+        partial: name.clone(),
+    };
+    let published = publish::Status {
+        done: true,
+        error: String::new(),
+        directory: "/first".into(),
+        partial: name,
+        revision: 13,
+    };
+    assert_eq!(decode::<store::Status>(&encode(&written)), Ok(written));
+    assert_eq!(decode::<publish::Status>(&encode(&published)), Ok(published));
+}
+
+#[test]
+fn one_read_fits_every_field_of_a_save_status() {
+    use reovim_sdk::{encode, store};
+    use reovim_text_api::{SAVE_STATUS_BYTES, publish};
+
+    let stored = store::Status {
+        done: true,
+        error: "e".repeat(store::ERROR_BYTES as usize),
+        directory: "d".repeat(4096),
+        partial: "p".repeat(4096),
+    };
+    assert!(encode(&stored).len() <= store::STATUS_BYTES as usize);
+    let published = publish::Status {
+        done: stored.done,
+        error: stored.error,
+        directory: stored.directory,
+        partial: stored.partial,
+        revision: 9,
+    };
+    assert!(encode(&published).len() <= SAVE_STATUS_BYTES as usize);
+}

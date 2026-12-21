@@ -13,7 +13,7 @@ use reovim_host::term;
 use reovim_kernel_interface::wire::{self, Message};
 use reovim_rig::{Rig, opened, typed};
 use reovim_sdk::{decode, ops};
-use reovim_text_api::{history, publish, text};
+use reovim_text_api::{SAVE_STATUS_BYTES, history, publish, text};
 
 const TEST: &str = concat!(
     "server::frame_tests::",
@@ -234,7 +234,7 @@ fn child() {
 
 fn saved(calls: &dyn Calls, save: reovim_kernel_interface::Handle) -> bool {
     let status: publish::Status =
-        decode(&ops::whole(calls, save).unwrap()).unwrap();
+        decode(&ops::read(calls, save, 0, SAVE_STATUS_BYTES).unwrap()).unwrap();
     if !status.done {
         return false;
     }

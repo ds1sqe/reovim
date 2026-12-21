@@ -102,6 +102,7 @@ impl Driver for SaveSource {
             .map_or_else(String::new, |error| format!("{error:?}"));
         let status = store::Status {
             directory: String::new(),
+            partial: String::new(),
             done: result.is_some(),
             error,
         };

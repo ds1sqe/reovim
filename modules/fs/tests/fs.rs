@@ -105,6 +105,14 @@ impl Rig {
         }
     }
 
+    fn save_status(&self, h: Handle) -> reovim_sdk::store::Status {
+        let len = reovim_sdk::store::STATUS_BYTES;
+        let Out::Bytes(bytes) = self.ok(Op::Read { h, at: 0, len }) else {
+            panic!("save status")
+        };
+        decode(&bytes).unwrap()
+    }
+
     fn write(&self, h: Handle, bytes: &[u8]) -> u32 {
         match self.ok(Op::Write { h, at: 0, bytes: bytes.to_vec() }) {
             Out::Len(len) => len,
@@ -359,8 +367,7 @@ fn a_background_replacement_reports_bytes_and_completion_then_releases() {
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let status: reovim_sdk::store::Status =
-            decode(&rig.read(held)).unwrap();
+        let status = rig.save_status(held);
         if status.done {
             assert_eq!(status.error, "");
             break;
@@ -391,7 +398,7 @@ fn a_background_replacement_wakes_the_owner_when_it_ends() {
     let held = rig.open(job, Rights::READ);
     rig.ok(Op::Watch { h: held, on: true });
     assert!(ready.wait(10_000).unwrap(), "the writer ended without a wake");
-    let status: reovim_sdk::store::Status = decode(&rig.read(held)).unwrap();
+    let status = rig.save_status(held);
     assert!(status.done);
     assert_eq!(std::fs::read(rig.dir.path("f")).unwrap(), b"durable");
 }
@@ -726,7 +733,7 @@ fn staged_jobs_guard_offsets_length_and_install_only_after_seal() {
         assert!(std::time::Instant::now() < deadline);
     }
     loop {
-        let status: store::Status = decode(&rig.read(held)).unwrap();
+        let status = rig.save_status(held);
         if status.done {
             assert_eq!(status.error, "");
             break;
@@ -872,4 +879,44 @@ fn closing_the_issuer_discards_an_unopened_copy() {
     let rd = unclaimed_copy(&rig, Rights::WRITE | Rights::LINK);
     assert_eq!(rig.err(Op::Info { rd }), Error::Invalid);
     assert!(!rig.dir.path("copy").exists());
+}
+
+#[test]
+fn an_older_caller_cannot_start_or_seal_a_copy_it_cannot_read() {
+    use reovim_fs_api::{copy, creation};
+    use reovim_kernel_interface::Decl;
+    use reovim_sdk::store;
+
+    let rig = Rig::new("old-copy");
+    let path = rig.dir.path("before");
+    std::fs::write(&path, b"old").unwrap();
+    let file = rig.open(rig.lookup(rig.root, "before"), Rights::WRITE);
+    let dir = rig.open(rig.root, Rights::WRITE);
+    let create = creation::File { name: "after".into(), length: 0 };
+    let refused = |h, mut api: Decl, input| {
+        api.ver = 1;
+        assert_eq!(
+            rig.err(Op::Call { h, api: api.hash(), method: 0, input }),
+            Error::Unsupported
+        );
+    };
+    refused(dir, creation::decl(), encode(&create));
+    refused(file, copy::decl(), encode(&0_u64));
+    refused(file, store::staging::decl(), encode(&0_u64));
+
+    let Out::Bytes(wire) = rig.ok(Op::Call {
+        h: dir,
+        api: creation::hash(),
+        method: 0,
+        input: encode(&create),
+    }) else {
+        panic!("new copy job");
+    };
+    let job = rig.open(decode(&wire).unwrap(), Rights::WRITE);
+    refused(job, store::staged::decl(), vec![]);
+    rig.ok(Op::Close { h: job });
+    rig.ok(Op::Close { h: file });
+    rig.ok(Op::Close { h: dir });
+    assert_eq!(std::fs::read(path).unwrap(), b"old");
+    assert!(!rig.dir.path("after").exists());
 }

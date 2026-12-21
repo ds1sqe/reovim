@@ -485,6 +485,28 @@ impl Rig {
         std::fs::write(self.dir.join(name), content).unwrap();
     }
 
+    /// Find an in-progress save in this rig's directory.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("staged-copy");
+    /// rig.file("copy", b"original");
+    /// assert_eq!(rig.staged("copy"), None);
+    /// ```
+    ///
+    /// # Panics
+    /// If the directory cannot be read.
+    #[must_use]
+    pub fn staged(&self, name: &str) -> Option<PathBuf> {
+        let prefix = format!("{name}.{}.", std::process::id());
+        std::fs::read_dir(&self.dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                let name = path.file_name().unwrap().as_encoded_bytes();
+                name.starts_with(prefix.as_bytes()) && name.ends_with(b"~")
+            })
+    }
+
     /// What `name` in the directory holds.
     ///
     /// # Panics

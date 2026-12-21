@@ -7,7 +7,7 @@ use reovim_client_api::buffers;
 use reovim_kernel_interface::{Calls, Error, Handle, Rights};
 use reovim_rig::{Rig, SaveSource};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
-use reovim_text_api::{history, publish, text};
+use reovim_text_api::{SAVE_STATUS_BYTES, history, publish, text};
 
 fn fixture(
     name: &str,
@@ -58,14 +58,14 @@ fn completion_publishes_the_snapshot_while_a_later_edit_stays_modified() {
     let job = call.start_save(0).unwrap();
     let held = ops::watch(&ctx, job).unwrap();
     let before: publish::Status =
-        decode(&ops::read(&ctx, held, 0, 128).unwrap()).unwrap();
+        decode(&ops::read(&ctx, held, 0, SAVE_STATUS_BYTES).unwrap()).unwrap();
     assert!(!before.done);
     assert_eq!(source.bytes(), b"before\n");
     assert_eq!(publish::Call(&mut caller, h).start_save(0), Err(Error::Busy));
     edit(&host, h, "later ");
     source.complete(Ok(()));
     let after: publish::Status =
-        decode(&ops::read(&ctx, held, 0, 128).unwrap()).unwrap();
+        decode(&ops::read(&ctx, held, 0, SAVE_STATUS_BYTES).unwrap()).unwrap();
     assert!(after.done && after.error.is_empty());
     assert_eq!(after.revision, before.revision);
     let tree = history::Call(&mut caller, h).tree().unwrap();
@@ -86,7 +86,7 @@ fn a_failed_job_retains_both_the_disk_and_modified_revision() {
     let held = ops::watch(&ctx, job).unwrap();
     source.complete(Err(Error::Denied));
     let status: publish::Status =
-        decode(&ops::read(&ctx, held, 0, 128).unwrap()).unwrap();
+        decode(&ops::read(&ctx, held, 0, SAVE_STATUS_BYTES).unwrap()).unwrap();
     assert!(status.done);
     assert_eq!(status.error, "Denied");
     let tree = history::Call(&mut caller, h).tree().unwrap();
@@ -129,7 +129,7 @@ fn collecting_an_older_job_cannot_undo_a_later_synchronous_save_marker() {
     let saved = history::Call(&mut caller, h).tree().unwrap();
     assert_eq!(saved.head, saved.published);
     let old: publish::Status =
-        decode(&ops::read(&ctx, held, 0, 128).unwrap()).unwrap();
+        decode(&ops::read(&ctx, held, 0, SAVE_STATUS_BYTES).unwrap()).unwrap();
     assert_ne!(old.revision, saved.published);
     let after = history::Call(&mut caller, h).tree().unwrap();
     assert_eq!(after.published, saved.published);
@@ -148,7 +148,7 @@ fn a_save_keeps_large_existing_buffers_within_their_text_storage_budget() {
     let held = ctx.open(job, Rights::READ).unwrap();
     source.complete(Ok(()));
     let status: publish::Status =
-        decode(&ops::read(&ctx, held, 0, 128).unwrap()).unwrap();
+        decode(&ops::read(&ctx, held, 0, SAVE_STATUS_BYTES).unwrap()).unwrap();
     assert!(status.done && status.error.is_empty());
     assert_eq!(source.bytes(), [b"saved ".as_slice(), &bytes].concat());
     let tree = history::Call(&mut caller, h).tree().unwrap();
@@ -164,7 +164,8 @@ fn framed_job(host: &Host, h: Handle) -> (reovim_kernel_interface::Rd, Handle) {
 }
 
 fn status(host: &Host, held: Handle) -> publish::Status {
-    decode(&ops::read(&host.own(), held, 0, 128).unwrap()).unwrap()
+    decode(&ops::read(&host.own(), held, 0, SAVE_STATUS_BYTES).unwrap())
+        .unwrap()
 }
 
 fn until(host: &Host, ready: impl Fn() -> bool) {
