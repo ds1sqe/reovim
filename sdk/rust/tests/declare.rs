@@ -260,7 +260,7 @@ fn save_jobs_declare_the_status_that_names_a_remaining_partial() {
     use reovim_text_api::{publish, write_guard};
 
     assert_eq!(store::decl().ver, 3);
-    assert_eq!(publish::decl().ver, 3);
+    assert_eq!(publish::decl().ver, 4);
     assert_eq!(store::staging::decl().ver, 2);
     assert_eq!(store::staged::decl().ver, 2);
     assert_eq!(write_guard::decl().ver, 2);
@@ -281,6 +281,28 @@ fn save_jobs_declare_the_status_that_names_a_remaining_partial() {
     };
     assert_eq!(decode::<store::Status>(&encode(&written)), Ok(written));
     assert_eq!(decode::<publish::Status>(&encode(&published)), Ok(published));
+}
+
+#[test]
+fn cancelling_a_save_names_a_job_on_the_writable_buffer() {
+    use reovim_kernel_interface::{Rights, Ty};
+
+    let decl = reovim_text_api::publish::decl();
+    for (number, name) in [
+        (0, "save"),
+        (1, "save_as"),
+        (2, "start_save"),
+        (3, "start_save_as"),
+        (4, "cancel"),
+    ] {
+        let method = decl.method(number).unwrap();
+        assert_eq!(method.name, name);
+        assert_eq!(method.right, Rights::WRITE);
+    }
+    let cancel = decl.method(4).unwrap();
+    assert_eq!(cancel.input_name.as_deref(), Some("job"));
+    assert_eq!(cancel.input, Ty::Rd);
+    assert_eq!(cancel.output, Ty::Bool);
 }
 
 #[test]

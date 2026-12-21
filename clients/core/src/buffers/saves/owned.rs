@@ -38,6 +38,19 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    // Before capture the write is ours to stop. The flush belongs to
+    // the draft and still has to deliver its edit.
+    pub(super) fn cancel(&mut self) -> Result<Option<Rd>, Error> {
+        if self.request.is_some() {
+            return Err(Error::Busy);
+        }
+        if matches!(self.stage, Stage::Flush | Stage::Capture) {
+            self.stage = Stage::Done;
+            return Ok(None);
+        }
+        self.remote.map(Some).ok_or(Error::Busy)
+    }
+
     const fn close(&mut self) {
         self.stage = if self.h.is_some() {
             Stage::Close
@@ -98,9 +111,10 @@ impl Buffers {
         }
         let mut state = self.state.borrow_mut();
         let Some(Node::Save(save)) = state.nodes.get_mut(&rd) else { return };
-        let Some(h) = save.held.take() else { return };
+        let Some((remote, h)) = save.held.take() else { return };
         let mut turn = Turn::new(0, false);
         turn.revision = save.status.revision;
+        turn.remote = Some(remote);
         turn.h = Some(h);
         turn.stage = if save.status.done { Stage::Done } else { Stage::Read };
         save.turn = Some(Box::new(turn));

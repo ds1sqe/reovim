@@ -240,3 +240,14 @@ pub fn assert_looks(host: &Host, number: &str) {
     ops::close(&ctx, h).unwrap();
     assert_eq!(found.items, []);
 }
+
+pub fn current_window(host: &Host) -> reovim_kernel_interface::Rd {
+    use reovim_client_api::windows::windows;
+    use reovim_kernel_interface::{Calls, Rights};
+    let mut ctx = &host.own() as &dyn Calls;
+    let rd = cell::resolve(ctx, ROOT, "/self/dev/windows").unwrap();
+    let h = ctx.open(rd, Rights::READ).unwrap();
+    let window = windows::Call(&mut ctx, h).current().unwrap().window;
+    ops::close(ctx, h).unwrap();
+    window
+}

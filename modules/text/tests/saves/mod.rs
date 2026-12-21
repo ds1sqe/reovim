@@ -1,0 +1,148 @@
+//! A streamed job seals between two reads. Cancellation never advances it.
+
+use super::{
+    DONE, Error, Handle, Op, Out, Rd, Reply, Rig, Rights, bytes, decode,
+    encode, publish, raw_replace,
+};
+
+impl Rig {
+    pub(super) fn start_save(&self, h: Handle, revision: u64) -> Handle {
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut result = self.call(h, "publish", 2, encode(&revision));
+        while result == Reply::err(Error::Busy) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+            result = self.call(h, "publish", 2, encode(&revision));
+        }
+        match result {
+            Reply::Ready(Ok(Out::Bytes(wire))) => {
+                self.open(decode(&wire).unwrap(), Rights::READ)
+            }
+            other => panic!("start save: {other:?}"),
+        }
+    }
+
+    pub(super) fn save_status(&self, job: Handle) -> publish::Status {
+        let len = reovim_text_api::SAVE_STATUS_BYTES;
+        let Out::Bytes(wire) = self.ok(Op::Read { h: job, at: 0, len }) else {
+            panic!("save status")
+        };
+        decode(&wire).unwrap()
+    }
+
+    pub(super) fn finish_save(&self, job: Handle) -> publish::Status {
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut status = self.save_status(job);
+        while !status.done {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "save did not finish"
+            );
+            std::thread::yield_now();
+            status = self.save_status(job);
+        }
+        status
+    }
+}
+
+fn start(rig: &Rig, h: Handle) -> (Rd, Handle) {
+    let Reply::Ready(Ok(Out::Bytes(wire))) =
+        rig.call(h, "publish", 2, encode(&2_u64))
+    else {
+        panic!("save did not start")
+    };
+    let job = decode(&wire).unwrap();
+    (job, rig.open(job, Rights::READ))
+}
+
+fn staged(rig: &Rig) -> (Rd, Handle, Rd, Handle) {
+    let (buffer, h) = rig.large();
+    let edit = bytes::Edit { at: 0, len: 5, bytes: b"new".to_vec() };
+    assert_eq!(
+        raw_replace(rig, h, 1, vec![edit]),
+        Reply::ok(Out::Bytes(encode(&2_u64)))
+    );
+    let (job, reader) = start(rig, h);
+    assert!(!rig.save_status(reader).done);
+    (buffer, h, job, reader)
+}
+
+#[test]
+fn only_the_writable_buffer_can_cancel_its_unsealed_job() {
+    let rig = Rig::new("cancel-stream");
+    let (buffer, h, job, reader) = staged(&rig);
+    let other = rig.open(rig.new_buffer(), Rights::WRITE);
+    let readonly = rig.open(buffer, Rights::READ);
+    let cancel = |h| rig.call(h, "publish", 4, encode(&job));
+    assert_eq!(cancel(readonly), Reply::err(Error::Denied));
+    assert_eq!(cancel(other), Reply::err(Error::Invalid));
+    assert_eq!(cancel(h), Reply::ok(Out::Bytes(encode(&true))));
+    let status = rig.save_status(reader);
+    assert!(status.done);
+    assert_eq!(status.error, "cancelled");
+    assert_eq!(status.revision, 2);
+    assert_eq!(cancel(h), Reply::ok(Out::Bytes(encode(&false))));
+    assert_eq!(rig.save_status(reader), status);
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 1));
+    assert_eq!(rig.raw_read(h, 2, 0, 3), b"new");
+    rig.ok(Op::Close { h: reader });
+    assert_eq!(cancel(h), Reply::err(Error::Gone));
+    let disk = rig.disk("large");
+    assert!(disk.starts_with(b"start") && disk.ends_with(b"end"));
+}
+
+#[test]
+fn a_sealed_stream_still_installs_and_publishes() {
+    let rig = Rig::new("already-sealed");
+    let (_, h, job, reader) = staged(&rig);
+    // Observe the seal at the store, before another read can publish.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !rig.sealed.get() {
+        assert!(std::time::Instant::now() < end, "no seal");
+        assert!(!rig.save_status(reader).done);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        rig.call(h, "publish", 4, encode(&job)),
+        Reply::ok(Out::Bytes(encode(&false)))
+    );
+    assert_eq!(rig.finish_save(reader).error, "");
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 2));
+    let disk = rig.disk("large");
+    assert!(disk.starts_with(b"new") && disk.ends_with(b"end"));
+    rig.ok(Op::Close { h: reader });
+}
+
+#[test]
+fn a_whole_write_is_sealed_from_the_start() {
+    let rig = Rig::new("whole-write");
+    let buffer = rig.buffer(rig.file("whole", b"old\n"));
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    assert_eq!(rig.replace(h, 0, 3, "new"), DONE);
+    let (job, reader) = start(&rig, h);
+    assert_eq!(
+        rig.call(h, "publish", 4, encode(&job)),
+        Reply::ok(Out::Bytes(encode(&false)))
+    );
+    assert_eq!(rig.finish_save(reader).error, "");
+    assert_eq!(rig.disk("whole"), b"new\n");
+    rig.ok(Op::Close { h: reader });
+}
+
+#[test]
+fn an_older_publish_caller_is_refused_before_starting_a_save() {
+    let rig = Rig::new("old-save-caller");
+    let buffer = rig.buffer(rig.file("note", b"old\n"));
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    assert_eq!(rig.replace(h, 0, 3, "new"), DONE);
+    let mut previous = publish::decl();
+    previous.ver = 3;
+    previous.methods.retain(|method| method.number < 4);
+    let call =
+        Op::Call { h, api: previous.hash(), method: 2, input: encode(&2_u64) };
+    assert_eq!(rig.submit(call), Reply::err(Error::Unsupported));
+    assert_eq!(rig.disk("note"), b"old\n");
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 1));
+}

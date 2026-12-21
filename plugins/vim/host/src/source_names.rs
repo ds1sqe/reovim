@@ -55,7 +55,7 @@ impl Editor {
     ) -> Named {
         let source = match (target, content) {
             (Some(rd), _) | (None, Content::Bytes(rd)) => Some(rd),
-            (None, Content::New(_)) => None,
+            (None, Content::New(_) | Content::Partial) => None,
             (None, Content::Buffer(rd)) => {
                 super::draft_source(ctx, rd).ok().flatten()
             }

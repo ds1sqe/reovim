@@ -200,7 +200,7 @@ impl window_owner::Api for Editor {
     }
 
     fn detach(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<(), Error> {
-        self.prepare_window_change(ctx, window, WINDOW_WRITE)?;
+        self.prepare_window_change(ctx, window, Some(WINDOW_WRITE))?;
         let stay =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
         let next = self
@@ -295,9 +295,16 @@ impl window_owner::Api for Editor {
     }
 
     fn show(&self, ctx: &dyn Calls, _: Rd, window: Rd) -> Result<Rd, Error> {
-        self.prepare_window_change(ctx, window, super::E788)?;
         let old =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
+        // The quit guard asked to show another modified draft before
+        // the pending write was put back for its result.
+        let follow = old.asked.get() && self.greeting.borrow().is_some();
+        self.prepare_window_change(
+            ctx,
+            window,
+            (!follow).then_some(super::E788),
+        )?;
         let tool = old.tool_after_dismiss.take();
         let discard = old.discard_on_show.take();
         let home = self.context_home(ctx)?;
@@ -374,10 +381,13 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         window: Rd,
-        refusal: &'static str,
+        refusal: Option<&'static str>,
     ) -> Result<(), Error> {
-        if self.stay().is_ok_and(|active| active.window == window) {
-            self.settle_input(ctx, crate::BindingTurn::Handover)?;
+        if !self.stay().is_ok_and(|active| active.window == window) {
+            return Ok(());
+        }
+        self.settle_input(ctx, crate::BindingTurn::Handover)?;
+        if let Some(refusal) = refusal {
             self.check_window_write(refusal)?;
         }
         Ok(())
@@ -472,7 +482,12 @@ impl Editor {
         action: Option<super::Discard>,
     ) -> Result<(), Error> {
         let discard = match action {
-            Some(super::Discard::Follow(target)) => target == new,
+            Some(super::Discard::Follow(target)) => {
+                let writing = self.writing.borrow();
+                target == new
+                    && writing.as_ref().and_then(super::saves::Writing::draft)
+                        != Some(old.draft)
+            }
             Some(super::Discard::Delete | super::Discard::Source(_)) => true,
             None => {
                 self.discard_detached.get() && self.last_mounted_window(old)

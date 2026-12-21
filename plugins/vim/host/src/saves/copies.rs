@@ -181,7 +181,7 @@ impl Editor {
         rd: Rd,
         name: Option<&str>,
         length: u64,
-    ) -> Result<Handle, Error> {
+    ) -> Result<(Rd, Handle), Error> {
         let h = ctx.open(rd, Rights::WRITE | Rights::LINK)?;
         let job = match name {
             Some(name) => creation::Call(&mut ctx, h)
@@ -189,13 +189,15 @@ impl Editor {
             None => reovim_fs_api::copy::Call(&mut ctx, h).begin(length),
         };
         let held = job.and_then(|rd| {
-            ctx.open(rd, Rights::READ | Rights::WRITE | Rights::LINK)
+            let h =
+                ctx.open(rd, Rights::READ | Rights::WRITE | Rights::LINK)?;
+            Ok((rd, h))
         });
         let _ = ops::close(ctx, h);
-        let held = held?;
+        let (job, held) = held?;
         ops::ready(ctx.submit(Op::Watch { h: held, on: true }))
             .inspect_err(|_| ops::shut(ctx, &[held]))?;
-        Ok(held)
+        Ok((job, held))
     }
 
     pub(super) fn advance_copy(

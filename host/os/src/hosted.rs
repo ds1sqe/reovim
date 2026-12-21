@@ -558,10 +558,9 @@ pub fn is_tty_out() -> bool {
     std::io::stdout().is_terminal()
 }
 
-/// Set by SIGTERM or SIGHUP; `poll` ends and `stopped` says so.
+/// End a raw terminal session through its normal cleanup path.
 static STOP: AtomicBool = AtomicBool::new(false);
-/// Set by SIGINT, and taken by `interrupted`; nothing else reads it,
-/// so a loop that does not ask keeps the default it never installed.
+/// A cooked terminal's Ctrl-C can interrupt just the current command.
 static INTERRUPT: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SUSPEND: AtomicBool = AtomicBool::new(false);
@@ -584,6 +583,7 @@ pub fn enter() -> Result<(), Error> {
             previous(info);
         }));
         sig::install();
+        catch_interrupt();
     });
     if ACTIVE.swap(true, Ordering::AcqRel) {
         return Ok(());
@@ -658,10 +658,8 @@ pub fn interrupted() -> bool {
     INTERRUPT.swap(false, Ordering::Relaxed)
 }
 
-/// SIGTERM and SIGHUP store one bool, SIGINT another; the loop leaves
-/// the normal way. SIGINT is installed on its own, by whoever waits
-/// for it: a process that never asks keeps the default death, which is
-/// what a tui in raw mode, where Ctrl-C is a key, wants.
+/// A raw terminal delivers Ctrl-C as a key. An external SIGINT must
+/// leave through the same terminal cleanup as SIGTERM or SIGHUP.
 #[allow(unsafe_code)]
 mod sig {
     use core::ffi::c_int;
@@ -683,7 +681,11 @@ mod sig {
     }
 
     extern "C" fn interrupt(_: c_int) {
-        super::INTERRUPT.store(true, Ordering::Relaxed);
+        if super::ACTIVE.load(Ordering::Relaxed) {
+            super::STOP.store(true, Ordering::Relaxed);
+        } else {
+            super::INTERRUPT.store(true, Ordering::Relaxed);
+        }
     }
 
     extern "C" fn suspend(_: c_int) {
@@ -710,7 +712,7 @@ mod sig {
     }
 
     pub fn interrupt_install() {
-        // SAFETY: as `install`; `interrupt` stores one bool.
+        // SAFETY: as `install`, the handler only accesses atomics.
         unsafe {
             signal(SIGINT, interrupt);
         }

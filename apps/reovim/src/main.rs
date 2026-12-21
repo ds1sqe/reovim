@@ -51,7 +51,7 @@ pub enum Fail {
     Big(String),
     /// A `--sys NAME=VALUE` the Kernel refused; nothing has started.
     Sys(String, String, reovim_kernel_interface::Error),
-    /// SIGTERM or SIGHUP: the terminal restored, nothing written.
+    /// The terminal was restored after a signal.
     Signal,
     /// A hosted service the editor can continue without.
     Notice(String),

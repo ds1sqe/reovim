@@ -2269,18 +2269,12 @@ impl Vim {
     /// a binding runs, and everything after it is let go as it was
     /// taken.
     fn failed(&mut self, keys: &[Key]) -> Effect {
-        let bound = |end: usize| match self.keymap.fact(&keys[..end]) {
-            Fact::Exact(line) | Fact::Longer(line) => Some((end, line)),
-            Fact::Prefix | Fact::None => None,
-        };
-        let (head, line) = (1..keys.len())
-            .filter_map(bound)
-            .next_back()
-            .map_or((0, None), |(end, line)| (end, Some(line)));
-        let rest = self.held.keys.split_off(head);
+        let head = self.keymap.bound_head(keys);
+        let end = head.as_ref().map_or(0, |(end, _)| *end);
+        let rest = self.held.keys.split_off(end);
         self.held.keys.clear();
         self.held.released.extend(rest);
-        line.map_or(Effect::Nothing, |line| self.binding(&line))
+        head.map_or(Effect::Nothing, |(_, line)| self.binding(&line))
     }
 
     /// A binding's line, through the `:` door and settled as a typed

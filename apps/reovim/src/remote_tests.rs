@@ -7,6 +7,18 @@ use super::*;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+#[test]
+fn a_reply_after_quiet_ticks_still_answers_the_request() {
+    let mut replies = [
+        Err(RecvTimeoutError::Timeout),
+        Err(RecvTimeoutError::Timeout),
+        Ok(Ok(b"saved".to_vec())),
+    ]
+    .into_iter();
+    let reply = wait_for_reply(|| replies.next().expect("already answered"));
+    assert_eq!(reply, Ok(b"saved".to_vec()));
+}
+
 struct Socket(String);
 
 impl Socket {

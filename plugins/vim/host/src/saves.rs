@@ -3,6 +3,7 @@
 //! Range jobs replace bytes without changing a Buffer's published revision.
 
 mod copies;
+mod quit;
 #[cfg(test)]
 mod tests;
 use super::source_names::Named;
@@ -74,11 +75,13 @@ pub fn start_source(
 #[derive(Clone, Copy)]
 pub enum Content {
     Buffer(Rd),
+    Partial,
     Bytes(Rd),
     New(bool),
 }
 
 pub struct Writing {
+    job: Rd,
     held: Handle,
     named: Named,
     copy: Option<CopyJob>,
@@ -160,8 +163,11 @@ impl Editor {
         Ok(())
     }
 
-    pub(super) fn reset_finished_save(&self) {
+    pub(super) fn reset_finished_save(&self, following: bool) {
         let mut state = self.save_state.borrow_mut();
+        if following && state.error == reovim_text_api::SAVE_CANCELLED {
+            return;
+        }
         if state.phase != "running" {
             state.phase = "idle".into();
             state.directory.clear();
@@ -327,7 +333,7 @@ impl Editor {
                 ctx,
                 started,
                 Some(target),
-                Content::Buffer(stay.draft),
+                Content::Partial,
                 None,
             );
         }
@@ -405,19 +411,19 @@ impl Editor {
                 return Err(error);
             }
         };
-        if matches!(content, Content::Buffer(_)) {
+        if matches!(content, Content::Buffer(_) | Content::Partial) {
             let captured: publish::Status =
                 decode(&ops::read(ctx, held, 0, SAVE_STATUS_BYTES)?)?;
             self.draining.set(self.draining.get() || captured.revision == 0);
         }
-        self.track(ctx, held, content, target, None, made);
+        self.track(ctx, (job, held), content, target, None, made);
         Ok(true)
     }
 
     fn track(
         &self,
         ctx: &dyn Calls,
-        held: Handle,
+        (job, held): (Rd, Handle),
         content: Content,
         target: Option<Rd>,
         copy: Option<CopyJob>,
@@ -425,6 +431,7 @@ impl Editor {
     ) {
         let named = self.named(ctx, target, content);
         self.writing.replace(Some(Writing {
+            job,
             held,
             named,
             copy,
@@ -691,9 +698,6 @@ impl Editor {
 
     fn finish_quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
         self.vim.borrow_mut().unpicked();
-        if matches!(how, Quit::Force | Quit::All(true) | Quit::Abort) {
-            return self.quit(ctx, how);
-        }
         if self.unsaved(ctx)? {
             self.fails(E37);
             self.publish_message(ctx)?;
@@ -703,7 +707,7 @@ impl Editor {
             return Ok(());
         }
         if !self.guard_quit(ctx, how)? {
-            self.ended(ctx, 0)?;
+            self.ended(ctx, how)?;
         }
         Ok(())
     }
@@ -787,7 +791,7 @@ fn status(
     let bytes = ops::read(ctx, held, 0, SAVE_STATUS_BYTES)?;
     match content {
         Content::Bytes(_) | Content::New(_) => decode(&bytes),
-        Content::Buffer(_) => {
+        Content::Buffer(_) | Content::Partial => {
             let status: publish::Status = decode(&bytes)?;
             Ok(store::Status {
                 done: status.done,

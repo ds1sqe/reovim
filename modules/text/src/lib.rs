@@ -577,6 +577,10 @@ impl history::Api for Text {
 }
 
 impl publish::Api for Text {
+    fn cancel(&self, ctx: &dyn Calls, rd: Rd, job: Rd) -> Result<bool, Error> {
+        self.cancel_save(ctx, rd, job)
+    }
+
     fn start_save(
         &self,
         ctx: &dyn Calls,

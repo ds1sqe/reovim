@@ -32,6 +32,34 @@ pub struct Save {
 }
 
 impl Text {
+    pub(super) fn cancel_save(
+        &self,
+        ctx: &dyn Calls,
+        buffer: Rd,
+        job: Rd,
+    ) -> Result<bool, Error> {
+        // The same owner pumps and seals the stream. No turn or call
+        // may separate the seal check from taking the job out of play.
+        let saves = self.saves.borrow();
+        let save = saves.get(&job).ok_or(Error::Gone)?;
+        if save.buffer != buffer {
+            return Err(Error::Invalid);
+        }
+        let Some(stream) = &save.stream else { return Ok(false) };
+        if stream.try_borrow().map_err(|_| Error::Busy)?.sealed {
+            return Ok(false);
+        }
+        drop(saves);
+        let cancelled = store::Status {
+            done: true,
+            error: reovim_text_api::SAVE_CANCELLED.into(),
+            directory: alloc::string::String::new(),
+            partial: alloc::string::String::new(),
+        };
+        self.finish_save(ctx, job, cancelled)?;
+        Ok(true)
+    }
+
     /// Advance each running stream by one part on a writer wake. A single
     /// notification can cover several writers. Use this Module's own calls.
     /// Write failures stay in the job for its reader.

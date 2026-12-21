@@ -163,8 +163,8 @@ const READ: usize = 2048;
 /// is `hlsearch`'s. Four slices of 2^14 are 14 to 24 ms.
 const READS: usize = 4;
 
-// Stop source admission here. An existing macro tail retains its own BUDGET;
-// neither accepted macro keys nor typed keys are truncated to this bound.
+// At 1,024 queued keys even a forced quit waits for room. No accepted
+// keys are dropped, and a macro tail retains its own BUDGET.
 const PENDING_INPUTS: usize = 1024;
 
 /// One key a macro or a `.` feeds, as the record spells it: a code,
@@ -409,6 +409,7 @@ pub struct Editor {
     file_names: RefCell<BTreeMap<Rd, String>>,
     source_names: RefCell<source_names::NameCache>,
     write_poll: Cell<bool>,
+    forced_exit: Cell<bool>,
     exit_warning: RefCell<Option<String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
@@ -1002,7 +1003,7 @@ impl Editor {
         self.remember_names(ctx, source);
         self.vim.borrow_mut().resolve_insert(false);
         self.reset_insert_resolver();
-        self.reset_finished_save();
+        self.reset_finished_save(greeting.is_some());
         self.repl_started(ctx, self.home.get().ok_or(Error::Closed)?)?;
         self.looks_started(ctx)?;
         if !self.is_repl() {
@@ -1584,12 +1585,18 @@ impl Editor {
     /// Run a key without holding a queue borrow across Driver calls.
     fn step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         if self.stay()?.asked.get()
-            || self.save_waiting()
             || self.history.borrow().is_some()
             || self.model_held.get()
         {
             return Ok(false);
         }
+        if self.save_waiting() {
+            return self.quit_during_save(ctx);
+        }
+        self.ready_input(ctx)
+    }
+
+    fn ready_input(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         self.notebook_cut(ctx, 0)?;
         if self.fold_input_waits(ctx)? {
             return Ok(false);
@@ -2544,82 +2551,6 @@ impl Editor {
         }
         self.sync(ctx)?;
         reovim_client_api::outside::Call(&mut ctx, stay.h).finish_line(edit.at)
-    }
-
-    /// Check this draft, then the remaining user drafts before exit.
-    /// A forced quit can abandon this draft when following another edit.
-    fn quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
-        // A binding or script can dispatch without the typed-key queue.
-        if matches!(how, Quit::Force | Quit::All(true) | Quit::Abort)
-            && let Some(write) = self.writing.borrow_mut().as_mut()
-        {
-            write.quit = Some(how);
-            return Ok(());
-        }
-        match how {
-            Quit::Abort => return self.ended(ctx, 1),
-            Quit::All(true) => return self.discard_all(ctx),
-            Quit::Write => return self.write_quit(ctx, "", false, true),
-            Quit::WriteAll(bang) => return self.quit_written_all(ctx, bang),
-            _ => {}
-        }
-        if matches!(how, Quit::Ask | Quit::Force)
-            && !self.active_context(ctx, self.stay()?.as_ref())?
-        {
-            return Err(Error::Stale);
-        }
-        if how == Quit::Force && self.quit_pending(ctx)? {
-            return Ok(());
-        }
-        if matches!(how, Quit::Ask | Quit::Force)
-            && (self.close_listing(ctx)?
-                || self.close_split(ctx, how == Quit::Force)?)
-        {
-            return Ok(());
-        }
-        if matches!(how, Quit::Ask | Quit::All(false)) && self.unsaved(ctx)? {
-            self.fails(E37);
-            return Ok(());
-        }
-        if let Some(writing) = self.writing.borrow_mut().as_mut() {
-            writing.quit = Some(how);
-            return Ok(());
-        }
-        if self.guard_quit(ctx, how)? {
-            return Ok(());
-        }
-        if how == Quit::Force && self.unsaved(ctx)? {
-            self.discard_at_exit(ctx, self.stay()?.draft)?;
-        }
-        self.ended(ctx, 0)
-    }
-
-    fn quit_written_all(
-        &self,
-        ctx: &dyn Calls,
-        bang: bool,
-    ) -> Result<(), Error> {
-        if !self.save_all(ctx, bang)? {
-            return Ok(());
-        }
-        if let Some(writing) = self.writing.borrow_mut().as_mut() {
-            writing.quit = Some(Quit::WriteAll(bang));
-            return Ok(());
-        }
-        if self.guard_quit(ctx, Quit::WriteAll(bang))? {
-            return Ok(());
-        }
-        self.ended(ctx, 0)
-    }
-
-    /// The way out taken: the region ended, and this stay asked, so
-    /// no line or key after runs over it.
-    fn ended(&self, ctx: &dyn Calls, code: u8) -> Result<(), Error> {
-        let stay = self.stay()?;
-        stay.surface.region()?.ends(ctx, code)?;
-        stay.asked.set(true);
-        self.repl_ending();
-        Ok(())
     }
 
     fn switched(

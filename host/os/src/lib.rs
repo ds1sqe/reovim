@@ -687,8 +687,8 @@ pub mod link {
 ///
 /// Drawing is the caller's, as bytes on stdout. Whatever way the
 /// process leaves, the terminal is as it was found: [`term::leave`] runs
-/// from a panic hook, and SIGTERM or SIGHUP end the key wait so the
-/// caller's loop can leave.
+/// from a panic hook. SIGTERM, SIGHUP and an external SIGINT in raw mode
+/// end the key wait so the caller's loop can leave.
 pub mod term {
     use super::{Error, backend};
 
@@ -802,8 +802,8 @@ pub mod term {
         backend::leave()
     }
 
-    /// Whether SIGTERM or SIGHUP arrived; [`poll`] answers `None` at
-    /// once from then on.
+    /// Whether SIGTERM, SIGHUP or a raw session's SIGINT arrived.
+    /// [`poll`] answers `None` at once from then on.
     #[must_use]
     pub fn stopped() -> bool {
         backend::stopped()
@@ -812,9 +812,8 @@ pub mod term {
     /// Catch SIGINT from here on.
     ///
     /// Ctrl-C on a cooked terminal then sets the flag [`interrupted`]
-    /// takes instead of killing the process. Only a loop that reads
-    /// that flag calls this: a tui in raw mode gets Ctrl-C as a key and
-    /// wants the default death for the signal.
+    /// takes instead of killing the process. In raw mode Ctrl-C is a
+    /// key and an external SIGINT sets [`stopped`].
     pub fn catch_interrupt() {
         backend::catch_interrupt();
     }

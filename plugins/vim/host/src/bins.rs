@@ -94,7 +94,6 @@ impl Editor {
         match canonical(&named(ctx, rd)?) {
             "ExplorerToggle" => self.toggle_directory(ctx),
             "WindowMode" => self.did(ctx, Vim::enter_window_mode),
-            "cquit" => self.did(ctx, |_| Effect::Quit(Quit::Abort)),
             "nohlsearch" => self.did(ctx, Vim::nohlsearch),
             "cancel" => self.cancel_write(ctx),
             "checktime" => self.checktime(ctx),
@@ -119,7 +118,7 @@ impl Editor {
             }
             "bnext" => self.did(ctx, |_| Effect::Switch(Switch::Next)),
             "bprevious" => self.did(ctx, |_| Effect::Switch(Switch::Previous)),
-            _ => Err(Error::Unsupported),
+            name => self.quit_command(ctx, name, false),
         }
     }
 
@@ -148,14 +147,20 @@ impl Editor {
         let bang = args.bang;
         let effect = match canonical(&named(ctx, rd)?) {
             "wall" => Effect::SaveAll(bang),
-            "wqall" | "xall" => Effect::Quit(Quit::WriteAll(bang)),
-            "quit" if bang => Effect::Quit(Quit::Force),
-            "quit" => Effect::Quit(Quit::Ask),
             "cli" => Effect::Cli(bang),
-            "qall" => Effect::Quit(Quit::All(bang)),
-            _ => return Err(Error::Unsupported),
+            name => return self.quit_command(ctx, name, bang),
         };
         self.did(ctx, |_| effect)
+    }
+
+    fn quit_command(
+        &self,
+        ctx: &dyn Calls,
+        name: &str,
+        bang: bool,
+    ) -> Result<String, Error> {
+        let how = Quit::command(name, bang).ok_or(Error::Unsupported)?;
+        self.did(ctx, |_| Effect::Quit(how))
     }
 }
 

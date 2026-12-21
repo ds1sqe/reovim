@@ -10,7 +10,7 @@ pub struct Stream {
     pieces: Pieces,
     at: u64,
     pending: Option<Vec<u8>>,
-    sealed: bool,
+    pub(super) sealed: bool,
     pub charge: usize,
 }
 

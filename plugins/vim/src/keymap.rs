@@ -16,6 +16,7 @@ use reovim_client_api::{origin::TYPED, resolver::Input};
 use crate::{Effect, Key, Mode, Pending};
 
 mod hints;
+mod quit;
 
 /// What the map makes of the keys held so far.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -137,6 +138,14 @@ fn read_keys(keys: &str, leader: &str) -> Option<Vec<Key>> {
 }
 
 impl Keymap {
+    fn deadline(&self, when: u64) -> u64 {
+        when.saturating_add(u64::from(self.timeout_ms) * 1_000_000)
+    }
+
+    const fn in_time(&self, deadline: u64, when: u64, next: bool) -> bool {
+        when < deadline || (self.timeout_ms == 0 && next)
+    }
+
     /// The keys KEYS spells, every `<Leader>` standing for the leader
     /// as it is now. `None` for a spelling the notation does not read
     /// and for one that spells no key at all.
@@ -151,6 +160,16 @@ impl Keymap {
     /// Among equally specific matches the last script line wins.
     pub(crate) fn fact(&self, keys: &[Key]) -> Fact {
         resolve(self.applicable(), keys)
+    }
+
+    // When a prefix fails, run the longest bound head and give back
+    // everything else as native keys, including the mismatch.
+    pub(super) fn bound_head(&self, keys: &[Key]) -> Option<(usize, String)> {
+        let bound = |end| match self.fact(&keys[..end]) {
+            Fact::Exact(line) | Fact::Longer(line) => Some((end, line)),
+            Fact::Prefix | Fact::None => None,
+        };
+        (1..keys.len()).rev().find_map(bound)
     }
 
     // On mismatch an exact binding consumes the prefix. Only an unbound
@@ -453,11 +472,7 @@ impl crate::Vim {
     pub fn binding_deadline(&self) -> Option<u64> {
         self.held.shorter.as_ref()?;
         let last = self.held.keys.last()?;
-        Some(
-            last.press
-                .when
-                .saturating_add(u64::from(self.keymap.timeout_ms) * 1_000_000),
-        )
+        Some(self.keymap.deadline(last.press.when))
     }
 
     /// Resolve a waiting binding before consuming the next input. Pass
@@ -484,7 +499,7 @@ impl crate::Vim {
         next: Option<Key>,
     ) -> Option<crate::Effect> {
         let deadline = self.binding_deadline()?;
-        if (when < deadline || (self.keymap.timeout_ms == 0 && next.is_some()))
+        if self.keymap.in_time(deadline, when, next.is_some())
             && self.continues_binding(next?)
         {
             return None;

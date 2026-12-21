@@ -66,8 +66,8 @@ declare! {
     /// the current head) and return a READ job cell immediately. Reading
     /// the job pumps completion without waiting; Modify announces its
     /// terminal Status. Only durable success publishes the captured
-    /// revision. Keep a reader open; closing releases the job without
-    /// undoing a started write. `error` is empty on success, otherwise
+    /// revision. Keep a reader open until the result is collected.
+    /// Closing releases the job. `error` is empty on success, otherwise
     /// the store or Buffer cause. `revision` is 0 until capture is confirmed,
     /// then stays the captured revision through completion or failure.
     /// Synchronous methods retain their meaning.
@@ -76,11 +76,24 @@ declare! {
     /// on a directory refusal, or an empty path for neither.
     /// `partial` carries the store's name for an earlier partial copy
     /// still present after success. Otherwise it is empty.
-    api publish ver 3 {
+    /// `cancel(job)` requires WRITE on the Buffer that started the job.
+    /// It returns true only if it stopped an unsealed save. The job
+    /// stays readable with `done` set and error `cancelled`. A sealed
+    /// or finished write returns false and keeps its real result.
+    /// Whole-byte writes are sealed from the start.
+    /// A Client waiting for capture or unable to ask the server in
+    /// this frame can return `Busy`, leaving the job unchanged.
+    ///
+    /// ```
+    /// use reovim_text_api::publish;
+    /// assert_eq!(publish::decl().method(4).unwrap().name, "cancel");
+    /// ```
+    api publish ver 4 {
         0 save() -> (): WRITE;
         1 save_as(target: Rd) -> (): WRITE;
         2 start_save(expected: u64) -> Rd: WRITE;
         3 start_save_as(request: SaveAs) -> Rd: WRITE;
+        4 cancel(job: Rd) -> bool: WRITE;
     }
     record SaveAs { expected: u64, target: Rd }
     record Status {
@@ -100,6 +113,13 @@ declare! {
 /// assert!(reovim_sdk::encode(&saved).len() <= SAVE_STATUS_BYTES as usize);
 /// ```
 pub const SAVE_STATUS_BYTES: u32 = reovim_sdk::store::STATUS_BYTES + 8;
+
+/// The job stopped before its bytes could be installed.
+///
+/// ```
+/// assert_eq!(reovim_text_api::SAVE_CANCELLED, "cancelled");
+/// ```
+pub const SAVE_CANCELLED: &str = "cancelled";
 
 declare! {
     /// Guarded raw Buffer access. Bounds and atomicity are owned by

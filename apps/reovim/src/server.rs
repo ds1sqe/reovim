@@ -645,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn forced_exit_only_queries_connected_editors() {
+    fn ordinary_exit_only_queries_connected_editors() {
         let kernel = Kernel::new(clock::now, heap, Limits::default());
         let (inbound, mut links) = mailbox(2, &kernel);
         let tui =
@@ -800,3 +800,6 @@ mod frame_tests;
 
 #[cfg(test)]
 mod quit_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod signal_tests;

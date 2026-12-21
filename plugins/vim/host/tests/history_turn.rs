@@ -8,6 +8,41 @@ use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, opened, typed};
 
 #[test]
+fn a_forced_quit_can_stop_a_save_behind_a_held_edit() {
+    let rig = Rig::new("quit-held-edit");
+    rig.file("file", b"before\n");
+    let host = rig.utilities();
+    let editor = Editor::new();
+    let mut tui = opened(
+        &host,
+        one(editor.clone()),
+        rig.clipping(),
+        "",
+        Some("file"),
+        None,
+    )
+    .unwrap();
+    tui.frame(80, 24).unwrap();
+    let _frame = host.wire().frame_scope();
+    rig.hold_flush(true);
+    typed(&mut tui, "AB<Esc>:w<CR>");
+    let running = reovim_rig::save_state(&host).unwrap();
+    assert_eq!(running.phase, "running");
+    assert_eq!(typed(&mut tui, "ZQ"), reovim_client_tui::Step::Quit(0));
+    let state = reovim_rig::save_state(&host).unwrap();
+    assert_eq!(state.sequence, running.sequence);
+    assert_eq!(state.phase, "failed");
+    assert_eq!(state.error, "cancelled");
+    assert!(editor.take_exit_warning().unwrap().contains("file"));
+    rig.hold_flush(false);
+    for _ in 0..32 {
+        host.poll_owned();
+        host.serve();
+    }
+    assert_eq!(rig.disk("file"), b"before\n");
+}
+
+#[test]
 fn a_write_behind_held_b_keeps_later_c_for_the_next_write() {
     let rig = Rig::new("vim-owned-save-capture");
     rig.file("file", b"before\n");

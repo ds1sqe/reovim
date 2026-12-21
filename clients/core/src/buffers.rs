@@ -1053,58 +1053,6 @@ impl text::Api for Buffers {
     }
 }
 
-impl publish::Api for Buffers {
-    fn start_save(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        expected: u64,
-    ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, expected, None, false)
-    }
-
-    fn start_save_as(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        request: publish::SaveAs,
-    ) -> Result<Rd, Error> {
-        self.start_saving(
-            ctx,
-            rd,
-            request.expected,
-            Some(request.target),
-            false,
-        )
-    }
-
-    fn save(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        self.writable(rd)?;
-        self.saving_idle(ctx, rd)?;
-        self.flushed(ctx, rd)?;
-        let h = self.handle(rd)?;
-        publish::Call(&mut ctx, h).save()?;
-        self.published(ctx, rd)
-    }
-
-    fn save_as(
-        &self,
-        mut ctx: &dyn Calls,
-        rd: Rd,
-        target: Rd,
-    ) -> Result<(), Error> {
-        if self.disposable(ctx, rd) {
-            return Err(Error::Unsupported);
-        }
-        self.writable(rd)?;
-        self.saving_idle(ctx, rd)?;
-        self.flushed(ctx, rd)?;
-        let h = self.handle(rd)?;
-        publish::Call(&mut ctx, h).save_as(target)?;
-        self.adopted(ctx, rd, target, self.on(rd, |draft| draft.revision())??)
-    }
-}
-
 impl draft::Api for Buffers {
     fn refresh(
         &self,

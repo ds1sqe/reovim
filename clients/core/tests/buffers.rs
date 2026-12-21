@@ -1,6 +1,5 @@
 //! `/self/dev/buffers` on a Kernel with fs and text: what a draft
-//! holds, what an edit of it costs, and what one flush leaves on the
-//! server.
+//! holds, the cost of an edit, and what one flush leaves on the server.
 //!
 //! Nothing in tree opens a draft yet, so each case is the caller a
 //! Plugin will be: it holds a handle on what it opened and runs the
@@ -24,6 +23,7 @@ use reovim_rig::Rig;
 use reovim_sdk::{cell, decode, encode, ops};
 use reovim_text_api::{SAVE_STATUS_BYTES, bytes, history, publish, text};
 
+mod cancel;
 mod current;
 
 /// A draft's rd and the handle its caller holds.

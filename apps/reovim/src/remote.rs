@@ -1,12 +1,14 @@
 //! A bounded socket worker; the Client's frame thread never performs IO.
 
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::mpsc::{
+    self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError,
+};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use reovim_client::{Carrier, Client, Fault};
-use reovim_host::clock;
 use reovim_host::link::{self, Link};
+use reovim_host::{clock, term};
 use reovim_kernel_interface::{Error, Rd, wire::MAX_FRAME_BYTES};
 
 use crate::Fail;
@@ -16,6 +18,8 @@ enum Command {
     Reconnect,
 }
 
+type Reply = Result<Vec<u8>, Fault>;
+
 struct Interrupt {
     stopped: bool,
     link: Arc<Link>,
@@ -23,7 +27,7 @@ struct Interrupt {
 
 pub struct Remote {
     send: SyncSender<Command>,
-    receive: Receiver<Result<Vec<u8>, Fault>>,
+    receive: Receiver<Reply>,
     interrupt: Arc<Mutex<Interrupt>>,
 }
 
@@ -58,11 +62,22 @@ impl Remote {
     }
 
     fn command(&self, command: Command) -> Result<(), Fault> {
+        if term::stopped() {
+            return Err(Fault::Carrier);
+        }
         match self.send.try_send(command) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(Error::Busy.into()),
             Err(TrySendError::Disconnected(_)) => Err(Fault::Carrier),
         }
+    }
+
+    fn blocking_send(&self, command: Command) -> Result<(), Fault> {
+        // A signal ends this Client, including any attempted reconnect.
+        if term::stopped() {
+            return Err(Fault::Carrier);
+        }
+        self.send.send(command).map_err(|_| Fault::Carrier)
     }
 }
 
@@ -101,14 +116,13 @@ impl Carrier for Remote {
         if bytes.len() > MAX_FRAME_BYTES {
             return Err(Error::Invalid.into());
         }
-        self.send
-            .send(Command::Frame(bytes.to_vec()))
-            .map_err(|_| Fault::Carrier)?;
-        self.receive.recv().map_err(|_| Fault::Carrier)?
+        self.blocking_send(Command::Frame(bytes.to_vec()))?;
+        let tick = std::time::Duration::from_millis(20);
+        wait_for_reply(|| self.receive.recv_timeout(tick))
     }
 
     fn reconnect(&mut self) -> Result<(), Fault> {
-        self.send.send(Command::Reconnect).map_err(|_| Fault::Carrier)
+        self.blocking_send(Command::Reconnect)
     }
 
     fn pause(&mut self) {
@@ -116,11 +130,26 @@ impl Carrier for Remote {
     }
 }
 
+// Each tick checks for a signal. Keep waiting for the same reply without
+// putting a deadline on the exchange or sending the request again.
+fn wait_for_reply(
+    mut receive: impl FnMut() -> Result<Reply, RecvTimeoutError>,
+) -> Reply {
+    while !term::stopped() {
+        match receive() {
+            Ok(reply) => return reply,
+            Err(RecvTimeoutError::Timeout) => (),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    Err(Fault::Carrier)
+}
+
 fn io_loop(
     mut end: Arc<Link>,
     socket: &str,
     commands: &Receiver<Command>,
-    replies: &SyncSender<Result<Vec<u8>, Fault>>,
+    replies: &SyncSender<Reply>,
     control: &Mutex<Interrupt>,
 ) {
     let mut connected = true;

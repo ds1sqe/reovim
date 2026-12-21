@@ -1,5 +1,7 @@
 //! Generic mount commands through the same Client and TUI as normal editing.
 mod common;
+#[path = "hex/quit.rs"]
+mod quit;
 
 use std::rc::Rc;
 
@@ -1286,8 +1288,8 @@ retain_on_close!(retain_only, "<C-w>w:only<CR>");
 retain_on_close!(retain_key, "<C-w>c");
 
 #[test]
-fn forced_exit_queues_paged_quit_behind_a_write() {
-    for keys in ["ZQ", "ZZ"] {
+fn write_and_quit_waits_for_the_paged_write() {
+    for keys in [":wq<CR>", "ZZ"] {
         let mut scene = Scene::large("paged-write-quit");
         edited_mount(&mut scene, "");
         reovim_rig::typed(&mut scene.tui, ":w<CR>");
@@ -1296,30 +1298,6 @@ fn forced_exit_queues_paged_quit_behind_a_write() {
             "running"
         );
         assert_eq!(scene.go(keys), Step::Quit(0), "{}", scene.editor.message());
-        let disk = scene.rig.disk("f");
-        assert_eq!(disk[0], 0xa0);
-        assert_eq!(disk.get(99_999_999), Some(&0));
-        assert!(disk[1..].iter().all(|&byte| byte == 0));
-    }
-}
-
-#[test]
-fn forced_exit_bindings_wait_for_the_paged_write() {
-    for (command, code) in [("q!", 0), ("qa!", 0), ("cq", 1)] {
-        let mut scene = Scene::large("paged-bound-quit");
-        let bind = format!(":bind <lt>Leader>k {command}<CR>");
-        edited_mount(&mut scene, &bind);
-        let step = reovim_rig::typed(&mut scene.tui, ":w<CR><Space>k");
-        assert!(!matches!(step, Step::Quit(_)), "{command}");
-        assert_eq!(
-            reovim_rig::save_state(&scene.host).unwrap().phase,
-            "running"
-        );
-        assert_eq!(
-            reovim_rig::finish_write(&scene.host, &mut scene.tui),
-            Step::Quit(code),
-            "{command}"
-        );
         let disk = scene.rig.disk("f");
         assert_eq!(disk[0], 0xa0);
         assert_eq!(disk.get(99_999_999), Some(&0));

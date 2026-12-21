@@ -462,6 +462,40 @@ pub fn canonical(name: &str) -> &str {
     ABBREVIATED.iter().find(stands_for).map_or(name, |(full, _)| *full)
 }
 
+impl crate::Quit {
+    /// The quit requested by a canonical command with no arguments.
+    /// Both dispatch and the save queue use this classification.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::{Quit, bins::canonical};
+    /// assert_eq!(Quit::command(canonical("qa"), true), Some(Quit::All(true)));
+    /// assert_eq!(Quit::command("cquit", true), None);
+    /// ```
+    #[must_use]
+    pub fn command(name: &str, bang: bool) -> Option<Self> {
+        match name {
+            "cquit" if !bang => Some(Self::Abort),
+            "quit" if bang => Some(Self::Force),
+            "quit" => Some(Self::Ask),
+            "qall" => Some(Self::All(bang)),
+            "wqall" | "xall" => Some(Self::WriteAll(bang)),
+            _ => None,
+        }
+    }
+
+    /// Whether this quit can leave without waiting for writes.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::Quit;
+    /// assert!(Quit::Force.forced());
+    /// assert!(!Quit::WriteAll(true).forced());
+    /// ```
+    #[must_use]
+    pub const fn forced(self) -> bool {
+        matches!(self, Self::Force | Self::All(true) | Self::Abort)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{abbreviated, canonical, declared};

@@ -1,5 +1,9 @@
 //! A save yields its first frame and resumes keys only after completion.
+#[path = "save/bindings.rs"]
+mod bindings;
 mod common;
+#[path = "save/leave.rs"]
+mod leave;
 
 use std::rc::Rc;
 
@@ -20,10 +24,18 @@ fn fixture_with_init(
     name: &str,
     init: &str,
 ) -> (Rig, Rc<SaveSource>, Rc<Host>, Tui) {
+    with_host(name, init, Rig::utilities)
+}
+
+fn with_host(
+    name: &str,
+    init: &str,
+    make_host: fn(&Rig) -> Rc<Host>,
+) -> (Rig, Rc<SaveSource>, Rc<Host>, Tui) {
     let rig = Rig::new(name);
     let source = SaveSource::new(b"before\n");
     rig.load("controlled", source.booted()).unwrap();
-    let host = rig.utilities();
+    let host = make_host(&rig);
     let dev = reovim_client::dev::boot(
         &host,
         common::one(Editor::with_init(init.into())),

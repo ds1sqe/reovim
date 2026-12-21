@@ -13,7 +13,7 @@ const MAX_SAVES: usize = 64;
 pub struct Save {
     draft: Rd,
     target: Option<Rd>,
-    held: Option<Handle>,
+    held: Option<(Rd, Handle)>,
     status: publish::Status,
     turn: Option<Box<owned::Turn>>,
     closed: bool,
@@ -133,7 +133,7 @@ impl Buffers {
         revision: u64,
         target: Option<Rd>,
         checked: bool,
-    ) -> Result<Option<Handle>, Error> {
+    ) -> Result<Option<(Rd, Handle)>, Error> {
         ctx.report(job, Flags::READ, &[])?;
         let h = self.handle(rd)?;
         let remote = match target {
@@ -150,7 +150,7 @@ impl Buffers {
         if remote == Rd::NONE {
             return Ok(None);
         }
-        ctx.open(remote, Rights::READ).map(Some)
+        Ok(Some((remote, ctx.open(remote, Rights::READ)?)))
     }
 
     pub(super) fn saved(
@@ -167,7 +167,7 @@ impl Buffers {
             }
             _ => return Err(Error::Gone),
         };
-        if let Some(held) = held.filter(|_| !done) {
+        if let Some((_, held)) = held.filter(|_| !done) {
             let status: publish::Status = decode(&ops::read(
                 ctx,
                 held,
@@ -295,9 +295,99 @@ impl Buffers {
             return Ok(());
         }
         let save = self.state.borrow_mut().nodes.remove(&rd);
-        if let Some(Node::Save(Save { held: Some(held), .. })) = save {
+        if let Some(Node::Save(Save { held: Some((_, held)), .. })) = save {
             let _ = ops::close(ctx, held);
         }
         ctx.unregister(rd)
+    }
+}
+
+impl publish::Api for Buffers {
+    fn cancel(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        job: Rd,
+    ) -> Result<bool, Error> {
+        let mut state = self.state.borrow_mut();
+        let Some(Node::Save(save)) = state.nodes.get_mut(&job) else {
+            return Err(Error::Gone);
+        };
+        if save.draft != rd {
+            return Err(Error::Invalid);
+        }
+        if save.closed || save.status.done {
+            return Ok(false);
+        }
+        let remote = match save.held {
+            Some((remote, _)) => Some(remote),
+            None => save.turn.as_mut().ok_or(Error::Busy)?.cancel()?,
+        };
+        let mut status = save.status.clone();
+        drop(state);
+        if remote.is_some()
+            && self.host.upgrade().is_some_and(|host| host.in_frame())
+        {
+            return Err(Error::Busy);
+        }
+        if let Some(remote) = remote
+            && !publish::Call(&mut ctx, self.handle(rd)?).cancel(remote)?
+        {
+            return Ok(false);
+        }
+        status.done = true;
+        status.error = reovim_text_api::SAVE_CANCELLED.into();
+        self.save_finished(ctx, job, status)?;
+        Ok(true)
+    }
+
+    fn start_save(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: u64,
+    ) -> Result<Rd, Error> {
+        self.start_saving(ctx, rd, expected, None, false)
+    }
+
+    fn start_save_as(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: publish::SaveAs,
+    ) -> Result<Rd, Error> {
+        self.start_saving(
+            ctx,
+            rd,
+            request.expected,
+            Some(request.target),
+            false,
+        )
+    }
+
+    fn save(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.writable(rd)?;
+        self.saving_idle(ctx, rd)?;
+        self.flushed(ctx, rd)?;
+        let h = self.handle(rd)?;
+        publish::Call(&mut ctx, h).save()?;
+        self.published(ctx, rd)
+    }
+
+    fn save_as(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        target: Rd,
+    ) -> Result<(), Error> {
+        if self.disposable(ctx, rd) {
+            return Err(Error::Unsupported);
+        }
+        self.writable(rd)?;
+        self.saving_idle(ctx, rd)?;
+        self.flushed(ctx, rd)?;
+        let h = self.handle(rd)?;
+        publish::Call(&mut ctx, h).save_as(target)?;
+        self.adopted(ctx, rd, target, self.on(rd, |draft| draft.revision())??)
     }
 }

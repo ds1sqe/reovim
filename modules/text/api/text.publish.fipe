@@ -6,8 +6,8 @@
 ##! the current head) and return a READ job cell immediately. Reading
 ##! the job pumps completion without waiting; Modify announces its
 ##! terminal Status. Only durable success publishes the captured
-##! revision. Keep a reader open; closing releases the job without
-##! undoing a started write. `error` is empty on success, otherwise
+##! revision. Keep a reader open until the result is collected.
+##! Closing releases the job. `error` is empty on success, otherwise
 ##! the store or Buffer cause. `revision` is 0 until capture is confirmed,
 ##! then stays the captured revision through completion or failure.
 ##! Synchronous methods retain their meaning.
@@ -16,7 +16,19 @@
 ##! on a directory refusal, or an empty path for neither.
 ##! `partial` carries the store's name for an earlier partial copy
 ##! still present after success. Otherwise it is empty.
-##! publish api, version 3.
+##! `cancel(job)` requires WRITE on the Buffer that started the job.
+##! It returns true only if it stopped an unsealed save. The job
+##! stays readable with `done` set and error `cancelled`. A sealed
+##! or finished write returns false and keeps its real result.
+##! Whole-byte writes are sealed from the start.
+##! A Client waiting for capture or unable to ask the server in
+##! this frame can return `Busy`, leaving the job unchanged.
+##!
+##! ```
+##! use reovim_text_api::publish;
+##! assert_eq!(publish::decl().method(4).unwrap().name, "cancel");
+##! ```
+##! publish api, version 4.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<text.publish>
 ## The SaveAs type.
@@ -47,3 +59,5 @@ pub save_as: (h: Rd<text.publish>) -> (target: Rd<()>) -> ()
 pub start_save: (h: Rd<text.publish>) -> (expected: U64) -> Rd<()>
 ## Needs WRITE.
 pub start_save_as: (h: Rd<text.publish>) -> (expected: U64) -> (target: Rd<()>) -> Rd<()>
+## Needs WRITE.
+pub cancel: (h: Rd<text.publish>) -> (job: Rd<()>) -> Bool

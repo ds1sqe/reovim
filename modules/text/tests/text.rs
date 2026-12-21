@@ -13,6 +13,7 @@ use reovim_module_text::{Text, bytes, history, open, publish, text};
 use reovim_sdk::{decode, encode};
 
 mod common;
+mod saves;
 use common::Dir;
 
 struct Rig {
@@ -24,6 +25,7 @@ struct Rig {
     root: Rd,
     /// `/module/text/open`.
     open: Rd,
+    sealed: Rc<std::cell::Cell<bool>>,
     source_reads: Rc<std::cell::Cell<u64>>,
     replace_at_lease: Rc<std::cell::Cell<Option<std::path::PathBuf>>>,
     source_busy: Rc<std::cell::Cell<bool>>,
@@ -55,6 +57,7 @@ impl Rig {
         let fs = Rc::new(reovim_module_fs::Fs::new(
             dir.0.to_str().unwrap().to_string(),
         ));
+        let sealed = Rc::new(std::cell::Cell::new(false));
         let source_reads = Rc::new(std::cell::Cell::new(0));
         let source_busy = Rc::new(std::cell::Cell::new(false));
         let replace_at_lease = Rc::new(std::cell::Cell::new(None));
@@ -63,6 +66,7 @@ impl Rig {
             source_reads.clone(),
             source_busy.clone(),
             replace_at_lease.clone(),
+            sealed.clone(),
         ));
         kernel.load("fs", fs, vec![counted]).unwrap();
         let driver = Rc::new(Text::with_limit(limit));
@@ -78,6 +82,7 @@ impl Rig {
             root: ROOT,
             open: ROOT,
             source_reads,
+            sealed,
             source_busy,
             replace_at_lease,
         };
@@ -533,6 +538,7 @@ struct CountedFs(
     Rc<std::cell::Cell<u64>>,
     Rc<std::cell::Cell<bool>>,
     Rc<std::cell::Cell<Option<std::path::PathBuf>>>,
+    Rc<std::cell::Cell<bool>>,
 );
 
 impl Driver for CountedFs {
@@ -585,7 +591,13 @@ impl Driver for CountedFs {
         {
             std::fs::rename(path.with_extension("new"), path).unwrap();
         }
-        Driver::call(self.0.as_ref(), ctx, h, api, number, input)
+        let result = Driver::call(self.0.as_ref(), ctx, h, api, number, input);
+        if api == reovim_sdk::store::staged::hash()
+            && matches!(result, Reply::Ready(Ok(_)))
+        {
+            self.4.set(true);
+        }
+        result
     }
 }
 
@@ -808,48 +820,6 @@ fn refused_large_admission_releases_its_source_lease() {
     let held = rig.open(lease.over, Rights::READ);
     rig.ok(Op::Close { h: held });
     assert_eq!(rig.source_reads.get(), 0);
-}
-
-impl Rig {
-    fn start_save(&self, h: Handle, revision: u64) -> Handle {
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut result = self.call(h, "publish", 2, encode(&revision));
-        while result == Reply::err(Error::Busy) {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-            result = self.call(h, "publish", 2, encode(&revision));
-        }
-        match result {
-            Reply::Ready(Ok(Out::Bytes(wire))) => {
-                self.open(decode(&wire).unwrap(), Rights::READ)
-            }
-            other => panic!("start save: {other:?}"),
-        }
-    }
-
-    fn save_status(&self, job: Handle) -> publish::Status {
-        let len = reovim_text_api::SAVE_STATUS_BYTES;
-        let Out::Bytes(wire) = self.ok(Op::Read { h: job, at: 0, len }) else {
-            panic!("save status")
-        };
-        decode(&wire).unwrap()
-    }
-
-    fn finish_save(&self, job: Handle) -> publish::Status {
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let mut status = self.save_status(job);
-        while !status.done {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "save did not finish"
-            );
-            std::thread::yield_now();
-            status = self.save_status(job);
-        }
-        status
-    }
 }
 
 #[test]

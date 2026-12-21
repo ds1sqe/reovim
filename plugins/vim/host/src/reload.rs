@@ -59,7 +59,7 @@ impl Editor {
             self.fails(PENDING);
         } else {
             self.warn_pending(rd);
-            self.ended(ctx, 0)?;
+            self.ended(ctx, super::Quit::Force)?;
         }
         Ok(true)
     }
@@ -100,7 +100,7 @@ impl Editor {
         for rd in ops::children(ctx, list)? {
             self.discard_listed(ctx, rd)?;
         }
-        self.ended(ctx, 0)
+        self.ended(ctx, super::Quit::All(true))
     }
 
     fn discard_listed(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {

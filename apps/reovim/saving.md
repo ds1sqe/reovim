@@ -21,6 +21,35 @@ If a staged write fails in place, check E212 or `:messages` for the path
 of the complete copy. Keep that copy until you have checked the file and
 recovered your edits. The buffer keeps its modified mark.
 
+## Leaving during a save
+
+At the start of a Normal command, `ZQ`, `:q!`, `:qa!` and `:cq` can stop
+a write. They may pass queued plain motions. An edit, a prompt or a
+mapping already under way still takes its keys first. If a binding stops
+matching, Vim gives back the keys it did not use. For example, binding
+`Zx` still lets `ZQ` quit. A shorter quit binding can also win when its
+wait for another key ends. `ZZ` and `:wq` wait for the write to finish.
+
+Until the server accepts the complete copy (the seal), leaving stops the
+stream, removes its temporary and keeps the old file. A write sent as
+one block is sealed from the start. A sealed write finishes even if its
+window closes. When a split remains, read `/self/vim/saving` for the same
+save number. A stopped write reports `failed` with the reason `cancelled`.
+A sealed write reports its actual result when it arrives.
+
+If the Client is in a frame that cannot wait for a server reply, it
+can still stop a write before requesting the bytes. Once it has asked
+the server to capture them, closing a split lets that save finish.
+The remaining window gets the result on the same save number.
+
+When the hosting editor exits by force, it skips asking attached editors
+about their writes. Their unsealed copies are dropped on disconnect.
+Ordinary quits wait for attached editors. A remote editor receiving
+SIGTERM, SIGHUP or SIGINT while waiting for a reply restores the terminal
+and exits even if the server has stopped.
+
+## Installation and cleanup
+
 Quitting waits for the server to finish installing a sealed copy, even if
 the editor that sent it has disconnected. A power failure or killing the
 server with `kill -9` during a write in place can leave a mix of old and

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use super::*;
 use reovim_client::{Carrier, Client, Fault, Host};
-use reovim_client_tui::Tui;
+use reovim_client_tui::{Step, Tui};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, finish_write, opened, save_state, typed};
 
@@ -31,12 +31,12 @@ impl Carrier for Peer {
 }
 
 #[test]
-fn forced_exit_rechecks_a_writer_that_started_during_another_reply() {
+fn ordinary_exit_rechecks_a_writer_that_started_during_another_reply() {
     quit("late-copy", true);
 }
 
 #[test]
-fn forced_exit_finishes_the_second_writer_before_terminal_restore() {
+fn ordinary_exit_finishes_the_second_writer_before_terminal_restore() {
     quit("second-copy", false);
 }
 
@@ -80,6 +80,9 @@ fn quit(name: &str, late: bool) {
         }
     };
     let owner = host(0, b"", Box::new(turn));
+    let editor = Editor::new();
+    let mut main = opened_editor(&owner, &rig, None, &editor);
+    assert_eq!(typed(&mut main, ":qa<CR>"), Step::Quit(0));
     let mut restored = false;
     let leave = || {
         assert_eq!(save_state(&check).unwrap().phase, "done");
@@ -89,7 +92,7 @@ fn quit(name: &str, late: bool) {
     };
     let result = crate::tui::finish_terminal(
         &owner,
-        &Editor::new(),
+        &editor,
         Some(&links),
         Ok(0),
         leave,
@@ -100,9 +103,18 @@ fn quit(name: &str, late: bool) {
 }
 
 fn open(host: &Rc<Host>, rig: &Rig, file: Option<&str>) -> Tui {
+    opened_editor(host, rig, file, &Editor::new())
+}
+
+fn opened_editor(
+    host: &Rc<Host>,
+    rig: &Rig,
+    file: Option<&str>,
+    editor: &Rc<Editor>,
+) -> Tui {
     let service = reovim_plugin_fipe::boot();
     host.load("fipe", service.module, service.drivers).unwrap();
-    let editor = Editor::new();
+    let editor = editor.clone();
     let table: reovim_client::dev::Table =
         Box::new(move |_| Some(("vim".into(), editor.booted())));
     let mut tui = opened(host, table, rig.clipping(), "", file, None).unwrap();
@@ -111,6 +123,64 @@ fn open(host: &Rc<Host>, rig: &Rig, file: Option<&str>) -> Tui {
     // requests from the quitting host.
     served(host);
     tui
+}
+
+#[test]
+fn a_forced_host_quit_never_asks_a_stopped_editor_for_its_state() {
+    for (keys, code) in
+        [(":qa!<CR>", 0), (":cq<CR>", 1), ("ZQ", 0), (":q!<CR>", 0)]
+    {
+        quit_with_stopped_peer(keys, code);
+    }
+}
+
+fn quit_with_stopped_peer(keys: &str, code: u8) {
+    let rig = Rig::new("quiet-peer");
+    rig.file("file", b"before\n");
+    let (kernel, _modules) = boot(rig.dir().to_str().unwrap(), &[], None)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let (_sender, links) = super::tests::mailbox(2, &kernel);
+    let links = Rc::new(RefCell::new(links));
+    let attach = |id, credential: &[u8]| {
+        let peer = Peer {
+            kernel: kernel.clone(),
+            links: links.clone(),
+            id,
+            turn: Box::new(|| panic!("waiting for a stopped editor")),
+        };
+        let client = Client::connect(
+            Box::new(peer),
+            credential.to_vec(),
+            None,
+            clock::now,
+        )
+        .unwrap();
+        crate::client::over(client).unwrap_or_else(|error| panic!("{error}"))
+    };
+    let owner = attach(0, b"");
+    let editor = Editor::new();
+    let mut main = opened_editor(&owner, &rig, None, &editor);
+    let writer = attach(1, b"tui:stopped");
+    let mut peer = open(&writer, &rig, Some("file"));
+    start_copy(&mut peer, &writer);
+    assert_eq!(typed(&mut main, keys), Step::Quit(code));
+    let mut restored = false;
+    let result = crate::tui::finish_terminal(
+        &owner,
+        &editor,
+        Some(&links),
+        Ok(code),
+        || {
+            restored = true;
+            Ok(())
+        },
+        &mut Vec::new(),
+    );
+    assert!(matches!(result, Ok(exit) if exit == code));
+    assert!(restored);
+    links.borrow_mut().ended(&kernel, 1);
+    assert!(!rig.dir().join("copy").exists());
+    assert_eq!(rig.disk("file"), b"before\n");
 }
 
 fn served(host: &Host) -> bool {
