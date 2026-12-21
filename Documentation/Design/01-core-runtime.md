@@ -79,7 +79,8 @@ Gone              rd removed; handles dead       Kernel emits
 Overflow          log trimmed past the cursor    Kernel emits
 ```
 
-No name, diff or revision. A watcher reads the rd, or `history.tree()`.
+No name, diff or revision. A watcher reads the rd, `history.current()`
+for the head and published revision, or `history.tree()` for the nodes.
 
 User side, Client or upper Module, on a handle:
 

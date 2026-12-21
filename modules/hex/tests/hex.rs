@@ -85,6 +85,33 @@ fn nibbles_ascii_original_spans_undo_redo_and_saving_share_source() {
 }
 
 #[test]
+fn a_read_handle_sees_the_source_revision_and_publication_through_hex() {
+    let rig = Rig::new("hex-current");
+    rig.load("hex", reovim_module_hex::boot("")).unwrap();
+    rig.file("f", &[0xff]);
+    let host = rig.host();
+    let mut ctx = &host.own() as &dyn Calls;
+    let source = buffer(ctx, "f");
+    let (view, h) = mounted(ctx, source);
+    let reader = ctx.open(view, Rights::READ).unwrap();
+    let write = ctx.open(view, Rights::WRITE).unwrap();
+    replace(ctx, h, 10, 1, "a").unwrap();
+    assert_eq!(history::Call(&mut ctx, write).current(), Err(Error::Denied));
+    assert_eq!(
+        history::Call(&mut ctx, reader).current().unwrap(),
+        history::Current { head: 2, published: 1 }
+    );
+    publish::Call(&mut ctx, h).save().unwrap();
+    history::Call(&mut ctx, h).undo().unwrap();
+    assert_eq!(
+        history::Call(&mut ctx, reader).current().unwrap(),
+        history::Current { head: 1, published: 2 }
+    );
+    assert_eq!(rig.disk("f"), [0xaf]);
+    ops::shut(ctx, &[reader, write, h]);
+}
+
+#[test]
 fn every_invalid_edit_is_atomic_and_stale_edits_are_refused() {
     let rig = Rig::new("hex-invalid");
     rig.load("hex", reovim_module_hex::boot("")).unwrap();

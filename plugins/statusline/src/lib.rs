@@ -200,15 +200,16 @@ fn row(
     } else {
         let h = ctx.open(view.over, Rights::READ)?;
         let position = position(ctx, view.over, h, view.cursor);
-        let tree = if versioned {
-            history::Call(&mut ctx, h).tree().map(Some)
+        let current = if versioned {
+            history::Call(&mut ctx, h).current().map(Some)
         } else {
             Ok(None)
         };
         let flush = flushing(ctx, h, apis.contains(&draft::hash()));
         ops::close(ctx, h)?;
         let (line, col) = position?;
-        let (head, published) = tree?.map_or((0, 0), |t| (t.head, t.published));
+        let (head, published) =
+            current?.map_or((0, 0), |now| (now.head, now.published));
         (line, col, head, published, flush?)
     };
     let mark = if head == published { "" } else { "[+]" };

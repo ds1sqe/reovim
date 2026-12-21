@@ -63,7 +63,7 @@ impl Editor {
         let over = self.vim.borrow().buffer().ok_or(Error::Gone)?;
         let h = self.handle()?;
         let head = if ops::info(ctx, over)?.apis.contains(&history::hash()) {
-            history::Call(&mut ctx, h).tree()?.head
+            history::Call(&mut ctx, h).current()?.head
         } else {
             draft::Call(&mut ctx, h).generation()?
         };

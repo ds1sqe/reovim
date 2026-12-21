@@ -150,6 +150,8 @@ impl Local {
 pub struct Rig {
     dir: PathBuf,
     kernel: Rc<Kernel>,
+    #[cfg(feature = "test-counters")]
+    text_driver: Weak<Text>,
     clipboard: Rc<RefCell<Vec<u8>>>,
     /// Messages every Client of this rig has put on the link.
     sent: Rc<Cell<u32>>,
@@ -203,6 +205,8 @@ impl Rig {
         std::fs::create_dir_all(&dir).unwrap();
         let kernel = Kernel::new(clock::now, heap, limits);
         let driver = Rc::new(held.map_or_else(Text::new, Text::with_limit));
+        #[cfg(feature = "test-counters")]
+        let text_driver = Rc::downgrade(&driver);
         let booted = [
             ("fs", reovim_module_fs::boot(dir.to_str().unwrap())),
             ("text", Booted { module: driver.clone(), drivers: vec![driver] }),
@@ -218,6 +222,8 @@ impl Rig {
         Self {
             dir,
             kernel: Rc::new(kernel),
+            #[cfg(feature = "test-counters")]
+            text_driver,
             clipboard,
             sent,
             hosts,
@@ -237,6 +243,22 @@ impl Rig {
     /// ```
     pub fn observe(&self, observe: impl Fn(&Op) + 'static) {
         *self.observer.borrow_mut() = Some(Box::new(observe));
+    }
+
+    /// How many full trees the Server built for a shared Text Buffer.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let rig = reovim_rig::Rig::new("no-server-trees");
+    /// assert_eq!(rig.history_tree_builds(Rd(0)), None);
+    /// ```
+    #[cfg(feature = "test-counters")]
+    #[must_use]
+    pub fn history_tree_builds(
+        &self,
+        rd: reovim_kernel_interface::Rd,
+    ) -> Option<u64> {
+        self.text_driver.upgrade()?.history_tree_builds(rd)
     }
 
     /// Load a server-side test fixture under `/module/<name>`.

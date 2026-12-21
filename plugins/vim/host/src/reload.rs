@@ -274,8 +274,8 @@ impl Editor {
 }
 
 fn dirty(mut ctx: &dyn Calls, h: Handle) -> Result<bool, Error> {
-    let tree = history::Call(&mut ctx, h).tree()?;
-    Ok(tree.head != tree.published)
+    let now = history::Call(&mut ctx, h).current()?;
+    Ok(now.head != now.published)
 }
 
 fn complete(ctx: &dyn Calls, reader: Handle) -> Result<(), Error> {

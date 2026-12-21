@@ -32,16 +32,28 @@ declare! {
 }
 
 declare! {
-    /// Every Buffer: the `history` api of 00-core.md. Revisions count
-    /// from 1; 0 is "none" as a parent or as `published`.
-    api history ver 1 {
+    /// Revisions count from 1. A zero parent or `published` means none.
+    /// `current` reads the same head and published revision as `tree`
+    /// without its nodes. A draft includes the revision its edits predict.
+    ///
+    /// ```
+    /// use reovim_sdk::Typed;
+    /// use reovim_text_api::history;
+    /// let decl = history::decl();
+    /// let read = decl.method(4).unwrap();
+    /// assert_eq!(read.name, "current");
+    /// assert_eq!(read.output, history::Current::ty());
+    /// ```
+    api history ver 2 {
         0 tree() -> Tree: READ;
         1 goto(rev: u64) -> (): WRITE;
         2 undo() -> (): WRITE;
         3 redo() -> (): WRITE;
+        4 current() -> Current: READ;
     }
     record Tree { nodes: [Node; 4096], head: u64, published: u64 }
     record Node { id: u64, parent: u64, label: utf8(16) }
+    record Current { head: u64, published: u64 }
 }
 
 declare! {

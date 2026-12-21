@@ -3317,7 +3317,7 @@ impl Editor {
         if !guarded {
             return Ok(false);
         }
-        let revisions = history::Call(&mut ctx, stay.h).tree()?;
+        let revisions = history::Call(&mut ctx, stay.h).current()?;
         Ok(revisions.head != revisions.published)
     }
 }
@@ -3414,11 +3414,11 @@ fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
         return Ok(false);
     }
     let h = ctx.open(draft, Rights::READ)?;
-    let result = history::Call(&mut ctx, h).tree();
+    let result = history::Call(&mut ctx, h).current();
     let closed = ops::close(ctx, h);
-    let tree = result?;
+    let now = result?;
     closed?;
-    Ok(tree.head != tree.published)
+    Ok(now.head != now.published)
 }
 
 fn needs_eol(bytes: &[u8]) -> bool {

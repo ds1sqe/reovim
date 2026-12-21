@@ -92,8 +92,7 @@ const EDITS: usize = 256;
 // Reserve framing room inside the owned transport's 16 MiB request bound.
 const PENDING_BYTES: usize = 15 * 1024 * 1024;
 
-/// The list and a draft alike: what it holds, and what stands below
-/// it.
+/// The list and each draft can hold both bytes and children.
 const NODE: Flags = Flags::READ.union(Flags::WRITE).union(Flags::CONTAINER);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,9 +113,10 @@ struct Draft {
     generation: u64,
     byte_source: bool,
     paging: Option<paging::Paging>,
-    /// The server's history as of the last flush. Its head is the
-    /// revision the pending edits are taken against.
+    /// Pending edits start at the head of the last flushed history.
     tree: Option<history::Tree>,
+    #[cfg(feature = "test-counters")]
+    tree_copies: core::cell::Cell<u64>,
     // The unsaved head already present when we adopted another Client's work.
     inherited: Option<(u64, u64)>,
     pending: Vec<text::Edit>,
@@ -283,12 +283,12 @@ impl Draft {
         }
     }
 
-    /// The tree a reader sees, which is the server's with the node the
-    /// flush will make: a prediction, the server numbering revisions
-    /// from 1 in the order made, and it is what makes `head !=
-    /// published` true while a person is typing.
+    /// Append the next predicted revision while typing so a reader
+    /// sees the same unsaved head the server will install.
     fn tree(&self) -> Result<history::Tree, Error> {
         let mut tree = self.base()?.clone();
+        #[cfg(feature = "test-counters")]
+        self.tree_copies.set(self.tree_copies.get() + 1);
         if self.pending.is_empty() && self.working.is_none() {
             return Ok(tree);
         }
@@ -344,6 +344,8 @@ pub struct Buffers {
     decls: [Decl; 8],
     hashes: [Hash; 8],
     notices: Rc<syntax::Notices>,
+    #[cfg(feature = "test-counters")]
+    pub(crate) tree_reads: core::cell::Cell<u64>,
     host: Weak<Host>,
     state: RefCell<State>,
 }
@@ -376,6 +378,8 @@ impl Buffers {
             host,
             state: RefCell::new(State::default()),
             notices: Rc::default(),
+            #[cfg(feature = "test-counters")]
+            tree_reads: core::cell::Cell::new(0),
         }
     }
 
@@ -404,9 +408,7 @@ impl Buffers {
         Ok(rd)
     }
 
-    /// The draft over the server Buffer `over`, made now if this
-    /// Client holds none: the Buffer read whole and its history taken,
-    /// which is what a flush counts from.
+    /// Reuse the held draft or take the Buffer and history for a new one.
     fn drafted(
         &self,
         ctx: &dyn Calls,
@@ -480,6 +482,8 @@ impl Buffers {
             paging,
             inherited: tree.as_ref().and_then(inherited),
             tree,
+            #[cfg(feature = "test-counters")]
+            tree_copies: core::cell::Cell::new(0),
             pending,
             working: None,
             stale: None,
@@ -1046,27 +1050,6 @@ impl text::Api for Buffers {
         many: text::Many,
     ) -> Result<(), Error> {
         self.edited(ctx, rd, many.expected, &many.edits)
-    }
-}
-
-impl history::Api for Buffers {
-    fn tree(&self, _: &dyn Calls, rd: Rd) -> Result<history::Tree, Error> {
-        self.on(rd, |draft| draft.tree())?
-    }
-
-    /// `Unsupported`: what walks a history by revision is an undo tree
-    /// over the server Buffer, which a caller reaches through `over`.
-    fn goto(&self, _: &dyn Calls, rd: Rd, _: u64) -> Result<(), Error> {
-        self.writable(rd)?;
-        Err(Error::Unsupported)
-    }
-
-    fn undo(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        self.walked(ctx, rd, true)
-    }
-
-    fn redo(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        self.walked(ctx, rd, false)
     }
 }
 

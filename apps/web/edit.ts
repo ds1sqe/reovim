@@ -1,10 +1,10 @@
 // The tui in a page: one text Buffer in a textarea, Ctrl-S save, Ctrl-Z
-// undo, Ctrl-Y redo, the status line from tree, redrawn on Modify.
+// undo, Ctrl-Y redo, the current revision redrawn on Modify.
 
-import { decodeValue, field } from '../../sdk/typescript/value.js';
 import { READ, WRITE } from '../../sdk/typescript/wire.js';
 import { Client, Fault, rdInput, rdOutput } from '../../clients/gui/client.js';
 import { Ws } from './websocket.js';
+import { revision } from './revision.js';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -31,12 +31,8 @@ async function main(): Promise<void> {
   const load = async () => {
     const text = decode(await client.readWhole(h));
     if (area.value !== text) area.value = text;
-    const [method, bytes] = await client.callByName(buffer, 'tree', new Uint8Array());
-    const tree = decodeValue(method.output, bytes);
-    const head = tree && field(tree, 'head');
-    const published = tree && field(tree, 'published');
-    const mark = head?.kind === 'big' && published?.kind === 'big' && head.value !== published.value ? '[+]' : '';
-    status.textContent = `${file}  r${head?.kind === 'big' ? head.value : '?'}${mark}   Ctrl-S save  Ctrl-Z undo  Ctrl-Y redo`;
+    const rev = await revision(client, buffer);
+    status.textContent = `${file}  ${rev}   Ctrl-S save  Ctrl-Z undo  Ctrl-Y redo`;
   };
   await load();
 

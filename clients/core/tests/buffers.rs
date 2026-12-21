@@ -24,8 +24,9 @@ use reovim_rig::Rig;
 use reovim_sdk::{cell, decode, encode, ops};
 use reovim_text_api::{SAVE_STATUS_BYTES, bytes, history, publish, text};
 
-/// A draft as its caller holds it: the rd it reads and the handle its
-/// calls run on.
+mod current;
+
+/// A draft's rd and the handle its caller holds.
 #[derive(Clone, Copy)]
 struct Draft {
     rd: Rd,
@@ -215,9 +216,8 @@ struct Drafts {
 }
 
 impl Drafts {
-    /// `dev` over `rig` with no Plugin at all and no machine: these
-    /// cases judge the list and what stands under it, and nothing ever
-    /// holds the region.
+    /// Only the draft list and its Buffers, with no Plugin holding
+    /// the region.
     fn over(rig: &Rig) -> Self {
         Self::hosted(rig.host())
     }

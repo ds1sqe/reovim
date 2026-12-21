@@ -474,7 +474,7 @@ pub fn revision(
     h: reovim_kernel_interface::Handle,
 ) -> Result<u64, Error> {
     if ops::info(*ctx, over)?.apis.contains(&history::hash()) {
-        history::Call(ctx, h).tree().map(|tree| tree.head)
+        history::Call(ctx, h).current().map(|now| now.head)
     } else {
         draft::Call(ctx, h).generation()
     }

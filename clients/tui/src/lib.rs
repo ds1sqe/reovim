@@ -845,8 +845,8 @@ impl Tui {
         if self.expiring { Ok(()) } else { self.refresh() }
     }
 
-    /// Head and published from `tree`, and the name the region goes by
-    /// now: a `:w NAME` on a Buffer over nothing gives it one.
+    /// Refresh the revisions and the name. A `:w NAME` can give a
+    /// scratch Buffer its first source.
     fn refresh(&mut self) -> Result<(), Error> {
         let Some(laid) = &self.laid else { return Ok(()) };
         if !laid.history {
@@ -855,12 +855,12 @@ impl Tui {
         let (h, over) = (laid.h, laid.source.is_some());
         let own = self.host.own();
         let mut ctx: &dyn Calls = &own;
-        let tree = history::Call(&mut ctx, h).tree()?;
+        let now = history::Call(&mut ctx, h).current()?;
         if let Some(laid) = &mut self.laid {
             let moved =
-                (tree.head, tree.published) != (laid.head, laid.published);
+                (now.head, now.published) != (laid.head, laid.published);
             self.moved |= moved;
-            (laid.head, laid.published) = (tree.head, tree.published);
+            (laid.head, laid.published) = (now.head, now.published);
         }
         // What is laid out may have taken a source since.
         if !over {

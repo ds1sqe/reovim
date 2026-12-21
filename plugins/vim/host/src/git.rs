@@ -39,7 +39,8 @@ impl Editor {
         let rows = self.sized(ctx)?;
         let view = self.vim.borrow_mut().view(rows);
         let line = self.vim.borrow().position().0 as u64;
-        let revision = history::Call(&mut &*ctx, self.handle()?).tree()?.head;
+        let revision =
+            history::Call(&mut &*ctx, self.handle()?).current()?.head;
         let draft = ops::info(ctx, view.over)?.name.ok_or(Error::Invalid)?;
         let node = cell::resolve(ctx, ROOT, &format!("/self/git/{draft}"))?;
         let h = ctx.open(node, Rights::READ.union(Rights::WRITE))?;

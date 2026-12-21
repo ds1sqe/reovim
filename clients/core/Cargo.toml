@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Count full draft history reads in integration tests.
+test-counters = []
+
 [dependencies]
 reovim-client-region = { path = "region" }
 reovim-client-api = { path = "api" }

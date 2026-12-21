@@ -116,7 +116,7 @@ impl Editor {
         if status.pending || status.uncertain {
             return Err(Error::Busy);
         }
-        let local = history::Call(&mut ctx, stay.h).tree()?;
+        let local = history::Call(&mut ctx, stay.h).current()?;
         let h = ctx.open(source, Rights::READ)?;
         let snapshot = bytes::Call(&mut ctx, h).snapshot();
         ops::close(ctx, h)?;

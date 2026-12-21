@@ -174,11 +174,12 @@ in the order declared. Its canonical bytes are identical from any
 language; their hash is its identity.
 
 ```text
-api "history"  id=…  ver=1
+api "history"  id=…  ver=2
   0  tree  ()        -> Tree{nodes:[{id,parent,label}],head,published}  READ
   1  goto  (rev:u64) -> ()                                             WRITE
   2  undo  ()        -> ()                                             WRITE
   3  redo  ()        -> ()                                             WRITE
+  4  current ()      -> Current{head,published}                         READ
 ```
 
 - A Driver brings the bytes with `report(rd, flags, apis)`, after

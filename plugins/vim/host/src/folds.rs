@@ -105,7 +105,7 @@ impl folds::Api for Editor {
         let generation =
             self.vim.borrow().window_fold_generation(stay.window)?;
         let head = if stay.modifiable {
-            history::Call(&mut &*ctx, stay.h).tree()?.head
+            history::Call(&mut &*ctx, stay.h).current()?.head
         } else {
             content
         };

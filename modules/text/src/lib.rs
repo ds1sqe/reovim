@@ -549,6 +549,20 @@ impl history::Api for Text {
         }
     }
 
+    fn current(
+        &self,
+        _: &dyn Calls,
+        rd: Rd,
+    ) -> Result<history::Current, Error> {
+        match self.state.borrow().nodes.get(&rd) {
+            Some(Node::Buffer { history, .. }) => Ok(history::Current {
+                head: history.head(),
+                published: history.published_revision(),
+            }),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
     fn goto(&self, ctx: &dyn Calls, rd: Rd, rev: u64) -> Result<(), Error> {
         self.moved(ctx, rd, |history| history.goto(rev))
     }
@@ -669,5 +683,25 @@ impl Driver for Text {
         input: &[u8],
     ) -> Reply<Vec<u8>> {
         self.call(ctx, Rd(h), api, method, input).into()
+    }
+}
+
+#[cfg(feature = "test-counters")]
+impl Text {
+    /// Full node lists built for this Buffer, even inside another call.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let text = reovim_module_text::Text::new();
+    /// assert_eq!(text.history_tree_builds(Rd(0)), None);
+    /// ```
+    #[must_use]
+    pub fn history_tree_builds(&self, rd: Rd) -> Option<u64> {
+        match self.state.borrow().nodes.get(&rd) {
+            Some(Node::Buffer { history, .. }) => {
+                Some(history.tree_builds.get())
+            }
+            _ => None,
+        }
     }
 }

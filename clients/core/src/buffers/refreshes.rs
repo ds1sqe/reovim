@@ -546,7 +546,7 @@ fn restore(
     let result = recovery::Call(ctx, h).restore(request);
     // A peer may already have undone the edit.
     if result == Err(Error::Stale)
-        && history::Call(ctx, h).tree().is_ok_and(|t| t.head == target)
+        && history::Call(ctx, h).current().is_ok_and(|now| now.head == target)
     {
         return Ok(());
     }

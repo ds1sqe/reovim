@@ -37,6 +37,20 @@ struct Announcement {
 }
 
 impl Host {
+    /// Local draft `history.tree` calls, invisible to a wire observer.
+    /// Returns `None` before the draft service is bound.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("unbound-drafts");
+    /// assert_eq!(rig.host().draft_tree_reads(), None);
+    /// ```
+    #[cfg(feature = "test-counters")]
+    #[must_use]
+    pub fn draft_tree_reads(&self) -> Option<u64> {
+        let buffers = self.drafts.borrow().as_ref()?.buffers.upgrade()?;
+        Some(buffers.tree_reads.get())
+    }
+
     pub(super) fn request_events(&self) {
         if self.turns.borrow().event.is_some() {
             return;
@@ -330,5 +344,19 @@ impl Host {
         self.said.set(head);
         self.turns.borrow_mut().sweep = None;
         None
+    }
+
+    /// Copies made by a draft, including predictions kept after a write.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let rig = reovim_rig::Rig::new("no-draft-copies");
+    /// assert_eq!(rig.host().draft_tree_copies(Rd(0)), None);
+    /// ```
+    #[cfg(feature = "test-counters")]
+    #[must_use]
+    pub fn draft_tree_copies(&self, rd: Rd) -> Option<u64> {
+        let buffers = self.drafts.borrow().as_ref()?.buffers.upgrade()?;
+        buffers.tree_copies(rd)
     }
 }

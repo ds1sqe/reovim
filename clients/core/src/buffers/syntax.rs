@@ -174,10 +174,10 @@ impl Syntax {
         self.rd = Some(rd);
         ops::ready(ctx.submit(Op::Watch { h, on: true }))?;
         self.generation = 1;
-        let head = history::Call(&mut ctx, self.source_handle).tree()?.head;
+        let head = history::Call(&mut ctx, self.source_handle).current()?.head;
         let source = ops::whole(ctx, self.source_handle)?;
         // Fence changes the lazy view may not have observed between reads.
-        if history::Call(&mut ctx, self.source_handle).tree()?.head != head {
+        if history::Call(&mut ctx, self.source_handle).current()?.head != head {
             return Err(Error::Stale);
         }
         if source != bytes {

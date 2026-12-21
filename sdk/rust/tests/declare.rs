@@ -8,14 +8,16 @@ use reovim_kernel_interface::{Calls, Error, Handle, Hash, Rd};
 use reovim_sdk::declare;
 
 declare! {
-    api history ver 1 {
+    api history ver 2 {
         0 tree() -> Tree: READ;
         1 goto(rev: u64) -> (): WRITE;
         2 undo() -> (): WRITE;
         3 redo() -> (): WRITE;
+        4 current() -> Current: READ;
     }
     record Tree { nodes: [Node; 4096], head: u64, published: u64 }
     record Node { id: u64, parent: u64, label: utf8(16) }
+    record Current { head: u64, published: u64 }
 }
 
 declare! {
@@ -41,6 +43,10 @@ impl history::Api for One {
     fn tree(&self, _: &dyn Calls, _: Rd) -> Result<history::Tree, Error> {
         let node = history::Node { id: 1, parent: 0, label: "open".into() };
         Ok(history::Tree { nodes: vec![node], head: 1, published: 1 })
+    }
+
+    fn current(&self, _: &dyn Calls, _: Rd) -> Result<history::Current, Error> {
+        Ok(history::Current { head: 1, published: 1 })
     }
 
     fn goto(&self, _: &dyn Calls, _: Rd, rev: u64) -> Result<(), Error> {

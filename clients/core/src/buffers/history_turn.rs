@@ -1,4 +1,5 @@
-//! Undo/redo stage an owner-fenced snapshot; collecting Ask installs it.
+//! Draft history reads and moves. Undo and redo stage a snapshot that
+//! the Client installs when it collects the reply.
 
 use super::{
     Box, Buffers, Calls, Draft, Error, Node, Rd, Vec, drafted, history,
@@ -10,6 +11,42 @@ use reovim_sdk::{decode, encode};
 const COMMANDS: usize = 16;
 mod projection;
 use projection::Projection;
+
+impl history::Api for Buffers {
+    fn tree(&self, _: &dyn Calls, rd: Rd) -> Result<history::Tree, Error> {
+        #[cfg(feature = "test-counters")]
+        self.tree_reads.set(self.tree_reads.get() + 1);
+        self.on(rd, |draft| draft.tree())?
+    }
+
+    fn current(
+        &self,
+        _: &dyn Calls,
+        rd: Rd,
+    ) -> Result<history::Current, Error> {
+        self.on(rd, |draft| {
+            Ok(history::Current {
+                head: draft.revision()?,
+                published: draft.base()?.published,
+            })
+        })?
+    }
+
+    /// `Unsupported`: what walks a history by revision is an undo tree
+    /// over the server Buffer, which a caller reaches through `over`.
+    fn goto(&self, _: &dyn Calls, rd: Rd, _: u64) -> Result<(), Error> {
+        self.writable(rd)?;
+        Err(Error::Unsupported)
+    }
+
+    fn undo(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.walked(ctx, rd, true)
+    }
+
+    fn redo(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        self.walked(ctx, rd, false)
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Stage {
@@ -432,6 +469,11 @@ impl Buffers {
             self.take_history(ctx, token)?;
         }
         Ok(())
+    }
+
+    #[cfg(feature = "test-counters")]
+    pub(crate) fn tree_copies(&self, rd: Rd) -> Option<u64> {
+        self.on(rd, |draft| draft.tree_copies.get()).ok()
     }
 }
 

@@ -18,9 +18,9 @@ reovim-text-api = { path = "../../modules/text/api" }
 [dev-dependencies]
 reovim-module-hex = { path = "../../modules/hex" }
 reovim-plugin-minibuffer = { path = "../minibuffer" }
-reovim-client = { path = "../../clients/core" }
+reovim-client = { path = "../../clients/core", features = ["test-counters"] }
 reovim-client-tui = { path = "../../clients/tui" }
-reovim-rig = { path = "../../clients/rig" }
+reovim-rig = { path = "../../clients/rig", features = ["test-counters"] }
 
 [lints]
 workspace = true

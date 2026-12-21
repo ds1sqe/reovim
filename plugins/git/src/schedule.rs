@@ -376,7 +376,7 @@ pub fn buffer_head(ctx: &dyn Calls, rd: Rd) -> Result<u64, Error> {
 
 pub fn head(ctx: &dyn Calls, rd: Rd) -> Result<u64, Error> {
     let h = ctx.open(rd, Rights::READ)?;
-    let result = history::Call(&mut &*ctx, h).tree().map(|tree| tree.head);
+    let result = history::Call(&mut &*ctx, h).current().map(|now| now.head);
     let _ = ops::close(ctx, h);
     result
 }

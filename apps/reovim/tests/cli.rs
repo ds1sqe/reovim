@@ -68,10 +68,20 @@ fn a_draft_reaches_disk_on_save_through_the_cli() {
     assert_eq!(server.line(&poured), "");
     assert_eq!(server.line(&["cat", &target]), "second");
     assert_eq!(server.disk("note"), original, "unchanged before save");
+    let current = format!(
+        concat!(
+            "use text.history\n",
+            "now = text.history.current (text.history.at \"{}\")\n",
+            "[now.head, now.published]"
+        ),
+        target
+    );
+    assert_eq!(server.line(&["-c", &current]), "[2, 1]");
     assert_eq!(server.line(&["-c", &format!(
         "use text.publish\ntext.publish.save (text.publish.at \"{target}\")"
     )]), "");
     assert_eq!(server.disk("note"), b"second");
+    assert_eq!(server.line(&["-c", &current]), "[2, 2]");
     assert_eq!(
         server.line(&[
             "-c",

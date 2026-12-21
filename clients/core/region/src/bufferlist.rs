@@ -88,8 +88,8 @@ pub fn modified(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
         return Ok(false);
     }
     let h = ctx.open(draft, Rights::READ)?;
-    let tree = history::Call(&mut ctx, h).tree();
+    let current = history::Call(&mut ctx, h).current();
     ops::close(ctx, h)?;
-    let tree = tree?;
-    Ok(tree.head != tree.published)
+    let current = current?;
+    Ok(current.head != current.published)
 }

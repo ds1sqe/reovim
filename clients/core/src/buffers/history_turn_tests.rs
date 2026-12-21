@@ -94,6 +94,8 @@ pub(in crate::buffers) fn candidate(tree: history::Tree) -> Draft {
         paging: None,
         inherited: None,
         tree: Some(history::Tree { head: 2, ..tree }),
+        #[cfg(feature = "test-counters")]
+        tree_copies: core::cell::Cell::new(0),
         pending: Vec::new(),
         working: None,
         stale: None,

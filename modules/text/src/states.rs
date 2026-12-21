@@ -26,6 +26,8 @@ struct State {
 /// Revisions are numbered from 1 in the order made; 0 is "none".
 pub struct History {
     states: Vec<State>,
+    #[cfg(feature = "test-counters")]
+    pub(super) tree_builds: core::cell::Cell<u64>,
     head: u64,
     published: u64,
     pieces: Option<Pieces>,
@@ -43,6 +45,8 @@ impl History {
         };
         Self {
             states: alloc::vec![first],
+            #[cfg(feature = "test-counters")]
+            tree_builds: core::cell::Cell::new(0),
             head: 1,
             published: 1,
             pieces: None,
@@ -88,6 +92,8 @@ impl History {
         };
         Self {
             states: alloc::vec![first],
+            #[cfg(feature = "test-counters")]
+            tree_builds: core::cell::Cell::new(0),
             head: 1,
             published: 1,
             pieces: Some(Pieces::new(length)),
@@ -276,6 +282,8 @@ impl History {
             label: state.label.clone(),
         };
         let nodes = self.states.iter().enumerate().map(node).collect();
+        #[cfg(feature = "test-counters")]
+        self.tree_builds.set(self.tree_builds.get() + 1);
         Tree { nodes, head: self.head, published: self.published }
     }
 }

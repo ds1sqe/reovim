@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Count materialized undo trees in the in-process editor tests.
+test-counters = []
+
 [dependencies]
 reovim-fs-api = { path = "../fs/api" }
 reovim-kernel-interface = { path = "../../kernel/interface" }

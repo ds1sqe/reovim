@@ -12,6 +12,7 @@ publish = false
 # Off in the portable check, where there is no directory to make.
 default = ["std"]
 std = ["reovim-host/std"]
+test-counters = ["reovim-module-text/test-counters"]
 
 [dependencies]
 reovim-plugin-fipe = { path = "../../plugins/fipe" }
