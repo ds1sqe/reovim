@@ -347,11 +347,15 @@ impl Text {
         else {
             return Err(Error::Gone);
         };
-        history.reserve_refresh()?;
-        history.commit("refresh", core::mem::take(&mut job.bytes));
+        // The job's bytes are charged already, so none are short. No
+        // save of this Buffer runs beside a refresh, and what a handle
+        // was opened on is released by the publication just below.
+        let bytes = core::mem::take(&mut job.bytes);
+        let freed = history.commit("refresh", bytes, job.charge, 0, &[])?;
         history.published();
         job.status.revision = history.head();
         job.charge = 0; // The same allocation now belongs to History.
+        state.held -= freed;
         drop(state);
         ctx.changed(job.buffer, Kind::Modify)
     }

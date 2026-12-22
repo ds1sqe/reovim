@@ -88,11 +88,15 @@ fn a_refused_reply_is_the_engines_word() {
 
     let said = vim.reply(&refused(0, "edit", error_no_space()));
     assert_eq!(said, Effect::Nothing);
-    assert_eq!(vim.status(), "E: edit refused: no space");
+    assert_eq!(vim.status(), "E: edit refused: history full");
     assert!(vim.rung(), "a refusal rings, so a replay ends here");
 
     // The cause is the engine's word too: the one a Buffer answers
-    // an editor with is named, and any other is not guessed at.
+    // an editor with is named, and any other is not guessed at. An
+    // edit finds no room only once no older state can make way for
+    // it; a write names the room itself.
+    assert_eq!(vim.reply(&refused(0, "write", error_no_space())), said);
+    assert_eq!(vim.status(), "E: write refused: no space");
     let other = reovim_kernel_interface::Error::Busy as u64;
     assert_eq!(vim.reply(&refused(0, "write", other)), Effect::Nothing);
     assert_eq!(vim.status(), "E: write refused");

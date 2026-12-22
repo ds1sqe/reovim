@@ -7,6 +7,9 @@ use super::{
 use reovim_sdk::decode;
 use reovim_text_api::{bytes, recovery, refresh};
 
+const GONE: &str =
+    "The unsaved text opened here is gone: back to the saved text";
+
 enum Policy {
     Preserve,
     Clean,
@@ -72,20 +75,23 @@ impl reovim_client_api::outside::Api for Buffers {
         rd: Rd,
         fix_eol: bool,
     ) -> Result<bool, Error> {
-        self.stage_overwrite(ctx, rd, fix_eol)
+        if self.on(rd, |d| super::overwrite::candidate(d))??.is_none() {
+            return Ok(false);
+        }
+        self.adopting(ctx, rd, || self.stage_overwrite(ctx, rd, fix_eol))
     }
 
-    fn abandon(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+    fn abandon(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         self.saving_idle(ctx, rd)?;
         let Some(request) = self.on(rd, |d| abandonment(d))?? else {
             return Ok(());
         };
-        restore(&mut ctx, self.handle(rd)?, request)
+        self.restored(ctx, rd, request)
     }
 
     fn abandon_view(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         rd: Rd,
         mount: reovim_client_api::outside::Mount,
     ) -> Result<(), Error> {
@@ -102,7 +108,7 @@ impl reovim_client_api::outside::Api for Buffers {
         if original != (mount.buffer, Some(mount.source)) {
             return Err(Error::Stale);
         }
-        restore(&mut ctx, self.handle(rd)?, request)
+        self.restored(ctx, rd, request)
     }
 
     fn discard(
@@ -115,7 +121,71 @@ impl reovim_client_api::outside::Api for Buffers {
     }
 }
 
+pub(super) fn inherited(tree: &history::Tree) -> Option<(u64, u64)> {
+    (tree.head != tree.published).then_some((tree.head, tree.published))
+}
+
+/// While it is open the Server keeps the unsaved head it was opened
+/// on. It goes with the link, so a Client that is gone keeps nothing.
+fn anchor(ctx: &dyn Calls, over: Rd) -> Result<Handle, Error> {
+    ctx.open(over, Rights::READ.union(Rights::LINK))
+}
+
+/// The history of a Buffer just opened, and what keeps its head where
+/// that is unsaved. The anchor is opened first: a head read before it
+/// could have moved on.
+pub(super) fn anchored(
+    mut ctx: &dyn Calls,
+    versioned: bool,
+    over: Rd,
+    h: Handle,
+) -> Result<(Option<history::Tree>, Option<Handle>), Error> {
+    if !versioned {
+        return Ok((None, None));
+    }
+    let held = anchor(ctx, over)?;
+    let tree = history::Call(&mut ctx, h).tree();
+    if tree.as_ref().is_ok_and(|tree| inherited(tree).is_some()) {
+        return Ok((Some(tree?), Some(held)));
+    }
+    ops::shut(ctx, &[held]);
+    Ok((Some(tree?), None))
+}
+
+impl Draft {
+    pub(super) fn replace_tree(&mut self, tree: Option<history::Tree>) {
+        if self.stale.is_some() {
+            self.inherited = tree.as_ref().and_then(inherited);
+        }
+        self.tree = tree;
+    }
+}
+
 impl Buffers {
+    /// `adopt` takes the Server's text and history into a draft opened
+    /// before. A new anchor is opened first and held where `adopt` took
+    /// an unsaved head: a discard returns to that one from now on.
+    pub(super) fn adopting<T>(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        adopt: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let over = self.on(rd, |d| d.over)?;
+        let new = anchor(ctx, over)?;
+        let adopted = adopt();
+        let spare = self.on(rd, |d| match (&adopted, d.inherited) {
+            (Ok(_), Some(_)) => [d.anchor.replace(new), None],
+            (Ok(_), None) => [Some(new), d.anchor.take()],
+            (Err(_), _) => [Some(new), None],
+        });
+        let spare = spare.unwrap_or([Some(new), None]);
+        for handle in spare.into_iter().flatten() {
+            ops::shut(ctx, &[handle]);
+        }
+        adopted
+    }
+
     /// Only a definite refusal of the write's own edit can undo it.
     /// Later typing belongs to the person and must survive the conflict.
     pub(super) fn retire_eol(
@@ -262,7 +332,9 @@ impl Buffers {
             Phase::Start => self.refresh_start(ctx, job),
             Phase::Source => self.refresh_source(ctx, job),
             Phase::Capture => self.refresh_capture(ctx, job),
-            Phase::Install => self.refresh_install(ctx, job),
+            Phase::Install => {
+                self.adopting(ctx, job.draft, || self.refresh_install(ctx, job))
+            }
         }
     }
 
@@ -274,9 +346,9 @@ impl Buffers {
         let h = self.handle(job.draft)?;
         self.refresh_local(job)?;
         if let Policy::Restore(request) = &job.policy {
-            recovery::Call(&mut ctx, h).restore(request.clone())?;
+            let head = self.returned(ctx, h, request.clone())?;
             job.conflict = true;
-            return self.refresh_candidate(ctx, job, request.target);
+            return self.refresh_candidate(ctx, job, head);
         }
         let remote = if let Policy::Discard(guard) = &job.policy {
             recovery::Call(&mut ctx, h).reload(guard.clone())?
@@ -412,7 +484,7 @@ impl Buffers {
                 .ok_or(Error::NoSpace)?;
             d.bytes = super::Rc::new(core::mem::take(&mut job.candidate));
             d.generation = generation;
-            d.inherited = super::inherited(&tree);
+            d.inherited = inherited(&tree);
             d.tree = Some(tree);
             d.pending.clear();
             d.corrections = None;
@@ -460,11 +532,14 @@ impl Buffers {
         ctx.unregister(rd)
     }
 
+    /// What a draft that closes had open for its reloads.
     pub(super) fn close_refreshes(
         &self,
         ctx: &dyn Calls,
         draft: Rd,
     ) -> Result<(), Error> {
+        let anchor = self.on(draft, |d| d.anchor.take())?;
+        ops::shut(ctx, anchor.as_slice());
         let jobs: Vec<_> = self
             .state
             .borrow()
@@ -519,6 +594,9 @@ fn line_generation(draft: &Draft, at: u64) -> Result<Option<u64>, Error> {
     Ok(Some(next - 1))
 }
 
+/// The unsaved head this draft adopted, until a save has moved
+/// `published`. Only the Server knows whether it still keeps that
+/// state, so a discard goes there through [`Buffers::returned`].
 fn inherited_head(draft: &Draft) -> Option<u64> {
     let (head, published) = draft.inherited?;
     (draft.tree.as_ref()?.published == published).then_some(head)
@@ -537,20 +615,47 @@ fn abandonment(draft: &Draft) -> Result<Option<recovery::Restore>, Error> {
     Ok(Some(recovery::Restore { guard, target }))
 }
 
-fn restore(
-    ctx: &mut &dyn Calls,
-    h: Handle,
-    request: recovery::Restore,
-) -> Result<(), Error> {
-    let target = request.target;
-    let result = recovery::Call(ctx, h).restore(request);
-    // A peer may already have undone the edit.
-    if result == Err(Error::Stale)
-        && history::Call(ctx, h).current().is_ok_and(|now| now.head == target)
-    {
-        return Ok(());
+impl Buffers {
+    /// The Server's head moved to the target of `request`. The Server
+    /// keeps that state for the handle opened on it; should it be gone
+    /// all the same, head goes to the published one and the person is
+    /// told. The revision it moved to.
+    fn returned(
+        &self,
+        mut ctx: &dyn Calls,
+        h: Handle,
+        mut request: recovery::Restore,
+    ) -> Result<u64, Error> {
+        let published = request.guard.published;
+        let mut call = recovery::Call(&mut ctx, h);
+        let result = call.restore(request.clone());
+        if result != Err(Error::Invalid) || request.target == published {
+            return result.map(|()| request.target);
+        }
+        request.target = published;
+        call.restore(request)?;
+        let _ = self.notices.say(ctx, 4, GONE);
+        Ok(published)
     }
-    result
+
+    fn restored(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        request: recovery::Restore,
+    ) -> Result<(), Error> {
+        let h = self.handle(rd)?;
+        let target = request.target;
+        let result = self.returned(ctx, h, request).map(|_| ());
+        // A peer may already have undone the edit.
+        let now = |ctx: &mut &dyn Calls| history::Call(ctx, h).current();
+        if result == Err(Error::Stale)
+            && now(&mut ctx).is_ok_and(|now| now.head == target)
+        {
+            return Ok(());
+        }
+        result
+    }
 }
 
 fn forced_policy(draft: &Draft) -> Result<Policy, Error> {

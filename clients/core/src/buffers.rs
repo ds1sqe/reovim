@@ -51,6 +51,7 @@ mod overwrite;
 mod ownership;
 mod paging;
 mod pending;
+mod predicted;
 mod refreshes;
 mod saves;
 mod syntax;
@@ -119,6 +120,8 @@ struct Draft {
     tree_copies: core::cell::Cell<u64>,
     // The unsaved head already present when we adopted another Client's work.
     inherited: Option<(u64, u64)>,
+    /// Keeps that head at the Server while this link lasts.
+    anchor: Option<Handle>,
     pending: Vec<text::Edit>,
     working: Option<Working>,
     /// Never replay the pending offsets after a conflict.
@@ -137,18 +140,7 @@ struct Draft {
     command: Option<Box<Command>>,
 }
 
-fn inherited(tree: &history::Tree) -> Option<(u64, u64)> {
-    (tree.head != tree.published).then_some((tree.head, tree.published))
-}
-
 impl Draft {
-    fn replace_tree(&mut self, tree: Option<history::Tree>) {
-        if self.stale.is_some() {
-            self.inherited = tree.as_ref().and_then(inherited);
-        }
-        self.tree = tree;
-    }
-
     fn local_changes(&self) -> bool {
         !self.pending.is_empty()
             || self.working.is_some()
@@ -269,17 +261,14 @@ impl Draft {
     }
 
     /// The revision a reader sees: the last flushed one, or the one
-    /// the flush will make while edits are pending.
-    ///
-    /// modules/text numbers a state by how many it holds and not by
-    /// its parent, so the one the flush will make is one past the
-    /// last, which after an undo is not one past head.
+    /// the flush will make while edits are pending, which
+    /// [`predicted::next`] numbers.
     fn revision(&self) -> Result<u64, Error> {
         let tree = self.base()?;
         if self.pending.is_empty() && self.working.is_none() {
             Ok(tree.head)
         } else {
-            Ok(tree.nodes.len() as u64 + 1)
+            Ok(predicted::next(tree))
         }
     }
 
@@ -289,15 +278,9 @@ impl Draft {
         let mut tree = self.base()?.clone();
         #[cfg(feature = "test-counters")]
         self.tree_copies.set(self.tree_copies.get() + 1);
-        if self.pending.is_empty() && self.working.is_none() {
-            return Ok(tree);
+        if !self.pending.is_empty() || self.working.is_some() {
+            predicted::grow(&mut tree);
         }
-        tree.nodes.push(history::Node {
-            id: self.revision()?,
-            parent: tree.head,
-            label: String::from("replace"),
-        });
-        tree.head = self.revision()?;
         Ok(tree)
     }
 }
@@ -440,7 +423,7 @@ impl Buffers {
     /// children below it, and the state that names it.
     fn kept(
         &self,
-        mut ctx: &dyn Calls,
+        ctx: &dyn Calls,
         over: Rd,
         source: Option<Rd>,
         h: Handle,
@@ -452,26 +435,26 @@ impl Buffers {
         let paging = paging::admit(ctx, h, &info.apis)?;
         let bytes = presentation(ctx, h, byte_source, paging.as_ref())?;
         let versioned = info.apis.contains(&history::hash());
-        let tree =
-            versioned.then(|| history::Call(&mut ctx, h).tree()).transpose()?;
         let readback = info.apis.contains(&readback::hash());
         let raw = info.apis.contains(&reovim_text_api::bytes::hash());
         if readback {
             core::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?;
         }
+        let (tree, anchor) = refreshes::anchored(ctx, versioned, over, h)?;
+        let failed = |_: &Error| ops::shut(ctx, anchor.as_slice());
         let name = {
             let mut s = self.state.borrow_mut();
             s.made += 1;
             (s.made - 1).to_string()
         };
         let syntax = if tree.is_some() && !byte_source && paging.is_none() {
-            Syntax::for_source(ctx, source, over, h, &self.notices)?
+            Syntax::for_source(ctx, source, over, h, &self.notices)
+                .inspect_err(failed)?
                 .map(Box::new)
         } else {
             None
         };
         let has_syntax = syntax.is_some();
-        let pending = Vec::new();
         let draft = Draft {
             over,
             h,
@@ -480,11 +463,12 @@ impl Buffers {
             generation: 1,
             byte_source,
             paging,
-            inherited: tree.as_ref().and_then(inherited),
+            inherited: tree.as_ref().and_then(refreshes::inherited),
+            anchor,
             tree,
             #[cfg(feature = "test-counters")]
             tree_copies: core::cell::Cell::new(0),
-            pending,
+            pending: Vec::new(),
             working: None,
             stale: None,
             automatic_eol: None,
@@ -515,7 +499,9 @@ impl Buffers {
         if self::paging::present(&draft) {
             apis.push(self.decls[7].clone());
         }
-        let rd = self.add(ctx, list, &name, NODE, &apis, Node::Draft(draft))?;
+        let draft = Node::Draft(draft);
+        let rd = self.add(ctx, list, &name, NODE, &apis, draft);
+        let rd = rd.inspect_err(failed)?;
         if has_syntax {
             self.add(
                 ctx,
@@ -770,7 +756,13 @@ impl Buffers {
     /// included. The bytes moved under whoever reads them, so the
     /// Modify says so; the borrow is gone before it, what a watcher
     /// does with it re-entering this Host.
-    fn reread(
+    fn reread(&self, ctx: &dyn Calls, rd: Rd, h: Handle) -> Result<(), Error> {
+        let read = || self.read_whole(ctx, rd, h);
+        let adopts = self.on(rd, |d| d.stale.is_some() && d.tree.is_some())?;
+        if adopts { self.adopting(ctx, rd, read) } else { read() }
+    }
+
+    fn read_whole(
         &self,
         mut ctx: &dyn Calls,
         rd: Rd,

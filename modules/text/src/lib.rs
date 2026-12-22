@@ -60,11 +60,57 @@ struct State {
     versions: BTreeMap<Rd, (Rd, write_guard::Stamp)>,
     /// Buffers over nothing made so far, for their names.
     unnamed: u64,
+    /// The link's handles opened on an unsaved head, by cookie. They
+    /// count down from the top; any other handle's cookie is its rd.
+    openings: BTreeMap<u64, Opening>,
     /// Bytes held across every state of every Buffer.
     held: usize,
 }
 
+/// What a [`Rights::LINK`] handle found when it was opened: a head
+/// that was not saved. Whoever holds it may come back to that state,
+/// so it is kept until the handle closes or a save moves `published`.
+/// The Kernel closes such a handle with its link; one a Client keeps
+/// for its next link would hold a state for a Client long gone.
+struct Opening {
+    buffer: Rd,
+    head: u64,
+    published: u64,
+}
+
 impl State {
+    /// The Buffer or job behind a handle's cookie.
+    fn behind(&self, h: u64) -> Rd {
+        self.openings.get(&h).map_or(Rd(h), |opening| opening.buffer)
+    }
+
+    /// The cookie of a new handle on `rd`.
+    fn cookie(&mut self, rd: Rd, rights: Rights) -> u64 {
+        let Some(Node::Buffer { history, .. }) = self.nodes.get(&rd) else {
+            return rd.0;
+        };
+        let (head, published) = (history.head(), history.published_revision());
+        if head == published || !rights.contains(Rights::LINK) {
+            return rd.0;
+        }
+        let lowest = self.openings.first_key_value();
+        let cookie = lowest.map_or(u64::MAX, |(cookie, _)| cookie - 1);
+        self.openings.insert(cookie, Opening { buffer: rd, head, published });
+        cookie
+    }
+
+    /// The states of `buffer` its open handles were opened on.
+    fn opened_on(&self, buffer: Rd) -> impl Iterator<Item = u64> {
+        let published = match self.nodes.get(&buffer) {
+            Some(Node::Buffer { history, .. }) => history.published_revision(),
+            _ => 0,
+        };
+        self.openings
+            .values()
+            .filter(move |o| o.buffer == buffer && o.published == published)
+            .map(|opening| opening.head)
+    }
+
     fn loaded(&self, source: Rd) -> bool {
         self.opened.get(&source).is_some_and(|rd| self.holders.contains_key(rd))
     }
@@ -129,13 +175,20 @@ fn store(ctx: &dyn Calls, source: Rd, draft: &[u8]) -> Result<(), Error> {
     }
 }
 
+/// What a new state may take: the bytes left of the budget, and the
+/// revisions it never displaces, as [`Text::kept`] lists them.
+struct Room<'a> {
+    bytes: usize,
+    kept: &'a [u64],
+}
+
 /// `many`'s edits on one copy of the draft as one state, once the head
-/// is what it expected (0 for any); how many bytes the state took.
+/// is what it expected (0 for any); the change of held bytes.
 fn many(
     history: &mut History,
-    room: usize,
+    room: &Room,
     many: &text::Many,
-) -> Result<((), usize), Error> {
+) -> Result<((), isize), Error> {
     if many.expected != 0 && history.head() != many.expected {
         return Err(Error::Stale);
     }
@@ -151,17 +204,18 @@ const fn fits(len: usize, room: usize) -> Result<usize, Error> {
     if len > room { Err(Error::NoSpace) } else { Ok(len) }
 }
 
-/// `next` as a new state labelled `label`, when it fits in `room`;
-/// the bytes it took.
+/// `next` as a new state labelled `label`, when it fits in `room`
+/// once the oldest states have made way; the change of held bytes.
 fn stored(
     history: &mut History,
-    room: usize,
+    room: &Room,
     label: &str,
     next: Vec<u8>,
-) -> Result<usize, Error> {
-    let took = fits(next.len(), room)?;
-    history.commit(label, next);
-    Ok(took)
+) -> Result<isize, Error> {
+    let took = next.len();
+    let short = took.saturating_sub(room.bytes);
+    let freed = history.commit(label, next, took, short, room.kept)?;
+    Ok(took.cast_signed() - freed.cast_signed())
 }
 
 /// The text Module, ready for `load`; `root` is unused.
@@ -309,22 +363,23 @@ impl Text {
     }
 
     /// One change of head on the Buffer `rd`: `f` moves it or makes a
-    /// state within `room` bytes, answering how many it took, and its
-    /// `Ok` is one Modify.
+    /// state within `room`, answering the change of held bytes, and
+    /// its `Ok` is one Modify.
     fn change<T>(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        f: impl FnOnce(&mut History, usize) -> Result<(T, usize), Error>,
+        f: impl FnOnce(&mut History, &Room) -> Result<(T, isize), Error>,
     ) -> Result<T, Error> {
+        let kept = self.kept(rd);
         let mut state = self.state.borrow_mut();
-        let room = self.limit - state.held;
+        let room = Room { bytes: self.limit - state.held, kept: &kept };
         let Some(Node::Buffer { history, .. }) = state.nodes.get_mut(&rd)
         else {
             return Err(Error::Unsupported);
         };
-        let (value, took) = f(history, room)?;
-        state.held += took;
+        let (value, held) = f(history, &room)?;
+        state.held = state.held.saturating_add_signed(held);
         drop(state);
         ctx.changed(rd, Kind::Modify)?;
         Ok(value)
@@ -454,7 +509,7 @@ impl Text {
         f: impl FnOnce(&mut History) -> Result<bool, Error>,
     ) -> Result<(), Error> {
         self.validate_input(ctx, rd)?;
-        let ok = |history: &mut History, _: usize| {
+        let ok = |history: &mut History, _: &Room| {
             f(history)?.then_some(((), 0)).ok_or(Error::Invalid)
         };
         self.change(ctx, rd, ok)
@@ -622,13 +677,13 @@ impl Module for Text {
 }
 
 impl Driver for Text {
-    fn open(&self, _: &dyn Calls, rd: Rd, _: Rights) -> Reply<u64> {
+    fn open(&self, _: &dyn Calls, rd: Rd, rights: Rights) -> Reply<u64> {
         let mut state = self.state.borrow_mut();
         if matches!(state.nodes.get(&rd), Some(Node::Buffer { .. })) {
             *state.holders.entry(rd).or_default() += 1;
         }
         self.refresh_opened(rd);
-        Reply::ok(rd.0)
+        Reply::ok(state.cookie(rd, rights))
     }
 
     fn read(
@@ -638,13 +693,14 @@ impl Driver for Text {
         at: u64,
         len: usize,
     ) -> Reply<Vec<u8>> {
-        if self.refreshes.borrow().contains_key(&Rd(h)) {
-            return self.refreshed(ctx, Rd(h), at, len).into();
+        let rd = self.state.borrow().behind(h);
+        if self.refreshes.borrow().contains_key(&rd) {
+            return self.refreshed(ctx, rd, at, len).into();
         }
-        if self.saves.borrow().contains_key(&Rd(h)) {
-            return self.saved(ctx, Rd(h), at, len).into();
+        if self.saves.borrow().contains_key(&rd) {
+            return self.saved(ctx, rd, at, len).into();
         }
-        self.read(ctx, Rd(h), at, len).into()
+        self.read(ctx, rd, at, len).into()
     }
 
     fn write(
@@ -654,26 +710,30 @@ impl Driver for Text {
         at: u64,
         buf: &[u8],
     ) -> Reply<usize> {
-        self.write(ctx, Rd(h), at, buf).into()
+        let rd = self.state.borrow().behind(h);
+        self.write(ctx, rd, at, buf).into()
     }
 
     fn close(&self, ctx: &dyn Calls, h: u64) -> Reply<()> {
-        if self.refreshes.borrow().contains_key(&Rd(h)) {
-            return self.close_refresh(ctx, Rd(h)).into();
-        }
         let mut state = self.state.borrow_mut();
-        match state.holders.get_mut(&Rd(h)) {
+        let rd = state.behind(h);
+        state.openings.remove(&h);
+        if self.refreshes.borrow().contains_key(&rd) {
+            drop(state);
+            return self.close_refresh(ctx, rd).into();
+        }
+        match state.holders.get_mut(&rd) {
             Some(1) => {
-                state.holders.remove(&Rd(h));
+                state.holders.remove(&rd);
             }
             Some(count) => *count -= 1,
             None => {}
         }
         drop(state);
-        let save = self.saves.borrow_mut().remove(&Rd(h));
+        let save = self.saves.borrow_mut().remove(&rd);
         if let Some(mut save) = save {
             self.release_save(ctx, &mut save);
-            return ctx.unregister(Rd(h)).into();
+            return ctx.unregister(rd).into();
         }
         Reply::ok(())
     }
@@ -686,7 +746,8 @@ impl Driver for Text {
         method: u16,
         input: &[u8],
     ) -> Reply<Vec<u8>> {
-        self.call(ctx, Rd(h), api, method, input).into()
+        let rd = self.state.borrow().behind(h);
+        self.call(ctx, rd, api, method, input).into()
     }
 }
 

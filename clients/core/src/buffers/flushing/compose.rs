@@ -307,7 +307,8 @@ fn matches_part(
         || part[start - offset..stop - offset] == bytes[start - at..stop - at]
 }
 
-use super::{Flush, Part, Stage, history};
+use super::{Flush, Part, Stage};
+use crate::buffers::predicted;
 
 impl Flush {
     pub(super) fn compose_turn(&mut self) -> Result<bool, Error> {
@@ -315,27 +316,11 @@ impl Flush {
         if !composer.turn()? {
             return Ok(true);
         }
-        let count = self
-            .base_len
-            .checked_add(composer.writes.len())
-            .ok_or(Error::NoSpace)?;
-        if count > 4096 {
-            return Err(Error::NoSpace);
+        // The prediction already holds the first write's state.
+        for _ in 1..composer.writes.len() {
+            predicted::grow(&mut self.predicted);
         }
-        let writes = composer.take();
-        let mut tree = self.predicted.clone();
-        tree.nodes.truncate(self.base_len);
-        tree.head = self.expected;
-        for id in self.base_len + 1..=count {
-            tree.nodes.push(history::Node {
-                id: id as u64,
-                parent: tree.head,
-                label: String::from("replace"),
-            });
-            tree.head = id as u64;
-        }
-        self.predicted = tree;
-        self.steps = writes.into();
+        self.steps = composer.take().into();
         self.composer = None;
         let first = self.steps.pop_front().ok_or(Error::Invalid)?;
         self.load_write(first);
@@ -352,19 +337,9 @@ impl Flush {
         }
     }
 
-    pub(super) fn step_head(&self) -> Result<u64, Error> {
-        self.predicted
-            .nodes
-            .get(self.base_len + self.completed)
-            .map(|node| node.id)
-            .ok_or(Error::Invalid)
-    }
-
-    pub(super) fn step_tree(&self) -> history::Tree {
-        let mut tree = self.predicted.clone();
-        tree.nodes.truncate(self.base_len + self.completed + 1);
-        tree.head = tree.nodes.last().map_or(self.expected, |node| node.id);
-        tree
+    /// The revision the write now loaded makes.
+    pub(super) const fn step_head(&self) -> u64 {
+        self.first + self.completed as u64
     }
 
     fn sizes(&self) -> Result<(usize, usize), Error> {
@@ -396,9 +371,9 @@ impl Flush {
         Ok(())
     }
 
-    pub(super) fn next_step(&mut self) -> Result<bool, Error> {
-        let Some(write) = self.steps.pop_front() else { return Ok(false) };
-        self.expected = self.step_head()?;
+    pub(super) fn next_step(&mut self) -> bool {
+        let Some(write) = self.steps.pop_front() else { return false };
+        self.expected = self.step_head();
         self.completed += 1;
         self.load_write(write);
         self.part = Part::Send;
@@ -406,7 +381,7 @@ impl Flush {
         self.receipt = None;
         self.cancelled = false;
         self.resolved = false;
-        Ok(true)
+        true
     }
 
     pub(super) fn image_matches(

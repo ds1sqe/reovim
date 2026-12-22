@@ -2,28 +2,46 @@
 //! tree of stored states, a head and a published pointer. Nothing here
 //! knows an rd or the Kernel.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use crate::history::{Node, Tree};
 use crate::pieces::{Patch, Pieces};
 use reovim_kernel_interface::Error;
 
+/// The most states one History keeps: the declared bound of `Tree`.
+const STATES: usize = reovim_text_api::HISTORY_STATES as usize;
+
 enum Value {
     Text(Vec<u8>),
-    Bytes(Vec<Patch>),
+    Bytes(Rc<Chain>),
 }
 
-/// One stored state: its parent's revision (0 for the first), the
-/// method that made it and its retained value.
+/// A state's patches on its parent. Those of a dropped parent come
+/// `before` them, one list shared by every child it had.
+struct Chain {
+    before: RefCell<Option<Rc<Self>>>,
+    own: Vec<Patch>,
+}
+
+/// One stored state: its revision, its parent's (0 for none), the
+/// method that made it, its retained value and the bytes a text gives
+/// the budget back when it is dropped. Patches may live on before
+/// those of the state's children, so [`freed`] says what they give.
 struct State {
+    id: u64,
     parent: u64,
     label: String,
     value: Value,
     abandoned: bool,
+    charge: usize,
 }
 
-/// Revisions are numbered from 1 in the order made; 0 is "none".
+/// Revisions are numbered from 1 in the order made; 0 is "none". The
+/// states are kept in that order, at most [`STATES`] of them, and the
+/// number of a dropped one is never given again.
 pub struct History {
     states: Vec<State>,
     #[cfg(feature = "test-counters")]
@@ -38,9 +56,11 @@ impl History {
     /// The first state, labelled `label`, published.
     pub fn new(label: &str, bytes: Vec<u8>) -> Self {
         let first = State {
+            id: 1,
             parent: 0,
             label: String::from(label),
             abandoned: false,
+            charge: bytes.len(),
             value: Value::Text(bytes),
         };
         Self {
@@ -54,9 +74,12 @@ impl History {
         }
     }
 
+    fn index(&self, rev: u64) -> Option<usize> {
+        self.states.binary_search_by_key(&rev, |state| state.id).ok()
+    }
+
     fn state(&self, rev: u64) -> Option<&State> {
-        let index = usize::try_from(rev.checked_sub(1)?).ok()?;
-        self.states.get(index)
+        self.index(rev).map(|index| &self.states[index])
     }
 
     pub fn published_bytes(&self) -> Result<&[u8], Error> {
@@ -70,11 +93,6 @@ impl History {
         self.published
     }
 
-    pub fn reserve_refresh(&mut self) -> Result<(), Error> {
-        self.byte_room()?;
-        self.states.try_reserve_exact(1).map_err(|_| Error::NoSpace)
-    }
-
     /// The draft: the state at head.
     pub fn draft(&self) -> Result<&[u8], Error> {
         match self.state(self.head).map(|state| &state.value) {
@@ -85,10 +103,12 @@ impl History {
 
     pub fn lazy(length: u64) -> Self {
         let first = State {
+            id: 1,
             parent: 0,
             label: String::from("open"),
             abandoned: false,
-            value: Value::Bytes(Vec::new()),
+            charge: 0,
+            value: Value::Bytes(Chain::new(Vec::new())),
         };
         Self {
             states: alloc::vec![first],
@@ -112,56 +132,123 @@ impl History {
         )
     }
 
-    pub const fn byte_room(&self) -> Result<(), Error> {
-        if self.states.len() >= 4096 {
-            return Err(Error::NoSpace);
-        }
-        Ok(())
-    }
-
-    pub fn reserve_byte_state(
-        &mut self,
-        slots: usize,
-        patches: usize,
-    ) -> Result<(), Error> {
-        self.byte_room()?;
-        if slots > self.piece_slots + 4 * patches {
-            return Err(Error::NoSpace);
-        }
-        self.states.try_reserve_exact(1).map_err(|_| Error::NoSpace)
-    }
-
+    /// `patches` on head as a new child of it, whose content is
+    /// `pieces`; head moves there. The bytes dropped states gave back.
+    /// `NoSpace`, with nothing changed, for more pieces than the
+    /// patches allow or where [`Self::push`] refuses.
     pub fn commit_bytes(
         &mut self,
         label: String,
         pieces: Pieces,
         patches: Vec<Patch>,
-    ) {
-        self.piece_slots += 4 * patches.len();
-        self.states.push(State {
-            parent: self.head,
-            label,
-            abandoned: false,
-            value: Value::Bytes(patches),
-        });
+        kept: &[u64],
+    ) -> Result<usize, Error> {
+        let slots = self.piece_slots + 4 * patches.len();
+        if pieces.slots() > slots {
+            return Err(Error::NoSpace);
+        }
+        let value = Value::Bytes(Chain::new(patches));
+        let freed = self.push(label, value, 0, 0, kept)?;
+        self.piece_slots = slots;
         self.pieces = Some(pieces);
-        self.head = self.states.len() as u64;
+        Ok(freed)
     }
 
     pub const fn head(&self) -> u64 {
         self.head
     }
 
-    /// `bytes` as a new child of head; head moves there.
-    pub fn commit(&mut self, label: &str, bytes: Vec<u8>) {
+    /// `bytes` as a new child of head; head moves there. The budget
+    /// holds `charge` bytes for it and is `short` bytes short of that.
+    /// The bytes dropped states gave back, as [`Self::push`] answers.
+    pub fn commit(
+        &mut self,
+        label: &str,
+        bytes: Vec<u8>,
+        charge: usize,
+        short: usize,
+        kept: &[u64],
+    ) -> Result<usize, Error> {
         let label = String::from(label);
-        self.states.push(State {
-            parent: self.head,
-            label,
-            abandoned: false,
-            value: Value::Text(bytes),
-        });
-        self.head = self.states.len() as u64;
+        self.push(label, Value::Text(bytes), charge, short, kept)
+    }
+
+    /// The one way a state is added: `value` as a new child of head,
+    /// and head moves there.
+    ///
+    /// A full History, or a budget `short` bytes short, first drops
+    /// its oldest states, never head, published or one of `kept` (what
+    /// a running save or an open handle still needs). Answers the
+    /// bytes they gave back; `NoSpace`, with nothing dropped, where
+    /// they cannot make the room.
+    fn push(
+        &mut self,
+        label: String,
+        value: Value,
+        charge: usize,
+        short: usize,
+        kept: &[u64],
+    ) -> Result<usize, Error> {
+        let going = self.oldest(short, kept)?;
+        self.states.try_reserve(1).map_err(|_| Error::NoSpace)?;
+        // The newest state can only go in the push that numbers its
+        // successor, so one past it is a number never given before.
+        let id = self.states.last().map_or(1, |state| state.id + 1);
+        let freed = going.into_iter().map(|old| self.dropped(old)).sum();
+        let parent = self.head;
+        let abandoned = false;
+        self.states.push(State { id, parent, label, value, abandoned, charge });
+        self.head = id;
+        Ok(freed)
+    }
+
+    /// The states a new one displaces, oldest first: one when the
+    /// History is full, then those holding bytes until `short` is
+    /// covered. `NoSpace` when the ones free to go do not make that
+    /// room.
+    fn oldest(
+        &self,
+        mut short: usize,
+        kept: &[u64],
+    ) -> Result<Vec<u64>, Error> {
+        let mut full = self.states.len() >= STATES;
+        if !full && short == 0 {
+            return Ok(Vec::new());
+        }
+        let free = |state: &&State| {
+            state.id != self.head
+                && state.id != self.published
+                && !kept.contains(&state.id)
+        };
+        let mut going = Vec::new();
+        for state in self.states.iter().filter(free) {
+            let goes = full || (short != 0 && state.charge != 0);
+            full = false;
+            short = short.saturating_sub(usize::from(goes) * state.charge);
+            going.extend(goes.then_some(state.id));
+        }
+        if full || short != 0 {
+            return Err(Error::NoSpace);
+        }
+        Ok(going)
+    }
+
+    /// State `rev` forgotten: each child hangs from its parent, and
+    /// one kept as patches has these patches come before its own.
+    /// The bytes the budget gets back.
+    fn dropped(&mut self, rev: u64) -> usize {
+        let Some(index) = self.index(rev) else { return 0 };
+        let gone = self.states.remove(index);
+        let children = self.states[index..].iter_mut();
+        for child in children.filter(|state| state.parent == rev) {
+            child.parent = gone.parent;
+            child.abandoned |= gone.abandoned;
+            child.value.follow(&gone.value);
+        }
+        match gone.value {
+            Value::Text(_) => gone.charge,
+            Value::Bytes(chain) => freed(chain),
+        }
     }
 
     /// Head is what a `save` just stored.
@@ -207,15 +294,16 @@ impl History {
         while self.state(revision)?.parent != target {
             revision = self.state(revision)?.parent;
         }
-        usize::try_from(revision - 1).ok()
+        self.index(revision)
     }
 
     /// Redo stops at an abandoned branch until a new child is made.
     pub fn redo(&mut self) -> Result<bool, Error> {
-        let newest = self.states.iter().rposition(|s| s.parent == self.head);
+        let newest = self.states.iter().rfind(|s| s.parent == self.head);
         newest
-            .filter(|&i| !self.states[i].abandoned)
-            .map_or(Ok(false), |index| self.goto(index as u64 + 1))
+            .filter(|state| !state.abandoned)
+            .map(|state| state.id)
+            .map_or(Ok(false), |revision| self.goto(revision))
     }
 
     fn ancestry(&self, mut revision: u64) -> Vec<u64> {
@@ -250,12 +338,12 @@ impl History {
         revision: u64,
         forward: bool,
     ) -> Result<(), Error> {
-        let Some(State { value: Value::Bytes(patches), .. }) =
+        let Some(State { value: Value::Bytes(chain), .. }) =
             self.state(revision)
         else {
             return Err(Error::Invalid);
         };
-        restore(patches, pieces, forward)
+        chain.restore(pieces, forward)
     }
 
     /// Head to `rev`; false for an unknown one.
@@ -273,18 +361,87 @@ impl History {
         Ok(true)
     }
 
-    /// The declared `Tree`: the nodes in revision order, then head
-    /// and published.
+    /// The declared `Tree`: the kept nodes in revision order, then
+    /// head and published.
     pub fn tree(&self) -> Tree {
-        let node = |(index, state): (usize, &State)| Node {
-            id: index as u64 + 1,
+        let node = |state: &State| Node {
+            id: state.id,
             parent: state.parent,
             label: state.label.clone(),
         };
-        let nodes = self.states.iter().enumerate().map(node).collect();
+        let nodes = self.states.iter().map(node).collect();
         #[cfg(feature = "test-counters")]
         self.tree_builds.set(self.tree_builds.get() + 1);
         Tree { nodes, head: self.head, published: self.published }
+    }
+}
+
+impl Value {
+    /// The state this value was made on is dropped. Patches are
+    /// relative to it, so its own come first; a whole text stands
+    /// alone.
+    fn follow(&self, dropped: &Self) {
+        if let (Self::Bytes(own), Self::Bytes(first)) = (self, dropped) {
+            own.follow(first);
+        }
+    }
+}
+
+impl Chain {
+    fn new(own: Vec<Patch>) -> Rc<Self> {
+        Rc::new(Self { before: RefCell::new(None), own })
+    }
+
+    /// This chain and each one before it, the newest first.
+    fn links(self: &Rc<Self>) -> Vec<Rc<Self>> {
+        let earlier = |chain: &Rc<Self>| chain.before.borrow().clone();
+        core::iter::successors(Some(self.clone()), earlier).collect()
+    }
+
+    /// `first` before every patch here. Another child of the same
+    /// dropped states shares this chain's far end, and may have put
+    /// `first` there already.
+    // ponytail: each child walks its whole chain. Many children of one
+    // state behind thousands of dropped ones would want its end kept.
+    fn follow(self: &Rc<Self>, first: &Rc<Self>) {
+        let links = self.links();
+        if links.iter().any(|link| Rc::ptr_eq(link, first)) {
+            return;
+        }
+        if let Some(end) = links.last() {
+            end.before.replace(Some(first.clone()));
+        }
+    }
+
+    fn restore(
+        self: &Rc<Self>,
+        pieces: &mut Pieces,
+        forward: bool,
+    ) -> Result<(), Error> {
+        let mut links = self.links();
+        if forward {
+            links.reverse();
+        }
+        links.iter().try_for_each(|link| restore(&link.own, pieces, forward))
+    }
+}
+
+/// `chain` and those before it that nothing else needs, freed: what
+/// they cost the budget. A long history of drops is a long chain, so
+/// this is a loop: one drop inside another would use up the stack.
+fn freed(chain: Rc<Chain>) -> usize {
+    let mut cost = 0;
+    let mut next = Some(chain);
+    while let Some(chain) = next.and_then(Rc::into_inner) {
+        cost += History::byte_cost(&chain.own);
+        next = chain.before.take();
+    }
+    cost
+}
+
+impl Drop for Chain {
+    fn drop(&mut self) {
+        self.before.take().map(freed);
     }
 }
 
@@ -293,6 +450,7 @@ impl History {
         patches.iter().map(Patch::cost).sum::<usize>()
             + patches.capacity() * core::mem::size_of::<Patch>()
             + 2 * core::mem::size_of::<State>()
+            + core::mem::size_of::<Chain>()
             + 16
     }
 }
@@ -313,3 +471,6 @@ fn restore(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -2645,14 +2645,14 @@ impl Vim {
     }
 
     /// An outcome the host could not perform, worded here: what it
-    /// refused and why. It rings, which ends a replay, and the prefix
-    /// the engine was holding goes with it; the queue behind it is
-    /// the host's own to drop.
+    /// refused and why; an edit lacks room only with its history full.
+    /// It rings, which ends a replay, and the prefix the engine held
+    /// goes with it; the queue behind it is the host's own to drop.
     fn refusal(&mut self, reply: &Reply) -> Effect {
-        let why = if reply.error == Error::NoSpace as u64 {
-            ": no space"
-        } else {
-            ""
+        let why = match (reply.error == Error::NoSpace as u64, &*reply.text) {
+            (true, "edit") => ": history full",
+            (true, _) => ": no space",
+            (false, _) => "",
         };
         self.error(&alloc::format!("E: {} refused{why}", reply.text));
         self.unheld();

@@ -2,6 +2,15 @@
 ##! `current` reads the same head and published revision as `tree`
 ##! without its nodes. A draft includes the revision its edits predict.
 ##!
+##! A `Tree` holds at most 4,096 nodes (`HISTORY_STATES`). A state made
+##! past that, or past the byte budget, takes the place of the oldest
+##! one that is not head, not published, not what a running save
+##! will publish and not the unsaved head a `LINK` handle was opened
+##! on. So ids ascend, may have gaps and are never reused,
+##! and a tree may have more than one root: a node's parent is its
+##! closest kept ancestor, or zero when none is kept. `undo` stops at
+##! each root.
+##!
 ##! ```
 ##! use reovim_sdk::Typed;
 ##! use reovim_text_api::history;

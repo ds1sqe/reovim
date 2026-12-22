@@ -52,6 +52,9 @@ struct State {
     cookie: u64,
     views: BTreeMap<Rd, View>,
     handles: BTreeMap<u64, (Rd, bool)>,
+    /// The source opened again for a [`Rights::LINK`] handle here: a
+    /// Buffer keeps the unsaved head such a handle was opened on.
+    anchors: BTreeMap<u64, Handle>,
 }
 
 fn released(state: &mut State, cookie: u64) -> Option<Rd> {
@@ -154,6 +157,17 @@ impl Hex {
         state.cookie = state.cookie.checked_add(1).ok_or(Error::NoSpace)?;
         let cookie = state.cookie;
         state.handles.insert(cookie, (rd, reader));
+        let source = state.views.get(&rd).map(|view| view.source);
+        drop(state);
+        let Some(source) = source.filter(|_| rights.contains(Rights::LINK))
+        else {
+            return Ok(cookie);
+        };
+        let anchor = ctx.open(source, Rights::READ | Rights::LINK);
+        if anchor.is_err() {
+            let _ = self.closed(ctx, cookie);
+        }
+        self.state.borrow_mut().anchors.insert(cookie, anchor?);
         Ok(cookie)
     }
 
@@ -170,6 +184,8 @@ impl Hex {
     }
 
     fn closed(&self, ctx: &dyn Calls, cookie: u64) -> Result<(), Error> {
+        let anchor = self.state.borrow_mut().anchors.remove(&cookie);
+        ops::shut(ctx, anchor.as_slice());
         let retire = released(&mut self.state.borrow_mut(), cookie);
         retire.map_or(Ok(()), |rd| self.retired(ctx, rd))
     }

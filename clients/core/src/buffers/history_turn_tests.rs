@@ -93,6 +93,7 @@ pub(in crate::buffers) fn candidate(tree: history::Tree) -> Draft {
         byte_source: false,
         paging: None,
         inherited: None,
+        anchor: None,
         tree: Some(history::Tree { head: 2, ..tree }),
         #[cfg(feature = "test-counters")]
         tree_copies: core::cell::Cell::new(0),

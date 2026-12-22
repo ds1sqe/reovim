@@ -4109,14 +4109,14 @@ mod macro_queue_tests {
         assert_eq!(reovim_rig::lines(&mut tui)[0], "abc");
         let step = reovim_rig::typed(&mut tui, "x");
         assert_eq!(step, reovim_client_tui::Step::Changed);
-        assert_eq!(reovim_rig::said(&mut tui), "E: edit refused: no space");
+        assert_eq!(reovim_rig::said(&mut tui), "E: edit refused: history full");
         assert_eq!(reovim_rig::lines(&mut tui)[0], "abc", "the text stands");
         assert!(editor.queue.borrow().is_empty(), "the queue stood");
         // The editor is still here: the next key runs, and says its
         // own word over the refusal's.
         reovim_rig::typed(&mut tui, ":nohlsearch<CR>");
         assert_eq!(reovim_rig::lines(&mut tui)[0], "abc");
-        assert_ne!(reovim_rig::said(&mut tui), "E: edit refused: no space");
+        assert_ne!(reovim_rig::said(&mut tui), "E: edit refused: history full");
     }
 
     /// Keys behind a refused edit do not run: the second `x` flushes
@@ -4134,7 +4134,7 @@ mod macro_queue_tests {
         assert!(editor.queue.borrow().is_empty(), "a key behind it stood");
         assert_eq!(
             editor.message(),
-            "E: edit refused: no space",
+            "E: edit refused: history full",
             "a key behind the refusal ran and said its own word"
         );
     }

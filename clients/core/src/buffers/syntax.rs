@@ -32,13 +32,23 @@ impl Notices {
         if self.said.borrow().contains(language) {
             return;
         }
-        let first = self.said.borrow().is_empty();
-        if first && self.start(ctx).is_err() {
-            return;
-        }
-        self.said.borrow_mut().insert(language);
         let message = missing_message(reason, language);
-        let _ = self.stream.push(ctx, 6, &message);
+        if self.say(ctx, 6, &message).is_ok() {
+            self.said.borrow_mut().insert(language);
+        }
+    }
+
+    /// One line in this Client's own messages, started at the first.
+    pub(super) fn say(
+        &self,
+        ctx: &dyn Calls,
+        level: u8,
+        message: &str,
+    ) -> Result<(), Error> {
+        match self.start(ctx) {
+            Ok(_) | Err(Error::Busy) => self.stream.push(ctx, level, message),
+            Err(error) => Err(error),
+        }
     }
 
     fn start(&self, ctx: &dyn Calls) -> Result<Rd, Error> {

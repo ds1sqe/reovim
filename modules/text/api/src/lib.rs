@@ -31,10 +31,38 @@ declare! {
     record Many { expected: u64, edits: [Edit; 256] }
 }
 
+/// The most states a History keeps: the bound of [`history::Tree`].
+///
+/// A state made past it takes the place of the oldest one that is not
+/// head, not published and not what a running save will publish.
+///
+/// ```
+/// use reovim_sdk::{Typed, dynamic, encode};
+/// use reovim_text_api::{HISTORY_STATES, history};
+/// let node = |id| history::Node { id, parent: id - 1, label: "x".into() };
+/// let nodes = (1..=u64::from(HISTORY_STATES)).map(node).collect();
+/// let mut tree = history::Tree { nodes, head: 1, published: 1 };
+/// let declared = history::Tree::ty();
+/// assert!(dynamic::decode(&declared, &encode(&tree)).is_ok());
+/// tree.nodes.push(node(4097));
+/// assert!(dynamic::decode(&declared, &encode(&tree)).is_err());
+/// ```
+pub const HISTORY_STATES: u32 = 4096;
+
 declare! {
+    use crate::HISTORY_STATES;
     /// Revisions count from 1. A zero parent or `published` means none.
     /// `current` reads the same head and published revision as `tree`
     /// without its nodes. A draft includes the revision its edits predict.
+    ///
+    /// A `Tree` holds at most 4,096 nodes (`HISTORY_STATES`). A state made
+    /// past that, or past the byte budget, takes the place of the oldest
+    /// one that is not head, not published, not what a running save
+    /// will publish and not the unsaved head a `LINK` handle was opened
+    /// on. So ids ascend, may have gaps and are never reused,
+    /// and a tree may have more than one root: a node's parent is its
+    /// closest kept ancestor, or zero when none is kept. `undo` stops at
+    /// each root.
     ///
     /// ```
     /// use reovim_sdk::Typed;
@@ -51,7 +79,7 @@ declare! {
         3 redo() -> (): WRITE;
         4 current() -> Current: READ;
     }
-    record Tree { nodes: [Node; 4096], head: u64, published: u64 }
+    record Tree { nodes: [Node; HISTORY_STATES], head: u64, published: u64 }
     record Node { id: u64, parent: u64, label: utf8(16) }
     record Current { head: u64, published: u64 }
 }

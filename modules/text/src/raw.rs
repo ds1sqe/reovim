@@ -7,7 +7,7 @@ use core::ops::Range;
 
 use reovim_kernel_interface::{Calls, Error, Rd};
 
-use crate::{Node, Text, bytes, stored};
+use crate::{Node, Room, Text, bytes, stored};
 
 const fn revision(head: u64, expected: u64) -> Result<(), Error> {
     if expected == 0 {
@@ -29,7 +29,7 @@ fn range(at: u64, len: u64, length: usize) -> Result<Range<usize>, Error> {
     Ok(start..end)
 }
 
-/// Check evolving ranges and the aggregate budget before copying a state.
+/// Check evolving ranges and the call's bounds before copying a state.
 fn candidate_len(length: u64, edits: &[bytes::Edit]) -> Result<u64, Error> {
     if edits.len() > 256 {
         return Err(Error::NoSpace);
@@ -56,12 +56,11 @@ fn candidate_len(length: u64, edits: &[bytes::Edit]) -> Result<u64, Error> {
 
 fn replaced(
     history: &mut crate::states::History,
-    room: usize,
+    room: &Room,
     request: bytes::Replace,
-) -> Result<(u64, usize), Error> {
+) -> Result<(u64, isize), Error> {
     revision(history.head(), request.expected)?;
-    let length = candidate_len(history.length(), &request.edits)?;
-    crate::fits(usize::try_from(length).map_err(|_| Error::NoSpace)?, room)?;
+    candidate_len(history.length(), &request.edits)?;
     let mut next = history.draft()?.to_vec();
     for edit in request.edits {
         let cut = range(edit.at, edit.len, next.len())?;

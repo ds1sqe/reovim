@@ -4,8 +4,11 @@ mod common;
 
 use common::one;
 use reovim_client_api::Key;
+use reovim_kernel_interface::{Calls, Rights};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, opened, typed};
+use reovim_sdk::{cell, ops};
+use reovim_text_api::{history, text};
 
 #[test]
 fn a_forced_quit_can_stop_a_save_behind_a_held_edit() {
@@ -462,11 +465,90 @@ fn a_refused_history_step_keeps_the_cursor_until_the_next_real_undo() {
     assert_eq!(editor.position(), (4, 0));
 }
 
-fn opened_client(rig: &Rig) -> (std::rc::Rc<Editor>, reovim_client_tui::Tui) {
+/// A handle on the Server's Buffer of `file`, for `f` to use.
+fn shared<T>(
+    host: &reovim_client::Host,
+    f: impl FnOnce(&mut &dyn Calls, reovim_kernel_interface::Handle) -> T,
+) -> T {
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let path = "/module/fs/root/file";
+    let source = cell::resolve(ctx, reovim_client::ROOT, path).unwrap();
+    let buffer = reovim_rig::buffer_over(ctx, Some(source)).unwrap();
+    let h = ctx.open(buffer, Rights::READ | Rights::WRITE).unwrap();
+    let answer = f(&mut ctx, h);
+    ops::close(ctx, h).unwrap();
+    answer
+}
+
+/// One edit of the Server's Buffer: the first letter's case.
+fn flip(ctx: &mut &dyn Calls, h: reovim_kernel_interface::Handle, made: u64) {
+    let text = if made.is_multiple_of(2) { "A" } else { "a" };
+    let edit = text::Edit { at: 0, len: 1, text: text.into() };
+    text::Call(ctx, h).replace(edit).unwrap();
+}
+
+/// 4,095 states before a key is typed: 2 and 3 on the opened text, a
+/// long branch of 4 to 4090 that was undone, and head five edits past
+/// 3.
+fn nearly_full(host: &reovim_client::Host) {
+    shared(host, |ctx, h| {
+        (2..=4090).for_each(|made| flip(ctx, h, made));
+        history::Call(ctx, h).goto(3).unwrap();
+        (4091..=4095).for_each(|made| flip(ctx, h, made));
+    });
+}
+
+/// Past the history's 4,096 states a person goes on editing, undoing
+/// and writing. The oldest states make way: undo steps over them to
+/// the closest kept one, here the text as opened, and ends there.
+#[test]
+fn edits_undo_and_a_write_go_on_past_the_history_bound() {
+    let rig = Rig::new("vim-history-bound");
+    rig.file("file", b"abcdefgh\n");
     let host = rig.utilities();
+    nearly_full(&host);
+    let (editor, mut tui) = opened_client_of(&host, &rig);
+    tui.frame(80, 24).unwrap();
+    for text in ["bcdefgh\n", "cdefgh\n", "defgh\n"] {
+        typed(&mut tui, "x");
+        assert_eq!((editor.text().as_str(), &*editor.message()), (text, ""));
+    }
+    let kept = shared(&host, |ctx, h| history::Call(ctx, h).tree().unwrap());
+    assert_eq!((kept.head, kept.published), (4098, 1));
+    let parents = |id| kept.nodes.iter().find(|node| node.id == id);
+    assert_eq!((kept.nodes.len(), kept.nodes[1].id), (4096, 4));
+    assert_eq!(parents(4091).map(|node| node.parent), Some(1), "3 went");
+    typed(&mut tui, "u:w<CR>");
+    reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(rig.disk("file"), b"cdefgh\n");
+    let texts = ["bcdefgh", "abcdefgh", "Abcdefgh", "abcdefgh", "Abcdefgh"];
+    for text in texts.into_iter().chain(["abcdefgh", "abcdefgh"]) {
+        typed(&mut tui, "u");
+        assert_eq!(editor.text(), format!("{text}\n"));
+        assert_eq!(editor.message(), "", "one step back to {text}");
+    }
+    typed(&mut tui, "u");
+    assert_eq!(editor.message(), "Already at oldest change");
+    assert_eq!(editor.text(), "abcdefgh\n", "the text as opened");
+    typed(&mut tui, "x:w<CR>");
+    reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(rig.disk("file"), b"bcdefgh\n");
+    let head = shared(&host, |ctx, h| history::Call(ctx, h).current());
+    assert_eq!(head.map(|now| (now.head, now.published)), Ok((4099, 4099)));
+}
+
+fn opened_client(rig: &Rig) -> (std::rc::Rc<Editor>, reovim_client_tui::Tui) {
+    opened_client_of(&rig.utilities(), rig)
+}
+
+fn opened_client_of(
+    host: &std::rc::Rc<reovim_client::Host>,
+    rig: &Rig,
+) -> (std::rc::Rc<Editor>, reovim_client_tui::Tui) {
     let editor = Editor::new();
     let tui = opened(
-        &host,
+        host,
         one(editor.clone()),
         rig.clipping(),
         "",

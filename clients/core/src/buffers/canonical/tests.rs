@@ -32,6 +32,7 @@ fn draft() -> Draft {
         byte_source: false,
         paging: None,
         inherited: None,
+        anchor: None,
         tree: Some(tree(1)),
         #[cfg(feature = "test-counters")]
         tree_copies: core::cell::Cell::new(0),

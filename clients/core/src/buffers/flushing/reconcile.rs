@@ -1,28 +1,31 @@
 //! Owner-ordered readback resolves a cancelled observation, never rolls back.
 
 use super::{Error, Flush, Part, Stage, canonical, decode, history, readback};
+use crate::buffers::predicted;
 
 impl Flush {
+    /// Whether the newest state of `tree` is the one this write makes.
+    /// The older ones say nothing: the Server may have dropped some
+    /// for bytes that the draft still lists.
+    fn made(&self, tree: &history::Tree) -> bool {
+        let newest = tree.nodes.last().map(|node| (node.id, node.parent));
+        newest == Some((self.step_head(), self.expected))
+    }
+
     pub(super) fn reconcile_head(
         &mut self,
         bytes: &[u8],
         readback: bool,
     ) -> Result<(), Error> {
         let tree: history::Tree = decode(bytes)?;
-        let predicted = self.step_tree();
-        let (_, base) = predicted.nodes.split_last().ok_or(Error::Invalid)?;
-        if tree.head == self.expected && tree.nodes == base {
+        if tree.head == self.expected
+            && predicted::next(&tree) == self.step_head()
+        {
             self.resolved = true;
             self.part = Part::Send;
             return Err(Error::Cancelled);
         }
-        let (node, before) = tree.nodes.split_last().ok_or(Error::Stale)?;
-        let expected_head = predicted.head;
-        if tree.head != expected_head
-            || node.id != expected_head
-            || node.parent != self.expected
-            || before != base
-        {
+        if tree.head != self.step_head() || !self.made(&tree) {
             return Err(Error::Stale);
         }
         self.tree = Some(tree);
@@ -99,7 +102,7 @@ impl Flush {
         }
         self.tree = Some(tree);
         self.accept_image()?;
-        if self.next_step()? {
+        if self.next_step() {
             return Ok(());
         }
         self.resolved = true;

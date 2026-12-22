@@ -54,8 +54,19 @@ Each byte transaction stores ordered forward and inverse patch values.
 Undo, redo and goto restore them over source ranges; they never clone the
 complete source. Patch payloads, the reserved read cache, and conservatively
 reserved History and range metadata consume the existing Module budget, 64 MiB by default.
-The declared 4096-node History bound also limits byte-backed trees. Pressure
-returns NoSpace before changing the head; it never prunes a branch.
+The declared 4096-node History bound also limits byte-backed trees. A
+transaction made at the bound takes the place of the oldest state that is not
+head, not published, not what a running save will publish and not one a Client
+was opened on. Its patches stay, charged once and shared by every child it had,
+so each kept state still restores; a state without children gives its cost
+back. Byte pressure returns NoSpace before changing the head: dropping older
+states of a straight history would give no bytes back.
+
+A handle opened with `Rights::LINK` on an unsaved head keeps that state, in a
+text Buffer too, until the handle closes, its link ends or a publication moves
+past it. That is what a Client goes back to when it discards its edits. A kept
+state stays charged. When only kept states fill the budget, an edit is refused
+with NoSpace; saving and going back still work.
 
 Client paging and streamed publication are separate consumers of this
 storage. A bounded provider alone does not establish bounded Client memory
@@ -65,7 +76,8 @@ or input-to-frame latency.
 
 `publish.start_save` captures one revision's source ranges and patch values.
 It reserves the captured range metadata and one pending 65,536-byte chunk
-against the same Module budget. Pressure refuses before starting a writer.
+against the same Module budget, or what is left of it: a full budget refuses
+new edits, never a save of what it already holds.
 Each job read feeds at most one chunk into SDK store staging; backpressure
 retains that chunk for an offset-checked retry. New Buffer edits can proceed
 while the job writes its captured revision. Plain paged Vim writes also

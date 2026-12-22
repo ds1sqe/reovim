@@ -21,6 +21,7 @@ fn projected() -> Draft {
             first: 50,
         }),
         inherited: None,
+        anchor: None,
         tree: Some(history::Tree { nodes: vec![], head: 1, published: 1 }),
         #[cfg(feature = "test-counters")]
         tree_copies: core::cell::Cell::new(0),

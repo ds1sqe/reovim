@@ -110,14 +110,6 @@ impl Text {
         Ok((history.head(), pieces))
     }
 
-    fn byte_room(&self, rd: Rd) -> Result<(), Error> {
-        let state = self.state.borrow();
-        let Some(Node::Buffer { history, .. }) = state.nodes.get(&rd) else {
-            return Err(Error::Gone);
-        };
-        history.byte_room()
-    }
-
     fn check_head(&self, rd: Rd, expected: u64) -> Result<(), Error> {
         let state = self.state.borrow();
         let Some(Node::Buffer { history, .. }) = state.nodes.get(&rd) else {
@@ -134,13 +126,13 @@ impl Text {
     ) -> Result<u64, Error> {
         let (head, before) = self.byte_state(rd, Some(request.expected))?;
         super::candidate_len(before.len(), &request.edits)?;
-        self.byte_room(rd)?;
         let minimum = preflight(&request.edits)?;
         fits(minimum, self.limit - self.state.borrow().held)?;
         let (pieces, patches) =
             self.prepared_bytes(ctx, rd, &before, request)?;
         let took = History::byte_cost(&patches);
         let label = String::from("replace");
+        let kept = self.kept(rd);
         let mut state = self.state.borrow_mut();
         fits(took, self.limit - state.held)?;
         let Some(Node::Buffer { history, .. }) = state.nodes.get_mut(&rd)
@@ -148,10 +140,10 @@ impl Text {
             return Err(Error::Gone);
         };
         super::revision(history.head(), head)?;
-        history.reserve_byte_state(pieces.slots(), patches.len())?;
-        history.commit_bytes(label, pieces, patches);
+        let freed = history.commit_bytes(label, pieces, patches, &kept)?;
         let head = history.head();
         state.held += took;
+        state.held -= freed;
         drop(state);
         ctx.changed(rd, Kind::Modify)?;
         Ok(head)

@@ -94,6 +94,18 @@ impl Text {
         Ok(())
     }
 
+    /// The revisions of `buffer` that stay beside head and published:
+    /// what its running saves will publish and what its links'
+    /// handles were opened on.
+    pub(super) fn kept(&self, buffer: Rd) -> Vec<u64> {
+        let saves = self.saves.borrow();
+        let running = saves
+            .values()
+            .filter(|job| job.buffer == buffer && !job.status.done);
+        let saving = running.map(|job| job.status.revision);
+        saving.chain(self.state.borrow().opened_on(buffer)).collect()
+    }
+
     pub(super) fn saving_idle(
         &self,
         ctx: &dyn Calls,
@@ -152,19 +164,22 @@ impl Text {
             _ => Finish::Copy,
         };
         let (bytes, stream) = partial.map_or_else(
-            || self.capture(history, state.held),
+            || Self::capture(history),
             |bytes| Ok((bytes, None)),
         )?;
-        let charge = stream.as_ref().map_or(0, |stream| stream.charge);
+        let cost = stream.as_ref().map_or(0, |stream| stream.charge);
         drop(state);
         if finish != Finish::Partial {
             self.validate_input(ctx, rd)?;
         }
-        {
+        // A full budget must not refuse to write what it already holds:
+        // a save takes what is left for its one chunk and range list.
+        let charge = {
             let mut state = self.state.borrow_mut();
-            crate::fits(charge, self.limit - state.held)?;
+            let charge = cost.min(self.limit - state.held);
             state.held += charge;
-        }
+            charge
+        };
         let started = Self::start_job(ctx, rd, target, bytes, stream.as_ref());
         let (job, held) = match started {
             Ok(job) => job,
@@ -242,14 +257,11 @@ impl Text {
     }
 
     fn capture(
-        &self,
         history: &crate::states::History,
-        held: usize,
     ) -> Result<(Vec<u8>, Option<Stream>), Error> {
         let Some(pieces) = history.pieces() else {
             return Ok((history.draft()?.to_vec(), None));
         };
-        crate::fits(Stream::cost(pieces), self.limit - held)?;
         Ok((Vec::new(), Some(Stream::new(pieces))))
     }
 

@@ -1,0 +1,173 @@
+//! A state that was unsaved when a link's handle was opened on it is
+//! kept until that handle closes or a save moves the published one.
+
+use super::super::{
+    DONE, Error, Handle, Op, Out, Rd, Reply, Rig, Rights, encode, raw_replace,
+};
+use super::{INVALID, goto, reloaded};
+use crate::bytes;
+use reovim_text_api::recovery::{Guard, Restore, hash};
+
+const BOTH: Rights = Rights::READ.union(Rights::WRITE);
+/// What a Client opens to have the head kept while its link lasts.
+const LINK: Rights = Rights::READ.union(Rights::LINK);
+
+/// Five bytes a state and room for four.
+fn four(name: &str) -> (Rig, Rd, Rd, Handle) {
+    let rig = Rig::with_limit(name, 20);
+    let source = rig.file("f", b"00001");
+    let buffer = rig.buffer(source);
+    let h = rig.open(buffer, BOTH);
+    (rig, source, buffer, h)
+}
+
+fn ids(rig: &Rig, h: Handle) -> Vec<u64> {
+    rig.tree(h).0.iter().map(|node| node.0).collect()
+}
+
+/// `count` edits, all taken.
+fn edits(rig: &Rig, h: Handle, count: u64) {
+    for _ in 0..count {
+        assert_eq!(rig.replace(h, 0, 1, "x"), DONE);
+    }
+}
+
+fn closed(rig: &Rig, h: Handle) {
+    rig.ok(Op::Close { h });
+}
+
+#[test]
+fn each_handle_keeps_what_it_was_opened_on_until_it_closes() {
+    let (rig, _, buffer, h) = four("openings-close");
+    edits(&rig, h, 1);
+    let on_two = rig.open(buffer, LINK);
+    let again = rig.open(buffer, LINK | Rights::WRITE);
+    edits(&rig, h, 1);
+    let on_three = rig.open(buffer, LINK);
+    edits(&rig, again, 1);
+    assert_eq!(ids(&rig, h), [1, 2, 3, 4]);
+    let full = rig.replace(h, 0, 1, "x");
+    assert_eq!(full, Reply::err(Error::NoSpace), "every state is kept");
+    closed(&rig, on_two);
+    let full = rig.replace(again, 0, 1, "x");
+    assert_eq!(full, Reply::err(Error::NoSpace), "one more handle is on 2");
+    closed(&rig, again);
+    edits(&rig, h, 2);
+    assert_eq!(ids(&rig, on_three), [1, 3, 5, 6]);
+    assert_eq!(goto(&rig, h, 3), DONE);
+    closed(&rig, on_three);
+    assert_eq!(goto(&rig, h, 6), DONE);
+    edits(&rig, h, 2);
+    assert_eq!(ids(&rig, h), [1, 6, 7, 8]);
+}
+
+/// The end of a link closes its handles, whatever was left open, and
+/// a named Client's too: the handle it keeps for its next link holds
+/// no state, as that link may never come.
+#[test]
+fn a_link_that_ends_releases_what_was_opened_on_it() {
+    use reovim_kernel_interface::wire::{Message, decode, encode};
+    use reovim_kernel_runtime::{Connection, NoLoader};
+    for credential in [b"".to_vec(), b"tui:1".to_vec()] {
+        let (rig, _, buffer, h) = four("openings-ended");
+        edits(&rig, h, 1);
+        let mut link = Connection::new();
+        let mut seq = 0;
+        let mut send = |link: &mut Connection, message| {
+            seq += 1;
+            let reply =
+                link.handle(&rig.kernel, &encode(seq, &message), &mut NoLoader);
+            decode(&reply.unwrap()).unwrap().1
+        };
+        let connect =
+            Message::Connect { credential: credential.clone(), session: None };
+        send(&mut link, connect);
+        for rights in [BOTH, LINK] {
+            let open = Message::Request(Op::Open { rd: buffer, rights });
+            let opened = send(&mut link, open);
+            let made = matches!(
+                opened,
+                Message::Reply(Reply::Ready(Ok(Out::Handle(_))))
+            );
+            assert!(made, "{opened:?}");
+        }
+        edits(&rig, h, 3);
+        assert_eq!(ids(&rig, h), [1, 2, 4, 5], "{credential:?}");
+        link.end(&rig.kernel);
+        edits(&rig, h, 1);
+        assert_eq!(ids(&rig, h), [1, 4, 5, 6], "{credential:?}");
+    }
+}
+
+/// A handle opened on a saved head keeps nothing: published is kept
+/// as long as it is that, and no longer.
+#[test]
+fn a_publication_releases_every_opening_before_it() {
+    for reload in [false, true] {
+        let (rig, source, buffer, h) = four("openings-saved");
+        let _clean = rig.open(buffer, LINK);
+        edits(&rig, h, 1);
+        let _unsaved = rig.open(buffer, LINK);
+        if reload {
+            rig.file("f", b"new");
+            let guard = Guard { source, head: 2, published: 1 };
+            assert_eq!(reloaded(&rig, h, 1, encode(&guard)).error, "");
+        } else {
+            edits(&rig, h, 1);
+            let job = rig.start_save(h, 3);
+            assert_eq!(rig.finish_save(job).error, "");
+            closed(&rig, job);
+        }
+        edits(&rig, h, 6);
+        let kept = ids(&rig, h);
+        assert!(!kept.contains(&1) && !kept.contains(&2), "{kept:?}");
+        assert!(kept.contains(&3), "{kept:?}");
+    }
+}
+
+/// With kept states filling the budget no edit is taken, and a save
+/// and a discard still are.
+#[test]
+fn a_budget_full_of_kept_states_still_saves_and_discards() {
+    let (rig, source, buffer, h) = four("openings-full");
+    for _ in 2..=4 {
+        edits(&rig, h, 1);
+        rig.open(buffer, LINK);
+    }
+    assert_eq!(rig.replace(h, 0, 1, "x"), Reply::err(Error::NoSpace));
+    let back = |target, expected| {
+        let guard = Guard { source, head: 4, published: 1 };
+        let input = encode(&Restore { guard, target });
+        let op = Op::Call { h, api: hash(), method: 2, input };
+        assert_eq!(rig.submit(op), expected);
+    };
+    back(9, INVALID);
+    back(2, DONE);
+    assert_eq!(goto(&rig, h, 4), DONE);
+    let job = rig.start_save(h, 4);
+    assert_eq!(rig.finish_save(job).error, "");
+    assert_eq!(rig.disk("f"), b"x0001");
+    edits(&rig, h, 1);
+}
+
+/// A large file's states, and a second Buffer: each keeps its own.
+#[test]
+fn a_large_file_keeps_what_a_handle_was_opened_on() {
+    let rig = Rig::new("openings-large");
+    let (buffer, h) = rig.large();
+    let edit = |head: u64, h| {
+        let edits = vec![bytes::Edit { at: 0, len: 1, bytes: vec![b'x'] }];
+        let made = raw_replace(&rig, h, head, edits);
+        assert_eq!(made, Reply::ok(Out::Bytes(encode(&(head + 1)))));
+    };
+    edit(1, h);
+    let on_two = rig.open(buffer, LINK | Rights::WRITE);
+    (2..4097).for_each(|head| edit(head, on_two));
+    assert_eq!(ids(&rig, h)[..3], [1, 2, 4]);
+    let other = rig.open(rig.buffer(rig.file("f", b"")), BOTH);
+    assert_eq!(rig.replace(other, 0, 0, "x"), DONE);
+    closed(&rig, on_two);
+    edit(4097, h);
+    assert_eq!(ids(&rig, h)[..3], [1, 4, 5]);
+    assert_eq!(rig.raw_read(h, 4098, 0, 2), b"xt");
+}

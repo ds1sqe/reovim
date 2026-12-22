@@ -12,6 +12,9 @@ use super::{
 };
 use crate::{Completion, Delivery, Host, RequestId};
 
+#[cfg(test)]
+#[path = "flushing/bound_tests.rs"]
+mod bound_tests;
 mod compose;
 mod credit;
 pub(super) use credit::Credit;
@@ -61,7 +64,8 @@ pub(super) struct Flush {
     composer: Option<Composer>,
     steps: super::VecDeque<Write>,
     image: Option<Image>,
-    base_len: usize,
+    /// The revision the first write makes; each later one is one on.
+    first: u64,
     completed: usize,
     expected: u64,
     bytes: Rc<Vec<u8>>,
@@ -111,14 +115,13 @@ impl Flush {
             .map(|log| log.compose(draft.bytes.clone(), draft.raw));
         let composing = composer.is_some();
         let image = composer.as_ref().map(Composer::image);
-        let base_len = expected_base_len(&predicted)?;
         Ok(Self {
             edits: core::mem::take(&mut draft.pending),
             raw: None,
             composer,
             steps: super::VecDeque::new(),
             image,
-            base_len,
+            first: predicted.head,
             completed: 0,
             expected,
             bytes: draft.bytes.clone(),
@@ -270,7 +273,7 @@ impl Flush {
         }
         outcome?;
         self.accept_image()?;
-        if self.next_step()? {
+        if self.next_step() {
             return Ok(());
         }
         self.part = if readback { Part::Corrections } else { Part::History };
@@ -345,7 +348,7 @@ impl Flush {
             return decode(bytes);
         }
         let revision: u64 = decode(bytes)?;
-        if revision != self.step_head()? {
+        if revision != self.step_head() {
             return Err(Error::Stale);
         }
         Ok(())
@@ -491,10 +494,6 @@ fn capture_head(
         return Ok(Some(flush.tree.as_ref().ok_or(Error::Invalid)?.head));
     }
     if identical { Ok(None) } else { Err(Error::Stale) }
-}
-
-fn expected_base_len(tree: &history::Tree) -> Result<usize, Error> {
-    tree.nodes.len().checked_sub(1).ok_or(Error::Invalid)
 }
 
 fn result(receipt: &Completion) -> Result<&[u8], Error> {

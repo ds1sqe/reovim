@@ -12,6 +12,7 @@ use reovim_kernel_runtime::{Heap, Kernel, Limits, ROOT};
 use reovim_module_text::{Text, bytes, history, open, publish, text};
 use reovim_sdk::{decode, encode};
 
+mod bound;
 mod common;
 mod saves;
 use common::Dir;
@@ -778,25 +779,6 @@ fn large_history_restores_values_across_many_overlapping_branches() {
 }
 
 #[test]
-fn large_history_refuses_a_child_past_its_declared_tree_bound() {
-    let rig = Rig::new("large-history-bound");
-    let (_, h) = rig.large();
-    for head in 1..4096_u64 {
-        assert_eq!(
-            raw_replace(&rig, h, head, vec![]),
-            Reply::ok(Out::Bytes(encode(&(head + 1))))
-        );
-    }
-    assert_eq!(raw_replace(&rig, h, 4096, vec![]), Reply::err(Error::NoSpace));
-    let (nodes, head, published) = rig.tree(h);
-    assert_eq!((head, published), (4096, 1));
-    assert_eq!(nodes.last().unwrap().1, 4095);
-    assert_eq!(rig.raw_read(h, 4096, 0, 5), b"start");
-    assert_eq!(rig.history(h, 1, encode(&1_u64)), DONE);
-    assert_eq!(rig.raw_read(h, 1, 0, 5), b"start");
-}
-
-#[test]
 fn refused_large_admission_releases_its_source_lease() {
     use reovim_sdk::source;
     let rig = Rig::with_limit("large-admission", 1);
@@ -896,29 +878,23 @@ fn closing_a_large_unsealed_save_preserves_source_and_publication() {
 }
 
 #[test]
-fn large_save_quota_refusal_has_no_filesystem_or_publication_effect() {
-    use std::os::unix::fs::FileExt;
+fn a_full_budget_takes_a_large_save_and_refuses_an_edit_beside_it() {
     let rig = Rig::with_limit("large-save-quota", 300_000);
     let (_buffer, h) = rig.large();
-    let edits = vec![bytes::Edit { at: 0, len: 5, bytes: b"other".to_vec() }];
-    assert_eq!(
-        raw_replace(&rig, h, 1, edits),
-        Reply::ok(Out::Bytes(encode(&2_u64)))
-    );
-    for _ in 0..3 {
-        assert_eq!(
-            rig.call(h, "publish", 2, encode(&2_u64)),
-            Reply::err(Error::NoSpace)
-        );
-    }
-    assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 1));
-    assert_eq!(rig.raw_read(h, 2, 0, 5), b"other");
+    let other = || vec![bytes::Edit { at: 0, len: 5, bytes: b"other".into() }];
+    let made = |head: u64| Reply::ok(Out::Bytes(encode(&head)));
+    assert_eq!(raw_replace(&rig, h, 1, other()), made(2));
+    let job = rig.start_save(h, 2);
+    let full = raw_replace(&rig, h, 2, other());
+    assert_eq!(full, Reply::err(Error::NoSpace));
+    let status = rig.finish_save(job);
+    assert_eq!((status.error.as_str(), status.revision), ("", 2));
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 2));
+    let mut saved = std::fs::File::open(rig.dir.0.join("large")).unwrap();
     let mut prefix = [0; 5];
-    std::fs::File::open(rig.dir.0.join("large"))
-        .unwrap()
-        .read_exact_at(&mut prefix, 0)
-        .unwrap();
-    assert_eq!(&prefix, b"start");
+    std::io::Read::read_exact(&mut saved, &mut prefix).unwrap();
+    assert_eq!(&prefix, b"other");
+    assert_eq!(raw_replace(&rig, h, 2, other()), made(3));
 }
 
 #[test]
