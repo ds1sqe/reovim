@@ -104,6 +104,22 @@ fn wait_for_byte(file: &Path, expected: u8) {
     }
 }
 
+/// A Client of the editor starting at `socket`. The name appears before the
+/// editor listens, so only a connect that succeeds says it is there.
+fn first_client(socket: &str) -> Client {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let credential = b"tui:attached".to_vec();
+        match crate::remote::Remote::client(socket, credential, None) {
+            Ok(client) => return client,
+            Err(crate::Fail::Host(_)) if Instant::now() < end => {
+                thread::yield_now();
+            }
+            Err(error) => panic!("no client on {socket}: {error}"),
+        }
+    }
+}
+
 #[test]
 fn bare_editor_writes_for_a_quiet_attached_client() {
     use crate::tui::history_tests::{CHILD, SOCKET, Session};
@@ -142,17 +158,7 @@ fn bare_editor_writes_for_a_quiet_attached_client() {
         "server::wake_tests::bare_editor_writes_for_a_quiet_attached_client",
         "--nocapture",
     ]);
-    let end = Instant::now() + Duration::from_secs(10);
-    while !socket.exists() {
-        assert!(Instant::now() < end, "host did not listen");
-        thread::yield_now();
-    }
-    let mut client = crate::remote::Remote::client(
-        socket.to_str().unwrap(),
-        b"tui:attached".to_vec(),
-        None,
-    )
-    .unwrap_or_else(|error| panic!("{error}"));
+    let mut client = first_client(socket.to_str().unwrap());
     start_write(&mut client, &format!("/module/fs/root{}", path.display()), 42);
     wait_for_byte(&path, 42);
 }
