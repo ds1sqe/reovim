@@ -1281,7 +1281,7 @@ impl Vim {
             ('g', Key::Char('u')) => self.operator(Operator::Lower, count),
             ('g', Key::Char('U')) => self.operator(Operator::Upper, count),
             ('g', Key::Char('~')) => self.operator(Operator::Toggle, count),
-            ('g', Key::Char('v')) => self.reselect(),
+            ('g', Key::Char('v')) => self.operate_again(n),
             ('g', Key::Char('F')) => Effect::FileAtCursor,
             ('g', Key::Char('d')) => Effect::GoToPosition,
             ('g', Key::Char('t' | 'T')) => {

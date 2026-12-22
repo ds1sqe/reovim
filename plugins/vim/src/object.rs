@@ -282,6 +282,9 @@ impl Vim {
         } else {
             at
         };
+        // On an empty last line the step back lands before the start,
+        // and nvim takes what is between the two.
+        let (start, to) = if to < start { (at, start) } else { (start, to) };
         Some((start, to, Extent::Exclusive))
     }
 

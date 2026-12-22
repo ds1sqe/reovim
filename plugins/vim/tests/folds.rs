@@ -344,3 +344,18 @@ fn a_numbered_close_makes_folds_without_an_open_marker() {
         assert_eq!(closed(&vim, 1), vec![all], "{line}");
     }
 }
+
+#[test]
+fn moving_down_from_a_closed_last_fold_ending_in_a_wide_character_stays() {
+    for (text, method) in [("{{{\n界", "marker"), ("\ta\n\té", "indent")] {
+        for keys in ["zMj", "zMdj"] {
+            let mut vim = vim(text);
+            vim.set(&format!("foldmethod={method}"));
+            assert!(!vim.advance_folds(Rd(1)).unwrap().pending);
+            typed(&mut vim, keys);
+            assert_eq!(closed(&vim, 1).len(), 1, "{method} {keys}");
+            assert_eq!(vim.text(), text, "{method} {keys}");
+            assert_eq!(vim.position().0, 0, "{method} {keys}");
+        }
+    }
+}

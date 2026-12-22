@@ -775,17 +775,14 @@ impl Vim {
         if op.linewise() {
             return self.shifted(from, to, op == Operator::ShiftRight, 1);
         }
+        if matches!(op, Operator::Upper | Operator::Lower | Operator::Toggle) {
+            return self.recased(op, span);
+        }
         let (at, len) = if linewise {
             self.whole_lines(from, to)
         } else {
             (from, to - from)
         };
-        match op {
-            Operator::Upper | Operator::Lower | Operator::Toggle => {
-                return self.recased(op, from, (at, len), linewise);
-            }
-            _ => {}
-        }
         let text = if linewise {
             &self.buffer_state.text[self.line_start(from)..self.line_end(to)]
         } else {
@@ -840,31 +837,19 @@ impl Vim {
         effect
     }
 
-    /// `gu`, `gU`, `g~` over `len` bytes at `at`, the cursor where the
-    /// span began; on whole lines their newlines stay.
-    fn recased(
-        &mut self,
-        op: Operator,
-        from: usize,
-        (at, len): (usize, usize),
-        linewise: bool,
-    ) -> Effect {
-        let (at, len) = if linewise {
-            let end = at + len
-                - usize::from(
-                    self.buffer_state.text[at..at + len].ends_with('\n'),
-                );
-            let at = at
-                + usize::from(self.buffer_state.text[at..].starts_with('\n'));
-            (at, end - at)
+    /// `gu`, `gU`, `g~` over `span`, the cursor where it began. Whole
+    /// lines keep their newlines, so an empty one has nothing to change.
+    fn recased(&mut self, op: Operator, (from, to, kind): Span) -> Effect {
+        let (at, end) = if kind == Extent::Linewise {
+            (self.line_start(from), self.line_end(to))
         } else {
-            (at, len)
+            (from, to)
         };
-        let cased: String = self.buffer_state.text[at..at + len]
+        let cased: String = self.buffer_state.text[at..end]
             .chars()
             .map(|c| recase(op, c))
             .collect();
-        let effect = self.replace(at, len, cased);
+        let effect = self.replace(at, end - at, cased);
         self.window.cursor = from;
         self.clamp();
         effect
@@ -1214,9 +1199,11 @@ fn effect_len(effect: &Effect) -> usize {
 }
 
 /// What `J` puts between `out` and `piece`: one space, or nothing
-/// before an empty piece or a `)`, or after a trailing blank.
+/// before an empty piece or a `)`, or after an empty line or a
+/// trailing blank.
 fn gap(out: &str, piece: &str) -> &'static str {
-    let none = piece.is_empty()
+    let none = out.is_empty()
+        || piece.is_empty()
         || piece.starts_with(')')
         || out.ends_with([' ', '\t']);
     if none { "" } else { " " }
@@ -1321,6 +1308,7 @@ mod tests {
         assert_eq!(gap("ab ", "cd"), "");
         assert_eq!(gap("ab\t", "cd"), "");
         assert_eq!(gap("ab", ""), "");
+        assert_eq!(gap("", "cd"), "");
     }
 
     #[test]

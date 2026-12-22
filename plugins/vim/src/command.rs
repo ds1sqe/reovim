@@ -340,6 +340,10 @@ impl Vim {
         here: usize,
         last: usize,
     ) -> Result<(usize, &'a str), Effect> {
+        // As nvim: a quote with no name is no address.
+        if text == "'" {
+            return Ok((here, ""));
+        }
         if let Some(rest) = text.strip_prefix('.') {
             return Ok((here, rest));
         }

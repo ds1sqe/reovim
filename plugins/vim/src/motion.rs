@@ -231,7 +231,7 @@ impl Vim {
     pub(crate) fn vertical(&mut self, down: bool) -> Effect {
         let from = match (down, self.window.folds.covering(self.window.cursor))
         {
-            (true, Some(fold)) => counted(fold.to.saturating_sub(1)),
+            (true, Some(fold)) => self.prev_char(counted(fold.to)),
             (false, Some(fold)) => counted(fold.from),
             (_, None) => self.window.cursor,
         };

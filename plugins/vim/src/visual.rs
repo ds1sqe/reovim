@@ -82,6 +82,21 @@ impl Vim {
         Effect::Moved
     }
 
+    /// `gv`, and an operator waiting for it over the same selection.
+    pub(crate) fn operate_again(&mut self, n: usize) -> Effect {
+        let operator = self.pending.operator.take();
+        let effect = self.reselect();
+        match (operator, self.mode) {
+            (Some((op, first)), Mode::Visual(kind)) => {
+                let times = first.max(1).saturating_mul(n);
+                let effect = self.visual_operate(kind, op, times);
+                self.settle(&effect);
+                effect
+            }
+            _ => effect,
+        }
+    }
+
     /// `gv`: the last selection again, its ends read from `<` and
     /// `>`, wherever an edit since has moved them, and its want back
     /// with them, as nvim's `nv_gv_cmd` restores `vi_curswant`: a `$`
@@ -222,7 +237,8 @@ impl Vim {
             return effect;
         }
         let (lo, hi) = self.ends();
-        let lines = self.mode == Mode::Visual(Visual::Line);
+        let word = matches!(kind, 'w' | 'W');
+        let lines = !word && self.mode == Mode::Visual(Visual::Line);
         // A selection already made grows by the object after it: the
         // line after its last when it holds whole lines, else the
         // char after its end.
@@ -232,6 +248,14 @@ impl Vim {
             (false, false) => self.forward_char(hi),
         };
         let at = at.min(self.bound());
+        // A line's end is no char: past it is the next line.
+        let ends =
+            word && lo != hi && at < self.bound() && self.line_end(at) == at;
+        let at = if ends && !self.empty_line(at) { at + 1 } else { at };
+        if word && lo != hi && at == self.bound() && !self.empty_line(at) {
+            // As nvim: with no text left, the selection stays.
+            return Effect::Nothing;
+        }
         let here = core::mem::replace(&mut self.window.cursor, at);
         let span = self.object_span(inner, kind, n);
         self.window.cursor = here;
@@ -242,13 +266,16 @@ impl Vim {
             self.line_start(to)
         } else if to > from {
             self.prev_char(to)
-        } else if matches!(kind, 'w' | 'W') {
+        } else if word {
             // An empty line, or the end of a text with no last newline.
             from
         } else {
             // As nvim: brackets around nothing leave the selection.
             return Effect::Nothing;
         };
+        if word {
+            return self.extend_word(from, last, at);
+        }
         if span_kind == Extent::Linewise {
             self.mode = Mode::Visual(Visual::Line);
         }
@@ -288,6 +315,23 @@ impl Vim {
             return (from, to.min(next), extent);
         }
         (from, to, extent)
+    }
+
+    /// The word `from` to `last`, found at `at`, joins the selection.
+    /// From an empty last line it lies behind `at`, which nvim leaves
+    /// the anchor on. A selection of words is never whole lines.
+    fn extend_word(&mut self, from: usize, last: usize, at: usize) -> Effect {
+        let (lo, hi) = self.ends();
+        let behind = from < at && self.empty_line(at);
+        (self.window.anchor, self.window.cursor) = match (lo == hi, behind) {
+            (true, true) => (at, from),
+            (true, false) => (from, last),
+            (false, _) => (lo.min(from), hi.max(last).max(at)),
+        };
+        if self.mode == Mode::Visual(Visual::Line) {
+            self.mode = Mode::Visual(Visual::Char);
+        }
+        Effect::Moved
     }
 
     /// Where an operator over the selection puts the cursor: the
