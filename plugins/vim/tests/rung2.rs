@@ -179,9 +179,9 @@ fn a_view_spans_the_selection_in_bytes() {
     assert_eq!(vim.status(), "-- VISUAL BLOCK --");
     typed(&mut vim, "$");
     let span = selected(&mut vim);
-    assert_eq!(span, [(1, 4), (5, 7), (8, 12)], "`$` reaches every end");
+    assert_eq!(span, [(1, 3), (5, 6), (8, 11)], "`$` reaches every end");
     let scrolled = spans(&mut vim, 1, SELECTION);
-    assert_eq!(scrolled, [(8, 12)], "one row shows one line of it");
+    assert_eq!(scrolled, [(8, 11)], "one row shows one line of it");
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn registers_have_three_kinds_and_named_ones_append() {
     assert_eq!(vim.register(), Some(&register("cd\ncd", Kind::Line)), "kept");
     assert_eq!(vim.text(), "ab\n");
     typed(&mut vim, "<C-v>y");
-    assert_eq!(vim.register(), Some(&register("a", Kind::Block)));
+    assert_eq!(vim.register(), Some(&register("a", Kind::Block(1))));
     assert_eq!(typed(&mut vim, "\"ap"), edit(1, 0, "abcd", false));
     assert_eq!(typed(&mut vim, "\"bp"), edit(7, 0, "cd\ncd\n", false));
     assert_eq!(vim.text(), "aabcdb\ncd\ncd\n");

@@ -21,6 +21,8 @@ pub enum Origin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Glyph {
     pub at: usize,
+    /// Cells on either side in this tab, even across a wrap or clip.
+    pub tab: Option<(u8, u8)>,
     pub c: char,
     pub width: usize,
     pub meaning: u64,
@@ -382,6 +384,7 @@ fn expanded(source: &str, at: usize, options: &Values) -> Vec<Glyph> {
         } else {
             glyphs.push(Glyph {
                 at: at + byte,
+                tab: None,
                 c,
                 width: cells,
                 meaning: 0,
@@ -429,6 +432,7 @@ fn blanks(
     if blank.mode == 1 && !tab {
         out.extend(blank.glyph.chars().map(|c| Glyph {
             at,
+            tab: None,
             c,
             width: super::width(c),
             meaning,
@@ -443,8 +447,10 @@ fn blanks(
     }
     for i in 0..cells {
         let c = blank_char(blank.mode, i, first, more);
+        let edge = |n| u8::try_from(n).unwrap_or(u8::MAX);
         out.push(Glyph {
             at,
+            tab: tab.then(|| (edge(i), edge(cells - i - 1))),
             c,
             width: 1,
             meaning,
@@ -718,6 +724,7 @@ fn summary(
     while cells < width {
         glyphs.push(Glyph {
             at,
+            tab: None,
             c: '·',
             width: 1,
             meaning: reovim_sdk::sgr::FOLDED,

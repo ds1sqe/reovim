@@ -20,8 +20,52 @@ use alloc::vec::Vec;
 
 use crate::look::{self, palette};
 
-/// A selected span: the Plugin's own, and no Driver ever writes it.
+/// A Plugin's selection over whole characters. For a partial tab use
+/// [`clipped_selection`]. Both resolve to the same look.
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// assert_eq!(sgr::selection_edges(sgr::SELECTION), Some((0, 0)));
+/// ```
 pub const SELECTION: u64 = 1;
+
+// Bit 11 is reserved in looks and outside the range of meaning IDs.
+// Only the first and last character can be clipped. General per-cell
+// spans would need new window::Span fields and a new API version for
+// every Plugin that paints them.
+const CLIPPED: u64 = 1 << 11;
+
+/// Select a byte span, leaving this many cells plain at its first and
+/// last tab edges. A stop of 256 leaves at most 255 cells on a side.
+///
+/// ```
+/// use reovim_sdk::sgr;
+/// assert_eq!(sgr::clipped_selection(0, 0), sgr::SELECTION);
+/// ```
+#[must_use]
+pub const fn clipped_selection(left: u8, right: u8) -> u64 {
+    if left == 0 && right == 0 {
+        return SELECTION;
+    }
+    CLIPPED | ((left as u64) << 16) | ((right as u64) << 24)
+}
+
+/// The cells to leave plain at a selection's left and right edges.
+///
+/// ```
+/// use reovim_sdk::sgr::{clipped_selection, selection_edges};
+/// assert_eq!(selection_edges(clipped_selection(1, 4)), Some((1, 4)));
+/// ```
+#[must_use]
+pub const fn selection_edges(meaning: u64) -> Option<(u8, u8)> {
+    let [_, _, left, right, ..] = meaning.to_le_bytes();
+    if clipped_selection(left, right) == meaning {
+        Some((left, right))
+    } else {
+        None
+    }
+}
+
 /// A span that matches the last search: the Plugin's own.
 pub const MATCH: u64 = 2;
 /// Bold blue, the first of the seven a Driver under `/bin` may print
@@ -236,10 +280,15 @@ fn driven() -> [(u64, u64); 7] {
     ]
 }
 
+const fn base(meaning: u64) -> u64 {
+    if selection_edges(meaning).is_some() { SELECTION } else { meaning }
+}
+
 /// The look this theme resolves `meaning` to; 0 for one it holds not,
 /// which is no look and no run holds it.
 #[must_use]
 pub fn look(meaning: u64) -> u64 {
+    let meaning = base(meaning);
     default::meaning(meaning).unwrap_or_else(|| {
         driven().iter().find(|&&(m, _)| m == meaning).map_or(0, |&(_, l)| l)
     })

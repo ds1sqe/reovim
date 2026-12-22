@@ -38,10 +38,9 @@ fn state_of(vim: &Editor) -> (String, String, Vec<u8>) {
     let Some(Register { text, kind }) = vim.register() else {
         return (format!("{}:{}", line + 1, column + 1), String::new(), vec![]);
     };
-    let width = text.split('\n').map(|p| p.chars().count()).max();
     let kind = match kind {
         Kind::Line => "V".to_string(),
-        Kind::Block => format!("\u{16}{}", width.unwrap_or(0)),
+        Kind::Block(width) => format!("\u{16}{width}"),
         Kind::Char => "v".to_string(),
     };
     let mut bytes = text.into_bytes();

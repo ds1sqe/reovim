@@ -2,12 +2,16 @@
 //! before the operator comes. `v` by chars, `V` by lines, Ctrl-V by
 //! a block of columns.
 
+mod block;
+pub use block::BlockInsert;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::operator::{Extent, Operator, Span, Took};
 use crate::{
-    Effect, Key, Kind, Mode, Motion, Put, Register, Vim, VisualPut, edited,
+    Effect, Key, Kind, Mode, Motion, Put, Register, SELECTION, Vim, VisualPut,
+    span, window,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,21 +30,6 @@ pub struct Selection {
     pub kind: Visual,
     pub want: usize,
     pub backward: bool,
-}
-
-/// An insert on the first line of a block, to be copied onto the
-/// others at Esc: `I`, `A` and `c` in block mode.
-#[derive(Clone, Copy, Debug)]
-pub struct BlockInsert {
-    first: usize,
-    last: usize,
-    /// The column the typing goes to on every line.
-    column: usize,
-    /// The block's left column, where the cursor ends.
-    left: usize,
-    to_end: bool,
-    /// Where the typing began.
-    from: usize,
 }
 
 impl Vim {
@@ -251,8 +240,14 @@ impl Vim {
             // Whole lines leave the cursor at the last line's start,
             // as nvim's paragraph does.
             self.line_start(to)
+        } else if to > from {
+            self.prev_char(to)
+        } else if matches!(kind, 'w' | 'W') {
+            // An empty line, or the end of a text with no last newline.
+            from
         } else {
-            self.prev_char(to.max(from + 1))
+            // As nvim: brackets around nothing leave the selection.
+            return Effect::Nothing;
         };
         if span_kind == Extent::Linewise {
             self.mode = Mode::Visual(Visual::Line);
@@ -281,6 +276,20 @@ impl Vim {
         }
     }
 
+    /// The selection a change takes. After one of an empty line, `.`
+    /// takes one character, however far its keys reach, but for `$`.
+    fn changed_selection(&mut self, kind: Visual) -> Span {
+        let (from, to, extent) = self.selection(kind);
+        let next = self.forward_char(from);
+        if kind == Visual::Char && !self.repeat.replaying {
+            self.repeat.single =
+                to <= next && self.empty_line(from) && !self.window.to_end;
+        } else if kind == Visual::Char && self.repeat.single {
+            return (from, to.min(next), extent);
+        }
+        (from, to, extent)
+    }
+
     /// Where an operator over the selection puts the cursor: the
     /// first position of the operated text, nvim's `oap->start`,
     /// which `do_pending_operator` moves to, `w_set_curswant` with
@@ -289,37 +298,9 @@ impl Vim {
     /// is not the anchor's own column when the cursor is left of it.
     pub(crate) fn selection_start(&self, kind: Visual) -> usize {
         if kind == Visual::Block {
-            let ((top, _), (left, _)) = self.corners();
-            return self.at_column(self.line_at(top).unwrap_or(0), left);
+            return self.block_start();
         }
         self.selection(kind).0
-    }
-
-    /// The byte range of the block's columns on each of its lines,
-    /// top to bottom; on a line short of the block's left column it
-    /// is empty, at the line's end.
-    fn block_ranges(&self) -> Vec<(usize, usize)> {
-        let ((top, bottom), (left, right)) = self.corners();
-        (top..=bottom)
-            .filter_map(|line| self.line_at(line))
-            .map(|start| self.block_range(start, left, right))
-            .collect()
-    }
-
-    fn block_range(
-        &self,
-        start: usize,
-        left: usize,
-        right: usize,
-    ) -> (usize, usize) {
-        let end = self.line_end(start);
-        let from = self.at_column(start, left);
-        let to = if self.window.to_end {
-            end
-        } else {
-            self.at_column(start, right + 1)
-        };
-        (from, to)
     }
 
     /// An operator over the selection, `n` being its count, which
@@ -333,42 +314,20 @@ impl Vim {
         if kind == Visual::Block {
             return self.block_operate(op, n);
         }
-        let (from, to, extent) = self.selection(kind);
+        let span = if op == Operator::Yank {
+            self.selection(kind)
+        } else {
+            self.changed_selection(kind)
+        };
+        // The lines the two ends are on: a newline taken at the end
+        // of the last one does not reach the line after it.
+        let (lo, hi) = self.ends();
         self.leave_visual();
         match op {
             Operator::ShiftRight | Operator::ShiftLeft => {
-                self.shifted(from, to, op == Operator::ShiftRight, n)
+                self.shifted(lo, hi, op == Operator::ShiftRight, n)
             }
-            _ => self.apply(op, (from, to, extent), false),
-        }
-    }
-
-    /// An operator over the block: one edit per line, all one
-    /// revision, applied bottom-up so no offset moves under another.
-    fn block_operate(&mut self, op: Operator, n: usize) -> Effect {
-        let ranges = self.block_ranges();
-        if ranges.is_empty() {
-            return self.leave_visual();
-        }
-        let (lines, (left, _)) = self.corners();
-        self.leave_visual();
-        let top_left = self.at_column(self.line_at(lines.0).unwrap_or(0), left);
-        match op {
-            Operator::Yank => {
-                let register = self.block_register(&ranges);
-                self.store(register, Took::Yank);
-                self.yank = Some(ranges);
-                self.window.cursor = top_left;
-                Effect::Moved
-            }
-            Operator::Delete | Operator::Change => {
-                self.block_removed(op, &ranges, lines, left)
-            }
-            Operator::ShiftRight | Operator::ShiftLeft => {
-                let right = op == Operator::ShiftRight;
-                self.block_shifted(&ranges, left, (right, n))
-            }
-            _ => self.block_recased(op, &ranges, top_left),
+            _ => self.apply(op, span, false),
         }
     }
 
@@ -380,167 +339,26 @@ impl Vim {
         )
     }
 
-    /// The selection's first and last line, and its left and right
-    /// column.
-    fn corners(&self) -> ((usize, usize), (usize, usize)) {
-        let (a, c) = (
-            self.position_of(self.window.anchor),
-            self.position_of(self.window.cursor),
-        );
-        ((a.0.min(c.0), a.0.max(c.0)), (a.1.min(c.1), a.1.max(c.1)))
-    }
-
-    /// `>` and `<` on a block, `times` over: the whitespace at the
-    /// block's `left` column rebuilt `shiftwidth` cells wider or
-    /// narrower, as nvim does; a line short of the column stays.
-    fn block_shifted(
-        &mut self,
-        ranges: &[(usize, usize)],
-        left: usize,
-        (right, times): (bool, usize),
-    ) -> Effect {
-        let reaching: Vec<usize> = ranges
-            .iter()
-            .map(|&(from, _)| from)
-            .filter(|&from| self.position_of(from).1 >= left)
-            .collect();
-        let mut edits = Vec::new();
-        for from in reaching.into_iter().rev() {
-            let (a, b, text) =
-                self.block_shift_at(from, right, self.shiftwidth() * times);
-            self.buffer_state.text.replace_range(a..b, &text);
-            let join = !edits.is_empty();
-            edits.push(edited(a, b - a, text, join));
-        }
-        let start = self.line_at(self.position_of(ranges[0].0).0).unwrap_or(0);
-        self.window.cursor = self.at_column(start, left);
-        self.clamp();
-        self.joining = false;
-        Effect::Edits(edits)
-    }
-
-    /// The whitespace to rebuild around the block's column `from`:
-    /// a right shift takes the blanks before the column and grows
-    /// them by `cells`, a left shift takes the blanks after it and
-    /// shrinks them by up to `cells`; the range and its new text.
-    fn block_shift_at(
-        &self,
-        from: usize,
-        right: bool,
-        cells: usize,
-    ) -> (usize, usize, String) {
-        let start = self.line_start(from);
-        let blank = |c: char| c == ' ' || c == '\t';
-        if right {
-            let before = self.buffer_state.text[start..from]
-                .trim_end_matches(blank)
-                .len();
-            let ws = start + before;
-            let (a, b) = (self.cells(start, ws), self.cells(start, from));
-            return (
-                ws,
-                from,
-                crate::operator::whitespace(a, b + cells, self.tabstop()),
-            );
-        }
-        let run = self.buffer_state.text[from..].len()
-            - self.buffer_state.text[from..].trim_start_matches(blank).len();
-        let ws = from + run;
-        let (a, b) = (self.cells(start, from), self.cells(start, ws));
-        (
-            from,
-            ws,
-            crate::operator::whitespace(
-                a,
-                b - (b - a).min(cells),
-                self.tabstop(),
-            ),
-        )
-    }
-
-    fn block_register(&self, ranges: &[(usize, usize)]) -> Register {
-        let pieces: Vec<&str> = ranges
-            .iter()
-            .map(|&(a, b)| &self.buffer_state.text[a..b])
-            .collect();
-        Register { text: pieces.join("\n"), kind: Kind::Block }
-    }
-
-    /// The block taken out; `c` goes on to type onto every line.
-    fn block_removed(
-        &mut self,
-        op: Operator,
-        ranges: &[(usize, usize)],
-        lines: (usize, usize),
-        left: usize,
-    ) -> Effect {
-        let register = self.block_register(ranges);
-        self.store(register, Took::Delete { one: false });
-        let effect = self.block_edits(ranges, |_| String::new());
-        let start = self.line_at(lines.0).unwrap_or(0);
-        self.window.cursor = self.at_column(start, left);
-        if op == Operator::Change {
-            self.begin_block_insert(lines.0, lines.1, (left, left), false);
-        } else {
-            self.clamp();
-        }
-        effect
-    }
-
-    fn block_recased(
-        &mut self,
-        op: Operator,
-        ranges: &[(usize, usize)],
-        top_left: usize,
-    ) -> Effect {
-        let cased = |s: &str| {
-            s.chars().map(|c| crate::operator::recase(op, c)).collect()
-        };
-        let effect = self.block_edits(ranges, cased);
-        self.window.cursor = top_left;
-        effect
-    }
-
-    /// `ranges` replaced by `with` of their text, bottom-up, as one
-    /// revision.
-    fn block_edits(
-        &mut self,
-        ranges: &[(usize, usize)],
-        with: impl Fn(&str) -> String,
-    ) -> Effect {
-        let mut edits = Vec::new();
-        // An empty range is a line short of the block: nothing to do.
-        for &(from, to) in ranges.iter().rev().filter(|&&(a, b)| a < b) {
-            let mut text = with(&self.buffer_state.text[from..to]);
-            self.owed_eol(from, to - from, &mut text);
-            self.buffer_state.text.replace_range(from..to, &text);
-            let join = !edits.is_empty();
-            edits.push(edited(from, to - from, text, join));
-        }
-        self.joining = true;
-        Effect::Edits(edits)
-    }
-
     /// `r` over the selection: every char but a newline becomes `c`.
     fn visual_replace(&mut self, c: char) -> Effect {
         let Mode::Visual(kind) = self.mode else { return Effect::Nothing };
-        let replaced = move |s: &str| -> String {
-            s.chars().map(|old| keep_newline(old, c)).collect()
-        };
-        let ranges = match kind {
-            Visual::Block => self.block_ranges(),
-            Visual::Line => {
-                let (lo, hi, _) = self.selection(kind);
-                alloc::vec![(self.line_start(lo), self.line_end(hi))]
-            }
-            Visual::Char => {
-                let (lo, hi, _) = self.selection(kind);
-                alloc::vec![(lo, hi)]
-            }
-        };
-        let start = ranges.first().map_or(self.window.cursor, |r| r.0);
+        if kind == Visual::Block {
+            return self.block_replace(c);
+        }
+        let (start, end, extent) = self.changed_selection(kind);
+        let end =
+            if extent == Extent::Linewise { self.line_end(end) } else { end };
         self.leave_visual();
-        let effect = self.block_edits(&ranges, replaced);
+        let text = self.buffer_state.text[start..end]
+            .chars()
+            .map(|old| keep_newline(old, c))
+            .collect();
+        self.joining = false;
+        let effect = if start == end {
+            Effect::Edits(Vec::new())
+        } else {
+            self.edit(start, end - start, text)
+        };
         self.window.cursor = start;
         self.clamp();
         self.joining = false;
@@ -593,7 +411,7 @@ impl Vim {
         if kind == Visual::Block {
             return self.paste_over_block(register, remember);
         }
-        let (at, to, extent) = self.selection(kind);
+        let (at, to, extent) = self.changed_selection(kind);
         // Deleting whole lines can take a neighbouring separator. A
         // replacement keeps both boundaries, even at an unterminated end.
         let (end, kind) = if extent == Extent::Linewise {
@@ -608,7 +426,13 @@ impl Vim {
         }
         let lines = kind == Kind::Line;
         let Register { text, kind } = register;
-        // A block register over chars goes in as its lines joined.
+        if let (false, Kind::Block(width)) = (lines, kind) {
+            let line = self.pos_at(at).line;
+            self.remember_put(line, line, false);
+            let removed = self.replace(at, end - at, String::new());
+            self.window.cursor = at;
+            return self.block_in_place(removed, &text, width);
+        }
         let put = if !lines && kind == Kind::Line {
             alloc::format!("\n{text}\n")
         } else {
@@ -641,184 +465,32 @@ impl Vim {
         effect
     }
 
-    /// A charwise register goes onto every line of the block, a
-    /// linewise one after its last line, a block where the block was.
-    fn paste_over_block(
-        &mut self,
-        register: Register,
-        remember: bool,
-    ) -> Effect {
-        let ranges = self.block_ranges();
-        let (lines, (left, _)) = self.corners();
-        let pieces = ranges.iter().map(|&(a, b)| &self.buffer_state.text[a..b]);
-        let unchanged = match register.kind {
-            Kind::Line => false,
-            Kind::Block => pieces.eq(register.text.split('\n')),
-            Kind::Char => pieces
-                .filter(|piece| !piece.is_empty())
-                .all(|piece| piece == register.text),
-        };
-        self.remember_put(lines.0, lines.1, unchanged);
-        self.leave_visual();
-        if remember {
-            let taken = self.block_register(&ranges);
-            self.store(taken, Took::Delete { one: false });
-        }
-        let Register { text, kind } = register;
-        let mut edits = Vec::new();
-        let start = self.line_at(lines.0).unwrap_or(0);
-        if kind == Kind::Char {
-            let effect = self.block_edits(&ranges, |_| text.clone());
-            self.window.cursor =
-                self.at_column(start, block_put_column(left, &text));
-            self.joining = false;
-            return effect;
-        }
-        // Where each row's selection began, before the removal; a short
-        // row has none and takes the first row's screen cell.
-        let starts: Vec<_> = ranges
-            .iter()
-            .map(|&(from, _)| {
-                (from < self.line_end(from))
-                    .then(|| from - self.line_start(from))
-            })
-            .collect();
-        crate::collect(
-            &mut edits,
-            self.block_edits(&ranges, |_| String::new()),
-        );
-        let line = if kind == Kind::Line { lines.1 } else { lines.0 };
-        self.window.cursor =
-            self.at_column(self.line_at(line).unwrap_or(start), left);
-        let put = if kind == Kind::Line {
-            self.paste_lines(true, 1, &text)
-        } else {
-            self.paste_block_at(false, 1, &text, &starts)
-        };
-        crate::collect(&mut edits, put);
-        for (i, edit) in edits.iter_mut().enumerate() {
-            edit.join = i > 0;
-        }
-        Effect::Edits(edits)
-    }
-
-    /// `I` or `A` on a block: insert mode on the first line, the
-    /// typing copied onto the others at Esc.
-    fn block_insert(&mut self, append: bool) -> Effect {
-        let ((top, bottom), (left, right)) = self.corners();
-        let column = if append { right + 1 } else { left };
-        let to_end = append && self.window.to_end;
-        self.leave_visual();
-        self.begin_block_insert(top, bottom, (column, left), to_end);
-        Effect::Moved
-    }
-
-    /// Insert mode at `column` on line `first`, the block's `left`
-    /// column being where the cursor ends.
-    fn begin_block_insert(
-        &mut self,
-        first: usize,
-        last: usize,
-        (column, left): (usize, usize),
-        to_end: bool,
-    ) {
-        let start = self.line_at(first).unwrap_or(0);
-        let from = if to_end {
-            self.line_end(start)
-        } else {
-            self.at_column(start, column)
-        };
-        self.window.cursor = from;
-        self.mode = Mode::Insert;
-        self.indent = 0;
-        self.window.block =
-            Some(BlockInsert { first, last, column, left, to_end, from });
-    }
-
-    /// Esc after a block insert: what was typed on the first line,
-    /// onto every other line of the block, as part of the revision;
-    /// the cursor at the block's top-left, as nvim leaves it.
-    pub(crate) fn finish_block(&mut self, block: BlockInsert) -> Effect {
-        let typed = self
-            .buffer_state
-            .text
-            .get(block.from..self.window.cursor)
-            .map(String::from)
-            .filter(|t| !t.is_empty() && !t.contains('\n'));
-        let top = self.line_at(block.first).unwrap_or(0);
-        self.window.cursor = self.at_column(top, block.left);
-        let Some(typed) = typed else { return Effect::Moved };
-        let columns: Vec<usize> = (block.first + 1..=block.last)
-            .rev()
-            .filter_map(|line| self.block_column(line, block))
-            .collect();
-        let mut edits = Vec::new();
-        for at in columns {
-            self.buffer_state.text.insert_str(at, &typed);
-            edits.push(edited(at, 0, typed.clone(), true));
-        }
-        if edits.is_empty() { Effect::Moved } else { Effect::Edits(edits) }
-    }
-
-    /// Where the block's column falls on `line`, if the line reaches
-    /// it.
-    fn block_column(&self, line: usize, block: BlockInsert) -> Option<usize> {
-        let start = self.line_at(line)?;
-        let end = self.line_end(start);
-        if block.to_end {
-            return Some(end);
-        }
-        let chars = self.buffer_state.text[start..end].chars().count();
-        (chars >= block.column).then(|| self.at_column(start, block.column))
-    }
-
     /// What is selected, as byte spans of the text, `to` exclusive and
     /// one past a line's end where its newline belongs to the
     /// selection. Charwise and linewise are one span; a block is one
     /// per line, of the lines `top` and `height` show.
     pub(crate) fn selection_spans(
         &self,
-        kind: Visual,
         top: usize,
         height: usize,
-    ) -> Vec<(usize, usize)> {
+    ) -> Vec<window::Span> {
+        // A search preview keeps the selection it started in.
+        let mode = match self.mode {
+            Mode::Command if self.preview.is_some() => self.prompt.before,
+            mode => mode,
+        };
+        let Mode::Visual(kind) = mode else { return Vec::new() };
         let (lo, hi) = self.ends();
-        match kind {
-            Visual::Char => {
-                alloc::vec![(lo, self.forward_char(hi))]
-            }
-            Visual::Line => {
-                alloc::vec![(self.line_start(lo), self.line_end(hi) + 1)]
-            }
-            Visual::Block => self.block_spans(top, height),
-        }
-    }
-
-    /// A block's span on each line shown: its columns, or through the
-    /// line's newline after `$`.
-    fn block_spans(&self, top: usize, height: usize) -> Vec<(usize, usize)> {
-        let ((first, last), (left, right)) = self.corners();
-        let rows = first.max(top)
-            ..=last.min(top.saturating_add(height.saturating_sub(1)));
-        rows.filter_map(|line| self.line_at(line))
-            .map(|start| {
-                let (from, to) = self.block_range(start, left, right);
-                (from, to + usize::from(self.window.to_end))
-            })
-            .collect()
+        let selected = match kind {
+            Visual::Char => (lo, self.forward_char(hi)),
+            Visual::Line => (self.line_start(lo), self.line_end(hi) + 1),
+            Visual::Block => return self.block_spans(top, height),
+        };
+        alloc::vec![span(SELECTION)(selected)]
     }
 }
 
 /// `r`'s char for one of the selection's: newlines stay.
 const fn keep_newline(old: char, c: char) -> char {
     if old == '\n' { old } else { c }
-}
-
-/// A single run of characters leaves the cursor on its last one.
-fn block_put_column(left: usize, text: &str) -> usize {
-    if text.contains('\n') {
-        left
-    } else {
-        left + text.chars().count().saturating_sub(1)
-    }
 }

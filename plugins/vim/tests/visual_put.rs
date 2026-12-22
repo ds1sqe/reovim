@@ -378,6 +378,7 @@ fn identical_characters_and_blocks_still_have_a_put_cursor() {
         ("abc abc end\n", "yiwwllviwoP", (0, 6)),
         ("abc\nabc\nabc\n", "ylj<C-v>jp", (1, 0)),
         ("abc\nabc\nabc\n", "<C-v>jyj<C-v>jP", (1, 0)),
+        ("abc\na\nabc\n", "2lyl<C-v>2jp", (0, 2)),
     ] {
         let mut vim = on(text);
         typed(&mut vim, keys);
@@ -471,9 +472,9 @@ fn replacing_a_block_puts_each_piece_where_its_row_selection_began() {
     for keys in ["<C-v>jp", "<C-v>jP"] {
         let mut vim = on("c\ni\ngh界éjkl\nmnopqr\n");
         typed(&mut vim, &format!("<C-v>jy3G0lll{keys}"));
-        assert_eq!(vim.text(), "c\ni\ngh界ckl\nmnoir\n");
+        assert_eq!(vim.text(), "c\ni\ngh界cjkl\nmnopir\n");
         assert_eq!(vim.position(), (2, 3));
-        let held = if keys.ends_with('p') { "éj\npq" } else { "c\ni" };
+        let held = if keys.ends_with('p') { "é\nq" } else { "c\ni" };
         assert_eq!(vim.stored('"'), held);
     }
 }

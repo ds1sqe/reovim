@@ -344,6 +344,12 @@ fn markers(text: &str) -> Result<Vec<Candidate>, Error> {
     if text.len() > MAX_BYTES {
         return Err(Error::NoSpace);
     }
+    // Each edit of a block scans the text again, most often for
+    // nothing: a plain search for both markers finds that out far
+    // sooner. A numbered `}}}` makes folds of its own.
+    if !text.contains("{{{") && !text.contains("}}}") {
+        return Ok(Vec::new());
+    }
     let mut stack = Vec::new();
     let mut result = Vec::new();
     let mut from = 0;

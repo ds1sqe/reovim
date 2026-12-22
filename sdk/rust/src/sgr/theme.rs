@@ -55,7 +55,7 @@ impl Theme {
     #[must_use]
     pub fn look(&self, meaning: u64) -> u64 {
         self.meanings
-            .get(&meaning)
+            .get(&super::base(meaning))
             .copied()
             .unwrap_or_else(|| super::look(meaning))
     }

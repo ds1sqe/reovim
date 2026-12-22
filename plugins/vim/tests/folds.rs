@@ -325,3 +325,22 @@ fn newly_discovered_folds_follow_level_without_restoring_old_overrides() {
     vim.close_window(Rd(1)).unwrap();
     assert_eq!(closed(&vim, 2)[0].line, 5);
 }
+
+#[test]
+fn an_open_marker_with_no_close_folds_to_the_end() {
+    let mut vim = vim("a {{{\nb\nc\n");
+    typed(&mut vim, "zc");
+    let all = Closed { from: 0, to: 10, line: 0, lines: 3 };
+    assert_eq!(closed(&vim, 1), vec![all]);
+}
+
+#[test]
+fn a_numbered_close_makes_folds_without_an_open_marker() {
+    for line in ["a }}}2 b c", "a }}}3 b }}}2 c"] {
+        let text = format!("x\n{line}\ny\nz\n");
+        let mut vim = vim(&text);
+        typed(&mut vim, "zM");
+        let all = Closed { from: 2, to: text.len() as u64, line: 1, lines: 3 };
+        assert_eq!(closed(&vim, 1), vec![all], "{line}");
+    }
+}

@@ -538,7 +538,7 @@ fn a_block_put_after_redo_starts_below_the_wide_character() {
 #[test]
 fn replacing_a_block_keeps_each_row_where_its_selection_began() {
     let original = "c\ni\ngh界éjkl\nmnopqr\n";
-    let pasted = "c\ni\ngh界ckl\nmnoir\n";
+    let pasted = "c\ni\ngh界cjkl\nmnopir\n";
     for key in ["p", "P"] {
         let (rig, host, editor, mut tui) =
             put_editor(&format!("block-over-{key}"), original, "");

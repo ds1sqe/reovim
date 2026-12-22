@@ -22,6 +22,23 @@ pub struct Macros {
     pub joined: bool,
 }
 
+/// What `.` needs: the keys of the command under way and of the last
+/// change.
+#[derive(Debug, Default)]
+pub struct Repeat {
+    pub record: Vec<Key>,
+    pub last: Vec<Key>,
+    /// `.` is feeding keys back in.
+    pub replaying: bool,
+    /// The last change's charwise selection was an empty line's end.
+    pub single: bool,
+    /// A repeat's keys are at the queue's front and none of them has
+    /// edited yet: the first that does pushes the undo cursor, as a
+    /// typed change's first edit does. One stay's, cleared by
+    /// `leave()`.
+    pub first: bool,
+}
+
 fn encode(keys: &[Key]) -> String {
     let mut text = String::new();
     for &key in keys {

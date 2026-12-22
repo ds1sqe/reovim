@@ -121,6 +121,7 @@ fn append(
 ) {
     let glyph = Glyph {
         at: crate::at_of(item.at),
+        tab: None,
         c: if c == '\t' { ' ' } else { c },
         width: if c == '\t' { 1 } else { width },
         meaning: item.style,
@@ -377,6 +378,7 @@ fn blank_padding(
     while end <= column && end < width {
         glyphs.push(Glyph {
             at: row.end,
+            tab: None,
             c: ' ',
             width: 1,
             meaning: 0,

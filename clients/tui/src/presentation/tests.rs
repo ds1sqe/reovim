@@ -162,3 +162,50 @@ fn wide_marker_and_text_wraps_keep_selection_and_match() {
         tui.pane.shown.as_mut().unwrap().spans.pop();
     }
 }
+
+#[test]
+fn a_tab_can_be_selected_from_either_side_or_in_the_middle() {
+    let rig = Rig::new("span-tab");
+    let mut tui = span_view(&rig, "ab\tcd\n");
+    for (stop, from, head, tail, want) in
+        [(8, 2, 1, 4, 3..4), (8, 1, 0, 3, 1..5), (4, 2, 1, 0, 3..4)]
+    {
+        tui.pane.options.values.tabstop = stop;
+        let style = sgr::clipped_selection(head, tail);
+        let span = Span { from, to: 3, style };
+        tui.pane.shown.as_mut().unwrap().spans = alloc::vec![span];
+        let frame = tui.laid_out(12, 5, true).unwrap();
+        assert_eq!(
+            frame.runs[0],
+            [display::Run {
+                from: want.start,
+                to: want.end,
+                style: sgr::look(sgr::SELECTION),
+            }]
+        );
+    }
+}
+
+#[test]
+fn a_wrap_inside_a_tab_keeps_the_same_selection_edges() {
+    let rig = Rig::new("span-tab-wrap");
+    let mut tui = span_view(&rig, "ab\tcd\n");
+    tui.pane.options.scrollbar = false;
+    let values = &mut tui.pane.options.values;
+    values.wrap = true;
+    values.break_words = false;
+    values.continuation_mark.clear();
+    let style = sgr::clipped_selection(1, 2);
+    let span = Span { from: 2, to: 3, style };
+    tui.pane.shown.as_mut().unwrap().spans = alloc::vec![span];
+    let frame = tui.laid_out(4, 6, true).unwrap();
+    let selected = sgr::look(sgr::SELECTION);
+    assert_eq!(frame.lines[0], "ab  ");
+    assert_eq!(frame.lines[1], "    ");
+    assert_eq!(frame.runs[0][0].from, 3);
+    assert_eq!(frame.runs[0][0].style, selected);
+    assert_eq!(
+        frame.runs[1],
+        [display::Run { from: 0, to: 2, style: selected }]
+    );
+}

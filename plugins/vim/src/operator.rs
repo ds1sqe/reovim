@@ -1080,7 +1080,7 @@ impl Vim {
         entry.text.push_str(&taken.text);
         entry.kind = match (entry.kind, taken.kind) {
             (Kind::Line, _) | (_, Kind::Line) => Kind::Line,
-            (Kind::Block, _) | (_, Kind::Block) => Kind::Block,
+            (b @ Kind::Block(_), _) | (_, b @ Kind::Block(_)) => b,
             (Kind::Char, Kind::Char) => Kind::Char,
         };
     }
@@ -1125,8 +1125,8 @@ impl Vim {
         match kind {
             // An empty linewise register holds one blank line.
             Kind::Line => self.paste_lines(after, n, &text),
-            _ if text.is_empty() => Effect::Nothing,
-            Kind::Block => self.paste_block(after, n, &text),
+            Kind::Char | Kind::Block(0) if text.is_empty() => Effect::Nothing,
+            Kind::Block(width) => self.paste_block(after, n, &text, width),
             Kind::Char => self.paste_chars(after, n, &text),
         }
     }

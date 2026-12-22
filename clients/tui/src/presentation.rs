@@ -320,6 +320,7 @@ impl Tui {
 struct Layer {
     run: display::Run,
     line_end: bool,
+    edges: (u8, u8),
 }
 
 fn served_layers(
@@ -330,15 +331,19 @@ fn served_layers(
     layers.sort_by_key(|(priority, _)| *priority);
     let mut served: Vec<_> = layers
         .into_iter()
-        .map(|(_, run)| Layer { run, line_end: true })
+        .map(|(_, run)| Layer { run, line_end: true, edges: (0, 0) })
         .collect();
-    served.extend(spans.iter().map(|span| Layer {
-        run: display::Run {
-            from: span.from.saturating_sub(tui.origin() as u64),
-            to: span.to.saturating_sub(tui.origin() as u64),
-            style: tui.theme.values.look(span.style),
-        },
-        line_end: matches!(span.style, sgr::SELECTION | sgr::MATCH),
+    served.extend(spans.iter().map(|span| {
+        let selection = sgr::selection_edges(span.style);
+        Layer {
+            run: display::Run {
+                from: span.from.saturating_sub(tui.origin() as u64),
+                to: span.to.saturating_sub(tui.origin() as u64),
+                style: tui.theme.values.look(span.style),
+            },
+            line_end: selection.is_some() || span.style == sgr::MATCH,
+            edges: selection.unwrap_or_default(),
+        }
     }));
     served
 }
@@ -397,7 +402,7 @@ fn paint_row(
         virtuals |= glyph.origin != rows::Origin::Source;
         let style = theme.look(glyph.meaning) | glyph.attrs;
         let style = if glyph.origin == rows::Origin::Source {
-            resolved(glyph.at, style, served, glyph.ending)
+            resolved(glyph.at, style, served, glyph.ending, glyph.tab)
         } else {
             style
         };
@@ -445,7 +450,7 @@ fn paint_row(
         pad(&mut text, &mut styles, (width, start), background, columns, theme);
     }
     let ending = if styles.len() < width && row.placement.is_none() {
-        resolved(row.end, background, served, row.line_end())
+        resolved(row.end, background, served, row.line_end(), None)
     } else {
         0
     };
@@ -495,12 +500,23 @@ fn padding_column(
             .sum::<usize>()
 }
 
-fn resolved(at: usize, mut style: u64, layers: &[Layer], ending: bool) -> u64 {
-    for Layer { run, line_end } in layers {
-        if run.from <= as64(at)
-            && as64(at) < run.to
+fn resolved(
+    at: usize,
+    mut style: u64,
+    layers: &[Layer],
+    ending: bool,
+    tab: Option<(u8, u8)>,
+) -> u64 {
+    let at = as64(at);
+    for Layer { run, line_end, edges } in layers {
+        if run.from <= at
+            && at < run.to
             && run.style != 0
             && (!ending || *line_end)
+            && tab.is_none_or(|(before, after)| {
+                (at != run.from || before >= edges.0)
+                    && (at + 1 != run.to || after >= edges.1)
+            })
         {
             style = look::over(style, run.style);
         }

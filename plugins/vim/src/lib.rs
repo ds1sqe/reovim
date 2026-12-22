@@ -467,13 +467,20 @@ pub struct Register {
 }
 
 /// The shape of a register's text: chars, whole lines, or a block of
-/// columns, whose lines the text holds joined by newlines.
+/// cells with its width and newline-separated rows.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Kind {
     #[default]
     Char,
     Line,
-    Block,
+    /// A block's width in screen cells. Zero lets a put derive the
+    /// width from the rows when only their text was supplied.
+    ///
+    /// ```
+    /// use reovim_plugin_vim::Kind;
+    /// assert_ne!(Kind::Block(1), Kind::Block(2));
+    /// ```
+    Block(usize),
 }
 
 /// What a normal-mode command has typed so far.
@@ -492,21 +499,6 @@ struct Pending {
     register: Option<char>,
     /// A motion is being run for an operator, not for the cursor.
     running: bool,
-}
-
-/// What `.` needs: the keys of the command under way and of the last
-/// change.
-#[derive(Debug, Default)]
-struct Repeat {
-    record: Vec<Key>,
-    last: Vec<Key>,
-    /// `.` is feeding keys back in.
-    replaying: bool,
-    /// A repeat's keys are at the queue's front and none of them has
-    /// edited yet: the first that does pushes the undo cursor, as a
-    /// typed change's first edit does. One stay's, cleared by
-    /// `leave()`.
-    first: bool,
 }
 
 /// A put waiting for the clipboard's text, and the number the reply
@@ -695,7 +687,7 @@ pub struct Vim {
     /// The last `f`, `t`, `F` or `T`, for `;` and `,`.
     find: Option<(Find, char)>,
     /// `.record` is reset by `left`; `.last` is kept.
-    repeat: Repeat,
+    repeat: macros::Repeat,
     search: Search,
     /// Inactive Buffer working state, shared by every window over it.
     buffers: BTreeMap<Rd, BufferState>,
@@ -3021,18 +3013,7 @@ impl Vim {
             self.scrolled(rows);
         }
         let height = rows.max(1);
-        // A `/` or `?` line opened from visual draws its selection
-        // still, stretched to the entry the preview shows.
-        let mode = match self.mode {
-            Mode::Command if self.preview.is_some() => self.prompt.before,
-            mode => mode,
-        };
-        let selected = match mode {
-            Mode::Visual(kind) => {
-                self.selection_spans(kind, self.window.top, height)
-            }
-            _ => Vec::new(),
-        };
+        let selected = self.selection_spans(self.window.top, height);
         let room = SPANS - selected.len().min(SPANS);
         let marks = self.search_spans(self.window.top, height, room);
         // A match first, a selection last: the selection is on top
@@ -3040,7 +3021,7 @@ impl Vim {
         // match.
         let mut spans: Vec<window::Span> =
             marks.into_iter().map(span(MATCH)).collect();
-        spans.extend(selected.into_iter().map(span(SELECTION)));
+        spans.extend(selected);
         let top = self.line_at(self.window.top).unwrap_or(0) + self.origin();
         let top = if self.window.view_options.wrap {
             self.window.row_top.unwrap_or(top)
