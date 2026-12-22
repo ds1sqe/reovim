@@ -6,16 +6,19 @@ use super::{
 use std::cell::Cell;
 use std::thread;
 
+/// The queued keys are read as they are without a write before them.
 fn quit_after_mismatch(binding: &str, keys: &str, code: u8) {
     let (_rig, source, host, mut tui) =
         fixture(thread::current().name().unwrap());
     typed(&mut tui, &format!(":bind {binding} set number<CR>ix<Esc>:w<CR>"));
     let running = saving(&host);
     assert_eq!(running.phase, "running");
-    assert_eq!(typed(&mut tui, keys), Step::Quit(code), "{binding} {keys}");
-    assert!(source.started());
-    assert_eq!(source.bytes(), b"before\n");
+    assert!(!matches!(typed(&mut tui, keys), Step::Quit(_)), "{keys}");
     assert_eq!(saving(&host), running);
+    source.complete(Ok(()));
+    let step = reovim_rig::finish_write(&host, &mut tui);
+    assert_eq!(step, Step::Quit(code), "{binding} {keys}");
+    assert_eq!(source.bytes(), b"xbefore\n");
 }
 
 #[test]
@@ -53,8 +56,9 @@ fn a_returned_z_bypasses_its_binding_but_a_fresh_z_uses_it() {
     for (keys, code) in [("jZQ", 0), ("jjZQ", 1)] {
         let (_rig, source, _host, mut tui) = fixture("save-returned-z");
         typed(&mut tui, ":bind jx set number<CR>:bind ZQ cq<CR>:w<CR>");
-        assert_eq!(typed(&mut tui, keys), Step::Quit(code), "{keys}");
-        assert!(source.started());
+        assert!(!matches!(typed(&mut tui, keys), Step::Quit(_)), "{keys}");
+        source.complete(Ok(()));
+        assert_eq!(tui.tick().unwrap(), Step::Quit(code), "{keys}");
     }
 }
 
@@ -63,9 +67,9 @@ fn a_failed_long_binding_runs_its_longest_bound_head() {
     let (_rig, source, _host, mut tui) = clocked();
     typed(&mut tui, ":bind Z qa!<CR>:bind ZQ cq<CR>");
     typed(&mut tui, ":bind ZQhh set number<CR>:w<CR>");
-    assert!(!matches!(typed(&mut tui, "ZQh"), Step::Quit(_)));
-    assert_eq!(typed(&mut tui, "l"), Step::Quit(1));
-    assert!(source.started());
+    assert!(!matches!(typed(&mut tui, "ZQhl"), Step::Quit(_)));
+    source.complete(Ok(()));
+    assert_eq!(tui.tick().unwrap(), Step::Quit(1));
 }
 
 #[test]
@@ -112,29 +116,28 @@ fn waiting(motions: &str) -> (Rig, Rc<SaveSource>, Rc<Host>, Tui) {
 }
 
 #[test]
-fn the_shorter_quit_runs_on_an_idle_turn_at_its_deadline() {
+fn a_shorter_quit_waits_for_the_write_and_then_for_its_deadline() {
     let (_rig, source, _host, mut tui) = waiting("");
+    NOW.set(DUE);
+    assert!(!matches!(tui.tick().unwrap(), Step::Quit(_)));
     NOW.set(DUE - 1);
+    source.complete(Ok(()));
     assert!(!matches!(tui.tick().unwrap(), Step::Quit(_)));
     NOW.set(DUE);
     assert_eq!(tui.tick().unwrap(), Step::Quit(0));
-    assert!(source.started());
+    assert_eq!(source.bytes(), b"xbefore\n");
 }
 
 #[test]
-fn the_shorter_quit_precedes_a_late_continuation() {
-    let (_rig, source, _host, mut tui) = waiting("");
-    NOW.set(DUE);
-    assert_eq!(typed(&mut tui, "x"), Step::Quit(0));
-    assert!(source.started());
-}
-
-#[test]
-fn the_shorter_quit_precedes_a_mismatching_key() {
-    let (_rig, source, _host, mut tui) = waiting("");
-    NOW.set(START + 10);
-    assert_eq!(typed(&mut tui, "y"), Step::Quit(0));
-    assert!(source.started());
+fn a_shorter_quit_precedes_a_late_or_a_mismatching_key() {
+    for (now, key) in [(DUE, "x"), (START + 10, "y")] {
+        let (_rig, source, _host, mut tui) = waiting("");
+        NOW.set(now);
+        assert!(!matches!(typed(&mut tui, key), Step::Quit(_)));
+        source.complete(Ok(()));
+        assert_eq!(tui.tick().unwrap(), Step::Quit(0), "{key}");
+        assert_eq!(source.bytes(), b"xbefore\n");
+    }
 }
 
 #[test]

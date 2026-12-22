@@ -891,8 +891,7 @@ keys manyplans : "qa!" Enter
 ended manyplans
 [[ "$ENDED" == 0 ]] || fail "could not quit after editing nine plans"
 
-mkdir "$DIR/unlinked"
-printf 'one\n' > "$DIR/unlinked/u.txt"
+mkdir "$DIR/unlinked"; printf 'one\n' > "$DIR/unlinked/u.txt"
 sized unlinked "$DIR" 120 24 "$BIN unlinked/u.txt"
 editing unlinked u.txt
 keys unlinked i X Escape
@@ -921,7 +920,7 @@ rm -r "$DIR/unlinked"
 chmod u-w "$DIR"
 keys unlinked Z Z
 why="Cannot make directory unlinked/: permission denied"
-shown unlinked "E212: Can't open file for writing: $why *$" bottom
+shown unlinked "writing: $why *not written: \"unlinked/u.txt\" *$" bottom
 chmod u+w "$DIR"
 shown unlinked '^ZYXone'
 shown unlinked '\[+\]' bottom
@@ -929,7 +928,8 @@ keys unlinked : q Enter
 shown unlinked 'E37:' bottom
 keys unlinked : q ! Enter
 ended unlinked
-[[ "$ENDED" == 0 ]] || fail "the retained editor did not quit"
+[[ "$ENDED" == 1 ]] || fail "a failed save left with $ENDED"
+shown unlinked 'reovim: not written: "unlinked/u.txt": E212: '
 
 # --- a new file left unwritten leaves nothing behind -----------------
 start gone "$DIR" "$BIN $DIR/new/gone"

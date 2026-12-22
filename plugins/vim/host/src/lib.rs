@@ -163,8 +163,8 @@ const READ: usize = 2048;
 /// is `hlsearch`'s. Four slices of 2^14 are 14 to 24 ms.
 const READS: usize = 4;
 
-// At 1,024 queued keys even a forced quit waits for room. No accepted
-// keys are dropped, and a macro tail retains its own BUDGET.
+// The terminal reads no more keys at this many, except a Ctrl-C that
+// stops a save. A macro tail retains its own BUDGET.
 const PENDING_INPUTS: usize = 1024;
 
 /// One key a macro or a `.` feeds, as the record spells it: a code,
@@ -410,6 +410,12 @@ pub struct Editor {
     source_names: RefCell<source_names::NameCache>,
     write_poll: Cell<bool>,
     forced_exit: Cell<bool>,
+    /// A forced quit no key asked for, to run after the running save.
+    held_quit: Cell<Option<Quit>>,
+    /// The files that a save left unwritten, until the next key.
+    unwritten: RefCell<saves::Unwritten>,
+    /// Drop the keys that the terminal still holds from before a refusal.
+    save_refused: Cell<bool>,
     exit_warning: RefCell<Option<String>>,
     spent: Cell<usize>,
     resolver: RefCell<Option<resolve::Resolver>>,
@@ -1003,7 +1009,7 @@ impl Editor {
         self.remember_names(ctx, source);
         self.vim.borrow_mut().resolve_insert(false);
         self.reset_insert_resolver();
-        self.reset_finished_save(greeting.is_some());
+        self.reset_finished_save();
         self.repl_started(ctx, self.home.get().ok_or(Error::Closed)?)?;
         self.looks_started(ctx)?;
         if !self.is_repl() {
@@ -1304,7 +1310,8 @@ impl Editor {
             return Some(Vec::new());
         }
         if rd == cells.pending {
-            return crate::folds::pending_word(&vim, stay.window);
+            let folds = || crate::folds::pending_word(&vim, stay.window);
+            return self.save_word().or_else(folds);
         }
         let read = if rd == cells.mode {
             format!(
@@ -1587,16 +1594,10 @@ impl Editor {
         if self.stay()?.asked.get()
             || self.history.borrow().is_some()
             || self.model_held.get()
+            || self.save_waiting()
         {
             return Ok(false);
         }
-        if self.save_waiting() {
-            return self.quit_during_save(ctx);
-        }
-        self.ready_input(ctx)
-    }
-
-    fn ready_input(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         self.notebook_cut(ctx, 0)?;
         if self.fold_input_waits(ctx)? {
             return Ok(false);
@@ -1607,7 +1608,8 @@ impl Editor {
         if self.vim.borrow().waiting() {
             return self.waited(ctx);
         }
-        if !self.settle_input(ctx, BindingTurn::Keyboard)?
+        if !self.run_held_quit(ctx)?
+            && !self.settle_input(ctx, BindingTurn::Keyboard)?
             && !self.run_input(ctx)?
         {
             return Ok(false);
@@ -1662,6 +1664,9 @@ impl Editor {
             return Ok(false);
         };
         self.observed(&queued);
+        if queued.origin == TYPED && !queued.released {
+            self.unwritten.borrow_mut().names.clear();
+        }
         if self.vim.borrow().mode() != Mode::Insert
             || !matches!(Key::of(queued.press.key), Some(Key::Char(_)))
         {
@@ -1733,6 +1738,10 @@ impl Editor {
         if self.notebook_cut(ctx, cut)? {
             return Ok(false);
         }
+        self.drop_wait(ctx, cut).map(|()| true)
+    }
+
+    fn drop_wait(&self, ctx: &dyn Calls, cut: usize) -> Result<(), Error> {
         // Search cancellation drains through its key, preserving later input.
         self.interrupted_inputs(ctx, cut)?;
         if let Some((_, held)) = self.clipboard_read.borrow_mut().take() {
@@ -1741,7 +1750,7 @@ impl Editor {
         self.vim.borrow_mut().interrupted();
         self.stay()?.searching.set(NONE);
         self.tail();
-        Ok(true)
+        Ok(())
     }
 
     /// Where the key that ends a wait stands in the queue: the first
@@ -2067,7 +2076,7 @@ impl Editor {
         if matches!(effect, Effect::Save(_) | Effect::SaveAs(_, _))
             && !self.repl_writable()
         {
-            return Ok(());
+            return self.save_asked(ctx, "", Ok(false)).map(drop);
         }
         let asked = asked(&effect);
         let from_listing = matches!(effect, Effect::SaveAll(_))
@@ -2079,8 +2088,10 @@ impl Editor {
         {
             self.reloaded(ctx)?;
             self.fails(E21);
-            self.clear_inputs(ctx)?;
-            return Ok(());
+            return match asked {
+                Some("write") => self.save_asked(ctx, "", Ok(false)).map(drop),
+                _ => self.clear_inputs(ctx),
+            };
         }
         let changing_buffer = self.settling_handover.get()
             && matches!(
@@ -2107,10 +2118,8 @@ impl Editor {
             Effect::Edits(edits) => self.send_each(ctx, edits),
             Effect::Undo => self.walk(ctx, true),
             Effect::Redo => self.walk(ctx, false),
-            Effect::Save(bang) => self.start_write(ctx, bang).map(|_| ()),
-            Effect::SaveAs(name, bang) => {
-                self.start_write_as(ctx, &name, bang).map(|_| ())
-            }
+            Effect::Save(bang) => self.save(ctx, "", bang).map(drop),
+            Effect::SaveAs(name, bang) => self.save(ctx, &name, bang).map(drop),
             Effect::Clipboard(continuation) => self.pasting(ctx, continuation),
             Effect::Search(want) => self.searching(ctx, want),
             Effect::Tree(want) => self.tree_read(ctx, &want),
@@ -2368,7 +2377,7 @@ impl Editor {
     /// Retire a completed selection; a save job retains its remaining lines.
     fn global_lines(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let mut result = self.global_step(ctx);
-        while result == Ok(true) && self.writing.borrow().is_none() {
+        while result == Ok(true) && !self.save_awaited() {
             result = self.global_step(ctx);
         }
         if result == Ok(true)
@@ -2597,12 +2606,6 @@ impl Editor {
         found.map(|item| item.source)
     }
 
-    fn guard_quit(&self, ctx: &dyn Calls, how: Quit) -> Result<bool, Error> {
-        let current = self.stay()?.draft;
-        Ok(self.repl_guard_origin(ctx, current, true)?
-            || self.guard_others(ctx, current, Some(how))?)
-    }
-
     /// A quit follows the unsaved draft; a Container door stays put.
     fn guard_others(
         &self,
@@ -2611,7 +2614,10 @@ impl Editor {
         quit: Option<Quit>,
     ) -> Result<bool, Error> {
         let held = |draft| self.draft_names.borrow().contains_key(&draft);
-        let Some((draft, source)) = other_unsaved(ctx, current, held)? else {
+        let forced = quit.is_some_and(Quit::forced);
+        let saving = self.saving_all(ctx)?.filter(|_| forced);
+        let skipped = |draft| draft == current || saving == Some(draft);
+        let Some((draft, source)) = other_unsaved(ctx, skipped, held)? else {
             return Ok(false);
         };
         let message = self.draft_path(ctx, draft, source)?.map_or_else(
@@ -2661,6 +2667,9 @@ impl Editor {
 
     fn abandon(&self, ctx: &dyn Calls, draft: Rd) -> Result<(), Error> {
         if self.stays.borrow().values().any(|stay| stay.draft == draft) {
+            return Ok(());
+        }
+        if self.discard_after_save(ctx, draft)? {
             return Ok(());
         }
         self.discard_modified(ctx, draft)?;
@@ -2805,42 +2814,6 @@ impl Editor {
         Ok(())
     }
 
-    fn save_all(&self, ctx: &dyn Calls, bang: bool) -> Result<bool, Error> {
-        if !self.repl_writable() {
-            return Ok(false);
-        }
-        let current = self.vim.borrow().buffer().ok_or(Error::Closed)?;
-        let candidates = self
-            .file_drafts(ctx, Some(current))?
-            .into_iter()
-            .map(|(draft, _)| draft)
-            .filter(|draft| !self.owns_directory_draft(*draft));
-        saves::continue_all(self, ctx, candidates.collect(), bang)
-    }
-
-    fn write_candidate(
-        &self,
-        ctx: &dyn Calls,
-        draft: Rd,
-        current: Rd,
-        bang: bool,
-    ) -> Result<bool, Error> {
-        if !unsaved_draft(ctx, draft)? {
-            return Ok(true);
-        }
-        if draft != current {
-            return self.start_other(ctx, draft, bang);
-        }
-        if self.vim.borrow().source().is_none() && self.stay()?.name.is_none() {
-            self.fails(&format!(
-                "E141: No file name for buffer {}",
-                named(ctx, draft)?
-            ));
-            return Ok(false);
-        }
-        self.start_write(ctx, bang)
-    }
-
     fn warn_stale(
         &self,
         ctx: &dyn Calls,
@@ -2860,26 +2833,6 @@ impl Editor {
         };
         self.fails(&format!("W12: {subject}changed {who}. {advice}"));
         Ok(())
-    }
-
-    /// A write that answered `Stale`: W12 said of that draft, its own
-    /// marked stale as any refused flush marks it.
-    fn write_failed(
-        &self,
-        ctx: &dyn Calls,
-        draft: Rd,
-        current: Rd,
-        error: Error,
-    ) -> Result<bool, Error> {
-        if error != Error::Stale {
-            self.fails(&format!("{E212}: {error:?}"));
-            return Ok(false);
-        }
-        if draft == current {
-            self.stale(ctx, None, |_| Err(Error::Stale))?;
-        }
-        self.warn_stale(ctx, Some(draft))?;
-        Ok(false)
     }
 
     /// `:exp[lore][!] [NAME]`: the Client asked to show an rd in this
@@ -3255,12 +3208,12 @@ fn draft_source(ctx: &dyn Calls, draft: Rd) -> Result<Option<Rd>, Error> {
 
 fn other_unsaved(
     ctx: &dyn Calls,
-    current: Rd,
+    skipped: impl Fn(Rd) -> bool,
     include_unnamed: impl Fn(Rd) -> bool,
 ) -> Result<Option<(Rd, Option<Rd>)>, Error> {
     let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
     for draft in ops::children(ctx, list)? {
-        if draft == current || !bufferlist::listed(ctx, draft)? {
+        if skipped(draft) || !bufferlist::listed(ctx, draft)? {
             continue;
         }
         let source = draft_source(ctx, draft)?;
@@ -3325,16 +3278,20 @@ fn neighbour(
     Some(&list[index])
 }
 
-fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+fn unsaved_draft(ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
+    changes(ctx, draft).map(|now| now.head != now.published)
+}
+
+/// The newest change of `draft`, and the newest one in its file.
+fn changes(mut ctx: &dyn Calls, draft: Rd) -> Result<history::Current, Error> {
     if !ops::info(ctx, draft)?.apis.contains(&history::hash()) {
-        return Ok(false);
+        return Ok(history::Current { head: 0, published: 0 });
     }
     let h = ctx.open(draft, Rights::READ)?;
     let result = history::Call(&mut ctx, h).current();
     let closed = ops::close(ctx, h);
     let now = result?;
-    closed?;
-    Ok(now.head != now.published)
+    closed.map(|()| now)
 }
 
 fn needs_eol(bytes: &[u8]) -> bool {

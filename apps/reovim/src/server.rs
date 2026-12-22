@@ -390,6 +390,18 @@ impl Links {
         Ok(())
     }
 
+    /// End every link and take no new one, as dropping the links does,
+    /// for an editor that stays only to see its save to the end.
+    pub(crate) fn close(&mut self, kernel: &Kernel) {
+        self.inbound = sync_channel(0).1;
+        self.queued = None;
+        while let Some(&link) = self.connections.keys().next() {
+            self.ended(kernel, link);
+        }
+        // Another editor may take the name while this one waits.
+        let _ = fs::remove(&std::mem::take(&mut self.socket));
+    }
+
     /// Observe readiness without consuming the next message.
     pub fn has_message(&mut self) -> bool {
         if self.queued.is_none() {

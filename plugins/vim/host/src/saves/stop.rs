@@ -1,0 +1,273 @@
+//! Typed keys wait for a save to end. A typed Ctrl-C ends the wait, and
+//! a save that is refused or fails drops the keys behind it.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use reovim_text_api::SAVE_CANCELLED;
+
+use super::{Batch, Calls, Content, E212, Editor, Error, Rd, Writing, ops};
+use crate::{Key, TYPED, unsaved_draft};
+
+/// The longest file name the row shows whole, with its quotes.
+const NAME: usize = 26;
+
+#[derive(Default)]
+pub struct Unwritten {
+    /// The files on the row, until the next key.
+    pub names: Vec<String>,
+    /// Failed saves whose file has not landed since, with the error.
+    failed: Vec<(String, String)>,
+}
+
+impl Editor {
+    /// What the row says while keys, or a quit, wait for a save, and
+    /// then which files the save left unwritten.
+    pub(crate) fn save_word(&self) -> Option<Vec<u8>> {
+        self.save_wait_word().or_else(|| {
+            let names = &self.unwritten.borrow().names;
+            let names: Vec<_> = names.iter().map(|name| cut(name)).collect();
+            let word = format!("not written: {}", names.join(", "));
+            (!names.is_empty()).then(|| word.into_bytes())
+        })
+    }
+
+    fn save_wait_word(&self) -> Option<Vec<u8>> {
+        let queued = self.queue.borrow().len();
+        let any = queued != 0 || self.held_quit.get().is_some();
+        if !any || !self.save_waiting() {
+            return None;
+        }
+        let word = if queued == 0 {
+            String::from("waiting for write, Ctrl-C stops it")
+        } else {
+            format!("waiting for write ({queued} queued), Ctrl-C stops it")
+        };
+        Some(word.into_bytes())
+    }
+
+    /// Stop the running save at a typed Ctrl-C, with every key before
+    /// it and all the save had left to do. A write that can no longer
+    /// be cancelled ends by itself and reports its result then.
+    pub(crate) fn stop_save(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let cut = self.queue.borrow().iter().position(|input| {
+            input.origin == TYPED && input.press.key == Key::Ctrl('c').code()
+        });
+        let Some(cut) = cut else { return Ok(()) };
+        if !self.save_awaited() {
+            return Ok(());
+        }
+        let Some(mut write) = self.writing.take() else { return Ok(()) };
+        // Any refusal means the same here: the write runs on by itself.
+        let cancelled = write.cancel(ctx).unwrap_or(false);
+        let name = self.write_name(ctx, &write);
+        let mut left = Vec::new();
+        if cancelled {
+            left.push(name.clone());
+        }
+        let batch = write.batch.take();
+        self.held_quit.set(None);
+        self.vim.borrow_mut().unpicked();
+        self.vim.borrow_mut().unheld();
+        let closed = if cancelled {
+            let closed = ops::close(ctx, write.held);
+            self.save_finished(ctx, SAVE_CANCELLED.into()).and(closed)
+        } else {
+            write.quit = None;
+            write.let_go = true;
+            self.writing.replace(Some(write));
+            Ok(())
+        };
+        let dropped = self.drop_wait(ctx, cut);
+        if let Some(batch) = batch {
+            left.extend(self.not_begun(ctx, batch)?);
+        }
+        if !left.is_empty() {
+            // The row cuts long names. `:messages` has them whole.
+            let line = format!("Not written: {}", left.join(", "));
+            self.messages.borrow().push(ctx, 3, &line)?;
+        }
+        self.left_unwritten(left);
+        if cancelled {
+            self.fails("Save stopped");
+        } else {
+            self.says(&format!("Stopped waiting, still saving {name}"));
+        }
+        self.publish_message(ctx).and(closed).and(dropped)
+    }
+
+    /// Every save of a Buffer that somebody asks for comes through here.
+    /// One that started no write is refused. `:{range}w` is no save.
+    pub(crate) fn save_asked(
+        &self,
+        ctx: &dyn Calls,
+        path: &str,
+        started: Result<bool, Error>,
+    ) -> Result<bool, Error> {
+        if started != Ok(true) {
+            let name = match path {
+                "" => self.file_name(ctx, self.stay()?.draft),
+                path => quoted(Some(path)),
+            };
+            self.not_written(ctx, name)?;
+        }
+        started
+    }
+
+    /// A save was refused, or it failed: name its file and drop the
+    /// keys behind it.
+    pub(super) fn not_written(
+        &self,
+        ctx: &dyn Calls,
+        name: String,
+    ) -> Result<(), Error> {
+        self.left_unwritten([name]);
+        self.drop_typed(ctx)
+    }
+
+    pub(super) fn drop_typed(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.held_quit.set(None);
+        self.vim.borrow_mut().unpicked();
+        self.save_refused.set(true);
+        // A key can be on its way in the turn that has the refusal.
+        let stay = self.stay()?;
+        let keys = stay.surface.region()?.take_keys(ctx)?.len() as u64;
+        stay.keyboard_pending.set(stay.keyboard_pending.get() + keys);
+        self.clear_inputs(ctx)
+    }
+
+    /// Keep these names on the row until the next key. The notice of a
+    /// later write does not replace them.
+    pub(super) fn left_unwritten(
+        &self,
+        names: impl IntoIterator<Item = String>,
+    ) {
+        let left = &mut self.unwritten.borrow_mut().names;
+        for name in names {
+            left.retain(|other| *other != name);
+            left.push(name);
+        }
+    }
+
+    /// Keep a save that failed until its file lands or the editor has
+    /// left. A write that is only refused is none, as in Neovim.
+    pub(super) fn failed(&self, name: String, error: String) {
+        if error.starts_with(E212) {
+            let failed = &mut self.unwritten.borrow_mut().failed;
+            failed.retain(|(file, _)| *file != name);
+            failed.push((name, error));
+        }
+    }
+
+    /// A later save of the file landed: its failure is history.
+    pub(super) fn saved_after_all(&self, ctx: &dyn Calls, write: &Writing) {
+        if self.unwritten.borrow().failed.is_empty() {
+            return;
+        }
+        let name = self.write_name(ctx, write);
+        self.unwritten.borrow_mut().failed.retain(|(file, _)| *file != name);
+    }
+
+    /// What to say of the failed saves after the editor has left.
+    pub(super) fn take_failed(&self) -> Option<String> {
+        let failed = core::mem::take(&mut self.unwritten.borrow_mut().failed);
+        let lines: Vec<_> = failed
+            .iter()
+            .map(|(name, error)| format!("not written: {name}: {error}"))
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\nreovim: "))
+    }
+
+    /// Take the word that a save was refused or failed. What was typed
+    /// before anybody could see that is to be dropped, not run.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// assert!(!editor.take_save_refused());
+    /// ```
+    pub fn take_save_refused(&self) -> bool {
+        self.save_refused.take()
+    }
+
+    fn not_begun(
+        &self,
+        ctx: &dyn Calls,
+        batch: Batch,
+    ) -> Result<Vec<String>, Error> {
+        if let Some(error) = batch.failure {
+            self.fails(&error);
+            self.publish_message(ctx)?;
+        }
+        self.changed_names(ctx, batch.remaining)
+    }
+
+    pub(super) fn changed_names(
+        &self,
+        ctx: &dyn Calls,
+        drafts: impl IntoIterator<Item = Rd>,
+    ) -> Result<Vec<String>, Error> {
+        let mut names = Vec::new();
+        for draft in drafts {
+            let changed = unsaved_draft(ctx, draft)?;
+            names.extend(changed.then(|| self.file_name(ctx, draft)));
+        }
+        Ok(names)
+    }
+
+    pub(super) fn write_name(
+        &self,
+        ctx: &dyn Calls,
+        write: &Writing,
+    ) -> String {
+        write.draft().map_or_else(
+            || quoted(write.named.relative.as_deref()),
+            |draft| self.file_name(ctx, draft),
+        )
+    }
+
+    /// The file of `draft`, or the file that a mounted view changes.
+    /// Kept names answer first, so a frame asks the server nothing.
+    pub(super) fn file_name(&self, ctx: &dyn Calls, draft: Rd) -> String {
+        let draft = self.mounted_file(draft).map_or(draft, |(file, _)| file);
+        let kept = self.named(ctx, None, Content::Buffer(draft)).relative;
+        let name =
+            kept.or_else(|| self.draft_path(ctx, draft, None).ok().flatten());
+        quoted(name.as_deref())
+    }
+
+    /// Whether a save runs that nobody has stopped waiting for. A typed
+    /// Ctrl-C must then reach the editor past any number of keys.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// assert!(!editor.save_awaited());
+    /// ```
+    #[must_use]
+    pub fn save_awaited(&self) -> bool {
+        self.writing.borrow().as_ref().is_some_and(|write| !write.let_go)
+    }
+
+    /// Refuse a save while the one before it has no result yet.
+    pub(crate) fn save_unfinished(&self) -> bool {
+        let running = self.writing.borrow().is_some();
+        if running {
+            self.fails("The last save is still finishing");
+        }
+        running
+    }
+}
+
+fn quoted(name: Option<&str>) -> String {
+    name.map_or_else(|| String::from("[No Name]"), |name| format!("\"{name}\""))
+}
+
+/// The end of a long name says more than its start.
+fn cut(name: &str) -> String {
+    let long = name.chars().count().saturating_sub(NAME);
+    if long == 0 {
+        return name.into();
+    }
+    let end: String = name.chars().skip(long + 2).collect();
+    format!("\"…{end}")
+}

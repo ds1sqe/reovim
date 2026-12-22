@@ -150,6 +150,7 @@ impl Editor {
     }
 
     pub(super) fn queued(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        self.stop_save(ctx)?;
         if self.poll_history(ctx)? {
             return Ok(());
         }

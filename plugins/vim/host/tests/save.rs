@@ -4,6 +4,12 @@ mod bindings;
 mod common;
 #[path = "save/leave.rs"]
 mod leave;
+#[path = "save/queued_quit.rs"]
+mod queued_quit;
+#[path = "save/refused.rs"]
+mod refused;
+#[path = "save/stop.rs"]
+mod stop;
 
 use std::rc::Rc;
 
@@ -32,13 +38,23 @@ fn with_host(
     init: &str,
     make_host: fn(&Rig) -> Rc<Host>,
 ) -> (Rig, Rc<SaveSource>, Rc<Host>, Tui) {
+    let (rig, source, host, tui, _) = with_editor(name, init, make_host);
+    (rig, source, host, tui)
+}
+
+fn with_editor(
+    name: &str,
+    init: &str,
+    make_host: fn(&Rig) -> Rc<Host>,
+) -> (Rig, Rc<SaveSource>, Rc<Host>, Tui, Rc<Editor>) {
     let rig = Rig::new(name);
     let source = SaveSource::new(b"before\n");
     rig.load("controlled", source.booted()).unwrap();
     let host = make_host(&rig);
+    let editor = Editor::with_init(init.into());
     let dev = reovim_client::dev::boot(
         &host,
-        common::one(Editor::with_init(init.into())),
+        common::one(editor.clone()),
         rig.clipping(),
         "",
         None,
@@ -65,7 +81,13 @@ fn with_host(
         .unwrap();
     let mut tui = Tui::open(host.clone(), dev).unwrap();
     tui.tick().unwrap();
-    (rig, source, host, tui)
+    (rig, source, host, tui, editor)
+}
+
+fn messages(host: &Host) -> String {
+    let ctx = host.own();
+    let rd = cell::resolve(&ctx, ROOT, "/self/vim/messages").unwrap();
+    String::from_utf8(ops::bytes(&ctx, rd).unwrap()).unwrap()
 }
 
 fn saving(host: &Host) -> saving::State {
@@ -225,16 +247,22 @@ fn failed_write_quit_reports_the_error_and_keeps_the_modified_buffer() {
 }
 
 fn second(rig: &Rig, host: &Host) -> Rc<SaveSource> {
+    file(rig, host, "second")
+}
+
+/// One more open file, with a `y` typed before its text.
+fn file(rig: &Rig, host: &Host, name: &str) -> Rc<SaveSource> {
     use reovim_client_api::buffers;
     use reovim_kernel_interface::{Calls, Rights};
     use reovim_text_api::text;
-    let source = SaveSource::new(b"second\n");
-    rig.load("second", source.booted()).unwrap();
+    let source = SaveSource::new(format!("{name}\n").as_bytes());
+    rig.load(name, source.booted()).unwrap();
     let ctx = host.own();
     let mut caller = &ctx as &dyn Calls;
     let list = cell::resolve(&ctx, ROOT, "/self/dev/buffers").unwrap();
     let held = ctx.open(list, Rights::WRITE).unwrap();
-    let over = cell::resolve(&ctx, ROOT, "/module/second/file").unwrap();
+    let path = format!("/module/{name}/file");
+    let over = cell::resolve(&ctx, ROOT, &path).unwrap();
     let draft = buffers::Call(&mut caller, held).open(over).unwrap();
     reovim_sdk::ops::close(&ctx, held).unwrap();
     let h = ctx.open(draft, Rights::WRITE).unwrap();

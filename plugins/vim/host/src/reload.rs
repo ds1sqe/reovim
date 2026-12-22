@@ -35,8 +35,9 @@ impl Editor {
         ctx: &dyn Calls,
         rd: Rd,
     ) -> Result<bool, Error> {
-        let busy =
-            self.writing.borrow().is_some() || Self::pending_discard(ctx, rd)?;
+        let busy = self.save_awaited()
+            || self.installing() == Some(rd)
+            || Self::pending_discard(ctx, rd)?;
         if busy {
             self.fails(PENDING);
         }
@@ -54,7 +55,7 @@ impl Editor {
                 super::window_commands::last_window(ctx, call)
             })?
             || self.repl_guard_origin(ctx, rd, false)?
-            || super::other_unsaved(ctx, rd, held)?.is_some()
+            || super::other_unsaved(ctx, |draft| draft == rd, held)?.is_some()
         {
             self.fails(PENDING);
         } else {

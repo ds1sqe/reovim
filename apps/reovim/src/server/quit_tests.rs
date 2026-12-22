@@ -93,7 +93,7 @@ fn quit(name: &str, late: bool) {
     let result = crate::tui::finish_terminal(
         &owner,
         &editor,
-        Some(&links),
+        Some((&*links, &*kernel)),
         Ok(0),
         leave,
         &mut Vec::new(),
@@ -168,7 +168,7 @@ fn quit_with_stopped_peer(keys: &str, code: u8) {
     let result = crate::tui::finish_terminal(
         &owner,
         &editor,
-        Some(&links),
+        Some((&*links, &*kernel)),
         Ok(code),
         || {
             restored = true;

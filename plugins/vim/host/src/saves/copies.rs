@@ -145,8 +145,8 @@ impl Editor {
         dest: Destination,
         image: Image,
     ) -> Result<bool, Error> {
-        if self.writing.borrow().is_some() {
-            return Err(Error::Busy);
+        if self.save_unfinished() {
+            return Ok(false);
         }
         self.save_capacity()?;
         self.save_started(ctx)?;
@@ -173,6 +173,10 @@ impl Editor {
             Some(CopyJob { image, at: 0 }),
             made,
         );
+        // A file that is not there yet has only the name typed for it.
+        if let Some(write) = self.writing.borrow_mut().as_mut() {
+            write.named.relative.get_or_insert_with(|| name.into());
+        }
         Ok(true)
     }
 

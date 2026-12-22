@@ -1,9 +1,12 @@
 //! The terminal owner decides whether to keep serving attached editors.
 
 use super::{
-    Calls, Editor, Error, Fail, Fault, Host, Links, RefCell, Write, cell, ops,
-    report_exit, term,
+    Calls, Duration, Editor, Error, Fail, Fault, Host, Kernel, Links, RefCell,
+    Write, cell, ops, report_exit, term,
 };
+
+/// The links that a bare editor serves, on the Kernel of its thread.
+pub type Served<'a> = (&'a RefCell<Links>, &'a Kernel);
 
 // The embedded server runs on this thread. A lookup of a peer's
 // state pumps its requests through Local::pause, including the reads
@@ -33,34 +36,63 @@ fn writing(ctx: &dyn Calls, client: reovim_client::Rd) -> bool {
     }
 }
 
+/// The line for the saves that failed and whose files have not landed
+/// since. Whoever started the editor learns of them no other way. A
+/// running one is awaited first. A signal or a Ctrl-C ends that wait
+/// only for an editor on a server: main waits for the files of this
+/// process anyway, and says nothing before.
+fn after_save(
+    host: &Host,
+    editor: &Editor,
+    mut links: Option<Served>,
+) -> Option<String> {
+    let remote = links.is_none();
+    editor.finish_save(&host.own(), || {
+        // Nobody serves the other editors from here on.
+        if let Some((links, kernel)) = links.take() {
+            links.borrow_mut().close(kernel);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        host.poll_owned();
+        // An editor on the same server may be asking for our state.
+        let _ = host.wire().since();
+        host.serve();
+        !(remote && (term::stopped() || term::interrupted()))
+    })
+}
+
 /// A forced exit cannot wait for peer replies. Dropping producers
 /// abandons unfinished stages. Main waits for sealed installations
 /// and cleanup after the terminal has been restored.
 pub fn finish_terminal(
     served: &Host,
     editor: &Editor,
-    links: Option<&RefCell<Links>>,
+    links: Option<Served>,
     result: Result<u8, Fail>,
     leave: impl FnOnce() -> Result<(), reovim_host::Error>,
     terminal: &mut dyn Write,
 ) -> Result<u8, Fail> {
     if result.is_ok()
         && !editor.forced_exit()
-        && let Some(links) = links
+        && let Some((links, _)) = links
     {
         wait_for_writes(served, links);
     }
     let _ = leave();
-    if term::stopped() {
-        return Err(Fail::Signal);
-    }
-    if links.is_none()
+    let result = if term::stopped() { Err(Fail::Signal) } else { result };
+    if !matches!(result, Err(Fail::Signal))
+        && links.is_none()
         && let Some(message) = editor.take_exit_warning()
     {
         report_exit(&served.own(), &message, terminal);
     }
+    if matches!(result, Ok(_) | Err(Fail::Signal))
+        && let Some(line) = after_save(served, editor, links)
+    {
+        return Err(Fail::Typed(1, line));
+    }
     let mut wire = served.wire();
-    if !wire.server_lost() {
+    if matches!(result, Err(Fail::Signal)) || !wire.server_lost() {
         return result;
     }
     let Some(op) = wire.take_broken_reply() else {

@@ -1,6 +1,6 @@
 //! The background services the terminal loop ticks between keys.
 
-use super::{Editor, Host, Links, Rc, RefCell, Tui};
+use super::{Editor, Host, Rc, Served, Tui};
 
 pub(super) struct Services {
     pub(super) git: Rc<reovim_plugin_git::Git>,
@@ -31,7 +31,7 @@ impl Services {
 pub(super) fn editor(
     init: Option<String>,
     home: Option<String>,
-    links: Option<&RefCell<Links>>,
+    links: Option<Served>,
 ) -> Rc<Editor> {
     let editor = init.map_or_else(Editor::new, Editor::with_init);
     editor.set_home_directory(home);

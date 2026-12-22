@@ -27,9 +27,14 @@ use crate::server::{EDITOR_PREFIX, Links};
 use crate::{Fail, local::Local, log::Sink, remote::Remote};
 
 mod exit;
-pub use exit::finish_terminal;
+pub use exit::{Served, finish_terminal};
 mod services;
 use services::Services;
+mod typed;
+use typed::{
+    Ahead, Drawing, drop_refused, next_pointer, pending_input, save_stop,
+    terminal_input,
+};
 
 /// Poll input before background work. The bare form also serves peers.
 type Serve<'a> = &'a mut dyn FnMut(bool) -> Result<Option<term::Event>, Fail>;
@@ -171,7 +176,7 @@ pub fn bare(
             }
             Ok(input)
         },
-        Some(&links),
+        Some((&*links, &*kernel)),
     );
     // The quit key may have logged after the last input poll.
     if let Some(sink) = &mut sink
@@ -256,7 +261,7 @@ fn run(
     waiting: Option<&wake::Receiver>,
     notifier: Option<&wake::Sender>,
     serve: Serve,
-    links: Option<&RefCell<Links>>,
+    links: Option<Served>,
 ) -> Result<u8, Fail> {
     let host = loaded.host;
     host.bind_jobs(Box::new(|name, input| {
@@ -525,14 +530,6 @@ fn initialize(
     Ok(step)
 }
 
-fn pending_input(
-    queued: &mut Option<term::Event>,
-    admit: bool,
-    serve: Serve,
-) -> Result<Option<term::Event>, Fail> {
-    if admit && queued.is_some() { Ok(queued.take()) } else { serve(admit) }
-}
-
 fn hosted_notice(
     tui: &mut Tui,
     failure: Fail,
@@ -545,7 +542,7 @@ fn hosted_notice(
 fn terminal_step(
     tui: &mut Tui,
     event: Option<term::Event>,
-    queued: &mut Option<term::Event>,
+    queued: &mut Ahead,
     shape: &mut Option<u64>,
     editor: &Editor,
 ) -> Result<Step, Fail> {
@@ -585,17 +582,17 @@ fn drive(
     let probes = matches!(mode.as_deref(), Some("all" | "present"));
     let trace = crate::frame_trace::Trace::open(host, tui)?;
     let mut fault = None;
-    let mut drawn = draw(tui, &mut shape, host, probes, trace, fault.as_ref())?;
+    let with = (host, editor, probes, trace);
+    let mut queued = Ahead::new();
+    let mut drawn = draw(tui, &mut shape, with, fault.as_ref(), &mut queued)?;
     match initialize(tui, host, editor)? {
         Step::Changed => {
-            drawn = draw(tui, &mut shape, host, probes, trace, fault.as_ref())?;
+            drawn = draw(tui, &mut shape, with, fault.as_ref(), &mut queued)?;
         }
         Step::Quit(code) => return Ok(code),
         Step::Same => {}
     }
     let mut idle = Instant::now();
-
-    let mut queued = None;
     let mut pick_slice = Duration::from_millis(4);
     loop {
         let turn = Instant::now();
@@ -606,8 +603,11 @@ fn drive(
         let fault_changed = next_fault != fault;
         fault = next_fault;
         let admit = editor.input_room();
-        let event = pending_input(&mut queued, admit, serve)
-            .or_else(|failure| hosted_notice(tui, failure))?;
+        let event = match save_stop(&mut queued, editor)? {
+            Some(stop) => Some(stop),
+            None => pending_input(&mut queued, admit, serve)
+                .or_else(|failure| hosted_notice(tui, failure))?,
+        };
         #[cfg(test)]
         history_tests::before_background(event);
         let event = if event.is_some() {
@@ -657,7 +657,7 @@ fn drive(
             Step::Same => {}
             Step::Changed => {
                 let result =
-                    draw(tui, &mut shape, host, probes, trace, fault.as_ref());
+                    draw(tui, &mut shape, with, fault.as_ref(), &mut queued);
                 observed_input(host, key, admitted, result.is_err());
                 drawn = result?;
             }
@@ -681,7 +681,7 @@ fn drive(
 fn pointer_step(
     tui: &mut Tui,
     point: term::Pointer,
-    queued: &mut Option<term::Event>,
+    queued: &mut Ahead,
     editor: &Editor,
 ) -> Result<Step, Fail> {
     let mut next = Some(point);
@@ -694,19 +694,6 @@ fn pointer_step(
         }
     }
     tui.tick().map_err(Into::into)
-}
-
-fn next_pointer(
-    queued: &mut Option<term::Event>,
-    admit: bool,
-) -> Result<Option<term::Pointer>, Fail> {
-    match terminal_input(admit, 0, None)? {
-        Some(term::Event::Pointer(point)) => Ok(Some(point)),
-        other => {
-            *queued = other;
-            Ok(None)
-        }
-    }
 }
 
 fn pointer_event(
@@ -762,10 +749,9 @@ fn prepare_idle(editor: &Editor, ctx: &dyn Calls, idle: Duration) {
 fn draw(
     tui: &mut Tui,
     shape: &mut Option<u64>,
-    host: &Host,
-    probes: bool,
-    trace: Option<crate::frame_trace::Trace>,
+    (host, editor, probes, trace): Drawing,
     fault: Option<&Fault>,
+    queued: &mut Ahead,
 ) -> Result<(u16, u16), Fail> {
     let (cols, rows) = term::size()?;
     let traced = trace.map(|trace| trace.start(host)).transpose()?;
@@ -776,6 +762,8 @@ fn draw(
     });
     observed(host, Stage::Frame, start, frame.is_err());
     let frame = frame?;
+    // Drawing can be what finds the refusal.
+    drop_refused(queued, editor)?;
     let traced =
         traced.map(crate::frame_trace::Started::constructed).transpose()?;
     let start = probes.then(Instant::now);
@@ -888,18 +876,6 @@ const fn map(key: term::Key) -> Key {
     }
 }
 
-fn terminal_input(
-    admit: bool,
-    wait: u64,
-    wake: Option<&wake::Receiver>,
-) -> Result<Option<term::Event>, reovim_host::Error> {
-    if !admit {
-        std::thread::sleep(Duration::from_millis(wait.min(2)));
-        return Ok(None);
-    }
-    wake.map_or_else(|| term::poll(wait), |wake| term::poll_woken(wait, wake))
-}
-
 fn execution_event(
     tui: &mut Tui,
     host: &Host,
@@ -970,6 +946,10 @@ pub mod history_tests;
 mod children_tests;
 #[cfg(test)]
 mod diagnostic_tests;
+#[cfg(test)]
+mod leave_tests;
+#[cfg(test)]
+mod typed_tests;
 
 #[cfg(test)]
 mod tests {

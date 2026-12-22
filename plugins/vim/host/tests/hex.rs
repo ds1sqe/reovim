@@ -247,15 +247,15 @@ fn mounted_views_live_until_the_last_window_leaves_them() {
 
 impl Scene {
     fn large(name: &str) -> Self {
-        Self::large_source(name, 100_000_000, false)
+        Self::sized(name, 100_000_000, false)
     }
 
-    fn large_source(name: &str, size: u64, linked: bool) -> Self {
+    fn sized(name: &str, bytes: u64, linked: bool) -> Self {
         let rig = Rig::new(name);
         rig.load("hex", reovim_module_hex::boot("")).unwrap();
         std::fs::File::create(rig.dir().join("f"))
             .unwrap()
-            .set_len(size)
+            .set_len(bytes)
             .unwrap();
         if linked {
             std::fs::hard_link(rig.dir().join("f"), rig.dir().join("alias"))
@@ -386,7 +386,7 @@ fn large_hex_writes_source_bytes_while_later_edits_remain_modified() {
 #[test]
 fn large_hex_names_refusal_of_link_preserving_in_place_save() {
     use std::os::unix::fs::FileExt;
-    let mut scene = Scene::large_source("large-linked", 100_000_000, true);
+    let mut scene = Scene::sized("large-linked", 100_000_000, true);
     scene.go(":mount hex<CR>10lrA:w<CR>");
     let expected = format!(
         "E212: Can't open file for writing: {} has other names and is too \

@@ -464,7 +464,6 @@ pub fn canonical(name: &str) -> &str {
 
 impl crate::Quit {
     /// The quit requested by a canonical command with no arguments.
-    /// Both dispatch and the save queue use this classification.
     ///
     /// ```
     /// use reovim_plugin_vim::{Quit, bins::canonical};
@@ -483,7 +482,7 @@ impl crate::Quit {
         }
     }
 
-    /// Whether this quit can leave without waiting for writes.
+    /// Whether this quit leaves changes that nobody asked to save.
     ///
     /// ```
     /// use reovim_plugin_vim::Quit;

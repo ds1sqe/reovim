@@ -16,7 +16,6 @@ use reovim_client_api::{origin::TYPED, resolver::Input};
 use crate::{Effect, Key, Mode, Pending};
 
 mod hints;
-mod quit;
 
 /// What the map makes of the keys held so far.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -138,14 +137,6 @@ fn read_keys(keys: &str, leader: &str) -> Option<Vec<Key>> {
 }
 
 impl Keymap {
-    fn deadline(&self, when: u64) -> u64 {
-        when.saturating_add(u64::from(self.timeout_ms) * 1_000_000)
-    }
-
-    const fn in_time(&self, deadline: u64, when: u64, next: bool) -> bool {
-        when < deadline || (self.timeout_ms == 0 && next)
-    }
-
     /// The keys KEYS spells, every `<Leader>` standing for the leader
     /// as it is now. `None` for a spelling the notation does not read
     /// and for one that spells no key at all.
@@ -472,7 +463,11 @@ impl crate::Vim {
     pub fn binding_deadline(&self) -> Option<u64> {
         self.held.shorter.as_ref()?;
         let last = self.held.keys.last()?;
-        Some(self.keymap.deadline(last.press.when))
+        Some(
+            last.press
+                .when
+                .saturating_add(u64::from(self.keymap.timeout_ms) * 1_000_000),
+        )
     }
 
     /// Resolve a waiting binding before consuming the next input. Pass
@@ -499,7 +494,7 @@ impl crate::Vim {
         next: Option<Key>,
     ) -> Option<crate::Effect> {
         let deadline = self.binding_deadline()?;
-        if self.keymap.in_time(deadline, when, next.is_some())
+        if (when < deadline || (self.keymap.timeout_ms == 0 && next.is_some()))
             && self.continues_binding(next?)
         {
             return None;

@@ -11,7 +11,7 @@ use reovim_sdk::{cell, ops};
 use reovim_text_api::{history, text};
 
 #[test]
-fn a_forced_quit_can_stop_a_save_behind_a_held_edit() {
+fn ctrl_c_can_stop_a_save_behind_a_held_edit() {
     let rig = Rig::new("quit-held-edit");
     rig.file("file", b"before\n");
     let host = rig.utilities();
@@ -31,7 +31,7 @@ fn a_forced_quit_can_stop_a_save_behind_a_held_edit() {
     typed(&mut tui, "AB<Esc>:w<CR>");
     let running = reovim_rig::save_state(&host).unwrap();
     assert_eq!(running.phase, "running");
-    assert_eq!(typed(&mut tui, "ZQ"), reovim_client_tui::Step::Quit(0));
+    assert_eq!(typed(&mut tui, "<C-c>ZQ"), reovim_client_tui::Step::Quit(0));
     let state = reovim_rig::save_state(&host).unwrap();
     assert_eq!(state.sequence, running.sequence);
     assert_eq!(state.phase, "failed");
@@ -202,6 +202,12 @@ fn a_pending_undo_keeps_later_keys_and_consumes_one_per_frame() {
         assert!(editor.waiting());
     }
     assert!(editor.message().contains("waiting for write"));
+    // Ctrl-C does not stop an undo, so the row must not offer it.
+    let ctx = host.own();
+    let pending = "/self/vim/pending";
+    let pending = reovim_sdk::cell::resolve(&ctx, reovim_client::ROOT, pending);
+    let pending = reovim_sdk::ops::bytes(&ctx, pending.unwrap()).unwrap();
+    assert_eq!(pending, b"");
     assert_eq!(tui.frame(80, 24).unwrap().lines[0], "before after");
     rig.hold_flush(false);
     for _ in 0..512 {

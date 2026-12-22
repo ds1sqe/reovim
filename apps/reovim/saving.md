@@ -51,30 +51,69 @@ the `�` it was shown and says so.
 
 ## Leaving during a save
 
-At the start of a Normal command, `ZQ`, `:q!`, `:qa!` and `:cq` can stop
-a write. They may pass queued plain motions. An edit, a prompt or a
-mapping already under way still takes its keys first. If a binding stops
-matching, Vim gives back the keys it did not use. For example, binding
-`Zx` still lets `ZQ` quit. A shorter quit binding can also win when its
-wait for another key ends. `ZZ` and `:wq` wait for the write to finish.
+Every save you ask for finishes before the keys typed after it run. `ZQ`,
+`:q!`, `:qa!` and `:cq` wait too, so they end as they would after a fast
+save. `:q!` throws away only changes that nobody asked to save, and
+`:wqa` writes every file even if `:qa!` follows it at once.
 
-Until the server accepts the complete copy (the seal), leaving stops the
-stream, removes its temporary and keeps the old file. A write sent as
-one block is sealed from the start. A sealed write finishes even if its
-window closes. When a split remains, read `/self/vim/saving` for the same
-save number. A stopped write reports `failed` with the reason `cancelled`.
-A sealed write reports its actual result when it arrives.
+If a save is refused or fails, the keys typed behind it are dropped and
+the editor stays open. The other files of a `:wa` or `:wqa` are still
+written. The row says `not written: "NAME"` until the next key, even if
+another file is written in the meantime. A long name loses its start, so
+that the words stay. A buffer with no name is an exception: `:wa` passes
+over it with E141, and the keys behind it run. A refused write of some lines,
+such as `:2,3w NAME`, is no save of the buffer and drops nothing.
 
-If the Client is in a frame that cannot wait for a server reply, it
-can still stop a write before requesting the bytes. Once it has asked
-the server to capture them, closing a split lets that save finish.
-The remaining window gets the result on the same save number.
+Only typed keys are dropped. A sourced file runs on after a refused `w`, as
+in Neovim, so a `q!` on its next line leaves without the changes. It is the
+same when a key is bound to `source`.
+
+While keys wait, the row says `waiting for write (4 queued), Ctrl-C stops
+it`. The same words are in `/self/vim/pending`. Type Ctrl-C to stop a save
+that is slow or never ends. The editor takes it however many keys wait.
+It drops the keys typed before the Ctrl-C, a quit among them, and the
+files a `:wa` or `:wqa` had not begun. The row names what was not written,
+and `:messages` has the full names. The buffers keep their changes, and
+`:q!` then leaves. A Ctrl-C from a macro or a mapping does not count.
+
+Until the server accepts the complete copy (the seal), Ctrl-C stops the
+stream, removes its temporary and keeps the old file. The save in
+`/self/vim/saving` then reports `failed` with the reason `cancelled`. A
+write sent as one block is sealed from the start. Ctrl-C cannot stop a
+sealed write, but the editor stops waiting for it and takes keys again.
+Its result appears when it arrives, under the same save number, even if
+its window has closed. Until then another save is refused with `The last
+save is still finishing`. What you change after the Ctrl-C is in no write,
+so a quit asks about it as usual.
+
+If you leave before the result, with `:q!` for example, the terminal comes
+back at once and the editor's process ends when the file is written. The
+other editors attached to a hosting editor lose their link at once. They
+do not wait for its save. If the save never ends, because the disk hangs,
+the process stays and no signal but SIGKILL ends it.
+
+If you leave while a save has failed, the terminal gets one line for its
+file, such as `reovim: not written: "NAME": E212: ...`, and the exit code
+is 1. It is so after `:q!`, `ZQ`, `:qa!`, `:cq`, SIGTERM and SIGHUP, and also
+when the row has shown the failure before. So Git, or a script that started
+the editor, learns that the file was not written. A later save of the same
+file that lands takes the failure back. A write that is only refused, such
+as E505, W12 or one without a name, is no failed save: `:q!` then leaves
+with 0, as in Neovim.
+
+For an editor on a server, Ctrl-C or SIGTERM ends this wait too. If the save
+still runs, the line says `still saving "NAME"`. If the link ends first, by
+SIGTERM during a save for example, it says `link gone, not known whether
+"NAME" was written`. Both exit with 1.
+
+A remote editor reads no key while its server does not answer, for
+example when the server has been stopped. Ctrl-C does nothing then, not
+even in the wait after leaving. Only SIGTERM or SIGHUP ends it, or SIGINT
+sent from outside while the editor is open. It restores the terminal first.
 
 When the hosting editor exits by force, it skips asking attached editors
 about their writes. Their unsealed copies are dropped on disconnect.
-Ordinary quits wait for attached editors. A remote editor receiving
-SIGTERM, SIGHUP or SIGINT while waiting for a reply restores the terminal
-and exits even if the server has stopped.
+Ordinary quits wait for attached editors.
 
 ## Installation and cleanup
 

@@ -37,7 +37,7 @@ impl View {
         let mut scene = match self {
             // Little over the 64 MiB from which a file is paged: every
             // save writes all of it.
-            Self::Paged => Scene::large_source(name, 68_000_000, false),
+            Self::Paged => Scene::sized(name, 68_000_000, false),
             Self::Text | Self::Hex => Scene::text(name),
         };
         if self != Self::Text {

@@ -251,3 +251,19 @@ pub fn current_window(host: &Host) -> reovim_kernel_interface::Rd {
     ops::close(ctx, h).unwrap();
     window
 }
+
+/// Run a command of Vim's as another program does, with no keys.
+pub fn call(host: &Host, name: &str) {
+    use reovim_sdk::dynamic::Value;
+    use reovim_sdk::{cell, dynamic, ops, walk::ROOT};
+    let ctx = host.own();
+    let path = format!("/self/vim/bin/{name}");
+    let command = cell::resolve(&ctx, ROOT, &path).unwrap();
+    let (hash, method) = ops::method(&ctx, command, "value").unwrap();
+    let input = Value::Record(vec![
+        ("surface".into(), Value::Utf8("/self/vim".into())),
+        ("args".into(), Value::Record(Vec::new())),
+    ]);
+    let input = dynamic::encode(&method.input, &input).unwrap();
+    ops::call(&ctx, command, hash, &method, input).unwrap();
+}

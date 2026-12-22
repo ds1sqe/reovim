@@ -2,13 +2,15 @@
 //! Input stays queued through every candidate in a write-all batch.
 //! Range jobs replace bytes without changing a Buffer's published revision.
 
+mod all;
 mod copies;
 mod quit;
+mod stop;
 #[cfg(test)]
 mod tests;
 use super::source_names::Named;
 use super::write_targets::Destination;
-use alloc::collections::VecDeque;
+use all::{Batch, advance};
 use alloc::string::String;
 use alloc::vec::Vec;
 use copies::CopyJob;
@@ -16,6 +18,7 @@ use core::fmt::Write as _;
 use reovim_kernel_interface::Rights;
 use reovim_sdk::store;
 use reovim_text_api::{SAVE_STATUS_BYTES, write_guard};
+pub use stop::Unwritten;
 
 use super::{
     Calls, E32, E37, E212, Editor, Error, Handle, Quit, Rd, decode, format,
@@ -90,8 +93,15 @@ pub struct Writing {
     batch: Option<Batch>,
     target: Option<Rd>,
     refusal: Option<&'static str>,
-    pub(super) quit: Option<Quit>,
+    quit: Option<Quit>,
     pub(super) global: bool,
+    /// Ctrl-C ended the wait. Only the result is still to come.
+    let_go: bool,
+    /// The newest change that no quit asks about: the last one in this
+    /// write, or a later one that a forced quit gave up.
+    settled: Option<u64>,
+    /// The changes after this write go once it has ended.
+    discard: bool,
 }
 
 enum Overwrite {
@@ -155,7 +165,9 @@ impl Editor {
         &self,
         refusal: &'static str,
     ) -> Result<(), Error> {
-        if let Some(write) = self.writing.borrow_mut().as_mut() {
+        if let Some(write) = self.writing.borrow_mut().as_mut()
+            && !write.let_go
+        {
             write.refusal = Some(refusal);
             self.says(refusal);
             return Err(Error::Busy);
@@ -163,11 +175,8 @@ impl Editor {
         Ok(())
     }
 
-    pub(super) fn reset_finished_save(&self, following: bool) {
+    pub(super) fn reset_finished_save(&self) {
         let mut state = self.save_state.borrow_mut();
-        if following && state.error == reovim_text_api::SAVE_CANCELLED {
-            return;
-        }
         if state.phase != "running" {
             state.phase = "idle".into();
             state.directory.clear();
@@ -190,7 +199,11 @@ impl Editor {
     pub(super) fn save_waiting(&self) -> bool {
         let writing = self.writing.borrow();
         let Some(write) = writing.as_ref() else { return false };
-        if write.quit.is_some()
+        if write.let_go {
+            return false;
+        }
+        if self.held_quit.get().is_some()
+            || write.quit.is_some()
             || write.global
             || write.batch.is_some()
             || write.target.is_some()
@@ -220,7 +233,7 @@ impl Editor {
             return self.close_output(ctx);
         }
         if !self.repl_writable() {
-            return Ok(());
+            return self.save_asked(ctx, path, Ok(false)).map(drop);
         }
         let stay = self.stay()?;
         if only_changed
@@ -229,23 +242,29 @@ impl Editor {
         {
             return self.finish_quit(ctx, Quit::Write);
         }
-        let started = if path.is_empty() {
-            self.start_write(ctx, bang)?
-        } else {
-            self.start_write_as(ctx, path, bang)?
-        };
-        if started {
+        if self.save(ctx, path, bang)? {
             self.writing.borrow_mut().as_mut().ok_or(Error::Closed)?.quit =
                 Some(Quit::Write);
         }
         Ok(())
     }
 
-    pub(super) fn start_write(
+    /// `:w`, or `:w PATH` with a path.
+    pub(super) fn save(
         &self,
         ctx: &dyn Calls,
+        path: &str,
         bang: bool,
     ) -> Result<bool, Error> {
+        let started = if path.is_empty() {
+            self.start_write(ctx, bang)
+        } else {
+            self.start_write_as(ctx, path, bang)
+        };
+        self.save_asked(ctx, path, started)
+    }
+
+    fn start_write(&self, ctx: &dyn Calls, bang: bool) -> Result<bool, Error> {
         if self.vim.borrow().source().is_some() {
             return self.start_job(ctx, None, bang, None);
         }
@@ -256,12 +275,16 @@ impl Editor {
         self.start_write_as(ctx, &rooted(&name), bang)
     }
 
-    pub(super) fn start_write_as(
+    fn start_write_as(
         &self,
         ctx: &dyn Calls,
         name: &str,
         bang: bool,
     ) -> Result<bool, Error> {
+        // Resolving a new name can already make its directories.
+        if self.save_unfinished() {
+            return Ok(false);
+        }
         let Some(dest) = self.admitted(ctx, self.stay()?.draft, name, bang)
         else {
             return Ok(false);
@@ -284,8 +307,8 @@ impl Editor {
         bang: bool,
         made: Option<String>,
     ) -> Result<bool, Error> {
-        if self.writing.borrow().is_some() {
-            return Err(Error::Busy);
+        if self.save_unfinished() {
+            return Ok(false);
         }
         let stay = self.stay()?;
         self.save_capacity()?;
@@ -319,8 +342,8 @@ impl Editor {
         target: Rd,
         bytes: Vec<u8>,
     ) -> Result<bool, Error> {
-        if self.writing.borrow().is_some() {
-            return Err(Error::Busy);
+        if self.save_unfinished() {
+            return Ok(false);
         }
         self.save_capacity()?;
         let stay = self.stay()?;
@@ -417,6 +440,11 @@ impl Editor {
             self.draining.set(self.draining.get() || captured.revision == 0);
         }
         self.track(ctx, (job, held), content, target, None, made);
+        if let (Some(write), Content::Buffer(draft)) =
+            (self.writing.borrow_mut().as_mut(), content)
+        {
+            write.settled = super::changes(ctx, draft).ok().map(|now| now.head);
+        }
         Ok(true)
     }
 
@@ -442,6 +470,9 @@ impl Editor {
             refusal: None,
             quit: None,
             global: false,
+            let_go: false,
+            settled: None,
+            discard: false,
         }));
         self.says("writing");
     }
@@ -466,7 +497,6 @@ impl Editor {
             return Err(error);
         }
         let message = format!("{E212}: {error:?}");
-        self.clear_inputs(ctx)?;
         self.fails(&message);
         self.candidate_refused(ctx, message)?;
         Ok(false)
@@ -535,6 +565,7 @@ impl Editor {
         } else {
             Ok(())
         };
+        self.saved_after_all(ctx, &write);
         self.written(write.made.as_deref().unwrap_or(&directory), &partial);
         let mut reported = self.publish_message(ctx);
         if let Err(error) = prose {
@@ -544,7 +575,23 @@ impl Editor {
         } else if let Some(refusal) = write.refusal {
             self.says(refusal);
         }
-        self.continue_save(ctx, write).and(reported)
+        let discarded = self.discard_settled(ctx, &write);
+        self.continue_save(ctx, write).and(discarded).and(reported)
+    }
+
+    /// Drop the changes that a forced quit gave up during this write.
+    fn discard_settled(
+        &self,
+        ctx: &dyn Calls,
+        write: &Writing,
+    ) -> Result<(), Error> {
+        let Some(draft) = write.draft().filter(|_| write.discard) else {
+            return Ok(());
+        };
+        if write.settled != Some(super::changes(ctx, draft)?.head) {
+            return Ok(());
+        }
+        self.abandon(ctx, draft)
     }
 
     fn written(&self, directory: &str, partial: &str) {
@@ -582,10 +629,16 @@ impl Editor {
         mut write: Writing,
         error: String,
     ) -> Result<(), Error> {
-        self.vim.borrow_mut().unpicked();
-        self.clear_inputs(ctx)?;
+        let name = self.write_name(ctx, &write);
+        self.failed(name.clone(), error.clone());
+        if write.let_go {
+            self.left_unwritten([name]);
+        } else {
+            self.not_written(ctx, name)?;
+        }
         self.fails(&error);
         if let Some(batch) = write.batch.as_mut() {
+            batch.lost = true;
             batch.refused(self, ctx, error)?;
             return self.continue_save(ctx, write);
         }
@@ -679,6 +732,10 @@ impl Editor {
         ctx: &dyn Calls,
         mut error: String,
     ) -> Result<(), Error> {
+        if !error.is_empty() {
+            // The text is not on disk, so no quit may leave it behind.
+            self.held_quit.set(None);
+        }
         let phase = if error.is_empty() { "done" } else { "failed" };
         let mut end = error.len().min(4096);
         while !error.is_char_boundary(end) {
@@ -801,71 +858,6 @@ fn status(
             })
         }
     }
-}
-
-/// Carries the last reported refusal through later successful writes.
-struct Batch {
-    remaining: VecDeque<Rd>,
-    force: bool,
-    failure: Option<String>,
-}
-
-impl Batch {
-    // Publish the last refusal at completion so later "written" messages
-    // cannot hide it on the notification row. Each refusal is emitted once.
-    fn refused(
-        &mut self,
-        editor: &Editor,
-        ctx: &dyn Calls,
-        error: String,
-    ) -> Result<(), Error> {
-        if let Some(previous) = self.failure.replace(error) {
-            editor.fails(&previous);
-            editor.publish_message(ctx)?;
-        }
-        Ok(())
-    }
-}
-
-pub fn continue_all(
-    editor: &Editor,
-    ctx: &dyn Calls,
-    remaining: VecDeque<Rd>,
-    force: bool,
-) -> Result<bool, Error> {
-    advance(editor, ctx, Batch { remaining, force, failure: None })
-}
-
-fn advance(
-    editor: &Editor,
-    ctx: &dyn Calls,
-    mut batch: Batch,
-) -> Result<bool, Error> {
-    let current = editor.vim.borrow().buffer().ok_or(Error::Closed)?;
-    while let Some(draft) = batch.remaining.pop_front() {
-        editor.starting_candidate.set(true);
-        let result = editor.write_candidate(ctx, draft, current, batch.force);
-        editor.starting_candidate.set(false);
-        let success = match result {
-            Ok(success) => success,
-            Err(error) => editor.write_failed(ctx, draft, current, error)?,
-        };
-        if !success {
-            let error = String::from(editor.vim.borrow().notice().2);
-            batch.refused(editor, ctx, error)?;
-            continue;
-        }
-        if let Some(write) = editor.writing.borrow_mut().as_mut() {
-            write.batch = Some(batch);
-            return Ok(true);
-        }
-    }
-    if let Some(error) = batch.failure {
-        editor.fails(&error);
-        editor.save_finished(ctx, error)?;
-        return Ok(false);
-    }
-    Ok(true)
 }
 
 impl reovim_client_api::saving::Api for Editor {

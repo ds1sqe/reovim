@@ -418,7 +418,7 @@ pub fn launch(session: &Session, socket: &Path, artifacts: &Path, test: &str) {
     session.run(&["pipe-pane", "-t", "history", &format!("cat > '{quote}'")]);
 }
 
-fn accept(listener: &UnixListener) -> UnixStream {
+pub fn accept(listener: &UnixListener) -> UnixStream {
     let end = Instant::now() + Duration::from_secs(30);
     loop {
         match listener.accept() {
@@ -431,7 +431,7 @@ fn accept(listener: &UnixListener) -> UnixStream {
     }
 }
 
-fn marker(control: &mut UnixStream, expected: u8) {
+pub fn marker(control: &mut UnixStream, expected: u8) {
     let mut byte = [0];
     control.read_exact(&mut byte).unwrap();
     assert_eq!(byte, [expected]);
@@ -446,17 +446,17 @@ fn payload() -> String {
     text
 }
 
-struct EditorRig {
-    rig: Rig,
-    host: Rc<Host>,
-    editor: Rc<Editor>,
-    tui: Tui,
+pub struct EditorRig {
+    pub rig: Rig,
+    pub host: Rc<Host>,
+    pub editor: Rc<Editor>,
+    pub tui: Tui,
 }
 
-fn editor_rig(name: &str) -> EditorRig {
+pub fn editor_rig(name: &str) -> EditorRig {
     let rig = Rig::new(name);
     rig.file("file", b"before\n");
-    let host = rig.host();
+    let host = rig.utilities();
     let editor = Editor::new();
     let used = editor.clone();
     let table: reovim_client::dev::Table =
@@ -599,7 +599,7 @@ fn child() {
     control.write_all(b"B").unwrap();
     let mut admitted = Vec::new();
     let mut capped = false;
-    let mut queued = None;
+    let mut queued = super::Ahead::new();
     let end = Instant::now() + Duration::from_secs(30);
     while !finished(&host, h, &app.editor, &admitted) {
         assert!(
@@ -696,22 +696,22 @@ pub fn painted(frame: &reovim_client_tui::Frame, shape: &mut Option<u64>) {
     assert!(super::handoff(frame, 24, 80, shape, None, 24).is_ok());
 }
 
-fn lookahead(queued: &mut Option<term::Event>) {
+fn lookahead(queued: &mut super::Ahead) {
     // A pointer batch may already own one terminal lookahead.
     let deadline = Instant::now() + Duration::from_secs(1);
-    while queued.is_none() && Instant::now() < deadline {
-        *queued = term::poll(0).unwrap();
+    while queued.is_empty() && Instant::now() < deadline {
+        queued.extend(term::poll(0).unwrap());
     }
-    assert!(queued.is_some());
+    assert!(!queued.is_empty());
     let event = super::pending_input(queued, false, &mut |admit| {
         assert!(!admit);
         Ok(super::terminal_input(admit, 0, None)?)
     })
     .unwrap_or_else(|error| panic!("{error}"));
     assert!(event.is_none());
-    assert!(queued.is_some(), "full queue retains admitted lookahead");
+    assert!(!queued.is_empty(), "full queue retains admitted lookahead");
     assert!(
-        super::next_pointer(&mut None, false)
+        super::next_pointer(&mut super::Ahead::new(), false)
             .unwrap_or_else(|error| panic!("{error}"))
             .is_none()
     );
