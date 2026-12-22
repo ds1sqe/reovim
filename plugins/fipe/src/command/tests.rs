@@ -151,3 +151,21 @@ fn owner_results_use_the_prelude_for_both_payload_types() {
     assert_eq!(fault.tier, 2);
     assert!(fault.fault.contains("test.silent: Denied"), "{fault:?}");
 }
+
+#[test]
+fn only_the_record_an_owner_gives_a_show_is_shown_by_a_command() {
+    let owner = Namespace::parse(
+        "owner",
+        concat!(
+            "pub type Tree: Show { pub head: String }\n",
+            "impl Tree: Show { show: Self -> String }\n",
+            "pub type Rows: Len { pub count: Natural }\n",
+            "impl Rows: Len { len: Self -> Natural }\n",
+            "pub type Node { pub id: U64 }",
+        ),
+    )
+    .unwrap();
+    assert!(declares_show(&owner, "Tree"));
+    assert!(!declares_show(&owner, "Rows"));
+    assert!(!declares_show(&owner, "Node"));
+}

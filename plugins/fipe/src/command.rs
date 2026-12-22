@@ -15,6 +15,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use fipe::ast::{Entry, ItemKind, TypeKind};
 use fipe::decl::{Declarations, Namespace};
 use fipe::ir::Tables;
 use fipe::value::Value;
@@ -379,6 +380,9 @@ fn find_show(
     label: &str,
 ) -> Result<(Rd, reovim_kernel_interface::Hash, Method), Error> {
     let namespace = declarations.get_module(owner).ok_or(Error::Unsupported)?;
+    if !declares_show(namespace, label) {
+        return Err(Error::Unsupported);
+    }
     for path in bins(surface) {
         let Ok(bin) = cell::resolve(resources.ctx, ROOT, &path) else {
             continue;
@@ -388,6 +392,24 @@ fn find_show(
         }
     }
     Err(Error::Unsupported)
+}
+
+/// Whether the owner itself declares `impl label: Show`. A command's wire
+/// record does not name the owner, so another owner's record of the same
+/// label would otherwise pass for it.
+fn declares_show(namespace: &Namespace, label: &str) -> bool {
+    let module = &namespace.module;
+    let is = |ty, wanted: &str| {
+        module.ty(ty).is_some_and(|ty| {
+            matches!(&ty.kind, TypeKind::Named { name, .. }
+                if name.segments == [wanted])
+        })
+    };
+    module.entries.iter().any(|entry| {
+        let Entry::Item(item) = entry else { return false };
+        matches!(item.kind, ItemKind::Impl { target, claim: Some(claim), .. }
+            if is(target, label) && is(claim, "Show"))
+    })
 }
 
 fn show_in(
