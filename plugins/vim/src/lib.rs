@@ -972,9 +972,7 @@ impl Vim {
         if starting && (!self.repeat.replaying || first) {
             self.snapshot(saved.unwrap_or(before), put);
         }
-        for edit in edits {
-            self.marked(edit);
-        }
+        self.marked(edits);
         self.mark_batch(edits, own, typed);
     }
 
@@ -1019,12 +1017,14 @@ impl Vim {
         self.buffer_state.marks.local.insert(']', close);
     }
 
-    /// The one door every edit reaches positions through: the local
-    /// marks, and of this source the file marks, moved past `edit`.
-    /// `loaded`'s own synthetic edit goes through it too, before
-    /// `undone_cursor`, and stops there: a reload is not a change,
-    /// and sets no `[`, `]` or `.`.
-    fn marked(&mut self, edit: &Edit) {
+    /// The one door every edit reaches positions through: marks, jumps
+    /// and folds move past `edits`, which the text already holds.
+    /// `loaded`'s own synthetic edit goes through it too, and stops
+    /// there: a reload is not a change, and sets no `[`, `]` or `.`.
+    fn marked(&mut self, edits: &[Edit]) {
+        if edits.is_empty() {
+            return;
+        }
         // The one door positions move through is the one door the
         // list is dropped at: it is never patched, and the fill
         // begins again for whoever asks next, under a number of its
@@ -1056,20 +1056,20 @@ impl Vim {
             self.buffer_state.marks.index(&self.buffer_state.text);
             return;
         }
-        self.move_windows(edit);
-        self.window.folds.edited(
-            &self.buffer_state.text,
-            edit,
-            &self.window.view_options,
-        );
-        let source = self.window.source;
-        self.buffer_state.marks.moved(
-            edit,
-            &mut self.files,
-            &mut self.window.jumps.list,
-            source,
-            &mut self.global.lines,
-        );
+        let mut moved = Vec::with_capacity(edits.len());
+        for edit in edits {
+            self.move_windows(edit);
+            let marks = &mut self.buffer_state.marks;
+            moved.push(folds::Moved::new(edit, marks.lines().0));
+            marks.moved(
+                edit,
+                &mut self.files,
+                &mut self.window.jumps.list,
+                self.window.source,
+                &mut self.global.lines,
+            );
+        }
+        self.move_folds(&moved);
     }
 
     /// The last real char before byte `end` of the text now held, a
@@ -1895,7 +1895,7 @@ impl Vim {
         let bottom = text[..at + put.len()].matches('\n').count();
         let lines = self.line_count();
         self.buffer_state.text = text.into_owned();
-        self.marked(&synthetic);
+        self.marked(core::slice::from_ref(&synthetic));
         match walking {
             Some(redo) => self.undone_cursor(top, bottom, redo, lines),
             None => self.reloaded_cursor(),
@@ -2660,7 +2660,7 @@ impl Vim {
         let at = self.buffer_state.text.len();
         self.buffer_state.text.push('\n');
         let edit = edited(at, 0, String::from("\n"), false);
-        self.marked(&edit);
+        self.marked(core::slice::from_ref(&edit));
         Some(edit)
     }
 
@@ -2742,21 +2742,18 @@ impl Vim {
         // on, and a text no edit has touched has this number still.
         self.found.epoch = self.continuing();
         self.buffer_state = self.buffers.remove(&over).unwrap_or_default();
+        // First, so that `loaded` moves the kept folds with the text.
+        let kept = self.window.recall(over, line == 0);
         self.loaded(bytes);
-        let place =
-            (line == 0).then(|| self.window.remembered.remove(&over)).flatten();
-        if let Some(Place { cursor, top, options, folds }) = place {
+        if let Some((cursor, top)) = kept {
             self.window.cursor = self.byte_at(cursor);
             self.window.top = top;
-            self.window.view_options = options;
-            self.window.folds.restore(folds);
             self.resettled();
             // nvim's `buflist_getfpos` sets `w_set_curswant`
             // after it restores the cursor, as `begin` does for
             // a Buffer that left no `Place` behind.
             self.window.want = self.wanted();
         } else {
-            self.window.folds.restore(folds::State::default());
             self.begin(self.beginning(line));
         }
         self.window

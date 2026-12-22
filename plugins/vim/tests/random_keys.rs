@@ -5,9 +5,10 @@ mod common;
 
 use std::collections::VecDeque;
 
-use common::{Vim, on};
+use common::Vim;
 use reovim_client_api::resolver::{Input, Reply};
 use reovim_client_api::{NONE, keyboard::Press, origin, reply};
+use reovim_kernel_interface::Rd;
 use reovim_plugin_vim::notation::keys;
 use reovim_plugin_vim::{Edit, Effect, Fed, Filled, Key, Want, ex_parts};
 use reovim_search_api::search::Match;
@@ -16,7 +17,7 @@ use reovim_search_api::search::Match;
 /// adds a last newline that was not drawn.
 const PIECES: &str = "a|b|aB|cd e|a.b|1 9|-7| |  |\t|\n|\n|\n|\n\n|é|界|\
     e\u{301}|\u{301}|\u{1f600}|(|)|()|{\n|}|[x]|<i>|\"|\"q r\"|'|`|. |.\n\n|\\|\
-    {{{\n|{{{\n界|}}}";
+    {{{\n|{{{\n界|}}}|界\n\t界\n\té\n|\n\ta\n\tb\n";
 
 /// What is typed at once, separated by blanks.
 const KEYS: &[&str] = &[
@@ -37,7 +38,8 @@ const KEYS: &[&str] = &[
     "<C-n> <C-p> <C-v> <Left> <Right> <Up> <Down> <Home> <End> <Esc> <Esc>",
     "<Esc> <Esc> ma mb `a 'a `` '' `[ `] '<lt> `> `. <C-o> <C-i> g; g, d`a \
      y'b",
-    "zf zo zc za zd zR zM zj zk zE zfj zfip zv zx zcj zcdj zMj zMk",
+    "zf zo zc za zd zR zM zj zk zE zfj zfip zv zx zcj zcdj zMj zMk \
+     zMkié<Down> zMkié<Down> zMkié<Down>",
     ": : ' ' , ; $ % . / ? \\ + - = <CR> <CR> <CR> :d<CR> :2,3d<CR> :$<CR> \
      :0<CR>",
     ":%s/b/\\r/g<CR> :s/$/é/<CR> :'<lt>,'>d<CR> :'<lt>,'>s/^/x/<CR> \
@@ -93,7 +95,13 @@ impl Host {
     fn new(text: &str) -> Self {
         let text = text.to_string();
         let steps = vec![text.clone()];
-        let vim = on(&text);
+        let mut vim = Vim::default();
+        vim.opened(Rd(20), None, text.as_bytes(), 10, 0, None);
+        vim.bind_window(Rd(1)).unwrap();
+        if text.len() % 2 == 1 {
+            vim.set("foldmethod=indent foldlevel=0");
+        }
+        while vim.advance_folds(Rd(1)).unwrap().pending {}
         Self { vim, text, steps, at: 0, queue: VecDeque::new() }
     }
 
@@ -231,6 +239,11 @@ const fn coded(key: u64, origin: u64) -> Input {
 fn play(text: &str, words: &[&str]) {
     let mut host = Host::new(text);
     for word in words {
+        // Other words find the folds as the edits left them, which is
+        // what a macro's keys find.
+        while word.starts_with('z')
+            && host.vim.advance_folds(Rd(1)).unwrap().pending
+        {}
         for key in keys(word).unwrap() {
             host.typed(key);
         }

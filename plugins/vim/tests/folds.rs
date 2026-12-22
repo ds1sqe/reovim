@@ -1,9 +1,10 @@
 //! Marker ranges, counted commands and window/edit retention.
 mod common;
 
-use common::{Vim, typed};
+use common::{Vim, edits, typed};
 use reovim_client_api::folds::Closed;
 use reovim_kernel_interface::{Error, Rd};
+use reovim_plugin_vim::windows::WindowStart;
 
 fn vim(text: &str) -> Vim {
     let mut vim = Vim::default();
@@ -371,4 +372,191 @@ fn counted_lines_from_a_closed_last_fold_are_none() {
         assert_eq!(vim.text(), "ab\n{{{\ncd\n", "{keys}");
         assert_eq!(vim.mode(), reovim_plugin_vim::Mode::Normal, "{keys}");
     }
+}
+
+#[test]
+fn insert_moves_over_a_closed_fold_that_the_typing_moved() {
+    for (keys, line) in [
+        ("zMi\u{e9}<Down>", 1),
+        ("zMi\u{e9}<Down><Down>", 3),
+        ("zMix<CR>y<Down>", 2),
+        ("zMGi\u{e9}<Up>", 1),
+    ] {
+        let mut vim = vim("界\n\ta\n\tb\n界\n");
+        vim.set("foldmethod=indent");
+        assert!(!vim.advance_folds(Rd(1)).unwrap().pending);
+        typed(&mut vim, keys);
+        assert_eq!(vim.position().0, line, "{keys}");
+    }
+}
+
+#[test]
+fn a_change_of_several_lines_above_keeps_a_closed_fold_closed() {
+    let mut vim = vim("a\na\na\nx {{{\ny\nz }}}\n");
+    typed(&mut vim, "3jzcgg<C-v>jcbc<Esc>");
+    let all = Closed { from: 8, to: 22, line: 3, lines: 3 };
+    assert_eq!(closed(&vim, 1), vec![all.clone()]);
+    let edits = edits(&mut vim, "gg<C-v>jx");
+    assert_eq!(edits.len(), 2);
+    let all = Closed { from: 6, to: 20, ..all };
+    assert_eq!(closed(&vim, 1), vec![all]);
+}
+
+#[test]
+fn a_fold_kept_for_a_buffer_out_of_view_moves_with_its_text() {
+    let start = |buffer, bytes| WindowStart {
+        window: Rd(2),
+        origin: None,
+        buffer: Rd(buffer),
+        source: None,
+        bytes,
+        rows: 10,
+        line: 0,
+    };
+    let mut vim = vim("a\nx {{{\ny\nz }}}\n");
+    typed(&mut vim, "jzc");
+    vim.copy_window(Rd(1), Rd(2)).unwrap();
+    vim.rebind_window(start(21, b"other\n")).unwrap();
+    typed(&mut vim, "ggOnew<Esc>");
+    let text = vim.text().to_string();
+    vim.rebind_window(start(20, text.as_bytes())).unwrap();
+    let moved = Closed { from: 6, to: 20, line: 2, lines: 3 };
+    assert_eq!(closed(&vim, 1), vec![moved.clone()]);
+    assert_eq!(closed(&vim, 2), vec![moved]);
+}
+
+/// Leaves the Buffer shown for `buffer` with `bytes`, as `:e` does.
+fn opens(vim: &mut Vim, buffer: u64, bytes: &str) {
+    vim.leave();
+    vim.opened(Rd(buffer), None, bytes.as_bytes(), 10, 0, None);
+}
+
+/// A window on `text`, its folds closed by `method`.
+fn folded(text: &str, method: &str) -> Vim {
+    let mut vim = vim(text);
+    vim.set(&format!("foldmethod={method}"));
+    while vim.advance_folds(Rd(1)).unwrap().pending {}
+    typed(&mut vim, "zM");
+    vim
+}
+
+/// The closed folds' first lines and line counts, once found.
+fn found(vim: &mut Vim, window: u64) -> Vec<(u64, u64)> {
+    while vim.advance_folds(Rd(window)).unwrap().pending {}
+    closed(vim, window).iter().map(|v| (v.line, v.lines)).collect()
+}
+
+const INDENT: &str = "界\n\ta\n\tb\n界\n";
+const MARKER: &str = "a\nx {{{\ny\nz }}}\nb\n";
+
+/// What another program made of the text, where `ggj` goes before a
+/// scan, and the closed folds after it.
+type Changed = (&'static str, &'static str, String, usize, Vec<(u64, u64)>);
+
+fn changed_away() -> [Changed; 6] {
+    [
+        ("indent", INDENT, format!("é{INDENT}"), 1, vec![(1, 2)]),
+        ("indent", INDENT, format!("x\ny\n{INDENT}"), 1, vec![(3, 2)]),
+        ("indent", INDENT, "é".into(), 0, vec![]),
+        ("marker", MARKER, format!("é{MARKER}"), 1, vec![(1, 3)]),
+        ("marker", MARKER, format!("n\nm\n{MARKER}"), 1, vec![(3, 3)]),
+        ("marker", MARKER, "é\n".into(), 0, vec![]),
+    ]
+}
+
+#[test]
+fn a_file_changed_while_out_of_view_comes_back_with_its_folds() {
+    for (method, old, new, line, folds) in changed_away() {
+        let mut vim = folded(old, method);
+        opens(&mut vim, 21, "other\n");
+        opens(&mut vim, 20, &new);
+        typed(&mut vim, "ggj");
+        assert_eq!(vim.position().0, line, "{method} {new:?}");
+        assert_eq!(found(&mut vim, 1), folds, "{method} {new:?}");
+    }
+}
+
+#[test]
+fn a_file_changed_before_a_refused_open_keeps_its_folds_on_its_lines() {
+    for (method, old, new, line, folds) in changed_away() {
+        let mut vim = folded(old, method);
+        // The file shown, read again and refused.
+        typed(&mut vim, "G");
+        let saved = vim.checkpoint_window();
+        opens(&mut vim, 20, &new);
+        vim.restore_window(saved).unwrap();
+        assert!(vim.position().0 < new.lines().count(), "{method} {new:?}");
+        typed(&mut vim, "ggj");
+        assert_eq!(vim.position().0, line, "{method} {new:?}");
+        assert_eq!(found(&mut vim, 1), folds, "{method} {new:?}");
+        // The file out of view, refused and then opened.
+        let mut vim = folded(old, method);
+        opens(&mut vim, 21, "other\n");
+        let saved = vim.checkpoint_window();
+        opens(&mut vim, 20, &new);
+        vim.restore_window(saved).unwrap();
+        assert_eq!(vim.text(), "other\n");
+        opens(&mut vim, 20, &new);
+        assert_eq!(found(&mut vim, 1), folds, "{method} {new:?}");
+    }
+}
+
+#[test]
+fn a_window_that_came_back_to_a_file_keeps_one_view_of_it() {
+    let start = |buffer, bytes| WindowStart {
+        window: Rd(2),
+        origin: None,
+        buffer: Rd(buffer),
+        source: None,
+        bytes,
+        rows: 10,
+        line: 0,
+    };
+    let text = "a\nb\nc\n\td\n\te\nf\n";
+    let mut vim = folded(text, "indent");
+    typed(&mut vim, "G");
+    vim.copy_window(Rd(1), Rd(2)).unwrap();
+    vim.rebind_window(start(21, b"other\n")).unwrap();
+    assert_eq!(vim.window_position(Rd(2)), Ok((0, 0)));
+    vim.rebind_window(start(20, text.as_bytes())).unwrap();
+    assert_eq!(vim.window_position(Rd(2)), Ok((5, 0)));
+    // In the window itself, then from the other one.
+    vim.activate_window(Rd(2)).unwrap();
+    typed(&mut vim, "ggO<CR><CR><CR><CR><CR><Esc>");
+    vim.activate_window(Rd(1)).unwrap();
+    typed(&mut vim, "Gog<Esc>");
+    vim.activate_window(Rd(2)).unwrap();
+    for window in [1, 2] {
+        assert_eq!(found(&mut vim, window), [(9, 2)], "{window}");
+    }
+}
+
+#[test]
+fn a_closed_indent_fold_counts_the_lines_taken_above_it() {
+    let text = "a\nb\n\tc\n\td\ne\nf\n";
+    // Typed in its window.
+    let mut vim = folded(text, "indent");
+    typed(&mut vim, "ggjddj");
+    assert_eq!(vim.position().0, 3);
+    // From outside, while another file is shown.
+    let mut vim = folded(text, "indent");
+    vim.copy_window(Rd(1), Rd(2)).unwrap();
+    opens(&mut vim, 21, "other\n");
+    vim.refresh_window(Rd(2), b"a\n\tc\n\td\ne\nf\n").unwrap();
+    vim.activate_window(Rd(2)).unwrap();
+    typed(&mut vim, "ggjj");
+    assert_eq!(vim.position().0, 3);
+}
+
+#[test]
+fn a_file_opened_again_has_its_view_unless_a_line_is_asked_for() {
+    let mut vim = folded(INDENT, "indent");
+    opens(&mut vim, 21, "other\n");
+    vim.set("foldmethod=marker");
+    opens(&mut vim, 20, INDENT);
+    assert_eq!(vim.window_options(Rd(1)).unwrap().foldmethod, "indent");
+    typed(&mut vim, "G");
+    vim.leave();
+    vim.opened(Rd(20), None, INDENT.as_bytes(), 10, 1, None);
+    assert_eq!(vim.position().0, 0);
 }

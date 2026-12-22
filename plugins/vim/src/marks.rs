@@ -56,7 +56,7 @@ impl Default for Marks {
 type Index<'a> = (&'a [usize], usize);
 
 /// The line byte `at` falls on.
-fn line_of(starts: &[usize], at: usize) -> usize {
+pub fn line_of(starts: &[usize], at: usize) -> usize {
     starts.partition_point(|&s| s <= at).saturating_sub(1)
 }
 
@@ -265,6 +265,11 @@ impl Marks {
 }
 
 impl Marks {
+    /// Where each line starts, and the text's length.
+    pub(crate) fn lines(&self) -> (&[usize], usize) {
+        (&self.starts, self.length)
+    }
+
     pub fn index(&mut self, text: &str) {
         self.starts.clear();
         self.starts.push(0);

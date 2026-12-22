@@ -4,13 +4,15 @@ use alloc::vec::Vec;
 use reovim_client_api::folds::Closed;
 use reovim_kernel_interface::{Error, Rd};
 
-use crate::{Edit, Effect, Vim, counted};
+use crate::{Effect, Vim};
 
+mod carry;
 mod commands;
 mod indent;
 mod progress;
 mod supplied;
 mod syntax;
+pub use carry::Moved;
 pub use progress::FoldStep;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -105,27 +107,38 @@ impl State {
         self.bump();
     }
 
+    /// The edits of one change, already made: `text` and its `lines`
+    /// are what they left.
     pub fn edited(
         &mut self,
         text: &str,
-        edit: &Edit,
+        edits: &[Moved<'_>],
+        lines: (&[usize], usize),
         options: &reovim_client_api::chrome::view_options::Values,
     ) {
         if !self.bump() {
             return;
         }
-        if options.foldmethod == "syntax" {
-            self.start_syntax(text);
-            self.closed.retain_mut(|v| carry_anchor(v, edit));
-            self.candidates.retain_mut(|v| carry_anchor(v, edit));
-            return;
+        match options.foldmethod.as_str() {
+            "syntax" => self.start_syntax(text),
+            // Several edits leave no single place to scan again.
+            "indent" => {
+                let only = <&[_; 1]>::try_from(edits).ok();
+                self.start_indent(text, options, only.map(|[v]| v.edit()));
+            }
+            _ => return self.marked_anew(text, edits, options),
         }
-        if options.foldmethod == "indent" {
-            self.start_indent(text, options, Some(edit));
-            self.closed.retain_mut(|v| carry_anchor(v, edit));
-            self.candidates.retain_mut(|v| carry_anchor(v, edit));
-            return;
-        }
+        self.closed.retain_mut(|v| carry::lines(v, edits, lines));
+        self.candidates.retain_mut(|v| carry::lines(v, edits, lines));
+    }
+
+    /// Markers are found again at once.
+    fn marked_anew(
+        &mut self,
+        text: &str,
+        edits: &[Moved<'_>],
+        options: &reovim_client_api::chrome::view_options::Values,
+    ) {
         let candidates = match markers(text) {
             Ok(candidates) => candidates,
             Err(error) => {
@@ -134,20 +147,25 @@ impl State {
                 return;
             }
         };
+        let carried = |old: &[Candidate]| -> Vec<_> {
+            let marker = |v: &Candidate| carry::marker(v.marker, edits);
+            old.iter().map(|v| (marker(v), v.depth)).collect()
+        };
+        let (closed, known) =
+            (carried(&self.closed), carried(&self.candidates));
         self.closed = candidates
             .iter()
-            .filter(|new| self.retained(new, edit, options.foldlevel))
+            .filter(|new| {
+                let place = (Some(new.marker), new.depth);
+                closed.contains(&place)
+                    || new.depth as u64 > options.foldlevel
+                        && !known.contains(&place)
+            })
             .cloned()
             .collect();
         self.candidates = candidates;
         self.prepared = true;
         self.fault = None;
-    }
-
-    fn retained(&self, new: &Candidate, edit: &Edit, level: u64) -> bool {
-        self.closed.iter().any(|old| follows(old, new, edit))
-            || new.depth as u64 > level
-                && !self.candidates.iter().any(|old| follows(old, new, edit))
     }
 
     fn change(
@@ -306,33 +324,6 @@ impl Vim {
     }
 }
 
-fn carry_anchor(value: &mut Candidate, edit: &Edit) -> bool {
-    let Some(marker) = shifted(value.marker, edit) else { return false };
-    value.marker = marker;
-    let end = counted(value.range.to);
-    if value.range.to != u64::MAX && end > counted(edit.at) {
-        value.range.to = shifted(end, edit).map_or(u64::MAX, |v| v as u64);
-    }
-    true
-}
-
-fn follows(old: &Candidate, new: &Candidate, edit: &Edit) -> bool {
-    shifted(old.marker, edit) == Some(new.marker) && old.depth == new.depth
-}
-
-fn shifted(at: usize, edit: &Edit) -> Option<usize> {
-    let from = counted(edit.at);
-    let to = from.saturating_add(counted(edit.len));
-    if from <= at && at < to {
-        return None;
-    }
-    Some(if to <= at {
-        at.saturating_sub(to - from).saturating_add(edit.text.len())
-    } else {
-        at
-    })
-}
-
 #[derive(Clone, Copy)]
 struct Start {
     from: usize,
@@ -488,9 +479,11 @@ mod tests {
     #[test]
     fn an_exhausted_generation_never_republishes_a_changed_snapshot() {
         let mut state = State { generation: u64::MAX, ..State::default() };
+        let edit = crate::edited(0, 0, "x".into(), false);
         state.edited(
             "x",
-            &crate::edited(0, 0, "x".into(), false),
+            &[Moved::new(&edit, &[0])],
+            (&[0], 1),
             &reovim_client_api::chrome::view_options::Values::default(),
         );
         assert_eq!(state.fault, Some(Error::NoSpace));

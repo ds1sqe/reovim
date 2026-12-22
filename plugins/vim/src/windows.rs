@@ -597,10 +597,12 @@ impl Vim {
             return Err(Error::Stale);
         }
         let old = core::mem::replace(&mut self.window, saved.state);
-        if old.buffer != self.window.buffer {
+        self.mode = saved.mode;
+        if self.window.reclaimed(&old) {
+            self.resettled();
+        } else {
             self.switch_buffer(old.buffer);
         }
-        self.mode = saved.mode;
         Ok(())
     }
 
@@ -996,7 +998,6 @@ impl Vim {
         let marks = &self.buffer_state.marks;
         for state in self.windows.values_mut() {
             moved_window(state, marks, buffer, source, edit);
-            state.fold_edit(buffer, &self.buffer_state.text, edit);
         }
     }
 }
@@ -1135,10 +1136,7 @@ fn opening_position(
     text: &str,
 ) -> crate::Pos {
     if start.line == 0 {
-        return state
-            .remembered
-            .get(&start.buffer)
-            .map_or_else(crate::Pos::default, |place| place.cursor);
+        return state.position;
     }
     let last = text.matches('\n').count() - usize::from(text.ends_with('\n'));
     crate::Pos {
@@ -1159,6 +1157,7 @@ fn refresh_buffer(
         moved_window(window, &state.marks, Some(buffer), source, &edit);
     }
     moved_window(&mut vim.window, &state.marks, Some(buffer), source, &edit);
+    let moved = [crate::folds::Moved::new(&edit, state.marks.lines().0)];
     state.marks.moved(
         &edit,
         &mut vim.files,
@@ -1166,10 +1165,11 @@ fn refresh_buffer(
         source,
         &mut alloc::collections::VecDeque::new(),
     );
+    let lines = state.marks.lines();
     for window in vim.windows.values_mut() {
-        window.fold_edit(Some(buffer), text, &edit);
+        window.fold_edits(Some(buffer), text, &moved, lines);
     }
-    vim.window.fold_edit(Some(buffer), text, &edit);
+    vim.window.fold_edits(Some(buffer), text, &moved, lines);
     state.text = text.into();
 }
 
@@ -1187,28 +1187,7 @@ impl crate::WindowState {
                 },
             );
         }
-        let folds = if let Some(place) = self.remembered.get(&buffer) {
-            self.view_options.clone_from(&place.options);
-            place.folds.clone()
-        } else {
-            crate::folds::State::default()
-        };
-        self.folds.restore(folds);
-    }
-
-    fn fold_edit(
-        &mut self,
-        buffer: Option<Rd>,
-        text: &str,
-        edit: &crate::Edit,
-    ) {
-        if self.buffer == buffer {
-            self.folds.edited(text, edit, &self.view_options);
-        }
-        if let Some(place) = buffer.and_then(|rd| self.remembered.get_mut(&rd))
-        {
-            place.folds.edited(text, edit, &place.options);
-        }
+        self.position = self.recall(buffer, true).unwrap_or_default().0;
     }
 }
 

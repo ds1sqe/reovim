@@ -97,7 +97,7 @@ impl State {
         ));
     }
 
-    fn advance(&mut self, text: &str, values: &Values) -> FoldStep {
+    pub(super) fn advance(&mut self, text: &str, values: &Values) -> FoldStep {
         if matches!(self.resume, Resume::Deferred) {
             self.resume = Resume::Next;
             return FoldStep { pending: true, ..FoldStep::default() };

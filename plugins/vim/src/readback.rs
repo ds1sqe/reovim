@@ -91,7 +91,7 @@ fn applied(vim: &mut Vim, (cut, edit): (core::ops::Range<usize>, Edit)) {
         return;
     }
     vim.buffer_state.text.replace_range(cut, &edit.text);
-    vim.marked(&edit);
+    vim.marked(core::slice::from_ref(&edit));
 }
 
 impl Vim {
