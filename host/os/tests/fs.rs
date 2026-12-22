@@ -2,6 +2,7 @@
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use reovim_host::{Error, Kind, clock, fs};
 
@@ -199,6 +200,152 @@ fn a_renamed_source_keeps_its_bytes_and_detects_later_mutation() {
     std::fs::write(&moved, b"changed").unwrap();
     assert_eq!(source.read(0, 6), Err(fs::SourceError::Stale));
     assert_eq!(source.read(0, 0), Err(fs::SourceError::Stale));
+}
+
+fn written_with_its_time_put_back(file: &str) {
+    let before = std::fs::metadata(file).unwrap();
+    std::fs::write(file, b"after!").unwrap();
+    let file = std::fs::File::options().write(true).open(file).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
+}
+
+#[test]
+fn a_moved_source_is_stale_once_written_with_its_time_put_back() {
+    let dir = Dir::new("source-moved-written");
+    let (path, moved) = (dir.path("original"), dir.path("moved"));
+    std::fs::write(&path, b"before").unwrap();
+    let mut source = fs::Source::open(&path).unwrap();
+    std::fs::rename(&path, &moved).unwrap();
+    assert_eq!(source.read(0, 6).unwrap(), b"before");
+    written_with_its_time_put_back(&moved);
+    assert_eq!(source.read(0, 6), Err(fs::SourceError::Stale));
+}
+
+#[test]
+fn a_source_whose_file_only_lost_its_name_is_not_stale() {
+    type Change = fn(&str);
+    let changes: [(&str, bool, Change); 8] = [
+        ("replaced", false, |f| {
+            let next = format!("{f}.next");
+            std::fs::write(&next, b"after!").unwrap();
+            std::fs::rename(next, f).unwrap();
+        }),
+        ("removed", false, |f| std::fs::remove_file(f).unwrap()),
+        ("mode", true, |f| {
+            let mode = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(f, mode).unwrap();
+        }),
+        ("link added", true, |f| {
+            std::fs::hard_link(f, format!("{f}.new")).unwrap();
+        }),
+        ("link removed", true, |f| {
+            std::fs::remove_file(format!("{f}.link")).unwrap();
+        }),
+        ("written", true, |f| std::fs::write(f, b"after!").unwrap()),
+        ("written, then replaced", true, |f| {
+            std::fs::write(f, b"after").unwrap();
+            std::fs::rename(f, format!("{f}.old")).unwrap();
+            std::fs::write(f, b"before").unwrap();
+        }),
+        ("written, time put back", true, written_with_its_time_put_back),
+    ];
+    for (name, stale, change) in changes {
+        let dir = Dir::new("source-changes");
+        let path = dir.path("file");
+        std::fs::write(&path, b"before").unwrap();
+        std::fs::hard_link(&path, dir.path("file.link")).unwrap();
+        let mut source = fs::Source::open(&path).unwrap();
+        change(&path);
+        let expected = if stale {
+            Err(fs::SourceError::Stale)
+        } else {
+            Ok(b"before".to_vec())
+        };
+        assert_eq!(source.read(0, 6), expected, "{name}");
+        assert_eq!(source.read(0, 6), expected, "{name}, read again");
+        if stale {
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(source.read(0, 6), expected, "{name}, then removed");
+        }
+    }
+}
+
+const LEN: usize = 8_192;
+
+/// Replace `file` without a pause until `done`. `aside` first renames each
+/// old file to a name it keeps, as a backup does.
+fn replace_until(done: &AtomicBool, file: &str, aside: bool) {
+    let next = format!("{file}.next");
+    let mut saves = 0_usize;
+    while !done.load(Ordering::Relaxed) {
+        saves += 1;
+        std::fs::write(&next, [saves.to_le_bytes()[0]; LEN]).unwrap();
+        if aside {
+            std::fs::rename(file, format!("{file}.{saves}")).unwrap();
+        }
+        std::fs::rename(&next, file).unwrap();
+    }
+}
+
+/// Every read of one source gives the bytes of one file.
+fn read_twenty_times(mut source: fs::Source) {
+    let first = source.read(0, LEN).unwrap();
+    assert_eq!(first, [first[0]; LEN], "one file's bytes");
+    for _ in 1..20 {
+        assert_eq!(source.read(0, LEN).as_ref(), Ok(&first));
+    }
+}
+
+/// Read `opened` `count` times while `file` is replaced, twenty a source.
+fn read_beside_replacements(
+    file: &str,
+    opened: &str,
+    count: usize,
+    aside: bool,
+) {
+    /// Stops the writer also when a check fails.
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    std::fs::write(file, [0; LEN]).unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| replace_until(&done, file, aside));
+        let _stop = Stop(&done);
+        // Between the two renames of `aside` the name leads nowhere.
+        let absent = Some(fs::SourceError::Host(Error::NotFound));
+        std::iter::repeat_with(|| fs::Source::open(opened))
+            .filter(|source| !aside || source.as_ref().err() != absent.as_ref())
+            .take(count / 20)
+            .for_each(|source| read_twenty_times(source.unwrap()));
+    });
+}
+
+#[test]
+fn a_source_read_while_its_file_is_replaced_never_goes_stale() {
+    let dir = Dir::new("source-replaced");
+    let file = dir.path("file");
+    read_beside_replacements(&file, &file, 100_000, false);
+}
+
+#[test]
+fn a_source_read_while_its_file_is_moved_aside_never_goes_stale() {
+    let dir = Dir::new("source-aside");
+    let file = dir.path("file");
+    read_beside_replacements(&file, &file, 10_000, true);
+}
+
+#[test]
+fn a_source_opened_through_a_link_is_read_while_its_file_is_replaced() {
+    let dir = Dir::new("source-linked");
+    std::fs::create_dir(dir.path("files")).unwrap();
+    let (file, link) = (dir.path("files/file"), dir.path("link"));
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    read_beside_replacements(&file, &link, 100_000, false);
 }
 
 #[cfg(target_os = "linux")]

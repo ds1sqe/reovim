@@ -36,6 +36,23 @@ fn changed(a: &Metadata, b: &Metadata) -> bool {
     a.ctime() != b.ctime() || a.ctime_nsec() != b.ctime_nsec()
 }
 
+/// Wait for a rename or removal of this file that has already begun.
+///
+/// Either one changes the old file's ctime before its name moves, on btrfs
+/// by milliseconds and more than once; until then it looks like a change of
+/// the bytes. Both hold the directory until the name has moved, and listing
+/// a directory waits for its holder. A directory that cannot be listed is
+/// not waited for: the change is then judged as it stands.
+fn settle(path: &str) {
+    // The name may be a link to a file in another directory.
+    if let Ok(target) = std::fs::canonicalize(path)
+        && let Some(directory) = target.parent()
+        && let Ok(mut entries) = std::fs::read_dir(directory)
+    {
+        let _ = entries.next();
+    }
+}
+
 impl Source {
     pub fn open(path: &str) -> Result<Self, SourceError> {
         let file = opened(path).map_err(host)?;
@@ -59,9 +76,6 @@ impl Source {
     }
 
     fn moved(&self, now: &Metadata) -> Result<bool, SourceError> {
-        if self.detached {
-            return Ok(false);
-        }
         match std::fs::metadata(&self.path) {
             Ok(meta) => Ok(!identity(&meta, now)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -75,8 +89,18 @@ impl Source {
         if self.stale {
             return Err(SourceError::Stale);
         }
-        let now = self.file.metadata().map_err(host)?;
-        let moved = changed(&self.seen, &now) && self.moved(&now)?;
+        let mut now = self.file.metadata().map_err(host)?;
+        let mut moved = false;
+        if !self.detached
+            && content(&self.seen, &now)
+            && changed(&self.seen, &now)
+        {
+            settle(&self.path);
+            // Look at the name first: once it has moved, the rename is over
+            // and gives the old file no further ctime.
+            moved = self.moved(&now)?;
+            now = self.file.metadata().map_err(host)?;
+        }
         // Rename/unlink changes ctime without changing the pinned bytes.
         self.stale =
             !content(&self.seen, &now) || changed(&self.seen, &now) && !moved;
