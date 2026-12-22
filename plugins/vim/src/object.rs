@@ -238,21 +238,12 @@ impl Vim {
         !self.blank_at(at) || (!inclusive && at == self.line_start(at))
     }
 
-    /// Back over the blanks before `start`, which stop at a line's
-    /// end.
+    /// The start of the blanks before `start` on its line, unless
+    /// they are the line's indent, which nvim leaves.
     fn blanks_before(&self, start: usize) -> usize {
-        let mut start = start;
-        let Some((mut back, false)) = self.decl(start) else {
-            return start;
-        };
-        while self.blank_at(back) {
-            start = back;
-            match self.decl(back) {
-                Some((next, false)) => back = next,
-                _ => return start,
-            }
-        }
-        start
+        let from = self.back_in_line(self.prev_char(start), false);
+        let indent = from <= self.line_start(start);
+        if self.blank_at(from) && !indent { from } else { start }
     }
 
     /// nvim's `current_word`. `iw` is the word or the blanks under
@@ -452,26 +443,58 @@ impl Vim {
     }
 
     /// `ip`: the run of lines like the cursor's, blank or not; `ap`
-    /// adds the blank lines after, or before when none follow. A
-    /// count takes one run more for each `ip`, two for each `ap`.
-    fn paragraph_object(&self, inner: bool, n: usize) -> Option<Span> {
+    /// adds the run after. A count takes one run more for each `ip`,
+    /// two for each `ap`, and lines that run out before it does make
+    /// no object. Only the blank lines after the last text may be
+    /// missing: `ap` from text then takes those before it, if any.
+    pub(crate) fn paragraph_object(
+        &self,
+        inner: bool,
+        n: usize,
+    ) -> Option<Span> {
         let here = self.position().0;
-        let kind = self.blank_line(here);
-        let first = self.run_start(here, kind);
-        let last = self.run_end(here, kind);
-        let runs = if inner { n } else { 2 * n };
-        if let Some(end) = self.grown_runs(last, kind, runs) {
+        let blank = self.blank_line(here);
+        let first = self.run_start(here, blank);
+        let last = self.run_end(here, blank);
+        let runs = if inner { n } else { n.saturating_mul(2) };
+        if let Some(end) = self.grown_runs(last, blank, runs) {
             return self.line_span(first, end);
         }
-        // `ap` with nothing after it takes the run before instead,
-        // or stands alone when there is none; a count that runs out
-        // of lines takes nothing at all.
-        if inner || n > 1 {
+        if inner || blank {
             return None;
         }
+        let end = self.grown_runs(last, blank, runs - 1)?;
         let before = first.checked_sub(1);
-        let first = before.map_or(first, |line| self.run_start(line, !kind));
-        self.line_span(first, last)
+        let first = before.map_or(first, |line| self.run_start(line, true));
+        self.line_span(first, end)
+    }
+
+    /// The line `runs` more runs end on from `line`, up or down, the
+    /// rest of its own run being the first, and how many of them the
+    /// text had no lines for.
+    pub(crate) fn past_runs(
+        &self,
+        mut line: usize,
+        up: bool,
+        runs: usize,
+    ) -> (usize, usize) {
+        let edge = if up { 0 } else { self.line_count() - 1 };
+        let mut left = runs;
+        while left > 0 && line != edge {
+            line = self.past_run(line, up);
+            left -= 1;
+        }
+        (line, left)
+    }
+
+    /// The far end of the run the line above or below `line` is in.
+    fn past_run(&self, line: usize, up: bool) -> usize {
+        if up {
+            let next = line - 1;
+            return self.run_start(next, self.blank_line(next));
+        }
+        let next = line + 1;
+        self.run_end(next, self.blank_line(next))
     }
 
     /// The last line after `runs - 1` runs more, blank and not in

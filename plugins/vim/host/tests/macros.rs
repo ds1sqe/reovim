@@ -210,6 +210,47 @@ fn a_bell_drops_replay_but_preserves_typed_keys_in_one_frame() {
     assert_eq!(lines(&mut tui)[..2], ["hx", "bcdef"]);
 }
 
+/// `keys` on two paragraphs leave `mode`, and an `x` after them leaves
+/// the text `after`.
+fn stopped(name: &str, keys: &str, mode: &str, after: [&str; 3]) {
+    let rig = Rig::new(name);
+    rig.file("file", b"ab cd\n\nef gh\n\n\n");
+    let host = rig.utilities();
+    let mut tui =
+        opened(&host, one(Editor::new()), Clip::none(), "", Some("file"), None)
+            .unwrap();
+    typed(&mut tui, keys);
+    assert_eq!(cat(&host, "mode"), mode, "{keys}");
+    typed(&mut tui, "x");
+    assert_eq!(lines(&mut tui)[..3], after, "{keys}");
+}
+
+#[test]
+fn a_dot_a_bell_stops_ends_its_selection() {
+    // The typed `>` indents, the one `.` would type never comes.
+    let once = ["ab cd", "", "ef gh"];
+    for (keys, after) in [
+        ("ggVj9ap>gg.", ["        ab cd", "", "        ef gh"]),
+        ("ggVk>.", once),
+        ("ggvfz>.", once),
+        ("gg<C-v>9h>.", once),
+    ] {
+        stopped("macro-dot-bell", keys, "normal\n", after);
+    }
+    // A change that cannot begin leaves no insert open.
+    let keys = "4GdG2G2CX<Esc>.";
+    stopped("macro-dot-bell", keys, "normal\n", ["ab cd", "", ""]);
+    // `gv` brings back the one `.` made, on the first line.
+    let after = ["", "        ef gh", ""];
+    stopped("macro-dot-bell", "3GVfz>gg.gv", "visual line\n", after);
+}
+
+#[test]
+fn a_macro_a_bell_stops_keeps_its_selection() {
+    let keys = "OVj9ap><Esc>\"addgg@a";
+    stopped("macro-kept", keys, "visual line\n", ["", "", ""]);
+}
+
 #[test]
 fn stale_draft_stops_the_remaining_macro_edits() {
     let rig = Rig::new("macro-stale");

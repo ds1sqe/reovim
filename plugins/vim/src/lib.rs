@@ -2218,16 +2218,6 @@ impl Vim {
         inputs
     }
 
-    /// A bell or the replay budget: what a macro fed goes and what a
-    /// person typed stays. So a macro that ends inside a prefix
-    /// cannot be finished by the next typed key.
-    ///
-    /// Only what the engine still holds: what it has let go is the
-    /// host's queue's, which sweeps it by the same origin.
-    pub fn cancel(&mut self) {
-        self.held.keys.retain(|input| input.origin == origin::TYPED);
-    }
-
     /// The input now running held with the keys before it, and what
     /// the map makes of them all.
     fn hold(&mut self) -> Option<Effect> {

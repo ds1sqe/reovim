@@ -225,8 +225,8 @@ impl Vim {
         self.move_by(motion, n)
     }
 
-    /// `iw`, `ap` and the like: the object under the cursor joins the
-    /// selection; a paragraph makes it linewise.
+    /// `iw`, `a(` and the like: the object under the cursor joins the
+    /// selection.
     pub(crate) fn extend(
         &mut self,
         inner: bool,
@@ -235,6 +235,9 @@ impl Vim {
     ) -> Effect {
         if let Some(effect) = self.tree_wanting(inner, kind, n, true) {
             return effect;
+        }
+        if kind == 'p' {
+            return self.extend_paragraph(inner, n);
         }
         let (lo, hi) = self.ends();
         let word = matches!(kind, 'w' | 'W');
@@ -261,8 +264,7 @@ impl Vim {
         self.window.cursor = here;
         let Some((from, to, span_kind)) = span else { return Effect::Nothing };
         let last = if span_kind == Extent::Linewise {
-            // Whole lines leave the cursor at the last line's start,
-            // as nvim's paragraph does.
+            // Whole lines leave the cursor at the last line's start.
             self.line_start(to)
         } else if to > from {
             self.prev_char(to)
@@ -281,6 +283,51 @@ impl Vim {
         }
         self.window.anchor = if lo == hi { from } else { lo.min(from) };
         self.window.cursor = if lo == hi { last } else { hi.max(last) };
+        Effect::Moved
+    }
+
+    /// `ip` and `ap`, as nvim's `current_par` takes them: on one line
+    /// the paragraph there, in whole lines. A selection of more lines
+    /// grows past its cursor instead, and so does a `V` already on its
+    /// paragraph's first line, which would else never grow.
+    fn extend_paragraph(&mut self, inner: bool, n: usize) -> Effect {
+        let anchor = self.line_start(self.window.anchor);
+        let here = self.line_start(self.window.cursor);
+        if here != anchor {
+            return self.past_paragraphs(here < anchor, inner, n);
+        }
+        let Some((from, to, _)) = self.paragraph_object(inner, n) else {
+            return Effect::Nothing;
+        };
+        if self.mode == Mode::Visual(Visual::Line) && from == here {
+            return self.past_paragraphs(false, inner, n);
+        }
+        self.mode = Mode::Visual(Visual::Line);
+        // On its own line the anchor's column stands: `v` may follow.
+        if from != here {
+            self.window.anchor = from;
+        }
+        self.window.cursor = self.line_start(to);
+        Effect::Moved
+    }
+
+    /// The selection's cursor past `n` paragraphs, up or down, its
+    /// anchor and its kind as they are. It goes as far as there are
+    /// lines, and rings when they were too few; the second run of the
+    /// last `ap` may be missing.
+    fn past_paragraphs(&mut self, up: bool, inner: bool, n: usize) -> Effect {
+        let runs = if inner { n } else { n.saturating_mul(2) };
+        let (line, left) = self.past_runs(self.position().0, up, runs);
+        let Some(at) = self.line_at(line) else { return Effect::Nothing };
+        // Quiet, though nvim rings: `.` types a selection's keys again,
+        // and a bell here would keep it from its operator.
+        if at == self.window.cursor {
+            return Effect::Nothing;
+        }
+        if left > usize::from(!inner) {
+            self.ring();
+        }
+        self.window.cursor = at;
         Effect::Moved
     }
 

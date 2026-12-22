@@ -359,3 +359,16 @@ fn moving_down_from_a_closed_last_fold_ending_in_a_wide_character_stays() {
         }
     }
 }
+
+#[test]
+fn counted_lines_from_a_closed_last_fold_are_none() {
+    for keys in ["zMj2dd", "zMj2cc"] {
+        let mut vim = vim("ab\n{{{\ncd\n");
+        vim.set("foldmethod=marker");
+        assert!(!vim.advance_folds(Rd(1)).unwrap().pending);
+        typed(&mut vim, keys);
+        assert_eq!(closed(&vim, 1).len(), 1, "{keys}");
+        assert_eq!(vim.text(), "ab\n{{{\ncd\n", "{keys}");
+        assert_eq!(vim.mode(), reovim_plugin_vim::Mode::Normal, "{keys}");
+    }
+}

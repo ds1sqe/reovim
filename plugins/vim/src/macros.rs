@@ -5,9 +5,10 @@
 //! Arbitrary constructed Unicode Ctrl values are outside this spelling,
 //! not additional control characters promised to round-trip.
 
-use crate::{Effect, Fed, Key, Kind, Register, Vim};
+use crate::{Effect, Fed, Key, Kind, Mode, Register, Vim};
 use alloc::string::String;
 use alloc::vec::Vec;
+use reovim_client_api::origin;
 
 /// Maximum fed keys in one run; typed input starts a fresh budget.
 pub const BUDGET: usize = 100_000;
@@ -181,6 +182,33 @@ impl Vim {
     /// ```
     pub fn rung(&mut self) -> bool {
         core::mem::take(&mut self.bell)
+    }
+
+    /// A bell or the replay budget: what a macro fed goes and what a
+    /// person typed stays. So a macro that ends inside a prefix
+    /// cannot be finished by the next typed key.
+    ///
+    /// Only what the engine still holds: what it has let go is the
+    /// host's queue's, which sweeps it by the same origin.
+    ///
+    /// The selection of a `.` goes too, for the operator that would
+    /// have ended it never comes. A macro's stays, as in Neovim.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Mode, Vim, keyed};
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"a\n");
+    /// let none = Press { key: 0, when: 0, source: NONE };
+    /// vim.key(keyed(Key::Char('V'), origin::REPEAT, &none));
+    /// vim.cancel();
+    /// assert_eq!(vim.mode(), Mode::Normal);
+    /// ```
+    pub fn cancel(&mut self) {
+        self.held.keys.retain(|input| input.origin == origin::TYPED);
+        if self.repeat.replaying && matches!(self.mode, Mode::Visual(_)) {
+            self.leave_visual();
+        }
     }
 
     pub fn error(&mut self, message: &str) -> Effect {

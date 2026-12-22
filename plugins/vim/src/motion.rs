@@ -223,6 +223,27 @@ impl Vim {
         }
     }
 
+    /// `$` with a count: `n - 1` lines down, then the last char, or
+    /// the line's end for an operator; a vertical motion after it
+    /// wants the end of its line too. With no line below, a count
+    /// fails, and its operator with it.
+    pub(crate) fn line_end_motion(&mut self, n: usize) -> Effect {
+        let down = self.repeat(n - 1, |v| v.vertical(true));
+        if n > 1 && down == Effect::Nothing {
+            self.window.want = usize::MAX;
+            return down;
+        }
+        let to = if self.pending.running {
+            self.line_end(self.window.cursor)
+        } else {
+            self.last_char(self.window.cursor)
+        };
+        let end = self.go(to);
+        self.window.want = usize::MAX;
+        self.keep_want = true;
+        if down == Effect::Moved { down } else { end }
+    }
+
     /// The line above or below, at the column wanted or as far as the
     /// line goes: in normal mode its last char, in insert and visual
     /// mode the end itself, as nvim's `coladvance` allows `one_more`

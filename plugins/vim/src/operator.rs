@@ -325,22 +325,6 @@ impl Vim {
         self.jump(line)
     }
 
-    /// `$` with a count: `n - 1` lines down, then the last char, or
-    /// the line's end for an operator; a vertical motion after it
-    /// wants the end of its line too.
-    fn line_end_motion(&mut self, n: usize) -> Effect {
-        let down = self.repeat(n - 1, |v| v.vertical(true));
-        let to = if self.pending.running {
-            self.line_end(self.window.cursor)
-        } else {
-            self.last_char(self.window.cursor)
-        };
-        let end = self.go(to);
-        self.window.want = usize::MAX;
-        self.keep_want = true;
-        if down == Effect::Moved { down } else { end }
-    }
-
     /// Line `line` from 0, clamped to the last, at the wanted column.
     pub(crate) fn jump(&mut self, line: usize) -> Effect {
         let from = self.position().0;
@@ -687,8 +671,8 @@ impl Vim {
             return Effect::Nothing;
         }
         // Each step of its own accord stops at the last line: the clamp.
-        self.repeat(n, |v| v.vertical(true));
-        Effect::Moved
+        // Not one goes when a closed fold ends the text.
+        moved(n == 0 || self.repeat(n, |v| v.vertical(true)) == Effect::Moved)
     }
 
     /// `w` under an operator: the last of `n` stops at a line's end
