@@ -1,12 +1,15 @@
 //! Copy the first line's insertion to the same cell on the other lines.
 
+use crate::limit::Before;
+
 use super::{
     Block, Edge, Effect, Mode, Row, String, Vec, Vim, edge, edited, padded,
 };
 
 /// Insert on the first row, then copy the typed text to the others on Esc.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct BlockInsert {
+    pub before: Before,
     block: Block,
     append: bool,
     /// Where the cursor goes once text is copied. As nvim, `c` leaves
@@ -20,6 +23,7 @@ impl Vim {
         let block = self.corners();
         let start = self.line_at(block.first).unwrap_or(0);
         let row = self.block_range(start, block);
+        let before = self.before_block(false);
         self.take_visual();
         self.joining = false;
         self.window.cursor = row.left.at;
@@ -31,21 +35,24 @@ impl Vim {
         } else {
             0
         };
-        self.begin_block_insert(block, append, Some(row.left.at), from + pad);
+        let cursor = Some(row.left.at);
+        self.begin_block_insert(before, block, append, cursor, from + pad);
         if pad == 0 {
             return Effect::Moved;
         }
         self.edit(from, 0, " ".repeat(pad))
     }
 
-    pub(super) const fn begin_block_insert(
+    pub(super) fn begin_block_insert(
         &mut self,
+        before: Before,
         block: Block,
         append: bool,
         cursor: Option<usize>,
         from: usize,
     ) {
-        self.window.block = Some(BlockInsert { block, append, cursor, from });
+        self.window.block =
+            Some(BlockInsert { before, block, append, cursor, from });
         self.window.cursor = from;
         self.mode = Mode::Insert;
         self.indent = 0;
@@ -65,7 +72,7 @@ impl Vim {
             return None;
         }
         self.window.cursor = self.stepped_back();
-        let from = self.copied_from(insert).min(end);
+        let from = self.copied_from(&insert).min(end);
         let typed = String::from(&self.buffer_state.text[from..end]);
         if typed.is_empty() {
             return Some(Effect::Moved);
@@ -76,27 +83,43 @@ impl Vim {
         let columns: Vec<_> = self
             .block_rows(insert.block)
             .skip(1)
-            .filter_map(|row| row.block_column(insert))
+            .filter_map(|row| row.block_column(&insert))
             .collect();
         let mut edits = Vec::new();
         for edge in columns.into_iter().rev() {
             let (at, gap, tail) = self.insertion(edge);
             let text = padded(gap, &typed, tail);
             let len = usize::from(tail != 0);
-            self.buffer_state.text.replace_range(at..at + len, &text);
+            self.swap(at, len, &text);
             edits.push(edited(at, len, text, true));
         }
-        Some(if edits.is_empty() {
-            Effect::Moved
-        } else {
-            Effect::Edits(edits)
-        })
+        if edits.is_empty() {
+            return Some(Effect::Moved);
+        }
+        self.trial.block = Some(insert);
+        Some(Effect::Edits(edits))
+    }
+
+    /// Whether the letters typed go to the other rows on Esc.
+    #[must_use]
+    pub const fn inserts_block(&self) -> bool {
+        self.window.block.is_some()
+    }
+
+    /// The undo step ends, inside a block insert too.
+    pub(crate) const fn parted(&mut self) {
+        if self.joining
+            && let Some(insert) = &mut self.window.block
+        {
+            insert.before.own = false;
+        }
+        self.joining = false;
     }
 
     /// `I` inside a character types before it, left of the block.
     /// Only the text from the left edge on is for the other rows,
     /// except after `$`, where Neovim copies all of it.
-    fn copied_from(&self, insert: BlockInsert) -> usize {
+    fn copied_from(&self, insert: &BlockInsert) -> usize {
         let Block { left, right, .. } = insert.block;
         let start = self.line_start(insert.from);
         let before = &self.buffer_state.text[start..insert.from];
@@ -125,7 +148,7 @@ impl Vim {
 }
 
 impl Row {
-    fn block_column(&self, insert: BlockInsert) -> Option<Edge> {
+    fn block_column(&self, insert: &BlockInsert) -> Option<Edge> {
         if !insert.append {
             return (self.left.cell == insert.block.left).then_some(self.left);
         }

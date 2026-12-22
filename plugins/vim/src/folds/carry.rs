@@ -57,10 +57,6 @@ impl<'a> Moved<'a> {
         Self { edit, first, taken, put, apart, ends }
     }
 
-    pub(super) const fn edit(&self) -> &'a Edit {
-        self.edit
-    }
-
     /// The byte `at` after the edit, or none if the edit took it. On a
     /// line it rewrote, a byte stays as far from the end: an indent or a
     /// case that changed leaves a fold's marker where the text has it.
@@ -93,22 +89,97 @@ impl<'a> Moved<'a> {
     }
 }
 
-/// The marker's byte after every edit, or none if one of them took it.
-pub fn marker(at: usize, edits: &[Moved<'_>]) -> Option<usize> {
-    edits.iter().try_fold(at, |at, edit| edit.byte(at))
+/// The edits of one change, in the order they were made.
+#[derive(Debug)]
+pub struct Carried<'a> {
+    edits: Vec<Moved<'a>>,
+    /// Only for edits that run from the bottom up: the lines and the
+    /// bytes that each edit and all after it took and put.
+    totals: Vec<Total>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Total {
+    lines: (usize, usize),
+    bytes: (usize, usize),
+}
+
+impl<'a> Carried<'a> {
+    pub fn new(edits: Vec<Moved<'a>>) -> Self {
+        let below = |pair: &[Moved<'_>]| {
+            pair[1].edit.at + pair[1].edit.len <= pair[0].edit.at
+        };
+        if !edits.windows(2).all(below) {
+            return Self { edits, totals: Vec::new() };
+        }
+        let mut sum = Total::default();
+        let mut totals: Vec<_> = edits
+            .iter()
+            .rev()
+            .map(|edit| {
+                sum.lines.0 += edit.taken;
+                sum.lines.1 += edit.put;
+                sum.bytes.0 += counted(edit.edit.len);
+                sum.bytes.1 += edit.edit.text.len();
+                sum
+            })
+            .collect();
+        totals.reverse();
+        Self { edits, totals }
+    }
+
+    /// The edit, if there is only one.
+    pub(super) const fn only(&self) -> Option<&'a Edit> {
+        let [only] = self.edits.as_slice() else { return None };
+        Some(only.edit)
+    }
+
+    /// The marker's byte after every edit, or none if one of them took it.
+    pub(super) fn marker(&self, at: usize) -> Option<usize> {
+        if self.totals.is_empty() {
+            return self.edits.iter().try_fold(at, |at, edit| edit.byte(at));
+        }
+        // All edits before this one are below the marker, all after it
+        // are above.
+        let near = self.edits.partition_point(|e| counted(e.edit.at) > at);
+        let Some(edit) = self.edits.get(near) else { return Some(at) };
+        let (taken, put) = self.total(near + 1).bytes;
+        Some(edit.byte(at)? + put - taken)
+    }
+
+    /// A fold's last line after every edit.
+    fn last_line(&self, mut line: usize) -> usize {
+        if self.totals.is_empty() {
+            let edits = self.edits.iter();
+            return edits.fold(line, |line, edit| edit.last_line(line));
+        }
+        let mut near = self.edits.partition_point(|edit| edit.first > line);
+        while let Some(edit) = self.edits.get(near)
+            && line < edit.first + edit.taken
+        {
+            line = edit.last_line(line);
+            near += 1;
+        }
+        let (taken, put) = self.total(near).lines;
+        line + put - taken
+    }
+
+    fn total(&self, from: usize) -> Total {
+        self.totals.get(from).copied().unwrap_or_default()
+    }
 }
 
 /// Moves `fold` over `edits` onto the lines they left. False if one of
 /// them took its marker.
 pub fn lines(
     fold: &mut Candidate,
-    edits: &[Moved<'_>],
+    edits: &Carried<'_>,
     (starts, length): Index<'_>,
 ) -> bool {
-    let Some(marker) = marker(fold.marker, edits) else { return false };
+    let Some(marker) = edits.marker(fold.marker) else { return false };
     let first = line_of(starts, marker);
     let last = counted(fold.range.line + fold.range.lines) - 1;
-    let last = edits.iter().fold(last, |line, edit| edit.last_line(line));
+    let last = edits.last_line(last);
     fold.marker = marker;
     fold.range.from = starts[first] as u64;
     fold.range.to = starts.get(last + 1).copied().unwrap_or(length) as u64;
@@ -120,7 +191,7 @@ pub fn lines(
 impl Vim {
     /// The folds of every window on this Buffer, moved once by all
     /// the edits of a change.
-    pub(crate) fn move_folds(&mut self, edits: &[Moved<'_>]) {
+    pub(crate) fn move_folds(&mut self, edits: &Carried<'_>) {
         let state = &self.buffer_state;
         let lines = state.marks.lines();
         for window in self.windows.values_mut() {
@@ -136,7 +207,7 @@ impl WindowState {
         &mut self,
         buffer: Option<Rd>,
         text: &str,
-        edits: &[Moved<'_>],
+        edits: &Carried<'_>,
         lines: Index<'_>,
     ) {
         if self.buffer == buffer {

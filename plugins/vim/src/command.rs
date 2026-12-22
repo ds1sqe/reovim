@@ -3,12 +3,12 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::iter::successors;
 
 use reovim_pattern::{Pattern, Spent, expand};
 
-use crate::{
-    Command, Edit, Effect, Key, Mode, Motion, Vim, edited, minimal_edit,
-};
+use crate::edits::{minimal_edit, spliced};
+use crate::{Command, Edit, Effect, Key, Mode, Motion, Vim, edited};
 
 /// Lines from 0, both ends included.
 type Lines = (usize, usize);
@@ -552,51 +552,66 @@ impl Vim {
         else {
             return self.missing(&source);
         };
-        let starts = (lines.0..=lines.1).rev().filter_map(|l| self.line_at(l));
-        let changes: Result<Vec<_>, Spent> = starts
-            .map(|start| (start, self.line_end(start)))
+        // One walk down the text, which stays as it is meanwhile: what
+        // the lines so far changed is whole after any of them.
+        let edits: Result<Vec<Edit>, Spent> = self
+            .line_spans(lines)
             .map(|(start, end)| {
-                let line = &self.buffer_state.text[start..end];
-                let done = substituted(line, &pattern, &replacement, global);
-                done.map(|text| text.map(|text| (start, end, text)))
+                let old = &self.buffer_state.text[start..end];
+                let text = substituted(old, &pattern, &replacement, global)?;
+                Ok(text.map(|text| self.rebuilt(start, end, text)))
             })
+            .filter_map(Result::transpose)
             .collect();
-        let Ok(changes) = changes else { return self.too_costly() };
-        let changes = changes.into_iter().flatten();
-        self.undo_to_typed();
-        let mut edits = Vec::new();
-        // The cursor goes to the last line substituted, after any
-        // newline a `\r` brought in; each line changed above moves it.
-        // The edit kept for `moved` and `batch_span` is the narrowest
-        // one the line's own rebuild admits, not the whole line: `[`
-        // and `]` must land on what changed, not on a byte the
-        // substitution only carried along unchanged.
-        let mut last = None;
-        for (start, end, mut text) in changes {
-            self.owed_eol(start, end - start, &mut text);
-            let edit = minimal_edit(
-                start,
-                &self.buffer_state.text[start..end],
-                &text,
-                !edits.is_empty(),
-            );
-            self.buffer_state.text.replace_range(start..end, &text);
-            last = Some(last.map_or_else(
-                || start + text.rfind('\n').map_or(0, |i| i + 1),
-                |below| below + text.len() - (end - start),
-            ));
-            edits.push(edit);
-        }
-        if last.is_none() && self.global.busy {
+        let Ok(edits) = edits else { return self.too_costly() };
+        if edits.is_empty() && self.global.busy {
             return Effect::Nothing;
         }
-        let Some(line) = last else { return self.missing(&source) };
+        if edits.is_empty() {
+            return self.missing(&source);
+        }
+        self.replace_lines(edits)
+    }
+
+    /// The start and end of each of `lines` the text has, each found
+    /// from the one before it.
+    fn line_spans(
+        &self,
+        lines: Lines,
+    ) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let starts = successors(self.line_at(lines.0), |&start| {
+            Some(self.line_end(start) + 1).filter(|&at| at <= self.bound())
+        });
+        (lines.0..=lines.1)
+            .zip(starts)
+            .map(|(_, start)| (start, self.line_end(start)))
+    }
+
+    /// Line `start..end` as `text`: the narrowest edit its rebuild
+    /// admits, not the whole line. `[` and `]` must land on what
+    /// changed, not on a byte the substitution only carried along.
+    fn rebuilt(&self, start: usize, end: usize, mut text: String) -> Edit {
+        self.owed_eol(start, end - start, &mut text);
+        let old = &self.buffer_state.text[start..end];
+        minimal_edit(start, old, &text, true)
+    }
+
+    /// The end of a `:s`: `edits`, one a line from top to bottom,
+    /// change the text as one.
+    fn replace_lines(&mut self, mut edits: Vec<Edit>) -> Effect {
+        self.undo_to_typed();
+        let (from, len, new) = spliced(&self.buffer_state.text, &edits);
+        self.swap(from, len, &new);
+        let end = from + new.len();
         // Where nvim's `do_sub` ends: `beginline(BL_WHITE | BL_FIX)`,
-        // the want set there.
-        self.window.cursor = self.first_non_blank(line);
+        // the want set there, on the last line substituted and after
+        // any newline a `\r` brought into it.
+        self.window.cursor = self.first_non_blank(end);
         self.clamp();
         self.window.want = self.wanted();
         self.joining = false;
+        edits.reverse();
+        edits[0].join = false;
         Effect::Edits(edits)
     }
 }
@@ -610,7 +625,7 @@ fn substituted(
     replacement: &str,
     global: bool,
 ) -> Result<Option<String>, Spent> {
-    let mut out = String::new();
+    let mut out = String::with_capacity(line.len());
     let mut col = 0;
     let mut first = true;
     let mut found = pattern.find(line, col)?;

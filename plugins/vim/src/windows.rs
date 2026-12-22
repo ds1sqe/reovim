@@ -12,6 +12,7 @@
 //! vim.close_window(Rd(1)).unwrap();
 //! ```
 
+use crate::edits::Moves;
 use crate::scrolling::PointerPlace;
 use crate::{
     BLOCK, Effect, Error, Found, Held, Mode, NONE, Pending, Rd, Vim, window,
@@ -989,7 +990,7 @@ impl Vim {
 }
 
 impl Vim {
-    pub(super) fn move_windows(&mut self, edit: &crate::Edit) {
+    pub(super) fn move_windows(&mut self, edit: &Moves<'_>) {
         let buffer = self.window.buffer;
         let source = self.window.source;
         let marks = &self.buffer_state.marks;
@@ -1024,7 +1025,7 @@ fn moved_window(
     marks: &crate::Marks,
     buffer: Option<Rd>,
     source: Option<Rd>,
-    edit: &crate::Edit,
+    edit: &Moves<'_>,
 ) {
     if state.buffer == buffer {
         state.row_top = None;
@@ -1140,13 +1141,15 @@ fn refresh_buffer(
     text: &str,
 ) {
     let edit = crate::minimal_edit(0, &state.text, text, false);
+    let moves = Moves::One(&edit);
     for window in vim.windows.values_mut() {
-        moved_window(window, &state.marks, Some(buffer), source, &edit);
+        moved_window(window, &state.marks, Some(buffer), source, &moves);
     }
-    moved_window(&mut vim.window, &state.marks, Some(buffer), source, &edit);
-    let moved = [crate::folds::Moved::new(&edit, state.marks.lines().0)];
+    moved_window(&mut vim.window, &state.marks, Some(buffer), source, &moves);
+    let only = crate::folds::Moved::new(&edit, state.marks.lines().0);
+    let folds = crate::folds::Carried::new(alloc::vec![only]);
     state.marks.moved(
-        &edit,
+        &moves,
         &mut vim.files,
         &mut [],
         source,
@@ -1154,9 +1157,9 @@ fn refresh_buffer(
     );
     let lines = state.marks.lines();
     for window in vim.windows.values_mut() {
-        window.fold_edits(Some(buffer), text, &moved, lines);
+        window.fold_edits(Some(buffer), text, &folds, lines);
     }
-    vim.window.fold_edits(Some(buffer), text, &moved, lines);
+    vim.window.fold_edits(Some(buffer), text, &folds, lines);
     state.text = text.into();
 }
 

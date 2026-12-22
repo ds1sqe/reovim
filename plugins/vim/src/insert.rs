@@ -8,7 +8,7 @@ use reovim_client_api::Key;
 use reovim_client_api::resolver::Outcome;
 
 use crate::macros::BUDGET;
-use crate::{Edit, Effect, Mode, Vim, collect, counted, edited};
+use crate::{Edit, Effect, Mode, Vim, collect, counted, edited, effect_edits};
 
 /// What a count types again, and how often.
 #[derive(Debug, Default)]
@@ -122,7 +122,7 @@ impl Vim {
     ) -> Effect {
         let effect = motion(self);
         if effect != Effect::Nothing {
-            self.joining = false;
+            self.parted();
             self.indent = 0;
             self.repeating = Repeating::default();
             self.replacing.clear();
@@ -160,7 +160,8 @@ impl Vim {
         self.pairing = pairing;
         let mut edits = self.as_one(&edits);
         self.replacing.clear();
-        collect(&mut edits, self.leave_insert());
+        let ended = self.leave_insert();
+        put_below(&mut edits, effect_edits(&ended));
         if refused {
             let what = alloc::format!("E: {what} count exceeds replay budget");
             self.error(&what);
@@ -184,5 +185,25 @@ impl Vim {
         }
         let text = String::from(&self.buffer_state.text[at..at + new]);
         alloc::vec![edited(at, old, text, first.join)]
+    }
+}
+
+/// Adds `more`, made after `edits`. A block's other rows are all below
+/// the one typed on, and go before it: from the bottom up they are one
+/// batch, and move the marks and folds once.
+fn put_below(edits: &mut Vec<Edit>, more: &[Edit]) {
+    let past = |edit: &Edit| edit.at + edit.text.len() as u64;
+    if let [typed] = edits.as_slice()
+        && more.iter().all(|edit| edit.at >= past(typed))
+    {
+        let (typed, end) = (typed.clone(), past(typed));
+        let before = typed.at + typed.len;
+        *edits = more.to_vec();
+        for edit in &mut *edits {
+            edit.at = edit.at - end + before;
+        }
+        edits.push(typed);
+    } else {
+        edits.extend_from_slice(more);
     }
 }

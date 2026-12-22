@@ -97,6 +97,7 @@ mod commands;
 mod diagnostics;
 mod directories;
 mod display_options;
+mod edits;
 mod folds;
 mod git;
 mod grepping;
@@ -2115,7 +2116,7 @@ impl Editor {
                 self.replayed(fed.keys, fed.repeat);
                 Ok(())
             }
-            Effect::Edits(edits) => self.send_each(ctx, edits),
+            Effect::Edits(edits) => self.send_each(ctx, &edits),
             Effect::Undo => self.walk(ctx, true),
             Effect::Redo => self.walk(ctx, false),
             Effect::Save(bang) => self.save(ctx, "", bang).map(drop),
@@ -2431,39 +2432,6 @@ impl Editor {
         Ok(Some(canonical(token)))
     }
 
-    /// `edit` into the revision the draft holds. The first of the two
-    /// flushes: one that does not join ends the revision that was
-    /// there, whatever made it.
-    fn send(&self, mut ctx: &dyn Calls, edit: Edit) -> Result<(), Error> {
-        let moved = self.is_repl().then(|| edit.clone());
-        let Edit { at, len, text, join } = edit;
-        if !join {
-            self.sync(ctx)?;
-        }
-        let edit = text::Edit { at, len, text };
-        if let Some(write) = self.pair_edit.get() {
-            self.pair_send(ctx, edit, write)?;
-        } else {
-            text::Call(&mut ctx, self.handle()?).replace(edit)?;
-        }
-        if let Some(moved) = moved {
-            self.repl_moved(&moved);
-        }
-        Ok(())
-    }
-
-    /// Those edits, in order, as a repeat replayed them.
-    fn send_each(
-        &self,
-        ctx: &dyn Calls,
-        edits: Vec<Edit>,
-    ) -> Result<(), Error> {
-        for edit in edits {
-            self.send(ctx, edit)?;
-        }
-        Ok(())
-    }
-
     /// Head one revision back or on, the text read again after it; the
     /// end of the history is a message.
     fn walk(&self, ctx: &dyn Calls, back: bool) -> Result<(), Error> {
@@ -2553,7 +2521,7 @@ impl Editor {
                 .apis
                 .contains(&reovim_client_api::outside::hash())
         {
-            return self.send(ctx, edit);
+            return self.send(ctx, &edit);
         }
         self.sync(ctx)?;
         reovim_client_api::outside::Call(&mut ctx, stay.h).finish_line(edit.at)

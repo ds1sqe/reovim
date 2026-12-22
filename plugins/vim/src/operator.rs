@@ -36,7 +36,7 @@ pub enum Operator {
 }
 
 /// Why bytes enter register storage; search motions force numbered history.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Took {
     Yank,
     Delete { one: bool },
@@ -955,8 +955,7 @@ impl Vim {
 
     /// What an operator took, into the unnamed register and the one
     /// `"x` named: `a`-`z` hold, `A`-`Z` append, `_` drops, `+` and
-    /// `*` go to the clipboard. The unnamed register is then the
-    /// named one whole, as Vim's points at the register last written.
+    /// `*` go to the clipboard, once the change is known to fit.
     pub(crate) fn store(&mut self, taken: Register, took: Took) {
         // Explicit unnamed writes use register0; unnamed reads still use
         // the last register's contents through fetch.
@@ -964,17 +963,13 @@ impl Vim {
             Some('"') => Some('0'),
             other => other,
         };
-        if selected == Some('_') || !self.takes(&taken, took) {
-            return;
+        if selected != Some('_') && self.takes(&taken, took) {
+            self.trial.takes(selected, taken, took);
         }
-        let named = self.store_named(selected, &taken);
-        let whole = named.and_then(|name| self.registers.get(&name).cloned());
-        self.store_history(&taken, took, selected.is_some());
-        self.register = Some(whole.unwrap_or(taken));
     }
 
     /// A selected clipboard remains selected, though it has no map entry.
-    fn store_named(
+    pub(crate) fn store_named(
         &mut self,
         name: Option<char>,
         taken: &Register,
@@ -998,7 +993,12 @@ impl Vim {
         }
     }
 
-    fn store_history(&mut self, taken: &Register, took: Took, named: bool) {
+    pub(crate) fn store_history(
+        &mut self,
+        taken: &Register,
+        took: Took,
+        named: bool,
+    ) {
         if matches!(took, Took::Yank) && !named {
             self.registers.insert('0', taken.clone());
         }

@@ -115,6 +115,29 @@ fn a_counted_insert_is_one_step_of_undo() {
     }
 }
 
+/// The rows of a block and the counted text on its first are one batch,
+/// so a tall block takes one pass.
+#[test]
+fn a_counted_insert_of_a_block_is_one_batch() {
+    let text = "abc\nd\nefg\nhij\n";
+    for (keys, want) in [
+        ("l<C-v>jjj3Ix<Esc>", "axxxbc\ndxxx\nexxxfg\nhxxxij\n"),
+        ("<C-v>jjj2Axy<Esc>", "axyxybc\ndxyxy\nexyxyfg\nhxyxyij\n"),
+    ] {
+        let mut vim = Vim::default();
+        vim.loaded(text.as_bytes());
+        let Effect::Edits(edits) = typed(&mut vim, keys) else {
+            panic!("{keys}")
+        };
+        assert_eq!(vim.text(), want, "{keys}");
+        assert!(vim.whole(&edits).is_some(), "{keys}");
+        typed(&mut vim, "`[");
+        let first = vim.position();
+        typed(&mut vim, "`]");
+        assert_eq!((first.0, vim.position().0), (0, 3), "{keys}");
+    }
+}
+
 #[test]
 fn a_count_past_the_budget_leaves_the_text_typed_once() {
     for (count, text) in [

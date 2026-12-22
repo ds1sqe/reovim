@@ -1,0 +1,163 @@
+//! What the engine changed, on its way to the draft.
+
+use alloc::vec;
+use alloc::vec::Vec;
+use core::iter::once;
+use core::ops::Range;
+
+use reovim_kernel_interface::{Calls, Error};
+use reovim_plugin_vim::{CHANGE, PART, cuts};
+
+use crate::{Edit, Editor, draft, text};
+
+impl Editor {
+    /// `edit` into the revision the draft holds. The first of the two
+    /// flushes: one that does not join ends the revision that was
+    /// there, whatever made it.
+    pub(crate) fn send(
+        &self,
+        ctx: &dyn Calls,
+        edit: &Edit,
+    ) -> Result<(), Error> {
+        if edit.text.len() > CHANGE {
+            return Err(Error::Invalid);
+        }
+        self.replace(ctx, edit.join, parts(plain(edit)))?;
+        self.repl_moved(edit);
+        Ok(())
+    }
+
+    /// Those edits, in order, as a repeat replayed them. The draft
+    /// reads its whole text for each call it takes, so a batch over
+    /// many lines goes as one edit; a transcript follows it line by
+    /// line. A batch wider than a draft keeps pending leaves out the
+    /// widest stretches between its changes, and is still one call. The
+    /// engine has refused one that does not fit: nothing of it is sent.
+    pub(crate) fn send_each(
+        &self,
+        ctx: &dyn Calls,
+        edits: &[Edit],
+    ) -> Result<(), Error> {
+        let whole = self.vim.borrow().whole(edits);
+        let Some(whole) = whole else {
+            return edits.iter().try_for_each(|edit| self.send(ctx, edit));
+        };
+        let cuts = cuts(edits).ok_or(Error::Invalid)?;
+        self.replace(ctx, whole.join, drawn(edits, &cuts, &whole))?;
+        for edit in edits {
+            self.repl_moved(edit);
+        }
+        Ok(())
+    }
+
+    /// `edits` in one call: they land together or not at all.
+    fn replace(
+        &self,
+        mut ctx: &dyn Calls,
+        join: bool,
+        mut edits: Vec<text::Edit>,
+    ) -> Result<(), Error> {
+        if !join {
+            self.sync(ctx)?;
+        }
+        if let Some(write) = self.pair_edit.get() {
+            let mut edits = edits.into_iter();
+            return edits.try_for_each(|e| self.pair_send(ctx, e, write));
+        }
+        if join
+            && self.vim.borrow().inserts_block()
+            && let [edit] = &*edits
+        {
+            return self.compose(ctx, edit.clone());
+        }
+        let mut draft = text::Call(&mut ctx, self.handle()?);
+        match edits.pop() {
+            Some(edit) if edits.is_empty() => draft.replace(edit),
+            last => {
+                edits.extend(last);
+                draft.replace_many(text::Many { expected: 0, edits })
+            }
+        }
+    }
+
+    /// `edit` as part of the letters typed before it. A draft takes 256
+    /// edits for one undo step, and the `c` of a block may be nearly all
+    /// of them, so its letters are not one each.
+    fn compose(
+        &self,
+        mut ctx: &dyn Calls,
+        edit: text::Edit,
+    ) -> Result<(), Error> {
+        let mut draft = draft::Call(&mut ctx, self.handle()?);
+        let expected_generation = draft.generation()?;
+        let text::Edit { at, len, text } = edit;
+        draft.replace_pending(draft::PendingEdit {
+            expected_generation,
+            at,
+            len,
+            text,
+        })
+    }
+}
+
+/// Where a changed stretch stood in the text before the batch, and
+/// where its text stands in the batch's whole edit.
+struct Place {
+    old: Range<u64>,
+    new: Range<usize>,
+}
+
+fn places(edits: &[Edit], whole: &Edit) -> Vec<Place> {
+    let mut end = whole.text.len();
+    let mut below = whole.at + whole.len;
+    let place = |edit: &Edit| {
+        let old = edit.at..edit.at + edit.len;
+        end -= usize::try_from(below - old.end).expect("within the text");
+        let new = end - edit.text.len()..end;
+        (below, end) = (old.start, new.start);
+        Place { old, new }
+    };
+    edits.iter().map(place).collect()
+}
+
+/// `edits`, bottom-up, cut before each of `cuts`, each run of them as one
+/// edit with the text of `whole` between them, in parts.
+fn drawn(edits: &[Edit], cuts: &[usize], whole: &Edit) -> Vec<text::Edit> {
+    if cuts.is_empty() {
+        return parts(plain(whole));
+    }
+    let places = places(edits, whole);
+    let starts = once(0).chain(cuts.iter().copied());
+    let ends = cuts.iter().copied().chain(once(places.len()));
+    let run = |(start, end): (usize, usize)| {
+        let (low, top) = (&places[start], &places[end - 1]);
+        parts(text::Edit {
+            at: top.old.start,
+            len: low.old.end - top.old.start,
+            text: whole.text[top.new.start..low.new.end].into(),
+        })
+    };
+    starts.zip(ends).flat_map(run).collect()
+}
+
+fn plain(edit: &Edit) -> text::Edit {
+    text::Edit { at: edit.at, len: edit.len, text: edit.text.clone() }
+}
+
+/// `edit` in parts a call can carry: the first takes what it removes
+/// and each later one goes right after the one before it.
+fn parts(edit: text::Edit) -> Vec<text::Edit> {
+    if edit.text.len() <= PART {
+        return vec![edit];
+    }
+    let text::Edit { mut at, mut len, text } = edit;
+    let mut rest = text.as_str();
+    let mut parts = Vec::new();
+    while !rest.is_empty() {
+        let (part, after) = rest.split_at(rest.floor_char_boundary(PART));
+        parts.push(text::Edit { at, len, text: part.into() });
+        at += part.len() as u64;
+        (len, rest) = (0, after);
+    }
+    parts
+}

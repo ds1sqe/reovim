@@ -12,7 +12,7 @@ impl Vim {
     pub(crate) fn leave_blank_line(&mut self) -> Effect {
         let len = self.buffer_state.text.len();
         let text = String::from("\n");
-        self.buffer_state.text.clone_from(&text);
+        self.swap(0, len, &text);
         self.joining = false;
         Effect::Edits(alloc::vec![edited(0, len, text, false)])
     }

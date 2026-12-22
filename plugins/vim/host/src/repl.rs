@@ -409,7 +409,7 @@ impl Editor {
         let crate::Effect::Edits(edits) = effect else {
             return Err(Error::Invalid);
         };
-        self.send_each(ctx, edits)?;
+        self.send_each(ctx, &edits)?;
         self.sync(ctx)
     }
 

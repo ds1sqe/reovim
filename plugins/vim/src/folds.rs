@@ -14,7 +14,7 @@ mod progress;
 mod reached;
 mod supplied;
 mod syntax;
-pub use carry::Moved;
+pub use carry::{Carried, Moved};
 pub use progress::FoldStep;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -117,7 +117,7 @@ impl State {
     pub fn edited(
         &mut self,
         text: &str,
-        edits: &[Moved<'_>],
+        edits: &Carried<'_>,
         lines: (&[usize], usize),
         options: &reovim_client_api::chrome::view_options::Values,
     ) {
@@ -127,10 +127,7 @@ impl State {
         match options.foldmethod.as_str() {
             "syntax" => self.start_syntax(text),
             // Several edits leave no single place to scan again.
-            "indent" => {
-                let only = <&[_; 1]>::try_from(edits).ok();
-                self.start_indent(text, options, only.map(|[v]| v.edit()));
-            }
+            "indent" => self.start_indent(text, options, edits.only()),
             _ => return self.marked_anew(text, edits, options),
         }
         self.closed.retain_mut(|v| carry::lines(v, edits, lines));
@@ -141,7 +138,7 @@ impl State {
     fn marked_anew(
         &mut self,
         text: &str,
-        edits: &[Moved<'_>],
+        edits: &Carried<'_>,
         options: &reovim_client_api::chrome::view_options::Values,
     ) {
         let candidates = match markers(text) {
@@ -153,7 +150,7 @@ impl State {
             }
         };
         let carried = |old: &[Candidate]| -> Vec<_> {
-            let marker = |v: &Candidate| carry::marker(v.marker, edits);
+            let marker = |v: &Candidate| edits.marker(v.marker);
             old.iter().map(|v| (marker(v), v.depth)).collect()
         };
         let (closed, known) =
@@ -487,7 +484,7 @@ mod tests {
         let edit = crate::edited(0, 0, "x".into(), false);
         state.edited(
             "x",
-            &[Moved::new(&edit, &[0])],
+            &Carried::new(alloc::vec![Moved::new(&edit, &[0])]),
             (&[0], 1),
             &reovim_client_api::chrome::view_options::Values::default(),
         );

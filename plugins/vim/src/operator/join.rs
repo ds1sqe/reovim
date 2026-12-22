@@ -36,7 +36,7 @@ impl Vim {
             let line = &self.buffer_state.text[next..end];
             let (blanks, text) = seam_of(out, line, spaced);
             let (len, text) = (1 + blanks, String::from(text));
-            self.buffer_state.text.replace_range(at..at + len, &text);
+            self.swap(at, len, &text);
             seam = at;
             edits.push(edited(at, len, text, i > 0));
         }

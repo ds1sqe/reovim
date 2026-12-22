@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 
 use reovim_kernel_interface::Rd;
 
+use crate::edits::Moves;
 use crate::jumps::Jump;
 use crate::{Edit, counted};
 
@@ -74,11 +75,17 @@ pub fn line_of(starts: &[usize], at: usize) -> usize {
 /// `starts` describes (a file mark of a Buffer not yet read whole).
 /// A column never moves for an edit on its own line, nvim's rule; a
 /// later line merged into it instead has its column found afresh,
-/// the merge arm below.
-fn move_one(index: Index<'_>, pos: Pos, edit: &Edit) -> Option<Pos> {
+/// the merge arm below. A batch only ever pushes lines down.
+fn move_one(index: Index<'_>, pos: Pos, moves: &Moves<'_>) -> Option<Pos> {
     let (starts, length) = index;
-    let (at, len) = (counted(edit.at), counted(edit.len));
     let Some(&start) = starts.get(pos.line) else { return Some(pos) };
+    let edit = match moves {
+        Moves::One(edit) => edit,
+        Moves::Lines(all) => {
+            return Some(Pos { line: all.line(pos.line), ..pos });
+        }
+    };
+    let (at, len) = (counted(edit.at), counted(edit.len));
     let end = starts.get(pos.line + 1).copied().unwrap_or(length);
     let reach = at + len;
     if end <= at {
@@ -134,16 +141,16 @@ fn retain_local(
     index: Index<'_>,
     name: char,
     pos: &mut Pos,
-    edit: &Edit,
+    moves: &Moves<'_>,
 ) -> bool {
-    if let Some(new) = move_one(index, *pos, edit) {
+    if let Some(new) = move_one(index, *pos, moves) {
         *pos = new;
         return true;
     }
     if name.is_ascii_lowercase() {
         return false;
     }
-    pos.line = line_of(index.0, counted(edit.at));
+    pos.line = line_of(index.0, counted(moves.whole().at));
     true
 }
 
@@ -155,12 +162,12 @@ fn retain_file(
     source: Rd,
     rd: Rd,
     pos: &mut Pos,
-    edit: &Edit,
+    moves: &Moves<'_>,
 ) -> bool {
     if rd != source {
         return true;
     }
-    let Some(new) = move_one(index, *pos, edit) else { return false };
+    let Some(new) = move_one(index, *pos, moves) else { return false };
     *pos = new;
     true
 }
@@ -171,14 +178,24 @@ fn retain_files(
     index: Index<'_>,
     source: Rd,
     files: &mut BTreeMap<char, (Rd, Pos)>,
-    edit: &Edit,
+    moves: &Moves<'_>,
 ) {
-    files.retain(|_, (rd, pos)| retain_file(index, source, *rd, pos, edit));
+    files.retain(|_, (rd, pos)| retain_file(index, source, *rd, pos, moves));
 }
 
 /// Move the sorted run once per edit, counting its newlines only once.
-fn move_lines(index: Index<'_>, lines: &mut VecDeque<usize>, edit: &Edit) {
+fn move_lines(
+    index: Index<'_>,
+    lines: &mut VecDeque<usize>,
+    moves: &Moves<'_>,
+) {
     let (starts, length) = index;
+    let edit = match moves {
+        Moves::One(edit) => edit,
+        Moves::Lines(all) => {
+            return lines.iter_mut().for_each(|at| *at = all.line(*at));
+        }
+    };
     let (at, len) = (counted(edit.at), counted(edit.len));
     let first = line_of(starts, at);
     let reach = at + len;
@@ -205,22 +222,23 @@ fn move_lines(index: Index<'_>, lines: &mut VecDeque<usize>, edit: &Edit) {
 }
 
 impl Marks {
-    /// Every place keeps its line and column through `edit`. Other
-    /// edits of the same change may take lines or bring them.
-    fn stays(&self, edit: &Edit) -> bool {
+    /// Every place keeps its line and column through a single edit.
+    /// Other edits of the same change may take lines or bring them.
+    fn stays(&self, moves: &Moves<'_>) -> bool {
+        let Moves::One(edit) = moves else { return false };
         let (at, len) = (counted(edit.at), counted(edit.len));
         let line = |at| line_of(&self.starts, at);
         self.in_place
             && line(at + len) - line(at) == edit.text.matches('\n').count()
     }
 
-    pub(crate) fn window_position(&self, pos: Pos, edit: &Edit) -> Pos {
-        if self.stays(edit) {
+    pub(crate) fn window_position(&self, pos: Pos, moves: &Moves<'_>) -> Pos {
+        if self.stays(moves) {
             return pos;
         }
         let index = (self.starts.as_slice(), self.length);
-        move_one(index, pos, edit).unwrap_or_else(|| Pos {
-            line: line_of(&self.starts, counted(edit.at)),
+        move_one(index, pos, moves).unwrap_or_else(|| Pos {
+            line: line_of(&self.starts, counted(moves.whole().at)),
             column: 0,
         })
     }
@@ -229,14 +247,14 @@ impl Marks {
         &self,
         jumps: &mut [Jump],
         source: Option<Rd>,
-        edit: &Edit,
+        moves: &Moves<'_>,
     ) {
-        if self.stays(edit) {
+        if self.stays(moves) {
             return;
         }
         let index = (self.starts.as_slice(), self.length);
         for jump in jumps.iter_mut().filter(|jump| jump.source == source) {
-            retain_local(index, '\'', &mut jump.pos, edit);
+            retain_local(index, '\'', &mut jump.pos, moves);
         }
     }
 
@@ -244,33 +262,33 @@ impl Marks {
     /// `source`, and of `jumps` every one of `source` too (`None`
     /// included, a Buffer over nothing moving its own; never dropped
     /// for a wholly taken line, `retain_local`'s own rule for `'` and
-    /// the other special marks), moved by `edit`. The global run's
+    /// the other special marks), moved by `moves`. The global run's
     /// sorted `lines` shift or disappear with their text. `starts`
     /// and `length` are brought up to date after.
     pub(crate) fn moved(
         &mut self,
-        edit: &Edit,
+        moves: &Moves<'_>,
         files: &mut BTreeMap<char, (Rd, Pos)>,
         jumps: &mut [Jump],
         source: Option<Rd>,
         lines: &mut VecDeque<usize>,
     ) {
-        let stays = self.stays(edit);
+        let stays = self.stays(moves);
         self.in_place = false;
         if stays {
-            return self.reindex_after(edit);
+            return self.reindex_after(moves.whole());
         }
         let Self { local, starts, length, .. } = self;
         let index = (starts.as_slice(), *length);
-        local.retain(|&name, pos| retain_local(index, name, pos, edit));
+        local.retain(|&name, pos| retain_local(index, name, pos, moves));
         if let Some(source) = source {
-            retain_files(index, source, files, edit);
+            retain_files(index, source, files, moves);
         }
         for jump in jumps.iter_mut().filter(|jump| jump.source == source) {
-            retain_local(index, '\'', &mut jump.pos, edit);
+            retain_local(index, '\'', &mut jump.pos, moves);
         }
-        move_lines(index, lines, edit);
-        self.reindex_after(edit);
+        move_lines(index, lines, moves);
+        self.reindex_after(moves.whole());
     }
 
     /// `starts` and `length` after `edit`: every line start before it
@@ -316,7 +334,7 @@ mod tests {
 
     use reovim_kernel_interface::Rd;
 
-    use super::{Marks, Pos, move_one};
+    use super::{Marks, Moves, Pos, move_one};
     use crate::jumps::Jump;
     use crate::{Edit, counted};
 
@@ -342,7 +360,7 @@ mod tests {
         let mut marks = Marks { starts, length, ..Marks::default() };
         let mut lines = alloc::collections::VecDeque::from([1, 2, 3]);
         marks.moved(
-            &edit(2, 2, ""),
+            &Moves::One(&edit(2, 2, "")),
             &mut BTreeMap::new(),
             &mut [],
             None,
@@ -366,7 +384,13 @@ mod tests {
         }
         let mut files = BTreeMap::new();
         let mut jumps = Vec::new();
-        marks.moved(edit, &mut files, &mut jumps, None, &mut VecDeque::new());
+        marks.moved(
+            &Moves::One(edit),
+            &mut files,
+            &mut jumps,
+            None,
+            &mut VecDeque::new(),
+        );
         let mut after = String::from(text);
         let at = counted(edit.at);
         after.replace_range(at..at + counted(edit.len), &edit.text);
@@ -540,7 +564,7 @@ mod tests {
         // A position `starts` (an empty text's own) has no line for:
         // not this edit's to move.
         assert_eq!(
-            move_one((&[0], 0), at(3, 2), &edit(0, 0, "x")),
+            move_one((&[0], 0), at(3, 2), &Moves::One(&edit(0, 0, "x"))),
             Some(at(3, 2))
         );
     }
@@ -559,7 +583,7 @@ mod tests {
         files.insert('B', (elsewhere, at(2, 0)));
         let mut jumps = Vec::new();
         marks.moved(
-            &edit(0, 0, "new\n"),
+            &Moves::One(&edit(0, 0, "new\n")),
             &mut files,
             &mut jumps,
             Some(source),
@@ -585,7 +609,7 @@ mod tests {
             Jump { source: Some(elsewhere), pos: at(2, 0) },
         ];
         marks.moved(
-            &edit(0, 0, "new\n"),
+            &Moves::One(&edit(0, 0, "new\n")),
             &mut files,
             &mut jumps,
             Some(source),
@@ -606,7 +630,7 @@ mod tests {
         let mut files = BTreeMap::new();
         let mut jumps = vec![Jump { source: Some(source), pos: at(1, 0) }];
         marks.moved(
-            &edit(2, 2, ""),
+            &Moves::One(&edit(2, 2, "")),
             &mut files,
             &mut jumps,
             Some(source),

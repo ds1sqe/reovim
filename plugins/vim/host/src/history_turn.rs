@@ -16,6 +16,9 @@ pub struct History {
     back: bool,
     stage: Stage,
     deferred: bool,
+    /// What the row says of the undo a refused block insert asks for;
+    /// nothing for a typed one.
+    said: String,
 }
 
 impl History {
@@ -92,6 +95,7 @@ impl Editor {
             back,
             stage: Stage::Submit,
             deferred: false,
+            said: self.message(),
         }));
         self.poll_history(ctx).map(|_| ())
     }
@@ -107,27 +111,33 @@ impl Editor {
             return Ok(true);
         };
         self.draining.set(self.draining.get() || history.deferred);
-        self.finish_history(ctx, history.back, result)?;
+        self.finish_history(ctx, &history, result)?;
         Ok(false)
     }
 
     fn finish_history(
         &self,
         ctx: &dyn Calls,
-        back: bool,
+        history: &History,
         result: Result<(), Error>,
     ) -> Result<(), Error> {
         if result.is_err() {
             self.vim.borrow_mut().history_refused();
         }
         self.reloaded(ctx)?;
-        let end = if back { OLDEST } else { NEWEST };
+        let end = if history.back { OLDEST } else { NEWEST };
         if result == Err(Error::Invalid) {
             self.fails(end);
             return Ok(());
         }
         match result {
-            Ok(()) => self.says(""),
+            Ok(()) if self.message() == history.said => {}
+            Ok(()) if history.said.is_empty() => self.says(""),
+            Ok(()) => {
+                self.fails(&history.said);
+                // It rang when it was refused: no later key is dropped.
+                self.vim.borrow_mut().rung();
+            }
             Err(Error::Stale) => {
                 self.stay()?.stale.set(true);
                 self.warn_stale(ctx, None)?;

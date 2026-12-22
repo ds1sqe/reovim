@@ -677,3 +677,51 @@ fn a_reloaded_peer_edit_does_not_take_the_visual_anchor() {
         assert_eq!(editor.position(), (row, 0));
     }
 }
+
+/// The undo of a block insert too large for its rows waits for the write
+/// before it, which stays, and the row says why there was one.
+#[test]
+fn a_refused_block_insert_waits_for_the_write_before_it() {
+    let rig = Rig::new("history-refused-block");
+    let old = "x\n".repeat(40_000);
+    rig.file("file", old.as_bytes());
+    let host = rig.utilities();
+    let editor = Editor::new();
+    let mut tui = opened(
+        &host,
+        one(editor.clone()),
+        rig.clipping(),
+        "",
+        Some("file"),
+        None,
+    )
+    .unwrap();
+    tui.frame(80, 24).unwrap();
+    let _frame = host.wire().frame_scope();
+    rig.hold_flush(true);
+    typed(&mut tui, "x");
+    for _ in 0..8 {
+        host.poll_owned();
+    }
+    typed(&mut tui, &format!("j<C-v>GI{}<Esc>", "Q".repeat(400)));
+    assert!(editor.waiting());
+    assert!(editor.message().contains("waiting for write"));
+    rig.hold_flush(false);
+    for _ in 0..4096 {
+        host.poll_owned();
+        host.serve();
+        tui.tick().unwrap();
+        tui.frame(80, 24).unwrap();
+        if !editor.waiting() {
+            break;
+        }
+    }
+    assert_eq!(editor.message(), "E: the change is over 15 MiB");
+    assert!(editor.text() == old[1..], "the change before stays");
+    let own = host.own();
+    let rd = cell::resolve(&own, reovim_sdk::walk::ROOT, "/self/vim/messages")
+        .unwrap();
+    let bytes = ops::bytes(&own, rd).unwrap();
+    let last = reovim_client_region::messages::parse(&bytes).unwrap().pop();
+    assert_eq!(last.unwrap().level, 3, "an error, or it is not shown");
+}

@@ -248,7 +248,8 @@ mod tests {
     #[test]
     fn delete_fills_the_register_and_lands_on_the_first_non_blank() {
         let mut vim = on("  a\n  b\n  c\n");
-        assert_ne!(vim.delete((0, 0), "q"), Effect::Nothing);
+        let made = vim.ran(|vim| vim.delete((0, 0), "q"));
+        assert_ne!(made, Effect::Nothing);
         assert_eq!(vim.text(), "  b\n  c\n");
         assert_eq!(vim.position(), (0, 2));
         assert_eq!(vim.window.want, vim.wanted());

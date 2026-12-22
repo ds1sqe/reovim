@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use reovim_client_api::chrome::view_options::Values;
 
-use crate::folds::{Candidate, Closed, Moved, State};
+use crate::folds::{Candidate, Carried, Closed, Moved, State};
 use crate::marks::Marks;
 use crate::{Edit, edited};
 
@@ -121,7 +121,7 @@ fn changed(state: &mut State, text: &mut String, edits: &[Edit], by: &Values) {
         text.replace_range(at..at + crate::counted(edit.len), &edit.text);
         marks.index(text);
     }
-    state.edited(text, &moved, marks.lines(), by);
+    state.edited(text, &Carried::new(moved), marks.lines(), by);
 }
 
 fn made(

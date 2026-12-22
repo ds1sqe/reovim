@@ -26,7 +26,7 @@ const FILES: [(&str, &[u8]); 6] = [
     ("no-last-newline", b"\xba1\n2"),
 ];
 /// Keys and commands that change a text.
-const CHANGES: [&str; 28] = [
+const CHANGES: [&str; 29] = [
     "rY",
     "x",
     "ddp",
@@ -55,6 +55,7 @@ const CHANGES: [&str; 28] = [
     ":1t.<CR>",
     ":1,2j<CR>",
     ":put<CR>",
+    "ggvG$d<Esc>",
 ];
 
 struct Scene {

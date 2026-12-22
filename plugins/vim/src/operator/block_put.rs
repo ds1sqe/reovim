@@ -96,7 +96,7 @@ impl Vim {
         let mut edits = Vec::new();
         for (i, piece) in text.split('\n').enumerate() {
             let (at, len, text) = self.block_piece(next, cell, piece, width, n);
-            self.buffer_state.text.replace_range(at..at + len, &text);
+            self.swap(at, len, &text);
             let end = self.line_end(at + text.len());
             next = (end < self.bound()).then_some(end + 1);
             edits.push(edited(at, len, text, i > 0));

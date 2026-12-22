@@ -11,6 +11,7 @@ use core::ops::Range;
 use reovim_client_api::{combining, width, window};
 use reovim_sdk::sgr;
 
+use crate::limit::Before;
 use crate::motion::next_cell;
 use crate::operator::{Operator, Took};
 use crate::{Effect, Kind, Mode, Register, Vim, counted, edited};
@@ -230,6 +231,7 @@ impl Vim {
     pub(super) fn block_operate(&mut self, op: Operator, n: usize) -> Effect {
         let block = self.corners();
         let rows: Vec<_> = self.block_rows(block).collect();
+        let before = (op == Operator::Change).then(|| self.before_block(true));
         self.take_visual();
         let Some(first) = rows.first() else { return Effect::Moved };
         self.window.cursor = first.left.at;
@@ -243,7 +245,7 @@ impl Vim {
                 Effect::Moved
             }
             Operator::Delete | Operator::Change => {
-                self.block_removed(op, block, &rows)
+                self.block_removed(before, block, &rows)
             }
             Operator::ShiftRight | Operator::ShiftLeft => {
                 self.block_shifted(&rows, block.left, op, n)
@@ -254,14 +256,14 @@ impl Vim {
 
     fn block_removed(
         &mut self,
-        op: Operator,
+        change: Option<Before>,
         block: Block,
         rows: &[Row],
     ) -> Effect {
         // As nvim: a delete of one empty line leaves the register.
         let nothing =
             rows.len() == 1 && self.line_end(rows[0].start) == rows[0].start;
-        if op == Operator::Delete && nothing {
+        if change.is_none() && nothing {
             self.pending.register = None;
         } else {
             let taken = self.block_register(block, rows);
@@ -269,8 +271,9 @@ impl Vim {
         }
         let effect = self.replace_block(rows, block.left, "");
         self.window.cursor = rows[0].left.at + rows[0].left.before;
-        if op == Operator::Change {
-            self.begin_block_insert(block, false, None, self.window.cursor);
+        if let Some(before) = change {
+            let from = self.window.cursor;
+            self.begin_block_insert(before, block, false, None, from);
         } else {
             self.clamp();
         }
@@ -333,7 +336,7 @@ impl Vim {
         for edit in &mut edits {
             let (at, len) = (counted(edit.at), counted(edit.len));
             self.owed_eol(at, len, &mut edit.text);
-            self.buffer_state.text.replace_range(at..at + len, &edit.text);
+            self.swap(at, len, &edit.text);
         }
         self.joining = !edits.is_empty();
         self.buffer_state.marks.in_place = self.joining;

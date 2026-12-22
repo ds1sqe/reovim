@@ -19,12 +19,14 @@ extern crate alloc;
 
 pub mod bins;
 mod command;
+mod edits;
 mod folds;
 mod global;
 mod indent;
 mod insert;
 mod jumps;
 mod keymap;
+mod limit;
 mod macros;
 mod marks;
 mod motion;
@@ -58,6 +60,7 @@ use alloc::vec::Vec;
 
 pub use command::ex_parts;
 pub use folds::FoldStep;
+pub use limit::{CHANGE, PART, cuts};
 pub use macros::BUDGET;
 pub use marks::Pos;
 pub use operator::Motion;
@@ -78,6 +81,7 @@ use reovim_client_api::resolver::Outcome;
 /// about resolving.
 pub use reovim_client_api::resolver::{Command, Fed, Reply, State};
 
+use edits::{Moves, minimal_edit};
 use jumps::{Jump, Jumps};
 use keymap::{Fact, Held, Keymap};
 use marks::Marks;
@@ -676,6 +680,8 @@ pub struct Vim {
     preview: Option<search::Preview>,
     /// The next insert edit joins the revision under way.
     joining: bool,
+    /// What the change under way did, until it is known to fit.
+    trial: limit::Trial,
     /// The last key kept `want` rather than setting it.
     keep_want: bool,
     /// Bytes of indent `o`, `O` or Enter just copied, dropped again if
@@ -850,8 +856,7 @@ impl Vim {
 
     /// `[`, from the lowest edit start of `edits`, and `]`, from the
     /// highest edit end, each carried through the edits after it into
-    /// final coordinates (`carried`); `None` for no edits at all,
-    /// `.min()`'s and `.max()`'s own `?` on an empty `edits`.
+    /// final coordinates (`carried`); `None` for no edits at all.
     ///
     /// `typed` (insert mode's own edits, `changing`'s caller says)
     /// leaves `]` where the typing itself left the cursor, one past
@@ -861,13 +866,12 @@ impl Vim {
     /// `last_char_before` reads, as does one that took bytes too
     /// (`:s`, `J`, a delete).
     fn batch_span(&self, edits: &[Edit], typed: bool) -> Option<(Pos, Pos)> {
-        let start = |i: usize| counted(edits[i].at);
-        let open = (0..edits.len())
-            .map(|i| carried(start(i), &edits[i + 1..]))
-            .min()?;
-        let close_end = (0..edits.len())
-            .map(|i| carried(start(i) + edits[i].text.len(), &edits[i + 1..]))
-            .max()?;
+        let (open, close_end) = edits.iter().fold(None, |ends, edit| {
+            let at = counted(edit.at);
+            let (open, close) = ends.unwrap_or((at, at));
+            let now = |byte| carried(byte, core::slice::from_ref(edit));
+            Some((now(open).min(at), now(close).max(at + edit.text.len())))
+        })?;
         let close = if typed {
             close_end
         } else {
@@ -1022,20 +1026,36 @@ impl Vim {
             self.buffer_state.marks.index(&self.buffer_state.text);
             return;
         }
-        let mut moved = Vec::with_capacity(edits.len());
-        for edit in edits {
-            self.move_windows(edit);
-            let marks = &mut self.buffer_state.marks;
-            moved.push(folds::Moved::new(edit, marks.lines().0));
-            marks.moved(
-                edit,
-                &mut self.files,
-                &mut self.window.jumps.list,
-                self.window.source,
-                &mut self.global.lines,
-            );
-        }
-        self.move_folds(&moved);
+        let moved = if let Some(lines) = self.lines_moved(edits) {
+            let starts = self.buffer_state.marks.lines().0;
+            let each = |edit| folds::Moved::new(edit, starts);
+            let moved = edits.iter().map(each).collect();
+            self.move_places(&Moves::Lines(lines));
+            moved
+        } else {
+            edits.iter().map(|edit| self.passed(edit)).collect()
+        };
+        self.move_folds(&folds::Carried::new(moved));
+    }
+
+    /// The marks and jumps moved past `edit`; the folds wait for the last.
+    fn passed<'a>(&mut self, edit: &'a Edit) -> folds::Moved<'a> {
+        let starts = self.buffer_state.marks.lines().0;
+        let moved = folds::Moved::new(edit, starts);
+        self.move_places(&Moves::One(edit));
+        moved
+    }
+
+    /// The marks and jumps of every window, moved.
+    fn move_places(&mut self, moves: &Moves<'_>) {
+        self.move_windows(moves);
+        self.buffer_state.marks.moved(
+            moves,
+            &mut self.files,
+            &mut self.window.jumps.list,
+            self.window.source,
+            &mut self.global.lines,
+        );
     }
 
     /// The last real char before byte `end` of the text now held, a
@@ -1691,30 +1711,9 @@ impl Vim {
     /// under way when an insert is.
     fn edit(&mut self, at: usize, len: usize, mut text: String) -> Effect {
         self.owed_eol(at, len, &mut text);
-        self.buffer_state.text.replace_range(at..at + len, &text);
+        self.swap(at, len, &text);
         let join = core::mem::replace(&mut self.joining, true);
         Effect::Edits(alloc::vec![edited(at, len, text, join)])
-    }
-
-    /// `text`, about to replace `at..at + len`, given the `\n` it
-    /// owes: a final `\n` ends a line, so an edit that leaves a text
-    /// which had none ending in one — `o` at that end, a `\r` of
-    /// `:s` there, the last line's chars taken — has put the cursor
-    /// on a line the text does not hold, and one `\n` more is that
-    /// line, as nvim holds `["11", ""]`. The splices that can reach
-    /// the end (`edit`, `:s`, a block's) pass here first.
-    pub(crate) fn owed_eol(&self, at: usize, len: usize, text: &mut String) {
-        let last = at + len == self.buffer_state.text.len()
-            && !self.buffer_state.text.ends_with('\n');
-        let tail = if text.is_empty() {
-            &self.buffer_state.text[..at]
-        } else {
-            text.as_str()
-        };
-        let owed = last && tail.ends_with('\n');
-        if owed {
-            text.push('\n');
-        }
     }
 
     /// Replace a UTF-8 byte range as a revision of its own.
@@ -2554,9 +2553,9 @@ impl Vim {
             self.error("E353: Nothing in register +");
             Effect::Moved
         };
+        self.settle(&effect);
         // A put, never typing, whatever mode asked for it.
         self.changing(before, &mut effect, false);
-        self.settle(&effect);
         effect
     }
 
@@ -3028,39 +3027,6 @@ fn carried(byte: usize, later: &[Edit]) -> usize {
             b
         }
     })
-}
-
-/// The narrowest [`Edit`], `at` added to its own start, that turns
-/// `old` into `new`: the bytes common at both ends left alone, chars
-/// never split. `substitute` rebuilds a whole line to find what
-/// changed in it; a mark past the changed bytes must keep its column,
-/// which only holds when the edit `moved` and `batch_span` read is
-/// this narrow, not the whole line.
-pub(crate) fn minimal_edit(
-    at: usize,
-    old: &str,
-    new: &str,
-    join: bool,
-) -> Edit {
-    let prefix: usize = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    let suffix: usize = old[prefix..]
-        .chars()
-        .rev()
-        .zip(new[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    edited(
-        at + prefix,
-        old.len() - prefix - suffix,
-        String::from(&new[prefix..new.len() - suffix]),
-        join,
-    )
 }
 
 #[cfg(test)]

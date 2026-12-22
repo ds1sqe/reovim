@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::operator::Took;
-use crate::{Effect, Mode, Register, Vim, effect_edits};
+use crate::{Register, Vim};
 
 /// Why an edit of such a text is refused, and what does edit it.
 ///
@@ -34,43 +34,6 @@ impl Vim {
     /// needs. A U+FFFD the file itself holds is text like any other.
     pub(crate) const fn is_utf8(&self) -> bool {
         self.buffer_state.raw.is_none()
-    }
-
-    /// Take back the edits `effect` made in a text that is not UTF-8,
-    /// before a mark, the undo list or the host sees one of them.
-    /// `before` and `typed` are [`Vim::changing`]'s.
-    pub(crate) fn takes_back(
-        &mut self,
-        (line, column): (usize, usize),
-        effect: &mut Effect,
-        typed: bool,
-    ) -> bool {
-        let Some(raw) = &self.buffer_state.raw else { return false };
-        if effect_edits(effect).is_empty() {
-            return false;
-        }
-        self.buffer_state.text = String::from_utf8_lossy(raw).into_owned();
-        self.buffer_state.undone.saved = None;
-        self.buffer_state.undone.put = None;
-        self.window.cursor =
-            self.at_column(self.line_at(line).unwrap_or(0), column);
-        self.window.block = None;
-        self.indent = 0;
-        self.joining = false;
-        if !typed {
-            self.mode = Mode::Normal;
-            self.clamp();
-        }
-        *effect = self.error(NOT_UTF8);
-        true
-    }
-
-    /// The change under way is what `.` repeats, unless it is refused.
-    pub(crate) fn repeats(&mut self) {
-        let record = core::mem::take(&mut self.repeat.record);
-        if self.is_utf8() {
-            self.repeat.last = record;
-        }
     }
 
     /// Whether a register takes `taken`: not from a delete that is about
