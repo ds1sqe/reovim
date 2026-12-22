@@ -5,6 +5,7 @@
 //! Arbitrary constructed Unicode Ctrl values are outside this spelling,
 //! not additional control characters promised to round-trip.
 
+use crate::visual::again::Size;
 use crate::{Effect, Fed, Key, Kind, Mode, Register, Vim};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -29,10 +30,12 @@ pub struct Macros {
 pub struct Repeat {
     pub record: Vec<Key>,
     pub last: Vec<Key>,
+    /// Where the record's last whole Visual command ends.
+    pub selected: usize,
+    /// What the last operator on a selection took.
+    pub size: Option<Size>,
     /// `.` is feeding keys back in.
     pub replaying: bool,
-    /// The last change's charwise selection was an empty line's end.
-    pub single: bool,
     /// A repeat's keys are at the queue's front and none of them has
     /// edited yet: the first that does pushes the undo cursor, as a
     /// typed change's first edit does. One stay's, cleared by
@@ -71,6 +74,17 @@ fn encode(keys: &[Key]) -> String {
         text.push(c);
     }
     text
+}
+
+/// `count` in front of `keys`, in place of their own. A Visual change
+/// keeps its own behind it, as in nvim: `3Vd` and then `2.` is `23Vd`.
+fn recount(keys: &mut Vec<Key>, count: usize) {
+    let own = keys.iter().take_while(|key| crate::is_digit(**key)).count();
+    let selects =
+        matches!(keys.get(own), Some(Key::Char('v' | 'V') | Key::Ctrl('v')));
+    let from = if selects { 0 } else { own };
+    let count = alloc::format!("{count}");
+    keys.splice(..from, count.chars().map(Key::Char));
 }
 
 fn decode(mut chars: impl Iterator<Item = char>) -> Vec<Key> {
@@ -137,6 +151,7 @@ impl Vim {
 
     pub(crate) fn macro_run(&mut self, name: char, count: usize) -> Effect {
         self.repeat.record.clear();
+        self.keep_want = true;
         let name = if name == '@' { self.macros.last } else { Some(name) };
         let Some(name) = name else {
             return self.error("E748: No previously used register");
@@ -162,6 +177,22 @@ impl Vim {
         let len = keys.len().saturating_mul(count).min(BUDGET + 1);
         let keys = keys.iter().copied().cycle().take(len).collect::<Vec<_>>();
         Effect::Fed(Fed { keys: crate::coded(&keys), repeat: false })
+    }
+
+    /// `.`: the last change's keys for the queue to run, with `count`
+    /// when there is one.
+    pub(crate) fn replay(&mut self, count: usize) -> Effect {
+        self.repeat.record.clear();
+        self.keep_want = true;
+        let mut keys = self.repeat.last.clone();
+        if keys.is_empty() {
+            return Effect::Nothing;
+        }
+        if count > 0 {
+            recount(&mut keys, count);
+        }
+        self.repeat.first = true;
+        Effect::Fed(Fed { keys: crate::coded(&keys), repeat: true })
     }
 
     pub(crate) const fn ring(&mut self) {

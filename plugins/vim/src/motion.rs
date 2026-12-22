@@ -3,7 +3,7 @@
 
 use reovim_client_api::width;
 
-use crate::{Effect, Mode, Vim, Visual, counted, moved};
+use crate::{Effect, Mode, Vim, counted, moved};
 
 impl Vim {
     /// The line and column of `at`, in chars from 0.
@@ -204,12 +204,9 @@ impl Vim {
     /// Charwise and block selections can include the line end, just
     /// as they can when moving down onto a short line.
     pub(crate) fn right(&mut self) -> Effect {
-        let past = matches!(
-            self.mode,
-            Mode::Insert
-                | Mode::Replace
-                | Mode::Visual(Visual::Char | Visual::Block)
-        ) || self.pending.running;
+        let past =
+            matches!(self.mode, Mode::Insert | Mode::Replace | Mode::Visual(_))
+                || self.pending.running;
         let limit = if past {
             self.line_end(self.window.cursor)
         } else {

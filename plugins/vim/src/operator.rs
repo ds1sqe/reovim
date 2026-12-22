@@ -278,14 +278,10 @@ impl Vim {
                 self.go(self.first_non_blank(self.window.cursor))
             }
             Motion::LineEnd => self.line_end_motion(n),
-            Motion::WordForward { big } => {
-                self.repeat(n, |v| v.word_forward(big))
-            }
-            Motion::WordBack { big } => self.repeat(n, |v| v.word_back(big)),
-            Motion::WordEnd { big } => self.repeat(n, |v| v.word_end(big)),
-            Motion::WordEndBack { big } => {
-                self.repeat(n, |v| v.word_end_back(big))
-            }
+            Motion::WordForward { .. }
+            | Motion::WordBack { .. }
+            | Motion::WordEnd { .. }
+            | Motion::WordEndBack { .. } => self.words(motion, n),
             Motion::High | Motion::Middle | Motion::Low => {
                 self.window_motion(motion, n)
             }

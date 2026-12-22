@@ -190,7 +190,7 @@ impl Vim {
             core::mem::replace(&mut self.repeat.replaying, waiting.fed.1);
         let before = self.position();
         let effect = if matches!(self.mode, crate::Mode::Visual(_)) {
-            self.visual_motion(waiting.motion, waiting.n)
+            self.refusable(|vim| vim.visual_motion(waiting.motion, waiting.n))
         } else {
             self.motion(waiting.motion, waiting.n)
         };
@@ -205,7 +205,11 @@ impl Vim {
         let Some(position) = self.row_answer.take() else {
             return self.verticals(down, n);
         };
-        self.row_apply(&position)
+        let effect = self.row_apply(&position);
+        if effect == Effect::Nothing {
+            self.ring();
+        }
+        effect
     }
 
     fn row_apply(&mut self, position: &Position) -> Effect {

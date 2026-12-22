@@ -3,7 +3,7 @@
 mod common;
 use common::{on, tapped};
 use reovim_client_api::chrome::rows::Position;
-use reovim_plugin_vim::{Effect, RowWant, Vim, notation};
+use reovim_plugin_vim::{Effect, Key, RowWant, Vim, notation};
 
 fn request(vim: &mut Vim, keys: &str) -> RowWant {
     let mut effect = Effect::Nothing;
@@ -86,4 +86,17 @@ fn visual_scroll_keeps_the_anchor_until_yank() {
     );
     vim.key(tapped(reovim_plugin_vim::Key::Char('y')));
     assert_eq!(vim.stored('"'), text[..23]);
+}
+
+#[test]
+fn a_refused_row_motion_rings_and_dot_leaves_it_out() {
+    let mut vim = on("ab\ncd\n");
+    vim.set("wrap");
+    let want = request(&mut vim, "Vgk");
+    let here = Position { cursor: 0, top: 0, want: 0 };
+    assert_eq!(vim.row_found(want.epoch, here), Effect::Nothing);
+    assert!(vim.rung());
+    vim.key(tapped(Key::Char('>')));
+    let effect = vim.key(tapped(Key::Char('.')));
+    assert_eq!(effect, common::fed(&[Key::Char('V'), Key::Char('>')], true));
 }

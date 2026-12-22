@@ -4,7 +4,7 @@ mod common;
 
 use common::{on, tapped};
 use reovim_plugin_vim::notation::keys;
-use reovim_plugin_vim::{Effect, TreeObject, TreeWant, Vim};
+use reovim_plugin_vim::{Effect, Key, TreeObject, TreeWant, Vim};
 
 fn request(vim: &mut Vim, input: &str) -> TreeWant {
     let mut effect = Effect::Nothing;
@@ -112,4 +112,15 @@ fn counts_skip_overlapping_siblings_and_choose_a_parent() {
     ];
     answer(&mut vim, want, &objects);
     assert_eq!(vim.text(), "\n");
+}
+
+#[test]
+fn a_refused_object_is_no_part_of_what_dot_types() {
+    let mut vim = on("ab\ncd\n");
+    let want = request(&mut vim, "vaf");
+    assert_eq!(answer(&mut vim, want, &[]), Effect::Nothing);
+    assert!(vim.rung());
+    common::typed(&mut vim, "d");
+    let effect = vim.key(tapped(Key::Char('.')));
+    assert_eq!(effect, common::fed(&[Key::Char('v'), Key::Char('d')], true));
 }

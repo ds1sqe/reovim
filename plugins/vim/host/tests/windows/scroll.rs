@@ -580,3 +580,25 @@ fn click_during_plain_write_keeps_focus_and_a_save_error_takes_priority() {
         "E212: Can't open file for writing: Denied"
     );
 }
+
+/// A window of 22 rows on a hundred lines, after `keys`: each part of
+/// them is typed on a painted frame.
+fn scrolled(name: &str, keys: &str) -> (Windows, reovim_client_tui::Tui) {
+    let (it, mut tui) = Windows::with_tui(name);
+    it.rig.file("long", long_text().replace("line", "  line").as_bytes());
+    for part in std::iter::once(":set noscrollbar<CR>:edit long<CR>")
+        .chain(keys.split_whitespace())
+    {
+        tui.frame(80, 23).unwrap();
+        common::completed(&it.host, &mut tui, part);
+    }
+    (it, tui)
+}
+
+/// A scroll that leaves the cursor is no refused key: a macro runs on.
+#[test]
+fn a_scroll_under_a_still_cursor_does_not_stop_a_macro() {
+    let (it, mut tui) = scrolled("scroll-macro", "5G qa <C-e> xq @a");
+    common::completed(&it.host, &mut tui, "yy");
+    assert_eq!(common::cat(&it.host, "registers/\""), "  ne-004\n");
+}

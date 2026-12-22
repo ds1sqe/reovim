@@ -33,7 +33,7 @@ impl Vim {
             && let Mode::Visual(kind) = self.mode
         {
             let start = self.selection_start(kind);
-            self.leave_visual();
+            self.take_visual();
             self.window.cursor = start;
             self.clamp();
             self.keep_want = false;

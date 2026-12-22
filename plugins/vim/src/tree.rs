@@ -163,7 +163,8 @@ impl Vim {
         let was = core::mem::replace(&mut self.repeat.replaying, waiting.fed.1);
         let before = self.position();
         let effect = if waiting.visual {
-            self.extend(waiting.inner, waiting.kind, waiting.n)
+            let Waiting { inner, kind, n, .. } = waiting;
+            self.refusable(|vim| vim.extend(inner, kind, n))
         } else {
             self.motion(
                 Motion::Object { inner: waiting.inner, kind: waiting.kind },

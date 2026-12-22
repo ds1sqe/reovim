@@ -131,7 +131,7 @@ impl Vim {
         text.chars().fold(0, |cell, c| advance(cell, c, stop))
     }
 
-    fn corner(&self, mut at: usize) -> (usize, Range<usize>) {
+    pub(super) fn corner(&self, mut at: usize) -> (usize, Range<usize>) {
         let pos = self.pos_at(at);
         let start = at - pos.column;
         while at > start && self.char_at(at).is_some_and(combining) {
@@ -221,7 +221,7 @@ impl Vim {
     pub(super) fn block_operate(&mut self, op: Operator, n: usize) -> Effect {
         let block = self.corners();
         let rows: Vec<_> = self.block_rows(block).collect();
-        self.leave_visual();
+        self.take_visual();
         let Some(first) = rows.first() else { return Effect::Moved };
         self.window.cursor = first.left.at;
         self.clamp();
@@ -283,7 +283,7 @@ impl Vim {
     pub(super) fn block_replace(&mut self, c: char) -> Effect {
         let block = self.corners();
         let rows: Vec<_> = self.block_rows(block).collect();
-        self.leave_visual();
+        self.take_visual();
         let Some(first) = rows.first() else { return Effect::Moved };
         let effect =
             self.block_edits(&rows, |_, row| row.filled(c, block.right));
@@ -377,7 +377,7 @@ impl Vim {
     ) -> Effect {
         let block = self.corners();
         let rows: Vec<_> = self.block_rows(block).collect();
-        self.leave_visual();
+        self.take_visual();
         let Some(first) = rows.first() else { return Effect::Moved };
         let pieces =
             rows.iter().map(|row| &self.buffer_state.text[row.bytes()]);

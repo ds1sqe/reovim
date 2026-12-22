@@ -1,7 +1,7 @@
 //! `w`, `b` and `e` as Vim's search.c has them: three classes of
 //! char, a line's end counting as a blank, an empty line as a word.
 
-use crate::{Effect, Vim};
+use crate::{Effect, Mode, Vim, moved, operator::Motion};
 
 /// Blank, keyword or other; a line's end and the text's end are blank.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -77,6 +77,60 @@ impl Vim {
         at
     }
 
+    /// The word `motion`, `n` times. One that runs out of words goes as
+    /// far as it can.
+    pub(crate) fn words(&mut self, motion: Motion, n: usize) -> Effect {
+        let from = self.window.cursor;
+        let step = |vim: &mut Self| match motion {
+            Motion::WordForward { big } => vim.word_forward(big),
+            Motion::WordBack { big } => vim.word_back(big),
+            Motion::WordEnd { big } => vim.word_end(big),
+            Motion::WordEndBack { big } => vim.word_end_back(big),
+            _ => Effect::Nothing,
+        };
+        let done = (0..n).take_while(|_| step(self) == Effect::Moved).count();
+        if done == n || (done > 0 && self.pending.running) {
+            return moved(done > 0);
+        }
+        if done == 0 || self.word_refused(motion) {
+            self.ring();
+        }
+        let forward = matches!(
+            motion,
+            Motion::WordForward { .. } | Motion::WordEnd { .. }
+        );
+        match self.mode {
+            _ if !forward || self.pending.running => {}
+            Mode::Visual(_) => self.window.cursor = self.bound(),
+            _ => {
+                self.go_clamped(self.bound());
+            }
+        }
+        moved(self.window.cursor != from)
+    }
+
+    /// Whether `motion`, short of its count, rings. As nvim's, a step
+    /// that runs off the text is the last one and quiet; only one that
+    /// starts at the text's first or last place is refused. An `e` that
+    /// finds no word is refused wherever it starts.
+    fn word_refused(&self, motion: Motion) -> bool {
+        let end = self.prev_char(self.bound());
+        match motion {
+            Motion::WordForward { big } => {
+                self.empty_line(self.bound())
+                    || self.class_at(end, big) != Class::Blank
+                        && self.class_changes(self.prev_char(end), end, big)
+            }
+            Motion::WordBack { .. } => self.empty_line(0),
+            Motion::WordEndBack { big } => {
+                self.empty_line(0)
+                    || self.class_at(0, big) != Class::Blank
+                        && self.class_changes(0, self.forward_char(0), big)
+            }
+            _ => true,
+        }
+    }
+
     /// `w`: the start of the next word, an empty line counting as one.
     pub(crate) fn word_forward(&mut self, big: bool) -> Effect {
         if self.window.cursor >= self.buffer_state.text.len() {
@@ -87,7 +141,18 @@ impl Vim {
         if start != Class::Blank {
             at = self.skip(at, start, big);
         }
-        self.go_clamped(self.skip(at, Class::Blank, big))
+        let to = self.skip(at, Class::Blank, big).min(self.bound());
+        if !matches!(self.mode, Mode::Visual(_)) {
+            return self.go_clamped(to);
+        }
+        // The end of the text is a place too, but no word to go to from
+        // its last char, unless it is an empty line.
+        if self.forward_char(self.window.cursor) == self.bound()
+            && !self.empty_line(self.bound())
+        {
+            return Effect::Nothing;
+        }
+        self.go(to)
     }
 
     /// `w` for the last count under an operator: stops at the end of
@@ -130,8 +195,12 @@ impl Vim {
         }
         let start = self.class_at(self.window.cursor, big);
         let mut at = self.forward_char(self.window.cursor);
-        if start == Class::Blank || self.class_at(at, big) != start {
+        let next = start == Class::Blank || self.class_at(at, big) != start;
+        if next {
             at = self.skip_blanks(at, big);
+        }
+        if next && at >= self.bound() && !self.pending.running {
+            return Effect::Nothing;
         }
         at = self.skip(at, self.class_at(at, big), big);
         self.go_clamped(self.prev_char(at))

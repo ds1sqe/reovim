@@ -231,11 +231,18 @@ fn a_dot_a_bell_stops_ends_its_selection() {
     let once = ["ab cd", "", "ef gh"];
     for (keys, after) in [
         ("ggVj9ap>gg.", ["        ab cd", "", "        ef gh"]),
-        ("ggVk>.", once),
-        ("ggvfz>.", once),
-        ("gg<C-v>9h>.", once),
+        // It moved before it rang: typed again, it rings again.
+        ("ggv9e~gg0.", ["AB CD", "", "EF GH"]),
+        // Refused only where it is typed again.
+        ("2GVk>gg.", once),
+        ("3Gvfg>gg.", ["ab c", "", "        ef gh"]),
     ] {
         stopped("macro-dot-bell", keys, "normal\n", after);
+    }
+    // What was refused at first is not typed again.
+    let twice = ["        ab cd", "", "ef gh"];
+    for keys in ["ggVk>.", "ggvfz>.", "gg<C-v>9h>.", "ggvi(>."] {
+        stopped("macro-dot-refused", keys, "normal\n", twice);
     }
     // A change that cannot begin leaves no insert open.
     let keys = "4GdG2G2CX<Esc>.";
@@ -249,6 +256,12 @@ fn a_dot_a_bell_stops_ends_its_selection() {
 fn a_macro_a_bell_stops_keeps_its_selection() {
     let keys = "OVj9ap><Esc>\"addgg@a";
     stopped("macro-kept", keys, "visual line\n", ["", "", ""]);
+    // Too few words, and an object that is not there.
+    let keys = "OV9e><Esc>\"addgg@a";
+    stopped("macro-kept", keys, "visual line\n", ["", "", ""]);
+    let keys = "Ovi(><Esc>\"addgg@a";
+    let after = ["ab d", "", "ef gh"];
+    stopped("macro-kept", keys, "visual\n", after);
 }
 
 #[test]

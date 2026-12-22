@@ -128,8 +128,8 @@ fn a_selection_rings_only_when_it_moved_too_few_paragraphs() {
         ("2GVj3ip", 6, false),
         ("2GVj4ip", 6, true),
         // Nowhere to go: the selection is as it was.
-        ("6GVjap", 6, false),
-        ("2GVk9ip", 0, false),
+        ("6GVjap", 6, true),
+        ("2GVk9ip", 0, true),
     ] {
         let mut vim = on(TEXT);
         typed(&mut vim, keys);

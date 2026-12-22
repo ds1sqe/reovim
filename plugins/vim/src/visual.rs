@@ -2,6 +2,7 @@
 //! before the operator comes. `v` by chars, `V` by lines, Ctrl-V by
 //! a block of columns.
 
+pub mod again;
 mod block;
 pub use block::BlockInsert;
 
@@ -121,6 +122,29 @@ impl Vim {
         Effect::Moved
     }
 
+    /// One key in visual mode `kind`, on `.`'s record.
+    pub(crate) fn selecting(&mut self, kind: Visual, key: Key) -> Effect {
+        if self.pending.key.is_none() && self.pending.count == 0 {
+            self.repeat.selected = self.repeat.record.len().saturating_sub(1);
+        }
+        self.refusable(|vim| vim.visual(kind, key))
+    }
+
+    /// `run` a Visual command. One that is refused is no part of what
+    /// `.` types again.
+    pub(crate) fn refusable(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Effect,
+    ) -> Effect {
+        let rang = core::mem::take(&mut self.bell);
+        let effect = run(self);
+        if self.bell && effect == Effect::Nothing {
+            self.repeat.record.truncate(self.repeat.selected);
+        }
+        self.bell |= rang;
+        effect
+    }
+
     /// One key in visual mode `kind`.
     pub(crate) fn visual(&mut self, kind: Visual, key: Key) -> Effect {
         if self.digit(key) {
@@ -197,6 +221,10 @@ impl Vim {
             }
             _ => {}
         }
+        if matches!(first, '\'' | '`') {
+            // As nvim, kept when it was not set: it may be by then.
+            self.repeat.selected = self.repeat.record.len();
+        }
         let motion = self.pair(first, key, count);
         motion.map_or(Effect::Nothing, |motion| self.visual_motion(motion, n))
     }
@@ -256,13 +284,14 @@ impl Vim {
             word && lo != hi && at < self.bound() && self.line_end(at) == at;
         let at = if ends && !self.empty_line(at) { at + 1 } else { at };
         if word && lo != hi && at == self.bound() && !self.empty_line(at) {
-            // As nvim: with no text left, the selection stays.
-            return Effect::Nothing;
+            return self.unselectable(true);
         }
         let here = core::mem::replace(&mut self.window.cursor, at);
         let span = self.object_span(inner, kind, n);
         self.window.cursor = here;
-        let Some((from, to, span_kind)) = span else { return Effect::Nothing };
+        let Some((from, to, span_kind)) = span else {
+            return self.unselectable(word);
+        };
         let last = if span_kind == Extent::Linewise {
             // Whole lines leave the cursor at the last line's start.
             self.line_start(to)
@@ -273,7 +302,7 @@ impl Vim {
             from
         } else {
             // As nvim: brackets around nothing leave the selection.
-            return Effect::Nothing;
+            return self.unselectable(false);
         };
         if word {
             return self.extend_word(from, last, at);
@@ -284,6 +313,17 @@ impl Vim {
         self.window.anchor = if lo == hi { from } else { lo.min(from) };
         self.window.cursor = if lo == hi { last } else { hi.max(last) };
         Effect::Moved
+    }
+
+    /// No such object, or fewer than were counted. As nvim, too few
+    /// words after a selection still take it to the end of the text.
+    /// Turned round it stays: words before it are not looked for.
+    fn unselectable(&mut self, word: bool) -> Effect {
+        if word && self.window.cursor < self.window.anchor {
+            return Effect::Nothing;
+        }
+        self.ring();
+        self.go(if word { self.bound() } else { self.window.cursor })
     }
 
     /// `ip` and `ap`, as nvim's `current_par` takes them: on one line
@@ -297,7 +337,7 @@ impl Vim {
             return self.past_paragraphs(here < anchor, inner, n);
         }
         let Some((from, to, _)) = self.paragraph_object(inner, n) else {
-            return Effect::Nothing;
+            return self.unselectable(false);
         };
         if self.mode == Mode::Visual(Visual::Line) && from == here {
             return self.past_paragraphs(false, inner, n);
@@ -319,10 +359,8 @@ impl Vim {
         let runs = if inner { n } else { n.saturating_mul(2) };
         let (line, left) = self.past_runs(self.position().0, up, runs);
         let Some(at) = self.line_at(line) else { return Effect::Nothing };
-        // Quiet, though nvim rings: `.` types a selection's keys again,
-        // and a bell here would keep it from its operator.
         if at == self.window.cursor {
-            return Effect::Nothing;
+            return self.unselectable(false);
         }
         if left > usize::from(!inner) {
             self.ring();
@@ -348,20 +386,6 @@ impl Vim {
                 (lo, self.forward_char(hi).min(self.bound()), Extent::Exclusive)
             }
         }
-    }
-
-    /// The selection a change takes. After one of an empty line, `.`
-    /// takes one character, however far its keys reach, but for `$`.
-    fn changed_selection(&mut self, kind: Visual) -> Span {
-        let (from, to, extent) = self.selection(kind);
-        let next = self.forward_char(from);
-        if kind == Visual::Char && !self.repeat.replaying {
-            self.repeat.single =
-                to <= next && self.empty_line(from) && !self.window.to_end;
-        } else if kind == Visual::Char && self.repeat.single {
-            return (from, to.min(next), extent);
-        }
-        (from, to, extent)
     }
 
     /// The word `from` to `last`, found at `at`, joins the selection.
@@ -405,20 +429,17 @@ impl Vim {
         if kind == Visual::Block {
             return self.block_operate(op, n);
         }
-        let span = if op == Operator::Yank {
-            self.selection(kind)
-        } else {
-            self.changed_selection(kind)
-        };
+        let span = self.selection(kind);
         // The lines the two ends are on: a newline taken at the end
         // of the last one does not reach the line after it.
         let (lo, hi) = self.ends();
-        self.leave_visual();
+        self.take_visual();
         match op {
             Operator::ShiftRight | Operator::ShiftLeft => {
                 self.shifted(lo, hi, op == Operator::ShiftRight, n)
             }
-            _ => self.apply(op, span, false),
+            Operator::Yank => self.apply(op, span, false),
+            _ => changing(self.apply(op, span, false)),
         }
     }
 
@@ -436,10 +457,10 @@ impl Vim {
         if kind == Visual::Block {
             return self.block_replace(c);
         }
-        let (start, end, extent) = self.changed_selection(kind);
+        let (start, end, extent) = self.selection(kind);
         let end =
             if extent == Extent::Linewise { self.line_end(end) } else { end };
-        self.leave_visual();
+        self.take_visual();
         let text = self.buffer_state.text[start..end]
             .chars()
             .map(|old| keep_newline(old, c))
@@ -460,11 +481,9 @@ impl Vim {
     fn visual_join(&mut self) -> Effect {
         let (lo, hi) = self.ends();
         let lines = self.position_of(hi).0 - self.position_of(lo).0 + 1;
-        self.leave_visual();
+        self.take_visual();
         self.window.cursor = lo;
-        let effect = self.join(lines.max(2));
-        self.settle(&effect);
-        effect
+        changing(self.join(lines.max(2)))
     }
 
     /// Both keys replace the selection. Only `p` keeps what it removed.
@@ -502,7 +521,7 @@ impl Vim {
         if kind == Visual::Block {
             return self.paste_over_block(register, remember);
         }
-        let (at, to, extent) = self.changed_selection(kind);
+        let (at, to, extent) = self.selection(kind);
         // Deleting whole lines can take a neighbouring separator. A
         // replacement keeps both boundaries, even at an unterminated end.
         let (end, kind) = if extent == Extent::Linewise {
@@ -510,7 +529,7 @@ impl Vim {
         } else {
             (to, Kind::Char)
         };
-        self.leave_visual();
+        self.take_visual();
         if remember {
             let text = self.buffer_state.text[at..end].into();
             self.store(Register { text, kind }, Took::Delete { one: false });
@@ -584,4 +603,13 @@ impl Vim {
 /// `r`'s char for one of the selection's: newlines stay.
 const fn keep_newline(old: char, c: char) -> char {
     if old == '\n' { old } else { c }
+}
+
+/// What an operator on a selection answers: a change for `.` even when
+/// it found nothing to change, as in nvim.
+fn changing(effect: Effect) -> Effect {
+    match effect {
+        Effect::Nothing | Effect::Moved => Effect::Edits(Vec::new()),
+        effect => effect,
+    }
 }

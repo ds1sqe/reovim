@@ -18,7 +18,7 @@ impl Vim {
         let block = self.corners();
         let start = self.line_at(block.first).unwrap_or(0);
         let row = self.block_range(start, block);
-        self.leave_visual();
+        self.take_visual();
         self.joining = false;
         self.window.cursor = row.left.at;
         // The cursor can only sit after the whole character. Never

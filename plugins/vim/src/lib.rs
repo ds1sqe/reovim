@@ -1175,9 +1175,9 @@ impl Vim {
             Key::Ctrl('o') => return self.jumped(true, n),
             Key::Tab => return self.jumped(false, n),
             Key::Char('~') => self.tilde(n),
-            Key::Char('v') => self.enter_visual(Visual::Char),
-            Key::Char('V') => self.enter_visual(Visual::Line),
-            Key::Ctrl('v') => self.enter_visual(Visual::Block),
+            Key::Char('v') => self.start_counted(Visual::Char, count),
+            Key::Char('V') => self.start_counted(Visual::Line, count),
+            Key::Ctrl('v') => self.start_counted(Visual::Block, count),
             Key::Char('i') => self.enter_insert(),
             Key::Char('R') => self.enter_replace(n),
             Key::Char('a') => {
@@ -1505,24 +1505,6 @@ impl Vim {
             Effect::Clipboard(_) => {}
             _ => self.repeat.record.clear(),
         }
-    }
-
-    /// `.`: the last change's keys for the queue to run, its count
-    /// replaced by `count` when there is one.
-    fn replay(&mut self, count: usize) -> Effect {
-        self.repeat.record.clear();
-        let mut keys: Vec<Key> = self.repeat.last.clone();
-        if keys.is_empty() {
-            return Effect::Nothing;
-        }
-        if count > 0 {
-            let digits = keys.iter().take_while(|k| is_digit(**k)).count();
-            keys.drain(..digits);
-            let count = alloc::format!("{count}");
-            keys.splice(0..0, count.chars().map(Key::Char));
-        }
-        self.repeat.first = true;
-        Effect::Fed(Fed { keys: coded(&keys), repeat: true })
     }
 
     fn insert(&mut self, key: Key) -> Effect {
@@ -2562,7 +2544,7 @@ impl Vim {
             },
             Mode::Command | Mode::Window => Effect::Nothing,
             Mode::Visual(kind) => {
-                let effect = self.visual(kind, key);
+                let effect = self.selecting(kind, key);
                 self.settle(&effect);
                 effect
             }
