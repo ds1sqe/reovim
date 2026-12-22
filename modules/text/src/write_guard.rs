@@ -107,7 +107,9 @@ impl write_guard::Api for Text {
                 self.read_only_job(ctx, rd, expected)
             }
             Some(check) if check.changed => Ok(Rd::NONE),
-            _ => self.start_saving(ctx, rd, expected, None, None),
+            _ => self
+                .start_saving(ctx, rd, expected, None, None)
+                .and_then(|job| self.guard_save(job)),
         }
     }
 

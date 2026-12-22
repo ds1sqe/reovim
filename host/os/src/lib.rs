@@ -167,7 +167,9 @@ pub mod fs {
         }
 
         /// Read at most 65,536 bytes, fenced by descriptor metadata.
-        /// A changed source remains Stale on subsequent reads.
+        /// A changed source remains Stale on subsequent reads. A read
+        /// that meets a rename or removal of the file already under way
+        /// waits for it to end, as the old bytes stay readable then.
         ///
         /// # Errors
         /// Stale on detected mutation, Host for native failures or an

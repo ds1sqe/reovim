@@ -166,11 +166,25 @@ fn target(
     path: &str,
     install: Install,
 ) -> Result<Option<Metadata>, StageError> {
-    match fs::symlink_metadata(path) {
+    admitted(path, fs::symlink_metadata(path), install)
+}
+
+/// A file replaced during the look has no name left. That is a count of 0
+/// and not a second name.
+fn other_names(meta: &Metadata) -> bool {
+    meta.nlink() > 1
+}
+
+fn admitted(
+    path: &str,
+    found: io::Result<Metadata>,
+    install: Install,
+) -> Result<Option<Metadata>, StageError> {
+    match found {
         Ok(_) if install == Install::New => Err(Error::Exists.into()),
         Ok(meta)
             if meta.is_file()
-                && (meta.nlink() == 1 || install != Install::Atomic) =>
+                && (!other_names(&meta) || install != Install::Atomic) =>
         {
             Ok(Some(meta))
         }
@@ -194,7 +208,7 @@ fn create_stage(
 ) -> Result<Option<Temporary>, StageError> {
     let old =
         if install == Install::New { None } else { target(path, install)? };
-    let shared = old.as_ref().is_some_and(|meta| meta.nlink() > 1);
+    let shared = old.as_ref().is_some_and(other_names);
     match Temporary::create(path, install == Install::Copy || old.is_some()) {
         Ok(file) => Ok(Some(file)),
         Err(_) if install == Install::Atomic => Err(Error::Unsupported.into()),
@@ -307,7 +321,7 @@ fn replaceable(
     old: &Metadata,
     install: Install,
 ) -> Result<bool, StageError> {
-    if old.nlink() != 1 {
+    if other_names(old) {
         return Ok(false);
     }
     let fresh = file.metadata()?;

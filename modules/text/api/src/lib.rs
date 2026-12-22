@@ -220,6 +220,9 @@ declare! {
     /// An immediate refusal returns Rd::NONE. A deferred refusal reports
     /// [`SOURCE_CHANGED`](crate::SOURCE_CHANGED) or
     /// [`SOURCE_READ_ONLY`](crate::SOURCE_READ_ONLY) in the job status.
+    /// A large save checks the version once more before it is sealed.
+    /// A view of another shape may pass `start` on to its source and
+    /// answers `write_partial` with Unsupported.
     /// A partial write to that source updates its observed version upon
     /// completion without publishing a revision. Read its job as
     /// [`publish::Status`](crate::publish::Status).

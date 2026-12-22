@@ -249,3 +249,107 @@ fn refresh_rechecks_the_stamp_after_acquiring_the_lease() {
     assert_eq!(rig.read(buffer), b"before");
     rig.ok(Op::Close { h: job });
 }
+
+#[test]
+fn a_large_source_is_read_again_only_by_a_forced_reload() {
+    use reovim_text_api::{SOURCE_CHANGED, recovery};
+    use std::os::unix::fs::FileExt;
+    let rig = Rig::new("large-reload");
+    let (_, h) = rig.large();
+    let source = rig.lookup(rig.root, "large");
+    let edit = |expected, byte| {
+        let edits =
+            vec![super::bytes::Edit { at: 0, len: 1, bytes: vec![byte] }];
+        super::raw_replace(&rig, h, expected, edits)
+    };
+    let revision = |n: u64| Reply::ok(Out::Bytes(encode(&n)));
+    let step = |method| rig.call(h, "history", method, encode(&()));
+    assert_eq!(edit(1, b'S'), revision(2));
+    let file = std::fs::File::options()
+        .write(true)
+        .open(rig.dir.0.join("large"))
+        .unwrap();
+    file.write_all_at(b"THEIRS", 0).unwrap();
+    file.set_len(99_000_000).unwrap();
+    assert_eq!(
+        rig.call(h, "refresh", 0, encode(&2_u64)),
+        Reply::err(Error::Unsupported)
+    );
+    let guard = recovery::Guard { source, head: 2, published: 1 };
+    let reload =
+        Op::Call { h, api: recovery::hash(), method: 1, input: encode(&guard) };
+    let Out::Bytes(job) = rig.ok(reload) else { panic!("no reload job") };
+    let job = rig.open(decode(&job).unwrap(), Rights::READ);
+    let status = finish(&rig, job);
+    assert_eq!((status.error.as_str(), status.changed), ("", true));
+    rig.ok(Op::Close { h: job });
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (3, 3));
+    assert_eq!(super::snapshot(&rig, h).length, 99_000_000);
+    assert_eq!(rig.raw_read(h, 3, 0, 6), b"THEIRS");
+    // Edits of the old bytes are out of reach, new ones have their undo.
+    assert_eq!(step(2), Reply::err(Error::Invalid));
+    assert_eq!(
+        rig.call(h, "history", 1, encode(&2_u64)),
+        Reply::err(Error::Invalid)
+    );
+    assert_eq!(edit(3, b't'), revision(4));
+    assert_eq!(rig.raw_read(h, 4, 0, 6), b"tHEIRS");
+    assert_eq!(step(2), Reply::ok(Out::Bytes(vec![])));
+    assert_eq!(rig.raw_read(h, 3, 0, 6), b"THEIRS");
+    // A guarded save looks again once every byte is staged.
+    let save = Op::Call {
+        h,
+        api: reovim_text_api::write_guard::hash(),
+        method: 0,
+        input: encode(&3_u64),
+    };
+    let Out::Bytes(job) = rig.ok(save) else { panic!("no save job") };
+    let job = rig.open(decode(&job).unwrap(), Rights::READ);
+    let path = rig.dir.0.join("large");
+    std::fs::write(path.with_extension("new"), b"newer").unwrap();
+    std::fs::rename(path.with_extension("new"), &path).unwrap();
+    assert_eq!(rig.finish_save(job).error, SOURCE_CHANGED);
+    assert_eq!(rig.disk("large"), b"newer");
+    rig.ok(Op::Close { h: job });
+}
+
+pub fn reload_large(rig: &Rig, h: Handle, head: u64) -> Result<(), String> {
+    use reovim_text_api::recovery;
+    let source = rig.lookup(rig.root, "large");
+    let guard = recovery::Guard { source, head, published: head };
+    let input = encode(&guard);
+    let Out::Bytes(job) =
+        rig.ok(Op::Call { h, api: recovery::hash(), method: 1, input })
+    else {
+        panic!("no reload job")
+    };
+    let job = rig.open(decode(&job).unwrap(), Rights::READ);
+    let status = finish(rig, job);
+    rig.ok(Op::Close { h: job });
+    if status.error.is_empty() { Ok(()) } else { Err(status.error) }
+}
+
+#[test]
+fn reloads_of_a_large_source_let_the_old_file_go() {
+    let rig = Rig::new("large-reloads");
+    let (_, h) = rig.large();
+    // The Fs provider serves 64 leases at a time.
+    for head in 1..=70 {
+        assert_eq!(reload_large(&rig, h, head), Ok(()), "{head}");
+    }
+    assert_eq!(rig.raw_read(h, 71, 0, 5), b"start");
+}
+
+#[test]
+fn reloads_of_a_large_source_count_against_the_limit() {
+    let rig = Rig::with_limit("large-reload-limit", (4 << 16) + 4096);
+    let (_, h) = rig.large();
+    let refused = (1..64).find_map(|head| {
+        reload_large(&rig, h, head).err().map(|error| (head, error))
+    });
+    let (head, error) = refused.expect("4096 bytes hold no 63 states");
+    assert_eq!(error, "NoSpace");
+    // The refused reload leaves the Buffer as it was.
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (head, head));
+    assert_eq!(rig.raw_read(h, head, 0, 5), b"start");
+}

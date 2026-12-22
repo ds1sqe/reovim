@@ -27,7 +27,7 @@ use reovim_kernel_interface::{
 };
 use reovim_sdk::ops;
 use reovim_text_api::{
-    bytes, history, pages as paged, publish, readback, text,
+    bytes, history, pages as paged, publish, readback, text, write_guard,
 };
 
 const OPEN: Flags = Flags::READ.union(Flags::WRITE);
@@ -65,7 +65,7 @@ fn released(state: &mut State, cookie: u64) -> Option<Rd> {
 }
 
 struct Hex {
-    decls: [Decl; 7],
+    decls: [Decl; 8],
     state: RefCell<State>,
 }
 
@@ -86,6 +86,7 @@ pub fn boot(_: &str) -> Booted {
             publish::decl(),
             readback::decl(),
             paged::decl(),
+            write_guard::decl(),
         ],
         state: RefCell::default(),
     });

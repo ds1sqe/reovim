@@ -4,7 +4,7 @@ use reovim_hex_api::{hex, source_view};
 use reovim_kernel_interface::{Calls, Error, Handle, Op, Rd, Rights};
 use reovim_rig::Rig;
 use reovim_sdk::{cell, ops, walk::ROOT};
-use reovim_text_api::{bytes, history, open, publish, text};
+use reovim_text_api::{bytes, history, open, publish, text, write_guard};
 
 fn buffer(mut ctx: &dyn Calls, name: &str) -> Rd {
     let file =
@@ -358,4 +358,22 @@ fn fixed_row_pages_match_canonical_text_and_refuse_stale_requests() {
         }),
         Err(Error::Stale)
     );
+}
+
+#[test]
+fn a_view_passes_the_guard_of_its_source_but_never_a_partial_write() {
+    let rig = Rig::new("hex-guard");
+    rig.load("hex", reovim_module_hex::boot("")).unwrap();
+    rig.file("f", b"mine");
+    let host = rig.host();
+    let mut ctx = &host.own() as &dyn Calls;
+    let (view, h) = mounted(ctx, buffer(ctx, "f"));
+    let apis = ops::info(ctx, view).unwrap().apis;
+    assert!(apis.contains(&write_guard::hash()));
+    rig.file("other", b"their bytes");
+    std::fs::rename(rig.dir().join("other"), rig.dir().join("f")).unwrap();
+    let mut guard = write_guard::Call(&mut ctx, h);
+    assert_eq!(guard.start(0), Ok(Rd::NONE));
+    assert_eq!(guard.write_partial(b"rows".into()), Err(Error::Unsupported));
+    assert_eq!(rig.disk("f"), b"their bytes");
 }

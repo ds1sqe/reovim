@@ -30,10 +30,14 @@ pub fn open(mut ctx: &dyn Calls, source: Rd) -> Result<Option<Input>, Error> {
         let _ = ops::close(ctx, held);
         return Ok(None);
     }
-    Ok(Some(Input { held, length: lease.length, cache: VecDeque::new() }))
+    Ok(Some(Input::new(held, lease.length)))
 }
 
 impl Input {
+    pub const fn new(held: Handle, length: u64) -> Self {
+        Self { held, length, cache: VecDeque::new() }
+    }
+
     pub const fn budget() -> usize {
         BLOCKS * (BLOCK_BYTES + core::mem::size_of::<(u64, Vec<u8>)>())
             + 2 * core::mem::size_of::<Self>()

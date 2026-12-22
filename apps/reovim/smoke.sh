@@ -2470,55 +2470,7 @@ ended relink
 holds "$DIR/relink/v2/conf" 'version2X'
 holds "$DIR/relink/v1/conf" 'version1'
 
-# Outside edits must survive a write until the user explicitly forces it.
-printf 'original plan\n' > "$DIR/plan-guard.md"
-sized guard "$DIR" 132 24 "$BIN plan-guard.md"
-editing guard plan-guard.md
-keys guard ggO 'USER LINE' Escape
-shown guard '^USER LINE'
-printf 'AGENT APPENDED\n' >> "$DIR/plan-guard.md"
-keys guard : w Enter
-shown guard 'changed since reading it!!! (add ! to override)' bottom
-[[ $(cat "$DIR/plan-guard.md") == $'original plan\nAGENT APPENDED' ]] \
-    || fail 'write lost the outside edit'
-keys guard : 'w!' Enter
-shown guard 'written' bottom
-[[ $(cat "$DIR/plan-guard.md") == $'USER LINE\noriginal plan' ]] \
-    || fail 'forced write did not save the draft'
-keys guard : q Enter
-ended guard
-[[ "$ENDED" == 0 ]] || fail 'saved plan did not quit'
-
-# An outside edit can be recovered after a refused write.
-mkdir "$DIR/reload"
-plan="$DIR/reload/plan.md"
-printf 'plan start\n' > "$plan"
-sized reload "$DIR/reload" 132 24 "$BIN plan.md"
-editing reload plan.md
-printf 'first outside line\n' >> "$plan"
-keys reload : checktime Enter
-shown reload 'first outside line$'
-shown reload '"plan.md" changed on disk, reloaded' bottom
-keys reload ggA ' abandoned' Escape
-shown reload 'plan start abandoned$'
-printf 'second outside line\n' >> "$plan"
-keys reload : w Enter
-shown reload 'changed since reading it!!! (add ! to override)' bottom
-keys reload : 'e!' Enter
-shown reload 'second outside line$'
-keys reload ggA ' kept' Escape : w Enter
-shown reload 'written' bottom
-expected=$'plan start kept\nfirst outside line\nsecond outside line'
-[[ $(cat "$plan") == "$expected" ]] || fail 'reloaded plan lost an edit'
-rm "$plan"
-keys reload : checktime Enter
-shown reload '"plan.md": file gone' bottom
-keys reload : w Enter
-shown reload 'written' bottom
-[[ $(cat "$plan") == "$expected" ]] || fail 'removed plan not recreated'
-keys reload : q Enter
-ended reload
-[[ "$ENDED" == 0 ]] || fail 'reloaded plan did not quit'
+source "$ROOT/apps/reovim/smoke-outside.sh"
 
 # --- suspend joins the input reader; resume starts a fresh one ------
 input_reader() {

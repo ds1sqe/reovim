@@ -332,9 +332,9 @@ impl Vim {
                 | "stat"
                 | "set"
         );
-        let leave =
-            bang && (name == "tabclose" || name == "edit" && !arg.is_empty());
-        if address && (command || leave) {
+        let edit = name == "edit" && (bang || arg.is_empty());
+        let leave = bang && name == "tabclose";
+        if address && (command || edit || leave) {
             return None;
         }
         Some(self.error("Unsupported whole-document command in a paged view"))

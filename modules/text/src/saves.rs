@@ -28,6 +28,8 @@ pub struct Save {
     pub(super) held: Option<Handle>,
     stream: Option<Rc<RefCell<Stream>>>,
     charge: usize,
+    /// Refuse a source that another program changes before the seal.
+    guarded: bool,
     status: publish::Status,
 }
 
@@ -204,6 +206,7 @@ impl Text {
                 held: Some(held),
                 stream: stream.map(|stream| Rc::new(RefCell::new(stream))),
                 charge,
+                guarded: false,
                 status,
             },
         );
@@ -250,6 +253,7 @@ impl Text {
                 held: None,
                 stream: None,
                 charge: 0,
+                guarded: false,
                 status,
             },
         );
@@ -351,19 +355,32 @@ impl Text {
         if status.done {
             return Ok(status);
         }
-        let (buffer, stream) = self
+        let (buffer, stream, guarded) = self
             .saves
             .borrow()
             .get(&rd)
-            .map(|save| (save.buffer, save.stream.clone()))
+            .map(|save| (save.buffer, save.stream.clone(), save.guarded))
             .ok_or(Error::Gone)?;
-        if let Some(stream) = stream {
-            stream
-                .try_borrow_mut()
-                .map_err(|_| Error::Busy)?
-                .pump(self, ctx, buffer, held)?;
+        let Some(stream) = stream else { return Ok(status) };
+        let mut stream = stream.try_borrow_mut().map_err(|_| Error::Busy)?;
+        if guarded
+            && stream.sealing()
+            && self.admission(ctx, buffer)?.is_some_and(|now| now.changed)
+        {
+            return Ok(store::Status {
+                done: true,
+                error: reovim_text_api::SOURCE_CHANGED.into(),
+                ..status
+            });
         }
+        stream.pump(self, ctx, buffer, held)?;
         Ok(status)
+    }
+
+    pub(super) fn guard_save(&self, job: Rd) -> Result<Rd, Error> {
+        let mut saves = self.saves.borrow_mut();
+        saves.get_mut(&job).ok_or(Error::Gone)?.guarded = true;
+        Ok(job)
     }
 
     pub(super) fn release_save(&self, ctx: &dyn Calls, save: &mut Save) {

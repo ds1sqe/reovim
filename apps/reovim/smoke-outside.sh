@@ -1,0 +1,75 @@
+# Outside edits must survive a write until the user explicitly forces it.
+printf 'original plan\n' > "$DIR/plan-guard.md"
+sized guard "$DIR" 132 24 "$BIN plan-guard.md"
+editing guard plan-guard.md
+keys guard ggO 'USER LINE' Escape
+shown guard '^USER LINE'
+printf 'AGENT APPENDED\n' >> "$DIR/plan-guard.md"
+keys guard : w Enter
+shown guard 'changed since reading it!!! (add ! to override)' bottom
+[[ $(cat "$DIR/plan-guard.md") == $'original plan\nAGENT APPENDED' ]] \
+    || fail 'write lost the outside edit'
+keys guard : 'w!' Enter
+shown guard 'written' bottom
+[[ $(cat "$DIR/plan-guard.md") == $'USER LINE\noriginal plan' ]] \
+    || fail 'forced write did not save the draft'
+keys guard : q Enter
+ended guard
+[[ "$ENDED" == 0 ]] || fail 'saved plan did not quit'
+
+# An outside edit can be recovered after a refused write.
+mkdir "$DIR/reload"
+plan="$DIR/reload/plan.md"
+printf 'plan start\n' > "$plan"
+sized reload "$DIR/reload" 132 24 "$BIN plan.md"
+editing reload plan.md
+printf 'first outside line\n' >> "$plan"
+keys reload : checktime Enter
+shown reload 'first outside line$'
+shown reload '"plan.md" changed on disk, reloaded' bottom
+keys reload ggA ' abandoned' Escape
+shown reload 'plan start abandoned$'
+printf 'second outside line\n' >> "$plan"
+keys reload : w Enter
+shown reload 'changed since reading it!!! (add ! to override)' bottom
+keys reload : 'e!' Enter
+shown reload 'second outside line$'
+keys reload ggA ' kept' Escape : w Enter
+shown reload 'written' bottom
+expected=$'plan start kept\nfirst outside line\nsecond outside line'
+[[ $(cat "$plan") == "$expected" ]] || fail 'reloaded plan lost an edit'
+rm "$plan"
+keys reload : checktime Enter
+shown reload '"plan.md": file gone' bottom
+keys reload : w Enter
+shown reload 'written' bottom
+[[ $(cat "$plan") == "$expected" ]] || fail 'removed plan not recreated'
+keys reload : q Enter
+ended reload
+[[ "$ENDED" == 0 ]] || fail 'reloaded plan did not quit'
+
+# A mounted view writes the same file, so it refuses in the same words.
+# The large file is read on demand, so its view has a path of its own.
+outside_hex() {
+    local name="$1" size="$2" file="$DIR/$1.bin" theirs="$DIR/$1.theirs"
+    truncate -s "$size" "$file"
+    sized "$name" "$DIR" 132 24 "$BIN $name.bin"
+    editing "$name" "$name.bin"
+    keys "$name" ':mount hex' Enter
+    shown "$name" '^00000000: 0000'
+    keys "$name" 10lrA
+    shown "$name" '^00000000: a000'
+    truncate -s "$size" "$theirs"
+    printf 'THEIRS' | dd of="$theirs" conv=notrunc status=none
+    cp --sparse=always "$theirs" "$file.new"
+    mv "$file.new" "$file"
+    keys "$name" : w Enter
+    shown "$name" 'changed since reading it!!! (add ! to override)' bottom
+    shown "$name" '^00000000: a000'
+    cmp "$file" "$theirs" || fail "$name wrote over the outside change"
+    keys "$name" : 'e!' Enter
+    shown "$name" '^00000000: 5448'
+    keys "$name" : 'q!' Enter
+}
+outside_hex hexsmall 8000
+outside_hex hexlarge 100000000

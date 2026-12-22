@@ -6,7 +6,9 @@ use reovim_kernel_interface::{
 };
 use reovim_sdk::{encode, ops, source};
 
-use crate::{Node, Text, refresh, write_guard::Stamp};
+use crate::{
+    Node, Text, refresh, resident, states::History, write_guard::Stamp,
+};
 use reovim_text_api::recovery;
 
 struct Input {
@@ -111,7 +113,8 @@ impl Text {
             return Err(Error::NoSpace);
         }
         self.saving_idle(ctx, rd)?;
-        let (source, published) = self.refresh_guard(rd, expected)?;
+        let (source, published) =
+            self.refresh_guard(rd, expected, guard.is_some())?;
         if let Some(guard) = guard
             && (source != guard.source || published != guard.published)
         {
@@ -155,7 +158,12 @@ impl Text {
             .any(|job| job.buffer == buffer && !job.status.done)
     }
 
-    fn refresh_guard(&self, rd: Rd, expected: u64) -> Result<(Rd, u64), Error> {
+    fn refresh_guard(
+        &self,
+        rd: Rd,
+        expected: u64,
+        force: bool,
+    ) -> Result<(Rd, u64), Error> {
         let state = self.state.borrow();
         let Some(Node::Buffer { source, history }) = state.nodes.get(&rd)
         else {
@@ -164,7 +172,10 @@ impl Text {
         if history.head() != expected {
             return Err(Error::Stale);
         }
-        history.published_bytes()?;
+        // Only an asked-for reload may end the undo of a large source.
+        if !force || history.pieces().is_none() {
+            history.published_bytes()?;
+        }
         Ok((source.ok_or(Error::Invalid)?, history.published_revision()))
     }
 
@@ -243,6 +254,10 @@ impl Text {
             self.refresh_source(ctx, job)?;
             return Ok(false);
         };
+        if self.resident.borrow().contains_key(&job.buffer) {
+            self.reopen_source(ctx, job)?;
+            return Ok(true);
+        }
         if job.bytes.len() < input.length {
             self.refresh_chunk(ctx, job)?;
             return Ok(false);
@@ -269,6 +284,9 @@ impl Text {
         job.input = Some(input);
         if crate::write_guard::capture(ctx, job.source)? != job.stamp {
             return Err(Error::Stale);
+        }
+        if self.resident.borrow().contains_key(&job.buffer) {
+            return Ok(());
         }
         self.reserve_refresh(job, lease.length)?;
         let state = self.state.borrow();
@@ -324,13 +342,51 @@ impl Text {
         Ok(())
     }
 
+    /// A large Buffer reads its source on demand. The new lease replaces
+    /// the old one, and edits of the old bytes go with it.
+    fn reopen_source(
+        &self,
+        ctx: &dyn Calls,
+        job: &mut Refresh,
+    ) -> Result<(), Error> {
+        let (source, published) =
+            self.refresh_guard(job.buffer, job.expected, job.force)?;
+        if source != job.source || published != job.published {
+            return Err(Error::Stale);
+        }
+        let input = job.input.as_ref().ok_or(Error::Gone)?;
+        ops::read(ctx, input.held, 0, 0)?;
+        let took = History::byte_cost(&Vec::new());
+        let mut state = self.state.borrow_mut();
+        crate::fits(took, self.limit - state.held)?;
+        let Some(Node::Buffer { history, .. }) =
+            state.nodes.get_mut(&job.buffer)
+        else {
+            return Err(Error::Gone);
+        };
+        let freed = history.reopen(input.length as u64)?;
+        job.status.revision = history.head();
+        job.status.changed = true;
+        state.held += took;
+        state.held -= freed;
+        drop(state);
+        let next = resident::Input::new(input.held, input.length as u64);
+        job.input = None;
+        let old = self.resident.borrow_mut().insert(job.buffer, next);
+        if let Some(old) = old {
+            let _ = ops::close(ctx, old.held);
+        }
+        self.remember(job.buffer, job.source, core::mem::take(&mut job.stamp));
+        ctx.changed(job.buffer, Kind::Modify)
+    }
+
     fn install_refresh(
         &self,
         ctx: &dyn Calls,
         job: &mut Refresh,
     ) -> Result<(), Error> {
         let (source, published) =
-            self.refresh_guard(job.buffer, job.expected)?;
+            self.refresh_guard(job.buffer, job.expected, job.force)?;
         if source != job.source || published != job.published {
             return Err(Error::Stale);
         }

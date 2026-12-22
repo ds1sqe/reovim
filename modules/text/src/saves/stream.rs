@@ -33,6 +33,11 @@ impl Stream {
         self.pieces.len()
     }
 
+    /// Every byte is staged and the next step installs them.
+    pub const fn sealing(&self) -> bool {
+        !self.sealed && self.at == self.len()
+    }
+
     pub fn pump(
         &mut self,
         text: &Text,

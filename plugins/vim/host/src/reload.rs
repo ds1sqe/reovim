@@ -5,7 +5,7 @@ use alloc::{format, string::ToString};
 use core::fmt::Write as _;
 use reovim_client_api::{draft, outside};
 use reovim_sdk::decode;
-use reovim_text_api::history;
+use reovim_text_api::{bytes, history, recovery, refresh};
 
 const PENDING: &str = "Cannot discard while a flush or save is pending";
 
@@ -218,6 +218,10 @@ impl Editor {
         bang: bool,
     ) -> Result<(), Error> {
         let stay = self.stay()?;
+        if let Some((original, view)) = self.mounted_file(stay.draft) {
+            let result = self.edit_view(ctx, bang, original, &view);
+            return self.edit_failed(ctx, Some(view.source), result);
+        }
         if stay.stale.get()
             || self.vim.borrow().source().is_none()
             || !ops::info(ctx, stay.draft)?.apis.contains(&outside::hash())
@@ -229,16 +233,87 @@ impl Editor {
             self.fails(E37);
             return Ok(());
         }
-        match self.refresh_file(ctx, stay.draft, stay.h, modified) {
+        let result = self.refresh_file(ctx, stay.draft, stay.h, modified);
+        let source = self.vim.borrow().source();
+        self.edit_failed(ctx, source, result)
+    }
+
+    fn edit_failed(
+        &self,
+        ctx: &dyn Calls,
+        source: Option<Rd>,
+        result: Result<(), Error>,
+    ) -> Result<(), Error> {
+        match result {
             Err(error) if source_error(error).is_some() => {
                 let name = self
-                    .where_source(ctx, true, self.vim.borrow().source(), None)?
+                    .where_source(ctx, true, source, None)?
                     .unwrap_or_default();
                 self.fails(&file_failure(&name, error));
                 Ok(())
             }
             result => result,
         }
+    }
+
+    fn edit_refused(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        modified: bool,
+    ) -> Result<bool, Error> {
+        if modified {
+            self.fails(E37);
+            return Ok(true);
+        }
+        self.discard_busy(ctx, draft)
+    }
+
+    /// Load the file under a mounted view again. The ordinary draft reads
+    /// the shared Buffer back when the view closes.
+    fn edit_view(
+        &self,
+        mut ctx: &dyn Calls,
+        bang: bool,
+        original: Rd,
+        view: &outside::Mount,
+    ) -> Result<(), Error> {
+        let stay = self.stay()?;
+        let modified = dirty(ctx, stay.h)?;
+        // The draft answers here; only then is the Kernel asked.
+        let stale = stay.stale.get();
+        if !stale && self.edit_refused(ctx, stay.draft, modified && !bang)? {
+            return Ok(());
+        }
+        let lost = source_lost(ctx, view.buffer)?;
+        if stale && !lost {
+            return self.reload(ctx, bang);
+        }
+        if stale && self.edit_refused(ctx, stay.draft, modified && !bang)? {
+            return Ok(());
+        }
+        let h = ctx.open(original, Rights::READ)?;
+        let changed = outside::Call(&mut ctx, h).changed();
+        ops::close(ctx, h)?;
+        let changed = changed?;
+        // Another Client may have moved the Buffer on. Its unsaved edits
+        // are shown before anything can drop them.
+        let clean = !modified && !lost;
+        if clean {
+            self.reload(ctx, true)?;
+        }
+        if clean && (!changed || dirty(ctx, stay.h)?) {
+            return Ok(());
+        }
+        if changed || lost {
+            // Old bytes that cannot be read leave no text to compare, so
+            // the file is loaded over whatever head the Buffer has now.
+            let head = (!lost).then_some(stay.h);
+            load_source(ctx, view, head)?;
+        } else {
+            self.discard_file(ctx, stay.draft)?;
+        }
+        self.reload(ctx, true)
     }
 
     fn restore_line(&self, line: usize) {
@@ -261,7 +336,11 @@ impl Editor {
             draft::Call(&mut ctx, h).refresh(generation)?
         };
         let reader = ctx.open(job, Rights::READ)?;
-        let result = complete(ctx, reader);
+        let result = complete(|| {
+            let bytes = ops::read(ctx, reader, 0, 128)?;
+            let status: draft::Refresh = decode(&bytes)?;
+            Ok((status.done, status.error))
+        });
         ops::close(ctx, reader)?;
         result?;
         if self.stay().is_ok_and(|stay| stay.draft == rd) {
@@ -278,12 +357,51 @@ fn dirty(mut ctx: &dyn Calls, h: Handle) -> Result<bool, Error> {
     Ok(now.head != now.published)
 }
 
-fn complete(ctx: &dyn Calls, reader: Handle) -> Result<(), Error> {
+/// Whether a large Buffer can no longer read the file it was opened on.
+/// Only another program does that; an edit by a Client never does.
+pub fn source_lost(mut ctx: &dyn Calls, buffer: Rd) -> Result<bool, Error> {
+    let h = ctx.open(buffer, Rights::READ)?;
+    let result = bytes::Call(&mut ctx, h).snapshot();
+    ops::close(ctx, h)?;
+    Ok(result == Err(Error::Stale))
+}
+
+/// Load the source over the head that `shown` holds, or over any head.
+fn load_source(
+    mut ctx: &dyn Calls,
+    view: &outside::Mount,
+    shown: Option<Handle>,
+) -> Result<(), Error> {
+    let h = ctx.open(view.buffer, Rights::READ | Rights::WRITE)?;
+    let started = history::Call(&mut ctx, shown.unwrap_or(h))
+        .current()
+        .and_then(|now| {
+            recovery::Call(&mut ctx, h).reload(recovery::Guard {
+                source: view.source,
+                head: now.head,
+                published: now.published,
+            })
+        })
+        .and_then(|job| ctx.open(job, Rights::READ));
+    ops::close(ctx, h)?;
+    let reader = started?;
+    let result = complete(|| {
+        let bytes = ops::read(ctx, reader, 0, 128)?;
+        let status: refresh::Status = decode(&bytes)?;
+        Ok((status.done, status.error))
+    });
+    ops::close(ctx, reader)?;
+    result
+}
+
+fn complete(
+    mut step: impl FnMut() -> Result<(bool, String), Error>,
+) -> Result<(), Error> {
     // Two passes over the 64 MiB eager limit, plus admission and fences.
     for _ in 0..(2 * 4096 + 8) {
-        let status: draft::Refresh = decode(&ops::read(ctx, reader, 0, 128)?)?;
-        if status.done {
-            return match status.error.as_str() {
+        let (done, error) = step()?;
+        if done {
+            return match error.as_str() {
                 "" => Ok(()),
                 "Stale" => Err(Error::Stale),
                 "Gone" => Err(Error::Gone),

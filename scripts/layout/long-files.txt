@@ -1,4 +1,4 @@
-apps/reovim/smoke.sh 2952
+apps/reovim/smoke.sh 2904
 apps/reovim/src/tui.rs 1318
 clients/core/api/src/lib.rs 1197
 clients/core/src/buffers.rs 1365
@@ -17,8 +17,8 @@ modules/search/tests/search.rs 1167
 modules/spell/tests/spell.rs 1696
 modules/syntax/query.c 1790
 plugins/fipe/src/exec.rs 1087
-plugins/vim/host/src/lib.rs 4242
-plugins/vim/host/tests/hex.rs 1446
+plugins/vim/host/src/lib.rs 4230
+plugins/vim/host/tests/hex.rs 1427
 plugins/vim/host/tests/newfile.rs 1538
 plugins/vim/host/tests/search.rs 1170
 plugins/vim/host/tests/syntax_paint.rs 1217

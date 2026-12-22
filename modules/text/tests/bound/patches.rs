@@ -112,3 +112,30 @@ fn undone_edits_of_a_large_file_never_fill_the_budget() {
     }
     assert_eq!(rig.tree(h).0.len() as u64, STATES);
 }
+
+/// A reload starts a tree of its own. When its first state and the last
+/// of the old one are dropped, no walk reaches the old bytes, and the
+/// branches made since still reach each other.
+#[test]
+fn a_reloaded_large_file_stays_apart_from_its_old_states_at_the_bound() {
+    let rig = Rig::new("large-bound-reload");
+    let (_, h) = rig.large();
+    edited(&rig, h, 1, letter(0, "S"));
+    saved(&rig, rig.start_save(h, 2), 2);
+    assert_eq!(super::super::refresh::reload_large(&rig, h, 2), Ok(()));
+    edited(&rig, h, 3, letter(1, "T"));
+    assert_eq!(goto(&rig, h, 3), DONE);
+    let made = raw_replace(&rig, h, 3, letter(2, "A"));
+    assert_eq!(made, Reply::ok(Out::Bytes(encode(&5_u64))));
+    let old = Reply::err(Error::Invalid);
+    assert_eq!((goto(&rig, h, 1), goto(&rig, h, 2)), (old.clone(), old));
+    saved(&rig, rig.start_save(h, 5), 5);
+    filled(&rig, h, 5, STATES + 3);
+    let (nodes, ..) = rig.tree(h);
+    let kept: Vec<_> = nodes[..3].iter().map(|n| (n.0, n.1)).collect();
+    assert_eq!(kept, [(4, 0), (5, 0), (6, 5)], "1, 2 and 3 went");
+    for (revision, text) in [(4, b"STart"), (5, b"StArt"), (4, b"STart")] {
+        assert_eq!(goto(&rig, h, revision), DONE);
+        assert_eq!(rig.raw_read(h, revision, 0, 5), text);
+    }
+}

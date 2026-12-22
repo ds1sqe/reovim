@@ -57,7 +57,11 @@ impl Editor {
             (Some(rd), _) | (None, Content::Bytes(rd)) => Some(rd),
             (None, Content::New(_) | Content::Partial) => None,
             (None, Content::Buffer(rd)) => {
-                super::draft_source(ctx, rd).ok().flatten()
+                // A mounted view writes the file below it.
+                match self.mounted_file(rd) {
+                    Some((_, view)) => Some(view.source),
+                    None => super::draft_source(ctx, rd).ok().flatten(),
+                }
             }
         };
         let kept = source.and_then(|rd| {

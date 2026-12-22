@@ -50,6 +50,9 @@ pub struct History {
     published: u64,
     pieces: Option<Pieces>,
     piece_slots: usize,
+    /// The first state of the source a large text reads now. Older
+    /// states are patches on bytes that are gone.
+    source: u64,
 }
 
 impl History {
@@ -71,6 +74,7 @@ impl History {
             published: 1,
             pieces: None,
             piece_slots: 0,
+            source: 1,
         }
     }
 
@@ -118,6 +122,7 @@ impl History {
             published: 1,
             pieces: Some(Pieces::new(length)),
             piece_slots: 2,
+            source: 1,
         }
     }
 
@@ -251,6 +256,22 @@ impl History {
         }
     }
 
+    /// A large source read again shares no bytes with the one before, so
+    /// its state starts a second tree that no walk leaves. Published, as
+    /// the first one. The bytes dropped states gave back, as
+    /// [`Self::push`] answers.
+    pub fn reopen(&mut self, length: u64) -> Result<usize, Error> {
+        let value = Value::Bytes(Chain::new(Vec::new()));
+        let freed = self.push(String::from("refresh"), value, 0, 0, &[])?;
+        if let Some(state) = self.states.last_mut() {
+            state.parent = 0;
+        }
+        self.pieces = Some(Pieces::new(length));
+        self.source = self.head;
+        self.published = self.head;
+        Ok(freed)
+    }
+
     /// Head is what a `save` just stored.
     pub const fn published(&mut self) {
         self.published = self.head;
@@ -317,6 +338,9 @@ impl History {
 
     fn restored(&self, revision: u64) -> Result<Option<Pieces>, Error> {
         let Some(mut pieces) = self.pieces.clone() else { return Ok(None) };
+        if revision < self.source {
+            return Err(Error::Invalid);
+        }
         let mut old = self.ancestry(self.head);
         let mut new = self.ancestry(revision);
         while old.last().is_some() && old.last() == new.last() {

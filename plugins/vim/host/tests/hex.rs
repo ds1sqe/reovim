@@ -1,5 +1,7 @@
 //! Generic mount commands through the same Client and TUI as normal editing.
 mod common;
+#[path = "hex/outside.rs"]
+mod outside;
 #[path = "hex/quit.rs"]
 mod quit;
 
@@ -245,15 +247,15 @@ fn mounted_views_live_until_the_last_window_leaves_them() {
 
 impl Scene {
     fn large(name: &str) -> Self {
-        Self::large_source(name, false)
+        Self::large_source(name, 100_000_000, false)
     }
 
-    fn large_source(name: &str, linked: bool) -> Self {
+    fn large_source(name: &str, size: u64, linked: bool) -> Self {
         let rig = Rig::new(name);
         rig.load("hex", reovim_module_hex::boot("")).unwrap();
         std::fs::File::create(rig.dir().join("f"))
             .unwrap()
-            .set_len(100_000_000)
+            .set_len(size)
             .unwrap();
         if linked {
             std::fs::hard_link(rig.dir().join("f"), rig.dir().join("alias"))
@@ -384,7 +386,7 @@ fn large_hex_writes_source_bytes_while_later_edits_remain_modified() {
 #[test]
 fn large_hex_names_refusal_of_link_preserving_in_place_save() {
     use std::os::unix::fs::FileExt;
-    let mut scene = Scene::large_source("vim-large-linked-save", true);
+    let mut scene = Scene::large_source("large-linked", 100_000_000, true);
     scene.go(":mount hex<CR>10lrA:w<CR>");
     let expected = format!(
         "E212: Can't open file for writing: {} has other names and is too \
@@ -1055,17 +1057,7 @@ fn leaving_one_of_two_windows_on_a_changed_view_keeps_the_edit() {
 }
 
 fn peer_edit(scene: &Scene) -> (Rc<Host>, Tui) {
-    let host = scene.rig.utilities();
-    let mut tui = opened(
-        &host,
-        one(Editor::new()),
-        scene.rig.clipping(),
-        "",
-        Some("f"),
-        None,
-    )
-    .unwrap();
-    tui.frame(80, 24).unwrap();
+    let (host, mut tui) = outside::peer(scene);
     completed(&host, &mut tui, ":mount hex<CR>11lrB");
     (host, tui)
 }
@@ -1413,24 +1405,13 @@ fn stale_hex_offers_only_reload() {
 }
 
 #[test]
-fn stale_paged_view_offers_only_quit() {
-    let mut scene = Scene::large("stale-paged");
-    let _peer = stale_view(
-        &mut scene,
-        "W12: changed in another Client. :q! quits without saving",
-    );
-    assert_eq!(scene.go(":q!<CR>"), Step::Quit(0));
-    assert_eq!(scene.source_byte(0), 0x0b);
-}
-
-#[test]
 fn rescue_stale_view_never_creates_a_file() {
     refuse_copy(Scene::new("rescue-hex"), ":e! takes theirs");
 }
 
 #[test]
 fn rescue_stale_paged_view_never_creates_a_file() {
-    refuse_copy(Scene::large("rescue-paged"), ":q! quits without saving");
+    refuse_copy(Scene::large("rescue-paged"), ":e! takes theirs");
 }
 
 fn refuse_copy(mut scene: Scene, advice: &str) {

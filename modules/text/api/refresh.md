@@ -56,6 +56,11 @@ installation. An explicitly discarded dirty head receives a published
 child even when the file still contains the published bytes. Undo can
 recover the previous head.
 
+A partially resident Buffer admits `recovery.reload` too. It takes a new
+lease of the source instead of a copy. The edits before it are made of the
+old bytes, so the installed revision is the root of a second tree: Undo
+stops there and `goto` an older revision is Invalid.
+
 `recovery.restore` moves to a retained revision under the same three guards
 without reading or writing the file. The target is the publication, or a
 revision inherited from another Client. A moved guard refuses Stale before

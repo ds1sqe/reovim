@@ -56,6 +56,28 @@ fn seal(job: &mut Staged) {
 }
 
 #[test]
+fn a_file_that_just_lost_its_name_has_no_other_names() {
+    use super::{Install, StageError, admitted, replaceable};
+    let path = path("nameless");
+    let name = path.to_str().unwrap();
+    let old = std::fs::File::open(&path).unwrap();
+    let copy = path.with_extension("copy");
+    let fresh = std::fs::File::create(&copy).unwrap();
+    let second = path.with_extension("second");
+    std::fs::hard_link(&path, &second).unwrap();
+    let two = admitted(name, old.metadata(), Install::Atomic);
+    assert!(matches!(two, Err(StageError::OtherNames(_))));
+    std::fs::remove_file(second).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    // What a look at the name answers while another file replaces it.
+    let found = admitted(name, old.metadata(), Install::Atomic);
+    let found = found.unwrap().unwrap();
+    // The save must rename its copy and never write in place.
+    assert!(replaceable(&fresh, &found, Install::Atomic).unwrap());
+    std::fs::remove_file(copy).unwrap();
+}
+
+#[test]
 fn staged_chunks_install_only_after_exact_length_and_seal() {
     let path = path("ordered");
     let mut job =

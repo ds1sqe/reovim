@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use reovim_hex_api::hex;
 use reovim_kernel_interface::{Calls, Error, Handle, Hash, Kind, Rd, Rights};
 use reovim_sdk::ops;
-use reovim_text_api::{bytes, history, publish, text};
+use reovim_text_api::{bytes, history, publish, text, write_guard};
 
 use crate::{Hex, projection};
 
@@ -230,11 +230,14 @@ impl Hex {
         number: u16,
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        self.snapshot(ctx, rd)?;
         let declaration = if api == history::hash() {
             history::decl()
         } else if api == publish::hash() {
             publish::decl()
+        } else if api == write_guard::hash() && number == 0 {
+            // Rows of the view are no part of the file, so only a whole
+            // save is passed on and never a partial write.
+            write_guard::decl()
         } else {
             return Err(Error::Unsupported);
         };
@@ -243,6 +246,7 @@ impl Hex {
             .iter()
             .find(|m| m.number == number)
             .ok_or(Error::Unsupported)?;
+        self.snapshot(ctx, rd)?;
         let source = self.held(rd)?.0;
         let result = ops::call(ctx, source, api, method, input.to_vec())?;
         self.snapshot(ctx, rd)?;

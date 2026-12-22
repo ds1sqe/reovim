@@ -2849,31 +2849,19 @@ impl Editor {
         ctx: &dyn Calls,
         numbered: Option<Rd>,
     ) -> Result<(), Error> {
-        let (subject, paged, mounted) = if let Some(rd) = numbered {
-            let apis = ops::info(ctx, rd)?.apis;
-            (
-                format!("buffer {} ", named(ctx, rd)?),
-                apis.contains(&reovim_text_api::pages::hash()),
-                self.mounted_file(rd).is_some(),
-            )
-        } else {
-            (
-                String::new(),
-                self.vim.borrow().is_paged(),
-                self.stay()?.mounted.get().is_some(),
-            )
+        let subject = match numbered {
+            Some(rd) => format!("buffer {} ", named(ctx, rd)?),
+            None => String::new(),
         };
-        let advice = if paged {
-            ":q! quits without saving"
-        } else if mounted {
-            ":e! takes theirs"
-        } else {
-            let draft = numbered.unwrap_or(self.stay()?.draft);
-            saves::advice(ctx, draft)?
+        let draft = numbered.unwrap_or(self.stay()?.draft);
+        let (who, advice) = match self.mounted_file(draft) {
+            Some((_, view)) if reload::source_lost(ctx, view.buffer)? => {
+                ("by another program", ":e! takes theirs")
+            }
+            Some(_) => ("in another Client", ":e! takes theirs"),
+            None => ("in another Client", saves::advice(ctx, draft)?),
         };
-        self.fails(&format!(
-            "W12: {subject}changed in another Client. {advice}"
-        ));
+        self.fails(&format!("W12: {subject}changed {who}. {advice}"));
         Ok(())
     }
 

@@ -21,6 +21,23 @@ If a staged write fails in place, check E212 or `:messages` for the path
 of the complete copy. Keep that copy until you have checked the file and
 recovered your edits. The buffer keeps its modified mark.
 
+## A file another program has changed
+
+`:w` refuses to write over a file that another program has changed since
+it was read, from the text and from a view that `:mount hex` shows. Your
+edits stay in the buffer. `:w!` writes them over the file and `:e!` loads
+the file again. The editor compares the file, its size and its time, so a
+file saved again with the same bytes counts as changed.
+
+A file over 64 MiB is read from disk as you move. If another program
+writes into it in place, the old bytes are gone and `:w!` has nothing to
+write: `W12: changed by another program. :e! takes theirs`. Loading such
+a file again also ends its undo history. A large save looks at the file
+once more after the last byte is copied. Then it waits for the disk to
+store the copy and puts it in place. A change made during that time is
+not seen and is lost. The wait is a good part of the whole save, and
+longer on a busy disk.
+
 ## Leaving during a save
 
 At the start of a Normal command, `ZQ`, `:q!`, `:qa!` and `:cq` can stop
