@@ -517,10 +517,10 @@ fn overflow_raw_journey(span: usize, cancel: bool) {
     let draft = it.scratch();
     let over = it.points(draft, "over");
     let mut other = server.client();
-    let initial = vec![b'.'; 256 * 1024];
-    let mut initial = initial;
+    let mut initial = vec![b'.'; 256 * 1024];
     let from = 90_000;
-    initial[from + span / 2] = 0xff;
+    let mid = from + span / 2;
+    initial[mid..mid + 2].copy_from_slice("é".as_bytes());
     let h = other.open(over, Rights::WRITE).unwrap();
     other.write(h, 0, initial.clone()).unwrap();
     other.close(h).unwrap();
@@ -539,6 +539,10 @@ fn overflow_raw_journey(span: usize, cancel: bool) {
         it.edit(draft, at as u64, 0, "x").unwrap();
         expected[at] = b'x';
     }
+    // Half of a character: the last edit such a text can take.
+    it.edit(draft, mid as u64 + 1, 1, "q").unwrap();
+    expected[mid + 1] = b'q';
+    assert_eq!(it.edit(draft, 0, 0, "x"), Err(Error::Denied));
     assert_eq!(it.bytes(draft.rd), expected);
     assert_eq!(it.sync(draft), Err(Error::NoSpace));
     assert!(flush_status(&it, draft).pending);
@@ -571,11 +575,7 @@ fn overflow_raw_journey(span: usize, cancel: bool) {
     if span > 65_536 {
         assert_eq!(status.message, "large raw change saved in 2 steps");
         assert_ne!(status.notice, 0);
-        assert_eq!(
-            flush_status(&it, draft),
-            status,
-            "status reads are passive"
-        );
+        assert_eq!(flush_status(&it, draft), status, "a read is passive");
     } else {
         assert_eq!(status.message, "");
     }

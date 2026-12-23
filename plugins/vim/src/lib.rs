@@ -30,6 +30,8 @@ mod object;
 mod operator;
 mod paging;
 pub use paging::{PageWant, Paging, PreparedPage};
+mod raw;
+pub use raw::NOT_UTF8;
 mod readback;
 use readback::VisualPut;
 mod references;
@@ -606,7 +608,8 @@ struct WindowState {
 struct BufferState {
     text: String,
     paging: Option<Paging>,
-    lossy: bool,
+    /// The bytes, where they are not UTF-8 and so not `text`.
+    raw: Option<Vec<u8>>,
     undone: Undone,
     last_visual: Option<Selection>,
     marks: Marks,
@@ -933,6 +936,9 @@ impl Vim {
                 return self.buffer_state.undone.walking = Some(true);
             }
             _ => {}
+        }
+        if self.takes_back(before, effect, typed) {
+            return;
         }
         let own = effect_edits(effect).first().is_some_and(|e| !e.join);
         self.continued(effect);
@@ -1470,9 +1476,7 @@ impl Vim {
             return;
         }
         match effect {
-            Effect::Edits(_) => {
-                self.repeat.last = core::mem::take(&mut self.repeat.record);
-            }
+            Effect::Edits(_) => self.repeats(),
             Effect::Clipboard(_) => {}
             _ => self.repeat.record.clear(),
         }
@@ -1663,7 +1667,7 @@ impl Vim {
     fn leave_insert(&mut self) -> Effect {
         self.mode = Mode::Normal;
         if !self.repeat.replaying {
-            self.repeat.last = core::mem::take(&mut self.repeat.record);
+            self.repeats();
         }
         if let Some(block) = self.window.block.take() {
             let effect = self.finish_block(block);
@@ -1849,8 +1853,8 @@ impl Vim {
     /// assert_eq!((edit.at, edit.len, edit.text.as_str()), (1, 1, "X"));
     /// ```
     pub fn loaded_edit(&mut self, bytes: &[u8]) -> Option<Edit> {
-        let text = String::from_utf8_lossy(bytes);
-        self.buffer_state.lossy = matches!(text, alloc::borrow::Cow::Owned(_));
+        let (text, raw) = raw::shown(bytes);
+        self.buffer_state.raw = raw;
         let walking = self.buffer_state.undone.walking.take();
         if text == self.buffer_state.text {
             self.unchanged_history(walking);
@@ -2621,22 +2625,6 @@ impl Vim {
     fn waited(&mut self, continuation: u64) -> Option<Put> {
         let waiting = self.put.filter(|put| put.continuation == continuation);
         waiting.inspect(|_| self.put = None)
-    }
-
-    /// The `\n` Vim writes at the end of a last line that has none, as
-    /// `fixendofline` does: its own edit, through `marked`, since it
-    /// reaches no key's `changing`.
-    pub fn fixed_eol(&mut self) -> Option<Edit> {
-        if self.buffer_state.text.is_empty()
-            || self.buffer_state.text.ends_with('\n')
-        {
-            return None;
-        }
-        let at = self.buffer_state.text.len();
-        self.buffer_state.text.push('\n');
-        let edit = edited(at, 0, String::from("\n"), false);
-        self.marked(core::slice::from_ref(&edit));
-        Some(edit)
     }
 
     /// The cursor to the byte `at`, at its line's first non-blank:

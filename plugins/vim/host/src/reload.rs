@@ -316,6 +316,23 @@ impl Editor {
         self.reload(ctx, true)
     }
 
+    /// The engine alone refuses an edit of bytes that are not UTF-8, so
+    /// no flush finds that the Buffer moved on. A mended text needs to be
+    /// loaded and not mended again.
+    pub(super) fn refused_behind(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        if self.message() != reovim_plugin_vim::NOT_UTF8 {
+            return Ok(());
+        }
+        let stay = self.stay()?;
+        // A text without a history has no head to be behind.
+        let behind =
+            || behind(ctx, stay.draft, stay.h).is_ok_and(|behind| behind);
+        if !stay.stale.get() && !behind() {
+            return Ok(());
+        }
+        self.stale(ctx, None, |_| Err(Error::Stale))
+    }
+
     fn restore_line(&self, line: usize) {
         if self.vim.borrow().position().0 + 1 != line {
             self.vim.borrow_mut().open_locator(&line.to_string());
@@ -350,6 +367,17 @@ impl Editor {
         }
         Ok(())
     }
+}
+
+/// Whether the Buffer has gone on from the head this draft holds.
+fn behind(mut ctx: &dyn Calls, draft: Rd, h: Handle) -> Result<bool, Error> {
+    let pointer = ops::lookup(ctx, draft, "over")?;
+    let over = decode(&ops::bytes(ctx, pointer)?)?;
+    let local = history::Call(&mut ctx, h).current()?;
+    let buffer = ctx.open(over, Rights::READ)?;
+    let shared = history::Call(&mut ctx, buffer).current();
+    ops::close(ctx, buffer)?;
+    Ok(shared?.head != local.head)
 }
 
 fn dirty(mut ctx: &dyn Calls, h: Handle) -> Result<bool, Error> {

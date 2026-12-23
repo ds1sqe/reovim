@@ -1209,16 +1209,6 @@ fn rescue_only(bytes: &[u8], reason: &str) {
 }
 
 #[test]
-fn rescue_invalid_utf8() {
-    rescue_only(b"te\xffe\nl2\n", "UTF-8");
-}
-
-#[test]
-fn rescue_invalid_utf8_across_chunks() {
-    rescue_only(&[b"tee\n".as_slice(), &vec![255; 70_000]].concat(), "UTF-8");
-}
-
-#[test]
 fn rescue_beyond_a_wire_frame() {
     let mut bytes = b"tee\n".to_vec();
     bytes.resize(17 << 20, b'a');
@@ -1338,8 +1328,8 @@ fn copy_range_beyond_one_frame() {
 
 #[test]
 fn copy_uses_the_same_end_of_line_rule_after_a_conflict() {
-    let raw = [b"tee\n".as_slice(), &vec![255; 70_000]].concat();
-    for bytes in [b"tee".as_slice(), b"tee\n", &raw] {
+    let long = [b"tee\n".as_slice(), &vec![b'a'; 70_000]].concat();
+    for bytes in [b"tee".as_slice(), b"tee\n", &long] {
         let rig = Rig::new("copy-eol");
         rig.file("t", bytes);
         rig.file("fresh", bytes);

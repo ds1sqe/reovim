@@ -232,7 +232,7 @@ impl Vim {
         let PreparedPage { page, text, want } = prepared;
         self.buffer_state.text = text;
         self.buffer_state.paging = Some(page);
-        self.buffer_state.lossy = false;
+        self.buffer_state.raw = None;
         self.buffer_state.marks.index(&self.buffer_state.text);
         self.window.top = want.top;
         self.window.row_top = None;

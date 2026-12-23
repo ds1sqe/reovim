@@ -73,3 +73,29 @@ outside_hex() {
 }
 outside_hex hexsmall 8000
 outside_hex hexlarge 100000000
+
+# A text that is not UTF-8 takes no edit; its hex view does.
+latin="$DIR/latin.txt"
+printf '\xba123456\nsecond\n' > "$latin"
+cp "$latin" "$DIR/latin.before"
+sized latin "$DIR" 132 24 "$BIN latin.txt"
+editing latin latin.txt
+for typed in rY x ddp 'A!'; do
+    keys latin gg0 "$typed"
+    shown latin 'not UTF-8: :mount hex edits its bytes' bottom
+    keys latin Escape : w Enter
+    shown latin 'written' bottom
+    cmp "$latin" "$DIR/latin.before" || fail "$typed changed other bytes"
+done
+keys latin ':mount hex' Enter
+shown latin '^00000000: ba31'
+keys latin 10lr4lr1 : w Enter
+shown latin 'written' bottom
+keys latin ':umount' Enter
+shown latin '^A123456'
+keys latin gg0rY : w Enter
+shown latin 'written' bottom
+[[ $(cat "$latin") == $'Y123456\nsecond' ]] || fail 'the text was not edited'
+keys latin : q Enter
+ended latin
+[[ "$ENDED" == 0 ]] || fail 'the latin1 file did not quit'

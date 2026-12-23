@@ -100,7 +100,7 @@ impl Vim {
         let start = usize::try_from(from).map_err(|_| Error::Invalid)?;
         let end = usize::try_from(to).map_err(|_| Error::Invalid)?;
         if start > end
-            || buffer.lossy
+            || buffer.raw.is_some()
             || !buffer.text.is_char_boundary(start)
             || !buffer.text.is_char_boundary(end)
         {
@@ -143,8 +143,8 @@ impl Vim {
             return Ok(());
         }
         let mut state = self.buffers.remove(&buffer).ok_or(Error::Gone)?;
-        let text = alloc::string::String::from_utf8_lossy(bytes);
-        state.lossy = matches!(text, alloc::borrow::Cow::Owned(_));
+        let (text, raw) = crate::raw::shown(bytes);
+        state.raw = raw;
         if state.text != text {
             refresh_buffer(self, buffer, source, &mut state, &text);
         }
@@ -479,7 +479,7 @@ impl Vim {
             return Err(Error::Busy);
         }
         let buffer = self.retained_buffer(self.retained_window(window)?)?;
-        if buffer.lossy {
+        if buffer.raw.is_some() {
             return Err(Error::Invalid);
         }
         let inserting =
@@ -731,14 +731,14 @@ impl Vim {
         {
             return Ok(());
         }
-        let text = alloc::string::String::from_utf8_lossy(bytes);
+        let (text, raw) = crate::raw::shown(bytes);
         if self.window.buffer == Some(buffer) {
             return (text == self.buffer_state.text)
                 .then_some(())
                 .ok_or(Error::Stale);
         }
         let mut state = self.buffers.remove(&buffer).unwrap_or_default();
-        state.lossy = matches!(text, alloc::borrow::Cow::Owned(_));
+        state.raw = raw;
         if text != state.text {
             refresh_buffer(self, buffer, source, &mut state, &text);
         }

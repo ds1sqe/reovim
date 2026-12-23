@@ -208,7 +208,7 @@ impl Vim {
     /// `Invalid` for lossy text, overlapping or non-overwrite spans, bad
     /// ranges or scalar boundaries; `NoSpace` above 256 spans or 64 KiB.
     pub fn loaded_spans(&mut self, edits: &[Edit]) -> Result<(), Error> {
-        if self.buffer_state.lossy {
+        if self.buffer_state.raw.is_some() {
             return Err(Error::Invalid);
         }
         let changes = changes(&self.buffer_state.text, edits)?;

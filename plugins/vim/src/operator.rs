@@ -964,7 +964,7 @@ impl Vim {
             Some('"') => Some('0'),
             other => other,
         };
-        if selected == Some('_') {
+        if selected == Some('_') || !self.takes(&taken, took) {
             return;
         }
         let named = self.store_named(selected, &taken);

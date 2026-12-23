@@ -9,6 +9,7 @@ fn projected() -> Draft {
         h: Handle(1),
         source: None,
         bytes: Rc::new(b"aaa\nbbb\n".to_vec()),
+        utf8: core::cell::RefCell::default(),
         generation: 7,
         byte_source: false,
         paging: Some(super::super::paging::Paging {
@@ -50,7 +51,7 @@ fn projected() -> Draft {
 fn pending_validation_maps_global_bytes_and_compaction_preserves_fixed_rows() {
     let draft = projected();
     let edit = text::Edit { at: 204, len: 1, text: "X".into() };
-    assert_eq!(checked(&draft, 7, &edit).unwrap(), b"aaa\nXbb\n");
+    assert_eq!(checked(&draft, 7, &edit).unwrap().0, b"aaa\nXbb\n");
     assert_eq!(composed(&draft, &edit).unwrap().unwrap(), "aaa\nXbb\n");
     let damage = text::Edit { at: 203, len: 1, text: "!".into() };
     assert_eq!(checked(&draft, 7, &damage), Err(Error::Invalid));
@@ -70,4 +71,31 @@ fn pending_composition_refuses_byte_only_source_and_stale_generation() {
     assert_eq!(checked(&draft, 7, &edit), Err(Error::Denied));
     assert_eq!(draft.bytes.as_slice(), b"aaa\nbbb\n");
     assert_eq!(draft.pending[0].text, "aaa\nbbb\n");
+}
+
+#[test]
+fn bytes_known_to_be_utf8_are_not_read_again() {
+    use alloc::string::ToString;
+    let known = |draft: &Draft| {
+        draft.utf8.borrow().as_ptr() == Rc::as_ptr(&draft.bytes)
+    };
+    let mut draft = projected();
+    draft.paging = None;
+    draft.readback = false;
+    draft.bytes = Rc::new("one\u{e9}\n".as_bytes().to_vec());
+    let mut edit = |at, len, text: &str| {
+        let edit = text::Edit { at, len, text: text.to_string() };
+        let next = draft.edited_bytes(&[edit])?;
+        draft.edited(next)?;
+        Ok(known(&draft))
+    };
+    assert_eq!(edit(0, 1, "\u{ac00}"), Ok(true));
+    assert_eq!(edit(3, 0, "x"), Ok(true));
+    // Half of a character: such bytes are looked at, and refused.
+    assert_eq!(edit(7, 1, ""), Ok(false));
+    assert_eq!(edit(0, 0, "x"), Err(Error::Denied));
+    assert_eq!(edit(0, 0, "x"), Err(Error::Denied));
+    // Bytes that came from elsewhere are not the known ones.
+    draft.refreshed(b"two\n".to_vec(), None).unwrap();
+    assert!(!known(&draft));
 }

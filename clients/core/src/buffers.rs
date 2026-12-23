@@ -55,6 +55,7 @@ mod predicted;
 mod refreshes;
 mod saves;
 mod syntax;
+mod utf8;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -111,6 +112,8 @@ struct Draft {
     source: Option<Rd>,
     /// The draft; what the View is laid out on.
     bytes: Rc<Vec<u8>>,
+    /// The bytes last found to be UTF-8; see [`Draft::is_utf8`].
+    utf8: RefCell<Weak<Vec<u8>>>,
     generation: u64,
     byte_source: bool,
     paging: Option<paging::Paging>,
@@ -201,24 +204,6 @@ impl Draft {
             flush.published(revision);
         }
         Ok(())
-    }
-
-    fn edited_bytes(&self, edits: &[text::Edit]) -> Result<Vec<u8>, Error> {
-        if self.stale.is_some() {
-            return Err(Error::Stale);
-        }
-        if self.byte_source {
-            return Err(Error::Denied);
-        }
-        self.revision()?;
-        let mut next = self.bytes.as_ref().clone();
-        for edit in edits {
-            let edit = paging::local(self, edit)?;
-            canonical::edit_boundary(&next, &edit, self.readback)?;
-            next = spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
-        }
-        paging::validate_body(self.paging.as_ref(), &next)?;
-        Ok(next)
     }
 
     fn published_tree(&mut self, tree: &history::Tree) -> Result<(), Error> {
@@ -460,6 +445,7 @@ impl Buffers {
             h,
             source,
             bytes: Rc::new(bytes),
+            utf8: RefCell::default(),
             generation: 1,
             byte_source,
             paging,
@@ -635,7 +621,7 @@ impl Buffers {
                 .get_or_insert_with(|| Working::new(draft.bytes.clone(), at));
             log.edit(local.at, local.len, local.text.len())?;
         }
-        draft.content(next)?;
+        draft.edited(next)?;
         draft.automatic_eol = None;
         draft.working = working;
         if overflow && let Some(log) = draft.working.as_mut() {

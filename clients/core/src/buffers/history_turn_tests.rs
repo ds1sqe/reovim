@@ -89,6 +89,7 @@ pub(in crate::buffers) fn candidate(tree: history::Tree) -> Draft {
         h: Handle(1),
         source: None,
         bytes: Rc::new(b"accepted local".to_vec()),
+        utf8: core::cell::RefCell::default(),
         generation: 7,
         byte_source: false,
         paging: None,

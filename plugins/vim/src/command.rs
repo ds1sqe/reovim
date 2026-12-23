@@ -6,7 +6,9 @@ use alloc::vec::Vec;
 
 use reovim_pattern::{Pattern, Spent, expand};
 
-use crate::{Command, Effect, Key, Mode, Motion, Vim, minimal_edit};
+use crate::{
+    Command, Edit, Effect, Key, Mode, Motion, Vim, edited, minimal_edit,
+};
 
 /// Lines from 0, both ends included.
 type Lines = (usize, usize);
@@ -302,21 +304,49 @@ impl Vim {
         Ok((from, to))
     }
 
+    /// The `\n` Vim writes at the end of a last line that has none, as
+    /// `fixendofline` does: its own edit, through `marked`, since it
+    /// reaches no key's `changing`. Bytes that are not UTF-8 stay as
+    /// they are.
+    pub fn fixed_eol(&mut self) -> Option<Edit> {
+        if self.buffer_state.raw.is_some()
+            || self.buffer_state.text.is_empty()
+            || self.buffer_state.text.ends_with('\n')
+        {
+            return None;
+        }
+        let at = self.buffer_state.text.len();
+        self.buffer_state.text.push('\n');
+        let edit = edited(at, 0, String::from("\n"), false);
+        self.marked(core::slice::from_ref(&edit));
+        Some(edit)
+    }
+
     /// The text of the lines `lines` names, each ended by its own
     /// newline as a file's lines are: what `:{range}w FILE` writes.
     /// A last line the text ends without one still gets one here,
-    /// which is what nvim writes under `fixeol`.
+    /// which is what nvim writes under `fixeol`. Lines that are not
+    /// UTF-8 are the bytes themselves.
     #[must_use]
-    pub fn text_of(&self, (first, last): Lines) -> String {
+    pub fn text_of(&self, (first, last): Lines) -> Vec<u8> {
+        if let Some(raw) = &self.buffer_state.raw {
+            let lines = raw.split_inclusive(|byte| *byte == b'\n');
+            return lines
+                .take(last + 1)
+                .skip(first)
+                .flatten()
+                .copied()
+                .collect();
+        }
         let Some(from) = self.line_at(first) else {
-            return String::new();
+            return Vec::new();
         };
         let to = self
             .line_at(last)
             .map_or(self.buffer_state.text.len(), |at| self.line_end(at));
         let mut text = String::from(&self.buffer_state.text[from..to]);
         text.push('\n');
-        text
+        text.into_bytes()
     }
 
     /// One address item: its base, `here` the line relative addresses

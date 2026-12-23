@@ -28,6 +28,7 @@ fn draft() -> Draft {
         h: Handle(1),
         source: None,
         bytes: Rc::new("aλz\n".as_bytes().to_vec()),
+        utf8: core::cell::RefCell::default(),
         generation: 7,
         byte_source: false,
         paging: None,

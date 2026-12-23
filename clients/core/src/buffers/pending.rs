@@ -20,7 +20,7 @@ fn checked(
     draft: &Draft,
     expected: u64,
     edit: &text::Edit,
-) -> Result<Vec<u8>, Error> {
+) -> Result<(Vec<u8>, bool), Error> {
     current(draft, expected)?;
     draft.edited_bytes(core::slice::from_ref(edit))
 }
@@ -72,7 +72,7 @@ impl Buffers {
             .clone()
             .unwrap_or_else(|| super::Working::new(draft.bytes.clone(), at));
         working.edit(local.at, local.len, local.text.len())?;
-        draft.content(next)?;
+        draft.edited(next)?;
         draft.working = Some(working);
         draft.pending[last].text = merged;
         drop(state);

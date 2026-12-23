@@ -1363,9 +1363,9 @@ impl Editor {
         // already stale skips it: the row already says W12, and a
         // flush of a draft already known stale would cost a read of
         // it back for nothing.
-        // A frame that ends waiting ends no revision either: a run
-        // that waits at a search is one revision still, and the edit
+        // A run that waits at a search is one revision still: the edit
         // typed just before it goes down at the landing.
+        self.refused_behind(ctx)?;
         let state = self.vim.borrow().state();
         let insert =
             matches!(Mode::of(state.mode), Mode::Insert | Mode::Replace);
@@ -2492,7 +2492,7 @@ impl Editor {
         ctx: &dyn Calls,
         path: &str,
         bang: bool,
-        text: String,
+        text: Vec<u8>,
     ) -> Result<(), Error> {
         let Some(dest) = self.admitted(ctx, self.stay()?.draft, path, bang)
         else {
@@ -2504,7 +2504,7 @@ impl Editor {
         {
             return self.lines_over(ctx, bang, text);
         }
-        self.copy_bytes(ctx, path, dest, text.into_bytes()).map(drop)
+        self.copy_bytes(ctx, path, dest, text).map(drop)
     }
 
     /// `:{range}w!` with no path: those same lines over the draft's
@@ -2516,7 +2516,7 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         bang: bool,
-        text: String,
+        text: Vec<u8>,
     ) -> Result<(), Error> {
         let source = self.vim.borrow().source();
         if !bang && source.is_some() {
@@ -2524,7 +2524,7 @@ impl Editor {
             return Ok(());
         }
         if let Some(source) = source {
-            return self.start_bytes(ctx, source, text.into_bytes()).map(drop);
+            return self.start_bytes(ctx, source, text).map(drop);
         }
         let Some(name) = self.stay()?.name.clone() else {
             self.fails(E32);
@@ -2533,14 +2533,11 @@ impl Editor {
         self.lines_to(ctx, &rooted(&name), bang, text)
     }
 
-    /// The newline `fixendofline` writes at the end of a last line
-    /// that has none, before the write itself.
+    /// The newline `fixendofline` writes after a last line without one.
     fn fixing(&self, mut ctx: &dyn Calls) -> Result<(), Error> {
-        if !needs_eol(self.vim.borrow().text().as_bytes()) {
-            return Ok(());
-        }
+        let edit = self.vim.borrow_mut().fixed_eol();
+        let Some(edit) = edit else { return Ok(()) };
         let stay = self.stay()?;
-        let edit = self.vim.borrow_mut().fixed_eol().ok_or(Error::Invalid)?;
         if self.vim.borrow().source().is_none()
             || self.is_repl()
             || !ops::info(ctx, stay.draft)?
@@ -3341,7 +3338,8 @@ fn unsaved_draft(mut ctx: &dyn Calls, draft: Rd) -> Result<bool, Error> {
 }
 
 fn needs_eol(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && !bytes.ends_with(b"\n")
+    bytes.last().is_some_and(|last| *last != b'\n')
+        && core::str::from_utf8(bytes).is_ok()
 }
 
 /// The file as the person named it: `name`, a path under the root,

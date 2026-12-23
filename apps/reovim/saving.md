@@ -38,6 +38,17 @@ store the copy and puts it in place. A change made during that time is
 not seen and is lost. The wait is a good part of the whole save, and
 longer on a busy disk.
 
+## A file that is not UTF-8
+
+A byte that is not UTF-8 is shown as `�`. Such a text can be read and
+saved, and `:w NAME` and `:1,3w NAME` copy its own bytes. It takes no
+edit, from keys, a command or a program that edits the draft: `not
+UTF-8: :mount hex edits its bytes`. Once the last bad byte is gone, the
+text takes edits again. A text beside the view that mended the file, in
+another window or Client, says `W12` at the next edit; `:e!` loads the
+mended text there. A save adds no newline to such a file. A yank holds
+the `�` it was shown and says so.
+
 ## Leaving during a save
 
 At the start of a Normal command, `ZQ`, `:q!`, `:qa!` and `:cq` can stop

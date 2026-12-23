@@ -448,7 +448,7 @@ impl Vim {
             }
             _ => return None,
         };
-        if self.buffer_state.lossy || self.search.pattern.is_empty() {
+        if self.buffer_state.raw.is_some() || self.search.pattern.is_empty() {
             return None;
         }
         let key = self.seeking();
@@ -559,7 +559,7 @@ impl Vim {
         let key = self.seeking();
         // An open line's own list comes next, before `hlsearch`'s.
         if let Some(preview) = self.preview
-            && !self.buffer_state.lossy
+            && self.buffer_state.raw.is_none()
             && !self.prompt.text().is_empty()
         {
             return self.previewing(preview, key);
@@ -568,7 +568,7 @@ impl Vim {
         if !options.hlsearch
             || *stale
             || key.0.is_empty()
-            || self.buffer_state.lossy
+            || self.buffer_state.raw.is_some()
         {
             return None;
         }
@@ -677,7 +677,7 @@ impl Vim {
     /// `/` or `?` run, or `n` and `N`: the cursor onto the entry the
     /// lookup names, or the word that says why there is none.
     pub(crate) fn search(&mut self, forward: bool, n: usize) -> Effect {
-        if self.buffer_state.lossy {
+        if self.buffer_state.raw.is_some() {
             return self
                 .word("E486: this text is not UTF-8 and is not searched");
         }

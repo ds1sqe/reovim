@@ -52,7 +52,7 @@ impl Vim {
     }
 
     pub(crate) fn fold_control(&mut self, key: char, count: usize) -> Effect {
-        if self.buffer_state.lossy {
+        if self.buffer_state.raw.is_some() {
             return self.error("E: this text is not UTF-8 and is not folded");
         }
         if matches!(key, 'R' | 'M') {
