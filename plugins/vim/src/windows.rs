@@ -535,11 +535,10 @@ impl Vim {
     fn apply_pointer(
         &mut self,
         window: Rd,
-        point: PointerPlace,
+        at: PointerPlace,
         click: bool,
     ) -> Effect {
-        let PointerPlace { cursor, top, place, want, row_top, row_want } =
-            point;
+        let PointerPlace { cursor, top, place, want, row_top, row_want } = at;
         let active = self.window_id == Some(window);
         if !active {
             let state = self.windows.get_mut(&window).expect("checked window");
@@ -553,7 +552,7 @@ impl Vim {
         if click {
             self.leave_pointer_selection();
         }
-        let effect = self.arrow(|vim| vim.go(cursor));
+        let effect = self.arrow(|vim| vim.wheeled(cursor));
         self.window.position = place;
         self.window.top = top;
         self.window.row_top = Some(row_top);

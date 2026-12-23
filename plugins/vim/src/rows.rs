@@ -181,8 +181,7 @@ impl Vim {
         }
         if waiting.request.scroll.is_some() {
             self.pending = crate::Pending::default();
-            self.repeat.record.clear();
-            return self.row_apply(&position);
+            return self.row_scrolled(&waiting.request, &position);
         }
         self.row_answer = Some(position);
         let fed = core::mem::replace(&mut self.macros.fed, waiting.fed.0);
@@ -208,6 +207,29 @@ impl Vim {
         let effect = self.row_apply(&position);
         if effect == Effect::Nothing {
             self.ring();
+        }
+        effect
+    }
+
+    /// A page's keys would scroll another window again: the selection
+    /// they moved the end of is repeated by its size.
+    fn row_scrolled(
+        &mut self,
+        request: &RowWant,
+        position: &Position,
+    ) -> Effect {
+        let from = self.window.cursor;
+        let effect = self.row_apply(position);
+        // No key's turn ends here: left set, the next key's motion
+        // would not move the wanted column.
+        self.keep_want = false;
+        if !matches!(self.mode, crate::Mode::Visual(_)) {
+            self.repeat.record.clear();
+        } else if matches!(
+            request.scroll,
+            Some(Scroll::Half | Scroll::Page | Scroll::Rows)
+        ) {
+            self.scrolled_from(from);
         }
         effect
     }

@@ -264,6 +264,77 @@ fn a_macro_a_bell_stops_keeps_its_selection() {
     stopped("macro-kept", keys, "visual\n", after);
 }
 
+/// What `keys` leave of a text with something to find.
+fn changed(name: &str, keys: &str) -> String {
+    let rig = Rig::new(name);
+    rig.file("file", b"abc ab\ncd ab e\nabc\nx ab ab\nab\ncdefg\nqab\n");
+    let host = rig.searching(None);
+    let mut tui =
+        opened(&host, one(Editor::new()), Clip::none(), "", Some("file"), None)
+            .unwrap();
+    typed(&mut tui, keys);
+    typed(&mut tui, "ggyG");
+    cat(&host, "registers/\"")
+}
+
+#[test]
+fn a_selecting_search_is_run_again() {
+    let rest = "abc\nx ab ab\nab\ncdefg\nqab\n";
+    for (keys, left) in [
+        ("v/ab<CR>d.", "b e\nabc\nx ab ab\nab\ncdefg\nqab\n"),
+        ("v/ab<CR>d..", "bc\nx ab ab\nab\ncdefg\nqab\n"),
+        ("Gv?b<CR>d.", "abc ab\ncd ab e\nabc\nx ab ab\n"),
+        ("v2/ab<CR>d.", "b ab\nab\ncdefg\nqab\n"),
+        ("vl/ab<CR>hd.", "ab e\nabc\nx ab ab\nab\ncdefg\nqab\n"),
+        ("/ab<CR>ggvndgg0.", "bc\nx ab ab\nab\ncdefg\nqab\n"),
+        ("V/ab<CR>d.", "x ab ab\nab\ncdefg\nqab\n"),
+        ("v/ab<CR>d2.", "b e\nabc\nx ab ab\nab\ncdefg\nqab\n"),
+        ("qav/ab<CR>dq@a.", "bc\nx ab ab\nab\ncdefg\nqab\n"),
+        ("<C-v>/ab<CR>d.", "\nb e\nabc\nx ab ab\nab\ncdefg\nqab\n"),
+        // An empty line stays one: the last pattern.
+        ("/ab<CR>ggv/<CR>d.", "abc bc\nx ab ab\nab\ncdefg\nqab\n"),
+        // A `.` leaves nothing in front of the next change.
+        ("v/ab<CR>d.x.", "e\nabc\nx ab ab\nab\ncdefg\nqab\n"),
+        // Its own search, not the last one.
+        ("v/ab<CR>dG0?q<CR>gg0.", "b e\nabc\nx ab ab\nab\ncdefg\nqab\n"),
+        // The line as it was entered.
+        ("v/ax<BS>b<CR>d.", "b e\nabc\nx ab ab\nab\ncdefg\nqab\n"),
+    ] {
+        assert_eq!(changed("dot-search", keys), left, "{keys}");
+    }
+    let inserted = "Qb\nQb e\n".to_owned() + rest;
+    assert_eq!(changed("dot-search", "v/ab<CR>cQ<Esc>j0."), inserted);
+}
+
+#[test]
+fn a_search_that_selects_nothing_is_left_out() {
+    let rest = "cd ab e\nabc\nx ab ab\nab\ncdefg\nqab\n";
+    for (keys, first) in [
+        ("v/qq<CR>d.", "c ab"),
+        ("vl/qq<CR>d.", "ab"),
+        ("v/ab<Esc>d.", "c ab"),
+        ("vl/ab<Esc>d.", "ab"),
+        ("v3/ab<Esc>ld.", "ab"),
+        // Nor one with no pattern to take.
+        ("vl/<CR>d.", "ab"),
+    ] {
+        let left = format!("{first}\n{rest}");
+        assert_eq!(changed("dot-no-search", keys), left, "{keys}");
+    }
+    // `n` is typed again, and stops the `.` where it finds nothing.
+    for keys in ["vlnd.", "/qq<CR>vlnd.", "/qq<CR>vl3Nd."] {
+        let left = format!("c ab\n{rest}");
+        assert_eq!(changed("dot-no-search", keys), left, "{keys}");
+    }
+}
+
+/// The operator's column is the one `j` goes to, not the line's.
+#[test]
+fn an_abandoned_search_does_not_hold_the_wanted_column() {
+    let left = "ABc ab\nd ab e\nabc\nx ab ab\nab\ncdefg\nqab\n";
+    assert_eq!(changed("search-want", "vl/ab<Esc>~jx"), left);
+}
+
 #[test]
 fn stale_draft_stops_the_remaining_macro_edits() {
     let rig = Rig::new("macro-stale");

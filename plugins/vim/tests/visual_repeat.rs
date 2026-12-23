@@ -2,8 +2,10 @@
 //! row is what Neovim 0.13.0 leaves.
 mod common;
 
-use common::{Vim, on, typed};
-use reovim_plugin_vim::{Mode, Visual};
+use common::{Vim, fed, on, tapped, typed};
+use reovim_client_api::resolver::Reply;
+use reovim_client_api::{Key, reply};
+use reovim_plugin_vim::{Effect, Filled, Mode, Visual};
 
 fn after(text: &str, keys: &str) -> Vim {
     let mut vim = on(text);
@@ -238,5 +240,134 @@ fn a_word_object_out_of_words_reaches_the_end() {
     {
         let mut vim = after("ab cd\nef gh\n", keys);
         assert_eq!((vim.position(), vim.rung()), (position, true), "{keys}");
+    }
+}
+
+const FINDS: &str = "abc ab\ncd ab e\nabc\nx ab ab\nab\ncdefg\nqab\n";
+
+#[test]
+fn a_selection_taken_back_is_repeated_by_size() {
+    let rest = "abc\nx ab ab\nab\ncdefg\nqab\n";
+    for (keys, first) in [
+        ("vl<Esc>gvdj0.", "c ab\n ab e\n"),
+        ("vl<Esc>gvld.", "\ncd ab e\n"),
+        // `21v`, as nvim puts the count in front of `1v`.
+        ("vl<Esc>gvd2.", "cd ab e\n"),
+        ("vl<Esc>gvcQ<Esc>j0.", "Qc ab\nQ ab e\n"),
+        // One command, and typed again as one.
+        ("vl<Esc>dgvj0.", "ab\ncd ab e\n"),
+    ] {
+        let left = first.to_owned() + rest;
+        assert_eq!(after(FINDS, keys).text(), left, "{keys}");
+    }
+    let block = "c ab\nb e\nc\nx ab ab\nab\ncdefg\nqab\n";
+    assert_eq!(after(FINDS, "<C-v>jl<Esc>gvdj0.").text(), block);
+}
+
+/// The register is the operator's: the unnamed one is read here, and
+/// the one the keys name.
+#[test]
+fn a_repeat_by_size_keeps_the_register() {
+    let rest = "k ab\nxy\n";
+    for (keys, first, unnamed, name, named) in [
+        ("gv\"adj0.", " cd\n ij\n", "gh", 'a', "gh"),
+        ("gv\"Adj0.", " cd\n ij\n", "abgh", 'a', "abgh"),
+        // The count may stand on either side of the name, or both.
+        ("gv2\"adj0.", " cd\n ij\n", "gh", 'a', "gh"),
+        ("gv\"a2dj0.", " cd\n ij\n", "gh", 'a', "gh"),
+        ("gv2\"a2dj0.", " cd\n ij\n", "gh", 'a', "gh"),
+        ("gv\"a\"zdj0.", " cd\n ij\n", "gh", 'z', "gh"),
+        ("gv\"a\"zdj0.", " cd\n ij\n", "gh", 'a', ""),
+        ("gv\"zcQ<Esc>j0.", "Q cd\nQ ij\n", "gh", 'z', "gh"),
+        ("gv\"_dj0.", " cd\n ij\n", "ab", '-', ""),
+        ("gv\"_dj0.P", " cd\nab ij\n", "ab", '-', ""),
+        ("gv\"0pj0.", "ab cd\nab ij\n", "gh", '0', "ab"),
+        ("gv\"adj0\"z.", " cd\n ij\n", "gh", 'z', ""),
+    ] {
+        let vim = after("ab cd\ngh ij\nk ab\nxy\n", &["vly", keys].concat());
+        assert_eq!(vim.text(), first.to_owned() + rest, "{keys}");
+        assert_eq!(vim.stored('"'), unnamed, "{keys}");
+        assert_eq!(vim.stored(name), named, "{keys} {name}");
+    }
+    let vim = after("a\nb\nc\nd\ne\n", "G03V\"ad2G.");
+    assert_eq!((vim.text(), vim.stored('a')), ("a\nc\nd\n", "b\n".into()));
+}
+
+/// `"+p` waited for the clipboard, and is repeated with its name.
+#[test]
+fn a_repeat_by_size_keeps_the_clipboard() {
+    let mut vim = on("ab cd\ngh ij\n");
+    let effect = typed(&mut vim, "vl<Esc>gv\"+p");
+    let Effect::Clipboard(continuation) = effect else { panic!("{effect:?}") };
+    vim.reply(&Reply {
+        continuation,
+        kind: reply::PASTED,
+        text: String::from("Q"),
+        error: 0,
+    });
+    typed(&mut vim, "j0.");
+    assert_eq!(vim.text(), "Q cd\nQ ij\n");
+}
+
+/// The line's end and the empty line are the start's own refusals.
+#[test]
+fn a_counted_start_with_no_room_is_repeated_by_size() {
+    check(&[
+        ("a\nb\nc\nd\n", "G02V>gg.", "\ta\nb\nc\n\td\n"),
+        ("a\nb\nc\nd\ne\n", "G03Vkdgg.", "c\n"),
+        ("a\nb\nc\nd\n", "2G03V>gg.", "\ta\n\t\tb\n\t\tc\n\t\td\n"),
+        ("\ncd ef\ngh\n", "2v~j.", "\nCd ef\ngh\n"),
+        ("\ncd ef\ngh\n", "2v~j2.", "\nCD EF\ngh\n"),
+        ("\ncd\ngh\n", "2<C-v>>j.", "\n\tcd\ngh\n"),
+        // Past the line's end is one cell more, and `$` is not kept.
+        ("abcdefgh\nabcdefgh\n", "$2v~j0.", "abcdefgH\nABCDefgh\n"),
+        ("abcdefgh\nabcdefgh\n", "$3v~j0.", "abcdefgH\nABCDEFgh\n"),
+    ]);
+}
+
+/// `:` and a counted `V` leave the column wanted for the next key.
+#[test]
+fn a_prompt_or_a_counted_start_keeps_the_wanted_column() {
+    for (text, keys, cursor) in [
+        ("abcdefg\nabcd\nabcdefg\n", "5lj:x<Esc><Esc>j", (2, 5)),
+        ("abcdef\nab\nabcdef\nabcdef\n", "5l2Vj<Esc>", (2, 5)),
+        ("abcdefg\nabcdef\nab\n", "5lj2Vk<Esc>", (1, 5)),
+        ("abcdefg\nabcdef\nab\n", "5lj2V<Esc>k", (1, 1)),
+    ] {
+        assert_eq!(after(text, keys).position(), cursor, "{keys}");
+    }
+}
+
+#[test]
+fn a_search_again_that_finds_nothing_is_typed_again() {
+    for keys in ["vn~", "vN~", "v3n~"] {
+        // The `n` rings again, and here nothing stops at the bell.
+        let mut vim = after("ab\nab\n", keys);
+        vim.rung();
+        typed(&mut vim, "j.");
+        assert!(vim.rung(), "{keys}");
+    }
+}
+
+/// A wait that ends without a match takes only its own command along.
+#[test]
+fn a_search_that_was_waited_for_in_vain_is_left_out() {
+    for end in ["none", "interrupt", "reload"] {
+        let mut vim = on("abc\nabc\nabc\n");
+        typed(&mut vim, "vl/q<CR>");
+        assert!(vim.waiting(), "{end}");
+        match end {
+            "none" => {
+                let epoch = vim.epoch();
+                vim.matched(epoch, &[], Filled::Whole);
+            }
+            "interrupt" => vim.interrupted(),
+            _ => {
+                vim.loaded(b"abc\nabc\nabcd\n");
+            }
+        }
+        typed(&mut vim, "dj0");
+        let keys = ['v', 'l', 'd'].map(Key::Char);
+        assert_eq!(vim.key(tapped(Key::Char('.'))), fed(&keys, true), "{end}");
     }
 }

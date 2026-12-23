@@ -311,7 +311,7 @@ impl Vim {
         self.tree_wait = None;
         self.row_wait = None;
         self.pending = Pending::default();
-        self.repeat.record.clear();
+        self.unrecorded();
         self.repeat.first = false;
         self.ring();
     }
@@ -528,7 +528,8 @@ impl Vim {
         let before = self.position();
         let typed =
             matches!(self.mode, crate::Mode::Insert | crate::Mode::Replace);
-        let effect = self.motion(waiting.motion, waiting.n);
+        let effect =
+            self.refusable(|vim| vim.motion(waiting.motion, waiting.n));
         let effect = self.around(before, typed, effect);
         self.repeat.replaying = was;
         self.macros.fed = fed;

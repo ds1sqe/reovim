@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use reovim_pattern::{Pattern, Spent, expand};
 
-use crate::{Command, Effect, Mode, Motion, Vim, minimal_edit};
+use crate::{Command, Effect, Key, Mode, Motion, Vim, minimal_edit};
 
 /// Lines from 0, both ends included.
 type Lines = (usize, usize);
@@ -98,16 +98,12 @@ impl Vim {
         effect
     }
 
-    /// Retain input provenance and the pending change's repeat recipe.
+    /// Retain input provenance; `.` types the line as it was entered.
     /// Editing the line and macro recording both belong to the host.
     pub fn prompt_input(&mut self, input: crate::Input) {
         self.message.clear();
         self.found.shown = None;
-        if let Some(key) = self.took(input)
-            && !self.repeat.replaying
-        {
-            self.repeat.record.push(key);
-        }
+        self.took(input);
     }
 
     pub(crate) fn prompt_status(&self) -> String {
@@ -128,7 +124,9 @@ impl Vim {
         self.prompt.text.clear();
         self.pending.count = 0;
         self.pending.operator = None;
-        self.repeat.record.clear();
+        // As nvim, only `:` keeps the wanted column for the next key.
+        self.keep_want &= self.prompt.at == ':';
+        self.unrecorded();
     }
 
     /// The line run: a search for `/` and `?`, else a command.
@@ -141,10 +139,7 @@ impl Vim {
         self.unpreviewed();
         let count = core::mem::take(&mut self.pending.count);
         if self.prompt.at != ':' {
-            let forward = self.prompt.at == '/';
-            // A search is a motion: the want is set where it lands.
-            self.keep_want = false;
-            return self.searched(line, forward, count.max(1));
+            return self.run_search(line, count.max(1));
         }
         self.repeat.record.clear();
         if !self.macros.fed {
@@ -155,6 +150,17 @@ impl Vim {
         effect
     }
 
+    /// A line a person typed, kept for `.` as it was entered.
+    fn run_search(&mut self, line: String, n: usize) -> Effect {
+        // A search is a motion: the want is set where it lands.
+        self.keep_want = false;
+        if !self.repeat.replaying {
+            let keys = line.chars().map(Key::Char).chain([Key::Enter]);
+            self.repeat.record.extend(keys);
+        }
+        self.searched(line, self.prompt.at == '/', n)
+    }
+
     /// `/pat` or `?pat` entered: the last pattern unless empty, then
     /// the motion, for the cursor or the operator waiting.
     fn searched(&mut self, line: String, forward: bool, n: usize) -> Effect {
@@ -162,7 +168,7 @@ impl Vim {
             self.search.pattern = line;
         }
         self.search.forward = forward;
-        self.motion(Motion::Search { forward }, n)
+        self.refusable(|vim| vim.motion(Motion::Search { forward }, n))
     }
 
     /// `search [--backward] [PATTERN]`, the name on PATH whose line

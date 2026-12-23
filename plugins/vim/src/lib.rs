@@ -1049,7 +1049,7 @@ impl Vim {
             || self.row_wait.take().is_some()
         {
             self.pending = Pending::default();
-            self.repeat.record.clear();
+            self.unrecorded();
         }
         if self.is_paged() {
             // Fixed-row replacements preserve retained global byte anchors.
@@ -1493,7 +1493,7 @@ impl Vim {
         if self.repeat.replaying
             || matches!(
                 self.mode,
-                Mode::Insert | Mode::Replace | Mode::Visual(_)
+                Mode::Insert | Mode::Replace | Mode::Visual(_) | Mode::Command
             )
         {
             return;

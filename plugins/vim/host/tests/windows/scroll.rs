@@ -584,15 +584,104 @@ fn click_during_plain_write_keeps_focus_and_a_save_error_takes_priority() {
 /// A window of 22 rows on a hundred lines, after `keys`: each part of
 /// them is typed on a painted frame.
 fn scrolled(name: &str, keys: &str) -> (Windows, reovim_client_tui::Tui) {
+    scrolled_in(name, &long_text().replace("line", "  line"), keys)
+}
+
+fn scrolled_in(
+    name: &str,
+    text: &str,
+    keys: &str,
+) -> (Windows, reovim_client_tui::Tui) {
     let (it, mut tui) = Windows::with_tui(name);
-    it.rig.file("long", long_text().replace("line", "  line").as_bytes());
+    it.rig.file("long", text.as_bytes());
     for part in std::iter::once(":set noscrollbar<CR>:edit long<CR>")
         .chain(keys.split_whitespace())
     {
         tui.frame(80, 23).unwrap();
-        common::completed(&it.host, &mut tui, part);
+        if part == "wheel" {
+            tui.pointer(packet(1, 2, 3, 3)).unwrap();
+            tui.tick().unwrap();
+        } else {
+            common::completed(&it.host, &mut tui, part);
+        }
     }
     (it, tui)
+}
+
+/// The numbers of the lines `keys` left in capitals.
+fn raised(keys: &str) -> Vec<usize> {
+    let (it, mut tui) = scrolled("scroll-repeat", keys);
+    common::completed(&it.host, &mut tui, "ggyG");
+    let text = common::cat(&it.host, "registers/\"");
+    (1..)
+        .zip(text.lines())
+        .filter(|(_, line)| line.contains('L'))
+        .map(|(number, _)| number)
+        .collect()
+}
+
+/// The lines are nvim v0.13.0's in a window as high.
+#[test]
+fn a_selection_a_scroll_moved_is_repeated_by_size() {
+    let table = [
+        ("40G0 v<C-d> ~1G .", [1..=11, 40..=50]),
+        // `21v`: the size as many times, to the last line.
+        ("40G0 v<C-d> ~1G 2.", [1..=39, 51..=99]),
+        ("40G0 V<C-u> ~60G .", [29..=40, 60..=71]),
+        ("40Gzt0 v<C-f> ~10G0 .", [10..=29, 40..=59]),
+        ("40Gzb0 v<C-b> ~80G0 .", [22..=39, 80..=97]),
+        ("40Gzt0 v<C-e> ~60G0 .", [40..=40, 60..=60]),
+        ("40Gzb0 v<C-y> ~60G0 .", [39..=39, 60..=60]),
+        ("40Gzt0 V<C-e> ~60G .", [40..=41, 60..=61]),
+        ("gg0 v<C-d> j~60G0 .", [1..=12, 60..=71]),
+        // Refused, so its keys are typed again, and scroll.
+        ("G0 V<C-d> ~10G0 .", [10..=21, 100..=100]),
+        ("40Gzt0 V wheel ~60G .", [40..=43, 60..=63]),
+        // The first scroll moved the cursor, the last one did not.
+        ("40Gzt0 V<C-e> jjjjj wheel ~60G .", [40..=46, 60..=66]),
+        ("40Gzt0 V wheel jjjjj<C-e> ~60G .", [40..=48, 60..=68]),
+        // After `$` it stood still too: 1 to 50, and 1 to 3 again.
+        ("50Gzz0 V$<C-e> gg~3G0 .", [4..=20, 21..=50]),
+        ("50Gzz0 V$ wheel gg~3G0 .", [4..=20, 21..=50]),
+        ("40Gzt0 V$<C-e> ~60G0 .", [40..=41, 60..=61]),
+        // The cursor stood still, so `52G` finds its line again.
+        ("50Gzz0 V52G wheel ~60G .", [50..=51, 53..=60]),
+        // This one's keys find its line again.
+        ("40Gzt0 v45zt ~60G0 .", [40..=44, 45..=59]),
+    ];
+    for (keys, lines) in table {
+        let lines: Vec<_> = lines.into_iter().flatten().collect();
+        assert_eq!(raised(keys), lines, "{keys}");
+    }
+    // The `.` leaves nothing in front of the next change.
+    let lines: Vec<_> = (11..=21).chain([80, 100]).collect();
+    assert_eq!(raised("G0 V<C-d> ~10G0 .V~80G ."), lines);
+}
+
+/// As nvim, `p` and `P` put as in Normal mode, and `d` goes by size.
+#[test]
+fn a_put_over_a_scrolled_selection_is_repeated_as_a_put() {
+    let text = "a\nb\nc\nd\ne\nf\ng\nh\n".to_owned() + &"x\n".repeat(40);
+    for (keys, first) in [
+        ("yyjzt V<C-e> \"0pG5G0 .", "a\na\nd\ne\nf\na\ng\nh\n"),
+        ("yyjzt V wheel \"0pG3G0 .", "a\na\nf\na\ng\nh\n"),
+        ("yyjzt V<C-e> pG5G0 .", "a\na\nd\ne\nf\nb\nc\ng\nh\n"),
+        ("yyjzt V<C-e> PG5G0 .", "a\na\nd\ne\na\nf\ng\nh\n"),
+        ("yyjzt V<C-e> \"_dG4G0 .", "a\nd\ne\nh\n"),
+    ] {
+        let (it, _tui) = scrolled_in("scroll-put", &text, keys);
+        let left = first.to_owned() + &"x\n".repeat(40);
+        assert_eq!(it.editor.text(), left, "{keys}");
+    }
+}
+
+/// A search line that is left puts back what the wheel moved.
+#[test]
+fn the_wheel_under_a_search_line_selects_nothing() {
+    let text = "abc ab\ncd ab e\nabc\nx ab\n";
+    let keys = "vw/ab wheel <Esc> dj0 .";
+    let (it, _tui) = scrolled_in("scroll-prompt", text, keys);
+    assert_eq!(it.editor.text(), "b\nb e\nabc\nx ab\n");
 }
 
 /// A scroll that leaves the cursor is no refused key: a macro runs on.
@@ -601,4 +690,11 @@ fn a_scroll_under_a_still_cursor_does_not_stop_a_macro() {
     let (it, mut tui) = scrolled("scroll-macro", "5G qa <C-e> xq @a");
     common::completed(&it.host, &mut tui, "yy");
     assert_eq!(common::cat(&it.host, "registers/\""), "  ne-004\n");
+}
+
+/// The column a motion after a scroll reaches is the one kept.
+#[test]
+fn a_motion_after_a_scroll_sets_the_wanted_column() {
+    let (it, _tui) = scrolled("scroll-want", "40Gzt0 v<C-e> l j");
+    assert_eq!(it.editor.position(), (41, 1));
 }

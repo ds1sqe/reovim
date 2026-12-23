@@ -24,14 +24,30 @@ pub struct Macros {
     pub joined: bool,
 }
 
+/// What made the selection, and so what `.` makes it with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Made {
+    /// The record's keys, which are typed again.
+    #[default]
+    Keys,
+    /// `gv`, or a start with no room: `.` takes one of its size.
+    Size,
+    /// A scroll or the wheel moved its end: by its size too, but `p`
+    /// and `P` put as in Normal mode.
+    Scroll,
+}
+
 /// What `.` needs: the keys of the command under way and of the last
 /// change.
 #[derive(Debug, Default)]
 pub struct Repeat {
     pub record: Vec<Key>,
     pub last: Vec<Key>,
-    /// Where the record's last whole Visual command ends.
+    /// Where the record's last whole Visual command begins.
     pub selected: usize,
+    /// The register named for that command, before it or among its keys.
+    pub register: Option<char>,
+    pub made: Made,
     /// What the last operator on a selection took.
     pub size: Option<Size>,
     /// `.` is feeding keys back in.
@@ -121,6 +137,16 @@ fn decode(mut chars: impl Iterator<Item = char>) -> Vec<Key> {
 }
 
 impl Vim {
+    /// The Visual command under way is given up: the record keeps the
+    /// selection's keys before it, and nothing without a selection.
+    pub(crate) fn unrecorded(&mut self) {
+        let keep = match self.mode {
+            Mode::Visual(_) => self.repeat.selected,
+            _ => 0,
+        };
+        self.repeat.record.truncate(keep);
+    }
+
     pub(crate) fn record_into(&mut self, name: char) -> Effect {
         self.macros.recording = Some(name);
         self.repeat.record.clear();

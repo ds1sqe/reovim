@@ -9,6 +9,7 @@ pub use block::BlockInsert;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::macros::Made;
 use crate::operator::{Extent, Operator, Span, Took};
 use crate::{
     Effect, Key, Kind, Mode, Motion, Put, Register, SELECTION, Vim, VisualPut,
@@ -48,6 +49,7 @@ impl Vim {
             }
             _ => {
                 self.start_visual(kind, self.window.cursor);
+                self.repeat.made = Made::Keys;
                 Effect::Moved
             }
         }
@@ -55,10 +57,12 @@ impl Vim {
 
     /// The starting position survives `o`, text objects and changes
     /// of Visual mode, all of which can move the selection's ends.
+    /// Only the keys that start one can be typed again.
     pub(super) fn start_visual(&mut self, kind: Visual, at: usize) {
         self.window.visual_origin = self.pos_at(at);
         self.window.anchor = at;
         self.mode = Mode::Visual(kind);
+        self.repeat.made = Made::Size;
     }
 
     /// Back to normal mode, the selection kept for `gv`: `<` and `>`
@@ -87,6 +91,10 @@ impl Vim {
     pub(crate) fn operate_again(&mut self, n: usize) -> Effect {
         let operator = self.pending.operator.take();
         let effect = self.reselect();
+        // `dgv` is a command of its own, and typed again as one.
+        if operator.is_some() {
+            self.repeat.made = Made::Keys;
+        }
         match (operator, self.mode) {
             (Some((op, first)), Mode::Visual(kind)) => {
                 let times = first.max(1).saturating_mul(n);
@@ -127,6 +135,7 @@ impl Vim {
         if self.pending.key.is_none() && self.pending.count == 0 {
             self.repeat.selected = self.repeat.record.len().saturating_sub(1);
         }
+        self.repeat.register = self.pending.register;
         self.refusable(|vim| vim.visual(kind, key))
     }
 
@@ -232,6 +241,10 @@ impl Vim {
     /// A motion moves the cursor end of the selection; `$` takes the
     /// line's end itself, newline included.
     pub(crate) fn visual_motion(&mut self, motion: Motion, n: usize) -> Effect {
+        if matches!(motion, Motion::SearchAgain { .. }) {
+            // As nvim, kept when it finds nothing, as a mark is.
+            self.repeat.selected = self.repeat.record.len();
+        }
         if let Some(effect) = self.row_wanting(motion, n) {
             return effect;
         }
@@ -488,6 +501,11 @@ impl Vim {
 
     /// Both keys replace the selection. Only `p` keeps what it removed.
     fn visual_paste(&mut self, kind: Visual, lowercase: bool) -> Effect {
+        // As nvim, `.` then puts as in Normal mode.
+        if self.repeat.made == Made::Scroll {
+            self.repeat.made = Made::Keys;
+            self.reselected_by("");
+        }
         let Some(register) = self.fetch() else {
             let continuation = self.continuing();
             let over = Some(kind);
