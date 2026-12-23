@@ -56,7 +56,7 @@ fn collect(
 ) -> Vec<u8> {
     let mut output = [Vec::new(), Vec::new()];
     let mut eof = [false; 2];
-    let end = Instant::now() + Duration::from_secs(15);
+    let end = Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         let _ = process.close_stdin();
         drain(&mut *process, &mut output, &mut eof);

@@ -3,7 +3,7 @@
 use super::*;
 use reovim_client::Client;
 use reovim_kernel_interface::{Caller, Rd};
-use reovim_rig::Rig;
+use reovim_rig::{DISK_WAIT, DISK_WAIT_MS, Rig};
 use reovim_sdk::{decode, encode, store};
 use reovim_text_api::{bytes, open, publish};
 use std::fs::File;
@@ -73,7 +73,10 @@ fn a_booted_fs_wakes_the_loop_when_its_writer_takes_a_part() {
         &mut seq,
         Op::Write { h: held, at: 0, bytes: b"abc".to_vec() },
     );
-    assert!(waiting.wait(10_000).unwrap(), "the writer took a part unheard");
+    assert!(
+        waiting.wait(DISK_WAIT_MS).unwrap(),
+        "the writer took a part unheard"
+    );
 }
 
 fn start_write(client: &mut Client, source: &str, marker: u8) {
@@ -94,7 +97,7 @@ fn start_write(client: &mut Client, source: &str, marker: u8) {
 }
 
 fn wait_for_byte(file: &Path, expected: u8) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + DISK_WAIT;
     let mut byte = [0];
     while File::open(file).and_then(|f| f.read_exact_at(&mut byte, 0)).is_err()
         || byte != [expected]
@@ -198,7 +201,7 @@ fn one_turn_advances_both_clients_paged_writes() {
     pump_saves(&kernel, saves.as_ref()).unwrap();
 
     // Checking the final files alone would also accept serial writes.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + DISK_WAIT;
     let staged = |name: &str| loop {
         if let Some(path) = rig.staged(name) {
             break path;
@@ -212,10 +215,10 @@ fn one_turn_advances_both_clients_paged_writes() {
     wait_for_byte(&second_copy, 42);
     let a = rig.dir().join("a");
     let b = rig.dir().join("b");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + DISK_WAIT;
     while first_copy.exists() || second_copy.exists() {
         assert!(Instant::now() < deadline, "writes did not finish");
-        assert!(waiting.wait(10_000).unwrap());
+        assert!(waiting.wait(DISK_WAIT_MS).unwrap());
         pump_saves(&kernel, saves.as_ref()).unwrap();
     }
     wait_for_byte(&a, 41);

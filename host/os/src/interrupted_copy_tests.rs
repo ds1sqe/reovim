@@ -5,11 +5,11 @@ use super::super::{
 };
 use super::{append, outcome, seal, sibling};
 use crate::Error;
+use crate::backend::replace_tests::disk::{DISK_WAIT, DISK_WAIT_MS};
 use crate::backend::{background_replace, reservations::on_wait};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::time::Duration;
 
 #[path = "cleanup_tests.rs"]
 mod cleanup;
@@ -77,7 +77,7 @@ fn interrupted(test: &str, point: Hold) {
     }
     let waiting = on_wait(&first.writer.path);
     drop(first);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     if point == Hold::BeforeRemoval {
         assert_eq!(fs::read(sibling(&copy).unwrap()).unwrap(), b"old");
@@ -88,7 +88,7 @@ fn interrupted(test: &str, point: Hold) {
     let mut next = start_new(name, 3, None).unwrap();
     append(&mut next, 0, b"new");
     seal(&mut next);
-    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    waiting.recv_timeout(DISK_WAIT).unwrap();
     assert_eq!(next.poll(), None);
     assert!(matches!(start_new(name, 3, None), Err(Error::Io)));
     assert!(!copy.exists());
@@ -124,7 +124,7 @@ fn a_live_copy_keeps_its_name_through_install_after_close() {
     append(&mut first, 0, b"one");
     seal(&mut first);
     drop(first);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     assert!(matches!(start_new(name, 3, None), Err(Error::Io)));
     release.send(()).unwrap();
     crate::fs::finish_saves();
@@ -156,21 +156,21 @@ fn a_whole_write_waits_for_two_interrupted_copies_in_order() {
     let (first, paused, release_first) = held(name, Hold::AfterRemoval);
     let first_wait = on_wait(&first.writer.path);
     drop(first);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let (second, paused, release_second) = held(name, Hold::BeforeRemoval);
     let second_wait = on_wait(&second.writer.path);
     drop(second);
-    first_wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    first_wait.recv_timeout(DISK_WAIT).unwrap();
     let (wake, mut ready) = crate::wake::pair().unwrap();
     let mut next =
         crate::fs::start_replace(name, b"final".to_vec(), Some(wake)).unwrap();
     release_first.send(()).unwrap();
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
-    second_wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
+    second_wait.recv_timeout(DISK_WAIT).unwrap();
     assert_eq!(next.poll(), None);
     assert_eq!(fs::read(&path).unwrap(), b"before");
     release_second.send(()).unwrap();
-    assert!(ready.wait(10_000).unwrap());
+    assert!(ready.wait(DISK_WAIT_MS).unwrap());
     assert_eq!(next.poll(), Some(Ok(())));
     assert_eq!(fs::read(&path).unwrap(), b"final");
     fs::remove_file(path).unwrap();
@@ -187,9 +187,9 @@ fn a_waiting_copy_does_not_follow_a_redirected_link() {
         held(path.to_str().unwrap(), Hold::AfterRemoval);
     let waiting = on_wait(&first.writer.path);
     drop(first);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let mut next = start_copy(alias.to_str().unwrap(), 3, None).unwrap();
-    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    waiting.recv_timeout(DISK_WAIT).unwrap();
     append(&mut next, 0, b"new");
     seal(&mut next);
     fs::remove_file(&alias).unwrap();
@@ -218,10 +218,10 @@ fn a_new_copy_does_not_follow_a_redirected_directory() {
         held(root.join("a/copy").to_str().unwrap(), Hold::AfterRemoval);
     let waiting = on_wait(&first.writer.path);
     drop(first);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let mut next =
         start_new(link.join("copy").to_str().unwrap(), 3, None).unwrap();
-    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    waiting.recv_timeout(DISK_WAIT).unwrap();
     append(&mut next, 0, b"new");
     seal(&mut next);
     fs::remove_file(&link).unwrap();

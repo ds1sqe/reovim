@@ -1,6 +1,6 @@
 //! Native marker folds stay local while two windows share one Buffer.
 
-use super::{Session, exit_code, start};
+use super::{Session, saving_exit_code, start};
 use std::time::{Duration, Instant};
 
 fn split_row(session: &Session, closed: bool) {
@@ -52,7 +52,7 @@ fn marker_close_open_changes_one_native_split_and_keeps_saved_bytes() {
     split_row(&session, false);
     session.capture("folds-one-split-reopened");
     session.keys(":wa\r:qa\r");
-    assert_eq!(exit_code(&root), "0");
+    assert_eq!(saving_exit_code(&root), "0");
     assert_eq!(std::fs::read(root.join("note")).unwrap(), source);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -102,7 +102,7 @@ fn fold_controls_column_click_and_wheel_keep_native_splits_independent() {
     headers(&session, "++--3 lines:", "-head {{{");
     session.capture("fold-controls-wheel-return");
     session.keys(":wa\r:qa\r");
-    assert_eq!(exit_code(&root), "0");
+    assert_eq!(saving_exit_code(&root), "0");
     assert_eq!(std::fs::read_to_string(root.join("note")).unwrap(), source);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -133,7 +133,7 @@ fn native_indent_change_refolds_and_undo_saves_the_original_bytes() {
     session.wait("+--4 lines:");
     session.capture("indent-undo-refolded");
     session.keys(":w\r:qa\r");
-    assert_eq!(exit_code(&root), "0");
+    assert_eq!(saving_exit_code(&root), "0");
     assert_eq!(std::fs::read_to_string(root.join("note")).unwrap(), source);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -207,7 +207,7 @@ fn native_syntax_fold_keys_progress_while_parsing_and_save_typed_bytes() {
         .unwrap();
     }
     session.keys(":w\r:qa\r");
-    assert_eq!(exit_code(&root), "0");
+    assert_eq!(saving_exit_code(&root), "0");
     assert_eq!(
         std::fs::read_to_string(root.join("note.rs")).unwrap(),
         source.replacen('\n', " // edit\n", 1)

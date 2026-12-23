@@ -14,8 +14,6 @@ use std::path::Path;
 #[cfg(test)]
 use std::sync::mpsc;
 use std::sync::{Arc, Once, OnceLock};
-#[cfg(test)]
-use std::time::Duration;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};

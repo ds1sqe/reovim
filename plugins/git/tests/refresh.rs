@@ -162,7 +162,7 @@ fn an_empty_untracked_result_keeps_only_its_allowance_and_path() {
 // Freeze the service clock so the one-second requery cannot cover up
 // a failed comparison, even on a busy host.
 fn drive(scene: &Scene, notices: &[String], done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + reovim_rig::DISK_WAIT;
     let calls = scene.host.calls(scene.module);
     loop {
         scene.service.tick(&calls, scene.now).unwrap();

@@ -1,6 +1,9 @@
 #![cfg(all(feature = "std", target_os = "linux"))]
 //! Native process values, bounded streams and cancellation outcomes.
 
+#[path = "../../../clients/rig/src/disk.rs"]
+mod disk;
+
 use std::time::{Duration, Instant};
 
 use reovim_host::process::{Program, Service};
@@ -36,7 +39,7 @@ fn request(script: &[u8]) -> Request {
 }
 
 fn until(mut ready: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + disk::DISK_WAIT;
     while !ready() {
         assert!(Instant::now() < end, "process did not reach its outcome");
         std::thread::sleep(Duration::from_millis(1));

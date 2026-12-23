@@ -27,7 +27,8 @@ fn write_all(test: &str, cd: bool, hold: bool) {
     typed(&mut tui, ":wa<CR>");
     let _frame = host.wire().frame_scope();
     rig.hold_paths(hold);
-    for _ in 0..1024 {
+    let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < deadline {
         host.poll_owned();
         host.serve();
         tui.tick().unwrap();
@@ -69,7 +70,8 @@ fn a_refusal_after_a_directory_change_names_the_file_from_there() {
     typed(&mut tui, "iX<Esc>:cd sub<CR>");
     rig.file("a", b"outside\n");
     typed(&mut tui, ":w<CR>");
-    for _ in 0..1024 {
+    let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < deadline {
         host.poll_owned();
         host.serve();
         tui.tick().unwrap();

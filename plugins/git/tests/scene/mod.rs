@@ -134,7 +134,7 @@ impl Scene {
     }
 
     pub fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + reovim_rig::DISK_WAIT;
         self.tick();
         let work = Comparison::started(self, self.tui.over().unwrap());
         while !work.published() && !work.closed() {

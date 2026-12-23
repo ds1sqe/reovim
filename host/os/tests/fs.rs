@@ -1,5 +1,8 @@
 //! The std backend over a fresh directory.
 
+#[path = "../../../clients/rig/src/disk.rs"]
+mod disk;
+
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -393,7 +396,7 @@ fn metadata_omits_fifo_and_socket_entries() {
 
 #[test]
 fn a_completed_write_reports_its_own_file_after_path_replacement() {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     let dir = std::env::temp_dir()
         .join(format!("reovim-written-version-{}", std::process::id()));
@@ -402,7 +405,7 @@ fn a_completed_write_reports_its_own_file_after_path_replacement() {
     let path = file.to_str().unwrap();
     std::fs::write(path, b"before").unwrap();
     let mut writer = fs::start_replace(path, b"saved".to_vec(), None).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + disk::DISK_WAIT;
     while std::fs::read(path).unwrap() != b"saved" {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
@@ -462,22 +465,31 @@ fn a_staged_write_wakes_its_owner_for_each_part_and_at_the_end() {
     let mut wakes = 0;
     for part in 0..PARTS {
         while !job.write((part * CHUNK) as u64, &bytes).unwrap() {
-            assert!(ready.wait(10_000).unwrap(), "the writer never woke us");
+            assert!(
+                ready.wait(disk::DISK_WAIT_MS).unwrap(),
+                "the writer never woke us"
+            );
             wakes += 1;
         }
         // The writer takes this part and says so; nothing times it.
-        assert!(ready.wait(10_000).unwrap(), "part {part} woke nobody");
+        assert!(
+            ready.wait(disk::DISK_WAIT_MS).unwrap(),
+            "part {part} woke nobody"
+        );
         wakes += 1;
     }
     while !job.seal().unwrap() {
-        assert!(ready.wait(10_000).unwrap(), "the seal woke nobody");
+        assert!(
+            ready.wait(disk::DISK_WAIT_MS).unwrap(),
+            "the seal woke nobody"
+        );
         wakes += 1;
     }
     let done = loop {
         if let Some(result) = job.poll_written() {
             break result;
         }
-        assert!(ready.wait(10_000).unwrap(), "the end woke nobody");
+        assert!(ready.wait(disk::DISK_WAIT_MS).unwrap(), "the end woke nobody");
         wakes += 1;
     };
     done.unwrap();

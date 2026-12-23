@@ -364,8 +364,7 @@ fn a_background_replacement_reports_bytes_and_completion_then_releases() {
     let job: Rd = decode(&output).unwrap();
     let held = rig.open(job, Rights::READ);
     rig.ok(Op::Watch { h: held, on: true });
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         let status = rig.save_status(held);
         if status.done {
@@ -397,7 +396,10 @@ fn a_background_replacement_wakes_the_owner_when_it_ends() {
     let job: Rd = decode(&output).unwrap();
     let held = rig.open(job, Rights::READ);
     rig.ok(Op::Watch { h: held, on: true });
-    assert!(ready.wait(10_000).unwrap(), "the writer ended without a wake");
+    assert!(
+        ready.wait(reovim_rig::DISK_WAIT_MS).unwrap(),
+        "the writer ended without a wake"
+    );
     let status = rig.save_status(held);
     assert!(status.done);
     assert_eq!(std::fs::read(rig.dir.path("f")).unwrap(), b"durable");
@@ -428,7 +430,10 @@ fn part_wakes(
     let job: Rd = decode(&wire).unwrap();
     let held = rig.open(job, Rights::READ | Rights::WRITE);
     rig.ok(Op::Write { h: held, at: 0, bytes: b"abc".to_vec() });
-    assert!(ready.wait(10_000).unwrap(), "the writer took a part unheard");
+    assert!(
+        ready.wait(reovim_rig::DISK_WAIT_MS).unwrap(),
+        "the writer took a part unheard"
+    );
 }
 
 #[test]
@@ -717,8 +722,7 @@ fn staged_jobs_guard_offsets_length_and_install_only_after_seal() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), b"before");
     rig.ok(Op::Write { h: held, at: 3, bytes: b"def".to_vec() });
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         match rig.submit(Op::Call {
             h: held,

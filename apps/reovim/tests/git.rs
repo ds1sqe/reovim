@@ -11,7 +11,7 @@ use reovim_module_text::{bytes, open};
 use reovim_sdk::{cell, ops, walk::ROOT};
 
 fn ready(mut ctx: &dyn Calls, h: reovim_kernel_interface::Handle) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         let state = result::Call(&mut ctx, h).state().unwrap();
         if state.ready {
@@ -193,7 +193,7 @@ fn stage_and_reset_select_only_one_hunk_and_fence_stale_buffers() {
 }
 
 fn assert_stale(mut ctx: &dyn Calls, handle: reovim_kernel_interface::Handle) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         let outcome = result::Call(&mut ctx, handle).state().unwrap();
         if outcome.ready {

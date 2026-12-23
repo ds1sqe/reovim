@@ -10,6 +10,8 @@
 #[cfg(feature = "std")]
 pub mod bins;
 #[cfg(feature = "std")]
+mod disk;
+#[cfg(feature = "std")]
 mod editor;
 #[cfg(feature = "std")]
 mod rig;
@@ -25,9 +27,11 @@ pub mod looks;
 pub mod syntax;
 
 #[cfg(feature = "std")]
+pub use disk::{DISK_WAIT, DISK_WAIT_MS};
+#[cfg(feature = "std")]
 pub use editor::{
-    finish_write, finish_write_since, frame, lines, listed, opened, pressed,
-    said, save_state, screen, status, typed,
+    finish_write, finish_write_since, finish_write_within, frame, lines,
+    listed, opened, pressed, said, save_state, screen, status, typed,
 };
 pub use reovim_kernel_runtime::Limits;
 #[cfg(feature = "std")]

@@ -58,7 +58,7 @@ shown tiles 'INSERT'
 keys tiles Escape : w Enter
 holds "$DIR/tiles/plan.md" $'Ltile-start\nsecond'
 keys tiles : q a Enter
-ended tiles
+ended_saving tiles
 [[ "$ENDED" == 0 ]] || fail "window mode pane did not quit"
 
 # Different file names prove that each frame follows the focus key.

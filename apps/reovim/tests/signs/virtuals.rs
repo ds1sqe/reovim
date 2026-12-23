@@ -1,6 +1,6 @@
 //! Virtual cells go through the same native tty, owner and display loop.
 
-use super::{Session, cursor_x, exit_code, start};
+use super::{Session, cursor_x, saving_exit_code, start};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
@@ -61,7 +61,7 @@ fn virtual_cells_move_and_save_through_the_native_terminal() {
     session.keys("\x15");
     cursor(&session, "0", "1:1");
     session.keys(":wq\r");
-    assert_eq!(exit_code(&root), "0");
+    assert_eq!(saving_exit_code(&root), "0");
     assert_eq!(std::fs::read_to_string(root.join("note")).unwrap(), source);
     std::fs::remove_dir_all(root).unwrap();
 }

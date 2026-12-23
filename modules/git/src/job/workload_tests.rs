@@ -38,7 +38,7 @@ fn workload(name: &str, old: &[u8], new: &[u8], expected: usize) {
     let cwd = fixture.0.to_str().unwrap().as_bytes().to_vec();
     let mut job = Job::new(service, cwd, Some((file, handle)));
     let mut held = Held::new(Rc::new(Cell::new(0))).unwrap();
-    let end = Instant::now() + Duration::from_secs(30);
+    let end = Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         let phase = job.phase;
         let start = Instant::now();

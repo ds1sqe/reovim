@@ -66,7 +66,7 @@ pub fn repository(mut ctx: &dyn Calls) -> (Rd, Handle) {
 }
 
 pub fn complete(mut ctx: &dyn Calls, h: Handle) -> result::State {
-    let end = Instant::now() + Duration::from_secs(15);
+    let end = Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         let state = result::Call(&mut ctx, h).state().unwrap();
         if state.ready {

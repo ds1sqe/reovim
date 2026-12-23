@@ -159,7 +159,8 @@ fn saved(
     editor: &Editor,
     tui: &mut reovim_client_tui::Tui,
 ) {
-    for _ in 0..1024 {
+    let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < deadline {
         host.poll_owned();
         host.serve();
         tui.tick().unwrap();

@@ -1761,8 +1761,7 @@ fn save_status(it: &Drafts, h: Handle) -> publish::Status {
 }
 
 fn save_finished(it: &Drafts, h: Handle) -> publish::Status {
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         it.host.poll_owned();
         it.host.serve();

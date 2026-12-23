@@ -37,7 +37,8 @@ fn write_all(test: &str, files: &[&str], back: &str, cmd: &str, hold: bool) {
     let all = |rig: &Rig| {
         files.iter().all(|f| rig.disk(f) == format!("X{f}\n").as_bytes())
     };
-    for _ in 0..1024 {
+    let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
+    while std::time::Instant::now() < deadline {
         host.poll_owned();
         host.serve();
         tui.tick().unwrap();

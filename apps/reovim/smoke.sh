@@ -6,8 +6,9 @@
 #   apps/reovim/smoke.sh [BINARY]     default target/debug/reovim
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+source apps/reovim/disk-wait.sh
 BIN="$(realpath "${1:-target/debug/reovim}")"
-DIR="$(mktemp -d /tmp/reovim-smoke.XXXXXXXX)"
+DIR="$(mktemp -d "$RUNS/reovim-smoke.XXXXXXXX")"
 ROOT="$PWD"
 GAME_SOURCE="$PWD/plugins/tetromino/tetromino.fipe"
 readonly BIN DIR GAME_SOURCE ROOT
@@ -120,19 +121,28 @@ start() {
     sized "$1" "$2" 80 24 "$3"
 }
 
-# Wait for `pattern`; a third argument of bottom selects the prompt row.
+# Whether `pattern` is on the pane now; a third argument of bottom
+# selects the prompt row.
+seen() {
+    local text
+    text="$("${TMUX[@]}" capture-pane -p -t "$1")"
+    [[ "${3:-all}" != bottom ]] || text="$(tail -n 1 <<< "$text")"
+    grep -q -- "$2" <<< "$text"
+}
+
+unseen() {
+    "${TMUX[@]}" capture-pane -e -p -t "$1" > "$DIR/$1-failed.ansi"
+    fail "$1 never showed $2"
+}
+
+# Wait for `pattern`, as `seen` takes it.
 shown() {
-    local name="$1" pattern="$2" row="${3:-all}" i text
+    local i
     for ((i = 0; i < 2000; i++)); do
-        text="$("${TMUX[@]}" capture-pane -p -t "$name")"
-        if [[ "$row" == bottom ]]; then
-            text="$(tail -n 1 <<< "$text")"
-        fi
-        if grep -q -- "$pattern" <<< "$text"; then return; fi
+        if seen "$@"; then return; fi
         sleep 0.001
     done
-    "${TMUX[@]}" capture-pane -e -p -t "$name" > "$DIR/$name-failed.ansi"
-    fail "$name never showed $pattern"
+    unseen "$@"
 }
 
 # Keys one at a time, as a person types them: an Esc that arrives in
@@ -144,34 +154,6 @@ keys() {
         "${TMUX[@]}" send-keys -t "$name" "$key"
         sleep 0.02
     done
-}
-
-# The exit code of the pane `name`, once it has ended, into `ENDED`. A
-# `fail` inside a `$(ended ...)` would end the substitution alone and
-# leave the empty string behind, which every caller read as a code, so
-# the code is handed back in a variable and read from there.
-ENDED=
-ended() {
-    local name="$1" i pids
-    for ((i = 0; i < 200; i++)); do
-        if [[ -s "$DIR/exit-$name" ]]; then
-            ENDED="$(cat "$DIR/exit-$name")"
-            return
-        fi
-        sleep 0.01
-    done
-    "${TMUX[@]}" capture-pane -e -p -t "$name" \
-        > "$DIR/$name-failed.ansi" 2>&1 || true
-    {
-        "${TMUX[@]}" display-message -p -t "$name" \
-            'pid=#{pane_pid} dead=#{pane_dead} status=#{pane_dead_status}' \
-            || true
-        pids="$(pgrep -d, -f "^$BIN( |\$)" || true)"
-        if [[ -n "$pids" ]]; then
-            ps -L -p "$pids" -o pid,ppid,tid,stat,wchan:40,args || true
-        fi
-    } > "$DIR/$name-failed.state" 2>&1 || true
-    fail "$name did not end"
 }
 
 # The editor holds the pane; the status row says which file. A line, a
@@ -202,17 +184,6 @@ poured() {
     "$BIN" cli cat "$VALUE" '|' put "$target"
 }
 
-# Wait up to two seconds for `file` to hold `want`, which is how a
-# redirect's target is read while the run that writes it is still going.
-holds() {
-    local file="$1" want="$2" i
-    for ((i = 0; i < 200; i++)); do
-        [[ "$(cat "$file")" == "$want" ]] && return
-        sleep 0.01
-    done
-    fail "$file holds $(cat "$file"), not $want"
-}
-
 # What `/session` holds, once it holds `wanted` Sessions or two seconds
 # have gone. A link's end reaches the editor a moment after the cli
 # process that held it is done, so the listing is asked for again.
@@ -240,7 +211,7 @@ editing commit COMMIT_EDITMSG
 # "the second" typed, `dw` takes "the ", `yyp` and `.` make three lines,
 # `dd` takes one back: a two-line message.
 keys commit i "the second" Escape 0 d w y y p . d d : w q Enter
-ended commit
+ended_saving commit
 [[ "$ENDED" == 0 ]] || fail "git commit failed"
 [[ "$(git log -1 --format=%B)" == $'second\nsecond' ]] \
     || fail "message not used: $(git log -1 --format=%B)"
@@ -260,9 +231,9 @@ git commit -q -m third
 start rebase "$DIR/repo" "git rebase -i HEAD~1"
 editing rebase git-rebase-todo
 keys rebase x x x x i "reword" Escape : w q Enter
-editing rebase COMMIT_EDITMSG
+landed rebase 'COMMIT_EDITMSG  [0-9]'
 keys rebase : s / t h i r d / r e w o r d e d " " t h i r d / Enter Z Z
-ended rebase
+ended_saving rebase
 [[ "$ENDED" == 0 ]] || fail "rebase failed"
 [[ "$(git log -1 --format=%s)" == "reworded third" ]] \
     || fail "reword not used: $(git log -1 --format=%s)"
@@ -781,9 +752,9 @@ ended sysed
 [[ ! -e "$DIR/new/note" ]] || fail "a new file exists before its save"
 keys new : w q Enter
 keys other i "x" Escape : w Enter : q ! Enter
-ended new
+ended_saving new
 [[ "$ENDED" == 0 ]] || fail "the first editor did not quit"
-ended other
+ended_saving other
 [[ "$ENDED" == 0 ]] || fail "the second editor did not quit"
 [[ "$(cat "$DIR/new/note")" == fresh ]] || fail "new file not written"
 [[ "$(cat "$DIR/other")" == x ]] || fail "second editor not written"
@@ -829,7 +800,7 @@ shown hexleave 'xtee$'
 keys hexleave ':bd!' Enter
 shown hexleave 'you$'
 keys hexleave ':wqa' Enter
-ended hexleave
+ended_saving hexleave
 [[ "$(stat -c '%i %y' "$DIR/leave/u.txt")" == "$before_hex" ]] ||
     fail "write-all rewrote the discarded hex source"
 [[ "$ENDED" == 0 ]] || fail "forced quit did not leave after hex"
@@ -898,7 +869,7 @@ keys unlinked i X Escape
 shown unlinked '^Xone'
 rm "$DIR/unlinked/u.txt"
 keys unlinked : w Enter
-shown unlinked 'written' bottom
+saved unlinked
 [[ "$(cat "$DIR/unlinked/u.txt")" == Xone ]] || fail "lost recreated text"
 keys unlinked i Y Escape
 shown unlinked '^YXone'
@@ -906,7 +877,7 @@ rm "$DIR/unlinked/u.txt"
 keys unlinked : "source unlinked/u.txt" Enter
 shown unlinked "E484: Can't open file unlinked/u.txt" bottom
 keys unlinked : w Enter
-shown unlinked 'written' bottom
+saved unlinked
 [[ "$(cat "$DIR/unlinked/u.txt")" == YXone ]] || fail "lost sourced draft"
 keys unlinked i Z Escape
 shown unlinked '^ZYXone'
@@ -945,7 +916,7 @@ start deep "$DIR" "$BIN $DIR/new/a/b/x"
 shown deep '"new/a/b/x" \[New DIRECTORY\]' bottom
 editing deep x
 keys deep i "deep" Escape : w q Enter
-ended deep
+ended_saving deep
 [[ "$ENDED" == 0 ]] || fail "the deep new file did not quit"
 [[ -d "$DIR/new/a/b" ]] || fail "the directories on the way were not made"
 [[ "$(cat "$DIR/new/a/b/x")" == deep ]] || fail "the deep file not written"
@@ -1185,7 +1156,7 @@ shown kept '^\.\./'
 keys kept j j Enter
 editing kept b
 keys kept p : w q Enter
-ended kept
+ended_saving kept
 [[ "$ENDED" == 0 ]] || fail "the kept tree did not quit"
 [[ "$(cat "$DIR/kept/b")" == $'beta\nalpha' ]] \
     || fail "the register did not cross :explore: $(cat "$DIR/kept/b")"
@@ -1287,8 +1258,8 @@ shown clibuf '^spaced$'
 : > "$DIR/shell/f"
 keys clibuf l s " " / m o d u l e " " "|" " " p u t " " f Enter
 keys clibuf C-d
+landed clibuf '^one$'
 editing clibuf note
-shown clibuf '^one$'
 keys clibuf : q Enter
 ended clibuf
 [[ "$ENDED" == 0 ]] || fail ":q after the cli buffer did not quit"
@@ -1416,6 +1387,7 @@ editing bound f
 check_kind_preset
 keys bound x '\' w
 holds "$DIR/bound/f" 'ne'
+saved bound
 
 # The same `bind`, typed live. `<` and `>` are the notation's own and
 # no key name of tmux's.
@@ -1548,6 +1520,7 @@ keys plans : 'set tm=4294967295' Enter g g 0 Space q x
 shown plans '^[+ ]*eview changes'
 keys plans : w Enter
 holds "$DIR/plans/review.md" $'Finish the checklist\neview changes'
+saved plans
 # The binding belongs to the left split, where it was typed.
 keys plans : 'vsplit launch.md' Enter : 'bind <Leader>q set nu' Enter
 editing plans launch.md
@@ -1580,7 +1553,7 @@ places_point() {
 before="$(places_view)"
 point="$(places_point)"
 keys places : ls Enter
-shown places '^:ls *$'
+shown places '^plan[.]md *$'
 panel="$(places_view)"
 grep -q 'review line.*plan line\|plan line.*review line' <<< "$panel" \
     || fail 'the file tiles vanished above the listing'
@@ -1640,7 +1613,7 @@ keys saveclick : 'set tm=4294967295' Enter : vsplit Enter i x Escape Space s
 holds "$DIR/plans/save.txt" xoriginal
 shown saveclick 'Window switch refused during write' bottom
 keys saveclick : qa Enter
-ended saveclick
+ended_saving saveclick
 [[ "$ENDED" == 0 ]] || fail 'the saved splits did not close'
 
 # Prose fits at 60 columns on open; a long code line stays on one row.
@@ -1843,7 +1816,7 @@ shown game Xbuffer
 keys game u
 unchanged_game
 keys game ':wq' Enter
-ended game
+ended_saving game
 [[ "$ENDED" == 0 ]] || fail "the Fipe game pane did not quit"
 cmp -s "$DIR/tetromino/original" "$DIR/tetromino/f" \
     || fail "writing after the Fipe game changed the file"
@@ -1947,6 +1920,8 @@ keys point '\' p
 holds "$DIR/point/out" "$DIR/point/README.md:12"
 keys point V 2 j '\' p
 holds "$DIR/point/out" "$DIR/point/README.md:12-14"
+keys point G
+landed point 'README.md  20:1  r'
 
 # The default point-copy binding retains an explicit clipboard job.
 tool=no
@@ -2070,7 +2045,7 @@ holds "$DIR/syntax-missing/plan.md" '# Plan!'
 keys bare C-h A '!' Escape : w Enter
 holds "$DIR/syntax-missing/main.rs" 'fn main() {}!'
 keys bare : q a Enter
-ended bare
+ended_saving bare
 [[ "$ENDED" == 0 ]] || fail 'the Markdown pane without syntax did not quit'
 
 # Load just the module from the private data directory. The Rust parser
@@ -2147,6 +2122,7 @@ language_role() {
     language_capture lang-rust function-inner
     keys lang-rust u : w Enter
     holds "$DIR/language/role.rs" "$(cat "$source")"
+    saved lang-rust
     cmp -s "$source" "$DIR/language/role.rs" \
         || fail 'undo did not restore the function body'
     keys lang-rust G '$' i '<'
@@ -2162,7 +2138,7 @@ language_role() {
     cmp -s "$source" "$DIR/language/role.rs" \
         || fail 'one undo did not remove the generated pair'
     keys lang-rust : q Enter
-    ended lang-rust
+    ended_saving lang-rust
     [[ "$ENDED" == 0 ]] || fail 'the Rust language pane did not quit'
 
     {
@@ -2206,7 +2182,7 @@ language_role() {
         == "$point" ]] || fail 'the copied point differs from its cell'
     language_capture lang-md markdown-role
     keys lang-md : w Enter
-    shown lang-md written bottom
+    saved lang-md
     holds "$DIR/language/README.md" "$(cat "$DIR/language/original.md")"
     cmp -s "$DIR/language/original.md" "$DIR/language/README.md" \
         || fail 'saving the decorated Markdown role changed its source'
@@ -2226,7 +2202,7 @@ language_role() {
     cmp -s "$DIR/language/paired.md" "$DIR/language/README.md" \
         || fail 'the injected HTML pair or Rust-fence undo was wrong'
     keys lang-md : q Enter
-    ended lang-md
+    ended_saving lang-md
     [[ "$ENDED" == 0 ]] || fail 'the Markdown language pane did not quit'
     echo 'smoke.sh: Language paint, objects and injected pairs hold'
     local locator="${point#"$DIR/language/"}"
@@ -2292,7 +2268,7 @@ shown md '^a \*\*bold\*\* word$'
 shown md '^Heading$'
 keys md : w Enter
 keys md : q Enter
-ended md
+ended_saving md
 [[ "$ENDED" == 0 ]] || fail "the markdown pane did not quit"
 cmp -s "$DIR/md/README.md" "$DIR/md/was" || fail ":w moved the bytes"
 
@@ -2324,7 +2300,7 @@ keys words q
 shown words '^note  1:1  r[0-9][0-9]* All *$' bottom
 keys words ':help | put ../help-expected' Enter
 keys words : h e l p Enter
-shown words '^DiagnosticNext  *Move to the next current diagnostic'
+landed words '^DiagnosticNext  *Move to the next current diagnostic'
 keys words '"' z y G
 help_rows="$("$BIN" cli cat /session/1/client/1/self/vim/registers/z)"
 [[ "$help_rows" == "$(cat "$DIR/help-expected")" ]] \
@@ -2375,6 +2351,7 @@ shown tab "^:write   \[write\]  wq  wall  wqall  watch" bottom
 keys tab Tab
 shown tab "^:wq   write  \[wq\]  wall  wqall  watch" bottom
 keys tab Escape : w Tab Enter
+saved tab
 editing tab note
 keys tab : q Enter
 ended tab
@@ -2416,6 +2393,7 @@ ended unnamed
 start named "$DIR" "$BIN"
 editing named '\[No Name\]'
 keys named i "hi" Escape : w " " n o t e Enter
+saved named
 editing named note
 keys named : q Enter
 ended named
@@ -2450,7 +2428,7 @@ start aliases "$DIR" "$BIN u.txt loaded-hard"
 editing aliases u.txt
 keys aliases i KEPT Escape : 'e loaded-alias' Enter
 keys aliases A EDIT Escape : 'x loaded-hard' Enter
-ended aliases
+ended_saving aliases
 [[ "$ENDED" == 0 ]] || fail 'the write through a loaded alias did not quit'
 holds "$DIR/u.txt" 'KEPToneEDIT'
 
@@ -2465,7 +2443,7 @@ ln -sfn v2 "$DIR/relink/cur"
 keys relink : 'e v2/conf' Enter
 shown relink '^version2$'
 keys relink A X Escape : 'wq!' Enter
-ended relink
+ended_saving relink
 [[ "$ENDED" == 0 ]] || fail 'writing the new target failed'
 holds "$DIR/relink/v2/conf" 'version2X'
 holds "$DIR/relink/v1/conf" 'version1'
@@ -2540,7 +2518,7 @@ shown refusals '^unsaved-kept'
 keys refusals ':e loop' Enter
 shown refusals 'edit loop: Busy' bottom
 keys refusals ':wq' Enter
-ended refusals
+ended_saving refusals
 [[ "$ENDED" == 0 && "$(cat "$DIR/refusals/note")" == unsaved-kept ]] ||
     fail "the refused edit lost its buffer"
 
@@ -2653,7 +2631,7 @@ errors="$("$BIN" cli --socket "$socket" dmesg -l err)"
 keys oversized Escape A after Escape
 shown oversized '^unsaved-keptafter$'
 keys oversized ':wa' Enter
-shown oversized 'written' bottom
+saved oversized
 [[ "$(cat "$DIR/refusals/oversized")" == unsaved-keptafter ]] ||
     fail "edit after oversized undo reply was not saved"
 keys oversized ':qa!' Enter
@@ -2694,11 +2672,11 @@ done
 keys author i my-
 shown author '^my-plan'
 keys peer i peer- Escape ':w' Enter
-shown peer 'written' bottom
+saved peer
 keys author Escape
 shown author 'W12:.*:w!.*:e!' bottom
 keys author ':w copy.md' Enter
-shown author 'written' bottom
+saved author
 holds "$DIR/refusals/copy.md" 'my-plan'
 source "$ROOT/apps/reovim/smoke-links.sh"
 holds "$DIR/refusals/plan.md" 'peer-plan'

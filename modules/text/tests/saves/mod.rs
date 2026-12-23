@@ -7,8 +7,7 @@ use super::{
 
 impl Rig {
     pub(super) fn start_save(&self, h: Handle, revision: u64) -> Handle {
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
         let mut result = self.call(h, "publish", 2, encode(&revision));
         while result == Reply::err(Error::Busy) {
             assert!(std::time::Instant::now() < deadline);
@@ -32,8 +31,7 @@ impl Rig {
     }
 
     pub(super) fn finish_save(&self, job: Handle) -> publish::Status {
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
         let mut status = self.save_status(job);
         while !status.done {
             assert!(
@@ -98,7 +96,7 @@ fn a_sealed_stream_still_installs_and_publishes() {
     let rig = Rig::new("already-sealed");
     let (_, h, job, reader) = staged(&rig);
     // Observe the seal at the store, before another read can publish.
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let end = std::time::Instant::now() + reovim_rig::DISK_WAIT;
     while !rig.sealed.get() {
         assert!(std::time::Instant::now() < end, "no seal");
         assert!(!rig.save_status(reader).done);

@@ -13,6 +13,8 @@ use reovim_client_tui::{Frame, Step, Tui};
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, ops};
 
+use crate::disk::DISK_WAIT;
+
 /// A `Screen` of `rows` in all, `lines`' last one its status and the
 /// rest its text.
 ///
@@ -92,7 +94,7 @@ pub fn typed(tui: &mut Tui, text: &str) -> Step {
 ///
 /// # Panics
 /// On malformed/refused state, a refused step, or a batch unfinished in
-/// five seconds. A displayed message is never a completion condition.
+/// [`DISK_WAIT`]. A displayed message is never a completion condition.
 pub fn finish_write(host: &Host, tui: &mut Tui) -> Step {
     let sequence = save_state(host).map_or(0, |state| state.sequence);
     finish_write_since(host, tui, sequence)
@@ -104,8 +106,21 @@ pub fn finish_write(host: &Host, tui: &mut Tui) -> Step {
 /// # Panics
 /// As [`finish_write`].
 pub fn finish_write_since(host: &Host, tui: &mut Tui, sequence: u64) -> Step {
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    finish_write_within(host, tui, sequence, DISK_WAIT)
+}
+
+/// [`finish_write_since`] with a limit of its own, for the test that a
+/// batch which never ends fails.
+///
+/// # Panics
+/// As [`finish_write`], after `limit`.
+pub fn finish_write_within(
+    host: &Host,
+    tui: &mut Tui,
+    sequence: u64,
+    limit: std::time::Duration,
+) -> Step {
+    let deadline = std::time::Instant::now() + limit;
     let mut step = Step::Same;
     let mut observed = false;
     let mut quiet = false;

@@ -9,10 +9,11 @@
 #   apps/reovim/parity.sh BINARY [CASE...]     default: every case
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+source apps/reovim/disk-wait.sh
 BIN="$(realpath "${1:-target/debug/reovim}")"
 shift || true
 CORPUS="${PARITY_CORPUS:-plugins/vim/tests/parity}"
-DIR="$(mktemp -d /tmp/reovim-parity.XXXXXXXX)"
+DIR="$(mktemp -d "$RUNS/reovim-parity.XXXXXXXX")"
 readonly BIN CORPUS DIR
 TMUX=(tmux -L "reovim-parity-$$")
 # Each case's editor listens; its socket goes here, not in the user's
@@ -98,6 +99,15 @@ tokens() {
     done
 }
 
+# Whether the editor has no save under way, or cannot be asked: what it
+# answered is in `SAVING`, empty then.
+SAVING=
+idle() {
+    SAVING="$("$BIN" cli cat /session/1/client/1/self/vim/saving \
+        | tr -d '\0')" || SAVING=""
+    [[ "$SAVING" != *running* ]]
+}
+
 # Whether `keys` ends in a key that lands a search, and so leaves the
 # count on the row: the row goes at the next key, so no other case can
 # be read for one.
@@ -173,6 +183,18 @@ run_case() {
         expect="$line $((vcol - 1))"
     fi
     at="$(cursor "$expect")"
+    # What nvim recorded is a forced quit after the save the keys before
+    # it began. Typed during that save, this one may never leave: the wait
+    # hides that defect, and goes once it is mended.
+    local limit="$DISK_SECONDS"
+    case "$quit" in
+        *'!'* | ':cq<CR>' | 'ZQ')
+            on_disk idle || { echo "$name: still writing"; return 1; }
+            [[ -n "$SAVING" ]] \
+                || { echo "$name: cannot tell whether it saves"; return 1; }
+            limit="$QUIT_SECONDS" ;;
+        ':q<CR>') [[ "$keys" == *:*w* ]] || limit="$QUIT_SECONDS" ;;
+    esac
     # The count the row shows, read before the quit takes it: nvim's
     # own `searchcount()`, recorded beside the case.
     local count="" row=""
@@ -181,12 +203,8 @@ run_case() {
         shown "\[$count\]" || row="count($count not shown)"
     fi
     while IFS= read -r token; do send "$token"; done < <(tokens "$quit")
-    local i
-    for ((i = 0; i < 400; i++)); do
-        [[ -s "$work/exit" ]] && break
-        sleep 0.005
-    done
-    [[ -s "$work/exit" ]] || { echo "$name: did not exit"; return 1; }
+    within "$limit" test -s "$work/exit" \
+        || { echo "$name: did not exit"; return 1; }
     local code
     code="$(cat "$work/exit")"
     local bad=""

@@ -10,7 +10,7 @@ shown guard 'changed since reading it!!! (add ! to override)' bottom
 [[ $(cat "$DIR/plan-guard.md") == $'original plan\nAGENT APPENDED' ]] \
     || fail 'write lost the outside edit'
 keys guard : 'w!' Enter
-shown guard 'written' bottom
+saved guard
 [[ $(cat "$DIR/plan-guard.md") == $'USER LINE\noriginal plan' ]] \
     || fail 'forced write did not save the draft'
 keys guard : q Enter
@@ -35,14 +35,14 @@ shown reload 'changed since reading it!!! (add ! to override)' bottom
 keys reload : 'e!' Enter
 shown reload 'second outside line$'
 keys reload ggA ' kept' Escape : w Enter
-shown reload 'written' bottom
+saved reload
 expected=$'plan start kept\nfirst outside line\nsecond outside line'
 [[ $(cat "$plan") == "$expected" ]] || fail 'reloaded plan lost an edit'
 rm "$plan"
 keys reload : checktime Enter
 shown reload '"plan.md": file gone' bottom
 keys reload : w Enter
-shown reload 'written' bottom
+saved reload
 [[ $(cat "$plan") == "$expected" ]] || fail 'removed plan not recreated'
 keys reload : q Enter
 ended reload
@@ -84,17 +84,17 @@ for typed in rY x ddp 'A!'; do
     keys latin gg0 "$typed"
     shown latin 'not UTF-8: :mount hex edits its bytes' bottom
     keys latin Escape : w Enter
-    shown latin 'written' bottom
+    saved latin
     cmp "$latin" "$DIR/latin.before" || fail "$typed changed other bytes"
 done
 keys latin ':mount hex' Enter
 shown latin '^00000000: ba31'
 keys latin 10lr4lr1 : w Enter
-shown latin 'written' bottom
+saved latin
 keys latin ':umount' Enter
 shown latin '^A123456'
 keys latin gg0rY : w Enter
-shown latin 'written' bottom
+saved latin
 [[ $(cat "$latin") == $'Y123456\nsecond' ]] || fail 'the text was not edited'
 keys latin : q Enter
 ended latin

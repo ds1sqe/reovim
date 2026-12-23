@@ -400,6 +400,7 @@ dependencies = [
  "reovim-host",
  "reovim-kernel-interface",
  "reovim-kernel-runtime",
+ "reovim-rig",
  "reovim-sdk",
 ]
 
@@ -494,6 +495,7 @@ dependencies = [
  "reovim-kernel-interface",
  "reovim-kernel-runtime",
  "reovim-module-fs",
+ "reovim-rig",
  "reovim-sdk",
  "reovim-text-api",
 ]

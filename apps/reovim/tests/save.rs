@@ -3,7 +3,9 @@ mod common;
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::time::{Duration, Instant};
+use std::time::Instant;
+
+use reovim_rig::DISK_WAIT;
 
 use common::Server;
 use reovim_kernel_interface::{Calls, Rights};
@@ -35,7 +37,7 @@ fn the_server_writes_the_last_page_while_the_client_is_quiet() {
     let reader = ctx.open(job, Rights::READ).unwrap();
 
     // Even a status read would help the writer. Observe only the file.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + DISK_WAIT;
     while path.metadata().unwrap().len() == end {
         assert!(Instant::now() < deadline, "no write without a Client read");
         std::thread::yield_now();
@@ -80,7 +82,7 @@ fn discard_copy(
     fs::create_dir(&dir).unwrap();
     let h = copy_job(ctx);
     ops::write(ctx, h, 0, b"old".to_vec()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + DISK_WAIT;
     let name = loop {
         if let Some(Ok(entry)) = dir.read_dir().unwrap().next()
             && fs::read(entry.path()).is_ok_and(|bytes| bytes == b"old")
@@ -110,7 +112,7 @@ fn exceeding_the_cleanup_limit_logs_only_the_oldest_partial_copy() {
     let first = copies[0].file_name().unwrap().display();
     let message = format!("cleanup limit reached, left partial copy {first}");
     let log = cell::resolve(ctx, ROOT, "/sys/log").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + DISK_WAIT;
     loop {
         let entries = reovim_sdk::log::parse(&ops::bytes(ctx, log).unwrap());
         if entries.iter().any(|e| e.level == 4 && e.text() == message) {
@@ -128,7 +130,7 @@ fn exceeding_the_cleanup_limit_logs_only_the_oldest_partial_copy() {
     let h = copy_job(ctx);
     ops::write(ctx, h, 0, b"newest".to_vec()).unwrap();
     store::staged::Call(&mut ctx, h).seal().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + DISK_WAIT;
     loop {
         let status: store::Status =
             decode(&ops::read(ctx, h, 0, store::STATUS_BYTES).unwrap())

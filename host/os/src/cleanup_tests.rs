@@ -2,6 +2,7 @@
 
 use super::{Hold, append, held, on_wait, outcome, seal, start_new};
 use crate::Error;
+use crate::backend::replace_tests::disk::DISK_WAIT;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ fn leave_partial(out: &Path) -> PathBuf {
         held(file.to_str().unwrap(), Hold::BeforeRemoval);
     append(&mut old, 0, b"bad");
     drop(old);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let temp = partial(out);
     permissions(out, 0o555);
     release.send(()).unwrap();
@@ -76,12 +77,12 @@ fn moving_the_parent_before_cleanup_leaves_the_original_name_free() {
     append(&mut first, 0, b"old");
     let waiting = on_wait(&first.writer.path);
     drop(first);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let temp = partial(&out);
     let mut next = start_new(name, 3, None).unwrap();
     append(&mut next, 0, b"new");
     seal(&mut next);
-    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    waiting.recv_timeout(DISK_WAIT).unwrap();
     fs::remove_file(&link).unwrap();
     symlink(&alt, &link).unwrap();
     release.send(()).unwrap();
@@ -104,13 +105,13 @@ fn cleanup_through_a_moved_parent_preserves_a_sealed_sibling() {
         held(link.join("copy").to_str().unwrap(), Hold::BeforeRemoval);
     append(&mut first, 0, b"old");
     drop(first);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let old = partial(&out);
     let (mut sibling, sealed, install) =
         held(alt.join("copy").to_str().unwrap(), Hold::BeforeInstall);
     append(&mut sibling, 0, b"alt");
     seal(&mut sibling);
-    sealed.recv_timeout(Duration::from_secs(5)).unwrap();
+    sealed.recv_timeout(DISK_WAIT).unwrap();
     let other = partial(&alt);
     let same_name = alt.join(old.file_name().unwrap());
     if other != same_name {
@@ -156,13 +157,13 @@ fn consecutive_stages_in_one_process_have_distinct_names() {
     let (mut old, paused, release) = held(name, Hold::BeforeRemoval);
     append(&mut old, 0, b"old");
     drop(old);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let first = partial(&out);
     release.send(()).unwrap();
     let (mut next, paused, release) = held(name, Hold::BeforeInstall);
     append(&mut next, 0, b"new");
     seal(&mut next);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let second = partial(&out);
     assert_ne!(first, second);
     assert_eq!(fs::read(second).unwrap(), b"new");
@@ -250,7 +251,7 @@ fn a_waiting_save_drops_an_unlinked_file_in_an_unreadable_directory() {
     append(&mut first, 0, b"old");
     let waiting = on_wait(&first.writer.path);
     drop(first);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let old = pending_partial(&dir);
     let directory = dir.metadata().unwrap();
     let removed = old.metadata().unwrap();
@@ -260,7 +261,7 @@ fn a_waiting_save_drops_an_unlinked_file_in_an_unreadable_directory() {
     let mut next = start_new(name, 3, None).unwrap();
     append(&mut next, 0, b"new");
     seal(&mut next);
-    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    waiting.recv_timeout(DISK_WAIT).unwrap();
     let closed = released(&dir, &directory, &removed);
     permissions(&dir, 0o755);
     release.send(()).unwrap();
@@ -279,7 +280,7 @@ fn cleanup_releases_a_moved_partial_without_removing_its_replacement() {
         held(root.join("unrelated").to_str().unwrap(), Hold::BeforeRemoval);
     append(&mut other, 0, b"two");
     drop(other);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let old = pending_partial(&dir);
     let directory = dir.metadata().unwrap();
     let file = old.metadata().unwrap();
@@ -310,7 +311,7 @@ fn a_retry_releases_the_partial_before_installing_the_new_copy() {
         held(file.to_str().unwrap(), Hold::BeforeInstall);
     append(&mut next, 0, b"new");
     seal(&mut next);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     assert!(!moved.join(old.file_name().unwrap()).try_exists().unwrap());
     assert!(released(&dir, &directory, &removed));
     release.send(()).unwrap();
@@ -329,7 +330,7 @@ fn removing_the_installed_sibling_releases_a_renamed_partial() {
         held(file.to_str().unwrap(), Hold::BeforeInstall);
     append(&mut next, 0, b"new");
     seal(&mut next);
-    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+    paused.recv_timeout(DISK_WAIT).unwrap();
     let old = pending_partial(&dir);
     let directory = dir.metadata().unwrap();
     let moved = old.metadata().unwrap();

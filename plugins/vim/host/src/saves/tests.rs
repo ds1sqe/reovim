@@ -19,7 +19,7 @@ fn second_name_after_staging_refuses_and_removes_the_copy() {
     extern crate std;
     use super::{Calls, Rights, decode, ops, store};
     use reovim_sdk::{cell, walk::ROOT};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     let rig = reovim_rig::Rig::new("second-name-before-seal");
     rig.file("file", b"original");
@@ -34,7 +34,7 @@ fn second_name_after_staging_refuses_and_removes_the_copy() {
     ops::write(ctx, held, 0, b"new".to_vec()).unwrap();
 
     let path = rig.dir().join("file");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + reovim_rig::DISK_WAIT;
     let temp = loop {
         if let Some(temp) = rig.staged("file")
             && std::fs::read(&temp).is_ok_and(|bytes| bytes == b"new")

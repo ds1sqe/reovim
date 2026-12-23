@@ -502,3 +502,12 @@ fn a_forced_quit_can_show_the_next_file_during_the_write_of_a_view() {
     assert_eq!(scene.left, None);
     assert_eq!(lines(&mut scene.tui)[0], "xbefore");
 }
+
+#[test]
+#[should_panic(expected = "save batch 1 did not complete")]
+fn a_write_that_never_ends_fails_the_wait_for_it() {
+    let (_rig, _source, host, mut tui) = fixture("never-ends");
+    typed(&mut tui, "ix<Esc>:w<CR>");
+    let limit = std::time::Duration::from_millis(100);
+    reovim_rig::finish_write_within(&host, &mut tui, 0, limit);
+}

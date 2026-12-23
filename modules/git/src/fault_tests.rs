@@ -123,7 +123,7 @@ fn last_result_reader_cancels_the_real_child() {
     let (_, rh) = repository(ctx);
     let work = repository::Call(&mut ctx, rh).status().unwrap();
     let h = ctx.open(work, Rights::READ).unwrap();
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + reovim_rig::DISK_WAIT;
     let pid = loop {
         let pid = std::fs::read_to_string(fixture.0.join("pid"))
             .ok()

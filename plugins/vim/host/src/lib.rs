@@ -3892,7 +3892,7 @@ mod macro_queue_tests {
             opening: None,
             lookup: None,
         };
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let end = std::time::Instant::now() + reovim_rig::DISK_WAIT;
         while editor.writing.borrow().is_some() {
             assert!(std::time::Instant::now() < end);
             ops::since(&host.own(), 0).unwrap();

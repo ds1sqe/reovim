@@ -19,7 +19,7 @@ impl Scene {
         } else {
             self.rig.dir().join(repository)
         };
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + reovim_rig::DISK_WAIT;
         self.tick();
         while !self.requested(path, &root) {
             assert!(Instant::now() < deadline, "{:?}", frame(&mut self.tui));
@@ -48,7 +48,7 @@ impl Scene {
     }
 
     fn until(&mut self, description: &str, condition: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + reovim_rig::DISK_WAIT;
         while !condition(self) {
             assert!(
                 Instant::now() < deadline,
@@ -173,7 +173,7 @@ fn reset_updates_the_clean_draft_and_one_undo_restores_the_hunk() {
         Scene::new("git-reset-draft", b"one\nkeep\nthree", b"ONE\nkeep\nTHREE");
     scene.settle();
     typed(&mut scene.tui, "]h<Space>ghr");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         scene.tick();
         if frame(&mut scene.tui)
@@ -206,7 +206,7 @@ fn preview_reads_only_the_selected_hunk_and_unload_retires_results() {
     let own = host.own();
     let messages = cell::resolve(&own, ROOT, "/self/git/messages").unwrap();
     let h = own.open(messages, Rights::READ).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         scene.tick();
         let own = scene.host.own();

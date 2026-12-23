@@ -112,7 +112,7 @@ fn directory_aliases_share_the_same_retained_native_scope() {
         )
         .scoped(fixture.0.as_os_str().as_bytes(), cache.clone());
         let mut held = Held::new(Rc::new(Cell::new(1 << 20))).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + reovim_rig::DISK_WAIT;
         while !job.step(ctx, &mut held).map_err(|failure| failure.name).unwrap()
         {
             assert!(Instant::now() < deadline);

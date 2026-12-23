@@ -13,7 +13,7 @@ fn shown(scene: &mut Scene) -> Frame {
 // Exercise a complete comparison with no key, including the turn after
 // publication. An optional earlier frame models a key during the query.
 fn idle(scene: &mut Scene, during: bool) -> Vec<Frame> {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + reovim_rig::DISK_WAIT;
     scene.now += 2_000_000_000;
     let host = scene.host.clone();
     let ctx = host.calls(scene.module);
@@ -122,7 +122,7 @@ fn leaving_a_repository_only_wakes_a_view_that_lost_signs() {
         let ctx = scene.host.calls(scene.module);
         scene.service.tick(&ctx, scene.now).unwrap();
         let work = Comparison::started(&scene, scene.tui.over().unwrap());
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + reovim_rig::DISK_WAIT;
         while !work.closed() {
             assert!(Instant::now() < deadline);
             scene.service.tick(&ctx, scene.now).unwrap();

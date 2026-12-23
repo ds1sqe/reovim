@@ -73,7 +73,7 @@ fn progress_readers_advance_work_without_extending_its_lease() {
     let h = ctx.open(work, Rights::READ).unwrap();
     let rd = ops::lookup(ctx, work, "progress").unwrap();
     let child = ctx.open(rd, Rights::READ).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + reovim_rig::DISK_WAIT;
     let mut observed = progress::Progress { done: 0, total: 0 };
     while observed.total == 0 {
         observed =
@@ -207,7 +207,7 @@ fn unchanged_pending_polls_emit_no_modify_but_new_io_does() {
     let (_, rh) = repository(ctx);
     let work = repository::Call(&mut ctx, rh).status().unwrap();
     let h = ctx.open(work, Rights::READ).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + reovim_rig::DISK_WAIT;
     while !entered.get() {
         assert!(!result::Call(&mut ctx, h).state().unwrap().ready);
         assert!(std::time::Instant::now() < end);

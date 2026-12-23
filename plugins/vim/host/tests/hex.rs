@@ -805,8 +805,7 @@ fn held_far_window_flush_keeps_global_edits_through_focus_and_save() {
     }
     typed(&mut scene.tui, "10lrB:w<CR>");
     let mut quiet = false;
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + reovim_rig::DISK_WAIT;
     while std::time::Instant::now() < deadline {
         assert!(host.poll_owned().is_none());
         host.serve();

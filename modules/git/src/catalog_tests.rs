@@ -373,7 +373,7 @@ fn ten_thousand_commits_pin_pending_history_and_pages() {
     let h = ctx.open(rd, Rights::READ).unwrap();
     let mut moved = false;
     let mut maximum = Duration::ZERO;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         let before = Instant::now();
         let state = result::Call(&mut ctx, h).state().unwrap();

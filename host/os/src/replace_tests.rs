@@ -2,8 +2,8 @@ use super::reservations::{
     MAX_REPLACEMENT_BYTES, MAX_REPLACEMENTS, Reservations,
 };
 use super::{
-    Duration, Error, ErrorKind, Path, ReplaceStep, Vec, background_replace, io,
-    mpsc, replace, replace_inner,
+    Error, ErrorKind, Path, ReplaceStep, Vec, background_replace, io, mpsc,
+    replace, replace_inner,
 };
 use alloc::{
     format,
@@ -50,6 +50,9 @@ pub(super) fn writable(path: &str) {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
         .unwrap();
 }
+
+#[path = "../../../clients/rig/src/disk.rs"]
+pub mod disk;
 
 #[test]
 fn replacement_syncs_before_install_and_pre_sync_failure_keeps_old_file() {
@@ -128,7 +131,7 @@ fn polling_and_dropping_a_blocked_writer_never_wait_and_paths_serialize() {
     assert_eq!(replace(&path, b"overlap"), Err(Error::Io));
     drop(job);
     release.send(()).unwrap();
-    done.recv_timeout(Duration::from_secs(5)).unwrap();
+    done.recv_timeout(disk::DISK_WAIT).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"durable");
     std::fs::remove_file(path).unwrap();
 }

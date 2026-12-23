@@ -17,6 +17,7 @@ reovim-sdk = { path = "../../sdk/rust" }
 [dev-dependencies]
 reovim-host = { path = "../../host/os", features = ["std"] }
 reovim-kernel-runtime = { path = "../../kernel/runtime" }
+reovim-rig = { path = "../../clients/rig" }
 
 [lints]
 workspace = true

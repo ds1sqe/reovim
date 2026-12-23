@@ -1,7 +1,8 @@
 use super::{CHUNK, Staged};
 use crate::Error;
+use crate::backend::replace_tests::disk::DISK_WAIT;
 use crate::backend::replace_tests::{occupied, sibling, writable};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[path = "interrupted_copy_tests.rs"]
 mod interrupted;
@@ -14,7 +15,7 @@ fn path(name: &str) -> std::path::PathBuf {
 }
 
 fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + DISK_WAIT;
     loop {
         match super::start_staged(path, length, None) {
             Err(Error::Io) => assert!(Instant::now() < deadline),
@@ -25,7 +26,7 @@ fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
 }
 
 fn outcome(job: &mut Staged) -> Result<(), Error> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + DISK_WAIT;
     loop {
         if let Some(result) = job.poll() {
             return result.map(drop).map_err(|error| match error {
@@ -40,7 +41,7 @@ fn outcome(job: &mut Staged) -> Result<(), Error> {
 }
 
 fn append(job: &mut Staged, at: u64, bytes: &[u8]) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + DISK_WAIT;
     while !job.write(at, bytes).unwrap() {
         assert!(Instant::now() < deadline, "staged queue did not drain");
         std::thread::yield_now();
@@ -48,7 +49,7 @@ fn append(job: &mut Staged, at: u64, bytes: &[u8]) {
 }
 
 fn seal(job: &mut Staged) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + DISK_WAIT;
     while !job.seal().unwrap() {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
@@ -110,7 +111,7 @@ fn closing_before_seal_discards_but_after_seal_continues() {
     let mut first = start_staged(name, 3).unwrap();
     append(&mut first, 0, b"bad");
     drop(first);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + DISK_WAIT;
     let mut next = loop {
         if let Ok(job) = start_staged(name, 3) {
             break job;

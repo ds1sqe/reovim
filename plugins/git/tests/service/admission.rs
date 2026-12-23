@@ -76,7 +76,7 @@ fn hiding_a_file_keeps_its_marks_and_releases_the_automatic_query() {
 }
 
 fn assert_signed(scene: &mut Scene, text: &str) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         scene.tick();
         let drawn = frame(&mut scene.tui);
@@ -153,7 +153,7 @@ fn a_waiting_shown_file_gets_signs_after_a_hidden_blame_finishes() {
     scene.command("edit p8");
     typed(&mut scene.tui, ":GitBlameLine<CR>");
     assert_eq!(scene.editor.message(), "GitBlameLine: NoSpace");
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + reovim_rig::DISK_WAIT;
     while scene.signs().is_empty() {
         scene.tick();
         assert!(Instant::now() < until, "waiting for p8");
@@ -249,7 +249,7 @@ fn new_child(ctx: &dyn Calls, parent: Rd, previous: &[Rd]) -> Rd {
 fn finish_comparison(mut ctx: &dyn Calls, rd: Rd) {
     // Drive native Git to completion without spending a Plugin turn.
     let h = ctx.open(rd, Rights::READ).unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + reovim_rig::DISK_WAIT;
     loop {
         let state = reovim_git_api::result::Call(&mut ctx, h).state().unwrap();
         if state.ready {
@@ -316,7 +316,7 @@ fn repeated_returns_allow_another_shown_file_to_refresh() {
     scene.command("edit p3");
     assert_signed(&mut scene, "plan 3");
     git(&scene.rig, &["add", "p1"]);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + reovim_rig::DISK_WAIT;
     for file in ["p2", "p3"].into_iter().cycle() {
         scene.command(&format!("edit {file}"));
         scene.now += 2_000_000_000;

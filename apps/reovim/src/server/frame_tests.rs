@@ -11,7 +11,7 @@ use reovim_client_api::draft;
 use reovim_client_tui::Tui;
 use reovim_host::term;
 use reovim_kernel_interface::wire::{self, Message};
-use reovim_rig::{Rig, opened, typed};
+use reovim_rig::{DISK_WAIT, Rig, opened, typed};
 use reovim_sdk::{decode, ops};
 use reovim_text_api::{SAVE_STATUS_BYTES, history, publish, text};
 
@@ -63,7 +63,7 @@ fn held_flush_keeps_painting_and_reconnects_without_duplicate_effects() {
     // No server progress between the held reply and this painted local input.
     assert_eq!(observer.read_all(over).unwrap(), b"before first\n");
     drop(held);
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + DISK_WAIT;
     control.set_nonblocking(true).unwrap();
     let mut reconnected = false;
     let mut replayed = false;
@@ -194,7 +194,7 @@ fn child() {
     let mut admitted = Vec::new();
     let mut later = false;
     let mut saving = None;
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + DISK_WAIT;
     loop {
         assert!(Instant::now() < end, "held editor did not settle");
         host.poll_owned();

@@ -3,11 +3,11 @@
 
 use super::common::current_window;
 use super::{Scene, Step, edited_mount};
-use reovim_rig::{save_state, typed};
+use reovim_rig::{DISK_WAIT, save_state, typed};
 use reovim_sdk::ops;
 use std::os::unix::fs::FileExt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Over 64 MiB, so the view is paged and the save is a stream.
 const PAGED: u64 = 68_000_000;
@@ -24,7 +24,7 @@ fn alone() -> MutexGuard<'static, ()> {
 /// Take turns until the stream of `name` has its first byte: the
 /// Client feeds a named copy, and a write-all may write a file first.
 fn staged(scene: &mut Scene, name: &str) {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + DISK_WAIT;
     let mut first = [0];
     loop {
         if let Some(path) = scene.rig.staged(name)
@@ -45,7 +45,7 @@ fn cancelled(scene: &Scene, name: &str, sequence: u64) {
     assert_eq!(state.sequence, sequence);
     assert_eq!(state.phase, "failed");
     assert_eq!(state.error, "cancelled");
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + DISK_WAIT;
     while scene.rig.staged(name).is_some() {
         assert!(Instant::now() < until, "unfinished copy left beside {name}");
         std::thread::yield_now();
@@ -61,7 +61,7 @@ fn word(scene: &Scene) -> String {
 /// What the end of the write did. A busy machine can need more time
 /// for a paged file than the rig's own limit gives.
 fn finished(scene: &mut Scene) -> Step {
-    let until = Instant::now() + Duration::from_secs(30);
+    let until = Instant::now() + DISK_WAIT;
     while save_state(&scene.host).unwrap().phase == "running" {
         assert!(Instant::now() < until, "the write has no result");
         let step = scene.tui.tick().unwrap();
@@ -317,7 +317,7 @@ fn closing_a_split_in_a_frame_keeps_the_stream_with_its_draft() {
     assert_ne!(current_window(&scene.host), before);
     assert_eq!(save_state(&scene.host).unwrap(), state);
     drop(frame);
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + DISK_WAIT;
     while save_state(&scene.host).unwrap().phase == "running" {
         assert!(Instant::now() < end, "save did not finish");
         scene.host.poll_owned();

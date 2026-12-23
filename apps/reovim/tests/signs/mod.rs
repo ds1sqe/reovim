@@ -182,8 +182,18 @@ fn click(session: &Session, col: usize, cursor: &str) {
     }
 }
 
+/// The exit code of an editor whose quit saves nothing.
 fn exit_code(root: &Path) -> String {
-    let end = Instant::now() + Duration::from_secs(5);
+    exit_code_within(root, Duration::from_secs(5))
+}
+
+/// As [`exit_code`], of a quit that saves or has a save before it.
+fn saving_exit_code(root: &Path) -> String {
+    exit_code_within(root, reovim_rig::DISK_WAIT)
+}
+
+fn exit_code_within(root: &Path, limit: Duration) -> String {
+    let end = Instant::now() + limit;
     loop {
         let code = match std::fs::read_to_string(root.join("exit")) {
             Ok(code) => code,

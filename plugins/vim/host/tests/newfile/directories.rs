@@ -238,10 +238,10 @@ fn a_written_copy_names_an_earlier_partial_that_cannot_be_removed() {
         reovim_host::fs::start_new(copy.to_str().unwrap(), 6, Some(wake))
             .unwrap();
     assert!(old.write(0, b"bad").unwrap());
-    assert!(ready.wait(5000).unwrap());
+    assert!(ready.wait(reovim_rig::DISK_WAIT_MS).unwrap());
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
     drop(old);
-    assert!(ready.wait(5000).unwrap());
+    assert!(ready.wait(reovim_rig::DISK_WAIT_MS).unwrap());
     fs::rename(&dir, &moved).unwrap();
     let partial = moved.read_dir().unwrap().next().unwrap().unwrap().path();
     let name = partial.file_name().unwrap().display();
