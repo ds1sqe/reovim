@@ -8,24 +8,17 @@ use reovim_plugin_vim::bins::{abbreviated, declared};
 
 use crate::{DRIVER, Editor};
 
-pub struct Commands(Vec<(&'static str, Rc<[Decl; 2]>)>);
+pub struct Commands(Vec<(&'static str, Decl)>);
 
 impl Default for Commands {
     fn default() -> Self {
-        let mut entries: Vec<_> = declared()
-            .into_iter()
-            .map(|(name, decl)| {
-                let mut legacy = decl.clone();
-                legacy.methods.retain(|method| method.number == 0);
-                (name, Rc::new([legacy, decl]))
-            })
-            .collect();
+        let mut entries = Vec::from(declared());
         for (short, full) in abbreviated() {
-            let (_, decls) = entries
+            let (_, decl) = entries
                 .iter()
                 .find(|(name, _)| *name == full)
                 .expect("every abbreviation has a declared full name");
-            entries.push((short, Rc::clone(decls)));
+            entries.push((short, decl.clone()));
         }
         Self(entries)
     }
@@ -33,7 +26,7 @@ impl Default for Commands {
 
 impl Commands {
     pub(super) fn declaration(&self, name: &str) -> Option<&Decl> {
-        self.0.iter().find(|(n, _)| *n == name).map(|(_, pair)| &pair[1])
+        self.0.iter().find(|(n, _)| *n == name).map(|(_, decl)| decl)
     }
 }
 
@@ -69,8 +62,8 @@ impl Bin {
             return reovim_sdk::ops::lookup(ctx, self.rd, name);
         }
         let mut rd = self.rd;
-        for (child, decls) in &commands.0[start..end] {
-            rd = self.publish_child(ctx, child, decls.as_slice())?;
+        for (child, decl) in &commands.0[start..end] {
+            rd = self.publish_child(ctx, child, decl)?;
             self.published.set(self.published.get() + 1);
         }
         Ok(if name.is_empty() { self.rd } else { rd })
@@ -80,11 +73,11 @@ impl Bin {
         &self,
         ctx: &dyn Calls,
         name: &str,
-        decls: &[Decl],
+        decl: &Decl,
     ) -> Result<Rd, Error> {
         let rd = ctx.register(DRIVER, self.rd, Some(name))?;
         let flags = Flags::READ.union(Flags::CONTAINER);
-        if let Err(error) = ctx.report(rd, flags, decls) {
+        if let Err(error) = ctx.report(rd, flags, core::slice::from_ref(decl)) {
             ctx.unregister(rd)?;
             return Err(error);
         }

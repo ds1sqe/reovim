@@ -1,8 +1,8 @@
 //! Why a command failed, in words.
 //!
 //! The error alone does not say it: `Busy` is a Client that gave no
-//! answer, `Invalid` is also a Client whose link is down, and what `cat`
-//! cannot print is a service or too large.
+//! answer, `Invalid` is also a Client whose link is down or a name that
+//! is missing, and what `cat` cannot print is a service or too large.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use fipe::value::Value;
 use reovim_kernel_interface::{Calls, Error, Flags, Rd, Rights};
-use reovim_sdk::walk::ROOT;
+use reovim_sdk::walk::{ROOT, Step, walk};
 use reovim_sdk::{cell, env, ops};
 
 use crate::value::CallError;
@@ -18,32 +18,32 @@ use crate::value::CallError;
 /// The Kernel ends a read of a Client's tree after this long.
 const LIMIT: u64 = 2_000_000_000;
 
-/// The Client a call was given a path into, watched from before it.
-struct Watched {
+/// A Client whose tree a path leads into.
+#[derive(PartialEq, Eq)]
+struct Client {
     /// `/session/<id>/client/<cid>`.
     home: String,
     id: String,
-    began: Option<u64>,
 }
 
-/// The first path among `args` that leads into the tree of a Client.
-fn watch(ctx: &dyn Calls, surface: &str, args: &[Value]) -> Option<Watched> {
-    let (home, id) = args.iter().find_map(|arg| match arg {
-        Value::Text(path) => client(ctx, surface, path),
-        Value::Seq(items) => items.iter().find_map(|item| match item {
-            Value::Text(path) => client(ctx, surface, path),
-            _ => None,
-        }),
-        _ => None,
-    })?;
-    Some(Watched { home, id, began: time(ctx) })
+/// The Clients that `args` lead into, each once and in their order.
+fn clients(ctx: &dyn Calls, surface: &str, args: &[Value]) -> Vec<Client> {
+    let given = args.iter().flat_map(|arg| match arg {
+        Value::Seq(items) => items.as_slice(),
+        one => core::slice::from_ref(one),
+    });
+    let mut found = Vec::new();
+    for value in given {
+        let Value::Text(path) = value else { continue };
+        let Some(client) = client(ctx, surface, path) else { continue };
+        if !found.contains(&client) {
+            found.push(client);
+        }
+    }
+    found
 }
 
-fn client(
-    ctx: &dyn Calls,
-    surface: &str,
-    path: &str,
-) -> Option<(String, String)> {
+fn client(ctx: &dyn Calls, surface: &str, path: &str) -> Option<Client> {
     let path = if path.starts_with('/') {
         path.into()
     } else {
@@ -62,7 +62,8 @@ fn client(
     else {
         return None;
     };
-    Some((format!("/session/{session}/client/{id}"), (*id).into()))
+    let home = format!("/session/{session}/client/{id}");
+    Some(Client { home, id: (*id).into() })
 }
 
 fn time(ctx: &dyn Calls) -> Option<u64> {
@@ -71,25 +72,21 @@ fn time(ctx: &dyn Calls) -> Option<u64> {
     core::str::from_utf8(&bytes).ok()?.parse().ok()
 }
 
-impl Watched {
-    fn words(&self, ctx: &dyn Calls, error: &CallError) -> Option<String> {
-        let id = &self.id;
-        match error {
-            CallError::Refused(Error::Busy) => {
-                let spent = time(ctx)?.saturating_sub(self.began?);
-                (spent >= LIMIT)
-                    .then(|| format!("Busy: client {id} gave no answer in 2 s"))
-            }
-            CallError::Refused(
-                Error::Invalid | Error::Gone | Error::Cancelled,
-            ) => {
-                let home = cell::resolve(ctx, ROOT, &self.home).ok()?;
-                ops::lookup(ctx, home, "self")
-                    .is_err()
-                    .then(|| format!("the link of client {id} is down"))
-            }
-            _ => None,
-        }
+impl Client {
+    /// Whether it gives no answer. The Kernel holds the names it has seen,
+    /// so one that nothing has is asked for.
+    fn silent(&self, ctx: &dyn Calls) -> bool {
+        cell::resolve(ctx, ROOT, &format!("{}/self", self.home))
+            .and_then(|tree| ops::lookup(ctx, tree, "?"))
+            == Err(Error::Busy)
+    }
+
+    /// The words for it when it is there and its tree is not.
+    fn down(&self, ctx: &dyn Calls) -> Option<String> {
+        let home = cell::resolve(ctx, ROOT, &self.home).ok()?;
+        ops::lookup(ctx, home, "self")
+            .is_err()
+            .then(|| format!("the link of client {} is down", self.id))
     }
 }
 
@@ -100,7 +97,9 @@ pub struct Call<'a> {
     /// The owner and the name.
     command: (&'a str, &'a str),
     args: &'a [Value],
-    watched: Option<Watched>,
+    clients: Vec<Client>,
+    /// When it began, if it was given a path into a Client.
+    began: Option<u64>,
 }
 
 impl<'a> Call<'a> {
@@ -111,17 +110,93 @@ impl<'a> Call<'a> {
         command: (&'a str, &'a str),
         args: &'a [Value],
     ) -> Self {
-        let watched = watch(ctx, surface, args);
-        Self { ctx, surface, command, args, watched }
+        let clients = clients(ctx, surface, args);
+        let began = if clients.is_empty() { None } else { time(ctx) };
+        Self { ctx, surface, command, args, clients, began }
     }
 
     /// `error` as a person reads it.
     pub fn said(&self, error: &CallError) -> String {
-        self.watched
-            .as_ref()
-            .and_then(|watched| watched.words(self.ctx, error))
+        self.silent(error)
+            .or_else(|| self.lost(error))
             .or_else(|| self.unread(error))
             .unwrap_or_else(|| error.to_string())
+    }
+
+    /// The Client that a call waited for in vain.
+    fn silent(&self, error: &CallError) -> Option<String> {
+        let CallError::Refused(Error::Busy) = error else { return None };
+        let spent = time(self.ctx)?.saturating_sub(self.began?);
+        let (last, before) = self.clients.split_last()?;
+        if spent < LIMIT {
+            return None;
+        }
+        let silent = before.iter().find(|client| client.silent(self.ctx));
+        let id = &silent.unwrap_or(last).id;
+        Some(format!("Busy: client {id} gave no answer in 2 s"))
+    }
+
+    /// The names in the tree that the command was given.
+    fn paths(&self) -> Vec<&str> {
+        let at = match self.command {
+            ("coreutils", "cat" | "ls") => self.args.len().saturating_sub(1),
+            ("coreutils", "grep_dir") => 1,
+            ("coreutils", "stat" | "tree" | "put" | "append" | "pour")
+            | (
+                "sysutils",
+                "capture" | "capture_follow" | "follow" | "keys" | "watch",
+            )
+            | ("cli", "cd" | "source")
+            | ("sdk", "resource") => 0,
+            // Only `load -l` of a script reads through the tree.
+            ("client", "load") => match self.args {
+                [Value::Record(local), Value::Text(path)]
+                    if local.constructor == 0 && path.ends_with(".fipe") =>
+                {
+                    1
+                }
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        let given = match self.args.get(at) {
+            Some(Value::Seq(targets)) => targets.as_slice(),
+            Some(target) => core::slice::from_ref(target),
+            None => return Vec::new(),
+        };
+        let text = given.iter().filter_map(|target| match target {
+            Value::Text(path) => Some(path.as_str()),
+            _ => None,
+        });
+        text.collect()
+    }
+
+    /// The first of the names that is not there, or whose Client is not.
+    fn lost(&self, error: &CallError) -> Option<String> {
+        // Below a cell a Driver may answer `Unsupported`; the file system
+        // answers `Gone`.
+        let CallError::Refused(
+            Error::Invalid
+            | Error::Unsupported
+            | Error::Gone
+            | Error::Cancelled,
+        ) = error
+        else {
+            return None;
+        };
+        let cwd = self.cwd();
+        let mut paths = self.paths().into_iter();
+        paths.find_map(|path| self.not_there(cwd, path)).or_else(|| {
+            self.clients.iter().find_map(|client| client.down(self.ctx))
+        })
+    }
+
+    fn not_there(&self, cwd: Option<Rd>, path: &str) -> Option<String> {
+        let client = client(self.ctx, self.surface, path);
+        if let Some(down) = client.and_then(|client| client.down(self.ctx)) {
+            return Some(down);
+        }
+        absent(self.ctx, cwd?, path).then(|| format!("{path} is missing"))
     }
 
     /// Why `cat` could not print one of its targets.
@@ -130,11 +205,7 @@ impl<'a> Call<'a> {
         if self.command != ("coreutils", "cat") {
             return None;
         }
-        let Some(Value::Seq(targets)) = self.args.last() else { return None };
-        let mut paths = targets.iter().filter_map(|target| match target {
-            Value::Text(path) => Some(path.as_str()),
-            _ => None,
-        });
+        let mut paths = self.paths().into_iter();
         match error {
             Error::Unsupported => paths.find_map(|path| self.service(path)),
             Error::NoSpace => paths
@@ -144,12 +215,15 @@ impl<'a> Call<'a> {
         }
     }
 
-    fn target(&self, path: &str) -> Option<Rd> {
+    fn cwd(&self) -> Option<Rd> {
         let home = cell::resolve(self.ctx, ROOT, self.surface).ok()?;
         let cwd = env::get(self.ctx, home, "cwd").ok()?;
         let cwd = cwd.unwrap_or_else(|| "/".into());
-        let cwd = cell::resolve(self.ctx, ROOT, &cwd).ok()?;
-        cell::resolve(self.ctx, cwd, path).ok()
+        cell::resolve(self.ctx, ROOT, &cwd).ok()
+    }
+
+    fn target(&self, path: &str) -> Option<Rd> {
+        cell::resolve(self.ctx, self.cwd()?, path).ok()
     }
 
     fn service(&self, path: &str) -> Option<String> {
@@ -177,6 +251,41 @@ impl<'a> Call<'a> {
         let size = size.filter(|size| *size > ONE_READ)?;
         Some(format!("{path} is {size} bytes, more than {MOST} for one read"))
     }
+}
+
+/// Whether nothing stands at `path`. A directory that cannot be listed
+/// refuses every name in it, so nothing is known of that one.
+fn absent(ctx: &dyn Calls, from: Rd, path: &str) -> bool {
+    let mut stopped = None;
+    let found = walk(from, path, |step| match step {
+        Step::Child { rd, name } => {
+            stopped = Some(rd);
+            ops::lookup(ctx, rd, name)
+        }
+        Step::Parent { rd } => {
+            stopped = None;
+            ops::parent(ctx, rd)
+        }
+    });
+    match (found, stopped) {
+        (Ok(rd), _) => {
+            matches!(ops::info(ctx, rd), Err(Error::Invalid | Error::Gone))
+                || deleted(ctx, rd)
+        }
+        (Err(Error::Invalid | Error::Unsupported | Error::Gone), Some(at)) => {
+            ops::children(ctx, at).is_ok()
+        }
+        _ => false,
+    }
+}
+
+/// Whether `rd` is a file that is no longer on disk; its name stays known.
+fn deleted(ctx: &dyn Calls, rd: Rd) -> bool {
+    ops::method(ctx, rd, "inspect")
+        .and_then(|(api, inspect)| {
+            ops::call(ctx, rd, api, &inspect, Vec::new())
+        })
+        .is_err_and(|error| error == Error::Gone)
 }
 
 /// What `cat` answers at most, in bytes.

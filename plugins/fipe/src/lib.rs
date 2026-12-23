@@ -518,11 +518,14 @@ impl Fipe {
                 encode(&empty_result()),
             );
         };
-        self.learn(ctx, &surface, &pending.text);
+        let late = self.learn(ctx, &surface, &pending.text);
         let (mut executor, epoch) = self.take_executor(&surface)?;
         self.pending.borrow_mut().insert(surface.clone(), VecDeque::new());
-        let result =
+        let mut result =
             self.file_result(ctx, &surface, epoch, &mut executor, &pending);
+        if let (Ok(result), Some(late)) = (&mut result, late) {
+            result.diagnostics.push_str(&late);
+        }
         let result =
             self.finish_files(ctx, &surface, epoch, &mut executor, result);
         self.returned(&surface, epoch, executor)?;

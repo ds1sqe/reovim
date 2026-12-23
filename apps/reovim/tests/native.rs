@@ -51,7 +51,7 @@ fn hello_loads_and_unloads_through_the_cli() {
     refused(&["unload", "hello"], "Busy");
     ask(&Message::Request(Op::Close { h }));
     assert_eq!(server.ran(&["unload", "hello"]), Ok(String::new()));
-    refused(&["stat", "/module/hello"], "Invalid");
+    refused(&["stat", "/module/hello"], "/module/hello is missing");
     let log = server.line(&["log"]);
     assert!(
         log.contains("load module=hello")

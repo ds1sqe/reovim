@@ -58,7 +58,8 @@ fn target(ctx: &dyn Calls, cwd: Rd, path: &str) -> Result<Rd, Error> {
         Ok(rd) => Ok(rd),
         Err(Error::Invalid | Error::Gone) => {
             let root = cell::resolve(ctx, ROOT, "/module/fs/root")?;
-            writable(ctx, root, parent)?;
+            // Nothing is made outside the files, so the name is missing.
+            writable(ctx, root, parent).map_err(|_| Error::Invalid)?;
             let (api, method) = ops::method(ctx, parent, "create")?;
             let out = ops::call(
                 ctx,

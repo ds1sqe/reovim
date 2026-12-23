@@ -31,7 +31,7 @@ pub struct Stepped {
     path: String,
     text: String,
     located: bool,
-    line: LineResult,
+    pub line: LineResult,
     program: Option<fipe::mir::Program>,
     machine: Machine,
     resources: Option<OwnedResources>,
@@ -652,6 +652,13 @@ fn output_lines(
             text.push('\n');
             text.into_bytes()
         });
+        let painted = bytes.contains(&0x1b)
+            && !crate::command::raw_line(report, tables, *node);
+        let bytes = if painted && colorless(resources.ctx, &executor.surface) {
+            reovim_sdk::sgr::plain(&bytes)
+        } else {
+            bytes
+        };
         if bytes.is_empty() {
             continue;
         }
@@ -683,6 +690,14 @@ fn output_lines(
     resources
         .transfer(value)
         .map_err(|error| presentation_fault(tables, node, error.to_string()))
+}
+
+/// Whether the surface shows no colors. Its environment may stand at the
+/// server, so only output with an escape in it asks.
+fn colorless(ctx: &dyn Calls, surface: &str) -> bool {
+    cell::resolve(ctx, ROOT, surface)
+        .and_then(|surface| reovim_sdk::env::get(ctx, surface, "color"))
+        .is_ok_and(|color| color.as_deref() == Some("false"))
 }
 
 fn presentation_fault(

@@ -204,7 +204,10 @@ fn put_and_append_write_granted_cells_and_create_only_under_fs() {
     let bytes = ops::bytes(&ctx, file).unwrap();
     assert_eq!(bytes, b"Info \"record\"");
     for command in ["put", "append"] {
-        for target in ["/sys/info/time", "/module/fs/root/../../bad"] {
+        for (target, words) in [
+            ("/sys/info/time", &["Denied", "Unsupported"][..]),
+            ("/module/fs/root/../../bad", &["/../../bad is missing"]),
+        ] {
             let result = line(
                 &ctx,
                 "/self/term",
@@ -212,8 +215,7 @@ fn put_and_append_write_granted_cells_and_create_only_under_fs() {
             );
             assert_eq!(result.tier, 2);
             assert!(
-                result.fault.contains("Denied")
-                    || result.fault.contains("Unsupported"),
+                words.iter().any(|word| result.fault.contains(word)),
                 "{}",
                 result.fault
             );

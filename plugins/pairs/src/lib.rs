@@ -73,7 +73,7 @@ impl Driver for Loaded {
         len: usize,
     ) -> Reply<Vec<u8>> {
         if self.option.get() != Some(Rd(h)) {
-            return Reply::err(Error::Invalid);
+            return Reply::err(Error::Unsupported);
         }
         let text: &[u8] =
             if self.enabled.get() { b"true\n" } else { b"false\n" };

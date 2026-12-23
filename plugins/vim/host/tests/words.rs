@@ -349,7 +349,7 @@ fn a_line_of_the_shells_runs_where_the_buffer_is() {
     // first token under no directory of PATH is E492, as it always
     // was.
     assert_eq!(typed(&host, &mut tui, ":ls /nothere<CR>"), Step::Changed);
-    assert!(said(&mut tui).contains("coreutils.ls: Invalid"));
+    assert!(said(&mut tui).contains("coreutils.ls: /nothere is missing"));
     assert_eq!(typed(&host, &mut tui, ":zz<CR>"), Step::Changed);
     assert_eq!(said(&mut tui), "E492: Not an editor command: zz");
 

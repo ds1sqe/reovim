@@ -396,11 +396,29 @@ fn argv_boundaries_and_the_last_piped_line_own_the_exit_tier() {
     ] {
         assert_eq!(server.cli(&["cat", path], b"").unwrap(), expected);
     }
-    for name in [":", "=", "$", "a|b", "back\\slash", "tab\tname", "line\nname"]
-    {
+    for name in [
+        ":",
+        "=",
+        "$",
+        "a|b",
+        "back\\slash",
+        "tab\tname",
+        "line\nname",
+        "हिन्दी",
+        "ภาษาไทยที่",
+        "e\u{301}",
+        "👩\u{200d}💻",
+        "zero\u{200b}width",
+        "\u{feff}mark",
+        "\u{202e}right",
+        "\u{85}next",
+        "esc\x1b[31m",
+        "\x7f'${x}{y}",
+    ] {
         server.file(name, name.as_bytes());
         let path = format!("/module/fs/root/{name}");
-        assert_eq!(server.cli(&["cat", &path], b"").unwrap(), name.as_bytes());
+        let read = server.cli(&["cat", "-raw", &path], b"").unwrap();
+        assert_eq!(read, name.as_bytes(), "{name:?}");
     }
     server.file("piped", b"");
     let source = "/module/fs/root/a|b";
@@ -452,6 +470,74 @@ fn presentation_strips_escapes_without_changing_pipeline_bytes() {
     }
 }
 
+#[test]
+fn a_raw_file_keeps_every_byte() {
+    let server = Server::start("raw-bytes");
+    let painted = b"\x1b[31mred\x1b[0m\r\n\0end";
+    server.file("painted", painted);
+    let every: Vec<u8> = (0..=255).collect();
+    server.file("every", &every);
+    let of = |name: &str| format!("/module/fs/root/{name}");
+    let raw = |line: &[&str]| server.cli(line, b"").unwrap();
+    assert_eq!(raw(&["cat", "-raw", &of("painted")]), painted);
+    assert_eq!(raw(&["cat", "-raw", &of("every")]), every);
+    let line = format!("[\"{}\"] | cat -raw", of("painted"));
+    assert_eq!(raw(&["-c", &line]), painted);
+    let plain = raw(&["cat", &of("painted")]);
+    assert_eq!(plain, b"red\r\n\0end");
+    // Only the line that is raw keeps them.
+    let line = format!("cat -raw \"{0}\"\ncat \"{0}\"", of("painted"));
+    assert_eq!(raw(&["-c", &line]), [&painted[..], &plain].concat());
+}
+
+/// `reovim cli` with `args`, its input and output as given.
+fn cli(server: &Server, args: &[&str]) -> Command {
+    let mut command = common::app(&server.dir);
+    command.args(["cli", "--socket", &server.socket]).args(args);
+    command.stdin(Stdio::piped()).stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn a_write_that_fails_says_why_and_a_closed_pipe_nothing() {
+    let server = Server::start("write-fails");
+    let full = || std::fs::File::create("/dev/full").unwrap();
+    for args in [&["help"][..], &["--help"], &["-c", "1"]] {
+        let out = cli(&server, args).stdout(full()).output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(said.contains("write error: No space left"), "{said}");
+        assert!(!out.status.success(), "{args:?}");
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = cli(&server, args).stdout(writer).output().unwrap();
+        assert_eq!(out.status.code(), Some(141), "{args:?} {out:?}");
+        assert_eq!(out.stderr, b"", "{args:?}");
+    }
+}
+
+#[test]
+fn piped_lines_go_on_after_one_that_is_not_utf8() {
+    use std::io::Write as _;
+    let server = Server::start("not-utf8");
+    let mut child = cli(&server, &[]).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"1\n\xff\n40 + 2\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.stdout, b"1\n42\n");
+    assert_eq!(out.stderr, b"reovim: the line is not UTF-8\n");
+    assert!(out.status.success(), "{out:?}");
+
+    // The reader of the output has gone: no line after it runs.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut child = cli(&server, &[]).stdout(writer).spawn().unwrap();
+    let lines = b"1\n\"x\" | put /module/fs/root/after\n";
+    child.stdin.take().unwrap().write_all(lines).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), &out.stderr[..]), (Some(141), &b""[..]));
+    assert!(!server.dir.join("after").exists());
+}
+
 /// An editor on a link of its own that answers nothing it is asked, and
 /// the path of its client directory.
 fn silent_editor(server: &Server) -> (link::Link, String) {
@@ -479,9 +565,26 @@ fn silent_editor(server: &Server) -> (link::Link, String) {
     (end, home)
 }
 
+/// The first shell of `server`, waiting for a line until its input is
+/// dropped, and the path of its client directory.
+fn waiting(server: &Server) -> (std::process::Child, String) {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let mut child = cli(server, &[]).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"ls /session\n").unwrap();
+    let mut session = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut session)
+        .unwrap();
+    let clients = format!("/session/{}/client", session.trim());
+    let client = server.line(&["ls", &clients]);
+    (child, format!("{clients}/{client}"))
+}
+
 #[test]
 fn a_shell_says_that_a_client_is_silent_or_its_link_down() {
     let server = Server::start("silent");
+    let (mut shell, answers) = waiting(&server);
+    let answers = format!("{answers}/self/fipe/budget");
     let (link, home) = silent_editor(&server);
     let id = home.rsplit('/').next().unwrap();
     assert_eq!(server.line(&["cat", &format!("{home}/role")]), "tui");
@@ -493,6 +596,14 @@ fn a_shell_says_that_a_client_is_silent_or_its_link_down() {
     assert!(said.ends_with(&busy), "{said}");
     assert!(begun.elapsed() < Duration::from_secs(8), "{:?}", begun.elapsed());
 
+    // Its path stands second, after a Client that answers.
+    let cat =
+        |paths: &[&str]| server.ran(&[&["cat"], paths].concat()).unwrap_err();
+    let said = cat(&[&answers, &mode]);
+    assert!(said.ends_with(&busy), "{said}");
+    let said = cat(&[&mode, &answers]);
+    assert!(said.ends_with(&busy), "{said}");
+
     link::close(link);
     // The server learns of a closed link on its own thread.
     let begun = Instant::now();
@@ -500,15 +611,23 @@ fn a_shell_says_that_a_client_is_silent_or_its_link_down() {
         assert!(begun.elapsed() < Duration::from_secs(10), "still up");
     }
     let down = format!("the link of client {id} is down");
-    for path in [mode, format!("{home}/self")] {
+    for path in [mode.clone(), format!("{home}/self")] {
         let said = server.ran(&["cat", &path]).unwrap_err();
         assert!(said.ends_with(&down), "{path}: {said}");
     }
+    for paths in [[&answers, &mode], [&mode, &answers]] {
+        let said = cat(&[paths[0], paths[1]]);
+        assert!(said.ends_with(&down), "{paths:?}: {said}");
+    }
+    let said = cat(&[&answers, "/nosuch", &mode]);
+    assert!(said.ends_with("/nosuch is missing"), "{said}");
     let from_there = format!("cd \"{home}\"\nls \"self/dev\"");
     let said = server.ran(&["-c", &from_there]).unwrap_err();
     assert!(said.ends_with(&down), "{said}");
     let other = server.ran(&["cat", &format!("{home}/nothing")]).unwrap_err();
-    assert!(other.ends_with("coreutils.cat: Invalid"), "{other}");
+    assert!(other.ends_with(&format!("{home}/nothing is missing")), "{other}");
+    drop(shell.stdin.take());
+    assert!(shell.wait().unwrap().success());
 }
 
 #[test]
@@ -535,23 +654,10 @@ fn a_name_after_help_is_the_name() {
 
 #[test]
 fn a_cli_that_waits_for_a_line_answers_for_its_tree() {
-    use std::io::{BufRead as _, BufReader, Write as _};
     let server = Server::start("waiting");
-    let mut waiting = common::app(&server.dir)
-        .args(["cli", "--socket", &server.socket])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = waiting.stdin.take().unwrap();
-    let mut stdout = BufReader::new(waiting.stdout.take().unwrap());
-    stdin.write_all(b"ls /session\n").unwrap();
-    let mut session = String::new();
-    stdout.read_line(&mut session).unwrap();
-    let clients = format!("/session/{}/client", session.trim());
-    let client = server.line(&["ls", &clients]);
-    let tree = server.line(&["ls", &format!("{clients}/{client}/self")]);
+    let (mut waiting, home) = waiting(&server);
+    let tree = server.line(&["ls", &format!("{home}/self")]);
     assert!(tree.lines().any(|name| name == "fipe"), "{tree}");
-    drop(stdin);
+    drop(waiting.stdin.take());
     assert!(waiting.wait().unwrap().success());
 }

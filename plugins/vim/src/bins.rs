@@ -286,6 +286,9 @@ pub fn declared() -> [(&'static str, Decl); 68] {
     .map(|(name, decl)| (name, command_decl(name, decl)))
 }
 
+/// `decl` with the method of the command `name`. Commands of one shape
+/// may differ in what they answer: one that answers text is an api of
+/// another name, `file_text` beside `file`.
 fn command_decl(name: &str, mut decl: Decl) -> Decl {
     use reovim_kernel_interface::{Field, Method, Rights, Ty};
     let input = match name {
@@ -355,6 +358,7 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
             | "point"
             | "cancel"
     ) {
+        decl.api.push_str("_text");
         Ty::Utf8(65536)
     } else {
         Ty::Unit

@@ -166,7 +166,7 @@ fn a_line_that_does_not_run_prints_the_miss_the_shell_prints() {
     let shown = transcript(&mut tui).lines;
     assert_eq!(shown.first(), Some(&format!("{at}ls /x")));
     assert!(shown[1].starts_with("/self/cli: "), "{shown:?}");
-    assert!(shown[1].contains("coreutils.ls: Invalid"));
+    assert!(shown[1].contains("coreutils.ls: /x is missing"));
     assert_eq!(shown.last(), Some(&at));
 }
 

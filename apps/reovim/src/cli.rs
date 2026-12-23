@@ -2,7 +2,7 @@
 //! exits; none reads lines until the end of the input, as lines from a
 //! pipe or as an edited line with completion on a terminal.
 
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, sleep};
@@ -74,7 +74,8 @@ fn typed(
     closed?;
     let result: exec::LineResult = decode(&ops::bytes(ctx, output)?)?;
     if result.tier != 1 {
-        mode.show(&result.output, color)?;
+        // The service has taken the colors out, except out of `cat -raw`.
+        mode.put(&result.output)?;
     }
     if result.tier == 0 {
         if result.stream != ROOT {
@@ -104,7 +105,7 @@ fn typed_stream(
     let mut open = Open::stream(ctx, rd)?;
     let (bytes, ended) = open.more(ctx)?;
     if ended {
-        return mode.show(&bytes, color).map_err(Into::into);
+        return mode.show(&bytes, color);
     }
     mode.show(&bytes, color).inspect_err(|_| {
         let _ = open.close(ctx);
@@ -140,9 +141,15 @@ enum Mode {
 }
 
 impl Mode {
-    fn show(self, bytes: &[u8], color: bool) -> Result<(), Fault> {
-        let plain = (!color).then(|| reovim_sdk::sgr::plain(bytes));
-        let bytes = plain.as_deref().unwrap_or(bytes);
+    fn show(self, bytes: &[u8], color: bool) -> Result<(), Fail> {
+        if color {
+            return self.put(bytes);
+        }
+        self.put(&reovim_sdk::sgr::plain(bytes))
+    }
+
+    /// The bytes as they are.
+    fn put(self, bytes: &[u8]) -> Result<(), Fail> {
         match self {
             Self::Cooked => write(bytes),
             Self::Raw => shown(bytes),
@@ -191,7 +198,7 @@ fn once(
         )?;
     }
     typed(ctx, host, text, mode, color).map_err(|fail| match fail {
-        fail @ Fail::Typed(..) => fail,
+        fail @ (Fail::Typed(..) | Fail::Pipe) => fail,
         fail => Fail::Typed(2, fail.to_string()),
     })
 }
@@ -212,10 +219,25 @@ fn argv(words: &[String]) -> String {
             && word.parse::<f64>().is_ok();
         let bare = command || word.starts_with('-') || number;
         let quoted = word != "|" && !(plain && bare);
-        line.push(if quoted { format!("{word:?}") } else { word.clone() });
+        line.push(if quoted { quote(word) } else { word.clone() });
         command = word == "|";
     }
     line.join(" ")
+}
+
+/// `word` as a Fipe string. What Fipe refuses to see as it is, a control
+/// character, U+200B or U+FEFF, is written by its bytes.
+fn quote(word: &str) -> String {
+    let written = |ch: char| {
+        let refused = ch.is_control() || matches!(ch, '\u{200b}' | '\u{feff}');
+        let mut held = [0; 4];
+        let text = ch.encode_utf8(&mut held);
+        if refused || ch.is_ascii() {
+            return text.as_bytes().escape_ascii().to_string();
+        }
+        text.to_string()
+    };
+    format!("\"{}\"", word.chars().map(written).collect::<String>())
 }
 
 fn directory_grep(
@@ -234,7 +256,9 @@ fn directory_grep(
     let directory = command::directory(ctx, directory)
         .map_err(|fail| Fail::Typed(2, fail.to_string()))?;
     Ok(Some(format!(
-        "grep_dir {pattern:?} {directory:?}{}",
+        "grep_dir {} {}{}",
+        quote(pattern),
+        quote(&directory),
         if files { " -files" } else { "" }
     )))
 }
@@ -258,7 +282,7 @@ fn follow(
         serve(host);
         let (bytes, ended) = open.more(ctx)?;
         if ended {
-            return mode.show(&bytes, color).map_err(Into::into);
+            return mode.show(&bytes, color);
         }
         mode.show(&bytes, color).inspect_err(|_| {
             let _ = open.close(ctx);
@@ -279,10 +303,15 @@ pub fn linked(socket: &str) -> Result<Rc<Host>, Fail> {
     }
 }
 
-/// To stdout, flushed; a closed stdout is `Carrier`.
-fn write(bytes: &[u8]) -> Result<(), Fault> {
+/// To stdout, flushed.
+pub fn write(bytes: &[u8]) -> Result<(), Fail> {
     let mut out = std::io::stdout();
-    out.write_all(bytes).and_then(|()| out.flush()).map_err(|_| Fault::Carrier)
+    out.write_all(bytes).and_then(|()| out.flush()).map_err(|error| {
+        if error.kind() == ErrorKind::BrokenPipe {
+            return Fail::Pipe;
+        }
+        Fail::Cli(format!("write error: {error}"))
+    })
 }
 
 /// One typed line per stdin line until the end of the input, which ends
@@ -297,17 +326,26 @@ fn piped(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
     let mut last = Ok(());
     loop {
         let line = match lines.recv_timeout(Duration::from_millis(TICK)) {
-            Ok(line) => line.map_err(|_| Fault::Carrier)?,
+            Ok(line) => line,
             Err(RecvTimeoutError::Timeout) => {
                 serve(host);
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        if line.trim().is_empty() {
-            continue;
+        last = match line {
+            Ok(line) if line.trim().is_empty() => continue,
+            Ok(line) => once(ctx, host, &line, color, Mode::Cooked),
+            Err(error) if error.kind() == ErrorKind::InvalidData => {
+                Err(Fail::Typed(2, "the line is not UTF-8".into()))
+            }
+            Err(error) => {
+                return Err(Fail::Cli(format!("read error: {error}")));
+            }
+        };
+        if matches!(last, Err(Fail::Pipe)) {
+            return last;
         }
-        last = once(ctx, host, &line, color, Mode::Cooked);
         if let Err(fail) = &last {
             eprintln!("reovim: {fail}");
         }
@@ -347,7 +385,7 @@ fn edit(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
             Act::Clear => write(CLEAR)?,
             Act::Complete => offer(ctx, &shell, &mut line)?,
             Act::Submit(text) => submit(ctx, host, &mut shell, &text, color)?,
-            Act::Quit => return Ok(raw(b"\n")?),
+            Act::Quit => return raw(b"\n"),
         }
         draw(&line, &shell)?;
     }
@@ -355,7 +393,7 @@ fn edit(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
 
 /// Tab: one candidate goes into the line, several are printed one a
 /// line above it.
-fn offer(ctx: &dyn Calls, shell: &Shell, line: &mut Line) -> Result<(), Fault> {
+fn offer(ctx: &dyn Calls, shell: &Shell, line: &mut Line) -> Result<(), Fail> {
     let completion = complete(ctx, shell, line.text());
     if completion.candidates.len() > 1 {
         raw(format!("\n{}\n", completion.candidates.join("\n")).as_bytes())?;
@@ -372,7 +410,7 @@ fn submit(
     shell: &mut Shell,
     text: &str,
     color: bool,
-) -> Result<(), Fault> {
+) -> Result<(), Fail> {
     raw(b"\n")?;
     if text.trim().is_empty() {
         return Ok(());
@@ -385,7 +423,7 @@ fn submit(
 }
 
 /// The prompt and the line on the current row, cursor placed.
-fn draw(line: &Line, shell: &Shell) -> Result<(), Fault> {
+fn draw(line: &Line, shell: &Shell) -> Result<(), Fail> {
     let (text, column) = line.render(&shell.prompt());
     let right =
         if column > 0 { format!("\x1b[{column}C") } else { String::new() };
@@ -394,7 +432,7 @@ fn draw(line: &Line, shell: &Shell) -> Result<(), Fault> {
 
 /// Output on its own lines: bytes that do not end in one get a newline,
 /// or the prompt would draw over them.
-fn shown(bytes: &[u8]) -> Result<(), Fault> {
+fn shown(bytes: &[u8]) -> Result<(), Fail> {
     raw(bytes)?;
     if bytes.is_empty() || bytes.ends_with(b"\n") {
         return Ok(());
@@ -403,7 +441,7 @@ fn shown(bytes: &[u8]) -> Result<(), Fault> {
 }
 
 /// Bytes to the terminal in raw mode: every newline needs a return.
-fn raw(bytes: &[u8]) -> Result<(), Fault> {
+fn raw(bytes: &[u8]) -> Result<(), Fail> {
     let mut out = Vec::with_capacity(bytes.len());
     for &b in bytes {
         if b == b'\n' {

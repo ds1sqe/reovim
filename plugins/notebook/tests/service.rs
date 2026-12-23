@@ -430,7 +430,8 @@ fn runtime_snapshot_uses_exact_fault_bytes_and_clears_on_clean_rerun_or_reset()
     };
     assert_eq!(record.source, "fipe.run");
     assert_eq!(record.severity, 1);
-    assert_eq!(record.message, "host: coreutils.cat: Gone");
+    let said = "host: coreutils.cat: /module/fs/root/target is missing";
+    assert_eq!(record.message, said);
     let from = usize::try_from(record.from).unwrap();
     let to = usize::try_from(record.to).unwrap();
     assert_eq!(&text[from..to], "cat /module/fs/root/target");

@@ -143,7 +143,7 @@ fn runtime_faults_merge_survive_recheck_navigate_and_clear() {
     typed(&mut case.tui, "]d");
     assert_eq!(case.vim.position(), (2, 0));
     let shown = frame(&mut case.tui);
-    assert!(shown.status.contains("coreutils.cat: Gone"), "{shown:?}");
+    assert!(shown.status.contains("target is missing"), "{shown:?}");
     assert!(shown.runs[2].iter().any(|r| r.style & look::UNDERLINE != 0));
     typed(&mut case.tui, "]d");
     assert_eq!(case.vim.position(), (0, 0));

@@ -23,7 +23,8 @@ pub struct Run {
 }
 
 enum Stage {
-    Queued(exec::Line),
+    /// The line, and what [`Fipe::learn`] says of it.
+    Queued(exec::Line, Option<String>),
     Running(Box<crate::exec::Stepped>),
     Finished(Result<exec::LineResult, Error>),
 }
@@ -89,7 +90,7 @@ pub fn start(
     input: exec::Line,
 ) -> Result<Rd, Error> {
     let (_, surface) = surface_home(ctx, &input.surface)?;
-    service.learn(ctx, &surface, &input.text);
+    let late = service.learn(ctx, &surface, &input.text);
     let (executor, epoch) = service.take_executor(&surface)?;
     service.returned(&surface, epoch, executor)?;
     let previous: Vec<_> = service
@@ -126,7 +127,7 @@ pub fn start(
             phase: "queued",
             steps: 0,
             interrupt: false,
-            stage: Some(Stage::Queued(input)),
+            stage: Some(Stage::Queued(input, late)),
         },
     );
     Ok(rd)
@@ -189,7 +190,7 @@ fn advance(service: &Fipe, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         let mut runs = service.running.borrow_mut();
         let run = runs.get_mut(&rd).ok_or(Error::Gone)?;
         current(service, run)?;
-        if matches!(run.stage, Some(Stage::Queued(_))) {
+        if matches!(run.stage, Some(Stage::Queued(..))) {
             run.phase = "preparing";
         }
         (
@@ -252,7 +253,9 @@ fn move_one(
         return cancelled(service, ctx, executor, surface, stage);
     }
     match stage {
-        Stage::Queued(input) => prepare(service, ctx, executor, &input),
+        Stage::Queued(input, late) => {
+            prepare(service, ctx, executor, &input, late.as_deref())
+        }
         Stage::Running(run) => {
             resume(service, ctx, executor, surface, epoch, run)
         }
@@ -265,6 +268,7 @@ fn prepare(
     ctx: &dyn Calls,
     executor: &mut crate::exec::Executor,
     input: &exec::Line,
+    late: Option<&str>,
 ) -> (Stage, &'static str, u64) {
     let path =
         if input.label.is_empty() { &input.surface } else { &input.label };
@@ -280,7 +284,10 @@ fn prepare(
         )
     });
     match result {
-        Ok(run) => (Stage::Running(Box::new(run)), "running", 0),
+        Ok(mut run) => {
+            run.line.diagnostics.push_str(late.unwrap_or_default());
+            (Stage::Running(Box::new(run)), "running", 0)
+        }
         Err(error) => (Stage::Finished(Err(error)), "failed", 0),
     }
 }
@@ -355,7 +362,7 @@ fn discard(
     match stage {
         Stage::Running(run) => executor.interrupt(ctx, *run),
         Stage::Finished(Ok(result)) => crate::retire_stream(ctx, result.stream),
-        Stage::Queued(_) | Stage::Finished(Err(_)) => {}
+        Stage::Queued(..) | Stage::Finished(Err(_)) => {}
     }
 }
 

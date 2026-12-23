@@ -34,7 +34,8 @@ pub struct Wait {
     pub listing: Option<Rd>,
     /// The declaration and method whose output a call must answer.
     pub call: Option<(Hash, u16)>,
-    /// When the op was run, for a read that does not wait for ever.
+    /// When its Client was last heard on it, or the op was run, for a
+    /// read that does not wait for ever.
     since: Option<u64>,
     pub state: State,
 }
@@ -109,7 +110,16 @@ impl Pending {
         }
     }
 
-    /// The caller's wait taken out when it began too `late`. Its
+    /// The Client answered one of the ops behind this wait, which goes on
+    /// with the next: the limit is of a Client that is silent.
+    pub fn heard(&mut self, module: ModuleId, own: u64, now: u64) {
+        let Some(producer) = self.by_driver.get(&(module, own)) else { return };
+        if let Some(wait) = self.by_token.get_mut(&producer.token) {
+            wait.since = wait.since.map(|_| now);
+        }
+    }
+
+    /// The caller's wait taken out when it was silent too `late`. Its
     /// producer stays, to close a cookie that arrives after all.
     pub fn overdue(
         &mut self,

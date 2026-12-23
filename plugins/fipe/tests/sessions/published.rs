@@ -1,6 +1,7 @@
 //! An api no crate here links is usable where something serves it.
 use super::*;
 
+use reovim_client_api::execution;
 use reovim_kernel_interface::{
     Decl, Driver, DriverId, Flags, Hash, Module, Reply,
 };
@@ -72,4 +73,48 @@ fn a_script_uses_an_api_that_is_only_served() {
     assert_eq!(line(&ctx, "/self/term", "1").output, b"1\n");
     restart(&ctx, "/self/term").unwrap();
     assert_eq!(line(&ctx, "/self/term", chime).output, b"3\n");
+}
+
+#[test]
+fn a_started_line_and_a_script_say_that_the_session_is_too_old() {
+    let rig = Rig::new("fipe-published-late");
+    let host = rig.host();
+    let service = reovim_plugin_fipe::Fipe::new();
+    let booted = service.booted();
+    let module = host.load("fipe", booted.module, booted.drivers).unwrap();
+    let mut ctx: &dyn Calls = &host.calls(module);
+    let surface = "/self/fipe";
+    assert_eq!(line(ctx, surface, "1").output, b"1\n");
+    assert_eq!(line(ctx, surface, "2").output, b"2\n");
+    serve(&host, "chime", chime::chime::decl());
+    let text = "use client.chime";
+    let said = "client.chime: a session started now has it\n";
+
+    let rd = cell::resolve(ctx, ROOT, "/self/fipe/exec").unwrap();
+    let h = ctx.open(rd, Rights::WRITE).unwrap();
+    let run = exec::Call(&mut ctx, h)
+        .start(exec::Line {
+            label: String::new(),
+            surface: surface.into(),
+            text: text.into(),
+        })
+        .unwrap();
+    while service.tick(ctx, || true).unwrap() {}
+    let of_run = ctx.open(run, Rights::READ).unwrap();
+    let cell = execution::Call(&mut ctx, of_run).result().unwrap();
+    let started = result(ctx, cell);
+    assert_eq!(started.tier, 2, "{started:?}");
+    assert!(started.diagnostics.ends_with(said), "{started:?}");
+
+    rig.file("chime.fipe", text.as_bytes());
+    let path = "/module/fs/root/chime.fipe".into();
+    let cell = exec::Call(&mut ctx, h)
+        .source(exec::File { surface: surface.into(), path })
+        .unwrap();
+    let sourced = result(ctx, cell);
+    assert!(sourced.diagnostics.ends_with(said), "{sourced:?}");
+}
+
+fn result(ctx: &dyn Calls, cell: Rd) -> exec::LineResult {
+    reovim_sdk::decode(&ops::bytes(ctx, cell).unwrap()).unwrap()
 }

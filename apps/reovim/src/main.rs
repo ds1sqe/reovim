@@ -52,6 +52,8 @@ pub enum Fail {
     Big(String),
     /// A `--sys NAME=VALUE` the Kernel refused; nothing has started.
     Sys(String, String, reovim_kernel_interface::Error),
+    /// The reader of the output has gone.
+    Pipe,
     /// The terminal was restored after a signal.
     Signal,
     /// A hosted service the editor can continue without.
@@ -70,6 +72,7 @@ impl fmt::Display for Fail {
             Self::Sys(name, value, error) => {
                 write!(f, "--sys {name}={value}: {}", Fault::Kernel(*error))
             }
+            Self::Pipe => Ok(()),
             Self::Signal => write!(f, "ended by a signal"),
         }
     }
@@ -239,8 +242,8 @@ fn run(args: Vec<String>) -> Result<ExitCode, Fail> {
         // The app's own usage, which opens no link; the shell's `help`
         // is the one that reads the tree.
         (Some("cli"), [asked]) if asked == "--help" => {
-            println!("{USAGE}");
-            Ok(ExitCode::SUCCESS)
+            cli::write(format!("{USAGE}\n").as_bytes())
+                .map(|()| ExitCode::SUCCESS)
         }
         (Some("cli"), rest) if plain => {
             cli::run(&socket(given)?, rest, colored(color))
@@ -276,8 +279,11 @@ fn files_at(rest: &[String]) -> Result<(Option<usize>, &[String]), Fail> {
 }
 
 fn main() -> ExitCode {
-    let result =
-        startup::begin().and_then(|()| run(std::env::args().skip(1).collect()));
+    let args = std::env::args_os().skip(1).map(std::ffi::OsString::into_string);
+    let args = args.collect::<Result<_, _>>();
+    let result = startup::begin().and_then(|()| {
+        run(args.map_err(|_| Fail::Cli("an argument is not UTF-8".into()))?)
+    });
     // The server has dropped every producer. Detached saves still own
     // their reservations until installation or cleanup finishes.
     reovim_host::fs::finish_saves();
@@ -287,11 +293,17 @@ fn main() -> ExitCode {
             // `eprintln!` panics on a failed write; a terminal that
             // hung up (`Fail::Signal`) takes stderr down with it, so
             // the write's own result is dropped instead.
-            if !matches!(&fail, Fail::Typed(_, message) if message.is_empty()) {
+            let silent = match &fail {
+                Fail::Typed(_, message) => message.is_empty(),
+                fail => matches!(fail, Fail::Pipe),
+            };
+            if !silent {
                 let _ = writeln!(std::io::stderr(), "reovim: {fail}");
             }
             match fail {
                 Fail::Typed(tier, _) => ExitCode::from(tier),
+                // What a shell reports of a command SIGPIPE ended.
+                Fail::Pipe => ExitCode::from(141),
                 _ => ExitCode::FAILURE,
             }
         }

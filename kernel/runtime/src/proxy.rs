@@ -308,6 +308,8 @@ impl Proxy {
         outcome: Outcome,
     ) -> Result<(), Error> {
         let then = self.state.borrow_mut().waiting.remove(&token);
+        let now = kernel.now();
+        kernel.state.borrow_mut().pending.heard(id, token.0, now);
         // The line the level turns off is never formatted, so what it
         // needs of the outcome is taken and the rest left alone.
         let failed = outcome.as_ref().err().copied();

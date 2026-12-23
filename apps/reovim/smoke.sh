@@ -1329,10 +1329,10 @@ listed="$("$BIN" cli ls "$buffers")"
     || fail "after :bd the listing is $(tr '\n' ' ' <<< "$listed")"
 refused="$("$BIN" cli cat "$buffers/0/source" 2>&1 >/dev/null)" \
     && fail "the closed draft still answers"
-# A name the Client does not hold is not there, as the Kernel's own
-# lookup of one says, and not an op the Client cannot do.
-[[ "$refused" == *': host: coreutils.cat: Invalid' ]] \
-    || fail "the closed draft says ${refused##*: }, not Invalid"
+# A name the Client does not hold is not there, and not an op the
+# Client cannot do.
+[[ "$refused" == *": host: coreutils.cat: $buffers/0/source is missing" ]] \
+    || fail "the closed draft says ${refused##*: }"
 "$BIN" cli cat "$buffers/1/source" >/dev/null \
     || fail "the kept draft does not answer"
 keys several : c l i Enter

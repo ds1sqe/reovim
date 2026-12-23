@@ -287,6 +287,39 @@ fn returns_stream(tables: &Tables, owner: &str, name: &str) -> bool {
     })
 }
 
+/// Whether a line is `cat -raw`, alone or at the end of a pipe: its bytes
+/// are the file's, so nothing is taken out of them.
+pub fn raw_line(
+    report: &fipe::session::Report,
+    tables: &Tables,
+    node: usize,
+) -> bool {
+    use fipe::ast::{ArgumentKind, ExprKind};
+    let Some(module) = &report.module else { return false };
+    let mut line = module.entries.iter().find_map(|entry| {
+        let fipe::ast::Entry::Line(id) = entry else { return None };
+        let line = module.expr(*id)?;
+        (line.span == tables.nodes[node].span).then_some(line)
+    });
+    while let Some(ExprKind::Pipe { right, .. }) = line.map(|line| &line.kind) {
+        line = module.expr(*right);
+    }
+    let Some(ExprKind::Call { callee, arguments, .. }) =
+        line.map(|line| &line.kind)
+    else {
+        return false;
+    };
+    let named = module.expr(*callee).is_some_and(|callee| {
+        matches!(&callee.kind, ExprKind::Name(name)
+            if name.segments.last().is_some_and(|name| name == "cat"))
+    });
+    named
+        && arguments.iter().any(|argument| {
+            matches!(&argument.kind, ArgumentKind::Flag { name, value: None }
+                if name == "raw")
+        })
+}
+
 pub fn stream_line(
     report: &fipe::session::Report,
     tables: &Tables,

@@ -31,10 +31,11 @@ under the `/self` of any Client and `MODULE.NAME` under that Module. A session
 takes its declarations when it begins and learns none once it holds a line.
 
 Strings print as text and checked byte vectors retain their bytes in the
-evaluator. The process terminal strips presentation escapes with color off;
-the CLI buffer turns styles into spans and Vim status text is plain.
-Evaluation Show casts render plain data; final-value presentation uses the
-surface screen/color. The explicit `show` request field owns that distinction
+evaluator. With color off presentation escapes are stripped, but not from a
+`cat -raw` line; the CLI buffer turns styles into spans and Vim status text
+is plain. Evaluation Show casts render plain data; final-value presentation
+uses the surface screen/color. The explicit `show` request field owns that
+distinction
 ([adapter](../fipe/src/command.rs)).
 
 `env.where key` shows the active `with` value and every surface-to-root

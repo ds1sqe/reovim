@@ -264,7 +264,7 @@ fn the_expanded_line_runs_the_name_it_holds() {
     // not there is what the shell says of the run that failed, not
     // E492.
     typed(&mut tui, ":w<Tab><Tab><Tab><Tab><Tab>nothere<CR>");
-    assert!(said(&mut tui).contains("sysutils.watch: Gone"));
+    assert!(said(&mut tui).contains("sysutils.watch: nothere is missing"));
 
     // `:q` Tab Enter quits, the draft being written.
     assert_eq!(typed(&mut tui, ":q<Tab><CR>"), Step::Quit(0));

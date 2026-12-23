@@ -290,6 +290,26 @@ fn a_read_of_a_silent_client_is_busy_after_two_seconds() {
 }
 
 #[test]
+fn a_slow_client_is_heard_and_its_silence_begins_at_its_last_answer() {
+    let mut rig = rig();
+    let root = rig.root();
+    // A first listing asks for the row, its shape and its declaration.
+    let token = rig.shell.waits(&rig.kernel, Op::Children { rd: root });
+    for _ in 0..3 {
+        pass(2 * SECOND - 1);
+        assert_eq!(rig.turn(), 1);
+        let on = rig.shell.ask(&rig.kernel, Op::Ask { token });
+        assert_eq!(on, Reply::Pending(token));
+    }
+    pass(2 * SECOND - 1);
+    let on = rig.shell.ask(&rig.kernel, Op::Ask { token });
+    assert_eq!(on, Reply::Pending(token));
+    pass(1);
+    let late = rig.shell.ask(&rig.kernel, Op::Ask { token });
+    assert_eq!(late, Reply::err(Error::Busy));
+}
+
+#[test]
 fn reads_that_ran_out_do_not_count_against_their_handle() {
     let mut rig = rig();
     let mode = rig.mode();

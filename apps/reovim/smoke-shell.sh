@@ -112,6 +112,37 @@ says 'cursor=' cat "$inside/dev/windows/0/current"
 says 'is a service (directory)' cat "$inside/directories/list"
 asks dmesg > /dev/null || fail 'dmesg does not end'
 asks -c 'use client.keymap' || fail 'an api that is served is not usable'
+says '/sys/nosuch is missing' ls /sys/nosuch
+[[ $(asks ls "$inside/vim/bin" | grep -cx 'write\|bnext') == 2 ]] \
+    || fail 'the commands of Vim are not listed'
+# Every name below a target, listed and read; none may answer `Invalid`.
+walked() {
+    local socket="$1" top="$2"
+    timeout 60 "$BIN" cli --socket "$socket" tree "$top" 9 \
+        > "$DIR/tree.txt" || fail "tree $top 9 on $socket exited $?"
+    awk -F '── ' -v top="${top%/}" 'NF > 1 {
+        gsub(/│/, " ", $1); gsub(/├|└/, "", $1)
+        depth = length($1) / 4
+        at[depth] = $2
+        path = top
+        for (i = 0; i <= depth; i++) path = path "/" at[i]
+        printf "ls \"%s\"\ncat \"%s\"\n", path, path
+    }' "$DIR/tree.txt" > "$DIR/lines.txt"
+    [[ $(wc -l < "$DIR/lines.txt") -gt 200 ]] || fail "$top is short"
+    timeout 120 "$BIN" cli --socket "$socket" < "$DIR/lines.txt" \
+        2> "$DIR/walk.err" > /dev/null || [[ $? != 124 ]] \
+        || fail "the walk of $top does not end"
+    ! grep -q Invalid "$DIR/tree.txt" "$DIR/walk.err" \
+        || fail "$(grep -h Invalid "$DIR/tree.txt" "$DIR/walk.err" | head -n 3)"
+}
+walked "$shell" /
+sized bare "$DIR/aside" 100 24 "$BIN --socket $DIR/bare.sock file"
+editing bare file
+# Not all of it: the files it serves are those of the whole disk.
+walked "$DIR/bare.sock" /session/1
+walked "$DIR/bare.sock" /sys
+keys bare : q Enter
+ended bare
 # A person at another shell opens a split and reads it back.
 asks keys "$inside/dev/input/keyboard" ':vsplit<CR>'
 [[ $(asks ls "$inside/dev/windows" | wc -l) -ge 4 ]] || fail 'no new window'
