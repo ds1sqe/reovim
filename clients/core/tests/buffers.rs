@@ -1738,11 +1738,9 @@ fn framed_save_as(syntax: bool) {
     let target = oracle.resolve("/module/fs/root/new.rs").unwrap();
     let _frame = it.host.wire().frame_scope();
     it.edit(draft, 0, 0, "alpha").unwrap();
+    let request = publish::SaveAs { expected: 0, target, guarded: true };
     let job = it
-        .on(|ctx| {
-            publish::Call(ctx, draft.h)
-                .start_save_as(publish::SaveAs { expected: 0, target })
-        })
+        .on(|ctx| publish::Call(ctx, draft.h).start_save_as(request))
         .unwrap();
     let h = it.calls().open(job, Rights::READ).unwrap();
     let status = save_finished(&it, h);

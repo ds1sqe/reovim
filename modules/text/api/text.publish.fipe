@@ -11,6 +11,8 @@
 ##! the store or Buffer cause. `revision` is 0 until capture is confirmed,
 ##! then stays the captured revision through completion or failure.
 ##! Synchronous methods retain their meaning.
+##! `guarded` refuses a target that another program changes after the
+##! save starts, with the error `SourceChanged`.
 ##! `directory` carries the store status through publication. It
 ##! names the first directory made on success, the failed directory
 ##! on a directory refusal, or an empty path for neither.
@@ -28,7 +30,7 @@
 ##! use reovim_text_api::publish;
 ##! assert_eq!(publish::decl().method(4).unwrap().name, "cancel");
 ##! ```
-##! publish api, version 4.
+##! publish api, version 5.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<text.publish>
 ## The SaveAs type.
@@ -37,6 +39,8 @@ pub type SaveAs {
     pub expected: U64,
     ## The target field.
     pub target: Rd<()>,
+    ## The guarded field.
+    pub guarded: Bool,
 }
 ## The Status type.
 pub type Status {
@@ -58,6 +62,6 @@ pub save_as: (h: Rd<text.publish>) -> (target: Rd<()>) -> ()
 ## Needs WRITE.
 pub start_save: (h: Rd<text.publish>) -> (expected: U64) -> Rd<()>
 ## Needs WRITE.
-pub start_save_as: (h: Rd<text.publish>) -> (expected: U64) -> (target: Rd<()>) -> Rd<()>
+pub start_save_as: (h: Rd<text.publish>) -> (expected: U64) -> (target: Rd<()>) -> (guarded: Bool) -> Rd<()>
 ## Needs WRITE.
 pub cancel: (h: Rd<text.publish>) -> (job: Rd<()>) -> Bool

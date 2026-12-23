@@ -204,6 +204,7 @@ impl Replacement {
 pub fn start_replace(
     _: &str,
     _: Vec<u8>,
+    _: crate::fs::Expected,
     _: Option<crate::wake::Sender>,
 ) -> Result<Replacement, Error> {
     Err(Error::Unsupported)
@@ -284,6 +285,7 @@ pub fn start_new(
 pub fn start_staged(
     _: &str,
     _: u64,
+    _: crate::fs::Expected,
     _: Option<crate::wake::Sender>,
 ) -> Result<Staged, Error> {
     Err(Error::Unsupported)

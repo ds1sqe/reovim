@@ -5,7 +5,7 @@ use super::{
     Error, File, Kind, Metadata, OpenOptions, ReplaceStep, Replacement, Stat,
     Vec, io, stamp,
 };
-use crate::fs::StageError;
+use crate::fs::{Expected, StageError};
 use crate::wake::Sender;
 use alloc::string::ToString;
 use std::fs;
@@ -90,9 +90,10 @@ impl Staged {
 pub fn start_staged(
     path: &str,
     length: u64,
+    over: Expected,
     wake: Option<Sender>,
 ) -> Result<Staged, Error> {
-    start(path, length, Install::Atomic, wake)
+    start(path, length, (Install::Atomic, over), wake)
 }
 
 pub fn start_new(
@@ -100,7 +101,7 @@ pub fn start_new(
     length: u64,
     wake: Option<Sender>,
 ) -> Result<Staged, Error> {
-    start(path, length, Install::New, wake)
+    start(path, length, (Install::New, Expected::Any), wake)
 }
 
 pub fn start_copy(
@@ -108,7 +109,7 @@ pub fn start_copy(
     length: u64,
     wake: Option<Sender>,
 ) -> Result<Staged, Error> {
-    start(path, length, Install::Copy, wake)
+    start(path, length, (Install::Copy, Expected::Any), wake)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,7 +123,7 @@ enum Install {
 fn start(
     path: &str,
     length: u64,
-    install: Install,
+    how: (Install, Expected),
     wake: Option<Sender>,
 ) -> Result<Staged, Error> {
     let (sender, receiver) = mpsc::sync_channel(2);
@@ -135,15 +136,9 @@ fn start(
         RESIDENT,
         wake,
         move |name, destination| {
-            receive(
-                name,
-                destination,
-                length,
-                &receiver,
-                install,
-                taken.as_ref(),
-                |_| Ok(()),
-            )
+            let send =
+                |file: &mut File| fill(file, length, &receiver, taken.as_ref());
+            stage(name, destination, length, how, |_| Ok(()), send)
         },
     )?;
     Ok(Staged { sender, at: 0, length, sealed: false, writer })
@@ -223,41 +218,60 @@ fn create_stage(
     }
 }
 
-fn receive(
-    name: &str,
-    destination: &Path,
-    length: u64,
-    input: &Receiver<Part>,
-    install: Install,
-    taken: Option<&Sender>,
-    observe: impl FnMut(ReplaceStep) -> io::Result<()>,
-) -> Result<Stat, StageError> {
-    stage(name, destination, length, install, observe, |file| {
-        fill(file, length, input, taken)
-    })
-}
-
 pub(super) fn whole(
     name: &str,
     destination: &Path,
     bytes: &[u8],
+    over: Expected,
     observe: impl FnMut(ReplaceStep) -> io::Result<()>,
 ) -> Result<Stat, StageError> {
     stage(
         name,
         destination,
         bytes.len() as u64,
-        Install::Whole,
+        (Install::Whole, over),
         observe,
         |file| Ok(file.write_all(bytes)?),
     )
+}
+
+/// The file a save goes to, by the name it was given and by its own.
+struct Goal<'a> {
+    name: &'a str,
+    path: &'a str,
+    over: Expected,
+}
+
+impl Goal<'_> {
+    /// The last look. Only putting the copy in place comes after it, so
+    /// call it when nothing else is left to wait for.
+    fn unchanged(&self) -> Result<(), StageError> {
+        #[cfg(feature = "test-hold")]
+        crate::fs::hold::pause(self.path);
+        if self.over == Expected::Any {
+            return Ok(());
+        }
+        // A link can lead to another file by now.
+        if self.changed(self.name)? || self.changed(self.path)? {
+            return Err(StageError::Changed);
+        }
+        Ok(())
+    }
+
+    fn changed(&self, path: &str) -> Result<bool, Error> {
+        match super::stat(path) {
+            Ok(now) => Ok(self.over.changed(&now)),
+            Err(Error::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 fn stage(
     name: &str,
     destination: &Path,
     length: u64,
-    install: Install,
+    (install, over): (Install, Expected),
     mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
     send: impl FnOnce(&mut File) -> Result<(), Error>,
 ) -> Result<Stat, StageError> {
@@ -270,8 +284,9 @@ fn stage(
     } else {
         name
     };
+    let goal = Goal { name, path, over };
     let Some(mut temporary) = create_stage(path, install, linked)? else {
-        return write_in_place(path, None, &mut observe, |file| {
+        return write_in_place(&goal, None, &mut observe, |file| {
             send(file)?;
             Ok(length)
         });
@@ -291,7 +306,7 @@ fn stage(
             && !replaceable(&temporary.file, &old, install)?
         {
             return copy_link(
-                path,
+                &goal,
                 &mut temporary,
                 length,
                 &mut overwrite_started,
@@ -299,13 +314,8 @@ fn stage(
             );
         }
         observe(ReplaceStep::Written)?;
-        install_temporary(
-            path,
-            &temporary,
-            install == Install::New,
-            &mut observe,
-        )
-        .map_err(|error| replace_error(error).into())
+        let exclusive = install == Install::New;
+        install_temporary(&goal, &temporary, exclusive, &mut observe)
     })();
     // After the first overwrite the sibling may be the only whole copy.
     if result.is_err() && !overwrite_started {
@@ -362,16 +372,17 @@ fn restore_mode(file: &File, old: &Metadata) -> bool {
 }
 
 fn write_in_place(
-    path: &str,
+    goal: &Goal,
     copy: Option<&str>,
     observe: &mut impl FnMut(ReplaceStep) -> io::Result<()>,
     write: impl FnOnce(&mut File) -> Result<u64, Error>,
 ) -> Result<Stat, StageError> {
+    goal.unchanged()?;
     let mut file = OpenOptions::new()
         .write(true)
         .create(copy.is_none())
         .truncate(false)
-        .open(path)
+        .open(goal.path)
         .map_err(replace_error)?;
     let old = file.metadata()?;
     let result = write(&mut file).and_then(|len| Ok(file.set_len(len)?));
@@ -385,7 +396,7 @@ fn write_in_place(
         observe(ReplaceStep::Written)?;
         file.sync_all()?;
         observe(ReplaceStep::Synced)?;
-        Ok(stamp(path, &file.metadata()?, Kind::File))
+        Ok(stamp(goal.path, &file.metadata()?, Kind::File))
     })();
     finish.map_err(|error| {
         copy.map_or_else(
@@ -406,7 +417,7 @@ fn sync_copy(
 
 // The sibling must survive a stopped process before the first overwrite.
 fn copy_link(
-    path: &str,
+    goal: &Goal,
     temporary: &mut Temporary,
     length: u64,
     overwrite_started: &mut bool,
@@ -416,8 +427,8 @@ fn copy_link(
     temporary.file.rewind()?;
     sync_copy(&temporary.file, ReplaceStep::CopySynced, observe)?;
     sync_copy(&temporary.directory, ReplaceStep::DirectorySynced, observe)?;
-    let copy = temporary.path(path);
-    let installed = write_in_place(path, Some(&copy), observe, |out| {
+    let copy = temporary.path(goal.path);
+    let installed = write_in_place(goal, Some(&copy), observe, |out| {
         *overwrite_started = true;
         let copied = io::copy(&mut temporary.file, out)?;
         if copied != length {
@@ -430,16 +441,17 @@ fn copy_link(
 }
 
 fn install_temporary(
-    path: &str,
+    goal: &Goal,
     temporary: &Temporary,
     exclusive: bool,
     mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
-) -> io::Result<Stat> {
-    let installed =
-        stamp(&temporary.path(path), &temporary.file.metadata()?, Kind::File);
+) -> Result<Stat, StageError> {
+    let copy = temporary.path(goal.path);
+    let installed = stamp(&copy, &temporary.file.metadata()?, Kind::File);
     temporary.file.sync_all()?;
     observe(ReplaceStep::Synced)?;
-    temporary.install(path, exclusive)?;
+    goal.unchanged()?;
+    temporary.install(goal.path, exclusive).map_err(replace_error)?;
     observe(ReplaceStep::Installed)?;
     temporary.directory.sync_all()?;
     Ok(installed)

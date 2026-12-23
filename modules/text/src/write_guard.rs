@@ -67,6 +67,21 @@ impl Text {
         }
     }
 
+    /// The version a guarded save may write over: the one that supplied
+    /// the Buffer, or what another `target` holds now.
+    pub(super) fn expected(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        target: Option<Rd>,
+    ) -> Result<Option<u64>, Error> {
+        if let Some(target) = target {
+            return version(ctx, target);
+        }
+        let state = self.state.borrow();
+        Ok(state.versions.get(&rd).and_then(|(_, stamp)| stamp.version))
+    }
+
     pub(super) fn admission(
         &self,
         mut ctx: &dyn Calls,
@@ -107,9 +122,7 @@ impl write_guard::Api for Text {
                 self.read_only_job(ctx, rd, expected)
             }
             Some(check) if check.changed => Ok(Rd::NONE),
-            _ => self
-                .start_saving(ctx, rd, expected, None, None)
-                .and_then(|job| self.guard_save(job)),
+            _ => self.start_saving(ctx, rd, expected, (None, true), None),
         }
     }
 
@@ -119,6 +132,6 @@ impl write_guard::Api for Text {
         rd: Rd,
         bytes: alloc::vec::Vec<u8>,
     ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, 0, None, Some(bytes))
+        self.start_saving(ctx, rd, 0, (None, false), Some(bytes))
     }
 }

@@ -10,6 +10,8 @@ use std::path::Path;
 
 #[path = "kept.rs"]
 mod kept;
+#[path = "syncing.rs"]
+mod syncing;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum View {

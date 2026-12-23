@@ -228,6 +228,7 @@ impl Fs {
             reovim_fs_api::copy::decl(),
             store::version::decl(),
             store::admission::decl(),
+            store::guarded::decl(),
         ];
         let (flags, apis): (Flags, &[Decl]) =
             if dir { (DIR, &self.decls) } else { (FILE, &file_apis) };
@@ -327,14 +328,13 @@ impl Fs {
         let mut nodes = self.nodes.borrow_mut();
         let node = nodes.get_mut(&rd).ok_or(Error::Gone)?;
         let seen = node.seen;
-        // Directory permissions can change a listing without moving mtime.
-        let content = |obs: Observation| match obs {
-            Observation::Present(s) => {
-                Some((s.identity, s.kind, s.len, s.mtime, s.directory_mode))
+        let same = match (seen, now) {
+            (Some(Observation::Present(old)), Observation::Present(new)) => {
+                old.same_content(&new)
             }
-            Observation::Missing => None,
+            _ => seen == Some(now),
         };
-        if seen.map(content) != Some(content(now)) {
+        if !same {
             node.version = node.version.checked_add(1).ok_or(Error::NoSpace)?;
         }
         node.seen = Some(now);
@@ -519,6 +519,10 @@ impl Driver for Fs {
         }
         if api == store::admission::hash() {
             return store::admission::dispatch(self, ctx, rd, number, input)
+                .into();
+        }
+        if api == store::guarded::hash() {
+            return store::guarded::dispatch(self, ctx, rd, number, input)
                 .into();
         }
         if api == store::version::hash() {

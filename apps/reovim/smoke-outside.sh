@@ -94,6 +94,34 @@ ended kept
 [[ "$ENDED" == 0 ]] || fail 'the saved large file did not quit'
 rm "$kept"
 
+# Another program writes the file while the copy of a save is stored: the
+# copy is whole, but not yet in place. Whether the save is refused or was
+# faster than this script, what the other program wrote stays.
+stored="$DIR/stored.bin"
+truncate -s 100000000 "$stored"
+sized stored "$DIR" 132 24 "$BIN stored.bin"
+editing stored stored.bin
+keys stored ':mount hex' Enter
+shown stored '^00000000: 0000'
+keys stored 10lrA
+shown stored '^00000000: a000'
+truncate -s 5000 "$DIR/stored.new"
+printf 'THEIRS' | dd of="$DIR/stored.new" conv=notrunc status=none
+cp "$DIR/stored.new" "$DIR/stored.theirs"
+keys stored : w Enter
+end=$((SECONDS + 20))
+while ((SECONDS < end)); do
+    copy=$(stat -c %s "$stored".*~ 2>/dev/null || true)
+    [[ "$copy" == 100000000 ]] && break
+    [[ $(head -c 1 "$stored" | od -An -tx1) == ' a0' ]] && break
+done
+mv "$DIR/stored.new" "$stored"
+shown stored 'changed since reading it\|written' bottom
+cmp "$stored" "$DIR/stored.theirs" || fail 'a save lost a change made during it'
+keys stored : 'q!' Enter
+ended stored
+rm "$stored" "$DIR/stored.theirs"
+
 # A text that is not UTF-8 takes no edit; its hex view does.
 latin="$DIR/latin.txt"
 printf '\xba123456\nsecond\n' > "$latin"

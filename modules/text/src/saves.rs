@@ -4,6 +4,7 @@ use super::{
     Calls, DriverId, Error, Flags, Handle, Kind, Node, Rd, Rights, Text, Vec,
     part, publish,
 };
+use reovim_sdk::store::guarded;
 use reovim_sdk::{decode, encode, ops, store};
 
 mod stream;
@@ -29,8 +30,6 @@ pub struct Save {
     pub(super) held: Option<Handle>,
     stream: Option<Rc<RefCell<Stream>>>,
     charge: usize,
-    /// Refuse a source that another program changes before the seal.
-    guarded: bool,
     status: publish::Status,
 }
 
@@ -143,10 +142,12 @@ impl Text {
         ctx: &dyn Calls,
         rd: Rd,
         expected: u64,
-        target: Option<Rd>,
+        (target, guarded): (Option<Rd>, bool),
         partial: Option<Vec<u8>>,
     ) -> Result<Rd, Error> {
         self.saving_idle(ctx, rd)?;
+        let version =
+            if guarded { self.expected(ctx, rd, target)? } else { None };
         if self.saves.borrow().len() >= MAX_SAVES {
             return Err(Error::NoSpace);
         }
@@ -182,7 +183,8 @@ impl Text {
             self.state.borrow_mut().held += charge;
             charge
         };
-        let started = Self::start_job(ctx, rd, target, bytes, stream.as_ref());
+        let started =
+            Self::start_job(ctx, rd, (target, version), bytes, stream.as_ref());
         let (job, held) = match started {
             Ok(job) => job,
             Err(error) => {
@@ -206,7 +208,6 @@ impl Text {
                 held: Some(held),
                 stream: stream.map(|stream| Rc::new(RefCell::new(stream))),
                 charge,
-                guarded: false,
                 status,
             },
         );
@@ -253,7 +254,6 @@ impl Text {
                 held: None,
                 stream: None,
                 charge: 0,
-                guarded: false,
                 status,
             },
         );
@@ -278,7 +278,7 @@ impl Text {
     fn start_job(
         ctx: &dyn Calls,
         buffer: Rd,
-        target: Rd,
+        target: (Rd, Option<u64>),
         bytes: Vec<u8>,
         stream: Option<&Stream>,
     ) -> Result<(Rd, Handle), Error> {
@@ -295,17 +295,29 @@ impl Text {
     fn begin_save(
         mut ctx: &dyn Calls,
         job: Rd,
-        target: Rd,
+        (target, version): (Rd, Option<u64>),
         bytes: Vec<u8>,
         stream: Option<&Stream>,
     ) -> Result<Handle, Error> {
         ctx.report(job, Flags::READ, &[])?;
+        let version = match version {
+            Some(expected)
+                if ops::info(ctx, target)?.apis.contains(&guarded::hash()) =>
+            {
+                Some(expected)
+            }
+            _ => None,
+        };
         let h = ctx.open(target, Rights::WRITE)?;
-        let result = match stream {
-            Some(stream) => {
+        let result = match (stream, version) {
+            (Some(stream), Some(expected)) => guarded::Call(&mut ctx, h)
+                .begin(guarded::Stage { expected, length: stream.len() }),
+            (Some(stream), None) => {
                 store::staging::Call(&mut ctx, h).begin(stream.len())
             }
-            None => store::Call(&mut ctx, h).start(bytes),
+            (None, Some(expected)) => guarded::Call(&mut ctx, h)
+                .start(guarded::Replace { expected, bytes }),
+            (None, None) => store::Call(&mut ctx, h).start(bytes),
         };
         let _ = ops::close(ctx, h);
         let rights = if stream.is_some() {
@@ -361,32 +373,16 @@ impl Text {
         if status.done {
             return Ok(status);
         }
-        let (buffer, stream, guarded) = self
+        let (buffer, stream) = self
             .saves
             .borrow()
             .get(&rd)
-            .map(|save| (save.buffer, save.stream.clone(), save.guarded))
+            .map(|save| (save.buffer, save.stream.clone()))
             .ok_or(Error::Gone)?;
         let Some(stream) = stream else { return Ok(status) };
         let mut stream = stream.try_borrow_mut().map_err(|_| Error::Busy)?;
-        if guarded
-            && stream.sealing()
-            && self.admission(ctx, buffer)?.is_some_and(|now| now.changed)
-        {
-            return Ok(store::Status {
-                done: true,
-                error: reovim_text_api::SOURCE_CHANGED.into(),
-                ..status
-            });
-        }
         stream.pump(self, ctx, buffer, held)?;
         Ok(status)
-    }
-
-    pub(super) fn guard_save(&self, job: Rd) -> Result<Rd, Error> {
-        let mut saves = self.saves.borrow_mut();
-        saves.get_mut(&job).ok_or(Error::Gone)?.guarded = true;
-        Ok(job)
     }
 
     pub(super) fn release_save(&self, ctx: &dyn Calls, save: &mut Save) {

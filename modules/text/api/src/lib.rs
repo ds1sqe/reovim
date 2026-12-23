@@ -101,6 +101,8 @@ declare! {
     /// the store or Buffer cause. `revision` is 0 until capture is confirmed,
     /// then stays the captured revision through completion or failure.
     /// Synchronous methods retain their meaning.
+    /// `guarded` refuses a target that another program changes after the
+    /// save starts, with the error `SourceChanged`.
     /// `directory` carries the store status through publication. It
     /// names the first directory made on success, the failed directory
     /// on a directory refusal, or an empty path for neither.
@@ -118,14 +120,14 @@ declare! {
     /// use reovim_text_api::publish;
     /// assert_eq!(publish::decl().method(4).unwrap().name, "cancel");
     /// ```
-    api publish ver 4 {
+    api publish ver 5 {
         0 save() -> (): WRITE;
         1 save_as(target: Rd) -> (): WRITE;
         2 start_save(expected: u64) -> Rd: WRITE;
         3 start_save_as(request: SaveAs) -> Rd: WRITE;
         4 cancel(job: Rd) -> bool: WRITE;
     }
-    record SaveAs { expected: u64, target: Rd }
+    record SaveAs { expected: u64, target: Rd, guarded: bool }
     record Status {
         done: bool, error: utf8(ERROR_BYTES), revision: u64,
         directory: utf8(4096), partial: utf8(4096)
@@ -266,7 +268,7 @@ declare! {
 /// };
 /// assert_eq!(status.error, SOURCE_CHANGED);
 /// ```
-pub const SOURCE_CHANGED: &str = "SourceChanged";
+pub const SOURCE_CHANGED: &str = reovim_sdk::store::CHANGED;
 
 /// Machine-readable publish status for a write-protected source.
 ///

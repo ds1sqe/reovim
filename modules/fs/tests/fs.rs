@@ -931,3 +931,44 @@ fn an_older_caller_cannot_start_or_seal_a_copy_it_cannot_read() {
     assert_eq!(std::fs::read(path).unwrap(), b"old");
     assert!(!rig.dir.path("after").exists());
 }
+
+#[test]
+fn a_guarded_job_starts_only_over_the_version_it_was_given() {
+    use reovim_sdk::store::{CHANGED, guarded, version};
+    let rig = Rig::new("guarded");
+    let path = rig.dir.path("f");
+    std::fs::write(&path, b"before").unwrap();
+    let source = rig.lookup(rig.root, "f");
+    let h = rig.open(source, Rights::READ | Rights::WRITE);
+    let call = |api, method, input| {
+        let Out::Bytes(wire) = rig.ok(Op::Call { h, api, method, input })
+        else {
+            panic!("no reply")
+        };
+        wire
+    };
+    let capture = || decode::<u64>(&call(version::hash(), 0, vec![])).unwrap();
+    let begun = |expected| {
+        let bytes = b"after".to_vec();
+        let whole = encode(&guarded::Replace { expected, bytes });
+        let staged = encode(&guarded::Stage { expected, length: 0 });
+        [(0, whole, Rights::READ), (1, staged, Rights::READ | Rights::WRITE)]
+            .map(|(method, input, rights)| {
+                let job = decode(&call(guarded::hash(), method, input));
+                rig.open(job.unwrap(), rights)
+            })
+    };
+    let opened = capture();
+    std::fs::write(&path, b"theirs").unwrap();
+    std::fs::File::options()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .set_len(4)
+        .unwrap();
+    for job in begun(opened) {
+        let status = rig.save_status(job);
+        assert_eq!((status.done, status.error.as_str()), (true, CHANGED));
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"thei");
+}

@@ -29,6 +29,9 @@ pub enum StageError {
     Group,
     /// The pinned file's mode could not be preserved.
     Mode,
+    /// The file is not the one the save expects. Nothing was written
+    /// over it. See [`super::Expected`].
+    Changed,
 }
 
 impl From<Error> for StageError {

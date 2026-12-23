@@ -5,7 +5,7 @@ clients/core/src/buffers.rs 1351
 clients/core/src/dev.rs 1569
 clients/core/src/dev/windows.rs 1131
 clients/core/src/host.rs 1649
-clients/core/tests/buffers.rs 1778
+clients/core/tests/buffers.rs 1776
 clients/core/tests/dev.rs 1614
 clients/tui/src/lib.rs 1440
 clients/tui/tests/tui.rs 1821

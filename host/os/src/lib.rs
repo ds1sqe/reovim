@@ -189,7 +189,9 @@ pub mod fs {
     ///
     /// ```no_run
     /// use reovim_host::fs;
-    /// let mut write = fs::start_replace("file", b"saved".to_vec(), None)?;
+    /// let mut write = fs::start_replace(
+    ///     "file", b"saved".to_vec(), fs::Expected::Any, None,
+    /// )?;
     /// let _completion = write.poll();
     /// # Ok::<(), reovim_host::Error>(())
     /// ```
@@ -228,7 +230,8 @@ pub mod fs {
     /// The hosted backend retains at most 64 workers and 64 MiB of write
     /// payload, including jobs whose observers have closed.
     ///
-    /// `wake` is told when the write ends.
+    /// `over` is what the save may write over. `wake` is told when the
+    /// write ends.
     ///
     /// See [`Replacement`] for an example.
     ///
@@ -239,9 +242,10 @@ pub mod fs {
     pub fn start_replace(
         path: &str,
         bytes: Vec<u8>,
+        over: Expected,
         wake: Option<super::wake::Sender>,
     ) -> Result<Replacement, Error> {
-        backend::start_replace(path, bytes, wake).map(Replacement)
+        backend::start_replace(path, bytes, over, wake).map(Replacement)
     }
 
     /// Wait at process exit for installs and discarded stages to finish.
@@ -263,6 +267,12 @@ pub mod fs {
 
     mod completion;
     pub use completion::{StageError, take_dropped_partials};
+    mod expected;
+    pub use expected::Expected;
+    #[cfg(feature = "test-hold")]
+    pub(crate) mod hold;
+    #[cfg(feature = "test-hold")]
+    pub use hold::{HeldSave, hold_save};
 
     /// A bounded staged replacement; see [`start_staged`].
     pub struct Staged(backend::Staged);
@@ -316,11 +326,13 @@ pub mod fs {
     /// Dropping an unsealed stage cancels it without waiting. The next
     /// worker waits for cleanup as in [`start_replace`]. A live or sealed
     /// stage keeps the name until its worker finishes.
+    /// `over` is what the save may write over.
     /// `wake` is told each time the writer takes a part, which is when
     /// the next one can go, and when the write ends.
     ///
     /// ```no_run
-    /// let mut job = reovim_host::fs::start_staged("file", 3, None)?;
+    /// use reovim_host::fs::{Expected, start_staged};
+    /// let mut job = start_staged("file", 3, Expected::Any, None)?;
     /// if job.write(0, b"new")? { let _sealed = job.seal()?; }
     /// let _completion = job.poll();
     /// # Ok::<(), reovim_host::Error>(())
@@ -332,9 +344,10 @@ pub mod fs {
     pub fn start_staged(
         path: &str,
         length: u64,
+        over: Expected,
         wake: Option<super::wake::Sender>,
     ) -> Result<Staged, Error> {
-        backend::start_staged(path, length, wake).map(Staged)
+        backend::start_staged(path, length, over, wake).map(Staged)
     }
 
     /// Stage beside the resolved file.

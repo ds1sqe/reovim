@@ -1,7 +1,9 @@
-use super::{CHUNK, Staged};
+use super::{CHUNK, Install, Part, ReplaceStep, StageError, Staged};
 use crate::Error;
 use crate::backend::replace_tests::disk::DISK_WAIT;
 use crate::backend::replace_tests::{occupied, sibling, writable};
+use crate::fs::Expected;
+use alloc::vec::Vec;
 use std::time::Instant;
 
 #[path = "interrupted_copy_tests.rs"]
@@ -17,7 +19,7 @@ fn path(name: &str) -> std::path::PathBuf {
 fn start_staged(path: &str, length: u64) -> Result<Staged, Error> {
     let deadline = Instant::now() + DISK_WAIT;
     loop {
-        match super::start_staged(path, length, None) {
+        match super::start_staged(path, length, Expected::Any, None) {
             Err(Error::Io) => assert!(Instant::now() < deadline),
             result => return result,
         }
@@ -30,8 +32,8 @@ fn outcome(job: &mut Staged) -> Result<(), Error> {
     loop {
         if let Some(result) = job.poll() {
             return result.map(drop).map_err(|error| match error {
-                super::StageError::Host(error) => error,
-                super::StageError::OtherNames(_) => error.into(),
+                StageError::Host(error) => error,
+                StageError::OtherNames(_) => error.into(),
                 other => panic!("{other:?}"),
             });
         }
@@ -58,7 +60,7 @@ fn seal(job: &mut Staged) {
 
 #[test]
 fn a_file_that_just_lost_its_name_has_no_other_names() {
-    use super::{Install, StageError, admitted, replaceable};
+    use super::{admitted, replaceable};
     let path = path("nameless");
     let name = path.to_str().unwrap();
     let old = std::fs::File::open(&path).unwrap();
@@ -193,25 +195,13 @@ fn a_staged_save_follows_a_symbolic_link_and_keeps_it() {
 #[test]
 fn staged_failures_before_install_preserve_bytes_and_later_failure_is_truthful()
 {
-    use super::{Part, receive};
-    use crate::backend::ReplaceStep;
     let path = path("failures");
     for step in
         [ReplaceStep::Written, ReplaceStep::Synced, ReplaceStep::Installed]
     {
         std::fs::write(&path, b"before").unwrap();
-        let (sender, receiver) = std::sync::mpsc::sync_channel(2);
-        sender.send(Part::Bytes(b"after".to_vec())).unwrap();
-        sender.send(Part::Seal).unwrap();
-        let result = receive(
-            path.to_str().unwrap(),
-            &path,
-            5,
-            &receiver,
-            super::Install::Atomic,
-            None,
-            |at| injected(at, step),
-        );
+        let how = (Install::Atomic, Expected::Any);
+        let result = saved(&path, b"after", how, |at| injected(at, step));
         assert_eq!(result, Err(Error::Io.into()));
         let expected: &[u8] =
             if step == ReplaceStep::Installed { b"after" } else { b"before" };
@@ -221,10 +211,7 @@ fn staged_failures_before_install_preserve_bytes_and_later_failure_is_truthful()
     std::fs::remove_file(path).unwrap();
 }
 
-fn injected(
-    at: crate::backend::ReplaceStep,
-    step: crate::backend::ReplaceStep,
-) -> std::io::Result<()> {
+fn injected(at: ReplaceStep, step: ReplaceStep) -> std::io::Result<()> {
     if at == step {
         return Err(std::io::ErrorKind::Other.into());
     }
@@ -247,50 +234,49 @@ fn new_file_stays_absent_until_seal_and_cannot_clobber_a_racer() {
 
 #[test]
 fn new_file_preserves_a_competing_creation_after_sync() {
-    use super::{Install, Part, receive};
-    use crate::backend::ReplaceStep;
     use std::io::Write;
 
     let path = path("after-sync");
     std::fs::remove_file(&path).unwrap();
-    let name = path.to_str().unwrap();
-    let (sender, receiver) = std::sync::mpsc::sync_channel(2);
-    sender.send(Part::Bytes(b"mine".to_vec())).unwrap();
-    sender.send(Part::Seal).unwrap();
-    let result =
-        receive(name, &path, 4, &receiver, Install::New, None, |step| {
-            if step == ReplaceStep::Synced {
-                std::fs::File::create_new(&path)?.write_all(b"theirs")?;
-            }
-            Ok(())
-        });
+    let how = (Install::New, Expected::Any);
+    let result = saved(&path, b"mine", how, |step| {
+        if step == ReplaceStep::Synced {
+            std::fs::File::create_new(&path)?.write_all(b"theirs")?;
+        }
+        Ok(())
+    });
     assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
     assert_eq!(result, Err(Error::Exists.into()));
     assert_eq!(sibling(&path), None);
     std::fs::remove_file(path).unwrap();
 }
 
+/// Save `bytes` as one part, `observe` told of each step.
+fn saved(
+    path: &std::path::Path,
+    bytes: &[u8],
+    how: (Install, Expected),
+    observe: impl FnMut(ReplaceStep) -> std::io::Result<()>,
+) -> Result<crate::Stat, StageError> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(2);
+    sender.send(Part::Bytes(bytes.to_vec())).unwrap();
+    sender.send(Part::Seal).unwrap();
+    let length = bytes.len() as u64;
+    let name = path.to_str().unwrap();
+    super::stage(name, path, length, how, observe, |file| {
+        super::fill(file, length, &receiver, None)
+    })
+}
+
 fn named(
     path: &std::path::Path,
-    observe: impl FnMut(crate::backend::ReplaceStep) -> std::io::Result<()>,
-) -> Result<crate::Stat, super::StageError> {
-    let (tx, rx) = std::sync::mpsc::sync_channel(2);
-    tx.send(super::Part::Bytes(b"new".to_vec())).unwrap();
-    tx.send(super::Part::Seal).unwrap();
-    super::receive(
-        path.to_str().unwrap(),
-        path,
-        3,
-        &rx,
-        super::Install::Copy,
-        None,
-        observe,
-    )
+    observe: impl FnMut(ReplaceStep) -> std::io::Result<()>,
+) -> Result<crate::Stat, StageError> {
+    saved(path, b"new", (Install::Copy, Expected::Any), observe)
 }
 
 #[test]
 fn relative_chain_replaces_only_the_resolved_file_after_sync() {
-    use crate::backend::ReplaceStep;
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     let file = path("chain");
@@ -327,7 +313,6 @@ fn relative_chain_replaces_only_the_resolved_file_after_sync() {
 
 #[test]
 fn failed_shared_write_keeps_the_whole_copy() {
-    use crate::backend::ReplaceStep;
     use std::fs;
     let file = path("shared");
     let other = file.with_extension("other");
@@ -335,7 +320,7 @@ fn failed_shared_write_keeps_the_whole_copy() {
     let result = named(&file, |step| injected(step, ReplaceStep::Written));
     let temp = sibling(&file).unwrap();
     let expected = temp.to_str().unwrap().into();
-    assert_eq!(result, Err(super::StageError::PartWritten(expected)));
+    assert_eq!(result, Err(StageError::PartWritten(expected)));
     assert_eq!(fs::read(&temp).unwrap(), b"new");
     assert_eq!(fs::read(&file).unwrap(), fs::read(&other).unwrap());
     fs::remove_file(temp).unwrap();
@@ -403,7 +388,7 @@ fn shared_write_syncs_copy_and_directory_before_overwriting() {
 
 #[test]
 fn pinned_source_refuses_the_mismatch_that_a_copy_can_write_in_place() {
-    use super::{Install, StageError, verified};
+    use super::verified;
     use std::fs;
     use std::os::unix::fs::MetadataExt;
     let path = path("pinned-owner");
@@ -427,4 +412,155 @@ fn pinned_source_refuses_the_mismatch_that_a_copy_can_write_in_place() {
     assert_eq!(fs::read(&path).unwrap(), b"before");
     fs::remove_file(sibling).unwrap();
     fs::remove_file(path).unwrap();
+}
+
+/// Change `path` as the file another program leaves there.
+type Change = fn(&std::path::Path) -> std::io::Result<()>;
+
+const CHANGES: [(&str, Change); 5] = [
+    ("written", |path| std::fs::write(path, b"theirs")),
+    ("replaced", |path| {
+        // The size and the time are the same: only the number tells.
+        let new = path.with_extension("new");
+        std::fs::write(&new, b"theirs")?;
+        let time = std::fs::metadata(path)?.modified()?;
+        std::fs::File::options().write(true).open(&new)?.set_modified(time)?;
+        std::fs::rename(new, path)
+    }),
+    ("shorter", |path| {
+        std::fs::File::options().write(true).open(path)?.set_len(3)
+    }),
+    ("removed", |path| std::fs::remove_file(path)),
+    ("mode", |path| {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(path, mode)
+    }),
+];
+
+fn expected(path: &std::path::Path) -> Expected {
+    let found = crate::fs::stat(path.to_str().unwrap());
+    found.map_or(Expected::Missing, Expected::Same)
+}
+
+/// Save over `path` while `change` happens during the sync. The bytes
+/// `change` left and what the save answered.
+fn changed_in_sync(
+    path: &std::path::Path,
+    how: (Install, Expected),
+    change: Change,
+) -> (Option<Vec<u8>>, Result<crate::Stat, StageError>) {
+    let mut left = None;
+    let result = saved(path, b"mine", how, |step| {
+        if step == ReplaceStep::Synced {
+            change(path)?;
+            left = std::fs::read(path).ok();
+        }
+        Ok(())
+    });
+    assert_eq!(sibling(path), None);
+    (left, result)
+}
+
+#[test]
+fn a_change_made_before_the_sync_ends_is_not_written_over() {
+    let path = path("synced-change");
+    for (install, (name, change)) in [Install::Atomic, Install::Whole]
+        .iter()
+        .flat_map(|install| CHANGES.map(|change| (*install, change)))
+    {
+        std::fs::write(&path, b"before").unwrap();
+        let how = (install, Expected::Any);
+        let (_, forced) = changed_in_sync(&path, how, change);
+        assert!(forced.is_ok(), "{name}: {forced:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine", "{name}");
+        std::fs::write(&path, b"before").unwrap();
+        let how = (install, expected(&path));
+        let (left, result) = changed_in_sync(&path, how, change);
+        let found = std::fs::read(&path).unwrap();
+        if matches!(name, "removed" | "mode") {
+            assert!(result.is_ok(), "{name}: {result:?}");
+            assert_eq!(found, b"mine", "{name}");
+        } else {
+            assert_eq!(result, Err(StageError::Changed), "{name}");
+            assert_eq!(Some(found), left, "{name}");
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_file_made_before_the_sync_ends_is_not_written_over() {
+    let path = path("synced-new");
+    for install in [Install::Atomic, Install::Whole] {
+        std::fs::remove_file(&path).unwrap();
+        let how = (install, expected(&path));
+        let (_, result) =
+            changed_in_sync(&path, how, |path| std::fs::write(path, b"theirs"));
+        assert_eq!(result, Err(StageError::Changed));
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_file_written_in_place_is_looked_at_before_the_first_byte() {
+    // Two names: the copy is synced, then written into the file.
+    let file = path("synced-shared");
+    let other = file.with_extension("other");
+    std::fs::hard_link(&file, &other).unwrap();
+    let how = (Install::Whole, expected(&file));
+    let result = saved(&file, b"mine", how, |step| {
+        if step == ReplaceStep::DirectorySynced {
+            std::fs::write(&other, b"theirs")?;
+        }
+        Ok(())
+    });
+    assert_eq!(result, Err(StageError::Changed));
+    assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
+    assert_eq!(sibling(&file), None);
+    std::fs::remove_file(other).unwrap();
+    std::fs::remove_file(file).unwrap();
+    // No room for a copy: the bytes go straight into the file.
+    let (name, _) = occupied("synced-plain");
+    let file = std::path::Path::new(&name);
+    let how = (Install::Whole, expected(file));
+    std::fs::write(file, b"theirs").unwrap();
+    let result = saved(file, b"mine", how, |_| Ok(()));
+    assert_eq!(result, Err(StageError::Changed));
+    assert_eq!(std::fs::read(file).unwrap(), b"theirs");
+    writable(&name);
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_link_that_leads_to_another_file_by_the_end_is_not_followed() {
+    let path = path("synced-link");
+    let (link, other) =
+        (path.with_extension("sym"), path.with_extension("other"));
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    std::fs::write(&other, b"other").unwrap();
+    let how = (Install::Atomic, expected(&link));
+    let result = saved(&link, b"mine", how, |step| {
+        if step == ReplaceStep::Synced {
+            std::fs::remove_file(&link)?;
+            std::os::unix::fs::symlink(&other, &link)?;
+        }
+        Ok(())
+    });
+    assert_eq!(result, Err(StageError::Changed));
+    assert_eq!(std::fs::read(&path).unwrap(), b"before");
+    // The link is gone, but the file it led to was changed.
+    let how = (Install::Atomic, expected(&link));
+    let result = saved(&link, b"mine", how, |step| {
+        if step == ReplaceStep::Synced {
+            std::fs::remove_file(&link)?;
+            std::fs::write(&other, b"theirs")?;
+        }
+        Ok(())
+    });
+    assert_eq!(result, Err(StageError::Changed));
+    assert_eq!(std::fs::read(&other).unwrap(), b"theirs");
+    std::fs::remove_file(other).unwrap();
+    std::fs::remove_file(path).unwrap();
 }

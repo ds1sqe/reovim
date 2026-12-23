@@ -7,6 +7,7 @@ use super::{append, outcome, seal, sibling};
 use crate::Error;
 use crate::backend::replace_tests::disk::{DISK_WAIT, DISK_WAIT_MS};
 use crate::backend::{background_replace, reservations::on_wait};
+use crate::fs::Expected;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -40,7 +41,7 @@ fn held(name: &str, point: Hold) -> (Staged, Receiver<()>, SyncSender<()>) {
                 path,
                 destination,
                 3,
-                Install::New,
+                (Install::New, Expected::Any),
                 |_| Ok(()),
                 |file| {
                     let sent = fill(file, 3, &input, None);
@@ -162,8 +163,13 @@ fn a_whole_write_waits_for_two_interrupted_copies_in_order() {
     drop(second);
     first_wait.recv_timeout(DISK_WAIT).unwrap();
     let (wake, mut ready) = crate::wake::pair().unwrap();
-    let mut next =
-        crate::fs::start_replace(name, b"final".to_vec(), Some(wake)).unwrap();
+    let mut next = crate::fs::start_replace(
+        name,
+        b"final".to_vec(),
+        Expected::Any,
+        Some(wake),
+    )
+    .unwrap();
     release_first.send(()).unwrap();
     paused.recv_timeout(DISK_WAIT).unwrap();
     second_wait.recv_timeout(DISK_WAIT).unwrap();

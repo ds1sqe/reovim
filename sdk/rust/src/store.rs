@@ -62,6 +62,19 @@ pub use store::{Api, Call, Status, decl, dispatch, hash};
 /// ```
 pub const IS_DIRECTORY: &str = "IsDirectory";
 
+/// Completion cause of a [`guarded`] job whose source changed.
+///
+/// ```
+/// use reovim_sdk::store;
+/// let status = store::Status {
+///     done: true, error: store::CHANGED.into(),
+///     directory: String::new(),
+///     partial: String::new(),
+/// };
+/// assert_eq!(status.error, "SourceChanged");
+/// ```
+pub const CHANGED: &str = "SourceChanged";
+
 crate::declare! {
     #[allow(unused_imports)]
     /// Bounded staging for a complete durable replacement.
@@ -120,4 +133,25 @@ crate::declare! {
         0 check(expected: u64) -> State: READ;
     }
     record State { changed: bool, read_only: bool }
+}
+
+crate::declare! {
+    #[allow(unused_imports)]
+    /// Replace a source only while it holds a captured [`version`].
+    ///
+    /// `start` and `begin` return the jobs of [`Api::start`] and
+    /// [`staging`]. The job looks at the source after its copy is durable
+    /// and right before it installs it. A source changed by then ends the
+    /// job with [`CHANGED`] and keeps its bytes. A missing one is written.
+    ///
+    /// ```
+    /// use reovim_sdk::store::guarded;
+    /// assert_eq!(guarded::decl().method(1).unwrap().name, "begin");
+    /// ```
+    api guarded ver 1 {
+        0 start(request: Replace) -> Rd: WRITE;
+        1 begin(request: Stage) -> Rd: WRITE;
+    }
+    record Replace { expected: u64, bytes: [u8; u32::MAX] }
+    record Stage { expected: u64, length: u64 }
 }

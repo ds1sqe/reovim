@@ -630,7 +630,7 @@ impl publish::Api for Text {
         rd: Rd,
         expected: u64,
     ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, expected, None, None)
+        self.start_saving(ctx, rd, expected, (None, false), None)
     }
 
     fn start_save_as(
@@ -639,7 +639,8 @@ impl publish::Api for Text {
         rd: Rd,
         request: publish::SaveAs,
     ) -> Result<Rd, Error> {
-        self.start_saving(ctx, rd, request.expected, Some(request.target), None)
+        let to = (Some(request.target), request.guarded);
+        self.start_saving(ctx, rd, request.expected, to, None)
     }
 
     fn save(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {

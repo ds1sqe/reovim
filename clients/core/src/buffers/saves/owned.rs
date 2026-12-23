@@ -284,12 +284,14 @@ impl Buffers {
         turn: &Turn,
     ) -> Result<Op, Error> {
         match turn.stage {
-            Stage::Capture if turn.checked => Ok(Op::Call {
-                h: self.handle(draft)?,
-                api: reovim_text_api::write_guard::hash(),
-                method: 0,
-                input: encode(&turn.revision),
-            }),
+            Stage::Capture if turn.checked && target.is_none() => {
+                Ok(Op::Call {
+                    h: self.handle(draft)?,
+                    api: reovim_text_api::write_guard::hash(),
+                    method: 0,
+                    input: encode(&turn.revision),
+                })
+            }
             Stage::Capture => Ok(Op::Call {
                 h: self.handle(draft)?,
                 api: publish::hash(),
@@ -300,6 +302,7 @@ impl Buffers {
                         encode(&publish::SaveAs {
                             expected: turn.revision,
                             target,
+                            guarded: turn.checked,
                         })
                     },
                 ),

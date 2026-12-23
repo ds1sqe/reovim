@@ -158,6 +158,7 @@ impl Buffers {
                 publish::Call(&mut ctx, h).start_save_as(publish::SaveAs {
                     expected: revision,
                     target,
+                    guarded: checked,
                 })?
             }
         };
@@ -400,7 +401,7 @@ impl publish::Api for Buffers {
             rd,
             request.expected,
             Some(request.target),
-            false,
+            request.guarded,
         )
     }
 

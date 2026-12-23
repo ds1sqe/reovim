@@ -294,6 +294,7 @@ fn starts_save(bytes: &[u8]) -> bool {
         || api == write_guard::hash()
         || api == store::hash()
         || api == store::staging::hash()
+        || api == store::guarded::hash()
         || api == reovim_fs_api::creation::hash()
         || api == reovim_fs_api::copy::hash()
 }

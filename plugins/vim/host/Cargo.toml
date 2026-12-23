@@ -25,7 +25,7 @@ reovim-syntax-api = { path = "../../../modules/syntax/api" }
 reovim-plugin-notifications = { path = "../../notifications" }
 reovim-plugin-bufferline = { path = "../../bufferline" }
 reovim-plugin-cli = { path = "../../cli" }
-reovim-host = { path = "../../../host/os", features = ["std"] }
+reovim-host = { path = "../../../host/os", features = ["test-hold"] }
 reovim-module-elf = { path = "../../../modules/elf" }
 reovim-module-hex = { path = "../../../modules/hex" }
 reovim-plugin-markdown = { path = "../../markdown" }

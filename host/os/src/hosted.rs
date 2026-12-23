@@ -19,7 +19,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 
-use crate::fs::StageError;
+use crate::fs::{Expected, StageError};
 use crate::link::FrameError;
 use crate::term::{Event, Key};
 use crate::{Entry, Error, Kind, Stat};
@@ -188,7 +188,7 @@ pub fn write(path: &str, at: u64, bytes: &[u8]) -> Result<usize, Error> {
 pub fn replace(path: &str, bytes: &[u8]) -> Result<(), Error> {
     let reservation = REPLACING.reserved(path, 0)?;
     temporary::cleanup(&reservation.path);
-    replace_inner(path, &reservation.path, bytes, |_| Ok(()))
+    staged::whole(path, &reservation.path, bytes, Expected::Any, |_| Ok(()))
         .map(drop)
         .map_err(Into::into)
 }
@@ -201,8 +201,6 @@ enum ReplaceStep {
     Synced,
     Installed,
 }
-
-use staged::whole as replace_inner;
 
 #[path = "staged.rs"]
 mod staged;
@@ -246,10 +244,11 @@ impl Replacement {
 pub fn start_replace(
     path: &str,
     bytes: Vec<u8>,
+    over: Expected,
     wake: Option<crate::wake::Sender>,
 ) -> Result<Replacement, Error> {
     background_replace(path, bytes.len(), wake, move |name, path| {
-        replace_inner(name, path, &bytes, |_| Ok(()))
+        staged::whole(name, path, &bytes, over, |_| Ok(()))
     })
 }
 

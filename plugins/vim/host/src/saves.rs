@@ -52,8 +52,12 @@ fn start_draft(
         }
     }
     if let Some(target) = target {
-        return publish::Call(&mut ctx, h)
-            .start_save_as(publish::SaveAs { expected: 0, target });
+        let guarded = !bang;
+        return publish::Call(&mut ctx, h).start_save_as(publish::SaveAs {
+            expected: 0,
+            target,
+            guarded,
+        });
     }
     start_source(ctx, h, &apis, bang)
 }
@@ -323,16 +327,18 @@ impl Editor {
             // The Client already included this edit in the replacement.
             Overwrite::Staged => drop(self.vim.borrow_mut().fixed_eol()),
         }
-        let started = match target {
-            None => start_source(
-                ctx,
-                stay.h,
-                &ops::info(ctx, stay.draft)?.apis,
-                bang,
-            ),
-            Some(target) => publish::Call(&mut ctx, stay.h)
-                .start_save_as(publish::SaveAs { expected: 0, target }),
-        };
+        let started =
+            match target {
+                None => start_source(
+                    ctx,
+                    stay.h,
+                    &ops::info(ctx, stay.draft)?.apis,
+                    bang,
+                ),
+                Some(target) => publish::Call(&mut ctx, stay.h).start_save_as(
+                    publish::SaveAs { expected: 0, target, guarded: !bang },
+                ),
+            };
         self.watch_job(ctx, started, target, Content::Buffer(stay.draft), made)
     }
 

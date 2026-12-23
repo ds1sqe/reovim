@@ -19,8 +19,8 @@ const fn write_error(error: reovim_host::Error) -> Error {
 
 fn cause(error: host::StageError) -> String {
     use host::StageError::{
-        Group, Host, Mode, ModeChanged, NoTemporary, OtherNames, Owner,
-        PartWritten,
+        Changed, Group, Host, Mode, ModeChanged, NoTemporary, OtherNames,
+        Owner, PartWritten,
     };
     use reovim_fs_api::{KEEP_GROUP, KEEP_MODE, KEEP_OWNER, MODE_CHANGED};
     match error {
@@ -35,6 +35,7 @@ fn cause(error: host::StageError) -> String {
         Owner => KEEP_OWNER.into(),
         Group => KEEP_GROUP.into(),
         Mode => KEEP_MODE.into(),
+        Changed => store::CHANGED.into(),
     }
 }
 
@@ -88,26 +89,58 @@ impl store::Api for Fs {
         rd: Rd,
         bytes: Vec<u8>,
     ) -> Result<Rd, Error> {
+        self.replace(ctx, rd, None, bytes)
+    }
+}
+
+impl store::guarded::Api for Fs {
+    fn start(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: store::guarded::Replace,
+    ) -> Result<Rd, Error> {
+        self.replace(ctx, rd, Some(request.expected), request.bytes)
+    }
+
+    fn begin(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        request: store::guarded::Stage,
+    ) -> Result<Rd, Error> {
+        let path = self.checked(ctx, rd, true)?;
+        let stage = Stage::Atomic(Some(request.expected));
+        self.stage(ctx, rd, path, request.length, stage)
+    }
+}
+
+impl Fs {
+    fn replace(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        expected: Option<u64>,
+        bytes: Vec<u8>,
+    ) -> Result<Rd, Error> {
         if self.saves.borrow().len() >= MAX_SAVES {
             return Err(Error::NoSpace);
         }
         let path = self.checked(ctx, rd, true)?;
         self.idle(ctx, &path)?;
         let job = ctx.register(DriverId(0), ops::parent(ctx, rd)?, None)?;
-        let started = self.begin(ctx, job, rd, path, bytes);
+        let started = self.begin(ctx, job, (rd, expected), path, bytes);
         if started.is_err() {
             let _ = ctx.unregister(job);
         }
         started.map(|()| job)
     }
-}
 
-impl Fs {
     fn begin(
         &self,
         ctx: &dyn Calls,
         job: Rd,
-        source: Rd,
+        (source, expected): (Rd, Option<u64>),
         path: String,
         bytes: Vec<u8>,
     ) -> Result<(), Error> {
@@ -116,12 +149,12 @@ impl Fs {
             Flags::READ,
             &[store::version::decl(), installed::decl()],
         )?;
-        let status = prepare_parent(self, ctx, source)?;
+        let (status, over) = self.admitted(ctx, source, expected)?;
         let writer = if status.done {
             Writer::Refused
         } else {
             Writer::Whole(
-                host::start_replace(&path, bytes, self.wake.clone())
+                host::start_replace(&path, bytes, over, self.wake.clone())
                     .map_err(write_error)?,
             )
         };
@@ -210,7 +243,7 @@ impl Fs {
 
 #[derive(Clone, Copy)]
 enum Stage {
-    Atomic,
+    Atomic(Option<u64>),
     New(u64),
     Copy(u64),
 }
@@ -220,12 +253,13 @@ impl Stage {
         self,
         path: &str,
         length: u64,
+        over: host::Expected,
         wake: Option<reovim_host::wake::Sender>,
     ) -> Result<Writer, Error> {
         let writer = match self {
             Self::Copy(_) => host::start_copy(path, length, wake),
             Self::New(_) => host::start_new(path, length, wake),
-            Self::Atomic => host::start_staged(path, length, wake),
+            Self::Atomic(_) => host::start_staged(path, length, over, wake),
         }
         .map_err(write_error)?;
         Ok(Writer::Stream { writer, at: 0, length, sealed: false })
@@ -238,6 +272,52 @@ const fn pending() -> store::Status {
         error: String::new(),
         directory: String::new(),
         partial: String::new(),
+    }
+}
+
+fn refused(error: &str, directory: &str) -> store::Status {
+    store::Status {
+        done: true,
+        error: error.into(),
+        directory: directory.into(),
+        partial: String::new(),
+    }
+}
+
+impl Fs {
+    /// What a save may write over, or a finished status that refuses it.
+    /// The caller has just observed `source`.
+    fn admitted(
+        &self,
+        ctx: &dyn Calls,
+        source: Rd,
+        expected: Option<u64>,
+    ) -> Result<(store::Status, host::Expected), Error> {
+        let nodes = self.nodes.borrow();
+        let node = nodes.get(&source).ok_or(Error::Gone)?;
+        let (seen, version) = (node.seen, node.version);
+        drop(nodes);
+        let file = match seen {
+            Some(super::Observation::Present(file))
+                if file.kind == reovim_host::Kind::File =>
+            {
+                Some(file)
+            }
+            // A directory refuses the save by itself.
+            _ => None,
+        };
+        let over = match (expected, file) {
+            (None, _) => host::Expected::Any,
+            (Some(_), None) => host::Expected::Missing,
+            (Some(at), Some(file)) if at == version => {
+                host::Expected::Same(file)
+            }
+            _ => {
+                let changed = refused(store::CHANGED, "");
+                return Ok((changed, host::Expected::Any));
+            }
+        };
+        Ok((prepare_parent(self, ctx, source)?, over))
     }
 }
 
@@ -295,12 +375,7 @@ fn refused_directory(directory: &str, error: Error) -> store::Status {
         Error::Stale => reovim_fs_api::MKDIR_TAKEN,
         _ => reovim_fs_api::MKDIR_FAILED,
     };
-    store::Status {
-        done: true,
-        error: cause.into(),
-        directory: directory.into(),
-        partial: String::new(),
-    }
+    refused(cause, directory)
 }
 
 impl reovim_fs_api::copy::Api for super::sources::Issuing<'_> {
@@ -334,7 +409,13 @@ impl reovim_fs_api::creation::Api for super::sources::Issuing<'_> {
 
 impl store::staging::Api for Fs {
     fn begin(&self, ctx: &dyn Calls, rd: Rd, length: u64) -> Result<Rd, Error> {
-        self.stage(ctx, rd, self.checked(ctx, rd, true)?, length, Stage::Atomic)
+        self.stage(
+            ctx,
+            rd,
+            self.checked(ctx, rd, true)?,
+            length,
+            Stage::Atomic(None),
+        )
     }
 }
 
@@ -393,7 +474,7 @@ impl Fs {
         let creating = matches!(stage, Stage::New(_));
         let issuer = match stage {
             Stage::New(cookie) | Stage::Copy(cookie) => Some(cookie),
-            Stage::Atomic => None,
+            Stage::Atomic(_) => None,
         };
         if creating {
             ctx.report(job, flags, &[store::staged::decl()])?;
@@ -408,14 +489,14 @@ impl Fs {
                 ],
             )?;
         }
-        let status = match stage {
-            Stage::Atomic => prepare_parent(self, ctx, source)?,
-            _ => pending(),
+        let (status, over) = match stage {
+            Stage::Atomic(expected) => self.admitted(ctx, source, expected)?,
+            _ => (pending(), host::Expected::Any),
         };
         let writer = if status.done {
             Writer::Refused
         } else {
-            stage.start(&path, length, self.wake.clone())?
+            stage.start(&path, length, over, self.wake.clone())?
         };
         self.saves.borrow_mut().insert(
             job,

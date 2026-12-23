@@ -3,12 +3,23 @@ use super::reservations::{
 };
 use super::{
     Error, ErrorKind, Path, ReplaceStep, Vec, background_replace, io, mpsc,
-    replace, replace_inner,
+    replace, staged,
 };
+use crate::Stat;
+use crate::fs::{Expected, StageError};
 use alloc::{
     format,
     string::{String, ToString},
 };
+
+fn replace_inner(
+    name: &str,
+    destination: &Path,
+    bytes: &[u8],
+    observe: impl FnMut(ReplaceStep) -> io::Result<()>,
+) -> Result<Stat, StageError> {
+    staged::whole(name, destination, bytes, Expected::Any, observe)
+}
 
 fn file(name: &str) -> String {
     let path = std::env::temp_dir()

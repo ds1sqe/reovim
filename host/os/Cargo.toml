@@ -11,6 +11,8 @@ publish = false
 [features]
 default = []
 std = ["dep:crossterm", "dep:rustix"]
+# Hold a save between its sync and its look at the file, for tests.
+test-hold = ["std"]
 
 # The std backend owns raw terminal bounds and its single byte reader.
 [dependencies.crossterm]

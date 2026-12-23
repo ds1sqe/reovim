@@ -44,10 +44,15 @@ keeps the file open looks like one that sets a mode: its write is not
 noticed. A large file with a second name cannot be saved in place: use
 `:w OTHERNAME`.
 
-A large save looks at the file once more after the last byte is copied.
-Then it waits for the disk to store the copy and puts it in place. A
-change made during that time is not seen and is lost. The wait is a good
-part of the whole save, and longer on a busy disk.
+Every save first writes a copy and waits for the disk to store it. That
+takes some milliseconds for a small file and seconds for a large one on a
+busy disk. Then `:w` looks at the file again and puts the copy in place
+at once. A change made before that look refuses the save, also when the
+file is new and another program has made it. A file removed by then is
+written again. What is left is the moment between the look and the
+rename: a program that writes just then loses its change. A file written
+in place, because of its hard links, its owner or its directory, has no
+rename: a program that writes while the bytes go in mixes with them.
 
 ## A file that is not UTF-8
 

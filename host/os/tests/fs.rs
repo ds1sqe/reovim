@@ -404,7 +404,9 @@ fn a_completed_write_reports_its_own_file_after_path_replacement() {
     let file = dir.join("file");
     let path = file.to_str().unwrap();
     std::fs::write(path, b"before").unwrap();
-    let mut writer = fs::start_replace(path, b"saved".to_vec(), None).unwrap();
+    let mut writer =
+        fs::start_replace(path, b"saved".to_vec(), fs::Expected::Any, None)
+            .unwrap();
     let deadline = Instant::now() + disk::DISK_WAIT;
     while std::fs::read(path).unwrap() != b"saved" {
         assert!(Instant::now() < deadline);
@@ -459,8 +461,13 @@ fn a_staged_write_wakes_its_owner_for_each_part_and_at_the_end() {
     let dir = Dir::new("woken");
     let path = dir.path("paged");
     let (sender, mut ready) = reovim_host::wake::pair().unwrap();
-    let mut job =
-        fs::start_staged(&path, (PARTS * CHUNK) as u64, Some(sender)).unwrap();
+    let mut job = fs::start_staged(
+        &path,
+        (PARTS * CHUNK) as u64,
+        fs::Expected::Any,
+        Some(sender),
+    )
+    .unwrap();
     let bytes = vec![b'x'; CHUNK];
     let mut wakes = 0;
     for part in 0..PARTS {

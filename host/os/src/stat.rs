@@ -34,3 +34,22 @@ pub struct Stat {
     /// ```
     pub directory_mode: u32,
 }
+
+impl Stat {
+    /// Whether both describe one file with the same bytes, as far as its
+    /// number, size and time tell. A new mode of a file is no change; that
+    /// of a directory can change its listing without moving the time.
+    ///
+    /// ```no_run
+    /// let before = reovim_host::fs::stat("note")?;
+    /// reovim_host::fs::replace("note", b"other")?;
+    /// assert!(!before.same_content(&reovim_host::fs::stat("note")?));
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    #[must_use]
+    pub fn same_content(&self, other: &Self) -> bool {
+        let content =
+            |s: &Self| (s.identity, s.kind, s.len, s.mtime, s.directory_mode);
+        content(self) == content(other)
+    }
+}
