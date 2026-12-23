@@ -5,6 +5,7 @@ use super::{Draft, Drafts, Rig, flush_status, history, history_of, settle};
 mod bound;
 mod numbers;
 mod older;
+mod refused;
 mod step;
 
 fn check(it: &Drafts, draft: Draft, head: u64, published: u64) {

@@ -2,7 +2,7 @@
 //! file on the row and leaves the editor open.
 
 use super::common::call;
-use super::no_room::read;
+use super::denied::read;
 use super::queued_quit::Scene;
 use super::stop::word;
 use super::{Editor, Rc, Rig, file, lines, said, saving, typed};
@@ -401,7 +401,7 @@ fn a_failed_write_closes_a_line_half_typed_and_says_why() {
     assert_eq!(saving(&scene.host).phase, "running");
     scene.result = Err(Error::Denied);
     scene.settle();
-    assert_eq!(super::no_room::read(&scene.host, "mode"), "normal\n");
+    assert_eq!(super::denied::read(&scene.host, "mode"), "normal\n");
     let said = scene.editor.message();
     assert!(said.starts_with("E212: Can't open file"), "{said}");
 }

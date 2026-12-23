@@ -526,6 +526,8 @@ impl Draft {
         let error =
             self.flush_error.or_else(|| self.stale.map(|_| Error::Stale));
         let error =
+            error.or_else(|| self.holds_refused().then_some(Error::NoSpace));
+        let error =
             error.map_or_else(String::new, |e| crate::fault::word(e).into());
         let (notice, message) =
             self.flush_notice.as_deref().cloned().unwrap_or_default();
@@ -541,6 +543,26 @@ impl Draft {
 }
 
 impl Buffers {
+    /// The prediction, kept, under the revision `made` by the server.
+    pub(super) fn landed(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        made: Option<u64>,
+    ) -> Result<(), Error> {
+        if self.on(rd, |draft| draft.readback)? {
+            self.canonical(ctx, rd)?;
+            return self.on(rd, Draft::stored_refused);
+        }
+        self.on(rd, |draft| {
+            draft.tree = Some(predicted::landed(draft.tree()?, made)?);
+            draft.pending.clear();
+            draft.working = None;
+            draft.stored_refused();
+            Ok(())
+        })?
+    }
+
     pub(super) fn clear_flush(&self, rd: Rd) -> Result<(), Error> {
         let mut state = self.state.borrow_mut();
         let State { nodes, frozen_credit, .. } = &mut *state;
@@ -552,6 +574,8 @@ impl Buffers {
         draft.flush = None;
         draft.queued.clear();
         draft.flush_error = None;
+        // Changes taken back are not in the text that goes.
+        let _ = draft.refused.take_if(|r| r.holds());
         draft.freeze = Freeze::Idle;
         drop(state);
         self.abandon_requests(requests);

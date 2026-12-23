@@ -22,6 +22,7 @@ fn draft() -> Draft {
         queued: alloc::collections::VecDeque::new(),
         freeze: super::super::Freeze::Idle,
         flush_error: None,
+        refused: None,
         flush_notice: None,
         command: None,
         over: Rd(1),

@@ -82,6 +82,7 @@ mod history_turn;
 mod mount;
 mod pairs;
 mod readback;
+mod refused;
 mod reload;
 mod resolve;
 mod saves;
@@ -384,6 +385,8 @@ pub struct Editor {
     clipboard_read: RefCell<Option<(u64, Handle)>>,
     clipboard_writes: RefCell<Vec<Handle>>,
     flush_notice: Cell<Option<(Handle, u64)>>,
+    /// The draft whose refused change was said, at that generation.
+    kept: Cell<Option<(Rd, u64)>>,
     history: RefCell<Option<history_turn::History>>,
     draining: Cell<bool>,
     model_held: Cell<bool>,
@@ -1055,6 +1058,9 @@ impl Editor {
         }
         if let Some(greeting) = greeting {
             self.restore_notice(greeting, true);
+        } else if self.kept.get().is_some_and(|(rd, _)| rd == buffer) {
+            // The text of a file opened again is said to be unstored.
+            self.kept.set(None);
         }
         if self.spent.get() >= BUDGET {
             self.says(&format!("@: stopped after {BUDGET} keys"));
@@ -1822,9 +1828,14 @@ impl Editor {
         let h = self.handle()?;
         let mut call = draft::Call(&mut ctx, h);
         let before = call.generation()?;
-        let sent = call.sync();
-        if sent == Err(Error::NoSpace) && call.status()?.pending {
+        let draft = self.stay()?.draft;
+        if self.kept.get() == Some((draft, before)) {
+            self.edits_taken(false);
             return Ok(());
+        }
+        let sent = call.sync();
+        if sent == Err(Error::NoSpace) {
+            return self.keep_refused(ctx, (draft, h), before);
         }
         sent?;
         let status = call.status()?;
@@ -1898,7 +1909,7 @@ impl Editor {
         if asked == Some(EDIT)
             && matches!(error, Error::Invalid | Error::Denied)
         {
-            self.reload(ctx, true)?;
+            self.edit_taken_back(ctx)?;
             self.refused_edit(error)?;
             self.dropped_behind();
             return self.drop_typed(ctx);
@@ -2024,7 +2035,10 @@ impl Editor {
             Effect::Pair(scalar) => self.pair_key(ctx, scalar),
             Effect::Recorded(name) => {
                 let mut recorded = self.recorded.borrow_mut();
-                recorded.pop();
+                // Esc and the `q` that ends the macro, read as one Alt.
+                let last = recorded.pop().and_then(Key::of);
+                let alt = matches!(last, Some(Key::Alt(_)));
+                recorded.extend(alt.then(|| Key::Esc.code()));
                 self.vim.borrow_mut().recorded_keys(name, &recorded);
                 recorded.clear();
                 Ok(())
@@ -2034,8 +2048,8 @@ impl Editor {
                 Ok(())
             }
             Effect::Edits(edits) => self.send_each(ctx, &edits),
-            Effect::Undo => self.start_history(ctx, true),
-            Effect::Redo => self.start_history(ctx, false),
+            Effect::Undo => self.walk(ctx, true),
+            Effect::Redo => self.walk(ctx, false),
             Effect::Save(bang) => self.save(ctx, "", bang).map(drop),
             Effect::SaveAs(name, bang) => self.save(ctx, &name, bang).map(drop),
             Effect::Clipboard(continuation) => self.pasting(ctx, continuation),
@@ -2451,14 +2465,7 @@ impl Editor {
         else {
             return Ok(false);
         };
-        let message = self.draft_path(ctx, draft, source)?.map_or_else(
-            || String::from(E37),
-            |path| {
-                format!(
-                    "E162: No write since last change for buffer \"{path}\""
-                )
-            },
-        );
+        let message = self.unsaved_other(ctx, draft, source)?;
         let asked = if let Some(how) = quit {
             self.follow_change(ctx, draft, source, how == Quit::Force)?
         } else {
@@ -3774,41 +3781,41 @@ mod macro_queue_tests {
     }
 
     /// The Buffer refuses the state an `x` would make: the row says
-    /// so, the text on the screen is what went down, nothing is left
-    /// queued and the editor takes the next key.
+    /// so, the text stays on the screen, nothing is left queued and the
+    /// editor takes the next key.
     #[test]
     fn an_edit_the_buffer_refuses_is_a_word_and_the_editor_stands() {
         let (_rig, editor, _host, mut tui) = refusing("refused-edit");
         assert_eq!(reovim_rig::lines(&mut tui)[0], "abc");
         let step = reovim_rig::typed(&mut tui, "x");
         assert_eq!(step, reovim_client_tui::Step::Changed);
-        assert_eq!(reovim_rig::said(&mut tui), "E: edit refused: history full");
-        assert_eq!(reovim_rig::lines(&mut tui)[0], "abc", "the text stands");
+        let full = "E: history full: change kept here, not stored";
+        assert_eq!(reovim_rig::said(&mut tui), full);
+        assert_eq!(reovim_rig::lines(&mut tui)[0], "bc", "the edit stands");
         assert!(editor.queue.borrow().is_empty(), "the queue stood");
         // The editor is still here: the next key runs, and says its
         // own word over the refusal's.
         reovim_rig::typed(&mut tui, ":nohlsearch<CR>");
-        assert_eq!(reovim_rig::lines(&mut tui)[0], "abc");
-        assert_ne!(reovim_rig::said(&mut tui), "E: edit refused: history full");
+        assert_eq!(reovim_rig::lines(&mut tui)[0], "bc");
+        assert_ne!(reovim_rig::said(&mut tui), full);
     }
 
-    /// Keys behind a refused edit do not run: the second `x` flushes
-    /// what the first spliced before its own edit, and that flush is
-    /// what the Buffer refuses, so the `l` behind it goes with the
-    /// queue and the row keeps the refusal's word.
+    /// Keys behind a refused edit run: the second `x` flushes what the
+    /// first spliced before its own edit, and that flush is what the
+    /// Buffer refuses.
     #[test]
-    fn the_keys_behind_a_refused_edit_go_with_the_queue() {
+    fn the_keys_behind_a_refused_edit_still_run() {
         let (_rig, editor, host, _tui) = refusing("refused-queue");
         let keys = ['x', 'x', 'l'].map(|c| tapped(Key::Char(c), TYPED));
         editor.queue.borrow_mut().extend(keys);
         let rd = cell::resolve(&host.own(), ROOT, "/self/vim/view").unwrap();
         ops::bytes(&host.own(), rd).unwrap();
-        assert_eq!(editor.text(), "abc\n", "nothing went down");
+        assert_eq!(editor.text(), "c\n", "both edits stand");
         assert!(editor.queue.borrow().is_empty(), "a key behind it stood");
         assert_eq!(
             editor.message(),
-            "E: edit refused: history full",
-            "a key behind the refusal ran and said its own word"
+            "E: history full: change kept here, not stored",
+            "the refusal is not said"
         );
     }
 

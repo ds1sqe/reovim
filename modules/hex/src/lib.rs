@@ -27,7 +27,8 @@ use reovim_kernel_interface::{
 };
 use reovim_sdk::{encode, ops};
 use reovim_text_api::{
-    bytes, history, pages as paged, publish, readback, seen, text, write_guard,
+    bytes, history, pages as paged, publish, readback, seen, text, translate,
+    write_guard,
 };
 
 const OPEN: Flags = Flags::READ.union(Flags::WRITE);
@@ -65,7 +66,7 @@ fn released(state: &mut State, cookie: u64) -> Option<Rd> {
 }
 
 struct Hex {
-    decls: [Decl; 9],
+    decls: [Decl; 10],
     state: RefCell<State>,
 }
 
@@ -88,6 +89,7 @@ pub fn boot(_: &str) -> Booted {
             paged::decl(),
             write_guard::decl(),
             seen::decl(),
+            translate::decl(),
         ],
         state: RefCell::default(),
     });
@@ -218,6 +220,9 @@ impl Hex {
         if api == readback::hash() {
             return readback::dispatch(self, ctx, rd, number, input);
         }
+        if api == translate::hash() {
+            return translate::dispatch(self, ctx, rd, number, input);
+        }
         self.forward(ctx, rd, api, number, input)
     }
 }
@@ -286,6 +291,17 @@ impl seen::Api for Hex {
         many: text::Many,
     ) -> Result<u64, Error> {
         self.replace(ctx, rd, &many)
+    }
+}
+
+impl translate::Api for Hex {
+    fn source_edits(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        change: text::Many,
+    ) -> Result<Vec<bytes::Edit>, Error> {
+        self.translated(ctx, rd, &change).map(|(_, edits)| edits)
     }
 }
 

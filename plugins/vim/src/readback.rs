@@ -9,6 +9,8 @@ use crate::{Edit, Effect, Mode, Pos, Vim, counted, edited, minimal_edit};
 /// As many records as a Buffer keeps states.
 const RECORDS: usize = 4096;
 
+const KEPT: Made = Made::Kept { undone: false };
+
 /// Where a Visual put began, kept to place the cursor on undo and redo.
 #[derive(Clone, Copy, Debug)]
 pub struct VisualPut {
@@ -43,6 +45,9 @@ pub enum Made {
     Sent,
     /// The state of this number, or for an idle one the state it is on.
     State(u64),
+    /// In the draft only, as the Buffer had no room for it. The draft
+    /// steps over these itself, in their order.
+    Kept { undone: bool },
     /// No state of its own: it was refused.
     Nothing,
 }
@@ -95,6 +100,8 @@ pub struct Undone {
     pub walking: Option<bool>,
     /// The state that undo takes back, or that redo makes again.
     crossing: u64,
+    /// The record of a step the draft made itself, instead of `crossing`.
+    stepped: Option<usize>,
     /// The state shown, once the host has told it.
     pub at: Option<u64>,
     /// How many states a redo can make again.
@@ -115,11 +122,41 @@ impl Undone {
     /// A new change: no redo reaches what stood undone any more.
     pub(super) fn keep(&mut self, change: Change) {
         self.ahead = 0;
-        self.before.retain(|c| !c.idle.is_some_and(|idle| idle.undone));
+        self.before.retain(|c| {
+            !c.idle.is_some_and(|idle| idle.undone)
+                && c.made != (Made::Kept { undone: true })
+        });
         if self.before.len() == RECORDS {
             self.before.remove(0);
         }
         self.before.push(change);
+    }
+
+    /// Everything the draft kept is in the state `head` now, whose place
+    /// is that of the first change.
+    fn stored(&mut self, head: u64) {
+        let Some(first) = self.before.iter().position(|c| c.made == KEPT)
+        else {
+            return;
+        };
+        self.before[first].made = Made::State(head);
+        for change in self.with(KEPT) {
+            change.made = Made::Nothing;
+        }
+        for change in self.with(Made::Sent) {
+            change.made = Made::Nothing;
+        }
+    }
+
+    fn with(&mut self, made: Made) -> impl Iterator<Item = &mut Change> {
+        self.before.iter_mut().filter(move |change| change.made == made)
+    }
+
+    const fn gone_over(&mut self) {
+        self.ahead = match self.walking {
+            Some(false) => self.ahead + 1,
+            _ => self.ahead.saturating_sub(1),
+        };
     }
 
     /// The newest records, as far as the last one with a number.
@@ -130,6 +167,9 @@ impl Undone {
 
     /// The record of the step under way, if the change was made here.
     pub(super) fn crossed(&self) -> Option<&Change> {
+        if let Some(index) = self.stepped {
+            return self.before.get(index);
+        }
         let state = Made::State(self.crossing);
         let mut own = self.before.iter().rev().filter(|c| c.idle.is_none());
         own.find(|change| change.made == state)
@@ -305,6 +345,7 @@ impl Vim {
         let undone = &self.buffer_state.undone;
         let newest = undone.before.iter().rev();
         undone.at.is_none() && !undone.before.is_empty()
+            || undone.before.iter().any(|change| change.made == KEPT)
             || newest
                 .take_while(|change| !matches!(change.made, Made::State(_)))
                 .any(Change::waits)
@@ -334,6 +375,7 @@ impl Vim {
     pub fn numbered(&mut self, head: u64) {
         let undone = &mut self.buffer_state.undone;
         undone.at = Some(head);
+        undone.stored(head);
         let mut state = head;
         for change in undone.unnumbered().filter(|change| change.waits()) {
             let own = change.made == Made::Sent;
@@ -388,11 +430,78 @@ impl Vim {
     pub const fn crossed(&mut self, state: u64, head: u64) {
         let undone = &mut self.buffer_state.undone;
         undone.crossing = state;
+        undone.stepped = None;
         undone.at = Some(head);
-        undone.ahead = match undone.walking {
-            Some(false) => undone.ahead + 1,
-            _ => undone.ahead.saturating_sub(1),
+        undone.gone_over();
+    }
+
+    /// The Buffer had no room for what waits for a number: the draft
+    /// keeps it, as one change.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Vim, keyed};
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// let typed = |c| keyed(Key::Char(c), origin::TYPED, &press);
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"abcd\n");
+    /// vim.key(typed('$'));
+    /// vim.key(typed('x'));
+    /// vim.sent();
+    /// vim.unstored();
+    /// vim.key(typed('0'));
+    /// vim.key(typed('u'));
+    /// vim.stepped_over(true);
+    /// vim.loaded(b"abcd\n");
+    /// assert_eq!(vim.position(), (0, 3));
+    /// ```
+    pub fn unstored(&mut self) {
+        let mut made = KEPT;
+        for change in self.buffer_state.undone.with(Made::Sent) {
+            change.made = core::mem::replace(&mut made, Made::Nothing);
+        }
+    }
+
+    /// The undo (`back`) or redo under way went over a change the draft
+    /// keeps, for the reload after it to place the cursor.
+    /// See [`Self::kept`] for an example.
+    pub fn stepped_over(&mut self, back: bool) {
+        let undone = &mut self.buffer_state.undone;
+        let from = Made::Kept { undone: !back };
+        let mut records = undone.before.iter();
+        let index = if back {
+            records.rposition(|change| change.made == from)
+        } else {
+            records.position(|change| change.made == from)
         };
+        // With no record there is no place, as for another Client's.
+        undone.stepped = Some(index.unwrap_or(usize::MAX));
+        if let Some(change) = index.map(|index| &mut undone.before[index]) {
+            change.made = Made::Kept { undone: back };
+        }
+        undone.at = None;
+        undone.gone_over();
+    }
+
+    /// An edit that can never be is taken back alone. What the draft
+    /// keeps from before it stays.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Vim, keyed};
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"abc\n");
+    /// vim.numbered(1);
+    /// vim.key(keyed(Key::Char('x'), origin::TYPED, &press));
+    /// vim.sent();
+    /// vim.taken_back();
+    /// assert!(!vim.waits_number());
+    /// ```
+    pub fn taken_back(&mut self) {
+        for change in self.buffer_state.undone.with(Made::Sent) {
+            change.made = Made::Nothing;
+        }
     }
 
     /// Cancel the pending undo or redo cursor before reloading after

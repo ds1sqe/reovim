@@ -373,6 +373,28 @@ declare! {
 }
 
 declare! {
+    use crate::bytes::Edit;
+    use crate::text::Many;
+
+    /// What an edit of a view would do to its source, with nothing
+    /// changed: `modules/text/api/source-view.md`.
+    ///
+    /// ```
+    /// use reovim_text_api::{text, translate};
+    ///
+    /// // A hex view has the first byte's high digit in column 10.
+    /// let digit = text::Edit { at: 10, len: 1, text: "7".into() };
+    /// let change = text::Many { expected: 1, edits: vec![digit] };
+    /// // `translate::Call(&mut ctx, view).source_edits(change)` answers
+    /// // `Edit { at: 0, len: 1, bytes }`, with the whole byte.
+    /// # assert_eq!(translate::decl().methods[0].name, "source_edits");
+    /// ```
+    api translate ver 1 {
+        0 source_edits(change: Many) -> [Edit; 256]: READ;
+    }
+}
+
+declare! {
     #[allow(unused_imports)]
     /// Optional fixed-row UTF-8 presentation, with bounded page reads.
     ///

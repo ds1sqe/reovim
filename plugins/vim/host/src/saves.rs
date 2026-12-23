@@ -25,7 +25,7 @@ pub use stop::Unwritten;
 
 use super::{
     Calls, E32, E37, E212, Editor, Error, Handle, Quit, Rd, decode, format,
-    needs_eol, ops, publish, rooted, text,
+    needs_eol, ops, publish, refused, rooted, text,
 };
 
 fn start_draft(
@@ -331,6 +331,9 @@ impl Editor {
         }
         let stay = self.stay()?;
         self.save_capacity()?;
+        if !self.asked_again(ctx)? {
+            return self.refused_with(ctx, refused::NOT_WRITTEN.into());
+        }
         let overwrite = if bang && target.is_none() {
             self.prepare_overwrite(ctx, stay.draft, stay.h)?
         } else {
@@ -449,8 +452,7 @@ impl Editor {
         let job = match started {
             Ok(job) => job,
             Err(error) => {
-                let target = self.written_to(ctx, content, target);
-                return self.refused_save(ctx, target, error);
+                return self.refused_draft(ctx, content, target, error);
             }
         };
         let held = match ops::watch(ctx, job) {
@@ -533,6 +535,25 @@ impl Editor {
         })
     }
 
+    fn refused_draft(
+        &self,
+        ctx: &dyn Calls,
+        content: Content,
+        target: Option<Rd>,
+        error: Error,
+    ) -> Result<bool, Error> {
+        if let Content::Buffer(rd) = content
+            && error == Error::NoSpace
+            && refused::holds(ctx, rd)?
+        {
+            self.sync(ctx)?;
+            let message = self.not_written_word(ctx, rd)?;
+            return self.refused_with(ctx, message);
+        }
+        let target = self.written_to(ctx, content, target);
+        self.refused_save(ctx, target, error)
+    }
+
     fn refused_save(
         &self,
         ctx: &dyn Calls,
@@ -544,6 +565,14 @@ impl Editor {
             return Err(error);
         }
         let message = self.write_refusal(ctx, target, &format!("{error:?}"));
+        self.refused_with(ctx, message)
+    }
+
+    fn refused_with(
+        &self,
+        ctx: &dyn Calls,
+        message: String,
+    ) -> Result<bool, Error> {
         self.fails(&message);
         self.candidate_refused(ctx, message)?;
         Ok(false)

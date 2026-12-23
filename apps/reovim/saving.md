@@ -131,9 +131,11 @@ that the words stay. A buffer with no name is an exception: `:wa` passes
 over it with E141, and the keys behind it run. A refused write of some lines,
 such as `:2,3w NAME`, is no save of the buffer and drops nothing.
 
-An edit can be refused too, when the open texts leave no room for one. It
-is taken back, and a save typed behind it would write the old text. So the
-row names the file in the same way, and the keys behind the edit are dropped.
+An edit can be refused too, when the server has no room for its history.
+The text stays on the screen, unsaved, and keys typed behind it run. A save
+asks the server again. If there is still no room it is refused like any
+other: `E: not written: history full`. An edit that a Hex view cannot take is
+taken back, and the keys behind it are dropped.
 
 More keys can follow that were typed for the same text: the `up` of a `:up`
 whose `:` was dropped would take back a change. So when a refused edit or save

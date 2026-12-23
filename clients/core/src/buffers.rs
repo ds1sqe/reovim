@@ -54,6 +54,7 @@ mod paging;
 mod pending;
 mod predicted;
 mod refreshes;
+mod refused;
 mod saves;
 mod seen;
 mod syntax;
@@ -146,12 +147,13 @@ struct Draft {
     raw: bool,
     /// Edits go by [`seen`], or by [`text`] at an older Server.
     edits: Hash,
-    corrections: Option<(u64, readback::Changed)>,
+    corrections: Option<Box<(u64, readback::Changed)>>,
     syntax: Option<Box<Syntax>>,
     flush: Option<Box<Flush>>,
     queued: VecDeque<Box<Flush>>,
     freeze: Freeze,
     flush_error: Option<Error>,
+    refused: Option<Box<refused::Refused>>,
     flush_notice: Option<Box<(u64, String)>>,
     command: Option<Box<Command>>,
 }
@@ -178,17 +180,6 @@ impl Draft {
         self.paging
             .as_ref()
             .map_or(self.bytes.len() as u64, |page| page.shape.length)
-    }
-
-    fn over_budget(&self, edits: usize, bytes: usize) -> bool {
-        self.pending.len() + edits > EDITS
-            || self
-                .pending
-                .iter()
-                .map(|edit| edit.text.len())
-                .sum::<usize>()
-                .saturating_add(bytes)
-                > PENDING_BYTES
     }
 
     fn overflow(&mut self, edits: usize, bytes: usize) -> bool {
@@ -486,6 +477,7 @@ impl Buffers {
             queued: VecDeque::new(),
             freeze: Freeze::Idle,
             flush_error: None,
+            refused: None,
             flush_notice: None,
             command: None,
         };
@@ -708,24 +700,6 @@ impl Buffers {
                 })
                 .map(|many| (draft.edits, draft.h, many))
         })
-    }
-
-    /// The prediction, kept, under the revision `made` by the server.
-    fn landed(
-        &self,
-        ctx: &dyn Calls,
-        rd: Rd,
-        made: Option<u64>,
-    ) -> Result<(), Error> {
-        if self.on(rd, |draft| draft.readback)? {
-            return self.canonical(ctx, rd);
-        }
-        self.on(rd, |draft| {
-            draft.tree = Some(predicted::landed(draft.tree()?, made)?);
-            draft.pending.clear();
-            draft.working = None;
-            Ok(())
-        })?
     }
 
     /// The head is what a save just stored, as the server marks it:
@@ -1083,8 +1057,20 @@ impl draft::Api for Buffers {
         self.reserve_pending(ctx, rd, edits, 0).map(|_| ())
     }
 
+    fn step(&self, ctx: &dyn Calls, rd: Rd, back: bool) -> Result<bool, Error> {
+        self.refused_step(ctx, rd, back)
+    }
+
+    fn source_edits(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<draft::SourceEdits, Error> {
+        self.unstored_edits(ctx, rd)
+    }
+
     fn sync(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
-        self.flushed(ctx, rd)
+        self.synced(ctx, rd)
     }
 
     /// The other way out of `Stale`: the server's head, whole,

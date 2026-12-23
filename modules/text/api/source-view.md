@@ -37,6 +37,10 @@ Client presentations without History. Their root presentation owns the
 root READ lease across child navigation; leaving the subtree or umount
 retires all its presentations. Vim shows these Resources read-only and
 refuses mutations with E21.
+A view whose text is not its source's also answers `translate/1`:
+`source_edits` gives the source edits a change of the view would make and
+makes none. A Client copies a file with changes the Server has no room for
+by laying them over the source.
 A Client admits an already versioned Buffer directly, preserves original
 edit spans and uses source History. Normalizing views additionally supply
 [bounded readback](readback.md); the Client and Vim apply those corrections

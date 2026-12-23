@@ -4,12 +4,12 @@ mod bindings;
 mod common;
 #[path = "save/cuts.rs"]
 mod cuts;
+#[path = "save/denied.rs"]
+mod denied;
 #[path = "save/leave.rs"]
 mod leave;
 #[path = "save/left.rs"]
 mod left;
-#[path = "save/no_room.rs"]
-mod no_room;
 #[path = "save/queued_quit.rs"]
 mod queued_quit;
 #[path = "save/refused.rs"]

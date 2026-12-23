@@ -8,19 +8,20 @@ use alloc::rc::Rc;
 use reovim_client_api::draft;
 use reovim_fs_api::creation;
 use reovim_kernel_interface::Op;
-use reovim_text_api::{bytes, history, text};
+use reovim_text_api::{bytes, text};
 
 #[derive(Clone)]
 pub(super) enum Image {
     Local(Rc<Vec<u8>>),
-    Source(Rd, bytes::Snapshot),
+    /// The Buffer, and what its view changes that is not stored.
+    Source(Rd, bytes::Snapshot, Vec<draft::SourceEdit>),
 }
 
 impl Image {
     fn len(&self) -> u64 {
         match self {
             Self::Local(bytes) => bytes.len() as u64,
-            Self::Source(_, snapshot) => snapshot.length,
+            Self::Source(_, snapshot, _) => snapshot.length,
         }
     }
 
@@ -31,7 +32,7 @@ impl Image {
                 let start = usize::try_from(at).map_err(|_| Error::Invalid)?;
                 Ok(bytes[start..start + len as usize].to_vec())
             }
-            Self::Source(rd, state) => {
+            Self::Source(rd, state, edits) => {
                 let h = ctx.open(*rd, Rights::READ)?;
                 let result = bytes::Call(&mut ctx, h).read(bytes::Read {
                     expected: state.revision,
@@ -39,8 +40,23 @@ impl Image {
                     len: len as u32,
                 });
                 ops::close(ctx, h)?;
-                result
+                let mut chunk = result?;
+                laid_over(&mut chunk, at, edits);
+                Ok(chunk)
             }
+        }
+    }
+}
+
+/// What of `edits` is in `chunk`, which starts at `at`.
+fn laid_over(chunk: &mut [u8], at: u64, edits: &[draft::SourceEdit]) {
+    let bytes = edits.iter().flat_map(|e| (e.at..).zip(&e.bytes));
+    for (to, byte) in bytes {
+        let local = to.checked_sub(at).map(usize::try_from);
+        if let Some(Ok(local)) = local
+            && let Some(slot) = chunk.get_mut(local)
+        {
+            *slot = *byte;
         }
     }
 }
@@ -82,15 +98,15 @@ fn source_image(
     if status.pending || status.uncertain {
         return Err(Error::Busy);
     }
-    let local = history::Call(&mut ctx, h).current()?;
+    let unstored = draft::Call(&mut ctx, h).source_edits()?;
     let over = ctx.open(source, Rights::READ)?;
     let snapshot = bytes::Call(&mut ctx, over).snapshot();
     ops::close(ctx, over)?;
     let snapshot = snapshot?;
-    if snapshot.revision != local.head {
+    if snapshot.revision != unstored.revision {
         return Err(Error::Stale);
     }
-    Ok(Image::Source(source, snapshot))
+    Ok(Image::Source(source, snapshot, unstored.edits))
 }
 
 impl Editor {
@@ -250,3 +266,6 @@ impl Editor {
         Ok(current)
     }
 }
+
+#[cfg(test)]
+mod tests;

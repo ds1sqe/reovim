@@ -194,23 +194,35 @@ impl Hex {
         })
     }
 
-    pub(super) fn replace(
+    /// `many` as edits of the source at the revision they are made on.
+    pub(super) fn translated(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
         many: &text::Many,
-    ) -> Result<u64, Error> {
+    ) -> Result<(bytes::Snapshot, Vec<bytes::Edit>), Error> {
         let state = self.snapshot(ctx, rd)?;
         if many.expected != 0 {
             expected(&state, many.expected)?;
         }
-        let (source, h, _) = self.held(rd)?;
+        let h = self.held(rd)?.1;
         let edits = projection::edits(state.length, &many.edits, |at| {
             read(ctx, h, state.revision, at, 1)?
                 .first()
                 .copied()
                 .ok_or(Error::Invalid)
         })?;
+        Ok((state, edits))
+    }
+
+    pub(super) fn replace(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        many: &text::Many,
+    ) -> Result<u64, Error> {
+        let (state, edits) = self.translated(ctx, rd, many)?;
+        let source = self.held(rd)?.0;
         let request =
             bytes::Replace { expected: state.revision, edits: edits.clone() };
         let h = ctx.open(source, Rights::WRITE)?;

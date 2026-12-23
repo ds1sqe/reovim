@@ -11,6 +11,7 @@ use reovim_kernel_interface::{
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
 use reovim_text_api::{history, publish, source_view, text};
 
+use crate::refused::KEPT;
 use crate::{Editor, drafted};
 
 // Zero is the REPL owner; normal local Resource cookies carry the local bit.
@@ -92,7 +93,9 @@ impl Editor {
         if self.mounted.borrow().is_some() {
             return Err(Error::Busy);
         }
-        self.sync(ctx)?;
+        if !self.stored(ctx)? {
+            return Ok(KEPT.into());
+        }
         let original = self.vim.borrow().buffer().ok_or(Error::Closed)?;
         let source = self.vim.borrow().source().unwrap_or(NONE);
         let over = ops::lookup(ctx, original, "over")?;
@@ -140,7 +143,9 @@ impl Editor {
     }
 
     pub(super) fn umount(&self, ctx: &dyn Calls) -> Result<String, Error> {
-        self.sync(ctx)?;
+        if !self.stored(ctx)? {
+            return Ok(KEPT.into());
+        }
         let (original, source, views) = self
             .mounted
             .borrow()

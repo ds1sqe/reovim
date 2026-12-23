@@ -414,6 +414,19 @@ impl Vim {
         Effect::Moved
     }
 
+    /// Say what went wrong and go on: unlike [`Self::error`], no bell,
+    /// so a macro and the keys behind it still run.
+    ///
+    /// ```
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// vim.warn("W: not stored");
+    /// assert_eq!(vim.notice().2, "W: not stored");
+    /// assert!(!vim.ringing());
+    /// ```
+    pub fn warn(&mut self, message: &str) {
+        self.noted(4, String::from(message));
+    }
+
     /// Edits of a fed or global run share its first revision.
     pub(crate) fn continued(&mut self, effect: &mut Effect) {
         let Effect::Edits(edits) = effect else { return };

@@ -72,6 +72,11 @@ impl Working {
         Ok(())
     }
 
+    /// The bytes every edit since is counted from.
+    pub(in crate::buffers) fn base(&self) -> Rc<Vec<u8>> {
+        self.anchor.clone()
+    }
+
     pub(in crate::buffers) fn anchor(&self) -> Option<&Rc<Vec<u8>>> {
         self.overflow.then_some(&self.anchor)
     }

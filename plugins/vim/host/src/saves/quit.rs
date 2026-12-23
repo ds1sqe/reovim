@@ -6,8 +6,8 @@ use reovim_plugin_vim::Effect;
 use reovim_text_api::{SAVE_CANCELLED, history::Current};
 
 use super::{
-    Calls, Content, E37, E212, Editor, Error, Quit, Rd, Rights,
-    SAVE_STATUS_BYTES, String, Writing, decode, format, ops, publish, status,
+    Calls, Content, E212, Editor, Error, Quit, Rd, Rights, SAVE_STATUS_BYTES,
+    String, Writing, decode, format, ops, publish, status,
 };
 use crate::mount::all_sent;
 use crate::{ROOT, bufferlist, cell, changes, draft_source};
@@ -76,7 +76,7 @@ impl Editor {
             && !(saving
                 && self.text_state(ctx, self.stay()?.draft)? == Text::Saving)
         {
-            self.fails(E37);
+            self.fails(&self.unsaved_word(ctx)?);
             return Ok(());
         }
         if saving {

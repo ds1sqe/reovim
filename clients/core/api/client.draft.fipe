@@ -49,7 +49,11 @@
 ##! `adopt` is `reload` for a draft without edits of its own: what is
 ##! unsaved in it is then another Client's. `whose` tells for text
 ##! `history.current` calls unsaved who made it, this draft, another
-##! Client or both. Version 6 adds the two.
+##! Client or both.
+##! Edits the Server has no room for stay pending; `step` takes the
+##! last back or on again, `false` with none. `source_edits` is what
+##! a view's pending edits change in its source, at the revision they
+##! stand on, the same length and in order. Version 7 adds both.
 ##! Callers rebuild.
 ##!
 ##! ```no_run
@@ -66,7 +70,7 @@
 ##!     })
 ##! }
 ##! ```
-##! draft api, version 6.
+##! draft api, version 7.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.draft>
 ## The Refresh type.
@@ -113,6 +117,20 @@ pub type Status {
     ## The held field.
     pub held: Bool,
 }
+## The SourceEdits type.
+pub type SourceEdits {
+    ## The revision field.
+    pub revision: U64,
+    ## The edits field.
+    pub edits: Vec<SourceEdit>,
+}
+## The SourceEdit type.
+pub type SourceEdit {
+    ## The at field.
+    pub at: U64,
+    ## The bytes field.
+    pub bytes: Vec<U8>,
+}
 ## Needs WRITE.
 pub sync: (h: Rd<client.draft>) -> ()
 ## Needs WRITE.
@@ -133,3 +151,7 @@ pub cancel: (h: Rd<client.draft>) -> ()
 pub adopt: (h: Rd<client.draft>) -> ()
 ## Needs READ.
 pub whose: (h: Rd<client.draft>) -> Whose
+## Needs WRITE.
+pub step: (h: Rd<client.draft>) -> (back: Bool) -> Bool
+## Needs READ.
+pub source_edits: (h: Rd<client.draft>) -> SourceEdits

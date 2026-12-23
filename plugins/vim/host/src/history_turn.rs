@@ -145,13 +145,7 @@ impl Editor {
             return Ok(());
         }
         match result {
-            Ok(()) if self.message() == history.said => {}
-            Ok(()) if history.said.is_empty() => self.says(""),
-            Ok(()) => {
-                self.fails(&history.said);
-                // It rang when it was refused: no later key is dropped.
-                self.vim.borrow_mut().rung();
-            }
+            Ok(()) => self.said_again(&history.said),
             Err(Error::Stale) => {
                 self.warn_stale(ctx, None)?;
             }
@@ -161,6 +155,21 @@ impl Editor {
             return self.start_history(ctx, true);
         }
         Ok(())
+    }
+
+    /// After a step the row says what it `said` before: an insert that is
+    /// refused at Escape is taken back by one.
+    pub(super) fn said_again(&self, said: &str) {
+        if self.message() == said {
+            return;
+        }
+        if said.is_empty() {
+            self.says("");
+            return;
+        }
+        self.fails(said);
+        // It rang when it was refused: no later key is dropped.
+        self.vim.borrow_mut().rung();
     }
 
     fn history_waiting(&self) {

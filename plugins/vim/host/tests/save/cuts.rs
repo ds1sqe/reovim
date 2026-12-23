@@ -1,6 +1,6 @@
 //! The answer to a refused save comes before any one of the next keys.
 
-use super::no_room::holding;
+use super::denied::holding;
 use super::{common, typed};
 
 /// What is typed behind a save that the server refuses runs whole, when

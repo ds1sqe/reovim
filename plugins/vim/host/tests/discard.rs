@@ -230,11 +230,11 @@ fn a_reload_that_takes_anothers_text_keeps_that_text() {
     assert_eq!((shared(&rig).1, shared(&rig).2.as_str()), ((2, 1), EDITED));
 }
 
-/// Where only kept states fill the budget an edit is refused; a write
-/// and a forced quit need no room.
+/// Where only kept states fill the budget an edit is refused, and so is
+/// a write, which would leave that edit out; a forced quit needs no room.
 #[test]
 fn kept_states_that_fill_the_budget_refuse_only_edits() {
-    for (keys, end) in [(":w<CR>", (3, 3)), (":q!<CR>", (2, 1))] {
+    for (keys, end) in [(":w<CR>", (3, 1)), (":q!<CR>", (2, 1))] {
         let rig = Rig::holding("discard-full", 31);
         rig.file("f", OPENED.as_bytes());
         let mut first = Person::attached(&rig);

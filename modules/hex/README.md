@@ -71,6 +71,9 @@ one source History child on acceptance, including identical-value edits.
 source head; a nonzero expected must match. Source byte calls always use
 the captured nonzero head. An edit racing a source change returns `Stale`.
 
+`translate.source_edits` answers those source edits, in order and of the
+same length, and makes none; `expected` and refusals are as above.
+
 Insertion, deletion, Unicode, offsets, separators, newlines and missing-byte
 padding edits are `Invalid`, with no source effect. A span crossing lane or
 formatting boundaries is also `Invalid`. Source write denial is `Denied`;

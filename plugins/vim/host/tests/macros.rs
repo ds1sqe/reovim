@@ -29,6 +29,23 @@ fn recording_and_append_are_visible_without_changing_unnamed() {
     assert_eq!(cat(&host, "registers/\""), "a");
 }
 
+/// A terminal that reads Esc and the ending `q` at once sends one Alt:
+/// the `q` is not in the macro, the Esc is.
+#[test]
+fn an_escape_read_with_the_ending_q_stays_in_the_macro() {
+    let rig = Rig::new("macro-alt-q");
+    rig.file("file", b"abc\n");
+    let host = rig.utilities();
+    let mut tui =
+        opened(&host, one(Editor::new()), Clip::none(), "", Some("file"), None)
+            .unwrap();
+    typed(&mut tui, "qaiX<M-q>");
+    assert_eq!(cat(&host, "recording"), "");
+    assert_eq!(cat(&host, "registers/a"), "iX\u{1b}");
+    typed(&mut tui, "@ax");
+    assert_eq!(lines(&mut tui)[0], "Xabc");
+}
+
 #[test]
 fn replay_never_writes_keyboard_events() {
     let rig = Rig::new("macro-stream");

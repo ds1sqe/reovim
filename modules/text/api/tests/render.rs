@@ -72,6 +72,14 @@ fn canonical_readback_rendering_matches() {
 }
 
 #[test]
+fn translate_rendering_matches() {
+    assert_eq!(
+        include_str!("../text.translate.fipe"),
+        reovim_text_api::translate::text("text")
+    );
+}
+
+#[test]
 fn fixed_row_pages_rendering_matches() {
     assert_eq!(
         include_str!("../text.pages.fipe"),

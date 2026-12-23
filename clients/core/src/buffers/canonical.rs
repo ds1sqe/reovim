@@ -6,7 +6,7 @@ use core::ops::Range;
 use reovim_kernel_interface::Error;
 use reovim_text_api::{history, pages, readback, text};
 
-use super::{Buffers, Calls, Conflict, Draft, Rc, Rd};
+use super::{Box, Buffers, Calls, Conflict, Draft, Rc, Rd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Geometry {
@@ -122,7 +122,7 @@ pub(super) fn corrected(
     }
     draft.generation = generation;
     change.revision = generation;
-    draft.corrections = Some((before, change));
+    draft.corrections = Some(Box::new((before, change)));
     draft.tree = Some(tree);
     draft.pending.clear();
     draft.working = None;
@@ -250,7 +250,7 @@ fn pending_corrections(
     draft: &Draft,
     expected: u64,
 ) -> Result<readback::Changed, Error> {
-    let (before, change) = draft.corrections.as_ref().ok_or(Error::Stale)?;
+    let (before, change) = draft.corrections.as_deref().ok_or(Error::Stale)?;
     if expected != *before {
         return Err(Error::Stale);
     }

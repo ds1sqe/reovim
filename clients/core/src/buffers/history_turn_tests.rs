@@ -114,6 +114,7 @@ pub(in crate::buffers) fn candidate(tree: history::Tree) -> Draft {
         queued: VecDeque::new(),
         freeze: super::super::Freeze::Idle,
         flush_error: None,
+        refused: None,
         flush_notice: None,
         command: None,
     }

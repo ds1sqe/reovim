@@ -150,7 +150,7 @@ impl Editor {
         mut ctx: &dyn Calls,
         rd: Rd,
     ) -> Result<(), Error> {
-        let mounted = self.mounted_file(rd);
+        let (mounted, shown) = (self.mounted_file(rd), rd);
         let rd = mounted.as_ref().map_or(rd, |(original, _)| *original);
         let Some(source) = super::draft_source(ctx, rd)? else {
             return Ok(());
@@ -158,6 +158,7 @@ impl Editor {
         if !ops::info(ctx, rd)?.apis.contains(&outside::hash()) {
             return Ok(());
         }
+        super::refused::forget_shown(ctx, shown)?;
         let h = ctx.open(rd, Rights::WRITE)?;
         let mut file = outside::Call(&mut ctx, h);
         let result = match mounted {
@@ -350,7 +351,7 @@ impl Editor {
             self.fails(E37);
             return Ok(());
         }
-        let again = || self.take_file(ctx, stay.draft, stay.h, modified);
+        let again = || self.take_file(ctx, stay.draft, stay.h);
         let mut result = self.with_room(ctx, file, again);
         // A file read from the disk in pages has no refresh of its own.
         let paged = result == Err(Error::Unsupported);
@@ -396,15 +397,17 @@ impl Editor {
         Ok(warned)
     }
 
-    /// Bring a draft up to date, and with `discard` drop its edits.
+    /// Bring a draft up to date. The edits made here are given up.
     fn take_file(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
         h: Handle,
-        discard: bool,
     ) -> Result<(), Error> {
-        if discard {
+        if super::refused::forget(ctx, h)? {
+            self.redrawn(ctx, rd)?;
+        }
+        if peers::mine(ctx, h)? {
             return self.refresh_file(ctx, rd, h, true);
         }
         self.check_file(ctx, rd, true).map(drop)
@@ -641,7 +644,8 @@ fn moved(mut ctx: &dyn Calls, rd: Rd, h: Handle) -> Result<Moved, Error> {
         return Ok(Moved::On);
     }
     let status = call.status()?;
-    if status.pending || status.uncertain {
+    // Text the Server refused is ahead of it, not behind.
+    if status.pending || status.uncertain || !status.error.is_empty() {
         return Ok(Moved::No);
     }
     let mine = history::Call(&mut ctx, h).current()?;

@@ -377,3 +377,32 @@ fn a_view_passes_the_guard_of_its_source_but_never_a_partial_write() {
     assert_eq!(guard.write_partial(b"rows".into()), Err(Error::Unsupported));
     assert_eq!(rig.disk("f"), b"their bytes");
 }
+
+#[test]
+fn an_edit_is_translated_without_being_made() {
+    use reovim_text_api::translate;
+    let rig = Rig::new("hex-translate");
+    rig.load("hex", reovim_module_hex::boot("")).unwrap();
+    rig.file("f", b"one two\n");
+    let host = rig.host();
+    let mut ctx = &host.own() as &dyn Calls;
+    let source = buffer(ctx, "f");
+    let (_, h) = mounted(ctx, source);
+    let edit = |at, text: &str| text::Edit {
+        at,
+        len: text.len() as u64,
+        text: text.into(),
+    };
+    let mut asked = |expected, edits| {
+        let change = text::Many { expected, edits };
+        translate::Call(&mut ctx, h).source_edits(change)
+    };
+    // The first byte in both lanes, then the low digit of the third.
+    let edits = vec![edit(51, "Z"), edit(10, "7"), edit(16, "1")];
+    let made = |at, byte| bytes::Edit { at, len: 1, bytes: vec![byte] };
+    let expected = vec![made(0, 0x7a), made(2, 0x61)];
+    assert_eq!(asked(1, edits), Ok(expected));
+    assert_eq!(asked(2, vec![edit(10, "7")]), Err(Error::Stale));
+    assert_eq!(asked(1, vec![edit(10, "z")]), Err(Error::Invalid));
+    assert_eq!(ops::bytes(ctx, source).unwrap(), b"one two\n");
+}
