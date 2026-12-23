@@ -155,7 +155,9 @@ impl Editor {
     ) -> Result<bool, Error> {
         let stay = self.stay()?;
         let shown = (!lost).then_some(stay.h);
-        let loaded = load_source(ctx, (theirs.buffer, theirs.source), shown);
+        let file = (theirs.buffer, theirs.source);
+        let loaded =
+            self.with_room(ctx, file.1, || load_source(ctx, file, shown));
         if loaded == Err(Error::Stale) {
             return Ok(false);
         }

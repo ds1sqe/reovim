@@ -17,7 +17,16 @@ pub struct Input {
     cache: VecDeque<(u64, Vec<u8>)>,
 }
 
-pub fn open(mut ctx: &dyn Calls, source: Rd) -> Result<Option<Input>, Error> {
+pub fn open(ctx: &dyn Calls, source: Rd) -> Result<Option<Input>, Error> {
+    let Some(input) = leased(ctx, source)? else { return Ok(None) };
+    if input.length <= EAGER_BYTES {
+        let _ = ops::close(ctx, input.held);
+        return Ok(None);
+    }
+    Ok(Some(input))
+}
+
+fn leased(mut ctx: &dyn Calls, source: Rd) -> Result<Option<Input>, Error> {
     if !ops::info(ctx, source)?.apis.contains(&source::hash()) {
         return Ok(None);
     }
@@ -26,11 +35,15 @@ pub fn open(mut ctx: &dyn Calls, source: Rd) -> Result<Option<Input>, Error> {
     let _ = ops::close(ctx, h);
     let lease = lease?;
     let held = ctx.open(lease.over, Rights::READ)?;
-    if lease.length <= EAGER_BYTES {
-        let _ = ops::close(ctx, held);
-        return Ok(None);
-    }
     Ok(Some(Input::new(held, lease.length)))
+}
+
+/// How many bytes `source` has now.
+pub fn length(ctx: &dyn Calls, source: Rd) -> Result<u64, Error> {
+    let Some(input) = leased(ctx, source)? else {
+        return crate::fetch(ctx, source).map(|bytes| bytes.len() as u64);
+    };
+    ops::close(ctx, input.held).map(|()| input.length)
 }
 
 impl Input {

@@ -3,11 +3,11 @@
 mod common;
 
 use common::one;
-use reovim_client_api::Key;
+use reovim_client_api::{Key, draft};
 use reovim_kernel_interface::{Calls, Rights};
 use reovim_plugin_vim_host::Editor;
 use reovim_rig::{Rig, opened, typed};
-use reovim_sdk::{cell, ops};
+use reovim_sdk::{cell, ops, walk::ROOT};
 use reovim_text_api::{history, text};
 
 #[test]
@@ -530,11 +530,25 @@ fn edits_undo_and_a_write_go_on_past_the_history_bound() {
     reovim_rig::finish_write(&host, &mut tui);
     assert_eq!(rig.disk("file"), b"cdefgh\n");
     let texts = ["bcdefgh", "abcdefgh", "Abcdefgh", "abcdefgh", "Abcdefgh"];
+    let mut said = Vec::new();
     for text in texts.into_iter().chain(["abcdefgh", "abcdefgh"]) {
         typed(&mut tui, "u");
         assert_eq!(editor.text(), format!("{text}\n"));
-        assert_eq!(editor.message(), "", "one step back to {text}");
+        said.push(editor.message());
     }
+    let (passed, rest) = said.split_last().unwrap();
+    assert!(rest.iter().all(String::is_empty), "one step each: {rest:?}");
+    assert!(passed.starts_with("several changes in one step"), "{passed}");
+    // A step on, as a script takes it, says the same.
+    let own = host.own();
+    let mut ctx: &dyn Calls = &own;
+    let rd = cell::resolve(ctx, ROOT, "/self/dev/buffers/0").unwrap();
+    let h = ctx.open(rd, Rights::READ | Rights::WRITE).unwrap();
+    history::Call(&mut ctx, h).redo().unwrap();
+    let status = draft::Call(&mut ctx, h).status().unwrap();
+    assert_eq!(&status.message, passed);
+    ops::close(ctx, h).unwrap();
+    typed(&mut tui, "u");
     typed(&mut tui, "u");
     assert_eq!(editor.message(), "Already at oldest change");
     assert_eq!(editor.text(), "abcdefgh\n", "the text as opened");

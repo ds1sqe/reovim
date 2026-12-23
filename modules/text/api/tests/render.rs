@@ -86,3 +86,11 @@ fn external_refresh_rendering_matches() {
         reovim_text_api::refresh::text("text")
     );
 }
+
+#[test]
+fn leaving_rendering_matches() {
+    assert_eq!(
+        include_str!("../text.leaving.fipe"),
+        reovim_text_api::leaving::text("text")
+    );
+}

@@ -1,0 +1,36 @@
+##! Beside `open`: where opening or reading `source` again is
+##! `NoSpace`, `leaving` says what the caller has to close for it.
+##!
+##! `going` are the first of the sources `held`, its own, that are
+##! enough, or none where all are too few. One with an unsaved text
+##! or that another holds too is never among them. One whose file
+##! changed since goes after the others. It stays when it was changed
+##! and saved here before, and so does one whose file cannot be read,
+##! as the text may be the last copy. `stays` names the largest of
+##! these where they are what is missing, or is `NONE`. Opened
+##! again, each still shows its text, but for one whose file is past
+##! 64 MiB; it can go once its file has a text read or saved here.
+##!
+##! ```
+##! use reovim_text_api::leaving;
+##! assert_eq!(leaving::decl().method(0).unwrap().name, "leaving");
+##! ```
+##! leaving api, version 1.
+## The resource at `path` that offers this api.
+pub at: (path: String) -> Rd<text.leaving>
+## The Ask type.
+pub type Ask {
+    ## The source field.
+    pub source: Rd<()>,
+    ## The held field.
+    pub held: Vec<Rd<()>>,
+}
+## The Left type.
+pub type Left {
+    ## The going field.
+    pub going: Vec<Rd<()>>,
+    ## The stays field.
+    pub stays: Rd<()>,
+}
+## Needs WRITE.
+pub leaving: (h: Rd<text.leaving>) -> (source: Rd<()>) -> (held: Vec<Rd<()>>) -> Left

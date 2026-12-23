@@ -177,6 +177,7 @@ impl Rig {
     ) -> Reply<Out> {
         let api = match api {
             "open" => open::hash(),
+            "leaving" => reovim_text_api::leaving::hash(),
             "text" => text::hash(),
             "history" => history::hash(),
             "bytes" => bytes::hash(),

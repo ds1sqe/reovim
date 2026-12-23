@@ -11,6 +11,7 @@ use core::cell::RefCell;
 use crate::history::{Node, Tree};
 use crate::pieces::{Patch, Pieces};
 use reovim_kernel_interface::Error;
+use reovim_text_api::SEVERAL;
 
 /// The most states one History keeps: the declared bound of `Tree`.
 const STATES: usize = reovim_text_api::HISTORY_STATES as usize;
@@ -51,6 +52,8 @@ pub struct History {
     newest: u64,
     head: u64,
     published: u64,
+    /// The published text was made here, not read from its file.
+    pub ours: bool,
     pieces: Option<Pieces>,
     piece_slots: usize,
 }
@@ -73,6 +76,7 @@ impl History {
             newest: 1,
             head: 1,
             published: 1,
+            ours: false,
             pieces: None,
             piece_slots: 0,
         }
@@ -121,6 +125,7 @@ impl History {
             newest: 1,
             head: 1,
             published: 1,
+            ours: false,
             pieces: Some(Pieces::new(length)),
             piece_slots: 2,
         }
@@ -227,8 +232,14 @@ impl History {
         texts.map(|state| (state.id, state.charge)).collect()
     }
 
-    /// State `rev` forgotten: each child hangs from its parent, and
-    /// one kept as patches has these patches come before its own.
+    /// The bytes of every text here.
+    pub fn charge(&self) -> usize {
+        self.states.iter().map(|state| state.charge).sum()
+    }
+
+    /// State `rev` forgotten: each child hangs from its parent, labelled
+    /// [`SEVERAL`], and one kept as patches has these patches come
+    /// before its own.
     /// The bytes the budget gets back.
     pub fn dropped(&mut self, rev: u64) -> usize {
         let Some(index) = self.index(rev) else { return 0 };
@@ -236,6 +247,7 @@ impl History {
         let children = self.states[index..].iter_mut();
         for child in children.filter(|state| state.parent == rev) {
             child.parent = gone.parent;
+            child.label = String::from(SEVERAL);
             child.abandoned |= gone.abandoned;
             child.value.follow(&gone.value);
         }
@@ -257,6 +269,7 @@ impl History {
 
     /// Head is what a `save` just stored.
     pub const fn published(&mut self) {
+        self.ours |= self.published != self.head;
         self.published = self.head;
     }
 
@@ -268,6 +281,7 @@ impl History {
         if self.state(revision).is_none() {
             return Err(reovim_kernel_interface::Error::Stale);
         }
+        self.ours |= self.published != revision;
         self.published = revision;
         Ok(())
     }

@@ -115,6 +115,7 @@ mod references;
 use references::resolve_reference;
 use source_names::rooted;
 mod repl;
+mod room;
 mod rows;
 mod slices;
 mod syntax_folds;
@@ -383,6 +384,7 @@ pub struct Editor {
     save_state: RefCell<reovim_client_api::saving::State>,
     stay: RefCell<Option<Rc<Stay>>>,
     stays: RefCell<BTreeMap<Rd, Rc<Stay>>>,
+    room: room::Room,
     home: Cell<Option<Rd>>,
     window_owner: Cell<Option<Rd>>,
     legacy: RefCell<Option<Rc<Cells>>>,
@@ -950,7 +952,7 @@ impl Editor {
             .or_else(|| local_draft(ctx, ask.target));
         let buffer = match held {
             Some(draft) => draft,
-            None if ask.target != NONE => drafted(ctx, Some(ask.target))?,
+            None if ask.target != NONE => self.roomed(ctx, ask.target)?,
             None => self.create_draft(ctx, &ask.name)?,
         };
         let source = draft_source(ctx, buffer)?;
@@ -1609,6 +1611,9 @@ impl Editor {
             || self.save_waiting()
         {
             return Ok(false);
+        }
+        if self.say_help(ctx)? {
+            return Ok(true);
         }
         self.notebook_cut(ctx, 0)?;
         if self.fold_input_waits(ctx)? {
@@ -2590,7 +2595,9 @@ impl Editor {
         call: &mut reovim_client_api::windows::windows::Call<'_, &dyn Calls>,
         draft: Rd,
     ) -> Result<bool, Error> {
-        let Some((window, tab)) = displayed_window(ctx, call, draft)? else {
+        let Some((window, tab)) =
+            window_commands::displayed_window(ctx, call, draft)?
+        else {
             return Ok(false);
         };
         let before = call.current()?;
@@ -3076,21 +3083,6 @@ fn other_unsaved(
             && unsaved_draft(ctx, draft)?
         {
             return Ok(Some((draft, source)));
-        }
-    }
-    Ok(None)
-}
-
-fn displayed_window(
-    ctx: &dyn Calls,
-    call: &mut reovim_client_api::windows::windows::Call<'_, &dyn Calls>,
-    draft: Rd,
-) -> Result<Option<(Rd, Rd)>, Error> {
-    let root = cell::resolve(ctx, ROOT, "/self/dev/windows")?;
-    for window in ops::children(ctx, root)? {
-        let info = call.inspect(window)?;
-        if info.over == draft {
-            return Ok(Some((window, info.tab)));
         }
     }
     Ok(None)

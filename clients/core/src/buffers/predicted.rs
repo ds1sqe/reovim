@@ -9,6 +9,8 @@
 
 use super::{String, history};
 
+use reovim_text_api::SEVERAL;
+
 /// As many nodes as modules/text keeps.
 const STATES: usize = reovim_text_api::HISTORY_STATES as usize;
 
@@ -40,5 +42,6 @@ fn drop_oldest(tree: &mut history::Tree) {
     let children = tree.nodes[index..].iter_mut();
     for child in children.filter(|node| node.parent == gone.id) {
         child.parent = gone.parent;
+        child.label = String::from(SEVERAL);
     }
 }

@@ -5,6 +5,7 @@ use super::{
     DONE, Error, Handle, Node, Op, Out, Reply, Rig, Rights, bytes, encode,
     node, raw_replace,
 };
+use reovim_text_api::SEVERAL;
 
 mod loads;
 mod model;
@@ -63,7 +64,10 @@ fn reloaded(
     let Out::Bytes(wire) = rig.ok(Op::Call { h, api, method, input }) else {
         panic!("reload");
     };
-    let job = rig.open(reovim_sdk::decode(&wire).unwrap(), Rights::READ);
+    ended(rig, rig.open(reovim_sdk::decode(&wire).unwrap(), Rights::READ))
+}
+
+fn ended(rig: &Rig, job: Handle) -> reovim_module_text::refresh::Status {
     loop {
         let read = rig.ok(Op::Read { h: job, at: 0, len: 128 });
         let Out::Bytes(wire) = read else { panic!("reload status") };
@@ -83,7 +87,7 @@ fn dropped_one(rig: &Rig, h: Handle, label: &str) {
     let (nodes, head, published) = rig.tree(h);
     assert_eq!((head, published), (STATES + 1, 1), "{label}");
     assert_eq!(nodes.len() as u64, STATES, "{label}: the declared bound");
-    assert_eq!(nodes[..2], [node(1, 0, "open"), node(3, 1, "replace")]);
+    assert_eq!(nodes[..2], [node(1, 0, "open"), node(3, 1, SEVERAL)]);
     assert_eq!(nodes.last(), Some(&node(STATES + 1, STATES, label)));
 }
 
@@ -127,7 +131,7 @@ fn a_child_shows_its_closest_kept_ancestor_and_ids_keep_counting() {
     let (nodes, head, published) = rig.tree(h);
     assert_eq!((head, published), (STATES + 4, 1));
     assert_eq!(nodes.len() as u64, STATES);
-    assert_eq!(nodes[..2], [node(1, 0, "open"), node(6, 1, "replace")]);
+    assert_eq!(nodes[..2], [node(1, 0, "open"), node(6, 1, SEVERAL)]);
     assert!(nodes.windows(2).all(|pair| pair[0].0 < pair[1].0), "ascending");
     assert_eq!(goto(&rig, h, 5), INVALID, "a dropped id is never reused");
     assert_eq!(undo(&rig, h), DONE);
@@ -143,7 +147,7 @@ fn a_child_shows_its_closest_kept_ancestor_and_ids_keep_counting() {
     let (nodes, head, _) = rig.tree(h);
     assert_eq!(head, STATES + 5);
     assert_eq!(nodes.last(), Some(&node(STATES + 5, 1, "replace")));
-    assert_eq!(nodes[1], node(7, 1, "replace"), "6 made way for it");
+    assert_eq!(nodes[1], node(7, 1, SEVERAL), "6 made way for it");
 }
 
 /// Once a save has moved `published` off the first state, that state
@@ -161,7 +165,7 @@ fn after_a_drop_a_reader_sees_gaps_and_roots_and_undo_stops_at_each() {
     let (nodes, head, published) = rig.tree(h);
     assert_eq!((head, published), (STATES + 1, STATES));
     let roots: Vec<&Node> = nodes.iter().filter(|n| n.1 == 0).collect();
-    assert_eq!(roots, [&node(2, 0, "replace"), &node(3, 0, "replace")]);
+    assert_eq!(roots, [&node(2, 0, SEVERAL), &node(3, 0, SEVERAL)]);
     assert_eq!(nodes[2], node(4, 3, "replace"));
     for root in [2, 3] {
         assert_eq!(goto(&rig, h, root), DONE);
@@ -171,7 +175,7 @@ fn after_a_drop_a_reader_sees_gaps_and_roots_and_undo_stops_at_each() {
     assert_eq!(goto(&rig, h, STATES + 1), DONE);
     filled(&rig, h, STATES + 1, STATES + 3);
     let (nodes, ..) = rig.tree(h);
-    assert_eq!(nodes[0], node(4, 0, "replace"), "2 and 3 went in turn");
+    assert_eq!(nodes[0], node(4, 0, SEVERAL), "2 and 3 went in turn");
     assert_eq!(rig.disk("note"), text(STATES).as_bytes());
 }
 
@@ -186,7 +190,7 @@ fn a_save_started_before_a_drop_still_reports_done() {
     assert_eq!((head, published), (STATES + 1, 1), "not yet published");
     assert_eq!(
         nodes[..3],
-        [node(1, 0, "open"), node(2, 1, "replace"), node(4, 2, "replace")],
+        [node(1, 0, "open"), node(2, 1, "replace"), node(4, 2, SEVERAL)],
         "3 went: 2 is what the running save will publish"
     );
     let status = rig.finish_save(job);
@@ -196,7 +200,7 @@ fn a_save_started_before_a_drop_still_reports_done() {
     rig.ok(Op::Close { h: job });
     filled(&rig, h, STATES + 1, STATES + 3);
     let (nodes, ..) = rig.tree(h);
-    assert_eq!(nodes[..2], [node(2, 0, "replace"), node(5, 2, "replace")]);
+    assert_eq!(nodes[..2], [node(2, 0, SEVERAL), node(5, 2, SEVERAL)]);
 }
 
 /// 16 bytes for every state: `abc` published, then one byte more each
@@ -215,7 +219,7 @@ fn a_buffer_at_its_byte_limit_drops_its_oldest_states_for_an_edit() {
     assert_eq!((head, published), (4, 1));
     assert_eq!(
         nodes,
-        [node(1, 0, "open"), node(3, 1, "replace"), node(4, 3, "replace")]
+        [node(1, 0, "open"), node(3, 1, SEVERAL), node(4, 3, "replace")]
     );
     assert_eq!(rig.read(buffer), b"abcdef");
     rig.buffer(rig.file("two", b"12"));
@@ -237,12 +241,12 @@ fn an_edit_that_displaces_several_states_gets_all_their_bytes() {
         assert_eq!(rig.replace(h, at, 0, "x"), DONE, "3 + 4 + 5 + 6 held");
     }
     assert_eq!(rig.write(h, 0, b"0123456789"), Reply::ok(Out::Len(10)));
-    let kept = [node(1, 0, "open"), node(4, 1, "replace"), node(5, 4, "write")];
+    let kept = [node(1, 0, "open"), node(4, 1, SEVERAL), node(5, 4, "write")];
     assert_eq!(rig.tree(h).0, kept);
     rig.buffer(rig.file("one", b"1"));
     assert_eq!(rig.tree(h).0, kept);
     rig.buffer(rig.file("more", b"1"));
-    assert_eq!(rig.tree(h).0, [node(1, 0, "open"), node(5, 1, "write")]);
+    assert_eq!(rig.tree(h).0, [node(1, 0, "open"), node(5, 1, SEVERAL)]);
 }
 
 /// A running save holds back its own Buffer's revision, not the one
@@ -279,7 +283,7 @@ fn a_dropped_reload_gives_its_bytes_back() {
     assert_eq!(rig.replace(h, 7, 0, "8"), DONE, "8 past 3 left and 4 back");
     let (nodes, head, published) = rig.tree(h);
     assert_eq!((head, published), (4, 3));
-    assert_eq!(nodes, [node(3, 0, "replace"), node(4, 3, "replace")]);
+    assert_eq!(nodes, [node(3, 0, SEVERAL), node(4, 3, "replace")]);
 }
 
 #[test]
@@ -313,7 +317,7 @@ fn redo_still_stops_at_a_discarded_branch_whose_first_state_went() {
     assert_eq!(rig.history(h, 3, Vec::new()), INVALID, "2 is discarded");
     assert_eq!(goto(&rig, h, 3), DONE);
     filled(&rig, h, 3, STATES + 1);
-    assert_eq!(rig.tree(h).0[1], node(3, 1, "replace"), "2 made way");
+    assert_eq!(rig.tree(h).0[1], node(3, 1, SEVERAL), "2 made way");
     assert_eq!(goto(&rig, h, 1), DONE);
     assert_eq!(rig.history(h, 3, Vec::new()), INVALID, "3 took its place");
 }
@@ -334,13 +338,13 @@ fn a_refresh_at_the_bound_installs_and_drops_the_oldest_state() {
     let (nodes, head, published) = rig.tree(h);
     assert_eq!((head, published), (STATES + 1, STATES + 1));
     assert_eq!(nodes.len() as u64, STATES);
-    assert_eq!(nodes[0], node(2, 0, "replace"));
+    assert_eq!(nodes[0], node(2, 0, SEVERAL));
     assert_eq!(nodes.last(), Some(&node(STATES + 1, STATES, "refresh")));
     assert_eq!(draft(&rig, h), "outside");
     rig.buffer(rig.file("seven", b"1234567"));
     assert_eq!(rig.tree(h).0, nodes, "seven were left");
     rig.buffer(rig.file("one", b"1"));
-    assert_eq!(rig.tree(h).0[0], node(3, 0, "replace"));
+    assert_eq!(rig.tree(h).0[0], node(3, 0, SEVERAL));
 }
 
 /// A large file's states are patches on their parent, so the oldest
@@ -366,7 +370,7 @@ fn a_large_history_gives_a_dropped_states_patches_to_its_children() {
     assert_eq!(nodes.len() as u64, STATES);
     assert_eq!(
         nodes[..3],
-        [node(1, 0, "open"), node(3, 1, "replace"), node(4, 1, "replace")],
+        [node(1, 0, "open"), node(3, 1, SEVERAL), node(4, 1, SEVERAL)],
         "both children of 2 hang from 1"
     );
     assert_eq!(rig.raw_read(h, STATES + 1, 0, 5), b"StArT");

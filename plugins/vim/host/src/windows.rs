@@ -219,6 +219,7 @@ impl window_owner::Api for Editor {
         }
         self.vim.borrow_mut().close_window(window)?;
         self.stays.borrow_mut().remove(&window);
+        self.unseen(stay.draft);
         let restore = self.restore_origin_preview(ctx, window);
         // Finish the last mounted view while detach can report a failed
         // refresh. The lease close callback cannot return an error.
@@ -332,6 +333,7 @@ impl window_owner::Api for Editor {
             return Err(error);
         }
         self.stays.borrow_mut().insert(stay.window, stay.clone());
+        self.unseen(old.draft);
         self.retire_replaced(ctx, &old, stay.draft, discard)?;
         name_context(ctx, home, window)?;
         self.directory_unshown(ctx, old.draft)?;

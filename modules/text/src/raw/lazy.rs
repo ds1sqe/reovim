@@ -37,7 +37,7 @@ impl Text {
         self.make_room(took, None)?;
         let node = Node::Buffer { source: Some(source), history };
         let name = alloc::format!("{}", source.0);
-        let apis = &self.decls[2..];
+        let apis = &self.decls[3..];
         let rd = self.add(ctx, home, &name, BUFFER, apis, node)?;
         let pointer = self.add(
             ctx,

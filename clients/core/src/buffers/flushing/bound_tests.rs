@@ -4,11 +4,17 @@
 
 use super::super::history_turn::tests::candidate;
 use super::*;
+use reovim_text_api::SEVERAL;
 
 const STATES: u64 = reovim_text_api::HISTORY_STATES as u64;
 
 fn node(id: u64, parent: u64) -> history::Node {
     history::Node { id, parent, label: "replace".into() }
+}
+
+/// The same for a node whose parent went.
+fn several(id: u64, parent: u64) -> history::Node {
+    history::Node { label: SEVERAL.into(), ..node(id, parent) }
 }
 
 /// A full history: `first`, published, and each later state made on
@@ -29,7 +35,7 @@ fn full(first: u64) -> history::Tree {
 fn edited(tree: &history::Tree) -> history::Tree {
     let mut next = tree.clone();
     next.nodes.remove(1);
-    next.nodes[1].parent = next.nodes[0].id;
+    next.nodes[1] = several(next.nodes[1].id, next.nodes[0].id);
     next.head = tree.nodes.last().unwrap().id + 1;
     next.nodes.push(node(next.head, tree.head));
     next
@@ -67,7 +73,7 @@ fn a_draft_at_the_bound_predicts_the_tree_the_server_will_have() {
     assert_eq!(draft.revision(), Ok(STATES + 1));
     let tree = draft.tree().unwrap();
     assert_eq!(tree.nodes.len() as u64, STATES, "the declared bound");
-    assert_eq!(tree.nodes[..2], [node(1, 0), node(3, 1)], "2 made way");
+    assert_eq!(tree.nodes[..2], [node(1, 0), several(3, 1)], "2 made way");
     assert_eq!(tree, edited(&base));
 }
 
@@ -160,7 +166,7 @@ fn a_draft_at_the_bound_moves_every_child_of_the_dropped_state() {
     base.nodes[3].parent = 2;
     base.nodes[5].parent = 2;
     let tree = typing(base).tree().unwrap();
-    let moved = [node(3, 1), node(4, 1), node(5, 4), node(6, 1)];
+    let moved = [several(3, 1), several(4, 1), node(5, 4), several(6, 1)];
     assert_eq!(tree.nodes[1..5], moved);
 }
 

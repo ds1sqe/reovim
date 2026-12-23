@@ -150,3 +150,44 @@ fn a_load_takes_the_place_of_an_undone_edit() {
     assert_eq!(load(&rig, source, h, b"0123456789"), "");
     assert_eq!(ids(&rig, h), [1, 2, 5]);
 }
+
+/// A closed text that has to go for the load goes when the file is read
+/// whole, so a load that fails costs it no undo.
+#[test]
+fn a_closed_text_makes_way_only_for_a_load_that_ends() {
+    let (rig, source, _, h) = four("loads-closed");
+    let old = rig.file("old", b"1234567");
+    let left = rig.buffer(old);
+    let handle = rig.open(left, BOTH);
+    edits(&rig, handle, 1);
+    assert_eq!(rig.save(handle), DONE);
+    closed(&rig, handle);
+    let load_on = |text: &[u8]| {
+        rig.file("f", text);
+        let guard = Guard { source, head: 1, published: 1 };
+        let call =
+            Op::Call { h, api: hash(), method: 1, input: encode(&guard) };
+        let Out::Bytes(job) = rig.ok(call) else { panic!("no job") };
+        let job = rig.open(reovim_sdk::decode(&job).unwrap(), Rights::READ);
+        // The source, then all of it.
+        for _ in 0..2 {
+            rig.ok(Op::Read { h: job, at: 0, len: 128 });
+        }
+        job
+    };
+    let job = load_on(b"12345678901234");
+    std::fs::write(rig.dir.0.join("f"), b"changed").unwrap();
+    let wire = rig.ok(Op::Read { h: job, at: 0, len: 128 });
+    let Out::Bytes(wire) = wire else { panic!("no status") };
+    let status: reovim_module_text::refresh::Status =
+        reovim_sdk::decode(&wire).unwrap();
+    assert_eq!((status.done, status.error.as_str()), (true, "Stale"));
+    closed(&rig, job);
+    let again = rig.open(left, BOTH);
+    assert_eq!(ids(&rig, again), [1, 2], "its undo too");
+    closed(&rig, again);
+    assert_eq!(load(&rig, source, h, b"12345678901234"), "");
+    assert_eq!(draft(&rig, h), "12345678901234");
+    let gone = rig.open_call(old);
+    assert_eq!(gone, Reply::err(Error::NoSpace), "it went for that");
+}

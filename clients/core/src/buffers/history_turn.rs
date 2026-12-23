@@ -2,13 +2,16 @@
 //! the Client installs when it collects the reply.
 
 use super::{
-    Box, Buffers, Calls, Draft, Error, Node, Rd, Vec, drafted, history,
+    Box, Buffers, Calls, Draft, Error, Node, Rd, String, Vec, drafted, history,
 };
 use crate::{Completion, Delivery, Fault, Host, RequestId};
 use reovim_kernel_interface::{Kind, Op, Out, Reply, Token};
 use reovim_sdk::{decode, encode};
+use reovim_text_api::SEVERAL;
 
 const COMMANDS: usize = 16;
+const PASSED: &str = "several changes in one step: \
+                      the steps between were dropped for room";
 mod projection;
 use projection::Projection;
 
@@ -255,13 +258,30 @@ impl Command {
             return Err(Error::Stale);
         }
         let tree = self.tree.take().ok_or(Error::Invalid)?;
+        let before = draft.base()?.head;
         self.projection.install(draft, core::mem::take(&mut self.bytes))?;
         draft.tree = Some(tree);
+        draft.stepped(before);
         draft.corrections = None;
         draft.flush_error = None;
         self.error
             .or_else(|| self.uncertain.then_some(Error::Cancelled))
             .map_or(Ok(()), Err)
+    }
+}
+
+impl Draft {
+    /// Say so where the one step from `before` to head was more than one
+    /// change. Head and `before` are a state and its parent, which is
+    /// always the older.
+    fn stepped(&mut self, before: u64) {
+        let Some(tree) = &self.tree else { return };
+        let newer = before.max(tree.head);
+        let step = tree.nodes.iter().find(|node| node.id == newer);
+        if before != tree.head && step.is_some_and(|s| s.label == SEVERAL) {
+            let said = (self.generation, String::from(PASSED));
+            self.flush_notice = Some(Box::new(said));
+        }
     }
 }
 
@@ -336,6 +356,29 @@ impl Buffers {
         drop(state);
         ctx.changed(rd, Kind::Attrib)?;
         Ok(token)
+    }
+
+    /// Head one revision back or on: what is pending goes down first,
+    /// the move is the server's, and the draft takes the head it left.
+    /// The end of the history is the server's `Invalid`, as a caller
+    /// of a Buffer already reads it.
+    fn walked(
+        &self,
+        mut ctx: &dyn Calls,
+        rd: Rd,
+        back: bool,
+    ) -> Result<(), Error> {
+        if self.on(rd, |draft| draft.command.is_some())? {
+            return Err(Error::Busy);
+        }
+        self.writable(rd)?;
+        self.flushed(ctx, rd)?;
+        let h = self.handle(rd)?;
+        let before = self.on(rd, |draft| draft.base().map(|t| t.head))??;
+        let mut call = history::Call(&mut ctx, h);
+        if back { call.undo() } else { call.redo() }?;
+        self.reread(ctx, rd, h)?;
+        self.on(rd, |draft| draft.stepped(before))
     }
 
     pub(super) fn poll_history(&self, ctx: &dyn Calls, rd: Rd) -> bool {

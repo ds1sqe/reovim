@@ -2,7 +2,7 @@
 
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
-use reovim_client_api::windows::{tabs, windows};
+use reovim_client_api::windows::{FULL, tabs, windows};
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_plugin_vim::window_command::WindowCommand;
 use reovim_plugin_vim::{Mode, Quit};
@@ -226,6 +226,10 @@ impl Editor {
             Ok(_) => Ok(()),
             Err(Error::Busy) => {
                 self.fails("E36: Not enough room");
+                Ok(())
+            }
+            Err(Error::NoSpace) => {
+                self.fails(&alloc::format!("E: {FULL}"));
                 Ok(())
             }
             Err(error) => Err(error),
@@ -477,9 +481,25 @@ impl Editor {
         if crate::closed_draft(result).is_ok() {
             self.draft_names.borrow_mut().remove(&draft);
             self.file_names.borrow_mut().remove(&draft);
+            self.seen(draft);
         }
         result
     }
+}
+
+pub fn displayed_window(
+    ctx: &dyn Calls,
+    call: &mut windows::Call<'_, &dyn Calls>,
+    draft: Rd,
+) -> Result<Option<(Rd, Rd)>, Error> {
+    let root = cell::resolve(ctx, ROOT, "/self/dev/windows")?;
+    for window in ops::children(ctx, root)? {
+        let info = call.inspect(window)?;
+        if info.over == draft {
+            return Ok(Some((window, info.tab)));
+        }
+    }
+    Ok(None)
 }
 
 fn cycle(

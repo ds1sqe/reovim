@@ -151,3 +151,48 @@ fn paged_history_rejects_early_eof_and_overlong_readback() {
     assert_eq!(projection.received_read(0, 1025), Err(Error::Invalid));
     assert_eq!(projection.received_read(usize::MAX, 1), Err(Error::Invalid));
 }
+
+fn node(id: u64, parent: u64, label: &str) -> history::Node {
+    history::Node { id, parent, label: label.into() }
+}
+
+/// Only a step over dropped states says so, whichever way it goes.
+#[test]
+fn a_step_over_dropped_states_says_so_both_ways() {
+    let nodes = alloc::vec![
+        node(1, 0, "open"),
+        node(5, 1, SEVERAL),
+        node(6, 5, "replace"),
+    ];
+    let mut draft = candidate(history::Tree { nodes, head: 1, published: 1 });
+    for (before, head, says) in [
+        (5, 1, true),
+        (1, 5, true),
+        (6, 5, false),
+        (5, 6, false),
+        (5, 5, false),
+    ] {
+        draft.tree.as_mut().unwrap().head = head;
+        draft.flush_notice = None;
+        draft.stepped(before);
+        let said = draft.flush_notice.as_ref().map(|notice| &*notice.1);
+        assert_eq!(said, says.then_some(PASSED), "{before} to {head}");
+    }
+}
+
+/// A move a frame started says so when its reply is taken.
+#[test]
+fn an_undo_in_a_frame_over_dropped_states_says_so() {
+    let nodes = vec![node(1, 0, "open"), node(2, 1, SEVERAL)];
+    let tree = history::Tree { nodes, head: 1, published: 1 };
+    let mut draft = candidate(tree.clone());
+    let mut command = Command {
+        projection: Projection::new(&draft),
+        stage: Stage::Posted(Ok(())),
+        tree: Some(tree),
+        ..moving()
+    };
+    assert_eq!(command.install(&mut draft), Ok(()));
+    let said = draft.flush_notice.map(|notice| notice.1);
+    assert_eq!(said.as_deref(), Some(PASSED));
+}

@@ -24,7 +24,7 @@ enum Finish {
 }
 
 pub struct Save {
-    buffer: Rd,
+    pub buffer: Rd,
     target: Rd,
     finish: Finish,
     pub(super) held: Option<Handle>,

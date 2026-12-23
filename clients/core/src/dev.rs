@@ -690,7 +690,8 @@ impl Dev {
         keys: InputStart,
     ) -> Result<(), Error> {
         let Some((name, booted)) = self.served(ctx, ask)? else {
-            return unserved(ctx, ask);
+            // The table has no Plugin for it: the region stays as it is.
+            return warned(ctx, ask, Error::Unsupported);
         };
         let host = self.host.upgrade().ok_or(Error::Gone)?;
         let old_ask = self.state.borrow().pane(window)?.ask.clone();
@@ -1413,13 +1414,6 @@ impl Dev {
     }
 }
 
-/// An ask the table has no Plugin for: the region stays as it is and
-/// the log says so, `open` carrying no answer back to the Plugin that
-/// asked.
-fn unserved(ctx: &dyn Calls, ask: &open::Ask) -> Result<(), Error> {
-    warned(ctx, ask, Error::Unsupported)
-}
-
 /// An ask the region was not given to, and why, in the log: the one
 /// place it is said, `open` carrying no answer back.
 fn warned(ctx: &dyn Calls, ask: &open::Ask, error: Error) -> Result<(), Error> {
@@ -1433,10 +1427,14 @@ fn warned(ctx: &dyn Calls, ask: &open::Ask, error: Error) -> Result<(), Error> {
     } else {
         ask.name.clone()
     };
+    let why = match error {
+        Error::NoSpace => String::from(reovim_client_api::windows::FULL),
+        error => format!("{error:?}"),
+    };
     let said = if ask.plugin.is_empty() {
-        format!("{WARN}open {path}: {error:?}")
+        format!("{WARN}open {path}: {why}")
     } else {
-        format!("{WARN}open {path} with {}: {error:?}", ask.plugin)
+        format!("{WARN}open {path} with {}: {why}", ask.plugin)
     };
     let entry = cell::resolve(ctx, ROOT, "/sys/log")?;
     ops::put(ctx, entry, said.into_bytes()).map(|_| ())

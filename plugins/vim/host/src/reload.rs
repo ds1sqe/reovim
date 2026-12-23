@@ -1,6 +1,9 @@
 //! File commands use the draft's guarded source refresh.
 
-use super::{Calls, E37, Editor, Error, Handle, Mode, Rd, Rights, String, ops};
+use super::{
+    Calls, E37, Editor, Error, Handle, Mode, Rd, Rights, String, draft_source,
+    ops,
+};
 use alloc::{format, string::ToString};
 use core::fmt::Write as _;
 use reovim_client_api::{draft, outside};
@@ -193,7 +196,8 @@ impl Editor {
         ctx: &dyn Calls,
         rd: Rd,
     ) -> Result<(), Error> {
-        match self.check_file(ctx, rd) {
+        let Some(source) = draft_source(ctx, rd)? else { return Ok(()) };
+        match self.with_room(ctx, source, || self.check_file(ctx, rd)) {
             Ok(_) | Err(Error::Stale | Error::Gone | Error::Denied) => Ok(()),
             Err(error) => Err(error),
         }
@@ -235,7 +239,7 @@ impl Editor {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(error) => {
-                let source = super::draft_source(ctx, stay.draft)?;
+                let source = draft_source(ctx, stay.draft)?;
                 return self.edit_failed(ctx, source, Err(error));
             }
         }
@@ -243,10 +247,11 @@ impl Editor {
             let result = self.edit_view(ctx, bang, original, &view);
             return self.edit_failed(ctx, Some(view.source), result);
         }
-        if stay.stale.get()
-            || self.vim.borrow().source().is_none()
-            || !ops::info(ctx, stay.draft)?.apis.contains(&outside::hash())
-        {
+        let source = self.vim.borrow().source();
+        let Some(source) = source.filter(|_| !stay.stale.get()) else {
+            return self.reload(ctx, bang);
+        };
+        if !ops::info(ctx, stay.draft)?.apis.contains(&outside::hash()) {
             return self.reload(ctx, bang);
         }
         let modified = dirty(ctx, stay.h)?;
@@ -254,9 +259,9 @@ impl Editor {
             self.fails(E37);
             return Ok(());
         }
-        let result = self.refresh_file(ctx, stay.draft, stay.h, modified);
-        let source = self.vim.borrow().source();
-        self.edit_failed(ctx, source, result)
+        let again = || self.refresh_file(ctx, stay.draft, stay.h, modified);
+        let result = self.with_room(ctx, source, again);
+        self.edit_failed(ctx, Some(source), result)
     }
 
     fn edit_failed(
@@ -329,7 +334,8 @@ impl Editor {
             // Old bytes that cannot be read leave no text to compare, so
             // the file is loaded over whatever head the Buffer has now.
             let head = (!lost).then_some(stay.h);
-            load_source(ctx, (view.buffer, view.source), head)?;
+            let file = (view.buffer, view.source);
+            self.with_room(ctx, file.1, || load_source(ctx, file, head))?;
         } else {
             self.discard_file(ctx, stay.draft)?;
         }

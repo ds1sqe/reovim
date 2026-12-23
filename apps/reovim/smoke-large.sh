@@ -67,6 +67,37 @@ ended largest
 cmp -s "$DIR/large/want" "$DIR/large/h" || fail 'the file of 60 MiB changed'
 rm -r "$DIR/large"
 
+# Ten files of 40 MB one after another, more than may be open together:
+# those that are saved make way, the one that is not stays.
+mkdir "$DIR/ten"
+echo small > "$DIR/ten/unsaved"
+{ yes "$(printf 'x%.0s' {1..63})" || true; } | head -c 40000000 > "$DIR/ten/f0"
+for i in {1..9}; do cp "$DIR/ten/f0" "$DIR/ten/f$i"; done
+start ten "$DIR/ten" "$BIN unsaved"
+editing ten unsaved
+keys ten c w kept Escape
+for i in {0..9}; do
+    keys ten ": e f$i" Enter
+    [[ "$i" -lt 6 ]] || shown ten 'closed f[0-9] to make room'
+    editing ten "f$i"
+    [[ $((i % 3)) == 0 ]] || continue
+    keys ten c w "file$i" Escape : w Enter
+    saved ten
+done
+keys ten ': e unsaved' Enter
+shown ten '^kept'
+keys ten u
+shown ten '^small'
+keys ten ': e f0' Enter
+shown ten '^file0'
+keys ten : q a ! Enter
+ended ten
+[[ "$ENDED" == 0 ]] || fail 'the editor did not quit after ten large files'
+for i in 0 3 6 9; do
+    [[ "$(head -c 6 "$DIR/ten/f$i")" == "file$i" ]] || fail "f$i was not saved"
+done
+rm -r "$DIR/ten"
+
 # A long command shows how far it is, takes Ctrl-C with what it did so
 # far as one change, and ends with the editor on a signal.
 mkdir "$DIR/long"

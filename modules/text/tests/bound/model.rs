@@ -246,10 +246,15 @@ impl Run {
         let (nodes, head, published) = self.rig.tree(self.h);
         assert_eq!(head, model.head as u64);
         assert_eq!(published, model.published as u64);
-        let nodes: Vec<_> = nodes.iter().map(|n| (n.0, n.1)).collect();
-        let kept = model.kept.iter();
-        let kept: Vec<_> =
-            kept.map(|id| (*id as u64, model.parent(*id).0 as u64)).collect();
+        let several = |label: &str| label == reovim_text_api::SEVERAL;
+        let node = |n: &(u64, u64, String)| (n.0, n.1, several(&n.2));
+        let nodes: Vec<_> = nodes.iter().map(node).collect();
+        let node = |id: &usize| {
+            let (parent, _) = model.parent(*id);
+            let passes = model.ever[*id].parent != parent;
+            (*id as u64, parent as u64, passes)
+        };
+        let kept: Vec<_> = model.kept.iter().map(node).collect();
         assert_eq!(nodes, kept);
         let read = self.rig.ok(Op::Read { h: self.h, at: 0, len: 256 });
         let text = model.ever[model.head].text.clone();

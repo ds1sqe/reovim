@@ -372,9 +372,9 @@ declare! {
     /// It is Buffer-owned and independent of syntax view generations.
     /// Capture it before and after reading source to reject stale text;
     /// fence close/reopen additionally by the resolved draft rd.
-    /// `status` reads local acknowledgement state without polling. A completed
-    /// split raw batch retains its generation in `notice` and a bounded
-    /// `message`; a consumer presents each (handle, notice) once.
+    /// `status` reads local state without polling. A completed split raw
+    /// batch, or a step over dropped states, leaves its generation in `notice`
+    /// and a `message`; a consumer presents each (handle, notice) once.
     /// `held` means an explicit History command, from any caller, owns
     /// the draft model. Consumers retain input until that command releases it.
     /// `cancel` preserves accepted local bytes: sent work may still commit

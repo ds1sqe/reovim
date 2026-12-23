@@ -55,6 +55,8 @@ Undo, redo and goto restore them over source ranges; they never clone the
 complete source. Patch payloads, the reserved read cache, and conservatively
 reserved History and range metadata consume the existing Module budget: 256 MiB
 by default, and four times the texts open past 64 MiB together, 1 GiB at most.
+Where the open texts would pass 256 MiB together, closed ones that are saved go,
+the longest closed first, and their files open anew.
 The declared 4096-node History bound also limits byte-backed trees. A
 transaction made at the bound takes the place of the oldest state that is not
 head, not published, not what a running save will publish and not one a Client

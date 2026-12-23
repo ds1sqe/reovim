@@ -225,7 +225,7 @@ impl Editor {
 }
 
 impl Writing {
-    pub(super) const fn draft(&self) -> Option<Rd> {
+    pub(crate) const fn draft(&self) -> Option<Rd> {
         match self.content {
             Content::Buffer(draft) => Some(draft),
             _ => None,

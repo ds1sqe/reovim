@@ -11,7 +11,9 @@
 ##! last one made there, and there is no event for that. So ids
 ##! ascend, may have gaps and are never reused, and a tree may have
 ##! more than one root: a node's parent is its closest kept ancestor,
-##! or zero when none is kept. `undo` stops at each root.
+##! or zero when none is kept. `undo` stops at each root. A node that
+##! hangs from another parent than it was made on is labelled
+##! `SEVERAL`: an `undo` of it takes back the dropped ones too.
 ##!
 ##! ```
 ##! use reovim_sdk::Typed;

@@ -776,27 +776,6 @@ impl Buffers {
         ctx.changed(rd, Kind::Modify)
     }
 
-    /// Head one revision back or on: what is pending goes down first,
-    /// the move is the server's, and the draft takes the head it left.
-    /// The end of the history is the server's `Invalid`, as a caller
-    /// of a Buffer already reads it.
-    fn walked(
-        &self,
-        mut ctx: &dyn Calls,
-        rd: Rd,
-        back: bool,
-    ) -> Result<(), Error> {
-        if self.on(rd, |draft| draft.command.is_some())? {
-            return Err(Error::Busy);
-        }
-        self.writable(rd)?;
-        self.flushed(ctx, rd)?;
-        let h = self.handle(rd)?;
-        let mut call = history::Call(&mut ctx, h);
-        if back { call.undo() } else { call.redo() }?;
-        self.reread(ctx, rd, h)
-    }
-
     /// What a `save_as` may have made of the draft: one over nothing
     /// whose Buffer gained a `source` child goes on as that rd's,
     /// published there and naming it under a `source` child of its
@@ -980,8 +959,8 @@ impl buffers::Api for Buffers {
 
     /// The end of the draft and not of what was typed into it: what is
     /// pending goes down as one revision first, and then the rd, the
-    /// children below it and the handle all go. The Buffer stays,
-    /// modules/text having no way to free one. A `stale` draft closes
+    /// children below it and the handle all go. The Buffer stays until
+    /// modules/text needs its room. A `stale` draft closes
     /// the same way and answers `Stale`, as it answers any refused
     /// flush: what was typed did not go down.
     ///

@@ -29,7 +29,9 @@ use reovim_kernel_interface::{
     Booted, Calls, Decl, Driver, DriverId, Error, Flags, Handle, Hash, Kind,
     Module, Op, Out, Rd, Reply, Rights, part, spliced,
 };
-pub use reovim_text_api::{bytes, history, open, publish, refresh, text};
+pub use reovim_text_api::{
+    bytes, history, leaving, open, publish, refresh, text,
+};
 
 use states::History;
 
@@ -58,6 +60,8 @@ struct State {
     /// Source rd to its one Buffer.
     opened: BTreeMap<Rd, Rd>,
     holders: BTreeMap<Rd, usize>,
+    /// The Buffers whose last handle closed, the longest ago first.
+    closed: Vec<Rd>,
     versions: BTreeMap<Rd, (Rd, write_guard::Stamp)>,
     /// Buffers over nothing made so far, for their names.
     unnamed: u64,
@@ -124,8 +128,8 @@ impl State {
 /// pressure to the Driver.
 pub struct Text {
     /// The factory, then the APIs each Buffer offers.
-    decls: [Decl; 9],
-    hashes: [Hash; 9],
+    decls: [Decl; 10],
+    hashes: [Hash; 10],
     state: RefCell<State>,
     limit: usize,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
@@ -209,12 +213,14 @@ impl Text {
         Self::default()
     }
 
-    /// A Driver with a `limit` byte budget for retained data. Open texts
+    /// A Driver with a `limit` byte budget for retained data, which is
+    /// also the most the open texts may have together. Open texts
     /// past 64 MiB together bring four bytes more for each of theirs.
     #[must_use]
     pub fn with_limit(limit: usize) -> Self {
         let decls = [
             open::decl(),
+            leaving::decl(),
             text::decl(),
             history::decl(),
             publish::decl(),
@@ -263,7 +269,12 @@ impl Text {
         drop(state);
         let file = files::identity(ctx, source)?;
         let alias = file.as_ref().and_then(|id| self.loaded_file(ctx, .., id));
-        if let Some(rd) = alias.or(known) {
+        if let Some(rd) = alias {
+            return Ok(rd);
+        }
+        let known =
+            known.map(|rd| self.reopened(ctx, source, rd)).transpose()?;
+        if let Some(rd) = known.flatten() {
             return Ok(rd);
         }
         let home = home.ok_or(Error::Invalid)?;
@@ -284,13 +295,13 @@ impl Text {
         source: Rd,
     ) -> Result<Rd, Error> {
         let bytes = fetch(ctx, source)?;
-        self.admitted(bytes.len(), None)?;
+        self.admitted(ctx, bytes.len(), None)?;
         self.make_room(bytes.len(), None)?;
         self.state.borrow_mut().held += bytes.len();
         let history = History::new("open", bytes);
         let node = Node::Buffer { source: Some(source), history };
         let name = source.0.to_string();
-        let rd = self.add(ctx, home, &name, BUFFER, &self.decls[1..], node)?;
+        let rd = self.add(ctx, home, &name, BUFFER, &self.decls[2..], node)?;
         let pointer = Node::Pointer(source);
         self.add(ctx, rd, "source", Flags::READ, &[], pointer)?;
         self.state.borrow_mut().opened.insert(source, rd);
@@ -307,7 +318,7 @@ impl Text {
         drop(state);
         let history = History::new("new", Vec::new());
         let node = Node::Buffer { source: None, history };
-        self.add(ctx, home, &name, BUFFER, &self.decls[1..], node)
+        self.add(ctx, home, &name, BUFFER, &self.decls[2..], node)
     }
 
     fn read(
@@ -513,6 +524,7 @@ impl Text {
     ) -> Result<Vec<u8>, Error> {
         let [
             open,
+            leaving,
             text,
             history,
             publish,
@@ -533,6 +545,9 @@ impl Text {
                 self, ctx, rd, number, input,
             ),
             a if a == open => open::dispatch(self, ctx, rd, number, input),
+            a if a == leaving => {
+                leaving::dispatch(self, ctx, rd, number, input)
+            }
             a if a == text => text::dispatch(self, ctx, rd, number, input),
             a if a == history => {
                 history::dispatch(self, ctx, rd, number, input)
@@ -660,8 +675,8 @@ impl publish::Api for Text {
 impl Module for Text {
     fn start(&self, ctx: &dyn Calls, home: Rd) -> Result<(), Error> {
         self.state.borrow_mut().home = Some(home);
-        let apis = core::slice::from_ref(&self.decls[0]);
-        self.add(ctx, home, "open", OPEN, apis, Node::Open).map(|_| ())
+        self.add(ctx, home, "open", OPEN, &self.decls[..2], Node::Open)
+            .map(|_| ())
     }
 }
 
@@ -670,6 +685,7 @@ impl Driver for Text {
         let mut state = self.state.borrow_mut();
         if matches!(state.nodes.get(&rd), Some(Node::Buffer { .. })) {
             *state.holders.entry(rd).or_default() += 1;
+            state.closed.retain(|closed| *closed != rd);
         }
         self.refresh_opened(rd);
         Reply::ok(state.cookie(rd, rights))
@@ -714,6 +730,7 @@ impl Driver for Text {
         match state.holders.get_mut(&rd) {
             Some(1) => {
                 state.holders.remove(&rd);
+                state.closed.push(rd);
             }
             Some(count) => *count -= 1,
             None => {}

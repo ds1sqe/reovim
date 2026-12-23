@@ -18,7 +18,7 @@ struct Input {
 }
 
 pub struct Refresh {
-    buffer: Rd,
+    pub buffer: Rd,
     source: Rd,
     expected: u64,
     published: u64,
@@ -289,7 +289,7 @@ impl Text {
         if self.resident.borrow().contains_key(&job.buffer) {
             return Ok(());
         }
-        self.reserve_refresh(job, lease.length)?;
+        self.reserve_refresh(ctx, job, lease.length)?;
         let state = self.state.borrow();
         let Some(Node::Buffer { history, .. }) = state.nodes.get(&job.buffer)
         else {
@@ -302,6 +302,7 @@ impl Text {
 
     fn reserve_refresh(
         &self,
+        ctx: &dyn Calls,
         job: &mut Refresh,
         length: u64,
     ) -> Result<(), Error> {
@@ -310,11 +311,11 @@ impl Text {
             return Err(Error::NoSpace);
         }
         let length = usize::try_from(length).map_err(|_| Error::NoSpace)?;
-        self.admitted(length, Some(job.buffer))?;
         job.bytes.try_reserve_exact(length).map_err(|_| Error::NoSpace)?;
-        // Old states make way once the file is read whole: until then
-        // the load can fail, and it takes only the room that is left.
-        self.has_room(job.bytes.capacity(), Some(job.buffer))?;
+        // Closed texts and old states make way once the file is read
+        // whole: until then the load can fail, and it takes only the
+        // room that is left.
+        self.loadable(ctx, length, job.bytes.capacity(), job.buffer)?;
         job.charge = job.bytes.capacity().min(self.left());
         self.state.borrow_mut().held += job.charge;
         Ok(())
@@ -403,6 +404,8 @@ impl Text {
             return Err(Error::Stale);
         }
         let more = job.bytes.capacity() - job.charge;
+        let closed = self.loadable(ctx, job.bytes.len(), more, job.buffer)?;
+        closed.into_iter().try_for_each(|rd| self.let_go(ctx, rd))?;
         self.make_room(more, Some(job.buffer))?;
         let mut state = self.state.borrow_mut();
         state.held += more;
@@ -417,6 +420,7 @@ impl Text {
         let bytes = core::mem::take(&mut job.bytes);
         let freed = history.commit("refresh", bytes, job.charge, &[])?;
         history.published();
+        history.ours = false;
         job.status.revision = history.head();
         job.charge = 0; // The same allocation now belongs to History.
         state.held -= freed;

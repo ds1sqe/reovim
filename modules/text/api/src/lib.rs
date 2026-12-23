@@ -19,6 +19,31 @@ declare! {
 }
 
 declare! {
+    /// Beside `open`: where opening or reading `source` again is
+    /// `NoSpace`, `leaving` says what the caller has to close for it.
+    ///
+    /// `going` are the first of the sources `held`, its own, that are
+    /// enough, or none where all are too few. One with an unsaved text
+    /// or that another holds too is never among them. One whose file
+    /// changed since goes after the others. It stays when it was changed
+    /// and saved here before, and so does one whose file cannot be read,
+    /// as the text may be the last copy. `stays` names the largest of
+    /// these where they are what is missing, or is `NONE`. Opened
+    /// again, each still shows its text, but for one whose file is past
+    /// 64 MiB; it can go once its file has a text read or saved here.
+    ///
+    /// ```
+    /// use reovim_text_api::leaving;
+    /// assert_eq!(leaving::decl().method(0).unwrap().name, "leaving");
+    /// ```
+    api leaving ver 1 {
+        0 leaving(ask: Ask) -> Left: WRITE;
+    }
+    record Ask { source: Rd, held: [Rd; 1024] }
+    record Left { going: [Rd; 1024], stays: Rd }
+}
+
+declare! {
     /// Every Buffer: the edits of one call are one state; `expected`
     /// is the head revision the caller saw, 0 for any, and a different
     /// one is `Stale`. What makes one insert one undo step is the
@@ -49,6 +74,16 @@ declare! {
 /// ```
 pub const HISTORY_STATES: u32 = 4096;
 
+/// The label of a state that took in the change of a dropped one: one
+/// step to or from its parent is then more than one change.
+///
+/// ```
+/// use reovim_text_api::{SEVERAL, history};
+/// let node = history::Node { id: 7, parent: 1, label: SEVERAL.into() };
+/// assert_eq!(node.label, "several");
+/// ```
+pub const SEVERAL: &str = "several";
+
 declare! {
     use crate::HISTORY_STATES;
     /// Revisions count from 1. A zero parent or `published` means none.
@@ -64,7 +99,9 @@ declare! {
     /// last one made there, and there is no event for that. So ids
     /// ascend, may have gaps and are never reused, and a tree may have
     /// more than one root: a node's parent is its closest kept ancestor,
-    /// or zero when none is kept. `undo` stops at each root.
+    /// or zero when none is kept. `undo` stops at each root. A node that
+    /// hangs from another parent than it was made on is labelled
+    /// `SEVERAL`: an `undo` of it takes back the dropped ones too.
     ///
     /// ```
     /// use reovim_sdk::Typed;

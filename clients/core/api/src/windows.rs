@@ -18,6 +18,13 @@ use reovim_sdk::declare;
 /// ```
 pub const AUTORESIZE: &str = "autoresize";
 
+/// Why a file did not open: the text Module has no room for it.
+///
+/// ```
+/// assert!(reovim_client_api::windows::FULL.starts_with("too much text"));
+/// ```
+pub const FULL: &str = "too much text is open: :wa or close a window first";
+
 /// Display option for limiting colour and sign columns to the focused tile.
 ///
 /// ```
