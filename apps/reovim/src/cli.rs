@@ -198,7 +198,9 @@ fn once(
         )?;
     }
     typed(ctx, host, text, mode, color).map_err(|fail| match fail {
-        fail @ (Fail::Typed(..) | Fail::Pipe) => fail,
+        fail @ Fail::Pipe => fail,
+        _ if term::stopped() => Fail::Typed(1, Fail::Signal.to_string()),
+        fail @ Fail::Typed(..) => fail,
         fail => Fail::Typed(2, fail.to_string()),
     })
 }
@@ -324,7 +326,7 @@ fn piped(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
         let _ = std::io::stdin().lines().try_for_each(|line| sent.send(line));
     });
     let mut last = Ok(());
-    loop {
+    while !term::stopped() {
         let line = match lines.recv_timeout(Duration::from_millis(TICK)) {
             Ok(line) => line,
             Err(RecvTimeoutError::Timeout) => {
@@ -352,6 +354,7 @@ fn piped(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
     }
     match last {
         Err(Fail::Typed(tier, _)) => Err(Fail::Typed(tier, String::new())),
+        Ok(()) if term::stopped() => Err(Fail::Signal),
         other => other,
     }
 }
@@ -376,9 +379,17 @@ fn edit(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
             return Err(Fail::Signal);
         }
         serve(host);
-        // A resize is nothing to a line: it is one row, which the
-        // terminal itself lays out again at the new width.
-        let Some(term::Event::Key(key)) = term::poll(1000)? else { continue };
+        let key = match term::poll(1000)? {
+            Some(term::Event::Key(key)) => key,
+            // One row, which the terminal lays out again by itself. What
+            // a wait wrote on the last row goes.
+            Some(term::Event::Resize) => {
+                write(b"\x1b[J")?;
+                draw(&line, &shell)?;
+                continue;
+            }
+            _ => continue,
+        };
         match line.key(map(key)) {
             Act::Nothing => continue,
             Act::Redraw => {}

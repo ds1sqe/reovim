@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use reovim_sdk::walk::ROOT;
 use reovim_text_api::SAVE_CANCELLED;
 
 use super::{Batch, Calls, Content, E212, Editor, Error, Rd, Writing, ops};
@@ -19,6 +20,11 @@ pub struct Unwritten {
     pub names: Vec<String>,
     /// Failed saves whose file has not landed since, with the error.
     failed: Vec<(String, String)>,
+    /// Saves whose answer the lost link took with it.
+    pub unsure: Vec<String>,
+    /// The changed files of a `:wa` that it has not come to yet. They
+    /// are named beforehand: a server that is gone tells no name.
+    pub asked: Vec<(Rd, String)>,
 }
 
 impl Editor {
@@ -106,13 +112,17 @@ impl Editor {
         path: &str,
         started: Result<bool, Error>,
     ) -> Result<bool, Error> {
-        if started != Ok(true) {
-            let name = match path {
-                "" => self.file_name(ctx, self.stay()?.draft),
-                path => quoted(Some(path)),
-            };
-            self.not_written(ctx, name)?;
+        if started == Ok(true) {
+            return started;
         }
+        let name = match path {
+            "" => self.file_name(ctx, self.stay()?.draft),
+            path => quoted(Some(path)),
+        };
+        if started == Err(Error::Gone) {
+            self.unsure(ctx, &name);
+        }
+        self.not_written(ctx, name)?;
         started
     }
 
@@ -123,6 +133,10 @@ impl Editor {
         ctx: &dyn Calls,
         name: String,
     ) -> Result<(), Error> {
+        // Any other reason is an answer, so the link is there.
+        if self.message().starts_with(E212) {
+            self.unsure(ctx, &name);
+        }
         self.left_unwritten([name]);
         self.drop_typed(ctx)
     }
@@ -165,6 +179,16 @@ impl Editor {
         }
     }
 
+    /// Whether the link is lost, and with it the word whether the save
+    /// of `name` landed.
+    pub(super) fn unsure(&self, ctx: &dyn Calls, name: &str) -> bool {
+        let lost = matches!(ops::info(ctx, ROOT), Err(Error::Gone));
+        if lost {
+            self.unwritten.borrow_mut().unsure.push(name.into());
+        }
+        lost
+    }
+
     /// A later save of the file landed: its failure is history.
     pub(super) fn saved_after_all(&self, ctx: &dyn Calls, write: &Writing) {
         if self.unwritten.borrow().failed.is_empty() {
@@ -174,13 +198,23 @@ impl Editor {
         self.unwritten.borrow_mut().failed.retain(|(file, _)| *file != name);
     }
 
-    /// What to say of the failed saves after the editor has left.
+    /// What to say after the editor has left: the failed saves, those
+    /// that nobody knows the end of and the files not begun.
     pub(super) fn take_failed(&self) -> Option<String> {
-        let failed = core::mem::take(&mut self.unwritten.borrow_mut().failed);
-        let lines: Vec<_> = failed
+        let left = core::mem::take(&mut *self.unwritten.borrow_mut());
+        let failed = left
+            .failed
             .iter()
-            .map(|(name, error)| format!("not written: {name}: {error}"))
-            .collect();
+            .map(|(name, error)| format!("not written: {name}: {error}"));
+        let unsure = left
+            .unsure
+            .iter()
+            .map(|name| format!("not known whether {name} was written"));
+        let asked: Vec<_> =
+            left.asked.iter().map(|(_, name)| name.as_str()).collect();
+        let asked = (!asked.is_empty())
+            .then(|| format!("not written: {}", asked.join(", ")));
+        let lines: Vec<_> = failed.chain(unsure).chain(asked).collect();
         (!lines.is_empty()).then(|| lines.join("\nreovim: "))
     }
 
@@ -204,20 +238,26 @@ impl Editor {
             self.fails(&error);
             self.publish_message(ctx)?;
         }
-        self.changed_names(ctx, batch.remaining)
+        let asked = core::mem::take(&mut self.unwritten.borrow_mut().asked);
+        Ok(asked.into_iter().map(|(_, name)| name).collect())
     }
 
-    pub(super) fn changed_names(
+    /// Those of `drafts` that have changes, with their names.
+    pub(super) fn changed_names<'a>(
         &self,
         ctx: &dyn Calls,
-        drafts: impl IntoIterator<Item = Rd>,
-    ) -> Result<Vec<String>, Error> {
-        let mut names = Vec::new();
-        for draft in drafts {
-            let changed = self.unsaved_draft(ctx, draft)?;
-            names.extend(changed.then(|| self.file_name(ctx, draft)));
-        }
-        Ok(names)
+        drafts: impl IntoIterator<Item = &'a Rd>,
+    ) -> Vec<(Rd, String)> {
+        drafts
+            .into_iter()
+            .filter(|draft| self.unsaved_draft(ctx, **draft) != Ok(false))
+            .map(|draft| (*draft, self.file_name(ctx, *draft)))
+            .collect()
+    }
+
+    /// Whether a save has lost its answer, and so the link is gone.
+    pub(super) fn link_lost(&self) -> bool {
+        !self.unwritten.borrow().unsure.is_empty()
     }
 
     pub(super) fn write_name(

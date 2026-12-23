@@ -143,6 +143,10 @@ fn ctrl_c_drops_the_files_a_write_all_had_not_begun() {
         scene.keys(":q!<CR>");
         assert_eq!(scene.left, Some(0));
         assert_eq!(scene.saved(), [true, false]);
+        // The row has named it, and the person chose to go.
+        let ctx = scene.host.own();
+        let told = scene.editor.finish_save(&ctx, || panic!("no write"));
+        assert_eq!(told, None);
     }
 }
 

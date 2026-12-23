@@ -550,6 +550,9 @@ impl Editor {
             return Ok(());
         }
         let write = self.writing.borrow_mut().take().ok_or(Error::Closed)?;
+        if result.is_err() && self.unsure(ctx, &self.write_name(ctx, &write)) {
+            return Ok(());
+        }
         let closed = ops::close(ctx, write.held);
         // Invalid can also mean bad data. Only a missing LINK handle
         // confirms the unfinished copy ended with its connection.

@@ -181,7 +181,7 @@ impl Editor {
             waiting = wait();
             now = look();
         }
-        let unsure = match now {
+        let running = match now {
             Ok(now) if !now.done => format!("still saving {name}"),
             Ok(now) if now.error.is_empty() => {
                 self.saved_after_all(ctx, &write);
@@ -194,11 +194,12 @@ impl Editor {
             // A signal also ends the link of an editor on a server.
             Err(_) if write.let_go && !wait() => format!("still saving {name}"),
             Err(_) => {
-                format!("link gone, not known whether {name} was written")
+                self.unwritten.borrow_mut().unsure.push(name);
+                return self.take_failed();
             }
         };
         let told = self.take_failed().map(|told| told + "\nreovim: ");
-        Some(told.unwrap_or_default() + &unsure)
+        Some(told.unwrap_or_default() + &running)
     }
 
     /// The file that the running save writes, as the messages name it.

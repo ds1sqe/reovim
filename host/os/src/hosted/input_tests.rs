@@ -1,4 +1,5 @@
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 use std::fs::{File, OpenOptions};
@@ -295,4 +296,136 @@ fn vmin_zero_empty_read_keeps_the_live_reader() {
         .status();
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "live");
     std::fs::remove_file(marker).unwrap();
+}
+
+/// Whether a Ctrl-C ends a wait is kept for the whole process, so the
+/// test has one of its own.
+#[test]
+fn a_ctrl_c_on_a_cooked_terminal_ends_a_wait() {
+    use super::super::{catch_interrupt, stopped, unanswered};
+    const CHILD: &str = "REOVIM_COOKED_INTERRUPT";
+    if std::env::var_os(CHILD).is_none() {
+        let test = std::thread::current();
+        let child =
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test.name().unwrap()])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+        let told = String::from_utf8_lossy(&child.stdout);
+        assert!(told.contains("1 passed"), "{told}");
+        return;
+    }
+    catch_interrupt();
+    assert_eq!(unanswered(WORDS), Ok(false));
+    assert!(!stopped());
+    let pid = alloc::format!("{}", std::process::id());
+    let sent = std::process::Command::new("kill").args(["-INT", &pid]).status();
+    assert!(sent.unwrap().success());
+    let end = Instant::now() + Duration::from_secs(5);
+    while unanswered(WORDS) == Ok(false) {
+        assert!(Instant::now() < end, "the wait goes on");
+        std::thread::yield_now();
+    }
+    assert!(stopped(), "the editor leaves");
+}
+
+const WORDS: &str = "nobody answers";
+const SHOWN: &[u8] = b"\x1b7\x1b[24;1H\x1b[2K\x1b[7mnobody answers\x1b[0m\x1b8";
+
+/// One look of a wait, and what it wrote.
+fn look(reader: &Reader) -> (bool, Vec<u8>) {
+    let mut out = Vec::new();
+    let leave = super::waited(&reader.shared, WORDS, (80, 24), &mut out);
+    (leave.unwrap(), out)
+}
+
+/// `keys` are typed while the words stand; whether they end the wait.
+fn typed(reader: &Reader, writer: &mut impl Write, keys: &[u8]) -> bool {
+    let count = |reader: &Reader| {
+        let unread = reader.shared.unread.lock().unwrap();
+        unread.kept.len()
+    };
+    let all = count(reader) + keys.len();
+    writer.write_all(keys).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        let (leave, out) = look(reader);
+        assert_eq!(out, b"", "the words are written once");
+        if leave || count(reader) == all {
+            return leave;
+        }
+        std::thread::yield_now();
+    }
+    panic!("a key never came");
+}
+
+fn kept(reader: &Reader) -> Vec<Event> {
+    core::iter::from_fn(|| received(&reader.shared).unwrap()).collect()
+}
+
+fn events(keys: &str) -> Vec<Event> {
+    let key = |c| match c {
+        '\x03' => Key::Ctrl('c'),
+        c => Key::Char(c),
+    };
+    keys.chars().map(|c| Event::Key(key(c))).collect()
+}
+
+#[test]
+fn two_ctrl_c_in_a_row_under_the_words_end_a_wait() {
+    let (reader, mut writer) = pipe();
+    // Typed before the words stood there, so it answers nothing.
+    writer.write_all(b"\x03").unwrap();
+    ready(&reader);
+    assert_eq!(look(&reader), (false, SHOWN.to_vec()));
+    assert_eq!(look(&reader), (false, Vec::new()));
+    assert!(!typed(&reader, &mut writer, b"\x03b\x03"));
+    assert!(typed(&reader, &mut writer, b"\x03"));
+    shutdown(reader).unwrap();
+}
+
+#[test]
+fn a_wait_that_ends_by_itself_gives_every_key_back_in_order() {
+    let (reader, mut writer) = pipe();
+    assert_eq!(look(&reader), (false, SHOWN.to_vec()));
+    let burst: String = "keys".chars().cycle().take(EVENTS + 512).collect();
+    assert!(!typed(&reader, &mut writer, burst.as_bytes()));
+    assert!(!typed(&reader, &mut writer, b"\x03"));
+    assert_eq!(*reader.shared.size.lock().unwrap(), (80, 24));
+    super::resumed(&reader.shared).unwrap();
+    // No size of a terminal: the next look at it is a resize, a frame.
+    assert_eq!(*reader.shared.size.lock().unwrap(), (0, 0));
+    writer.write_all(b"z").unwrap();
+    ready(&reader);
+    let mut back = kept(&reader);
+    let end = Instant::now() + Duration::from_secs(5);
+    while back.last() != events("z").last() && Instant::now() < end {
+        back.extend(kept(&reader));
+    }
+    assert_eq!(back, events(&(burst + "\x03z")));
+    // The next wait writes its words again and counts from none.
+    assert_eq!(look(&reader), (false, SHOWN.to_vec()));
+    assert!(!typed(&reader, &mut writer, b"\x03"));
+    shutdown(reader).unwrap();
+}
+
+#[test]
+fn a_narrow_terminal_cuts_the_words() {
+    let (reader, _writer) = pipe();
+    let mut out = Vec::new();
+    super::waited(&reader.shared, WORDS, (6, 9), &mut out).unwrap();
+    assert_eq!(out, b"\x1b7\x1b[9;1H\x1b[2K\x1b[7mnobody\x1b[0m\x1b8");
+    shutdown(reader).unwrap();
+}
+
+/// A full queue holds the reader, and the Ctrl-C is behind it.
+#[test]
+fn a_wait_takes_more_keys_than_the_queue_holds() {
+    let (reader, input, mut writer) = full_fifo();
+    assert_eq!(look(&reader), (false, SHOWN.to_vec()));
+    assert!(typed(&reader, &mut writer, b"\x03\x03"));
+    let all = input.len() + 2;
+    assert_eq!(reader.shared.unread.lock().unwrap().kept.len(), all);
+    shutdown(reader).unwrap();
 }

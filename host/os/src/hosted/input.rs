@@ -1,9 +1,10 @@
 //! The hosted tty has one byte reader, independent of app work.
 
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -11,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use crate::Error;
-use crate::term::Event;
+use crate::term::{Event, Key};
 
 use super::{WakeReceiver, WakeSender, tty, wake_pair};
 
@@ -36,6 +37,17 @@ struct Shared {
     closed: AtomicBool,
     ready: WakeReceiver,
     size: Mutex<(u16, u16)>,
+    unread: Mutex<Unread>,
+}
+
+/// Input that a wait took out of the reader's queue, in typed order.
+#[derive(Default)]
+struct Unread {
+    kept: VecDeque<Observed>,
+    /// When the words of the wait were put on the screen.
+    said: Option<Instant>,
+    /// The Ctrl-C typed in a row since then.
+    stops: u8,
 }
 
 struct Reader {
@@ -80,6 +92,7 @@ fn spawn(file: File, size: (u16, u16)) -> Result<Reader, Error> {
         closed: AtomicBool::new(false),
         ready,
         size: Mutex::new(size),
+        unread: Mutex::default(),
     });
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
@@ -240,16 +253,63 @@ fn enqueue(
     Ok(())
 }
 
+fn reading() -> Result<Arc<Shared>, Error> {
+    let reader = READER.lock().map_err(|_| Error::Io)?;
+    reader.as_ref().map(|reader| reader.shared.clone()).ok_or(Error::Io)
+}
+
+pub(super) fn unanswered(words: &str) -> Result<bool, Error> {
+    let size = crossterm::terminal::size()?;
+    waited(&*reading()?, words, size, &mut std::io::stdout())
+}
+
+fn waited(
+    shared: &Shared,
+    words: &str,
+    (cols, rows): (u16, u16),
+    out: &mut dyn Write,
+) -> Result<bool, Error> {
+    let mut unread = shared.unread.lock().map_err(|_| Error::Io)?;
+    let Some(said) = unread.said else {
+        let words: String = words.chars().take(usize::from(cols)).collect();
+        // The cursor stays where the frame left it.
+        write!(out, "\x1b7\x1b[{rows};1H\x1b[2K\x1b[7m{words}\x1b[0m\x1b8")?;
+        out.flush()?;
+        unread.said = Some(Instant::now());
+        return Ok(false);
+    };
+    let events = shared.events.lock().map_err(|_| Error::Io)?;
+    while let Ok(observed) = events.try_recv() {
+        shared.credit.notify()?;
+        let stop =
+            observed.event == Event::Key(Key::Ctrl('c')) && observed.at >= said;
+        unread.stops = u8::from(stop) * (unread.stops + 1);
+        unread.kept.push_back(observed);
+        if unread.stops == 2 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The owner reads again: it is to draw over the words of its wait.
+fn resumed(shared: &Shared) -> Result<(), Error> {
+    let mut unread = shared.unread.lock().map_err(|_| Error::Io)?;
+    unread.stops = 0;
+    let said = unread.said.take();
+    drop(unread);
+    if said.is_some() {
+        *shared.size.lock().map_err(|_| Error::Io)? = (0, 0);
+    }
+    Ok(())
+}
+
 pub(super) fn poll(
     ms: u64,
     wake: Option<&WakeReceiver>,
 ) -> Result<Option<Event>, Error> {
-    let shared = READER
-        .lock()
-        .map_err(|_| Error::Io)?
-        .as_ref()
-        .map(|reader| reader.shared.clone())
-        .ok_or(Error::Io)?;
+    let shared = reading()?;
+    resumed(&shared)?;
     if let Some(event) = take(&shared)? {
         return Ok(Some(event));
     }
@@ -286,6 +346,10 @@ fn take(shared: &Shared) -> Result<Option<Event>, Error> {
 fn received(shared: &Shared) -> Result<Option<Event>, Error> {
     if shared.failed.load(Ordering::Acquire) {
         return Err(Error::Io);
+    }
+    let kept = shared.unread.lock().map_err(|_| Error::Io)?.kept.pop_front();
+    if let Some(observed) = kept {
+        return Ok(Some(observed.event));
     }
     let received = shared.events.lock().map_err(|_| Error::Io)?.try_recv();
     let event = match received {

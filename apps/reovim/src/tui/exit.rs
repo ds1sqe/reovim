@@ -5,8 +5,8 @@ use std::thread::sleep;
 use reovim_kernel_interface::{Kind, Op};
 
 use super::{
-    Calls, Duration, Editor, Error, Fail, Fault, Host, Instant, Kernel, Links,
-    ROOT, RefCell, Write, cell, ops, report_exit, term,
+    Calls, Duration, Editor, Error, Fail, Host, Instant, Kernel, Links, ROOT,
+    RefCell, Write, cell, ops, report_exit, term,
 };
 
 /// The links that a bare editor serves, on the Kernel of its thread.
@@ -17,6 +17,11 @@ const LEAVE: Duration = Duration::from_secs(1);
 
 /// After so many looks at the save, 5 ms apart, the wait for it shows.
 const SLOW: u32 = 60;
+const GONE: &str = "link gone, changes that were not saved are lost";
+const LEFT: &str = "\
+left during a wait for an answer. While the server lives it keeps every
+finished change. Text not ended with Esc and keys typed during the wait
+are lost.";
 
 // The embedded server runs on this thread. A lookup of a peer's
 // state pumps its requests through Local::pause, including the reads
@@ -126,21 +131,33 @@ pub fn finish_terminal(
     {
         report_exit(&served.own(), &message, terminal);
     }
-    let line = matches!(result, Ok(_) | Err(Fail::Signal))
-        .then(|| after_save(served, editor, links, terminal))
-        .flatten();
+    // `drive` ends with an error when the link is lost.
+    let lost = served.wire().server_lost();
+    let save = (lost || matches!(result, Ok(_) | Err(Fail::Signal)))
+        .then(|| after_save(served, editor, links, terminal));
     if links.is_none() && !matches!(result, Err(Fail::Signal)) {
         say_quit(served);
     }
-    if let Some(line) = line {
-        return Err(Fail::Typed(1, line));
-    }
-    let mut wire = served.wire();
-    if matches!(result, Err(Fail::Signal)) || !wire.server_lost() {
+    let told: Vec<_> =
+        save.flatten().into_iter().chain(ended(served)).collect();
+    if told.is_empty() {
         return result;
     }
-    let Some(op) = wire.take_broken_reply() else {
-        return Err(Fault::Carrier.into());
-    };
-    Err(Fail::Typed(1, format!("{op}: invalid server reply, link gone")))
+    Err(Fail::Typed(1, told.join("\nreovim: ")))
+}
+
+/// Why the link ended, when nobody asked for it.
+fn ended(served: &Host) -> Option<String> {
+    if crate::remote::left() {
+        return Some(LEFT.to_string());
+    }
+    let mut wire = served.wire();
+    if term::stopped() || !wire.server_lost() {
+        return None;
+    }
+    let broken = wire.take_broken_reply();
+    Some(broken.map_or_else(
+        || GONE.to_string(),
+        |op| format!("{op}: invalid server reply, link gone"),
+    ))
 }

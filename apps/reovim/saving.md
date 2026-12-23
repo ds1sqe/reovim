@@ -131,13 +131,31 @@ with 0, as in Neovim.
 
 For an editor on a server, Ctrl-C or SIGTERM ends this wait too. If the save
 still runs, the line says `still saving "NAME"`. If the link ends first, by
-SIGTERM during a save for example, it says `link gone, not known whether
-"NAME" was written`. Both exit with 1.
+SIGTERM during a save for example, it says `not known whether "NAME" was
+written`. Both exit with 1. The files of a `:wa` that it had not come to yet
+are named too, as `not written: "NAME"`. A server that ends leaves the line
+`link gone, changes that were not saved are lost`, after those for the saves
+if any.
 
 A remote editor reads no key while its server does not answer, for
-example when the server has been stopped. Ctrl-C does nothing then, not
-even in the wait after leaving. Only SIGTERM or SIGHUP ends it, or SIGINT
-sent from outside while the editor is open. It restores the terminal first.
+example when the server has been stopped. After a second the last row says
+`The server does not answer. Ctrl-C twice leaves.` If the server answers
+again, the row goes and every key typed meanwhile runs once, in order. The
+first Ctrl-C is such a key. A second one right after it leaves with code 1.
+So do SIGTERM, SIGHUP and SIGINT sent from outside. The server keeps every
+finished change while it lives. Text not ended with Esc and the keys typed
+during the wait are lost. A server that is only slow can show the row too.
+A long command whose replies come at once does not.
+
+A command can also ask for the state of another editor on the server, such
+as `:cat /session/2/client/2/self/vim/mode`. If that editor has stopped, the
+row says `Waiting for another editor. Ctrl-C twice leaves.` The keys work as
+above.
+
+An editor that is its own server has no such way out. If its disk hangs, or
+it asks an attached editor that has stopped, it reads no key until the
+answer comes, because leaving would end the server for every editor
+attached to it.
 
 When the hosting editor exits by force, it skips asking attached editors
 about their writes. Their unsealed copies are dropped on disconnect.

@@ -171,6 +171,14 @@ pub const fn stopped() -> bool {
     false
 }
 
+pub const fn asked() -> u64 {
+    0
+}
+
+pub fn unanswered(_: &str) -> Result<bool, Error> {
+    Err(Error::Unsupported)
+}
+
 pub fn poll(_: u64) -> Result<Option<Event>, Error> {
     Err(Error::Unsupported)
 }

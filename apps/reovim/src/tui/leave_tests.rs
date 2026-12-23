@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use reovim_client::{Carrier, Client, Fault, Host};
-use reovim_client_api::buffers;
+use reovim_client_api::{Key, buffers};
 use reovim_client_tui::{Step, Tui};
 use reovim_host::{clock, link, term};
 use reovim_kernel_interface::wire::{self, MAX_FRAME_BYTES, Message};
@@ -79,7 +79,7 @@ impl Scene {
         let mut tui =
             opened(&host, table, rig.clipping(), "", None, None).unwrap();
         tui.frame(80, 24).unwrap();
-        open(&host);
+        open(&host, "/module/slow/file");
         typed(&mut tui, ":b1<CR>ix<Esc>");
         Self { rig, kernel, disk, turn, host, editor, tui }
     }
@@ -107,29 +107,32 @@ impl Scene {
         self.finish_on(links, &mut Vec::new())
     }
 
+    /// The loop ends with this error once it sees that the link is lost.
     fn finish_on(
         &self,
         links: Option<&RefCell<Links>>,
         terminal: &mut Vec<u8>,
     ) -> Result<u8, Fail> {
+        let lost = self.host.wire().server_lost();
+        let ended = if lost { Err(Fault::Carrier.into()) } else { Ok(0) };
         finish_terminal(
             &self.host,
             &self.editor,
             links.map(|links| (links, &*self.kernel)),
-            Ok(0),
+            ended,
             || Ok(()),
             terminal,
         )
     }
 }
 
-fn open(host: &Host) {
+fn open(host: &Host, file: &str) {
     let ctx = host.own();
     let mut caller = &ctx as &dyn reovim_client::Calls;
     let list = cell::resolve(&ctx, ROOT, "/self/dev/buffers").unwrap();
     let held =
         caller.open(list, reovim_kernel_interface::Rights::WRITE).unwrap();
-    let file = cell::resolve(&ctx, ROOT, "/module/slow/file").unwrap();
+    let file = cell::resolve(&ctx, ROOT, file).unwrap();
     buffers::Call(&mut caller, held).open(file).unwrap();
     ops::close(&ctx, held).unwrap();
 }
@@ -260,13 +263,34 @@ fn a_server_that_goes_during_the_wait_leaves_the_name_of_the_file() {
         looks.set(looks.get() + 1);
         looks.get() < 20
     });
-    let line = "link gone, not known whether \"module/slow/file\" was written";
+    let line = "not known whether \"module/slow/file\" was written\n\
+                reovim: link gone, changes that were not saved are lost";
     told(scene.finish(None), line);
+}
+
+/// The save that failed was answered long before the server ends.
+#[test]
+fn a_server_that_goes_later_leaves_the_name_of_a_failed_save() {
+    let mut scene = Scene::new("failed-then-gone");
+    typed(&mut scene.tui, ":w<CR><C-c>");
+    scene.disk.complete(Err(Error::Denied));
+    scene.tui.tick().unwrap();
+    scene.each(|| false);
+    let _ = scene.tui.tick();
+    assert!(scene.host.wire().server_lost());
+    let Err(Fail::Typed(1, line)) = scene.finish(None) else {
+        panic!("no line, code 1");
+    };
+    assert!(line.starts_with(FAILED), "{line}");
+    let gone = "\nreovim: link gone, changes that were not saved are lost";
+    assert!(line.ends_with(gone), "{line}");
 }
 
 fn told(left: Result<u8, Fail>, line: &str) {
     let Err(Fail::Typed(1, said)) = left else { panic!("no line, code 1") };
     assert!(said.starts_with(line), "{said}");
+    // Only a link that nobody ended is a cause to tell of.
+    assert_eq!(said.contains("link gone"), line.contains("link gone"));
 }
 
 const FAILED: &str = "not written: \"module/slow/file\": E212: ";
@@ -352,10 +376,138 @@ fn signalled() {
         std::thread::yield_now();
     }
     told(remote.finish(None), still);
-    told(saving.finish(None), "link gone, not known whether ");
+    told(saving.finish(None), "not known whether ");
     told(failed.finish(None), FAILED);
     told(bare("bare-term"), FAILED);
     assert!(matches!(quiet.finish(None), Err(Fail::Signal)));
     let root = std::env::var_os(ARTIFACTS).unwrap();
     std::fs::write(std::path::Path::new(&root).join("done"), b"").unwrap();
+}
+
+/// The link ends at each message of a save in turn. Nobody knows then
+/// whether the file was written, and a file that may be is named.
+#[test]
+fn a_link_lost_during_a_save_never_says_that_it_failed() {
+    lost_during(":w");
+    lost_during(":wa");
+}
+
+fn lost_during(command: &str) {
+    let unsure = "not known whether \"module/slow/file\" was written";
+    let mut named = 0;
+    for cut in 0.. {
+        let mut scene = Scene::new("lost-in-save");
+        typed(&mut scene.tui, command);
+        let messages = Rc::new(Cell::new(0));
+        let sent = messages.clone();
+        scene.each(move || {
+            sent.set(sent.get() + 1);
+            sent.get() <= cut
+        });
+        let _ = scene.tui.key(Key::Enter);
+        let mut frames = 0;
+        while messages.get() <= cut && frames < 3 {
+            let _ = scene.tui.tick();
+            frames += 1;
+        }
+        let whole = messages.get() <= cut;
+        scene.each(|| false);
+        let line = match scene.finish(None) {
+            Err(Fail::Typed(1, line)) => line,
+            Ok(0) => String::new(),
+            _ => panic!("another end at message {cut}"),
+        };
+        assert!(!line.contains("not written: "), "message {cut}: {line}");
+        assert!(line.matches("not known").count() < 2, "{line}");
+        assert!(
+            !scene.disk.started() || line.starts_with(unsure),
+            "message {cut}: {line}"
+        );
+        named += u32::from(line.starts_with(unsure));
+        if whole {
+            break;
+        }
+    }
+    assert!(named > 5, "{named}");
+}
+
+/// Three changed files, and `:wa` typed but for its Enter.
+fn three(command: &str) -> (Scene, [Rc<SaveSource>; 3]) {
+    let mut scene = Scene::new("lost-in-all");
+    let more = ["two", "three"].map(|name| {
+        let disk = SaveSource::new(b"slow\n");
+        let booted = disk.booted();
+        scene.kernel.load(name, booted.module, booted.drivers).unwrap();
+        open(&scene.host, &format!("/module/{name}/file"));
+        disk
+    });
+    typed(&mut scene.tui, ":b2<CR>ix<Esc>:b3<CR>ix<Esc>");
+    typed(&mut scene.tui, command);
+    let [two, three] = more;
+    let disks = [scene.disk.clone(), two, three];
+    (scene, disks)
+}
+
+const ALL: [&str; 3] =
+    ["\"module/slow/file\"", "\"module/two/file\"", "\"module/three/file\""];
+
+/// The server goes while one file of the three is written. `seen` is
+/// whether the editor still takes a turn after that.
+#[test]
+fn a_write_all_names_the_files_that_it_had_not_begun() {
+    for command in [":wa", ":wqa"] {
+        for (landed, seen) in [(0, true), (0, false), (1, true), (2, false)] {
+            lost_after(command, landed, seen);
+        }
+    }
+}
+
+fn lost_after(command: &str, landed: usize, seen: bool) {
+    let (mut scene, disks) = three(command);
+    let _ = scene.tui.key(Key::Enter);
+    for disk in &disks[..landed] {
+        disk.complete(Ok(()));
+        while disks.iter().all(|disk| !disk.started()) {
+            scene.tui.tick().unwrap();
+        }
+    }
+    assert!(disks[landed].started());
+    scene.each(|| false);
+    seen.then(|| scene.tui.tick());
+    let mut lines =
+        vec![format!("not known whether {} was written", ALL[landed])];
+    if landed < 2 {
+        lines.push(format!("not written: {}", ALL[landed + 1..].join(", ")));
+    }
+    lines.push("link gone, changes that were not saved".into());
+    told(scene.finish(None), &lines.join("\nreovim: "));
+}
+
+/// The link ends at each message until the first file is on its way.
+#[test]
+fn a_write_all_leaves_no_file_out_wherever_the_link_ends() {
+    for cut in 0.. {
+        let (mut scene, disks) = three(":wa");
+        let sent = Rc::new(Cell::new(0));
+        let count = sent.clone();
+        scene.each(move || {
+            count.set(count.get() + 1);
+            count.get() <= cut
+        });
+        let _ = scene.tui.key(Key::Enter);
+        let whole = sent.get() <= cut;
+        scene.each(|| false);
+        let Err(Fail::Typed(1, line)) = scene.finish(None) else {
+            assert!(!disks[0].started(), "message {cut}");
+            continue;
+        };
+        // Only the first can have been on its way.
+        assert!(line.matches("not known").count() < 2, "{cut}: {line}");
+        for name in ALL.iter().filter(|_| disks[0].started()) {
+            assert_eq!(line.matches(name).count(), 1, "{cut}: {line}");
+        }
+        if whole {
+            break;
+        }
+    }
 }

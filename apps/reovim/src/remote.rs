@@ -1,10 +1,12 @@
 //! A bounded socket worker; the Client's frame thread never performs IO.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{
     self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError,
 };
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use reovim_client::{Carrier, Client, Fault};
 use reovim_host::link::{self, Link};
@@ -12,6 +14,49 @@ use reovim_host::{clock, term};
 use reovim_kernel_interface::{Error, Rd, wire::MAX_FRAME_BYTES};
 
 use crate::Fail;
+
+/// How long a wait for a reply sleeps before it looks for a signal.
+const TICK: Duration = Duration::from_millis(20);
+/// How long a wait lasts before the row speaks of it.
+const LONG: Duration = Duration::from_secs(1);
+/// The row while the Server is silent, for the editor and the cli.
+const SILENT: &str = "The server does not answer. Ctrl-C twice leaves.";
+/// The row while the Server waits for the editor that has the answer.
+const PENDING: &str = "Waiting for another editor. Ctrl-C twice leaves.";
+
+/// Whether Ctrl-C ended a wait for an answer.
+static LEFT: AtomicBool = AtomicBool::new(false);
+
+/// Whether this Client was left during a wait for an answer.
+pub fn left() -> bool {
+    LEFT.load(Ordering::Relaxed)
+}
+
+/// Say what a long wait is for, and look for the Ctrl-C that end it.
+/// A failed terminal is found by the next read of it.
+fn long(words: &str) {
+    LEFT.fetch_or(term::unanswered(words) == Ok(true), Ordering::Relaxed);
+}
+
+/// The waits of the owner since it last asked for a key. A long command
+/// is many replies that come at once: each of them ends the silence. A
+/// slow Server's do not, however short each wait is.
+#[derive(Default)]
+struct Silence {
+    ticks: u32,
+    asked: u64,
+}
+
+impl Silence {
+    /// One more tick without a reply; true from a second on.
+    const fn tick(&mut self, asked: u64) -> bool {
+        if self.asked != asked {
+            *self = Self { ticks: 0, asked };
+        }
+        self.ticks = self.ticks.saturating_add(1);
+        self.ticks as u128 * TICK.as_millis() >= LONG.as_millis()
+    }
+}
 
 enum Command {
     Frame(Vec<u8>),
@@ -29,6 +74,11 @@ pub struct Remote {
     send: SyncSender<Command>,
     receive: Receiver<Reply>,
     interrupt: Arc<Mutex<Interrupt>>,
+    silence: Silence,
+    /// Since when another editor owes the answer to one request.
+    pending: Option<Instant>,
+    /// Whether the last reply was that the answer is pending.
+    paused: bool,
 }
 
 impl Remote {
@@ -58,7 +108,15 @@ impl Remote {
                 io_loop(link, &socket, &commands, &replies, &control);
             })
             .map_err(|_| Fail::Client(Error::NoSpace.into()))?;
-        Ok((Self { send, receive, interrupt }, worker))
+        let remote = Self {
+            send,
+            receive,
+            interrupt,
+            silence: Silence::default(),
+            pending: None,
+            paused: false,
+        };
+        Ok((remote, worker))
     }
 
     fn command(&self, command: Command) -> Result<(), Fault> {
@@ -116,9 +174,13 @@ impl Carrier for Remote {
         if bytes.len() > MAX_FRAME_BYTES {
             return Err(Error::Invalid.into());
         }
+        if !std::mem::take(&mut self.paused) {
+            self.pending = None;
+        }
         self.blocking_send(Command::Frame(bytes.to_vec()))?;
-        let tick = std::time::Duration::from_millis(20);
-        wait_for_reply(|| self.receive.recv_timeout(tick))
+        let receive = &self.receive;
+        let asked = term::asked();
+        wait_for_reply(&mut self.silence, asked, || receive.recv_timeout(TICK))
     }
 
     fn reconnect(&mut self) -> Result<(), Fault> {
@@ -126,19 +188,32 @@ impl Carrier for Remote {
     }
 
     fn pause(&mut self) {
-        thread::sleep(std::time::Duration::from_millis(1));
+        self.paused = true;
+        if self.pending.get_or_insert_with(Instant::now).elapsed() >= LONG {
+            long(PENDING);
+        }
+        thread::sleep(Duration::from_millis(1));
     }
 }
 
 // Each tick checks for a signal. Keep waiting for the same reply without
 // putting a deadline on the exchange or sending the request again.
 fn wait_for_reply(
+    silence: &mut Silence,
+    asked: u64,
     mut receive: impl FnMut() -> Result<Reply, RecvTimeoutError>,
 ) -> Reply {
+    let mut at_once = true;
     while !term::stopped() {
         match receive() {
-            Ok(reply) => return reply,
-            Err(RecvTimeoutError::Timeout) => (),
+            Ok(reply) => {
+                silence.ticks *= u32::from(!at_once);
+                return reply;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                at_once = false;
+                let _ = silence.tick(asked).then(|| long(SILENT));
+            }
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }

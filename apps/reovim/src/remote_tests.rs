@@ -7,16 +7,49 @@ use super::*;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// One reply, after so many ticks without it.
+fn answered(silence: &mut Silence, ticks: u32) {
+    let mut left = ticks;
+    let reply = wait_for_reply(silence, 0, || {
+        if left == 0 {
+            return Ok(Ok(b"saved".to_vec()));
+        }
+        left -= 1;
+        Err(RecvTimeoutError::Timeout)
+    });
+    assert_eq!(reply, Ok(b"saved".to_vec()));
+}
+
 #[test]
 fn a_reply_after_quiet_ticks_still_answers_the_request() {
-    let mut replies = [
-        Err(RecvTimeoutError::Timeout),
-        Err(RecvTimeoutError::Timeout),
-        Ok(Ok(b"saved".to_vec())),
-    ]
-    .into_iter();
-    let reply = wait_for_reply(|| replies.next().expect("already answered"));
-    assert_eq!(reply, Ok(b"saved".to_vec()));
+    let mut silence = Silence::default();
+    answered(&mut silence, 2);
+    assert_eq!(silence.ticks, 2);
+}
+
+#[test]
+fn a_second_without_a_reply_is_a_silent_server() {
+    let mut silence = Silence::default();
+    for _ in 1..50 {
+        assert!(!silence.tick(7));
+    }
+    assert!(silence.tick(7));
+    assert!(silence.tick(7), "still silent");
+    assert!(!silence.tick(8), "the owner has read its keys since");
+}
+
+/// Each wait of a slow Server is short, and the keys wait for them all.
+#[test]
+fn a_slow_server_is_silent_and_a_long_command_is_not() {
+    let mut slow = Silence::default();
+    (0..5).for_each(|_| answered(&mut slow, 10));
+    assert_eq!(slow.ticks, 50);
+    let mut long = Silence::default();
+    for _ in 0..5 {
+        answered(&mut long, 10);
+        answered(&mut long, 0);
+    }
+    assert_eq!(long.ticks, 0);
 }
 
 struct Socket(String);
@@ -128,6 +161,31 @@ fn failed_reopen_releases_the_old_connection_before_drop() {
     remote.reconnect().unwrap();
     assert_eq!(remote.exchange(b"resume"), Err(Fault::Carrier));
     assert!(link::send(&peer, b"late", MAX_FRAME_BYTES).is_err());
+    drop(remote);
+    finished(worker);
+}
+
+/// Another editor may owe many answers, each for a short time.
+#[test]
+fn each_request_waits_for_another_editor_from_its_own_start() {
+    let socket = Socket::new();
+    let listener = link::listen(&socket.0).unwrap();
+    let (mut remote, worker) =
+        Remote::open(&socket.0).unwrap_or_else(|e| panic!("{e}"));
+    let peer = link::accept(&listener).unwrap();
+    for _ in 0..4 {
+        link::send(&peer, b"pending", MAX_FRAME_BYTES).unwrap();
+    }
+    remote.exchange(b"request").unwrap();
+    remote.pause();
+    let since = remote.pending;
+    assert!(since.is_some());
+    remote.exchange(b"ask").unwrap();
+    remote.pause();
+    assert_eq!(remote.pending, since, "the same request");
+    remote.exchange(b"ask").unwrap();
+    remote.exchange(b"another request").unwrap();
+    assert_eq!(remote.pending, None);
     drop(remote);
     finished(worker);
 }

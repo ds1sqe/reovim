@@ -873,6 +873,34 @@ pub mod term {
         backend::poll_woken(ms, &wake.0)
     }
 
+    /// How often [`poll`] was called: a wait that began at one count
+    /// and is still there has kept its thread from the keys.
+    ///
+    /// ```
+    /// let asked = reovim_host::term::asked();
+    /// let _ = reovim_host::term::poll(0);
+    /// assert!(reovim_host::term::asked() > asked);
+    /// ```
+    #[must_use]
+    pub fn asked() -> u64 {
+        backend::asked()
+    }
+
+    /// Called again and again by a wait that keeps its thread from
+    /// [`poll`].
+    ///
+    /// The first call puts `words` on the last row. True, and
+    /// [`stopped`] is set, once Ctrl-C was typed twice in a row since
+    /// then; on a cooked terminal, once SIGINT arrived. All input stays
+    /// in order for [`poll`], whose next answer is a resize, so that
+    /// the owner draws over the words.
+    ///
+    /// # Errors
+    /// `Io` from the host; `Unsupported` without a backend.
+    pub fn unanswered(words: &str) -> Result<bool, Error> {
+        backend::unanswered(words)
+    }
+
     /// Columns and rows.
     ///
     /// # Errors
@@ -929,43 +957,7 @@ pub mod native {
     }
 }
 
-/// Where things go by default, so every argument has a value.
-pub mod dirs {
-    use alloc::string::String;
-
-    use super::{Error, backend};
-
-    /// Per-user runtime files such as the socket; created if missing.
-    ///
-    /// # Errors
-    /// `Io` when it cannot be made; `Unsupported` without a backend.
-    pub fn runtime() -> Result<String, Error> {
-        backend::runtime()
-    }
-
-    /// The config directory, selected without creating it.
-    ///
-    /// ```
-    /// let directory = reovim_host::dirs::config();
-    /// if let Ok(directory) = directory {
-    ///     assert!(!directory.is_empty());
-    /// }
-    /// ```
-    ///
-    /// # Errors
-    /// `NotFound` when no base is available; `Unsupported` without a backend.
-    pub fn config() -> Result<String, Error> {
-        backend::config()
-    }
-
-    /// The working directory.
-    ///
-    /// # Errors
-    /// `Io` when there is none; `Unsupported` without a backend.
-    pub fn work() -> Result<String, Error> {
-        backend::work()
-    }
-}
+pub mod dirs;
 
 #[cfg(all(test, not(feature = "std")))]
 mod empty_tests {

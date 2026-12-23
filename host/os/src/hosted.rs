@@ -4,7 +4,7 @@
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
@@ -561,6 +561,8 @@ pub fn is_tty_out() -> bool {
 static STOP: AtomicBool = AtomicBool::new(false);
 /// A cooked terminal's Ctrl-C can interrupt just the current command.
 static INTERRUPT: AtomicBool = AtomicBool::new(false);
+/// How often the owner asked for input.
+static ASKED: AtomicU64 = AtomicU64::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Whether the mouse and marked pastes were asked for.
 static CAPTURED: AtomicBool = AtomicBool::new(false);
@@ -660,66 +662,9 @@ pub fn interrupted() -> bool {
     INTERRUPT.swap(false, Ordering::Relaxed)
 }
 
-/// A raw terminal delivers Ctrl-C as a key. An external SIGINT must
-/// leave through the same terminal cleanup as SIGTERM or SIGHUP.
 #[allow(unsafe_code)]
-mod sig {
-    use core::ffi::c_int;
-    use core::sync::atomic::Ordering;
-
-    const SIGHUP: c_int = 1;
-    const SIGINT: c_int = 2;
-    const SIGTERM: c_int = 15;
-    const SIGSTOP: c_int = 19;
-    const SIGTSTP: c_int = 20;
-
-    unsafe extern "C" {
-        fn signal(sig: c_int, handler: extern "C" fn(c_int)) -> usize;
-        fn raise(sig: c_int) -> c_int;
-    }
-
-    extern "C" fn stop(_: c_int) {
-        super::STOP.store(true, Ordering::Relaxed);
-    }
-
-    extern "C" fn interrupt(_: c_int) {
-        if super::ACTIVE.load(Ordering::Relaxed) {
-            super::STOP.store(true, Ordering::Relaxed);
-        } else {
-            super::INTERRUPT.store(true, Ordering::Relaxed);
-        }
-    }
-
-    extern "C" fn suspend(_: c_int) {
-        super::SUSPEND.store(true, Ordering::Relaxed);
-    }
-
-    pub fn pause() -> Result<(), super::Error> {
-        // SAFETY: SIGSTOP stops this process after terminal cleanup;
-        // execution continues here when the job receives SIGCONT.
-        if unsafe { raise(SIGSTOP) } != 0 {
-            return Err(super::Error::Io);
-        }
-        Ok(())
-    }
-
-    pub fn install() {
-        // SAFETY: `stop` stores one bool and calls nothing, so it may
-        // run at any point; the old handlers are not needed back.
-        unsafe {
-            signal(SIGHUP, stop);
-            signal(SIGTERM, stop);
-            signal(SIGTSTP, suspend);
-        }
-    }
-
-    pub fn interrupt_install() {
-        // SAFETY: as `install`, the handler only accesses atomics.
-        unsafe {
-            signal(SIGINT, interrupt);
-        }
-    }
-}
+#[path = "hosted/sig.rs"]
+mod sig;
 
 /// The tty's own state, since crossterm only ever asks for input.
 #[allow(unsafe_code)]
@@ -812,6 +757,7 @@ fn poll_with(
     ms: u64,
     wake: Option<&WakeReceiver>,
 ) -> Result<Option<Event>, Error> {
+    ASKED.fetch_add(1, Ordering::Relaxed);
     if stopped() {
         return Ok(None);
     }
@@ -824,6 +770,23 @@ fn poll_with(
         return Ok(Some(Event::Resize));
     }
     input::poll(ms, wake)
+}
+
+pub fn asked() -> u64 {
+    ASKED.load(Ordering::Relaxed)
+}
+
+pub fn unanswered(words: &str) -> Result<bool, Error> {
+    // On a cooked terminal Ctrl-C is a signal, and no row is ours.
+    let leave = if ACTIVE.load(Ordering::Relaxed) {
+        input::unanswered(words)?
+    } else {
+        interrupted()
+    };
+    if leave {
+        STOP.store(true, Ordering::Relaxed);
+    }
+    Ok(leave)
 }
 
 pub fn size() -> Result<(u16, u16), Error> {

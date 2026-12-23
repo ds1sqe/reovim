@@ -65,11 +65,13 @@ impl Editor {
             .map(|(draft, _)| draft)
             .filter(|draft| !self.owns_directory_draft(*draft))
             .collect();
+        let asked = self.changed_names(ctx, &remaining);
         if self.save_unfinished() {
             self.drop_typed(ctx)?;
-            self.left_unwritten(self.changed_names(ctx, remaining)?);
+            self.left_unwritten(asked.into_iter().map(|(_, name)| name));
             return Ok(false);
         }
+        self.unwritten.borrow_mut().asked = asked;
         let batch =
             Batch { remaining, force: bang, failure: None, lost: false };
         advance(self, ctx, batch)
@@ -131,7 +133,9 @@ pub(super) fn advance(
     mut batch: Batch,
 ) -> Result<bool, Error> {
     let current = editor.vim.borrow().buffer().ok_or(Error::Closed)?;
-    while let Some(draft) = batch.remaining.pop_front() {
+    while !editor.link_lost()
+        && let Some(draft) = batch.remaining.pop_front()
+    {
         editor.starting_candidate.set(true);
         let result = editor.write_candidate(ctx, draft, current, batch.force);
         editor.starting_candidate.set(false);
@@ -139,6 +143,7 @@ pub(super) fn advance(
             Ok(success) => success,
             Err(error) => editor.write_failed(ctx, draft, current, error)?,
         };
+        editor.unwritten.borrow_mut().asked.retain(|(at, _)| *at != draft);
         if !success {
             batch.not_started(editor, ctx, draft, current)?;
             continue;

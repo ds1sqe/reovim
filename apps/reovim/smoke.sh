@@ -48,7 +48,8 @@ cleanup() {
         wait "$PROXY_PID" 2>/dev/null || true
     fi
     if [[ -n "${SERVER_PID:-}" ]]; then
-        kill "$SERVER_PID" 2>/dev/null || true
+        # A stopped one takes no other signal.
+        kill -KILL "$SERVER_PID" 2>/dev/null || true
         wait "$SERVER_PID" 2>/dev/null || true
     fi
     if [[ -n "${SUSPENDED_PID:-}" ]]; then
@@ -2709,13 +2710,7 @@ for name in author peer; do
     [[ "$ENDED" == 0 ]] || fail "$name exited $ENDED"
 done
 
-start severed "$DIR" "$BIN tui --socket '$socket' note"
-shown severed '^unsaved-kept'
-kill -KILL "$SERVER_PID"
-wait "$SERVER_PID" 2>/dev/null || true
-unset SERVER_PID
-ended severed
-[[ "$ENDED" == 1 ]] || fail "server loss exited $ENDED"
+source "$ROOT/apps/reovim/smoke-silent.sh"
 
 # --- the terminal gone: the editor goes with it ---------------------
 # `kill-session` takes the pty away outright: SIGHUP, not a typed

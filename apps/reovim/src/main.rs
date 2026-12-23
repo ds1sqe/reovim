@@ -73,6 +73,9 @@ impl fmt::Display for Fail {
                 write!(f, "--sys {name}={value}: {}", Fault::Kernel(*error))
             }
             Self::Pipe => Ok(()),
+            Self::Signal if remote::left() => {
+                write!(f, "left during a wait for an answer")
+            }
             Self::Signal => write!(f, "ended by a signal"),
         }
     }
