@@ -436,6 +436,8 @@ fn q_records_in_a_selection() {
     typed(&mut vim, "j0.");
     assert_eq!(vim.text(), " cd ef\ngh ab\nij kl m\nop\n");
     assert_eq!(after("wqbvlqd").stored('b'), "vl");
+    let vim = after("Vqbjqd");
+    assert_eq!((vim.text(), vim.stored('b')), ("ij kl m\nop\n", "j".into()));
 }
 
 /// `.` types what the macro typed. Its name is no key of it.
@@ -449,6 +451,8 @@ fn a_macro_runs_in_a_selection() {
     vim.key(as_of(Key::Char('l'), origin::FED));
     typed(&mut vim, "dj0.");
     assert_eq!(vim.text(), "aB  ef\ngh ab\nij kl m\nop\n");
+    let block = typed(&mut vim, "0<C-v>j@a");
+    assert_eq!(block, Effect::Fed(fed));
 }
 
 /// Neovim runs it on each line from there, not once over them all.

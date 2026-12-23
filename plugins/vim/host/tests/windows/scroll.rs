@@ -609,8 +609,13 @@ fn scrolled_in(
 }
 
 /// The numbers of the lines `keys` left in capitals.
-fn raised(keys: &str) -> Vec<usize> {
-    let (it, mut tui) = scrolled("scroll-repeat", keys);
+fn raised(name: &str, keys: &str) -> Vec<usize> {
+    let (it, mut tui) = scrolled(name, keys);
+    // Each scroll in a run waits until its cursor is painted.
+    for _ in 0..8 {
+        tui.frame(80, 23).unwrap();
+        tui.tick().unwrap();
+    }
     common::completed(&it.host, &mut tui, "ggyG");
     let text = common::cat(&it.host, "registers/\"");
     (1..)
@@ -651,11 +656,33 @@ fn a_selection_a_scroll_moved_is_repeated_by_size() {
     ];
     for (keys, lines) in table {
         let lines: Vec<_> = lines.into_iter().flatten().collect();
-        assert_eq!(raised(keys), lines, "{keys}");
+        assert_eq!(raised("scroll-repeat", keys), lines, "{keys}");
     }
     // The `.` leaves nothing in front of the next change.
     let lines: Vec<_> = (11..=21).chain([80, 100]).collect();
-    assert_eq!(raised("G0 V<C-d> ~10G0 .V~80G ."), lines);
+    assert_eq!(raised("scroll-repeat", "G0 V<C-d> ~10G0 .V~80G ."), lines);
+}
+
+/// The keys before a scroll, in the same frame, moved the cursor or
+/// the top it starts from. As above the lines are nvim's.
+#[test]
+fn a_scroll_in_a_macro_starts_from_the_cursor_of_that_moment() {
+    for (keys, lines) in [
+        ("40Gzt qaVj <C-e> ~q 70Gzz@a", vec![40, 41, 70, 71]),
+        ("40Gzt qaj <C-e> V~q 70Gzz@a", vec![41, 71]),
+        ("40Gzt qa5j <C-y> V~q 70Gzz@a", vec![45, 75]),
+        ("40Gzt qaj zt <C-e> V~q 70Gzz@a", vec![42, 72]),
+        ("40Gzt qa 3<C-e> j <C-y> V~q 70Gzt2@a", vec![44, 74, 76]),
+        ("40Gzt qav$ <C-e> ~q 70Gzz@a", vec![40, 41, 70]),
+        // The `~` went to the line above the top, which is shown then.
+        ("40Gzt qaVj <C-e> ~q 70Gzt2@a", vec![40, 41]),
+        ("40Gzt Vj <C-e> ~70Gzt0 .", vec![40, 41, 70, 71]),
+        // The last frame shows the same top and an older cursor.
+        ("40Gzt qaVj <C-e> ~q 70Gzz @a", vec![40, 41, 70, 71]),
+        ("40Gzt qa5j <C-y> V~q 70Gzz @a", vec![45, 75]),
+    ] {
+        assert_eq!(raised("scroll-moment", keys), lines, "{keys}");
+    }
 }
 
 /// As nvim, `p` and `P` put as in Normal mode, and `d` goes by size.
@@ -697,4 +724,40 @@ fn a_scroll_under_a_still_cursor_does_not_stop_a_macro() {
 fn a_motion_after_a_scroll_sets_the_wanted_column() {
     let (it, _tui) = scrolled("scroll-want", "40Gzt0 v<C-e> l j");
     assert_eq!(it.editor.position(), (41, 1));
+}
+
+/// A scroll or the wheel leaves the wanted column, as in nvim: on
+/// another line, and for the next `j`, the cursor goes back to it.
+#[test]
+fn a_scroll_keeps_the_wanted_column() {
+    let text = "ab\nabcd\nabcdef\na\n".repeat(25);
+    for (keys, line, at) in [
+        ("41Gzt$ <C-e>", 42, 3),
+        ("41Gzt$ <C-e> j", 43, 5),
+        ("41Gzt$ <C-d> j", 53, 1),
+        ("43Gzt5l 2<C-e>", 45, 1),
+        ("43Gzt5l 2<C-e> 2j", 47, 5),
+        ("41Gzz$ zt j", 42, 3),
+        ("41Gzz$ <C-e> j", 42, 3),
+        ("41Gzt$ wheel", 44, 0),
+        ("41Gzt$ wheel k", 43, 5),
+        // The line break after `$`, and not in Normal mode.
+        ("41Gztv$ <C-e>", 42, 4),
+        ("41Gztv$ wheel k", 43, 6),
+    ] {
+        let (it, _tui) = scrolled_in("scroll-column", &text, keys);
+        assert_eq!(it.editor.position(), (line - 1, at), "{keys}");
+    }
+}
+
+/// A long line may start above the top: the cursor goes to its part
+/// in sight, not back to the wanted column.
+#[test]
+fn a_scroll_into_a_wrapped_line_leaves_the_cursor_in_sight() {
+    let text = format!("abcdef\n{}\n", "word ".repeat(60)) + &"x\n".repeat(40);
+    for keys in ["3l 3<C-e>", "3l wheel"] {
+        let keys = format!(":set<Space>wrap<CR> {keys}");
+        let (it, _tui) = scrolled_in("scroll-wrapped", &text, &keys);
+        assert_eq!(it.editor.position(), (1, 161), "{keys}");
+    }
 }

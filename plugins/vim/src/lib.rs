@@ -1712,7 +1712,10 @@ impl Vim {
 
     /// A move inside an insert ends its undo step, as in Vim, and
     /// keeps whatever indent was copied.
-    fn arrow(&mut self, motion: impl FnOnce(&mut Self) -> Effect) -> Effect {
+    pub(crate) fn arrow(
+        &mut self,
+        motion: impl FnOnce(&mut Self) -> Effect,
+    ) -> Effect {
         self.joining = false;
         self.indent = 0;
         let effect = motion(self);
@@ -2508,6 +2511,7 @@ impl Vim {
             .preview
             .map_or_else(|| self.window.cursor, |preview| preview.cursor);
         let before = self.position_of(self.inside(origin));
+        self.start_shown(before.0);
         self.buffer_state.undone.want = self.window.want;
         self.buffer_state.undone.colon = false;
         // Caught before the mode this key leaves: a block insert's
@@ -2875,17 +2879,6 @@ impl Vim {
     pub(crate) fn at_line(&self, n: usize) -> usize {
         let line = n.max(1) - 1;
         self.line_at(line.min(self.line_count() - 1)).unwrap_or(0)
-    }
-
-    /// Scroll only far enough to keep the cursor in the visible rows.
-    fn scrolled(&mut self, height: usize) {
-        let height = height.max(1);
-        let line = self.position().0;
-        if line < self.window.top {
-            self.window.top = line;
-        } else if line >= self.window.top.saturating_add(height) {
-            self.window.top = line + 1 - height;
-        }
     }
 
     /// One effect made in Vim's name by something no key typed — a

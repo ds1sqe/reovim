@@ -2,10 +2,10 @@
 
 use crate::Editor;
 use reovim_client_api::windows::pointer_rows;
-use reovim_client_api::{chrome::rows, draft};
-use reovim_kernel_interface::{Calls, Error, Rights};
+use reovim_client_api::{chrome::rows, draft, window::View};
+use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_plugin_vim::{RowWant, Scroll};
-use reovim_sdk::{cell, ops};
+use reovim_sdk::{cell, decode, ops};
 use reovim_text_api::history;
 
 impl Editor {
@@ -68,6 +68,9 @@ impl Editor {
             draft::Call(&mut ctx, h).generation()?
         };
         let window = self.stay()?.window;
+        if want.scroll.is_some() && !self.painted(ctx, window)? {
+            return Err(Error::Stale);
+        }
         let layout = cell::resolve(ctx, window, "layout")?;
         let rights = if matches!(
             want.scroll,
@@ -91,6 +94,19 @@ impl Editor {
         };
         let _ = ops::close(ctx, h);
         result
+    }
+
+    /// Whether the last frame shows what a scroll starts from. The
+    /// layout scrolls what it painted, and a macro, a `.` or quick
+    /// typing moves the cursor and the top before the next frame.
+    fn painted(&self, ctx: &dyn Calls, window: Rd) -> Result<bool, Error> {
+        let rd = cell::resolve(ctx, window, "current")?;
+        let Ok(seen) = decode::<View>(&ops::bytes(ctx, rd)?) else {
+            return Ok(false);
+        };
+        let rows = self.sized(ctx)?;
+        let now = self.vim.borrow_mut().view(rows);
+        Ok(now.top == seen.top && now.cursor == seen.cursor)
     }
 }
 

@@ -538,27 +538,20 @@ impl Vim {
         at: PointerPlace,
         click: bool,
     ) -> Effect {
-        let PointerPlace { cursor, top, place, want, row_top, row_want } = at;
         let active = self.window_id == Some(window);
         if !active {
             let state = self.windows.get_mut(&window).expect("checked window");
-            state.position = place;
-            state.cursor = cursor;
-            state.top = top;
-            state.row_top = Some(row_top);
-            state.want = want;
+            state.position = at.place;
+            state.cursor = at.cursor;
+            state.top = at.top;
+            state.row_top = Some(at.row_top);
+            state.want = at.want;
             return Effect::Moved;
         }
         if click {
             self.leave_pointer_selection();
         }
-        let effect = self.arrow(|vim| vim.wheeled(cursor));
-        self.window.position = place;
-        self.window.top = top;
-        self.window.row_top = Some(row_top);
-        self.window.want = want;
-        self.row_want = Some(row_want);
-        effect
+        self.pointer_moved(at, click)
     }
 
     fn leave_pointer_selection(&mut self) {
@@ -1048,13 +1041,13 @@ fn moved_window(
 }
 
 #[derive(Clone, Copy)]
-struct PointerPlace {
-    cursor: usize,
-    top: usize,
-    place: crate::Pos,
-    want: usize,
-    row_top: usize,
-    row_want: u64,
+pub struct PointerPlace {
+    pub cursor: usize,
+    pub top: usize,
+    pub place: crate::Pos,
+    pub want: usize,
+    pub row_top: usize,
+    pub row_want: u64,
 }
 
 fn pointer_place(

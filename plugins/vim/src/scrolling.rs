@@ -1,8 +1,63 @@
 //! Window-top commands retain a continuation until layout can answer.
 
+use crate::windows::PointerPlace;
 use crate::{Effect, RowWant, Scroll, Vim, rows::Waiting};
 
 impl Vim {
+    /// Scroll only far enough to keep the cursor in the visible rows.
+    pub(crate) fn scrolled(&mut self, height: usize) {
+        self.reveal(self.position().0, height.max(1));
+    }
+
+    /// As nvim, a key starts from a window that shows the cursor, and
+    /// no frame need have been painted since the last.
+    pub(crate) const fn start_shown(&mut self, line: usize) {
+        if self.window.rows > 0 && self.preview.is_none() {
+            self.reveal(line, self.window.rows);
+        }
+    }
+
+    const fn reveal(&mut self, line: usize, height: usize) {
+        if line < self.window.top {
+            self.window.top = line;
+        } else if line >= self.window.top.saturating_add(height) {
+            self.window.top = line + 1 - height;
+        }
+    }
+
+    /// As nvim, a scroll leaves the wanted column, and the cursor goes
+    /// there on another line, unless that part of it is above the top.
+    pub(crate) fn kept_column(&mut self, from: usize, want: usize) {
+        self.window.want = want;
+        let start = self.line_start(self.window.cursor);
+        let to = self.at_screen_column(start, want) + self.origin();
+        if start != self.line_start(from)
+            && self.window.row_top.is_none_or(|top| to >= top)
+        {
+            self.wanted_in(start, want);
+        }
+    }
+
+    /// A click or the wheel in the active window.
+    pub(crate) fn pointer_moved(
+        &mut self,
+        at: PointerPlace,
+        click: bool,
+    ) -> Effect {
+        let (from, want) = (self.window.cursor, self.window.want);
+        let effect = self.arrow(|vim| vim.wheeled(at.cursor));
+        self.window.top = at.top;
+        self.window.row_top = Some(at.row_top);
+        if click || self.preview.is_some() {
+            self.window.want = at.want;
+        } else {
+            self.kept_column(from, want);
+        }
+        self.window.position = self.pos_at(self.window.cursor);
+        self.row_want = Some(at.row_want);
+        effect
+    }
+
     pub(crate) fn scroll_command(&mut self, key: char, count: usize) -> Effect {
         let height = self.window.rows.max(1);
         let (kind, distance) = match key {
@@ -94,6 +149,8 @@ impl Vim {
         };
         self.row_wait =
             Some(Waiting::scroll(request.clone(), self.window.cursor));
+        // The reply reads it.
+        self.keep_want = true;
         Effect::Rows(request)
     }
 }

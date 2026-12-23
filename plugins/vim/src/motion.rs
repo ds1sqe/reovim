@@ -266,7 +266,13 @@ impl Vim {
             .folds
             .covering(start)
             .map_or(start, |fold| counted(fold.from));
-        let to = self.at_screen_column(start, self.window.want);
+        self.wanted_in(start, self.window.want)
+    }
+
+    /// The column `want` of the line at `start`. A selection may end
+    /// on its line break.
+    pub(crate) fn wanted_in(&mut self, start: usize, want: usize) -> Effect {
+        let to = self.at_screen_column(start, want);
         match self.mode {
             Mode::Insert | Mode::Replace | Mode::Visual(_) => self.go(to),
             Mode::Normal | Mode::Window | Mode::Command => self.go_clamped(to),

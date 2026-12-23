@@ -219,10 +219,17 @@ impl Vim {
         position: &Position,
     ) -> Effect {
         let from = self.window.cursor;
+        let want = self.window.want;
         let effect = self.row_apply(position);
         // No key's turn ends here: left set, the next key's motion
         // would not move the wanted column.
         self.keep_want = false;
+        if !matches!(
+            request.scroll,
+            Some(Scroll::Side | Scroll::Start | Scroll::End)
+        ) {
+            self.kept_column(from, want);
+        }
         if !matches!(self.mode, crate::Mode::Visual(_)) {
             self.repeat.record.clear();
         } else if matches!(
