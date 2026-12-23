@@ -1,6 +1,6 @@
 //! Window-top commands retain a continuation until layout can answer.
 
-use crate::{Effect, Key, RowWant, Scroll, Vim, rows::Waiting};
+use crate::{Effect, Key, Mode, RowWant, Scroll, Vim, rows::Waiting};
 
 #[derive(Clone, Copy)]
 pub struct PointerPlace {
@@ -13,25 +13,57 @@ pub struct PointerPlace {
 }
 
 impl Vim {
-    /// Scroll only far enough to keep the cursor in the visible rows.
+    /// Scroll to keep the cursor in the visible rows.
     pub(crate) fn scrolled(&mut self, height: usize) {
         self.reveal(self.position().0, height.max(1));
     }
 
+    /// The window has `rows` rows now. Fewer than before scroll it no
+    /// more than the cursor needs: the layout draws an inactive window
+    /// so, and it stays there when it gets the focus.
+    pub(crate) fn has_rows(&mut self, rows: usize) {
+        let before = core::mem::replace(&mut self.window.rows, rows);
+        let line = self.position().0;
+        // The colon prompt borrows display rows without moving in the file.
+        let borrowed = self.mode == Mode::Command && self.prompt.at == ':';
+        let shown = line < self.window.top.saturating_add(before);
+        let below = self.window.top.saturating_add(rows.max(1));
+        if !borrowed && shown && line >= below {
+            self.window.top = line + 1 - rows.max(1);
+        }
+    }
+
     /// As nvim, a key starts from a window that shows the cursor, and
     /// no frame need have been painted since the last.
-    pub(crate) const fn start_shown(&mut self, line: usize) {
+    pub(crate) fn start_shown(&mut self, line: usize) {
         if self.window.rows > 0 && self.preview.is_none() {
             self.reveal(line, self.window.rows);
         }
     }
 
-    const fn reveal(&mut self, line: usize, height: usize) {
-        if line < self.window.top {
-            self.window.top = line;
-        } else if line >= self.window.top.saturating_add(height) {
-            self.window.top = line + 1 - height;
-        }
+    /// As nvim, no further than `line` needs when it is near, and with
+    /// `line` in the middle when it is not.
+    fn reveal(&mut self, line: usize, height: usize) {
+        let top = self.window.top;
+        let below = top.saturating_add(height);
+        let edge = if line < top {
+            let near = (height / 2).saturating_sub(1).max(2);
+            (top - line < near).then_some(line)
+        } else if line < below {
+            return;
+        } else {
+            // nvim counts as many lines after it as before it.
+            let far = line - below;
+            let after = (self.line_count() - 1 - line).min(far).max(1);
+            (far + after < height).then(|| line + 1 - height)
+        };
+        // Down by as many rows as there are, or one more, nvim leaves
+        // the odd row above the line, else below it.
+        let odd = line >= below && line - below <= height;
+        let above = (height - usize::from(!odd)) / 2;
+        let last = self.line_count().saturating_sub(height);
+        self.window.top =
+            edge.unwrap_or_else(|| line.saturating_sub(above).min(last));
     }
 
     /// As nvim, a scroll leaves the wanted column, and the cursor goes
@@ -47,14 +79,31 @@ impl Vim {
         }
     }
 
+    /// A click ends a selection and whatever waits for a key.
+    pub(crate) fn leave_pointer_selection(&mut self) {
+        if matches!(self.mode, Mode::Visual(_)) {
+            self.leave_visual();
+        }
+        // The click may yet take its indent, within the same step.
+        let insert = (self.indent, self.joining);
+        self.focus_seam();
+        (self.indent, self.joining) = insert;
+    }
+
     /// A click or the wheel in the active window.
     pub(crate) fn pointer_moved(
         &mut self,
-        at: PointerPlace,
+        mut at: PointerPlace,
         click: bool,
     ) -> Effect {
         let (from, want) = (self.window.cursor, self.window.want);
-        let effect = self.arrow(|vim| vim.wheeled(at.cursor));
+        let before = self.position();
+        let mut effect = self.arrow(|vim| vim.wheeled(at.cursor));
+        if at.row_top > from {
+            at.row_top -= at.cursor.saturating_sub(self.window.cursor);
+        }
+        // No key of its own brings an indent dropped to marks and folds.
+        self.changing(before, &mut effect, true);
         self.window.top = at.top;
         self.window.row_top = Some(at.row_top);
         if click || self.preview.is_some() {

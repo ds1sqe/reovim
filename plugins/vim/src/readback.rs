@@ -1,9 +1,12 @@
 //! Position readback after a history step or a canonical correction.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use reovim_kernel_interface::Error;
 
-use crate::{Change, Edit, Pos, Undone, Vim, minimal_edit};
+use crate::{
+    Change, Edit, Effect, Mode, Pos, Undone, Vim, counted, edited, minimal_edit,
+};
 
 /// Where a Visual put began, kept to place the cursor on undo and redo.
 #[derive(Clone, Copy, Debug)]
@@ -15,6 +18,14 @@ pub struct VisualPut {
     pub unchanged: bool,
     /// What was put, for the next `gv`.
     pub ends: (Pos, Pos),
+}
+
+/// A change that found nothing to change. Neovim still undoes it, but
+/// the Buffer has no revision of it and is not modified.
+#[derive(Clone, Copy, Debug)]
+pub struct Idle {
+    /// Changes stood undone, which no redo reaches any more.
+    cut: bool,
 }
 
 impl Change {
@@ -105,6 +116,73 @@ fn applied(vim: &mut Vim, (cut, edit): (core::ops::Range<usize>, Edit)) {
 }
 
 impl Vim {
+    /// What a change that finds nothing to change answers: `.` repeats
+    /// it, and it is a step for `u`.
+    pub(crate) fn nothing_changed(&mut self) -> Effect {
+        if !self.is_paged() {
+            let here = self.position();
+            let undone = &mut self.buffer_state.undone;
+            undone.idle = Some(undone.saved.unwrap_or(here));
+        }
+        Effect::Edits(Vec::new())
+    }
+
+    /// Where a macro that makes its first change was typed: as in
+    /// Neovim, an undo goes back there. The run is one step, so that of
+    /// its changes that found nothing is this one now.
+    pub(super) fn run_began(&mut self) -> Option<(usize, usize)> {
+        if core::mem::take(&mut self.macros.idle) {
+            self.buffer_state.undone.before.pop();
+        }
+        self.macros.began
+    }
+
+    /// The step of `nothing_changed`, once no text can join it. A run
+    /// of a macro or `:g` is one step whatever it holds.
+    pub(super) fn idled(&mut self, changed: bool) {
+        if !changed && matches!(self.mode, Mode::Insert) {
+            return;
+        }
+        let undone = &mut self.buffer_state.undone;
+        let cut = undone.count + undone.older > 0;
+        let Some(cursor) = undone.idle.take() else { return };
+        // The first change of a `.`, which is no part of a macro.
+        let alone = self.repeat.first && !self.macros.joined;
+        let run = self.macros.fed && !alone;
+        let one = self.macros.joined || self.macros.idle;
+        let began = self.macros.began;
+        if changed || self.global.busy || run && (one || began.is_none()) {
+            return;
+        }
+        self.macros.idle = run;
+        let cursor = began.unwrap_or(cursor);
+        self.repeat.first = false;
+        self.snapshot(None, cursor, None);
+        if let Some(change) = self.buffer_state.undone.before.last_mut() {
+            change.idle = Some(Idle { cut });
+        }
+    }
+
+    /// `u`, and Ctrl-r to `redo`: a revision of the Buffer, or a step
+    /// that changed no text, which is over at once.
+    pub(crate) fn history(&mut self, redo: bool) -> Effect {
+        let undone = &mut self.buffer_state.undone;
+        let idle = |change: &Change| change.idle;
+        let next = undone.next_change(redo);
+        if let Some(change) = next.filter(|change| change.idle.is_some()) {
+            let cursor = change.cursor;
+            undone.step(redo);
+            self.window.cursor = self.at_position(cursor);
+            self.clamp();
+            return Effect::Moved;
+        }
+        let last = undone.before.last().and_then(idle);
+        if redo && next.is_none() && last.is_some_and(|idle| idle.cut) {
+            return self.error("Already at newest change");
+        }
+        if redo { Effect::Redo } else { Effect::Undo }
+    }
+
     /// Cancel the pending undo or redo cursor before reloading after
     /// a refusal. The reload still follows any change to the text.
     ///
@@ -172,8 +250,7 @@ impl Vim {
     /// and at the bottom on redo.
     pub(super) fn undone_cursor(
         &mut self,
-        top: usize,
-        bottom: usize,
+        (top, bottom, end): (usize, usize, usize),
         redo: bool,
         lines: usize,
     ) {
@@ -186,7 +263,7 @@ impl Vim {
             self.restore_put(put, redo);
         } else {
             self.window.cursor =
-                self.undo_position(before, (top, bottom), redo, lines);
+                self.undo_position(before, (top, end), redo, lines);
             self.clamp();
         }
         self.reached("undo");
@@ -200,21 +277,72 @@ impl Vim {
         self.buffer_state.marks.local.insert('.', Pos { line: dot, column: 0 });
     }
 
-    /// Where an undo, or a `redo`, of lines `top` to `bottom` leaves the
-    /// cursor. As nvim, it goes back to where it was when it was in
-    /// these lines or beside them, a closed fold being one line, and an
-    /// undo also to where a selection was started or a `:` line typed.
-    /// `lines` is the count before the step.
+    /// An undo goes back to where the cursor is now, though the insert
+    /// begins elsewhere.
+    pub(crate) fn undo_to_here(&mut self) {
+        self.buffer_state.undone.saved = Some(self.position());
+    }
+
+    /// `edit`, a step's from the text held to `text`, on the lines the
+    /// step's change was made on: a put of lines before their like
+    /// looks the same as one after them.
+    pub(super) fn where_made(
+        &self,
+        edit: Edit,
+        text: &str,
+        redo: Option<bool>,
+    ) -> Edit {
+        let undone = &self.buffer_state.undone;
+        let Some(change) = redo.and_then(|redo| undone.next_change(redo))
+        else {
+            return edit;
+        };
+        let (at, len) = (counted(edit.at), counted(edit.len));
+        let (long, size) = if len == 0 {
+            (text, edit.text.len())
+        } else {
+            (&*self.buffer_state.text, len)
+        };
+        let from = change.lines.0.checked_sub(1).map_or(Some(0), |line| {
+            long.match_indices('\n').nth(line).map(|(at, _)| at + 1)
+        });
+        let Some(from) = from.filter(|from| *from < at) else { return edit };
+        let bytes = long.as_bytes();
+        let same = bytes[from..at] == bytes[from + size..at + size];
+        let put = if len == 0 { long.get(from..from + size) } else { Some("") };
+        match put {
+            Some(put) if same && (len == 0 || edit.text.is_empty()) => {
+                edited(from, len, String::from(put), edit.join)
+            }
+            _ => edit,
+        }
+    }
+
+    /// Whether `edit` only takes whole lines away.
+    pub(super) fn takes_lines(&self, edit: &Edit) -> bool {
+        let text = &self.buffer_state.text;
+        let (from, to) = (counted(edit.at), counted(edit.at + edit.len));
+        let gone = &text[from..to];
+        let starts = self.line_start(from) == from;
+        edit.text.is_empty()
+            && !gone.is_empty()
+            && (starts && (gone.ends_with('\n') || to == text.len())
+                || gone.starts_with('\n') && self.line_end(to) == to)
+    }
+
+    /// Where an undo, or a `redo`, of the lines from `top` up to `end`
+    /// leaves the cursor. As nvim, it goes back to where it was when it
+    /// was in these lines or beside them, a closed fold being one line,
+    /// and an undo also to where a selection was started or a `:` line
+    /// typed. `lines` is the count before the step.
     pub(super) fn undo_position(
         &self,
         before: Option<&Change>,
-        (top, bottom): (usize, usize),
+        (top, end): (usize, usize),
         redo: bool,
         lines: usize,
     ) -> usize {
         let now = self.line_count();
-        // A step that takes lines away leaves none below its first.
-        let end = bottom + usize::from(now >= lines);
         let back = |change: &&Change| {
             (top..=end + 1).contains(&(change.cursor.0 + 1))
                 || self.ends_above(change.cursor.0, top)
@@ -250,8 +378,8 @@ impl Vim {
         let cursor = index.map(|i| undone.before[i].cursor);
         match (put, cursor) {
             (Some(put), _) => self.restore_put(put, redo),
-            (None, Some((line, column))) if !redo => {
-                self.window.cursor = self.byte_at(crate::Pos { line, column });
+            (None, Some(cursor)) => {
+                self.window.cursor = self.at_position(cursor);
                 self.clamp();
             }
             _ => return,

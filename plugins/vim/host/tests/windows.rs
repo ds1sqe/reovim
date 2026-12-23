@@ -1607,7 +1607,7 @@ fn long_file(it: &Windows) {
 fn a_smaller_passive_pane_keeps_the_top_from_its_last_focused_frame() {
     let (it, mut tui) = Windows::with_tui("window-passive-top");
     long_file(&it);
-    common::completed(&it.host, &mut tui, ":e long<CR>80G");
+    common::completed(&it.host, &mut tui, ":e long<CR>80Gzb");
     let before = tui.frame(80, 23).unwrap().lines[0].clone();
     let window = it
         .api(|call| {

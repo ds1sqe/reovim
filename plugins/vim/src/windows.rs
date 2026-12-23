@@ -556,13 +556,6 @@ impl Vim {
         self.pointer_moved(at, click)
     }
 
-    fn leave_pointer_selection(&mut self) {
-        if matches!(self.mode, Mode::Visual(_)) {
-            self.leave_visual();
-        }
-        self.focus_seam();
-    }
-
     /// Save the active view before a host operation that may fail.
     ///
     /// ```
@@ -893,7 +886,7 @@ impl Vim {
             .unwrap_or_default();
     }
 
-    fn focus_seam(&mut self) {
+    pub(crate) fn focus_seam(&mut self) {
         self.left_waits();
         self.pending = Pending::default();
         self.held = Held::default();

@@ -471,7 +471,7 @@ fn a_dot_inside_a_run_ends_where_its_keys_end() {
     assert_eq!(lines(&mut tui)[..3], [".", "abc!", "abc"]);
     assert_eq!(
         vim.position(),
-        (2, 2),
-        "the undo cursor is where the repeat's first edit began"
+        (2, 0),
+        "the undo cursor is where the repeat was typed"
     );
 }

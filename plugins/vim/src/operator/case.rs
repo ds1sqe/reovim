@@ -31,11 +31,28 @@ impl Vim {
             .chars()
             .map(|c| recase(op, c))
             .collect();
-        let effect = self.replace(at, end - at, cased);
+        let effect = self.recased_to(at, end - at, cased);
         self.buffer_state.marks.in_place = true;
         self.window.cursor = from;
         self.clamp();
         effect
+    }
+
+    /// `cased` over the `len` bytes at `at`. Letters that had that case
+    /// are no change, but `[` and `]` go around them all the same.
+    pub(super) fn recased_to(
+        &mut self,
+        at: usize,
+        len: usize,
+        cased: String,
+    ) -> Effect {
+        if self.buffer_state.text[at..at + len] != cased {
+            return self.replace(at, len, cased);
+        }
+        let close = self.last_char_before(at + len, at);
+        let marks = [('[', self.pos_at(at)), (']', self.pos_at(close))];
+        self.buffer_state.marks.local.extend(marks);
+        self.nothing_changed()
     }
 }
 

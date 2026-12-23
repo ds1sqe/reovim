@@ -23,6 +23,10 @@ pub struct Macros {
     pub last_ex: String,
     pub fed: bool,
     pub joined: bool,
+    /// Where the cursor was when the run was typed, for its undo.
+    pub began: Option<(usize, usize)>,
+    /// The run has found nothing to change so far, which is a step.
+    pub idle: bool,
 }
 
 /// What made the selection, and so what `.` makes it with.
@@ -259,6 +263,9 @@ impl Vim {
             return self.error("E30: No previous command line");
         }
         self.macros.last = Some(name);
+        if !self.macros.fed {
+            self.macros.began = Some(self.position());
+        }
         let (head, text, tail) = if name == ':' {
             (":", self.macros.last_ex.as_str(), "\r")
         } else if let Some(held) =

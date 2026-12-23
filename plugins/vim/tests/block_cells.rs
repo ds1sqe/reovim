@@ -486,10 +486,10 @@ fn the_view_sends_only_the_rows_it_shows() {
 }
 
 #[test]
-fn moving_back_over_text_typed_before_a_tab_copies_nothing() {
+fn moving_back_over_text_typed_before_a_tab_copies_what_is_after_it() {
     let mut vim = on("e\ta\nabcdefghijkl\n");
     typed(&mut vim, "2G3l<C-v>1G02lIwxyz<Left><Left><Left><Esc>");
-    assert_eq!(vim.text(), "ewxyz\ta\nabcdefghijkl\n");
+    assert_eq!(vim.text(), "ewxyz\ta\nabcyzdefghijkl\n");
 }
 
 #[test]

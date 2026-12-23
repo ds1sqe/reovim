@@ -352,19 +352,16 @@ impl Vim {
         let from = self.position().0;
         let line = line.min(self.line_count() - 1);
         self.keep_want = true;
-        if line == from {
-            return Effect::Nothing;
+        if line != from {
+            self.set_previous();
         }
-        self.set_previous();
-        if let Some(effect) = self.paged_target(line) {
+        if line != from
+            && let Some(effect) = self.paged_target(line)
+        {
             return effect;
         }
         let start = self.line_at(line).unwrap_or(0);
-        let to = self.at_screen_column(start, self.window.want);
-        match self.mode {
-            Mode::Visual(_) => self.go(to),
-            _ => self.go_clamped(to),
-        }
+        self.wanted_in(start, self.window.want)
     }
 
     /// `;` and `,`: the last find again, reversed for `,`.
@@ -888,7 +885,7 @@ impl Vim {
             .chars()
             .map(|c| recase(Operator::Toggle, c))
             .collect();
-        let effect = self.replace(at, len, cased);
+        let effect = self.recased_to(at, len, cased);
         self.window.cursor = at + len;
         self.clamp();
         effect
@@ -904,16 +901,6 @@ impl Vim {
         self.buffer_state.marks.local.insert(']', self.pos_at(close));
         self.go_clamped(from.min(self.bound()));
         Effect::Moved
-    }
-
-    /// After a charwise change: insert mode where the span was, its
-    /// typing joining the delete's revision.
-    fn changed(&mut self, at: usize, len: usize) -> Effect {
-        let effect = self.remove(at, len);
-        self.window.cursor = at;
-        self.mode = Mode::Insert;
-        self.indent = 0;
-        if effect == Effect::Nothing { Effect::Moved } else { effect }
     }
 
     /// `ce` under `c`, but a word's last char, or a closed fold, is

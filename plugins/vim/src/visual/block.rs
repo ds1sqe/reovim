@@ -287,16 +287,35 @@ impl Vim {
         effect
     }
 
+    /// `[`, `]` and `.` go around every row, also one that is too short
+    /// or stays the same.
     fn block_recased(&mut self, rows: &[Row], op: Operator) -> Effect {
-        self.block_edits(rows, |vim, row| {
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+            return Effect::Moved;
+        };
+        let open = self.pos_at(first.left.at);
+        // A letter may take other bytes in its new case, so the end is
+        // kept from the end of the text.
+        let after = self.buffer_state.text.len() - last.right.through;
+        let effect = self.block_edits(rows, |vim, row| {
             let range = row.left.through..row.right.at;
             let source = vim.buffer_state.text.get(range.clone())?;
-            let text = source
+            let text: String = source
                 .chars()
                 .map(|c| crate::operator::recase(op, c))
                 .collect();
-            (!source.is_empty()).then_some((range, text))
-        })
+            (source != text).then_some((range, text))
+        });
+        let end = self.buffer_state.text.len() - after;
+        let close = self.last_char_before(end, self.line_start(end));
+        let close = self.pos_at(close);
+        if effect == Effect::Edits(Vec::new()) {
+            let marks = [('[', open), (']', close)];
+            self.buffer_state.marks.local.extend(marks);
+            return self.nothing_changed();
+        }
+        self.buffer_state.marks.around = Some((open, close));
+        effect
     }
 
     pub(super) fn block_replace(&mut self, c: char) -> Effect {

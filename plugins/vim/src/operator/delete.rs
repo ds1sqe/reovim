@@ -1,9 +1,8 @@
 //! What a delete leaves: the text, the cursor and `.`.
 
 use alloc::string::String;
-use alloc::vec::Vec;
 
-use crate::{Effect, Vim, edited};
+use crate::{Effect, Mode, Vim, edited};
 
 impl Vim {
     /// Clearing every character, or putting a single blank line over
@@ -30,6 +29,14 @@ impl Vim {
         let whole = !linewise && len > 0 && all;
         let effect =
             if whole { self.leave_blank_line() } else { self.remove(at, len) };
+        let effect = if effect == Effect::Nothing && all {
+            // As in Neovim, a delete in a text of no lines is no step.
+            Effect::Edits(alloc::vec![])
+        } else if effect == Effect::Nothing {
+            self.nothing_changed()
+        } else {
+            effect
+        };
         let mut start = at.min(self.bound());
         // Past the text's end is the last line, or the fold it is in.
         if linewise && at >= self.bound() {
@@ -42,10 +49,20 @@ impl Vim {
             start
         };
         self.clamp();
-        // As nvim, `.` repeats a delete that found nothing.
+        effect
+    }
+
+    /// After a charwise change: insert mode where the span was, its
+    /// typing joining the delete's revision.
+    pub(super) fn changed(&mut self, at: usize, len: usize) -> Effect {
+        let mut effect = self.remove(at, len);
         if effect == Effect::Nothing {
-            return Effect::Edits(Vec::new());
+            self.joining = false;
+            effect = self.nothing_changed();
         }
+        self.window.cursor = at;
+        self.mode = Mode::Insert;
+        self.indent = 0;
         effect
     }
 }

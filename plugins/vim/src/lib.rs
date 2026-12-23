@@ -560,6 +560,7 @@ struct Change {
     selected: bool,
     /// The first and the last line it left.
     lines: (usize, usize),
+    idle: Option<readback::Idle>,
 }
 
 /// Where the cursor and the marks were before each change, for undo
@@ -585,6 +586,8 @@ struct Undone {
     saved: Option<(usize, usize)>,
     /// A Visual put can start far from the cursor at the last key.
     put: Option<VisualPut>,
+    /// Where a change that found nothing to change was made.
+    idle: Option<(usize, usize)>,
 }
 
 /// One window's remembered view of a Buffer.
@@ -930,10 +933,15 @@ impl Vim {
         let put = self.buffer_state.undone.put.take();
         let ends = put.map(|put| put.ends);
         if starting && (!self.repeat.replaying || first) {
+            let saved = self.run_began().or(saved);
             self.snapshot(saved, before, put);
+        } else if self.mode == Mode::Insert {
+            // The text it is for is yet to be typed.
+            self.buffer_state.undone.saved = saved;
         }
         self.marked(edits);
         self.lines_left();
+        self.idled(starting);
         self.mark_batch(edits, own, typed);
         if let Some(ends) = ends {
             self.select_put(ends);
@@ -964,6 +972,7 @@ impl Vim {
             in_place: self.buffer_state.marks.in_place,
             selected: saved.is_some(),
             lines: (usize::MAX, 0),
+            idle: None,
         });
         // The new edit starts a branch here. A later redo cannot
         // cross steps beyond the end of the old branch.
@@ -1158,14 +1167,17 @@ impl Vim {
             Key::Char('i') => self.enter_insert(),
             Key::Char('R') => self.enter_replace(),
             Key::Char('a') => {
+                self.undo_to_here();
                 self.window.cursor = self.append_at();
                 self.enter_insert()
             }
             Key::Char('I') => {
+                self.undo_to_here();
                 self.window.cursor = self.first_non_blank(self.window.cursor);
                 self.enter_insert()
             }
             Key::Char('A') => {
+                self.undo_to_here();
                 self.window.cursor = self.line_end(self.window.cursor);
                 self.enter_insert()
             }
@@ -1178,8 +1190,8 @@ impl Vim {
             Key::Char('P') => self.paste(false, n, false),
             Key::Char('J') => self.join(n, true),
             Key::Char('.') => return self.replay(count),
-            Key::Char('u') => Effect::Undo,
-            Key::Ctrl('r') => Effect::Redo,
+            Key::Char('u') => self.history(false),
+            Key::Ctrl('r') => self.history(true),
             Key::Char(':') => self.prompt(':', count),
             _ => self.declined(),
         };
@@ -1621,8 +1633,8 @@ impl Vim {
             Outcome::Right => self.arrow(Self::right),
             Outcome::Up => self.arrow(|v| v.vertical(false)),
             Outcome::Down => self.arrow(|v| v.vertical(true)),
-            Outcome::Home => self.edge(self.line_start(self.window.cursor)),
-            Outcome::End => self.edge(self.line_end(self.window.cursor)),
+            Outcome::Home => self.arrow(Self::home),
+            Outcome::End => self.arrow(Self::end),
             Outcome::Leave => self.leave_typing(),
             Outcome::Replay(fed) => Effect::Fed(fed),
             Outcome::Run(command) => Effect::Command(command),
@@ -1691,6 +1703,9 @@ impl Vim {
         self.owed_eol(at, len, &mut text);
         self.swap(at, len, &text);
         let join = core::mem::replace(&mut self.joining, true);
+        if self.window.block.is_some() && !join {
+            self.typed_in_block(at, len);
+        }
         Effect::Edits(alloc::vec![edited(at, len, text, join)])
     }
 
@@ -1777,6 +1792,8 @@ impl Vim {
             return None;
         }
         let synthetic = minimal_edit(0, &self.buffer_state.text, &text, false);
+        let synthetic = self.where_made(synthetic, &text, walking);
+        let whole = self.takes_lines(&synthetic);
         let at = counted(synthetic.at);
         let top = self.buffer_state.text[..at].matches('\n').count();
         // Not `synthetic.text.len()` whole: a trailing `\n` of the
@@ -1791,7 +1808,10 @@ impl Vim {
         self.buffer_state.text = text.into_owned();
         self.marked(core::slice::from_ref(&synthetic));
         match walking {
-            Some(redo) => self.undone_cursor(top, bottom, redo, lines),
+            Some(redo) => {
+                let end = bottom + usize::from(!whole);
+                self.undone_cursor((top, bottom, end), redo, lines);
+            }
             None => self.reloaded_cursor(),
         }
         self.resettled();
@@ -1872,6 +1892,8 @@ impl Vim {
         let typed = !past && input.origin == origin::TYPED;
         if typed {
             self.macros.joined = false;
+            self.macros.began = None;
+            self.macros.idle = false;
         }
         self.macros.fed = matches!(input.origin, origin::FED | origin::REPEAT);
         self.taken = Some(input);
@@ -1983,8 +2005,8 @@ impl Vim {
     /// The region size at the head of a frame. Rows govern scrolling;
     /// changed columns let screen motions infer their new column.
     /// [`Vim::view`] supplies the rows again when drawing.
-    pub const fn resized(&mut self, rows: usize, columns: usize) {
-        self.window.rows = rows;
+    pub fn resized(&mut self, rows: usize, columns: usize) {
+        self.has_rows(rows);
         if self.window.columns != columns {
             self.window.columns = columns;
             self.reflowed();
@@ -2434,7 +2456,9 @@ impl Vim {
         self.start_shown(before.0);
         self.prompt.selected = false;
         let naming = self.pending.key == Some('"');
-        self.buffer_state.undone.want = self.window.want;
+        if self.buffer_state.undone.saved.is_none() {
+            self.buffer_state.undone.want = self.window.want;
+        }
         // Caught before the mode this key leaves: a block insert's
         // Esc is still Insert here, so `finish_block`'s own edits, on
         // the way out, still read as typed; a `c` that enters Insert
@@ -2827,7 +2851,7 @@ impl Vim {
     /// matches as byte spans, and the status word.
     #[must_use]
     pub fn view(&mut self, rows: usize) -> window::View {
-        self.window.rows = rows;
+        self.has_rows(rows);
         // The colon prompt borrows display rows without moving in the file.
         if self.mode != Mode::Command || self.prompt.at != ':' {
             self.scrolled(rows);

@@ -90,10 +90,26 @@ impl Editor {
         };
         let result = match want.scroll {
             Some(kind) => scroll_position(ctx, h, request, kind),
-            None => rows::Call(&mut ctx, h).advance(request),
+            None => self.row_advanced(&mut rows::Call(&mut ctx, h), request),
         };
         let _ = ops::close(ctx, h);
         result
+    }
+
+    /// Where `request` lands. The text ended before it when one row less
+    /// lands there too.
+    fn row_advanced(
+        &self,
+        call: &mut rows::Call<'_, &dyn Calls>,
+        mut request: rows::Move,
+    ) -> Result<rows::Position, Error> {
+        let position = call.advance(request.clone())?;
+        let many = request.delta.unsigned_abs() > 1;
+        request.delta -= request.delta.signum();
+        if many && call.advance(request)?.cursor == position.cursor {
+            self.vim.borrow_mut().row_short();
+        }
+        Ok(position)
     }
 
     /// Whether the last frame shows what a scroll starts from. The

@@ -761,3 +761,69 @@ fn a_scroll_into_a_wrapped_line_leaves_the_cursor_in_sight() {
         assert_eq!(it.editor.position(), (1, 161), "{keys}");
     }
 }
+
+/// As Neovim: with too few rows `gj` and `gk` go as far as they can, and
+/// the operator or the macro they are part of ends there.
+#[test]
+fn too_few_screen_rows_end_an_operator_and_a_macro() {
+    let (it, mut tui) = Windows::with_tui("short-screen-rows");
+    let text = format!("{}\nab\n", "x".repeat(120));
+    it.rig.file("long", text.as_bytes());
+    let keys = ":edit long<CR>:set wrap noscrollbar<CR>";
+    common::completed(&it.host, &mut tui, keys);
+    tui.frame(80, 23).unwrap();
+    for (keys, place) in [
+        ("gg0d3gj", (1, 0)),
+        ("gg0qa3gjlq", (1, 1)),
+        ("gg0@a", (1, 0)),
+        ("gg02gj", (1, 0)),
+        ("G0d3gk", (0, 0)),
+        ("G0y2gk", (0, 0)),
+        ("gg0G$", (1, 1)),
+        ("gg0d2gj", (0, 0)),
+        ("gg0G$", (0, 1)),
+    ] {
+        common::completed(&it.host, &mut tui, keys);
+        assert_eq!(it.editor.position(), place, "{keys}");
+    }
+}
+
+/// A count of rows above the window's is no end of the text.
+#[test]
+fn a_count_of_screen_rows_goes_past_the_window() {
+    let (it, mut tui) = Windows::with_tui("many-screen-rows");
+    let text = "line\n".repeat(300);
+    it.rig.file("many", text.as_bytes());
+    let keys = ":edit many<CR>:set wrap noscrollbar<CR>";
+    common::completed(&it.host, &mut tui, keys);
+    tui.frame(80, 23).unwrap();
+    for (keys, line) in [
+        ("gg030gj", 30),
+        ("60gj", 90),
+        ("G030gk", 269),
+        ("gg0qa30gjlq2@a", 90),
+        ("gg0d30gjG", 269),
+    ] {
+        common::completed(&it.host, &mut tui, keys);
+        assert_eq!(it.editor.position().0, line, "{keys}");
+    }
+}
+
+/// As Neovim: `o` copies an indent that goes when nothing follows it.
+#[test]
+fn a_click_out_of_a_fresh_line_takes_its_indent() {
+    let (it, mut tui) = Windows::with_tui("click-fresh-indent");
+    it.rig.file("indented", b"  ab\n  cd\n");
+    common::completed(&it.host, &mut tui, ":edit indented<CR>o");
+    assert_eq!(it.editor.position(), (1, 2));
+    tui.frame(80, 23).unwrap();
+    tui.pointer(packet(0, 3, 1, 0)).unwrap();
+    tui.tick().unwrap();
+    assert_eq!(it.editor.position().0, 0);
+    common::completed(&it.host, &mut tui, "<Esc>j$");
+    assert_eq!(it.editor.position(), (1, 0));
+    common::completed(&it.host, &mut tui, "u");
+    assert_eq!(it.editor.position().0, 0);
+    common::completed(&it.host, &mut tui, "G$");
+    assert_eq!(it.editor.position(), (1, 3));
+}

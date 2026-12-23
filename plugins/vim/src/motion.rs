@@ -17,6 +17,12 @@ impl Vim {
         (line, column)
     }
 
+    /// Back from `position_of`, or as far as the text goes.
+    pub(crate) fn at_position(&self, (line, column): (usize, usize)) -> usize {
+        let line = line.min(self.line_count() - 1);
+        self.at_column(self.line_at(line).unwrap_or(0), column)
+    }
+
     /// The char at `at`, if the text reaches it.
     pub(crate) fn char_at(&self, at: usize) -> Option<char> {
         self.buffer_state.text[at.min(self.buffer_state.text.len())..]

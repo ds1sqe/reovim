@@ -288,11 +288,8 @@ impl Layout {
             request.head,
             Some(&text),
         )?;
-        let reach = if page.is_some() {
-            count.saturating_add(super::at_of(request.delta.unsigned_abs()))
-        } else {
-            count
-        };
+        let reach =
+            count.saturating_add(super::at_of(request.delta.unsigned_abs()));
         let range =
             crate::folds::surrounding(&text, at, reach, reach, &folds.items);
         let hidden = conceal(

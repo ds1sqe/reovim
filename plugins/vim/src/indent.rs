@@ -41,4 +41,34 @@ impl Vim {
         self.window.cursor = at;
         Some(self.edit(at, pending, String::new()))
     }
+
+    /// The same for a cursor that left the indent at `from` for another
+    /// line, where it stays.
+    pub(crate) fn indent_left(&mut self, from: usize) -> Option<Effect> {
+        let to = self.window.cursor;
+        if self.line_start(to) == self.line_start(from) {
+            return None;
+        }
+        let len = self.buffer_state.text.len();
+        self.window.cursor = from;
+        let dropped = self.drop_indent();
+        let gone = len - self.buffer_state.text.len();
+        self.window.cursor = if to > from { to - gone } else { to };
+        dropped
+    }
+
+    pub(crate) fn home(&mut self) -> Effect {
+        self.go(self.line_start(self.window.cursor));
+        Effect::Moved
+    }
+
+    /// `<Up>` and `<Down>` after it stay at the line ends, but as in
+    /// Neovim not in an insert that repeats.
+    pub(crate) fn end(&mut self) -> Effect {
+        self.go(self.line_end(self.window.cursor));
+        if !self.will_repeat() {
+            (self.window.want, self.keep_want) = (usize::MAX, true);
+        }
+        Effect::Moved
+    }
 }

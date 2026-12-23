@@ -19,8 +19,16 @@ impl Vim {
     ) -> Effect {
         if self.pending.register.take_if(|name| *name == '_').is_some() {
             // As nvim, nothing is put and nothing refused.
-            self.settle(&Effect::Edits(Vec::new()));
-            return Effect::Nothing;
+            let effect = self.nothing_changed();
+            self.settle(&effect);
+            return effect;
+        }
+        if self.is_unfilled() {
+            self.pending.register = None;
+            // As nvim, `.` tries the same put again.
+            let effect = self.nothing_changed();
+            self.settle(&effect);
+            return self.declined();
         }
         let register = self.fetch();
         let continuation = register.is_none().then(|| self.continuing());
@@ -59,9 +67,9 @@ impl Vim {
             // An empty linewise register holds one blank line.
             Kind::Line => self.paste_lines(after, n, &text),
             Kind::Char | Kind::Block(0) if text.is_empty() => {
-                // As nvim, `.` tries the same put again.
-                self.settle(&Effect::Edits(Vec::new()));
-                self.declined()
+                let effect = self.nothing_changed();
+                self.settle(&effect);
+                Effect::Nothing
             }
             Kind::Block(width) => self.paste_block(after, n, &text, width),
             Kind::Char => self.paste_chars(after, n, &text),

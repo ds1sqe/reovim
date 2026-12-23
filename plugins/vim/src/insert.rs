@@ -61,6 +61,11 @@ impl Vim {
         }
     }
 
+    /// A count types this insert again: no move has ended that yet.
+    pub(super) const fn will_repeat(&self) -> bool {
+        self.repeating.count > 1
+    }
+
     /// What a key does in these modes, kept for the count. A Backspace
     /// with nothing before it is not typed again either, and a key the
     /// pair provider is asked about is kept once it is answered.
@@ -120,28 +125,26 @@ impl Vim {
     }
 
     /// A move inside an insert ends its undo step and its count, as in
-    /// Vim, and keeps whatever indent was copied. One with nowhere to
-    /// go does neither.
+    /// Vim, and off its line drops an indent nothing was typed after.
+    /// One with nowhere to go does neither.
     pub(super) fn arrow(
         &mut self,
         motion: impl FnOnce(&mut Self) -> Effect,
     ) -> Effect {
+        let from = self.window.cursor;
         let effect = motion(self);
-        if effect != Effect::Nothing {
-            self.parted();
-            self.indent = 0;
-            self.repeating = Repeating::default();
-            self.replacing.clear();
+        if effect == Effect::Nothing {
+            return effect;
         }
-        effect
-    }
-
-    /// Home or End, a move even where the cursor is there already.
-    pub(super) fn edge(&mut self, at: usize) -> Effect {
-        self.arrow(|vim| {
-            vim.window.cursor = at;
-            Effect::Moved
-        })
+        let dropped = self.indent_left(from);
+        self.parted();
+        self.indent = 0;
+        self.repeating = Repeating::default();
+        self.replacing.clear();
+        if let Some(block) = &mut self.window.block {
+            block.left();
+        }
+        dropped.unwrap_or(effect)
     }
 
     /// Esc: what was typed typed again, as often as the count has left,

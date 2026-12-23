@@ -52,16 +52,15 @@ fn a_case_change_across_empty_lines_reaches_the_text_around_them() {
 
 #[test]
 fn a_case_change_never_replaces_the_newline_around_its_lines() {
-    for (text, keys, at, len) in [
-        ("abc\n\nx\n", "jgUU", 4, 0),
-        ("abc\nx", "jgUU", 4, 1),
-        ("\nabc\n", "gUj", 0, 4),
-    ] {
+    for (text, keys, at, len) in
+        [("abc\nx", "jgUU", 4, 1), ("\nabc\n", "gUj", 0, 4)]
+    {
         let mut vim = on(text);
         let changes = edits(&mut vim, keys);
         assert_eq!((changes[0].at, changes[0].len), (at, len), "{keys}");
         assert_eq!(changes.len(), 1);
     }
+    assert_eq!(edits(&mut on("abc\n\nx\n"), "jgUU").len(), 0);
 }
 
 #[test]

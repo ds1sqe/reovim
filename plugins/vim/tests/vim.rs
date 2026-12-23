@@ -659,8 +659,8 @@ fn a_repeats_first_edit_pushes_the_undo_cursor() {
     vim.loaded(b"abc!\nabc\n");
     assert_eq!(
         vim.position(),
-        (1, 2),
-        "the undo cursor is where the repeat's first edit began"
+        (1, 0),
+        "the undo cursor is where the repeat was typed"
     );
 }
 

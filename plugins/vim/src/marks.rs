@@ -43,6 +43,9 @@ pub struct Marks {
     /// The next edit changes lines where they stand, a new case or
     /// indent: a mark on one stays, though the edit covers its text.
     pub(crate) in_place: bool,
+    /// `[` and `]` of the next edits, where an operator was on rows it
+    /// had nothing to change in too.
+    pub(crate) around: Option<(Pos, Pos)>,
 }
 
 impl Default for Marks {
@@ -55,6 +58,7 @@ impl Default for Marks {
             starts: alloc::vec![0],
             length: 0,
             in_place: false,
+            around: None,
         }
     }
 }

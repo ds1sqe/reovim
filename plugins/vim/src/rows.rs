@@ -66,6 +66,8 @@ pub struct Waiting {
     motion: Motion,
     n: usize,
     fed: (bool, bool),
+    /// The text has fewer rows than were asked for.
+    short: bool,
 }
 
 impl Waiting {
@@ -76,6 +78,7 @@ impl Waiting {
             motion: Motion::ScreenDown,
             n: 1,
             fed: (false, false),
+            short: false,
         }
     }
 }
@@ -122,6 +125,7 @@ impl Vim {
             motion,
             n,
             fed: (self.macros.fed, self.repeat.replaying),
+            short: false,
         });
         Some(Effect::Rows(request))
     }
@@ -135,6 +139,33 @@ impl Vim {
     #[must_use]
     pub fn row_wants(&self) -> Option<RowWant> {
         self.row_wait.as_ref().map(|waiting| waiting.request.clone())
+    }
+
+    /// The reply to the request under way lies fewer rows on than it
+    /// asked for. As nvim, `gj` and `gk` then go as far as they can and
+    /// are refused, with the operator that waits, when lines wrap.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_client_api::chrome::rows::Position;
+    /// use reovim_plugin_vim::{Effect, Vim, keyed};
+    /// let mut vim = Vim::default();
+    /// vim.loaded(b"ab\ncd\n");
+    /// vim.set("wrap");
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// let mut last = Effect::Nothing;
+    /// for c in "d9gj".chars() {
+    ///     last = vim.key(keyed(Key::Char(c), origin::TYPED, &press));
+    /// }
+    /// let Effect::Rows(want) = last else { panic!("a row request") };
+    /// vim.row_short();
+    /// vim.row_found(want.epoch, Position { cursor: 3, top: 0, want: 0 });
+    /// assert_eq!((vim.text(), vim.position()), ("ab\ncd\n", (1, 0)));
+    /// ```
+    pub const fn row_short(&mut self) {
+        if let Some(waiting) = &mut self.row_wait {
+            waiting.short = self.window.view_options.wrap;
+        }
     }
 
     /// Apply a reply only to its current request and UTF-8 source position.
@@ -184,6 +215,10 @@ impl Vim {
             return self.row_scrolled(&waiting.request, &position);
         }
         self.row_answer = Some(position);
+        if waiting.short {
+            self.pending.operator = None;
+            self.ring();
+        }
         let fed = core::mem::replace(&mut self.macros.fed, waiting.fed.0);
         let replay =
             core::mem::replace(&mut self.repeat.replaying, waiting.fed.1);

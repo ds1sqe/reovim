@@ -226,20 +226,19 @@ impl Vim {
         if state.generation == u64::MAX {
             return Err(Error::NoSpace);
         }
-        let candidate = state
-            .candidates
-            .iter()
-            .find(|v| v.range == *range)
-            .cloned()
-            .ok_or(Error::Stale)?;
+        let found = state.candidates.iter().position(|v| v.range == *range);
+        let found = found.ok_or(Error::Stale)?;
         position.cursor = range.from;
         position.want = 0;
-        self.pointed(window, position, true)?;
+        // Leaving an insert may take an indent, and move the folds.
+        let effect = self.pointed(window, position, true)?;
         let state = if self.window_id == Some(window) {
             &mut self.window
         } else {
             self.windows.get_mut(&window).ok_or(Error::Gone)?
         };
+        let candidate = state.folds.candidates.get(found).cloned();
+        let candidate = candidate.ok_or(Error::Stale)?;
         if state.folds.closed.contains(&candidate) {
             state.folds.closed.retain(|v| v != &candidate);
         } else {
@@ -251,7 +250,8 @@ impl Vim {
             .sort_by_key(|v| (v.range.from, core::cmp::Reverse(v.range.to)));
         state.folds.bump();
         state.row_top = None;
-        Ok(Effect::Moved)
+        let edits = matches!(effect, Effect::Edits(_));
+        Ok(if edits { effect } else { Effect::Moved })
     }
 }
 
