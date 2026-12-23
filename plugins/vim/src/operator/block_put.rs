@@ -6,9 +6,76 @@ use alloc::vec::Vec;
 use reovim_client_api::combining;
 
 use crate::motion::next_cell;
-use crate::{Effect, Vim, edited};
+use crate::{Effect, Kind, Put, Register, Vim, counted, edited, effect_edits};
 
 impl Vim {
+    /// `p` after the cursor or `P` before it, `n` times; a linewise
+    /// register goes on lines of its own. `past` is `gp` and `gP`.
+    pub(crate) fn paste(
+        &mut self,
+        lowercase: bool,
+        count: usize,
+        past: bool,
+    ) -> Effect {
+        if self.pending.register.take_if(|name| *name == '_').is_some() {
+            // As nvim, nothing is put and nothing refused.
+            self.settle(&Effect::Edits(Vec::new()));
+            return Effect::Nothing;
+        }
+        let register = self.fetch();
+        let continuation = register.is_none().then(|| self.continuing());
+        let put = Put {
+            lowercase,
+            count,
+            past,
+            over: None,
+            continuation: continuation.unwrap_or(0),
+        };
+        if let Some(register) = register {
+            return self.paste_register(register, put);
+        }
+        self.put = Some(put);
+        Effect::Clipboard(put.continuation)
+    }
+
+    /// `gp` and `gP`, which no operator takes.
+    pub(crate) fn paste_past(&mut self, after: bool, n: usize) -> Effect {
+        if self.pending.operator.take().is_some() {
+            return self.declined();
+        }
+        let effect = self.paste(after, n, true);
+        self.settle(&effect);
+        effect
+    }
+
+    pub(crate) fn paste_register(
+        &mut self,
+        register: Register,
+        put: Put,
+    ) -> Effect {
+        let Register { text, kind } = register;
+        let (after, n) = (put.lowercase, put.count);
+        let effect = match kind {
+            // An empty linewise register holds one blank line.
+            Kind::Line => self.paste_lines(after, n, &text),
+            Kind::Char | Kind::Block(0) if text.is_empty() => {
+                // As nvim, `.` tries the same put again.
+                self.settle(&Effect::Edits(Vec::new()));
+                self.declined()
+            }
+            Kind::Block(width) => self.paste_block(after, n, &text, width),
+            Kind::Char => self.paste_chars(after, n, &text),
+        };
+        let last = effect_edits(&effect).last().filter(|_| put.past);
+        let Some(last) = last else { return effect };
+        let end = counted(last.at) + last.text.len();
+        let at = end.min(self.bound());
+        let lines = kind == Kind::Line;
+        self.window.cursor = if lines { self.line_start(at) } else { at };
+        self.clamp();
+        effect
+    }
+
     pub(crate) fn paste_block(
         &mut self,
         after: bool,
@@ -34,7 +101,7 @@ impl Vim {
             next = (end < self.bound()).then_some(end + 1);
             edits.push(edited(at, len, text, i > 0));
         }
-        self.window.cursor = crate::counted(edits[0].at);
+        self.window.cursor = counted(edits[0].at);
         self.clamp();
         self.joining = false;
         Effect::Edits(edits)

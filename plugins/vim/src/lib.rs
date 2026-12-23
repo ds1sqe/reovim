@@ -22,6 +22,7 @@ mod command;
 mod folds;
 mod global;
 mod indent;
+mod insert;
 mod jumps;
 mod keymap;
 mod macros;
@@ -516,6 +517,8 @@ impl Pending {
 struct Put {
     lowercase: bool,
     count: usize,
+    /// The cursor goes after what is put: `gp`.
+    past: bool,
     /// The selection it goes over, if any.
     over: Option<Visual>,
     continuation: u64,
@@ -637,6 +640,7 @@ pub struct Vim {
     global: global::Global,
     mode: Mode,
     replacing: replace::Replacing,
+    repeating: insert::Repeating,
     pending: Pending,
     scripted: bool,
     pairing: bool,
@@ -1146,7 +1150,7 @@ impl Vim {
             Key::Char('V') => self.start_counted(Visual::Line, count),
             Key::Ctrl('v') => self.start_counted(Visual::Block, count),
             Key::Char('i') => self.enter_insert(),
-            Key::Char('R') => self.enter_replace(n),
+            Key::Char('R') => self.enter_replace(),
             Key::Char('a') => {
                 self.window.cursor = self.append_at();
                 self.enter_insert()
@@ -1164,8 +1168,8 @@ impl Vim {
             Key::Char(c @ ('x' | 'X' | 's' | 'S' | 'D' | 'C' | 'Y')) => {
                 self.operate_by_one_key(c, n)
             }
-            Key::Char('p') => self.paste(true, n),
-            Key::Char('P') => self.paste(false, n),
+            Key::Char('p') => self.paste(true, n, false),
+            Key::Char('P') => self.paste(false, n, false),
             Key::Char('J') => self.join(n, true),
             Key::Char('.') => return self.replay(count),
             Key::Char('u') => Effect::Undo,
@@ -1173,6 +1177,7 @@ impl Vim {
             Key::Char(':') => self.prompt(':', count),
             _ => self.declined(),
         };
+        self.count_insert(key, n);
         self.settle(&effect);
         effect
     }
@@ -1237,6 +1242,7 @@ impl Vim {
                 self.settle(&effect);
                 effect
             }
+            ('g', Key::Char(c @ ('p' | 'P'))) => self.paste_past(c == 'p', n),
             ('g', Key::Char('F')) => Effect::FileAtCursor,
             ('g', Key::Char('d')) => Effect::GoToPosition,
             ('g', Key::Char('t' | 'T')) => {
@@ -1534,6 +1540,8 @@ impl Vim {
     pub fn pair_scalar(&mut self, scalar: char) -> Effect {
         let before = self.position_of(self.inside(self.window.cursor));
         let effect = self.put(scalar);
+        let key = Outcome::Insert(u64::from(scalar));
+        self.keep(insert::Typed::Key(key));
         self.around(before, true, effect)
     }
 
@@ -1578,6 +1586,7 @@ impl Vim {
             return Err(Error::Invalid);
         }
         let before = self.position_of(self.inside(self.window.cursor));
+        self.keep_answer(at, len, &reply.text, cursor);
         let effect = if reply.edit {
             self.edit(at, len, reply.text)
         } else {
@@ -1588,7 +1597,7 @@ impl Vim {
         Ok(self.around(before, true, effect))
     }
 
-    fn inserted(&mut self, outcome: Outcome) -> Effect {
+    fn inserted_once(&mut self, outcome: Outcome) -> Effect {
         match outcome {
             Outcome::Nothing | Outcome::Release(_) => Effect::Nothing,
             Outcome::Insert(scalar)
@@ -1614,14 +1623,9 @@ impl Vim {
             Outcome::Right => self.arrow(Self::right),
             Outcome::Up => self.arrow(|v| v.vertical(false)),
             Outcome::Down => self.arrow(|v| v.vertical(true)),
-            Outcome::Home => {
-                self.arrow(|v| v.go(v.line_start(v.window.cursor)))
-            }
-            Outcome::End => self.arrow(|v| v.go(v.line_end(v.window.cursor))),
-            Outcome::Leave if self.mode == Mode::Replace => {
-                self.leave_replace()
-            }
-            Outcome::Leave => self.leave_insert(),
+            Outcome::Home => self.edge(self.line_start(self.window.cursor)),
+            Outcome::End => self.edge(self.line_end(self.window.cursor)),
+            Outcome::Leave => self.leave_typing(),
             Outcome::Replay(fed) => Effect::Fed(fed),
             Outcome::Run(command) => Effect::Command(command),
         }
@@ -1653,29 +1657,6 @@ impl Vim {
         let dropped = self.drop_indent();
         self.window.cursor = self.stepped_back();
         dropped.unwrap_or(Effect::Moved)
-    }
-
-    /// Insert mode at the cursor; the first edit starts a revision.
-    /// Nothing is left of an insert that a selection from outside ended.
-    const fn enter_insert(&mut self) -> Effect {
-        self.mode = Mode::Insert;
-        self.joining = false;
-        self.indent = 0;
-        self.window.block = None;
-        Effect::Moved
-    }
-
-    /// A move inside an insert ends its undo step, as in Vim, and
-    /// keeps whatever indent was copied.
-    pub(crate) fn arrow(
-        &mut self,
-        motion: impl FnOnce(&mut Self) -> Effect,
-    ) -> Effect {
-        self.joining = false;
-        self.indent = 0;
-        let effect = motion(self);
-        self.replace_moved();
-        effect
     }
 
     fn typing(&mut self, c: char) -> Effect {
@@ -2801,6 +2782,7 @@ impl Vim {
         self.window.jumps.forget_unnamed();
         self.mode = Mode::default();
         self.replacing = replace::Replacing::default();
+        self.repeating = insert::Repeating::default();
         self.pending = Pending::default();
         self.resolving = None;
         self.joining = false;

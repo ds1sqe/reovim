@@ -288,7 +288,11 @@ impl Vim {
                 self.pending.key = Some('\\');
                 Some(Outcome::Nothing)
             }
-            Key::Ctrl('n' | 'g') if first == Some('\\') => Some(Outcome::Leave),
+            Key::Ctrl('n' | 'g') if first == Some('\\') => {
+                // As nvim, what the count has left is not typed.
+                self.repeating = crate::insert::Repeating::default();
+                Some(Outcome::Leave)
+            }
             _ => None,
         }
     }

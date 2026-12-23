@@ -1046,23 +1046,6 @@ impl Vim {
         }
     }
 
-    /// `p` after the cursor or `P` before it, `n` times; a linewise
-    /// register goes on lines of its own.
-    pub(crate) fn paste(&mut self, lowercase: bool, n: usize) -> Effect {
-        if self.pending.register.take_if(|name| *name == '_').is_some() {
-            // As nvim, nothing is put and nothing refused.
-            self.settle(&Effect::Edits(Vec::new()));
-            return Effect::Nothing;
-        }
-        let Some(register) = self.fetch() else {
-            let continuation = self.continuing();
-            self.put =
-                Some(Put { lowercase, count: n, over: None, continuation });
-            return Effect::Clipboard(continuation);
-        };
-        self.paste_register(register, lowercase, n)
-    }
-
     /// The clipboard's `text` put: lines of its own when it ends in a
     /// newline, as nvim reads it.
     pub(crate) fn put_text(&mut self, text: &str, put: Put) -> Effect {
@@ -1074,27 +1057,7 @@ impl Vim {
             Some(kind) => {
                 self.paste_over(kind, register, put.lowercase, put.count)
             }
-            None => self.paste_register(register, put.lowercase, put.count),
-        }
-    }
-
-    pub(crate) fn paste_register(
-        &mut self,
-        register: Register,
-        after: bool,
-        n: usize,
-    ) -> Effect {
-        let Register { text, kind } = register;
-        match kind {
-            // An empty linewise register holds one blank line.
-            Kind::Line => self.paste_lines(after, n, &text),
-            Kind::Char | Kind::Block(0) if text.is_empty() => {
-                // As nvim, `.` tries the same put again.
-                self.settle(&Effect::Edits(Vec::new()));
-                self.declined()
-            }
-            Kind::Block(width) => self.paste_block(after, n, &text, width),
-            Kind::Char => self.paste_chars(after, n, &text),
+            None => self.paste_register(register, put),
         }
     }
 

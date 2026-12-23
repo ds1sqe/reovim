@@ -803,8 +803,7 @@ impl Vim {
             return Effect::Moved;
         }
         let effect = self.ran(|vim| match vim.mode {
-            Mode::Insert => vim.leave_insert(),
-            Mode::Replace => vim.leave_replace(),
+            Mode::Insert | Mode::Replace => vim.leave_typing(),
             Mode::Visual(_) => vim.leave_visual(),
             Mode::Command | Mode::Normal | Mode::Window => Effect::Moved,
         });

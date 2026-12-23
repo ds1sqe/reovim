@@ -222,8 +222,11 @@ impl Vim {
             Key::Char('J') => self.visual_join(true),
             Key::Char('p') => self.visual_paste(kind, true, n),
             Key::Char('P') => self.visual_paste(kind, false, n),
-            Key::Char('I') if kind == Visual::Block => self.block_insert(false),
-            Key::Char('A') if kind == Visual::Block => self.block_insert(true),
+            Key::Char('I' | 'A') if kind == Visual::Block => {
+                let effect = self.block_insert(key == Key::Char('A'));
+                self.count_insert(key, n);
+                effect
+            }
             Key::Char(c @ ('/' | '?' | ':')) => self.prompt(c, count),
             _ => self.unknown(),
         }
@@ -536,7 +539,13 @@ impl Vim {
         let Some(register) = self.fetch() else {
             let continuation = self.continuing();
             let over = Some(kind);
-            self.put = Some(Put { lowercase, count: n, over, continuation });
+            self.put = Some(Put {
+                lowercase,
+                count: n,
+                past: false,
+                over,
+                continuation,
+            });
             return Effect::Clipboard(continuation);
         };
         self.paste_over(kind, register, lowercase, n)
