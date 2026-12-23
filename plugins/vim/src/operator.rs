@@ -14,6 +14,10 @@ use crate::{
 };
 
 mod block_put;
+mod case;
+mod join;
+
+pub use case::recase;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operator {
@@ -25,6 +29,8 @@ pub enum Operator {
     Upper,
     Lower,
     Toggle,
+    /// `g?`: every letter moved 13 places.
+    Rot13,
 }
 
 /// Why bytes enter register storage; search motions force numbered history.
@@ -46,11 +52,16 @@ impl Operator {
             Self::Upper => 'U',
             Self::Lower => 'u',
             Self::Toggle => '~',
+            Self::Rot13 => '?',
         }
     }
 
     const fn linewise(self) -> bool {
         matches!(self, Self::ShiftRight | Self::ShiftLeft)
+    }
+
+    const fn recases(self) -> bool {
+        matches!(self, Self::Upper | Self::Lower | Self::Toggle | Self::Rot13)
     }
 }
 
@@ -334,7 +345,11 @@ impl Vim {
             return effect;
         }
         let start = self.line_at(line).unwrap_or(0);
-        self.go_clamped(self.at_screen_column(start, self.window.want))
+        let to = self.at_screen_column(start, self.window.want);
+        match self.mode {
+            Mode::Visual(_) => self.go(to),
+            _ => self.go_clamped(to),
+        }
     }
 
     /// `;` and `,`: the last find again, reversed for `,`.
@@ -755,7 +770,7 @@ impl Vim {
         if op.linewise() {
             return self.shifted(from, to, op == Operator::ShiftRight, 1);
         }
-        if matches!(op, Operator::Upper | Operator::Lower | Operator::Toggle) {
+        if op.recases() {
             return self.recased(op, span);
         }
         let (at, len) = if linewise {
@@ -812,25 +827,8 @@ impl Vim {
             .collect::<Vec<_>>()
             .join("\n");
         let effect = self.replace(start, end - start, block);
+        self.buffer_state.marks.in_place = true;
         self.window.cursor = self.at_screen_column(start, self.window.want);
-        self.clamp();
-        effect
-    }
-
-    /// `gu`, `gU`, `g~` over `span`, the cursor where it began. Whole
-    /// lines keep their newlines, so an empty one has nothing to change.
-    fn recased(&mut self, op: Operator, (from, to, kind): Span) -> Effect {
-        let (at, end) = if kind == Extent::Linewise {
-            (self.line_start(from), self.line_end(to))
-        } else {
-            (from, to)
-        };
-        let cased: String = self.buffer_state.text[at..end]
-            .chars()
-            .map(|c| recase(op, c))
-            .collect();
-        let effect = self.replace(at, end - at, cased);
-        self.window.cursor = from;
         self.clamp();
         effect
     }
@@ -1080,6 +1078,21 @@ impl Vim {
         self.paste_register(register, lowercase, n)
     }
 
+    /// The clipboard's `text` put: lines of its own when it ends in a
+    /// newline, as nvim reads it.
+    pub(crate) fn put_text(&mut self, text: &str, put: Put) -> Effect {
+        let kind = if text.ends_with('\n') { Kind::Line } else { Kind::Char };
+        let text = String::from(text.strip_suffix('\n').unwrap_or(text));
+        let register = Register { text, kind };
+        self.last_clip = register.clone();
+        match put.over {
+            Some(kind) => {
+                self.paste_over(kind, register, put.lowercase, put.count)
+            }
+            None => self.paste_register(register, put.lowercase, put.count),
+        }
+    }
+
     pub(crate) fn paste_register(
         &mut self,
         register: Register,
@@ -1131,43 +1144,6 @@ impl Vim {
         self.window.cursor = if lines { at } else { end };
         effect
     }
-
-    /// `J`: `n` lines (at least two) made one, a space between unless
-    /// the next starts with `)` or the line ends in a blank.
-    ///
-    /// One minimal edit per seam, its own `\n` and the next line's
-    /// leading blanks replaced by the gap: no edit ever retypes a
-    /// line's own content, so a mark within one is never taken by
-    /// this, `moved`'s merge arm finding it afresh where its line
-    /// now begins, `3J`'s middle lines among them.
-    pub(crate) fn join(&mut self, n: usize) -> Effect {
-        let line = self.position().0;
-        let joins = (n.max(2) - 1).min(self.line_count() - 1 - line);
-        if joins == 0 {
-            return Effect::Nothing;
-        }
-        let start = self.line_start(self.window.cursor);
-        let mut edits = Vec::new();
-        let mut seam = start;
-        for i in 0..joins {
-            let at = self.line_end(start);
-            let next = at + 1;
-            let end = self.line_end(next);
-            let piece = self.buffer_state.text[next..end]
-                .trim_start_matches([' ', '\t']);
-            let blanks = (end - next) - piece.len();
-            let text =
-                String::from(gap(&self.buffer_state.text[start..at], piece));
-            let len = 1 + blanks;
-            self.buffer_state.text.replace_range(at..at + len, &text);
-            seam = at;
-            edits.push(edited(at, len, text, i > 0));
-        }
-        self.window.cursor = seam;
-        self.clamp();
-        self.joining = false;
-        Effect::Edits(edits)
-    }
 }
 
 /// The bytes an edit put in.
@@ -1175,35 +1151,6 @@ fn effect_len(effect: &Effect) -> usize {
     match effect {
         Effect::Edits(edits) => edits.iter().map(|e| e.text.len()).sum(),
         _ => 0,
-    }
-}
-
-/// What `J` puts between `out` and `piece`: one space, or nothing
-/// before an empty piece or a `)`, or after an empty line or a
-/// trailing blank.
-fn gap(out: &str, piece: &str) -> &'static str {
-    let none = out.is_empty()
-        || piece.is_empty()
-        || piece.starts_with(')')
-        || out.ends_with([' ', '\t']);
-    if none { "" } else { " " }
-}
-
-/// One char in `op`'s case.
-pub fn recase(op: Operator, c: char) -> char {
-    let upper = match op {
-        Operator::Upper => true,
-        Operator::Lower => false,
-        _ => c.is_lowercase(),
-    };
-    let cased: alloc::vec::Vec<char> = if upper {
-        c.to_uppercase().collect()
-    } else {
-        c.to_lowercase().collect()
-    };
-    match cased[..] {
-        [one] => one,
-        _ => c,
     }
 }
 
@@ -1253,7 +1200,8 @@ pub fn whitespace(from: usize, to: usize, tabstop: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Operator, gap, recase, shift, whitespace};
+    use super::join::gap;
+    use super::{Operator, recase, shift, whitespace};
 
     #[test]
     fn shift_moves_an_indent_by_eight_cells_in_tabs() {

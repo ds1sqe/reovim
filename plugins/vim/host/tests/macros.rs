@@ -306,6 +306,22 @@ fn a_selecting_search_is_run_again() {
     assert_eq!(changed("dot-search", "v/ab<CR>cQ<Esc>j0."), inserted);
 }
 
+/// A recording and a run begin, end and go on inside a selection.
+#[test]
+fn a_selection_records_and_runs_a_macro() {
+    let rest = "abc\nx ab ab\nab\ncdefg\nqab\n";
+    for (keys, left) in [
+        ("qblq0v@bdj0.", "c ab\n ab e\n"),
+        ("vqblqdj0.", "c ab\n ab e\n"),
+        ("vlqbqdj0.", "c ab\n ab e\n"),
+        ("qbvlqdj0.", "c ab\n ab e\n"),
+        ("qblq0v2@bd", " ab\ncd ab e\n"),
+    ] {
+        let left = format!("{left}{rest}");
+        assert_eq!(changed("macro-selection", keys), left, "{keys}");
+    }
+}
+
 #[test]
 fn a_search_that_selects_nothing_is_left_out() {
     let rest = "cd ab e\nabc\nx ab ab\nab\ncdefg\nqab\n";

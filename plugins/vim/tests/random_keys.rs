@@ -31,7 +31,7 @@ const KEYS: &[&str] = &[
      iw aw iW aW",
     "x X D C S s Y J gJ ~ . . . u u u <C-r> <C-r> p P p P gp gP rX r<CR> r界 \
      rb",
-    "\"a \"b \"A \"_ \"1 \"- \"+ \"\" I A i a o O gI gi R <C-a> <C-x> & g& \
+    "g? \"a \"b \"A \"_ \"1 \"- \"+ \"\" I A i a o O gI gi R <C-a> <C-x> & g& \
      ga g_",
     "X y é 界 \u{301} <Tab> <CR> <BS> <C-w> <C-u> <C-h> <C-t> <C-d> <C-o> \
      <C-r>a",

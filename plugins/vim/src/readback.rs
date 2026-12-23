@@ -141,6 +141,41 @@ impl Vim {
         self.clamp();
     }
 
+    /// Where an undo, or a `redo`, of lines `top` to `bottom` leaves the
+    /// cursor. As nvim, an undo goes back to where it was when it was in
+    /// these lines or beside them, but a `:` line starts at its range.
+    /// `lines` is the count before the step.
+    pub(super) fn undo_position(
+        &self,
+        before: Option<&Change>,
+        (top, bottom): (usize, usize),
+        redo: bool,
+        lines: usize,
+    ) -> usize {
+        let now = self.line_count();
+        let back = |change: &&Change| {
+            let (line, _) = change.cursor;
+            let keys = !redo && !change.colon;
+            line + 1 == top && (now < lines || keys)
+                || keys && (top..=bottom + 1).contains(&line)
+        };
+        let line = before.filter(back).map_or(top, |change| change.cursor.0);
+        let start = self
+            .line_at(line)
+            .unwrap_or_else(|| self.line_at(now - 1).unwrap_or(0));
+        let want = match before {
+            Some(change) if !redo => change.want,
+            _ => self.window.want,
+        };
+        match before {
+            Some(_) if now != lines => self.at_screen_column(start, want),
+            Some(change) if change.cursor.0 == line => {
+                self.at_column(start, change.cursor.1)
+            }
+            _ => self.at_screen_column(start, self.window.want),
+        }
+    }
+
     /// A successful history step can replace a selection by identical
     /// bytes. It still crosses one snapshot, without moving any marks.
     pub(super) fn unchanged_history(&mut self, walking: Option<bool>) {

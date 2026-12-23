@@ -7,7 +7,7 @@ use crate::{Effect, Key, Mode, Vim, operator::Motion};
 /// The size of the text the last operator on a selection took.
 #[derive(Clone, Copy, Debug)]
 pub struct Size {
-    kind: Visual,
+    pub(super) kind: Visual,
     lines: usize,
     /// Screen cells; of a charwise selection over more lines, the
     /// cell it ends at.
@@ -22,7 +22,7 @@ impl Vim {
         let Mode::Visual(kind) = self.mode else { return };
         let (lo, hi) = self.ends();
         let ((first, a), (last, b)) = (self.corner(lo), self.corner(hi));
-        let cells = if self.window.want == usize::MAX {
+        let cells = if self.window.to_end || self.window.want == usize::MAX {
             usize::MAX
         } else if kind == Visual::Char && first < last {
             b.end - 1
@@ -34,6 +34,11 @@ impl Vim {
         if self.repeat.made != Made::Keys {
             self.reselected_by("1v");
         }
+        // An undo goes back to where the selection was started.
+        let origin = self.byte_at(self.window.visual_origin);
+        self.buffer_state.undone.saved = Some(self.position_of(origin));
+        self.buffer_state.undone.want =
+            self.cells(self.line_start(origin), origin);
         self.leave_visual();
     }
 
@@ -92,7 +97,7 @@ impl Vim {
                 self.keep_want = false;
                 // As nvim, a start that was refused is not typed again.
                 self.repeat.made = match self.move_by(motion, n - 1) {
-                    Effect::Nothing => Made::Size,
+                    Effect::Nothing => Made::Scroll,
                     _ => Made::Keys,
                 };
             }

@@ -30,10 +30,10 @@ pub enum Made {
     /// The record's keys, which are typed again.
     #[default]
     Keys,
-    /// `gv`, or a start with no room: `.` takes one of its size.
+    /// `gv`: `.` takes one of its size.
     Size,
-    /// A scroll or the wheel moved its end: by its size too, but `p`
-    /// and `P` put as in Normal mode.
+    /// A scroll or the wheel moved its end, or a counted start had no
+    /// room: by its size too, but `p` and `P` put as in Normal mode.
     Scroll,
 }
 
@@ -74,6 +74,10 @@ fn encode(keys: &[Key]) -> String {
             Key::CtrlEnter => '\u{e009}',
             Key::Tab => '\t',
             Key::Ctrl('?') => '\u{7f}',
+            // A terminal names `\`, `]`, `^` and `_` by these digits.
+            Key::Ctrl(c @ '4'..='7') => {
+                char::from_u32(u32::from(c) - 24).unwrap()
+            }
             Key::Ctrl(c) => char::from_u32(u32::from(c) & 31).unwrap(),
             Key::Backspace => '\u{e000}',
             Key::Left => '\u{e001}',
@@ -172,7 +176,10 @@ impl Vim {
         } else {
             self.registers.insert(name, taken);
         }
-        self.repeat.record.clear();
+        // A selection it ended in goes on, and what `.` types with it.
+        if !matches!(self.mode, Mode::Visual(_)) {
+            self.repeat.record.clear();
+        }
     }
 
     pub(crate) fn macro_run(&mut self, name: char, count: usize) -> Effect {
@@ -392,6 +399,10 @@ mod tests {
             Key::Alt('é'),
         ];
         assert_eq!(decode(encode(&keys).chars()), keys);
+        assert_eq!(
+            decode(encode(&['4', '5', '6', '7'].map(Key::Ctrl)).chars()),
+            ['\\', ']', '^', '_'].map(Key::Ctrl)
+        );
         assert_eq!(
             decode(
                 encode(&[Key::Ctrl('i'), Key::Ctrl('m'), Key::Ctrl('[')])

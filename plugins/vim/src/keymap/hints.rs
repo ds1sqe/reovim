@@ -229,6 +229,7 @@ fn add_builtin(rows: &mut Vec<Binding>, c: char, paged: bool) {
                 ("U", "Uppercase"),
                 ("~", "Toggle case"),
                 ("v", "Reselect"),
+                ("J", "Join without spaces"),
                 ("F", "Open file under cursor"),
                 ("d", "Go to position"),
                 ("t", "Next tab"),

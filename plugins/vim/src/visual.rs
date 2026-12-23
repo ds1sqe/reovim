@@ -4,6 +4,7 @@
 
 pub mod again;
 mod block;
+mod capital;
 pub use block::BlockInsert;
 
 use alloc::string::String;
@@ -109,20 +110,28 @@ impl Vim {
     /// `gv`: the last selection again, its ends read from `<` and
     /// `>`, wherever an edit since has moved them, and its want back
     /// with them, as nvim's `nv_gv_cmd` restores `vi_curswant`: a `$`
-    /// selection reaches every line's end again.
+    /// selection reaches every line's end again. In a selection, that
+    /// one is the last from then on.
     pub(crate) fn reselect(&mut self) -> Effect {
         let Some(last) = self.buffer_state.last_visual else {
+            self.ring();
             return Effect::Nothing;
         };
         let (Some(&lo), Some(&hi)) = (
             self.buffer_state.marks.local.get(&'<'),
             self.buffer_state.marks.local.get(&'>'),
         ) else {
+            self.ring();
             return Effect::Nothing;
         };
         let (lo, hi) = (self.byte_at(lo), self.byte_at(hi));
         let (anchor, cursor) = if last.backward { (hi, lo) } else { (lo, hi) };
-        self.start_visual(last.kind, self.window.cursor);
+        let mut at = self.window.cursor;
+        if matches!(self.mode, Mode::Visual(_)) {
+            at = self.byte_at(self.window.visual_origin);
+            self.leave_visual();
+        }
+        self.start_visual(last.kind, at);
         self.window.anchor = anchor.min(self.bound());
         self.window.cursor = cursor.min(self.bound());
         self.window.want = last.want;
@@ -162,7 +171,7 @@ impl Vim {
         let count = core::mem::take(&mut self.pending.count);
         let n = count.max(1);
         if let Some(first) = self.pending.key.take() {
-            return self.visual_second(first, key, count);
+            return self.visual_second(kind, first, key, count);
         }
         if let Some(motion) = Motion::of(key, count) {
             return self.visual_motion(motion, n);
@@ -174,19 +183,17 @@ impl Vim {
             Key::Ctrl('w') => self.window_prefix(count),
             Key::Char(
                 first @ ('g' | 'f' | 't' | 'F' | 'T' | 'i' | 'a' | 'r' | '"'
-                | '\'' | '`' | 'z'),
+                | '\'' | '`' | 'z' | 'm' | '@' | '[' | ']' | 'Z'),
             ) => self.wait(first, count),
-            Key::Esc => self.leave_visual(),
+            // A terminal may name it by the digit of its code.
+            Key::Ctrl('\\' | '4') => self.wait('\\', count),
+            Key::Char('q') => self.visual_q(count),
+            Key::Esc | Key::Ctrl('c') => self.leave_visual(),
             Key::Char('v') => self.enter_visual(Visual::Char),
             Key::Char('V') => self.enter_visual(Visual::Line),
             Key::Ctrl('v') => self.enter_visual(Visual::Block),
-            Key::Char('o') => {
-                core::mem::swap(
-                    &mut self.window.anchor,
-                    &mut self.window.cursor,
-                );
-                Effect::Moved
-            }
+            Key::Char('o') => self.swap_ends(false),
+            Key::Char('O') => self.swap_ends(kind == Visual::Block),
             Key::Char('d' | 'x') => {
                 self.visual_operate(kind, Operator::Delete, n)
             }
@@ -201,17 +208,26 @@ impl Vim {
             Key::Char('u') => self.visual_operate(kind, Operator::Lower, n),
             Key::Char('U') => self.visual_operate(kind, Operator::Upper, n),
             Key::Char('~') => self.visual_operate(kind, Operator::Toggle, n),
-            Key::Char('J') => self.visual_join(),
-            Key::Char('p') => self.visual_paste(kind, true),
-            Key::Char('P') => self.visual_paste(kind, false),
+            Key::Char(c @ ('C' | 'D' | 'R' | 'S' | 'X' | 'Y')) => {
+                self.capital(kind, c)
+            }
+            Key::Char('J') => self.visual_join(true),
+            Key::Char('p') => self.visual_paste(kind, true, n),
+            Key::Char('P') => self.visual_paste(kind, false, n),
             Key::Char('I') if kind == Visual::Block => self.block_insert(false),
             Key::Char('A') if kind == Visual::Block => self.block_insert(true),
             Key::Char(c @ ('/' | '?' | ':')) => self.prompt(c, count),
-            _ => Effect::Nothing,
+            _ => self.unknown(),
         }
     }
 
-    fn visual_second(&mut self, first: char, key: Key, count: usize) -> Effect {
+    fn visual_second(
+        &mut self,
+        kind: Visual,
+        first: char,
+        key: Key,
+        count: usize,
+    ) -> Effect {
         if first == '\u{17}' {
             return self.window_second(key, count);
         }
@@ -225,8 +241,18 @@ impl Vim {
             }
             ('r', Key::Char(c)) => return self.visual_replace(c),
             ('"', Key::Char(name)) => return self.named(name, count),
-            ('i' | 'a', Key::Char(kind)) => {
-                return self.extend(first == 'i', kind, n);
+            ('g', Key::Char(c @ ('u' | 'U' | '~' | '?' | 'J' | 'v'))) => {
+                return self.visual_g(kind, c);
+            }
+            ('m' | 'q' | '@', Key::Char(name @ ('a'..='z' | 'A'..='Z')))
+            | ('@', Key::Char(name @ ('@' | ':'))) => {
+                return self.beside_selection(first, name, n);
+            }
+            ('\\', Key::Ctrl('n' | 'g')) => {
+                return self.leave_visual();
+            }
+            ('i' | 'a', Key::Char(object)) => {
+                return self.extend(first == 'i', object, n);
             }
             _ => {}
         }
@@ -235,7 +261,10 @@ impl Vim {
             self.repeat.selected = self.repeat.record.len();
         }
         let motion = self.pair(first, key, count);
-        motion.map_or(Effect::Nothing, |motion| self.visual_motion(motion, n))
+        match motion {
+            Some(motion) => self.visual_motion(motion, n),
+            None => self.unknown(),
+        }
     }
 
     /// A motion moves the cursor end of the selection; `$` takes the
@@ -320,9 +349,12 @@ impl Vim {
         if word {
             return self.extend_word(from, last, at);
         }
-        if span_kind == Extent::Linewise {
-            self.mode = Mode::Visual(Visual::Line);
-        }
+        // As nvim, a quote or a bracket is chars, whatever was selected.
+        self.mode = Mode::Visual(if span_kind == Extent::Linewise {
+            Visual::Line
+        } else {
+            Visual::Char
+        });
         self.window.anchor = if lo == hi { from } else { lo.min(from) };
         self.window.cursor = if lo == hi { last } else { hi.max(last) };
         Effect::Moved
@@ -451,9 +483,21 @@ impl Vim {
             Operator::ShiftRight | Operator::ShiftLeft => {
                 self.shifted(lo, hi, op == Operator::ShiftRight, n)
             }
-            Operator::Yank => self.apply(op, span, false),
-            _ => changing(self.apply(op, span, false)),
+            _ => self.apply_visual(op, span),
         }
+    }
+
+    /// `op` over `span`, which was selected.
+    fn apply_visual(&mut self, op: Operator, span: Span) -> Effect {
+        let at = self.window.cursor;
+        let up = at < self.line_start(self.window.anchor);
+        let effect = self.apply(op, span, false);
+        // As nvim, lines selected upwards keep the cursor's column.
+        let stays = !matches!(op, Operator::Delete | Operator::Change);
+        if up && stays && span.2 == Extent::Linewise {
+            self.window.cursor = at;
+        }
+        if op == Operator::Yank { effect } else { changing(effect) }
     }
 
     /// The selection's byte ends, low then high.
@@ -484,23 +528,29 @@ impl Vim {
         } else {
             self.edit(start, end - start, text)
         };
+        self.buffer_state.marks.in_place = start != end;
         self.window.cursor = start;
         self.clamp();
         self.joining = false;
         effect
     }
 
-    /// `J` over the selected lines.
-    fn visual_join(&mut self) -> Effect {
+    /// `J` over the selected lines, or `gJ`, which is not `spaced`.
+    fn visual_join(&mut self, spaced: bool) -> Effect {
         let (lo, hi) = self.ends();
         let lines = self.position_of(hi).0 - self.position_of(lo).0 + 1;
         self.take_visual();
         self.window.cursor = lo;
-        changing(self.join(lines.max(2)))
+        changing(self.join(lines.max(2), spaced))
     }
 
     /// Both keys replace the selection. Only `p` keeps what it removed.
-    fn visual_paste(&mut self, kind: Visual, lowercase: bool) -> Effect {
+    fn visual_paste(
+        &mut self,
+        kind: Visual,
+        lowercase: bool,
+        n: usize,
+    ) -> Effect {
         // As nvim, `.` then puts as in Normal mode.
         if self.repeat.made == Made::Scroll {
             self.repeat.made = Made::Keys;
@@ -509,10 +559,10 @@ impl Vim {
         let Some(register) = self.fetch() else {
             let continuation = self.continuing();
             let over = Some(kind);
-            self.put = Some(Put { lowercase, count: 1, over, continuation });
+            self.put = Some(Put { lowercase, count: n, over, continuation });
             return Effect::Clipboard(continuation);
         };
-        self.paste_over(kind, register, lowercase)
+        self.paste_over(kind, register, lowercase, n)
     }
 
     /// Undo returns to the start of this Visual command. Redo keeps
@@ -529,15 +579,17 @@ impl Vim {
             Some(VisualPut { origin, cell, redo_line, unchanged });
     }
 
-    /// `register` in place of the selection.
+    /// `register`, `n` times, in place of the selection.
     pub(crate) fn paste_over(
         &mut self,
         kind: Visual,
         register: Register,
         remember: bool,
+        n: usize,
     ) -> Effect {
+        let register = register.times(n, kind);
         if kind == Visual::Block {
-            return self.paste_over_block(register, remember);
+            return self.paste_over_block(register, remember, n);
         }
         let (at, to, extent) = self.selection(kind);
         // Deleting whole lines can take a neighbouring separator. A
@@ -559,7 +611,7 @@ impl Vim {
             self.remember_put(line, line, false);
             let removed = self.replace(at, end - at, String::new());
             self.window.cursor = at;
-            return self.block_in_place(removed, &text, width);
+            return self.block_in_place(removed, &text, width, n);
         }
         let put = if !lines && kind == Kind::Line {
             alloc::format!("\n{text}\n")

@@ -533,6 +533,10 @@ struct Change {
     put: Option<VisualPut>,
     want: usize,
     marks: Vec<(char, Pos)>,
+    /// Its lines changed where they stand, for a redo of it.
+    in_place: bool,
+    /// A `:` line made it.
+    colon: bool,
 }
 
 /// Where the cursor and the marks were before each change, for undo
@@ -553,8 +557,11 @@ struct Undone {
     /// A command such as `:d` or `:g` may move before the snapshot.
     /// Keep the original wanted column until then.
     want: usize,
-    /// `:s` records the first substituted line, column zero.
-    saved: Option<usize>,
+    /// `:s` records the first substituted line, column zero, and an
+    /// operator on a selection where that began.
+    saved: Option<(usize, usize)>,
+    /// The next change is a `:` line's.
+    colon: bool,
     /// A Visual put can start far from the cursor at the last key.
     put: Option<VisualPut>,
 }
@@ -858,7 +865,8 @@ impl Vim {
         if let Some(put) = before.and_then(|change| change.put) {
             self.restore_put(put, redo);
         } else {
-            self.window.cursor = self.undo_position(before, top, redo, lines);
+            self.window.cursor =
+                self.undo_position(before, (top, bottom), redo, lines);
         }
         self.window.want = self.wanted();
         self.buffer_state.marks.local.insert('[', Pos { line: top, column: 0 });
@@ -868,38 +876,6 @@ impl Vim {
             .insert(']', Pos { line: bottom, column: 0 });
         let dot = if redo { bottom } else { top };
         self.buffer_state.marks.local.insert('.', Pos { line: dot, column: 0 });
-    }
-
-    fn undo_position(
-        &self,
-        before: Option<&Change>,
-        top: usize,
-        redo: bool,
-        lines: usize,
-    ) -> usize {
-        let now = self.line_count();
-        let line = match before {
-            Some(change)
-                if now < lines && change.cursor.0 + 1 == top && top > 0 =>
-            {
-                change.cursor.0
-            }
-            _ => top,
-        };
-        let start = self
-            .line_at(line)
-            .unwrap_or_else(|| self.line_at(now - 1).unwrap_or(0));
-        let want = match before {
-            Some(change) if !redo => change.want,
-            _ => self.window.want,
-        };
-        match before {
-            Some(_) if now != lines => self.at_screen_column(start, want),
-            Some(change) if change.cursor.0 == line => {
-                self.at_column(start, change.cursor.1)
-            }
-            _ => self.at_screen_column(start, self.window.want),
-        }
     }
 
     /// `[`, from the lowest edit start of `edits`, and `]`, from the
@@ -967,7 +943,7 @@ impl Vim {
         // it, exactly as a typed change's first edit does.
         let first =
             !edits.is_empty() && core::mem::take(&mut self.repeat.first);
-        let saved = self.buffer_state.undone.saved.take().map(|line| (line, 0));
+        let saved = self.buffer_state.undone.saved.take();
         let put = self.buffer_state.undone.put.take();
         if starting && (!self.repeat.replaying || first) {
             self.snapshot(saved.unwrap_or(before), put);
@@ -992,6 +968,8 @@ impl Vim {
             put,
             want: self.buffer_state.undone.want,
             marks: marks.collect(),
+            in_place: self.buffer_state.marks.in_place,
+            colon: self.buffer_state.undone.colon,
         });
         // The new edit starts a branch here. A later redo cannot
         // cross steps beyond the end of the old branch.
@@ -1162,6 +1140,7 @@ impl Vim {
             }
             Key::Char('<') => return self.operator(Operator::ShiftLeft, count),
             Key::Char(c @ ('/' | '?')) => return self.prompt(c, count),
+            Key::Ctrl('\\' | '4') => return self.wait('\\', count),
             _ if self.pending.operator.take().is_some() => Effect::Nothing,
             Key::Char('q') if self.macros.fed => Effect::Nothing,
             Key::Ctrl('^' | '6') => Effect::Switch(Switch::Alternate),
@@ -1219,7 +1198,7 @@ impl Vim {
             Key::Char('Y') => self.operate(Operator::Yank, n, Motion::LineEnd),
             Key::Char('p') => self.paste(true, n),
             Key::Char('P') => self.paste(false, n),
-            Key::Char('J') => self.join(n),
+            Key::Char('J') => self.join(n, true),
             Key::Char('.') => return self.replay(count),
             Key::Char('u') => Effect::Undo,
             Key::Ctrl('r') => Effect::Redo,
@@ -1282,6 +1261,11 @@ impl Vim {
             ('g', Key::Char('U')) => self.operator(Operator::Upper, count),
             ('g', Key::Char('~')) => self.operator(Operator::Toggle, count),
             ('g', Key::Char('v')) => self.operate_again(n),
+            ('g', Key::Char('J')) if self.pending.operator.is_none() => {
+                let effect = self.join(n, false);
+                self.settle(&effect);
+                effect
+            }
             ('g', Key::Char('F')) => Effect::FileAtCursor,
             ('g', Key::Char('d')) => Effect::GoToPosition,
             ('g', Key::Char('t' | 'T')) => {
@@ -1355,19 +1339,6 @@ impl Vim {
         self.pending.count = count;
         self.keep_want = true;
         Effect::Nothing
-    }
-
-    /// The clipboard's `text` put: lines of its own when it ends in a
-    /// newline, as nvim reads it.
-    fn put_text(&mut self, text: &str, put: Put) -> Effect {
-        let kind = if text.ends_with('\n') { Kind::Line } else { Kind::Char };
-        let text = String::from(text.strip_suffix('\n').unwrap_or(text));
-        let register = Register { text, kind };
-        self.last_clip = register.clone();
-        match put.over {
-            Some(kind) => self.paste_over(kind, register, put.lowercase),
-            None => self.paste_register(register, put.lowercase, put.count),
-        }
     }
 
     /// `first` waits for its second key; the count waits with it.
@@ -1894,6 +1865,9 @@ impl Vim {
         let put = synthetic.text.strip_suffix('\n').unwrap_or(&synthetic.text);
         let bottom = text[..at + put.len()].matches('\n').count();
         let lines = self.line_count();
+        self.buffer_state.marks.in_place = walking
+            .and_then(|redo| self.buffer_state.undone.next_change(redo))
+            .is_some_and(|change| change.in_place);
         self.buffer_state.text = text.into_owned();
         self.marked(core::slice::from_ref(&synthetic));
         match walking {
@@ -2531,6 +2505,7 @@ impl Vim {
             .map_or_else(|| self.window.cursor, |preview| preview.cursor);
         let before = self.position_of(self.inside(origin));
         self.buffer_state.undone.want = self.window.want;
+        self.buffer_state.undone.colon = false;
         // Caught before the mode this key leaves: a block insert's
         // Esc is still Insert here, so `finish_block`'s own edits, on
         // the way out, still read as typed; a `c` that enters Insert
@@ -2933,6 +2908,7 @@ impl Vim {
     pub fn ran(&mut self, made: impl FnOnce(&mut Self) -> Effect) -> Effect {
         self.message.clear();
         let before = self.position();
+        self.buffer_state.undone.colon = true;
         let mut effect = made(self);
         self.changing(before, &mut effect, false);
         self.absolute_effect(effect)

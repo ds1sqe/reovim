@@ -374,6 +374,7 @@ impl Vim {
         &mut self,
         register: Register,
         remember: bool,
+        n: usize,
     ) -> Effect {
         let block = self.corners();
         let rows: Vec<_> = self.block_rows(block).collect();
@@ -407,21 +408,22 @@ impl Vim {
         let removed = self.replace_block(&rows, block.left, "");
         self.window.cursor = start;
         if let Kind::Block(width) = kind {
-            return self.block_in_place(removed, &text, width);
+            return self.block_in_place(removed, &text, width, n);
         }
         self.window.cursor = self.line_at(block.last).unwrap_or(start);
         let put = self.paste_lines(true, 1, &text);
         one_change(removed, put)
     }
 
-    /// A block put at the cursor, where `removed` made room for it.
+    /// A block put `n` times at the cursor, where `removed` made room.
     pub(super) fn block_in_place(
         &mut self,
         removed: Effect,
         text: &str,
         width: usize,
+        n: usize,
     ) -> Effect {
-        let put = self.paste_block(false, 1, text, width);
+        let put = self.paste_block(false, n, text, width);
         one_change(removed, put)
     }
 }

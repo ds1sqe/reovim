@@ -39,6 +39,9 @@ pub struct Marks {
     /// last line may have no `\n` of its own to make its end an
     /// entry there.
     length: usize,
+    /// The next edit changes lines where they stand, a new case or
+    /// indent: a mark on one stays, though the edit covers its text.
+    pub(crate) in_place: bool,
 }
 
 impl Default for Marks {
@@ -46,7 +49,12 @@ impl Default for Marks {
     /// must never be empty; `reindex_after` only ever carries a `0`
     /// through, never invents one.
     fn default() -> Self {
-        Self { local: BTreeMap::new(), starts: alloc::vec![0], length: 0 }
+        Self {
+            local: BTreeMap::new(),
+            starts: alloc::vec![0],
+            length: 0,
+            in_place: false,
+        }
     }
 }
 
@@ -197,7 +205,19 @@ fn move_lines(index: Index<'_>, lines: &mut VecDeque<usize>, edit: &Edit) {
 }
 
 impl Marks {
+    /// Every place keeps its line and column through `edit`. Other
+    /// edits of the same change may take lines or bring them.
+    fn stays(&self, edit: &Edit) -> bool {
+        let (at, len) = (counted(edit.at), counted(edit.len));
+        let line = |at| line_of(&self.starts, at);
+        self.in_place
+            && line(at + len) - line(at) == edit.text.matches('\n').count()
+    }
+
     pub(crate) fn window_position(&self, pos: Pos, edit: &Edit) -> Pos {
+        if self.stays(edit) {
+            return pos;
+        }
         let index = (self.starts.as_slice(), self.length);
         move_one(index, pos, edit).unwrap_or_else(|| Pos {
             line: line_of(&self.starts, counted(edit.at)),
@@ -211,6 +231,9 @@ impl Marks {
         source: Option<Rd>,
         edit: &Edit,
     ) {
+        if self.stays(edit) {
+            return;
+        }
         let index = (self.starts.as_slice(), self.length);
         for jump in jumps.iter_mut().filter(|jump| jump.source == source) {
             retain_local(index, '\'', &mut jump.pos, edit);
@@ -232,7 +255,12 @@ impl Marks {
         source: Option<Rd>,
         lines: &mut VecDeque<usize>,
     ) {
-        let Self { local, starts, length } = self;
+        let stays = self.stays(edit);
+        self.in_place = false;
+        if stays {
+            return self.reindex_after(edit);
+        }
+        let Self { local, starts, length, .. } = self;
         let index = (starts.as_slice(), *length);
         local.retain(|&name, pos| retain_local(index, name, pos, edit));
         if let Some(source) = source {
@@ -275,6 +303,7 @@ impl Marks {
         self.starts.push(0);
         self.starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
         self.length = text.len();
+        self.in_place = false;
     }
 }
 

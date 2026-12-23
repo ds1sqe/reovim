@@ -569,7 +569,7 @@ impl Vim {
         // after a `:s` lands at the start of the topmost line
         // changed, not at the column the key before it stood in.
         let top = top.map(|at| self.position_of(at).0);
-        self.buffer_state.undone.saved = top;
+        self.buffer_state.undone.saved = top.map(|line| (line, 0));
         self.buffer_state.undone.want = 0;
         // Where nvim's `do_sub` ends: `beginline(BL_WHITE | BL_FIX)`,
         // the want set there.
