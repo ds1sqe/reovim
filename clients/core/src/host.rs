@@ -42,7 +42,7 @@ use turns::Turns;
 /// The bottom of the Client's half of the rd space and of the handle
 /// space. An id at or above it is the Host's, every other one the
 /// wire's.
-pub const LOCAL_BASE: u64 = 1 << 63;
+pub const LOCAL_BASE: u64 = Rd::OWN.0;
 
 /// `/self`, the Host's root and the root's only local child.
 pub const SELF: Rd = Rd(LOCAL_BASE);

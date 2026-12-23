@@ -195,7 +195,9 @@ impl window_owner::Api for Editor {
         let result = self.attach_prepared(ctx, home, &request);
         if result.is_err() {
             ctx.unregister(home)?;
+            return result;
         }
+        name_context(ctx, home, request.window)?;
         result
     }
 
@@ -331,6 +333,7 @@ impl window_owner::Api for Editor {
         }
         self.stays.borrow_mut().insert(stay.window, stay.clone());
         self.retire_replaced(ctx, &old, stay.draft, discard)?;
+        name_context(ctx, home, window)?;
         self.directory_unshown(ctx, old.draft)?;
         self.output_unshown(ctx, window, old.draft)?;
         // Dismissing an options preview can restore the session defaults.
@@ -505,6 +508,12 @@ impl Editor {
             self.fails(&format!("window context close: {error:?}"));
         }
     }
+}
+
+/// Give a context the name its window has under `dev/windows`. The one
+/// it replaces holds that name until it is retired.
+fn name_context(ctx: &dyn Calls, home: Rd, window: Rd) -> Result<(), Error> {
+    ctx.name(home, ops::info(ctx, window)?.name.as_deref())
 }
 
 fn passive_start(

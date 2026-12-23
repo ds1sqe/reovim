@@ -25,6 +25,15 @@ pub struct Entry {
 pub const LEVELS: [&str; 8] =
     ["emerg", "alert", "crit", "err", "warn", "notice", "info", "debug"];
 
+/// The mark of what the server could not do at its start. A Client that
+/// comes later reads those entries as its own; of the rest it reads
+/// what is written after it came.
+///
+/// ```
+/// assert_eq!(reovim_sdk::log::START, "start");
+/// ```
+pub const START: &str = "start";
+
 /// The byte a level name stands for; `None` for a name that is not one
 /// of the eight.
 #[must_use]

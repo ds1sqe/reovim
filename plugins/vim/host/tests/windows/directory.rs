@@ -4,6 +4,7 @@ use super::{Windows, common, read_current};
 use reovim_client_api::{directory, window};
 use reovim_kernel_interface::{
     Calls, Driver, DriverId, Error, Flags, Module, ModuleId, Rd, Reply, Rights,
+    Ty,
 };
 use reovim_sdk::{cell, ops, walk::ROOT};
 use std::{cell::Cell, rc::Rc};
@@ -606,4 +607,69 @@ fn startup_retry_clears_the_single_opening_error_after_init() {
     assert!(history.contains("vim [err] list directory dir: Denied"));
     assert!(!row.contains("Denied"), "{row}");
     assert_eq!(ops::bytes(&ctx, log).unwrap(), history.as_bytes());
+}
+
+/// The cell `path` in words, by the type it declares for its value.
+fn printed(ctx: &dyn Calls, path: &str) -> String {
+    let rd = cell::resolve(ctx, ROOT, path).unwrap();
+    let apis = ops::info(ctx, rd).unwrap().apis;
+    let [hash] = apis[..] else { panic!("{path} declares {apis:?}") };
+    let decl = ops::decl(ctx, hash).unwrap();
+    assert!(decl.methods.is_empty(), "{path} is a value, no service");
+    let (name, fields) = decl.records[0].clone();
+    let bytes = ops::bytes(ctx, rd).unwrap();
+    let ty = Ty::Record(name, fields);
+    String::from_utf8(reovim_sdk::dynamic::show(&ty, &bytes).unwrap()).unwrap()
+}
+
+#[test]
+fn a_shell_reads_the_windows_and_the_listing_by_name() {
+    let (it, mut tui) = Windows::with_tui("shell-cells");
+    it.rig.file("dir/note", b"");
+    std::fs::create_dir(it.rig.dir().join("other")).unwrap();
+    common::completed(&it.host, &mut tui, ":vsplit<CR>:e dir<CR>");
+    tui.frame(80, 23).unwrap();
+    let ctx = it.host.own();
+    let names = |path: &str| -> Vec<String> {
+        let at = cell::resolve(&ctx, ROOT, path).unwrap();
+        ops::children(&ctx, at)
+            .unwrap()
+            .into_iter()
+            .map(|rd| ops::info(&ctx, rd).unwrap().name.unwrap_or_default())
+            .collect()
+    };
+    let windows = names("/self/dev/windows");
+    assert_eq!(names("/self/vim/windows"), windows);
+    for window in &windows {
+        let at = format!("/self/dev/windows/{window}");
+        let size = printed(&ctx, &format!("{at}/size"));
+        assert!(size.contains("cols") && size.contains("rows"), "{size}");
+        for cell in ["view", "current"] {
+            let view = printed(&ctx, &format!("{at}/{cell}"));
+            assert!(view.contains("cursor"), "{view}");
+        }
+    }
+    assert_eq!(names("/self/directories"), ["list", "0"]);
+    let text =
+        |path: &str| ops::bytes(&ctx, cell::resolve(&ctx, ROOT, path).unwrap());
+    assert_eq!(text("/self/directories/0").unwrap(), b"../\nnote\n");
+    assert_eq!(text("/self/directories/list"), Err(Error::Unsupported));
+    assert_eq!(text("/self/vim/point").unwrap(), b"/self/directories/0:1\n");
+    common::completed(&it.host, &mut tui, ":q<CR>:e other<CR>");
+    let row = tui.frame(80, 23).unwrap().status;
+    assert!(row.starts_with("other "), "{row}");
+    let listings = names("/self/directories");
+    assert_eq!(listings.last().unwrap(), "1", "{listings:?}");
+}
+
+#[test]
+fn a_window_keeps_its_name_when_it_shows_another_file() {
+    let (it, mut tui) = Windows::with_tui("shell-window-name");
+    let ctx = it.host.own();
+    let mode = "/self/vim/windows/0/mode";
+    let before = cell::resolve(&ctx, ROOT, mode).unwrap();
+    common::completed(&it.host, &mut tui, ":e b<CR>");
+    let after = cell::resolve(&ctx, ROOT, mode).unwrap();
+    assert_ne!(before, after, "the file has a context of its own");
+    assert_eq!(ops::bytes(&ctx, after).unwrap(), b"normal\n");
 }

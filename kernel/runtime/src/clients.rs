@@ -6,6 +6,7 @@ use reovim_kernel_interface::{
 };
 
 use crate::kernel::{Kernel, State};
+use crate::log::WARN;
 use crate::table::{Node, Owner};
 
 /// Clock units, which are nanoseconds, a read waits for a Client: long
@@ -38,6 +39,29 @@ impl Kernel {
         let rd = s.table.insert(client, Some("role"), owner, Flags::READ, now);
         s.cells.insert(rd, role.as_bytes().to_vec());
         s.emit(client, Kind::Create, Some(rd));
+    }
+
+    /// A warning in the log from the program the Kernel runs in, which
+    /// is no caller; `mark` says who wrote it.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::{Op, Out, Reply, Rights};
+    /// use reovim_kernel_runtime::{Heap, Kernel, LOG, Limits};
+    /// let kernel = Kernel::new(|| 1, Heap::default, Limits::default());
+    /// kernel.warn("start", "a module did not load");
+    /// let (caller, _) = kernel.connect(kernel.session_new(), b"")?;
+    /// let open = Op::Open { rd: LOG, rights: Rights::READ };
+    /// let Reply::Ready(Ok(Out::Handle(h))) =
+    ///     kernel.submit(caller, 1, open) else { panic!() };
+    /// let read = Op::Read { h, at: 1, len: 4096 };
+    /// let Reply::Ready(Ok(Out::Bytes(log))) =
+    ///     kernel.submit(caller, 2, read) else { panic!() };
+    /// assert!(log.windows(5).any(|bytes| bytes == b"start"));
+    /// # Ok::<(), reovim_kernel_interface::Error>(())
+    /// ```
+    pub fn warn(&self, mark: &str, text: &str) {
+        self.refresh();
+        self.state.borrow_mut().log(mark, WARN, text.into());
     }
 
     /// The Client said it quits: nobody comes back for this caller, so

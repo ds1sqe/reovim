@@ -46,6 +46,7 @@ use core::cell::{Cell, RefCell};
 
 use reovim_client::{Host, HostCalls, LOCAL_BASE, ROOT, SELF};
 use reovim_client_api::{BAR, Key, NONE, display, looks, open, window};
+use reovim_client_region::bufferlist;
 use reovim_kernel_interface::{Calls, Error, Event, Handle, Kind, Rd, Rights};
 use reovim_sdk::{cell, decode, encode, look, ops, sgr};
 use reovim_syntax_api::view as syntax;
@@ -874,9 +875,8 @@ impl Tui {
     /// it was opened with, else `[No Name]`.
     fn named(&mut self) -> Result<String, Error> {
         if let Some(source) = self.source()? {
-            return Ok(ops::info(&self.ctx(), source)?
-                .name
-                .unwrap_or_else(|| self.pane.ask.name.clone()));
+            let opened = &self.pane.ask.name;
+            return bufferlist::source_name(&self.ctx(), source, opened);
         }
         if self.pane.ask.target != NONE
             && !ops::info(&self.ctx(), self.pane.ask.target)?

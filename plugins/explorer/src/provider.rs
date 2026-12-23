@@ -1,7 +1,7 @@
 //! Read-only directory sources for a composed editor.
 
 use super::{Entry, container, creating, listing, parent_of, shown, spans};
-use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::cell::{Cell, RefCell};
 use reovim_client_api::{NONE, directory, part, window};
 use reovim_fs_api::members;
@@ -27,6 +27,9 @@ struct Snapshot {
 #[derive(Default)]
 struct Provider {
     home: Cell<Option<Rd>>,
+    /// The next listing's name. None is given twice, so that a path
+    /// never comes to name another listing.
+    next: Cell<u64>,
     snapshots: RefCell<BTreeMap<Rd, Snapshot>>,
 }
 
@@ -71,7 +74,8 @@ impl Driver for Provider {
             .borrow()
             .get(&Rd(h))
             .map(|s| part(s.text.as_bytes(), at, len))
-            .ok_or(Error::Gone)
+            // The service itself, which is called and not read.
+            .ok_or(Error::Unsupported)
             .into()
     }
 
@@ -232,7 +236,9 @@ impl directory::Api for Provider {
 impl Provider {
     fn register_source(&self, ctx: &dyn Calls) -> Result<Rd, Error> {
         let home = self.home.get().ok_or(Error::Closed)?;
-        let rd = ctx.register(DriverId(0), home, None)?;
+        let name = self.next.get();
+        let rd = ctx.register(DriverId(0), home, Some(&format!("{name}")))?;
+        self.next.set(name + 1);
         if let Err(error) = ctx.report(rd, Flags::READ, &[]) {
             ctx.unregister(rd)?;
             return Err(error);

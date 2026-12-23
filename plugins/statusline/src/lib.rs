@@ -17,7 +17,7 @@ use core::fmt::Write as _;
 
 use reovim_client_api::chrome::regions::Context;
 use reovim_client_api::{BLOCK, NONE, draft, open, window};
-use reovim_client_region::{Region, Surface, drafted};
+use reovim_client_region::{Region, Surface, bufferlist, drafted};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, Error, Flags, Handle, Module, Rd, Reply, Rights,
 };
@@ -293,9 +293,7 @@ fn name(ctx: &dyn Calls, draft: Rd, ask: &open::Ask) -> Result<String, Error> {
         match ops::lookup(ctx, draft, "source") {
             Ok(rd) => {
                 let source = decode(&ops::bytes(ctx, rd)?)?;
-                return Ok(ops::info(ctx, source)?
-                    .name
-                    .unwrap_or_else(|| ask.name.clone()));
+                return bufferlist::source_name(ctx, source, &ask.name);
             }
             Err(Error::Invalid) => {}
             Err(error) => return Err(error),

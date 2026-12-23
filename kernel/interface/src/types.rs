@@ -18,6 +18,15 @@ impl Rd {
     /// assert_eq!(reovim_kernel_interface::Rd::NONE.0, u64::MAX);
     /// ```
     pub const NONE: Self = Self(u64::MAX);
+
+    /// The first resource of a Client's own tree: the server counts up
+    /// from 0 and a Client from here.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// assert!(Rd(7) < Rd::OWN && Rd::OWN < Rd::NONE);
+    /// ```
+    pub const OWN: Self = Self(1 << 63);
 }
 
 /// A caller's open handle on one Resource, with the rights it asked for.

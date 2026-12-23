@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use reovim_client_api::chrome::messages;
 use reovim_kernel_interface::{Calls, Error, Event, Flags, Handle, Kind, Rd};
-use reovim_sdk::{cell, log, ops, walk::ROOT};
+use reovim_sdk::{cell, decode, log, ops, walk::ROOT};
 
 use super::State;
 
@@ -16,6 +16,9 @@ pub struct Source {
     name: String,
     next: u64,
     log: bool,
+    /// Until the first look: when this Client came. The log holds what
+    /// others wrote before that.
+    since: Option<u64>,
 }
 
 pub fn discover(
@@ -36,7 +39,12 @@ pub fn discover(
         discover_home(ctx, home, state, &mut fresh)?;
     }
     let log = cell::resolve(ctx, ROOT, "/sys/log")?;
-    attach(ctx, log, "/sys/log".into(), true, state, &mut fresh)?;
+    let since = if state.sources.iter().any(|source| source.log) {
+        None
+    } else {
+        Some(came(ctx, plugins)?)
+    };
+    attach(ctx, log, "/sys/log".into(), true, since, state, &mut fresh)?;
     state.sources.retain(|source| {
         let kept = fresh.contains(&source.rd);
         if !kept {
@@ -45,6 +53,33 @@ pub fn discover(
         kept
     });
     Ok(fresh)
+}
+
+/// When this Client came, on the clock that stamps the log. Its own
+/// clock counts from elsewhere, so only the time since is taken from it.
+/// A pause between the two reads would move the answer, so the closest
+/// of a few counts, taken as halfway. It is as exact as one read.
+fn came(ctx: &dyn Calls, plugins: Rd) -> Result<u64, Error> {
+    let time = cell::resolve(ctx, ROOT, "/sys/info/time")?;
+    let clock = cell::resolve(ctx, ROOT, "/self/dev/clock")?;
+    let born = ops::info(ctx, plugins)?.ctime;
+    let mut closest = (u64::MAX, 0);
+    for _ in 0..4 {
+        let before = stamp(ctx, time)?;
+        let now: u64 = decode(&ops::bytes(ctx, clock)?)?;
+        let apart = stamp(ctx, time)?.saturating_sub(before);
+        let here = now.saturating_sub(born);
+        closest =
+            closest.min((apart, (before + apart / 2).saturating_sub(here)));
+    }
+    Ok(closest.1)
+}
+
+fn stamp(ctx: &dyn Calls, time: Rd) -> Result<u64, Error> {
+    core::str::from_utf8(&ops::bytes(ctx, time)?)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .ok_or(Error::Invalid)
 }
 
 fn discover_home(
@@ -75,7 +110,7 @@ fn discover_home(
         return Ok(());
     };
     let name = info.name.unwrap_or_else(|| format!("rd:{}", home.0));
-    attach(ctx, rd, name, false, state, fresh)
+    attach(ctx, rd, name, false, None, state, fresh)
 }
 
 fn attach(
@@ -83,12 +118,13 @@ fn attach(
     rd: Rd,
     name: String,
     log: bool,
+    since: Option<u64>,
     state: &mut State,
     fresh: &mut Vec<Rd>,
 ) -> Result<(), Error> {
     if !state.sources.iter().any(|source| source.rd == rd) {
         let h = ops::watch(ctx, rd)?;
-        state.sources.push(Source { rd, h, name, next: 1, log });
+        state.sources.push(Source { rd, h, name, next: 1, log, since });
     }
     fresh.push(rd);
     Ok(())
@@ -142,6 +178,7 @@ fn drain(
     loop {
         let bytes = ops::read(ctx, source.h, source.next, 65536)?;
         if bytes.is_empty() {
+            source.since = None;
             return Ok(());
         }
         let before = source.next;
@@ -182,6 +219,11 @@ fn log_batch(
     now: u64,
 ) -> Result<(), Error> {
     for entry in log::parse(bytes) {
+        // On the first look nothing is lost, and what is old is behind.
+        if let Some(since) = source.since {
+            let old = entry.time < since && entry.mark != log::START;
+            source.next = entry.seq + u64::from(old);
+        }
         if advance(source, state, entry.seq, now)? && entry.level <= 4 {
             state.admit(&source.name, entry.level, &entry.text(), now);
         }

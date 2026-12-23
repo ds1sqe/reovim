@@ -36,13 +36,38 @@ pub fn entry(
     }
     let intended = if draft == active { ask.name.as_str() } else { "" };
     let name = if let Some(source) = source {
-        ops::info(ctx, source)?.name.unwrap_or_else(|| intended.into())
+        source_name(ctx, source, intended)?
     } else if !intended.is_empty() {
         intended.rsplit('/').next().unwrap_or("[No Name]").into()
     } else {
         "[No Name]".into()
     };
     Ok(Some(Entry { draft, source, name }))
+}
+
+/// What text over `source` goes by when it was opened as `opened`: the
+/// file's name. A listing is a cell of this Client whose name is only a
+/// number, so it keeps what it was opened as.
+///
+/// ```no_run
+/// # use reovim_kernel_interface::{Calls, Error, Rd};
+/// fn title(ctx: &dyn Calls, source: Rd) -> Result<String, Error> {
+///     reovim_client_region::bufferlist::source_name(ctx, source, "src")
+/// }
+/// ```
+///
+/// # Errors
+/// As `Op::Info`.
+pub fn source_name(
+    ctx: &dyn Calls,
+    source: Rd,
+    opened: &str,
+) -> Result<String, Error> {
+    let number = |name: &String| name.bytes().all(|b| b.is_ascii_digit());
+    let name = ops::info(ctx, source)?.name;
+    let kept = source >= Rd::OWN && !opened.is_empty();
+    let own = name.filter(|name| !(kept && number(name)));
+    Ok(own.unwrap_or_else(|| opened.into()))
 }
 
 fn optional(

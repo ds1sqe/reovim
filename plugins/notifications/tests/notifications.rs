@@ -10,7 +10,7 @@ use reovim_client_api::{NONE, window};
 use reovim_client_region::messages::Stream;
 use reovim_client_tui::{Step, Tui};
 use reovim_kernel_interface::{
-    Calls, Driver, Error, Module, ModuleId, Rd, Reply, Rights,
+    Booted, Calls, Driver, Error, Module, ModuleId, Rd, Reply, Rights,
 };
 use reovim_rig::{Rig, Stub};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
@@ -541,4 +541,59 @@ fn dismissal_preserves_history_and_newer_notices() {
     s.tui.tick().unwrap();
     assert_eq!(s.tui.frame(80, 24).unwrap().status, "another source");
     assert_eq!(s.history(), history);
+}
+
+struct Starts;
+impl Module for Starts {
+    fn start(&self, ctx: &dyn Calls, _: Rd) -> Result<(), Error> {
+        let log = cell::resolve(ctx, ROOT, "/sys/log")?;
+        ops::put(ctx, log, b"<4>a module did not load".to_vec()).map(|_| ())
+    }
+}
+impl Driver for Starts {}
+
+#[test]
+fn a_new_client_has_no_line_from_before_it_came() {
+    let rig = Rig::new("notification-late");
+    rig.file("one", b"first\n");
+    let earlier = rig.host();
+    let ctx = earlier.own();
+    let log = cell::resolve(&ctx, ROOT, "/sys/log").unwrap();
+    // More lines than the log holds: the first are gone from it. The
+    // quiet ones after the errors set those apart from the new Client by
+    // much more than the one read that its start is known to.
+    let limit = cell::resolve(&ctx, ROOT, "/sys/limit/log_ring").unwrap();
+    ops::put(&ctx, limit, b"600".to_vec()).unwrap();
+    let write = |times: usize, line: &str| {
+        for _ in 0..times {
+            ops::put(&ctx, log, line.as_bytes().to_vec()).unwrap();
+        }
+    };
+    write(100, "<6>quiet");
+    write(65, "<3>of another editor");
+    write(500, "<6>quiet");
+    // The server writes what fails at its start under this name.
+    let start = Rc::new(Starts);
+    let booted = Booted { module: start.clone(), drivers: vec![start] };
+    rig.load("start", booted).unwrap();
+    let host = rig.host();
+    let table: dev::Table = Box::new(move |_| {
+        Some(("test".into(), Stub::booted(&Rc::default(), "steady")))
+    });
+    let dev = dev::boot(&host, table, Clip::none(), "", Some("one"), None, "")
+        .unwrap();
+    ops::put(&ctx, log, b"<4>while it starts".to_vec()).unwrap();
+    let plugin = reovim_plugin_notifications::boot();
+    host.load("notifications", plugin.module, plugin.drivers).unwrap();
+    let mut tui = Tui::open(host.clone(), dev).unwrap();
+    tui.frame(80, 24).unwrap();
+    ops::put(&ctx, log, b"<4>after".to_vec()).unwrap();
+    tui.tick().unwrap();
+    let ctx = host.own();
+    let at = cell::resolve(&ctx, ROOT, "/self/notifications/history").unwrap();
+    assert_eq!(
+        String::from_utf8(ops::bytes(&ctx, at).unwrap()).unwrap(),
+        "/sys/log [warn] a module did not load\n\
+         /sys/log [warn] while it starts\n/sys/log [warn] after\n"
+    );
 }

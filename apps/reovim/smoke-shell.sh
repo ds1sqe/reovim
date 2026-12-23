@@ -9,14 +9,18 @@ for ((i = 0; i < 200; i++)); do
     [[ -S "$shell" ]] && break
     sleep 0.01
 done
+printf '<3>before them' > "$DIR/aside/line"
+"$BIN" cli --socket "$shell" cat /module/fs/root/line '|' \
+    put /sys/log > /dev/null
 declare -A home=()
 for name in quits drops stops; do
     sized "$name" "$DIR" 100 24 "$BIN tui --socket '$shell' file"
     shown "$name" '^shared'
 done
-# Each editor has a Session of its own, in the order they came.
-for number in 1 2 3; do
-    name=$(sed -n "${number}p" <<< $'quits\ndrops\nstops')
+# Each has a Session of its own, in the order they came: the shell that
+# wrote the line, then the editors.
+for number in 2 3 4; do
+    name=$(sed -n "${number}p" <<< $'shell\nquits\ndrops\nstops')
     home[$name]="/session/$number/client/$number"
     [[ "$("$BIN" cli --socket "$shell" cat "${home[$name]}/role")" == tui ]] \
         || fail "$name is no tui"
@@ -40,10 +44,10 @@ ended quits
 [[ "$ENDED" == 0 ]] || fail "the first editor exited $ENDED"
 for ((i = 0; i < 200; i++)); do
     listed=$("$BIN" cli --socket "$shell" ls /session)
-    grep -qx 1 <<< "$listed" || break
+    grep -qx 2 <<< "$listed" || break
     sleep 0.01
 done
-! grep -qx 1 <<< "$listed" || fail "an editor that quit is listed: $listed"
+! grep -qx 2 <<< "$listed" || fail "an editor that quit is listed: $listed"
 kill -KILL "$(editor_of drops)"
 ended drops
 for ((i = 0; i < 200; i++)); do
@@ -52,23 +56,44 @@ for ((i = 0; i < 200; i++)); do
     sleep 0.01
 done
 grep -qx heard <<< "$listed" || fail "a dropped link is not listed: $listed"
-refused "${home[drops]}/$history" 'the link of client 2 is down'
+refused "${home[drops]}/$history" 'the link of client 3 is down'
 SUSPENDED_PID=$(editor_of stops)
 kill -STOP "$SUSPENDED_PID"
 started=$SECONDS
-refused "${home[stops]}/$history" 'Busy: client 3 gave no answer in 2 s'
+refused "${home[stops]}/$history" 'Busy: client 4 gave no answer in 2 s'
 ((SECONDS - started <= 5)) || fail 'a stopped editor held the shell'
 kill -CONT "$SUSPENDED_PID"
 unset SUSPENDED_PID
 keys stops ggx
 shown stops '^hared'
-"$BIN" cli --socket "$shell" cat "${home[stops]}/$history" > /dev/null \
+said=$("$BIN" cli --socket "$shell" cat "${home[stops]}/$history") \
     || fail 'an editor that goes on is not read'
+[[ "$said" != *'before them'* ]] || fail "an old line is news: $said"
+# Its windows and its side listing, each cell under one name.
+keys stops ':vsplit' Enter
+keys stops Space e
+shown stops '^\.\./'
+shown stops '^root  *1:1' bottom
+inside="${home[stops]}/self"
+"$BIN" cli --socket "$shell" ls "$inside/vim/windows" > "$DIR/windows.txt"
+[[ $(wc -l < "$DIR/windows.txt") == 3 ]] || fail 'three windows are not listed'
+while read -r number; do
+    for cell in size:window_size view:window_view current:window_view; do
+        "$BIN" cli --socket "$shell" stat \
+            "$inside/dev/windows/$number/${cell%:*}" < /dev/null \
+            | grep -q "${cell#*:}" || fail "$number/$cell has no type"
+    done
+done < "$DIR/windows.txt"
+[[ "$("$BIN" cli --socket "$shell" cat "$inside/directories/0")" \
+    == '../'* ]] || fail 'the listing is not read by its name'
+[[ "$("$BIN" cli --socket "$shell" cat "$inside/vim/point")" \
+    == '/self/directories/0:'* ]] || fail 'the point does not name the listing'
+keys stops C-w l
 "$BIN" cli --socket "$shell" ls "${home[stops]}/self/dev" > "$DIR/dev.txt"
 for name in display input windows; do
     grep -qx "$name" "$DIR/dev.txt" || fail "$name is not listed under dev"
 done
-keys stops : 'q!' Enter
+keys stops : 'qa!' Enter
 ended stops
 [[ $(cat "$DIR/aside/file") == shared ]] || fail 'the shell changed the file'
 kill -KILL "$SERVER_PID"

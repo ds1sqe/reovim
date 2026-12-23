@@ -2,6 +2,7 @@
 
 mod layout;
 mod places;
+mod values;
 
 use super::{
     Calls, Dev, DriverId, Error, Flags, Handle, Held, Kind, NONE, Pane,
@@ -43,7 +44,6 @@ impl Dev {
     }
 
     fn window_children(&self, ctx: &dyn Calls, root: Rd) -> Result<(), Error> {
-        let one = Flags::READ;
         for (name, part) in [
             ("ask", PanePart::Ask),
             ("size", PanePart::Size),
@@ -52,8 +52,9 @@ impl Dev {
             ("context", PanePart::Context),
             ("overlay", PanePart::Overlay),
         ] {
-            let flags = part_flags(part);
-            self.add(ctx, root, name, (flags, &[]), Held::Within(root, part))?;
+            let flags = values::flags(part);
+            let held = Held::Within(root, part);
+            self.add(ctx, root, name, (flags, &values::declared(part)), held)?;
         }
         self.add(
             ctx,
@@ -70,7 +71,7 @@ impl Dev {
             root,
             "layout",
             (
-                one.union(Flags::WRITE),
+                Flags::READ.union(Flags::WRITE),
                 &[
                     rows::decl(),
                     reovim_client_api::windows::pointer_rows::decl(),
@@ -89,7 +90,7 @@ impl Dev {
             ctx,
             input,
             "keyboard",
-            (one, &[reovim_client_api::keyboard_consumer::decl()]),
+            (Flags::READ, &[reovim_client_api::keyboard_consumer::decl()]),
             Held::Within(root, PanePart::Keyboard),
         )?;
         Ok(())
@@ -536,13 +537,6 @@ impl windows::Api for Dev {
                 .ok_or(Error::Invalid)?,
         })
     }
-}
-
-fn part_flags(part: PanePart) -> Flags {
-    if part == PanePart::Size {
-        return Flags::READ.union(Flags::WRITE);
-    }
-    Flags::READ
 }
 
 pub(super) const fn leaf(window: Rd) -> windows::Node {

@@ -41,8 +41,8 @@ pub fn load_path(
     wake: Option<reovim_host::wake::Sender>,
 ) {
     if let Err(error) = installed(kernel, path, wake) {
-        let text = format!("<4>syntax: module {}: {error:?}", path.display());
-        let _ = crate::server::set(kernel, "log", &text);
+        let text = format!("syntax: module {}: {error:?}", path.display());
+        kernel.warn(reovim_sdk::log::START, &text);
     }
 }
 
