@@ -19,6 +19,14 @@ pub struct Save {
     closed: bool,
 }
 
+impl Save {
+    /// The server's job, once the server has the text.
+    fn remote(&self) -> Option<Rd> {
+        let owned = || self.turn.as_ref()?.remote();
+        self.held.map(|(remote, _)| remote).or_else(owned)
+    }
+}
+
 impl Buffers {
     pub(super) fn saving_idle(
         &self,
@@ -91,7 +99,7 @@ impl Buffers {
             return self.start_owned_save(ctx, rd, target, checked);
         }
         self.flushed(ctx, rd)?;
-        let job = ctx.register(ME, rd, None)?;
+        let job = self.save_job(ctx)?;
         let started = self.begin_save(ctx, job, rd, revision, target, checked);
         let held = match started {
             Ok(Some(held)) => held,
@@ -123,6 +131,12 @@ impl Buffers {
             }),
         );
         Ok(job)
+    }
+
+    /// The job stands beside the list, as it can outlive its draft.
+    fn save_job(&self, ctx: &dyn Calls) -> Result<Rd, Error> {
+        let list = self.state.borrow().list.ok_or(Error::Invalid)?;
+        ctx.register(ME, ops::parent(ctx, list)?, None)
     }
 
     fn begin_save(
@@ -265,6 +279,8 @@ impl Buffers {
         Ok(())
     }
 
+    /// The draft goes. Its save goes on for the draft of the Buffer that
+    /// is written, which is another one where this draft is of a view.
     pub(super) fn close_saves(
         &self,
         ctx: &dyn Calls,
@@ -281,7 +297,30 @@ impl Buffers {
             })
             .collect();
         for job in jobs {
-            self.close_save(ctx, job)?;
+            self.hand_on_save(ctx, job, draft)?;
+        }
+        Ok(())
+    }
+
+    fn hand_on_save(
+        &self,
+        ctx: &dyn Calls,
+        job: Rd,
+        draft: Rd,
+    ) -> Result<(), Error> {
+        let remote = match self.state.borrow().nodes.get(&job) {
+            Some(Node::Save(save)) if !save.closed => save.remote(),
+            _ => None,
+        };
+        let heir = remote
+            .and_then(|remote| ops::parent(ctx, remote).ok())
+            .and_then(|written| self.held(written))
+            .filter(|heir| *heir != draft);
+        let Some(heir) = heir else { return self.close_save(ctx, job) };
+        if let Some(Node::Save(save)) =
+            self.state.borrow_mut().nodes.get_mut(&job)
+        {
+            save.draft = heir;
         }
         Ok(())
     }

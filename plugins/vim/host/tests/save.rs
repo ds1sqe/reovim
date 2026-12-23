@@ -4,6 +4,8 @@ mod bindings;
 mod common;
 #[path = "save/leave.rs"]
 mod leave;
+#[path = "save/left.rs"]
+mod left;
 #[path = "save/queued_quit.rs"]
 mod queued_quit;
 #[path = "save/refused.rs"]

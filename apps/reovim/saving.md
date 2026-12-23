@@ -82,9 +82,9 @@ stream, removes its temporary and keeps the old file. The save in
 write sent as one block is sealed from the start. Ctrl-C cannot stop a
 sealed write, but the editor stops waiting for it and takes keys again.
 Its result appears when it arrives, under the same save number, even if
-its window has closed. Until then another save is refused with `The last
-save is still finishing`. What you change after the Ctrl-C is in no write,
-so a quit asks about it as usual.
+its window or its Hex view is gone. Until then another save is refused with
+`The last save is still finishing`. What you change after the Ctrl-C is in
+no write, so a quit asks about it as usual.
 
 If you leave before the result, with `:q!` for example, the terminal comes
 back at once and the editor's process ends when the file is written. The

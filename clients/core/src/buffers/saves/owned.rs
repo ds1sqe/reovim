@@ -1,8 +1,8 @@
 //! Save capture precedes later draft writes; every remote step is owned.
 
 use super::{
-    Box, Buffers, Calls, Error, Flags, Handle, Kind, ME, Node, Rd, Rights,
-    Save, String, decode, encode, publish,
+    Box, Buffers, Calls, Error, Flags, Handle, Kind, Node, Rd, Rights, Save,
+    String, decode, encode, publish,
 };
 use crate::buffers::syntax::Discovery;
 use crate::host::refused;
@@ -49,6 +49,10 @@ impl Turn {
             return Ok(None);
         }
         self.remote.map(Some).ok_or(Error::Busy)
+    }
+
+    pub(super) const fn remote(&self) -> Option<Rd> {
+        self.remote
     }
 
     const fn close(&mut self) {
@@ -129,7 +133,7 @@ impl Buffers {
     ) -> Result<Rd, Error> {
         self.freeze_owned(ctx, draft)?;
         let generation = self.on(draft, |draft| draft.generation)?;
-        let job = ctx.register(ME, draft, None)?;
+        let job = self.save_job(ctx)?;
         if let Err(error) = ctx.report(job, Flags::READ, &[]) {
             let _ = ctx.unregister(job);
             return Err(error);

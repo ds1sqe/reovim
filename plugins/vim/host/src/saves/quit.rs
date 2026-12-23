@@ -168,6 +168,16 @@ impl Editor {
         self.writing.borrow().as_ref()?.draft()
     }
 
+    /// A mounted view goes. The save that began in it goes on as one of
+    /// `file`, the draft whose bytes it writes.
+    pub(crate) fn save_goes_on(&self, view: Rd, file: Rd) {
+        if self.installing() == Some(view)
+            && let Some(write) = self.writing.borrow_mut().as_mut()
+        {
+            write.content = Content::Buffer(file);
+        }
+    }
+
     /// The draft that needs no other save than the running one. With a
     /// newer change it counts as changed, as it does with no save.
     pub(crate) fn saving_all(

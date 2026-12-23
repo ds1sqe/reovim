@@ -179,3 +179,45 @@ gone bare "$BIN"
 for name in wide narrow linked; do
     "${TMUX[@]}" kill-session -t "names-$name"
 done
+
+# A Hex view left while its save goes on. The file has two names, so the
+# save writes over it in place, and has to wait for this lease.
+cat > "$DIR/lease.py" <<'PY'
+import fcntl
+import signal
+import sys
+
+signal.signal(signal.SIGIO, lambda *_: print("asked", flush=True))
+with open(sys.argv[1], "r+") as file:
+    fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+    print("held", flush=True)
+    sys.stdin.readline()
+PY
+mkdir "$DIR/leaves"
+printf 'text\n' > "$DIR/leaves/text"
+printf 'bytes\n' > "$DIR/leaves/bytes"
+ln "$DIR/leaves/bytes" "$DIR/leaves/again"
+start leaves "$DIR/leaves" "$BIN text"
+editing leaves text
+keys leaves ':e bytes' Enter
+shown leaves '^bytes'
+keys leaves ':mount hex' Enter
+shown leaves '00000000: 6279'
+keys leaves 10lr4
+shown leaves '00000000: 4279'
+start lease "$DIR/leaves" "python3 -I $DIR/lease.py bytes"
+shown lease '^held$'
+keys leaves ':w' Enter
+shown lease '^asked$'
+keys leaves C-c
+shown leaves 'Stopped waiting, still saving "bytes"' bottom
+keys leaves ':b0' Enter
+shown leaves '^text'
+shown leaves 'Stopped waiting, still saving "bytes"' bottom
+keys lease Enter
+shown leaves 'written' bottom
+[[ "$(cat "$DIR/leaves/again")" == Bytes ]] ||
+    fail "the view that was left lost its save"
+keys leaves ':q' Enter
+ended leaves
+[[ "$ENDED" == 0 ]] || fail "a saved view kept the editor: $ENDED"

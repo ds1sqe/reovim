@@ -228,6 +228,7 @@ impl Editor {
         let mut calls = ctx;
         let mut result = Ok(());
         for (draft, _) in mounted.drafts.iter().rev() {
+            self.save_goes_on(*draft, mounted.original);
             let closed = buffers::Call(&mut calls, h).close(*draft);
             result = result.and(closed);
         }
