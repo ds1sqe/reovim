@@ -40,6 +40,8 @@ const KEYS: &[&str] = &[
      y'b",
     "zf zo zc za zd zR zM zj zk zE zfj zfip zv zx zcj zcdj zMj zMk \
      zMkié<Down> zMkié<Down> zMkié<Down>",
+    "<C-v>A<CR><Esc> <C-v>jA<CR> <C-v>I<CR><Esc> <C-v>c<CR><Esc> \
+     <C-v>A<CR>x<Esc> R<CR><BS><Esc> i<Esc> i<Esc> a<Esc> . .",
     ": : ' ' , ; $ % . / ? \\ + - = <CR> <CR> <CR> :d<CR> :2,3d<CR> :$<CR> \
      :0<CR>",
     ":%s/b/\\r/g<CR> :s/$/é/<CR> :'<lt>,'>d<CR> :'<lt>,'>s/^/x/<CR> \

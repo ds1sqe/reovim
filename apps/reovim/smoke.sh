@@ -837,7 +837,7 @@ printf 'you\n' | cmp - "$DIR/leave/u.txt" || fail "forced quit wrote hex"
 printf 'tee\n' | cmp - "$DIR/leave/t.txt" || fail "forced quit wrote t.txt"
 
 source "$ROOT/apps/reovim/smoke-peer.sh"
-
+source "$ROOT/apps/reovim/smoke-insert.sh"
 mkdir -p "$DIR/drafts/sub"
 printf 'one\n' > "$DIR/drafts/u.txt"
 printf 'cee\n' > "$DIR/drafts/c.txt"

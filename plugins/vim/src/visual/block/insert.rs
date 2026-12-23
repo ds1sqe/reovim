@@ -49,18 +49,24 @@ impl Vim {
         self.indent = 0;
     }
 
-    pub(crate) fn finish_block(&mut self, insert: BlockInsert) -> Effect {
+    /// The text typed on the first row, copied to the others. `None` when
+    /// the cursor is before that text or on another line: then there is
+    /// nothing to copy, and the insert ends where it is, as any other.
+    pub(crate) fn finish_block(
+        &mut self,
+        insert: BlockInsert,
+    ) -> Option<Effect> {
         let text = &self.buffer_state.text;
         let end = self.window.cursor;
-        let typed = text.get(insert.from..end);
-        self.window.cursor = text.floor_char_boundary(insert.cursor);
-        if typed.is_none_or(|t| t.contains('\n')) {
-            return Effect::Moved;
+        let typed = text.get(insert.from..end)?;
+        if typed.contains('\n') {
+            return None;
         }
+        self.window.cursor = text.floor_char_boundary(insert.cursor);
         let from = self.copied_from(insert).min(end);
         let typed = String::from(&self.buffer_state.text[from..end]);
         if typed.is_empty() {
-            return Effect::Moved;
+            return Some(Effect::Moved);
         }
         let columns: Vec<_> = self
             .block_rows(insert.block)
@@ -75,7 +81,11 @@ impl Vim {
             self.buffer_state.text.replace_range(at..at + len, &text);
             edits.push(edited(at, len, text, true));
         }
-        if edits.is_empty() { Effect::Moved } else { Effect::Edits(edits) }
+        Some(if edits.is_empty() {
+            Effect::Moved
+        } else {
+            Effect::Edits(edits)
+        })
     }
 
     /// `I` inside a character types before it, left of the block.

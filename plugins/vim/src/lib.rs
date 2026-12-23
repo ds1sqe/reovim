@@ -21,6 +21,7 @@ pub mod bins;
 mod command;
 mod folds;
 mod global;
+mod indent;
 mod jumps;
 mod keymap;
 mod macros;
@@ -1669,8 +1670,9 @@ impl Vim {
         if !self.repeat.replaying {
             self.repeats();
         }
-        if let Some(block) = self.window.block.take() {
-            let effect = self.finish_block(block);
+        if let Some(block) = self.window.block.take()
+            && let Some(effect) = self.finish_block(block)
+        {
             self.clamp();
             return effect;
         }
@@ -1679,34 +1681,13 @@ impl Vim {
         dropped.unwrap_or(Effect::Moved)
     }
 
-    /// A new line after the cursor with `indent` copied onto it, as
-    /// `autoindent` does; an indent still pending on the old line goes
-    /// with the same edit, so that line is left empty.
-    fn open_line(&mut self, indent: &str) -> Effect {
-        let pending = core::mem::take(&mut self.indent);
-        let at = self.window.cursor - pending;
-        let text = alloc::format!("\n{indent}");
-        self.window.cursor = at + text.len();
-        self.indent = indent.len();
-        self.edit(at, pending, text)
-    }
-
-    /// The indent nothing was typed after, removed; the cursor at
-    /// the line's start.
-    fn drop_indent(&mut self) -> Option<Effect> {
-        let pending = core::mem::take(&mut self.indent);
-        if pending == 0 {
-            return None;
-        }
-        let at = self.window.cursor - pending;
-        self.window.cursor = at;
-        Some(self.edit(at, pending, String::new()))
-    }
-
     /// Insert mode at the cursor; the first edit starts a revision.
+    /// Nothing is left of an insert that a selection from outside ended.
     const fn enter_insert(&mut self) -> Effect {
         self.mode = Mode::Insert;
         self.joining = false;
+        self.indent = 0;
+        self.window.block = None;
         Effect::Moved
     }
 
