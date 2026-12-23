@@ -6,6 +6,8 @@ use alloc::vec::Vec;
 use reovim_client_api::chrome::view_options::Values;
 use reovim_kernel_interface::{Error, Rd};
 
+pub const LEFT_OUT: &str = "No folds: the text is too large or has too many";
+
 /// Work performed by one normal fold-preparation turn.
 /// Counters cover byte classification, retained-index operations and queries;
 /// ordinary Buffer edits and anchor maintenance remain in their edit path.
@@ -213,8 +215,8 @@ impl Vim {
     /// ```
     ///
     /// # Errors
-    /// Gone for a retired window or Buffer. Discovery failures are retained
-    /// for snapshot requests; this operation never publishes a partial set.
+    /// Gone for a retired window or Buffer. A discovery failure leaves the
+    /// window without folds; this operation never publishes a partial set.
     pub fn advance_folds(&mut self, window: Rd) -> Result<FoldStep, Error> {
         let buffer = self.retained_window(window)?.buffer.ok_or(Error::Gone)?;
         let source = if Some(buffer) == self.window.buffer {
@@ -234,6 +236,7 @@ impl Vim {
             (state.folds.advance(source, &state.view_options), None)
         };
         let refused = state.folds.fault.filter(|_| syntax);
+        state.folds.reported |= refused.is_some();
         if let Some(dropped) = dropped {
             self.error(&alloc::format!(
                 "Dropped {dropped} crossing syntax fold candidates"
@@ -253,6 +256,36 @@ impl Vim {
             self.window.want = self.wanted();
         }
         Ok(step)
+    }
+
+    /// Say, once for a window's text, that it is shown without folds
+    /// because a scan for them was refused.
+    ///
+    /// ```
+    /// use reovim_kernel_interface::Rd;
+    /// let mut vim = reovim_plugin_vim::Vim::default();
+    /// let text = "{{{\n\n}}}\n".repeat(4097);
+    /// vim.opened(Rd(20), None, text.as_bytes(), 10, 0, None);
+    /// vim.bind_window(Rd(1)).unwrap();
+    /// vim.say_folds_left_out(Rd(1)).unwrap();
+    /// assert!(vim.saying().starts_with("No folds"));
+    /// vim.say_folds_left_out(Rd(1)).unwrap();
+    /// assert_eq!(vim.saying(), "");
+    /// ```
+    ///
+    /// # Errors
+    /// Gone for an unknown window.
+    pub fn say_folds_left_out(&mut self, window: Rd) -> Result<(), Error> {
+        let state = if self.window_id == Some(window) {
+            &mut self.window
+        } else {
+            self.windows.get_mut(&window).ok_or(Error::Gone)?
+        };
+        if state.folds.fault.is_some() && !state.folds.reported {
+            state.folds.reported = true;
+            self.noted(4, LEFT_OUT.into());
+        }
+        Ok(())
     }
 
     /// Whether a retained window needs normal preparation turns.

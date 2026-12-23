@@ -123,6 +123,29 @@ fn all_open_and_all_closed_intents_apply_during_busy_preparation() {
     assert_ne!(vim.window_folds(Rd(1)).unwrap().1, []);
 }
 
+/// No fold of the text before stays over lines a scan was refused for.
+#[test]
+fn a_refused_answer_opens_the_folds_kept_from_the_text_before() {
+    let mut vim = scene(TEXT);
+    supply(&mut vim, Ok(&ranges()));
+    settle(&mut vim);
+    typed(&mut vim, "zM");
+    typed(&mut vim, "GAx<Esc>gg");
+    supply(&mut vim, Err(Error::Denied));
+    refused(&mut vim, "E: syntax folds failed");
+    typed(&mut vim, "j");
+    assert_eq!(vim.position().0, 1, "the next line, not the fold's end");
+}
+
+/// The window is shown without folds, the reason said and not a second
+/// time in general words.
+fn refused(vim: &mut Vim, said: &str) {
+    assert_eq!(vim.fold_candidates(Rd(1), 0, 0), Ok(vec![]));
+    assert_eq!(vim.window_folds(Rd(1)).unwrap().1, []);
+    vim.say_folds_left_out(Rd(1)).unwrap();
+    assert_eq!(vim.notice().2, said);
+}
+
 #[test]
 fn unsupported_is_empty_once_and_errors_never_fall_back_to_markers_or_indent() {
     let mut vim = scene("head {{{\n  body\nend }}}\n");
@@ -132,10 +155,14 @@ fn unsupported_is_empty_once_and_errors_never_fall_back_to_markers_or_indent() {
     typed(&mut vim, "A x<Esc>");
     supply(&mut vim, Err(Error::Unsupported));
     assert!(!vim.notice().2.contains("No syntax folds query"));
-    for error in [Error::Stale, Error::NoSpace, Error::Denied] {
+    for (error, said) in [
+        (Error::Stale, "E: syntax folds changed; stale answer refused"),
+        (Error::NoSpace, "E: syntax fold limit exceeded"),
+        (Error::Denied, "E: syntax folds failed"),
+    ] {
         typed(&mut vim, "A x<Esc>");
         supply(&mut vim, Err(error));
-        assert_eq!(vim.fold_candidates(Rd(1), 0, 0), Err(error));
+        refused(&mut vim, said);
     }
 }
 
@@ -144,10 +171,10 @@ fn malformed_answers_and_limits_refuse_atomically_and_cancel_retires_epochs() {
     let mut vim = scene("é\na\nb\n");
     supply(&mut vim, Ok(core::slice::from_ref(&(1..6))));
     settle(&mut vim);
-    assert_eq!(vim.fold_candidates(Rd(1), 0, 0), Err(Error::Invalid));
+    refused(&mut vim, "E: invalid syntax fold answer");
     typed(&mut vim, "A x<Esc>");
     supply(&mut vim, Ok(&vec![0..6; 4097]));
-    assert_eq!(vim.fold_candidates(Rd(1), 0, 0), Err(Error::NoSpace));
+    refused(&mut vim, "E: syntax fold limit exceeded");
     typed(&mut vim, "A y<Esc>");
     let (epoch, _) = vim.syntax_fold_request(Rd(1)).unwrap().unwrap();
     vim.cancel_folds(Rd(1)).unwrap();
@@ -177,7 +204,7 @@ fn large_normalization_is_sliced_and_new_text_discards_old_partial_work() {
     let mut over = scene(&too_many);
     supply(&mut over, Ok(&[]));
     settle(&mut over);
-    assert_eq!(over.fold_candidates(Rd(1), 0, 0), Err(Error::NoSpace));
+    refused(&mut over, "E: syntax fold limit exceeded");
 }
 
 /// No grammar reads a text that is not UTF-8, and the row says so.

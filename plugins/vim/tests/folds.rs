@@ -167,10 +167,36 @@ fn bounded_marker_walk_refuses_overflow_without_truncating_or_editing() {
     let source = "head {{{\nbody\nend }}}\n".repeat(4097);
     let mut vim = vim(&source);
     typed(&mut vim, "zc");
-    assert_eq!(vim.window_folds(Rd(1)), Err(Error::NoSpace));
-    assert_eq!(vim.fold_candidates(Rd(1), 0, 10), Err(Error::NoSpace));
+    assert_eq!(closed(&vim, 1), []);
+    assert_eq!(vim.fold_candidates(Rd(1), 0, 10), Ok(vec![]));
     assert_eq!(vim.text(), source);
     assert!(vim.notice().2.contains("marker fold limit exceeded"));
+}
+
+/// The folds of a text that grows past the limit go, and come back when
+/// it shrinks; the window without them is told of once.
+#[test]
+fn a_text_with_too_many_folds_shows_none_until_it_has_fewer() {
+    let fold = "head {{{\nbody\nend }}}\n";
+    let mut vim = vim(&fold.repeat(4096));
+    typed(&mut vim, "zc");
+    assert_eq!(closed(&vim, 1).len(), 1);
+    vim.say_folds_left_out(Rd(1)).unwrap();
+    assert_eq!(vim.notice().2, "");
+    typed(&mut vim, "G2kyGGp");
+    assert!(vim.text() == fold.repeat(4097), "one more");
+    assert_eq!(closed(&vim, 1), []);
+    typed(&mut vim, "ggj");
+    assert_eq!(vim.position().0, 1, "the once closed lines are walked");
+    vim.set("foldlevel=0");
+    assert!(vim.saying().starts_with("No folds"));
+    vim.say_folds_left_out(Rd(1)).unwrap();
+    assert!(vim.notice().2.starts_with("No folds"));
+    let said = vim.notice().0;
+    vim.say_folds_left_out(Rd(1)).unwrap();
+    assert_eq!(vim.notice().0, said, "once");
+    typed(&mut vim, "Gd2kggzc");
+    assert_eq!(closed(&vim, 1).len(), 1);
 }
 
 #[test]

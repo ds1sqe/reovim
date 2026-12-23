@@ -28,6 +28,11 @@ impl State {
         Ok(())
     }
 
+    /// Whether the text is one that has no folds for its size.
+    pub(crate) const fn left_out(&self) -> bool {
+        self.fault.is_some()
+    }
+
     fn visible(&self, range: &Closed) -> bool {
         !self.closed.iter().any(|v| {
             v.range != *range
@@ -164,6 +169,9 @@ impl Vim {
         let state = &self.retained_window(window)?.folds;
         if state.pending() {
             return Err(Error::Busy);
+        }
+        if state.fault.is_some() {
+            return Ok(alloc::vec::Vec::new());
         }
         Ok(state
             .candidates

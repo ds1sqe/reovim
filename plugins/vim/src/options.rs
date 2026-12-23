@@ -577,6 +577,16 @@ impl Vim {
         Ok(())
     }
 
+    /// Why `value` was not taken: a right level needs folds to act on.
+    fn untaken(&self, word: &Word<'_>, value: &str) -> String {
+        let level = word.spec.name == "foldlevel";
+        if level && value.parse::<u32>().is_ok() && self.window.folds.left_out()
+        {
+            return crate::folds::LEFT_OUT.into();
+        }
+        invalid(word.spelling)
+    }
+
     /// Apply one parsed Vim-owned option using its owner's validation.
     ///
     /// # Errors
@@ -602,7 +612,7 @@ impl Vim {
         if let Some(value) = &next
             && !spec.write(self, value, word.change == Change::Reset)
         {
-            return Err(invalid(word.spelling));
+            return Err(self.untaken(&word, value));
         }
         if next.is_some() {
             self.window.wrapping.changed(

@@ -16,3 +16,19 @@ keys large : wq Enter
 ended_saving large
 [[ "$ENDED" == 0 ]] || fail 'the large file did not quit'
 cmp -s "$DIR/large/want" "$DIR/large/f" || fail 'the large file changed wrongly'
+
+# Past 16 MiB there are no folds; the text is there to read and edit.
+{ yes 'one row of the orchard' || true; } | head -n 912000 > "$DIR/large/g"
+{ printf 'top '; cat "$DIR/large/g"; echo 'the end'; } > "$DIR/large/want"
+start huge "$DIR/large" "$BIN g"
+shown huge 'No folds: the text is too large' bottom
+shown huge '^one row of the orchard'
+editing huge g
+keys huge i 'top ' Escape G
+shown huge 'g  912000:' bottom
+keys huge o 'the end' Escape : w Enter
+saved huge
+keys huge : q Enter
+ended huge
+[[ "$ENDED" == 0 ]] || fail 'the file of 20 MiB did not quit'
+cmp -s "$DIR/large/want" "$DIR/large/g" || fail 'the file of 20 MiB changed'

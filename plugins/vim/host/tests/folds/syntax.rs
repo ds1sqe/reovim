@@ -197,31 +197,25 @@ fn pending_edits_reconcile_closed_headers_without_painting_them_open() {
 }
 
 #[test]
-fn unsupported_and_old_or_failed_provider_answers_have_truthful_snapshots() {
-    for answer in [
-        Answer::Error(Error::Unsupported),
-        Answer::Old,
-        Answer::Error(Error::NoSpace),
-        Answer::Error(Error::Denied),
+fn a_text_without_its_folds_is_shown_and_the_reason_said() {
+    for (answer, reason) in [
+        (
+            Answer::Error(Error::Unsupported),
+            "No syntax folds query for this language",
+        ),
+        (Answer::Old, "E: syntax folds changed; stale answer refused"),
+        (Answer::Error(Error::NoSpace), "E: syntax fold limit exceeded"),
+        (Answer::Error(Error::Denied), "E: syntax folds failed"),
     ] {
-        let mut scene = Scene::new("syntax-fold-refused", answer.clone());
+        let mut scene = Scene::new("syntax-fold-refused", answer);
         scene.batch(":set fdm=syntax<CR>");
         let w = window(&scene.host, 0);
         let request = revision(&scene.host, w);
-        let expected = match answer {
-            Answer::Error(Error::Unsupported) => Ok(vec![]),
-            Answer::Error(error) => Err(error),
-            _ => Err(Error::Stale),
-        };
-        assert_eq!(query(&scene.host, w, &request, 0, 0), expected);
+        assert_eq!(query(&scene.host, w, &request, 0, 0), Ok(vec![]));
         assert_eq!(scene.editor.text(), TEXT);
-        match expected {
-            Err(error) => {
-                let frame = scene.tui.frame(80, 24).unwrap();
-                assert!(frame.status.ends_with(&format!(": {error:?}")));
-            }
-            Ok(_) => assert!(scene.tui.frame(80, 24).is_ok()),
-        }
+        let frame = scene.tui.frame(80, 24).unwrap();
+        assert!(frame.status.ends_with(reason), "{}", frame.status);
+        assert!(TEXT.starts_with(frame.lines[0].trim_end()));
     }
 }
 

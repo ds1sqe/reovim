@@ -297,7 +297,7 @@ fn indent_depth_uses_nvim_default_twenty_and_refuses_candidate_overflow() {
     let source = "root\n  one\n  two\n".repeat(4097);
     let mut over = scene(&source, 2, 4);
     settle(&mut over);
-    assert_eq!(over.window_folds(Rd(1)), Err(Error::NoSpace));
+    assert_eq!(visible(&over), []);
     typed(&mut over, "zc");
     assert!(over.notice().2.contains("indent fold limit exceeded"));
     assert_eq!(over.text(), source);

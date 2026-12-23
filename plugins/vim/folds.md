@@ -18,8 +18,9 @@ intervals are dropped, and nesting is retained.
 The walker accepts at most 16 MiB of UTF-8 text, 4096 pending marker levels
 and 4096 emitted intervals before normalization. Exhaustion returns NoSpace,
 never a partial candidate set. A command reports the refusal without changing
-text or existing closed state. Reconciliation overflow refuses snapshots
-until the state is reconciled again; it does not invent truncated ranges.
+text or existing closed state. After a reconciliation that overflows, the
+snapshot is an empty list until the text is within the bounds again; it
+does not invent truncated ranges.
 
 `zc` closes the innermost visible candidate at the source cursor; a count
 continues through its ancestors. `zo` opens the outermost closed candidate
@@ -132,7 +133,7 @@ normalization shares the bounded owner-turn work/byte/query limits above.
 Exhaustion is NoSpace, never a partial set or an indent fallback.
 
 Unsupported serves no folds and reports a missing query once. Stale and other
-provider failures remain truthful snapshot errors until text/source changes.
+provider failures serve no folds either until text/source changes.
 While parsing or normalization is pending, closed header anchors follow every
 edit and reconcile only when the exact candidate set is installed. Unknown
 closed geometry holds the painted frame; it never flashes unfolded rows.

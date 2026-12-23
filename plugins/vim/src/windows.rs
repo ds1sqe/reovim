@@ -88,7 +88,7 @@ impl Vim {
     ///
     /// # Errors
     /// Gone for an unknown window/Buffer, Invalid for a malformed UTF-8
-    /// viewport, `NoSpace` if the retained source exceeded its bound.
+    /// viewport, `NoSpace` at generation exhaustion.
     pub fn closed_folds(
         &self,
         window: Rd,

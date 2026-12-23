@@ -34,7 +34,7 @@ impl Vim {
 
     /// Supply exact, source-relative syntax intervals for a retained request.
     /// Busy keeps the request. Unsupported serves no folds and reports once.
-    /// Other failures remain visible to snapshot readers until text changes.
+    /// Other failures leave the window without folds until text changes.
     ///
     /// ```
     /// use reovim_kernel_interface::{Error, Rd};
@@ -49,7 +49,7 @@ impl Vim {
     ///
     /// # Errors
     /// Gone for a retired window; Stale for a changed request incarnation.
-    /// Provider errors are retained as fold snapshot failures, not discarded.
+    /// Provider errors are said and kept: a fold command names them again.
     pub fn supply_syntax_folds(
         &mut self,
         window: Rd,

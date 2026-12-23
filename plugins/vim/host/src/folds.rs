@@ -144,6 +144,7 @@ impl Editor {
             self.supply_fold_frame(ctx, stay)?;
             self.vim.borrow_mut().advance_folds(window)?;
         }
+        self.vim.borrow_mut().say_folds_left_out(window)?;
         Ok(())
     }
 

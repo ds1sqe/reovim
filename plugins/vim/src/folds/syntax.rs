@@ -223,6 +223,7 @@ impl State {
             Ok(work) => source.work = Some(work),
             Err(error) => {
                 self.fault = Some(error);
+                self.reported = true;
                 self.bump();
                 return Some(refusal(error));
             }

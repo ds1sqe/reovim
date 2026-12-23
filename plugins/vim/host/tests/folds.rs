@@ -7,7 +7,7 @@ use reovim_client_api::{
 use reovim_client_tui::Tui;
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_plugin_vim_host::Editor;
-use reovim_rig::{Rig, frame, opened, typed};
+use reovim_rig::{Rig, finish_write, frame, lines, opened, said, typed};
 use reovim_sdk::{cell, decode, ops, sgr, walk::ROOT};
 use std::rc::Rc;
 
@@ -546,4 +546,25 @@ fn a_clipped_fold_summary_marks_its_last_cell() {
     assert_eq!(tui.frame(8, 8).unwrap().lines[0], "+--3 li›");
     typed(&mut tui, ":set wrap<CR>");
     assert_eq!(tui.frame(8, 8).unwrap().lines[0], "+--3 li›");
+}
+
+/// Past what a fold scan takes, the text is drawn, edited and written.
+#[test]
+fn a_file_too_large_for_folds_is_shown_and_edited() {
+    let source = "head {{{\na line of words\nend }}}\n".repeat(530_000);
+    assert!(source.len() > 16 << 20);
+    let (rig, host, _editor, mut tui) = scene_text("folds-large", &source);
+    assert!(lines(&mut tui)[1].starts_with("a line of words"));
+    let left_out = "No folds: the text is too large or has too many";
+    assert_eq!(said(&mut tui), left_out);
+    for method in ["indent", "marker"] {
+        typed(&mut tui, &format!(":set foldmethod={method}<CR>jk"));
+        assert!(lines(&mut tui)[1].starts_with("a line of words"), "{method}");
+    }
+    typed(&mut tui, "iX<Esc>GAY<Esc>");
+    assert!(lines(&mut tui).iter().any(|line| line.starts_with("end }}}Y")));
+    typed(&mut tui, ":w<CR>");
+    finish_write(&host, &mut tui);
+    let want = format!("X{}Y\n", source.trim_end());
+    assert!(rig.disk("one") == want.as_bytes(), "the file");
 }

@@ -15,7 +15,7 @@ mod reached;
 mod supplied;
 mod syntax;
 pub use carry::{Carried, Moved};
-pub use progress::FoldStep;
+pub use progress::{FoldStep, LEFT_OUT};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FOLDS: usize = 4096;
@@ -45,12 +45,18 @@ pub struct State {
 }
 
 impl State {
-    pub const fn has_closed(&self) -> bool {
-        !self.closed.is_empty()
+    pub fn has_closed(&self) -> bool {
+        !self.shown().is_empty()
+    }
+
+    /// The closed folds a window shows: none once a scan was refused,
+    /// for a text without its folds is still a text to read and edit.
+    fn shown(&self) -> &[Candidate] {
+        if self.fault.is_some() { &[] } else { &self.closed }
     }
 
     pub fn covering(&self, at: usize) -> Option<&Closed> {
-        self.closed
+        self.shown()
             .iter()
             .find(|v| v.range.from <= at as u64 && (at as u64) < v.range.to)
             .map(|v| &v.range)
@@ -254,6 +260,7 @@ impl State {
 
 impl Vim {
     /// Retained closed intervals for one window, without parsing or focus.
+    /// None where the text was too large for folds, or its scan failed.
     ///
     /// ```
     /// use reovim_kernel_interface::Rd;
@@ -263,7 +270,7 @@ impl Vim {
     /// ```
     ///
     /// # Errors
-    /// Gone for an unknown window; `NoSpace` after a bounded source overflow.
+    /// Gone for an unknown window; `NoSpace` at generation exhaustion.
     pub fn window_folds(
         &self,
         window: Rd,
@@ -276,8 +283,8 @@ impl Vim {
         if self.retained_buffer(state)?.paging.is_some() {
             return Err(Error::Unsupported);
         }
-        if let Some(error) = state.folds.fault {
-            return Err(error);
+        if state.folds.generation == u64::MAX {
+            return Err(Error::NoSpace);
         }
         if state.folds.pending()
             && !state.folds.proven_open(state.view_options.foldlevel)
@@ -286,7 +293,7 @@ impl Vim {
         }
         Ok((
             state.folds.generation,
-            state.folds.closed.iter().map(|v| v.range.clone()).collect(),
+            state.folds.shown().iter().map(|v| v.range.clone()).collect(),
         ))
     }
 
@@ -492,5 +499,9 @@ mod tests {
         assert_eq!(state.change(0, true, 1), Err(Error::NoSpace));
         assert_eq!(state.generation, u64::MAX);
         assert_eq!(state.fault, Some(Error::NoSpace));
+        let mut vim = Vim::default();
+        vim.bind_window(Rd(1)).unwrap();
+        vim.window.folds = state;
+        assert_eq!(vim.window_folds(Rd(1)), Err(Error::NoSpace));
     }
 }
