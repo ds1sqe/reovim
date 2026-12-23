@@ -143,7 +143,7 @@ fn the_thirty_eight_cells_have_their_distinct_contents() {
 }
 
 #[test]
-fn ex_dash_selects_small_register_but_numeric_counts_stay_refused() {
+fn ex_dash_selects_small_register_and_a_number_counts_lines() {
     let rig = Rig::new("register-ex-dash");
     rig.file("file", b"one\ntwo\nthree\n");
     let host = rig.utilities();
@@ -161,12 +161,15 @@ fn ex_dash_selects_small_register_but_numeric_counts_stay_refused() {
     assert_eq!(editor.text(), "two\nthree\n");
     assert_eq!(cat(&host, "registers/-"), "one\n");
     assert_eq!(cat(&host, "registers/1"), "one\n");
-    for arg in ["1", "ab", "?", "aa"] {
+    for arg in ["1 1", "ab", "?", "aa"] {
         typed(&mut tui, &format!(":d {arg}<CR>"));
         assert!(said(&mut tui).starts_with("E488:"), "{arg}");
         assert_eq!(editor.text(), "two\nthree\n");
         assert_eq!(cat(&host, "registers/-"), "one\n");
     }
+    typed(&mut tui, ":d 2<CR>");
+    assert_eq!(editor.text(), "");
+    assert_eq!(cat(&host, "registers/1"), "two\nthree\n");
 }
 
 #[test]
@@ -234,7 +237,7 @@ fn invalid_ex_delete_arguments_preserve_text_and_registers() {
     )
     .unwrap();
     typed(&mut tui, "\"ayy");
-    for arg in ["1", "ab", "?", "aa"] {
+    for arg in ["1 1", "ab", "?", "aa"] {
         typed(&mut tui, &format!(":d {arg}<CR>"));
         assert!(said(&mut tui).starts_with("E488:"), "{arg}");
         assert_eq!(editor.text(), "one\ntwo\n");

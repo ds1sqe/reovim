@@ -3,11 +3,15 @@
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
+use core::iter::once;
 
 use reovim_pattern::{Pattern, Spent};
 
-use crate::operator::{Extent, Operator};
-use crate::{Effect, Vim};
+use crate::bins::canonical;
+use crate::edits::spliced;
+use crate::operator::{Extent, Operator, Took};
+use crate::{Edit, Effect, Kind, Register, Vim, counted, edited, ex_parts};
 
 /// A run's still-live lines and its Ex command.
 #[derive(Debug, Default)]
@@ -17,6 +21,19 @@ pub struct Global {
     pub(crate) busy: bool,
     /// The cursor and the wanted column an undo of the run goes back to.
     from: (Option<(usize, usize)>, usize),
+    /// Whether the command is a `:s` or a `:d` of the marked line alone,
+    /// which then goes over all of them at once.
+    pub(crate) whole: bool,
+    /// Once a `:d` went over all of them: whether it took the last line
+    /// of the text.
+    gone: Option<bool>,
+}
+
+/// What `:d` was given: a register, and how many lines from the last of
+/// its range on.
+struct Taking {
+    register: Option<char>,
+    count: Option<usize>,
 }
 
 impl Vim {
@@ -82,8 +99,16 @@ impl Vim {
         self.undo_to_typed();
         let undone = &mut self.buffer_state.undone;
         let from = (undone.saved.take(), undone.want);
-        self.global =
-            Global { lines, command: command.into(), busy: true, from };
+        let (address, name, ..) = ex_parts(command);
+        let alone = matches!(canonical(name), "substitute" | "delete");
+        self.global = Global {
+            lines,
+            command: command.into(),
+            busy: true,
+            from,
+            whole: alone && address.is_empty(),
+            gone: None,
+        };
         self.set_previous();
         true
     }
@@ -116,17 +141,35 @@ impl Vim {
         }
     }
 
-    /// Delete whole lines, using the normal operator's register policy.
-    pub fn delete(&mut self, range: (usize, usize), register: &str) -> Effect {
-        let mut chars = register.chars();
-        let name = chars.next();
-        let valid = name.is_none_or(|c| {
-            c.is_ascii_alphabetic() || matches!(c, '_' | '+' | '*' | '-')
-        });
-        if !valid || chars.next().is_some() {
-            self.error("E488: Trailing characters");
-            return Effect::Nothing;
+    /// The lines a `:s` or `:d` goes over: those of `range`, or every
+    /// line a `:g` with nothing but it has left, the one in hand first.
+    pub(crate) fn lines_over(&mut self, range: (usize, usize)) -> Vec<usize> {
+        if self.global.whole {
+            let rest = core::mem::take(&mut self.global.lines);
+            return once(range.0).chain(rest).collect();
         }
+        (range.0..=range.1.min(self.line_count() - 1)).collect()
+    }
+
+    /// Delete whole lines, using the normal operator's register policy.
+    /// `arg` is `[register] [count]`; a count takes that many lines from
+    /// the last of `range` on.
+    pub fn delete(&mut self, range: (usize, usize), arg: &str) -> Effect {
+        let Taking { register: name, count } = match taking(arg) {
+            Ok(taking) => taking,
+            Err(message) => {
+                self.error(message);
+                return Effect::Nothing;
+            }
+        };
+        if self.global.whole {
+            let marked = self.lines_over(range);
+            return self.delete_marked(&marked, name, count.unwrap_or(1));
+        }
+        let last = self.line_count() - 1;
+        let range = count.map_or(range, |count| {
+            (range.1, range.1.saturating_add(count - 1).min(last))
+        });
         let Some(from) = self.line_at(range.0) else { return Effect::Nothing };
         let to = self.line_at(range.1).unwrap_or_else(|| self.bound());
         self.pending.register = name;
@@ -139,11 +182,133 @@ impl Vim {
         effect
     }
 
+    /// `count` lines from each of `marked` deleted, as one change. A
+    /// marked line that goes with one above it takes none of its own.
+    fn delete_marked(
+        &mut self,
+        marked: &[usize],
+        name: Option<char>,
+        count: usize,
+    ) -> Effect {
+        if self.buffer_state.text.is_empty() {
+            return Effect::Nothing;
+        }
+        self.undo_to_typed();
+        let last = self.line_count() - 1;
+        let taken = deletions(marked, count, last);
+        self.global.gone = Some(taken.last().is_some_and(|run| run.1 == last));
+        self.take_lines(&taken, name);
+        let mut edits = self.lines_gone(&taken);
+        let (from, len, new) = spliced(&self.buffer_state.text, &edits);
+        self.swap(from, len, &new);
+        // The line after the last deleted one, or the last there is.
+        let put = edits.last().map_or(0, |low| low.text.len());
+        let at = (from + new.len() - put).min(self.bound());
+        self.window.cursor = self.first_non_blank(at);
+        self.joining = false;
+        edits.reverse();
+        edits[0].join = false;
+        Effect::Edits(edits)
+    }
+
+    /// The cursor after a `:d` over all the lines, once the folds are
+    /// moved: a marker may be gone with a line. Past the text's end is
+    /// its last line, or the closed fold that line is in.
+    pub(crate) fn lines_left(&mut self) {
+        let Some(past) = self.global.gone.take() else { return };
+        if past {
+            let start = self.drawn_line(self.window.cursor).0;
+            self.window.cursor = self.first_non_blank(start);
+        }
+        self.window.want = self.wanted();
+    }
+
+    /// `taken`, first and last line of each deletion, in the registers.
+    /// The numbered ones hold nine, so of those before only a register
+    /// that appends holds anything.
+    fn take_lines(&mut self, taken: &[(usize, usize)], name: Option<char>) {
+        let text = |&(from, to): &(usize, usize)| {
+            let marks = &self.buffer_state.marks;
+            &self.buffer_state.text[marks.span(from).0..marks.span(to).1]
+        };
+        let (early, late) = taken.split_at(taken.len().saturating_sub(9));
+        let mut texts: Vec<String> = Vec::new();
+        if !early.is_empty() && name.is_some_and(|c| c.is_ascii_uppercase()) {
+            let early: Vec<&str> = early.iter().map(text).collect();
+            texts.push(early.join("\n"));
+        }
+        texts.extend(late.iter().map(|run| String::from(text(run))));
+        for text in texts {
+            self.pending.register = name;
+            let register = Register { text, kind: Kind::Line };
+            self.store(register, Took::Delete { one: false });
+        }
+    }
+
+    /// The edits that take the lines of `taken`, top to bottom, those
+    /// that follow one another as one.
+    fn lines_gone(&self, taken: &[(usize, usize)]) -> Vec<Edit> {
+        let marks = &self.buffer_state.marks;
+        let mut gone = 0;
+        let mut edits = Vec::new();
+        for runs in taken.chunk_by(|above, below| above.1 + 1 == below.0) {
+            let from = marks.span(runs[0].0).0;
+            let to = marks.span(runs[runs.len() - 1].1).1;
+            let (at, len) = self.whole_lines(from, to);
+            edits.push(edited(at, len, String::new(), true));
+            gone += len;
+        }
+        // Only the last may reach the end of the text, and with nothing
+        // left above it no line is owed its own.
+        if let Some(low) = edits.last_mut()
+            && counted(low.at + low.len) > gone
+        {
+            self.owed_eol(counted(low.at), counted(low.len), &mut low.text);
+        }
+        edits
+    }
+
     /// Pass two peeks; the frame remains responsible for taking the bell.
     #[must_use]
     pub const fn ringing(&self) -> bool {
         self.bell
     }
+}
+
+/// The first and last line of each deletion of `count` lines from one of
+/// `marked`, `last` being the text's last.
+fn deletions(
+    marked: &[usize],
+    count: usize,
+    last: usize,
+) -> Vec<(usize, usize)> {
+    let mut taken: Vec<(usize, usize)> = Vec::new();
+    for &line in marked {
+        if taken.last().is_none_or(|run| run.1 < line) {
+            let to = line.saturating_add(count - 1).min(last);
+            taken.push((line, to));
+        }
+    }
+    taken
+}
+
+/// `[register] [count]`, as nvim reads them: a digit starts a count.
+fn taking(arg: &str) -> Result<Taking, &'static str> {
+    let register = arg.chars().next().filter(|c| {
+        c.is_ascii_alphabetic() || matches!(c, '_' | '+' | '*' | '-')
+    });
+    let rest = arg[register.map_or(0, char::len_utf8)..].trim_start();
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let (count, rest) = rest.split_at(digits);
+    if !rest.is_empty() {
+        return Err("E488: Trailing characters");
+    }
+    // A count past any number there is takes every line, as one does.
+    let count = (digits > 0).then(|| count.parse().unwrap_or(usize::MAX));
+    if count == Some(0) {
+        return Err("E939: Positive count required");
+    }
+    Ok(Taking { register, count })
 }
 
 /// Keep the command whole, including any further delimiters of its own.
@@ -256,7 +421,7 @@ mod tests {
         assert!(!vim.keep_want);
         assert_eq!(vim.registers.get(&'q').unwrap().text, "  a");
         assert_eq!(vim.registers.get(&'q').unwrap().kind, Kind::Line);
-        assert_eq!(vim.delete((0, 0), "2"), Effect::Nothing);
+        assert_eq!(vim.delete((0, 0), "2 3"), Effect::Nothing);
         assert_eq!(vim.message, "E488: Trailing characters");
         assert_eq!(vim.text(), "  b\n  c\n");
     }

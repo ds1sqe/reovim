@@ -1,9 +1,10 @@
 //! Edits one command makes on many lines, read as one: what `:s` over
-//! a range and a block's change send and move the kept places by.
+//! a range, `:g` and a block's change send and move the kept places by.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::marks::line_of;
 use crate::{Edit, Vim, counted, edited};
 
 /// What moves the places a person left: one edit, or a batch of them.
@@ -13,14 +14,15 @@ pub enum Moves<'a> {
     Lines(Lines),
 }
 
-/// Edits made from the bottom up, each inside one line, as one map of
-/// lines. Moving every place past each edit in turn reads
-/// the whole text again for every line changed.
+/// Edits made from the bottom up, each inside one line or taking whole
+/// ones, as one map of lines. Moving every place past each edit in turn
+/// reads the whole text again for every line changed.
 #[derive(Debug)]
 pub struct Lines {
     whole: Edit,
-    /// From which old line on how many lines the edits put above it.
-    breaks: Vec<(usize, usize)>,
+    /// The old lines an edit took, `from == to` where it only put some,
+    /// and where old line `to` now is.
+    breaks: Vec<(usize, usize, usize)>,
 }
 
 impl Moves<'_> {
@@ -34,32 +36,57 @@ impl Moves<'_> {
 }
 
 impl Lines {
-    /// The line old line `line` now is.
-    pub fn line(&self, line: usize) -> usize {
-        let past = self.breaks.partition_point(|&(from, _)| from <= line);
-        line + past.checked_sub(1).map_or(0, |last| self.breaks[last].1)
+    /// The line old line `line` now is; `Err` with the line in its place
+    /// where an edit took it.
+    pub fn line(&self, line: usize) -> Result<usize, usize> {
+        let past = self.breaks.partition_point(|&(from, ..)| from <= line);
+        let Some(last) = past.checked_sub(1) else { return Ok(line) };
+        let (_, to, now) = self.breaks[last];
+        if to <= line { Ok(now + line - to) } else { Err(now) }
     }
 }
 
-/// `edits` over lines that began at `starts`, `whole` being all of
-/// them; `None` where one of them took a line break.
-pub fn lines(edits: &[Edit], whole: Edit, starts: &[usize]) -> Option<Lines> {
-    let (mut breaks, mut above) = (Vec::new(), 0);
+/// `edits` over `length` bytes whose lines began at `starts`, `whole`
+/// being all of them; `None` where one of them joined two lines.
+pub fn lines(
+    edits: &[Edit],
+    whole: Edit,
+    (starts, length): (&[usize], usize),
+) -> Option<Lines> {
+    let (mut breaks, mut above, mut gone) = (Vec::new(), 0, 0);
     for edit in edits.iter().rev() {
         let (at, len) = (counted(edit.at), counted(edit.len));
-        let line = starts.partition_point(|&start| start <= at) - 1;
-        if starts.get(line + 1).is_some_and(|&next| next <= at + len) {
-            return None;
-        }
+        let line = line_of(starts, at);
         let lines = edit.text.matches('\n').count();
-        above += lines;
-        // An insert at a line's own start pushes that line too.
-        let pushed = len == 0 && starts[line] == at;
-        if lines > 0 {
-            breaks.push((line + usize::from(!pushed), above));
+        if starts.get(line + 1).is_some_and(|&next| next <= at + len) {
+            let (from, to) = whole_lines(starts, length, (at, at + len))?;
+            breaks.push((from, to, line + above - gone));
+            gone += to - from;
+        } else if lines > 0 {
+            // An insert at a line's own start pushes that line too.
+            let pushed = len == 0 && starts[line] == at;
+            let from = line + usize::from(!pushed);
+            breaks.push((from, from, from + above + lines - gone));
         }
+        above += lines;
     }
     Some(Lines { whole, breaks })
+}
+
+/// The lines `at..end` takes whole. The last ones of a text without a
+/// final break go with the break before them, so that what stood on them
+/// is then on the line above.
+fn whole_lines(
+    starts: &[usize],
+    length: usize,
+    (at, end): (usize, usize),
+) -> Option<(usize, usize)> {
+    let (first, last) = (line_of(starts, at), line_of(starts, end));
+    if starts[first] == at && starts[last] == end {
+        return Some((first, last));
+    }
+    (end == length && starts[first + 1] == at + 1)
+        .then_some((first + 1, last + 1))
 }
 
 /// `edits`, top to bottom and apart, over `text` in one pass: where the
@@ -75,6 +102,13 @@ pub fn spliced(text: &str, edits: &[Edit]) -> (usize, usize, String) {
         at = counted(edit.at + edit.len);
     }
     (from, at - from, new)
+}
+
+/// `edit` where it stands once the edits `above` it are made too.
+pub fn settled(edit: &Edit, above: &[Edit]) -> Edit {
+    let put: usize = above.iter().map(|edit| edit.text.len()).sum();
+    let taken: u64 = above.iter().map(|edit| edit.len).sum();
+    Edit { at: edit.at + put as u64 - taken, ..edit.clone() }
 }
 
 /// The narrowest [`Edit`], `at` added to its own start, that turns
@@ -109,8 +143,8 @@ impl Vim {
     /// A batch as one move of every kept place, read before any place
     /// moves; `None` for edits that move them one by one.
     pub(crate) fn lines_moved(&self, edits: &[Edit]) -> Option<Lines> {
-        let starts = self.buffer_state.marks.lines().0;
-        lines(edits, self.whole(edits)?, starts)
+        let index = self.buffer_state.marks.lines();
+        lines(edits, self.whole(edits)?, index)
     }
 
     /// A batch of `edits` this Vim just made, as the one edit from the
@@ -147,6 +181,37 @@ impl Vim {
         let taken: usize = edits.iter().map(|edit| counted(edit.len)).sum();
         let text = &self.buffer_state.text[at..at + len + put - taken];
         Some(edited(at, len, String::from(text), low.join))
+    }
+
+    /// `[`, `]` and `.` after `edits`: `batch_span` reads the text
+    /// now held, which is every edit of this effect already applied;
+    /// `carried` maps each edit's own start and end through the edits
+    /// after it into that final state. `[` and `.` are the
+    /// revision's own start, set once and never moved by an edit that
+    /// joins it (a session's second keystroke and on); `]` is the
+    /// revision's own end so far, and every edit of it, joining or
+    /// not, reaches that far. Each line of a `:g` is a change of its
+    /// own, so after one they are the last line's.
+    pub(crate) fn mark_batch(
+        &mut self,
+        edits: &[Edit],
+        starting: bool,
+        typed: bool,
+    ) {
+        let Some(all) = self.batch_span(edits, typed) else { return };
+        if let Some(change) = self.buffer_state.undone.before.last_mut() {
+            let (first, last) = change.lines;
+            change.lines = (first.min(all.0.line), last.max(all.1.line));
+        }
+        let last = edits.first().filter(|_| self.global.whole);
+        let last = last.map(|low| settled(low, &edits[1..]));
+        let last = last.and_then(|last| self.batch_span(&[last], typed));
+        let (open, close) = last.unwrap_or(all);
+        if starting {
+            self.buffer_state.marks.local.insert('[', open);
+            self.buffer_state.marks.local.insert('.', open);
+        }
+        self.buffer_state.marks.local.insert(']', close);
     }
 
     /// Whether `edits` run from the bottom up as one revision.

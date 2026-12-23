@@ -127,7 +127,7 @@ impl Vim {
     }
 
     /// Whether the draft takes `edits` as one change.
-    pub(crate) fn fits(&self, edits: &[Edit]) -> bool {
+    fn fits(&self, edits: &[Edit]) -> bool {
         if self.is_batch(edits) {
             return cuts(edits).is_some();
         }

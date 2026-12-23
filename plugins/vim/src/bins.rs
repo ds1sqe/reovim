@@ -95,10 +95,11 @@ reovim_sdk::declare! {
 }
 
 reovim_sdk::declare! {
-    /// Whole lines deleted into an optional register.
+    /// Whole lines deleted into an optional register, as many as an
+    /// optional count after it says.
     api lines ver 1 {
     }
-    record Args { address: utf8(256), register: utf8(8) }
+    record Args { address: utf8(256), register: utf8(256) }
 }
 
 reovim_sdk::declare! {

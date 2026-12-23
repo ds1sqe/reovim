@@ -1,5 +1,6 @@
 //! Copy the first line's insertion to the same cell on the other lines.
 
+use crate::edits::spliced;
 use crate::limit::Before;
 
 use super::{
@@ -80,22 +81,22 @@ impl Vim {
         if let Some(at) = insert.cursor {
             self.window.cursor = self.buffer_state.text.floor_char_boundary(at);
         }
-        let columns: Vec<_> = self
+        let mut edits: Vec<_> = self
             .block_rows(insert.block)
             .skip(1)
             .filter_map(|row| row.block_column(&insert))
+            .map(|edge| {
+                let (at, gap, tail) = self.insertion(edge);
+                let len = usize::from(tail != 0);
+                edited(at, len, padded(gap, &typed, tail), true)
+            })
             .collect();
-        let mut edits = Vec::new();
-        for edge in columns.into_iter().rev() {
-            let (at, gap, tail) = self.insertion(edge);
-            let text = padded(gap, &typed, tail);
-            let len = usize::from(tail != 0);
-            self.swap(at, len, &text);
-            edits.push(edited(at, len, text, true));
-        }
         if edits.is_empty() {
             return Some(Effect::Moved);
         }
+        let (from, len, new) = spliced(&self.buffer_state.text, &edits);
+        self.swap(from, len, &new);
+        edits.reverse();
         self.trial.block = Some(insert);
         Some(Effect::Edits(edits))
     }

@@ -928,6 +928,7 @@ impl Vim {
             self.snapshot(saved, before, put);
         }
         self.marked(edits);
+        self.lines_left();
         self.mark_batch(edits, own, typed);
         if let Some(ends) = ends {
             self.select_put(ends);
@@ -964,27 +965,6 @@ impl Vim {
         self.buffer_state.undone.count = 0;
         self.buffer_state.undone.older = 0;
         self.buffer_state.undone.newer = 0;
-    }
-
-    /// `[`, `]` and `.` after `edits`: `batch_span` reads the text
-    /// now held, which is every edit of this effect already applied;
-    /// `carried` maps each edit's own start and end through the edits
-    /// after it into that final state. `[` and `.` are the
-    /// revision's own start, set once and never moved by an edit that
-    /// joins it (a session's second keystroke and on); `]` is the
-    /// revision's own end so far, and every edit of it, joining or
-    /// not, reaches that far.
-    fn mark_batch(&mut self, edits: &[Edit], starting: bool, typed: bool) {
-        let Some((open, close)) = self.batch_span(edits, typed) else { return };
-        if let Some(change) = self.buffer_state.undone.before.last_mut() {
-            let (first, last) = change.lines;
-            change.lines = (first.min(open.line), last.max(close.line));
-        }
-        if starting {
-            self.buffer_state.marks.local.insert('[', open);
-            self.buffer_state.marks.local.insert('.', open);
-        }
-        self.buffer_state.marks.local.insert(']', close);
     }
 
     /// The one door every edit reaches positions through: marks, jumps

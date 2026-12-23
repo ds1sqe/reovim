@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by smoke.sh with its private tmux server.
-# A search to the last line and a change on every line of a large file.
+# A search to the last line and changes on every line of a large file,
+# each one step of undo.
 mkdir "$DIR/large"
 { yes 'one row of the orchard' || true; } | head -n 50000 > "$DIR/large/f"
 echo 'the last word' >> "$DIR/large/f"
@@ -12,6 +13,12 @@ shown large '^the last word'
 shown large 'f  50001:5  r'
 keys large : '%s/o/0/g' Enter
 shown large '^the last w0rd'
+keys large : 'g/r0w/s/0ne/1/' Enter
+shown large '^1 r0w'
+keys large u : 'g/r0w/d' Enter
+shown large 'f  1:1  r'
+keys large u
+shown large '^0ne r0w'
 keys large : wq Enter
 ended_saving large
 [[ "$ENDED" == 0 ]] || fail 'the large file did not quit'

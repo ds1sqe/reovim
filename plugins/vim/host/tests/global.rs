@@ -63,11 +63,25 @@ fn the_three_names_resolve_and_s_stays_substitute() {
         said(&mut tui),
         concat!(
             "delete [register]               ",
-            "Delete the current line or selected range into a register."
+            "Delete the range, or a count of lines from it, into a register."
         )
     );
     typed(&mut tui, ":s/a/b/<CR>");
     assert_eq!(lines(&mut tui)[..1], ["b"]);
+}
+
+/// A count past the last line takes every line to it, however long.
+#[test]
+fn a_delete_takes_a_count_of_many_digits() {
+    for digits in [8, 9, 20, 200] {
+        let rig = Rig::new("vim-delete-count");
+        rig.file("note", b"a\nb\nc\n");
+        let host = rig.utilities();
+        let vim = Editor::new();
+        let mut tui = editor(&host, &vim);
+        typed(&mut tui, &format!(":2d x {}<CR>", "9".repeat(digits)));
+        assert_eq!(vim.text(), "a\n", "{digits}: {}", said(&mut tui));
+    }
 }
 
 #[test]
@@ -83,6 +97,30 @@ fn a_global_is_one_revision_and_one_undo() {
     assert_eq!(lines(&mut tui)[..3], ["a", "a", "a"]);
     typed(&mut tui, "u");
     assert_eq!(said(&mut tui), "Already at oldest change");
+}
+
+/// A draft keeps 256 edits before it makes a step of them.
+#[test]
+fn a_global_over_a_thousand_lines_is_one_undo() {
+    let rig = Rig::new("global-undo-large");
+    let text = "a\nz\n".repeat(1000);
+    rig.file("note", text.as_bytes());
+    let vim = Editor::new();
+    let mut tui = editor(&rig.utilities(), &vim);
+    let mut made = revision(&mut tui);
+    for (line, want) in [
+        (":g/a/s//b/<CR>", "b\nz\n".repeat(1000)),
+        (":g/a/d<CR>", "z\n".repeat(1000)),
+        (":g/a/d 3<CR>", "z\n".repeat(500)),
+        (":v/a/delete<CR>", "a\n".repeat(1000)),
+    ] {
+        typed(&mut tui, line);
+        assert!(vim.text() == want, "{line}");
+        made += 1;
+        assert_eq!(revision(&mut tui), made, "{line}");
+        typed(&mut tui, "u");
+        assert!(vim.text() == text, "u after {line}");
+    }
 }
 
 #[test]
@@ -233,7 +271,8 @@ fn a_refused_edit_reloads_the_draft_and_ends_the_global() {
     let mut tui = editor(&host, &vim);
     let depth = Rc::new(Depth);
     host.load("depth", depth.clone(), vec![depth]).unwrap();
-    queued(&host, ":g/a/s//b/<CR>");
+    // A command with an address runs line by line.
+    queued(&host, ":g/a/.s//b/<CR>");
     let ctx = host.own();
     let rd = cell::resolve(&ctx, SELF, "depth/3").unwrap();
     let _ = ops::bytes(&ctx, rd);

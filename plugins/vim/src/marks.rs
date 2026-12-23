@@ -75,14 +75,14 @@ pub fn line_of(starts: &[usize], at: usize) -> usize {
 /// `starts` describes (a file mark of a Buffer not yet read whole).
 /// A column never moves for an edit on its own line, nvim's rule; a
 /// later line merged into it instead has its column found afresh,
-/// the merge arm below. A batch only ever pushes lines down.
+/// the merge arm below.
 fn move_one(index: Index<'_>, pos: Pos, moves: &Moves<'_>) -> Option<Pos> {
     let (starts, length) = index;
     let Some(&start) = starts.get(pos.line) else { return Some(pos) };
     let edit = match moves {
         Moves::One(edit) => edit,
         Moves::Lines(all) => {
-            return Some(Pos { line: all.line(pos.line), ..pos });
+            return all.line(pos.line).ok().map(|line| Pos { line, ..pos });
         }
     };
     let (at, len) = (counted(edit.at), counted(edit.len));
@@ -133,6 +133,14 @@ fn move_one(index: Index<'_>, pos: Pos, moves: &Moves<'_>) -> Option<Pos> {
     Some(Pos { line: start_line + inserted, column })
 }
 
+/// The line in place of the taken one `pos` is on.
+fn fallen(index: Index<'_>, pos: Pos, moves: &Moves<'_>) -> usize {
+    match moves {
+        Moves::One(edit) => line_of(index.0, counted(edit.at)),
+        Moves::Lines(all) => all.line(pos.line).unwrap_or_else(|line| line),
+    }
+}
+
 /// A local mark's own place in `local.retain`: moved with `edit` and
 /// kept, dropped for a letter a wholly taken line removed, or
 /// relocated to the edit's own line for `[ ] < > . '`, which `gv` and
@@ -150,7 +158,7 @@ fn retain_local(
     if name.is_ascii_lowercase() {
         return false;
     }
-    pos.line = line_of(index.0, counted(moves.whole().at));
+    pos.line = fallen(index, *pos, moves);
     true
 }
 
@@ -193,7 +201,9 @@ fn move_lines(
     let edit = match moves {
         Moves::One(edit) => edit,
         Moves::Lines(all) => {
-            return lines.iter_mut().for_each(|at| *at = all.line(*at));
+            return lines.retain_mut(|line| {
+                all.line(*line).map(|now| *line = now).is_ok()
+            });
         }
     };
     let (at, len) = (counted(edit.at), counted(edit.len));
@@ -232,13 +242,19 @@ impl Marks {
             && line(at + len) - line(at) == edit.text.matches('\n').count()
     }
 
+    /// The start and end of line `line`, which the text has.
+    pub(crate) fn span(&self, line: usize) -> (usize, usize) {
+        let next = self.starts.get(line + 1).map(|next| next - 1);
+        (self.starts[line], next.unwrap_or(self.length))
+    }
+
     pub(crate) fn window_position(&self, pos: Pos, moves: &Moves<'_>) -> Pos {
         if self.stays(moves) {
             return pos;
         }
         let index = (self.starts.as_slice(), self.length);
         move_one(index, pos, moves).unwrap_or_else(|| Pos {
-            line: line_of(&self.starts, counted(moves.whole().at)),
+            line: fallen(index, pos, moves),
             column: 0,
         })
     }

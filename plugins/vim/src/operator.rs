@@ -929,7 +929,7 @@ impl Vim {
 
     /// The lines from the one `from` is on to the one `to` is on, as
     /// a byte range with the newline after them, or before the last.
-    fn whole_lines(&self, from: usize, to: usize) -> (usize, usize) {
+    pub(crate) fn whole_lines(&self, from: usize, to: usize) -> (usize, usize) {
         let start = self.line_start(from);
         let end = self.line_end(to);
         if end < self.buffer_state.text.len() {

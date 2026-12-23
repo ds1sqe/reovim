@@ -62,7 +62,7 @@ pub cli: Result<(), String>
 pub global: (spec: String = "") -> Result<String, String>
 ## Run a command on nonmatching lines.
 pub vglobal: (spec: String = "") -> Result<String, String>
-## Delete the current line or selected range into a register.
+## Delete the range, or a count of lines from it, into a register.
 pub delete: (register: String = "") -> Result<(), String>
 ## Select a buffer by its name or path.
 pub buffer: (name: String = "") -> Result<String, String>

@@ -3,7 +3,6 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::iter::successors;
 
 use reovim_pattern::{Pattern, Spent, expand};
 
@@ -535,7 +534,8 @@ impl Vim {
     /// `:s/pat/rep/[g][i]` over `lines`, which
     /// `/self/vim/bin/substitute` runs: each line's replacements one
     /// edit, bottom-up so no offset moves under another, all one
-    /// revision; the cursor on the last line changed.
+    /// revision; the cursor on the last line changed. A `:g` with this
+    /// and nothing else goes over all its lines at once.
     ///
     /// `lines` are lines from 0, both ends included, and `spec` is the
     /// rest of the line past the name, spaces and all, which is why it
@@ -554,9 +554,13 @@ impl Vim {
         };
         // One walk down the text, which stays as it is meanwhile: what
         // the lines so far changed is whole after any of them.
-        let edits: Result<Vec<Edit>, Spent> = self
-            .line_spans(lines)
-            .map(|(start, end)| {
+        let whole = self.global.whole;
+        let over = self.lines_over(lines);
+        let marks = &self.buffer_state.marks;
+        let edits: Result<Vec<Edit>, Spent> = over
+            .iter()
+            .map(|&line| {
+                let (start, end) = marks.span(line);
                 let old = &self.buffer_state.text[start..end];
                 let text = substituted(old, &pattern, &replacement, global)?;
                 Ok(text.map(|text| self.rebuilt(start, end, text)))
@@ -564,27 +568,16 @@ impl Vim {
             .filter_map(Result::transpose)
             .collect();
         let Ok(edits) = edits else { return self.too_costly() };
+        let last = over.last().map(|&line| marks.span(line));
+        let last = last.filter(|_| whole);
         if edits.is_empty() && self.global.busy {
+            self.window.cursor = last.map_or(self.window.cursor, |at| at.0);
             return Effect::Nothing;
         }
         if edits.is_empty() {
             return self.missing(&source);
         }
-        self.replace_lines(edits)
-    }
-
-    /// The start and end of each of `lines` the text has, each found
-    /// from the one before it.
-    fn line_spans(
-        &self,
-        lines: Lines,
-    ) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let starts = successors(self.line_at(lines.0), |&start| {
-            Some(self.line_end(start) + 1).filter(|&at| at <= self.bound())
-        });
-        (lines.0..=lines.1)
-            .zip(starts)
-            .map(|(_, start)| (start, self.line_end(start)))
+        self.replace_lines(edits, last.map(|at| at.1))
     }
 
     /// Line `start..end` as `text`: the narrowest edit its rebuild
@@ -597,12 +590,18 @@ impl Vim {
     }
 
     /// The end of a `:s`: `edits`, one a line from top to bottom,
-    /// change the text as one.
-    fn replace_lines(&mut self, mut edits: Vec<Edit>) -> Effect {
+    /// change the text as one. `last` is where the last line of a `:g`
+    /// ended, on which nvim leaves the cursor, changed or not.
+    fn replace_lines(
+        &mut self,
+        mut edits: Vec<Edit>,
+        last: Option<usize>,
+    ) -> Effect {
         self.undo_to_typed();
         let (from, len, new) = spliced(&self.buffer_state.text, &edits);
         self.swap(from, len, &new);
         let end = from + new.len();
+        let end = last.map_or(end, |last| last - (from + len) + end);
         // Where nvim's `do_sub` ends: `beginline(BL_WHITE | BL_FIX)`,
         // the want set there, on the last line substituted and after
         // any newline a `\r` brought into it.
