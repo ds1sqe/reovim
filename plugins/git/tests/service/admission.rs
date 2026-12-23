@@ -75,10 +75,14 @@ fn hiding_a_file_keeps_its_marks_and_releases_the_automatic_query() {
     assert_ne!(next, pending);
 }
 
+// The scene's clock stands still over the wait: a slow Git would else
+// bring every other shown file's next comparison due meanwhile.
 fn assert_signed(scene: &mut Scene, text: &str) {
     let until = Instant::now() + reovim_rig::DISK_WAIT;
+    let now = scene.now;
     loop {
         scene.tick();
+        scene.now = now;
         let drawn = frame(&mut scene.tui);
         if drawn.lines.iter().any(|line| {
             line.trim_start()
