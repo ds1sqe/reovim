@@ -4,7 +4,7 @@ use std::rc::{Rc, Weak};
 
 use reovim_client::{Carrier, Client, Clip, Fault, Host, Rvm, bin};
 use reovim_host::{clock, mem};
-use reovim_kernel_interface::{Booted, Op};
+use reovim_kernel_interface::{Booted, ModuleId, Op};
 use reovim_kernel_runtime::{Connection, Heap, Kernel, Limits, NoLoader};
 use reovim_module_search::Search;
 use reovim_module_text::Text;
@@ -27,7 +27,7 @@ type ReplyOverride = Rc<Cell<Option<Result<Vec<u8>, Fault>>>>;
 /// the server and how one says none did.
 struct Local {
     kernel: Rc<Kernel>,
-    connection: Connection,
+    connection: Rc<RefCell<Connection>>,
     sent: Rc<Cell<u32>>,
     /// The Hosts of this rig that were there before this Client, and
     /// never its own, whose wire is in use while it waits.
@@ -129,11 +129,12 @@ impl Local {
         Ok(())
     }
 
-    fn handled(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+    fn handled(&self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
         use reovim_kernel_interface::wire::{self, Message};
         self.sent.set(self.sent.get() + 1);
         let reply = self
             .connection
+            .borrow_mut()
             .handle(&self.kernel, bytes, &mut NoLoader)
             .ok_or(Fault::Wire)?;
         if let Some(observe) = self.observer.borrow().as_ref()
@@ -151,14 +152,16 @@ impl Local {
 pub struct Rig {
     dir: PathBuf,
     kernel: Rc<Kernel>,
-    #[cfg(feature = "test-counters")]
-    text_driver: Weak<Text>,
+    /// The text Module, and whom it calls as.
+    text: (Weak<Text>, ModuleId),
     clipboard: Rc<RefCell<Vec<u8>>>,
     /// Messages every Client of this rig has put on the link.
     sent: Rc<Cell<u32>>,
     /// Every Host this rig has made, in the order it made them: what a
     /// later Client's waits answer.
     hosts: RefCell<Vec<Weak<Host>>>,
+    /// The link of every Client, in the order they connected.
+    links: RefCell<Vec<Rc<RefCell<Connection>>>>,
     held: Rc<Cell<bool>>,
     held_paths: Rc<Cell<bool>>,
     lost_history: Rc<Cell<bool>>,
@@ -206,28 +209,27 @@ impl Rig {
         std::fs::create_dir_all(&dir).unwrap();
         let kernel = Kernel::new(clock::now, heap, limits);
         let driver = Rc::new(held.map_or_else(Text::new, Text::with_limit));
-        #[cfg(feature = "test-counters")]
-        let text_driver = Rc::downgrade(&driver);
+        let module = Rc::downgrade(&driver);
         let booted = [
             ("fs", reovim_module_fs::boot(dir.to_str().unwrap())),
             ("text", Booted { module: driver.clone(), drivers: vec![driver] }),
             ("coreutils", reovim_module_coreutils::boot("")),
             ("sysutils", reovim_module_sysutils::boot("")),
         ];
-        for (name, module) in booted {
-            kernel.load(name, module.module, module.drivers).unwrap();
-        }
+        let ids = booted.map(|(name, module)| {
+            kernel.load(name, module.module, module.drivers).unwrap()
+        });
         let clipboard = Rc::new(RefCell::new(Vec::new()));
         let sent = Rc::new(Cell::new(0));
         let hosts = RefCell::new(Vec::new());
         Self {
             dir,
             kernel: Rc::new(kernel),
-            #[cfg(feature = "test-counters")]
-            text_driver,
+            text: (module, ids[1]),
             clipboard,
             sent,
             hosts,
+            links: RefCell::default(),
             held: Rc::default(),
             held_paths: Rc::default(),
             lost_history: Rc::default(),
@@ -259,7 +261,7 @@ impl Rig {
         &self,
         rd: reovim_kernel_interface::Rd,
     ) -> Option<u64> {
-        self.text_driver.upgrade()?.history_tree_builds(rd)
+        self.text.0.upgrade()?.history_tree_builds(rd)
     }
 
     /// Load a server-side test fixture under `/module/<name>`.
@@ -381,7 +383,8 @@ impl Rig {
     /// When the Kernel refuses the connection.
     #[must_use]
     pub fn client(&self) -> Client {
-        let connection = Connection::new();
+        let connection = Rc::new(RefCell::new(Connection::new()));
+        self.links.borrow_mut().push(connection.clone());
         let kernel = self.kernel.clone();
         let sent = self.sent.clone();
         let others = self.hosts.borrow().clone();
@@ -401,6 +404,35 @@ impl Rig {
         };
         Client::connect(Box::new(carrier), Vec::new(), None, clock::now)
             .unwrap()
+    }
+
+    /// The link of the Client that connected as number `nth` ends, as
+    /// when its process does. That Client sends nothing after.
+    ///
+    /// ```
+    /// let rig = reovim_rig::Rig::new("end-example");
+    /// let _gone = rig.client();
+    /// rig.end(0);
+    /// ```
+    ///
+    /// # Panics
+    /// When fewer Clients have connected.
+    pub fn end(&self, nth: usize) {
+        self.links.borrow()[nth].borrow_mut().end(&self.kernel);
+    }
+
+    /// The turn a server gives the saves that run, between requests.
+    ///
+    /// ```
+    /// reovim_rig::Rig::new("pump-example").pump_saves();
+    /// ```
+    ///
+    /// # Panics
+    /// When a save cannot be advanced.
+    pub fn pump_saves(&self) {
+        let (text, id) = &self.text;
+        let text = text.upgrade().unwrap();
+        text.pump_saves(&self.kernel.calls(*id)).unwrap();
     }
 
     /// A Client of its own behind the one door, which is what

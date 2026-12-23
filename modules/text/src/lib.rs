@@ -21,7 +21,7 @@ mod write_guard;
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
@@ -66,15 +66,17 @@ struct State {
     versions: BTreeMap<Rd, (Rd, write_guard::Stamp)>,
     /// Buffers over nothing made so far, for their names.
     unnamed: u64,
-    /// The link's handles opened on an unsaved head, by cookie. They
+    /// The paths Buffers over nothing are for.
+    intents: BTreeMap<Rd, String>,
+    /// The link's handles on Buffers, by cookie. They
     /// count down from the top; any other handle's cookie is its rd.
     openings: BTreeMap<u64, Opening>,
     /// Bytes held across every state of every Buffer.
     held: usize,
 }
 
-/// What a [`Rights::LINK`] handle found when it was opened: a head
-/// that was not saved. Whoever holds it may come back to that state,
+/// What a [`Rights::LINK`] handle found when it was opened. Whoever
+/// holds it may come back to that state,
 /// so it is kept until the handle closes or a save moves `published`.
 /// The Kernel closes such a handle with its link; one a Client keeps
 /// for its next link would hold a state for a Client long gone.
@@ -96,7 +98,7 @@ impl State {
             return rd.0;
         };
         let (head, published) = (history.head(), history.published_revision());
-        if head == published || !rights.contains(Rights::LINK) {
+        if !rights.contains(Rights::LINK) {
             return rd.0;
         }
         let lowest = self.openings.first_key_value();
@@ -115,6 +117,24 @@ impl State {
             .values()
             .filter(move |o| o.buffer == buffer && o.published == published)
             .map(|opening| opening.head)
+    }
+
+    /// The Buffer `rd` where its text is not saved. One over nothing
+    /// counts while a Client holds it: nobody can reach it after.
+    fn unsaved(&self, rd: Rd, node: &Node) -> Option<open::Unsaved> {
+        let Node::Buffer { source, history } = node else { return None };
+        if history.head() == history.published_revision() {
+            return None;
+        }
+        let holders = self.openings.values().filter(|o| o.buffer == rd);
+        let holders = u32::try_from(holders.count()).unwrap_or(u32::MAX);
+        let path = if source.is_some() {
+            String::new()
+        } else {
+            self.intents.get(&rd).filter(|_| holders > 0)?.clone()
+        };
+        let source = source.unwrap_or(Rd::NONE);
+        Some(open::Unsaved { buffer: rd, source, path, holders, saving: false })
     }
 
     fn loaded(&self, source: Rd) -> bool {
@@ -587,6 +607,34 @@ impl open::Api for Text {
     fn new(&self, ctx: &dyn Calls, _: Rd) -> Result<Rd, Error> {
         self.unnamed(ctx)
     }
+
+    fn unsaved(
+        &self,
+        ctx: &dyn Calls,
+        _: Rd,
+    ) -> Result<Vec<open::Unsaved>, Error> {
+        self.pump_saves(ctx)?;
+        let state = self.state.borrow();
+        let found = state.nodes.iter().filter_map(|(rd, node)| {
+            let text = state.unsaved(*rd, node)?;
+            Some(open::Unsaved { saving: self.going_out(*rd), ..text })
+        });
+        Ok(found.take(1024).collect())
+    }
+
+    fn intend(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        open::Intent { buffer, path }: open::Intent,
+    ) -> Result<(), Error> {
+        let mut state = self.state.borrow_mut();
+        if !matches!(state.nodes.get(&buffer), Some(Node::Buffer { .. })) {
+            return Err(Error::Invalid);
+        }
+        state.intents.insert(buffer, path);
+        Ok(())
+    }
 }
 
 impl unsaved::Api for Text {
@@ -781,12 +829,7 @@ impl Driver for Text {
             None => {}
         }
         drop(state);
-        let save = self.saves.borrow_mut().remove(&rd);
-        if let Some(mut save) = save {
-            self.release_save(ctx, &mut save);
-            return ctx.unregister(rd).into();
-        }
-        Reply::ok(())
+        self.close_save(ctx, rd).into()
     }
 
     fn call(

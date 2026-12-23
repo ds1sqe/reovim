@@ -58,6 +58,7 @@ pub(super) fn editor(
     editor.slice_after(16_000_000);
     // Only a local writer can wake the terminal with its result.
     editor.poll_writes(links.is_none());
+    editor.runs_server(links.is_some());
     editor
 }
 

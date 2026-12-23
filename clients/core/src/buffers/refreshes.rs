@@ -110,7 +110,11 @@ impl outside::Api for Buffers {
         if self.on(rd, |d| super::overwrite::candidate(d))??.is_none() {
             return Ok(false);
         }
-        self.adopting(ctx, rd, || self.stage_overwrite(ctx, rd, fix_eol))
+        let staged =
+            self.adopting(ctx, rd, || self.stage_overwrite(ctx, rd, fix_eol))?;
+        // What takes the place of their text has none of it.
+        self.on(rd, |draft| draft.whose = super::Whose::Unknown)?;
+        Ok(staged)
     }
 
     fn abandon(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
@@ -168,15 +172,15 @@ pub(super) fn inherited(tree: &history::Tree) -> Option<Inherited> {
     (head != published).then_some(Inherited { head, published, taken: false })
 }
 
-/// While it is open the Server keeps the unsaved head it was opened
-/// on. It goes with the link, so a Client that is gone keeps nothing.
+/// While it is open the Server counts this Client among those who hold
+/// the Buffer, and keeps the unsaved head it was opened on. It goes with
+/// the link, so a Client that is gone holds nothing.
 fn anchor(ctx: &dyn Calls, over: Rd) -> Result<Handle, Error> {
     ctx.open(over, Rights::READ.union(Rights::LINK))
 }
 
-/// The history of a Buffer just opened, and what keeps its head where
-/// that is unsaved. The anchor is opened first: a head read before it
-/// could have moved on.
+/// The history of a Buffer just opened, and its anchor. The anchor is
+/// opened first: a head read before it could have moved on.
 pub(super) fn anchored(
     mut ctx: &dyn Calls,
     versioned: bool,
@@ -187,18 +191,17 @@ pub(super) fn anchored(
         return Ok((None, None));
     }
     let held = anchor(ctx, over)?;
-    let tree = history::Call(&mut ctx, h).tree();
-    if tree.as_ref().is_ok_and(|tree| inherited(tree).is_some()) {
-        return Ok((Some(tree?), Some(held)));
-    }
-    ops::shut(ctx, &[held]);
-    Ok((Some(tree?), None))
+    let tree = history::Call(&mut ctx, h)
+        .tree()
+        .inspect_err(|_| ops::shut(ctx, &[held]))?;
+    Ok((Some(tree), Some(held)))
 }
 
 impl Draft {
     pub(super) fn replace_tree(&mut self, tree: Option<history::Tree>) {
         if self.stale.is_some() {
             self.inherited = tree.as_ref().and_then(inherited);
+            self.whose = super::Whose::Peer;
         }
         self.tree = tree;
     }
@@ -206,8 +209,8 @@ impl Draft {
 
 impl Buffers {
     /// `adopt` takes the Server's text and history into a draft opened
-    /// before. A new anchor is opened first and held where `adopt` took
-    /// an unsaved head: a discard returns to that one from now on.
+    /// before. A new anchor is opened first and held from now on: a
+    /// discard returns to an unsaved head that `adopt` took.
     pub(super) fn adopting<T>(
         &self,
         ctx: &dyn Calls,
@@ -217,15 +220,12 @@ impl Buffers {
         let over = self.on(rd, |d| d.over)?;
         let new = anchor(ctx, over)?;
         let adopted = adopt();
-        let spare = self.on(rd, |d| match (&adopted, d.inherited) {
-            (Ok(_), Some(_)) => [d.anchor.replace(new), None],
-            (Ok(_), None) => [Some(new), d.anchor.take()],
-            (Err(_), _) => [Some(new), None],
-        });
-        let spare = spare.unwrap_or([Some(new), None]);
-        for handle in spare.into_iter().flatten() {
-            ops::shut(ctx, &[handle]);
-        }
+        let spare = if adopted.is_ok() {
+            self.on(rd, |d| d.anchor.replace(new)).unwrap_or(Some(new))
+        } else {
+            Some(new)
+        };
+        ops::shut(ctx, spare.as_slice());
         adopted
     }
 
@@ -640,7 +640,7 @@ fn line_generation(draft: &Draft, at: u64) -> Result<Option<u64>, Error> {
 /// The unsaved head this draft adopted, until a save has moved
 /// `published`. Only the Server knows whether it still keeps that
 /// state, so a discard goes there through [`Buffers::returned`].
-fn inherited_head(draft: &Draft) -> Option<u64> {
+pub(super) fn inherited_head(draft: &Draft) -> Option<u64> {
     let Inherited { head, published, taken } = draft.inherited?;
     let tree = draft.tree.as_ref()?;
     let counts = tree.published == published && (!taken || holds(tree, head));

@@ -46,8 +46,10 @@
 ##! and stays uncertain until owner readback reconciles it.
 ##! Explicit source refresh and its leased status are owned by
 ##! `clients/core/api/refresh.md`; it never flushes pending edits.
-##! Version 5 unifies Experimental refresh, pending composition and
-##! retained acknowledgements/cancellation.
+##! `adopt` is `reload` for a draft without edits of its own: what is
+##! unsaved in it is then another Client's. `whose` tells for text
+##! `history.current` calls unsaved who made it, this draft, another
+##! Client or both. Version 6 adds the two.
 ##! Callers rebuild.
 ##!
 ##! ```no_run
@@ -64,7 +66,7 @@
 ##!     })
 ##! }
 ##! ```
-##! draft api, version 5.
+##! draft api, version 6.
 ## The resource at `path` that offers this api.
 pub at: (path: String) -> Rd<client.draft>
 ## The Refresh type.
@@ -77,6 +79,13 @@ pub type Refresh {
     pub generation: U64,
     ## The external field.
     pub external: Bool,
+}
+## The Whose type.
+pub type Whose {
+    ## The mine field.
+    pub mine: Bool,
+    ## The theirs field.
+    pub theirs: Bool,
 }
 ## The PendingEdit type.
 pub type PendingEdit {
@@ -120,3 +129,7 @@ pub replace_pending: (h: Rd<client.draft>) -> (expected_generation: U64) -> (at:
 pub status: (h: Rd<client.draft>) -> Status
 ## Needs WRITE.
 pub cancel: (h: Rd<client.draft>) -> ()
+## Needs WRITE.
+pub adopt: (h: Rd<client.draft>) -> ()
+## Needs READ.
+pub whose: (h: Rd<client.draft>) -> Whose

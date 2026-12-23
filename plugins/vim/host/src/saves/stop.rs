@@ -76,7 +76,9 @@ impl Editor {
 
     fn save_wait_word(&self) -> Option<Vec<u8>> {
         let queued = self.queue.borrow().len();
-        let any = queued != 0 || self.held_quit.get().is_some();
+        let any = queued != 0
+            || self.held_quit.get().is_some()
+            || self.leaving.get().is_some();
         if !any || !self.save_waiting() {
             let writing = self.writing.borrow();
             let bar =
@@ -99,6 +101,9 @@ impl Editor {
             input.origin == TYPED && input.press.key == Key::Ctrl('c').code()
         });
         let Some(cut) = cut else { return Ok(()) };
+        if self.leaving.take().is_some() {
+            return self.stop_leaving(ctx, cut);
+        }
         if !self.save_awaited() {
             return Ok(());
         }
@@ -513,6 +518,18 @@ impl Editor {
     #[must_use]
     pub fn save_awaited(&self) -> bool {
         self.writing.borrow().as_ref().is_some_and(|write| !write.let_go)
+    }
+
+    /// Whether a typed Ctrl-C ends a wait: for a save of this editor, or
+    /// for one of another Client that its quit waits for.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// assert!(!editor.stops_waiting());
+    /// ```
+    #[must_use]
+    pub fn stops_waiting(&self) -> bool {
+        self.leaving.get().is_some() || self.save_awaited()
     }
 
     /// Refuse a save while the one before it has no result yet.

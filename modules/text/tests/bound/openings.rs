@@ -171,3 +171,50 @@ fn a_large_file_keeps_what_a_handle_was_opened_on() {
     assert_eq!(ids(&rig, h)[..3], [1, 4, 5]);
     assert_eq!(rig.raw_read(h, 4098, 0, 2), b"xt");
 }
+
+/// What an editor asks before it leaves: which texts are not saved, and
+/// how many links hold them.
+#[test]
+fn unsaved_texts_are_listed_with_the_links_that_hold_them() {
+    use reovim_text_api::open::{Intent, Unsaved};
+    let (rig, source, buffer, h) = four("openings-unsaved");
+    let opener = rig.open(rig.open, BOTH);
+    let list = || -> Vec<Unsaved> {
+        match rig.call(opener, "open", 2, encode(&())) {
+            Reply::Ready(Ok(Out::Bytes(bytes))) => {
+                reovim_sdk::decode(&bytes).unwrap()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let of = |buffer, source, path: &str, holders| Unsaved {
+        buffer,
+        source,
+        path: path.into(),
+        holders,
+        saving: false,
+    };
+    let one = rig.open(buffer, LINK);
+    assert_eq!(list(), []);
+    edits(&rig, h, 1);
+    assert_eq!(list(), [of(buffer, source, "", 1)]);
+    let two = rig.open(buffer, LINK);
+    assert_eq!(list(), [of(buffer, source, "", 2)]);
+    closed(&rig, one);
+    closed(&rig, two);
+    assert_eq!(list(), [of(buffer, source, "", 0)], "text nobody holds");
+    assert_eq!(goto(&rig, h, 1), DONE);
+    assert_eq!(list(), []);
+
+    // A file to be made: only its Client can reach the text.
+    let made = rig.new_buffer();
+    let write = rig.open(made, BOTH);
+    assert_eq!(rig.replace(write, 0, 0, "x"), DONE);
+    let held = rig.open(made, LINK);
+    assert_eq!(list(), [], "a Buffer for no file");
+    let intent = Intent { buffer: made, path: "new".into() };
+    rig.call(opener, "open", 3, encode(&intent));
+    assert_eq!(list(), [of(made, Rd::NONE, "new", 1)]);
+    closed(&rig, held);
+    assert_eq!(list(), []);
+}

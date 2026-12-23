@@ -95,6 +95,27 @@ another window or Client, says `W12` at the next edit; `:e!` loads the
 mended text there. A save adds no newline to such a file. A yank holds
 the `�` it was shown and says so.
 
+## Leaving another Client's unsaved text
+
+A Client may leave text another one typed and did not save, as long as
+that one still has the file open. Whoever is left alone with it is asked:
+E37, or E89 for `:bd`. So is a Client that still shows text, with `[+]`,
+that its writer has dropped with `:q!`. `:w` saves text another Client
+typed and says so.
+
+The hosting editor takes the server with it, so it is asked about the
+unsaved text of every Client, open here or not, and E37 names the files.
+It waits for text that is just being saved, as it does for a save of its
+own (below): Ctrl-C ends the wait and the editor stays, `:q!` typed then
+leaves at once. If that save fails, it is asked. The server knows only
+what a Client has sent. Text of an insert that is still open, and an edit
+refused with W12, are on that Client's screen alone: the hosting editor
+is not asked about them, and they go when it leaves.
+
+A save that has begun ends even if its Client dies, except for a file
+over 64 MiB that is not wholly copied yet. If it fails, the text is
+unsaved as before.
+
 ## Leaving during a save
 
 Every save you ask for finishes before the keys typed after it run. `ZQ`,

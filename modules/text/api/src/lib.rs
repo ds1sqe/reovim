@@ -14,10 +14,31 @@ declare! {
     /// `new` makes one that is empty and cannot save. Opening another
     /// name of a loaded file returns its Buffer. The Buffer's `source`
     /// child names the Resource used to publish it.
-    api open ver 1 {
+    ///
+    /// `intend` tells the path a Buffer over nothing is for. `unsaved`
+    /// lists the Buffers whose text their source has not, and those held
+    /// for a path that has no source yet. `holders` counts the `LINK`
+    /// handles on one, which end with their link: a Client keeps one
+    /// for each draft. A source that is not there is `Rd::NONE`.
+    /// `saving` says that a running save takes the text to its source;
+    /// if that save fails, the text is listed without it.
+    /// Version 2 adds the two.
+    ///
+    /// ```
+    /// use reovim_text_api::open;
+    /// assert_eq!(open::decl().method(2).unwrap().name, "unsaved");
+    /// ```
+    api open ver 2 {
         0 open(source: Rd) -> Rd: WRITE;
         1 new() -> Rd: WRITE;
+        2 unsaved() -> [Unsaved; 1024]: READ;
+        3 intend(intent: Intent) -> (): WRITE;
     }
+    record Unsaved {
+        buffer: Rd, source: Rd, path: utf8(4096), holders: u32,
+        saving: bool
+    }
+    record Intent { buffer: Rd, path: utf8(4096) }
 }
 
 declare! {

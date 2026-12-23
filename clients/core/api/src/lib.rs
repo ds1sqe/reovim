@@ -381,8 +381,10 @@ declare! {
     /// and stays uncertain until owner readback reconciles it.
     /// Explicit source refresh and its leased status are owned by
     /// `clients/core/api/refresh.md`; it never flushes pending edits.
-    /// Version 5 unifies Experimental refresh, pending composition and
-    /// retained acknowledgements/cancellation.
+    /// `adopt` is `reload` for a draft without edits of its own: what is
+    /// unsaved in it is then another Client's. `whose` tells for text
+    /// `history.current` calls unsaved who made it, this draft, another
+    /// Client or both. Version 6 adds the two.
     /// Callers rebuild.
     ///
     /// ```no_run
@@ -399,7 +401,7 @@ declare! {
     ///     })
     /// }
     /// ```
-    api draft ver 5 {
+    api draft ver 6 {
         0 sync() -> (): WRITE;
         1 reload() -> (): WRITE;
         2 reserve(edits: u32) -> (): WRITE;
@@ -408,10 +410,13 @@ declare! {
         5 replace_pending(change: PendingEdit) -> (): WRITE;
         6 status() -> Status: READ;
         7 cancel() -> (): WRITE;
+        8 adopt() -> (): WRITE;
+        9 whose() -> Whose: READ;
     }
     record Refresh {
         done: bool, error: utf8(16), generation: u64, external: bool
     }
+    record Whose { mine: bool, theirs: bool }
     record PendingEdit {
         expected_generation: u64, at: u64, len: u64, text: utf8(1 << 20)
     }

@@ -30,7 +30,7 @@ fn identity_dates_api_and_relative_refusal() {
         );
         assert!(source.lines().any(|line| line == expected), "{source}");
     }
-    assert!(source.contains("open v1\n  0 open(Rd) -> Rd WRITE\n"));
+    assert!(source.contains("open v2\n  0 open(Rd) -> Rd WRITE\n"));
     assert!(source.contains("  1 new() -> Rd WRITE\n"));
     let container = text(ctx, "stat /module/text");
     assert_eq!(container.lines().skip(5).collect::<String>(), "");

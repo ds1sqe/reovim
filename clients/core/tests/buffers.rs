@@ -1388,7 +1388,7 @@ fn a_draft_the_server_would_not_answer_for_leaves_no_handle_open() {
     server.refuses(None);
     let draft = it.scratch();
     let over = it.points(draft, "over");
-    assert_eq!(handles_on(&mut other, over), 1);
+    assert_eq!(handles_on(&mut other, over), 2, "one ends with the link");
     it.close(draft).unwrap();
     assert_eq!(handles_on(&mut other, over), 0);
 }

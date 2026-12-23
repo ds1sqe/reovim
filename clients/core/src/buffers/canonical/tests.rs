@@ -33,6 +33,7 @@ fn draft() -> Draft {
         byte_source: false,
         paging: None,
         inherited: None,
+        whose: crate::buffers::Whose::Unknown,
         anchor: None,
         tree: Some(tree(1)),
         #[cfg(feature = "test-counters")]

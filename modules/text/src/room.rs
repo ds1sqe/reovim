@@ -107,7 +107,12 @@ impl leaving::Api for Text {
         let state = self.state.borrow();
         let opened = state.opened.clone();
         // One that another holds too would stay when the caller closes it.
-        let alone = |rd: &Rd| state.holders.get(rd).is_none_or(|n| *n == 1);
+        // A Client may have a second handle, bound to its link.
+        let bound = |rd: &Rd| {
+            state.openings.values().filter(|o| o.buffer == *rd).count()
+        };
+        let alone =
+            |rd: &Rd| state.holders.get(rd).is_none_or(|n| *n <= 1 + bound(rd));
         let held = ask.held.iter().filter_map(|rd| opened.get(rd).copied());
         let held: Vec<Rd> = held.filter(alone).collect();
         drop(state);

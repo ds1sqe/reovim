@@ -65,7 +65,7 @@ impl Editor {
         let Some(binding) = self.repl_origin(ctx, draft)? else {
             return Ok(false);
         };
-        if !self.unsaved_draft(ctx, binding.rd)? {
+        if !self.unsaved_here(ctx, binding.rd)? {
             return Ok(false);
         }
         let number = ops::info(ctx, binding.rd)?.name.ok_or(Error::Invalid)?;
@@ -91,7 +91,7 @@ impl Editor {
         if name != number {
             return Ok(false);
         }
-        if !bang && self.unsaved_draft(ctx, binding.rd)? {
+        if !bang && self.unsaved_here(ctx, binding.rd)? {
             self.fails(&format!(
                 "E89: No write since last change for buffer {number} ",
             ));

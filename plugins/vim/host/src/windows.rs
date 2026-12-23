@@ -7,6 +7,8 @@ use super::{
 use reovim_client_api::windows::{command_line, window_owner};
 use reovim_kernel_interface::Kind;
 
+use crate::reload::Place;
+
 const WINDOW_WRITE: &str = "Window switch refused during write";
 
 impl Editor {
@@ -304,7 +306,9 @@ impl window_owner::Api for Editor {
         let tool = old.tool_after_dismiss.take();
         let discard = old.discard_on_show.take();
         let home = self.context_home(ctx)?;
-        let prepared = match self.prepare_stay(ctx, home, window, None) {
+        let active = self.stay()?.window == window;
+        let place = if active { Place::Active } else { Place::Other };
+        let prepared = match self.prepare_stay(ctx, home, window, None, place) {
             Ok(prepared) => prepared,
             Err(error) => {
                 old.asked.set(false);
@@ -319,11 +323,11 @@ impl window_owner::Api for Editor {
             return Err(error);
         }
         let view = stay.cells.view;
-        let active = self.stay()?.window == window;
         let prose = prepared.prose;
         let result = if active {
             self.rebind_active(ctx, prepared, &old)
         } else {
+            self.greet_beside();
             self.rebind_passive(&prepared)
         };
         if let Err(error) = result {
@@ -396,7 +400,8 @@ impl Editor {
     ) -> Result<Rd, Error> {
         let first = self.stays.borrow().is_empty();
         let origin = (request.origin != NONE).then_some(request.origin);
-        let prepared = self.prepare_stay(ctx, home, request.window, origin)?;
+        let prepared =
+            self.prepare_stay(ctx, home, request.window, origin, Place::New)?;
         let prose = prepared.prose;
         let stay = prepared.stay.clone();
         let view = stay.cells.view;
@@ -404,6 +409,7 @@ impl Editor {
             self.install_stay(ctx, prepared)?;
         } else if let Err(error) =
             self.looks_for(ctx, stay.draft).and_then(|()| {
+                self.greet_beside();
                 let start = passive_start(&prepared, origin);
                 self.vim.borrow_mut().prepare_window(start)
             })
@@ -432,6 +438,14 @@ impl Editor {
         self.queue.borrow_mut().retain(|input| input.origin != super::TYPED);
         old.keyboard_pending.set(0);
         Ok(())
+    }
+
+    /// The greeting of a window beside the active one, said at once: only
+    /// an active window says its own when it is installed.
+    fn greet_beside(&self) {
+        if let Some(greeting) = self.greeting.borrow_mut().take() {
+            self.says(&greeting);
+        }
     }
 
     fn rebind_passive(&self, prepared: &PreparedStay) -> Result<(), Error> {

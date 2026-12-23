@@ -172,8 +172,10 @@ fn diagnostic_looks_follow_edits_without_virtual_output() {
 #[test]
 fn quit_disposes_the_transcript_and_preserves_exit_codes() {
     for (command, code) in [(":q<CR>", 0), (":q!<CR>", 0), (":cq<CR>", 1)] {
-        let (_rig, host, _editor, mut tui) =
+        let (_rig, host, editor, mut tui) =
             scene("repl-quit", "a.fipe", b"1\n");
+        // Nobody is asked for the transcript, the server's editor included.
+        editor.runs_server(true);
         typed(&mut tui, ":FipeRepl<CR>");
         enter(&mut tui, "kept = 2");
         typed(&mut tui, "<Esc>");

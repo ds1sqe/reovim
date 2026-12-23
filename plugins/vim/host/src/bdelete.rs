@@ -60,9 +60,12 @@ impl Editor {
         list: &[Listed],
         command: &str,
     ) -> Result<bool, Error> {
-        self.windows_call(ctx, |call| {
+        self.passing.set(true);
+        let released = self.windows_call(ctx, |call| {
             release_displayed(self, ctx, call, draft, list, command)
-        })
+        });
+        self.passing.set(false);
+        released
     }
 
     fn release_window(

@@ -325,6 +325,8 @@ fn a_peer_edit_and_an_outside_change_can_both_be_taken() {
     let theirs = Change::Renamed.make(&scene);
     scene.go("10lrA:e!<CR>");
     assert!(View::Hex.shows(&scene, 0x7b), "{}", scene.editor.text());
+    scene.go(":e<CR>");
+    assert!(View::Hex.shows(&scene, 0x7b), "{}", scene.editor.text());
     scene.go(":e!<CR>");
     assert!(View::Hex.shows(&scene, theirs), "{}", scene.editor.text());
 }
@@ -380,7 +382,10 @@ fn stale_paged_view_offers_reload() {
     scene.go(":e!<CR>");
     assert!(View::Paged.shows(&scene, 0x0b));
     scene.go(":w<CR>");
-    assert_eq!(scene.editor.message(), "written");
+    assert_eq!(
+        scene.editor.message(),
+        "written, with another Client's changes"
+    );
 }
 
 /// Another Client with the same file open.
@@ -487,5 +492,21 @@ fn a_view_behind_another_client_loads_a_file_changed_since() {
             scene.go(":e!<CR>");
         }
         assert!(view.shows(&scene, theirs), "{case}");
+    }
+}
+
+#[test]
+fn a_view_behind_another_client_is_loaded_by_a_split_and_a_look() {
+    for way in [":split", ":vsplit", ":checktime"] {
+        let mut scene = View::Hex.open();
+        let _peer = peer_edit(&scene);
+        let theirs = scene.source_byte(0);
+        scene.go(&format!("{way}<CR>"));
+        assert!(View::Hex.shows(&scene, theirs), "{way}");
+        let mut scene = View::Hex.open();
+        let _peer = peer_edit(&scene);
+        scene.go(&format!("10lrA{way}<CR>"));
+        assert!(scene.editor.text().starts_with("00000000: A"), "{way}");
+        assert!(scene.editor.message().starts_with("W12"), "{way}");
     }
 }

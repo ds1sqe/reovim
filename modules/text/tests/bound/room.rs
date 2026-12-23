@@ -673,6 +673,10 @@ fn a_caller_is_told_which_texts_have_to_leave() {
     let (one, _) = file("one", b"1234");
     let (two, _) = file("two", b"1234");
     let (three, last) = file("three", b"1234");
+    // Each Client has a second handle, which counts for the same one.
+    let bound = [shared, shared, two].map(|source| {
+        rig.open(rig.buffer(source), Rights::READ | Rights::LINK)
+    });
     let held = [unsaved, shared, changed, two, two, one, three];
     let next = |len: usize| rig.file("next", &vec![b'.'; len]);
     let told = |going: &[Rd]| Ok(Left { going: going.into(), stays: Rd::NONE });
@@ -686,6 +690,7 @@ fn a_caller_is_told_which_texts_have_to_leave() {
     assert_eq!(leaving(&rig, next(27), &held), told(&[]), "too few");
     assert_eq!(rig.open_call(next(14)), FULL);
     rig.ok(Op::Close { h: other });
+    rig.ok(Op::Close { h: bound[0] });
     assert_eq!(leaving(&rig, next(14), &held), told(&[shared]));
     // A larger one in its own place.
     rig.file("one", &[b'.'; 30]);

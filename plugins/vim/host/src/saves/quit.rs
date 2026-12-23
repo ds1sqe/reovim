@@ -79,17 +79,19 @@ impl Editor {
             self.fails(E37);
             return Ok(());
         }
-        if saving && self.guard_quit(ctx, how)? {
-            return Ok(());
-        }
-        // Only the end of the save tells whether the text is on disk.
         if saving {
-            return self.quit_waits(how);
+            // Only the end of the save tells whether the text is on disk.
+            // It asks again, also where the Server cannot answer now.
+            return match self.guard_quit(ctx, how) {
+                Ok(true) => Ok(()),
+                Ok(false) | Err(Error::Busy) => self.quit_waits(how),
+                Err(error) => Err(error),
+            };
         }
         if self.save_awaited() {
             return self.quit_after(how);
         }
-        if self.guard_quit(ctx, how)? {
+        if self.guard_end(ctx, how)? {
             return Ok(());
         }
         // Leave the draft intact until its job can publish to it.
@@ -126,20 +128,33 @@ impl Editor {
         if self.save_awaited() {
             return self.quit_after(Quit::WriteAll(bang));
         }
-        if self.guard_quit(ctx, Quit::WriteAll(bang))? {
+        if self.guard_end(ctx, Quit::WriteAll(bang))? {
             return Ok(());
         }
         self.ended(ctx, Quit::WriteAll(bang))
     }
 
-    pub(super) fn guard_quit(
+    /// [`Self::guard_quit`] for a quit with no save to wait for. While
+    /// the Server cannot answer, the quit waits and asks again.
+    pub(super) fn guard_end(
         &self,
         ctx: &dyn Calls,
         how: Quit,
     ) -> Result<bool, Error> {
+        match self.guard_quit(ctx, how) {
+            Err(Error::Busy) => {
+                self.leaving.set(Some(how));
+                Ok(true)
+            }
+            answer => answer,
+        }
+    }
+
+    fn guard_quit(&self, ctx: &dyn Calls, how: Quit) -> Result<bool, Error> {
         let current = self.stay()?.draft;
         Ok(self.repl_guard_origin(ctx, current, true)?
-            || self.guard_others(ctx, current, Some(how))?)
+            || self.guard_others(ctx, current, Some(how))?
+            || !how.forced() && self.guard_peers(ctx, how)?)
     }
 
     /// Take the forced quit that a script asked for during a save.
@@ -305,7 +320,7 @@ impl Editor {
             let source = draft_source(ctx, draft)?;
             let asked = bufferlist::listed(ctx, draft)?
                 && (source.is_some() || include_unnamed(draft))
-                && self.unsaved_draft(ctx, draft)?;
+                && self.unsaved_here(ctx, draft)?;
             Ok(asked.then_some((draft, source)))
         };
         let drafts = ops::children(ctx, list)?.into_iter();
@@ -340,6 +355,7 @@ impl Editor {
         let stay = self.stay()?;
         stay.surface.region()?.ends(ctx, u8::from(how == Quit::Abort))?;
         self.forced_exit.set(how.forced());
+        self.leaving.set(None);
         stay.asked.set(true);
         self.repl_ending();
         Ok(())

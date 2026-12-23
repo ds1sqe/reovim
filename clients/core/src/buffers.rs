@@ -106,6 +106,14 @@ enum Conflict {
     External,
 }
 
+/// Whose text an unsaved head was when a draft read it. Another Client's
+/// is not modified here; a view over a text does not know.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    Unknown,
+    Peer,
+}
+
 /// One draft: the Buffer it is over, and what has not gone down yet.
 struct Draft {
     /// The server Buffer, and the handle this Driver holds on it.
@@ -125,6 +133,7 @@ struct Draft {
     tree_copies: core::cell::Cell<u64>,
     // The unsaved head already present when we adopted another Client's work.
     inherited: Option<refreshes::Inherited>,
+    whose: Whose,
     /// Keeps that head at the Server while this link lasts.
     anchor: Option<Handle>,
     pending: Vec<text::Edit>,
@@ -455,6 +464,11 @@ impl Buffers {
             byte_source,
             paging,
             inherited: tree.as_ref().and_then(refreshes::inherited),
+            whose: if source == Some(over) {
+                Whose::Unknown
+            } else {
+                Whose::Peer
+            },
             anchor,
             tree,
             #[cfg(feature = "test-counters")]
@@ -495,22 +509,10 @@ impl Buffers {
         let rd = self.add(ctx, list, &name, NODE, &apis, draft);
         let rd = rd.inspect_err(failed)?;
         if has_syntax {
-            self.add(
-                ctx,
-                rd,
-                "tokens",
-                Flags::READ,
-                &self.decls[6..7],
-                Node::Tokens(rd),
-            )?;
-            self.add(
-                ctx,
-                rd,
-                "syntax",
-                Flags::READ,
-                &self.decls[6..7],
-                Node::Syntax(rd),
-            )?;
+            let decls = &self.decls[6..7];
+            let read = Flags::READ;
+            self.add(ctx, rd, "tokens", read, decls, Node::Tokens(rd))?;
+            self.add(ctx, rd, "syntax", read, decls, Node::Syntax(rd))?;
         }
         self.attach_identity(ctx, rd, over, source, info.flags)?;
         Ok(rd)
@@ -1040,6 +1042,25 @@ impl draft::Api for Buffers {
 
     fn cancel(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         self.cancel_flush(ctx, rd)
+    }
+
+    fn adopt(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
+        // A save of this draft marks the head it holds now.
+        self.saving_idle(ctx, rd)?;
+        reovim_client_api::outside::Api::take(self, ctx, rd, rd)
+    }
+
+    fn whose(&self, _: &dyn Calls, rd: Rd) -> Result<draft::Whose, Error> {
+        self.on(rd, |draft| {
+            let (head, published) =
+                (draft.revision()?, draft.base()?.published);
+            let theirs = refreshes::inherited_head(draft)
+                .filter(|_| draft.whose == Whose::Peer && head != published);
+            Ok(draft::Whose {
+                mine: head != published && theirs != Some(head),
+                theirs: theirs.is_some(),
+            })
+        })?
     }
 
     fn generation(&self, _: &dyn Calls, rd: Rd) -> Result<u64, Error> {

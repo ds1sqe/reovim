@@ -121,6 +121,8 @@ pub struct Writing {
     /// A forced quit gave up the changes after this write, up to here.
     /// They go once it has ended.
     given: Option<u64>,
+    /// It saves text another Client made.
+    theirs: bool,
 }
 
 enum Overwrite {
@@ -208,7 +210,12 @@ impl Editor {
         self.write_poll.set(on);
     }
 
+    /// Whether typed keys wait for a save, this editor's or one that its
+    /// quit waits for.
     pub(super) fn save_waiting(&self) -> bool {
+        if self.leaving.get().is_some() {
+            return true;
+        }
         let writing = self.writing.borrow();
         let Some(write) = writing.as_ref() else { return false };
         if write.let_go {
@@ -476,6 +483,8 @@ impl Editor {
             Err(start) => (Begun::NONE, Some(start)),
         };
         let named = self.named(ctx, target, content);
+        let theirs = matches!(content, Content::Buffer(draft)
+            if super::peers::theirs(ctx, draft) == Ok(true));
         self.writing.replace(Some(Writing {
             job,
             held,
@@ -492,6 +501,7 @@ impl Editor {
             global: false,
             let_go: false,
             given: None,
+            theirs,
         }));
         self.says("writing");
     }
@@ -644,7 +654,8 @@ impl Editor {
             Ok(())
         };
         self.saved_after_all(ctx, &write);
-        self.written(write.made.as_deref().unwrap_or(&directory), &partial);
+        let made = write.made.as_deref().unwrap_or(&directory);
+        self.written(made, &partial, write.theirs);
         let mut reported = self.publish_message(ctx);
         if let Err(error) = prose {
             self.fails(&format!("Applying prose options: {error:?}"));
@@ -675,7 +686,7 @@ impl Editor {
         self.abandon(ctx, draft)
     }
 
-    fn written(&self, directory: &str, partial: &str) {
+    fn written(&self, directory: &str, partial: &str, theirs: bool) {
         // A later ordinary write in :wa must not hide the directory.
         let mut state = self.save_state.borrow_mut();
         let path = if directory.is_empty() {
@@ -687,11 +698,10 @@ impl Editor {
             state.directory.clone_from(&path);
         }
         drop(state);
-        if path.is_empty() && partial.is_empty() {
-            self.says("written");
-            return;
-        }
         let mut message = String::from("written");
+        if theirs {
+            message.push_str(", with another Client's changes");
+        }
         if !path.is_empty() {
             let _ = write!(message, "; made directory {path}");
         }
@@ -750,6 +760,7 @@ impl Editor {
             next.quit = write.quit;
             next.global = write.global;
             next.refusal = write.refusal;
+            next.theirs |= write.theirs;
             return Ok(());
         }
         if let Some(how) = write.quit {
@@ -835,7 +846,11 @@ impl Editor {
         self.publish_fact(ctx, &stay, stay.cells.saving).map(|_| ())
     }
 
-    fn finish_quit(&self, ctx: &dyn Calls, how: Quit) -> Result<(), Error> {
+    pub(super) fn finish_quit(
+        &self,
+        ctx: &dyn Calls,
+        how: Quit,
+    ) -> Result<(), Error> {
         self.vim.borrow_mut().unpicked();
         if self.unsaved(ctx)? {
             self.fails(E37);
@@ -845,7 +860,7 @@ impl Editor {
         if how == Quit::Write && self.close_split(ctx, false)? {
             return Ok(());
         }
-        if !self.guard_quit(ctx, how)? {
+        if !self.guard_end(ctx, how)? {
             self.ended(ctx, how)?;
         }
         Ok(())

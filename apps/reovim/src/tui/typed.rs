@@ -68,7 +68,7 @@ pub fn save_stop(
     ahead: &mut Ahead,
     editor: &Editor,
 ) -> Result<Option<term::Event>, Fail> {
-    if !editor.save_awaited() {
+    if !editor.stops_waiting() {
         return Ok(None);
     }
     while let Some(event) = term::poll(0)? {

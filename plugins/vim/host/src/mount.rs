@@ -40,10 +40,21 @@ fn presentable(ctx: &dyn Calls, view: Rd) -> Result<(), Error> {
         .ok_or(Error::Unsupported)
 }
 
-fn refreshed(ctx: &dyn Calls, original: Rd) -> Result<(), Error> {
+/// The text below a view, read again. Where nobody typed in either one,
+/// what it takes is another Client's.
+fn refreshed(
+    ctx: &dyn Calls,
+    original: Rd,
+    views: &[(Rd, Rd)],
+) -> Result<(), Error> {
+    let mut own = crate::peers::own_edits(ctx, original)?;
+    for (draft, _) in views {
+        own |= crate::peers::own_edits(ctx, *draft)?;
+    }
     let h = ctx.open(original, Rights::READ | Rights::WRITE)?;
     let mut calls = ctx;
-    let result = draft::Call(&mut calls, h).reload();
+    let mut call = draft::Call(&mut calls, h);
+    let result = if own { call.reload() } else { call.adopt() };
     let _ = ops::close(ctx, h);
     result
 }
@@ -101,6 +112,14 @@ impl Editor {
             presentable(ctx, view).and_then(|()| drafted(ctx, Some(view)));
         let _ = ops::close(ctx, lease);
         let draft = draft?;
+        if crate::peers::own_edits(ctx, draft)?
+            && !crate::peers::own_edits(ctx, original)?
+        {
+            let h = ctx.open(draft, Rights::READ | Rights::WRITE)?;
+            let result = draft::Call(&mut calls, h).adopt();
+            let _ = ops::close(ctx, h);
+            result?;
+        }
         self.mounted.replace(Some(Mounted {
             original,
             buffer: over,
@@ -122,13 +141,13 @@ impl Editor {
 
     pub(super) fn umount(&self, ctx: &dyn Calls) -> Result<String, Error> {
         self.sync(ctx)?;
-        let (original, source) = self
+        let (original, source, views) = self
             .mounted
             .borrow()
             .as_ref()
-            .map(|m| (m.original, m.source))
+            .map(|m| (m.original, m.source, m.drafts.clone()))
             .ok_or(Error::Invalid)?;
-        refreshed(ctx, original)?;
+        refreshed(ctx, original, &views)?;
         self.returning.set(Some(original));
         if !self.shown(ctx, source, "vim", true, "", "")? {
             self.returning.set(None);
@@ -254,11 +273,18 @@ impl Editor {
         let read = match sent {
             Err(error) => Err(error),
             Ok(_) if shown => self.reload(ctx, true),
-            Ok(_) => refreshed(ctx, view),
+            Ok(_) => refreshed(ctx, view, &[]),
         };
         let Err(error) = read else { return Ok(()) };
         self.fails(&format!("Saved, but the view was not read: {error:?}"));
         self.publish_message(ctx)
+    }
+
+    /// How many views of `buffer` are open here.
+    pub(super) fn mounted_views(&self, buffer: Rd) -> usize {
+        let state = self.mounted.borrow();
+        let mounted = state.as_ref().filter(|m| m.buffer == buffer);
+        mounted.map_or(0, |mounted| mounted.drafts.len())
     }
 
     fn mount_shown(&self) -> bool {
@@ -279,7 +305,7 @@ impl Editor {
         let restored = if self.returning.get() == Some(mounted.original) {
             Ok(())
         } else {
-            refreshed(ctx, mounted.original)
+            refreshed(ctx, mounted.original, &mounted.drafts)
         };
         let list = cell::resolve(ctx, ROOT, "/self/dev/buffers")?;
         let h = ctx.open(list, Rights::WRITE)?;

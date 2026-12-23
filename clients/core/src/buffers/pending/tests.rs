@@ -22,6 +22,7 @@ fn projected() -> Draft {
             first: 50,
         }),
         inherited: None,
+        whose: crate::buffers::Whose::Unknown,
         anchor: None,
         tree: Some(history::Tree { nodes: vec![], head: 1, published: 1 }),
         #[cfg(feature = "test-counters")]

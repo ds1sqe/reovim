@@ -110,10 +110,12 @@ mod options_list;
 mod output;
 mod paging;
 mod pasting;
+mod peers;
 mod picking;
 mod pointer;
 mod prompts;
 mod references;
+use peers::changes;
 use references::resolve_reference;
 use source_names::rooted;
 mod repl;
@@ -385,6 +387,8 @@ pub struct Editor {
     history: RefCell<Option<history_turn::History>>,
     draining: Cell<bool>,
     model_held: Cell<bool>,
+    /// A quit that waits for the saves of other Clients.
+    leaving: Cell<Option<Quit>>,
     save_state: RefCell<reovim_client_api::saving::State>,
     stay: RefCell<Option<Rc<Stay>>>,
     stays: RefCell<BTreeMap<Rd, Rc<Stay>>>,
@@ -449,6 +453,10 @@ pub struct Editor {
     mounted: RefCell<Option<mount::Mounted>>,
     mount_retaining: Cell<Option<Rd>>,
     discard_detached: Cell<bool>,
+    /// The Server ends with this editor.
+    runs_server: Cell<bool>,
+    /// `:bd` goes through the tabs that show its file and comes back.
+    passing: Cell<bool>,
     /// Where the Client started, under the root: what the announce
     /// says a new file's name by, and nothing else.
     dir: RefCell<String>,
@@ -768,6 +776,7 @@ impl Editor {
             || self.history.borrow().is_some()
             || self.draining.get()
             || self.slices.rest.get()
+            || self.leaving.get().is_some()
             || (self.write_poll.get() && self.writing.borrow().is_some())
     }
 
@@ -852,10 +861,12 @@ impl Editor {
         home: Rd,
         window: Rd,
         origin: Option<Rd>,
+        place: reload::Place,
     ) -> Result<PreparedStay, Error> {
         let surface = Surface::default();
         let view = surface.start_at(ctx, home, window)?;
-        let prepared = self.prepare_parts(ctx, home, origin, &surface, view);
+        let prepared =
+            self.prepare_parts(ctx, home, (origin, place), &surface, view);
         let PreparedParts {
             h,
             buffer,
@@ -915,6 +926,9 @@ impl Editor {
     fn create_draft(&self, ctx: &dyn Calls, name: &str) -> Result<Rd, Error> {
         let draft = drafted(ctx, None)?;
         self.draft_names.borrow_mut().insert(draft, String::from(name));
+        if !name.is_empty() {
+            peers::intend(ctx, draft, name)?;
+        }
         Ok(draft)
     }
 
@@ -936,7 +950,7 @@ impl Editor {
         &self,
         ctx: &dyn Calls,
         home: Rd,
-        origin: Option<Rd>,
+        (origin, place): (Option<Rd>, reload::Place),
         surface: &Surface,
         view: Rd,
     ) -> Result<PreparedParts, Error> {
@@ -961,8 +975,8 @@ impl Editor {
             None => self.create_draft(ctx, &ask.name)?,
         };
         let source = draft_source(ctx, buffer)?;
-        if held.is_none() && source.is_some() {
-            self.reopen_file(ctx, buffer)?;
+        if source.is_some() {
+            self.reopen_file(ctx, buffer, held.is_none(), place)?;
         }
         let prose = if let Some(source) = source {
             self.file_prose(ctx, buffer, source)?
@@ -1068,6 +1082,7 @@ impl Module for Editor {
         self.clipboard_writes.borrow_mut().clear();
         self.history.borrow_mut().take();
         self.model_held.set(false);
+        self.leaving.set(None);
         let mut state = self.save_state.borrow_mut();
         state.phase = "idle".into();
         state.error.clear();
@@ -2562,12 +2577,7 @@ impl Editor {
         if bang && self.discard_busy(ctx, draft)? {
             return Ok(());
         }
-        if !(bang || own && self.is_repl()) && self.unsaved_draft(ctx, draft)? {
-            self.fails(&format!(
-                "E89: No write since last change for buffer {} \
-                 (add ! to override)",
-                named(ctx, draft)?
-            ));
+        if !(bang || own && self.is_repl()) && self.close_refused(ctx, draft)? {
             return Ok(());
         }
         let typed = self.delete_command.borrow().clone().unwrap_or_else(|| {
@@ -2721,7 +2731,7 @@ impl Editor {
         if self.vim.borrow().source() != Some(target) {
             return self.shown(ctx, target, "", bang, "", locator).map(drop);
         }
-        self.edit_current(ctx, bang)?;
+        self.stale(ctx, None, |ctx| self.edit_current(ctx, bang))?;
         if !locator.is_empty() {
             self.vim.borrow_mut().goto(locator);
         }
@@ -2947,7 +2957,7 @@ impl Editor {
         Ok(ops::info(ctx, rd)?.flags.contains(Flags::CONTAINER))
     }
 
-    /// Whether the Buffer holds what its source has not.
+    /// Whether this Client made edits its source has not.
     fn unsaved(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         self.unsaved_stay(ctx, self.stay()?.as_ref(), true)
     }
@@ -2968,7 +2978,7 @@ impl Editor {
         if !guarded {
             return Ok(false);
         }
-        self.unsaved_draft(ctx, stay.draft)
+        self.unsaved_here(ctx, stay.draft)
     }
 }
 
@@ -3022,18 +3032,6 @@ fn neighbour(
         (None, true) => len - 1,
     };
     Some(&list[index])
-}
-
-/// The newest change of `draft`, and the newest one in its file.
-fn changes(mut ctx: &dyn Calls, draft: Rd) -> Result<history::Current, Error> {
-    if !ops::info(ctx, draft)?.apis.contains(&history::hash()) {
-        return Ok(history::Current { head: 0, published: 0 });
-    }
-    let h = ctx.open(draft, Rights::READ)?;
-    let result = history::Call(&mut ctx, h).current();
-    let closed = ops::close(ctx, h);
-    let now = result?;
-    closed.map(|()| now)
 }
 
 fn needs_eol(bytes: &[u8]) -> bool {

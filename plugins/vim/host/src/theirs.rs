@@ -236,7 +236,7 @@ impl Editor {
     }
 
     /// The shared text, without what this window had not sent.
-    fn shown_again(&self, ctx: &dyn Calls) -> Result<(), Error> {
+    pub(super) fn shown_again(&self, ctx: &dyn Calls) -> Result<(), Error> {
         self.vim.borrow_mut().dropped();
         self.reloaded(ctx)
     }

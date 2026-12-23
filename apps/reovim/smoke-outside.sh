@@ -204,3 +204,51 @@ latin_again gg0rY $'Y123456\nsecond'
 keys latin : q Enter
 ended latin
 [[ "$ENDED" == 0 ]] || fail 'the latin1 file did not quit'
+# What another Client saved is there when the file is shown again, and
+# own edits are kept with a word about it.
+mkdir "$DIR/shared"
+printf 'shared start\n' > "$DIR/shared/a.txt"
+printf 'other file\n' > "$DIR/shared/b.txt"
+sized mine "$DIR/shared" 132 24 "$BIN --socket $DIR/shared/s a.txt"
+editing mine a.txt
+start theirs "$DIR/shared" "$BIN tui --socket $DIR/shared/s $DIR/shared/a.txt"
+editing theirs a.txt
+keys mine : 'e b.txt' Enter
+shown mine '^other file'
+keys theirs ggA ' THEIRS' Escape : w Enter
+shown theirs 'written' bottom
+keys mine : 'e a.txt' Enter
+shown mine '^shared start THEIRS *$'
+# A reader who typed nothing follows what is not saved yet, and what was
+# saved since; only leaving with the server is held back.
+keys mine : 'e b.txt' Enter
+shown mine '^other file'
+keys theirs ggA ' DRAFT' Escape
+shown theirs 'THEIRS DRAFT'
+keys mine C-^
+shown mine '^shared start THEIRS DRAFT *$'
+shown mine '\[+\]' bottom
+# This editor runs the server, so its text would go for both.
+keys mine : q Enter
+shown mine 'E37: .* by another Client: "a.txt"' bottom
+keys mine : 'e b.txt' Enter
+shown mine '^other file'
+keys theirs u : w Enter
+shown theirs '^shared start THEIRS *$'
+keys mine C-^
+shown mine '^shared start THEIRS *$'
+pane="$("${TMUX[@]}" capture-pane -p -t mine)"
+! grep -qF '[+]' <<< "$pane" || fail 'a reader has unsaved edits'
+keys theirs ggA ' AGAIN' Escape : w Enter
+shown theirs 'THEIRS AGAIN'
+shown theirs 'written' bottom
+keys mine ggA ' MINE' Escape : 'e a.txt' Enter
+shown mine 'W12: changed in another Client' bottom
+shown mine '^shared start THEIRS MINE *$'
+keys mine : 'e! a.txt' Enter
+shown mine '^shared start THEIRS AGAIN *$'
+keys theirs : q Enter
+ended theirs
+keys mine : 'qa' Enter
+ended mine
+[[ "$ENDED" == 0 ]] || fail 'the first of two Clients did not quit'

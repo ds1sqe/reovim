@@ -75,7 +75,7 @@ impl Editor {
         let stay =
             self.stays.borrow().get(&window).cloned().ok_or(Error::Gone)?;
         if !self.last_mounted_window(&stay)
-            || !self.unsaved_draft(ctx, stay.draft)?
+            || !self.unsaved_here(ctx, stay.draft)?
         {
             return Ok(false);
         }

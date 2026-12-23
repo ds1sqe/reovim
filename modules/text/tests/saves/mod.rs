@@ -67,6 +67,82 @@ fn staged(rig: &Rig) -> (Rd, Handle, Rd, Handle) {
     (buffer, h, job, reader)
 }
 
+/// Whether each unsaved Buffer is just being saved.
+fn listed(rig: &Rig) -> Vec<bool> {
+    let opener = rig.open(rig.open, Rights::READ);
+    let Reply::Ready(Ok(Out::Bytes(wire))) =
+        rig.call(opener, "open", 2, encode(&()))
+    else {
+        panic!("no list")
+    };
+    let texts = decode::<Vec<reovim_text_api::open::Unsaved>>(&wire).unwrap();
+    texts.iter().map(|text| text.saving).collect()
+}
+
+#[test]
+fn unsaved_text_says_that_it_is_on_its_way_to_its_file() {
+    let rig = Rig::new("unsaved-stream");
+    let (_, h, _, reader) = staged(&rig);
+    assert_eq!(listed(&rig), [true]);
+    let edit = bytes::Edit { at: 0, len: 0, bytes: b"x".to_vec() };
+    let edited = raw_replace(&rig, h, 2, vec![edit]);
+    assert_eq!(edited, Reply::ok(Out::Bytes(encode(&3_u64))));
+    assert_eq!(listed(&rig), [false], "typed after the save began");
+    assert_eq!(rig.finish_save(reader).error, "");
+    assert_eq!(listed(&rig), [false]);
+}
+
+#[test]
+fn a_copy_under_another_name_does_not_take_the_text_to_its_file() {
+    let rig = Rig::new("unsaved-copy");
+    let (_, h) = rig.large();
+    let edit = bytes::Edit { at: 0, len: 5, bytes: b"new".to_vec() };
+    raw_replace(&rig, h, 1, vec![edit]);
+    let target = rig.file("copy", b"");
+    let ask = publish::SaveAs { expected: 2, target, guarded: false };
+    let Reply::Ready(Ok(Out::Bytes(wire))) =
+        rig.call(h, "publish", 3, encode(&ask))
+    else {
+        panic!("no copy")
+    };
+    let reader = rig.open(decode(&wire).unwrap(), Rights::READ);
+    assert!(!rig.save_status(reader).done);
+    assert_eq!(listed(&rig), [false]);
+}
+
+/// A Client that dies closes the job it reads.
+#[test]
+fn a_whole_save_ends_for_the_buffer_without_a_reader() {
+    let rig = Rig::new("unread-save");
+    let buffer = rig.buffer(rig.file("whole", b"old\n"));
+    let h = rig.open(buffer, Rights::READ | Rights::WRITE);
+    assert_eq!(rig.replace(h, 0, 3, "new"), DONE);
+    let (job, reader) = start(&rig, h);
+    rig.ok(Op::Close { h: reader });
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !listed(&rig).is_empty() {
+        assert!(std::time::Instant::now() < end, "never saved");
+        std::thread::yield_now();
+    }
+    assert_eq!((rig.tree(h).1, rig.tree(h).2), (2, 2));
+    assert_eq!(rig.disk("whole"), b"new\n");
+    let gone = rig.call(h, "publish", 4, encode(&job));
+    assert_eq!(gone, Reply::err(Error::Gone));
+}
+
+/// Without its reader nobody asks for the rest of the copy.
+#[test]
+fn an_unsealed_save_is_given_up_with_its_reader() {
+    let rig = Rig::new("unread-stream");
+    let (_, h, job, reader) = staged(&rig);
+    assert_eq!(listed(&rig), [true]);
+    rig.ok(Op::Close { h: reader });
+    let cancelled = rig.call(h, "publish", 4, encode(&job));
+    assert_eq!(cancelled, Reply::err(Error::Gone));
+    assert_eq!(listed(&rig), [false]);
+    assert!(rig.disk("large").starts_with(b"start"));
+}
+
 #[test]
 fn only_the_writable_buffer_can_cancel_its_unsealed_job() {
     let rig = Rig::new("cancel-stream");

@@ -2,7 +2,7 @@
 
 use super::{
     Calls, E37, Editor, Error, Handle, Mode, Rd, Rights, STALE, String,
-    draft_source, ops,
+    draft_source, ops, peers,
 };
 use alloc::{format, string::ToString};
 use core::fmt::Write as _;
@@ -128,7 +128,7 @@ impl Editor {
         }
         if Self::pending_discard(ctx, rd)? {
             self.warn_pending(rd);
-        } else if self.unsaved_draft(ctx, rd)? {
+        } else if self.unsaved_here(ctx, rd)? {
             self.discard_at_exit(ctx, rd)?;
         }
         Ok(())
@@ -139,7 +139,7 @@ impl Editor {
         ctx: &dyn Calls,
         rd: Rd,
     ) -> Result<(), Error> {
-        if super::changes(ctx, rd).map(|now| now.head != now.published)? {
+        if super::peers::own_edits(ctx, rd)? {
             self.discard_file(ctx, rd)?;
         }
         Ok(())
@@ -182,12 +182,12 @@ impl Editor {
         let listing = self.check_listing(ctx);
         let mut report = Report::default();
         for item in self.listed(ctx)? {
-            let checked = self.check_file(ctx, item.draft);
+            let checked = self.check_file(ctx, item.draft, true);
             let place = match checked {
-                Ok(false) => None,
+                Ok(Checked::Current) => None,
                 _ => in_place(ctx, item.source)?,
             };
-            report.record(&item.path, checked, place);
+            report.record(&item.path, &checked, place);
         }
         let message = report.warning.unwrap_or(report.message);
         match listing? {
@@ -197,43 +197,125 @@ impl Editor {
         }
     }
 
+    /// Bring the draft of a file about to be shown up to date. A file
+    /// opened by name also looks at the disk; a retained draft does not.
     pub(super) fn reopen_file(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
+        disk: bool,
+        place: Place,
     ) -> Result<(), Error> {
         let Some(source) = draft_source(ctx, rd)? else { return Ok(()) };
-        match self.with_room(ctx, source, || self.check_file(ctx, rd)) {
-            Ok(_) | Err(Error::Stale | Error::Gone | Error::Denied) => Ok(()),
+        let look = || self.check_file(ctx, rd, disk);
+        match self.with_room(ctx, source, look) {
+            Ok(Checked::Kept) => self.greet_stale(ctx, rd, place),
+            // A save under way is no reason to leave the file unseen.
+            Ok(_)
+            | Err(Error::Stale | Error::Gone | Error::Denied | Error::Busy) => {
+                Ok(())
+            }
             Err(_) if in_place(ctx, source)?.is_some() => Ok(()),
             Err(error) => Err(error),
         }
     }
 
-    fn check_file(&self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
-        if !ops::info(ctx, rd)?.apis.contains(&outside::hash()) {
-            return Ok(false);
+    /// W12 for a file about to be shown. What a window beside the active
+    /// one says is the output of the command that opened it; the active
+    /// one is shown after its command, so its word is published here.
+    fn greet_stale(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        place: Place,
+    ) -> Result<(), Error> {
+        if self.greeting.borrow().is_some() {
+            return Ok(());
         }
+        // `:e!` typed now would be for another file.
+        let elsewhere = self.passing.get() || matches!(place, Place::Other);
+        let warning = if elsewhere {
+            let source = super::draft_source(ctx, rd)?;
+            let name = self.draft_path(ctx, rd, source)?.unwrap_or_default();
+            format!("W12: \"{name}\" changed in another Client, mine kept")
+        } else {
+            self.stale_warning(ctx, rd, "")?
+        };
+        if matches!(place, Place::Active) {
+            self.publish_notice(ctx, 3, &warning)?;
+        }
+        self.greeting.replace(Some(warning));
+        Ok(())
+    }
+
+    fn check_file(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        disk: bool,
+    ) -> Result<Checked, Error> {
+        let apis = ops::info(ctx, rd)?.apis;
+        let disk = disk && apis.contains(&outside::hash());
         let h = ctx.open(rd, Rights::READ | Rights::WRITE)?;
-        let result = self.check_open(ctx, rd, h);
+        let moved = if apis.contains(&history::hash()) {
+            moved(ctx, rd, h)
+        } else {
+            Ok(Moved::No)
+        };
+        let result =
+            moved.and_then(|moved| self.check_open(ctx, rd, h, moved, disk));
         ops::close(ctx, h)?;
         result
     }
 
+    /// Load the draft again where the Buffer, or with `disk` the file,
+    /// has moved on. A draft with edits of its own keeps them.
     fn check_open(
         &self,
         mut ctx: &dyn Calls,
         rd: Rd,
         h: Handle,
-    ) -> Result<bool, Error> {
-        if !outside::Call(&mut ctx, h).changed()? {
-            return Ok(false);
+        moved: Moved,
+        disk: bool,
+    ) -> Result<Checked, Error> {
+        let behind = moved == Moved::On;
+        // Their text is in the Buffer, whatever its save has come to.
+        if behind && peers::mine(ctx, h)? {
+            return Ok(Checked::Kept);
         }
-        if dirty(ctx, h)? {
+        if moved != Moved::No {
+            draft::Call(&mut ctx, h).adopt()?;
+            self.redrawn(ctx, rd)?;
+        }
+        let changed = disk && outside::Call(&mut ctx, h).changed()?;
+        if changed && dirty(ctx, h)? {
             return Err(Error::Stale);
         }
-        self.refresh_file(ctx, rd, h, false)?;
-        Ok(true)
+        if changed {
+            self.refresh_file(ctx, rd, h, false)?;
+            return Ok(Checked::Loaded("on disk"));
+        }
+        Ok(if behind {
+            Checked::Loaded("in another Client")
+        } else {
+            Checked::Current
+        })
+    }
+
+    fn stale_warning(
+        &self,
+        ctx: &dyn Calls,
+        draft: Rd,
+        subject: &str,
+    ) -> Result<String, Error> {
+        let (who, advice) = match self.mounted_file(draft) {
+            Some((_, view)) if source_lost(ctx, view.buffer)? => {
+                ("by another program", ":e! takes theirs")
+            }
+            Some(_) => ("in another Client", ":e! takes theirs"),
+            None => ("in another Client", super::saves::advice(ctx, draft)?),
+        };
+        Ok(format!("W12: {subject}changed {who}. {advice}"))
     }
 
     pub(super) fn edit_current(
@@ -263,12 +345,12 @@ impl Editor {
         if !bang && self.refused(ctx)? {
             return self.reload(ctx, false);
         }
-        let modified = dirty(ctx, stay.h)?;
+        let modified = peers::mine(ctx, stay.h)?;
         if modified && !bang {
             self.fails(E37);
             return Ok(());
         }
-        let again = || self.refresh_file(ctx, stay.draft, stay.h, modified);
+        let again = || self.take_file(ctx, stay.draft, stay.h, modified);
         let mut result = self.with_room(ctx, file, again);
         // A file read from the disk in pages has no refresh of its own.
         let paged = result == Err(Error::Unsupported);
@@ -289,7 +371,7 @@ impl Editor {
         draft: Rd,
         source: Rd,
     ) -> Result<(), Error> {
-        let buffer = over(ctx, draft)?;
+        let buffer = peers::over(ctx, draft)?;
         let lost = source_lost(ctx, buffer)?;
         if !lost {
             self.reload(ctx, true)?;
@@ -312,6 +394,20 @@ impl Editor {
         let warned = self.stay()?.warned.get() && self.refused(ctx)?;
         self.stay()?.warned.set(warned);
         Ok(warned)
+    }
+
+    /// Bring a draft up to date, and with `discard` drop its edits.
+    fn take_file(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+        h: Handle,
+        discard: bool,
+    ) -> Result<(), Error> {
+        if discard {
+            return self.refresh_file(ctx, rd, h, true);
+        }
+        self.check_file(ctx, rd, true).map(drop)
     }
 
     fn edit_failed(
@@ -367,7 +463,7 @@ impl Editor {
         view: &outside::Mount,
     ) -> Result<(), Error> {
         let stay = self.stay()?;
-        let mut modified = dirty(ctx, stay.h)?;
+        let mut modified = peers::mine(ctx, stay.h)?;
         // The draft answers here; only then is the Kernel asked.
         let refused = self.refused(ctx)?;
         if !refused && self.edit_refused(ctx, stay.draft, modified && !bang)? {
@@ -429,14 +525,7 @@ impl Editor {
             None => String::new(),
         };
         let draft = numbered.unwrap_or(self.stay()?.draft);
-        let (who, advice) = match self.mounted_file(draft) {
-            Some((_, view)) if source_lost(ctx, view.buffer)? => {
-                ("by another program", ":e! takes theirs")
-            }
-            Some(_) => ("in another Client", ":e! takes theirs"),
-            None => ("in another Client", super::saves::advice(ctx, draft)?),
-        };
-        Ok(format!("W12: {subject}changed {who}. {advice}"))
+        self.stale_warning(ctx, draft, &subject)
     }
 
     /// The engine alone refuses an edit of bytes that are not UTF-8, so
@@ -449,7 +538,7 @@ impl Editor {
         let stay = self.stay()?;
         // A text without a history has no head to be behind.
         let behind = || {
-            over(ctx, stay.draft)
+            peers::over(ctx, stay.draft)
                 .and_then(|buffer| behind(ctx, buffer, stay.h, false))
                 .is_ok_and(|behind| behind)
         };
@@ -486,9 +575,14 @@ impl Editor {
         });
         ops::close(ctx, reader)?;
         result?;
+        self.redrawn(ctx, rd)
+    }
+
+    /// The text of a draft loaded again, where it is the one shown.
+    fn redrawn(&self, ctx: &dyn Calls, rd: Rd) -> Result<(), Error> {
         if self.stay().is_ok_and(|stay| stay.draft == rd) {
             let line = self.vim.borrow().position().0 + 1;
-            self.reloaded(ctx)?;
+            self.shown_again(ctx)?;
             self.restore_line(line);
         }
         Ok(())
@@ -512,11 +606,6 @@ fn in_place(
     Ok(special.then_some("not a file or writable device now"))
 }
 
-/// The Buffer a draft is over.
-fn over(ctx: &dyn Calls, draft: Rd) -> Result<Rd, Error> {
-    decode(&ops::bytes(ctx, ops::lookup(ctx, draft, "over")?)?)
-}
-
 /// Whether the Buffer has gone on from the head a draft holds, or with
 /// `saved` also from the one that is on the disk.
 fn behind(
@@ -532,6 +621,38 @@ fn behind(
     let shared = shared?;
     Ok(shared.head != local.head
         || saved && shared.published != local.published)
+}
+
+/// What became of the Buffer since a draft was read from it.
+#[derive(Clone, Copy, PartialEq)]
+enum Moved {
+    No,
+    /// The same text, saved since.
+    Saved,
+    /// Another Client changed the text.
+    On,
+}
+
+/// What another Client did to the Buffer of the draft `rd`. A refused
+/// flush has found a change before; one still on its way will find it.
+fn moved(mut ctx: &dyn Calls, rd: Rd, h: Handle) -> Result<Moved, Error> {
+    let mut call = draft::Call(&mut ctx, h);
+    if call.sync() == Err(Error::Stale) {
+        return Ok(Moved::On);
+    }
+    let status = call.status()?;
+    if status.pending || status.uncertain {
+        return Ok(Moved::No);
+    }
+    let mine = history::Call(&mut ctx, h).current()?;
+    let theirs = peers::shared(ctx, rd)?;
+    Ok(if theirs.head != mine.head {
+        Moved::On
+    } else if theirs.published == mine.published {
+        Moved::No
+    } else {
+        Moved::Saved
+    })
 }
 
 fn dirty(mut ctx: &dyn Calls, h: Handle) -> Result<bool, Error> {
@@ -598,6 +719,24 @@ fn complete(
     Err(Error::Busy)
 }
 
+/// The window a file is about to be shown in.
+#[derive(Clone, Copy)]
+pub enum Place {
+    /// Opened by this command, which goes there next.
+    New,
+    Active,
+    Other,
+}
+
+/// What a look at one file found.
+enum Checked {
+    Current,
+    /// The draft took the text changed at this place.
+    Loaded(&'static str),
+    /// It is behind another Client, and keeps edits of its own.
+    Kept,
+}
+
 #[derive(Default)]
 struct Report {
     message: String,
@@ -609,7 +748,7 @@ impl Report {
     fn record(
         &mut self,
         path: &str,
-        result: Result<bool, Error>,
+        result: &Result<Checked, Error>,
         place: Option<&str>,
     ) {
         if let Some(place) = place {
@@ -617,18 +756,18 @@ impl Report {
             return;
         }
         match result {
-            Ok(false) => (),
-            Ok(true) => {
-                self.message = format!("\"{path}\" changed on disk, reloaded");
+            Ok(Checked::Current) => (),
+            Ok(Checked::Loaded(place)) => {
+                self.message = format!("\"{path}\" changed {place}, reloaded");
             }
-            Err(Error::Stale) => {
+            Ok(Checked::Kept) | Err(Error::Stale) => {
                 self.warning = Some(format!(
                     "W12: Warning: File \"{path}\" has changed and the \
                      buffer was changed in Vim as well"
                 ));
             }
             Err(error) => {
-                self.warning = Some(file_failure(path, error));
+                self.warning = Some(file_failure(path, *error));
             }
         }
     }

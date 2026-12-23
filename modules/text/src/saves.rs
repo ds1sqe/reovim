@@ -30,6 +30,8 @@ pub struct Save {
     pub(super) held: Option<Handle>,
     stream: Option<Rc<RefCell<Stream>>>,
     charge: usize,
+    /// Its reader is gone. The save ends all the same, and then goes too.
+    unread: bool,
     status: publish::Status,
 }
 
@@ -62,9 +64,10 @@ impl Text {
         Ok(true)
     }
 
-    /// Advance each running stream by one part on a writer wake. A single
-    /// notification can cover several writers. Use this Module's own calls.
-    /// Write failures stay in the job for its reader.
+    /// Advance each running save on a writer wake: a stream by one part,
+    /// and the Buffer learns of one that ended even if nobody reads its
+    /// job. A single notification can cover several writers. Use this
+    /// Module's own calls. Write failures stay in the job for its reader.
     ///
     /// ```
     /// use std::rc::Rc;
@@ -87,7 +90,7 @@ impl Text {
             .saves
             .borrow()
             .iter()
-            .filter(|(_, job)| job.stream.is_some())
+            .filter(|(_, job)| !job.status.done)
             .map(|(rd, _)| *rd)
             .collect();
         for job in jobs {
@@ -106,6 +109,21 @@ impl Text {
             .filter(|job| job.buffer == buffer && !job.status.done);
         let saving = running.map(|job| job.status.revision);
         saving.chain(self.state.borrow().opened_on(buffer)).collect()
+    }
+
+    /// Whether a running save takes the head of `buffer` to its source.
+    pub(super) fn going_out(&self, buffer: Rd) -> bool {
+        let state = self.state.borrow();
+        let Some(Node::Buffer { history, .. }) = state.nodes.get(&buffer)
+        else {
+            return false;
+        };
+        self.saves.borrow().values().any(|job| {
+            job.buffer == buffer
+                && !job.status.done
+                && matches!(job.finish, Finish::Publish | Finish::Adopt)
+                && job.status.revision == history.head()
+        })
     }
 
     pub(super) fn saving_idle(
@@ -208,6 +226,7 @@ impl Text {
                 held: Some(held),
                 stream: stream.map(|stream| Rc::new(RefCell::new(stream))),
                 charge,
+                unread: false,
                 status,
             },
         );
@@ -254,6 +273,7 @@ impl Text {
                 held: None,
                 stream: None,
                 charge: 0,
+                unread: false,
                 status,
             },
         );
@@ -385,6 +405,30 @@ impl Text {
         Ok(status)
     }
 
+    /// The reader closed its handle or died. A save the store has whole
+    /// goes on, and a stream that is not sealed is given up.
+    pub(super) fn close_save(
+        &self,
+        ctx: &dyn Calls,
+        rd: Rd,
+    ) -> Result<(), Error> {
+        let mut saves = self.saves.borrow_mut();
+        let Some(save) = saves.get_mut(&rd) else { return Ok(()) };
+        save.unread = !save.status.done
+            && save.stream.as_ref().is_none_or(|stream| {
+                stream.try_borrow().is_ok_and(|stream| stream.sealed)
+            });
+        if save.unread {
+            return Ok(());
+        }
+        let save = saves.remove(&rd);
+        drop(saves);
+        if let Some(mut save) = save {
+            self.release_save(ctx, &mut save);
+        }
+        ctx.unregister(rd)
+    }
+
     pub(super) fn release_save(&self, ctx: &dyn Calls, save: &mut Save) {
         if let Some(held) = save.held.take() {
             let _ = ops::close(ctx, held);
@@ -426,6 +470,9 @@ impl Text {
         self.release_save(ctx, &mut save);
         save.status.done = true;
         save.status.error = error;
+        if save.unread {
+            return ctx.unregister(rd);
+        }
         self.saves.borrow_mut().insert(rd, save);
         ctx.changed(rd, Kind::Modify)
     }
