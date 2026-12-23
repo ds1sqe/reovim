@@ -11,6 +11,7 @@ mod commands;
 mod drawn;
 mod indent;
 mod progress;
+mod reached;
 mod supplied;
 mod syntax;
 pub use carry::Moved;
@@ -39,6 +40,8 @@ pub struct State {
     resume: progress::Resume,
     reported: bool,
     syntax: Option<syntax::Source>,
+    /// A move that opens folds ended before this work did.
+    reveal: bool,
 }
 
 impl State {

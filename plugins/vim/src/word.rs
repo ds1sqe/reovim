@@ -1,7 +1,7 @@
 //! `w`, `b` and `e` as Vim's search.c has them: three classes of
 //! char, a line's end counting as a blank, an empty line as a word.
 
-use crate::{Effect, Mode, Vim, moved, operator::Motion};
+use crate::{Effect, Mode, Vim, operator::Motion};
 
 /// Blank, keyword or other; a line's end and the text's end are blank.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -78,9 +78,8 @@ impl Vim {
     }
 
     /// The word `motion`, `n` times. One that runs out of words goes as
-    /// far as it can.
-    pub(crate) fn words(&mut self, motion: Motion, n: usize) -> Effect {
-        let from = self.window.cursor;
+    /// far as it can. Whether all `n` were there.
+    pub(crate) fn words(&mut self, motion: Motion, n: usize) -> bool {
         let step = |vim: &mut Self| match motion {
             Motion::WordForward { big } => vim.word_forward(big),
             Motion::WordBack { big } => vim.word_back(big),
@@ -90,7 +89,7 @@ impl Vim {
         };
         let done = (0..n).take_while(|_| step(self) == Effect::Moved).count();
         if done == n || (done > 0 && self.pending.running) {
-            return moved(done > 0);
+            return done == n;
         }
         let forward = matches!(
             motion,
@@ -108,7 +107,7 @@ impl Vim {
                 self.go_clamped(self.bound());
             }
         }
-        moved(self.window.cursor != from)
+        false
     }
 
     /// Whether `motion`, short of its count, rings. As nvim's, a step

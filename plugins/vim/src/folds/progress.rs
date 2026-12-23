@@ -245,6 +245,13 @@ impl Vim {
         if step.disabled {
             self.error("file too large for indent folds");
         }
+        if !step.pending
+            && self.window_id == Some(window)
+            && core::mem::take(&mut self.window.folds.reveal)
+        {
+            self.open_fold();
+            self.window.want = self.wanted();
+        }
         Ok(step)
     }
 

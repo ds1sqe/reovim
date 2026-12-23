@@ -118,6 +118,8 @@ pub enum Motion {
     Up,
     Down,
     LineStart,
+    /// nvim runs it as `|`, which opens no fold.
+    Home,
     FirstNonBlank,
     LineEnd,
     /// Start of the next word; WORD when `big` groups punctuation.
@@ -212,7 +214,8 @@ impl Motion {
             Key::Char('l') | Key::Right => Self::Right,
             Key::Char('k') | Key::Up => Self::Up,
             Key::Char('j') | Key::Down | Key::Ctrl('j') => Self::Down,
-            Key::Char('0') | Key::Home => Self::LineStart,
+            Key::Char('0') => Self::LineStart,
+            Key::Home => Self::Home,
             Key::Char('^') => Self::FirstNonBlank,
             Key::Char('$') | Key::End => Self::LineEnd,
             Key::Char('w') => Self::WordForward { big: false },
@@ -281,12 +284,17 @@ impl Vim {
     /// `motion` `n` times, for the cursor.
     pub(crate) fn move_by(&mut self, motion: Motion, n: usize) -> Effect {
         let bell = self.bell;
+        let from = self.line_start(self.window.cursor);
+        // A word motion opens no fold when the text ends its count.
+        let mut whole = true;
         let effect = match motion {
             Motion::Left => self.repeat(n, Self::left),
             Motion::Right => self.repeat(n, Self::right),
             Motion::Up => self.verticals(false, n),
             Motion::Down => self.verticals(true, n),
-            Motion::LineStart => self.go(self.line_start(self.window.cursor)),
+            Motion::LineStart | Motion::Home => {
+                self.go(self.line_start(self.window.cursor))
+            }
             Motion::FirstNonBlank => {
                 self.go(self.first_non_blank(self.window.cursor))
             }
@@ -294,7 +302,11 @@ impl Vim {
             Motion::WordForward { .. }
             | Motion::WordBack { .. }
             | Motion::WordEnd { .. }
-            | Motion::WordEndBack { .. } => self.words(motion, n),
+            | Motion::WordEndBack { .. } => {
+                let from = self.window.cursor;
+                whole = self.words(motion, n);
+                moved(self.window.cursor != from)
+            }
             Motion::High | Motion::Middle | Motion::Low => {
                 self.window_motion(motion, n)
             }
@@ -316,6 +328,9 @@ impl Vim {
             && matches!(motion, Motion::Left | Motion::Right)
         {
             self.bell = bell;
+        }
+        if whole {
+            self.ended(motion, n, from, &effect);
         }
         effect
     }
@@ -443,41 +458,6 @@ impl Vim {
         }
     }
 
-    /// `%`: from the first bracket at or after the cursor on its line
-    /// to the one it pairs with.
-    fn percent(&mut self) -> Effect {
-        let Some(to) = self.matching_bracket() else {
-            return self.declined();
-        };
-        self.set_previous();
-        self.go(to)
-    }
-
-    fn matching_bracket(&self) -> Option<usize> {
-        let end = self.line_end(self.window.cursor);
-        let brackets = ['(', ')', '[', ']', '{', '}'];
-        let at = self.window.cursor
-            + self.buffer_state.text[self.window.cursor..end].find(brackets)?;
-        let bytes = self.buffer_state.text.as_bytes();
-        let open = bytes[at];
-        let (pair, step): (u8, isize) = match open {
-            b'(' => (b')', 1),
-            b'[' => (b']', 1),
-            b'{' => (b'}', 1),
-            b')' => (b'(', -1),
-            b']' => (b'[', -1),
-            _ => (b'{', -1),
-        };
-        let (mut i, mut depth) = (at, 1usize);
-        while depth > 0 {
-            i = i.checked_add_signed(step)?;
-            let b = *bytes.get(i)?;
-            depth += usize::from(b == open);
-            depth -= usize::from(b == pair);
-        }
-        Some(i)
-    }
-
     /// `m{a-zA-Z}`: the mark set to the cursor, `a`-`z` in this
     /// Buffer's own table, `A`-`Z` in `files`, keyed by this Buffer's
     /// source; nothing over a Buffer with none to key it by.
@@ -565,9 +545,14 @@ impl Vim {
         if land != Land::Walked {
             self.set_previous();
         }
+        let from = self.line_start(self.window.cursor);
         let at = self.byte_at(pos);
         let to = if land == Land::Line { self.first_non_blank(at) } else { at };
-        self.go_clamped(to)
+        let effect = self.go_clamped(to);
+        if self.line_start(self.window.cursor) != from {
+            self.reached("mark");
+        }
+        effect
     }
 
     /// `<C-o>` (`back`) and `<Tab>`, `n` at a time: `Jumps::walk` does
@@ -680,6 +665,7 @@ impl Vim {
             | Motion::Left
             | Motion::Right
             | Motion::LineStart
+            | Motion::Home
             | Motion::FirstNonBlank
             | Motion::Line(_)
             | Motion::High

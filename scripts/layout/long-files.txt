@@ -24,8 +24,8 @@ plugins/vim/host/tests/search.rs 1170
 plugins/vim/host/tests/syntax_paint.rs 1217
 plugins/vim/host/tests/windows.rs 1940
 plugins/vim/host/tests/windows/places.rs 1840
-plugins/vim/src/lib.rs 3105
-plugins/vim/src/operator.rs 1178
+plugins/vim/src/lib.rs 3109
+plugins/vim/src/operator.rs 1164
 plugins/vim/src/windows.rs 1207
 plugins/vim/tests/vim.rs 1539
 scripts/check-cache.sh 2177

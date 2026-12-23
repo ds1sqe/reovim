@@ -257,6 +257,42 @@ impl Vim {
         if down == Effect::Moved { down } else { end }
     }
 
+    /// `%`: from the first bracket at or after the cursor on its line
+    /// to the one it pairs with.
+    pub(crate) fn percent(&mut self) -> Effect {
+        let Some(to) = self.matching_bracket() else {
+            return self.declined();
+        };
+        self.set_previous();
+        self.go(to)
+    }
+
+    fn matching_bracket(&self) -> Option<usize> {
+        let end = self.line_end(self.window.cursor);
+        let brackets = ['(', ')', '[', ']', '{', '}'];
+        // A selection's cursor can be past the last char.
+        let from = self.window.cursor.min(self.last_char(self.window.cursor));
+        let at = from + self.buffer_state.text[from..end].find(brackets)?;
+        let bytes = self.buffer_state.text.as_bytes();
+        let open = bytes[at];
+        let (pair, step): (u8, isize) = match open {
+            b'(' => (b')', 1),
+            b'[' => (b']', 1),
+            b'{' => (b'}', 1),
+            b')' => (b'(', -1),
+            b']' => (b'[', -1),
+            _ => (b'{', -1),
+        };
+        let (mut i, mut depth) = (at, 1usize);
+        while depth > 0 {
+            i = i.checked_add_signed(step)?;
+            let b = *bytes.get(i)?;
+            depth += usize::from(b == open);
+            depth -= usize::from(b == pair);
+        }
+        Some(i)
+    }
+
     /// The line above or below, at the column wanted or as far as the
     /// line goes: in normal mode its last char, in insert and visual
     /// mode the end itself, as nvim's `coladvance` allows `one_more`

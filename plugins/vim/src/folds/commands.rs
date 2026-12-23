@@ -88,6 +88,7 @@ impl Vim {
         if let Err(error) = self.window.folds.level(level) {
             return self.fold_refused(error);
         }
+        self.window.folds.reveal = false;
         self.window.view_options.foldlevel = level;
         self.window.row_top = None;
         self.row_want = None;

@@ -427,6 +427,13 @@ impl Vim {
         self.found.epoch
     }
 
+    /// The `n`th entry from the cursor, or from the end of the closed
+    /// fold it is in that `forward` leaves by.
+    fn looked(&self, forward: bool, n: usize) -> Looked {
+        let from = self.fold_edge(self.window.cursor, forward);
+        self.found.nth(from, forward, n, &self.buffer_state.text)
+    }
+
     /// The door every search key goes through, at the head of
     /// `motion` and of `visual_motion`, before either takes anything:
     /// `Some(Effect::Search)` where the list cannot answer yet, and
@@ -455,12 +462,7 @@ impl Vim {
         if self.found.key.as_ref() != Some(&key) {
             self.begun(key, self.window.cursor);
         }
-        let looked = self.found.nth(
-            self.window.cursor,
-            forward,
-            n,
-            &self.buffer_state.text,
-        );
+        let looked = self.looked(forward, n);
         let answered = !matches!(looked, Looked::Unknown);
         if answered || self.found.filled != Filled::More {
             return None;
@@ -625,12 +627,7 @@ impl Vim {
         }
         let forward = self.prompt.at == '/';
         let n = self.pending.count.max(1);
-        let Looked::At(at) = self.found.nth(
-            self.window.cursor,
-            forward,
-            n,
-            &self.buffer_state.text,
-        ) else {
+        let Looked::At(at) = self.looked(forward, n) else {
             return Effect::Moved;
         };
         let entry = self
@@ -684,12 +681,7 @@ impl Vim {
         if self.search.pattern.is_empty() {
             return self.word("E35: No previous regular expression");
         }
-        match self.found.nth(
-            self.window.cursor,
-            forward,
-            n,
-            &self.buffer_state.text,
-        ) {
+        match self.looked(forward, n) {
             Looked::At(at) => self.alighted(at, forward),
             Looked::None => self.not_found(),
             Looked::Unknown => self.unanswered(),

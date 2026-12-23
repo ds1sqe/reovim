@@ -637,9 +637,15 @@ fn an_operator_takes_a_closed_fold_whole() {
         (9, "dd", &[A, B, C, D], (6, 0), FOLDS),
         // Not the fold in whose first column a motion stops.
         (1, "jmakd`a", &[B, C, D, E], (1, 0), &[(1, 3), (5, 7)]),
-        (2, "llmad`a", &[A, B, C, D, E], (2, 2), FOLDS),
+        (2, "llmad`a", &[A, B, C, D, E], (2, 2), &[(6, 8)]),
         // Only text of a line: backwards, and at its end.
-        (2, "lldh", &[A, "b {{{\n  b3 in\nb4 }}}\n", C, D, E], (2, 1), FOLDS),
+        (
+            2,
+            "lldh",
+            &[A, "b {{{\n  b3 in\nb4 }}}\n", C, D, E],
+            (2, 1),
+            &[(6, 8)],
+        ),
         (
             2,
             "lllllx",
@@ -715,7 +721,7 @@ fn lines_are_put_around_a_closed_fold_and_text_is_typed_in_an_open_one() {
         (6, "oN<Esc>", &[A, B, C, D, "N\n", E], (9, 0), FOLDS),
         (6, "ON<Esc>", &[A, B, C, "  N\n", D, E], (6, 2), &[(2, 4), (7, 9)]),
         // The column a fold leaves is its first.
-        (2, "lllj", &[A, B, C, D, E], (5, 0), FOLDS),
+        (2, "lllzcj", &[A, B, C, D, E], (5, 3), FOLDS),
     ];
     leaves(&[A, B, C, D, E], rows);
 }

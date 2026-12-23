@@ -147,7 +147,7 @@ impl Vim {
     }
 
     /// The start or `end` of the closed fold `at` is in, or `at`.
-    fn fold_edge(&self, at: usize, end: bool) -> usize {
+    pub(crate) fn fold_edge(&self, at: usize, end: bool) -> usize {
         let (from, to) = self.drawn_line(at);
         match self.in_fold(at) {
             true if end => to,

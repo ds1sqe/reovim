@@ -2273,11 +2273,14 @@ impl Vim {
         }
         let Some(column) = column else {
             self.begin(self.at_line(line));
+            self.reached("quickfix");
+            self.window.want = self.wanted();
             return Effect::Moved;
         };
         let pos = Pos { line: line.max(1) - 1, column: column.max(1) - 1 };
         self.window.cursor = self.byte_at(pos);
         self.clamp();
+        self.reached("quickfix");
         self.window.want = self.wanted();
         Effect::Moved
     }
@@ -2682,6 +2685,7 @@ impl Vim {
             && Some(goto.over) == self.window.source
         {
             self.jump_to(goto.pos, goto.land);
+            self.reached("mark");
         }
     }
 

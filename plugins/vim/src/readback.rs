@@ -189,6 +189,7 @@ impl Vim {
                 self.undo_position(before, (top, bottom), redo, lines);
             self.clamp();
         }
+        self.reached("undo");
         self.window.want = self.wanted();
         self.buffer_state.marks.local.insert('[', Pos { line: top, column: 0 });
         self.buffer_state

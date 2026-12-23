@@ -42,6 +42,32 @@ children do not introduce navigation stops. `zv` opens every closed ancestor
 covering the source cursor without changing foldlevel. Cursor source identity
 survives close/all commands; the shared projection paints it on the summary.
 
+## Moves into a closed fold
+
+A move that ends in a closed fold opens every closed fold the cursor is in,
+so the next command takes a line and not the fold. Which moves do is told
+by their kind, with the kinds of nvim's default `'foldopen'`:
+
+| Kind | Moves |
+| --- | --- |
+| hor | `h l 0 ^ $ w W b B e E f F t T ; ,`, Left, Right, End |
+| mark | `'x`, `` `x ``, Ctrl-O, Tab, when the line changes |
+| percent | `%`, when the line changes |
+| search | `/ ? n N * #`, also where the match is under the cursor |
+| undo | `u`, Ctrl-R |
+| quickfix, tag | a place given by a list, a reference or a command |
+
+`j k G gg H M L ge` and Home open none. Nor does a motion under an operator,
+a key that a macro or `.` types, or a move that fails; a word motion fails
+when the text ends before its count. A selection's moves open folds as well.
+There is no `:set foldopen`. After an undo of indent or syntax folds the fold
+opens when its new range is known.
+
+A search that starts in a closed fold starts from the fold's last line, or
+from its first when it goes backwards.
+
+## Levels
+
 Foldlevel changes recompute closed state. Explicit overrides of surviving
 candidates persist through edits; new candidates follow foldlevel. Prepared
 candidate snapshots include source nesting levels for the fold column. A

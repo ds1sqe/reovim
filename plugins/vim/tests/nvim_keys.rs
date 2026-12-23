@@ -106,6 +106,7 @@ fn a_move_that_goes_nowhere_is_still_a_place() {
             ("wxgg0dhj.", "aB d ef|  gh ab|ij kl m||op", (1, 0), "c"),
             ("ywy0P", "aB cd ef|  gh ab|ij kl m||op", (0, 0), ""),
             ("c0x<Esc>", "xaB cd ef|  gh ab|ij kl m||op", (0, 0), ""),
+            ("c<Home>x<Esc>", "xaB cd ef|  gh ab|ij kl m||op", (0, 0), ""),
             ("chx<Esc>", "xaB cd ef|  gh ab|ij kl m||op", (0, 0), ""),
             ("cwz<Esc>0chx<Esc>", "xz cd ef|  gh ab|ij kl m||op", (0, 0), "aB"),
             ("jgU0", "aB cd ef|  GH AB|ij kl m||op", (1, 0), ""),
