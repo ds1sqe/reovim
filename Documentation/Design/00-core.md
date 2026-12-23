@@ -136,7 +136,7 @@ Lower and upper are positions, not kinds; a Driver does both.
   sys/            id 1   Kernel   decls/<hash>, apis/<api>/<ver>, log
   module/<name>/         Kernel   only Module <name> registers below
   session/<id>/          Kernel   common; made when a Client connects
-    client/<cid>/        Kernel   capability, heard, self
+    client/<cid>/        Kernel   capability, heard, role, self
     <name>/…             Module   per-session state, owner-only below
   var/                   Kernel   common, global
 ```
@@ -187,7 +187,9 @@ api "history"  id=…  ver=2
   records the hashes on the rd and serves the bytes at `/sys/decls/<hash>`.
   `/sys/apis/<api>/<ver>` serves the same canonical bytes by name and
   version; one name and version identify one declaration. Reporting different
-  bytes under that pair is Invalid and stores nothing.
+  bytes under that pair is Invalid and stores nothing. What a Client declares
+  in its own tree is called by hash and may use a name a Module has: it is
+  then served by its hash alone.
   The Kernel publishes no declaration.
 - A caller calls by hash and method number. The Kernel checks the rd
   offers that hash, the method exists, the handle holds its right and

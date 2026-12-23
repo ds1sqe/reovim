@@ -7,6 +7,7 @@ use reovim_kernel_interface::{
     Op, Out, Outcome, Rd, Reply, Rights, Token,
 };
 
+use crate::clients::of_client;
 use crate::kernel::{Kernel, State};
 use crate::pending::Opening;
 use crate::table::{APIS, CONTAINER, DECLS, Node, Owner};
@@ -75,10 +76,11 @@ impl Calls for ModuleCalls<'_> {
         let now = self.kernel.now();
         let mut s = self.kernel.state.borrow_mut();
         owned(&s, rd, self.module)?;
-        check_decls(&s, apis)?;
+        let client = of_client(&s, self.module);
+        check_decls(&s, apis, client)?;
         let hashes = apis
             .iter()
-            .map(|d| store_decl(&mut s, d, now))
+            .map(|d| store_decl(&mut s, d, client, now))
             .collect::<Result<_, _>>()?;
         let entry = s.table.get_mut(rd)?;
         entry.flags = flags;
@@ -221,10 +223,10 @@ fn owned(
 }
 
 /// A report is checked in full before any declaration is stored.
-fn check_decls(s: &State, apis: &[Decl]) -> Result<(), Error> {
+fn check_decls(s: &State, apis: &[Decl], client: bool) -> Result<(), Error> {
     let mut names = BTreeMap::new();
     for decl in apis {
-        let hash = check_decl(s, decl)?;
+        let hash = check_decl(s, decl, client)?;
         let key = (&decl.api, decl.ver);
         if names.insert(key, hash).is_some_and(|known| known != hash) {
             return Err(Error::Invalid);
@@ -233,8 +235,10 @@ fn check_decls(s: &State, apis: &[Decl]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Validate identity before publishing any part of a report.
-fn check_decl(s: &State, decl: &Decl) -> Result<Hash, Error> {
+/// Validate identity before publishing any part of a report. A name and
+/// version mean one thing among Modules; a Client's own tree is called
+/// by hash, so what it calls its apis takes no name from them.
+fn check_decl(s: &State, decl: &Decl, client: bool) -> Result<Hash, Error> {
     decl.check()?;
     let hash = decl.hash();
     if let Some(known) = s.decls.get(&hash)
@@ -249,6 +253,7 @@ fn check_decl(s: &State, decl: &Decl) -> Result<Hash, Error> {
     }
     let known = named.and_then(|rd| s.table.child(rd, &version));
     if let Some(rd) = known
+        && !client
         && s.table.get(rd)?.owner != Owner::Kernel(Node::Decl(hash))
     {
         return Err(Error::Invalid);
@@ -256,9 +261,15 @@ fn check_decl(s: &State, decl: &Decl) -> Result<Hash, Error> {
     Ok(hash)
 }
 
-/// Store once and publish by hash and by api name and version.
-fn store_decl(s: &mut State, decl: &Decl, now: u64) -> Result<Hash, Error> {
-    let hash = check_decl(s, decl)?;
+/// Store once and publish by hash, and by api name and version where
+/// that name is free.
+fn store_decl(
+    s: &mut State,
+    decl: &Decl,
+    client: bool,
+    now: u64,
+) -> Result<Hash, Error> {
+    let hash = check_decl(s, decl, client)?;
     if s.decls.contains_key(&hash) {
         return Ok(hash);
     }
@@ -276,6 +287,9 @@ fn store_decl(s: &mut State, decl: &Decl, now: u64) -> Result<Hash, Error> {
         rd
     };
     let version = alloc::format!("{}", decl.ver);
+    if s.table.child(api, &version).is_some() {
+        return Ok(hash);
+    }
     let rd = s.table.insert(api, Some(&version), owner, Flags::READ, now);
     s.emit(api, Kind::Create, Some(rd));
     Ok(hash)

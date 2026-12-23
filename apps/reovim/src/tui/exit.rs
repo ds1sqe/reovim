@@ -1,12 +1,19 @@
 //! The terminal owner decides whether to keep serving attached editors.
 
+use std::thread::sleep;
+
+use reovim_kernel_interface::{Kind, Op};
+
 use super::{
-    Calls, Duration, Editor, Error, Fail, Fault, Host, Kernel, Links, RefCell,
-    Write, cell, ops, report_exit, term,
+    Calls, Duration, Editor, Error, Fail, Fault, Host, Instant, Kernel, Links,
+    ROOT, RefCell, Write, cell, ops, report_exit, term,
 };
 
 /// The links that a bare editor serves, on the Kernel of its thread.
 pub type Served<'a> = (&'a RefCell<Links>, &'a Kernel);
+
+/// How long a quit waits for a server that does not answer.
+const LEAVE: Duration = Duration::from_secs(1);
 
 // The embedded server runs on this thread. A lookup of a peer's
 // state pumps its requests through Local::pause, including the reads
@@ -61,6 +68,29 @@ fn after_save(
     })
 }
 
+/// Say that this Client quits. The server keeps the place of a link
+/// that only dropped, for its Client to come back to.
+fn say_quit(host: &Host) {
+    let Ok(rd) = ops::lookup(&host.own(), ROOT, "self") else { return };
+    let until = Instant::now() + LEAVE;
+    let mut said = None;
+    while Instant::now() < until && !term::stopped() {
+        let mut wire = host.wire();
+        if wire.server_lost()
+            || said.is_some_and(|id| wire.take_completion(id).is_some())
+        {
+            return;
+        }
+        if said.is_none() {
+            let gone = Op::Changed { rd, kind: Kind::Gone };
+            said = wire.submit_owned(gone).ok();
+        }
+        wire.poll_owned();
+        drop(wire);
+        sleep(Duration::from_millis(1));
+    }
+}
+
 /// A forced exit cannot wait for peer replies. Dropping producers
 /// abandons unfinished stages. Main waits for sealed installations
 /// and cleanup after the terminal has been restored.
@@ -86,9 +116,13 @@ pub fn finish_terminal(
     {
         report_exit(&served.own(), &message, terminal);
     }
-    if matches!(result, Ok(_) | Err(Fail::Signal))
-        && let Some(line) = after_save(served, editor, links)
-    {
+    let line = matches!(result, Ok(_) | Err(Fail::Signal))
+        .then(|| after_save(served, editor, links))
+        .flatten();
+    if links.is_none() && !matches!(result, Err(Fail::Signal)) {
+        say_quit(served);
+    }
+    if let Some(line) = line {
         return Err(Fail::Typed(1, line));
     }
     let mut wire = served.wire();

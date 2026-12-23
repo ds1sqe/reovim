@@ -35,14 +35,18 @@ impl Local {
         let files = links
             .as_ref()
             .map_or_else(Files::default, |links| links.borrow().files());
+        // Only the editor shares its thread with links; what waits on
+        // nobody reads or writes the log.
+        let role = if links.is_some() { "tui" } else { "log" };
         let local = Self {
-            kernel,
+            kernel: kernel.clone(),
             connection: Connection::new(),
             files,
             links,
             queued: None,
         };
         Client::connect(Box::new(local), Vec::new(), None, clock::now)
+            .inspect(|client| kernel.role(client.cid(), role))
     }
 }
 

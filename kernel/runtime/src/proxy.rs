@@ -34,8 +34,8 @@ use crate::table::{Owner, ROOT};
 /// counts every job, but only a job a caller waits on is refused by
 /// it: past the bound a `lookup`, an `open`, a `read`, a `write` or a
 /// `call` answers `Busy` and queues nothing, and that is the whole of
-/// what holds a Client that answers nothing, there being no clock here
-/// to time one out.
+/// what holds a Client that answers nothing here. How long a read
+/// waits for one is the Kernel's, at the caller's `Ask`.
 ///
 /// A job nobody waits on is queued whatever the count: the link's own
 /// root lookup, the `Info` of a walk whose caller is counted already,
@@ -179,6 +179,8 @@ struct State {
     /// The Client's rd for a mirror row, which is what an op going out
     /// is written in.
     to_client: BTreeMap<Rd, Rd>,
+    /// The Client's own rd for its `/self`, once it said which.
+    root: Option<Rd>,
     /// The mirror row for a Client's rd, which is what tells a name
     /// the mirror already holds from one it must still shape.
     to_server: BTreeMap<Rd, Rd>,
@@ -526,8 +528,15 @@ impl Proxy {
         if *root == Rd::NONE {
             return Err(Error::Invalid);
         }
-        self.state.borrow_mut().bind(*root, rd);
+        let mut s = self.state.borrow_mut();
+        s.root = Some(*root);
+        s.bind(*root, rd);
         Ok(())
+    }
+
+    /// Whether `rd` is the Client's whole tree.
+    pub(crate) fn is_root(&self, rd: Rd) -> bool {
+        self.state.borrow().root == Some(rd)
     }
 
     /// Shape the next rd of the walk, or answer the caller with the

@@ -13,6 +13,7 @@ mod replies;
 mod running;
 mod scope;
 mod value;
+mod words;
 mod write;
 
 use alloc::collections::{BTreeMap, VecDeque};

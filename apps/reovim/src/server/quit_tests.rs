@@ -298,3 +298,101 @@ fn reconnect_reports_an_interrupted_copy_and_keeps_the_draft() {
     assert_eq!(rig.disk("file"), b"before\n");
     assert_eq!(*writes.borrow(), [1, 2]);
 }
+
+/// A link whose requests are sent without waiting, to a server that may
+/// have stopped answering.
+struct Queued {
+    peer: Peer,
+    reply: Option<Vec<u8>>,
+    stopped: bool,
+}
+
+impl Carrier for Queued {
+    fn exchange(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+        self.peer.exchange(bytes)
+    }
+
+    fn send_owned(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
+        if !self.stopped {
+            self.reply = Some(self.peer.exchange(&bytes)?);
+        }
+        Ok(())
+    }
+
+    fn try_receive(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        Ok(self.reply.take())
+    }
+}
+
+#[test]
+fn an_editor_that_quits_is_not_listed_and_a_dropped_one_is() {
+    for quits in [true, false] {
+        let rig = Rig::new("leaves");
+        let (kernel, _modules) = boot(rig.dir().to_str().unwrap(), &[], None)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let (_sender, links) = super::tests::mailbox(1, &kernel);
+        let links = Rc::new(RefCell::new(links));
+        let peer = Peer {
+            kernel: kernel.clone(),
+            links: links.clone(),
+            id: 1,
+            turn: Box::new(|| {}),
+        };
+        let client = Client::connect(
+            Box::new(Queued { peer, reply: None, stopped: false }),
+            b"tui:b".to_vec(),
+            None,
+            clock::now,
+        )
+        .unwrap();
+        let (session, at) = (client.session(), client.cid());
+        let host = crate::client::over(client)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let editor = Editor::new();
+        let _tui = opened_editor(&host, &rig, None, &editor);
+        if quits {
+            finished(&host, &editor);
+        }
+        links.borrow_mut().ended(&kernel, 1);
+        let mut shell = crate::local::Local::client(&kernel, None).unwrap();
+        assert_eq!(shell.info(at).is_err(), quits);
+        assert_eq!(shell.info(session).is_err(), quits);
+        if !quits {
+            let role = shell.lookup(at, "role").unwrap();
+            assert_eq!(shell.read_all(role).unwrap(), b"tui");
+        }
+    }
+}
+
+fn finished(host: &Host, editor: &Editor) {
+    let result = crate::tui::finish_terminal(
+        host,
+        editor,
+        None,
+        Ok(0),
+        || Ok(()),
+        &mut Vec::new(),
+    );
+    assert!(matches!(result, Ok(0)));
+}
+
+#[test]
+fn a_quit_leaves_a_server_that_does_not_answer() {
+    let rig = Rig::new("leaves-stopped");
+    let (kernel, _modules) = boot(rig.dir().to_str().unwrap(), &[], None)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let (_sender, links) = super::tests::mailbox(1, &kernel);
+    let links = Rc::new(RefCell::new(links));
+    let peer = Peer { kernel, links, id: 1, turn: Box::new(|| {}) };
+    let client = Client::connect(
+        Box::new(Queued { peer, reply: None, stopped: true }),
+        b"tui:b".to_vec(),
+        None,
+        clock::now,
+    )
+    .unwrap();
+    let host = Host::over(client, clock::monotonic);
+    let begun = Instant::now();
+    finished(&host, &Editor::new());
+    assert!(begun.elapsed() < Duration::from_secs(5));
+}

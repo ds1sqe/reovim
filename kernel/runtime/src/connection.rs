@@ -210,9 +210,17 @@ impl Connection {
     /// `Create`, and what it cannot is one `debug` line at the proxy,
     /// a Client being believed about nothing.
     fn changed(&self, kernel: &Kernel, rd: Rd, kind: Kind) -> Reply<Out> {
-        if let Some((proxy, id)) = &self.proxy {
-            proxy.changed(kernel, *id, rd, kind);
+        let Some((proxy, id)) = &self.proxy else {
+            return Reply::ok(Out::Unit);
+        };
+        // The whole of its tree is gone: the Client quits.
+        if kind == Kind::Gone
+            && proxy.is_root(rd)
+            && let Some(caller) = self.caller
+        {
+            kernel.leaving(caller);
         }
+        proxy.changed(kernel, *id, rd, kind);
         Reply::ok(Out::Unit)
     }
 

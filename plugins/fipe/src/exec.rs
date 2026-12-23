@@ -21,6 +21,7 @@ use reovim_sdk::{cell, ops};
 use crate::value::{CallError, Mapping, OwnedResources, Resources};
 
 mod fault;
+use fault::fault_line;
 
 struct Api {
     pub home: &'static str,
@@ -448,6 +449,8 @@ impl Executor {
         let _scope = self.scope.enter(pairs);
         let declared = &tables.declarations[declaration];
         let namespace = &tables.namespaces[declared.namespace];
+        let ctx = resources.ctx;
+        let watched = crate::words::watch(ctx, &self.surface, &arguments);
         let result = self.call(
             tables,
             namespace,
@@ -455,9 +458,10 @@ impl Executor {
             &arguments,
             resources,
         );
-        Reply::Value(
-            result.map_err(|e| format!("{namespace}.{}: {e}", declared.label)),
-        )
+        Reply::Value(result.map_err(|error| {
+            let error = crate::words::said(ctx, watched.as_ref(), &error);
+            format!("{namespace}.{}: {error}", declared.label)
+        }))
     }
 
     fn resource(
@@ -709,15 +713,6 @@ fn reported_fault(
     let (line, col) =
         Source::new(text).line_col(fault.span.start.saturating_sub(offset));
     format!("{path}:{line}:{col}: {}", visible(&fault.reason.to_string()))
-}
-
-fn fault_line(path: &str, fault: &fipe::vm::Fault, tables: &Tables) -> String {
-    let namespace = &tables.namespaces[fault.namespace];
-    let reason = visible(&fault.reason.to_string());
-    format!(
-        "{path} [{namespace}:{}..{}]: {reason}",
-        fault.span.start, fault.span.end
-    )
 }
 
 fn visible(text: &str) -> String {

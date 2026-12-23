@@ -34,6 +34,8 @@ pub struct Wait {
     pub listing: Option<Rd>,
     /// The declaration and method whose output a call must answer.
     pub call: Option<(Hash, u16)>,
+    /// When the op was run, for a read that does not wait for ever.
+    since: Option<u64>,
     pub state: State,
 }
 
@@ -47,6 +49,7 @@ impl Wait {
             opening: false,
             listing: None,
             call: None,
+            since: None,
             state: State::Waiting,
         }
     }
@@ -97,6 +100,28 @@ impl Pending {
         self.by_token.get_mut(&token).ok_or(Error::Invalid)?.call =
             Some((api, method));
         Ok(())
+    }
+
+    /// This wait began at `now` and has a limit.
+    pub fn limit(&mut self, token: Token, now: u64) {
+        if let Some(wait) = self.by_token.get_mut(&token) {
+            wait.since = Some(now);
+        }
+    }
+
+    /// The caller's wait taken out when it began too `late`. Its
+    /// producer stays, to close a cookie that arrives after all.
+    pub fn overdue(
+        &mut self,
+        caller: Caller,
+        token: Token,
+        late: impl FnOnce(u64) -> bool,
+    ) -> Option<Wait> {
+        let wait = self.by_token.get(&token)?;
+        let over = wait.caller == caller
+            && matches!(wait.state, State::Waiting)
+            && wait.since.is_some_and(late);
+        if over { self.by_token.remove(&token) } else { None }
     }
 
     /// The same for the `open` that made `handle`, whose `done` the

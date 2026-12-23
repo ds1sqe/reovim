@@ -95,6 +95,7 @@ fn publish(
     {
         return Err(Error::Gone);
     }
+    renamed(proxy, &install.apis)?;
     let calls = kernel.calls(id);
     let known = proxy.state.borrow().to_server.get(&install.client).copied();
     let rd = match (known, &install.after) {
@@ -119,6 +120,16 @@ fn publish(
         state.decls.insert(decl.hash(), decl.clone());
     }
     Ok(rd)
+}
+
+/// One Client gives a name and version one meaning, as Modules do.
+fn renamed(proxy: &Proxy, apis: &[Decl]) -> Result<(), Error> {
+    let state = proxy.state.borrow();
+    let other = |a: &Decl, b: &Decl| {
+        a.api == b.api && a.ver == b.ver && a.hash() != b.hash()
+    };
+    let twice = |api| state.decls.values().any(|known| other(api, known));
+    if apis.iter().any(twice) { Err(Error::Invalid) } else { Ok(()) }
 }
 
 pub(super) fn completed(

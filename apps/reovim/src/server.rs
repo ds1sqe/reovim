@@ -463,12 +463,14 @@ impl Links {
         let end = self.connections.entry(link).or_default();
         let connecting = end.client().is_none();
         let reply = end.handle(kernel, bytes, &mut self.files);
+        let editor = connecting && editor_connection(bytes);
+        let role = if editor { "tui" } else { "cli" };
+        if connecting && let Some(client) = end.client() {
+            kernel.role(client, role);
+        }
         // Only editors serve save state. A piped CLI can be blocked on
         // stdin indefinitely, unable to answer even a lookup.
-        if connecting
-            && let Some(client) = end.client()
-            && editor_connection(bytes)
-        {
+        if editor && let Some(client) = end.client() {
             self.editors.insert(link, client);
         }
         if self.exit_check == ExitCheck::Checking

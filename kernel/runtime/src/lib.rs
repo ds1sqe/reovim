@@ -11,6 +11,7 @@
 extern crate alloc;
 
 mod calls;
+mod clients;
 mod connection;
 mod dispatch;
 mod execution;

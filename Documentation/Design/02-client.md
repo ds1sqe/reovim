@@ -19,6 +19,7 @@ The Client registers what it wants to expose under its own Container:
 ```text
 /session/<id>/client/<cid>/
   capability     Read rd; bytes the Client's Plugins understand
+  role           Read rd; what the Client is: `tui`, `cli` or `log`
   display        optional; present if a Module may push frames
 ```
 
@@ -148,12 +149,17 @@ The shared absent-resource sentinel is preserved without a resource walk.
 Opaque integers and bytes are never interpreted as resource identities.
 A forwarded call stays Pending until the Client sends Done; an unanswered
 Ask returns Pending with the same token. Client serving remains at depth zero.
+An op that only reads the Client's tree ends as Busy when it is asked after two
+seconds without an answer: the later answer is dropped and the op is not sent
+again. Any other op waits for as long as the Client takes.
 This does not introduce local Driver Pending support or make synchronous VM
 execution cooperative.
 
 Every call carries the per-connection sequence from Reply. On reconnect
 the Client presents the credential, repeats unanswered sequences, and
-resumes each watch with `since(cursor)`.
+resumes each watch with `since(cursor)`. Until then its client rd stays, with
+no `self` under it. A Client that quits says that its `self` is gone, and is
+forgotten with its link.
 
 The Rust Client's owned requests retain their original sequence and Pending
 token across turns. Sending and trying a reply never wait for the remote end;

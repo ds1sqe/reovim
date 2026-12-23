@@ -1,10 +1,15 @@
 //! Normalize only Fault coordinates that belong to this submitted source.
 
-use alloc::{string::ToString, vec::Vec};
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
-use fipe::{ir::Unit, vm::Fault};
+use fipe::ir::{Tables, Unit};
+use fipe::vm::Fault;
 use reovim_client_api::diagnostics::Diagnostic;
 use reovim_kernel_interface::Error;
+
+use super::visible;
 
 pub(super) fn diagnostic(
     unit: &Unit,
@@ -39,4 +44,13 @@ pub(super) fn diagnostic(
         code: Vec::new(),
         related: Vec::new(),
     }))
+}
+
+pub(super) fn fault_line(path: &str, fault: &Fault, tables: &Tables) -> String {
+    let namespace = &tables.namespaces[fault.namespace];
+    let reason = visible(&fault.reason.to_string());
+    format!(
+        "{path} [{namespace}:{}..{}]: {reason}",
+        fault.span.start, fault.span.end
+    )
 }

@@ -448,3 +448,69 @@ fn presentation_strips_escapes_without_changing_pipeline_bytes() {
         assert_eq!(server.disk("copied"), bytes);
     }
 }
+
+/// An editor on a link of its own that answers nothing it is asked, and
+/// the path of its client directory.
+fn silent_editor(server: &Server) -> (link::Link, String) {
+    let end = link::open(&server.socket).unwrap();
+    let mut endpoint = Endpoint::default();
+    let mut ask = |message: &Message| {
+        let (_, bytes) = endpoint.send(message);
+        link::send(&end, &bytes, MAX_FRAME_BYTES).unwrap();
+        let bytes = link::recv(&end, MAX_FRAME_BYTES).unwrap();
+        match endpoint.receive(&bytes) {
+            Some((_, Message::Reply(Reply::Ready(Ok(out))))) => out,
+            other => panic!("{other:?}"),
+        }
+    };
+    let credential = b"tui:9".to_vec();
+    let Out::Rds(ids) = ask(&Message::Connect { credential, session: None })
+    else {
+        panic!("connect")
+    };
+    let mut name = |rd| match ask(&Message::Request(Op::Info { rd })) {
+        Out::Info(info) => info.name.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let home = format!("/session/{}/client/{}", name(ids[0]), name(ids[1]));
+    (end, home)
+}
+
+#[test]
+fn a_shell_says_that_a_client_is_silent_or_its_link_down() {
+    let server = Server::start("silent");
+    let (link, home) = silent_editor(&server);
+    let id = home.rsplit('/').next().unwrap();
+    assert_eq!(server.line(&["cat", &format!("{home}/role")]), "tui");
+    let mode = format!("{home}/self/mode");
+    let begun = Instant::now();
+    let said = server.ran(&["cat", &mode]).unwrap_err();
+    let busy =
+        format!("coreutils.cat: Busy: client {id} gave no answer in 2 s");
+    assert!(said.ends_with(&busy), "{said}");
+    assert!(begun.elapsed() < Duration::from_secs(8), "{:?}", begun.elapsed());
+
+    link::close(link);
+    // The server learns of a closed link on its own thread.
+    let begun = Instant::now();
+    while server.ran(&["ls", &home]).unwrap().contains("self") {
+        assert!(begun.elapsed() < Duration::from_secs(10), "still up");
+    }
+    let down = format!("the link of client {id} is down");
+    for path in [mode, format!("{home}/self")] {
+        let said = server.ran(&["cat", &path]).unwrap_err();
+        assert!(said.ends_with(&down), "{path}: {said}");
+    }
+    let from_there = format!("cd \"{home}\"\nls \"self/dev\"");
+    let said = server.ran(&["-c", &from_there]).unwrap_err();
+    assert!(said.ends_with(&down), "{said}");
+    let other = server.ran(&["cat", &format!("{home}/nothing")]).unwrap_err();
+    assert!(other.ends_with("coreutils.cat: Invalid"), "{other}");
+}
+
+#[test]
+fn a_shell_reads_its_own_role() {
+    let server = Server::start("role");
+    let mine = "/session/1/client/1/role";
+    assert_eq!(server.line(&["cat", mine]), "cli");
+}

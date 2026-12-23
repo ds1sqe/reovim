@@ -2473,7 +2473,7 @@ holds "$DIR/relink/v2/conf" 'version2X'
 holds "$DIR/relink/v1/conf" 'version1'
 
 source "$ROOT/apps/reovim/smoke-outside.sh"
-
+source "$ROOT/apps/reovim/smoke-shell.sh"
 # --- suspend joins the input reader; resume starts a fresh one ------
 input_reader() {
     local task name
