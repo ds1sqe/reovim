@@ -201,9 +201,9 @@ impl Vim {
 
     /// Where an undo, or a `redo`, of lines `top` to `bottom` leaves the
     /// cursor. As nvim, it goes back to where it was when it was in
-    /// these lines or beside them, and an undo also to where a selection
-    /// was started or a `:` line typed. `lines` is the count before the
-    /// step.
+    /// these lines or beside them, a closed fold being one line, and an
+    /// undo also to where a selection was started or a `:` line typed.
+    /// `lines` is the count before the step.
     pub(super) fn undo_position(
         &self,
         before: Option<&Change>,
@@ -216,6 +216,7 @@ impl Vim {
         let end = bottom + usize::from(now >= lines);
         let back = |change: &&Change| {
             (top..=end + 1).contains(&(change.cursor.0 + 1))
+                || self.ends_above(change.cursor.0, top)
                 || !redo && change.selected && change.made(top)
         };
         let line = before.filter(back).map_or(top, |change| change.cursor.0);

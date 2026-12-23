@@ -30,7 +30,11 @@ impl Vim {
         let whole = !linewise && len > 0 && all;
         let effect =
             if whole { self.leave_blank_line() } else { self.remove(at, len) };
-        let start = at.min(self.bound());
+        let mut start = at.min(self.bound());
+        // Past the text's end is the last line, or the fold it is in.
+        if linewise && at >= self.bound() {
+            start = self.drawn_line(start).0;
+        }
         let line = self.line_start(start);
         self.window.cursor = if linewise {
             self.at_screen_column(line, self.window.want)

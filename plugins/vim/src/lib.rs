@@ -1159,21 +1159,8 @@ impl Vim {
                 self.window.cursor = self.line_end(self.window.cursor);
                 self.enter_insert()
             }
-            Key::Char('o') => {
-                let indent = self.indent_of(self.window.cursor);
-                self.window.cursor = self.line_end(self.window.cursor);
-                self.enter_insert();
-                self.open_line(&indent)
-            }
-            Key::Char('O') => {
-                let indent = self.indent_of(self.window.cursor);
-                self.window.cursor = self.line_start(self.window.cursor);
-                self.enter_insert();
-                let effect = self.put_str(&alloc::format!("{indent}\n"));
-                self.window.cursor -= 1;
-                self.indent = indent.len();
-                effect
-            }
+            Key::Char('o') => self.open_below(),
+            Key::Char('O') => self.open_above(),
             Key::Char(c @ ('x' | 'X' | 's' | 'S' | 'D' | 'C' | 'Y')) => {
                 self.operate_by_one_key(c, n)
             }
@@ -1368,6 +1355,7 @@ impl Vim {
             .take(n)
             .map(char::len_utf8)
             .sum();
+        self.open_fold();
         let (text, last) = if c == '\n' {
             // One break for the whole count, the cursor on the line
             // it opened.
@@ -2537,6 +2525,7 @@ impl Vim {
         if matches!(self.mode, Mode::Visual(_)) {
             self.window.to_end = self.window.want == usize::MAX;
         }
+        self.fold_settled(typed, &effect);
         effect
     }
 

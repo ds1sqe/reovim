@@ -94,8 +94,8 @@ impl Vim {
         Effect::Moved
     }
 
-    fn fold_reveal(&mut self) -> Effect {
-        let at = self.window.cursor as u64;
+    pub(super) fn fold_reveal(&mut self) -> Effect {
+        let at = self.fold_byte(self.window.cursor) as u64;
         let state = &mut self.window.folds;
         if state.generation == u64::MAX || state.fault.is_some() {
             return self.fold_refused(Error::NoSpace);

@@ -84,7 +84,10 @@ fn busy_retains_closed_header_anchors_across_edits_until_exact_publication() {
     let (epoch, _) = vim.syntax_fold_request(Rd(1)).unwrap().unwrap();
     supply(&mut vim, Err(Error::Busy));
     assert_eq!(vim.window_folds(Rd(1)), Err(Error::Busy));
-    typed(&mut vim, "jA // changed<Esc>");
+    // Typed text would open the fold.
+    let end = vim.text().find("fn outer").unwrap();
+    let end = end + vim.text()[end..].find('\n').unwrap();
+    vim.ran(|vim| vim.replace(end, 0, " // changed".into()));
     assert_eq!(
         vim.supply_syntax_folds(Rd(1), epoch, Ok(&ranges())),
         Err(Error::Stale)

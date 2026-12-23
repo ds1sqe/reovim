@@ -7,6 +7,7 @@
 use super::{Candidate, State};
 use crate::marks::line_of;
 use crate::{Edit, Place, Pos, Vim, WindowState, counted};
+use alloc::vec::Vec;
 use reovim_kernel_interface::Rd;
 
 #[cfg(test)]
@@ -23,6 +24,10 @@ pub struct Moved<'a> {
     put: usize,
     /// Whether what it left of its last line is a line of its own.
     apart: bool,
+    /// Where each line it rewrote ended, and ends now, when it left as
+    /// many as it took. Part of one line put anew is not a rewrite: a
+    /// marker in it is gone.
+    ends: Vec<(usize, usize)>,
 }
 
 /// The lines of a text: where each starts, and the text's length.
@@ -40,21 +45,40 @@ impl<'a> Moved<'a> {
             edit.text.ends_with('\n')
         };
         let put = edit.text.matches('\n').count();
-        Self { edit, first, taken: end - first, put, apart }
+        let taken = end - first;
+        let lines = taken > 0 || starts[first] == from;
+        let ends = if lines && from < to && taken == put {
+            let now = edit.text.match_indices('\n').map(|(at, _)| from + at);
+            let was = starts[first + 1..=end].iter().map(|next| next - 1);
+            was.zip(now).chain([(to, from + edit.text.len())]).collect()
+        } else {
+            Vec::new()
+        };
+        Self { edit, first, taken, put, apart, ends }
     }
 
     pub(super) const fn edit(&self) -> &'a Edit {
         self.edit
     }
 
-    /// The byte `at` after the edit, or none if the edit took it.
+    /// The byte `at` after the edit, or none if the edit took it. On a
+    /// line it rewrote, a byte stays as far from the end: an indent or a
+    /// case that changed leaves a fold's marker where the text has it.
     fn byte(&self, at: usize) -> Option<usize> {
         let from = counted(self.edit.at);
         let to = from + counted(self.edit.len);
         if at < from {
             return Some(at);
         }
-        (at >= to).then(|| at - (to - from) + self.edit.text.len())
+        if at >= to {
+            return Some(at - (to - from) + self.edit.text.len());
+        }
+        let line = self.ends.partition_point(|(was, _)| *was < at);
+        let (was, now) = self.ends.get(line)?;
+        let start = line.checked_sub(1).map_or(from, |i| self.ends[i].1 + 1);
+        now.checked_sub(was - at).filter(|&at| {
+            at >= start && self.edit.text.is_char_boundary(at - from)
+        })
     }
 
     /// A fold's last line after the edit.

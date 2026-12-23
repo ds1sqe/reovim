@@ -176,7 +176,7 @@ fn identity(
     new: &Candidate,
     candidates: &[Candidate],
 ) -> bool {
-    if old.marker != new.marker {
+    if old.range.from != new.range.from {
         return false;
     }
     if old.range.to == new.range.to {
@@ -185,7 +185,8 @@ fn identity(
     // Depth can name a different fold after levels shift at one header.
     old.depth == new.depth
         && !candidates.iter().any(|candidate| {
-            candidate.marker == old.marker && candidate.range.to == old.range.to
+            candidate.range.from == old.range.from
+                && candidate.range.to == old.range.to
         })
 }
 

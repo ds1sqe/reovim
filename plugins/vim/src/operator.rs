@@ -617,7 +617,8 @@ impl Vim {
     /// width there (see `still_a_place`).
     fn span(&mut self, motion: Motion, n: usize) -> Option<Span> {
         if let Motion::Object { inner, kind } = motion {
-            return self.object_span(inner, kind, n);
+            let (from, to, kind) = self.object_span(inner, kind, n)?;
+            return Some(self.over_folds(motion, (from, to, kind)));
         }
         // The motion moves to find the span's end, then everything it
         // did to the cursor and the want is undone: the operator's
@@ -635,9 +636,11 @@ impl Vim {
         let end = self.window.cursor;
         (self.window.cursor, self.window.want, self.keep_want) =
             (start, want, keep);
-        if moved == Effect::Nothing && !self.still_a_place(motion, n) {
+        let stood = moved == Effect::Nothing && end == start;
+        if stood && !self.still_a_place(motion, n) {
             return None;
         }
+        let (start, end, _) = self.over_folds(motion, (start, end, kind));
         let (from, to) = if end >= start { (start, end) } else { (end, start) };
         let inclusive = kind == Extent::Inclusive;
         // As nvim, no line end is taken with the char before it.
@@ -860,6 +863,8 @@ impl Vim {
     ) -> Effect {
         let start = self.line_start(from);
         let end = self.line_end(to);
+        self.window.cursor = start;
+        self.open_fold();
         let tabstop = self.tabstop();
         let shiftwidth = self.shiftwidth();
         let block = self.buffer_state.text[start..end]
@@ -919,20 +924,21 @@ impl Vim {
         if effect == Effect::Nothing { Effect::Moved } else { effect }
     }
 
-    /// `ce` under `c`: on a word's last char, just that char; else
-    /// `e`.
+    /// `ce` under `c`, but a word's last char, or a closed fold, is
+    /// the first word of the count.
     fn change_word_span(&mut self, n: usize, big: bool) -> Option<Span> {
-        let next = self.forward_char(self.window.cursor);
-        let at_end = next >= self.buffer_state.text.len()
-            || self.class_changes(self.window.cursor, next, big);
-        if n == 1 && at_end {
-            return Some((
-                self.window.cursor,
-                next.min(self.buffer_state.text.len()),
-                Extent::Exclusive,
-            ));
+        let at = self.window.cursor;
+        let next = self.forward_char(at);
+        let folded = self.in_fold(at);
+        let whole = folded
+            || next >= self.buffer_state.text.len()
+            || self.class_changes(at, next, big);
+        if n > 1 || !whole {
+            let n = n - usize::from(whole);
+            return self.span(Motion::WordEnd { big }, n);
         }
-        self.span(Motion::WordEnd { big }, n)
+        let (from, to) = if folded { self.drawn_line(at) } else { (at, next) };
+        Some((from, to, Extent::Exclusive))
     }
 
     /// The lines from the one `from` is on to the one `to` is on, as
@@ -1090,32 +1096,6 @@ impl Vim {
             Kind::Block(width) => self.paste_block(after, n, &text, width),
             Kind::Char => self.paste_chars(after, n, &text),
         }
-    }
-
-    pub(crate) fn paste_lines(
-        &mut self,
-        after: bool,
-        n: usize,
-        text: &str,
-    ) -> Effect {
-        let end = self.line_end(self.window.cursor);
-        let last = end >= self.buffer_state.text.len();
-        let at = match (after, last) {
-            (false, _) => self.line_start(self.window.cursor),
-            (true, false) => end + 1,
-            (true, true) => end,
-        };
-        // Move only the separator. Any trailing blanks belong to the copy.
-        let put = if after && last {
-            alloc::format!("\n{text}").repeat(n)
-        } else {
-            alloc::format!("{text}\n").repeat(n)
-        };
-        let effect = self.replace(at, 0, put);
-        let first = at + usize::from(after && last);
-        self.window.cursor = self.first_non_blank(first);
-        self.clamp();
-        effect
     }
 
     fn paste_chars(&mut self, after: bool, n: usize, text: &str) -> Effect {

@@ -8,6 +8,7 @@ use crate::{Effect, Vim};
 
 mod carry;
 mod commands;
+mod drawn;
 mod indent;
 mod progress;
 mod supplied;

@@ -135,6 +135,7 @@ impl Vim {
 
     /// `w`: the start of the next word, an empty line counting as one.
     pub(crate) fn word_forward(&mut self, big: bool) -> Effect {
+        self.leave_fold(true);
         if self.window.cursor >= self.buffer_state.text.len() {
             return Effect::Nothing;
         }
@@ -161,6 +162,7 @@ impl Vim {
     /// the line it is on rather than crossing it, and at the text's
     /// end.
     pub(crate) fn word_forward_op(&mut self, big: bool) -> Effect {
+        self.leave_fold(true);
         if self.window.cursor >= self.buffer_state.text.len() {
             return Effect::Nothing;
         }
@@ -192,6 +194,7 @@ impl Vim {
 
     /// `e`: the end of the word, or of the next one when on an end.
     pub(crate) fn word_end(&mut self, big: bool) -> Effect {
+        self.leave_fold(true);
         if self.window.cursor >= self.buffer_state.text.len() {
             return Effect::Nothing;
         }
@@ -211,6 +214,7 @@ impl Vim {
     /// `b`: the start of the word before, an empty line counting as
     /// one.
     pub(crate) fn word_back(&mut self, big: bool) -> Effect {
+        self.leave_fold(false);
         if self.window.cursor == 0 {
             return Effect::Nothing;
         }

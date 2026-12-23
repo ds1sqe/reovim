@@ -3,7 +3,7 @@
 
 use reovim_client_api::width;
 
-use crate::{Effect, Mode, Vim, counted, moved};
+use crate::{Effect, Mode, Vim, moved};
 
 impl Vim {
     /// The line and column of `at`, in chars from 0.
@@ -143,8 +143,11 @@ impl Vim {
 
     /// The screen cell the cursor wants and is shown at: its char's
     /// first cell, but a tab's last in normal mode, as nvim's
-    /// `curswant` and cursor have it.
+    /// `curswant` and cursor have it, and 0 on a closed fold.
     pub(crate) fn wanted(&self) -> usize {
+        if self.in_fold(self.window.cursor) {
+            return 0;
+        }
         let start = self.line_start(self.window.cursor);
         let cells = self.cells(start, self.window.cursor);
         let here = self.buffer_state.text[self.window.cursor..].chars().next();
@@ -260,25 +263,19 @@ impl Vim {
     /// there, so a selection reaching past a shorter line takes its
     /// newline too.
     pub(crate) fn vertical(&mut self, down: bool) -> Effect {
-        let from = match (down, self.window.folds.covering(self.window.cursor))
-        {
-            (true, Some(fold)) => self.prev_char(counted(fold.to)),
-            (false, Some(fold)) => counted(fold.from),
-            (_, None) => self.window.cursor,
-        };
-        let start = if down {
-            let end = self.line_end(from);
+        let (start, end) = self.drawn_line(self.window.cursor);
+        let next = if down {
             (end < self.bound()).then_some(end + 1)
         } else {
-            self.line_start(from).checked_sub(1).map(|at| self.line_start(at))
+            start.checked_sub(1)
         };
         self.keep_want = true;
-        let Some(start) = start else { return Effect::Nothing };
-        let start = self
-            .window
-            .folds
-            .covering(start)
-            .map_or(start, |fold| counted(fold.from));
+        let Some(next) = next else { return Effect::Nothing };
+        // Insert mode goes up onto the last line of a fold, which opens.
+        let start = match self.mode {
+            Mode::Insert | Mode::Replace => self.line_start(next),
+            _ => self.drawn_line(next).0,
+        };
         self.wanted_in(start, self.window.want)
     }
 
