@@ -144,8 +144,9 @@ impl Editor {
             self.supply_fold_frame(ctx, stay)?;
             self.vim.borrow_mut().advance_folds(window)?;
         }
-        self.vim.borrow_mut().say_folds_left_out(window)?;
-        Ok(())
+        let mut vim = self.vim.borrow_mut();
+        // The next line of a `:g` would take it off the row again.
+        if vim.working() { Ok(()) } else { vim.say_folds_left_out(window) }
     }
 
     pub(super) fn fold_input_waits(

@@ -115,6 +115,7 @@ use references::resolve_reference;
 use source_names::rooted;
 mod repl;
 mod rows;
+mod slices;
 mod syntax_folds;
 mod tab_commands;
 mod view_options;
@@ -419,6 +420,7 @@ pub struct Editor {
     save_refused: Cell<bool>,
     exit_warning: RefCell<Option<String>>,
     spent: Cell<usize>,
+    slices: slices::Slices,
     resolver: RefCell<Option<resolve::Resolver>>,
     diagnostic_lookup: Cell<Option<Result<(), Error>>>,
     pair_service: Cell<Option<Rd>>,
@@ -754,13 +756,22 @@ impl Editor {
             })
             || self.history.borrow().is_some()
             || self.draining.get()
+            || self.slices.rest.get()
             || (self.write_poll.get() && self.writing.borrow().is_some())
     }
 
     /// Whether the bounded deferred-input owner can accept another key.
     #[must_use]
     pub fn input_room(&self) -> bool {
-        self.queue.borrow().len() < PENDING_INPUTS
+        if self.queue.borrow().len() < PENDING_INPUTS {
+            return true;
+        }
+        // The keys of a macro have a bound of their own, and a key that
+        // stops one between two frames has to come in behind them.
+        let queue = self.queue.borrow();
+        let typed = queue.iter().filter(|input| input.origin == TYPED);
+        let work = self.vim.borrow().working() || self.saving_line();
+        work && typed.count() < PENDING_INPUTS
     }
 
     /// Which match the cursor is on, of how many, where the list is
@@ -1349,6 +1360,7 @@ impl Editor {
         let rows = self.sized(ctx)?;
         self.present_output(ctx)?;
         self.stay()?.reads.set(0);
+        self.slice_begins();
         self.stay()?.tree_busy.set(false);
         let pairs = cell::resolve(ctx, ROOT, "/self/pairs/resolve").ok();
         self.pair_service.set(pairs);
@@ -1464,7 +1476,8 @@ impl Editor {
     fn publish_message(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let vim = self.vim.borrow();
         let (seq, level, text) = vim.notice();
-        if self.message_seq.get() == seq {
+        // What a line of a `:g` says is not yet what the `:g` says.
+        if self.message_seq.get() == seq || vim.working() {
             return Ok(());
         }
         let text = String::from(text);
@@ -1600,7 +1613,16 @@ impl Editor {
         // fill instead, and the keys behind it run in the frame the
         // landing happens in.
         if self.vim.borrow().waiting() {
-            return self.waited(ctx);
+            let on = self.waited(ctx)?;
+            self.publish_message(ctx)?;
+            return Ok(on);
+        }
+        // One key a frame while the input drains, and no pause between.
+        if self.draining.get()
+            && self.running_keys()
+            && let Some(cut) = self.interrupting()
+        {
+            return self.cut_wait(ctx, cut);
         }
         if !self.run_held_quit(ctx)?
             && !self.settle_input(ctx, BindingTurn::Keyboard)?
@@ -1693,85 +1715,16 @@ impl Editor {
         result.map(|()| true)
     }
 
-    /// One turn of a frame while a search waits: the key that ends it,
-    /// or one crank of its fill. `false` where the frame has spent its
-    /// reads, which is what ends the frame and leaves the rest to the
-    /// next one.
-    fn waited(&self, ctx: &dyn Calls) -> Result<bool, Error> {
-        if let Some(cut) = self.interrupting() {
-            return self.cut_wait(ctx, cut);
-        }
-        if self.clipboard_read.borrow().is_some() {
-            return Ok(false);
-        }
-        let row = self.vim.borrow().row_wants();
-        if let Some(want) = row {
-            return self.row_waited(ctx, &want);
-        }
-        let tree = self.vim.borrow().tree_wants();
-        if tree.is_some() && self.stay()?.tree_busy.get() {
-            return Ok(false);
-        }
-        if let Some(want) = tree {
-            self.tree_read(ctx, &want)?;
-            self.tail();
-            return Ok(true);
-        }
-        if self.stay()?.reads.get() >= READS {
-            return Ok(false);
-        }
-        let wanted = self.vim.borrow_mut().wants();
-        let Some(want) = wanted else { return Ok(false) };
-        let effect = self.sought(ctx, &want)?;
-        self.performed(ctx, effect)?;
-        self.tail();
-        Ok(true)
-    }
-
-    fn cut_wait(&self, ctx: &dyn Calls, cut: usize) -> Result<bool, Error> {
-        if self.notebook_cut(ctx, cut)? {
-            return Ok(false);
-        }
-        self.drop_wait(ctx, cut).map(|()| true)
-    }
-
-    fn drop_wait(&self, ctx: &dyn Calls, cut: usize) -> Result<(), Error> {
-        // Search cancellation drains through its key, preserving later input.
-        self.interrupted_inputs(ctx, cut)?;
-        if let Some((_, held)) = self.clipboard_read.borrow_mut().take() {
-            ops::shut(ctx, &[held]);
-        }
-        self.vim.borrow_mut().interrupted();
-        self.stay()?.searching.set(NONE);
-        self.tail();
-        Ok(())
-    }
-
-    /// Where the key that ends a wait stands in the queue: the first
-    /// `<C-c>` anywhere in it, or an `<Esc>` that is its front key.
-    ///
-    /// An `<Esc>` behind another key belongs to that key, `ix<Esc>`
-    /// typed while a search waits being an insert at the landing; a
-    /// fed one is a key of its run and waits as any other does.
-    fn interrupting(&self) -> Option<usize> {
-        let queue = self.queue.borrow();
-        let typed = |input: &Input, key: Key| {
-            input.origin == TYPED && input.press.key == key.code()
-        };
-        let ctrl_c =
-            queue.iter().position(|input| typed(input, Key::Ctrl('c')));
-        let esc = queue
-            .front()
-            .is_some_and(|input| typed(input, Key::Esc))
-            .then_some(0);
-        ctrl_c.or(esc)
-    }
-
     /// One effect performed as a key's is, with the clipboard after
     /// it; a failure leaves nothing queued behind it.
     fn performed(&self, ctx: &dyn Calls, effect: Effect) -> Result<(), Error> {
         let operation = key_operation(&effect);
-        self.finish_effect(ctx, operation, self.act(ctx, effect))
+        if let Effect::Command(command) = &effect {
+            self.slicing(&command.line, true);
+        }
+        let result = self.act(ctx, effect);
+        self.slices.asked.set(false);
+        self.finish_effect(ctx, operation, result)
     }
 
     fn finish_effect(
@@ -2366,38 +2319,6 @@ impl Editor {
         self.publish_hints(ctx)?;
         self.publish_options(ctx)?;
         Ok(self.vim.borrow_mut().saying())
-    }
-
-    /// Retire a completed selection; a save job retains its remaining lines.
-    fn global_lines(&self, ctx: &dyn Calls) -> Result<(), Error> {
-        let mut result = self.global_step(ctx);
-        while result == Ok(true) && !self.save_awaited() {
-            result = self.global_step(ctx);
-        }
-        if result == Ok(true)
-            && let Some(write) = self.writing.borrow_mut().as_mut()
-        {
-            write.global = true;
-            return Ok(());
-        }
-        let result = result.map(|_| ());
-        self.vim.borrow_mut().unpicked();
-        if result.is_err() {
-            self.reloaded(ctx)?;
-        }
-        result
-    }
-
-    /// No borrow is held while a line calls back through the tree. A
-    /// line that rang, or asked the region away, is the run's last.
-    fn global_step(&self, ctx: &dyn Calls) -> Result<bool, Error> {
-        let next = self.vim.borrow_mut().next_marked();
-        let Some(effect) = next else { return Ok(false) };
-        match effect {
-            Effect::Command(command) => self.ex_command(ctx, &command.line)?,
-            effect => self.act(ctx, effect)?,
-        }
-        Ok(!self.vim.borrow().ringing() && !self.stay()?.asked.get())
     }
 
     /// The full name `token` stands for, an exact lookup under Vim's

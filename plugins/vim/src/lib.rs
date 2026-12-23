@@ -43,6 +43,7 @@ mod replace;
 mod rows;
 mod scrolling;
 mod search;
+mod slices;
 pub use references::heading_line;
 pub mod options;
 pub mod tab_command;
@@ -70,6 +71,7 @@ pub use rows::{RowWant, Scroll};
 /// How far the search Module's fill got, which the host hands over
 /// beside the matches themselves: see [`Vim::matched`].
 pub use search::Filled;
+pub use slices::Pause;
 pub use visual::Visual;
 
 use reovim_client_api::resolver::Outcome;
@@ -642,6 +644,7 @@ pub struct Vim {
     bell: bool,
     // One stay.
     global: global::Global,
+    job: Option<slices::Job>,
     mode: Mode,
     replacing: replace::Replacing,
     repeating: insert::Repeating,
@@ -994,6 +997,7 @@ impl Vim {
         self.tree_selected = None;
         self.window.row_top = None;
         self.row_want = None;
+        self.left_work();
         if self.found.waiting.take().is_some()
             || self.tree_wait.take().is_some()
             || self.row_wait.take().is_some()
@@ -2615,11 +2619,8 @@ impl Vim {
         arrive: Option<Goto>,
     ) {
         self.buffer_state.paging = None;
-        self.row_wait = None;
         self.window.row_top = None;
-        self.row_want = None;
-        self.tree_wait = None;
-        self.tree_selected = None;
+        self.left_waits();
         self.arrived(source);
         self.window.buffer = Some(over);
         self.window.source = source;
@@ -2816,38 +2817,6 @@ impl Vim {
         self.absolute_effect(effect)
     }
 
-    /// The one record a frame reads of the resolver: the mode, what a
-    /// command has typed so far, and the continuation an outcome
-    /// waits on. Read once beside [`Vim::view`]; the host reads no
-    /// field beside it, the row's own word being in the `View` the
-    /// same read answers.
-    #[must_use]
-    pub fn state(&self) -> State {
-        State {
-            mode: self.mode.code(),
-            showcmd: self.showcmd(),
-            waiting: self.waited_on(),
-        }
-    }
-
-    /// The continuation an outcome is waiting to be answered on: a
-    /// search's own list while a motion waits on it, else the put
-    /// waiting for the clipboard, and 0 where nothing waits.
-    const fn waited_on(&self) -> u64 {
-        if let Some(waiting) = &self.row_wait {
-            return waiting.request.epoch;
-        }
-        if let Some(waiting) = &self.tree_wait {
-            waiting.epoch()
-        } else if self.waiting() {
-            self.found.epoch
-        } else if let Some(put) = self.put {
-            put.continuation
-        } else {
-            0
-        }
-    }
-
     /// What to show in a region of `rows` rows: the first byte of the
     /// first line shown, which moves to keep the cursor in it, the
     /// cursor itself and its shape, the selection and the search
@@ -2892,6 +2861,7 @@ impl Vim {
         match self.mode {
             _ if !self.message.is_empty() => self.message.clone(),
             Mode::Command => String::new(),
+            _ if self.working() => self.work_word(),
             _ if self.waiting() || self.found.shown.is_some() => {
                 self.count_word()
             }
@@ -2906,6 +2876,7 @@ impl Vim {
         let mut status = match self.mode {
             _ if !self.message.is_empty() => self.message.clone(),
             Mode::Command => self.prompt_status(),
+            _ if self.working() => self.work_word(),
             _ if self.waiting() || self.found.shown.is_some() => self.row(),
             Mode::Normal => String::new(),
             Mode::Insert => String::from("-- INSERT --"),

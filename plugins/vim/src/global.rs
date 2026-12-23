@@ -1,17 +1,16 @@
 //! Global command selection and line deletion.
 
 use alloc::collections::VecDeque;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::iter::once;
 
-use reovim_pattern::{Pattern, Spent};
+use reovim_pattern::Pattern;
 
-use crate::bins::canonical;
 use crate::edits::spliced;
 use crate::operator::{Extent, Operator, Took};
-use crate::{Edit, Effect, Kind, Register, Vim, counted, edited, ex_parts};
+use crate::slices::Choice;
+use crate::{Edit, Effect, Kind, Register, Vim, counted, edited};
 
 /// A run's still-live lines and its Ex command.
 #[derive(Debug, Default)]
@@ -20,13 +19,13 @@ pub struct Global {
     pub(crate) command: String,
     pub(crate) busy: bool,
     /// The cursor and the wanted column an undo of the run goes back to.
-    from: (Option<(usize, usize)>, usize),
+    pub(crate) from: (Option<(usize, usize)>, usize),
     /// Whether the command is a `:s` or a `:d` of the marked line alone,
     /// which then goes over all of them at once.
     pub(crate) whole: bool,
     /// Once a `:d` went over all of them: whether it took the last line
     /// of the text.
-    gone: Option<bool>,
+    pub(crate) gone: Option<bool>,
 }
 
 /// What `:d` was given: a register, and how many lines from the last of
@@ -39,6 +38,20 @@ struct Taking {
 impl Vim {
     /// Select everything before any command changes the text.
     pub fn picked(
+        &mut self,
+        range: (usize, usize),
+        spec: &str,
+        invert: bool,
+    ) -> bool {
+        self.picking(range, spec, invert)
+            && self.work(&mut || true)
+            && self.chosen()
+    }
+
+    /// Begin a [`Self::picked`] that [`Self::work`] goes on with and
+    /// [`Self::chosen`] ends. False, with a message, for a spec that is
+    /// none.
+    pub fn picking(
         &mut self,
         range: (usize, usize),
         spec: &str,
@@ -70,46 +83,17 @@ impl Vim {
             self.not_found();
             return false;
         };
-        let found: Result<VecDeque<_>, Spent> = self
-            .buffer_state
-            .text
-            .split('\n')
-            .take(self.line_count())
-            .enumerate()
-            .skip(range.0)
-            .take(
-                range.1.min(self.line_count() - 1).saturating_sub(range.0) + 1,
-            )
-            .filter_map(|(line, text)| {
-                pattern
-                    .find(text, 0)
-                    .map(|found| (found.is_some() != invert).then_some(line))
-                    .transpose()
-            })
-            .collect();
-        let Ok(lines) = found else {
-            self.too_costly();
-            return false;
-        };
-        let word = if invert { "found in every line" } else { "not found" };
-        if lines.is_empty() {
-            self.noted(4, format!("Pattern {word}: {source}"));
-            return false;
-        }
-        self.undo_to_typed();
-        let undone = &mut self.buffer_state.undone;
-        let from = (undone.saved.take(), undone.want);
-        let (address, name, ..) = ex_parts(command);
-        let alone = matches!(canonical(name), "substitute" | "delete");
-        self.global = Global {
-            lines,
-            command: command.into(),
-            busy: true,
-            from,
-            whole: alone && address.is_empty(),
-            gone: None,
-        };
-        self.set_previous();
+        let command = String::from(command);
+        let range = (range.0, range.1.min(self.line_count() - 1));
+        self.begin_choice(Choice {
+            pattern,
+            source,
+            command,
+            invert,
+            range,
+            first: range.0,
+            lines: VecDeque::new(),
+        });
         true
     }
 

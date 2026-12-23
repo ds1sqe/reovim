@@ -38,7 +38,13 @@ impl Editor {
         Ok(())
     }
 
+    /// Drop what waits behind a command that failed. What was typed while
+    /// long work ran stays, as it does when typed after a shorter one.
     pub(super) fn clear_inputs(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        if self.slices.carried.get() {
+            self.queue.borrow_mut().retain(|input| input.origin == TYPED);
+            return Ok(());
+        }
         let stay = self.stay()?;
         let pending = stay.keyboard_pending.get();
         if pending != 0 {
@@ -144,7 +150,9 @@ impl Editor {
         let Effect::Command(command) = effect else {
             return self.performed(ctx, effect);
         };
+        self.slicing(&command.line, true);
         let result = self.stale(ctx, None, |ctx| self.line(ctx, &command.line));
+        self.slices.asked.set(false);
         self.finish_effect(
             ctx,
             reovim_plugin_vim::ex_parts(&command.line).1,

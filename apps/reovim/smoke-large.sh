@@ -66,3 +66,76 @@ ended largest
 [[ "$ENDED" == 0 ]] || fail 'the file of 60 MiB did not quit'
 cmp -s "$DIR/large/want" "$DIR/large/h" || fail 'the file of 60 MiB changed'
 rm -r "$DIR/large"
+
+# A long command shows how far it is, takes Ctrl-C with what it did so
+# far as one change, and ends with the editor on a signal.
+mkdir "$DIR/long"
+row="$(printf 'a%.0s' {1..60})"
+{ echo top; { yes "$row" || true; } | head -n 100000; } > "$DIR/long/f"
+cp "$DIR/long/f" "$DIR/long/want"
+start long "$DIR/long" "$BIN f"
+editing long f
+# The pattern tries each row in many ways, for nothing.
+for line in '%' 'g/./' 'g/./.'; do
+    keys long : "${line}s/top\\|a*a*a*c/x/" Enter
+    # The choice of a `:g` comes first, and then its command.
+    shown long ':s  [0-9.]*%\|:g  [0-9]* lines left'
+    keys long C-c
+    shown long Interrupted bottom
+    keys long g g
+    shown long '^x  '
+    keys long u
+    shown long '^top  '
+done
+keys long q a A . Escape j q u g g 99999@a
+shown long '^aa*\.  '
+# Ctrl-C does not wait behind what was typed before it.
+"${TMUX[@]}" send-keys -t long -l "$(printf 'j%.0s' {1..1000})"
+keys long C-c
+shown long Interrupted bottom
+keys long : q ! Enter
+ended long
+[[ "$ENDED" == 0 ]] || fail 'the editor did not quit after long commands'
+
+# The terminal is read once the editor let it go, before the pane's own
+# shell ends.
+for signal in TERM HUP INT; do
+    start "long$signal" "$DIR/long" "(echo \$BASHPID > pid; exec $BIN f); \
+        code=\$?; stty -a > stty; (exit \$code)"
+    editing "long$signal" f
+    keys "long$signal" : '%s/a*a*a*c/x/' Enter
+    shown "long$signal" ':s  [0-9.]*%'
+    kill -s "$signal" "$(< "$DIR/long/pid")"
+    ended "long$signal"
+    [[ "$ENDED" == 1 ]] || fail "SIG$signal in a long command: exit $ENDED"
+    grep -q ' icanon' "$DIR/long/stty" || fail "tty left raw after SIG$signal"
+    alternate="$("${TMUX[@]}" display -p -t "long$signal" '#{alternate_on}')"
+    [[ "$alternate" == 0 ]] || fail "alternate screen left on: SIG$signal"
+    cmp -s "$DIR/long/want" "$DIR/long/f" || fail "SIG$signal wrote the file"
+done
+
+# A press in the other window waits, with the keys after it, for a macro
+# to end: its keys belong to the window it began in.
+for name in one two; do
+    { yes "$name" || true; } | head -n 3000 > "$DIR/long/$name"
+done
+{ echo zone; tail -n +2 "$DIR/long/one"; } > "$DIR/long/want-one"
+sed '1,2001s/$/!/' "$DIR/long/two" > "$DIR/long/want-two"
+start press "$DIR/long" "$BIN one"
+editing press one
+keys press : 'vsplit two' Enter
+shown press '^two'
+keys press q a A ! Escape j q
+shown press '^two!'
+keys press 2000@a
+"${TMUX[@]}" send-keys -t press -l $'\e[<0;60;3M\e[<0;60;3m'
+keys press g g 0 i z Escape
+shown press zone
+keys press : wqa Enter
+ended_saving press
+[[ "$ENDED" == 0 ]] || fail 'the editor did not quit after a held press'
+for name in one two; do
+    cmp -s "$DIR/long/want-$name" "$DIR/long/$name" \
+        || fail "a press in a long macro: $name"
+done
+rm -r "$DIR/long"

@@ -9,6 +9,10 @@ use reovim_sdk::{cell, decode, ops};
 impl Editor {
     pub(super) fn pointer_input(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let Some(h) = self.pointer.get() else { return Ok(()) };
+        // What comes in behind long work waits until it is over.
+        if self.at_work() {
+            return Ok(());
+        }
         let mut events: alloc::vec::Vec<pointer::Event> =
             alloc::vec::Vec::new();
         let mut taken = 0;

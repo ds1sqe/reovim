@@ -179,10 +179,11 @@ fn global(
                 Err(_) => return Ok(Err(vim.saying())),
             }
         };
-        vim.picked(range, spec, invert)
+        vim.picking(range, spec, invert)
     };
-    if picked {
-        editor.global_lines(ctx)?;
+    let sliced = editor.slices.asked.take();
+    if picked && editor.work(ctx, sliced) && editor.vim.borrow_mut().chosen() {
+        editor.global_lines(ctx, sliced)?;
     }
     let vim = editor.vim.borrow();
     let failed = vim.ringing();
@@ -223,6 +224,7 @@ impl Editor {
     ) -> Result<(), Error> {
         use reovim_client_api::exec;
         use reovim_kernel_interface::Rights;
+        self.keep_line(line, bound);
         let (range, name, bang, tail) = match command_parts(line, false) {
             Ok(parts) => parts,
             Err(error) => {

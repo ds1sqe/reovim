@@ -664,6 +664,7 @@ impl Editor {
                 return self.publish_message(ctx);
             }
             Err(error) => {
+                self.vim.borrow_mut().unpicked();
                 self.save_finished(ctx, format!("{error:?}"))?;
                 return Err(error);
             }
@@ -679,7 +680,7 @@ impl Editor {
             return self.finish_quit(ctx, how).and(finished);
         }
         if write.global
-            && let Err(error) = self.global_lines(ctx)
+            && let Err(error) = self.global_lines(ctx, false)
         {
             self.save_finished(ctx, format!("{error:?}"))?;
             return Err(error);

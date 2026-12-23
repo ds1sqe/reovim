@@ -75,6 +75,7 @@ impl Editor {
             self.save_finished(ctx, SAVE_CANCELLED.into()).and(closed)
         } else {
             write.quit = None;
+            write.global = false;
             write.let_go = true;
             self.writing.replace(Some(write));
             Ok(())
@@ -130,6 +131,8 @@ impl Editor {
         self.held_quit.set(None);
         self.vim.borrow_mut().unpicked();
         self.save_refused.set(true);
+        // Also what was typed while long work ran, which `clear_inputs` keeps.
+        self.slices.carried.set(false);
         // A key can be on its way in the turn that has the refusal.
         let stay = self.stay()?;
         let keys = stay.surface.region()?.take_keys(ctx)?.len() as u64;

@@ -894,17 +894,13 @@ impl Vim {
     }
 
     fn focus_seam(&mut self) {
+        self.left_waits();
         self.pending = Pending::default();
         self.held = Held::default();
         self.resolving = None;
         self.found = Found::default();
         self.found.epoch = self.continuing();
         self.preview = None;
-        self.row_wait = None;
-        self.row_answer = None;
-        self.row_want = None;
-        self.tree_wait = None;
-        self.tree_selected = None;
         self.joining = false;
         self.indent = 0;
         self.repeat.record.clear();

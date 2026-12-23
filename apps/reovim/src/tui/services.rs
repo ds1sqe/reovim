@@ -37,6 +37,8 @@ pub(super) fn editor(
     editor.set_home_directory(home);
     editor.observe_startup(crate::startup::observer());
     editor.hold_init(true);
+    // Long work goes on between frames, each as long as one at 60 a second.
+    editor.slice_after(16_000_000);
     // Only a local writer can wake the terminal with its result.
     editor.poll_writes(links.is_none());
     editor

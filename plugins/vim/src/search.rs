@@ -300,6 +300,7 @@ impl Vim {
         self.found.waiting.is_some()
             || self.tree_wait.is_some()
             || self.row_wait.is_some()
+            || self.working()
     }
 
     /// `<C-c>`, or `<Esc>` as the next key, while a search waits: the

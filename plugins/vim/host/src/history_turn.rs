@@ -175,7 +175,11 @@ impl Editor {
             self.draining.set(!drained);
             return Ok(());
         }
-        while !self.window_changed.replace(false) && self.step(ctx)? {}
+        while !self.work_over()
+            && !self.window_changed.replace(false)
+            && self.step(ctx)?
+            && !self.run_paused(ctx)
+        {}
         Ok(())
     }
 }

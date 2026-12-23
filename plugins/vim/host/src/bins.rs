@@ -432,13 +432,21 @@ impl Editor {
         args: subst::Args,
     ) -> Result<String, Error> {
         let subst::Args { address, spec } = args;
-        self.did(ctx, move |vim| {
-            let lines = match vim.lines_of(&address) {
-                Ok(lines) => lines,
-                Err(effect) => return effect,
-            };
-            vim.substitute(lines, spec.strip_prefix('/').unwrap_or(&spec))
-        })
+        let sliced = self.slices.asked.take();
+        let mut begun = false;
+        let said = self.did(ctx, |vim| {
+            vim.left_work();
+            let spec = spec.strip_prefix('/').unwrap_or(&spec);
+            let lines = vim.lines_of(&address);
+            let refused =
+                lines.and_then(|lines| vim.substitution(lines, spec)).err();
+            begun = refused.is_none();
+            refused.unwrap_or(Effect::Nothing)
+        })?;
+        if !begun || !self.work(ctx, sliced) {
+            return Ok(said);
+        }
+        self.did(ctx, Vim::substituted)
     }
 }
 

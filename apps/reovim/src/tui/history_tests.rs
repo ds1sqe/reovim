@@ -711,7 +711,7 @@ fn lookahead(queued: &mut super::Ahead) {
     assert!(event.is_none());
     assert!(!queued.is_empty(), "full queue retains admitted lookahead");
     assert!(
-        super::next_pointer(&mut super::Ahead::new(), false)
+        super::typed::next_pointer(&mut super::Ahead::new(), false)
             .unwrap_or_else(|error| panic!("{error}"))
             .is_none()
     );

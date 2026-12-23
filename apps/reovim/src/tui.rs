@@ -31,12 +31,13 @@ pub use attached::remote;
 use attached::{GONE, native, work};
 mod exit;
 pub use exit::{Served, finish_terminal};
+mod input;
+use input::{acting, pointer_step};
 mod services;
 use services::Services;
 mod typed;
 use typed::{
-    Ahead, Drawing, drop_refused, next_pointer, pending_input, save_stop,
-    terminal_input,
+    Ahead, Drawing, drop_refused, pending_input, save_stop, terminal_input,
 };
 
 /// Poll input before background work. The bare form also serves peers.
@@ -591,11 +592,13 @@ fn drive(
         let fault_changed = next_fault != fault;
         fault = next_fault;
         let admit = editor.input_room();
+        let working = editor.at_work();
         let event = match save_stop(&mut queued, editor)? {
-            Some(stop) => Some(stop),
-            None => pending_input(&mut queued, admit, serve)
-                .or_else(|failure| hosted_notice(tui, failure))?,
+            Some(stop) => Ok(Some(stop)),
+            None if working => serve(admit),
+            None => pending_input(&mut queued, admit, serve),
         };
+        let event = event.or_else(|failure| hosted_notice(tui, failure))?;
         #[cfg(test)]
         history_tests::before_background(event);
         let event = if event.is_some() {
@@ -611,6 +614,7 @@ fn drive(
                 &mut pick_slice,
             )?
         };
+        let event = if working { acting(&mut queued, event)? } else { event };
         let event = if !admit && term::size()? != drawn {
             Some(term::Event::Resize)
         } else {
@@ -663,44 +667,6 @@ fn drive(
         if quiet {
             prepare_idle(editor, &host.own(), idle.elapsed());
         }
-    }
-}
-
-fn pointer_step(
-    tui: &mut Tui,
-    point: term::Pointer,
-    queued: &mut Ahead,
-    editor: &Editor,
-) -> Result<Step, Fail> {
-    let mut next = Some(point);
-    for index in 0..4 {
-        let Some(point) = next.take() else { break };
-        let posted = tui.pointer(pointer_event(point));
-        tui.service("pointer input", posted);
-        if index < 3 {
-            next = next_pointer(queued, editor.input_room())?;
-        }
-    }
-    tui.tick().map_err(Into::into)
-}
-
-fn pointer_event(
-    point: term::Pointer,
-) -> reovim_client_api::windows::pointer::Event {
-    reovim_client_api::windows::pointer::Event {
-        seq: 0,
-        when: 0,
-        source: reovim_client_api::NONE,
-        window: reovim_client_api::NONE,
-        mapping: 0,
-        row: i64::from(point.row),
-        col: i64::from(point.col),
-        action: point.action,
-        button: point.button,
-        modifiers: point.modifiers,
-        dy: point.dy.saturating_mul(3),
-        dx: point.dx.saturating_mul(3),
-        host_momentum: false,
     }
 }
 
@@ -934,6 +900,8 @@ pub mod history_tests;
 mod children_tests;
 #[cfg(test)]
 mod diagnostic_tests;
+#[cfg(test)]
+mod input_tests;
 #[cfg(test)]
 mod leave_tests;
 #[cfg(test)]

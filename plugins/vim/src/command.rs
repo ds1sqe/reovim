@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use reovim_pattern::{Pattern, Spent, expand};
 
 use crate::edits::{minimal_edit, spliced};
+use crate::slices::Substitution;
 use crate::{Command, Edit, Effect, Key, Mode, Motion, Vim, edited};
 
 /// Lines from 0, both ends included.
@@ -541,49 +542,57 @@ impl Vim {
     /// rest of the line past the name, spaces and all, which is why it
     /// reaches this parser whole and not as tokens.
     pub fn substitute(&mut self, lines: Lines, spec: &str) -> Effect {
+        if let Err(effect) = self.substitution(lines, spec) {
+            return effect;
+        }
+        self.work(&mut || true);
+        self.substituted()
+    }
+
+    /// Begin a [`Self::substitute`] that [`Self::work`] goes on with and
+    /// [`Self::substituted`] ends. The text stays as it is meanwhile, so
+    /// what the lines so far changed is whole after any of them.
+    ///
+    /// # Errors
+    /// The refusal of a pattern that is none, which has its message.
+    pub fn substitution(
+        &mut self,
+        lines: Lines,
+        spec: &str,
+    ) -> Result<(), Effect> {
         let parts: Vec<&str> = split_unescaped(spec, '/');
         let flags = parts.get(2).copied().unwrap_or("");
-        let (global, ignore) = (flags.contains('g'), flags.contains('i'));
+        let (all, ignore) = (flags.contains('g'), flags.contains('i'));
         let (source, replacement) = self.repeated(&parts, spec.is_empty());
         let options = self.search.options;
         let ignorecase = ignore || (options.ignorecase && !flags.contains('I'));
         let Some(pattern) =
             Pattern::parse(&source, ignorecase, options.smartcase && !ignore)
         else {
-            return self.missing(&source);
+            return Err(self.missing(&source));
         };
-        // One walk down the text, which stays as it is meanwhile: what
-        // the lines so far changed is whole after any of them.
-        let whole = self.global.whole;
         let over = self.lines_over(lines);
-        let marks = &self.buffer_state.marks;
-        let edits: Result<Vec<Edit>, Spent> = over
-            .iter()
-            .map(|&line| {
-                let (start, end) = marks.span(line);
-                let old = &self.buffer_state.text[start..end];
-                let text = substituted(old, &pattern, &replacement, global)?;
-                Ok(text.map(|text| self.rebuilt(start, end, text)))
-            })
-            .filter_map(Result::transpose)
-            .collect();
-        let Ok(edits) = edits else { return self.too_costly() };
-        let last = over.last().map(|&line| marks.span(line));
-        let last = last.filter(|_| whole);
-        if edits.is_empty() && self.global.busy {
-            self.window.cursor = last.map_or(self.window.cursor, |at| at.0);
-            return Effect::Nothing;
-        }
-        if edits.is_empty() {
-            return self.missing(&source);
-        }
-        self.replace_lines(edits, last.map(|at| at.1))
+        self.begin_substitution(Substitution {
+            pattern,
+            source,
+            replacement,
+            all,
+            over,
+            done: 0,
+            edits: Vec::new(),
+        });
+        Ok(())
     }
 
     /// Line `start..end` as `text`: the narrowest edit its rebuild
     /// admits, not the whole line. `[` and `]` must land on what
     /// changed, not on a byte the substitution only carried along.
-    fn rebuilt(&self, start: usize, end: usize, mut text: String) -> Edit {
+    pub(crate) fn rebuilt(
+        &self,
+        start: usize,
+        end: usize,
+        mut text: String,
+    ) -> Edit {
         self.owed_eol(start, end - start, &mut text);
         let old = &self.buffer_state.text[start..end];
         minimal_edit(start, old, &text, true)
@@ -592,7 +601,7 @@ impl Vim {
     /// The end of a `:s`: `edits`, one a line from top to bottom,
     /// change the text as one. `last` is where the last line of a `:g`
     /// ended, on which nvim leaves the cursor, changed or not.
-    fn replace_lines(
+    pub(crate) fn replace_lines(
         &mut self,
         mut edits: Vec<Edit>,
         last: Option<usize>,
@@ -618,7 +627,7 @@ impl Vim {
 /// `line` with its matches replaced, or `None` when there are none,
 /// or [`Spent`] when the matcher never found out. An empty match at
 /// the line's end is not one after the first try.
-fn substituted(
+pub fn substituted(
     line: &str,
     pattern: &Pattern,
     replacement: &str,
