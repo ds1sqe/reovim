@@ -16,7 +16,7 @@ use core::cell::{OnceCell, RefCell};
 use core::fmt::Write as _;
 
 use reovim_client_api::chrome::regions::Context;
-use reovim_client_api::{BLOCK, NONE, draft, open, window};
+use reovim_client_api::{BLOCK, NONE, draft, open, width, window};
 use reovim_client_region::{Region, Surface, bufferlist, drafted};
 use reovim_kernel_interface::{
     Booted, Calls, Driver, Error, Flags, Handle, Module, Rd, Reply, Rights,
@@ -42,7 +42,15 @@ struct Statusline {
     buffer: OnceCell<(Rd, Handle)>,
     cells: OnceCell<Cells>,
     text: RefCell<String>,
-    parts: RefCell<Option<(String, String)>>,
+    parts: RefCell<Option<Parts>>,
+}
+
+struct Parts {
+    /// The file's name, where the cursor is, and the revision.
+    summary: String,
+    word: String,
+    /// The editor waits for a key and says for which in `word`.
+    waits: bool,
 }
 
 struct Cells {
@@ -134,11 +142,33 @@ impl Statusline {
             )?));
         }
         let parts = self.parts.borrow();
-        let (summary, mode) = parts.as_ref().ok_or(Error::Busy)?;
-        let mut line = summary.clone();
+        let parts = parts.as_ref().ok_or(Error::Busy)?;
+        let mut line = parts.summary.clone();
         append(&mut line, &ruler(ctx, window, view.over)?);
-        Ok(format!("{line}   {mode}"))
+        line.push_str("   ");
+        if parts.waits {
+            let cols = self.surface.region()?.size(ctx)?.cols;
+            let cols = usize::try_from(cols).unwrap_or(usize::MAX);
+            let word = parts.word.chars().map(width).sum();
+            line = tail(line, cols.saturating_sub(word));
+        }
+        Ok(line + &parts.word)
     }
+}
+
+/// The end of `line` in `room` cells. The file name in front gives way.
+fn tail(line: String, room: usize) -> String {
+    if line.chars().map(width).sum::<usize>() <= room {
+        return line;
+    }
+    let mut used = usize::from(room != 0);
+    let cut = line.char_indices().rev().find(|(_, c)| {
+        used += width(*c);
+        used > room
+    });
+    let from = cut.map_or(0, |(at, c)| at + c.len_utf8());
+    let mark = if room == 0 { "" } else { "…" };
+    format!("{mark}{}", &line[from..])
 }
 
 fn ruler(mut ctx: &dyn Calls, window: Rd, over: Rd) -> Result<String, Error> {
@@ -178,7 +208,7 @@ fn row(
     view: &window::View,
     ask: &open::Ask,
     context: &Context,
-) -> Result<(String, String), Error> {
+) -> Result<Parts, Error> {
     for rd in [context.mode, context.pending, context.recording, context.search]
     {
         if rd != NONE {
@@ -218,7 +248,8 @@ fn row(
     if word.is_empty() && !matches!(mode.as_str(), "" | "normal" | "command") {
         word = format!("-- {} --", mode.to_uppercase());
     }
-    append(&mut word, &fact(ctx, context.pending)?);
+    let pending = fact(ctx, context.pending)?;
+    append(&mut word, &pending);
     let recording = fact(ctx, context.recording)?;
     if !recording.is_empty() {
         append(
@@ -237,7 +268,8 @@ fn row(
         String::new()
     };
     append(&mut revision, &flush);
-    Ok((format!("{name}  {line}:{col}  {revision}"), word))
+    let summary = format!("{name}  {line}:{col}  {revision}");
+    Ok(Parts { summary, word, waits: !pending.is_empty() })
 }
 
 fn flushing(

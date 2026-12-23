@@ -1690,10 +1690,7 @@ impl Editor {
 
     fn run_input(&self, ctx: &dyn Calls) -> Result<bool, Error> {
         let Some(queued) = self.next_input(ctx)? else { return Ok(false) };
-        self.observed(&queued);
-        if queued.origin == TYPED && !queued.released {
-            self.unwritten.borrow_mut().names.clear();
-        }
+        let Some(queued) = self.to_run(queued) else { return Ok(true) };
         if self.vim.borrow().mode() != Mode::Insert
             || !matches!(Key::of(queued.press.key), Some(Key::Char(_)))
         {
@@ -1866,6 +1863,7 @@ impl Editor {
             return Ok(());
         }
         sent?;
+        self.edits_taken(call.status()?.pending);
         self.flush_message(h, &call.status()?);
         let after = call.generation()?;
         if after != before {
@@ -1939,8 +1937,8 @@ impl Editor {
         {
             self.reload(ctx, true)?;
             self.refused_edit(error)?;
-            self.clear_inputs(ctx)?;
-            return Ok(());
+            self.dropped_behind();
+            return self.drop_typed(ctx);
         }
         let Some(what) = asked.filter(|_| error == Error::NoSpace) else {
             return Err(error);
@@ -1979,8 +1977,9 @@ impl Editor {
         };
         let effect = self.vim.borrow_mut().reply(&answer);
         self.act(ctx, effect)?;
-        self.clear_inputs(ctx)?;
-        Ok(())
+        self.dropped_behind();
+        let name = self.file_name(ctx, self.stay()?.draft);
+        self.not_written(ctx, name)
     }
 
     /// The draft read whole into the engine: what a flush that moved

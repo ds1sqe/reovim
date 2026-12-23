@@ -313,6 +313,7 @@ impl Vim {
         let command = matches!(
             name,
             "" | "write"
+                | "update"
                 | "wq"
                 | "xit"
                 | "exit"

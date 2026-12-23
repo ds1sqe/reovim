@@ -1,6 +1,8 @@
 # Saving files and copies
 
 Use `:w NAME` to write a copy. Use `:w! NAME` to replace an existing file.
+`:up` takes the same name, range and `!`, but writes only when the buffer
+has changes or its file is not there.
 A symbolic link stays in place. The editor follows the link and builds the
 copy beside the file it points to. If the directory cannot hold a temporary
 file, the editor refuses the write and names the directory.
@@ -80,13 +82,24 @@ Every save you ask for finishes before the keys typed after it run. `ZQ`,
 save. `:q!` throws away only changes that nobody asked to save, and
 `:wqa` writes every file even if `:qa!` follows it at once.
 
-If a save is refused or fails, the keys typed behind it are dropped and
-the editor stays open. The other files of a `:wa` or `:wqa` are still
+If a save is refused or fails, the keys typed behind it are dropped, a
+paste as a whole, and the editor stays open. The other files of a `:wa` or `:wqa` are still
 written. The row says `not written: "NAME"` until the next key, even if
 another file is written in the meantime. A long name loses its start, so
 that the words stay. A buffer with no name is an exception: `:wa` passes
 over it with E141, and the keys behind it run. A refused write of some lines,
 such as `:2,3w NAME`, is no save of the buffer and drops nothing.
+
+An edit can be refused too, when the open texts leave no room for one. It
+is taken back, and a save typed behind it would write the old text. So the
+row names the file in the same way, and the keys behind the edit are dropped.
+
+More keys can follow that were typed for the same text: the `up` of a `:up`
+whose `:` was dropped would take back a change. So when a refused edit or save
+has dropped keys, or finds a command half typed, the editor takes no key until
+Esc or Ctrl-C. The row says `Refused, keys are dropped until Esc`. That Esc
+does nothing else, and the mode is Normal after it. A click does nothing
+meanwhile. When nothing was typed behind the refusal, the next key runs.
 
 Only typed keys are dropped. A sourced file runs on after a refused `w`, as
 in Neovim, so a `q!` on its next line leaves without the changes. It is the

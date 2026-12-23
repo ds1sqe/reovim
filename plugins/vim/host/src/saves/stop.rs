@@ -5,12 +5,16 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use reovim_client_api::keyboard::Press;
+use reovim_plugin_vim::keyed;
 use reovim_sdk::walk::ROOT;
 use reovim_text_api::SAVE_CANCELLED;
 
 use super::{Batch, Calls, Content, E212, Editor, Error, Rd, Writing, ops};
-use crate::{Key, TYPED};
+use crate::{Input, Key, Mode, NONE, TYPED};
 
+/// What the row says until Esc.
+const DROPPED: &str = "Refused, keys are dropped until Esc";
 /// The longest file name the row shows whole, with its quotes.
 const NAME: usize = 26;
 
@@ -18,8 +22,13 @@ const NAME: usize = 26;
 pub struct Unwritten {
     /// The files on the row, until the next key.
     pub names: Vec<String>,
-    /// Failed saves whose file has not landed since, with the error.
-    failed: Vec<(String, String)>,
+    /// Keys behind a refusal were dropped, so no key runs until Esc.
+    waits: bool,
+    /// Typed keys have run since the server took the last edit.
+    behind: bool,
+    /// Failed saves whose file has not landed since: the file, how the
+    /// person knows it, and the error.
+    failed: Vec<(String, String, String)>,
     /// Saves whose answer the lost link took with it.
     pub unsure: Vec<String>,
     /// The changed files of a `:wa` that it has not come to yet. They
@@ -31,12 +40,16 @@ impl Editor {
     /// What the row says while keys, or a quit, wait for a save, and
     /// then which files the save left unwritten.
     pub(crate) fn save_word(&self) -> Option<Vec<u8>> {
-        self.save_wait_word().or_else(|| {
-            let names = &self.unwritten.borrow().names;
-            let names: Vec<_> = names.iter().map(|name| cut(name)).collect();
-            let word = format!("not written: {}", names.join(", "));
-            (!names.is_empty()).then(|| word.into_bytes())
-        })
+        let left = self.unwritten.borrow();
+        let names: Vec<_> = left.names.iter().map(|name| cut(name)).collect();
+        let word = format!("not written: {}", names.join(", "));
+        let word = (!names.is_empty()).then_some(word);
+        if left.waits {
+            let word =
+                word.map_or_else(String::new, |word| format!("; {word}"));
+            return Some(format!("{DROPPED}{word}").into_bytes());
+        }
+        self.save_wait_word().or_else(|| word.map(String::into_bytes))
     }
 
     fn save_wait_word(&self) -> Option<Vec<u8>> {
@@ -126,9 +139,9 @@ impl Editor {
         started
     }
 
-    /// A save was refused, or it failed: name its file and drop the
-    /// keys behind it.
-    pub(super) fn not_written(
+    /// A save was refused, or it failed, or an edit had no room: name
+    /// the file that does not have the text and drop the keys behind.
+    pub(crate) fn not_written(
         &self,
         ctx: &dyn Calls,
         name: String,
@@ -141,7 +154,9 @@ impl Editor {
         self.drop_typed(ctx)
     }
 
-    pub(super) fn drop_typed(&self, ctx: &dyn Calls) -> Result<(), Error> {
+    /// Drop the keys behind a refusal: they were typed for what is not
+    /// there, and a quit among them would lose it.
+    pub(crate) fn drop_typed(&self, ctx: &dyn Calls) -> Result<(), Error> {
         self.held_quit.set(None);
         self.vim.borrow_mut().unpicked();
         self.save_refused.set(true);
@@ -149,11 +164,116 @@ impl Editor {
         self.slices.carried.set(false);
         // A key can be on its way in the turn that has the refusal.
         let stay = self.stay()?;
-        let keys = stay.surface.region()?.take_keys(ctx)?.len() as u64;
-        stay.keyboard_pending.set(stay.keyboard_pending.get() + keys);
-        // Counted when it was laid aside.
-        self.aside.borrow_mut().clear();
-        self.clear_inputs(ctx)
+        let late = stay.surface.region()?.take_keys(ctx)?;
+        let pending = stay.keyboard_pending.get() + late.len() as u64;
+        stay.keyboard_pending.set(pending);
+        let typed = |input: &Input| input.origin == TYPED;
+        // Those laid aside were counted then.
+        let aside = core::mem::take(&mut *self.aside.borrow_mut());
+        let queued = !aside.is_empty() || self.queue.borrow().iter().any(typed);
+        if queued || !late.is_empty() {
+            self.keys_dropped();
+        }
+        self.clear_inputs(ctx)?;
+        if self.half_typed() { self.end_half_typed(ctx) } else { Ok(()) }
+    }
+
+    /// Keys behind a refusal were dropped, and more can follow that were
+    /// typed for the same. Run no typed key until Esc or Ctrl-C.
+    ///
+    /// ```
+    /// // The terminal has thrown away what it still held.
+    /// reovim_plugin_vim_host::Editor::new().keys_dropped();
+    /// ```
+    pub fn keys_dropped(&self) {
+        self.unwritten.borrow_mut().waits = true;
+        // The next turn shows it.
+        self.draining.set(true);
+    }
+
+    /// An edit was refused, and with it all that ran behind it.
+    pub(crate) fn dropped_behind(&self) {
+        let behind = self.unwritten.borrow().behind;
+        self.edits_taken(false);
+        if behind {
+            self.keys_dropped();
+        }
+    }
+
+    pub(crate) fn edits_taken(&self, pending: bool) {
+        self.unwritten.borrow_mut().behind &= pending;
+    }
+
+    /// Whether typed keys are dropped until Esc or Ctrl-C. A click is
+    /// to do nothing then either.
+    ///
+    /// ```
+    /// let editor = reovim_plugin_vim_host::Editor::new();
+    /// assert!(!editor.takes_no_key());
+    /// editor.keys_dropped();
+    /// assert!(editor.takes_no_key());
+    /// ```
+    #[must_use]
+    pub fn takes_no_key(&self) -> bool {
+        self.unwritten.borrow().waits
+    }
+
+    /// Whether a refusal finds a command half typed. The rest of it is
+    /// still to come, as if its beginning had been dropped.
+    pub(crate) fn half_typed(&self) -> bool {
+        let half = self.prompt_open.get() || self.vim.borrow().unfinished();
+        if half {
+            self.keys_dropped();
+        }
+        half
+    }
+
+    fn end_half_typed(&self, ctx: &dyn Calls) -> Result<(), Error> {
+        let esc = Key::Esc.code();
+        if self.vim.borrow().recording().is_some() {
+            // The macro ends it too.
+            self.recorded.borrow_mut().push(esc);
+        }
+        if self.prompt_open.get() {
+            // The line is the minibuffer's, which takes the key.
+            let press = Press { key: esc, when: 0, source: NONE };
+            self.routed(ctx, keyed(Key::Esc, TYPED, &press))?;
+            return self.perform_prompt(ctx);
+        }
+        let effect = self.vim.borrow_mut().end_command();
+        self.act(ctx, effect)
+    }
+
+    /// `input` when it is to run. After a refusal that dropped keys no
+    /// typed one is, until Esc or Ctrl-C. Those do nothing else. A key
+    /// that the terminal read together with the Esc runs.
+    pub(crate) fn to_run(&self, mut input: Input) -> Option<Input> {
+        if input.origin != TYPED {
+            self.observed(&input);
+            return Some(input);
+        }
+        let key = Key::of(input.press.key);
+        let waits = self.takes_no_key();
+        if let Some(Key::Alt(next)) = key.filter(|_| waits) {
+            input.press.key = Key::Char(next).code();
+        } else if waits {
+            let ends = matches!(key, Some(Key::Esc | Key::Ctrl('c')));
+            self.unwritten.borrow_mut().waits = !ends;
+            return None;
+        }
+        let mode = self.vim.borrow().mode();
+        let inserts = matches!(mode, Mode::Insert | Mode::Replace);
+        let left = &mut *self.unwritten.borrow_mut();
+        left.waits = false;
+        left.names.clear();
+        if mode == Mode::Normal {
+            left.behind = true;
+        } else if inserts && key == Some(Key::Esc) {
+            // The Insert begun behind the edit is over.
+            left.behind = false;
+        }
+        self.observed(&input);
+        Some(input)
     }
 
     /// Keep these names on the row until the next key. The notice of a
@@ -171,11 +291,18 @@ impl Editor {
 
     /// Keep a save that failed until its file lands or the editor has
     /// left. A write that is only refused is none, as in Neovim.
-    pub(super) fn failed(&self, name: String, error: String) {
+    pub(super) fn failed(
+        &self,
+        ctx: &dyn Calls,
+        write: &Writing,
+        error: String,
+    ) {
         if error.starts_with(E212) {
+            let (file, name) =
+                (self.write_file(ctx, write), self.write_name(ctx, write));
             let failed = &mut self.unwritten.borrow_mut().failed;
-            failed.retain(|(file, _)| *file != name);
-            failed.push((name, error));
+            failed.retain(|(other, ..)| *other != file);
+            failed.push((file, name, error));
         }
     }
 
@@ -194,8 +321,9 @@ impl Editor {
         if self.unwritten.borrow().failed.is_empty() {
             return;
         }
-        let name = self.write_name(ctx, write);
-        self.unwritten.borrow_mut().failed.retain(|(file, _)| *file != name);
+        let file = self.write_file(ctx, write);
+        let failed = &mut self.unwritten.borrow_mut().failed;
+        failed.retain(|(other, ..)| *other != file);
     }
 
     /// What to say after the editor has left: the failed saves, those
@@ -205,7 +333,7 @@ impl Editor {
         let failed = left
             .failed
             .iter()
-            .map(|(name, error)| format!("not written: {name}: {error}"));
+            .map(|(_, name, error)| format!("not written: {name}: {error}"));
         let unsure = left
             .unsure
             .iter()
@@ -271,9 +399,19 @@ impl Editor {
         )
     }
 
+    /// The file of `write` from the root, one name for every spelling.
+    fn write_file(&self, ctx: &dyn Calls, write: &Writing) -> String {
+        let own = write.draft().and_then(|draft| {
+            let file = self.mounted_file(draft).map_or(draft, |(file, _)| file);
+            self.named(ctx, None, Content::Buffer(file)).absolute
+        });
+        own.or_else(|| write.named.absolute.clone())
+            .unwrap_or_else(|| self.write_name(ctx, write))
+    }
+
     /// The file of `draft`, or the file that a mounted view changes.
     /// Kept names answer first, so a frame asks the server nothing.
-    pub(super) fn file_name(&self, ctx: &dyn Calls, draft: Rd) -> String {
+    pub(crate) fn file_name(&self, ctx: &dyn Calls, draft: Rd) -> String {
         let draft = self.mounted_file(draft).map_or(draft, |(file, _)| file);
         let kept = self.named(ctx, None, Content::Buffer(draft)).relative;
         let name =

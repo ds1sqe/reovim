@@ -731,6 +731,9 @@ fn a_refused_save_drops_the_paste_behind_it() {
     typed(&mut scene.tui, "Z");
     assert_eq!(scene.editor.text(), "b\n");
     typed(&mut scene.tui, "x");
+    scene.paste("XY");
+    assert_eq!(scene.editor.text(), "b\n", "nothing runs until Esc");
+    typed(&mut scene.tui, "<Esc>x");
     assert_eq!(scene.editor.text(), "\n", "and it does not come later");
 }
 

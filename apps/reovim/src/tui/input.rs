@@ -8,7 +8,7 @@ use reovim_client_tui::{Step, Tui};
 use reovim_host::term;
 use reovim_plugin_vim_host::Editor;
 
-use super::typed::{Ahead, next_pointer, terminal_input};
+use super::typed::{Ahead, allowed, next_pointer, terminal_input};
 use crate::Fail;
 
 /// How long one turn takes in what waits, beside the slice of the work.
@@ -118,7 +118,7 @@ pub fn pointer_step(
 ) -> Result<Step, Fail> {
     let mut next = Some(point);
     for index in 0..4 {
-        let Some(point) = next.take() else { break };
+        let Some(point) = allowed(next.take(), editor) else { break };
         let posted = tui.pointer(pointer_event(point));
         tui.service("pointer input", posted);
         if index < 3 {

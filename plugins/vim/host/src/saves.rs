@@ -656,7 +656,7 @@ impl Editor {
         error: String,
     ) -> Result<(), Error> {
         let name = self.write_name(ctx, &write);
-        self.failed(name.clone(), error.clone());
+        self.failed(ctx, &write, error.clone());
         if write.let_go {
             self.left_unwritten([name]);
         } else {

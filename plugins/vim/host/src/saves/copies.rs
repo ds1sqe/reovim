@@ -1,7 +1,7 @@
 //! Stage a named copy without flushing or publishing the shared Buffer.
 use super::{
-    Calls, Content, Destination, Editor, Error, Handle, Rd, Rights, Vec,
-    decode, ops, status, store,
+    Calls, Content, Destination, Editor, Error, Handle, Named, Rd, Rights, Vec,
+    decode, ops, rooted, status, store,
 };
 use reovim_client_api::draft;
 use reovim_fs_api::creation;
@@ -174,8 +174,12 @@ impl Editor {
             made,
         );
         // A file that is not there yet has only the name typed for it.
+        let whole = self.new_name(ctx, name).ok().flatten();
+        let whole = whole.map(|name| rooted(&name));
         if let Some(write) = self.writing.borrow_mut().as_mut() {
-            write.named.relative.get_or_insert_with(|| name.into());
+            let Named { relative, absolute } = &mut write.named;
+            relative.get_or_insert_with(|| name.into());
+            *absolute = absolute.take().or(whole);
         }
         Ok(true)
     }

@@ -39,7 +39,7 @@ pub fn dispatch(
         "quit" | "cli" | "qall" | "wall" | "wqall" | "xall" => {
             vim.bang(ctx, rd, &reovim_sdk::decode(input)?)
         }
-        "write" => vim.file(ctx, rd, reovim_sdk::decode(input)?),
+        "write" | "update" => vim.file(ctx, rd, reovim_sdk::decode(input)?),
         "tabnew" => vim.tab_new_command(ctx, reovim_sdk::decode(input)?),
         "tabclose" | "tabonly" => {
             vim.tab_target_command(ctx, rd, reovim_sdk::decode(input)?)
@@ -176,7 +176,7 @@ impl Editor {
     fn file(
         &self,
         ctx: &dyn Calls,
-        _: Rd,
+        rd: Rd,
         args: file::Args,
     ) -> Result<String, Error> {
         let file::Args { bang, address, path } = args;
@@ -187,6 +187,9 @@ impl Editor {
             Ok(lines) => lines,
             Err(text) => return Ok(text),
         };
+        if canonical(&named(ctx, rd)?) == "update" && !self.outdated(ctx)? {
+            return Ok(String::new());
+        }
         if let Some(lines) = lines {
             return wrote(self, ctx, lines, &path, bang);
         }
@@ -503,7 +506,7 @@ impl Editor {
 pub fn arguments(name: &str) -> reovim_kernel_interface::Ty {
     use reovim_sdk::Typed;
     match name {
-        "write" | "split" | "vsplit" | "new" | "vnew" | "tabnew" => {
+        "write" | "update" | "split" | "vsplit" | "new" | "vnew" | "tabnew" => {
             file::Args::ty()
         }
         "tabclose" | "tabonly" => tab_target::Args::ty(),

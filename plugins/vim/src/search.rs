@@ -11,7 +11,7 @@ use core::fmt::Write as _;
 
 use reovim_search_api::{LINE, search::Match};
 
-use crate::{Effect, Motion, Pending, Vim, Want, counted};
+use crate::{Effect, Key, Mode, Motion, Pending, Vim, Want, counted};
 
 /// The most spans a `View` carries (clients/core/api's declaration).
 pub const SPANS: usize = 4096;
@@ -315,6 +315,58 @@ impl Vim {
         self.unrecorded();
         self.repeat.first = false;
         self.ring();
+    }
+
+    /// End a Visual selection, a half-typed command or a binding begun,
+    /// and keep the message. No binding of `<Esc>` runs. An open Insert
+    /// ends too, and an open `:` or `/` line is the host's to close.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Vim, keyed};
+    /// let mut vim = Vim::default();
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// vim.key(keyed(Key::Char('d'), origin::TYPED, &press));
+    /// assert_eq!(vim.showcmd(), "d");
+    /// vim.end_command();
+    /// assert_eq!(vim.showcmd(), "");
+    /// ```
+    pub fn end_command(&mut self) -> Effect {
+        self.unheld();
+        match self.mode {
+            Mode::Visual(_) | Mode::Insert | Mode::Replace => {
+                let message = core::mem::take(&mut self.message);
+                // A script that resolves Insert keys has no say here.
+                let scripted = core::mem::take(&mut self.scripted);
+                let effect = self.acted(Key::Esc);
+                self.scripted = scripted;
+                self.message = message;
+                return effect;
+            }
+            Mode::Normal => self.interrupted(),
+            _ => {}
+        }
+        Effect::Nothing
+    }
+
+    /// Whether the next key belongs to the command before it: a count,
+    /// a register or an operator, a key that takes another, a binding, a
+    /// Visual selection, an Insert or a `:` or `/` line.
+    ///
+    /// ```
+    /// use reovim_client_api::{Key, NONE, keyboard::Press, origin};
+    /// use reovim_plugin_vim::{Vim, keyed};
+    /// let mut vim = Vim::default();
+    /// assert!(!vim.unfinished());
+    /// let press = Press { key: 0, when: 0, source: NONE };
+    /// vim.key(keyed(Key::Char('d'), origin::TYPED, &press));
+    /// assert!(vim.unfinished());
+    /// ```
+    #[must_use]
+    pub fn unfinished(&self) -> bool {
+        self.mode != Mode::Normal
+            || !self.showcmd().is_empty()
+            || !self.binding_state().0.is_empty()
     }
 
     /// How far the fill of the list Vim holds has gone: the two

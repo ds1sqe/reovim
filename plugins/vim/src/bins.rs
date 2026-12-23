@@ -210,10 +210,11 @@ reovim_sdk::declare! {
 /// `start`, both tables: the shell's PATH lookup is by exact name, so
 /// no order here resolves a prefix the way it once did.
 #[must_use]
-pub fn declared() -> [(&'static str, Decl); 68] {
+pub fn declared() -> [(&'static str, Decl); 69] {
     let (plain, bang, opened) = (plain::decl(), bang::decl(), opened::decl());
     [
         ("write", file::decl()),
+        ("update", file::decl()),
         ("wq", opened.clone()),
         ("quit", bang.clone()),
         ("xit", opened.clone()),
@@ -292,7 +293,7 @@ pub fn declared() -> [(&'static str, Decl); 68] {
 fn command_decl(name: &str, mut decl: Decl) -> Decl {
     use reovim_kernel_interface::{Field, Method, Rights, Ty};
     let input = match name {
-        "write" | "split" | "vsplit" | "new" | "vnew" | "tabnew" => {
+        "write" | "update" | "split" | "vsplit" | "new" | "vnew" | "tabnew" => {
             <file::Args as reovim_sdk::Typed>::ty()
         }
         "close" | "hide" | "only" => <counted::Args as reovim_sdk::Typed>::ty(),
@@ -343,6 +344,7 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
         "global"
             | "vglobal"
             | "write"
+            | "update"
             | "substitute"
             | "set"
             | "colorscheme"
@@ -394,6 +396,7 @@ fn command_decl(name: &str, mut decl: Decl) -> Decl {
 /// `point`, `goto` and `search` take no shorter form either.
 static ABBREVIATED: &[(&str, usize)] = &[
     ("write", 1),
+    ("update", 2),
     ("quit", 1),
     ("xit", 1),
     ("exit", 3),

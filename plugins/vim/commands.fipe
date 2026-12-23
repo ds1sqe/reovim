@@ -1,5 +1,7 @@
 ## Write the current draft or the selected range.
 pub write: (path: String = "") -> Result<String, String>
+## Write the current draft or the selected range if the draft is changed.
+pub update: (path: String = "") -> Result<String, String>
 ## Write the current draft and quit.
 pub wq: (path: String = "") -> Result<(), String>
 ## Quit the current editor.

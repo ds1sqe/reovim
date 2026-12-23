@@ -5,7 +5,8 @@ use super::common::current_window;
 use super::{Scene, Step, edited_mount};
 use reovim_rig::{DISK_WAIT, save_state, typed};
 use reovim_sdk::ops;
-use std::os::unix::fs::FileExt;
+use std::fs::Permissions;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -342,5 +343,74 @@ fn a_signal_during_an_unsealed_write_ends_it_and_names_the_file() {
             .finish_save(&scene.host.own(), || panic!("waited for {name}"));
         let error = "E212: Can't open file for writing: cancelled";
         assert_eq!(line, Some(format!("not written: \"{name}\": {error}")));
+    }
+}
+
+/// The save or quit behind a refused edit was typed for what is not there.
+#[test]
+fn a_denied_edit_drops_the_keys_behind_it() {
+    let mut scene = Scene::text("hex-denied-typed");
+    scene.go(":mount hex<CR>");
+    assert!(!scene.editor.take_save_refused());
+    scene.go("rA");
+    assert!(scene.editor.message().starts_with("Edit refused"));
+    assert!(scene.editor.take_save_refused());
+    // The `r` came before the edit, so nothing was typed behind it.
+    assert!(!scene.editor.takes_no_key());
+}
+
+/// The view's file is the text's: the same one lands after the view.
+#[test]
+fn a_save_that_failed_in_a_view_is_taken_back_after_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut scene = Scene::text("hex-failed-landed");
+    let dir = scene.rig.dir().to_path_buf();
+    let mode = |path, bits| {
+        let mode = std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(dir.join(path), mode).unwrap();
+    };
+    scene.go(":mount hex<CR>10lrA");
+    mode("f", 0o444);
+    mode("", 0o555);
+    scene.go(":w!<CR>");
+    let error = save_state(&scene.host).unwrap().error;
+    mode("", 0o755);
+    mode("f", 0o644);
+    assert!(error.starts_with("E212:"), "{error}");
+    scene.go(":umount<CR>:w<CR>");
+    assert_eq!(save_state(&scene.host).unwrap().phase, "done");
+    assert_eq!(scene.go(":q<CR>"), Step::Quit(0));
+    let ctx = scene.host.own();
+    let line = scene.editor.finish_save(&ctx, || panic!("nothing runs"));
+    assert_eq!(line, None);
+}
+
+/// A paged view takes keys while its save runs. What the failure finds
+/// half typed is dropped, and the rest of it is no command of its own.
+#[test]
+fn a_failed_write_drops_the_rest_of_a_command_half_typed() {
+    let _alone = alone();
+    for (half, rest) in [("3", "l"), ("r", "5"), (",", "l")] {
+        let mut scene = writing(false, ":bind ,l normal 3l<CR>", ":w<CR>");
+        typed(&mut scene.tui, half);
+        assert_eq!(save_state(&scene.host).unwrap().phase, "running");
+        // The row does not show a binding half typed.
+        assert!(half == "," || word(&scene) == half, "{half}");
+        let dir = scene.rig.dir().to_path_buf();
+        let mode = std::fs::metadata(&dir).unwrap().permissions();
+        std::fs::set_permissions(&dir, Permissions::from_mode(0o555)).unwrap();
+        finished(&mut scene);
+        std::fs::set_permissions(&dir, mode).unwrap();
+        let row = "Refused, keys are dropped until Esc; not written: \"f\"";
+        assert_eq!(word(&scene), row, "{half}");
+        let before = scene.tui.frame(80, 24).unwrap();
+        typed(&mut scene.tui, rest);
+        let after = scene.tui.frame(80, 24).unwrap();
+        assert_eq!(before.cursor, after.cursor, "{half}");
+        assert_eq!(before.lines, after.lines, "{half}");
+        assert_eq!(word(&scene), row, "{half}");
+        typed(&mut scene.tui, "<Esc>l");
+        let moved = scene.tui.frame(80, 24).unwrap().cursor;
+        assert_eq!(moved, (after.cursor.0, after.cursor.1 + 1), "{half}");
     }
 }

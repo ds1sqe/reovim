@@ -249,7 +249,7 @@ fn a_failed_write_drops_the_forced_quit_that_waited() {
         assert!(message.starts_with("E212:"), "{case}: {message}");
         // The dropped quit does not come back with the next write.
         scene.result = Ok(());
-        scene.keys(":w<CR>");
+        scene.keys("<Esc>:w<CR>");
         assert_eq!(scene.end(), open([false, true]), "{case}");
     }
 }

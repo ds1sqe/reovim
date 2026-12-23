@@ -172,7 +172,7 @@ impl Editor {
         };
         let name = self.write_name(ctx, &write);
         if !write.let_go && write.cancel(ctx) == Ok(true) {
-            self.failed(name, format!("{E212}: {SAVE_CANCELLED}"));
+            self.failed(ctx, &write, format!("{E212}: {SAVE_CANCELLED}"));
             return self.take_failed();
         }
         let look = || status(ctx, write.held, write.content);
@@ -188,7 +188,8 @@ impl Editor {
                 return self.take_failed();
             }
             Ok(now) => {
-                self.failed(name, file_error(&write.named, &now.error));
+                let error = file_error(&write.named, &now.error);
+                self.failed(ctx, &write, error);
                 return self.take_failed();
             }
             // A signal also ends the link of an editor on a server.

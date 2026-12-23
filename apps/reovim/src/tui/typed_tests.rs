@@ -15,6 +15,7 @@ use reovim_sdk::{cell, ops, walk::ROOT};
 use super::history_tests::{
     CHILD, EditorRig, SOCKET, Session, accept, editor_rig, launch, marker,
 };
+use super::typed::allowed;
 use super::{Ahead, Editor, Fail, Step, drop_refused, save_stop};
 
 const TEST: &str =
@@ -169,6 +170,24 @@ fn refused(control: &mut UnixStream) {
     drop(&mut ahead);
     assert_eq!(ahead, [term::Event::Resize]);
     assert_eq!(term::poll(20).unwrap(), None);
+    // The editor has seen none of them, and still awaits an Esc.
+    assert!(!matches!(typed(&mut app.tui, ":q!<CR>"), Step::Quit(_)));
+    let pointer = |action| {
+        let (row, col, button, modifiers) = (1, 1, 1, 0);
+        let (dy, dx) = (0, 0);
+        Some(term::Pointer { row, col, action, button, modifiers, dy, dx })
+    };
+    let runs = |action| allowed(pointer(action), &app.editor).is_some();
+    assert_eq!((runs(1), runs(3)), (false, true), "a click, the wheel");
+    typed(&mut app.tui, "<Esc>");
+    assert!(runs(1));
+    // Of a paste the editor sees nothing either.
+    typed(&mut app.tui, ":w taken<CR>");
+    let paste = term::Paste::new(b"x".to_vec());
+    let mut pasted = Ahead::from([term::Event::Paste(paste)]);
+    drop(&mut pasted);
+    assert_eq!((pasted.len(), runs(1)), (0, false));
+    typed(&mut app.tui, "<Esc>");
     // The refusal is on the screen now. A key may answer it at once.
     control.write_all(b"K").unwrap();
     std::thread::sleep(Duration::from_millis(300));

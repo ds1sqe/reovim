@@ -41,6 +41,14 @@ pub fn next_pointer(
     Ok(Some(point))
 }
 
+/// A click does nothing while the editor takes no key. The wheel scrolls.
+pub fn allowed(
+    point: Option<term::Pointer>,
+    editor: &Editor,
+) -> Option<term::Pointer> {
+    point.filter(|point| point.action != 1 || !editor.takes_no_key())
+}
+
 pub fn terminal_input(
     admit: bool,
     wait: u64,
@@ -81,6 +89,12 @@ pub fn drop_refused(ahead: &mut Ahead, editor: &Editor) -> Result<(), Fail> {
     }
     while let Some(event) = term::poll(0)? {
         ahead.push_back(event);
+    }
+    let typed = |event: &term::Event| {
+        matches!(event, term::Event::Key(_) | term::Event::Paste(_))
+    };
+    if ahead.iter().any(typed) {
+        editor.keys_dropped();
     }
     ahead.retain(|event| *event == term::Event::Resize);
     Ok(())

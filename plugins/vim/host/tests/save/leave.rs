@@ -409,6 +409,46 @@ fn a_failed_save_is_told_after_leaving_until_its_file_lands() {
     assert_eq!(told_at_once(&scene), None);
 }
 
+/// A copy that failed has landed when its file has, by any spelling.
+#[test]
+fn a_failed_copy_lands_under_another_spelling() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (first, second, lands) in [
+        ("ro/n", ":w ro/n<CR>", true),
+        ("ro/n", ":w ./ro/n<CR>", true),
+        ("ro/n", ":w /ro/n<CR>", true),
+        ("/ro/n", ":w ro/../ro//n<CR>", true),
+        ("ro/n", ":cd ro<CR>:w n<CR>", true),
+        ("ro/n", ":w n<CR>", false),
+        ("ro/n", ":w other/n<CR>", false),
+        ("ro/n", ":cd other<CR>:w ro/n<CR>", false),
+    ] {
+        let mut scene = Scene::new("");
+        scene.rig.file("plain", b"old\n");
+        let dir = scene.rig.dir().join("ro");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(scene.rig.dir().join("other")).unwrap();
+        let mode = |bits| {
+            let mode = std::fs::Permissions::from_mode(bits);
+            std::fs::set_permissions(&dir, mode).unwrap();
+        };
+        scene.keys(":e plain<CR>");
+        mode(0o555);
+        scene.keys(&format!(":w {first}<CR>"));
+        scene.settle();
+        let said = super::said(&mut scene.tui);
+        mode(0o755);
+        assert!(said.starts_with("E212:"), "{first}: {said}");
+        scene.keys(second);
+        scene.settle();
+        let said = super::said(&mut scene.tui);
+        assert!(said.starts_with("written"), "{second}: {said}");
+        scene.keys(":qa!<CR>");
+        let line = told_at_once(&scene);
+        assert_eq!(line.is_none(), lands, "{first} {second}: {line:?}");
+    }
+}
+
 /// The same when the later save ends only after the editor has left.
 #[test]
 fn a_save_that_lands_after_leaving_takes_its_failure_back() {

@@ -71,6 +71,30 @@ fn plugins_own_the_row_and_current_buffer_mark() {
     );
 }
 
+/// The key that ends a wait stays on the row, and the name gives way.
+#[test]
+fn a_long_name_gives_way_to_the_words_of_a_wait() {
+    let (_rig, _host, editor, mut tui) = scene("chrome-wait", b"first\n");
+    typed(&mut tui, ":e quarterly_summary_of_the_reports_für_日本.txt<CR>l");
+    editor.keys_dropped();
+    tui.tick().unwrap();
+    let words = "Refused, keys are dropped until Esc";
+    for (cols, before) in [
+        (120, "quarterly_summary_of_the_reports_für_日本.txt  1:1  r1 All   "),
+        (80, "…_of_the_reports_für_日本.txt  1:1  r1 All   "),
+        (60, "…日本.txt  1:1  r1 All   "),
+        (40, "…l   "),
+        (35, ""),
+    ] {
+        let status = tui.frame(cols, 24).unwrap().status;
+        assert!(status.contains(words), "{cols}: {status}");
+        assert_eq!(status, format!("{before}{words}"), "{cols}");
+    }
+    typed(&mut tui, "<Esc>");
+    let status = tui.frame(80, 24).unwrap().status;
+    assert!(status.starts_with("quarterly"), "{status}");
+}
+
 #[test]
 fn tiny_heights_keep_the_editing_row_before_passive_bars() {
     let (_rig, host, _editor, mut tui) = scene("chrome-tiny", b"first\n");

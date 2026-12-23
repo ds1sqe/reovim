@@ -2710,7 +2710,7 @@ for name in author peer; do
     [[ "$ENDED" == 0 ]] || fail "$name exited $ENDED"
 done
 
-source "$ROOT/apps/reovim/smoke-silent.sh"
+for part in silent refused; do source "$ROOT/apps/reovim/smoke-$part.sh"; done
 
 # --- the terminal gone: the editor goes with it ---------------------
 # `kill-session` takes the pty away outright: SIGHUP, not a typed

@@ -364,3 +364,19 @@ fn a_window_put_back_over_a_shorter_text_stays_inside_it() {
     let view = vim.window_view(Rd(1)).unwrap();
     assert!(view.top <= 5 && view.cursor <= 9, "{view:?}");
 }
+
+#[test]
+fn a_paged_view_takes_an_update() {
+    use reovim_plugin_vim::{PageWant, Paging};
+    let mut vim = Vim::default();
+    vim.loaded_page(
+        Paging { first: 100, rows: 1000, stride: 4 },
+        b"aaa\nbbb\n",
+        &PageWant { line: 101, want: 1, top: 101 },
+    )
+    .unwrap();
+    for (line, taken) in [(":up<CR>", true), (":sort<CR>", false)] {
+        typed(&mut vim, line);
+        assert_eq!(vim.notice().2.is_empty(), taken, "{line}");
+    }
+}

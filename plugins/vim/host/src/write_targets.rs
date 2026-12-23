@@ -90,6 +90,18 @@ impl Editor {
         None
     }
 
+    /// Whether `:update` writes: the draft is changed, or its file is
+    /// not there.
+    pub(super) fn outdated(&self, ctx: &dyn Calls) -> Result<bool, Error> {
+        let stay = self.stay()?;
+        if self.unsaved_draft(ctx, stay.draft)? {
+            return Ok(true);
+        }
+        let source = self.vim.borrow().source();
+        let Some(source) = source else { return Ok(stay.name.is_some()) };
+        Ok(matches!(Target::read(ctx, source), Ok(None)))
+    }
+
     pub(super) fn admitted(
         &self,
         ctx: &dyn Calls,

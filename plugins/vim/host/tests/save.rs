@@ -2,10 +2,14 @@
 #[path = "save/bindings.rs"]
 mod bindings;
 mod common;
+#[path = "save/cuts.rs"]
+mod cuts;
 #[path = "save/leave.rs"]
 mod leave;
 #[path = "save/left.rs"]
 mod left;
+#[path = "save/no_room.rs"]
+mod no_room;
 #[path = "save/queued_quit.rs"]
 mod queued_quit;
 #[path = "save/refused.rs"]
@@ -14,6 +18,8 @@ mod refused;
 mod stop;
 #[path = "save/undone.rs"]
 mod undone;
+#[path = "save/update.rs"]
+mod update;
 
 use std::rc::Rc;
 
