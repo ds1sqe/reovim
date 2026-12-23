@@ -23,18 +23,40 @@ pub struct Entry {
     pub info: Info,
 }
 
-/// Every child of `rd`, named and sorted by name.
+/// Every child of `rd`, named and sorted by name. One that cannot be read
+/// is named as well, with the reason, and the listing goes on.
 ///
 /// # Errors
-/// As `Op::Children` and `Op::Info`.
+/// As `Op::Children`.
 pub fn entries(ctx: &dyn Calls, rd: Rd) -> Result<Vec<Entry>, Error> {
-    let mut entries = Vec::new();
-    for child in ops::children(ctx, rd)? {
-        let info = ops::info(ctx, child)?;
-        entries.push(Entry { rd: child, name: named(child, &info), info });
-    }
+    Ok(listed(ctx, ops::children(ctx, rd)?))
+}
+
+/// [`entries`] of the children already asked for.
+pub fn listed(ctx: &dyn Calls, children: Vec<Rd>) -> Vec<Entry> {
+    let entry = |rd| match ops::info(ctx, rd) {
+        Ok(info) => Entry { rd, name: named(rd, &info), info },
+        Err(error) => unread(rd, error),
+    };
+    let mut entries: Vec<_> = children.into_iter().map(entry).collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(entries)
+    entries
+}
+
+#[cfg(test)]
+mod tests;
+
+fn unread(rd: Rd, error: Error) -> Entry {
+    let info = Info {
+        name: None,
+        flags: Flags::empty(),
+        ctime: 0,
+        mtime: 0,
+        atime: 0,
+        apis: Vec::new(),
+    };
+    let name = format!("rd:{} (cannot be read: {error:?})", rd.0);
+    Entry { rd, name, info }
 }
 
 /// The name an rd shows under; one the Kernel does not name is `rd:N`.
@@ -55,29 +77,28 @@ pub fn painted(name: &str, info: &Info, color: bool) -> String {
     }
 }
 
-/// `TYPE RIGHTS  MTIME  APIS  NAME`, the rd number first under `rds`.
-///
-/// # Errors
-/// As [`ops::decl`], which names each api the rd offers.
+/// `TYPE RIGHTS  MTIME  APIS  NAME`, the rd number first under `rds`. An
+/// api whose declaration cannot be read shows its hash.
 pub fn long_line(
     ctx: &dyn Calls,
     entry: &Entry,
     rds: bool,
     color: bool,
-) -> Result<String, Error> {
+) -> String {
     let flags = entry.info.flags;
     let kind = if flags.contains(Flags::CONTAINER) { 'c' } else { '-' };
     let read = if flags.contains(Flags::READ) { 'r' } else { '-' };
     let write = if flags.contains(Flags::WRITE) { 'w' } else { '-' };
     let mut apis = Vec::new();
     for hash in &entry.info.apis {
-        apis.push(ops::decl(ctx, *hash)?.api);
+        let hashed = || format!("{:016x}", hash.0);
+        apis.push(ops::decl(ctx, *hash).map_or_else(|_| hashed(), |d| d.api));
     }
     let apis = if apis.is_empty() { "-".to_string() } else { apis.join(",") };
     let number = if rds { format!("{} ", entry.rd.0) } else { String::new() };
     let at = date(entry.info.mtime);
     let name = painted(&entry.name, &entry.info, color);
-    Ok(format!("{number}{kind} {read}{write}  {at}  {apis}  {name}\n"))
+    format!("{number}{kind} {read}{write}  {at}  {apis}  {name}\n")
 }
 
 /// `YYYY-MM-DD HH:MM:SS` in UTC of one instant of the Kernel clock, as

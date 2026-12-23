@@ -9,8 +9,8 @@ use crate::Sysutils;
 
 reovim_sdk::declare! {
     use crate::values::Entry;
-    api log ver 1 {
-        1 value(request: Request) -> [Entry; 4096]: READ;
+    api log ver 2 {
+        1 value(request: Request) -> [Entry; 4097]: READ;
         2 show(request: Show) -> utf8(65_536): READ;
     }
     record Request { surface: utf8(256), args: Input }
@@ -27,8 +27,10 @@ impl log::Api for Sysutils {
         _: Rd,
         request: log::Request,
     ) -> Result<Vec<crate::values::Entry>, Error> {
-        Ok(crate::values::read(ctx, request.args.since)?
+        let (left, entries) = crate::values::read(ctx, request.args.since)?;
+        Ok(left
             .into_iter()
+            .chain(entries)
             .map(|entry| {
                 crate::values::entry(
                     entry,

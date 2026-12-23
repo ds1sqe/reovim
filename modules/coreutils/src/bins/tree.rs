@@ -15,7 +15,7 @@ use crate::format::{self, Entry};
 
 reovim_sdk::declare! {
     use crate::values::values::Tree;
-    api tree ver 1 {
+    api tree ver 2 {
         1 value(request: Request) -> Tree: READ;
         2 show(request: Show) -> utf8(1_048_576): READ;
     }
@@ -64,44 +64,75 @@ fn snapshot(
     } else {
         args.target.clone()
     };
-    let container = info.flags.contains(Flags::CONTAINER);
     let entry = Entry { name: format::named(rd, &info), rd, info };
-    let mut nodes = alloc::vec![crate::values::values::Node {
-        entry: crate::values::entry(entry, 0),
-        parent: 0,
-    }];
-    if container {
-        let kids = ordered(format::entries(ctx, rd)?);
-        let depth = match usize::try_from(args.L).unwrap_or(usize::MAX) {
-            0 => usize::MAX,
-            levels => levels,
-        };
-        descend(ctx, kids, 0, depth, &mut nodes)?;
+    let mut walk = Walk {
+        nodes: alloc::vec![crate::values::values::Node {
+            entry: crate::values::entry(entry, 0),
+            parent: 0,
+            refused: String::new(),
+        }],
+        levels: alloc::vec![0],
+        most: if args.L == 0 { UNASKED } else { MOST },
+        stopped: 0,
+    };
+    let depth = if args.L == 0 { u64::MAX } else { args.L };
+    let mut at = 0;
+    while at < walk.nodes.len() && walk.stopped == 0 {
+        if walk.levels[at] < depth && walk.nodes[at].entry.container {
+            walk.descend(ctx, at)?;
+        }
+        at += 1;
     }
-    Ok(crate::values::values::Tree { head, nodes })
+    let Walk { nodes, stopped, .. } = walk;
+    Ok(crate::values::values::Tree { head, nodes, stopped })
 }
 
-fn descend(
-    ctx: &dyn Calls,
-    kids: Vec<Entry>,
-    parent: u64,
-    depth: usize,
-    nodes: &mut Vec<crate::values::values::Node>,
-) -> Result<(), Error> {
-    for kid in kids {
-        let container = kid.info.flags.contains(Flags::CONTAINER);
-        let children = format::entries(ctx, kid.rd);
-        let index = nodes.len() as u64;
-        nodes.push(crate::values::values::Node {
-            entry: crate::values::entry(kid, 0),
-            parent,
-        });
-        // A disappearing or unlistable child stays in the drawing.
-        if let (true, Ok(kids)) = (container && depth > 1, children) {
-            descend(ctx, ordered(kids), index, depth - 1, nodes)?;
+/// Most entries under the target of a walk that was given no depth.
+const UNASKED: usize = 2000;
+/// Most entries under the target of any walk: with it, what one value
+/// holds.
+const MOST: usize = 4095;
+
+/// A walk level by level, so that one which stops early has shown every
+/// level above the one it stopped in.
+struct Walk {
+    nodes: Vec<crate::values::values::Node>,
+    /// How deep each node is.
+    levels: Vec<u64>,
+    most: usize,
+    /// The deepest level shown whole, at least 1, once the walk stopped.
+    stopped: u64,
+}
+
+impl Walk {
+    /// The children of the node `at`. A directory that refuses stays in
+    /// the drawing with its reason; only the target's refusal is the
+    /// walk's.
+    fn descend(&mut self, ctx: &dyn Calls, at: usize) -> Result<(), Error> {
+        let mut children = match ops::children(ctx, Rd(self.nodes[at].entry.rd))
+        {
+            Ok(children) => children,
+            Err(error) if at == 0 => return Err(error),
+            Err(error) => {
+                self.nodes[at].refused = format!("{error:?}");
+                return Ok(());
+            }
+        };
+        let room = (self.most + 1).saturating_sub(self.nodes.len());
+        if children.len() > room {
+            children.truncate(room);
+            self.stopped = self.levels[at].max(1);
         }
+        for kid in ordered(format::listed(ctx, children)) {
+            self.nodes.push(crate::values::values::Node {
+                entry: crate::values::entry(kid, 0),
+                parent: at as u64,
+                refused: String::new(),
+            });
+            self.levels.push(self.levels[at] + 1);
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn shown(
@@ -124,6 +155,14 @@ fn shown(
     let cells =
         tree.nodes.iter().skip(1).filter(|node| !node.entry.container).count();
     let _ = write!(text, "\n{containers} containers, {cells} cells\n");
+    if tree.stopped > 0 {
+        let (shown, head) = (tree.nodes.len() - 1, &tree.head);
+        let _ = writeln!(
+            text,
+            "stopped after {shown} entries; give a depth: tree {head:?} {}",
+            tree.stopped
+        );
+    }
     Ok(text)
 }
 
@@ -150,9 +189,15 @@ fn draw(
         let last = position + 1 == kids.len();
         let stem = if last { "└── " } else { "├── " };
         let below = if last { "    " } else { "│   " };
-        let entry = crate::values::restored(&tree.nodes[*index].entry);
+        let node = &tree.nodes[*index];
+        let entry = crate::values::restored(&node.entry);
         let name = format::painted(&entry.name, &entry.info, color);
-        let _ = writeln!(out, "{prefix}{stem}{name}");
+        let why = if node.refused.is_empty() {
+            String::new()
+        } else {
+            format!(" (cannot be read: {})", node.refused)
+        };
+        let _ = writeln!(out, "{prefix}{stem}{name}{why}");
         draw(tree, children, *index, &format!("{prefix}{below}"), color, out);
     }
 }

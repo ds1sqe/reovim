@@ -93,7 +93,7 @@ fn help_point_says_its_flags() {
     assert_eq!(
         said(&mut tui),
         concat!(
-            "point [-col] [-relative] [-yank] [-text]",
+            "point [-col] [-relative] [-yank] [-text]  ",
             "Print the current point or selected range as a locator."
         )
     );

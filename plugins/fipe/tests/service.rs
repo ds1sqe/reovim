@@ -368,7 +368,10 @@ fn cli_commands_share_surface_env_with_completion() {
             "{one:?}"
         );
         let cat = line(&ctx, surface, "help \"cat\"");
-        assert!(decoded(&cat.output).contains("cat [targets]"), "{cat:?}");
+        assert!(
+            decoded(&cat.output).contains("cat [-raw] [targets]"),
+            "{cat:?}"
+        );
         let all = line(&ctx, surface, "help");
         for name in ["pwd", "cd", "help", "env.where", "env.log", "put"] {
             assert!(decoded(&all.output).contains(name), "{all:?}");
@@ -729,7 +732,7 @@ fn a_fault_in_an_earlier_submission_has_no_callers_coordinates() {
     assert_eq!(failed.tier, 2, "{failed:?}");
     assert_eq!(failed.runtime, []);
     assert!(failed.fault.contains("Invalid"), "{failed:?}");
-    assert!(failed.fault.contains('['), "{failed:?}");
+    assert!(!failed.fault.contains('['), "{failed:?}");
     let clean = line(&ctx, "/self/term", "42");
     assert_eq!(clean.tier, 0);
     assert_eq!(clean.runtime, []);

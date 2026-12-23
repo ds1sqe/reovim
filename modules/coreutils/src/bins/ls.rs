@@ -66,7 +66,7 @@ impl ls::Api for Coreutils {
         } else {
             0
         };
-        shown(ctx, &request.args, color, width)
+        Ok(shown(ctx, &request.args, color, width))
     }
 }
 
@@ -75,7 +75,7 @@ fn shown(
     listing: &crate::values::Listing,
     color: bool,
     width: u64,
-) -> Result<String, Error> {
+) -> String {
     let mut text = String::new();
     for (group, target) in listing.targets.iter().enumerate() {
         let gap = if text.is_empty() { "" } else { "\n" };
@@ -88,9 +88,9 @@ fn shown(
             .filter(|entry| entry.group == group as u64)
             .map(crate::values::restored)
             .collect();
-        text.push_str(&shown_group(ctx, &entries, listing, color, width)?);
+        text.push_str(&shown_group(ctx, &entries, listing, color, width));
     }
-    Ok(text)
+    text
 }
 
 fn shown_group(
@@ -99,7 +99,7 @@ fn shown_group(
     listing: &crate::values::Listing,
     color: bool,
     width: u64,
-) -> Result<String, Error> {
+) -> String {
     if listing.long {
         return entries
             .iter()
@@ -113,5 +113,5 @@ fn shown_group(
             if listing.all { format!("{} {name}", entry.rd.0) } else { name }
         })
         .collect();
-    Ok(format::laid_out(&names, width))
+    format::laid_out(&names, width)
 }

@@ -93,6 +93,40 @@ keys stops C-w l
 for name in display input windows; do
     grep -qx "$name" "$DIR/dev.txt" || fail "$name is not listed under dev"
 done
+# The plain forms, each typed as a person types it: words, and an end.
+asks() { timeout 20 "$BIN" cli --socket "$shell" "$@" 2>&1; }
+says() {
+    local want="$1" said
+    shift
+    said=$(asks "$@") || [[ $? != 124 ]] || fail "$* does not end"
+    [[ "$said" == *"$want"* ]] || fail "$* said ${said:0:400}"
+}
+says ' containers, ' tree /
+says '── session' tree / 1
+says '── display' tree "$inside/dev" 1
+says 'keys <target> <notation>' help keys
+says 'tree [target] [L]' help tree
+says 'no command is named "nosuch"' help nosuch
+says '{cols=' cat "$inside/dev/windows/0/size"
+says 'cursor=' cat "$inside/dev/windows/0/current"
+says 'is a service (directory)' cat "$inside/directories/list"
+asks dmesg > /dev/null || fail 'dmesg does not end'
+asks -c 'use client.keymap' || fail 'an api that is served is not usable'
+# A person at another shell opens a split and reads it back.
+asks keys "$inside/dev/input/keyboard" ':vsplit<CR>'
+[[ $(asks ls "$inside/dev/windows" | wc -l) -ge 4 ]] || fail 'no new window'
+says hared capture "$inside/dev/display/0/text"
+# Keys go on arriving while a shell walks the tree over and over.
+(while asks tree / > "$DIR/walk.txt"; do :; done) &
+WALK_PID=$!
+typed=$(printf 'walk%.0s ' {1..12})
+keys stops O
+for word in $typed; do keys stops "$word" Space; done
+keys stops Escape
+shown stops "${typed% }"
+kill "$WALK_PID"
+wait "$WALK_PID" 2>/dev/null || true
+unset WALK_PID
 keys stops : 'qa!' Enter
 ended stops
 [[ $(cat "$DIR/aside/file") == shared ]] || fail 'the shell changed the file'

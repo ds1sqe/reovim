@@ -366,9 +366,8 @@ printf 'smoke.sh: idle second %s messages\n' "$((second - first))"
     || fail "an idle second cost $((second - first)) messages"
 # A line that cannot run: one line on stderr, naming the Driver and the
 # target, and the declared host-fault tier 2.
-fault_prefix='reovim: /self/term [line '
 said="$("$BIN" cli cat /session 2>&1 >/dev/null)" && code=0 || code=$?
-[[ "$said" == "$fault_prefix"*']: host: coreutils.cat: Unsupported' ]] \
+[[ "$said" == 'reovim: /self/term: host: coreutils.cat: Unsupported' ]] \
     || fail "a Container read says: $said"
 [[ "$code" == 2 ]] || fail "a Container read exits $code"
 # Every cli run above made a Session of its own and took it away with
@@ -386,7 +385,7 @@ listed="$(sessions 2)"
 [[ "$("$BIN" cli cat /sys/loglevel)" == info ]] \
     || fail "the level at boot is $("$BIN" cli cat /sys/loglevel)"
 said="$(poured /sys/loglevel loud 2>&1 >/dev/null)" && code=0 || code=$?
-[[ "$said" == "$fault_prefix"*']: host: coreutils.put: Invalid' ]] \
+[[ "$said" == 'reovim: /self/term: host: coreutils.put: Invalid' ]] \
     || fail "a token that is not a level says: $said"
 [[ "$code" == 2 ]] || fail "a token that is not a level exits $code"
 poured /sys/loglevel debug > /dev/null
@@ -550,7 +549,7 @@ keys new / f r e s h Enter
 # What anybody outside sees of Vim's search: the cell names the view
 # it holds open, and that view stands under the Client's own
 # `/self/search`, where Chrome finds its `progress`.
-held="$("$BIN" cli cat /session/1/client/1/self/vim/search \
+held="$("$BIN" cli cat -raw /session/1/client/1/self/vim/search \
     | od -An -tu8 | tr -d ' \n')"
 [[ -n "$held" && "$held" != 18446744073709551615 ]] \
     || fail "self/vim/search names no view: ${held:-nothing}"
@@ -581,7 +580,7 @@ keys new / f r
 keys new e s h
 [[ "$(painted)" == *$'\x1b[38;2;238;241;248;48;2;107;83;0mfresh\x1b[0m'* ]] \
     || fail "the extended pattern lacks its captured colours: $(painted)"
-preview="$("$BIN" cli cat /session/1/client/1/self/dev/windows/0/view \
+preview="$("$BIN" cli cat -raw /session/1/client/1/self/dev/windows/0/view \
     | od -An -j16 -N8 -tu8 | tr -d ' \n')"
 [[ "$preview" == 0 ]] || fail "the preview cursor is not on the match: $preview"
 [[ "$(at)" == 6,22 ]] || fail "the caret is not in the minibuffer: $(at)"
@@ -715,7 +714,7 @@ poured /sys/limit/log_ring 8 > /dev/null
     | grep -q 'limit name=log_ring was=4096 now=8 caller=' \
     || fail "the parameter write is not in the log it sized"
 said="$(poured /sys/limit/reentry x 2>&1 >/dev/null)" && code=0 || code=$?
-[[ "$said" == "$fault_prefix"*']: host: coreutils.put: Invalid' ]] \
+[[ "$said" == 'reovim: /self/term: host: coreutils.put: Invalid' ]] \
     || fail "a parameter that is no number says: $said"
 [[ "$code" == 2 ]] || fail "a refused parameter exits $code"
 poured /sys/limit/log_ring 4096 > /dev/null
@@ -1303,7 +1302,7 @@ listed="$("$BIN" cli ls /session/1/client/1/self/dev/buffers)"
 [[ "$listed" == $'0\n1\n2\n3\n4' ]] \
     || fail "several's drafts are $(tr '\n' ' ' <<< "$listed")"
 for draft in 3 4; do
-    owner="$("$BIN" cli cat \
+    owner="$("$BIN" cli cat -raw \
         "/session/1/client/1/self/dev/buffers/$draft/owner" \
         | od -An -tu8 | tr -d ' \n')"
     [[ -n "$owner" && "$owner" != 18446744073709551615 ]] \
@@ -2832,7 +2831,7 @@ sought="$("$BIN" cli ls "$lself/search")"
 [[ "$sought" == *open* ]] || fail "self/search lists no open: $sought"
 view="$(awk '{ print $NF }' <<< "$sought" | grep -x '[0-9][0-9]*' | tail -n 1)"
 [[ -n "$view" ]] || fail "self/search names no view: $sought"
-numbers="$("$BIN" cli cat "$lself/search/$view/progress" | od -An -tu8)"
+numbers="$("$BIN" cli cat -raw "$lself/search/$view/progress" | od -An -tu8)"
 filled="$(awk '{ print $1 }' <<< "$numbers")"
 whole="$(awk '{ print $2 }' <<< "$numbers")"
 [[ -n "$filled" && -n "$whole" && "$filled" -le "$whole" ]] \

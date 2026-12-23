@@ -17,6 +17,8 @@ use reovim_sdk::ops;
 pub enum CallError {
     EndedRun,
     Refused(Error),
+    /// Refused in words of its own.
+    Said(String),
 }
 
 impl From<Error> for CallError {
@@ -32,6 +34,7 @@ impl fmt::Display for CallError {
                 f.write_str("the resource belongs to a run that has ended")
             }
             Self::Refused(error) => write!(f, "{error:?}"),
+            Self::Said(words) => f.write_str(words),
         }
     }
 }

@@ -1,8 +1,8 @@
 use super::*;
 use core::cell::RefCell;
 use reovim_kernel_interface::{
-    DriverId, Flags, Handle, Kind, Op, Out, Outcome as Finished, Rd, Rights,
-    Token,
+    Decl, DriverId, Flags, Handle, Kind, Op, Out, Outcome as Finished, Rd,
+    Rights, Token,
 };
 
 fn presented(output: reovim_client_api::exec::LineResult) -> String {

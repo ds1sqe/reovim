@@ -4,6 +4,7 @@
 //! sequence answers whole entries from there, so a run asks past the
 //! last one it saw until a read brings nothing.
 
+use alloc::format;
 use alloc::vec::Vec;
 
 use reovim_kernel_interface::{Calls, Error, Handle, Op, Out, Rights};
@@ -28,8 +29,10 @@ pub fn open(ctx: &dyn Calls) -> Result<Handle, Error> {
     ctx.open(rd, Rights::READ)
 }
 
-/// Every entry from `from` on through `h`, 0 being from the first the
-/// ring holds, one `Read` at a time.
+/// The entries from `from` on through `h`, 0 being from the first the
+/// ring holds, one `Read` at a time up to the last one there when this
+/// began: at `debug` each read writes an entry of its own, and a read
+/// for those would never end.
 ///
 /// # Errors
 /// As `Op::Read`.
@@ -38,14 +41,40 @@ pub fn from(
     h: Handle,
     from: u64,
 ) -> Result<Vec<Entry>, Error> {
+    let began = crate::fact(ctx, "/sys/info/time")?;
     let mut entries: Vec<Entry> = Vec::new();
     let mut next = from;
     loop {
         let out = ready(ctx.submit(Op::Read { h, at: next, len: CHUNK }))?;
         let Out::Bytes(bytes) = out else { return Err(Error::Invalid) };
-        let got = parse(&bytes);
+        let mut got = parse(&bytes);
         let Some(last) = got.last() else { return Ok(entries) };
         next = last.seq + 1;
+        let read = got.len();
+        got.retain(|entry| entry.time <= began);
+        let ended = got.len() < read;
         entries.extend(got);
+        if ended {
+            return Ok(entries);
+        }
     }
+}
+
+/// Most entries one value holds, besides the one that says how many
+/// earlier ones it leaves out.
+const MOST: usize = 4096;
+
+/// The newest [`MOST`] of `entries`, and one before them that counts the
+/// earlier ones, if there are any.
+pub fn newest(mut entries: Vec<Entry>) -> (Option<Entry>, Vec<Entry>) {
+    let gone = entries.len().saturating_sub(MOST);
+    entries.drain(..gone);
+    let left = entries.first().filter(|_| gone > 0).map(|first| Entry {
+        seq: first.seq - 1,
+        time: first.time,
+        mark: "log".into(),
+        level: 5,
+        bytes: format!("{gone} earlier entries left out").into_bytes(),
+    });
+    (left, entries)
 }

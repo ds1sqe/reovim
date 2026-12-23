@@ -89,6 +89,7 @@ pub fn start(
     input: exec::Line,
 ) -> Result<Rd, Error> {
     let (_, surface) = surface_home(ctx, &input.surface)?;
+    service.learn(ctx, &surface, &input.text);
     let (executor, epoch) = service.take_executor(&surface)?;
     service.returned(&surface, epoch, executor)?;
     let previous: Vec<_> = service

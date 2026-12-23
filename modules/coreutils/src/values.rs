@@ -6,7 +6,7 @@ use reovim_kernel_interface::{Calls, Error, Flags, Hash, Info, Rd};
 use reovim_sdk::{cell, env, ops, walk::ROOT};
 
 reovim_sdk::declare! {
-    api values ver 1 {}
+    api values ver 2 {}
     record Entry {
         rd: u64, name: utf8(256), readable: bool, writable: bool,
         container: bool,
@@ -18,8 +18,8 @@ reovim_sdk::declare! {
         long: bool, all: bool
     }
     record Info { entry: Entry }
-    record Node { entry: Entry, parent: u64 }
-    record Tree { head: utf8(256), nodes: [Node; 4096] }
+    record Node { entry: Entry, parent: u64, refused: utf8(16) }
+    record Tree { head: utf8(256), nodes: [Node; 4096], stopped: u64 }
 }
 
 pub use values::{Entry, Listing};

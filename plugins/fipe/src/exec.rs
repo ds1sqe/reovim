@@ -13,21 +13,18 @@ use fipe::token::Source;
 use fipe::value::{Prelude, Value};
 use fipe::vm::{Machine, Stop};
 use reovim_client_api::exec::LineResult;
-use reovim_kernel_interface::{Calls, Decl, Error, Op, Out, Ty};
+use reovim_kernel_interface::{Calls, Error, Op, Out, Ty};
 use reovim_sdk::dynamic::{self, Value as Wire};
 use reovim_sdk::walk::ROOT;
 use reovim_sdk::{cell, ops};
 
 use crate::value::{CallError, Mapping, OwnedResources, Resources};
 
+mod catalog;
 mod fault;
+pub use catalog::Api;
+use catalog::apis;
 use fault::fault_line;
-
-struct Api {
-    pub home: &'static str,
-    pub decl: Decl,
-    text: String,
-}
 
 pub struct Stepped {
     report: Report,
@@ -51,7 +48,7 @@ pub struct Executor {
     pub surface: String,
     pub loaded: Vec<reovim_client_api::exec::Command>,
     pub scope: crate::scope::Scope,
-    apis: Vec<Api>,
+    pub apis: Vec<Api>,
     cells: alloc::rc::Rc<cell::Cells>,
     machine: Machine,
     run: Cell<u32>,
@@ -450,7 +447,9 @@ impl Executor {
         let declared = &tables.declarations[declaration];
         let namespace = &tables.namespaces[declared.namespace];
         let ctx = resources.ctx;
-        let watched = crate::words::watch(ctx, &self.surface, &arguments);
+        let command = (namespace.as_str(), declared.label.as_str());
+        let call =
+            crate::words::Call::new(ctx, &self.surface, command, &arguments);
         let result = self.call(
             tables,
             namespace,
@@ -459,7 +458,7 @@ impl Executor {
             resources,
         );
         Reply::Value(result.map_err(|error| {
-            let error = crate::words::said(ctx, watched.as_ref(), &error);
+            let error = call.said(&error);
             format!("{namespace}.{}: {error}", declared.label)
         }))
     }
@@ -537,8 +536,7 @@ impl Executor {
                 name,
                 args,
                 &self.metadata(),
-            )
-            .map_err(Into::into);
+            );
         }
         let api = self
             .apis
@@ -566,7 +564,7 @@ impl Executor {
             .iter()
             .find(|m| m.name == name)
             .ok_or(Error::Unsupported)?;
-        let mut mapping = Mapping { tables, home: api.home, resources };
+        let mut mapping = Mapping { tables, home: &api.home, resources };
         let input = arguments(&mapping, &method.input, args)?;
         let input = dynamic::encode(&method.input, &input)?;
         let out = mapping.resources.ctx.submit(Op::Call {
@@ -865,6 +863,7 @@ fn diagnostic_line(
     } else {
         visible(&message)
     };
+    let message = fault::bare_help(source, span).unwrap_or(message);
     format!("{name}:{line}:{col}: {message}\n")
 }
 
@@ -901,148 +900,6 @@ pub fn declarations_observed(
         Ok::<(), Error>(())
     })?;
     Ok(declarations)
-}
-
-fn apis() -> Vec<Api> {
-    use reovim_client_api as client;
-    use reovim_git_api as git;
-    use reovim_text_api as text;
-    let mut apis = Vec::new();
-    let mut add = |home, decl, text| apis.push(Api { home, decl, text });
-    add("client", client::clipboard::decl(), client::clipboard::text("client"));
-    add("git", git::git_open::decl(), git::git_open::text("git"));
-    add("git", git::git_memory::decl(), git::git_memory::text("git"));
-    add("git", git::repository::decl(), git::repository::text("git"));
-    add("git", git::result::decl(), git::result::text("git"));
-    add(
-        "mesh",
-        reovim_mesh_api::mesh_open::decl(),
-        reovim_mesh_api::mesh_open::text("mesh"),
-    );
-    add(
-        "mesh",
-        reovim_mesh_api::mesh::decl(),
-        reovim_mesh_api::mesh::text("mesh"),
-    );
-    add("text", text::open::decl(), text::open::text("text"));
-    add("text", text::text::decl(), text::text::text("text"));
-    add("text", text::history::decl(), text::history::text("text"));
-    add("text", text::publish::decl(), text::publish::text("text"));
-    add("text", text::refresh::decl(), text::refresh::text("text"));
-    add(
-        "search",
-        reovim_search_api::search::decl(),
-        reovim_search_api::search::text("search"),
-    );
-    spell_apis(&mut add);
-    chrome_apis(&mut add);
-    add("client", client::keyboard::decl(), client::keyboard::text("client"));
-    add(
-        "client",
-        client::keyboard_consumer::decl(),
-        client::keyboard_consumer::text("client"),
-    );
-    add(
-        "client",
-        client::windows::windows::decl(),
-        client::windows::windows::text("client"),
-    );
-    add(
-        "client",
-        client::windows::tabs::decl(),
-        client::windows::tabs::text("client"),
-    );
-    add(
-        "client",
-        client::windows::window_looks::decl(),
-        client::windows::window_looks::text("client"),
-    );
-    add("client", client::window::decl(), client::window::text("client"));
-    add("client", client::display::decl(), client::display::text("client"));
-    add("client", client::looks::decl(), client::looks::text("client"));
-    add("client", client::folds::decl(), client::folds::text("client"));
-    add("client", client::directory::decl(), client::directory::text("client"));
-    add(
-        "client",
-        client::windows::command_line::decl(),
-        client::windows::command_line::text("client"),
-    );
-    add("client", client::open::decl(), client::open::text("client"));
-    add("client", client::buffers::decl(), client::buffers::text("client"));
-    add("client", client::draft::decl(), client::draft::text("client"));
-    add("client", client::resolver::decl(), client::resolver::text("client"));
-    add("client", client::pairs::decl(), client::pairs::text("client"));
-    add("client", client::saving::decl(), client::saving::text("client"));
-    add("client", client::git::decl(), client::git::text("client"));
-    add(
-        "client",
-        client::diagnostics::decl(),
-        client::diagnostics::text("client"),
-    );
-    add("client", client::exec::decl(), client::exec::text("client"));
-    add("client", client::execution::decl(), client::execution::text("client"));
-    add("client", client::notebook::decl(), client::notebook::text("client"));
-    add("client", client::jobs::decl(), client::jobs::text("client"));
-    add("client", client::job::decl(), client::job::text("client"));
-    add(
-        "sdk",
-        reovim_sdk::progress::progress::decl(),
-        reovim_sdk::progress::progress::text("sdk"),
-    );
-    add("client", client::analysis::decl(), client::analysis::text("client"));
-    add("sdk", reovim_sdk::env::env::decl(), reovim_sdk::env::env::text("sdk"));
-    apis
-}
-
-fn spell_apis(add: &mut impl FnMut(&'static str, Decl, String)) {
-    use reovim_spell_api as spell;
-    add("spell", spell::spell_open::decl(), spell::spell_open::text("spell"));
-    add(
-        "spell",
-        spell::spell_personal::decl(),
-        spell::spell_personal::text("spell"),
-    );
-    add("spell", spell::spell::decl(), spell::spell::text("spell"));
-    add("spell", spell::spell_query::decl(), spell::spell_query::text("spell"));
-    add(
-        "spell",
-        spell::spell_format::decl(),
-        spell::spell_format::text("spell"),
-    );
-}
-
-fn chrome_apis(add: &mut impl FnMut(&'static str, Decl, String)) {
-    use reovim_client_api as client;
-    add(
-        "client",
-        client::chrome::regions::decl(),
-        client::chrome::regions::text("client"),
-    );
-    add(
-        "client",
-        client::chrome::minibuffer::decl(),
-        client::chrome::minibuffer::text("client"),
-    );
-    add(
-        "client",
-        client::chrome::prompt::decl(),
-        client::chrome::prompt::text("client"),
-    );
-    add(
-        "client",
-        client::chrome::messages::decl(),
-        client::chrome::messages::text("client"),
-    );
-    add(
-        "client",
-        client::chrome::notification::decl(),
-        client::chrome::notification::text("client"),
-    );
-    add(
-        "client",
-        client::chrome::theme::decl(),
-        client::chrome::theme::text("client"),
-    );
 }
 
 pub fn declared_type(namespace: &str, name: &str) -> Result<Ty, Error> {

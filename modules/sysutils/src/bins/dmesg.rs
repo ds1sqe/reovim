@@ -20,8 +20,8 @@ use crate::{Sysutils, entries};
 
 reovim_sdk::declare! {
     use crate::values::values::Entry;
-    api dmesg ver 1 {
-        1 value(request: Request) -> [Entry; 4096]: READ;
+    api dmesg ver 2 {
+        1 value(request: Request) -> [Entry; 4097]: READ;
     }
     record Request { surface: utf8(256), args: Input }
     record Input {
@@ -69,12 +69,13 @@ impl dmesg::Api for Sysutils {
             W: false,
             color: false,
         })?;
-        let entries = crate::values::read(ctx, 0)?;
+        let (left, entries) = crate::values::read(ctx, 0)?;
         let boot = entries.first().map_or(0, |entry| entry.time);
         let mut last = None;
-        Ok(entries
+        let shown = entries.into_iter().filter(|entry| form.shows(entry));
+        Ok(left
             .into_iter()
-            .filter(|entry| form.shows(entry))
+            .chain(shown)
             .map(|entry| {
                 let view = crate::values::View {
                     log: false,

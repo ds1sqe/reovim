@@ -131,3 +131,27 @@ fn followers_select_backlog_and_release_the_log_handle() {
             && line.contains(&format!(" rd={} ", log.0))));
     }
 }
+
+#[test]
+fn a_long_log_shows_its_newest_and_counts_the_rest() {
+    let rig = Rig::new("dmesg-long");
+    let host = common::host(&rig);
+    let ctx = &host.own();
+    let limit = at(ctx, "/sys/limit/log_ring");
+    ops::put(ctx, limit, b"8192".to_vec()).unwrap();
+    let log = at(ctx, "/sys/log");
+    for n in 0..5000 {
+        ops::put(ctx, log, format!("<3>line {n}").into_bytes()).unwrap();
+    }
+    let shown = text(ctx, "log");
+    let (first, rest) = shown.split_once('\n').unwrap();
+    assert_eq!(rest.lines().count(), 4096);
+    assert!(rest.contains("line 4999\n"));
+    let left: u64 = rest.split(' ').next().unwrap().parse().unwrap();
+    let said = format!(" log 5 {} earlier entries left out", left - 1);
+    assert!(first.ends_with(&said), "{first}");
+    let errors = text(ctx, "dmesg -t -l err");
+    assert!(errors.contains(&format!("{} earlier entries", left - 1)));
+    let since = text(ctx, &format!("log {}", left + 10));
+    assert!(!since.contains("left out"), "nothing asked for is missing");
+}

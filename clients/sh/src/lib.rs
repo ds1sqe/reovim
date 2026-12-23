@@ -38,7 +38,7 @@ fn declared_line(command: &reovim_client_api::exec::Command) -> String {
     if command.doc.is_empty() {
         return command.form.clone();
     }
-    let pad = HELP.saturating_sub(command.form.chars().count());
+    let pad = HELP.saturating_sub(command.form.chars().count()).max(2);
     format!("{}{}{}", command.form, " ".repeat(pad), command.doc)
 }
 

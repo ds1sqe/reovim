@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use reovim_kernel_interface::{Calls, Error, Rd};
+use reovim_sdk::log::Entry as LogEntry;
 use reovim_sdk::{cell, env, walk::ROOT};
 
 reovim_sdk::declare! {
@@ -78,11 +79,11 @@ pub fn shown(
 pub fn read(
     ctx: &dyn Calls,
     from: u64,
-) -> Result<Vec<reovim_sdk::log::Entry>, Error> {
+) -> Result<(Option<LogEntry>, Vec<LogEntry>), Error> {
     let h = crate::entries::open(ctx)?;
     let result = crate::entries::from(ctx, h, from);
     let closed = reovim_sdk::ops::close(ctx, h);
     let entries = result?;
     closed?;
-    Ok(entries)
+    Ok(crate::entries::newest(entries))
 }

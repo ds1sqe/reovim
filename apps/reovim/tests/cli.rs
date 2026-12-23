@@ -148,14 +148,17 @@ fn one_interactive_session_does_the_same() {
 fn a_line_says_what_it_could_not_do_and_help_needs_no_server() {
     let server = Server::start("lines");
     let held = server.cli(&["cat", "/module/fs/root"], b"").unwrap_err();
-    assert!(held.starts_with("reovim: /self/term ["), "{held}");
+    assert!(held.starts_with("reovim: /self/term: "), "{held}");
     assert!(held.contains("coreutils.cat: Unsupported"), "{held}");
     let nonsense = server.cli(&["nonsense"], b"").unwrap_err();
     assert!(nonsense.starts_with("reovim: /self/term:1:1: unknown name"));
     let entry = server.cli(&["-c", "help \"cat\""], b"").unwrap();
     assert_eq!(
         String::from_utf8(entry).unwrap(),
-        "cat [targets]                   Read the files in order as bytes.\n"
+        concat!(
+            "cat [-raw] [targets]            Read the files in order; ",
+            "-raw keeps a typed cell's bytes.\n"
+        )
     );
 
     // No link is opened for `--help`, which is the app's own usage and
@@ -214,9 +217,9 @@ fn the_drivers_under_bin_come_of_linked_modules() {
         assert!(error.contains("Denied"), "{error}");
     }
 
-    for name in ["ls", "dmesg"] {
+    for (name, api) in [("ls", "ls v1"), ("dmesg", "dmesg v2")] {
         let said = server.line(&["stat", &format!("/bin/{name}")]);
-        assert!(said.contains(&format!("\n{name} v1\n")), "{said}");
+        assert!(said.contains(&format!("\n{api}\n")), "{said}");
         assert!(said.contains("  1 value("), "{said}");
         assert!(!said.contains("  0 run("), "{said}");
     }
@@ -322,7 +325,7 @@ fn typed_lines_print_values_and_preserve_error_and_fault_tiers() {
     assert!(
         String::from_utf8(fault.stderr)
             .unwrap()
-            .starts_with("reovim: /self/term [")
+            .starts_with("reovim: /self/term: ")
     );
     let refused = typed("bad: I64 = True");
     assert_eq!(refused.status.code(), Some(2));
@@ -513,4 +516,42 @@ fn a_shell_reads_its_own_role() {
     let server = Server::start("role");
     let mine = "/session/1/client/1/role";
     assert_eq!(server.line(&["cat", mine]), "cli");
+}
+
+#[test]
+fn a_name_after_help_is_the_name() {
+    let server = Server::start("help-names");
+    for name in ["tree", "ls", "keys", "dmesg"] {
+        let said = server.line(&["help", name]);
+        assert!(said.starts_with(name), "{said}");
+    }
+    for name in ["nosuch", "inf"] {
+        let wrong = server.ran(&["help", name]).unwrap_err();
+        let said = format!("no command is named {name:?}");
+        assert!(wrong.contains(&said), "{wrong}");
+    }
+    assert!(server.line(&["tree", "/", "1"]).contains("── module\n"));
+}
+
+#[test]
+fn a_cli_that_waits_for_a_line_answers_for_its_tree() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let server = Server::start("waiting");
+    let mut waiting = common::app(&server.dir)
+        .args(["cli", "--socket", &server.socket])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = waiting.stdin.take().unwrap();
+    let mut stdout = BufReader::new(waiting.stdout.take().unwrap());
+    stdin.write_all(b"ls /session\n").unwrap();
+    let mut session = String::new();
+    stdout.read_line(&mut session).unwrap();
+    let clients = format!("/session/{}/client", session.trim());
+    let client = server.line(&["ls", &clients]);
+    let tree = server.line(&["ls", &format!("{clients}/{client}/self")]);
+    assert!(tree.lines().any(|name| name == "fipe"), "{tree}");
+    drop(stdin);
+    assert!(waiting.wait().unwrap().success());
 }

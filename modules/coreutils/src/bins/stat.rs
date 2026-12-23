@@ -59,7 +59,7 @@ fn entry_text(
     entry: &Entry,
     color: bool,
 ) -> Result<String, Error> {
-    let mut out = format::long_line(ctx, entry, false, color)?;
+    let mut out = format::long_line(ctx, entry, false, color);
     let times = [
         ("rd", entry.rd.0.to_string()),
         ("ctime", format::date(entry.info.ctime)),

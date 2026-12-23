@@ -80,11 +80,17 @@ pub fn output(
 fn host_vector(ty: &fipe::types::Type) -> Option<&fipe::types::TypeName> {
     use fipe::resolve::Origin;
     use fipe::types::Type;
-    let Type::Named { name, arguments } = ty else { return None };
-    if name.origin != Origin::Prelude || name.name != "Vec" {
-        return None;
-    }
-    let [Type::Named { name, .. }] = arguments.as_slice() else { return None };
+    let element = match ty {
+        Type::Named { name, arguments }
+            if name.origin == Origin::Prelude && name.name == "Vec" =>
+        {
+            arguments.first()?
+        }
+        // What a written list is.
+        Type::Array { element, .. } => element,
+        _ => return None,
+    };
+    let Type::Named { name, .. } = element else { return None };
     matches!(name.origin, Origin::Host(_)).then_some(name)
 }
 

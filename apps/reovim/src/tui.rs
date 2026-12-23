@@ -582,15 +582,14 @@ fn drive(
         Step::Same => {}
     }
     let mut idle = Instant::now();
+    let mut served = None;
     let mut pick_slice = Duration::from_millis(4);
     loop {
         let turn = Instant::now();
-        let next_fault = host.poll_owned();
+        let before = std::mem::replace(&mut fault, host.poll_owned());
         if host.wire().server_lost() {
             return Err(Fault::Carrier.into());
         }
-        let fault_changed = next_fault != fault;
-        fault = next_fault;
         let admit = editor.input_room();
         let working = editor.at_work();
         let event = match save_stop(&mut queued, editor)? {
@@ -611,6 +610,7 @@ fn drive(
                 editor,
                 services,
                 waiting,
+                served.is_some_and(|at: Instant| at.elapsed() < SERVING),
                 &mut pick_slice,
             )?
         };
@@ -638,9 +638,9 @@ fn drive(
         // The step's own `Since` brought over what a remote asked of
         // this Client; it is answered here, at the one depth where
         // nothing of the Client's own is on the stack.
-        host.serve();
+        served = (host.serve() > 0).then(Instant::now).or(served);
         let step = match step {
-            Step::Same if fault_changed => Step::Changed,
+            Step::Same if before != fault => Step::Changed,
             step => step,
         };
         let painted = matches!(step, Step::Changed);
@@ -830,12 +830,18 @@ const fn map(key: term::Key) -> Key {
     }
 }
 
+/// How long after a request for this Client's tree another is likely: a
+/// shell that walks the tree asks one after the other, and none waits
+/// for a whole idle turn.
+const SERVING: Duration = Duration::from_millis(20);
+
 fn execution_event(
     tui: &mut Tui,
     host: &Host,
     editor: &Editor,
     services: &Services,
     waiting: Option<&wake::Receiver>,
+    serving: bool,
     pick_slice: &mut Duration,
 ) -> Result<Option<term::Event>, Fail> {
     let mut input = terminal_input(editor.input_room(), 0, None)?;
@@ -872,7 +878,7 @@ fn execution_event(
             .service("match pairs", editor.poll_pairs(&host.own()))
             .unwrap_or(false);
     let git = input.is_none() && services.git.returning();
-    let busy = active || pairs || editor.waiting() || git;
+    let busy = serving || active || pairs || editor.waiting() || git;
     let maximum = if busy { 1 } else { 20 };
     let deadline = tui.wait_ms(maximum);
     let wait =

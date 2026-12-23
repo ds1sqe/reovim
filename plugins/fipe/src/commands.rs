@@ -14,6 +14,8 @@ use reovim_kernel_interface::{Calls, Error, Flags};
 use reovim_sdk::env::{self, Level};
 use reovim_sdk::{cell, ops, walk::ROOT};
 
+use crate::value::CallError;
+
 const OWNERS: &[(&str, &str, &str, &str)] = &[
     ("sdk", "", "", include_str!("../../../sdk/rust/commands.fipe")),
     ("vim", "", "/self/vim", include_str!("../../vim/commands.fipe")),
@@ -148,21 +150,29 @@ fn documentation(namespace: &Namespace, label: &str) -> Option<String> {
     })
 }
 
-pub fn help(commands: &[Command], name: &str) -> Result<String, Error> {
+pub fn help(commands: &[Command], name: &str) -> Result<String, CallError> {
     if !name.is_empty() {
         return commands
             .iter()
             .find(|command| command.name == name)
             .map(help_line)
-            .ok_or(Error::Invalid);
+            .ok_or_else(|| CallError::Said(unknown(name)));
     }
     let mut commands: Vec<_> = commands.iter().collect();
     commands.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(commands.into_iter().map(help_line).collect())
 }
 
+/// `help tree` without quotes hands over what `tree` prints, so only the
+/// start of a name is said again.
+fn unknown(name: &str) -> String {
+    let start: String =
+        name.lines().next().unwrap_or("").chars().take(40).collect();
+    format!("no command is named {start:?}; a name is quoted: help \"tree\"")
+}
+
 fn help_line(command: &Command) -> String {
-    let pad = 32_usize.saturating_sub(command.form.chars().count());
+    let pad = 32_usize.saturating_sub(command.form.chars().count()).max(2);
     if command.doc.is_empty() {
         return format!("{}\n", command.form);
     }
@@ -176,7 +186,7 @@ pub fn call(
     name: &str,
     args: &[Value],
     commands: &[Command],
-) -> Result<Value, Error> {
+) -> Result<Value, CallError> {
     let home = cell::resolve(ctx, ROOT, surface)?;
     let text = match (namespace, name, args) {
         ("cli", "cd", [Value::Text(target)]) => {
@@ -208,7 +218,7 @@ pub fn call(
         ("cli", "help", [Value::Text(name)]) => help(commands, name)?,
         ("cli.env", "where", [Value::Text(key)]) => env::trace(ctx, home, key)?,
         ("cli.env", "log", [from]) => log(ctx, crate::value::unsigned(from)?)?,
-        _ => return Err(Error::Unsupported),
+        _ => return Err(Error::Unsupported.into()),
     };
     Ok(Value::Text(Rc::new(text)))
 }

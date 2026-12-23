@@ -28,8 +28,8 @@ pub where: (keep: Entry -> Bool) -> (listing: Listing) -> Listing =
         targets: listing.targets, long: listing.long, all: listing.all,
     }
 
-## Read the files in order as bytes.
-pub cat: (targets: Vec<String> = []) -> Vec<U8>
+## Read the files in order; -raw keeps a typed cell's bytes.
+pub cat: (raw: Bool = False) -> (targets: Vec<String> = []) -> Vec<U8>
 ## Select matching lines from text; use cat to read files first.
 pub grep: (pattern: String) -> (input: Vec<U8> = []) -> Result<String, String>
 ## Search a directory, streaming matches, diagnostics and exit status.
@@ -41,12 +41,15 @@ impl Info: Show { show: Self -> String }
 ## Describe a resource and its declared operations.
 pub stat: (target: String = "") -> Info
 
-## A node's place in a captured resource tree.
-pub type Node { pub entry: Entry, pub parent: U64 }
-## A resource tree, before presentation.
-pub type Tree: Show { pub head: String, pub nodes: Vec<Node> }
+## A node's place in a captured resource tree, and why it was not listed.
+pub type Node { pub entry: Entry, pub parent: U64, pub refused: String }
+## A resource tree, before presentation. One that stopped early names the
+## depth that shows all of its levels.
+pub type Tree: Show {
+    pub head: String, pub nodes: Vec<Node>, pub stopped: U64,
+}
 impl Tree: Show { show: Self -> String }
-## Draw a tree, stopping at depth L (zero means unlimited).
+## Draw a tree, stopping at depth L (zero stops after 2000 entries).
 pub tree: (target: String = "") -> (L: U64 = 0) -> Tree
 
 ## Append every update of `stream` to `to` while it is followed.

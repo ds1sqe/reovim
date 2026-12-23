@@ -180,3 +180,6 @@ fn other_surfaces_keep_their_session_across_plugin_reload() {
 
 #[path = "sessions/missing_root.rs"]
 mod missing_root;
+
+#[path = "sessions/published.rs"]
+mod published;

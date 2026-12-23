@@ -21,6 +21,15 @@ Exports keep the surface in which they were loaded. `cd` defaults to `/`; `cd "-
 exchanges cwd and its previous directory. A file or an unresolved target
 fails without changing cwd. `pwd` is a host value, read at every use.
 `help "pwd"` names text; an unquoted bound name would evaluate that name.
+`reovim cli help pwd` quotes the name itself: of its arguments only the first
+word, and the one after a `|`, is a command.
+
+`cat` prints a cell that declares the type of its value as text, and with
+`-raw` its bytes. `tree` with no depth stops after 2,000 entries.
+A script may `use` an api that no crate here links: `client.NAME` is found
+under the `/self` of any Client and `MODULE.NAME` under that Module. A session
+takes its declarations when it begins and learns none once it holds a line.
+
 Strings print as text and checked byte vectors retain their bytes in the
 evaluator. The process terminal strips presentation escapes with color off;
 the CLI buffer turns styles into spans and Vim status text is plain.

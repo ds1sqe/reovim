@@ -9,6 +9,7 @@ mod command;
 mod commands;
 mod exec;
 mod export;
+mod published;
 mod replies;
 mod running;
 mod scope;
@@ -60,7 +61,9 @@ pub struct Fipe {
     budget: RefCell<String>,
     paths_rd: OnceCell<Rd>,
     paths: RefCell<String>,
-    declarations: OnceCell<Result<fipe::decl::Declarations, Error>>,
+    declarations: RefCell<Option<fipe::decl::Declarations>>,
+    /// The apis found on the tree, which `declarations` has as well.
+    published: RefCell<Vec<exec::Api>>,
     executors: RefCell<BTreeMap<Surface, Session>>,
     epoch: Cell<u64>,
     replies: RefCell<BTreeMap<Rd, (Surface, u64)>>,
@@ -306,9 +309,13 @@ impl execution::Api for Fipe {
         let budget =
             self.budget.borrow().parse().map_err(|_| Error::Invalid)?;
         let (_, surface) = surface_home(ctx, &input.surface)?;
+        let late = self.learn(ctx, &surface, &input.text);
         let (mut executor, epoch) = self.take_executor(&surface)?;
         self.pending.borrow_mut().insert(surface.clone(), VecDeque::new());
-        let result = executor.line(ctx, &input.label, &input.text, budget);
+        let mut result = executor.line(ctx, &input.label, &input.text, budget);
+        if let (Ok(result), Some(late)) = (&mut result, late) {
+            result.diagnostics.push_str(&late);
+        }
         let result =
             self.finish_files(ctx, &surface, epoch, &mut executor, result);
         self.returned(&surface, epoch, executor)?;
@@ -449,18 +456,14 @@ impl Fipe {
     ) -> Result<(exec::Executor, u64), Error> {
         let mut executors = self.executors.borrow_mut();
         if !executors.contains_key(surface) {
-            let declarations = self
-                .declarations
-                .get_or_init(|| exec::declarations_observed(self.startup.get()))
-                .as_ref()
-                .map_err(|error| *error)?;
             let mut executor = new_executor(
                 &surface.path,
                 self.cells.clone(),
-                declarations.clone(),
+                self.declared()?,
                 self.startup.get(),
             )?;
             executor.scope = self.scope.clone();
+            executor.apis.extend(self.published.borrow().iter().cloned());
             let epoch =
                 self.epoch.get().checked_add(1).ok_or(Error::NoSpace)?;
             self.epoch.set(epoch);
@@ -515,6 +518,7 @@ impl Fipe {
                 encode(&empty_result()),
             );
         };
+        self.learn(ctx, &surface, &pending.text);
         let (mut executor, epoch) = self.take_executor(&surface)?;
         self.pending.borrow_mut().insert(surface.clone(), VecDeque::new());
         let result =

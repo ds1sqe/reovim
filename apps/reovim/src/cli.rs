@@ -4,7 +4,8 @@
 
 use std::io::Write as _;
 use std::rc::Rc;
-use std::thread::sleep;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::{self, sleep};
 use std::time::Duration;
 
 use reovim_client::{Calls, Fault, Host};
@@ -113,8 +114,8 @@ fn typed_stream(
 
 /// Every op a remote asked of this Client's tree, run and answered.
 /// The cli's own loop makes no `Since`, so the list rides the one made
-/// here: on each tick of a run that follows, and before each wait for
-/// a key.
+/// here: on each tick of a run that follows or of a wait for a piped
+/// line, and before each wait for a key.
 fn serve(host: &Host) {
     let _ = ops::since(&host.own(), 0);
     host.serve();
@@ -195,20 +196,26 @@ fn once(
     })
 }
 
-/// Join argv as Fipe; a standalone `|` keeps its pipeline meaning.
-/// Quote words outside ASCII alphanumerics and `_./-`.
+/// Join argv as Fipe; a standalone `|` keeps its pipeline meaning. The
+/// first word and the one after a `|` name a command; any other is text
+/// unless it is a flag or a number, as `help tree` means the name.
 fn argv(words: &[String]) -> String {
-    words
-        .iter()
-        .map(|word| {
-            let bare = !word.is_empty()
-                && word.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || b"_./-".contains(&byte)
-                });
-            if word == "|" || bare { word.clone() } else { format!("{word:?}") }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut command = true;
+    let mut line = Vec::new();
+    for word in words {
+        let plain = !word.is_empty()
+            && word.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || b"_./-".contains(&byte)
+            });
+        // `inf` and `nan` parse as numbers and are names here.
+        let number = word.starts_with(|c: char| c.is_ascii_digit())
+            && word.parse::<f64>().is_ok();
+        let bare = command || word.starts_with('-') || number;
+        let quoted = word != "|" && !(plain && bare);
+        line.push(if quoted { format!("{word:?}") } else { word.clone() });
+        command = word == "|";
+    }
+    line.join(" ")
 }
 
 fn directory_grep(
@@ -281,19 +288,29 @@ fn write(bytes: &[u8]) -> Result<(), Fault> {
 /// One typed line per stdin line until the end of the input, which ends
 /// the session; a fault ends the line, not the session.
 fn piped(ctx: &dyn Calls, host: &Host, color: bool) -> Result<(), Fail> {
-    let stdin = std::io::stdin();
+    // A read of stdin blocks, and between two lines this Client's tree is
+    // still read by others, so the read has a thread of its own.
+    let (sent, lines) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = std::io::stdin().lines().try_for_each(|line| sent.send(line));
+    });
     let mut last = Ok(());
-    let mut line = String::new();
-    while stdin.read_line(&mut line).map_err(|_| Fault::Carrier)? != 0 {
+    loop {
+        let line = match lines.recv_timeout(Duration::from_millis(TICK)) {
+            Ok(line) => line.map_err(|_| Fault::Carrier)?,
+            Err(RecvTimeoutError::Timeout) => {
+                serve(host);
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         if line.trim().is_empty() {
-            line.clear();
             continue;
         }
         last = once(ctx, host, &line, color, Mode::Cooked);
         if let Err(fail) = &last {
             eprintln!("reovim: {fail}");
         }
-        line.clear();
     }
     match last {
         Err(Fail::Typed(tier, _)) => Err(Fail::Typed(tier, String::new())),

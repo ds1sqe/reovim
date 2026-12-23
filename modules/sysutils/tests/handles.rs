@@ -15,6 +15,8 @@ use reovim_kernel_interface::{
 use reovim_module_sysutils::Sysutils;
 use reovim_module_sysutils::bins::dmesg_follow::dmesg_follow;
 use reovim_module_sysutils::bins::dmesg_follow::dmesg_follow::Api as Dmesg;
+use reovim_module_sysutils::bins::log::log;
+use reovim_module_sysutils::bins::log::log::Api as Log;
 use reovim_module_sysutils::bins::watch::watch;
 use reovim_module_sysutils::bins::watch::watch::Api as Watch;
 use reovim_sdk::walk::ROOT;
@@ -25,6 +27,11 @@ use reovim_sdk::walk::ROOT;
 #[derive(Default)]
 struct Tree {
     open: Cell<u64>,
+    /// The log grows by one entry with each read of it, up to 100; the
+    /// clock stands at 3.
+    grows: bool,
+    /// Entries the log has.
+    entries: Cell<u64>,
     closed: RefCell<Vec<Handle>>,
 }
 
@@ -32,6 +39,26 @@ impl Tree {
     /// The handles the run handed back.
     fn closed(&self) -> Vec<Handle> {
         self.closed.borrow().clone()
+    }
+
+    /// Handle 1 is the log, whose entry N came at N, and 2 the clock.
+    fn read(&self, h: Handle, at: u64) -> Reply<Out> {
+        if h == Handle(2) {
+            let clock = b"3"[usize::from(at > 0)..].to_vec();
+            return Reply::ok(Out::Bytes(clock));
+        }
+        let seq = self.entries.get() + 1;
+        self.entries.set(seq);
+        if seq > 100 {
+            return Reply::err(Error::Denied);
+        }
+        let mut entry = Vec::new();
+        entry.extend(seq.to_le_bytes());
+        entry.extend(seq.to_le_bytes());
+        entry.extend([0; 4]);
+        entry.push(6);
+        entry.extend([0; 4]);
+        Reply::ok(Out::Bytes(entry))
     }
 }
 
@@ -84,6 +111,7 @@ impl Calls for Tree {
                 self.closed.borrow_mut().push(h);
                 Reply::ok(Out::Unit)
             }
+            Op::Read { h, at, .. } if self.grows => self.read(h, at),
             Op::Read { .. } | Op::Since { .. } => Reply::err(Error::Denied),
             _ => Reply::err(Error::Unsupported),
         }
@@ -128,7 +156,8 @@ fn a_dmesg_that_cannot_read_the_log_hands_its_handle_back() {
     let run = Dmesg::value(&Sysutils::default(), &tree, ROOT, tailing());
 
     assert_eq!(run, Err(Error::Denied));
-    assert_eq!(tree.closed(), [Handle(1)], "the handle on the log");
+    let (log, time) = (Handle(1), Handle(2));
+    assert_eq!(tree.closed(), [time, log]);
 }
 
 #[test]
@@ -142,4 +171,14 @@ fn a_watch_that_cannot_read_the_ring_hands_its_watch_back() {
 
     assert_eq!(run, Err(Error::Denied));
     assert_eq!(tree.closed(), [Handle(1)], "the handle that watched");
+}
+
+#[test]
+fn a_log_that_grows_with_each_read_of_it_ends_where_it_stood() {
+    let tree = Tree { grows: true, ..Tree::default() };
+    let args = log::Input { since: 0 };
+    let request = log::Request { surface: "/".into(), args };
+    let shown = Log::value(&Sysutils::default(), &tree, ROOT, request);
+    let seqs: Vec<_> = shown.unwrap().iter().map(|entry| entry.seq).collect();
+    assert_eq!(seqs, [1, 2, 3]);
 }
