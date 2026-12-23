@@ -15,7 +15,6 @@ clients/tui/src/lib.rs
 clients/tui/src/scrollbar.rs
 clients/tui/src/signs.rs
 host/os/src/hosted.rs
-lib/pattern/src/lib.rs
 modules/sysutils/src/bins/dmesg.rs
 modules/sysutils/src/bins/uptime.rs
 plugins/cli/src/lib.rs

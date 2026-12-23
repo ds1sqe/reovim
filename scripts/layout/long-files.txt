@@ -12,7 +12,6 @@ clients/tui/tests/tui.rs 1821
 kernel/runtime/src/kernel.rs 1278
 kernel/runtime/tests/kernel.rs 1049
 kernel/runtime/tests/proxy.rs 1296
-lib/pattern/src/lib.rs 1092
 modules/search/tests/search.rs 1167
 modules/spell/tests/spell.rs 1696
 modules/syntax/query.c 1790

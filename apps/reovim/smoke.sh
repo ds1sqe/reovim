@@ -1373,7 +1373,7 @@ ended rc-empty
 [[ "$ENDED" == 0 ]] || fail "the isolated config pane did not quit"
 
 source "$ROOT/apps/reovim/smoke-windows.sh"
-
+source "$ROOT/apps/reovim/smoke-large.sh"
 # --- a leader bound by init, one bound live, and M-x ------------------
 # The init replaces the default Space leader with backslash and binds write.
 # A live binding adds quit. The keymap cell lists both. The terminal sends

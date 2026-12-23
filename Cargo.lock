@@ -503,6 +503,9 @@ dependencies = [
 [[package]]
 name = "reovim-pattern"
 version = "0.16.0-dev"
+dependencies = [
+ "reovim-host",
+]
 
 [[package]]
 name = "reovim-plugin-bufferline"
