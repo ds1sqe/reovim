@@ -2,6 +2,7 @@
 //! tree of stored states, a head and a published pointer. Nothing here
 //! knows an rd or the Kernel.
 
+use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -46,6 +47,8 @@ pub struct History {
     states: Vec<State>,
     #[cfg(feature = "test-counters")]
     pub(super) tree_builds: core::cell::Cell<u64>,
+    /// The last number given; that state may be gone.
+    newest: u64,
     head: u64,
     published: u64,
     pieces: Option<Pieces>,
@@ -70,6 +73,7 @@ impl History {
             states: alloc::vec![first],
             #[cfg(feature = "test-counters")]
             tree_builds: core::cell::Cell::new(0),
+            newest: 1,
             head: 1,
             published: 1,
             pieces: None,
@@ -118,6 +122,7 @@ impl History {
             states: alloc::vec![first],
             #[cfg(feature = "test-counters")]
             tree_builds: core::cell::Cell::new(0),
+            newest: 1,
             head: 1,
             published: 1,
             pieces: Some(Pieces::new(length)),
@@ -153,7 +158,7 @@ impl History {
             return Err(Error::NoSpace);
         }
         let value = Value::Bytes(Chain::new(patches));
-        let freed = self.push(label, value, 0, 0, kept)?;
+        let freed = self.push(label, value, 0, kept)?;
         self.piece_slots = slots;
         self.pieces = Some(pieces);
         Ok(freed)
@@ -163,85 +168,74 @@ impl History {
         self.head
     }
 
+    /// The number of the last state made.
+    pub const fn newest(&self) -> u64 {
+        self.newest
+    }
+
     /// `bytes` as a new child of head; head moves there. The budget
-    /// holds `charge` bytes for it and is `short` bytes short of that.
-    /// The bytes dropped states gave back, as [`Self::push`] answers.
+    /// holds `charge` bytes for it already. The bytes a dropped state
+    /// gave back, as [`Self::push`] answers.
     pub fn commit(
         &mut self,
         label: &str,
         bytes: Vec<u8>,
         charge: usize,
-        short: usize,
         kept: &[u64],
     ) -> Result<usize, Error> {
-        let label = String::from(label);
-        self.push(label, Value::Text(bytes), charge, short, kept)
+        self.push(String::from(label), Value::Text(bytes), charge, kept)
     }
 
     /// The one way a state is added: `value` as a new child of head,
     /// and head moves there.
     ///
-    /// A full History, or a budget `short` bytes short, first drops
-    /// its oldest states, never head, published or one of `kept` (what
-    /// a running save or an open handle still needs). Answers the
-    /// bytes they gave back; `NoSpace`, with nothing dropped, where
-    /// they cannot make the room.
+    /// A full History first drops its oldest state, never head,
+    /// published or one of `kept` (what a running save or an open
+    /// handle still needs). Answers the bytes it gave back; `NoSpace`,
+    /// with nothing dropped, where none may go.
     fn push(
         &mut self,
         label: String,
         value: Value,
         charge: usize,
-        short: usize,
         kept: &[u64],
     ) -> Result<usize, Error> {
-        let going = self.oldest(short, kept)?;
+        let full = self.states.len() >= STATES;
+        let oldest = self.free(kept).next().map(|state| state.id);
+        if full && oldest.is_none() {
+            return Err(Error::NoSpace);
+        }
         self.states.try_reserve(1).map_err(|_| Error::NoSpace)?;
-        // The newest state can only go in the push that numbers its
-        // successor, so one past it is a number never given before.
-        let id = self.states.last().map_or(1, |state| state.id + 1);
-        let freed = going.into_iter().map(|old| self.dropped(old)).sum();
-        let parent = self.head;
+        let going = oldest.filter(|_| full);
+        let freed = going.map_or(0, |old| self.dropped(old));
+        self.newest += 1;
+        let (id, parent) = (self.newest, self.head);
         let abandoned = false;
         self.states.push(State { id, parent, label, value, abandoned, charge });
         self.head = id;
         Ok(freed)
     }
 
-    /// The states a new one displaces, oldest first: one when the
-    /// History is full, then those holding bytes until `short` is
-    /// covered. `NoSpace` when the ones free to go do not make that
-    /// room.
-    fn oldest(
-        &self,
-        mut short: usize,
-        kept: &[u64],
-    ) -> Result<Vec<u64>, Error> {
-        let mut full = self.states.len() >= STATES;
-        if !full && short == 0 {
-            return Ok(Vec::new());
-        }
-        let free = |state: &&State| {
+    /// The states that may go, the oldest first.
+    fn free<'a>(&'a self, kept: &'a [u64]) -> impl Iterator<Item = &'a State> {
+        self.states.iter().filter(|state| {
             state.id != self.head
                 && state.id != self.published
                 && !kept.contains(&state.id)
-        };
-        let mut going = Vec::new();
-        for state in self.states.iter().filter(free) {
-            let goes = full || (short != 0 && state.charge != 0);
-            full = false;
-            short = short.saturating_sub(usize::from(goes) * state.charge);
-            going.extend(goes.then_some(state.id));
-        }
-        if full || short != 0 {
-            return Err(Error::NoSpace);
-        }
-        Ok(going)
+        })
+    }
+
+    /// The texts that may go, the oldest first, and the bytes each
+    /// gives back.
+    pub fn droppable(&self, kept: &[u64]) -> VecDeque<(u64, usize)> {
+        let texts = self.free(kept).filter(|state| state.charge != 0);
+        texts.map(|state| (state.id, state.charge)).collect()
     }
 
     /// State `rev` forgotten: each child hangs from its parent, and
     /// one kept as patches has these patches come before its own.
     /// The bytes the budget gets back.
-    fn dropped(&mut self, rev: u64) -> usize {
+    pub fn dropped(&mut self, rev: u64) -> usize {
         let Some(index) = self.index(rev) else { return 0 };
         let gone = self.states.remove(index);
         let children = self.states[index..].iter_mut();
@@ -262,7 +256,7 @@ impl History {
     /// [`Self::push`] answers.
     pub fn reopen(&mut self, length: u64) -> Result<usize, Error> {
         let value = Value::Bytes(Chain::new(Vec::new()));
-        let freed = self.push(String::from("refresh"), value, 0, 0, &[])?;
+        let freed = self.push(String::from("refresh"), value, 0, &[])?;
         if let Some(state) = self.states.last_mut() {
             state.parent = 0;
         }

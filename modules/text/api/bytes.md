@@ -53,7 +53,8 @@ it shortens at EOF. The guarded read above still requires its entire range.
 Each byte transaction stores ordered forward and inverse patch values.
 Undo, redo and goto restore them over source ranges; they never clone the
 complete source. Patch payloads, the reserved read cache, and conservatively
-reserved History and range metadata consume the existing Module budget, 64 MiB by default.
+reserved History and range metadata consume the existing Module budget: 256 MiB
+by default, and four times the texts open past 64 MiB together, 1 GiB at most.
 The declared 4096-node History bound also limits byte-backed trees. A
 transaction made at the bound takes the place of the oldest state that is not
 head, not published, not what a running save will publish and not one a Client

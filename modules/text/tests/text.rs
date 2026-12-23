@@ -48,11 +48,15 @@ fn tree_of(bytes: &[u8]) -> (Vec<Node>, u64, u64) {
 
 impl Rig {
     fn new(test: &str) -> Self {
-        Self::with_limit(test, 64 << 20)
+        Self::over(test, Text::new())
     }
 
     /// A text Driver holding at most `limit` bytes of states.
     fn with_limit(test: &str, limit: usize) -> Self {
+        Self::over(test, Text::with_limit(limit))
+    }
+
+    fn over(test: &str, driver: Text) -> Self {
         let dir = Dir::new(test);
         let kernel = Kernel::new(clock::now, Heap::default, Limits::default());
         let fs = Rc::new(reovim_module_fs::Fs::new(
@@ -70,7 +74,7 @@ impl Rig {
             sealed.clone(),
         ));
         kernel.load("fs", fs, vec![counted]).unwrap();
-        let driver = Rc::new(Text::with_limit(limit));
+        let driver = Rc::new(driver);
         let booted = Booted { module: driver.clone(), drivers: vec![driver] };
         load(&kernel, "text", &booted);
         let caller = kernel.caller_new();
@@ -356,7 +360,9 @@ fn the_driver_holds_no_more_than_its_limit() {
     let (events, _) = rig.since(cursor);
     assert_eq!(events.len(), 2, "one Modify per accepted change");
     let other = rig.file("g", b"x");
-    assert_eq!(rig.open_call(other), Reply::err(Error::NoSpace), "full");
+    rig.buffer(other);
+    let kept: Vec<u64> = rig.tree(h).0.iter().map(|node| node.0).collect();
+    assert_eq!(kept, [1, 3], "the limit was full: undo made way");
 }
 
 #[test]

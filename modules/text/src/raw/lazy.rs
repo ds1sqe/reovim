@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use reovim_kernel_interface::{Calls, Error, Flags, Kind, Rd};
 use reovim_sdk::ops;
 
-use crate::{BUFFER, Node, Text, bytes, fits, resident, states::History};
+use crate::{BUFFER, Node, Text, bytes, resident, states::History};
 
 impl Text {
     pub(crate) fn byte_buffer(
@@ -34,7 +34,7 @@ impl Text {
         let took = History::byte_cost(&Vec::new())
             + crate::pieces::initial_cost()
             + resident::Input::budget();
-        fits(took, self.limit - self.state.borrow().held)?;
+        self.make_room(took, None)?;
         let node = Node::Buffer { source: Some(source), history };
         let name = alloc::format!("{}", source.0);
         let apis = &self.decls[2..];
@@ -127,14 +127,14 @@ impl Text {
         let (head, before) = self.byte_state(rd, Some(request.expected))?;
         super::candidate_len(before.len(), &request.edits)?;
         let minimum = preflight(&request.edits)?;
-        fits(minimum, self.limit - self.state.borrow().held)?;
+        self.make_room(minimum, None)?;
         let (pieces, patches) =
             self.prepared_bytes(ctx, rd, &before, request)?;
         let took = History::byte_cost(&patches);
+        self.make_room(took, None)?;
         let label = String::from("replace");
         let kept = self.kept(rd);
         let mut state = self.state.borrow_mut();
-        fits(took, self.limit - state.held)?;
         let Some(Node::Buffer { history, .. }) = state.nodes.get_mut(&rd)
         else {
             return Err(Error::Gone);

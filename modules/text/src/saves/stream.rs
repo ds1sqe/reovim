@@ -91,7 +91,9 @@ impl Stream {
             .map_err(|_| Error::NoSpace)?;
         let mut inputs =
             text.resident.try_borrow_mut().map_err(|_| Error::Busy)?;
-        let input = inputs.get_mut(&buffer).ok_or(Error::Gone)?;
+        let Some(input) = inputs.get_mut(&buffer) else {
+            return self.pieces.read(self.at, len, |_, _| Err(Error::Gone));
+        };
         input.validate(ctx)?;
         let bytes = self
             .pieces

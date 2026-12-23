@@ -9,6 +9,7 @@ use super::{
 mod model;
 mod openings;
 mod patches;
+mod room;
 
 const STATES: u64 = reovim_text_api::HISTORY_STATES as u64;
 const INVALID: Reply<Out> = Reply::Ready(Err(Error::Invalid));
@@ -216,11 +217,12 @@ fn a_buffer_at_its_byte_limit_drops_its_oldest_states_for_an_edit() {
         [node(1, 0, "open"), node(3, 1, "replace"), node(4, 3, "replace")]
     );
     assert_eq!(rig.read(buffer), b"abcdef");
-    let full = rig.open_call(rig.file("three", b"123"));
-    assert_eq!(full, Reply::err(Error::NoSpace), "3 + 5 + 6 held, 2 left");
     rig.buffer(rig.file("two", b"12"));
+    assert_eq!(rig.tree(h).0, nodes, "3 + 5 + 6 held, 2 left");
     assert_eq!(undo(&rig, h), DONE);
     assert_eq!(rig.read(buffer), b"abcde");
+    let full = rig.open_call(rig.file("one", b"1"));
+    assert_eq!(full, Reply::err(Error::NoSpace), "the newest stays");
 }
 
 /// One edit may take the place of several states. All their bytes come
@@ -236,9 +238,10 @@ fn an_edit_that_displaces_several_states_gets_all_their_bytes() {
     assert_eq!(rig.write(h, 0, b"0123456789"), Reply::ok(Out::Len(10)));
     let kept = [node(1, 0, "open"), node(4, 1, "replace"), node(5, 4, "write")];
     assert_eq!(rig.tree(h).0, kept);
-    let full = rig.open_call(rig.file("two", b"12"));
-    assert_eq!(full, Reply::err(Error::NoSpace));
     rig.buffer(rig.file("one", b"1"));
+    assert_eq!(rig.tree(h).0, kept);
+    rig.buffer(rig.file("more", b"1"));
+    assert_eq!(rig.tree(h).0, [node(1, 0, "open"), node(5, 1, "write")]);
 }
 
 /// A running save holds back its own Buffer's revision, not the one
@@ -333,9 +336,10 @@ fn a_refresh_at_the_bound_installs_and_drops_the_oldest_state() {
     assert_eq!(nodes[0], node(2, 0, "replace"));
     assert_eq!(nodes.last(), Some(&node(STATES + 1, STATES, "refresh")));
     assert_eq!(draft(&rig, h), "outside");
-    let full = rig.open_call(rig.file("eight", b"12345678"));
-    assert_eq!(full, Reply::err(Error::NoSpace));
     rig.buffer(rig.file("seven", b"1234567"));
+    assert_eq!(rig.tree(h).0, nodes, "seven were left");
+    rig.buffer(rig.file("one", b"1"));
+    assert_eq!(rig.tree(h).0[0], node(3, 0, "replace"));
 }
 
 /// A large file's states are patches on their parent, so the oldest

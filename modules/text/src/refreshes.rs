@@ -7,7 +7,8 @@ use reovim_kernel_interface::{
 use reovim_sdk::{encode, ops, source};
 
 use crate::{
-    Node, Text, refresh, resident, states::History, write_guard::Stamp,
+    Node, Text, refresh, resident, resident::EAGER_BYTES, states::History,
+    write_guard::Stamp,
 };
 use reovim_text_api::recovery;
 
@@ -304,13 +305,16 @@ impl Text {
         job: &mut Refresh,
         length: u64,
     ) -> Result<(), Error> {
+        // What is too large to open as a text is so to read again.
+        if length > EAGER_BYTES {
+            return Err(Error::NoSpace);
+        }
         let length = usize::try_from(length).map_err(|_| Error::NoSpace)?;
-        let mut state = self.state.borrow_mut();
-        crate::fits(length, self.limit - state.held)?;
+        self.admitted(length, Some(job.buffer))?;
         job.bytes.try_reserve_exact(length).map_err(|_| Error::NoSpace)?;
-        job.charge =
-            crate::fits(job.bytes.capacity(), self.limit - state.held)?;
-        state.held += job.charge;
+        self.make_room(job.bytes.capacity(), None)?;
+        job.charge = job.bytes.capacity();
+        self.state.borrow_mut().held += job.charge;
         Ok(())
     }
 
@@ -357,8 +361,8 @@ impl Text {
         let input = job.input.as_ref().ok_or(Error::Gone)?;
         ops::read(ctx, input.held, 0, 0)?;
         let took = History::byte_cost(&Vec::new());
+        self.make_room(took, None)?;
         let mut state = self.state.borrow_mut();
-        crate::fits(took, self.limit - state.held)?;
         let Some(Node::Buffer { history, .. }) =
             state.nodes.get_mut(&job.buffer)
         else {
@@ -403,11 +407,11 @@ impl Text {
         else {
             return Err(Error::Gone);
         };
-        // The job's bytes are charged already, so none are short. No
-        // save of this Buffer runs beside a refresh, and what a handle
-        // was opened on is released by the publication just below.
+        // The job's bytes are charged already. No save of this Buffer
+        // runs beside a refresh, and what a handle was opened on is
+        // released by the publication just below.
         let bytes = core::mem::take(&mut job.bytes);
-        let freed = history.commit("refresh", bytes, job.charge, 0, &[])?;
+        let freed = history.commit("refresh", bytes, job.charge, &[])?;
         history.published();
         job.status.revision = history.head();
         job.charge = 0; // The same allocation now belongs to History.

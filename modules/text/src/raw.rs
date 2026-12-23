@@ -7,7 +7,7 @@ use core::ops::Range;
 
 use reovim_kernel_interface::{Calls, Error, Rd};
 
-use crate::{Node, Room, Text, bytes, stored};
+use crate::{Node, Text, bytes};
 
 const fn revision(head: u64, expected: u64) -> Result<(), Error> {
     if expected == 0 {
@@ -55,10 +55,9 @@ fn candidate_len(length: u64, edits: &[bytes::Edit]) -> Result<u64, Error> {
 }
 
 fn replaced(
-    history: &mut crate::states::History,
-    room: &Room,
+    history: &crate::states::History,
     request: bytes::Replace,
-) -> Result<(u64, isize), Error> {
+) -> Result<Vec<u8>, Error> {
     revision(history.head(), request.expected)?;
     candidate_len(history.length(), &request.edits)?;
     let mut next = history.draft()?.to_vec();
@@ -66,8 +65,7 @@ fn replaced(
         let cut = range(edit.at, edit.len, next.len())?;
         next.splice(cut, edit.bytes);
     }
-    let took = stored(history, room, "replace", next)?;
-    Ok((history.head(), took))
+    Ok(next)
 }
 
 impl bytes::Api for Text {
@@ -126,6 +124,6 @@ impl bytes::Api for Text {
         if lazy {
             return self.byte_replace(ctx, rd, request);
         }
-        self.change(ctx, rd, |history, room| replaced(history, room, request))
+        self.edited(ctx, rd, "replace", |history| replaced(history, request))
     }
 }

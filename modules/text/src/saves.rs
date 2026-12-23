@@ -7,6 +7,7 @@ use super::{
 use reovim_sdk::{decode, encode, ops, store};
 
 mod stream;
+use crate::{pieces::Pieces, resident::EAGER_BYTES};
 use alloc::rc::Rc;
 use core::cell::RefCell;
 use stream::Stream;
@@ -177,9 +178,8 @@ impl Text {
         // A full budget must not refuse to write what it already holds:
         // a save takes what is left for its one chunk and range list.
         let charge = {
-            let mut state = self.state.borrow_mut();
-            let charge = cost.min(self.limit - state.held);
-            state.held += charge;
+            let charge = cost.min(self.left());
+            self.state.borrow_mut().held += charge;
             charge
         };
         let started = Self::start_job(ctx, rd, target, bytes, stream.as_ref());
@@ -263,10 +263,16 @@ impl Text {
     fn capture(
         history: &crate::states::History,
     ) -> Result<(Vec<u8>, Option<Stream>), Error> {
-        let Some(pieces) = history.pieces() else {
-            return Ok((history.draft()?.to_vec(), None));
-        };
-        Ok((Vec::new(), Some(Stream::new(pieces))))
+        if let Some(pieces) = history.pieces() {
+            return Ok((Vec::new(), Some(Stream::new(pieces))));
+        }
+        let bytes = history.draft()?.to_vec();
+        if bytes.len() as u64 <= EAGER_BYTES {
+            return Ok((bytes, None));
+        }
+        // More than a store takes at once: a text that grew past what
+        // opens as one is written in parts, as the larger files are.
+        Ok((Vec::new(), Some(Stream::new(&Pieces::whole(bytes)))))
     }
 
     fn start_job(

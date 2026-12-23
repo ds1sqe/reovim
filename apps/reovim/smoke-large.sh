@@ -39,3 +39,30 @@ keys huge : q Enter
 ended huge
 [[ "$ENDED" == 0 ]] || fail 'the file of 20 MiB did not quit'
 cmp -s "$DIR/large/want" "$DIR/large/g" || fail 'the file of 20 MiB changed'
+
+# As large as a text gets: a change at either end again and again, one
+# taken back, and what was typed is what is written.
+{ yes 'one row of the orchard' || true; } | head -n 2735000 > "$DIR/large/h"
+echo 'the end' >> "$DIR/large/h"
+{
+    printf 54321
+    head -n 2735000 "$DIR/large/h"
+    echo '4321the end'
+} > "$DIR/large/want"
+start largest "$DIR/large" "$BIN h"
+editing largest h
+for n in 1 2 3 4 5; do
+    keys largest g g 0 i "$n" Escape
+    shown largest "^$n.*one row"
+    keys largest G 0 i "$n" Escape
+    shown largest "^$n.*the end"
+done
+keys largest u
+shown largest '^4321the end'
+keys largest : w Enter
+saved largest
+keys largest : q Enter
+ended largest
+[[ "$ENDED" == 0 ]] || fail 'the file of 60 MiB did not quit'
+cmp -s "$DIR/large/want" "$DIR/large/h" || fail 'the file of 60 MiB changed'
+rm -r "$DIR/large"

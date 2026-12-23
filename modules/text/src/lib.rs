@@ -14,6 +14,7 @@ mod pieces;
 mod raw;
 mod refreshes;
 mod resident;
+mod room;
 mod saves;
 mod states;
 mod write_guard;
@@ -175,20 +176,9 @@ fn store(ctx: &dyn Calls, source: Rd, draft: &[u8]) -> Result<(), Error> {
     }
 }
 
-/// What a new state may take: the bytes left of the budget, and the
-/// revisions it never displaces, as [`Text::kept`] lists them.
-struct Room<'a> {
-    bytes: usize,
-    kept: &'a [u64],
-}
-
-/// `many`'s edits on one copy of the draft as one state, once the head
-/// is what it expected (0 for any); the change of held bytes.
-fn many(
-    history: &mut History,
-    room: &Room,
-    many: &text::Many,
-) -> Result<((), isize), Error> {
+/// `many`'s edits on one copy of the draft, once the head is what it
+/// expected (0 for any).
+fn many(history: &History, many: &text::Many) -> Result<Vec<u8>, Error> {
     if many.expected != 0 && history.head() != many.expected {
         return Err(Error::Stale);
     }
@@ -196,26 +186,7 @@ fn many(
     for edit in &many.edits {
         next = spliced(&next, edit.at, edit.len, edit.text.as_bytes())?;
     }
-    Ok(((), stored(history, room, "replace", next)?))
-}
-
-/// `len` when a state of that size fits in `room`; `NoSpace` otherwise.
-const fn fits(len: usize, room: usize) -> Result<usize, Error> {
-    if len > room { Err(Error::NoSpace) } else { Ok(len) }
-}
-
-/// `next` as a new state labelled `label`, when it fits in `room`
-/// once the oldest states have made way; the change of held bytes.
-fn stored(
-    history: &mut History,
-    room: &Room,
-    label: &str,
-    next: Vec<u8>,
-) -> Result<isize, Error> {
-    let took = next.len();
-    let short = took.saturating_sub(room.bytes);
-    let freed = history.commit(label, next, took, short, room.kept)?;
-    Ok(took.cast_signed() - freed.cast_signed())
+    Ok(next)
 }
 
 /// The text Module, ready for `load`; `root` is unused.
@@ -226,9 +197,9 @@ pub fn boot(_root: &str) -> Booted {
 }
 
 impl Default for Text {
-    /// 64 MiB of retained data.
+    /// 256 MiB of retained data, and more where many large texts are open.
     fn default() -> Self {
-        Self::with_limit(64 << 20)
+        Self::with_limit(room::HELD)
     }
 }
 
@@ -238,7 +209,8 @@ impl Text {
         Self::default()
     }
 
-    /// A Driver with a `limit` byte budget for retained data.
+    /// A Driver with a `limit` byte budget for retained data. Open texts
+    /// past 64 MiB together bring four bytes more for each of theirs.
     #[must_use]
     pub fn with_limit(limit: usize) -> Self {
         let decls = [
@@ -312,9 +284,8 @@ impl Text {
         source: Rd,
     ) -> Result<Rd, Error> {
         let bytes = fetch(ctx, source)?;
-        if bytes.len() > self.limit - self.state.borrow().held {
-            return Err(Error::NoSpace);
-        }
+        self.admitted(bytes.len(), None)?;
+        self.make_room(bytes.len(), None)?;
         self.state.borrow_mut().held += bytes.len();
         let history = History::new("open", bytes);
         let node = Node::Buffer { source: Some(source), history };
@@ -362,27 +333,37 @@ impl Text {
         }
     }
 
-    /// One change of head on the Buffer `rd`: `f` moves it or makes a
-    /// state within `room`, answering the change of held bytes, and
-    /// its `Ok` is one Modify.
-    fn change<T>(
+    /// One new state on the Buffer `rd`, labelled `label`: its text is
+    /// what `f` makes of the ones there are. One Modify, and the new
+    /// head's revision.
+    fn edited(
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        f: impl FnOnce(&mut History, &Room) -> Result<(T, isize), Error>,
-    ) -> Result<T, Error> {
-        let kept = self.kept(rd);
-        let mut state = self.state.borrow_mut();
-        let room = Room { bytes: self.limit - state.held, kept: &kept };
-        let Some(Node::Buffer { history, .. }) = state.nodes.get_mut(&rd)
-        else {
+        label: &str,
+        f: impl FnOnce(&History) -> Result<Vec<u8>, Error>,
+    ) -> Result<u64, Error> {
+        let state = self.state.borrow();
+        let Some(Node::Buffer { history, .. }) = state.nodes.get(&rd) else {
             return Err(Error::Unsupported);
         };
-        let (value, held) = f(history, &room)?;
-        state.held = state.held.saturating_add_signed(held);
+        let next = f(history)?;
+        drop(state);
+        let took = next.len();
+        self.make_room(took, Some(rd))?;
+        let kept = self.kept(rd);
+        let mut state = self.state.borrow_mut();
+        let Some(Node::Buffer { history, .. }) = state.nodes.get_mut(&rd)
+        else {
+            return Err(Error::Gone);
+        };
+        let freed = history.commit(label, next, took, &kept)?;
+        let head = history.head();
+        state.held += took;
+        state.held -= freed;
         drop(state);
         ctx.changed(rd, Kind::Modify)?;
-        Ok(value)
+        Ok(head)
     }
 
     /// The draft from `at` becomes `bytes` and ends there.
@@ -393,12 +374,12 @@ impl Text {
         at: u64,
         bytes: &[u8],
     ) -> Result<usize, Error> {
-        self.change(ctx, rd, |history, room| {
+        self.edited(ctx, rd, "write", |history| {
             let draft = history.draft()?;
             let len = draft.len() as u64 - at.min(draft.len() as u64);
-            let next = spliced(draft, at, len, bytes)?;
-            Ok((bytes.len(), stored(history, room, "write", next)?))
-        })
+            spliced(draft, at, len, bytes)
+        })?;
+        Ok(bytes.len())
     }
 
     /// The head stored to the source, then published; a Buffer over
@@ -509,10 +490,16 @@ impl Text {
         f: impl FnOnce(&mut History) -> Result<bool, Error>,
     ) -> Result<(), Error> {
         self.validate_input(ctx, rd)?;
-        let ok = |history: &mut History, _: &Room| {
-            f(history)?.then_some(((), 0)).ok_or(Error::Invalid)
+        let mut state = self.state.borrow_mut();
+        let Some(Node::Buffer { history, .. }) = state.nodes.get_mut(&rd)
+        else {
+            return Err(Error::Unsupported);
         };
-        self.change(ctx, rd, ok)
+        if !f(history)? {
+            return Err(Error::Invalid);
+        }
+        drop(state);
+        ctx.changed(rd, Kind::Modify)
     }
 
     /// Dispatch the declared API on `rd`.
@@ -579,11 +566,11 @@ impl text::Api for Text {
         rd: Rd,
         edit: text::Edit,
     ) -> Result<(), Error> {
-        self.change(ctx, rd, |history, room| {
-            let text = edit.text.as_bytes();
-            let next = spliced(history.draft()?, edit.at, edit.len, text)?;
-            Ok(((), stored(history, room, "replace", next)?))
+        let text = edit.text.as_bytes();
+        self.edited(ctx, rd, "replace", |history| {
+            spliced(history.draft()?, edit.at, edit.len, text)
         })
+        .map(|_| ())
     }
 
     fn replace_many(
@@ -592,7 +579,8 @@ impl text::Api for Text {
         rd: Rd,
         edits: text::Many,
     ) -> Result<(), Error> {
-        self.change(ctx, rd, |history, room| many(history, room, &edits))
+        self.edited(ctx, rd, "replace", |history| many(history, &edits))
+            .map(|_| ())
     }
 }
 

@@ -1206,11 +1206,10 @@ mod tests {
         let dir = std::env::temp_dir()
             .join(format!("reovim-too-big-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("a"), "alpha").unwrap();
-        // This eager source exceeds the room left after alpha.
-        let big = std::fs::File::create(dir.join("big")).unwrap();
-        big.set_len(64 << 20).unwrap();
-        drop(big);
+        for name in ["a", "b", "c", "d", "big"] {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_len(64 << 20).unwrap();
+        }
         let root = dir.to_str().unwrap();
 
         let Ok((kernel, _modules)) = server::boot(root, &[], None) else {
@@ -1223,8 +1222,9 @@ mod tests {
 
         let own = host.own();
         let ctx: &dyn Calls = &own;
-        let Ok(()) = drafts(ctx, &[("a", "a")]) else {
-            panic!("alpha did not open")
+        let four = [("a", "a"), ("b", "b"), ("c", "c"), ("d", "d")];
+        let Ok(()) = drafts(ctx, &four) else {
+            panic!("four that fill the room did not open")
         };
         let Err(fail) = drafts(ctx, &[("big", "big")]) else {
             panic!("a file the editor cannot hold was opened")

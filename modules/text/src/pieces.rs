@@ -46,6 +46,13 @@ impl Pieces {
         }
     }
 
+    /// A text that needs no source: `bytes` alone.
+    pub fn whole(bytes: Vec<u8>) -> Self {
+        let length = bytes.len() as u64;
+        let data = Data::Inserted(Rc::new(bytes));
+        Self { parts: alloc::vec![Piece { data, at: 0, len: length }], length }
+    }
+
     pub const fn slots(&self) -> usize {
         self.parts.capacity()
     }
