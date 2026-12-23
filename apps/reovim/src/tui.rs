@@ -26,6 +26,9 @@ use reovim_sdk::{cell, ops};
 use crate::server::{EDITOR_PREFIX, Links};
 use crate::{Fail, local::Local, log::Sink, remote::Remote};
 
+mod attached;
+pub use attached::remote;
+use attached::{GONE, native, work};
 mod exit;
 pub use exit::{Served, finish_terminal};
 mod services;
@@ -80,30 +83,6 @@ fn clip() -> reovim_client::Clip {
     crate::clipboard::clip(None)
 }
 
-/// `reovim tui`: a named Client that can resume a cut link.
-pub fn remote(
-    socket: &str,
-    line: Option<usize>,
-    files: &[String],
-) -> Result<u8, Fail> {
-    if std::env::var("REOVIM_PERF_FRAME_TRACE").as_deref() == Ok("1") {
-        return Err(Fail::Cli("frame trace requires the bare editor".into()));
-    }
-    let credential =
-        format!("{EDITOR_PREFIX}{}", std::process::id()).into_bytes();
-    let client = Remote::client(socket, credential, None)?;
-    let (notifier, waiting) = wake::pair()?;
-    run(
-        crate::client::loaded(client)?,
-        line,
-        ("", None, files.iter().map(|s| (s.as_str(), s.as_str())).collect()),
-        Some(&waiting),
-        Some(&notifier),
-        &mut |admit| Ok(terminal_input(admit, 0, None)?),
-        None,
-    )
-}
-
 /// Bare `reovim`: the server on this thread over `/`, listening at
 /// `socket` and served between keys, so a cli or another tui reaches
 /// this editor.
@@ -132,17 +111,14 @@ pub fn bare(
             Ok(sink) => (sink, None),
             Err(error) => (None, Some(error)),
         };
-    let dir = under("", &reovim_host::dirs::work()?);
+    let work = work()?;
+    let dir = under("", work.as_deref().unwrap_or_default());
     let home = std::env::var("HOME").ok().filter(|p| p.starts_with('/'));
-    let paths: Vec<String> = files
-        .iter()
-        .map(|file| under(&dir, &expand_home(file, home.as_deref())))
-        .collect();
-    let arguments = files
-        .iter()
-        .zip(&paths)
-        .map(|(typed, path)| (typed.as_str(), path.as_str()))
-        .collect();
+    let path = |file: &String| native(work.as_deref(), file, home.as_deref());
+    let paths = files.iter().map(path).collect::<Result<Vec<_>, _>>()?;
+    let typed = files.iter().map(String::as_str);
+    let arguments = typed.zip(paths.iter().map(|path| &path[1..])).collect();
+    let told = work.is_none().then(|| GONE.into()).into_iter().collect();
     let client = crate::startup::during("client.connect", || {
         Local::client(&kernel, Some(&links))
     })?;
@@ -157,7 +133,7 @@ pub fn bare(
     let result = run(
         loaded,
         line,
-        (&dir, home, arguments),
+        Names { dir: &dir, home, files: arguments, told },
         Some(&waiting),
         Some(&notifier),
         &mut |admit| {
@@ -253,11 +229,20 @@ pub fn git_service(
     Ok((git, module))
 }
 
+/// What the command line names, as paths below the server's root.
+struct Names<'a> {
+    dir: &'a str,
+    home: Option<String>,
+    /// Each file as it was typed, and its path.
+    files: Vec<(&'a str, &'a str)>,
+    told: Vec<String>,
+}
+
 /// Restore terminal mode before reporting a fault or returning the code.
 fn run(
     loaded: crate::client::Loaded,
     line: Option<usize>,
-    (dir, home, mut files): (&str, Option<String>, Vec<(&str, &str)>),
+    Names { dir, home, mut files, told }: Names,
     waiting: Option<&wake::Receiver>,
     notifier: Option<&wake::Sender>,
     serve: Serve,
@@ -334,6 +319,9 @@ fn run(
     let mut tui = crate::startup::during("tui.open", || {
         Tui::open_observed(host, dev, crate::startup::observer())
     })?;
+    for message in told {
+        tui.notice(message);
+    }
     crate::startup::during("terminal.enter", term::enter)?;
     let result = drive(
         &mut tui,

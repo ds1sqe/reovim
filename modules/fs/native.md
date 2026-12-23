@@ -6,8 +6,11 @@ absolute native UTF-8 path into that filesystem grant. It is the sole
 native-path entry: native CLI adapters need to resolve their process cwd
 without publishing the grant root or moving native policy into coreutils.
 
-Containment resolves `.` and `..` lexically, comparing path components;
-no canonicalization is performed. Outside paths are Denied, relative or
+Containment resolves `.` and `..` lexically, comparing path components.
+Where the text does not match, the first directory above the path that is
+the root itself (the same device and file number) counts as the root: a
+path and a root may reach it through different links. The names after it
+stay as they are. Outside paths are Denied, relative or
 malformed UTF-8/NUL input is Invalid, and missing paths return Gone (the
 existing Fs translation of host NotFound). Root lookup returns the same
 root Resource. Other accepted paths use Fs's ordinary child lookup and

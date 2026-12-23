@@ -122,8 +122,9 @@ declare! {
 declare! {
     /// The sole native-path entry, declared only on the filesystem root.
     /// Map an absolute UTF-8 native path into this filesystem grant.
-    /// Resolve `.` and `..` lexically, without canonicalizing or following
-    /// symlinks for containment. Denied outside the root, Gone when absent
+    /// Resolve `.` and `..` lexically. The root is the directory it is: a
+    /// path that reaches it through another link is below it as well, and
+    /// the names after it stay as they are. Denied outside, Gone when absent
     /// (the existing Fs mapping of host NotFound), Invalid for malformed
     /// paths. Native details remain with Fs; its root is not published.
     api fs_native ver 1 {

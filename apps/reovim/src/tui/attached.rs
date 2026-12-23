@@ -1,0 +1,201 @@
+//! `reovim tui`: the names on its command line, as the shell means them.
+//!
+//! The server mirrors a directory of its own, so a name is looked up
+//! there by the path it has on this machine. Where the server cannot see
+//! that path, its own file of that name is opened and said, or none is.
+
+use std::path::{Path, PathBuf};
+
+use reovim_fs_api::fs_native;
+use reovim_kernel_interface::Rights;
+
+use super::{
+    Calls, EDITOR_PREFIX, Error, Fail, Names, ROOT, Remote, cell, expand_home,
+    located, ops, run, split, terminal_input, under, wake,
+};
+
+const MIRROR: &str = "/module/fs/root";
+
+/// `reovim tui`: a named Client that can resume a cut link.
+pub fn remote(
+    socket: &str,
+    line: Option<usize>,
+    files: &[String],
+) -> Result<u8, Fail> {
+    if std::env::var("REOVIM_PERF_FRAME_TRACE").as_deref() == Ok("1") {
+        return Err(Fail::Cli("frame trace requires the bare editor".into()));
+    }
+    let credential =
+        format!("{EDITOR_PREFIX}{}", std::process::id()).into_bytes();
+    let client = Remote::client(socket, credential, None)?;
+    let (notifier, waiting) = wake::pair()?;
+    let loaded = crate::client::loaded(client)?;
+    let work = work()?;
+    let home = std::env::var("HOME").ok().filter(|p| p.starts_with('/'));
+    let found =
+        Found::of(&loaded.host.own(), work.as_deref(), home.as_deref(), files)?;
+    run(
+        loaded,
+        line,
+        Names {
+            dir: &found.dir,
+            home: found.home,
+            files: files
+                .iter()
+                .zip(&found.paths)
+                .map(|(typed, path)| (typed.as_str(), path.as_str()))
+                .collect(),
+            told: found.told,
+        },
+        Some(&waiting),
+        Some(&notifier),
+        &mut |admit| Ok(terminal_input(admit, 0, None)?),
+        None,
+    )
+}
+
+/// The working directory, or `None` where it has been deleted.
+pub fn work() -> Result<Option<String>, Fail> {
+    match reovim_host::dirs::work() {
+        Err(reovim_host::Error::NotFound) => Ok(None),
+        work => Ok(Some(work?)),
+    }
+}
+
+/// What the person is told who starts an editor in no directory.
+pub const GONE: &str =
+    "The working directory is gone: names start at the server's root";
+
+/// The absolute path here of `file` as it was typed in `work`: `..` is
+/// what the system finds there, above the directory a link leads to. The
+/// last name stays, so a linked file is opened by its own.
+pub fn native(
+    work: Option<&str>,
+    file: &str,
+    home: Option<&str>,
+) -> Result<String, Fail> {
+    let typed = expand_home(file, home);
+    let from = match work {
+        _ if typed.starts_with('/') => "",
+        Some(work) => work,
+        None => {
+            let said = format!("{file}: the working directory is gone");
+            return Err(Fail::Cli(said));
+        }
+    };
+    let mut at = PathBuf::from("/");
+    for part in from.split('/').chain(typed.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                at = at.canonicalize().unwrap_or(at);
+                at.pop();
+            }
+            part => at.push(part),
+        }
+    }
+    let path = at.into_os_string().into_string();
+    path.map_err(|_| Fail::Cli(format!("{file}: the path is not UTF-8")))
+}
+
+/// Where the names of one command line are below the server's root.
+struct Found {
+    dir: String,
+    home: Option<String>,
+    paths: Vec<String>,
+    /// What the person has to know of a name that is not theirs.
+    told: Vec<String>,
+}
+
+impl Found {
+    fn of(
+        ctx: &dyn Calls,
+        work: Option<&str>,
+        home: Option<&str>,
+        files: &[String],
+    ) -> Result<Self, Fail> {
+        let dir = work.and_then(|work| seen(ctx, work));
+        let mut own = Vec::new();
+        let mut paths = Vec::new();
+        for file in files {
+            let native = native(work, file, home)?;
+            let typed = expand_home(file, home);
+            let path = seen(ctx, &native);
+            let hidden = path.is_none();
+            let theirs = || servers(ctx, file, &typed, &native);
+            paths.push(path.map_or_else(theirs, Ok)?);
+            own.extend(hidden.then(|| (format!("\"{file}\""), native)));
+        }
+        let told = match (work, own.as_slice()) {
+            (None, _) => Some(GONE.into()),
+            (Some(work), []) => dir.is_none().then(|| {
+                format!("Names are the server's own: it does not see {work}")
+            }),
+            (_, own) => Some(owned(own)),
+        };
+        let home = home.and_then(|home| seen(ctx, home));
+        Ok(Self {
+            dir: dir.unwrap_or_default(),
+            home: home.map(|home| format!("/{home}")),
+            paths,
+            told: told.into_iter().collect(),
+        })
+    }
+}
+
+/// One message, as the row holds the last one alone.
+fn owned(own: &[(String, String)]) -> String {
+    let (files, paths): (Vec<_>, Vec<_>) = own.iter().cloned().unzip();
+    let are = if own.len() == 1 { "is" } else { "are" };
+    let (files, paths) = (files.join(", "), paths.join(", "));
+    format!("{files} {are} the server's own: it does not see {paths}")
+}
+
+/// The server's own file, which `file` names where the server does not
+/// see `native`. A new file there is refused, and a
+/// name that climbs, since the server's root is not where it starts.
+fn servers(
+    ctx: &dyn Calls,
+    file: &str,
+    typed: &str,
+    native: &str,
+) -> Result<String, Fail> {
+    let path = under("", typed);
+    let own = located(ctx, &path).0;
+    if typed.split('/').any(|part| part == "..")
+        || cell::resolve(ctx, ROOT, &format!("{MIRROR}/{own}")).is_err()
+    {
+        let said = format!("{file}: the server does not see {native}");
+        return Err(Fail::Cli(said));
+    }
+    Ok(path)
+}
+
+/// The name below the server's root of the absolute `path` here, or
+/// `None` where the server does not see it. A path that is not there yet
+/// is judged by the closest directory that is, as a new file's is; one
+/// only this machine has is not the server's to open.
+fn seen(ctx: &dyn Calls, path: &str) -> Option<String> {
+    let file = if Path::new(path).exists() { path } else { split(path).0 };
+    let there = Path::new(file).ancestors().find(|at| at.exists())?;
+    let there = there.to_str()?;
+    let rd = looked_up(ctx, there).ok()?;
+    let place = ops::where_is(ctx, rd).ok()?;
+    let place = place.strip_prefix(MIRROR)?;
+    Some(under("", &format!("{place}{}", &path[there.len()..])))
+}
+
+fn looked_up(
+    mut ctx: &dyn Calls,
+    path: &str,
+) -> Result<reovim_kernel_interface::Rd, Error> {
+    let root = cell::resolve(ctx, ROOT, MIRROR)?;
+    let h = ctx.open(root, Rights::READ)?;
+    let found = fs_native::Call(&mut ctx, h).lookup(format!("{path}/"));
+    ops::close(ctx, h)?;
+    found
+}
+
+#[cfg(test)]
+#[path = "attached_tests.rs"]
+mod tests;

@@ -807,6 +807,13 @@ fn native_lookup_maps_lexical_paths_inside_the_grant() {
     assert_eq!(rig.err(lookup("/../../outside")), Error::Denied);
     assert_eq!(rig.err(lookup("relative")), Error::Invalid);
     assert_eq!(rig.err(lookup(&format!("{native}/missing"))), Error::Gone);
+    // The same directory through a link, and a link beside it.
+    let link = format!("{native}-link");
+    std::os::unix::fs::symlink(native, &link).unwrap();
+    let linked = rig.ok(lookup(&format!("{link}/note")));
+    let beside = rig.err(lookup(&format!("{link}/../note")));
+    std::fs::remove_file(&link).unwrap();
+    assert_eq!((linked, beside), (Out::Bytes(bytes), Error::Denied));
     let malformed = Op::Call {
         h,
         api: fs_native::hash(),

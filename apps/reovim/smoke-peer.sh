@@ -100,3 +100,82 @@ peer_write() {
 }
 peer_write edited
 peer_write clean
+
+# An attached editor takes names from where it was started, not from the
+# server's directory; a server that does not see a name says so.
+mkdir -p "$DIR/names"/{server,mine}
+printf 'the server file\n' > "$DIR/names/server/a.txt"
+printf 'my own file\n' > "$DIR/names/mine/a.txt"
+printf 'my other file\n' > "$DIR/names/mine/b.txt"
+printf 'mine alone\n' > "$DIR/names/mine/c.txt"
+names_server() {
+    start "names-$1" "$DIR/names/server" \
+        "$BIN server --root $2 --socket $DIR/names/$1.sock"
+    shown "names-$1" 'reovim server:'
+}
+names_server wide /
+start names "$DIR/names/mine" "$BIN tui --socket $DIR/names/wide.sock a.txt"
+shown names '^my own file'
+keys names ':e b.txt' Enter
+shown names '^my other file'
+keys names ggA ' saved' Escape ':wq' Enter
+ended names
+[[ "$ENDED" == 0 && "$(cat "$DIR/names/mine/b.txt")" == *saved ]] ||
+    fail 'an attached editor did not save the file beside it'
+names_server narrow "$DIR/names/server"
+start names-own "$DIR/names/mine" \
+    "$BIN tui --socket $DIR/names/narrow.sock a.txt"
+shown names-own '^the server file'
+shown names-own "is the server's own" bottom
+keys names-own ':q' Enter
+start names-none "$DIR/names/mine" \
+    "$BIN tui --socket $DIR/names/narrow.sock c.txt"
+shown names-none 'c.txt: the server does not see'
+ended names-none
+[[ "$ENDED" == 1 ]] || fail 'a name the server does not see was opened'
+[[ ! -e "$DIR/names/server/c.txt" ]] || fail 'a new file was made for it'
+
+# The server's root is the directory a link leads to, and `..` after a
+# linked directory is above that one, as the shell has it.
+mkdir -p "$DIR/names/far/deep"
+printf 'the far file\n' > "$DIR/names/far/a.txt"
+ln -s ../far/deep "$DIR/names/mine/lo"
+ln -s mine "$DIR/names/link"
+names_server linked "$DIR/names/link"
+start names-new "$DIR/names/mine" \
+    "$BIN tui --socket $DIR/names/linked.sock new.txt"
+shown names-new 'new.txt'
+keys names-new inew Escape ':wq' Enter
+ended names-new
+[[ "$ENDED" == 0 && "$(cat "$DIR/names/mine/new.txt")" == new ]] ||
+    fail 'a server over a link did not see its own directory'
+climbs() {
+    start "climb-$1" "$DIR/names/mine" "$2 lo/../a.txt"
+    shown "climb-$1" '^the far file'
+    keys "climb-$1" ggA " $1" Escape ':wq' Enter
+    ended "climb-$1"
+    [[ "$ENDED" == 0 && "$(cat "$DIR/names/far/a.txt")" == *"$1" ]] ||
+        fail "$1: a climb from a link saved another file"
+    sed -i 's/ .*/ far file/' "$DIR/names/far/a.txt"
+}
+climbs attached "$BIN tui --socket $DIR/names/wide.sock"
+climbs bare "$BIN"
+[[ "$(cat "$DIR/names/mine/a.txt")" == 'my own file' ]] ||
+    fail 'a climb from a link changed the file beside the person'
+
+# A deleted working directory takes only the names that start there.
+gone() {
+    local dir="$DIR/names/gone"
+    mkdir "$dir"
+    start "gone-$1" "$dir" "rmdir $dir; $2 b.txt; $2 $DIR/names/mine/b.txt"
+    shown "gone-$1" 'b.txt: the working directory is gone'
+    shown "gone-$1" '^my other file'
+    keys "gone-$1" ':q' Enter
+    ended "gone-$1"
+    [[ "$ENDED" == 0 ]] || fail "$1: no editor without a working directory"
+}
+gone attached "$BIN tui --socket $DIR/names/wide.sock"
+gone bare "$BIN"
+for name in wide narrow linked; do
+    "${TMUX[@]}" kill-session -t "names-$name"
+done

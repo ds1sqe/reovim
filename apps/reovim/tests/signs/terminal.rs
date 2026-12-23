@@ -25,7 +25,12 @@ fn child() {
     let code = super::super::run(
         loaded,
         None,
-        ("", None, vec![(file, file)]),
+        super::super::Names {
+            dir: "",
+            home: None,
+            files: vec![(file, file)],
+            told: Vec::new(),
+        },
         None,
         None,
         &mut |admit| {
