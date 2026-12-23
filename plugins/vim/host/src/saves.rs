@@ -513,6 +513,26 @@ impl Editor {
         self.save_finished(ctx, message)
     }
 
+    fn save_error(
+        &self,
+        ctx: &dyn Calls,
+        content: Content,
+        named: &Named,
+        cause: &str,
+    ) -> Result<String, Error> {
+        if cause != "Stale" {
+            return Ok(file_error(named, cause));
+        }
+        // The text went during the save: a large file was written in
+        // place, or a Client changed what a view shows.
+        let current = self.stay()?.draft;
+        let draft = match content {
+            Content::Buffer(draft) => draft,
+            _ => current,
+        };
+        self.stale_line(ctx, (draft != current).then_some(draft))
+    }
+
     pub(super) fn poll_save(&self, ctx: &dyn Calls) -> Result<(), Error> {
         let job = self
             .writing
@@ -557,7 +577,7 @@ impl Editor {
             return self.failed_job(ctx, write, error);
         }
         if !cause.is_empty() {
-            let error = file_error(&write.named, &cause);
+            let error = self.save_error(ctx, content, &write.named, &cause)?;
             return self.failed_job(ctx, write, error);
         }
         let prose = if let (Some(_), Content::Buffer(draft)) =

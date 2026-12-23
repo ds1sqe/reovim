@@ -1293,7 +1293,7 @@ fn mounted_copy_race(paged: bool) {
     typed(&host, &mut tui, ":w copy<CR>");
     assert!(edited.get());
     assert!(!rig.dir().join("copy").exists(), "{}", vim.message());
-    assert!(vim.message().contains("Stale"), "{}", vim.message());
+    assert!(vim.message().starts_with("W12: changed in another Client"));
 }
 
 #[test]

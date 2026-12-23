@@ -8,6 +8,9 @@ use reovim_rig::{save_state, typed};
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::Path;
 
+#[path = "kept.rs"]
+mod kept;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum View {
     Text,
@@ -96,7 +99,10 @@ impl Change {
                 let file = std::fs::File::options().write(true).open(file);
                 let later = std::time::SystemTime::now()
                     + std::time::Duration::from_secs(2);
-                file.unwrap().set_modified(later).unwrap();
+                let times = std::fs::FileTimes::new()
+                    .set_accessed(later)
+                    .set_modified(later);
+                file.unwrap().set_times(times).unwrap();
             }
         }
         first(scene)
@@ -316,14 +322,8 @@ fn a_peer_edit_and_an_outside_change_can_both_be_taken() {
 
 #[test]
 fn a_large_file_that_cannot_be_read_on_is_loaded_over_any_edit() {
-    // A new mode moves the file's change time, which is all a large file
-    // read on demand has to tell its bytes by.
     let mut scene = View::Paged.open();
-    let mode = std::fs::Permissions::from_mode(0o600);
-    std::fs::set_permissions(scene.rig.dir().join("f"), mode).unwrap();
-    scene.go(":w<CR>");
-    assert_eq!(scene.editor.message(), LOST);
-    scene.go(":e!<CR>10lrA");
+    scene.go("10lrA");
     assert!(View::Paged.shows(&scene, 0xa0), "{}", scene.editor.message());
     let _peer = peer_edit(&scene);
     let theirs = Change::InPlace.make(&scene);

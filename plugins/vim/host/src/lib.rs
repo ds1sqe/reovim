@@ -2696,27 +2696,6 @@ impl Editor {
         Ok(())
     }
 
-    fn warn_stale(
-        &self,
-        ctx: &dyn Calls,
-        numbered: Option<Rd>,
-    ) -> Result<(), Error> {
-        let subject = match numbered {
-            Some(rd) => format!("buffer {} ", named(ctx, rd)?),
-            None => String::new(),
-        };
-        let draft = numbered.unwrap_or(self.stay()?.draft);
-        let (who, advice) = match self.mounted_file(draft) {
-            Some((_, view)) if reload::source_lost(ctx, view.buffer)? => {
-                ("by another program", ":e! takes theirs")
-            }
-            Some(_) => ("in another Client", ":e! takes theirs"),
-            None => ("in another Client", saves::advice(ctx, draft)?),
-        };
-        self.fails(&format!("W12: {subject}changed {who}. {advice}"));
-        Ok(())
-    }
-
     /// `:exp[lore][!] [NAME]`: the Client asked to show an rd in this
     /// region, which is the end of this Vim. `NAME` is resolved where
     /// the editor stands, as `:w NAME` is, and with

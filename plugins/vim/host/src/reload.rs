@@ -305,6 +305,11 @@ impl Editor {
         if stale && self.edit_refused(ctx, stay.draft, modified && !bang)? {
             return Ok(());
         }
+        // Edits of another Client cannot be shown any more either.
+        if lost && !bang && unsaved(ctx, view.buffer)? {
+            self.fails(E37);
+            return Ok(());
+        }
         let h = ctx.open(original, Rights::READ)?;
         let changed = outside::Call(&mut ctx, h).changed();
         ops::close(ctx, h)?;
@@ -327,6 +332,36 @@ impl Editor {
             self.discard_file(ctx, stay.draft)?;
         }
         self.reload(ctx, true)
+    }
+
+    pub(super) fn warn_stale(
+        &self,
+        ctx: &dyn Calls,
+        numbered: Option<Rd>,
+    ) -> Result<(), Error> {
+        let line = self.stale_line(ctx, numbered)?;
+        self.fails(&line);
+        Ok(())
+    }
+
+    pub(super) fn stale_line(
+        &self,
+        ctx: &dyn Calls,
+        numbered: Option<Rd>,
+    ) -> Result<String, Error> {
+        let subject = match numbered {
+            Some(rd) => format!("buffer {} ", super::named(ctx, rd)?),
+            None => String::new(),
+        };
+        let draft = numbered.unwrap_or(self.stay()?.draft);
+        let (who, advice) = match self.mounted_file(draft) {
+            Some((_, view)) if source_lost(ctx, view.buffer)? => {
+                ("by another program", ":e! takes theirs")
+            }
+            Some(_) => ("in another Client", ":e! takes theirs"),
+            None => ("in another Client", super::saves::advice(ctx, draft)?),
+        };
+        Ok(format!("W12: {subject}changed {who}. {advice}"))
     }
 
     /// The engine alone refuses an edit of bytes that are not UTF-8, so
@@ -396,6 +431,13 @@ fn behind(mut ctx: &dyn Calls, draft: Rd, h: Handle) -> Result<bool, Error> {
 fn dirty(mut ctx: &dyn Calls, h: Handle) -> Result<bool, Error> {
     let now = history::Call(&mut ctx, h).current()?;
     Ok(now.head != now.published)
+}
+
+fn unsaved(ctx: &dyn Calls, buffer: Rd) -> Result<bool, Error> {
+    let h = ctx.open(buffer, Rights::READ)?;
+    let result = dirty(ctx, h);
+    ops::close(ctx, h)?;
+    result
 }
 
 /// Whether a large Buffer can no longer read the file it was opened on.

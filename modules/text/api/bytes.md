@@ -100,8 +100,9 @@ completion reports that failure truthfully. Detected backing mutation during
 staging refuses before seal. This remains a guarded source, not a strong
 snapshot against arbitrary external writers.
 
-Streamed saves refuse symlinks, multiply linked files and unavailable atomic
-temporaries with Unsupported, preserving the retained baseline inode.
+Streamed saves replace the file a symlink leads to and keep the link. They
+refuse multiply linked files and unavailable atomic temporaries with
+Unsupported, preserving the retained baseline inode.
 Vim names the required atomic replacement. Ordinary eager saves retain their
 existing in-place fallback. Store staging's declarations own the generic job
 protocol in [SDK store](../../../sdk/rust/src/store.rs).

@@ -74,6 +74,26 @@ outside_hex() {
 outside_hex hexsmall 8000
 outside_hex hexlarge 100000000
 
+# A new mode is no change of the bytes: edits of a large file are saved.
+kept="$DIR/kept.bin"
+truncate -s 100000000 "$kept"
+sized kept "$DIR" 132 24 "$BIN kept.bin"
+editing kept kept.bin
+keys kept ':mount hex' Enter
+shown kept '^00000000: 0000'
+keys kept 10lrA
+shown kept '^00000000: a000'
+chmod 600 "$kept"
+keys kept : w Enter
+shown kept 'written' bottom
+[[ $(head -c 1 "$kept" | od -An -tx1) == ' a0' ]] \
+    || fail 'the edit was not saved after chmod'
+[[ $(stat -c %a "$kept") == 600 ]] || fail 'the save lost the new mode'
+keys kept : q Enter
+ended kept
+[[ "$ENDED" == 0 ]] || fail 'the saved large file did not quit'
+rm "$kept"
+
 # A text that is not UTF-8 takes no edit; its hex view does.
 latin="$DIR/latin.txt"
 printf '\xba123456\nsecond\n' > "$latin"

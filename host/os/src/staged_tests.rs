@@ -138,13 +138,13 @@ fn staged_writer_refuses_linked_targets_and_temporary_fallback() {
     let mut job = start_staged(path.to_str().unwrap(), 0).unwrap();
     assert_eq!(outcome(&mut job), Err(Error::Unsupported));
     assert_eq!(std::fs::read(&alias).unwrap(), b"before");
-    std::fs::remove_file(alias).unwrap();
+    // A symbolic link to it is refused as the file itself is.
     let link = path.with_extension("sym");
     std::os::unix::fs::symlink(&path, &link).unwrap();
     let mut job = start_staged(link.to_str().unwrap(), 0).unwrap();
     assert_eq!(outcome(&mut job), Err(Error::Unsupported));
-    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
     std::fs::remove_file(link).unwrap();
+    std::fs::remove_file(alias).unwrap();
     std::fs::remove_file(path).unwrap();
 
     let (path, temporary) = occupied("pinned");
@@ -155,6 +155,39 @@ fn staged_writer_refuses_linked_targets_and_temporary_fallback() {
     writable(&path);
     std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap())
         .unwrap();
+}
+
+#[test]
+fn a_staged_save_follows_a_symbolic_link_and_keeps_it() {
+    let path = path("followed");
+    let link = path.with_extension("sym");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let old = std::fs::File::open(&path).unwrap();
+    let mut job = start_staged(link.to_str().unwrap(), 5).unwrap();
+    append(&mut job, 0, b"after");
+    seal(&mut job);
+    assert_eq!(outcome(&mut job), Ok(()));
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(std::fs::read(&path).unwrap(), b"after");
+    // Whoever still reads the old file reads its old bytes.
+    assert_eq!(std::io::read_to_string(old).unwrap(), "before");
+    // A link that leads elsewhere by the end is not written through.
+    let other = path.with_extension("other");
+    std::fs::write(&other, b"other").unwrap();
+    let mut job = start_staged(link.to_str().unwrap(), 5).unwrap();
+    // The worker has begun once it makes room for a third part.
+    for (at, part) in [(0, b"w"), (1, b"r"), (2, b"o"), (3, b"n"), (4, b"g")] {
+        append(&mut job, at, part);
+    }
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    seal(&mut job);
+    assert_eq!(outcome(&mut job), Err(Error::NotFound));
+    assert_eq!(std::fs::read(&path).unwrap(), b"after");
+    assert_eq!(std::fs::read(&other).unwrap(), b"other");
+    for file in [link, other, path] {
+        std::fs::remove_file(file).unwrap();
+    }
 }
 
 #[test]

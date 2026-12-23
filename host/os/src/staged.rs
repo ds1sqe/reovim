@@ -261,7 +261,7 @@ fn stage(
     mut observe: impl FnMut(ReplaceStep) -> io::Result<()>,
     send: impl FnOnce(&mut File) -> Result<(), Error>,
 ) -> Result<Stat, StageError> {
-    let linked = matches!(install, Install::Whole | Install::Copy)
+    let linked = install != Install::New
         && fs::symlink_metadata(name).is_ok_and(|m| m.is_symlink());
     let resolved;
     let path = if linked || install == Install::Copy {

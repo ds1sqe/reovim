@@ -31,12 +31,23 @@ file saved again with the same bytes counts as changed.
 
 A file over 64 MiB is read from disk as you move. If another program
 writes into it in place, the old bytes are gone and `:w!` has nothing to
-write: `W12: changed by another program. :e! takes theirs`. Loading such
-a file again also ends its undo history. A large save looks at the file
-once more after the last byte is copied. Then it waits for the disk to
-store the copy and puts it in place. A change made during that time is
-not seen and is lost. The wait is a good part of the whole save, and
-longer on a busy disk.
+write: `W12: changed by another program. :e! takes theirs`. The same is
+said if that happens during a save. Loading such a file again also ends
+its undo history, and `:e` without `!` refuses while any Client has
+unsaved edits of it.
+
+A new mode, owner, name or attribute leaves the bytes alone, so the file
+is read and saved as before. New times, as `touch` sets them, look like a
+write, and so does any change on a file system that reports none. A
+program that writes through a memory mapping, puts the old time back and
+keeps the file open looks like one that sets a mode: its write is not
+noticed. A large file with a second name cannot be saved in place: use
+`:w OTHERNAME`.
+
+A large save looks at the file once more after the last byte is copied.
+Then it waits for the disk to store the copy and puts it in place. A
+change made during that time is not seen and is lost. The wait is a good
+part of the whole save, and longer on a busy disk.
 
 ## A file that is not UTF-8
 

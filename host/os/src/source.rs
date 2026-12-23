@@ -9,8 +9,17 @@ use alloc::vec::Vec;
 use crate::Error;
 use crate::fs::SourceError;
 
+#[path = "source/watch.rs"]
+mod watch;
+use watch::{Told, Watch};
+
+/// A longer file is watched for writes. Text reads a shorter one whole and
+/// closes it at once, and ending a watch takes the kernel milliseconds.
+const WATCHED: u64 = 64 << 20;
+
 pub struct Source {
     file: File,
+    watch: Option<Watch>,
     path: String,
     seen: Metadata,
     detached: bool,
@@ -60,10 +69,13 @@ impl Source {
         if !seen.is_file() {
             return Err(SourceError::Host(Error::Unsupported));
         }
+        let watch =
+            (seen.len() > WATCHED).then(|| Watch::start(&file)).flatten();
         #[cfg(target_os = "linux")]
         blocking(&file).map_err(host)?;
         Ok(Self {
             file,
+            watch,
             path: path.to_string(),
             seen,
             detached: false,
@@ -89,21 +101,30 @@ impl Source {
         if self.stale {
             return Err(SourceError::Stale);
         }
+        // Events first: a write that comes between stays in the queue for
+        // the next look, and its time is in the metadata already.
+        let mut told = self.watch.as_mut().map_or(Told::Nothing, Watch::take);
         let mut now = self.file.metadata().map_err(host)?;
         let mut moved = false;
-        if !self.detached
-            && content(&self.seen, &now)
-            && changed(&self.seen, &now)
-        {
+        let unsettled = content(&self.seen, &now) && changed(&self.seen, &now);
+        if unsettled && !self.detached {
             settle(&self.path);
             // Look at the name first: once it has moved, the rename is over
             // and gives the old file no further ctime.
             moved = self.moved(&now)?;
             now = self.file.metadata().map_err(host)?;
         }
-        // Rename/unlink changes ctime without changing the pinned bytes.
-        self.stale =
-            !content(&self.seen, &now) || changed(&self.seen, &now) && !moved;
+        if unsettled
+            && told == Told::Nothing
+            && let Some(watch) = &mut self.watch
+        {
+            told = watch.wait();
+            now = self.file.metadata().map_err(host)?;
+        }
+        // Nothing explains a new mtime or size: a write may have come with
+        // whatever else was told.
+        self.stale = !content(&self.seen, &now)
+            || !told.keeps(changed(&self.seen, &now), moved);
         self.detached |= moved;
         if self.stale {
             return Err(SourceError::Stale);

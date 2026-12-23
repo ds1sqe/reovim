@@ -170,6 +170,8 @@ pub mod fs {
         /// A changed source remains Stale on subsequent reads. A read
         /// that meets a rename or removal of the file already under way
         /// waits for it to end, as the old bytes stay readable then.
+        /// Of a file over 64 MiB, Linux also says what happened: a new
+        /// mode, owner, name or time then leaves the source readable.
         ///
         /// # Errors
         /// Stale on detected mutation, Host for native failures or an
