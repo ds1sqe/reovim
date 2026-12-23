@@ -3,8 +3,7 @@
 //! own, with no selection, are in the text objects' module.
 
 use super::Visual;
-use crate::word::same_class;
-use crate::{Effect, Mode, Vim};
+use crate::{Effect, Mode, Vim, moved};
 
 /// The next `quote` of `line` from `at` on; `\` hides the char after
 /// it when `escapes`.
@@ -235,109 +234,24 @@ impl Vim {
         Some((from, last, broken))
     }
 
-    /// `iw` and `aw`. On one char that is the word there. Any more and
-    /// the cursor goes on, or back when it is the low end, `n` words or
-    /// runs of blanks. As nvim, too few take it to the end of the text.
+    /// `iw` and `aw`: the word under one char, or more of them past the
+    /// cursor. As nvim, too few take it to the end of the text.
     pub(super) fn extend_words(
         &mut self,
         inner: bool,
         big: bool,
         n: usize,
     ) -> Effect {
-        let (anchor, cursor) = (self.window.anchor, self.window.cursor);
-        let back = cursor < anchor;
-        let mut steps = (1..=n).rev();
-        let from_anchor = |to| (anchor, to);
-        let ends = if anchor == cursor {
-            self.word_at(inner, big, n)
-        } else if back {
-            let step = |at, _| self.word_before(at, big, inner);
-            steps.try_fold(cursor, step).map(from_anchor)
-        } else {
-            let step = |at, left| Some(self.grown(at, big, !inner, left)?.0);
-            steps.try_fold(cursor, step).map(from_anchor)
-        };
-        let far = if back { 0 } else { self.bound() };
-        let Some(ends) = ends else {
+        let anchor = Some(self.window.anchor);
+        let words = self.words_around(anchor, inner, big, n);
+        if words.is_err() {
             self.ring();
-            return self.go(far);
-        };
-        if self.mode == Mode::Visual(Visual::Line) {
+        } else if self.mode == Mode::Visual(Visual::Line) {
             self.mode = Mode::Visual(Visual::Char);
         }
-        (self.window.anchor, self.window.cursor) = ends;
-        Effect::Moved
-    }
-
-    /// The first and the last char of the word under the cursor. From
-    /// an empty last line it lies behind, and nvim leaves the anchor.
-    fn word_at(
-        &self,
-        inner: bool,
-        big: bool,
-        n: usize,
-    ) -> Option<(usize, usize)> {
-        let at = self.window.cursor;
-        let (from, to, _) = self.word_object(inner, big, n)?;
-        if from < at && self.empty_line(at) {
-            return Some((at, from));
-        }
-        Some((from, if to > from { self.prev_char(to) } else { from }))
-    }
-
-    /// One word, or run of blanks, back from `at`.
-    fn word_before(&self, at: usize, big: bool, inner: bool) -> Option<usize> {
-        let at = self.decl(at)?.0;
-        if self.blank_at(at) == inner {
-            let end = self.word_end_before(at, big)?;
-            return Some(self.incl(end).unwrap_or(end));
-        }
-        self.word_begin(at, big)
-    }
-
-    /// nvim's `bck_word` with `stop`: where the word at `from`, or the
-    /// one before the blanks there, begins.
-    fn word_begin(&self, from: usize, big: bool) -> Option<usize> {
-        let mut at = self.dec(from)?.0;
-        let like = |at, c| same_class(big, self.char_at(at), c);
-        if !self.blank_at(from) && !like(at, self.char_at(from)) {
-            return Some(from);
-        }
-        while self.blank_at(at)
-            && !self.empty_line(at)
-            && let Some((back, _)) = self.dec(at)
-        {
-            at = back;
-        }
-        if self.blank_at(at) {
-            return Some(at);
-        }
-        let word = self.char_at(at);
-        while like(at, word)
-            && let Some((back, _)) = self.dec(at)
-        {
-            at = back;
-        }
-        // The text may begin with it.
-        if like(at, word) { Some(at) } else { Some(self.inc(at)?.0) }
-    }
-
-    /// nvim's `bckend_word` with `eol`: the end of the word before the
-    /// one at `from`, but no further than the line before.
-    fn word_end_before(&self, from: usize, big: bool) -> Option<usize> {
-        let word = self.char_at(from);
-        let (mut at, mut crossed) = self.dec(from)?;
-        let mut leaving = !self.blank_at(from);
-        let mut passed = |at| {
-            leaving &= same_class(big, self.char_at(at), word);
-            leaving || self.blank_at(at) && !self.empty_line(at)
-        };
-        while !crossed
-            && passed(at)
-            && let Some(back) = self.dec(at)
-        {
-            (at, crossed) = back;
-        }
-        Some(at)
+        let (Ok(words) | Err(words)) = words;
+        let before = (self.window.anchor, self.window.cursor);
+        (self.window.anchor, self.window.cursor) = (words.from, words.at);
+        moved(before != (words.from, words.at))
     }
 }

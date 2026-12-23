@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use crate::Vim;
 use crate::operator::{Extent, Span};
+use crate::word::same_class;
 
 /// Where one step forward landed, as nvim's `inc` tells the three
 /// apart: on a char of the same line, on the line's end, which is a
@@ -14,6 +15,22 @@ pub enum Step {
     Char,
     End,
     Line,
+}
+
+/// The words a text object takes, by its first and its last char;
+/// `at` is the place after them when not `inclusive`.
+#[derive(Clone, Copy)]
+pub struct Words {
+    pub from: usize,
+    pub at: usize,
+    inclusive: bool,
+}
+
+impl Words {
+    /// The same, had the walk run into the text's end `at`.
+    const fn stopped(self, at: usize) -> Self {
+        Self { at, ..self }
+    }
 }
 
 /// The quotes before and after `col`, or the first pair on the line
@@ -44,7 +61,7 @@ impl Vim {
     /// The object `kind` around the cursor, `inner` or with what
     /// Vim adds around it, `n` of them.
     pub(crate) fn object_span(
-        &self,
+        &mut self,
         inner: bool,
         kind: char,
         n: usize,
@@ -121,7 +138,7 @@ impl Vim {
     /// one at `at`; `None` at the text's end.
     fn past_class(&self, mut at: usize, big: bool) -> Option<usize> {
         let here = self.char_at(at);
-        while crate::word::same_class(big, self.char_at(at), here) {
+        while same_class(big, self.char_at(at), here) {
             at = self.inc(at)?.0;
         }
         Some(at)
@@ -143,11 +160,7 @@ impl Vim {
         let here = self.char_at(at);
         let mut from = at;
         while from > start
-            && crate::word::same_class(
-                big,
-                self.char_at(self.prev_char(from)),
-                here,
-            )
+            && same_class(big, self.char_at(self.prev_char(from)), here)
         {
             from = self.prev_char(from);
         }
@@ -160,9 +173,7 @@ impl Vim {
     fn end_word(&self, from: usize, big: bool) -> Option<usize> {
         let here = self.char_at(from);
         let at = self.inc(from)?.0;
-        if !self.blank_at(from)
-            && !crate::word::same_class(big, self.char_at(at), here)
-        {
+        if !self.blank_at(from) && !same_class(big, self.char_at(at), here) {
             return Some(from);
         }
         let at = self.past_blanks(at)?;
@@ -187,10 +198,7 @@ impl Vim {
         }
         let here = self.char_at(from);
         let over_word = !self.blank_at(from);
-        while at < end
-            && over_word
-            && crate::word::same_class(big, self.char_at(at), here)
-        {
+        while at < end && over_word && same_class(big, self.char_at(at), here) {
             at = self.forward_char(at);
         }
         while at < end && self.blank_at(at) {
@@ -211,7 +219,7 @@ impl Vim {
     /// One count more onto a word object, as nvim's `current_word`
     /// loop takes it: the word after, or the blanks after the word.
     /// The end, and whether the char there belongs to the object.
-    pub(crate) fn grown(
+    fn grown(
         &self,
         at: usize,
         big: bool,
@@ -232,6 +240,67 @@ impl Vim {
         Some((self.prev_char(to), true))
     }
 
+    /// One word, or run of blanks, back from `at`.
+    fn word_before(
+        &self,
+        at: usize,
+        big: bool,
+        inner: bool,
+    ) -> Option<(usize, bool)> {
+        let at = self.decl(at)?.0;
+        if self.blank_at(at) == inner {
+            let end = self.word_end_before(at, big)?;
+            return Some((self.incl(end).unwrap_or(end), true));
+        }
+        Some((self.word_begin(at, big)?, true))
+    }
+
+    /// nvim's `bck_word` with `stop`: where the word at `from`, or the
+    /// one before the blanks there, begins.
+    fn word_begin(&self, from: usize, big: bool) -> Option<usize> {
+        let mut at = self.dec(from)?.0;
+        let like = |at, c| same_class(big, self.char_at(at), c);
+        if !self.blank_at(from) && !like(at, self.char_at(from)) {
+            return Some(from);
+        }
+        while self.blank_at(at)
+            && !self.empty_line(at)
+            && let Some((back, _)) = self.dec(at)
+        {
+            at = back;
+        }
+        if self.blank_at(at) {
+            return Some(at);
+        }
+        let word = self.char_at(at);
+        while like(at, word)
+            && let Some((back, _)) = self.dec(at)
+        {
+            at = back;
+        }
+        // The text may begin with it.
+        if like(at, word) { Some(at) } else { Some(self.inc(at)?.0) }
+    }
+
+    /// nvim's `bckend_word` with `eol`: the end of the word before the
+    /// one at `from`, but no further than the line before.
+    fn word_end_before(&self, from: usize, big: bool) -> Option<usize> {
+        let word = self.char_at(from);
+        let (mut at, mut crossed) = self.dec(from)?;
+        let mut leaving = !self.blank_at(from);
+        let mut passed = |at| {
+            leaving &= same_class(big, self.char_at(at), word);
+            leaving || self.blank_at(at) && !self.empty_line(at)
+        };
+        while !crossed
+            && passed(at)
+            && let Some(back) = self.dec(at)
+        {
+            (at, crossed) = back;
+        }
+        Some(at)
+    }
+
     /// nvim's `include_white`: `aw` takes the blanks before it when
     /// it did not end on blanks of its own.
     fn takes_blanks_before(&self, at: usize, inclusive: bool) -> bool {
@@ -246,42 +315,104 @@ impl Vim {
         if self.blank_at(from) && !indent { from } else { start }
     }
 
-    /// nvim's `current_word`. `iw` is the word or the blanks under
-    /// the cursor, `aw` the word with the blanks after it, or those
-    /// before when none follow; on blanks `aw` is the blanks with
-    /// the word after them, which may be lines away. Each further
-    /// count takes a word or a run of blanks in turn.
-    pub(crate) fn word_object(
+    /// nvim's `current_word`, for an operator and, with the `anchor` of
+    /// a selection, for Visual mode. `iw` is the word or the blanks
+    /// under the cursor, `aw` the word with the blanks after it, or
+    /// those before when none follow; on blanks `aw` is the blanks with
+    /// the word after them, which may be lines away. Each further count
+    /// takes a word or a run of blanks in turn, and in Visual mode goes
+    /// back when the cursor is the low end. `Err` is how far too few of
+    /// them took it, where nvim leaves the cursor.
+    pub(crate) fn words_around(
         &self,
+        anchor: Option<usize>,
+        inner: bool,
+        big: bool,
+        n: usize,
+    ) -> Result<Words, Words> {
+        let here = self.window.cursor;
+        let start = anchor.unwrap_or(here);
+        let mut words = Words { from: start, at: here, inclusive: true };
+        let mut take_before = false;
+        let mut left = n;
+        if start == here {
+            let from = self.back_in_line(here, big);
+            take_before = !inner && !self.blank_at(from);
+            words.at = self
+                .first_word(from, inner, big)
+                .ok_or_else(|| words.stopped(self.bound()))?;
+            words.from = from;
+            left -= 1;
+        }
+        let back = anchor.is_some() && words.at < words.from;
+        let end = if back { 0 } else { self.bound() };
+        while left > 0 {
+            (words.at, words.inclusive) = self
+                .next_word(words.at, back, (inner, big, left))
+                .ok_or_else(|| words.stopped(end))?;
+            left -= 1;
+        }
+        if take_before && self.takes_blanks_before(words.at, words.inclusive) {
+            words.from = self.blanks_before(words.from);
+        }
+        Ok(words)
+    }
+
+    /// Where the first of `iw` or `aw` ends, `from` being its start.
+    fn first_word(&self, from: usize, inner: bool, big: bool) -> Option<usize> {
+        if self.blank_at(from) == inner {
+            return Some(self.one_back(self.fwd_word(from, big).0));
+        }
+        self.end_word(from, big)
+    }
+
+    /// One word or run of blanks on from `at`, or `back` from it.
+    fn next_word(
+        &self,
+        at: usize,
+        back: bool,
+        (inner, big, left): (bool, bool, usize),
+    ) -> Option<(usize, bool)> {
+        if back {
+            return self.word_before(at, big, inner);
+        }
+        self.grown(at, big, !inner, left)
+    }
+
+    /// `from` up to `to`, by the two rules of `:help exclusive`.
+    pub(crate) fn exclusive(&self, from: usize, to: usize) -> Span {
+        if to <= from || self.line_start(to) != to {
+            return (from, to, Extent::Exclusive);
+        }
+        let kind = if from <= self.first_non_blank(from) {
+            Extent::Linewise
+        } else {
+            Extent::Exclusive
+        };
+        (from, self.prev_char(to), kind)
+    }
+
+    /// `iw` and `aw` for an operator. Too few words leave the cursor
+    /// where the walk over them stopped.
+    fn word_object(
+        &mut self,
         inner: bool,
         big: bool,
         n: usize,
     ) -> Option<Span> {
-        let include = !inner;
-        let mut start = self.back_in_line(self.window.cursor, big);
-        let take_before = include && !self.blank_at(start);
-        let mut inclusive = true;
-        let mut at = if self.blank_at(start) == include {
-            self.end_word(start, big)?
-        } else {
-            self.one_back(self.fwd_word(start, big).0)
-        };
-        for left in (1..n).rev() {
-            (at, inclusive) = self.grown(at, big, include, left)?;
-        }
-        if take_before && self.takes_blanks_before(at, inclusive) {
-            start = self.blanks_before(start);
+        let Words { from, at, inclusive } = self
+            .words_around(None, inner, big, n)
+            .map_err(|far| self.go_clamped(far.at))
+            .ok()?;
+        if !inclusive {
+            return Some(self.exclusive(from, at));
         }
         // A line's end is no char, so an object ending there is empty.
-        let to = if inclusive {
-            self.forward_char(at).min(self.line_end(at))
-        } else {
-            at
-        };
+        let to = self.forward_char(at).min(self.line_end(at));
         // On an empty last line the step back lands before the start,
         // and nvim takes what is between the two.
-        let (start, to) = if to < start { (at, start) } else { (start, to) };
-        Some((start, to, Extent::Exclusive))
+        let (from, to) = if to < from { (at, from) } else { (from, to) };
+        Some((from, to, Extent::Inclusive))
     }
 
     /// The `open`..`close` pair around the cursor, `n` levels out;

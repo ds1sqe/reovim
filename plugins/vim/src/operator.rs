@@ -240,16 +240,14 @@ impl Motion {
         Some(motion)
     }
 
-    /// An inner bracket object: the one object whose span over whole
-    /// lines leaves the cursor on the first non-blank.
-    const fn inner_block(self) -> bool {
-        matches!(
-            self,
-            Self::Object {
-                inner: true,
-                kind: '(' | ')' | 'b' | '[' | ']' | '{' | '}' | 'B' | '<' | '>',
-            }
-        )
+    /// Chars, which only `:help exclusive` makes whole lines: a delete
+    /// of those leaves the cursor on the first non-blank.
+    fn of_chars(self, find: Option<(Find, char)>) -> bool {
+        match self {
+            Self::Object { inner: true, kind } => "()b[]{}B<>wW".contains(kind),
+            Self::Object { .. } => false,
+            _ => self.extent(find) != Extent::Linewise,
+        }
     }
 
     /// `$` under an operator already stops past the last char, so it
@@ -603,14 +601,20 @@ impl Vim {
     fn span(&mut self, motion: Motion, n: usize) -> Option<Span> {
         if let Motion::Object { inner, kind } = motion {
             let (from, to, kind) = self.object_span(inner, kind, n)?;
-            return Some(self.over_folds(motion, (from, to, kind)));
+            // `to` is past the object's last char already.
+            let past = match kind {
+                Extent::Inclusive => Extent::Exclusive,
+                _ => kind,
+            };
+            let (from, to, _) = self.over_folds(motion, (from, to, past));
+            return Some((from, to, kind));
         }
         // The motion moves to find the span's end, then everything it
         // did to the cursor and the want is undone: the operator's
         // landing sets the want, as `w_set_curswant` has it.
         let (start, want, keep) =
             (self.window.cursor, self.window.want, self.keep_want);
-        let mut kind = motion.extent(self.find);
+        let kind = motion.extent(self.find);
         self.pending.running = true;
         let moved = match motion {
             Motion::Lines => self.lines_down(n - 1),
@@ -629,22 +633,19 @@ impl Vim {
         let (from, to) = if end >= start { (start, end) } else { (end, start) };
         let inclusive = kind == Extent::Inclusive;
         // As nvim, no line end is taken with the char before it.
-        let mut to = if inclusive && to < self.line_end(to) {
+        let to = if inclusive && to < self.line_end(to) {
             self.forward_char(to)
         } else {
             to
         };
         // `$` is inclusive in Neovim, whose rule this is not then.
-        let rule1 = kind == Extent::Exclusive
-            && motion != Motion::LineEnd
-            && to > from
-            && self.line_start(to) == to;
-        if rule1 {
-            to = self.prev_char(to);
-        }
-        if rule1 && from <= self.first_non_blank(from) && from != to {
-            kind = Extent::Linewise;
-        }
+        let kind = if motion == Motion::LineEnd {
+            Extent::Inclusive
+        } else if kind == Extent::Exclusive {
+            return Some(self.exclusive(from, to));
+        } else {
+            kind
+        };
         Some((from, to.min(self.buffer_state.text.len()), kind))
     }
 
@@ -730,6 +731,7 @@ impl Vim {
         let as_end = matches!(motion, Motion::WordForward { .. })
             && op == Operator::Change
             && !self.on_blank();
+        let here = self.window.cursor;
         let span = if as_end {
             self.change_word_span(
                 n,
@@ -742,7 +744,7 @@ impl Vim {
             self.declined();
             // As nvim, no object there still sets the wanted column.
             self.keep_want = !matches!(motion, Motion::Object { .. });
-            return Effect::Nothing;
+            return moved(self.window.cursor != here);
         };
         // `gUU` and its kin start at the first non-blank, as nvim's
         // doubled case operators move there first; with a count the
@@ -752,19 +754,16 @@ impl Vim {
         if motion == Motion::Lines && cased && n == 1 {
             span.0 = span.0.min(self.first_non_blank(span.0));
         }
+        let made_lines =
+            span.2 == Extent::Linewise && motion.of_chars(self.find);
         if op == Operator::Delete {
             span = self.as_lines(span);
         }
         let effect = self.apply(op, span, motion.one());
-        // nvim's inner bracket over whole lines is a charwise span
-        // that `:help exclusive` makes linewise, so its delete ends
-        // on the first non-blank of the line left behind; `dd`, `dj`
-        // and `dap`, linewise from the start, keep their column.
-        if op == Operator::Delete
-            && span.2 == Extent::Linewise
-            && motion.inner_block()
-        {
-            self.window.cursor = self.first_non_blank(self.window.cursor);
+        // `dd`, `dj` and `dap`, linewise from the start, keep their
+        // column, and so do the lines of `as_lines`.
+        if op == Operator::Delete && made_lines {
+            self.go_clamped(self.first_non_blank(self.window.cursor));
         }
         effect
     }
@@ -794,8 +793,8 @@ impl Vim {
         span: Span,
         one: bool,
     ) -> Effect {
-        let (from, to, kind) = span;
-        let linewise = kind == Extent::Linewise || op.linewise();
+        let (from, to, extent) = span;
+        let linewise = extent == Extent::Linewise || op.linewise();
         if op.linewise() {
             return self.shifted(from, to, op == Operator::ShiftRight, 1);
         }
@@ -815,9 +814,16 @@ impl Vim {
         let kind = if linewise { Kind::Line } else { Kind::Char };
         // nvim's `op_delete` returns before the register on an empty
         // region or text, so a delete or a change of one leaves what
-        // stands there; a yank of one still empties the register.
-        let lines = linewise && !self.buffer_state.text.is_empty();
-        if len > 0 || lines || op == Operator::Yank {
+        // stands there; a yank of one still empties the register. The
+        // char an inclusive motion ends on is a region on an empty line
+        // too: a change of it takes nothing, a delete is refused.
+        let some = !self.buffer_state.text.is_empty();
+        let on_none = len == 0 && some && extent == Extent::Inclusive;
+        if on_none && op == Operator::Delete {
+            self.pending.register = None;
+            return Effect::Edits(Vec::new());
+        }
+        if len > 0 || linewise && some || on_none || op == Operator::Yank {
             let took = match op {
                 Operator::Yank => Took::Yank,
                 _ => Took::Delete { one },

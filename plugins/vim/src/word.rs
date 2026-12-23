@@ -158,8 +158,8 @@ impl Vim {
     }
 
     /// `w` for the last count under an operator: stops at the end of
-    /// the line it is on rather than crossing it, and at the text's
-    /// end.
+    /// the line it is on rather than crossing it, but for an empty one,
+    /// and at the text's end.
     pub(crate) fn word_forward_op(&mut self, big: bool) -> Effect {
         self.leave_fold(true);
         if self.window.cursor >= self.buffer_state.text.len() {
@@ -168,6 +168,9 @@ impl Vim {
         let end = self.line_end(self.window.cursor);
         let start = self.class_at(self.window.cursor, big);
         let mut at = self.forward_char(self.window.cursor);
+        if self.empty_line(end) && end < self.bound() {
+            return self.go(at);
+        }
         if start != Class::Blank {
             at = self.skip(at, start, big);
         }
