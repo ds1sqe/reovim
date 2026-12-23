@@ -92,8 +92,9 @@ impl Vim {
         );
         let work = text.chars().count().checked_mul(repeat.count);
         if work.is_none_or(|n| n > crate::macros::BUDGET) {
-            self.leave_insert();
-            return self.error("E: Replace count exceeds replay budget");
+            let ending = self.leave_insert();
+            self.error("E: Replace count exceeds replay budget");
+            return ending;
         }
         let mut edits = continued(self, &text, repeat.count.saturating_sub(1));
         self.replacing = Replacing::default();

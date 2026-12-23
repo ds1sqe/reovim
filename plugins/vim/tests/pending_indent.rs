@@ -5,7 +5,7 @@ mod common;
 
 use common::{Vim, on, typed};
 use reovim_client_api::pairs::PairDecision;
-use reovim_plugin_vim::Mode;
+use reovim_plugin_vim::{BUDGET, Effect, Mode};
 
 /// `keys` on `text` leave `after` and the cursor one place right of
 /// `position`; `i<Esc>` then only steps back onto it.
@@ -159,4 +159,20 @@ fn a_new_insert_is_not_copied_to_the_rows_of_the_last() {
     vim.ran(|vim| vim.goto("3-3"));
     typed(&mut vim, "<Esc>gg0ivwyz<Esc>");
     assert_eq!(vim.text(), "vwyzaxbc\nabc\nabc\n");
+}
+
+/// The repeat is refused; the indent that goes still goes to the Buffer.
+#[test]
+fn a_replace_over_the_budget_sends_the_indent_it_drops() {
+    let mut vim = on("    abc\nnext\n");
+    let typing = "q".repeat(BUDGET / 400 + 1);
+    typed(&mut vim, &format!("$400R{typing}<CR>"));
+    let indent = vim.text().find("    \n").unwrap();
+    let effect = typed(&mut vim, "<Esc>");
+    let Effect::Edits(sent) = effect else { panic!("{effect:?}") };
+    let sent: Vec<_> =
+        sent.iter().map(|e| (e.at, e.len, e.text.as_str())).collect();
+    assert_eq!(sent, [(indent as u64, 4, "")]);
+    assert_eq!(vim.text(), format!("    ab{typing}\n\nnext\n"));
+    assert_eq!(vim.status(), "E: Replace count exceeds replay budget");
 }

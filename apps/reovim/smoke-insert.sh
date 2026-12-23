@@ -14,3 +14,17 @@ ended indent
 [[ "$ENDED" == 0 ]] || fail "an insert after a block insert ended the editor"
 printf '  he\n  llo\nX\n' | cmp - "$DIR/indent.txt" \
     || fail "an insert after a block insert changed the text"
+
+# A counted Replace too long to repeat says so, and the file it writes is
+# the text that was shown: the copied indent is gone from both.
+printf '    abc\nnext\n' > "$DIR/replace.txt"
+printf -v LONG 'q%.0s' {1..260}
+start replace "$DIR" "$BIN replace.txt"
+editing replace replace.txt
+keys replace "\$400R$LONG" Enter Escape
+shown replace 'E: Replace count exceeds replay budget' bottom
+keys replace ':wq' Enter
+ended replace
+[[ "$ENDED" == 0 ]] || fail "a Replace over the budget ended the editor"
+printf '    ab%s\n\nnext\n' "$LONG" | cmp - "$DIR/replace.txt" \
+    || fail "a Replace over the budget wrote text that was not shown"
