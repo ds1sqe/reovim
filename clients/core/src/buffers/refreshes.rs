@@ -4,6 +4,7 @@ use super::{
     Buffers, Calls, Conflict, Draft, Error, Flags, Handle, Kind, ME, Node, Rd,
     Rights, String, Syntax, Vec, draft, encode, history, ops, part,
 };
+use reovim_client_api::outside;
 use reovim_sdk::decode;
 use reovim_text_api::{bytes, recovery, refresh};
 
@@ -40,9 +41,40 @@ pub struct Refresh {
     status: draft::Refresh,
 }
 
-impl reovim_client_api::outside::Api for Buffers {
+impl outside::Api for Buffers {
     fn changed(&self, mut ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
         recovery::Call(&mut ctx, self.handle(rd)?).changed()
+    }
+
+    fn known(
+        &self,
+        _: &dyn Calls,
+        _: Rd,
+        seen: outside::Seen,
+    ) -> Result<outside::Known, Error> {
+        self.on(seen.draft, |draft| {
+            let tree = draft.tree.as_ref().ok_or(Error::Unsupported)?;
+            let base = [Some(seen.head), inherited_head(draft)]
+                .into_iter()
+                .flatten()
+                .find(|&rev| holds(tree, rev));
+            Ok(outside::Known {
+                head: tree.head,
+                published: tree.published,
+                base: base.unwrap_or(0),
+                edited: draft.local_changes(),
+            })
+        })?
+    }
+
+    fn take(&self, ctx: &dyn Calls, _: Rd, draft: Rd) -> Result<(), Error> {
+        self.on(draft, |d| {
+            d.stale.get_or_insert(Conflict::Behind);
+        })?;
+        draft::Api::reload(self, ctx, draft)?;
+        self.on(draft, |d| {
+            d.inherited = d.inherited.map(|i| Inherited { taken: true, ..i });
+        })
     }
 
     fn can_overwrite(&self, ctx: &dyn Calls, rd: Rd) -> Result<bool, Error> {
@@ -93,7 +125,7 @@ impl reovim_client_api::outside::Api for Buffers {
         &self,
         ctx: &dyn Calls,
         rd: Rd,
-        mount: reovim_client_api::outside::Mount,
+        mount: outside::Mount,
     ) -> Result<(), Error> {
         self.saving_idle(ctx, rd)?;
         self.saving_idle(ctx, mount.draft)?;
@@ -121,8 +153,19 @@ impl reovim_client_api::outside::Api for Buffers {
     }
 }
 
-pub(super) fn inherited(tree: &history::Tree) -> Option<(u64, u64)> {
-    (tree.head != tree.published).then_some((tree.head, tree.published))
+/// The unsaved head of another Client that a draft stands on.
+#[derive(Clone, Copy)]
+pub struct Inherited {
+    head: u64,
+    published: u64,
+    /// Shown by a reload, not when the draft was opened: it counts only
+    /// until an undo leaves it.
+    taken: bool,
+}
+
+pub(super) fn inherited(tree: &history::Tree) -> Option<Inherited> {
+    let history::Tree { head, published, .. } = *tree;
+    (head != published).then_some(Inherited { head, published, taken: false })
 }
 
 /// While it is open the Server keeps the unsaved head it was opened
@@ -598,8 +641,22 @@ fn line_generation(draft: &Draft, at: u64) -> Result<Option<u64>, Error> {
 /// `published`. Only the Server knows whether it still keeps that
 /// state, so a discard goes there through [`Buffers::returned`].
 fn inherited_head(draft: &Draft) -> Option<u64> {
-    let (head, published) = draft.inherited?;
-    (draft.tree.as_ref()?.published == published).then_some(head)
+    let Inherited { head, published, taken } = draft.inherited?;
+    let tree = draft.tree.as_ref()?;
+    let counts = tree.published == published && (!taken || holds(tree, head));
+    counts.then_some(head)
+}
+
+/// Whether `rev` is the head or an edit below it.
+fn holds(tree: &history::Tree, rev: u64) -> bool {
+    let mut at = tree.head;
+    // The nodes are in revision order, a parent before its children.
+    for node in tree.nodes.iter().rev().filter(|node| node.id >= rev) {
+        if node.id == at && at != rev {
+            at = node.parent;
+        }
+    }
+    rev != 0 && at == rev
 }
 
 fn abandonment(draft: &Draft) -> Result<Option<recovery::Restore>, Error> {

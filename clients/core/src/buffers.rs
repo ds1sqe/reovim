@@ -122,7 +122,7 @@ struct Draft {
     #[cfg(feature = "test-counters")]
     tree_copies: core::cell::Cell<u64>,
     // The unsaved head already present when we adopted another Client's work.
-    inherited: Option<(u64, u64)>,
+    inherited: Option<refreshes::Inherited>,
     /// Keeps that head at the Server while this link lasts.
     anchor: Option<Handle>,
     pending: Vec<text::Edit>,

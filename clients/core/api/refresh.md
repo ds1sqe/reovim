@@ -48,6 +48,16 @@ publication and source to Text. A dirty revision already present when the
 Client acquired the draft belongs to another editor and is protected until
 publication changes. A forced refresh restores this revision when present.
 
+`outside.known` tells what a draft holds without asking the Buffer: its
+head and publication, whether edits are still waiting, and the unsaved
+revision that its own edits are on. `Seen.head` names a revision that the
+person has been shown; it counts only while it is below the head.
+
+`outside.take` reloads a draft onto the head of another Client. If that
+head is unsaved, a later `abandon` of the draft returns to it. A plain
+`draft.reload` does not promise that, as it also follows a person's own
+edits made through a view of the same Buffer.
+
 `outside.abandon` restores the shared head before retiring the draft.
 If another Client changed the head or publication, the shared history is
 left alone. Only a closing draft can be released without adopting the new

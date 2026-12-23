@@ -86,6 +86,7 @@ mod reload;
 mod resolve;
 mod saves;
 mod source_names;
+mod theirs;
 mod tree;
 mod write_targets;
 
@@ -532,6 +533,9 @@ struct Stay {
     /// then, so W12 is one row until the next key and not every
     /// frame's. False again at the next `start`.
     stale: Cell<bool>,
+    /// The unsaved head of another Client that `:e` spoke of, and the
+    /// published one then.
+    told: Cell<(u64, u64)>,
     /// A file switch leaves the queued input for the following stay.
     leaving: Cell<bool>,
     /// A successful request to replace this stay or leave the editor.
@@ -884,6 +888,7 @@ impl Editor {
             fold_content: Cell::new(draft::Call(&mut &*ctx, h).generation()?),
             fold_published: Cell::new(None),
             stale: Cell::new(false),
+            told: Cell::new((0, 0)),
             leaving: Cell::new(false),
             asked: Cell::new(false),
             tool_after_dismiss: Cell::new(None),
@@ -2839,17 +2844,6 @@ impl Editor {
             .strip_prefix(&prefix)
             .filter(|name| !name.is_empty())
             .map(String::from))
-    }
-
-    /// Recover the shared head after a refused edit, or for a draft
-    /// without an external source.
-    fn reload(&self, mut ctx: &dyn Calls, bang: bool) -> Result<(), Error> {
-        if !bang {
-            self.sync(ctx)?;
-        }
-        draft::Call(&mut ctx, self.handle()?).reload()?;
-        self.stay()?.stale.set(false);
-        self.reloaded(ctx)
     }
 
     /// `:cli[!]`: a shell in this region, which the Client's table

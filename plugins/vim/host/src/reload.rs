@@ -231,6 +231,14 @@ impl Editor {
         bang: bool,
     ) -> Result<(), Error> {
         let stay = self.stay()?;
+        match self.edit_past(ctx, bang) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                let source = super::draft_source(ctx, stay.draft)?;
+                return self.edit_failed(ctx, source, Err(error));
+            }
+        }
         if let Some((original, view)) = self.mounted_file(stay.draft) {
             let result = self.edit_view(ctx, bang, original, &view);
             return self.edit_failed(ctx, Some(view.source), result);
@@ -305,29 +313,23 @@ impl Editor {
         if stale && self.edit_refused(ctx, stay.draft, modified && !bang)? {
             return Ok(());
         }
-        // Edits of another Client cannot be shown any more either.
-        if lost && !bang && unsaved(ctx, view.buffer)? {
-            self.fails(E37);
-            return Ok(());
-        }
         let h = ctx.open(original, Rights::READ)?;
         let changed = outside::Call(&mut ctx, h).changed();
         ops::close(ctx, h)?;
         let changed = changed?;
-        // Another Client may have moved the Buffer on. Its unsaved edits
-        // are shown before anything can drop them.
+        // Another Client may have saved since.
         let clean = !modified && !lost;
         if clean {
             self.reload(ctx, true)?;
         }
-        if clean && (!changed || dirty(ctx, stay.h)?) {
+        if clean && !changed {
             return Ok(());
         }
         if changed || lost {
             // Old bytes that cannot be read leave no text to compare, so
             // the file is loaded over whatever head the Buffer has now.
             let head = (!lost).then_some(stay.h);
-            load_source(ctx, view, head)?;
+            load_source(ctx, (view.buffer, view.source), head)?;
         } else {
             self.discard_file(ctx, stay.draft)?;
         }
@@ -381,7 +383,7 @@ impl Editor {
         self.stale(ctx, None, |_| Err(Error::Stale))
     }
 
-    fn restore_line(&self, line: usize) {
+    pub(super) fn restore_line(&self, line: usize) {
         if self.vim.borrow().position().0 + 1 != line {
             self.vim.borrow_mut().open_locator(&line.to_string());
         }
@@ -433,13 +435,6 @@ fn dirty(mut ctx: &dyn Calls, h: Handle) -> Result<bool, Error> {
     Ok(now.head != now.published)
 }
 
-fn unsaved(ctx: &dyn Calls, buffer: Rd) -> Result<bool, Error> {
-    let h = ctx.open(buffer, Rights::READ)?;
-    let result = dirty(ctx, h);
-    ops::close(ctx, h)?;
-    result
-}
-
 /// Whether a large Buffer can no longer read the file it was opened on.
 /// Only another program does that; an edit by a Client never does.
 pub fn source_lost(mut ctx: &dyn Calls, buffer: Rd) -> Result<bool, Error> {
@@ -450,17 +445,17 @@ pub fn source_lost(mut ctx: &dyn Calls, buffer: Rd) -> Result<bool, Error> {
 }
 
 /// Load the source over the head that `shown` holds, or over any head.
-fn load_source(
+pub fn load_source(
     mut ctx: &dyn Calls,
-    view: &outside::Mount,
+    (buffer, source): (Rd, Rd),
     shown: Option<Handle>,
 ) -> Result<(), Error> {
-    let h = ctx.open(view.buffer, Rights::READ | Rights::WRITE)?;
+    let h = ctx.open(buffer, Rights::READ | Rights::WRITE)?;
     let started = history::Call(&mut ctx, shown.unwrap_or(h))
         .current()
         .and_then(|now| {
             recovery::Call(&mut ctx, h).reload(recovery::Guard {
-                source: view.source,
+                source,
                 head: now.head,
                 published: now.published,
             })

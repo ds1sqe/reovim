@@ -122,6 +122,51 @@ keys stored : 'q!' Enter
 ended stored
 rm "$stored" "$DIR/stored.theirs"
 
+# Unsaved edits of a second Client are shown before `:e!` drops them, and
+# the Client that made them is told.
+mkdir "$DIR/peers"
+peers="$DIR/run/peers.sock"
+"$BIN" server --root "$DIR/peers" --socket "$peers" > "$DIR/peers.log" 2>&1 &
+SERVER_PID=$!
+for ((i = 0; i < 200; i++)); do
+    [[ -S "$peers" ]] && break
+    sleep 0.01
+done
+for view in text hex; do
+    printf 'yours\n' > "$DIR/peers/$view"
+    for name in mine theirs; do
+        sized "$name$view" "$DIR" 132 24 "$BIN tui --socket '$peers' $view"
+        shown "$name$view" '^yours'
+    done
+    edited='^yPurs' loaded='^Fours'
+    if [[ "$view" == hex ]]; then
+        edited='^00000000: 7950' loaded='^00000000: 466f'
+        keys "mine$view" ':mount hex' Enter
+        shown "mine$view" '^00000000: 796f'
+    fi
+    # A copy is written from the shared text, so the edit is there then.
+    keys "theirs$view" l r P : "w $view.copy" Enter
+    shown "theirs$view" 'written' bottom
+    printf 'Fours\n' > "$DIR/peers/new"
+    mv "$DIR/peers/new" "$DIR/peers/$view"
+    keys "mine$view" : 'e!' Enter
+    shown "mine$view" 'not loaded: unsaved edits in another Client' bottom
+    shown "mine$view" "$edited"
+    keys "mine$view" : 'e!' Enter
+    shown "mine$view" "$loaded"
+    shown "theirs$view" 'loaded again: unsaved edits dropped' bottom
+    [[ $(cat "$DIR/peers/$view") == Fours ]] || fail 'a reload wrote the file'
+    for name in mine theirs; do
+        keys "$name$view" : 'q!' Enter
+        ended "$name$view"
+        [[ "$ENDED" == 0 ]] || fail "$name$view exited $ENDED"
+    done
+done
+kill -KILL "$SERVER_PID"
+wait "$SERVER_PID" 2>/dev/null || true
+unset SERVER_PID
+rm -r "$peers" "$DIR/peers"
+
 # A text that is not UTF-8 takes no edit; its hex view does.
 latin="$DIR/latin.txt"
 printf '\xba123456\nsecond\n' > "$latin"

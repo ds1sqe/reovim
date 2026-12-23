@@ -12,6 +12,8 @@ use std::path::Path;
 mod kept;
 #[path = "syncing.rs"]
 mod syncing;
+#[path = "theirs.rs"]
+mod theirs;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum View {
@@ -33,6 +35,8 @@ const CHANGES: [Change; 4] =
 const REFUSED: &str = "\"f\" WARNING: The file has been changed since \
                        reading it!!! (add ! to override)";
 const LOST: &str = "W12: changed by another program. :e! takes theirs";
+const KEPT: &str =
+    "W12: not loaded: unsaved edits in another Client. :e! drops them";
 
 impl View {
     fn open(self) -> Scene {
@@ -334,6 +338,8 @@ fn a_large_file_that_cannot_be_read_on_is_loaded_over_any_edit() {
     scene.go(":e<CR>");
     assert!(scene.editor.message().starts_with("E37"));
     scene.go(":e!<CR>");
+    assert_eq!(scene.editor.message(), KEPT);
+    scene.go(":e!<CR>");
     assert!(View::Paged.shows(&scene, theirs), "{}", scene.editor.message());
 }
 
@@ -402,7 +408,8 @@ fn behind(view: View, below: bool, saved: bool, reload: &str) {
     assert!(!view.shows(&scene, theirs), "{case}");
     scene.go(&format!("{reload}<CR>"));
     assert!(view.shows(&scene, theirs), "{case}: {}", scene.editor.text());
-    assert_eq!(scene.editor.message(), "", "{case}");
+    let told = if saved { "" } else { KEPT };
+    assert_eq!(scene.editor.message(), told, "{case}");
     // An edit on top of theirs is current again.
     let (edit, _) = view.edit();
     scene.go(edit);
@@ -467,12 +474,13 @@ fn a_view_behind_another_client_loads_a_file_changed_since() {
         let edited = scene.source_byte(0);
         let theirs = Change::Renamed.make(&scene);
         scene.go(&format!("{reload}<CR>"));
-        assert_eq!(scene.editor.message(), "", "{case}");
+        let told = if saved { "" } else { KEPT };
+        assert_eq!(scene.editor.message(), told, "{case}");
         if !saved {
             // Edits nobody has saved are shown first, then dropped by !.
             assert!(view.shows(&scene, edited), "{case}");
             scene.go(":e<CR>");
-            assert!(scene.editor.message().starts_with("E37"), "{case}");
+            assert_eq!(scene.editor.message(), KEPT, "{case}");
             scene.go(":e!<CR>");
         }
         assert!(view.shows(&scene, theirs), "{case}");

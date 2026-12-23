@@ -662,7 +662,7 @@ fn a_reloaded_peer_edit_does_not_take_the_visual_anchor() {
     typed(&mut tui, "2G2yyGVkP");
     let (_, mut peer) = opened_client(&rig);
     typed(&mut peer, "rX");
-    typed(&mut tui, ":e!<CR>:e!<CR>");
+    typed(&mut tui, ":e!<CR>");
     assert_eq!(editor.text(), changed);
     for (keys, text, row) in [
         ("u", pasted, 0),

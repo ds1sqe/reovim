@@ -1,7 +1,8 @@
 //! A large file whose mode, names or times change while it is edited.
 
 use super::{
-    Change, LOST, PermissionsExt, Scene, View, first, put, save_state, typed,
+    Change, KEPT, LOST, PermissionsExt, Scene, View, first, put, save_state,
+    typed,
 };
 use std::path::{Path, PathBuf};
 
@@ -143,8 +144,7 @@ fn a_plain_reload_never_drops_edits_of_another_client() {
     let theirs = Change::InPlace.make(&scene);
     for _ in 0..2 {
         scene.go(":e<CR>");
-        let told = scene.editor.message();
-        assert!(told.starts_with("E37"), "{told}");
+        assert_eq!(scene.editor.message(), KEPT);
     }
     scene.go(":e!<CR>");
     assert!(View::Paged.shows(&scene, theirs), "{}", scene.editor.message());
