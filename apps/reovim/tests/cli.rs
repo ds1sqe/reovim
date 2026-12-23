@@ -142,6 +142,25 @@ fn one_interactive_session_does_the_same() {
     assert_eq!(server.disk("note"), b"third");
 }
 
+#[test]
+fn cd_above_a_link_is_where_a_shell_stands() {
+    let server = Server::start("cd-link");
+    for dir in ["here", "other/deep"] {
+        std::fs::create_dir_all(server.dir.join(dir)).unwrap();
+    }
+    server.file("here/a", b"beside the link");
+    server.file("other/a", b"above the directory");
+    server.file("other/deep/a", b"in it");
+    let link = server.dir.join("here/lo");
+    std::os::unix::fs::symlink("../other/deep", link).unwrap();
+    for cd in ["cd lo/..", "cd lo\ncd .."] {
+        let script = format!("cd /module/fs/root/here\n{cd}\npwd\ncat a\n");
+        let out = server.cli(&[], script.as_bytes()).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out, "/module/fs/root/other\nabove the directory", "{cd}");
+    }
+}
+
 /// `reovim cli` without a server: what a run could not do, and
 /// `--help`, which needs no link at all.
 #[test]
@@ -673,4 +692,39 @@ fn a_cli_that_waits_for_a_line_answers_for_its_tree() {
     assert!(tree.lines().any(|name| name == "fipe"), "{tree}");
     drop(waiting.stdin.take());
     assert!(waiting.wait().unwrap().success());
+}
+
+/// The editor started in a directory that is gone by then. It has no
+/// terminal here, so one that takes its names ends at that instead.
+#[test]
+fn a_deleted_working_directory_refuses_only_names_that_start_there() {
+    let server = Server::start("work-gone");
+    let gone = server.dir.join("gone");
+    let there = server.dir.join("there");
+    let attached = ["tui", "--socket", &server.socket];
+    for role in [&[][..], &attached] {
+        for (file, refused) in
+            [("a", true), ("../a", true), (there.to_str().unwrap(), false)]
+        {
+            std::fs::create_dir(&gone).unwrap();
+            let out = Command::new("sh")
+                .args(["-c", "rmdir \"$PWD\" && exec \"$0\" \"$@\""])
+                .arg(env!("CARGO_BIN_EXE_reovim"))
+                .args(role)
+                .arg(file)
+                .current_dir(&gone)
+                .env("HOME", &server.dir)
+                .env("XDG_CONFIG_HOME", &server.dir)
+                .env("XDG_DATA_HOME", &server.dir)
+                .env("XDG_RUNTIME_DIR", &server.dir)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let said = String::from_utf8(out.stderr).unwrap();
+            let gone = format!("{file}: the working directory is gone");
+            assert_eq!(said.contains(&gone), refused, "{role:?} {said}");
+            assert!(!said.contains("NotFound"), "{role:?} {file} {said}");
+            assert_eq!(out.status.code(), Some(1), "{role:?} {file}");
+        }
+    }
 }

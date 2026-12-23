@@ -67,8 +67,9 @@ pub const GONE: &str =
     "The working directory is gone: names start at the server's root";
 
 /// The absolute path here of `file` as it was typed in `work`: `..` is
-/// what the system finds there, above the directory a link leads to. The
-/// last name stays, so a linked file is opened by its own.
+/// what the system finds there, above the directory a link leads to, and
+/// refused where there is no directory. Any other name stays as typed, so
+/// a linked file is opened by its own.
 pub fn native(
     work: Option<&str>,
     file: &str,
@@ -83,19 +84,30 @@ pub fn native(
             return Err(Fail::Cli(said));
         }
     };
+    let none =
+        || Fail::Cli(format!("no directory before \"..\" in \"{file}\""));
     let mut at = PathBuf::from("/");
     for part in from.split('/').chain(typed.split('/')) {
         match part {
             "" | "." => {}
-            ".." => {
-                at = at.canonicalize().unwrap_or(at);
-                at.pop();
-            }
+            ".." => at = above(at).ok_or_else(none)?,
             part => at.push(part),
         }
     }
     let path = at.into_os_string().into_string();
     path.map_err(|_| Fail::Cli(format!("{file}: the path is not UTF-8")))
+}
+
+/// As the server's own `above`, so that both give a file one name.
+fn above(mut at: PathBuf) -> Option<PathBuf> {
+    if !at.is_dir() {
+        return None;
+    }
+    if at.is_symlink() {
+        at = at.canonicalize().ok()?;
+    }
+    at.pop();
+    Some(at)
 }
 
 /// Where the names of one command line are below the server's root.

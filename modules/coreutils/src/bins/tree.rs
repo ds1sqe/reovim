@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 use reovim_kernel_interface::{Calls, Error, Flags, Rd};
-use reovim_sdk::{cell, ops};
+use reovim_sdk::ops;
 
 use crate::Coreutils;
 use crate::format::{self, Entry};
@@ -57,7 +57,7 @@ fn snapshot(
     cwd: Rd,
     args: &tree::Input,
 ) -> Result<crate::values::values::Tree, Error> {
-    let rd = cell::resolve(ctx, cwd, &args.target)?;
+    let rd = crate::values::target(ctx, cwd, &args.target)?;
     let info = ops::info(ctx, rd)?;
     let head = if args.target.is_empty() {
         ops::where_is(ctx, rd)?

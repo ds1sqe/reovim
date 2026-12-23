@@ -413,6 +413,15 @@ fn cli_commands_share_surface_env_with_completion() {
         "/module/fs/root\n"
     );
     assert_eq!(decoded(&line(&ctx, "/self/colon", "pwd").output), "/module\n");
+    // Above the files the tree goes on, for a line that walks it.
+    assert_eq!(line(&ctx, "/self/term", "cd ..").tier, 0);
+    assert_eq!(
+        decoded(&line(&ctx, "/self/term", "pwd").output),
+        "/module/fs\n"
+    );
+    assert_eq!(line(&ctx, "/self/term", "cd /..").tier, 0);
+    assert_eq!(decoded(&line(&ctx, "/self/term", "pwd").output), "/\n");
+    assert_eq!(line(&ctx, "/self/term", "cd /module/fs/root").tier, 0);
     let refused = line(&ctx, "/self/term", "cd file");
     assert_eq!(refused.tier, 2);
     assert!(refused.fault.contains("Unsupported"), "{refused:?}");

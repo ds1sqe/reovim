@@ -18,6 +18,10 @@ pub fn stat(_: &str) -> Result<Stat, Error> {
     Err(Error::Unsupported)
 }
 
+pub fn resolved(_: &str) -> Result<String, Error> {
+    Err(Error::Unsupported)
+}
+
 pub fn read_all(_: &str) -> Result<Vec<u8>, Error> {
     Err(Error::Unsupported)
 }

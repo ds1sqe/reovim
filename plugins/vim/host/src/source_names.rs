@@ -7,9 +7,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use reovim_fs_api::climb::{climbed, parent};
 use reovim_kernel_interface::{Calls, Error, Rd};
-use reovim_sdk::ops;
-use reovim_sdk::walk::ROOT;
+use reovim_sdk::{cell, ops, walk::ROOT};
 
 use crate::Editor;
 use crate::saves::Content;
@@ -109,7 +109,8 @@ impl Editor {
 impl Editor {
     /// The file the Buffer is over as a path of the person's:
     /// absolute under the mirror's root, or from where the editor
-    /// stands under `relative`. `None` for a Buffer over nothing.
+    /// stands under `relative`, where that name typed back is the same
+    /// file, else absolute as well. `None` for a Buffer over nothing.
     pub(crate) fn wherever(
         &self,
         ctx: &dyn Calls,
@@ -146,7 +147,9 @@ impl Editor {
         if !relative {
             return Ok(Some(path));
         }
-        Ok(Some(from_dir(&under(cwd)?, &path)))
+        let near = from_dir(&under(cwd)?, &path);
+        let reaches = climbs_back(ctx, cwd, &near).unwrap_or(false);
+        Ok(Some(if reaches { near } else { path }))
     }
 }
 
@@ -155,6 +158,16 @@ impl Editor {
 /// from where the editor stands.
 pub fn rooted(path: &str) -> String {
     format!("/{path}")
+}
+
+/// Whether the `..`s `near` starts with lead to the same directory when a
+/// person types them: a linked one is left for the one above where it
+/// leads, which its name in the tree does not say.
+fn climbs_back(ctx: &dyn Calls, cwd: Rd, near: &str) -> Result<bool, Error> {
+    let ups = near.split('/').take_while(|part| *part == "..").count();
+    let up = "../".repeat(ups);
+    let (typed, _) = climbed(ctx, cwd, &up, parent)?;
+    Ok(typed == cell::resolve(ctx, cwd, &up)?)
 }
 
 /// `path` from `dir`, both names under the mirror's root: the names

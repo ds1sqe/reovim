@@ -8,7 +8,7 @@ use reovim_plugin_vim::window_command::WindowCommand;
 use reovim_plugin_vim::{Mode, Quit};
 use reovim_sdk::{cell, decode, ops, walk::ROOT};
 
-use crate::Editor;
+use crate::{E345, Editor};
 
 const TOOL_WINDOW: &str = "Not available in a tool window";
 
@@ -392,7 +392,10 @@ impl Editor {
         if path == "#" {
             return self.window_alternate(ctx, ask);
         }
-        let Some((target, locator)) = self.window_path(ctx, path)? else {
+        let Some((from, rest)) = self.start(ctx, path, E345) else {
+            return Ok(None);
+        };
+        let Some((target, locator)) = window_path(ctx, from, rest)? else {
             return self.window_missing(ctx, path, ask);
         };
         let apis = ops::info(ctx, target)?.apis;
@@ -417,7 +420,7 @@ impl Editor {
         mut ask: crate::open::Ask,
     ) -> Result<Option<(crate::open::Ask, Option<Rd>)>, Error> {
         let Some(name) = self.new_name(ctx, path)? else {
-            self.fails(&alloc::format!("E345: Can't find file {path}"));
+            self.fails(&alloc::format!("{E345} {path}"));
             return Ok(None);
         };
         ask.name = name;
@@ -440,27 +443,25 @@ impl Editor {
         ask.target = target;
         Ok(Some((ask, None)))
     }
+}
 
-    fn window_path<'a>(
-        &self,
-        ctx: &dyn Calls,
-        path: &'a str,
-    ) -> Result<Option<(Rd, &'a str)>, Error> {
-        let (from, rest) = self.from(path);
-        match cell::resolve(ctx, from, rest) {
-            Ok(target) => return Ok(Some((target, ""))),
-            Err(Error::Gone) => {}
-            Err(error) => return Err(error),
-        }
-        let (path, Some(locator)) = reovim_sdk::path::split(path) else {
-            return Ok(None);
-        };
-        let (from, rest) = self.from(path);
-        match cell::resolve(ctx, from, rest) {
-            Ok(target) => Ok(Some((target, locator))),
-            Err(Error::Gone) => Ok(None),
-            Err(error) => Err(error),
-        }
+fn window_path<'a>(
+    ctx: &dyn Calls,
+    from: Rd,
+    path: &'a str,
+) -> Result<Option<(Rd, &'a str)>, Error> {
+    match cell::resolve(ctx, from, path) {
+        Ok(target) => return Ok(Some((target, ""))),
+        Err(Error::Gone) => {}
+        Err(error) => return Err(error),
+    }
+    let (path, Some(locator)) = reovim_sdk::path::split(path) else {
+        return Ok(None);
+    };
+    match cell::resolve(ctx, from, path) {
+        Ok(target) => Ok(Some((target, locator))),
+        Err(Error::Gone) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

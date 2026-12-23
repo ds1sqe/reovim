@@ -373,6 +373,7 @@ version = "0.16.0-dev"
 dependencies = [
  "reovim-client",
  "reovim-client-api",
+ "reovim-fs-api",
  "reovim-kernel-interface",
  "reovim-module-search",
  "reovim-pattern",
@@ -574,6 +575,7 @@ dependencies = [
  "reovim-client-api",
  "reovim-client-sh",
  "reovim-client-tui",
+ "reovim-fs-api",
  "reovim-git-api",
  "reovim-kernel-interface",
  "reovim-mesh-api",

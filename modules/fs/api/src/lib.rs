@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+pub mod climb;
 mod inspected;
 
 /// Composition's FS-owned directory identity lookup; it performs no I/O.
@@ -32,6 +33,21 @@ declare! {
     api fs ver 1 {
         0 create(name: utf8(255)) -> Rd: WRITE;
         1 mkdir(name: utf8(255)) -> Rd: WRITE;
+    }
+}
+
+declare! {
+    #[allow(unused_imports)]
+    /// Every directory: the one the system finds at its `..`. A link's is
+    /// above the directory it leads to, not above the link. Invalid when
+    /// that is outside the root, Gone when no directory is here any more.
+    ///
+    /// ```
+    /// use reovim_fs_api::above;
+    /// assert_eq!(above::decl().method(0).unwrap().name, "above");
+    /// ```
+    api above ver 1 {
+        0 above() -> Rd: READ;
     }
 }
 
@@ -122,9 +138,10 @@ declare! {
 declare! {
     /// The sole native-path entry, declared only on the filesystem root.
     /// Map an absolute UTF-8 native path into this filesystem grant.
-    /// Resolve `.` and `..` lexically. The root is the directory it is: a
-    /// path that reaches it through another link is below it as well, and
-    /// the names after it stay as they are. Denied outside, Gone when absent
+    /// `..` is the directory the system finds there, as `above` has it. The
+    /// root is the directory it is: a path that reaches it through another
+    /// link is below it as well, and the names after it stay as they are.
+    /// Denied outside, Gone when absent or with no directory before a `..`
     /// (the existing Fs mapping of host NotFound), Invalid for malformed
     /// paths. Native details remain with Fs; its root is not published.
     api fs_native ver 1 {

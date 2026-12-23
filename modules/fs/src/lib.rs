@@ -66,7 +66,7 @@ impl Observation {
 /// The Driver and its Module in one; pass it twice at `load`.
 pub struct Fs {
     root: String,
-    decls: [Decl; 4],
+    decls: [Decl; 5],
     pages: RefCell<BTreeMap<u64, members::Remaining>>,
     nodes: RefCell<BTreeMap<Rd, Node>>,
     saves: RefCell<BTreeMap<Rd, saves::Save>>,
@@ -168,6 +168,7 @@ impl Fs {
                 scan::decl(),
                 reovim_fs_api::members::decl(),
                 reovim_fs_api::creation::decl(),
+                reovim_fs_api::above::decl(),
             ],
             pages: RefCell::default(),
             nodes: RefCell::new(BTreeMap::new()),
@@ -572,6 +573,12 @@ impl Driver for Fs {
         }
         if api == store::hash() {
             return store::dispatch(self, ctx, rd, number, input).into();
+        }
+        if api == reovim_fs_api::above::hash() {
+            return reovim_fs_api::above::dispatch(
+                self, ctx, rd, number, input,
+            )
+            .into();
         }
         if api == fs_native::hash() {
             return fs_native::dispatch(self, ctx, rd, number, input).into();

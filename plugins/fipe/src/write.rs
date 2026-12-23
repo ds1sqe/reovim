@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 use fipe::value::Value;
+use reovim_fs_api::climb::{climbed, parent_in_tree};
 use reovim_kernel_interface::{Calls, Error, Rd, Rights};
 use reovim_sdk::{cell, decode, encode, env, ops, walk::ROOT};
 
@@ -39,6 +40,7 @@ pub fn write(
 }
 
 fn target(ctx: &dyn Calls, cwd: Rd, path: &str) -> Result<Rd, Error> {
+    let (cwd, path) = climbed(ctx, cwd, path, parent_in_tree)?;
     match cell::resolve(ctx, cwd, path) {
         Ok(rd) => return Ok(rd),
         Err(Error::Invalid | Error::Gone) => {}

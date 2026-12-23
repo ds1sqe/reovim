@@ -10,6 +10,7 @@ use fipe::ast::{Entry, ItemKind, TypeKind};
 use fipe::decl::{Declarations, Kind, Namespace};
 use fipe::value::Value;
 use reovim_client_api::exec::Command;
+use reovim_fs_api::climb::{climbed, parent_in_tree};
 use reovim_kernel_interface::{Calls, Error, Flags};
 use reovim_sdk::env::{self, Level};
 use reovim_sdk::{cell, ops, walk::ROOT};
@@ -196,6 +197,7 @@ pub fn call(
         ("cli", "source", [Value::Text(path)]) => {
             let cwd = env::get(ctx, home, "cwd")?.unwrap_or_else(|| "/".into());
             let cwd = cell::resolve(ctx, ROOT, &cwd)?;
+            let (cwd, path) = climbed(ctx, cwd, path, parent_in_tree)?;
             let path = cell::resolve(ctx, cwd, path)?;
             let service = cell::resolve(ctx, ROOT, "/self/fipe/exec")?;
             let out = ops::call(
@@ -235,7 +237,9 @@ fn cd(
         target.into()
     };
     let from = cell::resolve(ctx, ROOT, &cwd)?;
-    let rd = cell::resolve(ctx, from, &target)?;
+    // The directory a shell finds; the tree gives a link its own parent.
+    let (from, target) = climbed(ctx, from, &target, parent_in_tree)?;
+    let rd = cell::resolve(ctx, from, target)?;
     if !ops::info(ctx, rd)?.flags.contains(Flags::CONTAINER) {
         return Err(Error::Unsupported);
     }

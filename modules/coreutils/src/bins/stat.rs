@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 use reovim_kernel_interface::{Calls, Decl, Error, Field, Rd, Rights, Ty};
-use reovim_sdk::{cell, ops};
+use reovim_sdk::ops;
 
 use crate::Coreutils;
 use crate::format::{self, Entry};
@@ -34,7 +34,7 @@ impl stat::Api for Coreutils {
     ) -> Result<crate::values::values::Info, Error> {
         let surface = crate::values::surface(ctx, &request.surface)?;
         let cwd = crate::values::cwd(ctx, surface)?;
-        let rd = cell::resolve(ctx, cwd, &request.args.target)?;
+        let rd = crate::values::target(ctx, cwd, &request.args.target)?;
         let info = ops::info(ctx, rd)?;
         let entry = Entry { name: format::named(rd, &info), rd, info };
         Ok(crate::values::values::Info {

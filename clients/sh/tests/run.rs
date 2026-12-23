@@ -82,3 +82,53 @@ fn two_grep_stages_keep_the_good_result_payload() {
     assert_eq!(result.tier, 0, "{result:?}");
     assert_eq!(result.output, b"beta\n");
 }
+
+/// `lo` leads to `other/deep`, so `lo/..` is `other` as in a shell.
+#[test]
+fn commands_name_the_file_a_shell_does_above_a_link() {
+    let rig = Rig::new("sh-climb");
+    for dir in ["here", "other/deep"] {
+        std::fs::create_dir_all(rig.dir().join(dir)).unwrap();
+    }
+    let link = |to, name| {
+        std::os::unix::fs::symlink(to, rig.dir().join(name)).unwrap();
+    };
+    link("../other/deep", "here/lo");
+    link("/", "here/out");
+    link("nowhere", "here/gone");
+    rig.file("here/zz", b"beside");
+    rig.file("other/zz", b"above");
+    rig.file("here/x.fipe", b"1");
+    rig.file("other/x.fipe", b"2");
+    let host = host(&rig);
+    let ctx = &host.own();
+    let run = |text: &str| result(ctx, text);
+    let zz = || ["here/zz", "other/zz"].map(|name| rig.disk(name));
+    let texts = |above: &[u8]| [b"beside".to_vec(), above.to_vec()];
+    assert_eq!(run("cd /module/fs/root/here").tier, 0);
+    assert_eq!(run("cat lo/../zz").output, b"above");
+    for (command, name) in [("ls", ""), ("stat", "zz")] {
+        let said = |above| run(&format!("{command} {above}/{name}")).output;
+        let there = said("/module/fs/root/other");
+        assert!(!there.is_empty() && said("lo/..") == there, "{command}");
+    }
+    assert_eq!(run("resource out/../zz").tier, 2);
+    assert_eq!(run("source lo/../x.fipe").output, b"2\n");
+    for (command, above) in [
+        ("\"put\" | put lo/../zz", &b"put"[..]),
+        ("\"+\" | append lo/../zz", b"put+"),
+        ("cat zz | put lo/../zz", b"beside"),
+        ("\"tree\" | put /module/fs/root/here/lo/../zz", b"tree"),
+    ] {
+        let said = run(command);
+        assert_eq!((said.tier, zz()), (0, texts(above)), "{command}");
+    }
+    assert_eq!(run("\"new\" | put lo/../new").tier, 0);
+    assert_eq!(rig.disk("other/new"), b"new");
+    for dir in ["out", "gone", "missing", "zz"] {
+        let said = run(&format!("\"no\" | put {dir}/../new"));
+        assert_eq!(said.tier, 2, "{dir}");
+        assert!(!rig.dir().join("here/new").exists(), "{dir}");
+    }
+    assert_eq!(zz(), texts(b"tree"));
+}

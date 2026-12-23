@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 
+use reovim_fs_api::climb::{climbed, parent_in_tree};
 use reovim_kernel_interface::{Calls, Error, Flags, Hash, Info, Rd};
 use reovim_sdk::{cell, env, ops, walk::ROOT};
 
@@ -31,6 +32,12 @@ pub fn surface(ctx: &dyn Calls, path: &str) -> Result<Rd, Error> {
 pub fn cwd(ctx: &dyn Calls, surface: Rd) -> Result<Rd, Error> {
     let path = env::get(ctx, surface, "cwd")?.unwrap_or_else(|| "/".into());
     cell::resolve(ctx, ROOT, &path)
+}
+
+/// What a typed `path` names; its `..` as in a shell.
+pub fn target(ctx: &dyn Calls, cwd: Rd, path: &str) -> Result<Rd, Error> {
+    let (from, rest) = climbed(ctx, cwd, path, parent_in_tree)?;
+    cell::resolve(ctx, from, rest)
 }
 
 pub fn color(ctx: &dyn Calls, surface: Rd) -> Result<bool, Error> {

@@ -13,6 +13,7 @@ use fipe::token::Source;
 use fipe::value::{Prelude, Value};
 use fipe::vm::{Machine, Stop};
 use reovim_client_api::exec::LineResult;
+use reovim_fs_api::climb::{climbed, parent_in_tree};
 use reovim_kernel_interface::{Calls, Error, Op, Out, Ty};
 use reovim_sdk::dynamic::{self, Value as Wire};
 use reovim_sdk::walk::ROOT;
@@ -472,6 +473,7 @@ impl Executor {
             return Err(Error::Invalid.into());
         };
         let cwd = crate::write::from(resources.ctx, &self.surface, path)?;
+        let (cwd, path) = climbed(resources.ctx, cwd, path, parent_in_tree)?;
         let rd = cell::resolve(resources.ctx, cwd, path)?;
         resources.open(rd).map_err(Into::into)
     }

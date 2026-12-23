@@ -121,7 +121,7 @@ pub struct Entry {
 /// The file system. Paths are UTF-8 and `/`-separated as the caller
 /// gives them; the backend hands them on unchanged.
 pub mod fs {
-    use super::{Entry, Error, Stat, Vec, backend};
+    use super::{Entry, Error, Stat, String, Vec, backend};
 
     /// A failed guarded source read.
     ///
@@ -452,6 +452,19 @@ pub mod fs {
     /// As [`list`].
     pub fn stat(path: &str) -> Result<Stat, Error> {
         backend::stat(path)
+    }
+
+    /// The absolute name of what `path` leads to, no part of it a link.
+    ///
+    /// ```no_run
+    /// assert_eq!(reovim_host::fs::resolved("/usr/..")?, "/");
+    /// # Ok::<(), reovim_host::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`list`]; `Io` when the name is not UTF-8.
+    pub fn resolved(path: &str) -> Result<String, Error> {
+        backend::resolved(path)
     }
 
     /// One opened file read to EOF. Atomic pathname replacement selects

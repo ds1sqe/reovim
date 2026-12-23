@@ -8,7 +8,7 @@
 use alloc::vec::Vec;
 
 use reovim_kernel_interface::{Calls, Error, Handle, Rd, Rights, Ty};
-use reovim_sdk::{cell, dynamic, ops};
+use reovim_sdk::{dynamic, ops};
 
 use crate::Coreutils;
 
@@ -39,7 +39,7 @@ impl cat::Api for Coreutils {
             .args
             .targets
             .iter()
-            .map(|target| cell::resolve(ctx, cwd, target))
+            .map(|target| crate::values::target(ctx, cwd, target))
             .collect::<Result<Vec<_>, _>>()?;
         let mut held = Vec::new();
         for target in targets {

@@ -223,6 +223,10 @@ pub use reservations::finish_saves;
 mod temporary;
 pub use temporary::take_dropped_partials;
 
+#[path = "hosted/paths.rs"]
+mod paths;
+pub use paths::{resolved, work};
+
 type Written = Result<(Stat, Option<String>), StageError>;
 
 pub struct Replacement {
@@ -551,11 +555,6 @@ fn config_of(xdg: Option<String>, home: Option<String>) -> Option<String> {
         let home = home.filter(|path| !path.is_empty())?;
         Path::new(&home).join(".config").into_os_string().into_string().ok()
     })
-}
-
-pub fn work() -> Result<String, Error> {
-    let dir = std::env::current_dir()?;
-    dir.into_os_string().into_string().map_err(|_| Error::Io)
 }
 
 pub fn is_tty() -> bool {

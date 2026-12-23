@@ -77,6 +77,7 @@
 
 extern crate alloc;
 
+mod climbing;
 mod clipboard;
 mod history_turn;
 mod mount;
@@ -2659,7 +2660,7 @@ impl Editor {
         };
         // Nothing is being left for a name that leads nowhere, so
         // there is nothing for the bang to override yet.
-        let Some(target) = self.at(ctx, name)? else {
+        let Some(target) = self.at(ctx, name) else {
             self.fails(&format!("{E344} \"{name}\" in cdpath"));
             return Ok(());
         };
@@ -2706,7 +2707,9 @@ impl Editor {
         }
         let home = self.home_directory.borrow();
         let name = path::expand_home(name, home.as_deref());
-        let (from, rest) = self.from(&name);
+        let Some((from, rest)) = self.start(ctx, &name, E345) else {
+            return Ok(());
+        };
         let result = match resolve_reference(ctx, from, rest) {
             Ok(Some((target, locator))) => {
                 self.opening(ctx, target, bang, locator)
@@ -2764,7 +2767,7 @@ impl Editor {
         ctx: &dyn Calls,
         name: &str,
     ) -> Result<Option<String>, Error> {
-        let (from, rest) = self.from(name);
+        let (from, rest) = self.from(ctx, name)?;
         let first = rest.split('/').next().unwrap_or_default();
         if first
             .strip_prefix("rd:")
@@ -2913,16 +2916,16 @@ impl Editor {
     /// The names that may stand where `word` does: the children of
     /// where the editor stands, or of what `word` names under it.
     ///
-    /// A leading `/` is the mirror's own root, where `:w /NAME`
-    /// writes, and not the tree's, so it comes off the word and goes
-    /// back on what is found.
+    /// What [`Self::from`] has walked of the word goes back on what is
+    /// found below it.
     fn names(&self, ctx: &dyn Calls, word: &str) -> Vec<String> {
-        let (from, rest) = self.from(word);
+        let cut = word.rfind('/').map_or(0, |at| at + 1);
+        let Ok((from, dir)) = self.from(ctx, &word[..cut]) else {
+            return Vec::new();
+        };
+        let (walked, rest) = word.split_at(cut - dir.len());
         let found = ops::paths(ctx, from, rest);
-        if !word.starts_with('/') {
-            return found;
-        }
-        found.into_iter().map(|name| format!("/{name}")).collect()
+        found.into_iter().map(|name| format!("{walked}{name}")).collect()
     }
 
     /// Where `:explore` with no name looks: the directory the Buffer's
@@ -2938,29 +2941,15 @@ impl Editor {
 
     /// The rd `path` names, or `None` where the tree has nothing
     /// there: the walk stops at the first name that is not.
-    fn at(&self, ctx: &dyn Calls, path: &str) -> Result<Option<Rd>, Error> {
-        let (from, rest) = self.from(path);
-        match cell::resolve(ctx, from, rest) {
-            Err(_) => Ok(None),
-            found => found.map(Some),
-        }
-    }
-
-    /// Where a path of the person's starts and what is left of it: the
-    /// mirror's own root for a leading `/`, where `:w /NAME` writes
-    /// and not the tree's, else where the editor stands.
-    fn from<'a>(&self, path: &'a str) -> (Rd, &'a str) {
-        let (from, rest) = path.strip_prefix('/').map_or_else(
-            || (self.cwd.get(), path),
-            |rest| (self.root.get(), rest.trim_start_matches('/')),
-        );
-        (from.unwrap_or(ROOT), rest)
+    fn at(&self, ctx: &dyn Calls, path: &str) -> Option<Rd> {
+        let (from, rest) = self.from(ctx, path).ok()?;
+        cell::resolve(ctx, from, rest).ok()
     }
 
     /// Whether `path` is a directory in the tree; the empty path
     /// names where the editor stands, which always is.
     fn directory(&self, ctx: &dyn Calls, path: &str) -> Result<bool, Error> {
-        let Some(rd) = self.at(ctx, path)? else { return Ok(false) };
+        let Some(rd) = self.at(ctx, path) else { return Ok(false) };
         Ok(ops::info(ctx, rd)?.flags.contains(Flags::CONTAINER))
     }
 
@@ -3654,7 +3643,7 @@ mod macro_queue_tests {
             reovim_rig::typed(&mut tui, ":split other<CR>ix<Esc><C-w>w");
         }
         editor.line(&ctx, command).unwrap();
-        let target = editor.at(&ctx, "notes.md").unwrap().unwrap();
+        let target = editor.at(&ctx, "notes.md").unwrap();
         let refused = Refused {
             calls: &ctx,
             info: Some(target),

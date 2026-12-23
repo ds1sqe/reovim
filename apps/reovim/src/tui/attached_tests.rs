@@ -163,6 +163,29 @@ fn a_root_through_a_link_is_the_directory_it_is() {
     assert_eq!(below("up/here", "a new"), ["a", "new"]);
 }
 
+/// A root typed with `..` after a link is what the system finds there,
+/// and never the directory beside the link.
+#[test]
+fn a_root_that_climbs_is_the_directory_the_system_finds() {
+    let place = linked("root-climb");
+    let absolute = place.native("here/a");
+    for root in ["other", "here/lo/..", "lhere/lo/..", "here/sub/../lo/.."] {
+        let root = place.native(root);
+        let found = |name: &str| place.found(&root, "here", name);
+        for name in ["../other/a", "lo/../a"] {
+            let paths = found(name).unwrap().paths;
+            assert_eq!(paths, ["a"], "{name} over {root}");
+        }
+        assert_eq!(found("lo/../new").unwrap().paths, ["new"], "{root}");
+        for name in [&absolute, "new", "../here/a"] {
+            let said = found(name).err().unwrap_or_default();
+            assert!(said.contains("does not see"), "{name} {root}: {said}");
+        }
+        let told = found("a").unwrap().told;
+        assert!(told[0].starts_with("\"a\" is the server's"), "{told:?}");
+    }
+}
+
 #[test]
 fn a_climb_is_from_the_directory_a_link_leads_to() {
     let place = linked("climb");
@@ -176,10 +199,15 @@ fn a_climb_is_from_the_directory_a_link_leads_to() {
         ("../here/./lc", "here/lc"),
         ("~/lo/../a", "other/a"),
         ("lo/new", "here/lo/new"),
-        ("nodir/../a", "here/a"),
     ] {
         let found = place.found(&top, "here", typed).unwrap();
         assert_eq!(found.paths, [meant], "{typed}");
+    }
+    symlink("nowhere", place.0.join("here/broken")).unwrap();
+    for typed in ["nodir/../a", "broken/../a", "broken/../new", "a/../a"] {
+        let fail = place.found(&top, "here", typed).err();
+        let said = format!("no directory before \"..\" in \"{typed}\"");
+        assert_eq!(fail, Some(said));
     }
     // What the server's directory does not hold is not swapped for it.
     let here = place.native("here");
@@ -191,10 +219,13 @@ fn a_climb_is_from_the_directory_a_link_leads_to() {
 
 #[test]
 fn a_native_name_has_no_dots_left() {
-    let typed = |file| native(Some("/none/here"), file, None).ok();
-    assert_eq!(typed("./a"), Some("/none/here/a".into()));
-    assert_eq!(typed("sub/.//../a"), Some("/none/here/a".into()));
-    assert_eq!(typed("../../../a"), Some("/a".into()));
+    let place = Place::new("dots");
+    let here = place.native("here");
+    let typed = |file| native(Some(&here), file, None).ok();
+    assert_eq!(typed("./a"), Some(place.native("here/a")));
+    assert_eq!(typed("sub/.//../a"), Some(place.native("here/a")));
+    let top = "../".repeat(40);
+    assert_eq!(typed(&format!("{top}a")), Some("/a".into()));
 }
 
 #[test]

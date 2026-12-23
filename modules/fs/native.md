@@ -6,7 +6,12 @@ absolute native UTF-8 path into that filesystem grant. It is the sole
 native-path entry: native CLI adapters need to resolve their process cwd
 without publishing the grant root or moving native policy into coreutils.
 
-Containment resolves `.` and `..` lexically, comparing path components.
+`..` is the directory the system finds there: above a linked directory it
+is the parent of the one the link leads to, not of the link. Any other
+parent keeps the name it was reached by. `above/1`, a READ operation of
+every directory, gives the same one as a Resource and is Invalid where it
+is outside the root. A `..` after a missing name, a file or a link that
+leads nowhere is Gone. Containment then compares path components.
 Where the text does not match, the first directory above the path that is
 the root itself (the same device and file number) counts as the root: a
 path and a root may reach it through different links. The names after it
@@ -14,7 +19,7 @@ stay as they are. Outside paths are Denied, relative or
 malformed UTF-8/NUL input is Invalid, and missing paths return Gone (the
 existing Fs translation of host NotFound). Root lookup returns the same
 root Resource. Other accepted paths use Fs's ordinary child lookup and
-retain its metadata, symlink and permission behavior. Lexical containment
+retain its metadata, symlink and permission behavior. Containment
 is not an additional symlink sandbox. Non-root Resources do not advertise
 this operation.
 

@@ -9,7 +9,6 @@ use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 use reovim_kernel_interface::{Calls, Error, Rd};
-use reovim_sdk::cell;
 
 use crate::Coreutils;
 use crate::format::{self, Entry};
@@ -42,7 +41,7 @@ impl ls::Api for Coreutils {
         }
         let mut entries = Vec::new();
         for (group, target) in targets.iter().enumerate() {
-            let rd = cell::resolve(ctx, cwd, target)?;
+            let rd = crate::values::target(ctx, cwd, target)?;
             entries.extend(crate::values::entries(ctx, rd, group as u64)?);
         }
         Ok(crate::values::Listing {

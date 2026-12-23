@@ -2,7 +2,6 @@
 
 use crate::{Coreutils, directory::Directory};
 use reovim_kernel_interface::{Calls, Error, Flags, Rd};
-use reovim_sdk::cell;
 
 reovim_sdk::declare! {
     api grep_dir ver 1 {
@@ -23,7 +22,7 @@ impl grep_dir::Api for Coreutils {
     ) -> Result<Rd, Error> {
         let surface = crate::values::surface(ctx, &request.surface)?;
         let cwd = crate::values::cwd(ctx, surface)?;
-        let root = cell::resolve(ctx, cwd, &request.args.directory)?;
+        let root = crate::values::target(ctx, cwd, &request.args.directory)?;
         if !reovim_sdk::ops::info(ctx, root)?.flags.contains(Flags::CONTAINER) {
             return Err(Error::Unsupported);
         }

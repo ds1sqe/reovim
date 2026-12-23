@@ -389,7 +389,7 @@ impl Editor {
         ctx: &dyn Calls,
         path: &str,
     ) -> Result<(String, String), Error> {
-        let target = self.at(ctx, path)?.ok_or(Error::Gone)?;
+        let target = self.at(ctx, path).ok_or(Error::Gone)?;
         let label = ops::where_is(ctx, target)?;
         let text = String::from_utf8(ops::bytes(ctx, target)?)
             .map_err(|_| Error::Invalid)?;

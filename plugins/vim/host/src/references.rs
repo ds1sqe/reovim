@@ -5,6 +5,7 @@ use alloc::string::{String, ToString};
 use core::fmt::Write as _;
 
 use reovim_client_api::reference;
+use reovim_fs_api::climb;
 use reovim_kernel_interface::{Calls, Error, Rd};
 use reovim_plugin_vim::heading_line;
 use reovim_sdk::{cell, ops, path};
@@ -276,17 +277,19 @@ impl Editor {
         name: &'a str,
         relative_to_file: bool,
     ) -> Result<Option<(Rd, &'a str)>, Error> {
-        let (dir, rest) = self.from(name);
         let parent = source
             .filter(|_| relative_to_file && !name.starts_with('/'))
             .map(|rd| ops::parent(ctx, rd))
             .transpose()?;
-        if let Some(parent) = parent.filter(|&parent| parent != dir)
-            && let Some(found) = resolve_reference(ctx, parent, rest)?
+        let near = parent
+            .and_then(|dir| climb::climbed(ctx, dir, name, climb::parent).ok());
+        let from = self.from(ctx, name).ok();
+        if let Some((dir, rest)) = near.filter(|_| near != from)
+            && let Some(found) = resolve_reference(ctx, dir, rest)?
         {
             return Ok(Some(found));
         }
-        resolve_reference(ctx, dir, rest)
+        from.map_or(Ok(None), |(dir, rest)| resolve_reference(ctx, dir, rest))
     }
 
     fn missing_file(&self, name: &str) {

@@ -2,6 +2,7 @@
 use super::{
     Calls, E13, E212, Editor, Error, Flags, Rd, Rights, as_given, ops,
 };
+use crate::climbing::refusal;
 use alloc::{format, string::String, vec::Vec};
 use reovim_fs_api::entry;
 use reovim_sdk::{cell, decode, encode, walk::ROOT};
@@ -173,7 +174,10 @@ impl Editor {
         path: &str,
         bang: bool,
     ) -> Result<Option<Destination>, Error> {
-        let rd = self.at(ctx, path)?;
+        if self.start(ctx, path, E212).is_none() {
+            return Ok(None);
+        }
+        let rd = self.at(ctx, path);
         let target = rd.map(|rd| Target::read(ctx, rd)).transpose()?.flatten();
         let source = super::draft_source(ctx, draft)?;
         let own = match (&target, source) {
@@ -241,7 +245,8 @@ impl Editor {
         ctx: &dyn Calls,
         path: &'a str,
     ) -> Result<(Parent, &'a str), String> {
-        let (from, rest) = self.from(path);
+        let (from, rest) =
+            self.from(ctx, path).map_err(|error| refusal(E212, path, error))?;
         let mut steps = rest.split('/').filter(|n| !n.is_empty() && *n != ".");
         let name =
             steps.next_back().ok_or_else(|| write_error(Error::Invalid))?;
@@ -321,10 +326,6 @@ impl Parent {
         ctx: &dyn Calls,
         step: &str,
     ) -> Result<(), String> {
-        if step == ".." {
-            self.dir = ops::parent(ctx, self.dir).map_err(write_error)?;
-            return Ok(());
-        }
         self.dir = match ops::lookup(ctx, self.dir, step) {
             Ok(rd) => rd,
             Err(Error::Gone) => return self.mkdir(editor, ctx, step),

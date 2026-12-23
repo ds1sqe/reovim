@@ -160,6 +160,49 @@ climbs() {
 }
 climbs attached "$BIN tui --socket $DIR/names/wide.sock"
 climbs bare "$BIN"
+# A root that climbs is the same directory, not the one beside the link.
+names_server climbed "$DIR/names/mine/lo/.."
+# The path may be too long for one row, so the words are read from a file.
+start names-beside "$DIR/names/mine" \
+    "($BIN tui --socket $DIR/names/climbed.sock $DIR/names/mine/a.txt \
+    2> $DIR/names/beside; code=\$?; echo left; exit \$code)"
+shown names-beside '^left'
+ended names-beside
+[[ "$ENDED" == 1 ]] || fail 'a file beside the climbed root was opened'
+grep -q 'a.txt: the server does not see' "$DIR/names/beside" ||
+    fail 'nothing said that the server does not see the file'
+climbs climbed "$BIN tui --socket $DIR/names/climbed.sock"
+# No directory before the `..`: nothing is opened.
+ln -s nowhere "$DIR/names/mine/broken"
+for name in nodir broken; do
+    start "none-$name" "$DIR/names/mine" \
+        "$BIN $name/../a.txt; $BIN tui --socket $DIR/names/wide.sock \
+        $name/../b.txt"
+    shown "none-$name" "no directory before .*$name/../a.txt"
+    shown "none-$name" "no directory before .*$name/../b.txt"
+    ended "none-$name"
+    [[ "$ENDED" == 1 ]] || fail "a name through $name was opened"
+done
+# And inside the editor.
+climbs_inside() {
+    start "inside-$1" "$DIR/names/mine" "$2 b.txt"
+    shown "inside-$1" '^my other file'
+    keys "inside-$1" ':e lo/../a.txt' Enter
+    shown "inside-$1" '^the far file\|far file'
+    keys "inside-$1" ggA " inside-$1" Escape ':w' Enter
+    shown "inside-$1" written bottom
+    keys "inside-$1" ':e! nodir/../a.txt' Enter
+    shown "inside-$1" 'E345: .*no directory before' bottom
+    keys "inside-$1" ':w! nodir/../a.txt' Enter
+    shown "inside-$1" 'E212: .*no directory before' bottom
+    keys "inside-$1" ':q' Enter
+    ended "inside-$1"
+    [[ "$ENDED" == 0 &&
+        "$(cat "$DIR/names/far/a.txt")" == *"inside-$1" ]] ||
+        fail "$1: a climb inside the editor saved another file"
+}
+climbs_inside attached "$BIN tui --socket $DIR/names/wide.sock"
+climbs_inside bare "$BIN"
 [[ "$(cat "$DIR/names/mine/a.txt")" == 'my own file' ]] ||
     fail 'a climb from a link changed the file beside the person'
 
@@ -170,13 +213,14 @@ gone() {
     start "gone-$1" "$dir" "rmdir $dir; $2 b.txt; $2 $DIR/names/mine/b.txt"
     shown "gone-$1" 'b.txt: the working directory is gone'
     shown "gone-$1" '^my other file'
+    shown "gone-$1" 'The working directory is gone' bottom
     keys "gone-$1" ':q' Enter
     ended "gone-$1"
     [[ "$ENDED" == 0 ]] || fail "$1: no editor without a working directory"
 }
 gone attached "$BIN tui --socket $DIR/names/wide.sock"
 gone bare "$BIN"
-for name in wide narrow linked; do
+for name in wide narrow linked climbed; do
     "${TMUX[@]}" kill-session -t "names-$name"
 done
 
